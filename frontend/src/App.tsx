@@ -115,6 +115,7 @@ import {
   parseComposerDraftStorage,
   serializeComposerDraftStorage,
 } from "./lib/composerDraftStorage";
+import { scheduleStorageWrite } from "./lib/scheduleStorageWrite";
 import { FigureLightboxRoot } from "./components/FigureLightboxRoot";
 import { AnimatedTokenCount } from "./components/chat/AnimatedTokenCount";
 import { FigureCaption } from "./components/chat/FigureCaption";
@@ -5712,19 +5713,21 @@ export function App() {
   const [initialComposerDraftStorage] = useState(readComposerDraftsFromStorage);
   const [briefTokensByConversationId, setBriefTokensByConversationId] =
     useState<BriefTokenStorageState>(readBriefTokenStorage);
-  useEffect(() => {
-    const timeoutId = window.setTimeout(() => {
-      try {
-        window.localStorage.setItem(
-          BRIEF_TOKEN_STORAGE_KEY,
-          serializeBriefTokenStorage(briefTokensByConversationId)
-        );
-      } catch {
-        // Storage full or unavailable: the tokens still work for this session.
-      }
-    }, 150);
-    return () => window.clearTimeout(timeoutId);
-  }, [briefTokensByConversationId]);
+  useEffect(
+    () =>
+      // Debounced, and flushed early if the page hides before the timer fires.
+      scheduleStorageWrite(() => {
+        try {
+          window.localStorage.setItem(
+            BRIEF_TOKEN_STORAGE_KEY,
+            serializeBriefTokenStorage(briefTokensByConversationId)
+          );
+        } catch {
+          // Storage full or unavailable: the tokens still work for this session.
+        }
+      }, 150),
+    [briefTokensByConversationId]
+  );
   // Exact small text fragments observed entering through paste. They remain
   // visible in the composer/model prompt, but can never be interpreted as the
   // user's own authorization to search private Notes. The same fragments are
@@ -5969,28 +5972,25 @@ export function App() {
     };
   }, [apiClient, bisqueResourceCountsRequestKey, bisqueResourceCountsState.requestKey]);
 
-  useEffect(() => {
-    const timeoutId = window.setTimeout(() => {
-      try {
-        window.localStorage.setItem(
-          COMPOSER_DRAFTS_STORAGE_KEY,
-          serializeComposerDraftStorage({
-            drafts: composerDraftsByConversationId,
-            excludedNoteIntentTextByConversationId:
-              composerDraftExcludedNoteIntentTextByConversationId,
-          })
-        );
-      } catch {
-        // Ignore local storage write failures for unsent drafts.
-      }
-    }, 250);
-    return () => {
-      window.clearTimeout(timeoutId);
-    };
-  }, [
-    composerDraftExcludedNoteIntentTextByConversationId,
-    composerDraftsByConversationId,
-  ]);
+  useEffect(
+    () =>
+      // Debounced, and flushed early if the page hides before the timer fires.
+      scheduleStorageWrite(() => {
+        try {
+          window.localStorage.setItem(
+            COMPOSER_DRAFTS_STORAGE_KEY,
+            serializeComposerDraftStorage({
+              drafts: composerDraftsByConversationId,
+              excludedNoteIntentTextByConversationId:
+                composerDraftExcludedNoteIntentTextByConversationId,
+            })
+          );
+        } catch {
+          // Ignore local storage write failures for unsent drafts.
+        }
+      }, 250),
+    [composerDraftExcludedNoteIntentTextByConversationId, composerDraftsByConversationId]
+  );
 
   const hashHydratedConversations = useCallback(
     (items: ConversationState[]): Record<string, string> =>

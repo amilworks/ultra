@@ -91,7 +91,7 @@ release-artifact: ## Build immutable Go control + frontend release tarball
 	./scripts/build_ultra_release_artifact.sh
 
 test: ## Run tests with pytest
-	uv run pytest
+	uv run --extra dev python -m pytest
 
 test-chat-stack: ## Run production-like Go control and Deep Agents chat checks
 	$(MAKE) control-test
@@ -153,22 +153,22 @@ control-migrate: ## Apply the Go control-plane Postgres schema
 	cd backend/controlplane && go run ./cmd/ultra-control migrate
 
 test-cov: ## Run tests with coverage report
-	uv run pytest --cov=backend/deepagents_runtime/src --cov-report=html --cov-report=term
+	uv run --extra dev python -m pytest --cov=backend/deepagents_runtime/src --cov-report=html --cov-report=term
 
 lint: ## Run linting checks
-	uv run ruff check $(PYTHON_QUALITY_SCOPE)
+	uv run --extra dev ruff check $(PYTHON_QUALITY_SCOPE)
 
 lint-strict: ## Run stricter backend lint checks on ratcheted backend scope
-	uv run ruff check $(PYTHON_STRICT_SCOPE) $(PYTHON_STRICT_RULES)
+	uv run --extra dev ruff check $(PYTHON_STRICT_SCOPE) $(PYTHON_STRICT_RULES)
 
 format: ## Format backend code with Ruff
-	uv run ruff format $(PYTHON_QUALITY_SCOPE)
+	uv run --extra dev ruff format $(PYTHON_QUALITY_SCOPE)
 
 format-check: ## Check backend formatting without making changes
-	uv run ruff format --check $(PYTHON_QUALITY_SCOPE)
+	uv run --extra dev ruff format --check $(PYTHON_QUALITY_SCOPE)
 
 type-check: ## Run type checking with mypy
-	uv run mypy $(PYTHON_TYPECHECK_SCOPE)
+	uv run --extra dev mypy $(PYTHON_TYPECHECK_SCOPE)
 
 quality: lint format-check type-check lint-strict ## Run all quality checks
 

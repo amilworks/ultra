@@ -211,13 +211,24 @@ function AppSettingsTabsList({ children }: { children: ReactNode }) {
     };
 
     keepSelectedTabVisible();
+    // A section chosen with an arrow key or the pointer can sit partly past the
+    // strip's edge, and the browser leaves a partly visible tab where it is when
+    // it takes focus, so follow the selection as well as the strip's size.
+    const selection = new MutationObserver(keepSelectedTabVisible);
+    selection.observe(list, { subtree: true, attributeFilter: ["aria-selected"] });
     if (typeof ResizeObserver === "undefined") {
       window.addEventListener("resize", keepSelectedTabVisible);
-      return () => window.removeEventListener("resize", keepSelectedTabVisible);
+      return () => {
+        selection.disconnect();
+        window.removeEventListener("resize", keepSelectedTabVisible);
+      };
     }
     const observer = new ResizeObserver(keepSelectedTabVisible);
     observer.observe(list);
-    return () => observer.disconnect();
+    return () => {
+      selection.disconnect();
+      observer.disconnect();
+    };
   }, []);
 
   return (

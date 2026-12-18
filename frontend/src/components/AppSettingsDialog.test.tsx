@@ -381,4 +381,65 @@ describe("AppSettingsDialog responsive section navigation", () => {
     });
     expect(tabList.scrollLeft).toBe(17);
   });
+
+  it("brings a section chosen in the strip fully into view", async () => {
+    // The strip never resizes here, so only the selection can move it.
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe = vi.fn();
+        unobserve = vi.fn();
+        disconnect = vi.fn();
+      }
+    );
+
+    render(
+      <AppSettingsDialog
+        open
+        onOpenChange={vi.fn()}
+        initialTab="usage"
+        authUser="ada@example.com"
+        authMode="workos"
+        authIsAdmin={false}
+        bisqueCredentialsLinked={false}
+        themePreference="system"
+        resolvedTheme="light"
+        bisqueNavLinks={null}
+        onThemePreferenceChange={vi.fn()}
+        onOpenAdmin={vi.fn()}
+        onLogout={vi.fn(async () => undefined)}
+        onUnlinkBisqueAccount={vi.fn(async () => undefined)}
+        onLinkBisqueAccount={vi.fn(async () => ({ imageCount: 0 }))}
+        formatError={(error) =>
+          error instanceof Error ? error.message : "Unable to update settings"
+        }
+      />
+    );
+
+    const tabList = screen.getByRole("tablist", { name: "Settings sections" });
+    const aboutTab = screen.getByRole("tab", { name: "About" });
+    const generalTab = screen.getByRole("tab", { name: "General" });
+    vi.spyOn(tabList, "getBoundingClientRect").mockReturnValue(horizontalRect(20, 370));
+    vi.spyOn(aboutTab, "getBoundingClientRect").mockReturnValue(horizontalRect(330, 420.4));
+    vi.spyOn(generalTab, "getBoundingClientRect").mockReturnValue(horizontalRect(-12.5, 60));
+    Object.defineProperty(tabList, "scrollLeft", {
+      configurable: true,
+      writable: true,
+      value: 0,
+    });
+
+    // Keyboard: focusing a tab selects it, and the partly hidden tab scrolls in.
+    await act(async () => {
+      aboutTab.focus();
+    });
+    expect(aboutTab).toHaveAttribute("aria-selected", "true");
+    expect(tabList.scrollLeft).toBe(51);
+
+    // Pointer: pressing a tab selects it, focused or not.
+    await act(async () => {
+      fireEvent.mouseDown(generalTab);
+    });
+    expect(generalTab).toHaveAttribute("aria-selected", "true");
+    expect(tabList.scrollLeft).toBe(51 - 33);
+  });
 });

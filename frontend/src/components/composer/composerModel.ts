@@ -1,5 +1,3 @@
-import { briefSummary } from "@/features/chat/brief-tokens";
-
 /* The composer's explicit states. Everything the layout does is a function of
    these few values — no CSS attribute cascade decides geometry on its own. */
 
@@ -53,25 +51,14 @@ export const composerPlaceholder = (inputs: ComposerPlaceholderInputs): string =
   if (!inputs.hydrated) {
     return "Loading chat…";
   }
-  if (inputs.welcomeStage) {
-    return "Describe a question, dataset, or experiment…";
-  }
   if (inputs.readMode && !inputs.running) {
     return "Just start typing";
   }
   if (inputs.running) {
     return "Steer this run, or queue for after";
   }
-  // The grammar cues ride along only where they fit: a phone bar's status box
-  // is ~186px beside the mode tag, and a truncated cue reads as a defect. On
-  // phones the + menu carries the same two routes.
-  if (!inputs.phone && !inputs.hasTokens && !inputs.hasFiles) {
-    return "Ask Ultra — @ to bring in a file, / for a workflow";
-  }
-  return "Ask Ultra";
+  return "Ask Ultra…";
 };
-
-export const composerSummary = briefSummary;
 
 /** The @ picker's desktop width; the anchor is clamped so it never overflows the surface. */
 export const COMPOSER_MENTION_WIDTH = 380;

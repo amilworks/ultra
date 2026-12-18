@@ -274,60 +274,26 @@ describe("de-boxed chrome — depth by value, edges only where real", () => {
   });
 });
 
-describe("the composer — calm focus, and a baseline that records", () => {
+describe("the composer — a calm writing surface", () => {
   it("keeps the read-mode instruction legible at every breakpoint", () => {
     expect(stylesSource).toMatch(
-      /\.composer\[data-read-mode="true"\] \.composer-status\s*\{[^}]*color:\s*var\(--text-muted\);/s
+      /\.composer\[data-read-mode="true"\] \.composer-status\s*\{[^}]*color:\s*var\(--composer-muted\);/s
     );
   });
 
-  it("reserves the 2px focus line for the keyboard", () => {
-    // Clicking the product's most-used text control is self-announcing (the
-    // caret); the old :focus-within rule fired a 2px ink line across it on
-    // every click. Pointer focus now lights nothing; :has(:focus-visible)
-    // scopes the WCAG 2.4.11 indicator to keyboard users.
-    expect(stylesSource).not.toMatch(
-      /\.composer-card:focus-within\s*\{[^}]*box-shadow:\s*inset/s
-    );
+  it("keeps focus on the neutral well boundary", () => {
+    // Contenteditable focus-visible can also match pointer focus. Keep its
+    // treatment quiet in either case; actual keyboard visibility is browser QA.
     expect(stylesSource).toMatch(
-      /\.composer-card:has\(\.composer-editor:focus-visible\)\s*\{[^}]*inset 0 0 0 1px var\(--text-muted\)/s
+      /\.composer-card:has\(\.composer-editor:focus-visible\)\s*\{[^}]*border-color:\s*var\(--composer-well-focus\);/s
     );
   });
 
-  it("writes the recorder trace on the baseline only while running", () => {
-    // A line earns its place by recording something: while a run is live the
-    // brass trace lies ON the composer's top hairline. Brass touches this
-    // control at no other time.
-    expect(stylesSource).toMatch(
-      /\.composer-recorder\s*\{[^}]*color:\s*var\(--accent-live\);/s
-    );
-    expect(stylesSource).toMatch(
-      /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.composer-recorder path\s*\{\s*animation:\s*none;\s*stroke-dashoffset:\s*0;/s
-    );
+  it("communicates the run through its status without a competing animation", () => {
     const composerSource = read("src/components/composer/Composer.tsx");
-    expect(composerSource).toMatch(
-      /\{running \? <RecorderTraceIcon className="composer-recorder" \/> : null\}/
-    );
-    // ...and OUTSIDE the card: the card clips (overflow: hidden), which once
-    // beheaded the wiggle into a flat line with one dip. The wrapper anchors.
-    // ...on a surface that clips nothing: the composer's own hairline block is
-    // the coordinate system, and it never sets overflow: hidden.
-    expect(stylesSource).toMatch(/\.composer-card\s*\{\s*position:\s*relative;/s);
-    expect(stylesSource).not.toMatch(/\.composer-card\s*\{[^}]*overflow:\s*hidden/s);
-    // The recorder is its OWN geometry, not the compact thinking-bar glyph:
-    // its coordinate box begins at the hairline's exact origin, the path
-    // leaves and returns to y=5, and its butt caps end exactly at x=0/x=96.
-    const icons = read("src/components/icons/MeridianIcons.tsx");
-    expect(icons).toMatch(/RecorderTraceIcon[\s\S]{0,600}viewBox="0 0 96 10"/);
-    expect(icons).toMatch(
-      /RecorderTraceIcon[\s\S]{0,600}strokeLinecap="butt"[\s\S]{0,300}M0 5H18L21 1\.6L24 7\.6L27 0\.6L30 5\.6L33 3L36 5H96/
-    );
-    expect(stylesSource).toMatch(
-      /\.composer-recorder\s*\{[^}]*left:\s*1rem;[^}]*top:\s*0;[^}]*width:\s*6rem;[^}]*height:\s*10px;[^}]*transform:\s*translateY\(-50%\);/s
-    );
-    expect(stylesSource).toMatch(
-      /\.composer-recorder path\s*\{[^}]*animation:\s*trace-write 3\.4s linear infinite;/s
-    );
+    expect(composerSource).toContain("{runningLabel}");
+    expect(composerSource).not.toMatch(/RecorderTraceIcon|composer-recorder|composer-run-dot/);
+    expect(stylesSource).not.toMatch(/\.composer-recorder\b|\.composer-run-dot\b/);
   });
 });
 

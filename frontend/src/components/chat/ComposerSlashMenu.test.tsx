@@ -67,6 +67,133 @@ describe("ComposerSlashMenu", () => {
     });
   });
 
+  it("keeps workflow help accessible as the highlighted row changes", () => {
+    const onHighlightWorkflow = vi.fn();
+    const workflowGroups = workflowGroupsForQuery("");
+    const goal = getComposerWorkflowById("goal_driven_build")!;
+    const analysis = getComposerWorkflowById("quantitative_analysis")!;
+    const { rerender } = render(
+      <ComposerSlashMenu
+        mode="workflow"
+        workflowGroups={workflowGroups}
+        activeWorkflowId={goal.id}
+        onHighlightWorkflow={onHighlightWorkflow}
+      />
+    );
+    const analysisRow = screen.getByRole("option", { name: analysis.label });
+
+    expect(analysisRow).toHaveAccessibleDescription(analysis.description);
+    expect(screen.getByText(goal.description)).toBeInTheDocument();
+    expect(screen.queryByText(analysis.description)).not.toBeInTheDocument();
+
+    fireEvent.mouseMove(analysisRow);
+    expect(onHighlightWorkflow).toHaveBeenCalledWith(analysis.id);
+
+    rerender(
+      <ComposerSlashMenu
+        mode="workflow"
+        workflowGroups={workflowGroups}
+        activeWorkflowId={analysis.id}
+        onHighlightWorkflow={onHighlightWorkflow}
+      />
+    );
+    expect(screen.getByText(analysis.description)).toBeInTheDocument();
+    expect(screen.queryByText(goal.description)).not.toBeInTheDocument();
+    expect(screen.getByRole("option", { name: goal.label })).toHaveAccessibleDescription(
+      goal.description
+    );
+  });
+
+  it("arms a row only when the pointer moves onto it", () => {
+    const onHighlightWorkflow = vi.fn();
+    const goal = getComposerWorkflowById("goal_driven_build")!;
+    const analysis = getComposerWorkflowById("quantitative_analysis")!;
+    render(
+      <ComposerSlashMenu
+        mode="workflow"
+        workflowGroups={workflowGroupsForQuery("")}
+        activeWorkflowId={goal.id}
+        onHighlightWorkflow={onHighlightWorkflow}
+      />
+    );
+    const analysisRow = screen.getByRole("option", { name: analysis.label });
+
+    // Browsers fire mouseenter and mouseover when the list opens or scrolls
+    // under a pointer that has not moved. Neither is a choice.
+    fireEvent.mouseEnter(analysisRow);
+    fireEvent.mouseOver(analysisRow);
+    expect(onHighlightWorkflow).not.toHaveBeenCalled();
+
+    // Moving over the row that is already armed changes nothing.
+    fireEvent.mouseMove(screen.getByRole("option", { name: goal.label }));
+    expect(onHighlightWorkflow).not.toHaveBeenCalled();
+
+    fireEvent.mouseMove(analysisRow);
+    expect(onHighlightWorkflow).toHaveBeenCalledTimes(1);
+    expect(onHighlightWorkflow).toHaveBeenCalledWith(analysis.id);
+  });
+
+  it("scrolls a row into view when a key arms it, never when the pointer does", () => {
+    const workflowGroups = workflowGroupsForQuery("");
+    const goal = getComposerWorkflowById("goal_driven_build")!;
+    const analysis = getComposerWorkflowById("quantitative_analysis")!;
+    const image = getComposerWorkflowById("image_analysis")!;
+    const onHighlightWorkflow = vi.fn();
+    const menu = (id: ComposerWorkflowDefinition["id"]) => (
+      <ComposerSlashMenu
+        mode="workflow"
+        workflowGroups={workflowGroups}
+        activeWorkflowId={id}
+        onHighlightWorkflow={onHighlightWorkflow}
+      />
+    );
+    const { rerender } = render(menu(goal.id));
+
+    // A 100px list whose rows all sit in its bottom scroll band.
+    const list = screen.getByRole("listbox", { name: "Workflows" });
+    let scrollTop = 0;
+    Object.defineProperty(list, "scrollTop", {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+    });
+    Object.defineProperty(list, "clientHeight", { configurable: true, value: 100 });
+    list.getBoundingClientRect = () => ({ top: 0, bottom: 100, height: 100 }) as DOMRect;
+    for (const row of screen.getAllByRole("option")) {
+      row.getBoundingClientRect = () => ({ top: 80, bottom: 120, height: 40 }) as DOMRect;
+    }
+
+    // The pointer is already over the row it arms: the rows must not move.
+    fireEvent.mouseMove(screen.getByRole("option", { name: analysis.label }));
+    rerender(menu(analysis.id));
+    expect(scrollTop).toBe(0);
+
+    // An arrow key arms the next row, which scrolls into view.
+    rerender(menu(image.id));
+    expect(scrollTop).toBe(32);
+  });
+
+  it("names no default in the footer until a row is armed", () => {
+    const workflowGroups = workflowGroupsForQuery("");
+    const first = workflowGroups[0]!.items[0]!;
+    const { rerender } = render(
+      <ComposerSlashMenu mode="workflow" workflowGroups={workflowGroups} activeWorkflowId={null} />
+    );
+    expect(screen.queryByText(first.description)).not.toBeInTheDocument();
+    expect(screen.getByText("Choose a workflow, or keep writing.")).toBeInTheDocument();
+
+    rerender(
+      <ComposerSlashMenu mode="workflow" workflowGroups={workflowGroups} activeWorkflowId={first.id} />
+    );
+    expect(screen.getByText(first.description)).toBeInTheDocument();
+    expect(screen.queryByText("Choose a workflow, or keep writing.")).not.toBeInTheDocument();
+
+    rerender(<ComposerSlashMenu mode="workflow" workflowGroups={[]} activeWorkflowId={null} />);
+    expect(screen.getByText("Try a workflow name or category.")).toBeInTheDocument();
+  });
+
   it("selects a workflow on mouse down before the composer focus changes", () => {
     const onSelectWorkflow = vi.fn();
     render(

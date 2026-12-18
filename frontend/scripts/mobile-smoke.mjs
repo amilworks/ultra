@@ -374,11 +374,13 @@ function assertTypographyMetrics(typography, testCase) {
 
   const expectedWeights = {
     // Compact UI stays at Ultra Sans 430. The 16px long-form reading register
-    // uses Regular 400 for a lighter sustained-reading texture. The welcome
-    // invitation is 300 at desktop scale and 350 on the smaller phone title.
-    // Keep these assertions aligned with the source typography contract.
+    // uses Regular 400 for a lighter sustained-reading texture, and the Soft
+    // well composer writes in that same register (the "Writing" row of
+    // src/components/composer/README.md). The welcome invitation is 300 at
+    // desktop scale and 350 on the smaller phone title. Keep these assertions
+    // aligned with the source typography contract.
     body: "430",
-    composer: "430",
+    composer: "400",
     invitation: testCase.mobile ? "350" : "300",
     action: "500",
     reading: "400",

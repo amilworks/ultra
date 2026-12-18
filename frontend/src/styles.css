@@ -2394,94 +2394,6 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
   z-index: 40;
 }
 
-/* Desktop half of the read-mode collapse. Reading back through a long answer is
-   when the toolbar is pure distraction, so the composer drops to a hairline and
-   a hint — no attach, no model chip, no send — and comes back the moment you
-   focus it, reach the bottom, or a run starts.
-   The phone block below already did this by collapsing .app-composer-actions.
-   Desktop cannot reuse that: in the slim state .app-composer-actions is ALREADY
-   max-height 0, and the controls you actually see are three separately
-   positioned elements — the idle attach, the idle model echo, and the
-   absolutely-positioned send cluster. Those are what have to go.
-   Horizontal padding is deliberately NOT relaxed even though the + and send are
-   gone: keeping --composer-slim-pad-* means the placeholder collapses straight
-   down instead of also sliding sideways, and a hint that moves in two axes while
-   you scroll is the distraction this is meant to remove. */
-@media (min-width: 641px) {
-  /* Half the resting strip: the card goes 77px -> ~30px. The hint takes the
-     run-meta line's type (12px / 400 / 20px — the "487K tokens · 1m 6s" footer)
-     rather than the composer's 15px reading size, because while collapsed it is
-     marginalia about a control, not the control's own voice. */
-  /* visibility, not just opacity: these are real controls, and a 0-opacity
-     button is still tabbable and still announced. Exactly one set of composer
-     controls should ever be in the a11y tree. */
-}
-
-/* Read mode removes every other composer cue, so its placeholder is an
-   instruction rather than inactive chrome. Keep it on the final text rung at
-   every width: the default ghost token is only a hairline rung in Day and is
-   visibly lost on both mobile themes. */
-
-/* Phone-only: collapse the composer to a slim line while the user reads back
-   through a long answer (data-composer-compact set when scrolled away). It
-   re-expands instantly on focus (keyboard up) via :focus-within, and when
-   scrolled back to the bottom or a run starts (attribute cleared in JS). */
-
-/* Desktop/tablet: the composer stays a slim single line while the prompt
-   FITS one line — focusing alone no longer expands it. It grows smoothly the
-   moment content wraps (or a newline/attachment/run arrives) and shrinks back
-   when the prompt gets short again — driven by data-composer-slim on the
-   shell, measured from the textarea's scroll height. data-composer-idle
-   (empty + not busy) still exists for the purely decorative empty-state bits. Reuses the exact collapse tokens proven in
-   the phone-only block above; mobile keeps its own scroll-away behavior. */
-@media (min-width: 641px) {
-  /* the collapse mechanism lives on the +/model group (not the whole row) so the
-     send button in .app-composer-actions-end can stay visible at idle.
-     2.5rem = the row's actual content height (sm:size-10 buttons), so the
-     reveal/collapse rides the full 220ms instead of dead time past the cap. */
-  /* The send/stop group is ALWAYS absolutely positioned against the card on
-     desktop — position cannot animate, so toggling absolute↔flow on the slim
-     flip teleported the send button mid-transition. Instead it glides between
-     two anchors on animatable offsets: the toolbar spot (card pad 10px + row
-     pad 1rem = 1.625rem) and the slim spot (right 1rem, vertically centered
-     in the 3rem pill). Pure CSS motion, synced to the 220ms height ride. */
-  /* animate the card's own padding so the idle padding trim collapses in sync
-     with the textarea/action-row (overrides the base 160ms card transition).
-     The radius no longer animates because there is no radius: the flat surface
-     is the same shape at rest and expanded, so height is the only thing that
-     rides the 220ms. */
-
-  /* Room, and one optical line. The resting row is 77px (was 49px), and the
-     placeholder's first text line, the attach +, the model echo and the send
-     button all centre on it — measured spread 0.9px.
-     .app-composer-card-body is a COLUMN flex, so the vertical axis is the MAIN
-     axis: justify-content is what centres the field in the taller row.
-     align-items would only centre it horizontally, and would shrink it off
-     full width. */
-
-  /* The field keeps its own padding: its height is set inline by the auto-resize
-     JS, and that padding is what centres the line inside its own box. */
-  /* max-height clamps the autosize inline height (which min-height cannot beat)
-     so the field collapses to one line even if autosize last ran while the box
-     was expanded; releases back to the pk max-height on focus. */
-  /* Lock the idle pill to exactly 3rem and center the single placeholder line
-     optically: padding = (pill − one real line box) / 2, in em off
-     --composer-line-height so it tracks the rendered type, not the dead 1.45
-     declaration. min = max defeats any stale autosize inline height, so the
-     pill and its text land identically every time. padding-left clears the
-     idle attach button; padding-right reserves the floating Pro/High + send.
-     Both come from the shared --composer-slim-pad-* vars the JS mirror reads. */
-  /* keep the submit affordance on the slim line to balance the placeholder.
-     Offsets ONLY — the positioning model never changes, so the button glides
-     to/from the toolbar anchor instead of jumping when slim flips mid-type.
-     The old 0.25rem centred a 2.5rem button in a 3rem pill; against the taller
-     flat row that left the model echo and send button sitting low. 1.125rem
-     centres them in the 76px row instead — (76 − 40) / 2 — and stays a plain
-     `bottom` so the glide survives. `top: 50%; bottom: auto` would centre it too,
-     but `auto` is not animatable, so the button would jump. The "Pro" echo is
-     already centred inside this cluster, so both move together. */
-}
-
 .app-history-button:hover {
   background: color-mix(in oklab, var(--sidebar-accent) 70%, transparent);
   color: var(--sidebar-ink-hover);
@@ -2636,35 +2548,53 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 }
 
 /* ============================================================================
-   The composer: one bar.
+   Soft well — the composer design system.
 
-   Its geometry is two heights and nothing else. At rest it is the bar alone,
-   a sunk well; while composing it is a raised card whose text block sits
-   above that same bar. Every control, tag and line of type centres on the
-   bar's axis, and the text block has its own padding — nothing ever shares a
-   row with a control, so there is nothing to misalign. States are stamped on
-   the form by Composer.tsx: data-stage (rest | composing | running),
-   data-layout (desktop | phone), data-read-mode, data-menu-open, data-editor.
-   The sheet only draws them.
+   A stable, softly inset writing surface with ordinary text controls and
+   unboxed attachments. Portaled menus inherit the same tokens explicitly.
+   See components/composer/README.md for anatomy, states, and extension rules.
    ========================================================================== */
 
-.composer {
-  /* The bar is the only vertical unit. Controls and tags centre inside it. */
-  --composer-bar: 3rem;
+:is(.composer, .composer-popover, .composer-control-menu, .composer-note-picker,
+    .app-composer-tooltip, .app-composer-submit-tooltip) {
+  --composer-surface: color-mix(in oklab, var(--bg-main) 95%, var(--text-main) 5%);
+  --composer-raised: var(--bg-raised);
+  --composer-ink: var(--text-main);
+  --composer-muted: var(--text-muted);
+  --composer-focus: var(--text-muted);
+  --composer-well-focus: var(--line);
+  --composer-hover: color-mix(in oklab, var(--text-main) 6%, transparent);
+  --composer-token-bg: color-mix(in oklab, var(--text-main) 4%, transparent);
+  --composer-token-bg-strong: var(--composer-hover);
+  --composer-faint: var(--composer-muted);
+  --composer-radius: calc(var(--radius) + 6px);
+  --composer-menu-radius: var(--radius);
+  --composer-item-radius: calc(var(--radius) - 6px);
   --composer-control: 2.25rem;
-  --composer-tag: 1.5rem;
-  --composer-line-height: 1.5;
+  --composer-row: 2.5rem;
+  --composer-remove: 1.5rem;
+  --composer-font-control: 0.8125rem;
+  --composer-font-detail: 0.75rem;
+  --composer-duration: 160ms;
+}
+
+/* Muted ink needs one step more contrast on the softly lifted Night well. */
+.dark .composer,
+.dark .composer-popover,
+.dark .composer-control-menu,
+.dark .composer-note-picker {
+  --composer-muted: color-mix(in oklab, var(--text-muted) 80%, var(--text-secondary) 20%);
   --composer-token-bg: color-mix(in oklab, var(--text-main) 7%, transparent);
-  --composer-token-bg-strong: color-mix(in oklab, var(--text-main) 11%, transparent);
-  --composer-faint: color-mix(in oklab, var(--text-muted) 62%, transparent);
+  --composer-hover: color-mix(in oklab, var(--text-main) 10%, transparent);
+}
+
+.composer {
+  --composer-bar: 2.75rem;
+  --composer-tag: var(--composer-control);
+  --composer-line-height: 1.55;
   position: relative;
   width: 100%;
   margin: 0;
-}
-
-.dark .composer {
-  --composer-token-bg: color-mix(in oklab, var(--text-main) 10%, transparent);
-  --composer-token-bg-strong: color-mix(in oklab, var(--text-main) 16%, transparent);
 }
 
 /* A menu above the bar must clear the transcript's own controls. */
@@ -2672,85 +2602,49 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
   z-index: 40;
 }
 
-/* THE CARD. At rest a sunk well — the search-well rule: sunk, never bordered.
-   While composing it rises one value step: raised ground, hairline, the house
-   radius, the house shadow (none in Night, where the hairline carries it). */
+/* The well keeps its shape, fill, and inset in every writing state. */
 .composer-card {
   position: relative;
+  padding: 1rem 1rem 0.5rem;
   border: 1px solid transparent;
-  border-radius: var(--radius);
-  background: var(--bg-sunk);
+  border-radius: var(--composer-radius);
+  background: var(--composer-surface);
+  box-shadow: none;
   cursor: text;
-  transition:
-    background-color 160ms var(--motion-ease),
-    border-color 160ms var(--motion-ease),
-    box-shadow 160ms var(--motion-ease);
+  transition: border-color var(--composer-duration) var(--motion-ease);
 }
 
-.composer[data-stage="composing"] .composer-card,
-.composer[data-stage="running"] .composer-card {
-  background: var(--bg-raised);
-  border-color: color-mix(in oklab, var(--line) 88%, transparent);
-  box-shadow: var(--shadow-raised);
-}
-
-/* Keyboard focus: a 2px line just inside the hairline (WCAG 2.4.11), scoped
-   to :focus-visible so a pointer click — self-announcing, the caret — lights
-   nothing beyond the card's rise. */
+/* The fill and caret identify the writing surface. Its large focus perimeter
+   stays faint; compact controls retain their stronger keyboard indicators. */
 .composer-card:has(.composer-editor:focus-visible) {
-  border-color: var(--text-muted);
-  box-shadow: var(--shadow-raised), inset 0 0 0 1px var(--text-muted);
+  border-color: var(--composer-well-focus);
+}
+
+@media (forced-colors: active) {
+  .composer-card:has(.composer-editor:focus-visible) {
+    border-color: Highlight;
+  }
 }
 
 /* A drag over the dock: one step louder than focus, still inside the card. */
 .pk-file-upload-drag .composer-card {
-  border-color: color-mix(in oklab, var(--text-main) 40%, transparent);
-  box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--text-main) 40%, transparent);
+  border-color: var(--composer-ink);
 }
 
-/* THE RECORDER — while the instrument runs, the card's top edge records. Brass
-   touches the composer only while a run is genuinely live. */
-.composer-recorder {
-  position: absolute;
-  left: 1rem;
-  top: 0;
-  width: 6rem;
-  height: 10px;
-  transform: translateY(-50%);
-  color: var(--accent-live);
-  overflow: visible;
-  pointer-events: none;
-}
-
-.composer-recorder path {
-  stroke-dasharray: 1;
-  stroke-dashoffset: 1;
-  animation: trace-write 3.4s linear infinite;
-}
-
-/* THE TEXT BLOCK — above the bar, with its own padding, never a control in
-   it. At rest it is closed; the editor stays mounted inside it so a keystroke
-   can still open it (type-to-focus). It opens the moment the composer is
-   composing, and the bar beneath it does not move. */
+/* The mounted editor grows with the draft, with no focus-driven expansion. */
 .composer-text {
   position: relative;
   max-height: 240px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 0.7rem 1rem 0.35rem;
-  /* The body register — 15px on desktop, 16px on phones (never smaller: iOS
-     zooms a field under 16px). The composer speaks in the product's own size. */
-  font-size: var(--font-size-body);
+  padding: 0 0.125rem 0.5rem;
+  font-size: var(--font-size-reading);
+  font-weight: var(--font-weight-reading-body);
   line-height: var(--composer-line-height);
   letter-spacing: 0;
-  color: var(--text-main);
-  transition:
-    max-height 220ms var(--motion-ease),
-    padding 220ms var(--motion-ease),
-    opacity 160ms var(--motion-ease);
+  color: var(--composer-ink);
 }
 
-.composer[data-stage="rest"] .composer-text,
 .composer[data-read-mode="true"] .composer-text {
   max-height: 0;
   padding-top: 0;
@@ -2770,7 +2664,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 .composer-editor {
   display: block;
   width: 100%;
-  min-height: calc(1em * var(--composer-line-height));
+  min-height: calc(2em * var(--composer-line-height));
   margin: 0;
   padding: 0;
   border: 0;
@@ -2803,36 +2697,35 @@ textarea.composer-editor::placeholder {
   cursor: default;
 }
 
-/* Drawn beside the editor on its first line — absolute, so it adds no line
-   box of its own: an empty editor is exactly one line tall. (A placeholder
-   widget inside ProseMirror wraps its trailing <br> onto a second line.) */
+/* The placeholder adds no line box. Two lines of breathing room remain
+   available in both the real editor and its loading fallback. */
 .composer-placeholder {
   position: absolute;
-  top: 0.7rem;
-  left: 1rem;
-  right: 1rem;
+  top: 0;
+  left: 0.125rem;
+  right: 0.125rem;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
   line-height: var(--composer-line-height);
-  color: var(--composer-placeholder);
+  color: var(--composer-muted);
   pointer-events: none;
   user-select: none;
 }
 
-/* A file token: kind chip, name, and a remove that appears on hover. It is a
+/* A file reference with a remove action revealed on interaction. It is a
    real node the caret steps over and Backspace removes whole. */
 .composer-token {
   display: inline-flex;
   align-items: center;
-  gap: 0.32em;
+  gap: 0.15em;
   max-width: 100%;
   height: 1.45em;
-  padding: 0 0.2em 0 0.45em;
-  border-radius: 0.42em;
-  background: var(--composer-token-bg);
-  color: var(--text-main);
-  font-size: 0.92em;
+  padding: 0 0.1em 0 0.25em;
+  border-radius: 0.25em;
+  background: transparent;
+  color: var(--composer-ink);
+  font-size: 1em;
   line-height: 1;
   vertical-align: -0.28em;
   white-space: nowrap;
@@ -2846,52 +2739,47 @@ textarea.composer-editor::placeholder {
 }
 
 .composer-token-kind {
-  flex: 0 0 auto;
-  font-family: var(--font-mono);
-  font-size: 0.62em;
-  font-weight: 500;
-  letter-spacing: 0.04em;
-  color: var(--text-muted);
-}
-
-.composer-token-kind[hidden] {
   display: none;
 }
 
 .composer-token-name {
   min-width: 0;
-  max-width: 24ch;
+  max-width: 28ch;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.composer-token-name::before {
+  content: "@";
+  color: var(--text-muted);
 }
 
 .composer-token-remove {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 1.15em;
-  height: 1.15em;
+  width: var(--composer-remove);
+  height: var(--composer-remove);
   margin-left: -0.05em;
   padding: 0;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--composer-item-radius);
   background: transparent;
-  color: var(--text-muted);
-  opacity: 0.55;
+  color: var(--composer-muted);
+  opacity: 0;
   cursor: pointer;
-  transition:
-    opacity 160ms var(--motion-ease),
-    background-color 160ms var(--motion-ease);
 }
 
 .composer-token:hover .composer-token-remove,
+.composer-token-selected .composer-token-remove,
+.composer-token:focus-within .composer-token-remove,
 .composer-token-remove:hover {
   opacity: 1;
 }
 
 .composer-token-remove:hover {
-  background: var(--composer-control-hover-bg);
-  color: var(--text-main);
+  background: var(--composer-hover);
+  color: var(--composer-ink);
 }
 
 /* Deleted from the library since it was written: dashed, struck, muted. */
@@ -2914,7 +2802,7 @@ textarea.composer-editor::placeholder {
   align-items: center;
   gap: 0.4rem;
   height: var(--composer-bar);
-  padding: 0 calc((var(--composer-bar) - var(--composer-control)) / 2);
+  padding: 0;
 }
 
 .composer-control {
@@ -2923,23 +2811,29 @@ textarea.composer-editor::placeholder {
   height: var(--composer-control);
   border-radius: 999px;
   transition:
-    transform 160ms var(--motion-ease),
-    background-color 160ms var(--motion-ease),
-    border-color 160ms var(--motion-ease),
-    color 160ms var(--motion-ease),
-    box-shadow 160ms var(--motion-ease);
+    background-color var(--composer-duration) var(--motion-ease),
+    border-color var(--composer-duration) var(--motion-ease),
+    color var(--composer-duration) var(--motion-ease),
+    box-shadow var(--composer-duration) var(--motion-ease);
 }
 
 .composer-attach {
+  width: auto;
+  min-width: var(--composer-control);
+  padding: 0 0.5rem;
+  gap: 0.375rem;
+  border-radius: var(--composer-item-radius);
   background: transparent;
-  color: var(--text-muted);
+  color: var(--composer-muted);
+  font-size: var(--composer-font-control);
+  font-weight: var(--font-weight-body);
 }
 
 .composer-attach:hover,
 .composer-attach:focus-visible,
 .composer-attach[aria-expanded="true"] {
-  background: var(--composer-control-hover-bg);
-  color: var(--text-main);
+  background: var(--composer-hover);
+  color: var(--composer-ink);
 }
 
 .composer-end {
@@ -2955,14 +2849,7 @@ textarea.composer-editor::placeholder {
   border: 0;
   background: var(--primary);
   color: var(--primary-foreground);
-  box-shadow: var(--composer-submit-shadow);
-}
-
-.composer-send:not(:disabled):hover,
-.composer-send:not(:disabled):focus-visible,
-.composer-stop:hover,
-.composer-stop:focus-visible {
-  transform: translateY(-1px);
+  box-shadow: none;
 }
 
 .composer-send:not(:disabled):hover,
@@ -2971,27 +2858,30 @@ textarea.composer-editor::placeholder {
 }
 
 .composer-send:disabled {
-  background: color-mix(in oklab, var(--bg-main) 84%, var(--bg-panel-strong) 16%);
-  color: var(--text-muted);
+  background: var(--composer-hover);
+  color: var(--composer-muted);
+  opacity: 0.55;
   box-shadow: none;
 }
 
 .composer-steer,
 .composer-queue {
   background: transparent;
-  color: var(--text-muted);
+  color: var(--composer-muted);
 }
 
 .composer-steer:hover,
 .composer-steer:focus-visible,
 .composer-queue:hover,
 .composer-queue:focus-visible {
-  background: var(--composer-control-hover-bg);
-  color: var(--text-main);
+  background: var(--composer-hover);
+  color: var(--composer-ink);
 }
 
-/* Stop carries its word: a destructive verb on a pill that fits the bar. */
+/* Stop carries its word, with the same quiet treatment as other run actions. */
 .composer-stop {
+  background: transparent;
+  color: var(--composer-muted);
   width: auto;
   padding: 0 0.85rem 0 0.7rem;
   gap: 0.4rem;
@@ -2999,40 +2889,37 @@ textarea.composer-editor::placeholder {
   font-weight: var(--font-weight-action);
 }
 
-/* MONO TAGS — the workflow and the mode, in the kind-chip register: sunk,
-   uppercase mono, quiet. The mode tag is the one mode control there is. */
+/* Workflow and Intelligence are ordinary text controls. */
 .composer-tag {
   display: inline-flex;
   align-items: center;
   gap: 0.35em;
   flex: 0 0 auto;
   height: var(--composer-tag);
-  padding: 0 0.6rem;
+  padding: 0 0.5rem;
   border: 0;
-  border-radius: calc(var(--radius) - 6px);
-  background: var(--composer-token-bg);
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: 0.6875rem;
-  font-weight: 500;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  border-radius: var(--composer-item-radius);
+  background: transparent;
+  color: var(--composer-muted);
+  font-family: inherit;
+  font-size: var(--composer-font-control);
+  font-weight: var(--font-weight-body);
+  letter-spacing: 0;
+  text-transform: none;
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  transition:
-    background-color 160ms var(--motion-ease),
-    color 160ms var(--motion-ease);
+  transition: background-color var(--composer-duration) var(--motion-ease), color var(--composer-duration) var(--motion-ease);
 }
 
 .composer-tag:hover,
 .composer-tag[aria-expanded="true"] {
   background: var(--composer-token-bg-strong);
-  color: var(--text-main);
+  color: var(--composer-ink);
 }
 
 .composer-tag:focus-visible {
-  outline: 2px solid var(--sidebar-ring);
+  outline: 2px solid var(--composer-muted);
   outline-offset: 2px;
 }
 
@@ -3047,44 +2934,57 @@ textarea.composer-editor::placeholder {
   flex: 0 0 auto;
 }
 
-/* Pro and a workflow read in ink; High rests in the muted register. */
-.composer-tag-strong,
-.composer-tag-workflow {
-  color: var(--text-main);
+.composer-tag .composer-tag-chevron {
+  width: 0.75rem;
+  height: 0.75rem;
 }
 
-/* THE STATUS — the bar's middle. At rest it is the field's own hint, in the
-   placeholder's voice; while composing, the brief's summary or a notice, in
-   marginalia's; while running, the eyebrow. One line, trimmed. */
+.composer-tag-workflow {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
+}
+
+.composer-tag-workflow span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.composer[data-stage="running"] .composer-tag {
+  display: none;
+}
+
+.composer-control:focus-visible,
+.composer-token-remove:focus-visible {
+  outline: 2px solid var(--composer-muted);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+/* Repair messages and live status have a readable row above the draft. */
 .composer-status {
   flex: 1 1 auto;
   min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: 12px;
-  line-height: 1.4;
-  color: var(--text-muted);
+  padding: 0 0.125rem 0.75rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: var(--composer-font-detail);
+  line-height: 1.5;
+  color: var(--composer-muted);
   font-variant-numeric: tabular-nums;
-}
-
-.composer-status-hint {
-  font-size: var(--font-size-body);
-  line-height: var(--composer-line-height);
-  color: var(--composer-placeholder);
 }
 
 /* A gone file or a file-first workflow with nothing attached: the status is
    the notice and offers the one action that repairs it. */
 .composer-status-notice {
-  color: var(--text-main);
+  color: var(--composer-ink);
 }
 
 .composer-status-notice button {
   border: 0;
   padding: 0;
   background: transparent;
-  color: var(--text-main);
+  color: var(--composer-ink);
   font: inherit;
   text-decoration: underline;
   text-underline-offset: 0.15em;
@@ -3098,34 +2998,12 @@ textarea.composer-editor::placeholder {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  color: var(--text-muted);
+  color: var(--composer-muted);
   font-variant-numeric: tabular-nums;
 }
 
 .composer-status-text {
   min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.composer-run-dot {
-  width: 6px;
-  height: 6px;
-  flex: 0 0 auto;
-  border-radius: 999px;
-  background: var(--text-main);
-  animation: composer-run-dot 1.6s var(--motion-ease) infinite;
-}
-
-@keyframes composer-run-dot {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.35;
-  }
 }
 
 /* READ MODE — scrolled away from the end of a long answer, at every width.
@@ -3137,68 +3015,67 @@ textarea.composer-editor::placeholder {
 .composer[data-read-mode="true"] .composer-attach,
 .composer[data-read-mode="true"] .composer-tag,
 .composer[data-read-mode="true"] .composer-end {
+  position: absolute;
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
   transition:
-    opacity 160ms var(--motion-ease),
+    opacity var(--composer-duration) var(--motion-ease),
     visibility 0s linear 160ms;
 }
 
 .composer[data-read-mode="true"] .composer-status {
+  padding: 0 0.25rem;
   font-size: 12px;
-  color: var(--text-muted);
+  color: var(--composer-muted);
 }
 
-/* MENUS — the @ picker, the / workflows, and the library picker speak one
-   popover language: raised ground, hairline, the house radius and shadow,
-   6px inset, 44px rows (42px for workflows), one active row in the sunk
-   register, a 30px footer in the faint voice. The @ picker floats above the
-   card at the caret on desktop; everything else sits inside the card, between
-   the text and the bar, so nothing ever covers the transcript. */
+/* All pickers open above the editor. The shared portal bounds their height
+   to the viewport; only results scroll, so actions remain reachable. */
+.composer-popover {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  width: min(32rem, var(--radix-popover-trigger-width));
+  max-height: min(30rem, var(--radix-popover-content-available-height));
+  background: var(--composer-raised);
+  border-radius: var(--composer-menu-radius);
+  outline: none;
+  z-index: 50;
+}
+
+.composer-popover[data-kind="mention"] {
+  width: min(380px, var(--radix-popover-trigger-width));
+}
+
 .composer-menu {
   display: flex;
   flex-direction: column;
+  min-height: 0;
+  max-height: inherit;
+  width: 100%;
   padding: 6px;
   border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--bg-raised);
+  border-radius: var(--composer-menu-radius);
+  background: var(--composer-raised);
   box-shadow: var(--shadow-raised);
-  color: var(--text-main);
+  color: var(--composer-ink);
   overflow: hidden;
 }
 
-/* The in-card slot for the / workflows and the library picker: in normal flow,
-   so the card grows around the menu and the bar stays beneath it. */
-.composer-menus {
-  padding: 0.3rem 0.375rem 0.25rem;
-}
-
-.composer-mention-picker {
-  position: absolute;
-  z-index: 35;
-  width: 380px;
-  max-width: 100%;
-}
-
-.composer-mention-picker-popover {
-  bottom: calc(100% + 0.5rem);
-  left: 0;
-}
-
-.composer-mention-picker-sheet {
-  position: relative;
-  width: auto;
-  margin: 0.3rem 0.375rem 0.25rem;
+.composer-popover .composer-mention-picker {
+  position: static;
+  width: 100%;
+  margin: 0;
 }
 
 .composer-menu-list {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  /* Never more than the mockup's eight rows, and never so tall on a short
-     viewport that the card crowds out the transcript. */
-  max-height: min(328px, 40dvh);
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 328px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -3206,6 +3083,7 @@ textarea.composer-editor::placeholder {
 .composer-menu-group {
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
   gap: 1px;
 }
 
@@ -3213,31 +3091,31 @@ textarea.composer-editor::placeholder {
   margin-top: 2px;
 }
 
-/* A category, in the mono eyebrow register — a label, never a heading. */
+/* Categories orient the list without competing with its choices. */
 .composer-menu-eyebrow {
   padding: 8px 10px 3px;
-  font-family: var(--font-mono);
-  font-size: 0.625rem;
-  font-weight: 500;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-family: var(--font-sans);
+  font-size: var(--composer-font-detail);
+  font-weight: var(--font-weight-action);
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--composer-faint);
 }
 
 .composer-menu-row {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
-  gap: 12px;
-  min-height: 44px;
-  padding: 0 10px;
-  border-radius: calc(var(--radius) - 4px);
+  gap: 10px;
+  min-height: var(--composer-row);
+  padding: 7px 10px;
+  border-radius: var(--composer-item-radius);
   cursor: pointer;
-  color: var(--text-main);
-  transition: background-color 120ms var(--motion-ease);
+  color: var(--composer-ink);
 }
 
 .composer-slash-menu .composer-menu-row {
-  min-height: 42px;
+  min-height: var(--composer-row);
 }
 
 .composer-menu-row-active,
@@ -3258,11 +3136,11 @@ textarea.composer-editor::placeholder {
   width: 16px;
   height: 16px;
   flex: 0 0 auto;
-  color: var(--text-muted);
+  color: var(--composer-muted);
 }
 
 .composer-menu-row-active .composer-menu-icon {
-  color: var(--text-main);
+  color: var(--composer-ink);
 }
 
 .composer-menu-spin {
@@ -3275,30 +3153,6 @@ textarea.composer-editor::placeholder {
   }
 }
 
-/* The kind chip: 30px, mono, sunk; on the active row it lifts to raised
-   ground with a hairline so the row's tint does not swallow it. */
-.composer-menu-kind {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-  width: 30px;
-  height: 30px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: var(--composer-token-bg);
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: 0.5625rem;
-  font-weight: 500;
-  letter-spacing: 0.04em;
-}
-
-.composer-menu-row-active .composer-menu-kind {
-  background: var(--bg-raised);
-  border-color: color-mix(in oklab, var(--line) 66%, transparent);
-}
-
 /* The library picker's check: a quiet box that fills with ink when chosen. */
 .composer-menu-check {
   display: inline-flex;
@@ -3309,7 +3163,7 @@ textarea.composer-editor::placeholder {
   height: 18px;
   border: 1px solid var(--line-strong);
   border-radius: 5px;
-  background: var(--bg-raised);
+  background: var(--composer-raised);
   color: transparent;
   transition:
     background-color 120ms var(--motion-ease),
@@ -3340,9 +3194,9 @@ textarea.composer-editor::placeholder {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-size: 0.875rem;
-  font-weight: var(--font-weight-action);
-  line-height: 1.3;
+  font-size: var(--composer-font-control);
+  font-weight: var(--font-weight-body);
+  line-height: 1.5;
 }
 
 .composer-menu-detail {
@@ -3350,9 +3204,9 @@ textarea.composer-editor::placeholder {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-size: 0.75rem;
-  line-height: 1.3;
-  color: var(--text-muted);
+  font-size: var(--composer-font-detail);
+  line-height: 1.5;
+  color: var(--composer-muted);
 }
 
 /* The margin: a slug, a count, a size — mono, faint, tabular. */
@@ -3375,15 +3229,16 @@ textarea.composer-editor::placeholder {
   gap: 8px;
   padding: 0.85rem 10px;
   font-size: 0.8125rem;
-  color: var(--text-muted);
+  color: var(--composer-muted);
 }
 
 .composer-menu-error {
-  color: var(--destructive, var(--text-main));
+  color: var(--destructive, var(--composer-ink));
 }
 
 .composer-menu-footer {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -3391,28 +3246,52 @@ textarea.composer-editor::placeholder {
   margin-top: 4px;
   padding: 0 10px;
   border-top: 1px solid color-mix(in oklab, var(--line) 66%, transparent);
-  font-size: 0.75rem;
+  font-size: var(--composer-font-detail);
   color: var(--composer-faint);
   font-variant-numeric: tabular-nums;
+}
+
+.composer-menu-workflow-footer {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding-top: 9px;
+  padding-bottom: 5px;
+}
+
+/* The armed row's description. The popover grows upward from the composer,
+   so a footer that changed height with the description would move every row
+   under a pointer that has not moved; it always holds exactly two lines. */
+.composer-menu-context {
+  margin: 0;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  min-height: calc(2em * 1.45);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
 }
 
 .composer-menu-foot-action {
   border: 0;
   padding: 0;
   background: transparent;
-  color: var(--text-muted);
+  color: var(--composer-muted);
   font: inherit;
   cursor: pointer;
 }
 
 .composer-menu-foot-action:hover {
-  color: var(--text-main);
+  color: var(--composer-ink);
   text-decoration: underline;
   text-underline-offset: 0.15em;
 }
 
 .composer-menu-header {
   display: flex;
+  flex-wrap: wrap;
+  flex-shrink: 0;
   align-items: baseline;
   gap: 12px;
   padding: 6px 10px 8px;
@@ -3420,26 +3299,27 @@ textarea.composer-editor::placeholder {
 
 /* The library picker's search: a sunk well, like every search in the product. */
 .composer-menu-search {
+  flex-shrink: 0;
   width: 100%;
-  height: 36px;
+  height: var(--composer-control);
   margin: 0 0 6px;
   padding: 0 12px;
   border: 1px solid transparent;
-  border-radius: calc(var(--radius) - 2px);
-  background: var(--bg-sunk);
+  border-radius: var(--composer-item-radius);
+  background: var(--composer-surface);
   font: inherit;
-  font-size: 0.875rem;
-  color: var(--text-main);
+  font-size: var(--composer-font-control);
+  color: var(--composer-ink);
   outline: none;
-  transition: border-color 120ms var(--motion-ease);
+  transition: border-color var(--composer-duration) var(--motion-ease);
 }
 
 .composer-menu-search::placeholder {
-  color: var(--composer-placeholder);
+  color: var(--composer-muted);
 }
 
 .composer-menu-search:focus-visible {
-  border-color: var(--text-muted);
+  border-color: var(--composer-muted);
 }
 
 .composer-menu-actions {
@@ -3448,39 +3328,329 @@ textarea.composer-editor::placeholder {
   gap: 6px;
 }
 
-/* Phones: a taller bar with 44px controls, no keyboard to hint about, and
-   the picker as a sheet. The bar stays the only unit. */
+/* Portals share the same surface, type, rows, and focus as the well. */
+.composer-control-menu[data-slot="dropdown-menu-content"] {
+  min-width: 11rem;
+  max-width: min(20rem, calc(100vw - 24px));
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--composer-menu-radius);
+  background: var(--composer-raised);
+  color: var(--composer-ink);
+  box-shadow: var(--shadow-raised);
+  animation: none;
+}
+
+.composer-control-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-radio-item"]) {
+  min-height: var(--composer-row);
+  padding: 7px 10px;
+  gap: 10px;
+  border-radius: var(--composer-item-radius);
+  font-size: var(--composer-font-control);
+  font-weight: var(--font-weight-body);
+  color: var(--composer-ink);
+}
+
+.composer-control-menu [data-slot="dropdown-menu-radio-item"] {
+  justify-content: space-between;
+}
+
+.composer-control-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-radio-item"]):focus,
+.composer-control-menu [data-highlighted] {
+  background: var(--composer-hover);
+  color: var(--composer-ink);
+}
+
+.composer-control-menu [data-slot="dropdown-menu-label"] {
+  padding: 7px 10px;
+  font-size: var(--composer-font-detail);
+  font-weight: var(--font-weight-body);
+  color: var(--composer-muted);
+}
+
+.app-composer-attach-menu-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.app-composer-attach-menu-detail {
+  font-size: var(--composer-font-detail);
+  line-height: 1.4;
+  color: var(--composer-muted);
+}
+
+.composer-extras {
+  max-height: min(10rem, 22vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.composer-attachment-group {
+  padding: 0 0.125rem 0.625rem;
+}
+
+.composer-attachment-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--composer-muted);
+  font-size: var(--composer-font-detail);
+}
+
+.composer-attachment-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+
+.composer-attachment {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  background: transparent;
+  color: var(--composer-muted);
+  font-size: var(--composer-font-detail);
+  line-height: 1.5;
+}
+
+.composer-attachment-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+}
+
+.composer-attachment-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.composer-attachment-icon img {
+  width: 18px;
+  height: 18px;
+  border-radius: 3px;
+  object-fit: cover;
+}
+
+.composer-attachment-name {
+  min-width: 0;
+  max-width: 32ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-attachment-detail {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.composer-attachment-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: var(--composer-remove);
+  height: var(--composer-remove);
+  border: 0;
+  border-radius: var(--composer-item-radius);
+  background: transparent;
+  color: var(--composer-muted);
+  cursor: pointer;
+}
+
+.composer-attachment-remove svg {
+  width: 12px;
+  height: 12px;
+}
+
+.composer-text-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: var(--composer-control);
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--composer-item-radius);
+  background: transparent;
+  color: var(--composer-muted);
+  font: inherit;
+  font-size: var(--composer-font-detail);
+  cursor: pointer;
+}
+
+.composer-text-action:hover,
+.composer-attachment-remove:hover,
+.composer-stop:hover {
+  background: var(--composer-hover);
+  color: var(--composer-ink);
+}
+
+.composer-text-action:focus-visible,
+.composer-attachment-remove:focus-visible,
+.composer-status button:focus-visible,
+.composer-menu-foot-action:focus-visible,
+.composer-menu-actions [data-slot="button"]:focus-visible {
+  outline: 2px solid var(--composer-focus);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+.composer-menu-actions [data-slot="button"] {
+  min-height: var(--composer-control);
+  border-radius: var(--composer-item-radius);
+  font-size: var(--composer-font-control);
+  box-shadow: none;
+}
+
+.composer[data-read-mode="true"] .composer-card {
+  padding-block: 0;
+}
+
+.composer[data-read-mode="true"] .composer-extras {
+  display: none;
+}
+
+/* Notes retains its dialog and consent copy, with the same menu vocabulary. */
+.composer-note-picker[data-slot="dialog-content"] {
+  border: 1px solid var(--line);
+  border-radius: var(--composer-menu-radius);
+  background: var(--composer-raised);
+  color: var(--composer-ink);
+  box-shadow: var(--shadow-raised);
+}
+
+.composer-note-picker [data-slot="dialog-description"] {
+  color: var(--composer-muted);
+  font-size: var(--composer-font-control);
+  line-height: 1.5;
+}
+
+.composer-note-picker [data-slot="command"] {
+  background: transparent;
+  border: 0;
+}
+
+.composer-note-picker [data-slot="command-input-wrapper"] {
+  margin: 0 14px 6px;
+  padding-inline: 10px;
+  border: 1px solid transparent;
+  border-radius: var(--composer-item-radius);
+  background: var(--composer-surface);
+}
+
+.composer-note-picker [data-slot="command-input-wrapper"]:focus-within {
+  border-color: var(--composer-focus);
+}
+
+.composer-note-picker [data-slot="command-input"] {
+  height: var(--composer-control);
+  color: var(--composer-ink);
+  font-size: var(--composer-font-control);
+}
+
+.composer-note-picker [data-slot="command-item"] {
+  min-height: var(--composer-row);
+  align-items: center;
+  gap: 10px;
+  border-radius: var(--composer-item-radius);
+  color: var(--composer-ink);
+  font-size: var(--composer-font-control);
+}
+
+.composer-note-picker [data-slot="command-item"][data-selected="true"] {
+  background: var(--composer-hover);
+}
+
+.composer-note-picker [data-slot="command-item"] .text-muted-foreground {
+  color: var(--composer-muted);
+}
+
+.composer-note-picker [cmdk-group-heading] {
+  color: var(--composer-muted);
+  font-size: var(--composer-font-detail);
+  font-weight: var(--font-weight-body);
+  letter-spacing: 0;
+}
+
+.composer-note-picker [data-slot="dialog-close"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  top: 8px;
+  right: 8px;
+  width: var(--composer-control);
+  height: var(--composer-control);
+  border-radius: var(--composer-item-radius);
+}
+
+/* Phones retain 44px actions and 16px editable text. */
 @media (max-width: 640px) {
   .composer {
-    --composer-bar: 3.25rem;
-    --composer-control: 2.75rem;
-    --composer-tag: 1.65rem;
-    padding-bottom: env(safe-area-inset-bottom, 0px);
+    --composer-bar: 3rem;
+    --composer-tag: var(--composer-control);
   }
+  .composer,
+  .composer-popover,
+  .composer-control-menu,
+  .composer-note-picker {
+    --composer-control: 2.75rem;
+    --composer-row: 2.75rem;
+    --composer-remove: 2.75rem;
+  }
+  .composer-card {
+    padding: 0.875rem 0.625rem 0.375rem;
+  }
+  .composer-attach {
+    width: var(--composer-control);
+    padding: 0;
+  }
+  .composer-attach-label,
   .composer-menu-hint {
     display: none;
   }
-  .composer-menu-row {
-    min-height: 52px;
+  .composer-tag-workflow {
+    max-width: none;
+  }
+  .composer-menu-search,
+  .composer-note-picker [data-slot="command-input"] {
+    font-size: 1rem;
+  }
+  .composer-menu-foot-action {
+    min-height: var(--composer-control);
+  }
+  .composer-menu-footer {
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-inline: 6px;
+  }
+  .composer-menu-actions {
+    margin-left: auto;
+    flex-wrap: wrap;
+  }
+  /* Inline targets stay within the prose line; the caret also removes atoms. */
+  .composer-token-remove {
+    width: 24px;
+    height: 24px;
+    opacity: 0.65;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .composer-recorder path {
+  .composer *,
+  .composer-popover *,
+  .composer-control-menu,
+  .composer-note-picker,
+  .composer-note-picker * {
     animation: none;
-    stroke-dashoffset: 0;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .composer-run-dot {
-    animation: none;
-  }
-  .composer-card,
-  .composer-text,
-  .composer-token,
-  .composer-tag,
-  .composer-control {
     transition: none;
   }
 }
@@ -10048,150 +10218,9 @@ textarea.composer-editor::placeholder {
   }
 }
 
-/* The composer is the bottom EDGE of the page, not an object floating above it.
-   It used to carry five decorative devices — a full border, a 26–32px radius
-   (999px at rest), a two-stop gradient, and a two-layer 18px shadow — which made
-   an empty input the most decorated thing on a screen whose actual content is
-   the user's data and tables. All of it collapses to one hairline, so the cards
-   and tables in the transcript are the heaviest objects, as they should be.
-
-   Scoped through .app-composer-shell on purpose. The element also carries
-   .pk-prompt-input, which sets border + a 22.4px radius + its own panel
-   background ~4300 lines LATER at equal specificity — a bare .app-composer-card
-   loses to it, and the background is the dangerous one: it paints a visible
-   panel block in dark theme instead of reading as the page edge. */
-
-/* CALM POINTER FOCUS — the search-well rule, applied to the control that
-   needs it most. Clicking a text field is self-announcing (the caret), and
-   the old :focus-within treatment fired a 2px ink line across the page's
-   most-used control on every click — the loudest focus in the product for
-   the most obvious activation in it. Pointer focus now lights nothing.
-
-   Keyboard keeps the full indicator: the inset line doubles the hairline to
-   a visible 2px WITHOUT widening the border (which would shove the row down
-   1px), at --text-muted — m2, 5.07:1 on the composer's ground — clearing the
-   3:1 and 2px WCAG 2.4.11 asks of a focus indicator with margin.
-   :has(:focus-visible) scopes it to exactly the users who need it. Re-measure
-   if --text-muted moves: the indicator borrows the token. */
-
-/* THE RECORDER — while the instrument runs, the baseline records. The brass
-   trace lies ON the composer's top hairline, writing from the left: the most
-   seen line in the product, finally earning its place by recording something.
-   Gated in App.tsx by activeSending, so brass touches the composer only while
-   a run is genuinely live; the mid-run steer/queue/stop controls carry the
-   rest of the running state. */
-/* The recorder's coordinate system. The card itself clips (overflow: hidden),
-   so the trace hangs off the FileUpload wrapper, whose origin is exactly the
-   card hairline's origin and which clips nothing. Scoped to the composer:
-   pk-file-upload is shared and other uses must not gain positioning context. */
 .app-composer-shell .pk-file-upload {
   position: relative;
 }
-
-/* The line-height the composer text ACTUALLY renders at. The `line-height: 1.45`
-   above is dead — `.pk-prompt-input-textarea { font: inherit }` is declared later
-   at equal specificity, so the field inherits 1.5 (same trap that kills the
-   font-size clamp). Anything centering against the text line must use this
-   value, not the dead one, or it lands half a pixel off. */
-.app-composer-shell {
-  --composer-line-height: 1.5;
-}
-
-/* ============================================================================
-   The brief: tokens in the prose.
-
-   The composer is still one <textarea>. Files the user brings in are runs of
-   ordinary text (`@scan.tif`) and the layer below paints a translucent pill
-   under each run — translucent so the textarea's own glyphs show through and
-   nothing is drawn twice. Prose in the layer is transparent: it exists only to
-   put the pills in the right place. The workflow and the intelligence mode are
-   not text at all; they sit as chips at the head of the first line, and the
-   textarea indents its first line by their measured width so both layers share
-   one grid. See components/chat/BriefOverlay.tsx and features/chat/brief-tokens.ts.
-   ========================================================================== */
-.app-composer-shell {
-  --brief-token-bg: color-mix(in oklab, var(--text-main) 7%, transparent);
-  --brief-token-bg-strong: color-mix(in oklab, var(--text-main) 11%, transparent);
-  --brief-whisper: var(--text-muted);
-  --brief-whisper-faint: color-mix(in oklab, var(--text-muted) 62%, transparent);
-}
-
-.dark .app-composer-shell {
-  --brief-token-bg: color-mix(in oklab, var(--text-main) 10%, transparent);
-  --brief-token-bg-strong: color-mix(in oklab, var(--text-main) 16%, transparent);
-}
-
-/* Inline horizontal padding would shift the text that follows; the equal
-   negative margin cancels it, so the pill reaches 0.18em into the padding
-   spaces on either side while the glyphs stay exactly where the textarea
-   draws them. Vertical padding is free — it never moves an inline line box.
-   box-decoration-break clone keeps rounded ends when a token wraps. */
-
-/* Deleted from the library since it was typed: the pill empties to a dashed
-   frame and the run is struck through in the muted ink, so the eye reads
-   "this one is gone" before the whisper says so. The strike colour is stated
-   because the span's own colour is transparent. */
-
-/* Chips at the head of the line: the workflow and the mode. Real controls
-   (they open their menus), so they take pointer events even though the layer
-   around them does not. Height stays inside the line box — 1.45em of the
-   composer's 17px is 24.7px against a 25.9px line — so the first line of the
-   overlay never grows taller than the textarea's. */
-
-/* The workflow leads the sentence in the one filled treatment the composer
-   owns — the same ink as the send button, inverted in Night by the tokens. */
-
-/* The @ picker. Desktop floats it at the caret inside the card body; phones
-   lay it under the line as a sheet. One popover language with the rest of the
-   product: raised ground, hairline, 12px radius, 44px rows. */
-
-/* The whisper under a ready brief and the eyebrow above a running one. Both
-   speak in the run-meta voice (12px, muted, tabular) — marginalia about the
-   control, never the control's own voice. */
-
-/* A gone file blocks sending: the whisper turns into the notice and offers
-   the one action that repairs it. */
-
-/* Stop carries its word. A destructive verb on a pill that fits the same
-   36–44px row as the icon buttons beside it. */
-
-/* The slim pill and the read-mode collapse hide the whisper: while the line is
-   at rest there is nothing to summarise, and while it is collapsed the strip
-   has no room for marginalia. */
-
-@media (max-width: 640px) {
-  /* Phones: no keyboard to whisper about, and 44px targets. */
-}
-
-/* Idle-only mode echo (see App.tsx actions-end): anchored off the send button
-   so it never participates in toolbar flow — no layout shift when the row
-   expands and the real selector returns. Speaks in the placeholder's exact
-   voice (same clamp/weight/tracking/color as .app-composer-textarea +
-   --composer-placeholder) so the idle line reads as one quiet layer:
-   "Ask anything … Pro". Hidden below 641px; the phone composer keeps its own
-   behavior. */
-
-/* Idle-only attach button (see App.tsx card-body): the pill's left affordance,
-   anchored to the position:relative card so the collapsed toolbar's clipping
-   and fade never touch it. Unlike the decorative idle send/mode echo this one
-   IS interactive at idle — attaching is a first-class idle action — so it
-   gates with visibility (out of the a11y tree when the full toolbar owns the
-   attach affordance). Desktop-only, like the rest of the idle treatment. */
-
-/* Reduced-motion for the slim reveal: the earlier reduced-motion block (in the
-   min-width:641 group above) is out-specified by the slim rules (attribute
-   selector adds a class-weight), so kill their transitions here — placed AFTER
-   the slim rules so equal specificity resolves in this block's favor.
-   actions-start is included because its slim rule declares its own (0,3,0)
-   transition that likewise out-specifies the earlier override. */
-
-/* Composer drop affordance: pk-file-upload-drag lands on the FileUpload
-   wrapper while an OS file drag is over the composer card. Ink, not color —
-   a drop target is chrome, and the strengthened rule is the same voice as
-   :focus-within, which is exactly the promise a drop makes. The old outer
-   `0 0 0 3px` ring traced the pill; on a flat full-width surface it drew a
-   rectangle around the whole dock, so the weight moves inside the top rule —
-   3px of it, one step louder than focus's 2px. */
 
 /* Chat drop overlay ("dump files anywhere"): viewport scrim + one quiet card.
    The overlay itself is the drop target; the card ignores pointer events so
@@ -10402,122 +10431,25 @@ textarea.composer-editor::placeholder {
   }
 }
 
-.app-composer-intelligence-menu[data-slot="dropdown-menu-content"] {
-  min-width: 10.75rem;
-  padding: 0.5rem;
-  border-radius: var(--sidebar-radius-menu);
-  border-color: var(--border);
-  background: var(--popover);
-  color: var(--popover-foreground);
-  box-shadow: 0 18px 42px rgba(12, 12, 12, 0.16), 0 6px 18px rgba(12, 12, 12, 0.08);
-}
-
-.app-composer-intelligence-menu [data-slot="dropdown-menu-label"] {
-  padding: 0.35rem 0.5rem 0.55rem;
-  color: var(--muted-foreground);
-  font-size: 0.875rem;
-  font-weight: 400;
-  letter-spacing: 0;
-}
-
-.app-composer-intelligence-menu [data-slot="dropdown-menu-item"] {
-  min-height: 2.45rem;
-  justify-content: space-between;
-  gap: 1.25rem;
-  border-radius: var(--sidebar-radius-menu-item);
-  padding-inline: 0.55rem;
-  color: var(--popover-foreground);
-  font-size: 0.9375rem;
-  font-weight: 400;
-}
-
-.app-composer-intelligence-menu [data-intelligence-mode="pro"] {
-  overflow: hidden;
-  isolation: isolate;
-}
-
-/* Pro gets one quiet interaction signature: an adaptive ink glint that crosses
-   the row once on pointer hover or keyboard highlight. It never loops. */
-.app-composer-intelligence-menu [data-intelligence-mode="pro"]::before {
-  content: "";
-  position: absolute;
-  inset-block: -35%;
-  left: -46%;
-  width: 38%;
-  background: linear-gradient(
-    104deg,
-    transparent 0%,
-    color-mix(in oklab, var(--popover-foreground) 13%, transparent) 50%,
-    transparent 100%
-  );
-  opacity: 0;
-  pointer-events: none;
-  transform: translateX(-160%) skewX(-14deg);
-}
-
-.app-composer-intelligence-menu
-  [data-intelligence-mode="pro"]:is(:hover, [data-highlighted])::before {
-  animation: app-composer-pro-sheen 560ms var(--motion-ease) both;
-}
-
-@keyframes app-composer-pro-sheen {
-  0% {
-    opacity: 0;
-    transform: translateX(-160%) skewX(-14deg);
-  }
-  24% {
-    opacity: 0.72;
-  }
-  100% {
-    opacity: 0;
-    transform: translateX(430%) skewX(-14deg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .app-composer-intelligence-menu [data-intelligence-mode="pro"]::before {
-    animation: none;
-    opacity: 0;
-  }
-}
-
-.app-composer-intelligence-menu [data-slot="dropdown-menu-item"][data-active="true"] {
-  color: var(--popover-foreground);
-}
-
-.app-composer-intelligence-menu [data-slot="dropdown-menu-item"]:focus {
-  background: var(--accent);
-  color: var(--accent-foreground);
-}
-
 .app-composer-submit-tooltip {
-  border-radius: 0.625rem;
+  border-radius: var(--composer-item-radius);
   padding: 0.5rem 0.625rem;
-  box-shadow:
-    0 12px 28px rgba(12, 12, 12, 0.18),
-    0 3px 8px rgba(12, 12, 12, 0.1);
-  font-size: 0.75rem;
+  box-shadow: var(--shadow-raised);
+  font-size: var(--composer-font-detail);
   line-height: 1rem;
-  font-weight: 500;
+  font-weight: var(--font-weight-body);
   white-space: nowrap;
 }
 
-/* The same bubble for the composer's other controls (attach, intelligence), so
-   every tip on the bar reads as one surface. Deliberately a separate block
-   rather than a shared comma selector: composer-send-tooltip.test.ts asserts on
-   the declarations inside `.app-composer-submit-tooltip {` and its regex needs
-   that selector immediately followed by the brace, so grouping them would
-   silently break the pinned contract. Colour comes from the tooltip primitive
-   (bg-foreground/text-background) — never restate it here. */
+/* Control tips use the same metrics as Send. Their colors come from the
+   house tooltip primitive; their shape and type come from Soft well. */
 .app-composer-tooltip {
-  border-radius: 0.625rem;
+  border-radius: var(--composer-item-radius);
   padding: 0.5rem 0.625rem;
-  box-shadow:
-    0 12px 28px rgba(12, 12, 12, 0.18),
-    0 3px 8px rgba(12, 12, 12, 0.1);
-  font-size: 0.75rem;
+  box-shadow: var(--shadow-raised);
+  font-size: var(--composer-font-detail);
   line-height: 1rem;
-  font-weight: 500;
+  font-weight: var(--font-weight-body);
   white-space: nowrap;
 }
 
@@ -10658,123 +10590,6 @@ details {
 
    tabular-nums matters here: the elapsed seconds and token total both tick
    while running, and proportional digits reflow the line on every update. */
-
-.composer-preview-section {
-  margin-top: 6px;
-  display: grid;
-  gap: 6px;
-}
-
-.composer-preview-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 0 2px;
-  color: var(--text-muted);
-  font-size: 0.72rem;
-  font-weight: 600;
-}
-
-.composer-preview-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  max-height: 76px;
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding-bottom: 1px;
-}
-
-.composer-preview-card {
-  min-width: 0;
-  max-width: min(100%, 300px);
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  background: color-mix(in oklab, var(--bg-panel) 90%, var(--bg-main) 10%);
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 7px;
-  padding: 3px 4px 3px 3px;
-}
-
-.composer-preview-image {
-  width: 24px;
-  height: 24px;
-  flex: 0 0 24px;
-  border-radius: 999px;
-  object-fit: cover;
-  display: block;
-}
-
-.composer-preview-fallback {
-  width: 24px;
-  height: 24px;
-  flex: 0 0 24px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  border-radius: 999px;
-  padding: 0;
-  color: var(--text-muted);
-  font-size: 0.5rem;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  background: rgba(23, 23, 23, 0.03);
-}
-
-.composer-preview-meta {
-  min-width: 0;
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  padding: 0;
-}
-
-.composer-preview-name {
-  margin: 0;
-  font-size: 0.7rem;
-  font-weight: 500;
-  color: var(--text-main);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 180px;
-}
-
-.composer-preview-size {
-  margin: 0;
-  flex: 0 0 auto;
-  font-size: 0.64rem;
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
-.composer-preview-remove {
-  margin-left: auto;
-  flex: 0 0 auto;
-  color: var(--text-muted);
-}
-
-.composer-preview-remove:hover {
-  color: var(--text-main);
-}
-
-@media (max-width: 640px) {
-  .composer-preview-row {
-    max-height: 96px;
-  }
-
-  .composer-preview-card {
-    max-width: 100%;
-  }
-
-  .composer-preview-name {
-    max-width: 140px;
-  }
-}
 
 .viewer-sheet,
 .viewer-workspace {
@@ -15641,10 +15456,6 @@ details {
       );
   }
 
-  /* No phone radius override: the flat surface is the same edge at every width.
-     The phone composer keeps its own two-row rhythm (field above, toolbar
-     below) — only the surface is shared with desktop. */
-
   .hero-state {
     padding: clamp(2rem, 9vh, 3.75rem) 0.25rem 1.5rem;
   }
@@ -15706,11 +15517,6 @@ details {
 
   .resource-browser-sheet-actions {
     padding-top: 0.2rem;
-  }
-
-  .composer-preview-header {
-    flex-wrap: wrap;
-    align-items: flex-start;
   }
 
   .chat-run-steps-content {
@@ -16878,20 +16684,6 @@ details {
   .training-disclosure-chevron {
     transition: none;
   }
-}
-
-/* Single attach menu: one +, two quiet choices. The detail line carries the
-   format intelligence ("OME-Zarr uploads as one dataset") so the user never
-   has to know which hidden input the browser requires. */
-.app-composer-attach-menu-item {
-  display: flex;
-  flex-direction: column;
-  gap: 0.1rem;
-}
-
-.app-composer-attach-menu-detail {
-  font-size: 0.72rem;
-  color: var(--text-muted);
 }
 
 /* ---------------------------------------------------------------------------

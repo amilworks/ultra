@@ -7,23 +7,23 @@ import {
   useId,
   useImperativeHandle,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type ReactNode,
 } from "react";
-import { ArrowUp, Check, Slash, Square, Zap } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, Square, Zap } from "lucide-react";
+import { Popover as PopoverPrimitive } from "radix-ui";
 
 import { ResourceMentionPicker } from "@/components/chat/ResourceMentionPicker";
-import { RecorderTraceIcon } from "@/components/icons/MeridianIcons";
 import { useFileUploadContext } from "@/components/prompt-kit/file-upload";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuItemIndicator,
   DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { OneTimeNotice } from "@/components/ui/one-time-notice";
@@ -34,6 +34,7 @@ import type { ResourceRecord } from "@/types";
 
 import { ComposerAttachMenu } from "./ComposerAttachMenu";
 import { ComposerFallbackEditor } from "./ComposerFallbackEditor";
+import { ComposerMenuContent } from "./ComposerMenuContent";
 import { ComposerTooltip } from "./ComposerTooltip";
 import type {
   ComposerEditorProps,
@@ -45,24 +46,14 @@ import type {
 import {
   clampMentionAnchor,
   composerPlaceholder,
-  composerSummary,
   deriveComposerStage,
 } from "./composerModel";
 
-/* The composer: one bar.
-
-   Its geometry is two heights and nothing else. At rest it is the bar alone,
-   a sunk well: attach, the hint, the mode tag, send. While composing it rises
-   into a card whose text block sits ABOVE that same bar — the bar never
-   changes, so nothing in it ever moves relative to the text. Every control,
-   tag and line of type centres on the bar's axis; the text block has its own
-   padding and never shares a row with a control, so there is nothing to
-   misalign. Files live in the text as tokens; the workflow and the mode live
-   in the bar as mono tags; the bar's middle carries the brief's summary, a
-   notice, or the run's eyebrow.
-
-   States are explicit (see composerModel) and stamped on the form as data
-   attributes; the stylesheet only draws them. */
+/* Soft well: one recessed surface, one mounted editor, one control row.
+   Focus never raises the surface or changes its geometry. References stay in the prose;
+   the selected workflow sits beside Attach, and Intelligence sits beside Send.
+   Notices and live status have their own line so repair actions cannot be
+   squeezed out by the controls. Only reading back collapses the editor. */
 
 export const loadComposerEditorModule = () => import("./ComposerEditor");
 
@@ -116,6 +107,7 @@ export type ComposerProps = {
   welcomeStage: boolean;
   /** A slash menu or the library picker is open above the bar. */
   menuOpen: boolean;
+  onDismissMenus?: () => void;
   /** Files attached by paths that do not write tokens (pending uploads, notes). */
   hasFiles: boolean;
 
@@ -133,7 +125,7 @@ export type ComposerProps = {
   onMentionActivate: (fileId: string) => void;
   onMentionPick: (resource: ResourceRecord) => void;
 
-  /** Slash workflows and the library picker, rendered by the app inside the card. */
+  /** Slash workflows and the library picker, positioned above the writing surface. */
   menus?: ReactNode;
   /** Notes chips and pending-upload previews, rendered between the text and the bar. */
   extras?: ReactNode;
@@ -191,6 +183,14 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const editorRef = useRef<ComposerHandle | null>(null);
   const fallbackRef = useRef<ComposerHandle | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
+  /* Workflow tag actions run once its menu has closed. Removing the workflow
+     inside Radix's item-select dispatch unmounts the still-open menu, so its
+     onOpenChange(false) never fires and the control-menu flag stays set. */
+  const workflowActionAfterClose = useRef<"change" | "remove" | null>(null);
+  /* The tag can also vanish while its menu is open (a new chat, a switch to a
+     conversation without a workflow). Radix never reports that close either,
+     so the composer tracks the menu itself and releases the flag. */
+  const workflowMenuOpenRef = useRef(false);
   const propsRef = useRef(props);
   propsRef.current = props;
 
@@ -199,6 +199,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const [editorReady, setEditorReady] = useState(false);
   const [dismissedQuery, setDismissedQuery] = useState<string | null>(null);
   const [mentionAnchor, setMentionAnchor] = useState<number | null>(null);
+  const [controlMenuOpen, setControlMenuOpen] = useState(false);
   const listboxId = useId();
   const { openFilePicker } = useFileUploadContext();
 
@@ -233,7 +234,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   );
 
   const hasText = value.trim().length > 0;
-  const mentionOpen = mention !== null && dismissedQuery !== mention.query;
+  /* The shared popover shows the workflow and library menus in place of the @
+     picker, so a hidden picker must not claim the keyboard while they are open. */
+  const mentionOpen = !menuOpen && mention !== null && dismissedQuery !== mention.query;
   const stage = deriveComposerStage({
     running,
     focused,
@@ -244,7 +247,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     menuOpen: menuOpen || mentionOpen,
     welcomeStage,
   });
-  const collapsed = readMode && !running && !focused;
+  const collapsed = readMode && !running && !focused && !notice && !menuOpen && !mentionOpen && !controlMenuOpen;
   const placeholder = composerPlaceholder({
     hydrated,
     welcomeStage,
@@ -260,6 +263,13 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       setDismissedQuery(null);
     }
   }, [mention]);
+
+  useEffect(() => {
+    if (!workflow && workflowMenuOpenRef.current) {
+      workflowMenuOpenRef.current = false;
+      setControlMenuOpen(false);
+    }
+  }, [workflow]);
 
   /* Anchor the picker at the "@": measured after paint from the live editor,
      relative to the card, clamped so the popover stays inside it. */
@@ -294,7 +304,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     (event: KeyboardEvent): boolean => {
       const state = propsRef.current;
       const activeMention = state.mention;
-      const open = activeMention !== null && dismissedQuery !== activeMention.query;
+      const open =
+        !state.menuOpen && activeMention !== null && dismissedQuery !== activeMention.query;
       if (open && activeMention && !event.isComposing) {
         if (event.key === "Escape") {
           event.preventDefault();
@@ -414,19 +425,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     onReady: handleEditorReady,
   };
 
-  const summary = useMemo(
-    () =>
-      composerSummary({
-        fileCount: tokens.length,
-        workflowLabel: workflow?.label ?? null,
-        modeLabel: mode === "pro" ? "Pro" : null,
-      }),
-    [tokens.length, workflow?.label, mode]
-  );
-
-  /* The bar's middle. Priority: a notice that blocks the send, the run's
-     eyebrow, the read-mode instruction, the resting hint (the field's own
-     voice), then the brief's summary once there is something to summarise. */
+  /* Only useful state earns another line. Workflow, mode and files are already
+     visible; the composer does not repeat them in a passive summary. */
   let status: ReactNode = null;
   let statusClass = "composer-status";
   if (hydrated && notice) {
@@ -437,7 +437,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         {notice.action ? (
           <>
             {" "}
-            <button type="button" onClick={notice.action.onClick}>
+            <button type="button" className="composer-text-action" onClick={notice.action.onClick}>
               {notice.action.label}
             </button>
           </>
@@ -448,22 +448,14 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     statusClass += " composer-eyebrow";
     status = (
       <>
-        <span className="composer-run-dot" aria-hidden="true" />
         <span className="composer-status-text">{runningLabel}</span>
       </>
     );
-  } else if (collapsed) {
-    status = placeholder;
-  } else if (stage === "rest") {
-    statusClass += " composer-status-hint";
-    status = placeholder;
-  } else if (hasText || tokens.length > 0 || workflow !== null) {
-    status = summary;
   }
 
   const modeLabel = mode === "pro" ? "Pro" : "High";
   const modeTag = (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={setControlMenuOpen}>
       <DropdownMenuTrigger asChild>
         <button
           type="button"
@@ -474,11 +466,11 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           onMouseDown={(event) => event.preventDefault()}
         >
           <span>{modeLabel}</span>
+          <ChevronDown className="composer-tag-chevron" aria-hidden="true" />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent
-        align="start"
-        sideOffset={8}
+      <ComposerMenuContent
+        align="end"
         className="app-composer-intelligence-menu"
         onCloseAutoFocus={(event) => {
           event.preventDefault();
@@ -486,24 +478,36 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         }}
       >
         <DropdownMenuLabel>Intelligence</DropdownMenuLabel>
-        <DropdownMenuGroup>
-          <DropdownMenuItem
+        <DropdownMenuRadioGroup
+          aria-label="Intelligence"
+          value={mode}
+          onValueChange={(nextMode) => {
+            if (nextMode === "high" || nextMode === "pro") {
+              props.onChangeMode(nextMode);
+            }
+          }}
+        >
+          <DropdownMenuRadioItem
+            value="high"
             data-active={mode === "high" ? "true" : undefined}
-            onClick={() => props.onChangeMode("high")}
           >
             <span>High</span>
-            {mode === "high" ? <Check data-icon="inline-end" aria-hidden="true" /> : null}
-          </DropdownMenuItem>
-          <DropdownMenuItem
+            <DropdownMenuItemIndicator asChild>
+              <Check data-icon="inline-end" aria-hidden="true" />
+            </DropdownMenuItemIndicator>
+          </DropdownMenuRadioItem>
+          <DropdownMenuRadioItem
+            value="pro"
             data-intelligence-mode="pro"
             data-active={mode === "pro" ? "true" : undefined}
-            onClick={() => props.onChangeMode("pro")}
           >
             <span>Pro</span>
-            {mode === "pro" ? <Check data-icon="inline-end" aria-hidden="true" /> : null}
-          </DropdownMenuItem>
-        </DropdownMenuGroup>
-      </DropdownMenuContent>
+            <DropdownMenuItemIndicator asChild>
+              <Check data-icon="inline-end" aria-hidden="true" />
+            </DropdownMenuItemIndicator>
+          </DropdownMenuRadioItem>
+        </DropdownMenuRadioGroup>
+      </ComposerMenuContent>
     </DropdownMenu>
   );
 
@@ -528,176 +532,229 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     ) : null;
 
   return (
-    <TooltipProvider>
-      <form
-        className="composer"
-        data-stage={stage}
-        data-layout={phone ? "phone" : "desktop"}
-        data-read-mode={collapsed ? "true" : undefined}
-        data-menu-open={menuOpen || mentionOpen ? "true" : undefined}
-        data-editor={editorReady ? "prosemirror" : "fallback"}
-        data-welcome-stage={welcomeStage ? "true" : undefined}
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!hydrated || running || submitDisabled) {
-            return;
-          }
-          props.onSubmit();
-        }}
-      >
-        <div ref={cardRef} className="composer-card" onMouseDown={handleCardMouseDown}>
-          {running ? <RecorderTraceIcon className="composer-recorder" /> : null}
-          <div className="composer-text">
-            {value.length === 0 ? (
-              <span className="composer-placeholder" aria-hidden="true">
-                {placeholder}
-              </span>
-            ) : null}
-            <Suspense fallback={<ComposerFallbackEditor ref={fallbackRef} {...editorProps} />}>
-              <LazyComposerEditor ref={editorRef} {...editorProps} />
-            </Suspense>
-          </div>
-          {extras}
-          {/* The / workflows and the library picker open INSIDE the card, between
-              the text and the bar — one surface, nothing over the transcript. */}
-          {menus ? <div className="composer-menus">{menus}</div> : null}
-          {phone ? picker : null}
-          <div className="composer-bar">
-            <ComposerAttachMenu
-              disabled={!hydrated}
-              onOpenResources={props.onOpenResources}
-              onStartWorkflow={props.onStartWorkflow}
-              onOpenNotes={props.onOpenNotes}
-              onCloseAutoFocus={(event) => {
-                event.preventDefault();
-                current()?.focus();
-              }}
-            />
-            {workflow ? (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button
-                    type="button"
-                    className="composer-tag composer-tag-workflow"
-                    aria-label={`Workflow: ${workflow.label}`}
-                    data-testid="composer-workflow-tag"
-                    onMouseDown={(event) => event.preventDefault()}
-                  >
-                    <Slash aria-hidden="true" />
-                    <span>{workflow.label}</span>
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent
-                  align="start"
-                  sideOffset={8}
+    <PopoverPrimitive.Root
+      open={menuOpen || mentionOpen}
+      onOpenChange={(open) => {
+        if (!open) {
+          if (mentionOpen && mention) setDismissedQuery(mention.query);
+          if (menuOpen) props.onDismissMenus?.();
+        }
+      }}
+    >
+      <TooltipProvider>
+        <form
+          className="composer"
+          data-stage={stage}
+          data-layout={phone ? "phone" : "desktop"}
+          data-read-mode={collapsed ? "true" : undefined}
+          data-menu-open={menuOpen || mentionOpen || controlMenuOpen ? "true" : undefined}
+          data-editor={editorReady ? "prosemirror" : "fallback"}
+          data-welcome-stage={welcomeStage ? "true" : undefined}
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!hydrated || running || submitDisabled) {
+              return;
+            }
+            props.onSubmit();
+          }}
+        >
+          <PopoverPrimitive.Anchor asChild>
+            <div ref={cardRef} className="composer-card" onMouseDown={handleCardMouseDown}>
+              {!collapsed && status ? (
+                <div className={statusClass} title={running ? runningTitle : undefined}>
+                  {status}
+                </div>
+              ) : null}
+              <div className="composer-text">
+                {value.length === 0 ? (
+                  <span className="composer-placeholder" aria-hidden="true">
+                    {placeholder}
+                  </span>
+                ) : null}
+                <Suspense fallback={<ComposerFallbackEditor ref={fallbackRef} {...editorProps} />}>
+                  <LazyComposerEditor ref={editorRef} {...editorProps} />
+                </Suspense>
+              </div>
+              <div className="composer-extras">{extras}</div>
+              <div className="composer-bar">
+                <ComposerAttachMenu
+                  disabled={!hydrated}
+                  onOpenChange={setControlMenuOpen}
+                  onOpenResources={props.onOpenResources}
+                  onStartWorkflow={props.onStartWorkflow}
+                  onOpenNotes={props.onOpenNotes}
                   onCloseAutoFocus={(event) => {
                     event.preventDefault();
                     current()?.focus();
                   }}
-                >
-                  <DropdownMenuItem onSelect={props.onChangeWorkflow}>Change workflow…</DropdownMenuItem>
-                  <DropdownMenuItem onSelect={props.onRemoveWorkflow}>Remove workflow</DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            ) : null}
-            {props.proIntro ? (
-              <OneTimeNotice
-                noticeId={props.proIntro.noticeId}
-                audienceId={props.proIntro.audienceId}
-                enabled={props.proIntro.enabled}
-                title={props.proIntro.title}
-                description={props.proIntro.description}
-                side="top"
-                align="start"
-                sideOffset={10}
-              >
-                {modeTag}
-              </OneTimeNotice>
-            ) : (
-              modeTag
-            )}
-            <div className={statusClass} title={running ? runningTitle : undefined}>
-              {status}
-            </div>
-            <div className="composer-end">
-              {running ? (
-                <>
-                  {/* Steer, then Queue, then Stop; Stop never moves. Steer reaches
-                      the RUNNING agent at its next step; Queue waits the run out. */}
-                  {canSteer ? (
+                />
+                {workflow ? (
+                  <DropdownMenu
+                    onOpenChange={(open) => {
+                      workflowMenuOpenRef.current = open;
+                      setControlMenuOpen(open);
+                    }}
+                  >
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        className="composer-tag composer-tag-workflow"
+                        aria-label={`Workflow: ${workflow.label}`}
+                        data-testid="composer-workflow-tag"
+                        onMouseDown={(event) => event.preventDefault()}
+                      >
+                        <span>{workflow.label}</span>
+                        <ChevronDown className="composer-tag-chevron" aria-hidden="true" />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <ComposerMenuContent
+                      align="start"
+                      onCloseAutoFocus={(event) => {
+                        event.preventDefault();
+                        const action = workflowActionAfterClose.current;
+                        workflowActionAfterClose.current = null;
+                        if (action === "change") {
+                          window.requestAnimationFrame(() => props.onChangeWorkflow());
+                          return;
+                        }
+                        if (action === "remove") {
+                          props.onRemoveWorkflow();
+                        }
+                        current()?.focus();
+                      }}
+                    >
+                      <DropdownMenuItem onSelect={() => { workflowActionAfterClose.current = "change"; }}>
+                        Change workflow…
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => { workflowActionAfterClose.current = "remove"; }}>
+                        Remove workflow
+                      </DropdownMenuItem>
+                    </ComposerMenuContent>
+                  </DropdownMenu>
+                ) : null}
+                {collapsed ? <div className="composer-status">{placeholder}</div> : null}
+                <div className="composer-end">
+                  {props.proIntro ? (
+                    <OneTimeNotice
+                      noticeId={props.proIntro.noticeId}
+                      audienceId={props.proIntro.audienceId}
+                      enabled={props.proIntro.enabled}
+                      title={props.proIntro.title}
+                      description={props.proIntro.description}
+                      side="top"
+                      align="end"
+                      sideOffset={10}
+                    >
+                      {modeTag}
+                    </OneTimeNotice>
+                  ) : (
+                    modeTag
+                  )}
+                  {running ? (
                     <>
-                      <ComposerTooltip label="Steer this run now — ⌘↵">
-                        <Button
-                          size="icon"
-                          type="button"
-                          variant="ghost"
-                          onClick={props.onSteer}
-                          aria-label="Steer this run"
-                          className="composer-control composer-steer"
-                        >
-                          <Zap size={18} />
-                        </Button>
-                      </ComposerTooltip>
-                      <ComposerTooltip label="Queue for after this run">
-                        <Button
-                          size="icon"
-                          type="button"
-                          variant="ghost"
-                          onClick={props.onQueue}
-                          aria-label="Queue follow-up"
-                          className="composer-control composer-queue"
-                        >
-                          <ArrowUp size={18} />
-                        </Button>
-                      </ComposerTooltip>
+                      {/* Steer, then Queue, then Stop; Stop never moves. Steer reaches
+                          the RUNNING agent at its next step; Queue waits the run out. */}
+                      {canSteer ? (
+                        <>
+                          <ComposerTooltip label="Steer this run now — ⌘↵">
+                            <Button
+                              size="icon"
+                              type="button"
+                              variant="ghost"
+                              onClick={props.onSteer}
+                              aria-label="Steer this run"
+                              className="composer-control composer-steer"
+                            >
+                              <Zap size={18} />
+                            </Button>
+                          </ComposerTooltip>
+                          <ComposerTooltip label="Queue for after this run">
+                            <Button
+                              size="icon"
+                              type="button"
+                              variant="ghost"
+                              onClick={props.onQueue}
+                              aria-label="Queue follow-up"
+                              className="composer-control composer-queue"
+                            >
+                              <ArrowUp size={18} />
+                            </Button>
+                          </ComposerTooltip>
+                        </>
+                      ) : null}
+                      <Button
+                        size="icon"
+                        type="button"
+                        variant="ghost"
+                        onClick={props.onStop}
+                        aria-label="Stop response"
+                        title="Stop response"
+                        className="composer-control composer-stop"
+                      >
+                        <Square className="size-3.5 fill-current" />
+                        <span>Stop</span>
+                      </Button>
                     </>
-                  ) : null}
-                  <Button
-                    size="icon"
-                    type="button"
-                    variant="destructive"
-                    onClick={props.onStop}
-                    aria-label="Stop response"
-                    title="Stop response"
-                    className="composer-control composer-stop"
-                  >
-                    <Square className="size-3.5 fill-current" />
-                    <span>Stop</span>
-                  </Button>
-                </>
-              ) : (
-                <ComposerTooltip
-                  disabled={submitDisabled}
-                  className="app-composer-submit-tooltip"
-                  label={
-                    <span className="app-composer-submit-tooltip-row">
-                      <span>Send prompt</span>
-                      <span className="app-composer-submit-tooltip-key" aria-hidden="true">
-                        ↵
-                      </span>
-                      <span className="sr-only">
-                        Press Enter to send. Shift+Enter starts a new line.
-                      </span>
-                    </span>
-                  }
-                >
-                  <Button
-                    size="icon"
-                    type="submit"
-                    disabled={submitDisabled}
-                    aria-label="Send prompt"
-                    className="composer-control composer-send"
-                  >
-                    <ArrowUp size={18} />
-                  </Button>
-                </ComposerTooltip>
-              )}
+                  ) : (
+                    <ComposerTooltip
+                      disabled={submitDisabled}
+                      className="app-composer-submit-tooltip"
+                      label={
+                        <span className="app-composer-submit-tooltip-row">
+                          <span>Send prompt</span>
+                          <span className="app-composer-submit-tooltip-key" aria-hidden="true">
+                            ↵
+                          </span>
+                          <span className="sr-only">
+                            Press Enter to send. Shift+Enter starts a new line.
+                          </span>
+                        </span>
+                      }
+                    >
+                      <Button
+                        size="icon"
+                        type="submit"
+                        disabled={submitDisabled}
+                        aria-label="Send prompt"
+                        className="composer-control composer-send"
+                      >
+                        <ArrowUp size={18} />
+                      </Button>
+                    </ComposerTooltip>
+                  )}
+                </div>
+              </div>
             </div>
-          </div>
-          {phone ? null : picker}
-        </div>
-      </form>
-    </TooltipProvider>
+          </PopoverPrimitive.Anchor>
+        </form>
+        <PopoverPrimitive.Portal>
+          <PopoverPrimitive.Content
+            className="composer-popover composer-menus"
+            data-kind={menuOpen ? "workflow" : "mention"}
+            role="presentation"
+            side="top"
+            align="start"
+            alignOffset={menuOpen ? 0 : mentionAnchor ?? 0}
+            sideOffset={8}
+            collisionPadding={12}
+            sticky="always"
+            onOpenAutoFocus={(event) => event.preventDefault()}
+            onCloseAutoFocus={(event) => event.preventDefault()}
+            onEscapeKeyDown={(event) => {
+              if (event.isComposing) event.preventDefault();
+            }}
+            onInteractOutside={(event) => {
+              // Editing the slash/@ query must not dismiss its own suggestions.
+              if (cardRef.current?.contains(event.target as Node) && !isControlTarget(event.target)) {
+                event.preventDefault();
+              }
+            }}
+          >
+            {menuOpen ? menus : picker}
+          </PopoverPrimitive.Content>
+        </PopoverPrimitive.Portal>
+      </TooltipProvider>
+    </PopoverPrimitive.Root>
   );
 });
 

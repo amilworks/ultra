@@ -6,7 +6,6 @@ import {
   briefDeleteTarget,
   briefFileTokensInText,
   briefMentionQueryAtCaret,
-  briefSummary,
   insertBriefToken,
   normalizeBriefLabel,
   parseBriefSegments,
@@ -221,15 +220,5 @@ describe("registerBriefToken", () => {
     const named = { label: "scan.tif", fileId: "f-scan" };
     const { registry: next } = pick("@scan.tif and @sc", [named], "scan.tif", "f-scan");
     expect(next).toEqual([named]);
-  });
-});
-
-describe("briefSummary", () => {
-  it("names the count, the workflow, and the mode, and nothing when empty", () => {
-    expect(briefSummary({ fileCount: 2, workflowLabel: "Image analysis", modeLabel: "Pro" })).toBe(
-      "2 files · Image analysis · Pro"
-    );
-    expect(briefSummary({ fileCount: 1 })).toBe("1 file");
-    expect(briefSummary({ fileCount: 0, workflowLabel: " ", modeLabel: null })).toBe("");
   });
 });

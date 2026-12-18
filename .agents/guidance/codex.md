@@ -30,10 +30,14 @@ requested delegated work inherit the invoking run's selection.
 ## Validation and maintenance
 
 Run `make codex-verify` after changing this setup. It checks that required guidance
-exists, skill metadata is present, local Markdown references resolve, and ignore
-rules keep portable guidance discoverable while excluding private access. It is
+exists, skill metadata is present, local Markdown links resolve and are neither
+ignored nor outside the repository, `#heading` fragments name a heading in the same
+or the linked Markdown file, and ignore rules keep portable guidance discoverable
+while excluding private access. It then runs the validator's behavior tests. It is
 portable and does not require private config, deployment access, or a model call.
-The matching CI job also exercises the validator's behavior tests.
+PR CI runs the same target on a clean checkout. A link to an untracked file passes
+locally but fails there, so commit new link targets before a local pass means
+anything.
 
 This validator checks structure, not the truth of every instruction. When
 changing a rule, check its source in current code or tooling and try it against a

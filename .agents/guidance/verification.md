@@ -11,7 +11,7 @@ The Makefile, package scripts, and CI remain the executable authority.
 
 | Changed surface | Focused check | Broader proof when the behavior warrants it |
 | --- | --- | --- |
-| Codex instructions or project skills | `make codex-verify` | Validator tests; inspect skill routing and references |
+| Codex instructions or project skills | `make codex-verify` (includes the validator's tests) | Inspect skill routing and references |
 | Root Python/tests | `uv run --extra dev python -m pytest <paths>`, or in the runtime environment as PR CI does: `uv run --project backend/deepagents_runtime --locked --extra dev python -m pytest <paths>` | `make test`; `make quality` for affected Python quality |
 | Python runtime | In `backend/deepagents_runtime`: `uv run --frozen --python 3.11 --extra dev python -m pytest <paths>` | `make deepagents-test` |
 | Worker transport, leases, recovery | `make deepagents-worker-test` and relevant Go packages | Real PostgreSQL/NATS tests plus `make autonomy-gate` |

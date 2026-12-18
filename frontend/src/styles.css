@@ -3493,6 +3493,20 @@ textarea.composer-editor::placeholder {
   padding: 0.9rem 1.5rem 1.9rem;
 }
 
+.welcome-resume-mobile {
+  display: flex;
+  flex-shrink: 0;
+  justify-content: center;
+  padding: 0 0.75rem 0.75rem;
+}
+
+/* Hidden while the draft has text, but its box stays: unmounting it would
+   drop the docked composer above it by the chip's height. App.tsx also makes
+   the hidden chip inert. */
+.welcome-resume-mobile[data-hidden="true"] {
+  visibility: hidden;
+}
+
 /* Quiet ghost pills: hairline border, label at full ink, icon one voice
    quieter — suggestions, not commands. Hover is a background whisper, the
    same affordance model as the sidebar rows. */
@@ -3510,6 +3524,11 @@ textarea.composer-editor::placeholder {
   color: var(--text-main);
   cursor: pointer;
   transition: background-color 160ms var(--motion-ease), border-color 160ms var(--motion-ease);
+}
+
+.welcome-resume-mobile .welcome-starter-chip {
+  min-height: 2.75rem;
+  max-width: 100%;
 }
 
 .welcome-starter-chip svg {

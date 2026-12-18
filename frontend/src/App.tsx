@@ -16285,6 +16285,26 @@ export function App() {
               </FileUpload>
             </div>
           </div>
+          {/* Below the docked composer, as the desktop stage's starter row is.
+              Typing hides the chip without unmounting it: its box stays, so
+              the first keystroke never drops the composer. */}
+          {newChatLandingActive && isPhoneView && welcomePrimaryAction?.kind === "resume" ? (
+            <div
+              className="welcome-resume-mobile"
+              data-hidden={activePrompt.trim() ? "true" : undefined}
+              inert={activePrompt.trim().length > 0}
+            >
+              <button
+                type="button"
+                className="welcome-starter-chip"
+                data-kind="resume"
+                onClick={() => openConversationById(welcomePrimaryAction.conversationId)}
+              >
+                <History aria-hidden="true" />
+                <span className="welcome-starter-label">{welcomePrimaryAction.label}</span>
+              </button>
+            </div>
+          ) : null}
           {welcomeStageActive ? (
             <div className="welcome-starters">
               {welcomePrimaryAction ? (

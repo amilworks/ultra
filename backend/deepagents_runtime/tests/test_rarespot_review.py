@@ -1,23 +1,37 @@
 """RareSpot review contracts between the Go control plane and the worker.
 
-Frames here are synthetic, labeled in the trainer's gt2 layout. Nothing needs
-the test-prairie fixtures, so these run everywhere.
+Snapshots here are shaped exactly like Go's prepareTrainingReviewSnapshot
+(review-manifest.json, <frame>.JPG and, for labeled frames, <frame>.JPG.xml in
+the trainer's gt2 layout). Nothing needs the test-prairie fixtures, so these
+run everywhere.
 """
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
 import random
+import re
 from pathlib import Path
 
+import pytest
 from PIL import Image, ImageDraw
+from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.training.adapters import MaterializeContext, TrainContext
+from ultra_deepagents.training.envelope import TrainingJobEnvelope
 from ultra_deepagents.training.rarespot_adapter import (
     RareSpotAdapter,
     _flight,
+    _review_manifest,
     _source_groups,
     _validation_units,
 )
+from ultra_deepagents.training.worker import TrainingJobProcessor, TrainingWorkerSettings
+
+
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def _go_xml(name: str, boxes: list[tuple[str, float, float, float, float]]) -> str:
@@ -50,7 +64,190 @@ def _noise(seed: int) -> Image.Image:
     return image
 
 
+def _snapshot(root: Path, frames: list[dict], *, score: bool) -> str:
+    rows = []
+    for index, f in enumerate(frames):
+        img = root / f"{f['frame_id']}.JPG"
+        image = _noise(f.get("seed", index))
+        ImageDraw.Draw(image).rectangle((100, 100, 140, 140), fill="black")
+        image.save(img, format="JPEG")
+        row = {
+            "frame_id": f["frame_id"],
+            "source_sha256": _sha(img),
+            "revision": f.get("revision", 3),
+        }
+        if not score:
+            xml = root / f"{f['frame_id']}.JPG.xml"
+            xml.write_text(_go_xml(f["name"], f["boxes"]))
+            row["label_sha256"] = _sha(xml)
+        rows.append(row)
+    manifest = json.dumps({"frames": rows, "owner": "user-1"}, separators=(",", ":")).encode()
+    (root / "review-manifest.json").write_bytes(manifest)
+    return hashlib.sha256(manifest).hexdigest()
+
+
+def _frame(frame_id: str, name: str, *boxes: tuple[str, float, float, float, float]) -> dict:
+    return {"frame_id": frame_id, "name": name, "boxes": list(boxes)}
+
+
 DOG = ("prairie_dog", 100, 100, 20, 20)
+
+
+def _processor(tmp_path: Path, client: object) -> TrainingJobProcessor:
+    settings = TrainingWorkerSettings(
+        runtime=RuntimeSettings(openai_base_url="http://x/v1", openai_model="m"),
+        workdir_root=str(tmp_path / "work"),
+    )
+    return TrainingJobProcessor(settings, client)
+
+
+# ---------------------------------------------------------------- suggestions
+
+
+def _score_ctx(tmp_path: Path, monkeypatch, boxes: list[dict]) -> tuple[MaterializeContext, Path]:
+    snap = tmp_path / "training-review-x"
+    snap.mkdir()
+    digest = _snapshot(
+        snap, [{"frame_id": "frame_a1"}, {"frame_id": "frame_b2", "revision": 7}], score=True
+    )
+    weights = tmp_path / "w.pt"
+    weights.write_bytes(b"weights")
+
+    def fake_predict(*, image_paths, output_dir, config, progress_callback=None):
+        assert config.weights_path == weights and config.conf == 0.25 and config.iou == 0.45
+        return [{"input_path": str(p), "boxes": boxes} for p in image_paths], None
+
+    import ultra_deepagents.rarespot.inference as inference
+
+    monkeypatch.setattr(inference, "predict_sources", fake_predict)
+    work = tmp_path / "work"
+    work.mkdir()
+    params = {
+        "purpose": "review_score",
+        "frame_source": "local_directory",
+        "frame_source_dir": str(snap),
+        "review_pool_digest": digest,
+        "weights_uri": str(weights),
+    }
+    return MaterializeContext(purpose="sync", params=params, workdir=work), work
+
+
+def test_score_reviews_output_matches_go_receipt(tmp_path, monkeypatch):
+    boxes = [
+        {
+            "class_id": 0,
+            "class_name": "prairie_dog",
+            "confidence": 0.61,
+            "xyxy": [10.0, 12.5, 30.25, 40.0],
+            "stability": 0.75,
+        },
+        # 1.5 px wide: below the reviewable minimum, dropped.
+        {"class_id": 1, "class_name": "burrow", "confidence": 0.3, "xyxy": [5.0, 5.0, 6.5, 30.0]},
+    ]
+    ctx, work = _score_ctx(tmp_path, monkeypatch, boxes)
+    result = RareSpotAdapter().score_reviews(ctx)
+    assert re.fullmatch(r"[0-9a-f]{64}", result["weights_sha256"])
+    # The settings that shaped these suggestions travel with them.
+    assert result["configuration"]["conf"] == 0.25 and result["configuration"]["iou"] == 0.45
+    assert {"tile_size", "tile_overlap", "stability", "stability_match_iou"} <= set(
+        result["configuration"]
+    )
+    assert {r["frame_id"] for r in result["suggestions"]} == {"frame_a1", "frame_b2"}
+    for row in result["suggestions"]:
+        assert re.fullmatch(r"[0-9a-f]{16}", row["phash"])
+        assert isinstance(row["revision"], int)
+        assert len(row["proposals"]) == 1
+        prop = row["proposals"][0]
+        assert prop["class_name"] == "prairie_dog"
+        assert prop["box"] == {"x": 10.0, "y": 12.5, "width": 20.25, "height": 27.5}
+        assert re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", prop["id"])
+    # The scratch tiles are removed; only the empty job workdir remains.
+    assert list(work.iterdir()) == []
+    json.dumps(result)  # What Go decodes.
+
+
+def test_score_reviews_names_an_unsupported_class(tmp_path, monkeypatch):
+    boxes = [{"class_id": 2, "class_name": "badger", "confidence": 0.9, "xyxy": [0, 0, 20, 20]}]
+    ctx, _ = _score_ctx(tmp_path, monkeypatch, boxes)
+    with pytest.raises(ValueError, match="Unsupported RareSpot class 'badger'"):
+        RareSpotAdapter().score_reviews(ctx)
+
+
+def test_score_reviews_names_a_missing_checkpoint_without_a_host_path(tmp_path, monkeypatch):
+    ctx, _ = _score_ctx(tmp_path, monkeypatch, [])
+    (tmp_path / "w.pt").unlink()
+    with pytest.raises(ValueError) as caught:
+        RareSpotAdapter().score_reviews(ctx)
+    assert str(caught.value) == (
+        "RareSpot weights not found. Place the checkpoint at data/models/yolo/RareSpotWeights.pt."
+    )
+
+
+# -------------------------------------------------------------- snapshot checks
+
+
+def test_review_manifest_rejects_tampered_or_missing_snapshot(tmp_path):
+    snap = tmp_path / "snap"
+    snap.mkdir()
+    digest = _snapshot(snap, [_frame("f1", "A__0001.JPG")], score=False)
+    params = {"frame_source_dir": str(snap), "review_pool_digest": digest}
+    assert set(_review_manifest(params)) == {"f1"}
+    (snap / "f1.JPG.xml").write_text("<image/>")
+    with pytest.raises(ValueError, match="labels changed"):
+        _review_manifest(params)
+    # A removed or unreadable snapshot is a reviewer-facing message, not an OSError.
+    for bad in ({**params, "frame_source_dir": str(tmp_path / "gone")}, {}):
+        with pytest.raises(ValueError, match="no longer available"):
+            _review_manifest(bad)
+    (snap / "review-manifest.json").write_bytes(b"not json")
+    garbled = {**params, "review_pool_digest": hashlib.sha256(b"not json").hexdigest()}
+    with pytest.raises(ValueError, match="no longer available"):
+        _review_manifest(garbled)
+
+
+def test_review_sync_receipt_counts_groups_and_discards_tiles(tmp_path):
+    snap = tmp_path / "snap"
+    snap.mkdir()
+    digest = _snapshot(
+        snap,
+        [
+            _frame("f1", "SiteA_Run1__0001.JPG", DOG),
+            _frame("f2", "SiteA_Run1__0002.JPG", ("burrow", 200, 200, 30, 30)),
+            _frame("f3", "SiteB_Run9__0001.JPG", ("burrow", 50, 60, 10, 12)),
+        ],
+        score=False,
+    )
+
+    class Client:
+        def upsert_model_status(self, *a, **k):
+            raise AssertionError("review sync must not write global status")
+
+    processor = _processor(tmp_path, Client())
+    job = TrainingJobEnvelope.from_dict(
+        {
+            "job_id": "j1",
+            "model_key": "yolov5_rarespot",
+            "job_type": "training.sync",
+            "owner_user_id": "user-1",
+            "params": {
+                "purpose": "sync",
+                "frame_source": "local_directory",
+                "frame_source_dir": str(snap),
+                "review_pool_digest": digest,
+                "review_active_version": "v0",
+            },
+        }
+    )
+    summary = asyncio.run(processor._sync(job, RareSpotAdapter()))
+    assert "terminal_status" not in summary
+    assert summary["review_pool_digest"] == digest
+    assert summary["item_count"] == 3
+    assert summary["per_class"] == {"prairie_dog": 1, "burrow": 2}
+    assert summary["total_objects"] == 3
+    # SiteA frames share a flight; SiteB is separate (no GPS in synthetic JPEGs).
+    assert summary["independent_groups"] == 2
+    # Only counts leave a review check: its tiles are gone.
+    assert not (tmp_path / "work" / "goldgate-sync-j1").exists()
 
 
 # ------------------------------------------------------------- training split
@@ -117,6 +314,25 @@ def test_single_flight_bisque_pool_validates_whole_frames(tmp_path):
     manifest = json.loads((work / "dataset" / "manifest.json").read_text())
     assert manifest["split_unit"] == "frame"
     assert manifest["warnings"][0].startswith("single_source_group")
+
+
+def test_review_pool_needs_two_independent_flights(tmp_path):
+    snap = tmp_path / "snap"
+    snap.mkdir()
+    digest = _snapshot(
+        snap,
+        [_frame("f1", "Run1__0001.JPG", DOG), _frame("f2", "Run1__0002.JPG", DOG)],
+        score=False,
+    )
+    work = tmp_path / "job"
+    work.mkdir()
+    params = {
+        "frame_source": "local_directory",
+        "frame_source_dir": str(snap),
+        "review_pool_digest": digest,
+    }
+    with pytest.raises(RuntimeError, match="two independent flights"):
+        RareSpotAdapter()._assemble_finetune_dataset(TrainContext(params=params, workdir=work))
 
 
 def test_redelivery_reuses_the_first_complete_dataset(tmp_path):

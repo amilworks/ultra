@@ -68,6 +68,9 @@ class ModelAdapter(abc.ABC):
     # EXECUTION (plan 4.4) — a manifest string cannot silently outrun the code.
     implemented_leakage_checks: tuple[str, ...] = ()
 
+    def score_reviews(self, ctx: MaterializeContext) -> dict[str, Any]:
+        raise NotImplementedError("This model cannot suggest review boxes.")
+
     @abc.abstractmethod
     def materialize_dataset(self, ctx: MaterializeContext) -> dict[str, Any]:
         """Source pull + label materialization into standard items

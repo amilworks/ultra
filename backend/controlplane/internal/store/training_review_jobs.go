@@ -129,7 +129,13 @@ func reviewResults(j domain.TrainingJobRecord, input *domain.UpdateTrainingJobSt
 		}
 		updates = append(updates, f)
 	}
-	input.OutputSummary = domain.JSONMap{"weights_sha256": result.Weights, "scored": len(updates), "skipped": len(result.Rows) - len(updates)}
+	summary := domain.JSONMap{"weights_sha256": result.Weights, "scored": len(updates), "skipped": len(result.Rows) - len(updates)}
+	// The same weights suggest differently under other tiling or stability
+	// settings, so the compact receipt keeps the worker's inference settings.
+	if config, ok := input.OutputSummary["configuration"].(map[string]any); ok && len(config) <= 16 {
+		summary["configuration"] = config
+	}
+	input.OutputSummary = summary
 	return updates, nil
 }
 

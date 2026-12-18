@@ -316,14 +316,20 @@ func reviewScoreContract(t *testing.T, s reviewContractStore) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	receipt := domain.UpdateTrainingJobStatusInput{JobID: job.JobID, Status: "succeeded", OutputSummary: domain.JSONMap{"weights_sha256": strings.Repeat("e", 64), "suggestions": results}}
+	receipt := domain.UpdateTrainingJobStatusInput{JobID: job.JobID, Status: "succeeded", OutputSummary: domain.JSONMap{"weights_sha256": strings.Repeat("e", 64), "configuration": map[string]any{"tile_overlap": 0.25, "stability": true}, "suggestions": results}}
 	if _, err = s.UpdateTrainingJobStatus(ctx, receipt); !errors.Is(err, ErrConflict) {
 		t.Fatal("unleased receipt accepted", err)
 	}
 	receipt.LeaseToken = lease.LeaseToken
 	for i := 0; i < 2; i++ {
-		if _, err = s.UpdateTrainingJobStatus(ctx, receipt); err != nil {
+		stored, err := s.UpdateTrainingJobStatus(ctx, receipt)
+		if err != nil {
 			t.Fatal(err)
+		}
+		// The compact receipt keeps the inference settings, never the proposals.
+		config, _ := stored.OutputSummary["configuration"].(map[string]any)
+		if config["tile_overlap"] != 0.25 || stored.OutputSummary["suggestions"] != nil {
+			t.Fatalf("score receipt summary %+v", stored.OutputSummary)
 		}
 	}
 	for i, f := range frames {

@@ -38,6 +38,7 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Protocol
 from urllib import error as urllib_error
@@ -548,6 +549,40 @@ def _compute_service_client() -> Any | None:
     return ComputeServiceClient(config) if config is not None else None
 
 
+def _review_manifest(params: dict[str, Any]) -> dict[str, Any]:
+    """Verify a control-plane review snapshot and return its rows by frame id.
+
+    Every failure is a ValueError with a message the reviewer can act on. A
+    missing or unreadable snapshot (for example after it was cleaned up) never
+    surfaces as a raw OSError, KeyError or JSON error.
+    """
+    try:
+        directory = Path(params["frame_source_dir"])
+        # Parse the same bytes whose digest was checked.
+        raw = (directory / "review-manifest.json").read_bytes()
+        if hashlib.sha256(raw).hexdigest() != params["review_pool_digest"]:
+            raise ValueError("Review snapshot changed. Check the reviews again.")
+        frames = json.loads(raw)["frames"]
+        result: dict[str, Any] = {}
+        for row in frames:
+            stem = row["frame_id"]
+            if not re.fullmatch(r"[a-zA-Z0-9_-]+", stem) or stem in result:
+                raise ValueError("Invalid review source identity")
+            if _sha256_file(directory / f"{stem}.JPG") != row["source_sha256"]:
+                raise ValueError("Review image changed. Check the reviews again.")
+            if (
+                row.get("label_sha256")
+                and _sha256_file(directory / f"{stem}.JPG.xml") != row["label_sha256"]
+            ):
+                raise ValueError("Review labels changed. Check the reviews again.")
+            result[stem] = row
+    except (OSError, KeyError, TypeError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ValueError(
+            "The review snapshot is unreadable or no longer available. Check the reviews again."
+        ) from exc
+    return result
+
+
 def _flight(name: str) -> str:
     match = re.fullmatch(r"(.+)__\d+", _frame_stem(Path(name).name))
     return match.group(1).casefold() if match else ""
@@ -627,13 +662,89 @@ class RareSpotAdapter(ModelAdapter):
 
     # -------------------------------------------------------- materialization
 
+    def score_reviews(self, ctx: MaterializeContext) -> dict[str, Any]:
+        from ultra_deepagents.rarespot.inference import predict_sources
+
+        params = dict(ctx.params)
+        rows = _review_manifest(params)
+        if not 1 <= len(rows) <= 16:
+            raise ValueError("Invalid suggestion batch size")
+        weights = Path(_resolve_weights_uri(params["weights_uri"]))
+        if not weights.is_file():
+            raise ValueError(
+                "RareSpot weights not found. "
+                "Place the checkpoint at data/models/yolo/RareSpotWeights.pt."
+            )
+        digest = _sha256_file(weights)
+        config = replace(RareSpotConfig.from_env(), weights_path=weights, conf=OP_CONF, iou=OP_IOU)
+        paths = [Path(params["frame_source_dir"]) / f"{stem}.JPG" for stem in rows]
+        with tempfile.TemporaryDirectory(dir=ctx.workdir) as directory:
+            predictions, _ = predict_sources(
+                image_paths=paths, output_dir=Path(directory), config=config
+            )
+        if digest != _sha256_file(weights):
+            raise ValueError("The model changed while suggestions were being prepared.")
+        results = []
+        count = 0
+        for prediction in predictions:
+            path = Path(prediction["input_path"])
+            frame = rows[path.stem]
+            proposals: list[dict[str, Any]] = []
+            for box in prediction["boxes"]:
+                x, y, right, bottom = box["xyxy"]
+                if min(right - x, bottom - y) < 2:
+                    continue
+                if box.get("class_name") not in CLASS_NAMES:
+                    raise ValueError(
+                        f"Unsupported RareSpot class {box.get('class_name')!r}. "
+                        "The active model must detect prairie_dog and burrow."
+                    )
+                proposals.append(
+                    {
+                        "id": f"model_{frame['revision']}_{len(proposals)}",
+                        "class_name": box["class_name"],
+                        "box": {"x": x, "y": y, "width": right - x, "height": bottom - y},
+                        "confidence": box["confidence"],
+                        "stability": box.get("stability"),
+                    }
+                )
+            count += len(proposals)
+            if count > 10000:
+                raise ValueError("Too many suggestions in one batch. Use smaller images.")
+            results.append(
+                {
+                    "frame_id": path.stem,
+                    "source_sha256": frame["source_sha256"],
+                    "revision": frame["revision"],
+                    "phash": phash64_file(path),
+                    "proposals": proposals,
+                }
+            )
+        # The same weights give different suggestions under other tiling or
+        # stability settings, so the receipt carries the settings too.
+        return {
+            "weights_sha256": digest,
+            "configuration": {
+                "conf": config.conf,
+                "iou": config.iou,
+                "tile_size": config.tile_size,
+                "tile_overlap": config.tile_overlap,
+                "stability": config.stability,
+                "stability_match_iou": config.stability_match_iou,
+            },
+            "suggestions": results,
+        }
+
     def materialize_dataset(self, ctx: MaterializeContext) -> dict[str, Any]:
         source = self._resolve_frame_source(ctx)
         params = dict(ctx.params or {})
         frames = [str(stem) for stem in (params.get("frame_stems") or source.list_frames())]
         workdir = Path(ctx.workdir)
         groups: dict[str, str] = {}
-        if ctx.purpose == "finetune_mix":
+        review = _review_manifest(params) if params.get("review_pool_digest") else {}
+        if review and set(frames) != set(review):
+            raise ValueError("Review source list changed.")
+        if ctx.purpose == "finetune_mix" or review:
             identities = []
             for stem in sorted(frames):
                 image, xml = source.fetch(stem)
@@ -657,6 +768,10 @@ class RareSpotAdapter(ModelAdapter):
             item, frame_unsupported = self._materialize_frame(
                 source=source, stem=stem, workdir=workdir, site_id=str(params.get("site_id") or "")
             )
+            if review and item["label_stats"]["skipped_box_count"]:
+                raise ValueError(
+                    f"Some labels on {stem} are too small to train. Resize them and try again."
+                )
             if groups:
                 item["metadata"]["source_group"] = groups[stem]
             items.append(item)
@@ -1398,6 +1513,10 @@ class RareSpotAdapter(ModelAdapter):
         split_unit = "source_group"
         warnings: list[str] = []
         if len({group for group, _, _, _ in labeled}) < 2:
+            if params.get("review_pool_digest"):
+                raise RuntimeError(
+                    "Review labeled images from at least two independent flights before training."
+                )
             # A BisQue pool may cover a single colony. Keep training it, but
             # validate on whole frames and say that the score is optimistic.
             split_unit = "frame"

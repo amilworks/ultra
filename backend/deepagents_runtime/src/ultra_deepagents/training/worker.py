@@ -365,6 +365,9 @@ class TrainingJobProcessor:
                 value = str(os.getenv(env_name) or "").strip()
                 if value:
                     params[key] = value
+        gold_dir = os.getenv("ULTRA_TRAINING_GOLD_FRAME_SOURCE_DIR", "").strip()
+        if gold_dir:
+            params.update(frame_source="local_directory", frame_source_dir=gold_dir)
         items = [dict(item) for item in (params.get("items") or [])]
         if params.get("materialize", not items):
             ctx = MaterializeContext(
@@ -377,6 +380,15 @@ class TrainingJobProcessor:
             items = list(dataset.get("items") or [])
 
         assignments = dict(params.get("slice_assignments") or {})
+        assignment_path = os.getenv("ULTRA_TRAINING_SLICE_ASSIGNMENTS_URI", "").strip()
+        if assignment_path and not assignments:
+            assignments = await asyncio.to_thread(_load_json_file, Path(assignment_path))
+            if set(assignments) != {str(i["item_id"]) for i in items} or set(
+                assignments.values()
+            ) != {"prior_train", "held_out_test"}:
+                raise ValueError(
+                    "Each test image needs a split assignment, including an independent held-out survey."
+                )
         default_slice = str(params.get("default_slice") or "prior_train")
         for item in items:
             item.setdefault(

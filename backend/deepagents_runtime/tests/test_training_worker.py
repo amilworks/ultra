@@ -778,3 +778,49 @@ def test_review_training_receipt_names_the_weights_by_digest(tmp_path) -> None:
     # The control plane registers the candidate with this receipt, never the worker.
     assert client.registered_versions == []
     assert adapter.smoke_samples[0]["tiles_dir"].endswith("dataset/images/val")
+
+
+class RecordingGoldAdapter(FakeGoldAdapter):
+    def materialize_dataset(self, ctx: MaterializeContext) -> dict:
+        self.materialized_params = dict(ctx.params)
+        return super().materialize_dataset(ctx)
+
+
+def test_gold_freeze_reads_the_configured_independent_survey(monkeypatch, tmp_path) -> None:
+    assignments = tmp_path / "slices.json"
+    assignments.write_text(json.dumps({"frame-1": "prior_train", "frame-2": "held_out_test"}))
+    monkeypatch.setenv("ULTRA_TRAINING_GOLD_FRAME_SOURCE_DIR", str(tmp_path / "survey"))
+    monkeypatch.setenv("ULTRA_TRAINING_SLICE_ASSIGNMENTS_URI", str(assignments))
+    get_adapter("yolov5_rarespot")
+    params = {
+        "exclusion_inventory_uri": "/srv/training-store/inventory.json",
+        "inventory_sha256": "e" * 64,
+        "split_manifest_uri": "store:/gold/yolov5_rarespot/gs-1/manifest.json",
+    }
+
+    def freeze() -> tuple[FakeControlClient, RecordingGoldAdapter]:
+        adapter = RecordingGoldAdapter(items=_gold_items())
+        monkeypatch.setitem(ADAPTERS, "yolov5_rarespot", adapter)
+        client = FakeControlClient()
+        message = FakeAck(_job_payload(job_type="training.gold_freeze", params=dict(params)))
+        asyncio.run(_worker(client)._process_message(message))
+        return client, adapter
+
+    client, adapter = freeze()
+    assert adapter.materialized_params["frame_source"] == "local_directory"
+    assert adapter.materialized_params["frame_source_dir"] == str(tmp_path / "survey")
+    (payload,) = client.gold_payloads
+    assert {item["item_id"]: item["slice"] for item in payload["items"]} == {
+        "frame-1": "prior_train",
+        "frame-2": "held_out_test",
+    }
+    # Every frame needs an assignment, and the survey must hold out a slice.
+    for broken in (
+        {"frame-1": "prior_train"},
+        {"frame-1": "prior_train", "frame-2": "prior_train"},
+    ):
+        assignments.write_text(json.dumps(broken))
+        client, _ = freeze()
+        assert client.gold_payloads == []
+        assert client.statuses[-1][0] == "failed"
+        assert "split assignment" in client.statuses[-1][1]

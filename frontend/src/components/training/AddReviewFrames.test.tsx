@@ -1,0 +1,125 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ApiClient } from "@/lib/api";
+import type { ResourceRecord } from "@/types";
+import type { ReviewFrame } from "@/features/training/review";
+import { settleTrainingReviewBeforeDeparture } from "@/features/training/reviewRecovery";
+import { AddReviewFrames } from "./AddReviewFrames";
+
+const resource = (id: string, name: string): ResourceRecord => ({
+  file_id: id,
+  original_name: name,
+  size_bytes: 100,
+  sha256: id.repeat(64),
+  created_at: "2026-11-28T00:00:00Z",
+  source_type: "upload",
+  resource_kind: name.endsWith("json") ? "file" : "image",
+  has_thumbnail: false,
+});
+const resources = [
+  resource("a", "survey-a.JPG"),
+  resource("b", "survey-b.JPG"),
+  resource("p", "predictions.json"),
+];
+const frame = (id: string): ReviewFrame => ({
+  frame_id: `frame-${id}`,
+  resource_id: id,
+  model_key: "yolov5_rarespot",
+  source_name: `survey-${id}.JPG`,
+  source_sha256: id.repeat(64),
+  width: 512,
+  height: 512,
+  provenance: "Manual annotation",
+  proposals: [],
+  annotations: [],
+  status: "draft",
+  revision: 1,
+  created_at: "2026-11-28",
+  updated_at: "2026-11-28",
+});
+const setup = (create = vi.fn().mockImplementation(async (_model: string, id: string) => frame(id))) => {
+  const onAdded = vi.fn(),
+    onOpenChange = vi.fn();
+  const view = render(
+    <AddReviewFrames
+      apiClient={{ createTrainingReviewFrame: create } as unknown as ApiClient}
+      modelKey="yolov5_rarespot"
+      ownerScope="import-owner"
+      resources={resources}
+      frames={[]}
+      disabled={false}
+      onAdded={onAdded}
+      onOpenChange={onOpenChange}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Add frames" }));
+  fireEvent.click(screen.getByRole("button", { name: "Select visible" }));
+  return { ...view, create, onAdded, onOpenChange };
+};
+afterEach(cleanup);
+
+describe("survey frame import", () => {
+  it("reuses an owned prediction resource for each selected image and reports confirmed frames", async () => {
+    const { create, onAdded } = setup();
+    fireEvent.change(screen.getByLabelText("Starting annotations"), { target: { value: "resource" } });
+    fireEvent.change(screen.getByLabelText("Prediction file"), { target: { value: "p" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add 2 frames" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith([frame("a"), frame("b")]));
+    expect(create.mock.calls).toEqual([
+      ["yolov5_rarespot", "a", [], "p"],
+      ["yolov5_rarespot", "b", [], "p"],
+    ]);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+  it("keeps successful imports and retries only the unconfirmed source", async () => {
+    const create = vi
+      .fn()
+      .mockResolvedValueOnce(frame("a"))
+      .mockRejectedValueOnce(new TypeError("Connection interrupted"))
+      .mockResolvedValueOnce(frame("b"));
+    const { onAdded } = setup(create);
+    fireEvent.click(screen.getByRole("button", { name: "Add 2 frames" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("1 added · 1 need another try");
+    expect(onAdded).toHaveBeenCalledWith([frame("a")]);
+    expect(screen.getByRole("checkbox", { name: "survey-a.JPG" })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "survey-b.JPG" })).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Add 1 frame" }));
+    await waitFor(() => expect(onAdded).toHaveBeenLastCalledWith([frame("b")]));
+    expect(create.mock.calls.map((call) => call[1])).toEqual(["a", "b", "b"]);
+  });
+  it("rejects an unbound local boxes file before importing multiple images", async () => {
+    const { create } = setup();
+    fireEvent.change(screen.getByLabelText("Starting annotations"), { target: { value: "file" } });
+    const file = new File(['{"boxes":[]}'], "boxes.json", { type: "application/json" });
+    Object.defineProperty(file, "text", { value: async () => '{"boxes":[]}' });
+    fireEvent.change(screen.getByLabelText("Predictions JSON"), { target: { files: [file] } });
+    fireEvent.click(screen.getByRole("button", { name: "Add 2 frames" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("identifies each source");
+    expect(create).not.toHaveBeenCalled();
+  });
+  it("waits for the current import at sign-out and stops a batch after its workspace unmounts", async () => {
+    let resolve!: (result: ReviewFrame) => void;
+    const create = vi.fn().mockImplementation(
+      () =>
+        new Promise<ReviewFrame>((done) => {
+          resolve = done;
+        }),
+    );
+    const { unmount, onAdded } = setup(create);
+    fireEvent.click(screen.getByRole("button", { name: "Add 2 frames" }));
+    const departed = vi.fn();
+    const departure = settleTrainingReviewBeforeDeparture("import-owner").then(departed);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(departed).not.toHaveBeenCalled();
+    unmount();
+    await act(async () => {
+      resolve(frame("a"));
+      await departure;
+    });
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(onAdded).not.toHaveBeenCalled();
+    expect(departed).toHaveBeenCalledOnce();
+  });
+});

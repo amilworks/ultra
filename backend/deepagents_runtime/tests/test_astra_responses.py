@@ -301,7 +301,7 @@ def test_dated_astra_snapshot_gets_the_full_contract(settings, monkeypatch):
     assert title.kwargs["reasoning"] == {"effort": "low"}
 
 
-def test_platform_defaults_stay_on_the_local_endpoint(monkeypatch):
+def test_platform_defaults_use_hosted_astra(monkeypatch):
     for name in (
         "OPENAI_MODEL",
         "OPENAI_BASE_URL",
@@ -311,12 +311,41 @@ def test_platform_defaults_stay_on_the_local_endpoint(monkeypatch):
     ):
         monkeypatch.delenv(name, raising=False)
     defaults = RuntimeSettings.from_env()
-    assert defaults.openai_base_url == "http://localhost:8001/v1"
-    assert defaults.openai_model == "deepseek_v4"
-    assert defaults.model_provider_id == "openai-compatible"
-    assert defaults.openai_api_key == "EMPTY"
-    assert defaults.model_max_input_tokens == 0
-    assert not build_chat_model(defaults).use_responses_api
+    assert defaults.openai_base_url == "https://api.openai.com/v1"
+    assert defaults.openai_model == ASTRA
+    assert defaults.model_provider_id == "openai"
+    assert defaults.openai_api_key == ""
+    assert defaults.model_max_input_tokens == 922_000
+    # No key: building fails before any request leaves the worker.
+    with pytest.raises(ValueError, match="OPENAI_API_KEY"):
+        build_chat_model(defaults)
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-test-only")
+    model = build_chat_model(RuntimeSettings.from_env())
+    assert model.use_responses_api and model.store is False
+
+
+@pytest.mark.parametrize(
+    ("configured", "expected"), [(None, "deepseek_v4"), ("gpt-oss-120b", "gpt-oss-120b")]
+)
+def test_self_hosted_endpoint_keeps_chat_completions(monkeypatch, configured, expected):
+    for name in (
+        "OPENAI_MODEL",
+        "OPENAI_API_KEY",
+        "ULTRA_DEEPAGENTS_MODEL_PROVIDER_ID",
+        "ULTRA_DEEPAGENTS_MODEL_MAX_INPUT_TOKENS",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://localhost:8001/v1")
+    if configured:
+        monkeypatch.setenv("OPENAI_MODEL", configured)
+    local = RuntimeSettings.from_env()
+    # Pointing only the endpoint at a local server keeps the local default, so
+    # that server is never sent the hosted model over /v1/responses.
+    assert local.openai_model == expected
+    assert local.model_provider_id == "openai-compatible"
+    assert local.openai_api_key == "EMPTY"
+    assert local.model_max_input_tokens == 0
+    assert not build_chat_model(local).use_responses_api
 
 
 @pytest.mark.parametrize("factory", [build_builder_model, build_builder_worker_model])
@@ -356,12 +385,36 @@ def test_worker_startup_reports_missing_hosted_credential(settings, caplog):
     with caplog.at_level(logging.ERROR, logger="ultra_deepagents.nats_worker"):
         assert log_startup_model_misconfiguration(replace(settings, openai_api_key="")) is True
         assert log_startup_model_misconfiguration(settings) is False
-        local = replace(settings, openai_base_url="http://localhost:8001/v1", openai_api_key="")
+        local = replace(
+            settings,
+            openai_base_url="http://localhost:8001/v1",
+            openai_model="deepseek_v4",
+            openai_api_key="",
+        )
         assert log_startup_model_misconfiguration(local) is False
     errors = [r for r in caplog.records if r.levelno == logging.ERROR]
     assert len(errors) == 1
     assert "OPENAI_API_KEY" in errors[0].getMessage()
     assert "offline-test-only" not in caplog.text
+
+
+def test_worker_startup_warns_when_the_hosted_model_targets_another_endpoint(settings, caplog):
+    # Compose defaults the model on its own, so overriding only the base URL
+    # leaves gpt-6.3-astra aimed at a server that probably does not serve it.
+    elsewhere = replace(
+        settings, openai_base_url="http://localhost:8001/v1", openai_api_key="local-test-key"
+    )
+    local_model = replace(elsewhere, openai_model="deepseek_v4")
+    with caplog.at_level(logging.WARNING, logger="ultra_deepagents.nats_worker"):
+        assert log_startup_model_misconfiguration(elsewhere) is True
+        assert log_startup_model_misconfiguration(local_model) is False
+        assert log_startup_model_misconfiguration(settings) is False
+    records = [r for r in caplog.records if r.name == "ultra_deepagents.nats_worker"]
+    assert [r.levelno for r in records] == [logging.WARNING]
+    message = records[0].getMessage()
+    assert ASTRA in message and "http://localhost:8001/v1" in message
+    assert "ULTRA_MODEL_NAME" in message
+    assert "local-test-key" not in caplog.text
 
 
 def test_map_task_result_uses_the_final_answer(settings, monkeypatch):

@@ -20,11 +20,13 @@
 # match): dev auth instead of WorkOS (opt in with ULTRA_AUTH_PROVIDER=workos),
 # plain http instead of TLS+HSTS, and one host instead of the multi-node fleet.
 #
-# Talks to any OpenAI-compatible model server you run on the HOST (Ollama or
-# vLLM) — by default http://host.docker.internal:11434/v1 with `gpt-oss:20b`.
-# Override the model (and a few ports) without touching the app's .env via shell
-# vars or an --env-file, e.g.:
-#   ULTRA_MODEL_NAME=qwen2.5:14b-instruct docker compose up --build
+# The worker uses GPT-6.3 Astra on the OpenAI Responses API by default, which
+# sends prompts, tool results and scientific data to OpenAI. Supply the project
+# key as ULTRA_MODEL_API_KEY; the host's OPENAI_* variables are not forwarded.
+# For a local model, set ULTRA_MODEL_BASE_URL, ULTRA_MODEL_NAME and
+# ULTRA_MODEL_API_KEY together (shell vars or an --env-file), e.g.:
+#   ULTRA_MODEL_BASE_URL=http://host.docker.internal:11434/v1 \
+#   ULTRA_MODEL_NAME=gpt-oss:20b ULTRA_MODEL_API_KEY=EMPTY docker compose up --build
 #   docker compose --env-file .env.docker up --build
 
 services:
@@ -277,18 +279,19 @@ services:
       dockerfile: Dockerfile.worker
     image: ultra-worker:local
     environment:
-      OPENAI_BASE_URL: ${ULTRA_MODEL_BASE_URL:-http://host.docker.internal:11434/v1}
-      OPENAI_MODEL: ${ULTRA_MODEL_NAME:-gpt-oss:20b}
+      # Only ULTRA_MODEL_* configure the worker model. The key is never taken from
+      # the host's OPENAI_API_KEY, so it cannot follow ULTRA_MODEL_BASE_URL to an
+      # endpoint it was not issued for. The hosted default needs ULTRA_MODEL_API_KEY.
+      OPENAI_BASE_URL: ${ULTRA_MODEL_BASE_URL:-https://api.openai.com/v1}
+      OPENAI_MODEL: ${ULTRA_MODEL_NAME:-gpt-6.3-astra}
       OPENAI_API_KEY: ${ULTRA_MODEL_API_KEY:-EMPTY}
-      # Arms adaptive context compaction: with this set, the model profile exists and
-      # deepagents summarizes at 85% of the window keeping 10% (plus history offload
-      # to /conversation_history and pre-compaction tool-arg clipping). Unset, the
-      # profile-less fallback is trigger=170k tokens / keep=LAST 6 MESSAGES — a cliff
-      # no run should hit. Default = deepseek_v4's served max_model_len 786432 minus
-      # 64K generation headroom (verified via /v1/models 2026-08-04; live-validated
-      # at a forced 96K window: 3 compaction cycles, bounded context, zero guard
-      # firings, todos/ledger state intact across every cycle). Override per model.
-      ULTRA_DEEPAGENTS_MODEL_MAX_INPUT_TOKENS: ${ULTRA_DEEPAGENTS_MODEL_MAX_INPUT_TOKENS:-720896}
+      # Arms adaptive context compaction (85% trigger / 10% keep). Empty uses the
+      # worker's model-specific limit: 922000 for gpt-6.3-astra; other models get
+      # the profile-less 170k-token / keep-last-6-messages fallback, so set it per
+      # model. deepseek_v4 on the H200: 720896 (served max_model_len 786432 minus
+      # 64K generation headroom).
+      ULTRA_DEEPAGENTS_MODEL_MAX_INPUT_TOKENS: ${ULTRA_DEEPAGENTS_MODEL_MAX_INPUT_TOKENS:-}
+      ULTRA_DEEPAGENTS_MODEL_PROVIDER_ID: ${ULTRA_DEEPAGENTS_MODEL_PROVIDER_ID:-}
       ULTRA_DEEPAGENTS_TRACE_LENS_INPUTS: ${ULTRA_TRACE_LENS_INPUTS:-false}
       # A one-hour hard ceiling protects silent tools. Once coordinator output
       # has begun and no tool is active, fail over much sooner if the provider

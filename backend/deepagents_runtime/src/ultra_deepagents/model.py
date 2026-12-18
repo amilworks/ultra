@@ -222,7 +222,10 @@ def build_chat_model(settings: RuntimeSettings) -> ChatOpenAI:
     )
     stream_chunk_timeout = request_timeout
     if missing_hosted_api_key(settings):
-        raise ValueError("Set OPENAI_API_KEY to use the hosted OpenAI model.")
+        raise ValueError(
+            "Set OPENAI_API_KEY (ULTRA_MODEL_API_KEY under Docker Compose) "
+            "to use the hosted OpenAI model."
+        )
     model = UltraChatOpenAI(
         model=settings.openai_model,
         base_url=settings.openai_base_url,

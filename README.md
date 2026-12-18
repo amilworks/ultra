@@ -24,14 +24,9 @@ Production deployment and operator runbooks are intentionally kept in private in
 
 ## Quick Start (Docker Compose)
 
-The fastest way to run the **entire** stack on a fresh Linux or macOS machine. You need only **Docker** (Docker Desktop on macOS, Docker Engine + Compose plugin on Linux) and a local model server — no Go, Node, Python, or `uv`/`pnpm` required; the images build everything.
+Run the stack with Docker Desktop on macOS or Docker Engine and Compose on Linux.
 
-**1. Start a model server on your host.** [Ollama](https://ollama.com) is the shortest path:
-
-```bash
-ollama serve              # if it isn't already running
-ollama pull gpt-oss:20b   # the stack's default model (any OpenAI-compatible model works)
-```
+**1. Supply your OpenAI project key.** The worker sends prompts, tool results and scientific data to the OpenAI Responses API using `gpt-6.3-astra`. Set `ULTRA_MODEL_API_KEY` in the shell or in your private `.env.docker`; Compose does not forward the host's `OPENAI_API_KEY`. Ultra keeps the conversation checkpoint locally and sends `store: false` on Astra requests, which stops OpenAI from keeping responses for later retrieval; your OpenAI project's data-retention terms still apply. To stay fully local, use the self-hosted examples below.
 
 **2. Build and launch the whole stack:**
 
@@ -43,7 +38,7 @@ This builds and starts seven services — Postgres, NATS (JetStream), the libbio
 
 **3. Open the app:** **http://localhost:5174**
 
-You are signed in automatically as a local guest (`dev` auth — no account, no cloud). Start chatting (the worker calls your Ollama), or open **Resources** to drag in a scientific image (CZI, ND2, OME-TIFF, NIfTI, DICOM, and 90+ more), a multi-page TIFF z-stack, or a video, and explore it in the Scientific Viewer (tiles, z-scrub, video posters).
+You are signed in automatically as a local guest (`dev` auth). Start chatting with the configured model, or open **Resources** to drag in a scientific image (CZI, ND2, OME-TIFF, NIfTI, DICOM, and 90+ more), a multi-page TIFF z-stack, or a video, and explore it in the Scientific Viewer (tiles, z-scrub, video posters).
 
 
 
@@ -54,10 +49,11 @@ https://github.com/user-attachments/assets/5a39f03e-a6d7-489e-95ac-9474bee01df3
 **Point at a different model** — no rebuild needed:
 
 ```bash
-ULTRA_MODEL_NAME=qwen3:32b-fp16 docker compose up                      # another Ollama model
+ULTRA_MODEL_BASE_URL=http://host.docker.internal:11434/v1 \
+ULTRA_MODEL_NAME=qwen3:32b-fp16 ULTRA_MODEL_API_KEY=EMPTY docker compose up
 # vLLM on the host instead of Ollama:
 ULTRA_MODEL_BASE_URL=http://host.docker.internal:8001/v1 \
-ULTRA_MODEL_NAME=openai/gpt-oss-120b docker compose up
+ULTRA_MODEL_NAME=openai/gpt-oss-120b ULTRA_MODEL_API_KEY=EMPTY docker compose up
 ```
 
 To set the model, ports, or auth persistently, copy the template and pass it through:
@@ -67,7 +63,7 @@ cp .env.docker.example .env.docker     # then edit it
 docker compose --env-file .env.docker up --build
 ```
 
-Stop with `make down` (or `docker compose down`); durable state — Postgres, uploaded files, and NATS JetStream — persists across restarts. Use `make down-clean` (`docker compose down -v`) to also wipe it. The defaults reach a host model at `http://host.docker.internal:11434/v1` (`host-gateway` is wired for Linux). BisQue import features are off unless you set `ULTRA_BISQUE_ROOT_URL`.
+Stop with `make down` (or `docker compose down`); durable state — Postgres, uploaded files, and NATS JetStream — persists across restarts. Use `make down-clean` (`docker compose down -v`) to also wipe it. Containers can reach a local model at `http://host.docker.internal:11434/v1` (`host-gateway` is wired for Linux). BisQue import features are off unless you set `ULTRA_BISQUE_ROOT_URL`.
 
 **Scale the agent worker tier.** The worker is a NATS JetStream queue-group consumer, so you can run several against one stack: `make scale-workers N=3`. Before doing so, set an aggregate sandbox cap in `.env.docker` (`ULTRA_SANDBOX_MAX_CONCURRENCY`, e.g. `8`, plus a `ULTRA_SANDBOX_MEMORY=8g` per-container cap) so the replicas can't oversubscribe the single host's Docker daemon.
 
@@ -82,7 +78,7 @@ You are starting seven layers:
 3. The libbioimage **image service** (`backend/deepagents_runtime/Dockerfile.imaging`) decodes/serves 90+ scientific formats — tiles, slices, histograms, scalar volumes, and ffmpeg video posters — plus a convert worker that builds tiled pyramids on upload.
 4. `backend/deepagents_runtime/` runs the durable Deep Agents **worker**.
 5. `frontend/` serves the web client (port `5174`).
-6. Your **model server** (Ollama or vLLM) answers OpenAI-style chat requests.
+6. The **worker model** answers through OpenAI Responses or a configured local model endpoint.
 7. *(Optional)* An existing **BisQue** deployment provides shared image/dataset/metadata services when `ULTRA_BISQUE_ROOT_URL` is set.
 
 Those layers are deliberately separate. If a page loads but chat fails, the frontend is alive and the API, worker, model server, or durable transport is not. If BisQue imports fail, check the configured BisQue URL and linked credentials before debugging the frontend. That separation is a feature, because it lets you debug the system by following the symptom instead of guessing.
@@ -104,7 +100,9 @@ Install the tools this path assumes:
 
 You also need access to a BisQue deployment. For local development, point the app at a reachable BisQue host in `.env`. For staging and production, set `ULTRA_CONTROL_BISQUE_ROOT_URL` in the server-side environment.
 
-You also need one model backend:
+You also need a model backend:
+
+- An OpenAI API project with access to `gpt-6.3-astra` for the default setup
 
 - [vLLM](https://docs.vllm.ai/) if you want high-throughput serving for large open-weight models
 - [Ollama](https://docs.ollama.com/openai) if you want the shortest path from a workstation to a working local assistant
@@ -115,7 +113,8 @@ BisQue Ultra keeps the active worker model contract deliberately simple: the Dee
 
 That design matters. It means you can keep the orchestration stable while changing only one layer:
 
-- vLLM for chat and tool reasoning
+- OpenAI Responses for GPT-6.3 Astra and its tool calls
+- vLLM for local chat and tool reasoning
 - Ollama through its OpenAI-compatible `/v1` route
 - a remote OpenAI-compatible server today, another tomorrow
 
@@ -129,23 +128,24 @@ Start from the template:
 cp .env.example .env
 ```
 
-The public template is now local-first. It no longer points to an internal lab server. Out of the box it assumes:
+The template uses these defaults:
 
 - BisQue on `http://localhost:8080` or another URL you set explicitly
 - API on `http://localhost:8000`
 - frontend on `http://localhost:5174`
-- vLLM on `http://localhost:8001/v1`
-- Ollama on `http://localhost:11434/v1`
+- GPT-6.3 Astra at `https://api.openai.com/v1`
 
 You do not need to fill every variable. The important moves are to set the BisQue URL you actually use and decide which inference engine should answer model requests.
 
 ## Step 2: Choose an OpenAI-Compatible Model Endpoint
 
-### Option A: vLLM
+The default worker uses `OPENAI_MODEL=gpt-6.3-astra`. Supply `OPENAI_API_KEY` through the environment or your private `.env` file. Existing `OPENAI_BASE_URL` and `OPENAI_MODEL` settings override the defaults. In Compose, the worker reads only `ULTRA_MODEL_BASE_URL`, `ULTRA_MODEL_NAME` and `ULTRA_MODEL_API_KEY`; the host's `OPENAI_*` variables are not forwarded. A separately configured Builder or vision endpoint uses its own model and credentials.
+
+### Local vLLM
 
 Choose vLLM when you want a stronger open-weight model, better throughput, or a server that can feed multiple users without turning sluggish. In this repo, vLLM is treated as an OpenAI-compatible endpoint. That is why the environment keys still say `OPENAI_BASE_URL` and `OPENAI_MODEL` even when the actual server is vLLM.
 
-If you want the `.env.example` defaults to work without extra renaming, launch vLLM with a served model name that matches the config:
+Launch vLLM with a served model name that matches your local configuration:
 
 ```bash
 vllm serve openai/gpt-oss-120b \
@@ -171,7 +171,7 @@ Three details are worth understanding:
 
 If you want a different model, change both the vLLM launch command and `OPENAI_MODEL`. Keep them synchronized. When they drift, the API may stay healthy while completions fail with a model-not-found error.
 
-### Option B: Ollama
+### Local Ollama
 
 Choose Ollama when you value simplicity more than throughput. The setup is lighter, the commands are easier to remember, and the cost of experimentation is lower. The tradeoff is that very heavy reasoning or large multimodal workloads may feel better on vLLM-backed hardware.
 

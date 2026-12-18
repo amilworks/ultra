@@ -102,9 +102,15 @@ PY
   log "Using generated local control worker token at $local_worker_token_file"
 fi
 
-OPENAI_BASE_URL="${OPENAI_BASE_URL:-http://localhost:8001/v1}"
-OPENAI_MODEL="${OPENAI_MODEL:-gpt-oss-120b}"
-OPENAI_API_KEY="${OPENAI_API_KEY:-EMPTY}"
+OPENAI_BASE_URL="${OPENAI_BASE_URL:-https://api.openai.com/v1}"
+# The hosted default model follows the hosted endpoint; a self-hosted base URL
+# keeps the self-hosted default.
+if [ "${OPENAI_BASE_URL%/}" = "https://api.openai.com/v1" ]; then
+  OPENAI_MODEL="${OPENAI_MODEL:-gpt-6.3-astra}"
+else
+  OPENAI_MODEL="${OPENAI_MODEL:-gpt-oss-120b}"
+fi
+OPENAI_API_KEY="${OPENAI_API_KEY:-}"
 ULTRA_DEEPAGENTS_MODEL_PROVIDER_ID="${ULTRA_DEEPAGENTS_MODEL_PROVIDER_ID:-}"
 
 # Optional external OpenAI-compatible vision VLM for the vision-reasoner

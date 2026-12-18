@@ -185,10 +185,14 @@ class BisqueFrameSource:
                 "BisQue frame source needs credentials: pass username=/password= or set "
                 "ULTRA_TRAINING_BISQUE_USERNAME/PASSWORD (or ULTRA_CONTROL_BISQUE_USERNAME/PASSWORD)"
             )
-        self._dataset = _config_value(dataset, "ULTRA_TRAINING_BISQUE_DATASET") or self.DEFAULT_DATASET
+        self._dataset = (
+            _config_value(dataset, "ULTRA_TRAINING_BISQUE_DATASET") or self.DEFAULT_DATASET
+        )
         self._tag_query = _config_value(tag_query, "ULTRA_TRAINING_BISQUE_TAG_QUERY")
         cache = _config_value(cache_dir, "ULTRA_TRAINING_BISQUE_CACHE_DIR")
-        self._cache_dir = Path(cache) if cache else Path(tempfile.mkdtemp(prefix="goldgate-bisque-"))
+        self._cache_dir = (
+            Path(cache) if cache else Path(tempfile.mkdtemp(prefix="goldgate-bisque-"))
+        )
         self._cache_dir.mkdir(parents=True, exist_ok=True)
         token = base64.b64encode(f"{username}:{password}".encode()).decode("ascii")
         self._headers = {"Accept": "text/xml", "Authorization": f"Basic {token}"}
@@ -287,7 +291,9 @@ class BisqueFrameSource:
             return uris
         dataset_element = self._fetch_deep(self._dataset_uri())
         dataset = (
-            dataset_element if dataset_element.tag == "dataset" else dataset_element.find(".//dataset")
+            dataset_element
+            if dataset_element.tag == "dataset"
+            else dataset_element.find(".//dataset")
         )
         if dataset is None:
             raise RuntimeError(
@@ -334,9 +340,7 @@ class BisqueFrameSource:
             page.append(("limit", str(self.PAGE_LIMIT)))
             if offset:
                 page.append(("offset", str(offset)))
-            url = (
-                f"{self._root_url}/data_service/{resource_type}/?{urllib_parse.urlencode(page)}"
-            )
+            url = f"{self._root_url}/data_service/{resource_type}/?{urllib_parse.urlencode(page)}"
             root = ET.fromstring(self._get(url))
             elements = [root] if root.tag == resource_type else root.findall(resource_type)
             yield from elements
@@ -351,7 +355,9 @@ class BisqueFrameSource:
 
     def _fetch_deep(self, resource_uri: str) -> ET.Element:
         parsed = urllib_parse.urlsplit(resource_uri)
-        query = [(key, value) for key, value in urllib_parse.parse_qsl(parsed.query) if key != "view"]
+        query = [
+            (key, value) for key, value in urllib_parse.parse_qsl(parsed.query) if key != "view"
+        ]
         query.append(("view", "deep"))
         deep_url = urllib_parse.urlunsplit(
             (parsed.scheme, parsed.netloc, parsed.path, urllib_parse.urlencode(query), "")
@@ -586,9 +592,11 @@ class RareSpotAdapter(ModelAdapter):
         # source), so where frames come from is a per-worker install fact,
         # exactly like the fleet BisQue credentials will be.
         params = dict(ctx.params or {})
-        kind = str(
-            params.get("frame_source") or os.getenv("ULTRA_TRAINING_FRAME_SOURCE") or ""
-        ).strip().lower()
+        kind = (
+            str(params.get("frame_source") or os.getenv("ULTRA_TRAINING_FRAME_SOURCE") or "")
+            .strip()
+            .lower()
+        )
         root = str(
             params.get("frame_source_dir") or os.getenv("ULTRA_TRAINING_FRAME_SOURCE_DIR") or ""
         ).strip()
@@ -653,6 +661,8 @@ class RareSpotAdapter(ModelAdapter):
         labels_dir.mkdir(parents=True, exist_ok=True)
 
         label_texts: list[tuple[str, str]] = []
+        represented: set[int] = set()
+        blocked_background: list[str] = []
         with Image.open(image_path) as image:
             width, height = image.size
             rgb = image.convert("RGB")
@@ -664,7 +674,11 @@ class RareSpotAdapter(ModelAdapter):
                 _gray_fill_ignore_regions(crop, tile, ignore_boxes)
                 tile_name = f"{stem}_{tile.grid_y}_{tile.grid_x}"
                 crop.save(frames_dir / f"{tile_name}.jpg", format="JPEG", quality=JPEG_QUALITY)
-                rows = _tile_label_rows(tile, mapped_boxes)
+                rows = _tile_label_rows(tile, mapped_boxes, represented)
+                # An overlapping crop may contain part of a target whose centre
+                # is elsewhere. Never teach the network that this is empty.
+                if not rows and any(_intersects_tile(tile, b) for b in mapped_boxes):
+                    blocked_background.append(tile_name)
                 if rows:
                     text = "\n".join(rows) + "\n"
                     (labels_dir / f"{tile_name}.txt").write_text(text, encoding="utf-8")
@@ -683,9 +697,9 @@ class RareSpotAdapter(ModelAdapter):
         gt_label_sha256 = hashlib.sha256(label_bytes + b"\0" + ignore_json).hexdigest()
 
         per_class_count = {name: 0 for name in CLASS_NAMES}
-        for box in mapped_boxes:
-            per_class_count[box["class"]] += 1
-        box_count = len(mapped_boxes)
+        for index in represented:
+            per_class_count[mapped_boxes[index]["class"]] += 1
+        box_count = len(represented)
 
         item = {
             "item_id": stem,
@@ -708,6 +722,8 @@ class RareSpotAdapter(ModelAdapter):
                 "tile_count": len(grid.tiles),
                 "labeled_tile_count": len(label_texts),
                 "box_count": box_count,
+                "skipped_box_count": len(mapped_boxes) - box_count,
+                "blocked_background_count": len(blocked_background),
                 "per_class_box_count": per_class_count,
             },
             "strata_tags": {
@@ -717,6 +733,7 @@ class RareSpotAdapter(ModelAdapter):
             },
             "metadata": {
                 "gt_layer": layer_name,
+                "blocked_background": blocked_background,
                 "ignore_boxes": ignore_boxes,
                 "unsupported_class_counts": unsupported,
                 "frames_uri": str(frames_dir),
@@ -854,7 +871,9 @@ class RareSpotAdapter(ModelAdapter):
         )
         detection = result.get("detection")
         if not isinstance(detection, dict) or not detection:
-            raise RuntimeError(f"compute service returned no detection blob for evaluate: {result!r}")
+            raise RuntimeError(
+                f"compute service returned no detection blob for evaluate: {result!r}"
+            )
         return detection
 
     def evaluate_local(
@@ -1253,11 +1272,13 @@ class RareSpotAdapter(ModelAdapter):
                 continue
             frames_dir = Path(str((item.get("metadata") or {}).get("frames_uri") or ""))
             labels_dir = Path(str(item.get("label_uri") or ""))
+            # Unlabeled tiles that still hold part of a target are not background.
+            blocked = set((item.get("metadata") or {}).get("blocked_background") or [])
             for jpg in sorted(frames_dir.glob("*.jpg")):
                 txt = labels_dir / f"{jpg.stem}.txt"
                 if txt.is_file():
                     labeled.append((jpg, txt))
-                else:
+                elif jpg.stem not in blocked:
                     background.append(jpg)
         if not labeled:
             raise RuntimeError(
@@ -1394,7 +1415,7 @@ class RareSpotAdapter(ModelAdapter):
             "pyyaml requests psutil gitpython thop 'pillow<10'"
         )
         font_setup = (
-            "mkdir -p /root/.config/Ultralytics && python -c \""
+            'mkdir -p /root/.config/Ultralytics && python -c "'
             "import matplotlib, pathlib, shutil; "
             "shutil.copy(pathlib.Path(matplotlib.__file__).parent/'mpl-data'/'fonts'/'ttf'/'DejaVuSans.ttf', "
             "'/root/.config/Ultralytics/Arial.ttf')\""
@@ -1416,7 +1437,10 @@ class RareSpotAdapter(ModelAdapter):
         )
 
         log_path = workdir / "train.remote.log"
-        self._run_logged(["ssh", "-o", "BatchMode=yes", gpu_host, f"mkdir -p {shlex.quote(remote_dir)}"], log_path)
+        self._run_logged(
+            ["ssh", "-o", "BatchMode=yes", gpu_host, f"mkdir -p {shlex.quote(remote_dir)}"],
+            log_path,
+        )
         self._run_logged(
             ["rsync", "-a", "--delete", f"{workdir}/", f"{gpu_host}:{remote_dir}/"], log_path
         )
@@ -1441,7 +1465,9 @@ class RareSpotAdapter(ModelAdapter):
     def _run_logged(command: list[str], log_path: Path) -> None:
         result = subprocess.run(command, text=True, capture_output=True, check=False)
         with log_path.open("a", encoding="utf-8") as handle:
-            handle.write(f"$ {' '.join(command[:6])}...\n{result.stdout or ''}{result.stderr or ''}\n")
+            handle.write(
+                f"$ {' '.join(command[:6])}...\n{result.stdout or ''}{result.stderr or ''}\n"
+            )
         if result.returncode != 0:
             tail = (result.stderr or result.stdout or "").strip()[-2000:]
             raise RuntimeError(f"remote finetune step failed ({command[0]}): {tail}")
@@ -1466,12 +1492,23 @@ def _gray_fill_ignore_regions(
         crop.paste(GRAY_FILL_RGB, (x0 - tile.x0, y0 - tile.y0, x1 - tile.x0, y1 - tile.y0))
 
 
-def _tile_label_rows(tile: Tile, mapped_boxes: list[dict[str, Any]]) -> list[str]:
+def _intersects_tile(tile: Tile, box: dict[str, Any]) -> bool:
+    return bool(
+        box["cx"] + box["w"] / 2 > tile.x0
+        and box["cx"] - box["w"] / 2 < tile.x1
+        and box["cy"] + box["h"] / 2 > tile.y0
+        and box["cy"] - box["h"] / 2 < tile.y1
+    )
+
+
+def _tile_label_rows(
+    tile: Tile, mapped_boxes: list[dict[str, Any]], represented: set[int] | None = None
+) -> list[str]:
     """YOLO-txt rows for boxes whose CENTER falls inside the tile, clipped to
     the tile and normalized. A center in the overlap band labels both tiles —
     every tile is independently labeled, exactly what the trainer sees."""
     rows: list[str] = []
-    for box in mapped_boxes:
+    for index, box in enumerate(mapped_boxes):
         cx, cy = float(box["cx"]), float(box["cy"])
         if not (tile.x0 <= cx < tile.x1 and tile.y0 <= cy < tile.y1):
             continue
@@ -1479,8 +1516,10 @@ def _tile_label_rows(tile: Tile, mapped_boxes: list[dict[str, Any]]) -> list[str
         by0 = max(cy - float(box["h"]) / 2.0, float(tile.y0))
         bx1 = min(cx + float(box["w"]) / 2.0, float(tile.x1))
         by1 = min(cy + float(box["h"]) / 2.0, float(tile.y1))
-        if (bx1 - bx0) < 2.0 or (by1 - by0) < 2.0:
+        if (bx1 - bx0) < 2.0 - 1e-9 or (by1 - by0) < 2.0 - 1e-9:
             continue
+        if represented is not None:
+            represented.add(index)
         tw, th = float(tile.width), float(tile.height)
         norm_cx = ((bx0 + bx1) / 2.0 - tile.x0) / tw
         norm_cy = ((by0 + by1) / 2.0 - tile.y0) / th

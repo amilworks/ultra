@@ -192,7 +192,9 @@ def _seed_default_pool(server: _BisqueHTTPServer) -> list[str]:
     an unreviewed ' testing' layer. Returns the exact expected list_frames()
     request sequence (paths + query strings pinned)."""
     root = server.root_url
-    search = "/data_service/dataset/?query=Prairie_Dog_Active_Learning&wpublic=owner%2Cshared&limit=100"
+    search = (
+        "/data_service/dataset/?query=Prairie_Dog_Active_Learning&wpublic=owner%2Cshared&limit=100"
+    )
     server.routes[search] = (
         f'<resource uri="{root}/data_service/dataset">'
         f'<dataset name="Prairie_Dog_Active_Learning" resource_uniq="00-DS" '
@@ -857,7 +859,9 @@ class _FakeComputeClient:
         self.result = result
         self.calls: list[dict] = []
 
-    def submit_and_wait(self, *, executor, spec, idempotency_key=None, on_progress=None, should_cancel=None):
+    def submit_and_wait(
+        self, *, executor, spec, idempotency_key=None, on_progress=None, should_cancel=None
+    ):
         self.calls.append({"executor": executor, "spec": spec, "idempotency_key": idempotency_key})
         if on_progress is not None:
             on_progress({"completed": 1, "total": 1, "message": "done", "metrics": {"map50": 0.7}})
@@ -1006,9 +1010,7 @@ def _train_workdir(tmp_path: Path) -> Path:
     (dataset / "data.yaml").write_text("path: x\n", encoding="utf-8")
     yolov5 = tmp_path / "vendored-yolov5"
     yolov5.mkdir()
-    (yolov5 / "train.py").write_text(
-        "    # freeze loop here\n    # Image size\n", encoding="utf-8"
-    )
+    (yolov5 / "train.py").write_text("    # freeze loop here\n    # Image size\n", encoding="utf-8")
     weights = tmp_path / "active.pt"
     weights.write_bytes(b"fake-checkpoint")
     return workdir

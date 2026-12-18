@@ -313,6 +313,9 @@ class TrainingJobProcessor:
             "terminal_status": "succeeded",
             "item_count": len(items),
             "total_objects": total_objects,
+            "skipped_objects": sum(
+                i["label_stats"].get("skipped_box_count", 0) for i in items if "label_stats" in i
+            ),
             "per_class_new_objects": per_class,
             "unsupported_class_counts": dict(manifest.get("unsupported_class_counts") or {}),
         }
@@ -526,7 +529,9 @@ class TrainingJobProcessor:
                 self._client.append_event(
                     job.job_id,
                     event_type="training.progress",
-                    message=str(progress.get("message") or (f"{completed}/{total}" if total else "training")),
+                    message=str(
+                        progress.get("message") or (f"{completed}/{total}" if total else "training")
+                    ),
                     metadata=metadata,
                 )
             except Exception:  # noqa: BLE001

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -124,3 +125,18 @@ def test_makefile_exposes_control_stack_operations():
     assert "restart-control-stack:" in makefile
     assert "status-control-stack:" in makefile
     assert "stop-control-stack:" in makefile
+
+
+def test_env_example_sources_cleanly_in_bash():
+    # The launcher sources .env, a copy of this file, with set -a. Without a
+    # .env, `make deepagents-smoke` passes this file to uv's dotenv parser,
+    # which drops everything from the first line it cannot parse. An unquoted
+    # value with a space breaks both readers on that line.
+    result = subprocess.run(
+        ["bash", "-c", "set -ae; source .env.example"],
+        cwd=ROOT,
+        env={"PATH": os.environ.get("PATH", "")},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr

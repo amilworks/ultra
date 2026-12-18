@@ -198,6 +198,7 @@ Install the backend:
 
 ```bash
 uv sync
+uv sync --project backend/deepagents_runtime --frozen --python 3.11
 ```
 
 Install the frontend:

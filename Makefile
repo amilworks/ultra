@@ -307,8 +307,8 @@ deepagents-autonomy-test: ## Run deterministic Deep Agents autonomy quality and 
 		tests/test_live_trace.py \
 		tests/test_runner_paper_preload.py
 
-deepagents-smoke: ## Probe the configured Python Deep Agents vLLM model endpoint
-	cd backend/deepagents_runtime && OPENAI_BASE_URL=$${OPENAI_BASE_URL:-http://127.0.0.1:8003/v1} OPENAI_MODEL=$${OPENAI_MODEL:-deepseek_v4} uv run --python 3.11 python -m ultra_deepagents.smoke
+deepagents-smoke: ## Probe the configured Deep Agents model endpoint
+	cd backend/deepagents_runtime && uv run --frozen --python 3.11 --env-file "$(abspath $(ENV_FILE))" python -m ultra_deepagents.smoke
 
 frontend-autonomy-test: ## Run frontend autonomous-chat recovery and artifact hydration tests
 	pnpm --dir frontend exec vitest run \

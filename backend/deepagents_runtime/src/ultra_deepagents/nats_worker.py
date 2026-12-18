@@ -31,6 +31,7 @@ from ultra_deepagents.code_execution.cleanup import (
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context_tools import clear_steer_file_authorizations
 from ultra_deepagents.evaluation_profiles import evaluation_profile_policy
+from ultra_deepagents.model import missing_hosted_api_key
 from ultra_deepagents.notes.access import note_access_from_selection_context
 from ultra_deepagents.runner import (
     CheckpointReconciliationPendingError,
@@ -2543,8 +2544,26 @@ async def _nak_message(message: Any, *, delay_seconds: float | None = None) -> N
                 await message.nak()
 
 
+def log_startup_model_misconfiguration(settings: RuntimeSettings) -> bool:
+    """Say at startup what would otherwise fail every leased run.
+
+    The worker keeps running (refusing to start would crash-loop under
+    supervision); each run still fails fast with the same message.
+    """
+    if not missing_hosted_api_key(settings):
+        return False
+    logger.error(
+        "OPENAI_BASE_URL is the hosted OpenAI API (%s) but OPENAI_API_KEY is not set; "
+        "every run will fail until the key is configured.",
+        settings.openai_base_url,
+    )
+    return True
+
+
 async def amain() -> None:
-    await NATSDeepAgentsWorker().run_forever()
+    worker = NATSDeepAgentsWorker()
+    log_startup_model_misconfiguration(worker.settings)
+    await worker.run_forever()
 
 
 def main() -> None:

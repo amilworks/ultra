@@ -27,9 +27,11 @@ from pathlib import Path
 from typing import Any
 
 from deepagents.middleware import subagents as deepagents_subagents
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, Field
+
+from ultra_deepagents.model import assistant_answer_text, content_block_text
 
 MAP_TASK_MAX_ITEMS = 64
 MAP_TASK_MAX_CONCURRENCY = 8
@@ -115,6 +117,14 @@ def _result_text(result: Any) -> str:
         messages = result.get("messages") or []
         for message in reversed(messages):
             content = getattr(message, "content", None)
+            if isinstance(message, AIMessage) and isinstance(content, list):
+                # Responses (Astra) content is a block list; keep the answer, drop commentary.
+                answer, phased = assistant_answer_text(content)
+                if phased and not answer.strip():
+                    # No final_answer (e.g. an incomplete response): the commentary is
+                    # this item's last word, not an earlier tool output or the prompt.
+                    answer = "".join(content_block_text(block) for block in content)
+                content = answer
             if isinstance(content, str) and content.strip():
                 return content
     return str(result)

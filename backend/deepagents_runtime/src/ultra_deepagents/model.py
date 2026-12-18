@@ -7,7 +7,7 @@ from typing import Any
 from langchain_core.messages import AIMessage
 from langchain_openai import ChatOpenAI
 
-from ultra_deepagents.config import RuntimeSettings
+from ultra_deepagents.config import RuntimeSettings, is_astra_model, is_hosted_openai
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +46,7 @@ _DEEPSEEK_V4_AGENTIC_SAMPLING = {"temperature": 1.0, "top_p": 0.95}
 
 
 class UltraChatOpenAI(ChatOpenAI):
-    """ChatOpenAI that preserves DeepSeek/vLLM reasoning across streaming and tools.
+    """OpenAI transport for Ultra's hosted Responses and local Chat Completions models.
 
     vLLM serves hybrid-reasoning models with the thinking stream in
     ``choices[].delta.reasoning`` (older reasoning parsers used
@@ -65,7 +65,13 @@ class UltraChatOpenAI(ChatOpenAI):
     ) -> dict:
         messages = self._convert_input(input_).to_messages()
         payload = super()._get_request_payload(messages, stop=stop, **kwargs)
-        if _is_deepseek_v4_model(getattr(self, "model_name", None)):
+        if is_astra_model(self.model_name):
+            # Responses defaults to strict schemas. Ultra tools use optional arguments
+            # and Pydantic defaults. Preserve the contract of each bound tool.
+            for tool in payload.get("tools", []):
+                if tool.get("type") == "function":
+                    tool.setdefault("strict", False)
+        elif _is_deepseek_v4_model(self.model_name):
             _preserve_deepseek_reasoning_content(payload, messages)
             if _thinking_fallback_armed.get():
                 _apply_thinking_fallback(payload)
@@ -94,7 +100,54 @@ def _is_deepseek_v4_model(model_name: str | None) -> bool:
     return "deepseek_v4" in normalized
 
 
-def _agentic_sampling_kwargs(model_name: str | None) -> dict[str, float]:
+def content_block_text(block: Any) -> str:
+    if isinstance(block, str):
+        return block
+    if isinstance(block, dict):
+        if block.get("type") == "refusal" and isinstance(block.get("refusal"), str):
+            return block["refusal"]
+        for key in ("text", "content"):
+            if isinstance(block.get(key), str):
+                return block[key]
+    return ""
+
+
+# Responses message phases: progress commentary versus the delivered answer.
+RESPONSE_PHASES = ("commentary", "final_answer")
+
+
+def assistant_answer_text(content: Any) -> tuple[str, bool]:
+    """Extract visible answer text and identify provider-labeled response phases."""
+    if not isinstance(content, list | tuple):
+        return content_block_text(content), False
+    parts = []
+    phased = False
+    for block in content:
+        phase = block.get("phase") if isinstance(block, dict) else None
+        if phase in RESPONSE_PHASES:
+            phased = True
+        if phase != "commentary":
+            parts.append(content_block_text(block))
+    return "".join(parts), phased
+
+
+def missing_hosted_api_key(settings: RuntimeSettings) -> bool:
+    """The hosted OpenAI endpoint is configured without a usable key."""
+    return is_hosted_openai(settings.openai_base_url) and settings.openai_api_key in ("", "EMPTY")
+
+
+def _model_request_options(model_name: str) -> dict[str, Any]:
+    if is_astra_model(model_name):
+        # LangGraph owns the transcript. Replay complete Responses items, including
+        # encrypted reasoning and function outputs, from the local checkpoint.
+        return {
+            "use_responses_api": True,
+            "output_version": "responses/v1",
+            "store": False,
+            # store=False: the API returns replayable encrypted reasoning only when included.
+            "include": ["reasoning.encrypted_content"],
+            "reasoning": {"summary": "auto"},
+        }
     if _is_deepseek_v4_model(model_name):
         return dict(_DEEPSEEK_V4_AGENTIC_SAMPLING)
     return {}
@@ -168,6 +221,8 @@ def build_chat_model(settings: RuntimeSettings) -> ChatOpenAI:
         settings.request_timeout_seconds if settings.request_timeout_seconds > 0 else None
     )
     stream_chunk_timeout = request_timeout
+    if missing_hosted_api_key(settings):
+        raise ValueError("Set OPENAI_API_KEY to use the hosted OpenAI model.")
     model = UltraChatOpenAI(
         model=settings.openai_model,
         base_url=settings.openai_base_url,
@@ -175,7 +230,7 @@ def build_chat_model(settings: RuntimeSettings) -> ChatOpenAI:
         timeout=_client_timeout(request_timeout),
         stream_chunk_timeout=stream_chunk_timeout,
         max_retries=settings.max_retries,
-        **_agentic_sampling_kwargs(settings.openai_model),
+        **_model_request_options(settings.openai_model),
         # Ask the OpenAI-compatible endpoint to report token usage on the
         # streamed response so the runner can account per-run token spend.
         stream_usage=True,
@@ -216,7 +271,7 @@ def build_vision_chat_model(settings: RuntimeSettings) -> ChatOpenAI:
         timeout=_client_timeout(timeout),
         stream_chunk_timeout=timeout,
         max_retries=settings.max_retries,
-        **_agentic_sampling_kwargs(settings.qwen_vlm_model),
+        **_model_request_options(settings.qwen_vlm_model),
         stream_usage=True,
     )
     if settings.qwen_vlm_max_input_tokens > 0:
@@ -253,7 +308,7 @@ def build_builder_model(settings: RuntimeSettings) -> ChatOpenAI:
         timeout=_client_timeout(timeout),
         stream_chunk_timeout=timeout,
         max_retries=settings.max_retries,
-        **_agentic_sampling_kwargs(settings.builder_model),
+        **_model_request_options(settings.builder_model),
         stream_usage=True,
     )
     if settings.builder_max_input_tokens > 0:
@@ -289,7 +344,7 @@ def build_builder_worker_model(settings: RuntimeSettings) -> ChatOpenAI:
         timeout=_client_timeout(timeout),
         stream_chunk_timeout=timeout,
         max_retries=settings.max_retries,
-        **_agentic_sampling_kwargs(settings.builder_worker_model),
+        **_model_request_options(settings.builder_worker_model),
         stream_usage=True,
     )
     if settings.builder_worker_max_input_tokens > 0:

@@ -139,7 +139,8 @@ def test_worker_lock_is_hashed_and_carries_qualified_runtime_versions() -> None:
     for requirement in (
         "deepagents==0.7.5",
         "hatchling==1.28.0",
-        "langchain-core==1.5.2",
+        "langchain-core==1.6.13",
+        "langchain-openai==1.6.7",
         "numpy==1.26.4",
     ):
         start = lock.index(requirement)

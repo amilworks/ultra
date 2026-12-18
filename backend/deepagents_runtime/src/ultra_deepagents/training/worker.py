@@ -285,7 +285,19 @@ class TrainingJobProcessor:
             workdir=self._job_workdir(job),
             settings=self._settings.runtime,
         )
-        manifest = await asyncio.to_thread(adapter.materialize_dataset, ctx)
+        if job.params.get("review_pool_digest"):
+            # A review job only reports counts or suggestions. Its tiles (up to
+            # ~150 per frame for every completed frame) are never reused: the
+            # training job re-tiles its own snapshot.
+            try:
+                if job.params.get("purpose") == "review_score":
+                    return await asyncio.to_thread(adapter.score_reviews, ctx)
+                manifest = await asyncio.to_thread(adapter.materialize_dataset, ctx)
+            finally:
+                if not str(job.params.get("workdir") or "").strip():
+                    await asyncio.to_thread(shutil.rmtree, ctx.workdir, True)
+        else:
+            manifest = await asyncio.to_thread(adapter.materialize_dataset, ctx)
         items = list(manifest.get("items") or [])
         per_class: dict[str, int] = {}
         total_objects = 0
@@ -308,11 +320,24 @@ class TrainingJobProcessor:
                 "per_class": per_class,
             },
         }
+        if job.params.get("review_pool_digest"):
+            # Private receipts live with the job. Only the owner-scoped projection
+            # in Go can compare the labels with an earlier successful training run.
+            return {
+                "item_count": len(items),
+                "total_objects": total_objects,
+                "per_class": per_class,
+                "review_pool_digest": job.params["review_pool_digest"],
+                "independent_groups": manifest["independent_groups"],
+            }
         await asyncio.to_thread(self._client.upsert_model_status, job.job_id, status_payload)
         return {
             "terminal_status": "succeeded",
             "item_count": len(items),
             "total_objects": total_objects,
+            "skipped_objects": sum(
+                i["label_stats"].get("skipped_box_count", 0) for i in items if "label_stats" in i
+            ),
             "per_class_new_objects": per_class,
             "unsupported_class_counts": dict(manifest.get("unsupported_class_counts") or {}),
         }
@@ -340,6 +365,9 @@ class TrainingJobProcessor:
                 value = str(os.getenv(env_name) or "").strip()
                 if value:
                     params[key] = value
+        gold_dir = os.getenv("ULTRA_TRAINING_GOLD_FRAME_SOURCE_DIR", "").strip()
+        if gold_dir:
+            params.update(frame_source="local_directory", frame_source_dir=gold_dir)
         items = [dict(item) for item in (params.get("items") or [])]
         if params.get("materialize", not items):
             ctx = MaterializeContext(
@@ -352,6 +380,15 @@ class TrainingJobProcessor:
             items = list(dataset.get("items") or [])
 
         assignments = dict(params.get("slice_assignments") or {})
+        assignment_path = os.getenv("ULTRA_TRAINING_SLICE_ASSIGNMENTS_URI", "").strip()
+        if assignment_path and not assignments:
+            assignments = await asyncio.to_thread(_load_json_file, Path(assignment_path))
+            if set(assignments) != {str(i["item_id"]) for i in items} or set(
+                assignments.values()
+            ) != {"prior_train", "held_out_test"}:
+                raise ValueError(
+                    "Each test image needs a split assignment, including an independent held-out survey."
+                )
         default_slice = str(params.get("default_slice") or "prior_train")
         for item in items:
             item.setdefault(
@@ -526,7 +563,9 @@ class TrainingJobProcessor:
                 self._client.append_event(
                     job.job_id,
                     event_type="training.progress",
-                    message=str(progress.get("message") or (f"{completed}/{total}" if total else "training")),
+                    message=str(
+                        progress.get("message") or (f"{completed}/{total}" if total else "training")
+                    ),
                     metadata=metadata,
                 )
             except Exception:  # noqa: BLE001
@@ -555,6 +594,22 @@ class TrainingJobProcessor:
         # Reached once an adapter's trainer exists: smoke-test BEFORE version
         # registration (plan 6.2), then register the candidate.
         weights_uri = str((artifact or {}).get("weights_uri") or "")
+        if job.params.get("review_pool_digest"):
+            # Registration and the job receipt commit together in the control
+            # plane. A stale worker can never create a candidate on its own.
+            sample = {"tiles_dir": str(ctx.workdir / "dataset" / "images" / "val")}
+            await asyncio.to_thread(adapter.smoke_test, weights_uri, sample)
+            return {
+                "weights_uri": weights_uri,
+                # The candidate is identified by its bytes, not only by a path
+                # inside a job scratch directory.
+                "weights_sha256": await asyncio.to_thread(_sha256_path, Path(weights_uri)),
+                "review_pool_digest": job.params["review_pool_digest"],
+                "hyp_sha256": artifact["hyp_sha256"],
+                "data_manifest_sha256": artifact["data_manifest_sha256"],
+                # Split unit, validation share and warnings (manifest.json).
+                "split": artifact.get("split"),
+            }
         gold_sample = job.params.get("gold_sample")
         if gold_sample is not None:
             await asyncio.to_thread(adapter.smoke_test, weights_uri, gold_sample)
@@ -567,8 +622,13 @@ class TrainingJobProcessor:
                 "provenance": {
                     "job_id": job.job_id,
                     "job_type": job.job_type,
+                    "review_pool_digest": job.params.get("review_pool_digest"),
+                    "warm_start_version_id": job.params.get("warm_start_version_id"),
+                    "gold_content_hash": job.params.get("gold_content_hash"),
                     "hyp_sha256": (artifact or {}).get("hyp_sha256"),
                     "data_manifest_sha256": (artifact or {}).get("data_manifest_sha256"),
+                    # Split unit, validation share and warnings (manifest.json).
+                    "split": (artifact or {}).get("split"),
                 },
             },
         )
@@ -649,6 +709,14 @@ def _aggregate_gold_label_stats(items: list[dict[str, Any]]) -> dict[str, Any]:
         "per_class_box_count": per_class,
         "per_slice_item_count": per_slice,
     }
+
+
+def _sha256_path(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _load_json_file(path: Path) -> dict[str, Any]:

@@ -745,6 +745,34 @@ type ControlTrainingRetrainRequest struct {
 	FinishedAt                pgtype.Timestamptz `json:"finished_at"`
 }
 
+type ControlTrainingReviewFrame struct {
+	FrameID          string             `json:"frame_id"`
+	ModelKey         string             `json:"model_key"`
+	ResourceID       string             `json:"resource_id"`
+	OwnerUserID      string             `json:"owner_user_id"`
+	SourceName       string             `json:"source_name"`
+	SourceSha256     string             `json:"source_sha256"`
+	Width            int32              `json:"width"`
+	Height           int32              `json:"height"`
+	Provenance       string             `json:"provenance"`
+	Proposals        []byte             `json:"proposals"`
+	Annotations      []byte             `json:"annotations"`
+	Status           string             `json:"status"`
+	Revision         int64              `json:"revision"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	PredictionSource []byte             `json:"prediction_source"`
+	Suggestion       []byte             `json:"suggestion"`
+}
+
+type ControlTrainingReviewReceipt struct {
+	FrameID     string             `json:"frame_id"`
+	MutationID  string             `json:"mutation_id"`
+	RequestHash string             `json:"request_hash"`
+	Receipt     []byte             `json:"receipt"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+}
+
 type ControlUploadChunk struct {
 	SessionID  string             `json:"session_id"`
 	FileToken  string             `json:"file_token"`

@@ -51,9 +51,10 @@ export type TrainingModelSnapshot = {
 // deriveTrainingPhase degrades per the section-14.5 table when absent.
 export const getModelStatus = async (
   apiClient: ApiClient,
-  modelKey: string
+  modelKey: string,
+  reviews = false
 ): Promise<TrainingModelStatus> => {
-  const status = await apiClient.getTrainingModelStatus(modelKey);
+  const status = await apiClient.getTrainingModelStatus(modelKey, reviews);
   return status as TrainingModelStatus;
 };
 
@@ -63,6 +64,7 @@ export const loadTrainingSnapshot = async (
   apiClient: ApiClient,
   modelKey: string,
   options?: {
+    reviewPool?: boolean;
     domainLimit?: number;
     lineageLimit?: number;
     versionLimit?: number;
@@ -70,7 +72,7 @@ export const loadTrainingSnapshot = async (
 ): Promise<TrainingModelSnapshot> => {
   const [modelsPayload, status, retrainPayload, lineageSnapshot] = await Promise.all([
     apiClient.listTrainingModels(),
-    getModelStatus(apiClient, modelKey),
+    getModelStatus(apiClient, modelKey, options?.reviewPool),
     apiClient.listTrainingRetrainRequests(modelKey),
     loadTrainingLineageSnapshot(apiClient, modelKey, options),
   ]);

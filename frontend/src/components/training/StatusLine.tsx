@@ -15,7 +15,7 @@ const phaseClause = (state: TrainingPhaseState, status: TrainingModelStatus): { 
   switch (state.phase) {
     case "gold-blocked":
       return {
-        text: `gold set blocked on coverage — ${gold?.qualifying_prior_frames ?? 0} of ${gold?.required_prior_frames ?? 100} frames`,
+        text: gold?.qualifying_prior_frames == null ? "Test survey needed" : String(gold.qualifying_prior_frames) + " test images",
         tone: "muted",
       };
     case "gold-ready-to-freeze":

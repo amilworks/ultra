@@ -1,3 +1,11 @@
+import { decodeTrainingJobProgress } from "@/features/training/jobs";
+import {
+  decodeReviewFrame,
+  decodeReviewPage,
+  decodeReviewReceipt,
+  type ReviewProposal,
+  type ReviewUpdate,
+} from "@/features/training/review";
 import { bundleRootForRelativePath } from "./pendingBundles";
 import type {
   AccountRequestPayload,
@@ -42,7 +50,6 @@ import type {
   PrairieRetrainListResponse,
   PrairieRetrainRequest,
   PrairieStatusResponse,
-  PrairieSyncResponse,
   ProgressEvent,
   DataAgentJobControlRequest,
   DataAgentJobCreateRequest,
@@ -80,7 +87,6 @@ import type {
   ResourceShareGrantResponse,
   ResourceShareGrantsCreateRequest,
   ResourceShareGrantsCreateResponse,
-  InferenceJobCreateRequest,
   TrainingDomainListResponse,
   TrainingLineageListResponse,
   TrainingModelVersionListResponse,
@@ -2886,20 +2892,21 @@ export class ApiClient {
     return (await response.json()) as TrainingModelsResponse;
   }
 
-  async syncTrainingModel(modelKey: string): Promise<PrairieSyncResponse> {
+  async syncTrainingModel(modelKey: string, reviewPool = false) {
     const response = await fetch(buildUrl(this.baseUrl, `/v2/training/models/${encodeURIComponent(modelKey)}/sync`), {
       method: "POST",
-      headers: this.headers(),
+      body: JSON.stringify({ review_pool: reviewPool }),
+      headers: this.headers({ "Content-Type": "application/json" }),
       credentials: "include",
     });
     if (!response.ok) {
       return parseError(response);
     }
-    return (await response.json()) as PrairieSyncResponse;
+    return decodeTrainingJobProgress(await response.json(), { modelKey });
   }
 
-  async getTrainingModelStatus(modelKey: string): Promise<PrairieStatusResponse> {
-    const response = await fetch(buildUrl(this.baseUrl, `/v2/training/models/${encodeURIComponent(modelKey)}/status`), {
+  async getTrainingJobProgress(jobId: string, modelKey: string) {
+    const response = await fetch(buildUrl(this.baseUrl, `/v2/training/jobs/${encodeURIComponent(jobId)}`), {
       method: "GET",
       headers: this.headers(),
       credentials: "include",
@@ -2907,7 +2914,87 @@ export class ApiClient {
     if (!response.ok) {
       return parseError(response);
     }
-    return (await response.json()) as PrairieStatusResponse;
+    return decodeTrainingJobProgress(await response.json(), { jobId, modelKey });
+  }
+
+  async getTrainingModelStatus(modelKey: string, reviewPool = false): Promise<PrairieStatusResponse> {
+    return this.fetchJson<PrairieStatusResponse>(
+      `/v2/training/models/${encodeURIComponent(modelKey)}/status`,
+      {},
+      reviewPool ? { review_pool: "true" } : {}
+    );
+  }
+
+  // The 202 dispatch receipt is the job's progress record; decoding it
+  // directly avoids a follow-up GET whose transient failure would read as a
+  // scoring failure while the job is in fact queued.
+  async suggestTrainingReviews(modelKey: string) {
+    return decodeTrainingJobProgress(
+      await this.fetchJson<unknown>(
+        `/v2/training/models/${encodeURIComponent(modelKey)}/review/suggest`,
+        { method: "POST" }
+      ),
+      { modelKey }
+    );
+  }
+
+  async listTrainingReviewFrames(modelKey: string, offset = 0) {
+    return decodeReviewPage(
+      await this.fetchJson<unknown>(
+        `/v2/training/models/${encodeURIComponent(modelKey)}/review/frames`,
+        {},
+        { limit: "200", offset: String(offset) }
+      ),
+      modelKey
+    );
+  }
+
+  async createTrainingReviewFrame(
+    modelKey: string,
+    resourceId: string,
+    proposals: ReviewProposal[] = [],
+    predictionsResourceId?: string,
+    options?: { auto_suggest?: boolean; predictions_json?: unknown }
+  ) {
+    const source =
+      options ?? (predictionsResourceId ? { predictions_resource_id: predictionsResourceId } : { proposals });
+    const payload = await this.fetchJson<{ frame: unknown }>(
+      `/v2/training/models/${encodeURIComponent(modelKey)}/review/frames`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ resource_id: resourceId, ...source }),
+      }
+    );
+    const frame = decodeReviewFrame(payload.frame);
+    if (frame.model_key !== modelKey) throw new Error("The review source response could not be verified.");
+    return frame;
+  }
+
+  async updateTrainingReviewFrame(modelKey: string, frameId: string, request: ReviewUpdate) {
+    const receipt = await this.fetchJson<unknown>(
+      `/v2/training/models/${encodeURIComponent(modelKey)}/review/frames/${encodeURIComponent(frameId)}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(request),
+      }
+    );
+    return decodeReviewReceipt(receipt, frameId, modelKey, request);
+  }
+
+  trainingReviewImageUrl(modelKey: string, frameId: string) {
+    return buildUrl(
+      this.baseUrl,
+      `/v2/training/models/${encodeURIComponent(modelKey)}/review/frames/${encodeURIComponent(frameId)}/image`
+    );
+  }
+
+  trainingReviewLabelsUrl(modelKey: string, frameId: string) {
+    return buildUrl(
+      this.baseUrl,
+      `/v2/training/models/${encodeURIComponent(modelKey)}/review/frames/${encodeURIComponent(frameId)}/labels`
+    );
   }
 
   async runTrainingBenchmark(
@@ -2949,34 +3036,6 @@ export class ApiClient {
       return parseError(response);
     }
     return (await response.json()) as PrairieRetrainListResponse;
-  }
-
-  async createInferenceJob(request: InferenceJobCreateRequest): Promise<TrainingJobResponse> {
-    const response = await fetch(buildUrl(this.baseUrl, "/v2/inference/jobs"), {
-      method: "POST",
-      headers: this.headers({ "Content-Type": "application/json" }),
-      body: JSON.stringify(request),
-      credentials: "include",
-    });
-    if (!response.ok) {
-      return parseError(response);
-    }
-    return (await response.json()) as TrainingJobResponse;
-  }
-
-  async getInferenceJobResult(jobId: string): Promise<TrainingJobResponse> {
-    const response = await fetch(
-      buildUrl(this.baseUrl, `/v2/inference/jobs/${encodeURIComponent(jobId)}/result`),
-      {
-        method: "GET",
-        headers: this.headers(),
-        credentials: "include",
-      }
-    );
-    if (!response.ok) {
-      return parseError(response);
-    }
-    return (await response.json()) as TrainingJobResponse;
   }
 
   async listTrainingDomains(limit = 200): Promise<TrainingDomainListResponse> {

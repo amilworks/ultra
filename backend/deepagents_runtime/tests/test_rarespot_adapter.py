@@ -192,7 +192,9 @@ def _seed_default_pool(server: _BisqueHTTPServer) -> list[str]:
     an unreviewed ' testing' layer. Returns the exact expected list_frames()
     request sequence (paths + query strings pinned)."""
     root = server.root_url
-    search = "/data_service/dataset/?query=Prairie_Dog_Active_Learning&wpublic=owner%2Cshared&limit=100"
+    search = (
+        "/data_service/dataset/?query=Prairie_Dog_Active_Learning&wpublic=owner%2Cshared&limit=100"
+    )
     server.routes[search] = (
         f'<resource uri="{root}/data_service/dataset">'
         f'<dataset name="Prairie_Dog_Active_Learning" resource_uniq="00-DS" '
@@ -857,7 +859,9 @@ class _FakeComputeClient:
         self.result = result
         self.calls: list[dict] = []
 
-    def submit_and_wait(self, *, executor, spec, idempotency_key=None, on_progress=None, should_cancel=None):
+    def submit_and_wait(
+        self, *, executor, spec, idempotency_key=None, on_progress=None, should_cancel=None
+    ):
         self.calls.append({"executor": executor, "spec": spec, "idempotency_key": idempotency_key})
         if on_progress is not None:
             on_progress({"completed": 1, "total": 1, "message": "done", "metrics": {"map50": 0.7}})
@@ -893,6 +897,7 @@ def test_train_routes_to_compute_service_when_configured(tmp_path, monkeypatch) 
     assert out["weights_uri"] == str(best)
     assert out["gpu_host"] == "compute-service"
     assert out["data_manifest_sha256"] == "manifestsha"
+    assert out["split"] is None  # params supplied the dataset, not its split
     assert len(fake.calls) == 1
     call = fake.calls[0]
     assert call["executor"] == "rarespot.train"
@@ -1006,9 +1011,7 @@ def _train_workdir(tmp_path: Path) -> Path:
     (dataset / "data.yaml").write_text("path: x\n", encoding="utf-8")
     yolov5 = tmp_path / "vendored-yolov5"
     yolov5.mkdir()
-    (yolov5 / "train.py").write_text(
-        "    # freeze loop here\n    # Image size\n", encoding="utf-8"
-    )
+    (yolov5 / "train.py").write_text("    # freeze loop here\n    # Image size\n", encoding="utf-8")
     weights = tmp_path / "active.pt"
     weights.write_bytes(b"fake-checkpoint")
     return workdir
@@ -1120,7 +1123,21 @@ def test_assemble_finetune_dataset_layout_exclusion_and_identity(tmp_path) -> No
         params={"frame_source_dir": str(source_root), "site_id": "EnrNE"},
         workdir=workdir,
     )
-    data_yaml, manifest_sha, tile_count = adapter._assemble_finetune_dataset(ctx)
+    # One labeled frame cannot be split into training and validation.
+    with pytest.raises(RuntimeError, match="at least two images"):
+        adapter._assemble_finetune_dataset(ctx)
+    # Independent synthetic survey, with no shared GPS, flight or pixels.
+    from PIL import Image, ImageDraw
+
+    independent = Image.new("RGB", (512, 512), "white")
+    ImageDraw.Draw(independent).rectangle((100, 100, 120, 120), fill="black")
+    independent.save(source_root / "Second__0001.JPG")
+    (source_root / "Second__0001.JPG.xml").write_text(
+        '<image name="Second__0001.JPG"><gobject name="gt2"><gobject name="burrow">'
+        '<rectangle><vertex x="100" y="100"/><vertex x="120" y="120"/></rectangle>'
+        "</gobject></gobject></image>"
+    )
+    data_yaml, manifest_sha, tile_count, summary = adapter._assemble_finetune_dataset(ctx)
 
     dataset = workdir / "dataset"
     assert data_yaml == str(dataset / "data.yaml")
@@ -1132,17 +1149,28 @@ def test_assemble_finetune_dataset_layout_exclusion_and_identity(tmp_path) -> No
     manifest = json.loads((dataset / "manifest.json").read_text(encoding="utf-8"))
     labeled_rows = [row for row in manifest["rows"] if row["label_sha256"]]
     assert labeled_rows
+    assert len({r["split"] for r in manifest["rows"] if r["tile"].startswith(FRAME)}) == 1
+    assert {r["source_group"] for r in manifest["rows"] if r["split"] == "train"}.isdisjoint(
+        r["source_group"] for r in manifest["rows"] if r["split"] == "val"
+    )
     for row in labeled_rows:
         split = row["split"]
         stem = Path(row["tile"]).stem
         assert (dataset / "labels" / split / f"{stem}.txt").is_file()
     assert manifest_sha == hashlib.sha256((dataset / "manifest.json").read_bytes()).hexdigest()
+    # The one-tile survey validates alone, far under 10% of the labeled tiles.
+    assert summary == {
+        "split_unit": "source_group",
+        "validation_share": round(1 / len(labeled_rows), 4),
+        "warnings": [f"low_validation_share: 1 of {len(labeled_rows)} labeled tiles"],
+    }
+    assert manifest["warnings"] == summary["warnings"]
 
     # Gold exclusion by frame identity empties the pool -> loud refusal.
     ctx_excluded = TrainContext(
         params={
             "frame_source_dir": str(source_root),
-            "gold_exclusion_item_ids": [FRAME],
+            "gold_exclusion_item_ids": [FRAME, "Second__0001"],
         },
         workdir=tmp_path / "job2",
     )

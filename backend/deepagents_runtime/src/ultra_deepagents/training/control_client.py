@@ -13,6 +13,8 @@ Endpoint contract (the Go control plane is being built against this exactly):
 - ``DELETE /v2/training/jobs/{job_id}/lease``   {lease_token}
 - ``POST   /v2/training/jobs/{job_id}/events``  {event_id, event_type, message, metadata}
 - ``PATCH  /v2/training/jobs/{job_id}/status``  {status, error, output_summary}
+  with header ``X-Ultra-Training-Lease: <lease_token>`` once this client holds
+  a lease (required for review-pool jobs, checked whenever it is sent)
 - ``POST   /v2/training/models/{model_key}/versions``      (worker result writer)
 - ``POST   /v2/training/jobs/{job_id}/benchmark-result``   (worker result writer)
 - ``POST   /v2/training/jobs/{job_id}/gold-result``        (worker result writer)
@@ -80,7 +82,10 @@ class TrainingControlClient:
             return None
         payload = {"worker_id": self._worker_id, "ttl_seconds": ttl_seconds}
         data = self._lease_request(job_id, "POST", payload)
-        return self._lease_from(job_id, data)
+        lease = self._lease_from(job_id, data)
+        if lease:
+            self._principal_headers["X-Ultra-Training-Lease"] = lease.lease_token
+        return lease
 
     def renew_lease(self, lease: TrainingJobLease, *, ttl_seconds: float) -> TrainingJobLease:
         if not self._base_url:
@@ -165,7 +170,15 @@ class TrainingControlClient:
             "error": error,
             "output_summary": output_summary or {},
         }
-        return self._request(self._job_url(job_id, "/status"), "PATCH", payload)
+        # A terminal receipt can carry up to 16 frames of review suggestions
+        # that commit in one transaction, so it gets the result-writer timeout.
+        terminal = status in {"succeeded", "failed", "canceled"}
+        return self._request(
+            self._job_url(job_id, "/status"),
+            "PATCH",
+            payload,
+            timeout=self._result_timeout if terminal else None,
+        )
 
     # ---------------------------------------------------------- result writers
 

@@ -1,4 +1,7 @@
 .PHONY: help install dev dev-stack run run-reload run-frontend restart-dev stop-dev status-dev restart-control-stack stop-control-stack status-control-stack deploy-control-stack release-artifact test test-chat-stack verify-integration postgres-up postgres-init postgres-down postgres-logs postgres-psql postgres-reset test-postgres-store migrate-run-store-postgres control-migrate lint format clean codeexec-image roll-workers ocr-golden-eval frontend-lint frontend-type-check frontend-test-unit frontend-test-smoke frontend-quality frontend-autonomy-test control-test control-integration control-soak control-run control-tidy control-generate deepagents-worker-lock deepagents-worker-lock-check deepagents-worker-env-check deepagents-test deepagents-worker-test deepagents-autonomy-test deepagents-smoke autonomy-live-smoke delegation-live-smoke async-delegation-live-smoke rigor-live-smoke episodic-live-smoke autonomy-gate up up-detached down down-clean logs ps scale-workers
+.PHONY: codex-verify
+
+CODEX_PYTHON ?= python3
 
 ENV_FILE := $(if $(wildcard .env),.env,.env.example)
 COMPOSE_ENV_FILE := $(if $(wildcard .env.docker),.env.docker,.env.docker.example)
@@ -88,7 +91,7 @@ release-artifact: ## Build immutable Go control + frontend release tarball
 	./scripts/build_ultra_release_artifact.sh
 
 test: ## Run tests with pytest
-	uv run pytest
+	uv run --extra dev python -m pytest
 
 test-chat-stack: ## Run production-like Go control and Deep Agents chat checks
 	$(MAKE) control-test
@@ -150,24 +153,28 @@ control-migrate: ## Apply the Go control-plane Postgres schema
 	cd backend/controlplane && go run ./cmd/ultra-control migrate
 
 test-cov: ## Run tests with coverage report
-	uv run pytest --cov=backend/deepagents_runtime/src --cov-report=html --cov-report=term
+	uv run --extra dev python -m pytest --cov=backend/deepagents_runtime/src --cov-report=html --cov-report=term
 
 lint: ## Run linting checks
-	uv run ruff check $(PYTHON_QUALITY_SCOPE)
+	uv run --extra dev ruff check $(PYTHON_QUALITY_SCOPE)
 
 lint-strict: ## Run stricter backend lint checks on ratcheted backend scope
-	uv run ruff check $(PYTHON_STRICT_SCOPE) $(PYTHON_STRICT_RULES)
+	uv run --extra dev ruff check $(PYTHON_STRICT_SCOPE) $(PYTHON_STRICT_RULES)
 
 format: ## Format backend code with Ruff
-	uv run ruff format $(PYTHON_QUALITY_SCOPE)
+	uv run --extra dev ruff format $(PYTHON_QUALITY_SCOPE)
 
 format-check: ## Check backend formatting without making changes
-	uv run ruff format --check $(PYTHON_QUALITY_SCOPE)
+	uv run --extra dev ruff format --check $(PYTHON_QUALITY_SCOPE)
 
 type-check: ## Run type checking with mypy
-	uv run mypy $(PYTHON_TYPECHECK_SCOPE)
+	uv run --extra dev mypy $(PYTHON_TYPECHECK_SCOPE)
 
 quality: lint format-check type-check lint-strict ## Run all quality checks
+
+codex-verify: ## Validate portable Codex instructions and skills, then test the validator
+	$(CODEX_PYTHON) scripts/verify_codex_agents.py
+	$(CODEX_PYTHON) -m unittest discover -s tests -p test_verify_codex_agents.py
 
 frontend-lint: ## Run frontend lint checks
 	pnpm --dir frontend lint

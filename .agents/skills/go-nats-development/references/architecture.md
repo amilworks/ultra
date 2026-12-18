@@ -1,0 +1,173 @@
+# Control plane architecture & conventions
+
+Module `github.com/amilworks/bisque-ultra/backend/controlplane`, Go 1.25.0.
+Deps: chi/v5, pgx/v5, nats.go v1.52.0, oapi-codegen runtime, kin-openapi, workos-go/v8,
+x/sync (singleflight). Pure Go, `CGO_ENABLED=0`.
+
+Historical implementation map from 2026-07-04. Resolve symbols in current code
+before relying on a default, line number, or claim about what is absent. Package
+manifests and executable tests override version snapshots here.
+
+## Package map & dependency direction
+
+```
+cmd/ultra-control          → app, config          (main.go; subcommands: serve [default], migrate)
+internal/app               → config, domain, eventbus, httpapi, runcontrol, store, worker
+internal/httpapi           → domain, eventbus, runcontrol, store, chi
+internal/runcontrol        → domain, eventbus, store
+internal/store (+store/sqlc generated) → domain, pgx
+internal/eventbus          → domain only
+internal/domain            → stdlib only
+internal/latency           → stdlib only (SLO constants, asserted by tests)
+internal/openapi           → generated; imported by NOTHING in production (tests only)
+internal/worker            → StubWorker (local-memory mode) + in-process DataAgentWorker
+```
+
+ALL wiring/DI happens in `app.New(cfg)` (app.go:44-294): store selection (Postgres if
+`cfg.DatabaseURL` set, else memory), bus selection (NATS → `SplitBus`, else MemoryBus),
+`runcontrol.NewServiceWithOptions`, background loops (NATS ingest subscribe, run
+recovery, retention GC, delta-TTL GC), WorkOS auth, then `httpapi.NewRouter(ServerDeps{...})`.
+`main.go` sets a JSON `slog` default so package-level `slog.Info/Warn/Error(msg, "k", v)`
+is the logging convention everywhere — no logger injection, no metrics library.
+
+## HTTP layer
+
+- Router: chi, built in `NewRouter` (handlers.go:527-741). ONE outer middleware:
+  `recoverPanics` (middleware.go:21-45 — panic → structured slog + JSON 500;
+  re-panics `http.ErrAbortHandler`). No logging/request-id middleware.
+- Groups: `/v1/*` legacy; `/v2` route; inside it `r.Use(deps.requireWorkOSAccount)`
+  gated on `deps.WorkOS.Enabled()`; nested admin group `r.Use(deps.requireWorkOSAdmin)`.
+  Unimplemented endpoints: `deps.handleNotConfigured("...")`, not 404.
+- Handler shape: `func (deps ServerDeps) handleX(w http.ResponseWriter, r *http.Request)`
+  — value receiver on ServerDeps; first line `if !deps.ready(w) { return }` (503 when
+  store/runs not configured). Path params: `chi.URLParam(r, "run_id")`.
+- Decode: `decodeJSON(w, r, &target)` — MaxBytesReader 16MiB, rejects trailing JSON,
+  413/400 written for you, returns bool.
+- Errors: `writeError(w, status, err)` → `{"error": "..."}`;
+  `writeStoreError(w, err)` maps `store.ErrNotFound`→404, `store.ErrConflict`→409, else 500.
+  Success: `writeJSON(w, http.StatusOK, v)`.
+- Pagination: offset/limit lists use `parseLimit`/`clampLimit`/`parseOffset` and return
+  `count, total_count, limit, offset, has_more`. Run events use opaque keyset cursors
+  (cursor.go — base64url `"s:"+seq`; malformed cursor degrades to start, NEVER 400;
+  `next_cursor`/`has_more` only on full forward pages; max page 1000).
+- SSE: `writeSSE(w, event, payload)` (sse.go). `streamRunEvents` treats bus events only
+  as WAKE-UPS and always re-reads the store for delivery — preserves cross-replica
+  ordering. Heartbeat 15s, catch-up poll 1s. HTTP server Read/Write timeouts are 0
+  (SSE-friendly); ReadHeaderTimeout 10s, IdleTimeout 120s.
+- Perf idioms already in the codebase — reuse, don't reinvent: `singleflight.Group`
+  for shared expensive snapshots, bounded LRU caches for image/tile responses, pooled
+  512KiB copy buffers for uploads.
+
+## Auth model
+
+Resolved by `deps.principalFromRequest(r, fallback)` → `requestPrincipal{UserID, OrgID, Role}`.
+Priority: worker-run principal → worker-data-agent principal → WorkOS cookie → dev
+headers/cookie → `"local-user"`.
+
+- **Worker token**: `X-Ultra-Worker-Token` or `Authorization: Bearer` vs
+  `ULTRA_CONTROL_WORKER_TOKEN`, constant-time compare, tri-state
+  `workerAuthAbsent/Valid/Invalid` — a presented-but-wrong token is ALWAYS 401, never
+  falls through to user scoping. Worker-allowed endpoints are whitelisted by
+  method+regex (`isWorkerScopedEndpoint`). Worker requests are anchored to the run
+  owner via `X-Ultra-Run-Id` (`workerRunPrincipal`) so staged files land in the owning
+  user's catalog; data-agent endpoints take `X-Ultra-User-Id` explicitly.
+- **WorkOS** (prod, `ULTRA_CONTROL_AUTH_PROVIDER=workos`): sealed cookie
+  `ultra_workos_session` (7d) + PKCE state cookie (10m); refresh via singleflight +
+  1-minute sha256-keyed grace cache (WorkOS rotates single-use refresh tokens);
+  refresh deliberately detached from request ctx; `invalid_grant` → cookie cleared.
+  First login auto-creates a `control_users` row (researcher/active).
+  `ULTRA_CONTROL_ADMIN_EMAILS` allowlist is FINAL authority on admin role.
+- **Dev** (default): `X-Ultra-User-Id`/`X-Ultra-Org-Id`/`X-Ultra-Role` headers or
+  `ultra_dev_auth` cookie. `Config.Validate()` refuses dev auth in production unless
+  explicitly overridden.
+- **Ownership lives in the STORE, not handlers**: every user-facing read goes through
+  a `...ForUser` store method taking `principal.UserID` (SQL joins on owner, or share
+  grants). Convention: add BOTH the unscoped method (worker path) and the `ForUser`
+  variant, pick via worker-auth state (`runForWorkerOrUser` is the model).
+- Model-safe projection: worker-facing resource responses omit StorageURI/StoragePath
+  so the agent never sees host paths.
+
+## Store layer
+
+- Two full implementations of `runcontrol.Store` + optional capability interfaces:
+  `store/postgres.go` and `store/memory.go`. **Every new store feature is implemented
+  on BOTH**, then feature-detected by the consumer via a small consumer-side interface
+  + type assertion (`deps.Store.(accountStore)` pattern — httpapi declares dozens).
+- sqlc: schema `internal/store/schema.sql`, queries `internal/store/queries.sql`,
+  output `internal/store/sqlc` (committed). Regenerate with `make control-generate`
+  (sqlc v1.31.1 + oapi-codegen v2.7.0 pinned via `go run ...@version`). Query naming
+  `-- name: X :one|:many|:exec`; tenant variants suffixed `ForUser`/`ForOwner`.
+  Usage is mixed: `s.queries.X(...)` for simple queries; newer/complex SQL inline via
+  `s.pool.QueryRow/Exec` with `pgx.CollectOneRow(rows, pgx.RowToStructByName[...])`;
+  batched writes via `pgx.Batch` + `tx.SendBatch`.
+- Transactions: manual — `tx, err := s.pool.Begin(ctx)`; `defer tx.Rollback(ctx)`;
+  `q := s.queries.WithTx(tx)`; explicit `tx.Commit(ctx)`. Row locks via inline
+  `SELECT ... FOR UPDATE`.
+- **Migrations: `schema.sql` is the applied source of truth.** `ultra-control migrate`
+  → `ApplyPostgresSchema` executes the ENTIRE embedded schema.sql under
+  `pg_advisory_xact_lock(hashtext('ultra_control_schema_apply'))` (parallel appliers
+  deadlocked without it), then `VerifyPostgresSchema` checks the hardcoded
+  `requiredPostgresControlTables` list — startup refuses to serve if a table is
+  missing. The `migrations/` dir (numbered up/down pairs) is a mirrored record only —
+  no code executes it; `sqlc_contract_test.go` cross-checks its DDL markers.
+- Table naming `control_<plural>`. Everything idempotent: `CREATE TABLE IF NOT EXISTS`,
+  `CREATE INDEX IF NOT EXISTS`, one-time backfills in `DO $$` blocks gated on
+  column absence (see the `source_sequence` block, schema.sql:151-169).
+- Ingest error classification for NATS retries lives here:
+  `store.IsTransientIngestError` (PG classes 08/57/53, 40001/40P01, net.Error,
+  timeouts, closed pool) vs `IsDeterministicIngestError` (22/42/54/23) in
+  `ingest_errors.go`. New store errors on the ingest path must classify correctly.
+
+## OpenAPI — NOT spec-first
+
+Handlers and routes are 100% hand-written in httpapi. `api/openapi.yaml` is
+documentation-as-contract, enforced by tests: `openapi_test.go` requires every
+frontend-used `/v2` path (parsed from `frontend/src/lib/api.ts`) to be documented,
+plus a required list of paths/`V2Xxx` schema names. `internal/openapi/generated.gen.go`
+is generated (`chi-server: true, strict-server: true, embedded-spec: true`) and
+committed but imported only by its own test — keep it compiling via
+`make control-generate` after spec edits.
+
+## Config
+
+Single `config.Load()` reading env at startup; no files/flags. Prefix
+`ULTRA_CONTROL_*` with legacy fallbacks chained (e.g. DatabaseURL ← `RUN_STORE_PATH`).
+Helpers `envString/envStringList/envDurationSeconds/envBool/envInt` — envInt rejects
+≤0, envDurationSeconds rejects negatives, both silently fall back to default.
+Durations are `*_SECONDS`/`*_HOURS` integers. `Config.Validate()` (called at top of
+`app.New`) enforces production prerequisites. Subsystem-local httpapi knobs use the
+`newXFromEnv()` constructor pattern inside httpapi instead (image caches, VLM
+captioning, NIfTI decompress, etc.).
+
+Key defaults: HTTP `127.0.0.1:8088` (container: `0.0.0.0:8000`); stream `ULTRA_RUNS`;
+subjects `ultra.runs.jobs` / `ultra.runs.events` / `ultra.runs.cancel` /
+`ultra.data_agent.jobs`; ingest consumer `ultra-control-event-ingest`; worker durables
+`ultra-deepagents-worker` / `ultra-data-agent-worker`; partitions 64 (env chain
+`ULTRA_NATS_EVENT_PARTITIONS` → `ULTRA_CONTROL_NATS_EVENT_PARTITIONS` — deliberately
+mirrors the Python worker so one var keeps both sides agreeing); retention 72h/8GiB;
+DB pool max 8; run recovery on (30s interval); retention GC OFF by default (deletes
+data); delta TTL 0 = disabled.
+
+## Domain idioms
+
+- IDs: `domain.NewID("prefix")` → `prefix_<32 hex>`. Time: `domain.Now()` = UTC.
+- Run statuses: `queued/running/waiting_for_input/waiting_for_task/succeeded/failed/canceled`;
+  terminal check `isTerminalRunStatus`. The "live" set is ALSO hard-coded in the
+  append SQL (postgres.go ~1925) — keep them in sync.
+- Errors: wrap with `fmt.Errorf("context: %w", err)`; classify with
+  `errors.Is/As` against sentinels (`store.ErrNotFound`, `store.ErrConflict`,
+  `runcontrol.ErrRunEventPredecessorPending`, `runcontrol.ErrRunEventFanoutUnavailable`,
+  `worker.ErrDataAgentJobLeaseConflict/Lost`).
+- Context values only via typed key structs (`runEventGateBypassKey{}` pattern).
+- Concurrency: striped mutexes for idempotency (`[64]sync.Mutex` /
+  `[128]sync.Mutex` in runcontrol), singleflight for shared expensive ops.
+- Idempotent run creation: `Idempotency-Key` header → `FindRunByIdempotencyKey` under
+  striped lock + DB unique index.
+
+## Latency expectations
+
+`internal/latency/targets.go` holds SLO constants (e.g. `CreateRunAcceptedP95 = 200ms`)
+asserted by tests. If your change adds work to a hot path (run create, event ingest,
+event list), check whether a latency test pins it, and benchmark ingest changes
+(`BenchmarkIngestRunEventPostgres` — the consumer is serial per partition, so
+events/sec ≈ 1e9/(ns/op)).

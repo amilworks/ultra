@@ -473,6 +473,35 @@ def test_finetune_not_implemented_fails_cleanly_with_reason(monkeypatch) -> None
     assert message.acked == 1
 
 
+class SplitTrainer(FakeGoldAdapter):
+    split = {
+        "split_unit": "frame",
+        "validation_share": 0.05,
+        "warnings": ["single_source_group: ...", "low_validation_share: 1 of 20 labeled tiles"],
+    }
+
+    def train(self, ctx: TrainContext) -> dict:
+        return {
+            "weights_uri": "/runs/best.pt",
+            "hyp_sha256": "a" * 64,
+            "data_manifest_sha256": "b" * 64,
+            "split": self.split,
+        }
+
+
+def test_candidate_provenance_records_the_fine_tune_split(monkeypatch, tmp_path) -> None:
+    get_adapter("yolov5_rarespot")
+    monkeypatch.setitem(ADAPTERS, "yolov5_rarespot", SplitTrainer(items=[]))
+    client = FakeControlClient()
+    worker = _worker(client, workdir_root=str(tmp_path))
+    asyncio.run(worker._process_message(FakeAck(_job_payload(job_type="training.assemble"))))
+    assert client.statuses[-1] == ("succeeded", "")
+    [(model_key, payload)] = client.registered_versions
+    assert model_key == "yolov5_rarespot"
+    assert payload["provenance"]["data_manifest_sha256"] == "b" * 64
+    assert payload["provenance"]["split"] == SplitTrainer.split
+
+
 def test_gold_freeze_happy_path_finalizes_frozen(monkeypatch) -> None:
     get_adapter("yolov5_rarespot")
     adapter = FakeGoldAdapter(items=_gold_items())

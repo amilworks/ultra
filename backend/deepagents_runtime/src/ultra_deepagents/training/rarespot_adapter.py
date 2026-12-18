@@ -28,6 +28,7 @@ import json
 import logging
 import math
 import os
+import re
 import shlex
 import shutil
 import ssl
@@ -85,6 +86,8 @@ OP_MATCH_IOU = 0.5
 
 HELD_OUT_PHASH_HAMMING = 6
 DEFAULT_GEO_RADIUS_M = 200.0
+# Fine-tune validation holds at least this share of labeled tiles when it can.
+VALIDATION_SHARE = 0.1
 
 HYP_PATH = Path(__file__).with_name("hyp.rarespot.finetune.yaml")
 IGNORE_SIDECAR_NAME = "ignore_boxes.json"
@@ -545,6 +548,79 @@ def _compute_service_client() -> Any | None:
     return ComputeServiceClient(config) if config is not None else None
 
 
+def _flight(name: str) -> str:
+    match = re.fullmatch(r"(.+)__\d+", _frame_stem(Path(name).name))
+    return match.group(1).casefold() if match else ""
+
+
+def _related(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    if a.get("content_sha256") and a["content_sha256"] == b.get("content_sha256"):
+        return True
+    if a.get("flight") and a["flight"] == (b.get("flight") or _flight(b.get("frame_stem") or "")):
+        return True
+    if (
+        a.get("phash")
+        and b.get("phash")
+        and hamming(a["phash"], b["phash"]) < HELD_OUT_PHASH_HAMMING
+    ):
+        return True
+    x, y = _item_center(a), _item_center(b)
+    return bool(x and y and haversine_m(*x, *y) <= DEFAULT_GEO_RADIUS_M)
+
+
+def _source_groups(sources: list[dict[str, Any]]) -> dict[str, str]:
+    # Connected components keep transitive chains of nearby pictures together.
+    parents = list(range(len(sources)))
+
+    def find(i: int) -> int:
+        while i != parents[i]:
+            parents[i] = parents[parents[i]]
+            i = parents[i]
+        return i
+
+    for i, a in enumerate(sources):
+        for j in range(i):
+            if find(i) != find(j) and _related(a, sources[j]):
+                parents[find(i)] = find(j)
+    keys: dict[int, str] = {}
+    for i, a in enumerate(sources):
+        key = a["content_sha256"]
+        keys[find(i)] = min(keys.get(find(i), key), key)
+    return {a["item_id"]: keys[find(i)] for i, a in enumerate(sources)}
+
+
+def _validation_units(labeled_tiles: dict[str, int], share: float = VALIDATION_SHARE) -> set[str]:
+    """Choose validation units by labeled-tile share, not by unit count.
+
+    Smallest units first (ties by key, so a retry picks the same split) until
+    at least ``share`` of labeled tiles validate; at least one unit trains. A
+    large flight is therefore never the validation set while a small one
+    trains, and the shares recorded in manifest.json show the outcome.
+    """
+    total = sum(labeled_tiles.values())
+    validation: set[str] = set()
+    held = 0
+    for key in sorted(labeled_tiles, key=lambda k: (labeled_tiles[k], k)):
+        if held >= share * total or len(validation) == len(labeled_tiles) - 1:
+            break
+        validation.add(key)
+        held += labeled_tiles[key]
+    return validation
+
+
+def _split_summary(record: dict[str, Any]) -> dict[str, Any]:
+    """The split a fine-tune used, read from its dataset manifest: the unit,
+    the share of labeled tiles that validate and the warnings. A manifest
+    without ``split_unit`` or ``warnings`` (the older layout) reports None
+    and no warnings."""
+    labeled = [row["split"] for row in record["rows"] if row["label_sha256"]]
+    return {
+        "split_unit": record.get("split_unit"),
+        "validation_share": round(labeled.count("val") / len(labeled), 4) if labeled else 0.0,
+        "warnings": list(record.get("warnings") or []),
+    }
+
+
 class RareSpotAdapter(ModelAdapter):
     model_key = MODEL_KEY
     implemented_leakage_checks = ("aerial_geospatial_overlap",)
@@ -556,12 +632,33 @@ class RareSpotAdapter(ModelAdapter):
         params = dict(ctx.params or {})
         frames = [str(stem) for stem in (params.get("frame_stems") or source.list_frames())]
         workdir = Path(ctx.workdir)
+        groups: dict[str, str] = {}
+        if ctx.purpose == "finetune_mix":
+            identities = []
+            for stem in sorted(frames):
+                image, xml = source.fetch(stem)
+                name = ET.parse(xml).getroot().get("name") or stem
+                identity = {
+                    "item_id": stem,
+                    "flight": _flight(name) or _flight(stem),
+                    "content_sha256": _sha256_file(image),
+                    "phash": phash64_file(image),
+                    "footprint_geom": extract_frame_exif(image)[1],
+                }
+                if any(_related(identity, held) for held in params.get("held_out_sources", [])):
+                    raise ValueError(
+                        f"{name} overlaps the independent test set. Reopen it and exclude it from training."
+                    )
+                identities.append(identity)
+            groups = _source_groups(identities)
         items: list[dict[str, Any]] = []
         unsupported: dict[str, dict[str, Any]] = {}
         for stem in frames:
             item, frame_unsupported = self._materialize_frame(
                 source=source, stem=stem, workdir=workdir, site_id=str(params.get("site_id") or "")
             )
+            if groups:
+                item["metadata"]["source_group"] = groups[stem]
             items.append(item)
             for name, row in frame_unsupported.items():
                 bucket = unsupported.setdefault(
@@ -571,6 +668,13 @@ class RareSpotAdapter(ModelAdapter):
         return {
             "model_key": self.model_key,
             "purpose": ctx.purpose,
+            "independent_groups": len(
+                {
+                    groups[item["item_id"]]
+                    for item in items
+                    if groups and item["label_stats"]["labeled_tile_count"]
+                }
+            ),
             "tile_spec": {
                 "tile_size": TILE_SIZE,
                 "overlap": TILE_OVERLAP,
@@ -1139,8 +1243,9 @@ class RareSpotAdapter(ModelAdapter):
 
         data_yaml = str(params.get("data_yaml") or "").strip()
         manifest_sha = str(params.get("data_manifest_sha256") or "").strip()
+        split: dict[str, Any] | None = None  # unknown for a dataset given in params
         if not data_yaml:
-            data_yaml, manifest_sha, tile_count = self._assemble_finetune_dataset(ctx)
+            data_yaml, manifest_sha, tile_count, split = self._assemble_finetune_dataset(ctx)
             params["data_yaml"] = data_yaml
             params["new_tile_count"] = tile_count
 
@@ -1189,6 +1294,7 @@ class RareSpotAdapter(ModelAdapter):
             "hyp_sha256": _sha256_file(hyp_path),
             "data_manifest_sha256": manifest_sha,
             "new_tile_count": int(params.get("new_tile_count") or 0),
+            "split": split,
             "gpu_host": executor_ref,
         }
 
@@ -1243,12 +1349,15 @@ class RareSpotAdapter(ModelAdapter):
             raise RuntimeError(f"compute service finetune returned unusable weights: {result!r}")
         return best
 
-    def _assemble_finetune_dataset(self, ctx: TrainContext) -> tuple[str, str, int]:
+    def _assemble_finetune_dataset(self, ctx: TrainContext) -> tuple[str, str, int, dict[str, Any]]:
         """Materialize the reviewed pool and lay it out as a YOLO dataset
         (images/labels x train/val) under ``workdir/dataset``. Gold exclusion
         (defense #4: reviewed_pool MINUS active-gold ids/hashes) applies at the
         FRAME level via params.gold_exclusion_{item_ids,content_hashes}. The
-        content-hashed ``manifest.json`` is the frozen-snapshot identity."""
+        content-hashed ``manifest.json`` is the frozen-snapshot identity.
+
+        Returns the data.yaml path, the manifest SHA-256, the tile count and
+        the split summary (``_split_summary``) of the dataset the job uses."""
         params = dict(ctx.params or {})
         materialize = MaterializeContext(
             purpose="finetune_mix",
@@ -1260,73 +1369,147 @@ class RareSpotAdapter(ModelAdapter):
         excluded_ids = {str(v) for v in (params.get("gold_exclusion_item_ids") or [])}
         excluded_hashes = {str(v) for v in (params.get("gold_exclusion_content_hashes") or [])}
 
-        labeled: list[tuple[Path, Path]] = []
-        background: list[Path] = []
+        # (source group, frame, tile image, tile labels or None for background)
+        labeled: list[tuple[str, str, Path, Path | None]] = []
+        background: list[tuple[str, str, Path, Path | None]] = []
         excluded_frames = 0
         for item in manifest.get("items") or []:
-            if (
-                str(item.get("item_id")) in excluded_ids
-                or str(item.get("content_sha256")) in excluded_hashes
-            ):
+            if item["item_id"] in excluded_ids or item["content_sha256"] in excluded_hashes:
                 excluded_frames += 1
                 continue
-            frames_dir = Path(str((item.get("metadata") or {}).get("frames_uri") or ""))
-            labels_dir = Path(str(item.get("label_uri") or ""))
-            # Unlabeled tiles that still hold part of a target are not background.
-            blocked = set((item.get("metadata") or {}).get("blocked_background") or [])
+            group = item["metadata"]["source_group"]
+            blocked = set(item["metadata"]["blocked_background"])
+            frames_dir = Path(item["metadata"]["frames_uri"])
+            labels_dir = Path(item["label_uri"])
             for jpg in sorted(frames_dir.glob("*.jpg")):
-                txt = labels_dir / f"{jpg.stem}.txt"
-                if txt.is_file():
-                    labeled.append((jpg, txt))
+                label = labels_dir / f"{jpg.stem}.txt"
+                if label.is_file():
+                    labeled.append((group, item["item_id"], jpg, label))
                 elif jpg.stem not in blocked:
-                    background.append(jpg)
+                    background.append((group, item["item_id"], jpg, None))
         if not labeled:
             raise RuntimeError(
                 "finetune assembly produced zero labeled tiles "
-                f"({excluded_frames} frame(s) gold-excluded) - nothing to train on"
+                f"({excluded_frames} frame(s) gold-excluded)"
+            )
+        # Validation holds whole independent groups (flight, identical or
+        # near-identical pixels, or GPS within 200 m), so overlapping tiles and
+        # neighbouring frames never straddle the split.
+        split_unit = "source_group"
+        warnings: list[str] = []
+        if len({group for group, _, _, _ in labeled}) < 2:
+            # A BisQue pool may cover a single colony. Keep training it, but
+            # validate on whole frames and say that the score is optimistic.
+            split_unit = "frame"
+            warnings.append(
+                "single_source_group: validation holds whole frames from the same survey, "
+                "so it overstates performance on a new site"
             )
 
-        # Background tiles teach the empty-frame FP guard; cap at 20% of the
-        # labeled count so tiny pools aren't drowned in grass.
-        background = background[: max(1, len(labeled) // 5)]
+        def unit(row: tuple[str, str, Path, Path | None]) -> str:
+            return row[0] if split_unit == "source_group" else row[1]
+
+        labeled_tiles: dict[str, int] = {}
+        for row in labeled:
+            labeled_tiles[unit(row)] = labeled_tiles.get(unit(row), 0) + 1
+        if len(labeled_tiles) < 2:
+            raise RuntimeError("Label at least two images before training.")
+        validation = _validation_units(labeled_tiles)
+        held = sum(labeled_tiles[key] for key in validation)
+        if held < VALIDATION_SHARE * len(labeled):
+            # One unit always trains, so a large flight beside a small one
+            # leaves only the small one to choose best.pt on.
+            warnings.append(f"low_validation_share: {held} of {len(labeled)} labeled tiles")
+
+        # A retry must produce exactly the same split and background sample.
+        background.sort(key=lambda row: hashlib.sha256(row[2].name.encode()).digest())
+        plan: list[tuple[str, Path, Path | None]] = []
+        rows: list[dict[str, Any]] = []
+        splits = {name: {"tiles": 0, "labeled_tiles": 0, "labels": 0} for name in ("train", "val")}
+        for row in labeled + background[: max(1, len(labeled) // 5)]:
+            group, _, tile, tile_label = row
+            split = "val" if unit(row) in validation else "train"
+            plan.append((split, tile, tile_label))
+            splits[split]["tiles"] += 1
+            label_sha = ""
+            if tile_label is not None:
+                label_sha = _sha256_file(tile_label)
+                splits[split]["labeled_tiles"] += 1
+                splits[split]["labels"] += sum(
+                    1
+                    for line in tile_label.read_text(encoding="utf-8").splitlines()
+                    if line.strip()
+                )
+            rows.append(
+                {
+                    "tile": tile.name,
+                    "source_group": group,
+                    "split": split,
+                    "label_sha256": label_sha,
+                }
+            )
+        record = {
+            "rows": sorted(rows, key=lambda row: row["tile"]),
+            "excluded_frames": excluded_frames,
+            "phash_kernel": PHASH_KERNEL,
+            "split_unit": split_unit,
+            "splits": splits,
+            "warnings": warnings,
+        }
+        document = json.dumps(record, sort_keys=True, indent=1).encode("utf-8")
 
         dataset_dir = ctx.workdir / "dataset"
-        rows: list[dict[str, Any]] = []
-        for index, (jpg, txt) in enumerate(sorted(labeled) + [(j, None) for j in background]):
-            # Deterministic ~10% val split, never empty on either side.
-            split = "val" if index % 10 == 9 or (index == 0 and len(labeled) < 10) else "train"
-            image_dest = dataset_dir / "images" / split / jpg.name
-            image_dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(jpg, image_dest)
-            label_sha = ""
-            if txt is not None:
-                label_dest = dataset_dir / "labels" / split / txt.name
-                label_dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(txt, label_dest)
-                label_sha = _sha256_file(txt)
-            rows.append({"tile": jpg.name, "split": split, "label_sha256": label_sha})
-
-        (dataset_dir / "data.yaml").write_text(
-            f"path: {dataset_dir}\n"
-            "train: images/train\n"
-            "val: images/val\n"
-            "names:\n  0: prairie_dog\n  1: burrow\nnc: 2\n",
-            encoding="utf-8",
-        )
         manifest_path = dataset_dir / "manifest.json"
-        manifest_path.write_text(
-            json.dumps(
-                {
-                    "rows": sorted(rows, key=lambda row: row["tile"]),
-                    "excluded_frames": excluded_frames,
-                    "phash_kernel": PHASH_KERNEL,
-                },
-                sort_keys=True,
-                indent=1,
-            ),
-            encoding="utf-8",
-        )
-        return str(dataset_dir / "data.yaml"), _sha256_file(manifest_path), len(rows)
+        data_yaml = dataset_dir / "data.yaml"
+        if manifest_path.is_file() and data_yaml.is_file():
+            # A complete dataset is this job's frozen input. A redelivered job
+            # resumes its compute-service fine-tune, which reopens these files
+            # every epoch and was submitted with this tile count, so it is
+            # reused even when its inputs changed since.
+            frozen = manifest_path.read_bytes()
+            if frozen != document:
+                logger.warning(
+                    "Training job %s keeps its first dataset; its inputs changed since.",
+                    ctx.job_id,
+                )
+            kept = json.loads(frozen)
+            return (
+                str(data_yaml),
+                hashlib.sha256(frozen).hexdigest(),
+                len(kept["rows"]),
+                _split_summary(kept),
+            )
+        # Otherwise this is the first build. It is written beside dataset/ and
+        # renamed into place, so dataset/ is either complete or absent. An
+        # incomplete tree left by an interrupted build is replaced: it never
+        # had a reader, because the fine-tune is submitted after assembly.
+        staging = Path(tempfile.mkdtemp(prefix="dataset.tmp-", dir=ctx.workdir))
+        os.chmod(staging, 0o755)  # mkdtemp creates 0700; the compute service reads it
+        try:
+            for split, tile, tile_label in plan:
+                image_dest = staging / "images" / split / tile.name
+                image_dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(tile, image_dest)
+                if tile_label is not None:
+                    label_dest = staging / "labels" / split / tile_label.name
+                    label_dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(tile_label, label_dest)
+            (staging / "data.yaml").write_text(
+                f"path: {dataset_dir}\n"
+                "train: images/train\n"
+                "val: images/val\n"
+                "names:\n  0: prairie_dog\n  1: burrow\nnc: 2\n",
+                encoding="utf-8",
+            )
+            (staging / "manifest.json").write_bytes(document)
+            retired = staging.with_name(staging.name.replace("dataset.tmp-", "dataset.old-"))
+            if dataset_dir.exists():
+                os.replace(dataset_dir, retired)
+            os.replace(staging, dataset_dir)
+            shutil.rmtree(retired, ignore_errors=True)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+        return str(data_yaml), _sha256_file(manifest_path), len(rows), _split_summary(record)
 
     def _run_remote_finetune(
         self,

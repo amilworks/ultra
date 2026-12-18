@@ -574,6 +574,8 @@ class TrainingJobProcessor:
                     "job_type": job.job_type,
                     "hyp_sha256": (artifact or {}).get("hyp_sha256"),
                     "data_manifest_sha256": (artifact or {}).get("data_manifest_sha256"),
+                    # Split unit, validation share and warnings (manifest.json).
+                    "split": (artifact or {}).get("split"),
                 },
             },
         )

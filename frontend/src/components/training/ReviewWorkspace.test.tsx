@@ -3,7 +3,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApiClient } from "@/lib/api";
 import type { ReviewFrame, ReviewReceipt, ReviewUpdate } from "@/features/training/review";
-import { readPendingReview, retainPendingReview } from "@/features/training/reviewRecovery";
+import {
+  clearTrainingReviewRecovery,
+  readPendingReview,
+  retainPendingReview,
+} from "@/features/training/reviewRecovery";
 import { ReviewWorkspace } from "./ReviewWorkspace";
 
 const fixture = (): ReviewFrame => ({
@@ -197,6 +201,23 @@ describe("review workspace", () => {
     expect(screen.getByRole("button", { name: "Retry save" })).toBeInTheDocument();
     const request = api.updateTrainingReviewFrame.mock.calls[0][2] as ReviewUpdate;
     expect(readPendingReview("owner-a")?.request).toEqual(request);
+  });
+  it("stops guarding unload once sign-out has discarded the unconfirmed copy", async () => {
+    const frame = fixture(),
+      api = mockApi(frame);
+    api.updateTrainingReviewFrame.mockRejectedValueOnce(new TypeError("Network interrupted"));
+    const view = mount(api);
+    await ready(view.container);
+    fireEvent.click(screen.getByRole("button", { name: /Yes, correct/ }));
+    await screen.findByRole("button", { name: "Retry save" });
+    const unload = () => {
+      const event = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect(unload()).toBe(true);
+    clearTrainingReviewRecovery("owner-a");
+    expect(unload()).toBe(false);
   });
   it("discards an unconfirmed decision only after confirmation, offering a download first", async () => {
     const frame = fixture(),

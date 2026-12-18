@@ -271,12 +271,15 @@ export function ReviewWorkspace({
   useEffect(() => {
     if (!pending && !saving) return;
     const protect = (event: BeforeUnloadEvent) => {
+      // A copy discarded explicitly (at sign-out, before this view unmounts)
+      // no longer needs protecting; an in-flight write always does.
+      if (!writeLock.current && !readRawPendingReview(ownerScope)) return;
       event.preventDefault();
       event.returnValue = "";
     };
     window.addEventListener("beforeunload", protect);
     return () => window.removeEventListener("beforeunload", protect);
-  }, [pending, saving]);
+  }, [pending, saving, ownerScope]);
 
   const startScoring = useCallback(async () => {
     if (scoreLock.current) return;

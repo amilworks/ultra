@@ -1348,12 +1348,14 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
   transition: background-color 160ms var(--motion-ease), color 160ms var(--motion-ease);
 }
 
-.app-settings-nav-item[data-slot="tabs-trigger"]:hover,
-.app-settings-nav-item[data-slot="tabs-trigger"]:focus-visible {
+.app-settings-nav-item[data-slot="tabs-trigger"]:hover {
   background: color-mix(in oklab, var(--muted) 52%, transparent);
   color: var(--popover-foreground);
 }
 
+/* The base rule's box-shadow: none erases the Tailwind ring, and the phone
+   strip's overflow-x would clip an outer one; draw the keyboard line inside.
+   Keyboard focus is the ring alone, so it never reads as a pointer hover. */
 .app-settings-nav-item[data-slot="tabs-trigger"]:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: -2px;

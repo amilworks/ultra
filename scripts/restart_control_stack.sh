@@ -105,7 +105,7 @@ fi
 OPENAI_BASE_URL="${OPENAI_BASE_URL:-http://localhost:8001/v1}"
 OPENAI_MODEL="${OPENAI_MODEL:-gpt-oss-120b}"
 OPENAI_API_KEY="${OPENAI_API_KEY:-EMPTY}"
-ULTRA_DEEPAGENTS_MODEL_PROVIDER_ID="${ULTRA_DEEPAGENTS_MODEL_PROVIDER_ID:-openai-compatible}"
+ULTRA_DEEPAGENTS_MODEL_PROVIDER_ID="${ULTRA_DEEPAGENTS_MODEL_PROVIDER_ID:-}"
 
 # Optional external OpenAI-compatible vision VLM for the vision-reasoner
 # subagent. Keep it disabled unless the operator provides a reachable endpoint
@@ -181,7 +181,11 @@ PY
 check_model_endpoint() {
   local models_url
   models_url="${OPENAI_BASE_URL%/}/models"
-  if curl -fsS "$models_url" >/dev/null 2>&1; then
+  local auth_header=""
+  if [[ -n "$OPENAI_API_KEY" && "$OPENAI_API_KEY" != EMPTY ]]; then
+    auth_header="Authorization: Bearer $OPENAI_API_KEY"
+  fi
+  if curl -fsS --header @- "$models_url" <<<"$auth_header" >/dev/null 2>&1; then
     log "Model endpoint responding at $models_url"
   else
     log "WARNING: model endpoint not responding at $models_url"
@@ -433,7 +437,8 @@ start_detached() {
 }
 
 python_entrypoint() {
-  if [ -x "$ROOT/backend/deepagents_runtime/.venv/bin/python" ]; then
+  # uv syncs the locked Responses adapter even when an older venv already exists.
+  if ! command -v uv >/dev/null 2>&1 && [ -x "$ROOT/backend/deepagents_runtime/.venv/bin/python" ]; then
     printf '%s\n' "$ROOT/backend/deepagents_runtime/.venv/bin/python"
     return 0
   fi
@@ -537,7 +542,7 @@ start_deepagents_worker() {
       ULTRA_DEEPAGENTS_BUILDER_WORKER_MODEL="${ULTRA_DEEPAGENTS_BUILDER_WORKER_MODEL:-}" \
       ULTRA_DEEPAGENTS_BUILDER_WORKER_API_KEY_FILE="${ULTRA_DEEPAGENTS_BUILDER_WORKER_API_KEY_FILE:-}" \
       ULTRA_DEEPAGENTS_BUILDER_WORKER_MAX_INPUT_TOKENS="${ULTRA_DEEPAGENTS_BUILDER_WORKER_MAX_INPUT_TOKENS:-0}" \
-      uv run --python 3.11 python -m ultra_deepagents.nats_worker
+      uv run --frozen --python 3.11 python -m ultra_deepagents.nats_worker
   else
     start_detached "$WORKER_PID_FILE" "$LOG_DIR/deepagents-worker.log" "$ROOT/backend/deepagents_runtime" "ultra-main-worker" \
       env \

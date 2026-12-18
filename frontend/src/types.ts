@@ -1,3 +1,4 @@
+import type { TrainingJobProgress } from "@/features/training/jobs";
 export type ChatRole = "system" | "user" | "assistant" | "tool";
 
 export type ChatMessage = {
@@ -388,20 +389,6 @@ export type TrainingModelVersionResponse = {
   lineage: TrainingLineageRecord;
 };
 
-export type PrairieSyncResponse = {
-  success: boolean;
-  dataset_name: string;
-  dataset_id?: string | null;
-  bisque_dataset_uri?: string | null;
-  synced_images: number;
-  reviewed_images: number;
-  unreviewed_images: number;
-  class_counts: Record<string, number>;
-  unsupported_class_counts: Record<string, number>;
-  last_sync_at?: string | null;
-  errors: string[];
-};
-
 export type PrairieStatusResponse = {
   dataset_name: string;
   dataset_id?: string | null;
@@ -429,6 +416,7 @@ export type PrairieStatusResponse = {
 export type PrairieRetrainRequest = {
   confirm_launch?: boolean;
   note?: string | null;
+  review_pool?: boolean;
 };
 
 export type PrairieRetrainRecord = {
@@ -551,6 +539,7 @@ export type GateGuardrailsWire = {
 // Normalized, model-agnostic status the rebuilt dashboard consumes; superset
 // of the prairie wire shape with per-class counts as plain Records.
 export type TrainingModelStatus = PrairieStatusResponse & {
+  review_job?: TrainingJobProgress | null;
   model_key?: string;
   per_class_new_objects?: Record<string, number>;
   retrain_gate_thresholds?: Record<string, unknown>;

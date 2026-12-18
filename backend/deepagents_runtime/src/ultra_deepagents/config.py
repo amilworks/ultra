@@ -34,7 +34,33 @@ def allow_private_async_subagent_url() -> bool:
     return _env_bool("ULTRA_DEEPAGENTS_ALLOW_PRIVATE_ASYNC_SUBAGENT_URL", False)
 
 
+GPT_6_3_ASTRA = "gpt-6.3-astra"
+OPENAI_API_BASE = "https://api.openai.com/v1"
+# gpt-6-astra profile (langchain-openai data/_profiles.py): 1_050_000-token
+# window minus 128_000 max output. gpt-6.3-astra itself is not in the installed
+# profile data; re-verify against the gpt-6.3-astra model card.
+ASTRA_MAX_INPUT_TOKENS = 922_000
+# The default budget covers gpt-6.3-astra and its dated snapshots only. Other
+# gpt-6.3-astra-* variants can have smaller windows, so they get no default.
+_ASTRA_BUDGET_MODEL = re.compile(r"gpt-6\.3-astra(?:-\d{4}-\d{2}-\d{2})?")
 DEFAULT_WORKER_MAX_CONCURRENCY = 64
+
+
+def is_astra_model(name: str | None) -> bool:
+    """True for gpt-6.3-astra and any gpt-6.3-astra-* name (snapshots and variants).
+
+    This selects the transport, so it is deliberately broad: langchain-openai
+    sends every gpt-6* model with tools to the Responses API, and a variant left
+    out here would reach it without store=False, the encrypted-reasoning
+    include, non-strict tools or phase handling. The default input budget
+    applies only to the exact name or a dated snapshot (``_ASTRA_BUDGET_MODEL``).
+    """
+    value = str(name or "")
+    return value == GPT_6_3_ASTRA or value.startswith(f"{GPT_6_3_ASTRA}-")
+
+
+def is_hosted_openai(base_url: str | None) -> bool:
+    return str(base_url or "").rstrip("/") == OPENAI_API_BASE
 
 
 @dataclass(frozen=True)
@@ -319,18 +345,26 @@ class RuntimeSettings:
 
     @classmethod
     def from_env(cls) -> RuntimeSettings:
+        base_url = os.getenv("OPENAI_BASE_URL") or "http://localhost:8001/v1"
+        model = os.getenv("OPENAI_MODEL") or "deepseek_v4"
+        hosted = is_hosted_openai(base_url)
         return cls(
-            openai_base_url=os.getenv("OPENAI_BASE_URL", "http://localhost:8001/v1"),
-            openai_model=os.getenv("OPENAI_MODEL", "deepseek_v4"),
-            model_provider_id=_model_provider_id_from_env(),
-            openai_api_key=os.getenv("OPENAI_API_KEY") or "EMPTY",
+            openai_base_url=base_url,
+            openai_model=model,
+            model_provider_id=_model_provider_id_from_env(
+                "openai" if hosted else "openai-compatible"
+            ),
+            openai_api_key=os.getenv("OPENAI_API_KEY") or ("" if hosted else "EMPTY"),
             model_supports_multimodal=_env_bool(
                 "ULTRA_DEEPAGENTS_MODEL_SUPPORTS_MULTIMODAL",
                 False,
             ),
             model_max_input_tokens=max(
                 0,
-                int(os.getenv("ULTRA_DEEPAGENTS_MODEL_MAX_INPUT_TOKENS", "0")),
+                int(
+                    os.getenv("ULTRA_DEEPAGENTS_MODEL_MAX_INPUT_TOKENS")
+                    or (ASTRA_MAX_INPUT_TOKENS if _ASTRA_BUDGET_MODEL.fullmatch(model) else 0)
+                ),
             ),
             tool_program_enabled=_env_bool(
                 "ULTRA_DEEPAGENTS_TOOL_PROGRAM_ENABLED",
@@ -704,8 +738,8 @@ class RuntimeSettings:
         )
 
 
-def _model_provider_id_from_env() -> str:
-    value = os.getenv("ULTRA_DEEPAGENTS_MODEL_PROVIDER_ID", "openai-compatible").strip()
+def _model_provider_id_from_env(default: str) -> str:
+    value = (os.getenv("ULTRA_DEEPAGENTS_MODEL_PROVIDER_ID") or default).strip()
     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", value) is None:
         raise ValueError(
             "ULTRA_DEEPAGENTS_MODEL_PROVIDER_ID must be a non-secret stable provider identifier"

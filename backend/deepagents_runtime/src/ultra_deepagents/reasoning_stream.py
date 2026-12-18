@@ -278,7 +278,21 @@ def _chunk_reasoning_delta(chunk: Any) -> str:
     if not isinstance(kwargs, dict):
         return ""
     value = kwargs.get("reasoning_content") or kwargs.get("reasoning")
-    return value if isinstance(value, str) else ""
+    if isinstance(value, str) and value:
+        return value
+    # Responses streams public summary fragments separately from opaque replay data.
+    content = getattr(message, "content", None)
+    if not isinstance(content, list):
+        return ""
+    return "".join(
+        part["text"]
+        for block in content
+        if isinstance(block, dict) and block.get("type") == "reasoning"
+        for part in (block.get("summary") or [])
+        if isinstance(part, dict)
+        and part.get("type") == "summary_text"
+        and isinstance(part.get("text"), str)
+    )
 
 
 class ReasoningEventStreamer(AsyncCallbackHandler):

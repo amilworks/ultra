@@ -3,14 +3,18 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
-from ultra_deepagents.config import RuntimeSettings
-from ultra_deepagents.model import build_chat_model
-
+from ultra_deepagents.config import RuntimeSettings, is_astra_model
+from ultra_deepagents.model import assistant_answer_text, build_chat_model
 
 MAX_TITLE_CHARS = 52
+# Astra's max_output_tokens counts reasoning as well as the visible title, so a
+# chat-sized title budget (ULTRA_DEEPAGENTS_TITLE_MAX_TOKENS defaults to 96) can
+# be spent before any text appears. Not verified against a live Astra call.
+ASTRA_TITLE_MIN_OUTPUT_TOKENS = 256
 TITLE_PROMPT_SYSTEM = (
     "You write short, specific sidebar titles for a scientific AI workspace. "
     'Return exactly one JSON object: {"title": "..."}. '
@@ -397,25 +401,26 @@ def _build_title_model(
 ) -> Any:
     """The run model, re-bound for a cheap single-purpose title call.
 
-    Hybrid-reasoning models think for thousands of tokens before a 12-token
-    title, which is what used to eat the whole title timeout; vLLM-style chat
-    templates accept ``chat_template_kwargs.enable_thinking`` to skip that
-    phase (servers whose template lacks the variable ignore it; endpoints that
-    reject the body land in the existing fallback path). Factories used in
-    tests may return plain fakes without ``bind`` — use them as-is.
+    The short-title preset selects Astra's lowest supported effort or disables
+    thinking on a local chat template. Astra counts reasoning in its output cap,
+    so its cap is floored at ``ASTRA_TITLE_MIN_OUTPUT_TOKENS`` (the Responses API
+    also rejects ``max_output_tokens`` below 16).
     """
     model = model_factory(settings)
     bind = getattr(model, "bind", None)
     if bind is None:
         return model
     bind_kwargs: dict[str, Any] = {}
-    max_tokens = int(getattr(settings, "title_max_tokens", 0) or 0)
-    if max_tokens > 0 and getattr(settings, "title_thinking_disabled", True):
-        # Only cap tokens when thinking is off: with thinking on, the cap
-        # would truncate mid-reasoning and return an empty title.
-        bind_kwargs["max_tokens"] = max_tokens
     if getattr(settings, "title_thinking_disabled", True):
-        bind_kwargs["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
+        max_tokens = int(getattr(settings, "title_max_tokens", 0) or 0)
+        if is_astra_model(getattr(settings, "openai_model", "")):
+            bind_kwargs["reasoning"] = {"effort": "low"}
+            if max_tokens > 0:
+                bind_kwargs["max_output_tokens"] = max(max_tokens, ASTRA_TITLE_MIN_OUTPUT_TOKENS)
+        else:
+            bind_kwargs["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
+            if max_tokens > 0:
+                bind_kwargs["max_tokens"] = max_tokens
     if not bind_kwargs:
         return model
     try:
@@ -525,6 +530,9 @@ def _content_text(content: Any) -> str:
 def _response_content(response: Any) -> str:
     content = getattr(response, "content", None)
     if content is not None:
+        answer, phased = assistant_answer_text(content)
+        if phased:
+            return answer
         return _content_text(content)
     return _content_text(response)
 

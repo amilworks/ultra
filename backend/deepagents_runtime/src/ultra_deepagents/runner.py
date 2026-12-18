@@ -67,8 +67,11 @@ from ultra_deepagents.events import (
     normalize_tool_call_progress,
 )
 from ultra_deepagents.model import (
+    RESPONSE_PHASES,
     arm_thinking_fallback,
+    assistant_answer_text,
     build_chat_model,
+    content_block_text,
     reset_thinking_fallback,
     thinking_fallback_armed,
 )
@@ -281,6 +284,24 @@ class AgentAttemptResult:
     usage: dict[str, int] = field(default_factory=_empty_token_usage)
     model: str = ""
     delegation: dict[str, int] = field(default_factory=dict)
+    has_response_phase: bool = False
+
+    def response_text(self, artifact_events: list[dict[str, Any]]) -> str:
+        # The raw stream includes commentary. A phased transcript identifies
+        # which text the provider delivered as the answer. Stall recovery and
+        # continuations replay this text as the attempt's answer and stitch it
+        # into the persisted one, so commentary never stands in for it here;
+        # only terminal assembly falls back to commentary, as a last resort.
+        if self.has_response_phase:
+            if self.final_response_text.strip():
+                return self.final_response_text
+            return _fallback_response_from_artifacts(artifact_events)
+        return _choose_response_text(
+            final_response_text=self.final_response_text,
+            streamed_response_text=self.streamed_response_text,
+            post_tool_streamed_response_text=self.post_tool_streamed_response_text,
+            artifact_events=artifact_events,
+        )
 
 
 class CheckpointReconciliationPendingError(RuntimeError):
@@ -1160,12 +1181,7 @@ async def run_job(
                     artifact_dir,
                     reference_text=_artifact_reference_text(attempt_result, workspace_dir),
                 )
-                current_response_text = _choose_response_text(
-                    final_response_text=attempt_result.final_response_text,
-                    streamed_response_text=attempt_result.streamed_response_text,
-                    post_tool_streamed_response_text=attempt_result.post_tool_streamed_response_text,
-                    artifact_events=artifact_events,
-                )
+                current_response_text = attempt_result.response_text(artifact_events)
                 if protocol_leaked:
                     recovery_prompt = _model_protocol_recovery_prompt(
                         artifact_events=artifact_events,
@@ -1299,14 +1315,7 @@ async def run_job(
                     run_usage["total_tokens"] += int(attempt_result.usage.get("total_tokens", 0))
                     if attempt_result.model and not run_usage_model:
                         run_usage_model = attempt_result.model
-                    current_response_text = _choose_response_text(
-                        final_response_text=attempt_result.final_response_text,
-                        streamed_response_text=attempt_result.streamed_response_text,
-                        post_tool_streamed_response_text=(
-                            attempt_result.post_tool_streamed_response_text
-                        ),
-                        artifact_events=artifact_events,
-                    )
+                    current_response_text = attempt_result.response_text(artifact_events)
                     if current_response_text.strip():
                         messages.append({"role": "assistant", "content": current_response_text})
                     messages.append({"role": "user", "content": stall_notice})
@@ -1398,12 +1407,7 @@ async def run_job(
             previous_missing_kinds = set(missing_kinds)
             previous_artifact_signature = artifact_signature
 
-            current_response_text = _choose_response_text(
-                final_response_text=attempt_result.final_response_text,
-                streamed_response_text=attempt_result.streamed_response_text,
-                post_tool_streamed_response_text=attempt_result.post_tool_streamed_response_text,
-                artifact_events=artifact_events,
-            )
+            current_response_text = attempt_result.response_text(artifact_events)
             continuation_prompt = _completion_continuation_prompt(
                 missing_kinds=missing_kinds,
                 artifact_events=artifact_events,
@@ -1444,13 +1448,13 @@ async def run_job(
             messages.append({"role": "user", "content": continuation_prompt})
             completion_continuations_used += 1
 
-        response_text = _choose_response_text(
-            final_response_text=attempt_result.final_response_text,
-            streamed_response_text=attempt_result.streamed_response_text,
-            post_tool_streamed_response_text=attempt_result.post_tool_streamed_response_text,
-            artifact_events=artifact_events,
-        )
+        response_text = attempt_result.response_text(artifact_events)
         response_text = _stitch_continuation_answers(continuation_answer_parts, response_text)
+        if attempt_result.has_response_phase and not response_text.strip():
+            # Last resort: the run has no final_answer (e.g. an incomplete
+            # response) and nothing else to deliver. Keep the commentary the user
+            # already watched stream in rather than fail the run as empty.
+            response_text = attempt_result.post_tool_streamed_response_text
         response_text = _link_response_artifact_paths(response_text, artifact_events)
         for artifact_event in artifact_events:
             await publish_event(sequencer.stamp(artifact_event))
@@ -1608,12 +1612,7 @@ async def _steer_barrier_continuation(
             ).to_dict()
         )
     )
-    current_response_text = _choose_response_text(
-        final_response_text=attempt_result.final_response_text,
-        streamed_response_text=attempt_result.streamed_response_text,
-        post_tool_streamed_response_text=attempt_result.post_tool_streamed_response_text,
-        artifact_events=artifact_events,
-    )
+    current_response_text = attempt_result.response_text(artifact_events)
     if current_response_text.strip():
         messages.append({"role": "assistant", "content": current_response_text})
         if prior_answer_parts is not None:
@@ -1702,6 +1701,9 @@ async def _stream_agent_attempt(
     response_parts: list[str] = []
     post_tool_response_parts: list[str] = []
     final_state: dict[str, Any] | None = None
+    # The values snapshot shows response phases only once a model call ends; a
+    # stall during an attempt's first call leaves the stream as the only witness.
+    streamed_response_phase = False
     tool_names_by_call_id: dict[str, str] = {}
     config = run_config or {"recursion_limit": max(1, int(langgraph_recursion_limit))}
     notes_content_boundary = note_access_from_selection_context(context.selection_context).enabled
@@ -1807,8 +1809,10 @@ async def _stream_agent_attempt(
                 exc.__cause__ = caught
             else:
                 exc = caught
+            final_text, has_response_phase = _final_response_from_state(final_state)
             exc.partial_result = AgentAttemptResult(
-                final_response_text=_response_text_from_final_state(final_state),
+                final_response_text=final_text,
+                has_response_phase=has_response_phase or streamed_response_phase,
                 streamed_response_text="".join(response_parts),
                 post_tool_streamed_response_text=(
                     "".join(post_tool_response_parts) if saw_tool_event else "".join(response_parts)
@@ -1964,10 +1968,12 @@ async def _stream_agent_attempt(
                         )
                         if trace_input_callback is not None:
                             trace_input_callback.clear()
+                        final_text, has_response_phase = _final_response_from_state(final_state)
                         raise AgentProgressStalledError(
                             observation.verdict,
                             AgentAttemptResult(
-                                final_response_text=_response_text_from_final_state(final_state),
+                                final_response_text=final_text,
+                                has_response_phase=has_response_phase or streamed_response_phase,
                                 streamed_response_text="".join(response_parts),
                                 post_tool_streamed_response_text="",
                                 usage=attempt_usage,
@@ -1999,6 +2005,8 @@ async def _stream_agent_attempt(
             if finish_reason:
                 attempt_finish_reason = finish_reason
             continue
+        if not streamed_response_phase:
+            streamed_response_phase = _stream_event_has_response_phase(event)
         text = _stream_text_delta(event)
         if not text:
             continue
@@ -2049,13 +2057,15 @@ async def _stream_agent_attempt(
     await reasoning_streamer.aclose()
     if trace_input_callback is not None:
         trace_input_callback.clear()
-    final_response_text = _response_text_from_final_state(final_state)
+    final_response_text, has_response_phase = _final_response_from_state(final_state)
+    has_response_phase = has_response_phase or streamed_response_phase
     streamed_response_text = "".join(response_parts)
     try:
         visible_protocol_guard.validate(final_response_text)
     except ModelProtocolLeakError as exc:
         exc.partial_result = AgentAttemptResult(
             final_response_text="",
+            has_response_phase=has_response_phase,
             streamed_response_text=streamed_response_text,
             post_tool_streamed_response_text=(
                 "".join(post_tool_response_parts) if saw_tool_event else streamed_response_text
@@ -2080,6 +2090,7 @@ async def _stream_agent_attempt(
         )
     return AgentAttemptResult(
         final_response_text=final_response_text,
+        has_response_phase=has_response_phase,
         streamed_response_text=streamed_response_text,
         post_tool_streamed_response_text=(
             "".join(post_tool_response_parts) if saw_tool_event else "".join(response_parts)
@@ -4871,9 +4882,11 @@ def _finish_reason_from_final_state(state: dict[str, Any]) -> str:
 
 
 def _finish_reason_from_mapping(metadata: dict[str, Any]) -> str:
+    incomplete = metadata.get("incomplete_details")
     return _first_nonempty_string(
         metadata.get("finish_reason"),
         metadata.get("stop_reason"),
+        incomplete.get("reason") if isinstance(incomplete, dict) else None,
     )
 
 
@@ -5115,7 +5128,37 @@ def _stream_text_delta(event: dict[str, Any]) -> str:
     return _chunk_text(chunk.get("delta"))
 
 
+def _stream_event_has_response_phase(event: dict[str, Any]) -> bool:
+    """A streamed chunk labels its text block with a Responses phase.
+
+    v3 ``content-block-start``/``-finish`` events carry the whole block, and a
+    raw Responses chunk carries the phase on a message's first block. Deltas
+    never do, and Chat Completions blocks have no phase.
+    """
+    if event.get("event") == "on_chat_model_stream":
+        chunk = (event.get("data") or {}).get("chunk")
+    elif event.get("method") == "messages":
+        params = event.get("params")
+        data = params.get("data") if isinstance(params, dict) else None
+        if not isinstance(data, list | tuple) or not data:
+            return False
+        chunk = data[0]
+        if isinstance(chunk, dict):
+            block = chunk.get("content")
+            return isinstance(block, dict) and block.get("phase") in RESPONSE_PHASES
+    else:
+        return False
+    blocks = getattr(chunk, "content", None)
+    return isinstance(blocks, list | tuple) and any(
+        isinstance(block, dict) and block.get("phase") in RESPONSE_PHASES for block in blocks
+    )
+
+
 def _response_text_from_final_state(state: dict[str, Any] | None) -> str:
+    return _final_response_from_state(state)[0]
+
+
+def _final_response_from_state(state: dict[str, Any] | None) -> tuple[str, bool]:
     """Text of the turn's closing assistant segment(s), not just the last one.
 
     A finished turn can be shaped ``[report AIMessage(tool_calls=[write_todos]),
@@ -5127,24 +5170,31 @@ def _response_text_from_final_state(state: dict[str, Any] | None) -> str:
     the first substantive boundary so mid-turn narration stays out.
     """
     if not isinstance(state, dict):
-        return ""
+        return "", False
     messages = state.get("messages")
     if not isinstance(messages, list | tuple):
-        return ""
+        return "", False
     last_user_index = _last_user_message_index(messages)
     candidate_messages = messages[last_user_index + 1 :] if last_user_index >= 0 else messages
     segments: list[str] = []
+    has_response_phase = False
     for message in reversed(candidate_messages):
         if _is_assistant_message(message):
-            text = _message_content_text(message)
+            content = (
+                message.get("content")
+                if isinstance(message, dict)
+                else getattr(message, "content", None)
+            )
+            text, phased = assistant_answer_text(content)
+            has_response_phase |= phased
             if text.strip():
                 segments.append(text)
             continue
         if _is_tool_message(message) and _tool_message_name(message) in _BOOKKEEPING_TOOL_NAMES:
             continue
-        if segments:
+        if segments or has_response_phase:
             break
-    return "\n\n".join(reversed(segments))
+    return "\n\n".join(reversed(segments)), has_response_phase
 
 
 def _last_user_message_index(messages: list[Any] | tuple[Any, ...]) -> int:
@@ -5190,30 +5240,12 @@ def _tool_message_name(message: Any) -> str:
     return str(getattr(message, "name", "") or "")
 
 
-def _message_content_text(message: Any) -> str:
-    if isinstance(message, dict):
-        return _chunk_text(message.get("content"))
-    return _chunk_text(getattr(message, "content", None))
-
-
 def _chunk_text(chunk: Any) -> str:
     content = getattr(chunk, "content", chunk)
     if isinstance(content, str):
         return content
     if isinstance(content, list | tuple):
-        return "".join(_content_block_text(item) for item in content)
+        return "".join(content_block_text(item) for item in content)
     if isinstance(content, dict):
-        return _content_block_text(content)
-    return ""
-
-
-def _content_block_text(block: Any) -> str:
-    if isinstance(block, str):
-        return block
-    if not isinstance(block, dict):
-        return ""
-    if isinstance(block.get("text"), str):
-        return block["text"]
-    if isinstance(block.get("content"), str):
-        return block["content"]
+        return content_block_text(content)
     return ""

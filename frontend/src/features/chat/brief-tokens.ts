@@ -3,12 +3,14 @@
  *
  * The composer stays a plain <textarea> — it is the only widget whose drafts,
  * IME composition, paste handling, autosize, undo, screen-reader semantics and
- * phone keyboards are all already right. A file the user brings in becomes a
- * short run of ordinary text, `@<label>`, and a registry beside the draft maps
- * each label to the resource it stands for. Everything here is pure text math
- * over that pair: recognising tokens, keeping the registry honest when text is
- * edited underneath it, and the caret behaviour that makes a token feel atomic
- * (arrows step over it, Backspace removes it whole).
+ * phone keyboards are all already right. Only an explicit @ mention turns a
+ * file into a token: a short run of ordinary text, `@<label>`, and a registry
+ * beside the draft maps each label to the resource it stands for. Files added
+ * by upload, drop or the library stay in the attachment row and never become
+ * tokens. Everything here is pure text math over that pair: recognising
+ * tokens, keeping the registry honest when text is edited underneath it, and
+ * the caret behaviour that makes a token feel atomic (arrows step over it,
+ * Backspace removes it whole).
  *
  * Labels are matched EXACTLY against the registry, longest first, so a label
  * may contain spaces ("EBSD map 3.h5") without any escaping and without ever
@@ -201,6 +203,21 @@ export const syncBriefRegistryWithText = (
   }
   return registry.filter((token) => presentIds.has(token.fileId));
 };
+
+/** The registry once an explicit @ pick adds `token`, given the text the pick
+ *  was made in. The pick's label is unique only among the entries that text
+ *  still names, so every other entry is dropped first: a leftover with the
+ *  same label (a token sent with an earlier message, say) would otherwise
+ *  match the new `@label` first and claim it for its own file. A file picked
+ *  again replaces its earlier entry. */
+export const registerBriefToken = (
+  text: string,
+  registry: readonly BriefFileToken[],
+  token: BriefFileToken
+): BriefFileToken[] => [
+  ...syncBriefRegistryWithText(text, registry).filter((entry) => entry.fileId !== token.fileId),
+  token,
+];
 
 export type BriefTextEdit = {
   text: string;

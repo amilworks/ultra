@@ -35,9 +35,26 @@ describe("composer contract", () => {
   it("lets the editor's tokens drive the registry and the staging", () => {
     expect(appSource).toMatch(/onTokensChange=\{handleComposerTokensChange\}/);
     expect(appSource).toMatch(/if \(dropped\.length > 0\) \{\s*unstageBriefFiles\(dropped\);/);
-    // Files that arrive by any other path get a token, idempotently.
-    expect(appSource).toMatch(/composerRef\.current\?\.appendToken\(token\);/);
+    // Uploads and library picks stay in the attachment row. Only
+    // explicit @ mentions may add file text to the draft.
+    expect(appSource).not.toMatch(/composerRef\.current\?\.appendToken\(token\);/);
+    // A cleared or externally edited draft drops its stale tokens, so they
+    // cannot hide a file from the row or re-stage it for the next turn.
+    expect(appSource).toMatch(
+      /const activeBriefRegistry = useMemo\(\s*\(\) => syncBriefRegistryWithText\(activePrompt, rawBriefRegistry\),/
+    );
     expect(editorSource).toMatch(/if \(!view \|\| findTokenPosition\(view\.state\.doc, token\.fileId\) !== null\) \{\s*return;/);
+  });
+
+  it("labels an @ pick against the prose and registers it against the same prose", () => {
+    // The label is unique only among the tokens the draft names, so the stored
+    // registry must shed the rest as the pick joins it (registerBriefToken).
+    expect(appSource).toMatch(
+      /const label = uniqueBriefLabel\(\s*resourceDisplayName\(resource\),\s*resource\.file_id,\s*activeBriefRegistry\s*\);/
+    );
+    expect(appSource).toMatch(
+      /setActiveBriefRegistry\(\(previous\) => registerBriefToken\(activePrompt, previous, token\)\);/
+    );
   });
 
   it("judges no token gone before the conversation hydrates, and holds the send when one is", () => {

@@ -42,7 +42,9 @@ export interface ComposerHandle {
   insertText(text: string): void;
   /** Replace the active `@query` run with a token; append one when no run is active. */
   acceptMention(token: ComposerFileToken): void;
-  /** A file that arrived by another path — drop, upload, library picker. */
+  /** Append a token at the caret (or the end). Not used by the app: only an
+   *  explicit @ mention (acceptMention) creates a token; files from a drop, an
+   *  upload or the library stay in the attachment row. */
   appendToken(token: ComposerFileToken): void;
   removeToken(fileId: string): void;
   /** Turn a token back into a bare "@" so the picker reopens in its place. */

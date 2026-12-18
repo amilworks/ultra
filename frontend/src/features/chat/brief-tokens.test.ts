@@ -10,8 +10,10 @@ import {
   insertBriefToken,
   normalizeBriefLabel,
   parseBriefSegments,
+  registerBriefToken,
   removeBriefSegment,
   syncBriefRegistryWithText,
+  type BriefFileToken,
   uniqueBriefLabel,
 } from "./brief-tokens";
 
@@ -184,6 +186,41 @@ describe("registry sync", () => {
         (token) => token.fileId
       )
     ).toEqual(["f-scan", "f-ebsd"]);
+  });
+});
+
+describe("registerBriefToken", () => {
+  // An @ pick, the way the app makes one: label against the entries the text
+  // names, register against the stored registry, then read the text back.
+  const pick = (text: string, stored: readonly BriefFileToken[], name: string, fileId: string) => {
+    const label = uniqueBriefLabel(name, fileId, syncBriefRegistryWithText(text, stored));
+    return { label, registry: registerBriefToken(text, stored, { label, fileId }) };
+  };
+
+  it("binds a picked file's @label to it when a stale entry has the same name", () => {
+    // "scan.tif" went out with an earlier message; the stored registry still
+    // holds it, but the draft the user is typing no longer names it.
+    const stale = { label: "scan.tif", fileId: "f-sent" };
+    const { label, registry: next } = pick("Compare @sc", [stale], "scan.tif", "f-new");
+    expect(label).toBe("scan.tif");
+    expect(next).toEqual([{ label: "scan.tif", fileId: "f-new" }]);
+    const accepted = "Compare @scan.tif ";
+    expect(briefFileTokensInText(accepted, syncBriefRegistryWithText(accepted, next))).toEqual([
+      { label: "scan.tif", fileId: "f-new" },
+    ]);
+  });
+
+  it("keeps the entries the text still names, and the pick's label stays distinct", () => {
+    const named = { label: "scan.tif", fileId: "f-scan" };
+    const { label, registry: next } = pick("@scan.tif against @sc", [named], "scan.tif", "f-new");
+    expect(label).toBe("scan.tif (2)");
+    expect(next).toEqual([named, { label: "scan.tif (2)", fileId: "f-new" }]);
+  });
+
+  it("replaces the entry of a file that is picked again", () => {
+    const named = { label: "scan.tif", fileId: "f-scan" };
+    const { registry: next } = pick("@scan.tif and @sc", [named], "scan.tif", "f-scan");
+    expect(next).toEqual([named]);
   });
 });
 

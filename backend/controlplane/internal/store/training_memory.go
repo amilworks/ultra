@@ -15,6 +15,9 @@ import (
 // truthful M0 state (registry + version 0 + lineage + status).
 
 type memoryTrainingState struct {
+	reviewFrames       map[string]domain.TrainingReviewFrame
+	reviewReceipts     map[string]memoryReviewReceipt
+	reviewReceiptOrder map[string][]string // frame_id -> receipt keys, oldest first
 	models             map[string]domain.TrainingModelRecord
 	domains            map[string]domain.TrainingDomainRecord
 	lineages           map[string]domain.TrainingLineageRecord
@@ -42,6 +45,9 @@ func newMemoryTrainingState() *memoryTrainingState {
 	status := trainingSeedStatus()
 	gatePolicy := trainingSeedGatePolicy()
 	return &memoryTrainingState{
+		reviewFrames:       map[string]domain.TrainingReviewFrame{},
+		reviewReceipts:     map[string]memoryReviewReceipt{},
+		reviewReceiptOrder: map[string][]string{},
 		models:             map[string]domain.TrainingModelRecord{model.ModelKey: model},
 		domains:            map[string]domain.TrainingDomainRecord{trainingDomain.DomainID: trainingDomain},
 		lineages:           map[string]domain.TrainingLineageRecord{lineage.LineageID: lineage},
@@ -244,6 +250,13 @@ func (s *MemoryStore) CreateTrainingJob(ctx context.Context, input domain.Create
 		createdByUserID = ownerUserID
 	}
 	now := domain.Now()
+	if input.Params["review_pool_digest"] != nil {
+		for _, other := range s.training.jobs {
+			if other.ModelKey == modelKey && other.OwnerUserID == ownerUserID && other.Params["review_pool_digest"] != nil && !trainingJobStatusIsTerminal(other.Status) && (other.Params["purpose"] == "review_score") == (input.Params["purpose"] == "review_score") {
+				return domain.TrainingJobRecord{}, errReviewJobBusy
+			}
+		}
+	}
 	job := domain.TrainingJobRecord{
 		JobID:           jobID,
 		ModelKey:        modelKey,
@@ -324,6 +337,16 @@ func (s *MemoryStore) UpdateTrainingJobStatus(ctx context.Context, input domain.
 	job, ok := s.training.jobs[strings.TrimSpace(input.JobID)]
 	if !ok {
 		return domain.TrainingJobRecord{}, ErrNotFound
+	}
+	if trainingJobStatusIsTerminal(job.Status) {
+		if job.Status == status {
+			return cloneTrainingJob(job), nil
+		}
+		return domain.TrainingJobRecord{}, ErrConflict
+	}
+	input.Status = status
+	if err := s.applyTrainingResultLocked(job, &input); err != nil {
+		return domain.TrainingJobRecord{}, err
 	}
 	now := domain.Now()
 	job.Status = status

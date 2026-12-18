@@ -387,6 +387,18 @@ func (s *PostgresStore) CreateTrainingJob(ctx context.Context, input domain.Crea
 		return domain.TrainingJobRecord{}, ErrNotFound
 	}
 
+	if input.Params["review_pool_digest"] != nil {
+		if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, "review-jobs:"+modelKey+":"+ownerUserID); err != nil {
+			return domain.TrainingJobRecord{}, err
+		}
+		var busy bool
+		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM control_training_jobs WHERE model_key=$1 AND owner_user_id=$2 AND params ? 'review_pool_digest' AND (COALESCE(params->>'purpose','')='review_score')=$3 AND status IN ('queued','running'))`, modelKey, ownerUserID, input.Params["purpose"] == "review_score").Scan(&busy); err != nil {
+			return domain.TrainingJobRecord{}, err
+		}
+		if busy {
+			return domain.TrainingJobRecord{}, errReviewJobBusy
+		}
+	}
 	job, err := scanTrainingJobRow(tx.QueryRow(ctx, `
 INSERT INTO control_training_jobs (
   job_id, model_key, job_type, status, gpu_pool, params, progress_completed, progress_total,
@@ -491,6 +503,16 @@ WHERE job_id = $1
 FOR UPDATE`, strings.TrimSpace(input.JobID)))
 	if err != nil {
 		return domain.TrainingJobRecord{}, mapPgError(err)
+	}
+	if trainingJobStatusIsTerminal(existing.Status) {
+		if existing.Status == status {
+			return cloneTrainingJob(existing), nil
+		}
+		return domain.TrainingJobRecord{}, ErrConflict
+	}
+	input.Status = status
+	if err := applyTrainingResultTx(ctx, tx, existing, &input); err != nil {
+		return domain.TrainingJobRecord{}, err
 	}
 	now := domain.Now()
 	progressCompleted := clampTrainingJobProgress(input.ProgressCompleted, input.ProgressTotal)

@@ -157,6 +157,7 @@ type CreateTrainingJobInput struct {
 }
 
 type UpdateTrainingJobStatusInput struct {
+	LeaseToken        string `json:"-"`
 	JobID             string
 	Status            string
 	Error             string

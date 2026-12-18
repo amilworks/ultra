@@ -78,6 +78,8 @@ var requiredPostgresControlTables = []string{
 	"control_training_jobs",
 	"control_training_job_events",
 	"control_training_job_leases",
+	"control_training_review_frames",
+	"control_training_review_receipts",
 }
 
 func VerifyPostgresSchema(ctx context.Context, db schemaQuerier) error {

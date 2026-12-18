@@ -33,7 +33,9 @@ jobs:
 
   frontend:
     name: Frontend Quality
-    runs-on: ubuntu-latest
+    # Playwright 1.60 cannot install Chromium on ubuntu-latest, now Ubuntu
+    # 26.04; stay on 24.04 until a Playwright upgrade supports the new image.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4

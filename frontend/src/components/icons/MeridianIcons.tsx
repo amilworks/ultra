@@ -63,31 +63,6 @@ export function TraceIcon(props: SVGProps<SVGSVGElement>) {
   );
 }
 
-/* The recorder variant of the trace: built to replace the opening segment of
-   a hairline, not to sit beside it. The path begins at (0, 5), returns exactly
-   to y=5 after the measured excursion, and ends at (96, 5). Butt end caps keep
-   those endpoints coincident with the 96x10 coordinate box; rendered at
-   6rem x 10px, its units map 1:1. */
-export function RecorderTraceIcon(props: SVGProps<SVGSVGElement>) {
-  return (
-    <svg
-      viewBox="0 0 96 10"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.3}
-      strokeLinecap="butt"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      {...props}
-    >
-      <path
-        pathLength={1}
-        d="M0 5H18L21 1.6L24 7.6L27 0.6L30 5.6L33 3L36 5H96"
-      />
-    </svg>
-  );
-}
-
 export function TransitIcon(props: SVGProps<SVGSVGElement>) {
   return (
     <svg

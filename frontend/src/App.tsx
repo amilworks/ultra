@@ -41,6 +41,7 @@ import {
   type ComposerNotice,
   type ComposerWorkflowChip,
 } from "./components/composer/Composer";
+import { ComposerAttachment, ComposerAttachmentGroup } from "./components/composer/ComposerAttachment";
 import type {
   ComposerFileToken,
   ComposerHandle,
@@ -5823,6 +5824,7 @@ export function App() {
   const [composerWorkflows, setComposerWorkflows] =
     useState<ComposerWorkflowsModule | null>(null);
   const [dismissedSlashPrompt, setDismissedSlashPrompt] = useState<string | null>(null);
+  const [composerWorkflowPickerOpen, setComposerWorkflowPickerOpen] = useState(false);
   const [chatScrollRequestKey, setChatScrollRequestKey] = useState(0);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
 
@@ -6767,6 +6769,7 @@ export function App() {
   useEffect(() => {
     return queueEffectUpdate(() => {
       setDismissedSlashPrompt(null);
+      setComposerWorkflowPickerOpen(false);
       setActiveComposerResourceId(null);
       setComposerResourcePickerSelection({});
       setComposerResourceQuery("");
@@ -7515,6 +7518,7 @@ export function App() {
     ({ clearSelection = true }: { clearSelection?: boolean } = {}): void => {
       setActivePanel("chat");
       setResourceViewerContext(null);
+      setComposerWorkflowPickerOpen(false);
       setComposerResourcePickerOpen(true);
       setActiveComposerResourceId(null);
       setComposerResourceQuery("");
@@ -7546,6 +7550,7 @@ export function App() {
         setActiveComposerResourceId(null);
         setComposerResourceQuery("");
         setDismissedSlashPrompt(null);
+        setComposerWorkflowPickerOpen(false);
         setUiErrorBanner(null);
       });
       return;
@@ -7565,6 +7570,7 @@ export function App() {
       setActiveComposerResourceId(null);
       setComposerResourceQuery("");
       setDismissedSlashPrompt(null);
+      setComposerWorkflowPickerOpen(false);
       setUiErrorBanner(null);
     });
   }, [
@@ -9431,7 +9437,7 @@ export function App() {
     () => new Set(Object.keys(composerResourcePickerSelection)),
     [composerResourcePickerSelection]
   );
-  const slashWorkflowQuery = slashWorkflowSearchQuery(activePrompt);
+  const slashWorkflowQuery = composerWorkflowPickerOpen ? "" : slashWorkflowSearchQuery(activePrompt);
   const filteredSlashWorkflows = useMemo(
     () => composerWorkflows?.filterComposerWorkflows(slashWorkflowQuery) ?? [],
     [composerWorkflows, slashWorkflowQuery]
@@ -9458,8 +9464,8 @@ export function App() {
     !composerResourcePickerOpen &&
     // Allow slash selection even when a persistent workflow such as Pro Mode
     // is already active so the menu still works as a workflow switcher.
-    activePrompt.startsWith("/") &&
-    activePrompt !== dismissedSlashPrompt;
+    (composerWorkflowPickerOpen ||
+      (activePrompt.startsWith("/") && activePrompt !== dismissedSlashPrompt));
   const composerSubmitDisabled =
     !activeConversationHydrated ||
     !activePrompt.trim() ||
@@ -9490,8 +9496,14 @@ export function App() {
     if (activeSlashWorkflowId && filteredSlashWorkflows.some((workflow) => workflow.id === activeSlashWorkflowId)) {
       return activeSlashWorkflowId;
     }
+    // The toolbar picker opens beside a draft the user may keep writing. Only
+    // an arrow key arms one of its rows (the pointer chooses by clicking), so
+    // Enter there applies a workflow only after ↑ or ↓ has armed a row.
+    if (composerWorkflowPickerOpen) {
+      return null;
+    }
     return filteredSlashWorkflows[0]?.id ?? null;
-  }, [activeSlashWorkflowId, filteredSlashWorkflows, slashMenuOpen]);
+  }, [activeSlashWorkflowId, composerWorkflowPickerOpen, filteredSlashWorkflows, slashMenuOpen]);
 
   const resolvedActiveComposerResourceId = useMemo(() => {
     if (!composerResourcePickerOpen || composerResources.length === 0) {
@@ -11097,12 +11109,18 @@ export function App() {
       updatedAt: Date.now(),
       composerWorkflowPreset: preset,
     }));
-    setActivePromptValue(
-      visiblePromptAfterComposerWorkflowSelection(workflow, activePrompt)
-    );
+    // Choosing from the toolbar does not turn the draft into a slash command.
+    if (!composerWorkflowPickerOpen) {
+      setActivePromptValue(
+        visiblePromptAfterComposerWorkflowSelection(workflow, activePrompt)
+      );
+    }
     setActivePanel("chat");
     setResourceViewerContext(null);
-    setDismissedSlashPrompt(null);
+    setDismissedSlashPrompt(composerWorkflowPickerOpen ? activePrompt : null);
+    setComposerWorkflowPickerOpen(false);
+    // The chosen row must not stay armed for the next typed "/".
+    setActiveSlashWorkflowId(null);
     const needsResourcePicker =
       workflow.opensResourcePickerOnSelect ||
       (workflow.requiresAttachedFiles && !hasComposerAttachedFiles);
@@ -13319,10 +13337,13 @@ export function App() {
   }, [briefGoneFileIds, setActiveBriefRegistry]);
 
   const startBriefWorkflow = useCallback((): void => {
-    setActivePromptValue((value) => (value.trimStart().startsWith("/") ? value : `/${value}`));
+    setComposerWorkflowPickerOpen(true);
+    setComposerResourcePickerOpen(false);
     setDismissedSlashPrompt(null);
+    // A highlight left over from an earlier slash session must not arm Enter.
+    setActiveSlashWorkflowId(null);
     focusComposerTextarea();
-  }, [focusComposerTextarea, setActivePromptValue]);
+  }, [focusComposerTextarea]);
 
   const removeBriefWorkflow = useCallback((): void => {
     clearActiveComposerWorkflowPreset();
@@ -14656,6 +14677,21 @@ export function App() {
           setActiveSlashWorkflowId(filteredSlashWorkflows[nextIndex]?.id ?? null);
           return true;
         }
+        if (event.key === "Enter" && composerWorkflowPickerOpen) {
+          // Beside the toolbar picker the draft keeps its own keys: Shift+Enter
+          // is still a new line, and Enter applies only a row an arrow key armed.
+          if (event.shiftKey) {
+            return false;
+          }
+          event.preventDefault();
+          const highlightedWorkflow = filteredSlashWorkflows.find(
+            (workflow) => workflow.id === resolvedActiveSlashWorkflowId
+          );
+          if (highlightedWorkflow) {
+            handleSelectComposerWorkflow(highlightedWorkflow);
+          }
+          return true;
+        }
         if (event.key === "Enter") {
           const selectedWorkflow =
             filteredSlashWorkflows.find((workflow) => workflow.id === resolvedActiveSlashWorkflowId) ??
@@ -14669,6 +14705,7 @@ export function App() {
         if (event.key === "Escape") {
           event.preventDefault();
           setDismissedSlashPrompt(activePrompt);
+          setComposerWorkflowPickerOpen(false);
           setActiveSlashWorkflowId(null);
           return true;
         }
@@ -16007,6 +16044,15 @@ export function App() {
                   phone={isPhoneView}
                   welcomeStage={welcomeStageActive}
                   menuOpen={slashMenuOpen || composerResourcePickerOpen}
+                  onDismissMenus={() => {
+                    if (composerResourcePickerOpen) {
+                      cancelComposerResourcePicker();
+                    } else {
+                      setDismissedSlashPrompt(activePrompt);
+                      setComposerWorkflowPickerOpen(false);
+                      setActiveSlashWorkflowId(null);
+                    }
+                  }}
                   hasFiles={pendingPreviewFiles.length > 0 || untokenizedPreviewFiles.length > 0}
                   workflow={composerWorkflow}
                   onChangeWorkflow={startBriefWorkflow}
@@ -16035,6 +16081,7 @@ export function App() {
                       mode="workflow"
                       workflowGroups={slashWorkflowGroups}
                       activeWorkflowId={resolvedActiveSlashWorkflowId}
+                      onHighlightWorkflow={composerWorkflowPickerOpen ? undefined : setActiveSlashWorkflowId}
                       onSelectWorkflow={handleSelectComposerWorkflow}
                     />
                   </Suspense>
@@ -16063,100 +16110,59 @@ export function App() {
                   }
                   extras={
                     <>
-                  {activeConversation?.selectedNotes.length ||
-                  (modelNotesReadEnabled &&
-                    (activeNoteSearchScope.active ||
-                      activeNoteSearchScope.recoverableFromReferenceText)) ? (
-                    <div className="flex flex-wrap gap-1.5 px-3 pt-2" aria-label="Notes for this message">
-                      {modelNotesReadEnabled && activeNoteSearchScope.active ? (
-                        <span className="border-border bg-muted/55 inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-full border py-1 pr-1 pl-2.5 text-xs sm:min-h-8">
-                          <Search className="text-muted-foreground size-3.5 shrink-0" aria-hidden="true" />
-                          <span>Search Notes <span className="text-muted-foreground">· this message</span></span>
-                          <button
-                            type="button"
-                            className="hover:bg-accent focus-visible:ring-ring inline-flex size-11 items-center justify-center rounded-full focus-visible:ring-2 focus-visible:outline-none sm:size-6"
-                            aria-label="Don’t search Notes for this message"
-                            onClick={removeActiveNoteSearchScope}
-                          >
-                            <X className="size-3" aria-hidden="true" />
-                          </button>
-                        </span>
-                      ) : modelNotesReadEnabled &&
-                        activeNoteSearchScope.recoverableFromReferenceText ? (
-                        <button
-                          type="button"
-                          className="border-border hover:bg-accent focus-visible:ring-ring inline-flex min-h-11 items-center gap-1.5 rounded-full border bg-transparent px-2.5 text-xs focus-visible:ring-2 focus-visible:outline-none sm:min-h-8"
-                          aria-label="Allow Ultra to search Notes for this pasted request"
-                          onClick={() => setActiveNoteSearchScopeOverride(true)}
-                        >
-                          <Search className="text-muted-foreground size-3.5" aria-hidden="true" />
-                          Search Notes <span className="text-muted-foreground">· this message</span>
-                        </button>
+                      {activeConversation?.selectedNotes.length ||
+                      (modelNotesReadEnabled &&
+                        (activeNoteSearchScope.active ||
+                          activeNoteSearchScope.recoverableFromReferenceText)) ? (
+                        <ComposerAttachmentGroup label="Notes for this message">
+                          {modelNotesReadEnabled && activeNoteSearchScope.active ? (
+                            <ComposerAttachment
+                              name="Search Notes"
+                              detail="this message"
+                              icon={<Search aria-hidden="true" />}
+                              removeLabel="Don’t search Notes for this message"
+                              onRemove={removeActiveNoteSearchScope}
+                            />
+                          ) : modelNotesReadEnabled && activeNoteSearchScope.recoverableFromReferenceText ? (
+                            <button
+                              type="button"
+                              className="composer-text-action"
+                              aria-label="Allow Ultra to search Notes for this pasted request"
+                              onClick={() => setActiveNoteSearchScopeOverride(true)}
+                            >
+                              <Search className="size-3.5" aria-hidden="true" />
+                              Search Notes <span>· this message</span>
+                            </button>
+                          ) : null}
+                          {activeConversation?.selectedNotes.map((note) => (
+                            <ComposerAttachment
+                              key={note.note_id}
+                              name={note.title}
+                              icon={<NotebookPen aria-hidden="true" />}
+                              removeLabel={`Remove Note ${note.title}`}
+                              onRemove={() => removeNoteFromActiveConversation(note.note_id)}
+                            />
+                          ))}
+                        </ComposerAttachmentGroup>
                       ) : null}
-                      {activeConversation?.selectedNotes.map((note) => (
-                        <span
-                          key={note.note_id}
-                          className="border-border bg-muted/55 inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-full border py-1 pr-1 pl-2.5 text-xs sm:min-h-8"
-                        >
-                          <NotebookPen className="text-muted-foreground size-3.5 shrink-0" aria-hidden="true" />
-                          <span className="max-w-48 truncate">{note.title}</span>
-                          <button
-                            type="button"
-                            className="hover:bg-accent focus-visible:ring-ring inline-flex size-11 items-center justify-center rounded-full focus-visible:ring-2 focus-visible:outline-none sm:size-6"
-                            aria-label={`Remove Note ${note.title}`}
-                            onClick={() => removeNoteFromActiveConversation(note.note_id)}
-                          >
-                            <X className="size-3" aria-hidden="true" />
-                          </button>
-                        </span>
-                      ))}
-                    </div>
-                  ) : null}
-
-                  {pendingPreviewFiles.length > 0 ? (
-                    <div className="composer-preview-section px-3 pt-2">
-                      <div className="composer-preview-header">
-                        <span>{`Selected files · ${pendingPreviewFiles.length}`}</span>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="h-6 rounded-full px-2 text-[11px]"
-                          onClick={() =>
-                            updateActiveConversation((conversation) => ({
+                      {pendingPreviewFiles.length > 0 ? (
+                        <ComposerAttachmentGroup
+                          label="Ready to upload"
+                          action={{
+                            label: "Clear",
+                            onClick: () => updateActiveConversation((conversation) => ({
                               ...conversation,
                               pendingFiles: [],
-                            }))
-                          }
+                            })),
+                          }}
                         >
-                          Clear
-                        </Button>
-                      </div>
-                      <div className="composer-preview-row">
-                        {pendingPreviewFiles.map((file) => (
-                          <article key={file.key} className="composer-preview-card">
-                            {file.objectUrl ? (
-                              <img
-                                src={file.objectUrl}
-                                alt={file.name}
-                                className="composer-preview-image"
-                              />
-                            ) : (
-                              <div className="composer-preview-fallback">
-                                {file.isBundle ? "ZARR" : file.isScientific ? "BIO" : "FILE"}
-                              </div>
-                            )}
-                            <div className="composer-preview-meta">
-                              <p className="composer-preview-name">{file.name}</p>
-                              <p className="composer-preview-size">{file.sizeLabel}</p>
-                            </div>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-xs"
-                              className="composer-preview-remove"
-                              aria-label={`Remove ${file.name}`}
-                              onClick={() => {
+                          {pendingPreviewFiles.map((file) => (
+                            <ComposerAttachment
+                              key={file.key}
+                              name={file.name}
+                              detail={file.sizeLabel}
+                              image={file.objectUrl ? { src: file.objectUrl } : undefined}
+                              onRemove={() => {
                                 const removeIndices = new Set(file.indices);
                                 updateActiveConversation((conversation) => ({
                                   ...conversation,
@@ -16165,103 +16171,58 @@ export function App() {
                                   ),
                                 }));
                               }}
-                            >
-                              <X className="size-3.5" />
-                            </Button>
-                          </article>
-                        ))}
-                      </div>
-                    </div>
-                  ) : null}
-
-                  {untokenizedPreviewFiles.length > 0 ? (
-                    <div className="composer-preview-section px-3 pt-2">
-                      <div className="composer-preview-header">
-                        <span>
-                          {`${
-                            activeSelectionContextFileIds.length > 0
-                              ? "Active analysis context"
-                              : "Uploaded context"
-                          } · ${untokenizedPreviewFiles.length}`}
-                        </span>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="h-6 rounded-full px-2 text-[11px]"
-                          onClick={() => {
-                            setResourceViewerContext(null);
-                            setViewerOpen(true);
+                            />
+                          ))}
+                        </ComposerAttachmentGroup>
+                      ) : null}
+                      {untokenizedPreviewFiles.length > 0 ? (
+                        <ComposerAttachmentGroup
+                          label={activeSelectionContextFileIds.length > 0
+                            ? "Active analysis context" : "Uploaded context"}
+                          action={{
+                            label: "View",
+                            onClick: () => {
+                              setResourceViewerContext(null);
+                              setViewerOpen(true);
+                            },
                           }}
                         >
-                          <ImageIcon className="mr-1 size-3.5" />
-                          View
-                        </Button>
-                      </div>
-                      <div className="composer-preview-row">
-                        {untokenizedPreviewFiles.map((file) => (
-                          <article key={file.id} className="composer-preview-card">
-                            {file.previewUrl ? (
-                              <img
-                                src={file.previewUrl}
-                                alt={file.name}
-                                className="composer-preview-image"
-                                loading="lazy"
-                                onError={() => handlePreviewError(file.id)}
-                              />
-                            ) : (
-                              <div className="composer-preview-fallback">
-                                {file.isScientific ? "BIO" : "FILE"}
-                              </div>
-                            )}
-                            <div className="composer-preview-meta">
-                              <p className="composer-preview-name">{file.name}</p>
-                              <p className="composer-preview-size">{file.sizeLabel}</p>
-                            </div>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-xs"
-                              className="composer-preview-remove"
-                              aria-label={`Exclude ${file.name}`}
-                              onClick={() =>
-                                updateActiveConversation((conversation) => {
-                                  const currentSelection = conversation.activeSelectionContext;
-                                  const nextFocusedFileIds = currentSelection?.focused_file_ids?.filter(
-                                    (currentFileId) => currentFileId !== file.id
-                                  ) ?? [];
-                                  return {
-                                    ...conversation,
-                                    stagedUploadFileIds:
-                                      conversation.stagedUploadFileIds.filter(
-                                        (fileId) => fileId !== file.id
-                                      ),
-                                    activeSelectionContext:
-                                      currentSelection && (
-                                        currentSelection.focused_file_ids?.includes(file.id) ||
-                                        (currentSelection.resource_uris?.length ?? 0) > 0 ||
-                                        (currentSelection.dataset_uris?.length ?? 0) > 0
-                                      )
-                                        ? nextFocusedFileIds.length > 0
-                                          ? {
-                                              ...currentSelection,
-                                              focused_file_ids: nextFocusedFileIds,
-                                            }
-                                          : null
-                                        : currentSelection,
-                                    updatedAt: Date.now(),
-                                  };
-                                })
-                              }
-                            >
-                              <X className="size-3.5" />
-                            </Button>
-                          </article>
-                        ))}
-                      </div>
-                    </div>
-                  ) : null}
-
+                          {untokenizedPreviewFiles.map((file) => (
+                            <ComposerAttachment
+                              key={file.id}
+                              name={file.name}
+                              detail={file.sizeLabel}
+                              image={file.previewUrl ? {
+                                src: file.previewUrl,
+                                onError: () => handlePreviewError(file.id),
+                              } : undefined}
+                              removeLabel={`Exclude ${file.name}`}
+                              onRemove={() => updateActiveConversation((conversation) => {
+                                const currentSelection = conversation.activeSelectionContext;
+                                const nextFocusedFileIds = currentSelection?.focused_file_ids?.filter(
+                                  (currentFileId) => currentFileId !== file.id
+                                ) ?? [];
+                                return {
+                                  ...conversation,
+                                  stagedUploadFileIds: conversation.stagedUploadFileIds.filter(
+                                    (fileId) => fileId !== file.id
+                                  ),
+                                  activeSelectionContext: currentSelection && (
+                                    currentSelection.focused_file_ids?.includes(file.id) ||
+                                    (currentSelection.resource_uris?.length ?? 0) > 0 ||
+                                    (currentSelection.dataset_uris?.length ?? 0) > 0
+                                  )
+                                    ? nextFocusedFileIds.length > 0
+                                      ? { ...currentSelection, focused_file_ids: nextFocusedFileIds }
+                                      : null
+                                    : currentSelection,
+                                  updatedAt: Date.now(),
+                                };
+                              })}
+                            />
+                          ))}
+                        </ComposerAttachmentGroup>
+                      ) : null}
                     </>
                   }
                   runningLabel={composerRunningLabel}

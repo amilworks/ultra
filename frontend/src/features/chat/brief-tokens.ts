@@ -370,26 +370,3 @@ export const removeBriefSegment = (text: string, segment: BriefFileSegment): Bri
   }
   return { text: `${source.slice(0, start)}${source.slice(end)}`, caret: start };
 };
-
-/** The whisper under a ready brief: what will run, in five words or fewer. */
-export const briefSummary = ({
-  fileCount,
-  workflowLabel,
-  modeLabel,
-}: {
-  fileCount: number;
-  workflowLabel?: string | null;
-  modeLabel?: string | null;
-}): string => {
-  const parts: string[] = [];
-  if (fileCount > 0) {
-    parts.push(`${fileCount} ${fileCount === 1 ? "file" : "files"}`);
-  }
-  if (workflowLabel && workflowLabel.trim()) {
-    parts.push(workflowLabel.trim());
-  }
-  if (modeLabel && modeLabel.trim()) {
-    parts.push(modeLabel.trim());
-  }
-  return parts.join(" · ");
-};

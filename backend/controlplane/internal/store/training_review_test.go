@@ -415,6 +415,10 @@ func reviewLeaseContract(t *testing.T, s reviewContractStore) {
 	if _, err = s.UpdateTrainingJobStatus(ctx, domain.UpdateTrainingJobStatusInput{JobID: expired.JobID, Status: "failed", Error: "boom"}); !errors.Is(err, ErrConflict) || err.Error() != "the training job lease is no longer held" {
 		t.Fatalf("review receipt without a lease token: %v", err)
 	}
+	// An unknown status is a request error (400), whoever holds the lease.
+	if _, err = s.UpdateTrainingJobStatus(ctx, domain.UpdateTrainingJobStatusInput{JobID: expired.JobID, LeaseToken: lease.LeaseToken, Status: "finished"}); !errors.Is(err, ErrInvalidTrainingJobStatus) {
+		t.Fatalf("unknown status: %v", err)
+	}
 	if _, err = s.UpdateTrainingJobStatus(ctx, domain.UpdateTrainingJobStatusInput{JobID: expired.JobID, LeaseToken: lease.LeaseToken, Status: "failed", Error: "boom"}); err != nil {
 		t.Fatalf("expired but unreplaced lease refused: %v", err)
 	}

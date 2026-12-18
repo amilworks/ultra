@@ -330,7 +330,7 @@ func (s *MemoryStore) UpdateTrainingJobStatus(ctx context.Context, input domain.
 	_ = ctx
 	status := strings.ToLower(strings.TrimSpace(input.Status))
 	if !validTrainingJobStatus(status) {
-		return domain.TrainingJobRecord{}, errors.New("invalid training job status")
+		return domain.TrainingJobRecord{}, ErrInvalidTrainingJobStatus
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1105,6 +1105,10 @@ func (s *MemoryStore) GetTrainingGatePolicy(ctx context.Context, modelKey string
 	policy.MinPerClassObjects = cloneJSONMap(policy.MinPerClassObjects)
 	return policy, nil
 }
+
+// ErrInvalidTrainingJobStatus rejects a status update that names none of the
+// training job statuses. Both stores return it before reading the job.
+var ErrInvalidTrainingJobStatus = errors.New("invalid training job status")
 
 func validTrainingJobStatus(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {

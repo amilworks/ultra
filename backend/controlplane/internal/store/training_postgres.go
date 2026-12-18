@@ -488,7 +488,7 @@ LIMIT $3`,
 func (s *PostgresStore) UpdateTrainingJobStatus(ctx context.Context, input domain.UpdateTrainingJobStatusInput) (domain.TrainingJobRecord, error) {
 	status := strings.ToLower(strings.TrimSpace(input.Status))
 	if !validTrainingJobStatus(status) {
-		return domain.TrainingJobRecord{}, errors.New("invalid training job status")
+		return domain.TrainingJobRecord{}, ErrInvalidTrainingJobStatus
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {

@@ -63,7 +63,9 @@ import {
 import { useBreakpoint } from "@/hooks/use-breakpoint";
 import { cn } from "@/lib/utils";
 import {
+  registerBriefToken,
   sameBriefTokens,
+  syncBriefRegistryWithText,
   type BriefFileToken,
   uniqueBriefLabel,
 } from "./features/chat/brief-tokens";
@@ -8949,9 +8951,16 @@ export function App() {
   const isProModeComposerActive = activeComposerWorkflowPreset?.id === "pro_mode";
   const activeComposerIntelligenceMode: ComposerIntelligenceMode =
     isProModeComposerActive ? "pro" : "high";
-  const activeBriefRegistry: readonly BriefFileToken[] = activeConversation
+  const rawBriefRegistry: readonly BriefFileToken[] = activeConversation
     ? briefTokensByConversationId[activeConversation.id] ?? EMPTY_BRIEF_TOKENS
     : EMPTY_BRIEF_TOKENS;
+  // The prose is the authority: a token the draft no longer says (cleared on
+  // send, or edited away outside the editor) stops hiding its file from the
+  // attachment row and can no longer re-stage it for the next turn.
+  const activeBriefRegistry = useMemo(
+    () => syncBriefRegistryWithText(activePrompt, rawBriefRegistry),
+    [activePrompt, rawBriefRegistry]
+  );
   const activeConversationIdForBrief = activeConversation?.id ?? null;
   const setActiveBriefRegistry = useCallback(
     (update: (previous: readonly BriefFileToken[]) => readonly BriefFileToken[]): void => {
@@ -13191,20 +13200,14 @@ export function App() {
     [activeBriefRegistry, setActiveBriefRegistry, unstageBriefFiles]
   );
 
-  // Files that arrive without a token — a drop, an upload, "Use in chat", the
-  // full picker — get one at the caret (or the end), so the brief always says
-  // everything the run will receive. A token whose file is known but no longer
-  // staged is re-staged rather than orphaned. appendToken is idempotent, so a
-  // draft that already says @label (another device, cleared storage) keeps its
-  // pill and nothing is written twice.
+  // Restore staging for explicit @ references recovered with a draft. Files
+  // added through upload or the library stay in the attachment row; converting
+  // those into tokens can reinsert a just-submitted file into the next draft.
   useEffect(() => {
     if (!activeConversationHydrated || !activeConversation) {
       return;
     }
     const attachedIds = new Set(activeUploadedFiles.map((file) => file.file_id));
-    const missing = activeUploadedFiles.filter(
-      (file) => !activeBriefRegistry.some((token) => token.fileId === file.file_id)
-    );
     const unattachedTokenIds = activeBriefRegistry
       .filter((token) => briefAvailableFileIds.has(token.fileId) && !attachedIds.has(token.fileId))
       .map((token) => token.fileId);
@@ -13218,24 +13221,12 @@ export function App() {
         updatedAt: Date.now(),
       }));
     }
-    if (missing.length === 0) {
-      return;
-    }
-    const registry: BriefFileToken[] = [...activeBriefRegistry];
-    for (const file of missing) {
-      const label = uniqueBriefLabel(file.original_name, file.file_id, registry);
-      const token = { label, fileId: file.file_id };
-      registry.push(token);
-      composerRef.current?.appendToken(token);
-    }
-    setActiveBriefRegistry(() => registry);
   }, [
     activeBriefRegistry,
     activeConversation,
     activeConversationHydrated,
     activeUploadedFiles,
     briefAvailableFileIds,
-    setActiveBriefRegistry,
     updateActiveConversation,
   ]);
 
@@ -13306,15 +13297,14 @@ export function App() {
         activeBriefRegistry
       );
       const token = { label, fileId: resource.file_id };
-      setActiveBriefRegistry((previous) => [
-        ...previous.filter((entry) => entry.fileId !== resource.file_id),
-        token,
-      ]);
+      // The label is unique among the tokens the prose names, so the stored
+      // registry drops every other entry before the pick joins it.
+      setActiveBriefRegistry((previous) => registerBriefToken(activePrompt, previous, token));
       handle.acceptMention(token);
       stageResourcesForConversationRef.current(activeConversation.id, [resource]);
       setBriefMention(null);
     },
-    [activeBriefRegistry, activeConversation, setActiveBriefRegistry]
+    [activeBriefRegistry, activeConversation, activePrompt, setActiveBriefRegistry]
   );
 
   /* A gone token becomes an open @ at the same spot, so the picker reopens

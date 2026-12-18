@@ -58,6 +58,29 @@ def test_control_stack_launcher_does_not_serialize_secrets_into_executable_runne
     assert 'chmod +x "$runner"' not in text
 
 
+def test_control_stack_launcher_defaults_the_hosted_model_only_for_the_hosted_endpoint():
+    script = ROOT / "scripts" / "restart_control_stack.sh"
+    text = script.read_text(encoding="utf-8")
+    start = text.index('OPENAI_BASE_URL="${OPENAI_BASE_URL:-')
+    block = text[start : text.index('OPENAI_API_KEY="${OPENAI_API_KEY:-', start)]
+
+    def model_for(**env: str) -> str:
+        result = subprocess.run(
+            ["bash", "-c", f'{block}\nprintf %s "$OPENAI_MODEL"'],
+            env={"PATH": os.environ.get("PATH", ""), **env},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return result.stdout
+
+    assert model_for() == "gpt-6.3-astra"
+    assert model_for(OPENAI_BASE_URL="https://api.openai.com/v1/") == "gpt-6.3-astra"
+    # Pointing only the endpoint at a local server keeps the local default.
+    assert model_for(OPENAI_BASE_URL="http://localhost:8001/v1") == "gpt-oss-120b"
+    assert model_for(OPENAI_BASE_URL="http://localhost:8001/v1", OPENAI_MODEL="qwen") == "qwen"
+
+
 def test_control_stack_launcher_uses_long_model_idle_watchdog():
     script = ROOT / "scripts" / "restart_control_stack.sh"
     text = script.read_text(encoding="utf-8")

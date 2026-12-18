@@ -450,6 +450,18 @@ def test_staging_env_example_documents_required_control_stack_settings() -> None
         assert key in env
 
 
+def test_compose_worker_model_uses_only_explicit_ultra_model_settings() -> None:
+    compose = read_repo_file("docker-compose.yml")
+
+    assert "OPENAI_BASE_URL: ${ULTRA_MODEL_BASE_URL:-https://api.openai.com/v1}" in compose
+    assert "OPENAI_MODEL: ${ULTRA_MODEL_NAME:-gpt-6.3-astra}" in compose
+    # The host's OpenAI key must never follow ULTRA_MODEL_BASE_URL to another endpoint.
+    assert "OPENAI_API_KEY: ${ULTRA_MODEL_API_KEY:-EMPTY}" in compose
+    # No service interpolates any host OPENAI_* variable, braced or not.
+    assert "${OPENAI_" not in compose
+    assert "$OPENAI_" not in compose
+
+
 def test_default_deepagents_sandbox_includes_medical_and_bioimaging_stack() -> None:
     dockerfile = read_repo_file("deploy/docker/deepagents-sandbox.Dockerfile")
 

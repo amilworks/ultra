@@ -28,7 +28,7 @@ from ultra_deepagents.code_execution.cleanup import (
     kill_sandbox_containers_for_run,
     reap_orphaned_sandbox_containers,
 )
-from ultra_deepagents.config import RuntimeSettings
+from ultra_deepagents.config import RuntimeSettings, is_astra_model, is_hosted_openai
 from ultra_deepagents.context_tools import clear_steer_file_authorizations
 from ultra_deepagents.evaluation_profiles import evaluation_profile_policy
 from ultra_deepagents.model import missing_hosted_api_key
@@ -2547,14 +2547,31 @@ async def _nak_message(message: Any, *, delay_seconds: float | None = None) -> N
 def log_startup_model_misconfiguration(settings: RuntimeSettings) -> bool:
     """Say at startup what would otherwise fail every leased run.
 
-    The worker keeps running (refusing to start would crash-loop under
-    supervision); each run still fails fast with the same message.
+    Returns True when something was reported. The worker keeps running
+    (refusing to start would crash-loop under supervision): a missing hosted
+    key still fails each run fast with the same message, and the hosted model
+    aimed at another endpoint is only a warning, since a gateway may serve it.
     """
+    reported = False
+    if is_astra_model(settings.openai_model) and not is_hosted_openai(settings.openai_base_url):
+        # Compose defaults the model by itself, so a base-URL-only override can
+        # point the hosted model at a server that serves neither it nor /responses.
+        logger.warning(
+            "OPENAI_MODEL=%s uses the OpenAI Responses API, but OPENAI_BASE_URL (%s) is not "
+            "the hosted OpenAI API. Unless that endpoint serves %s, every run will fail; "
+            "for a self-hosted server, set OPENAI_MODEL (ULTRA_MODEL_NAME under Docker "
+            "Compose) to the model it serves.",
+            settings.openai_model,
+            settings.openai_base_url,
+            settings.openai_model,
+        )
+        reported = True
     if not missing_hosted_api_key(settings):
-        return False
+        return reported
     logger.error(
-        "OPENAI_BASE_URL is the hosted OpenAI API (%s) but OPENAI_API_KEY is not set; "
-        "every run will fail until the key is configured.",
+        "OPENAI_BASE_URL is the hosted OpenAI API (%s) but OPENAI_API_KEY is not set "
+        "(ULTRA_MODEL_API_KEY under Docker Compose); every run will fail until the key "
+        "is configured.",
         settings.openai_base_url,
     )
     return True

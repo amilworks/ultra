@@ -345,9 +345,11 @@ class RuntimeSettings:
 
     @classmethod
     def from_env(cls) -> RuntimeSettings:
-        base_url = os.getenv("OPENAI_BASE_URL") or "http://localhost:8001/v1"
-        model = os.getenv("OPENAI_MODEL") or "deepseek_v4"
+        base_url = os.getenv("OPENAI_BASE_URL") or OPENAI_API_BASE
         hosted = is_hosted_openai(base_url)
+        # The hosted default model follows the hosted endpoint, so pointing only
+        # OPENAI_BASE_URL at a self-hosted server keeps the self-hosted default.
+        model = os.getenv("OPENAI_MODEL") or (GPT_6_3_ASTRA if hosted else "deepseek_v4")
         return cls(
             openai_base_url=base_url,
             openai_model=model,

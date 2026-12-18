@@ -282,16 +282,6 @@ export type TrainingModelsResponse = {
   models: TrainingModelRecord[];
 };
 
-export type InferenceJobCreateRequest = {
-  model_key: string;
-  model_version?: string | null;
-  file_ids: string[];
-  config?: Record<string, unknown>;
-  reviewed_samples?: number;
-  reviewed_failures?: number;
-  confirm_launch?: boolean;
-};
-
 export type TrainingJobRecord = {
   job_id: string;
   user_id: string;
@@ -414,7 +404,6 @@ export type PrairieStatusResponse = {
 };
 
 export type PrairieRetrainRequest = {
-  confirm_launch?: boolean;
   note?: string | null;
   review_pool?: boolean;
 };

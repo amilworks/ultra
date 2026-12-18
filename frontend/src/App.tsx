@@ -15824,6 +15824,8 @@ export function App() {
               }
             >
               <LazyTrainingDashboard
+                key={notesRecoveryScope}
+                ownerScope={notesRecoveryScope}
                 apiClient={apiClient}
                 resources={resources}
                 resourcesLoading={resourcesLoading}

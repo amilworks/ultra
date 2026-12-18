@@ -133,7 +133,7 @@ export function FocalCard({
   if (state.phaseClass === "rest") {
     let line: string;
     if (state.phase === "gold-blocked") {
-      line = `Gold set blocked on annotation coverage — ${formatCount(gold?.qualifying_prior_frames ?? 0)} of ${formatCount(gold?.required_prior_frames ?? 100)} required reviewed prior frames. It unblocks as review continues.`;
+      line = gold?.qualifying_prior_frames == null ? "Connect an independent test survey before comparing versions." : "Test images available · " + formatCount(gold.qualifying_prior_frames);
     } else if (state.goldUnknown) {
       line = "No gold set yet — benchmarks are not meaningful until one is frozen. The gold set is the fixed exam every future model must pass.";
     } else if (state.benchmarkOnly) {
@@ -141,8 +141,8 @@ export function FocalCard({
     } else {
       const constraint = deriveBindingConstraint(status);
       line = constraint
-        ? `Nothing needs your attention — ${formatCount(constraint.have)} of ${formatCount(constraint.needed)} ${constraint.label} before the next retrain. Data syncs from BisQue automatically.`
-        : "Nothing needs your attention. Data syncs from BisQue automatically.";
+        ? `Nothing needs your attention — ${formatCount(constraint.have)} of ${formatCount(constraint.needed)} ${constraint.label} before the next retrain.`
+        : "Nothing needs your attention.";
     }
     return (
       <details className="training-disclosure training-focal">
@@ -173,7 +173,7 @@ export function FocalCard({
         <>
           <p className="training-focal-lead">
             <span className="training-status-dot" data-tone="muted" aria-hidden="true" />
-            Retraining in progress. A candidate will appear here with its benchmark verdict.
+            Training is underway. You’ll be able to test the new version when it finishes.
           </p>
           {status.running_finetune && (status.running_finetune.total ?? 0) > 0 ? (
             <TrainingProgressBar finetune={status.running_finetune} />
@@ -213,8 +213,7 @@ export function FocalCard({
           <>
             <p className="training-focal-lead">
               <span className="training-status-dot" aria-hidden="true" />
-              The gold set is ready to freeze — {formatCount(gold?.qualifying_prior_frames ?? 0)} qualifying reviewed
-              frames.
+              The independent test set is ready to prepare.
             </p>
             <p className="training-gloss">
               The gold set is a frozen exam of reviewed field images every new version must pass before it can replace
@@ -223,7 +222,7 @@ export function FocalCard({
             {state.primary === "freeze-gold" ? (
               <div className="training-actions">
                 <Button className="training-primary-action" onClick={onFreezeGold}>
-                  Review & freeze gold set
+                  Prepare test images
                 </Button>
               </div>
             ) : null}
@@ -244,7 +243,7 @@ export function FocalCard({
           {state.primary === "run-baseline" ? (
             <div className="training-actions">
               <Button className="training-primary-action" onClick={onRunBaseline}>
-                Run baseline benchmark
+                Test current version
               </Button>
             </div>
           ) : null}
@@ -272,18 +271,18 @@ export function FocalCard({
         <>
           <p className="training-focal-lead">
             <span className="training-status-dot" aria-hidden="true" />
-            Candidate {state.candidate?.version_id} is registered but has not been benchmarked against {goldLabel}.
+            The new version is ready. Compare it with the current version on the same test images.
           </p>
           <div className="training-actions">
             <span>
               {state.primary === "run-benchmark" ? (
                 <Button className="training-primary-action" onClick={onRunBenchmark}>
-                  Run benchmark
+                  Compare versions
                 </Button>
               ) : null}
             </span>
             <button type="button" className="training-ghost-action" onClick={onDismissCandidate}>
-              Dismiss candidate
+              Set this version aside
             </button>
           </div>
         </>
@@ -305,13 +304,13 @@ export function FocalCard({
         <>
           <p className="training-focal-lead">
             <span className="training-status-dot" aria-hidden="true" />
-            {state.canary?.version_id} is serving as canary
+            Live trial in progress
             {status.canary
-              ? ` — ${Math.round((status.canary.traffic_fraction ?? 0.1) * 100)}% of runs. ${formatCount(status.canary.runs_observed)} of ${formatCount(status.canary.min_soak_runs)} runs soaked.`
-              : ". Soak progress unavailable."}
+              ? ` — ${Math.round((status.canary.traffic_fraction ?? 0.1) * 100)}% of runs. ${formatCount(status.canary.runs_observed)} of ${formatCount(status.canary.min_soak_runs)} trial runs complete.`
+              : ". Trial progress is unavailable."}
           </p>
           <p className="training-gloss">
-            A canary handles 1 in 10 real runs while the current model handles the rest — a low-risk live trial.
+            A small share of real requests use the new version. The current version handles the rest.
           </p>
           {(() => {
             const guardrails = (state.canary?.metadata?.guardrails ?? null) as GateGuardrailsWire | null;
@@ -342,14 +341,14 @@ export function FocalCard({
               </div>
               <div className="training-actions">
                 <button type="button" className="training-ghost-action" onClick={onOverridePromote}>
-                  Promote anyway (override)
+                  Override and switch everyone
                 </button>
               </div>
             </>
           ) : state.primary === "promote-active" ? (
             <div className="training-actions">
               <Button className="training-primary-action" onClick={onPromoteActive}>
-                Promote to active
+                Use new version for everyone
               </Button>
             </div>
           ) : null}

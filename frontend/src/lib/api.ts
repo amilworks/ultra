@@ -87,7 +87,6 @@ import type {
   ResourceShareGrantResponse,
   ResourceShareGrantsCreateRequest,
   ResourceShareGrantsCreateResponse,
-  InferenceJobCreateRequest,
   TrainingDomainListResponse,
   TrainingLineageListResponse,
   TrainingModelVersionListResponse,
@@ -3037,34 +3036,6 @@ export class ApiClient {
       return parseError(response);
     }
     return (await response.json()) as PrairieRetrainListResponse;
-  }
-
-  async createInferenceJob(request: InferenceJobCreateRequest): Promise<TrainingJobResponse> {
-    const response = await fetch(buildUrl(this.baseUrl, "/v2/inference/jobs"), {
-      method: "POST",
-      headers: this.headers({ "Content-Type": "application/json" }),
-      body: JSON.stringify(request),
-      credentials: "include",
-    });
-    if (!response.ok) {
-      return parseError(response);
-    }
-    return (await response.json()) as TrainingJobResponse;
-  }
-
-  async getInferenceJobResult(jobId: string): Promise<TrainingJobResponse> {
-    const response = await fetch(
-      buildUrl(this.baseUrl, `/v2/inference/jobs/${encodeURIComponent(jobId)}/result`),
-      {
-        method: "GET",
-        headers: this.headers(),
-        credentials: "include",
-      }
-    );
-    if (!response.ok) {
-      return parseError(response);
-    }
-    return (await response.json()) as TrainingJobResponse;
   }
 
   async listTrainingDomains(limit = 200): Promise<TrainingDomainListResponse> {

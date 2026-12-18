@@ -24,18 +24,21 @@ feature).
 
 The source authority is the dedicated
 [Ultra Sans repository](https://github.com/amilworks/ultra-sans). This
-application pins the last font-producing development snapshot at
-[`3078939c29c3298954718a941e3d8dc9e0458525`](https://github.com/amilworks/ultra-sans/tree/3078939c29c3298954718a941e3d8dc9e0458525).
+application pins the font-producing development snapshot
+[`179eec3baf00a6d4e3e7c0bb42368a93bb754f23`](https://github.com/amilworks/ultra-sans/tree/179eec3baf00a6d4e3e7c0bb42368a93bb754f23)
+(version 0.103) on the repository's `main` branch.
 Its `font-lab/build_ultra_tabular.py` verifies the upstream masters, performs the
 feature additions and reference C/O/G, lowercase `s`, and question-mark redraws,
+plus 0.102 text-letter refinements and optical fitting, and the approved 0.103
+circular O/o/Q/Ø/ø construction with italic and accent fitting,
 renames the family, and emits WOFF2. The build is byte-reproducible
 (`head.modified` pinned to upstream), so the output digests below are stable and
 re-derivable.
 
 | Asset | Style | Variable axes | Bytes | SHA-256 |
 | --- | --- | --- | ---: | --- |
-| `UltraSans-Variable.woff2` | normal | `wght` 100–1000; `opsz` 9–40 | 127248 | `b7fff4a81ec342f76d4a88625a450699112a94a2e3280e8d4ad366adbe01221c` |
-| `UltraSans-Italic-Variable.woff2` | italic | `wght` 100–1000; `opsz` 9–40 | 155152 | `f136650cad07ed6c74ef2bdaf580cba947f14ef4d4978d27d2063ab72d1783d4` |
+| `UltraSans-Variable.woff2` | normal | `wght` 100–1000; `opsz` 9–40 | 127956 | `dfbb838d92514a9fcdb793c47c9786b8e7959924ab80ae059baf1cc9875b87bc` |
+| `UltraSans-Italic-Variable.woff2` | italic | `wght` 100–1000; `opsz` 9–40 | 156160 | `2a93fa88a2804a1e1d0def9ea3bf11a0367a4ee1dc3893d297e90170ab6a2608` |
 
 Derived from these upstream DM Sans masters:
 
@@ -55,32 +58,48 @@ IDs 10–12 record the full authorship statement and project URLs.
 
 ### What was added, and why it is safe
 
-The numeric feature does not alter source outlines: each tabular digit is a
-**composite** of the original digit, recentred inside a shared advance, so the
-base figure and all of its variation are inherited. The deliberate exceptions
-are the documented `C O G Q Ø`, lowercase `s`, and question-mark redraws below.
+Default proportional digits are unchanged. Nine tabular digits are composites
+of their original outlines. Version 0.102 gives `one.tnum` a dedicated footed
+outline, ink-centred within the same tabular cell (whose advance is the `0`
+advance); all ten digits still have equal advances when `tnum` is enabled. The
+proportional `1` is untouched.
+
+Version 0.102 also opens text-size `a/e` details, expands the lower `g` counter,
+relaxes its link, gives `R` a restrained bowed leg, and relates `S` exits to the
+approved lowercase `s`. Round capitals receive optical spacing corrections.
+Version 0.103 then adopts the selected circular-outer-contour O/o study,
+including Q/Ø/ø, italic in its ten-degree design frame, and dependent accents.
+Independent side/top stroke contrast and side-space are retained; advances
+follow the wider bowls, so line breaks can change. C/G, simple `I`, approved
+`a/e/g/R/S/s/?`, the other basic upright letters, upright proportional figures,
+and application reading weight **400** remain unchanged; italic advances change
+as well, through the 0.102 correction described under item 2 below. These are
+optical design refinements, not a claim of measured reading-speed improvement.
 
 Three measured facts underpin the construction, all re-checked by the build:
 
 1. **`0` is the widest digit at every axis location** (verified over opsz 9–40 ×
    wght 100–1000). So the tabular advance is exactly `advance(zero)` — a quantity
    read from the font, not modelled.
-2. **Advances flow from gvar phantom points; HVAR is dropped.** The italic's
-   HVAR diverged from its shipped phantom deltas by up to 4 units on some glyphs,
-   so the build rebuilds every glyph's phantom advance deltas from HVAR-true
-   advances sampled at all 12 master locations (verified exact afterwards), then
-   removes HVAR. Every glyph — original, tabular, grafted — carries its advance
-   the same way.
+2. **Advances flow from gvar phantom points; HVAR is dropped.** The builder
+   checks HVAR-true advances independently for each source at all 12 masters,
+   repairs phantom deltas when needed, verifies exact agreement, then removes
+   HVAR. The current pinned sources need no repairs. Source-digest cache keys
+   keep roman and italic instances independent. Version 0.101 keyed that cache
+   by location only, so away from the default master some italic advances sat
+   off DM Sans Italic: 271 glyphs, by up to 36 units, at Ultra's body setting
+   (wght 430, opsz 13); 302, by up to 49, at wght 400, opsz 16; and 235, by up
+   to 62, at wght 430, opsz 40. From 0.102 the italic advances match DM Sans
+   Italic except for the documented C/G/O/Q/Ø/o/ø and `s` redraws, so italic
+   line lengths and italic figures change with this update.
 3. The centring shift is a *linear* function of the two advances, and gvar deltas
    are additive, so the shift's deltas are that same linear combination of the
    base digits' advance deltas — again exact, with no modelling.
 
-Digits are centred on their **ink**, not their advance box; centring the advance
-box left `1` 44 units off centre in its cell. The ink correction is near-constant
-across the axes (worst drift 10 units, 0.15px at 15px), so it is applied
-statically. Residual off-centring is ≤8 units (0.12px at 15px) across the weights
-Ultra actually uses, rising to 21 units only at wght 1000 / opsz 40, which Ultra
-never renders.
+Digits are centred on their **ink**, not their advance box. Composite figures
+retain the near-constant ink correction. The dedicated tabular one is centred
+at every master; the 88-location-per-style interpolation suite limits its drift
+to less than 0.1px at a 16px font size and checks exact tabular advance equality.
 
 Default figures remain **proportional**, as they should for prose; the tabular
 set is reached only through `tnum`, which is what `font-variant-numeric:
@@ -103,7 +122,13 @@ font; italic grafts are additionally sheared 0.6° to DM's −10°. Verified by 
 comparison (λ vs l) and x-height alignment (σ vs x) at Ultra's real tokens
 (wght 430/690, opsz 13), and at the axis extremes.
 
-### Reference-matched C O G Q Ø — drawn at every master
+### Round-cap scaffold — retained C/G, circular O/Q/Ø in 0.103
+
+The following records the pre-circle scaffold. Version 0.103 retains C/G
+exactly and adopts the approved circular outer O/o contour for O/Q/Ø and o/ø.
+The previous O .865 aspect below is historical; the adopted upright O/o outer
+aspect is 1.000. Stroke contrast, overshoot, diagonal shapes and side-space are
+preserved, while dependent accents and advances follow the wider bowls.
 
 The supplied small-size reference is optically corrected rather than
 mathematically circular. Its `O` is subtly vertical; `C` is narrower and more
@@ -118,15 +143,17 @@ of DM Sans's 12 `wght × opsz` master locations, the build solves the matching
 Inter optical size, solves Inter's weight again against DM's capital-round side
 stroke, scales to DM's round overshoot height, and shears italic outlines the
 0.6° needed to land on DM's −10° angle. `C O G Q Ø` are written into the
-existing DM glyph slots, retaining their names, original DM advances, and DM ink
-centres. GPOS coverage, line lengths, and surrounding spacing therefore remain
-stable while the silhouettes change. Ultra Mono / DM Mono is used as the 10px
+existing DM glyph slots, retaining their names and GPOS coverage. Version 0.102
+refits individual advances/sidebearings to recover some of the air introduced
+by narrower ink. Q/Ø use O's bowl adjustment, excluding diagonal overhangs;
+dependent accents receive the same centre/advance delta. Capital-containing
+line lengths can change. Ultra Mono / DM Mono is used as the 10px
 G-bar clarity check, not an outline donor; its compressed proportions belong in
 code, not proportional body text.
 
 All samples share point structure before gvar deltas are emitted. Build-time
 verification checks the reference proportions, DM-matched stroke and overshoot,
-unchanged advances, and the original mark-to-bowl relationship in `Ç Ö Ğ`
+bounded advance changes, and the original mark-to-bowl relationship in `Ç Ö Ğ`
 across regular, italic, text, display, and axis extremes. `Q` and `Ø` follow the
 same bowl system so the change does not stop at the three specimen letters.
 

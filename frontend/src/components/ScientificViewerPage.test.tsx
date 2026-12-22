@@ -84,10 +84,10 @@ describe("ScientificViewerPage", () => {
       renderPage({ unavailableFileIds: ["missing-1"], onOpenResources });
 
       expect(
-        screen.getByRole("heading", { level: 2, name: "This resource isn't available" })
+        screen.getByRole("heading", { level: 2, name: "This resource isn’t available" })
       ).toBeInTheDocument();
       expect(
-        screen.getByText("It may have been removed, or it isn't shared with you.")
+        screen.getByText("It may have been removed, or it isn’t shared with you.")
       ).toBeInTheDocument();
       expect(screen.queryByTestId("viewer-workspace")).not.toBeInTheDocument();
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
@@ -108,7 +108,7 @@ describe("ScientificViewerPage", () => {
       renderPage({ failedFileIds: ["flaky-1"], onRetry });
 
       expect(
-        screen.getByRole("heading", { level: 2, name: "This resource couldn't be loaded" })
+        screen.getByRole("heading", { level: 2, name: "This resource couldn’t be loaded" })
       ).toBeInTheDocument();
       expect(screen.getByText("Check your connection and try again.")).toBeInTheDocument();
       expect(screen.queryByTestId("viewer-workspace")).not.toBeInTheDocument();
@@ -123,7 +123,7 @@ describe("ScientificViewerPage", () => {
     it("prefers the failed variant when nothing opened and both kinds of miss occurred", () => {
       renderPage({ unavailableFileIds: ["missing-1"], failedFileIds: ["flaky-1"] });
       expect(
-        screen.getByRole("heading", { level: 2, name: "This resource couldn't be loaded" })
+        screen.getByRole("heading", { level: 2, name: "This resource couldn’t be loaded" })
       ).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
     });
@@ -145,10 +145,10 @@ describe("ScientificViewerPage", () => {
 
       expect(screen.getByTestId("viewer-workspace")).toBeInTheDocument();
       expect(
-        screen.queryByRole("heading", { name: "This resource isn't available" })
+        screen.queryByRole("heading", { name: "This resource isn’t available" })
       ).not.toBeInTheDocument();
       const status = screen.getByRole("status");
-      expect(status).toHaveTextContent("1 of 2 files isn't available");
+      expect(status).toHaveTextContent("1 of 2 files isn’t available");
       expect(within(status).queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     });
@@ -158,7 +158,7 @@ describe("ScientificViewerPage", () => {
         uploadedFiles: [file("ok-1")],
         unavailableFileIds: ["missing-1", "missing-2"],
       });
-      expect(screen.getByRole("status")).toHaveTextContent("2 of 3 files aren't available");
+      expect(screen.getByRole("status")).toHaveTextContent("2 of 3 files aren’t available");
     });
 
     it("names the failed share with a Try again that calls onRetry", () => {
@@ -171,7 +171,7 @@ describe("ScientificViewerPage", () => {
 
       expect(screen.getByTestId("viewer-workspace")).toBeInTheDocument();
       const status = screen.getByRole("status");
-      expect(status).toHaveTextContent("1 of 3 files couldn't be loaded");
+      expect(status).toHaveTextContent("1 of 3 files couldn’t be loaded");
       fireEvent.click(within(status).getByRole("button", { name: "Try again" }));
       expect(onRetry).toHaveBeenCalledTimes(1);
     });
@@ -183,8 +183,8 @@ describe("ScientificViewerPage", () => {
         failedFileIds: ["flaky-1", "flaky-2"],
       });
       const status = screen.getByRole("status");
-      expect(status).toHaveTextContent("1 of 4 files isn't available");
-      expect(status).toHaveTextContent("2 of 4 files couldn't be loaded");
+      expect(status).toHaveTextContent("1 of 4 files isn’t available");
+      expect(status).toHaveTextContent("2 of 4 files couldn’t be loaded");
       expect(within(status).getByRole("button", { name: "Try again" })).toBeInTheDocument();
     });
   });
@@ -193,7 +193,7 @@ describe("ScientificViewerPage", () => {
     renderPage();
     expect(screen.getByTestId("viewer-workspace")).toBeInTheDocument();
     expect(
-      screen.queryByRole("heading", { name: "This resource isn't available" })
+      screen.queryByRole("heading", { name: "This resource isn’t available" })
     ).not.toBeInTheDocument();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });

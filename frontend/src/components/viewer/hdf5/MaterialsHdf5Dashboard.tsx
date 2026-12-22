@@ -252,7 +252,7 @@ function MaterialsMapsPanel({
       ) : selectedDatasetError ? (
         <div className="viewer-hdf-main">
           <Problem
-            title="This map couldn't be loaded"
+            title="This map couldn’t be loaded"
             details={selectedDatasetError}
             actions={
               <Button type="button" variant="outline" onClick={onRetrySelectedDataset}>

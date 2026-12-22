@@ -563,7 +563,7 @@ export function Scene3dViewerShell({ viewerInfo, apiClient }: Props) {
       setResetToken((value) => value + 1);
     } catch (saveError) {
       setCalibrationError(
-        saveError instanceof Error ? saveError.message : "This calibration couldn't be saved."
+        saveError instanceof Error ? saveError.message : "This calibration couldn’t be saved."
       );
     } finally {
       setCalibrationSaving(false);
@@ -659,7 +659,7 @@ export function Scene3dViewerShell({ viewerInfo, apiClient }: Props) {
       return (
         <Problem
           className="viewer-problem"
-          title="This scene couldn't be loaded"
+          title="This scene couldn’t be loaded"
           details={error}
           actions={
             <Button type="button" variant="outline" onClick={retry}>
@@ -673,7 +673,7 @@ export function Scene3dViewerShell({ viewerInfo, apiClient }: Props) {
       return (
         <Problem
           className="viewer-problem"
-          title="This scene couldn't be prepared for the viewer"
+          title="This scene couldn’t be prepared for the viewer"
           details={scene.failure}
           actions={downloadButton}
         >
@@ -847,7 +847,7 @@ export function Scene3dViewerShell({ viewerInfo, apiClient }: Props) {
                 {cameraPreviewUrl ? (
                   <img src={cameraPreviewUrl} alt={`Source preview for ${selectedCamera?.name}`} />
                 ) : cameraPreviewError ? (
-                  <Problem title="The preview couldn't be loaded" details={cameraPreviewError} />
+                  <Problem title="The preview couldn’t be loaded" details={cameraPreviewError} />
                 ) : selectedCamera?.sourceImage ? (
                   <LoadingWords>Loading source preview…</LoadingWords>
                 ) : (

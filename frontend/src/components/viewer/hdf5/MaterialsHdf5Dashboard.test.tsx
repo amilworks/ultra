@@ -145,7 +145,7 @@ describe("MaterialsHdf5Dashboard map workspace", () => {
         onRetrySelectedDataset={onRetrySelectedDataset}
       />
     );
-    expect(screen.getByRole("alert")).toHaveTextContent("This map couldn't be loaded");
+    expect(screen.getByRole("alert")).toHaveTextContent("This map couldn’t be loaded");
     expect(screen.queryByText("Loading the selected materials map…")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(onRetrySelectedDataset).toHaveBeenCalledTimes(1);

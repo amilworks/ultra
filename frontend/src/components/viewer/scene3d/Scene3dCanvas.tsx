@@ -639,8 +639,8 @@ export function Scene3dCanvas({
       const selection = selectTierForBudget(effectiveTiers, layer.chunks, ceiling);
       if (selection.count > ceiling) {
         throw new Error(
-          `This scene's ${type} preview contains ${selection.count.toLocaleString("en-US")} ` +
-            `elements, above this device's safe ${ceiling.toLocaleString("en-US")} limit. ` +
+          `This scene’s ${type} preview contains ${selection.count.toLocaleString("en-US")} ` +
+            `elements, above this device’s safe ${ceiling.toLocaleString("en-US")} limit. ` +
             "Regenerate its bounded scene preview."
         );
       }

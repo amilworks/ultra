@@ -257,7 +257,7 @@ export function Hdf5Inspector({
         <div className="viewer-hdf-bar">{heading}</div>
         {error ? (
           <Problem
-            title="This dataset couldn't be read"
+            title="This dataset couldn’t be read"
             details={error}
             actions={
               <Button type="button" variant="outline" onClick={onRetry}>

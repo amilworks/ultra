@@ -395,7 +395,7 @@ function FigurePane({
   return (
     <div className="figure-lightbox-pane">
       {failed ? (
-        <Problem className="mx-12" title="This figure couldn't be loaded">
+        <Problem className="mx-12" title="This figure couldn’t be loaded">
           Close it and open it again, or download the file.
         </Problem>
       ) : (

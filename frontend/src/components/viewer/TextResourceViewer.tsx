@@ -713,7 +713,7 @@ function ViewerError({
   return (
     <Problem
       className="viewer-problem"
-      title="This file couldn't be shown"
+      title="This file couldn’t be shown"
       details={message}
       actions={
         <>

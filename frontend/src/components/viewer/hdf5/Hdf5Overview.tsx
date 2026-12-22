@@ -447,7 +447,7 @@ export function Hdf5ViewerShell({
       return (
         <Problem
           className="viewer-problem"
-          title="The materials dashboard couldn't be loaded"
+          title="The materials dashboard couldn’t be loaded"
           details={materialsDashboardError}
           actions={
             <Button type="button" variant="outline" onClick={retryMaterialsDashboard}>

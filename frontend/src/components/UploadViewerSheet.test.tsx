@@ -320,7 +320,7 @@ describe("UploadViewerWorkspace open files", () => {
       />
     );
     const problem = await screen.findByRole("alert");
-    expect(problem).toHaveTextContent("This file couldn't be opened");
+    expect(problem).toHaveTextContent("This file couldn’t be opened");
     fireEvent.click(within(problem).getByRole("button", { name: "Details" }));
     expect(problem).toHaveTextContent("engine: no reader for this file");
 

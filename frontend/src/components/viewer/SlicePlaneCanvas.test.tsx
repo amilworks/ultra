@@ -95,7 +95,7 @@ describe("a slice that is late or does not come", () => {
 
     loadSliceBitmap.mockRejectedValueOnce(new Error("500"));
     rerender(stage("/slice?z=2"));
-    expect(await screen.findByText("This slice couldn't be loaded")).toBeInTheDocument();
+    expect(await screen.findByText("This slice couldn’t be loaded")).toBeInTheDocument();
     expect(materials[0].visible).toBe(false);
     expect(screen.queryByText("A")).not.toBeInTheDocument();
 
@@ -106,7 +106,7 @@ describe("a slice that is late or does not come", () => {
     expect(screen.getByTestId("stage")).toHaveFocus();
     await waitFor(() => expect(materials[0].visible).toBe(true));
     expect(loadSliceBitmap.mock.calls.map(([url]) => url)).toEqual(["/slice?z=1", "/slice?z=2", "/slice?z=2"]);
-    expect(screen.queryByText("This slice couldn't be loaded")).not.toBeInTheDocument();
+    expect(screen.queryByText("This slice couldn’t be loaded")).not.toBeInTheDocument();
     expect(materials).toHaveLength(1);
   });
 
@@ -119,7 +119,7 @@ describe("a slice that is late or does not come", () => {
     await waitFor(() => expect(materials[0].visible).toBe(true));
 
     await act(async () => fail(new Error("late")));
-    expect(screen.queryByText("This slice couldn't be loaded")).not.toBeInTheDocument();
+    expect(screen.queryByText("This slice couldn’t be loaded")).not.toBeInTheDocument();
     expect(materials[0].visible).toBe(true);
   });
 });

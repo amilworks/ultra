@@ -20,7 +20,7 @@ describe("Hdf5Inspector", () => {
         onRetry={onRetry}
       />
     );
-    expect(screen.getByRole("alert")).toHaveTextContent("This dataset couldn't be read");
+    expect(screen.getByRole("alert")).toHaveTextContent("This dataset couldn’t be read");
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(onRetry).toHaveBeenCalledTimes(1);
   });

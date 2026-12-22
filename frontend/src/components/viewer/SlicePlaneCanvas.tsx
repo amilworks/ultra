@@ -683,7 +683,7 @@ export function SlicePlaneCanvas({
       {failed ? null : renderOverlay()}
       {failed ? (
         <div className="viewer-direct-image-error" role="status">
-          <span>This slice couldn&apos;t be loaded</span>
+          <span>This slice couldn’t be loaded</span>
           <ReadoutButton
             size="sm"
             onClick={(event) => {

@@ -34,11 +34,11 @@ type LensNoticeVariant = "unavailable" | "failed";
 
 const LENS_NOTICE_COPY: Record<LensNoticeVariant, { title: string; body: string }> = {
   unavailable: {
-    title: "This resource isn't available",
-    body: "It may have been removed, or it isn't shared with you.",
+    title: "This resource isn’t available",
+    body: "It may have been removed, or it isn’t shared with you.",
   },
   failed: {
-    title: "This resource couldn't be loaded",
+    title: "This resource couldn’t be loaded",
     body: "Check your connection and try again.",
   },
 };
@@ -124,9 +124,9 @@ function LensPartialStatus({
     >
       {[
         unavailableCount > 0
-          ? `${filesOutOf(unavailableCount, total)} ${unavailableCount === 1 ? "isn't" : "aren't"} available`
+          ? `${filesOutOf(unavailableCount, total)} ${unavailableCount === 1 ? "isn’t" : "aren’t"} available`
           : null,
-        failedCount > 0 ? `${filesOutOf(failedCount, total)} couldn't be loaded` : null,
+        failedCount > 0 ? `${filesOutOf(failedCount, total)} couldn’t be loaded` : null,
       ]
         .filter(Boolean)
         .join(" · ")}

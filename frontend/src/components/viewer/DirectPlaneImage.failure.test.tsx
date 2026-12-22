@@ -84,7 +84,7 @@ describe("a 2D picture that does not come", () => {
 
     loadSliceBitmap.mockRejectedValueOnce(new Error("500"));
     rerender(plane("/slice?z=2"));
-    expect(await screen.findByText("This image couldn't be loaded")).toBeInTheDocument();
+    expect(await screen.findByText("This image couldn’t be loaded")).toBeInTheDocument();
     expect(lastDrawn()).toBe(false);
     expect(screen.queryByText("A")).not.toBeInTheDocument();
 
@@ -98,7 +98,7 @@ describe("a 2D picture that does not come", () => {
     fireEvent.click(again);
     await waitFor(() => expect(lastDrawn()).toBe(true));
     expect(loadSliceBitmap.mock.calls.map(([url]) => url)).toEqual(["/slice?z=1", "/slice?z=2", "/slice?z=2"]);
-    expect(screen.queryByText("This image couldn't be loaded")).not.toBeInTheDocument();
+    expect(screen.queryByText("This image couldn’t be loaded")).not.toBeInTheDocument();
     expect(screen.getByText("A")).toBeInTheDocument();
   });
 

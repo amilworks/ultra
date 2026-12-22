@@ -642,7 +642,7 @@ function Hdf5VolumePreview({
               </Loading>
             ) : histogramError ? (
               <Problem
-                title="The histogram couldn't be loaded"
+                title="The histogram couldn’t be loaded"
                 details={histogramError}
                 actions={
                   <Button type="button" variant="outline" onClick={retryHistogram}>
@@ -718,7 +718,7 @@ function Hdf5TablePreview({ apiClient, summary }: Hdf5DatasetPreviewProps) {
   if (tableError) {
     return (
       <Problem
-        title="The table couldn't be loaded"
+        title="The table couldn’t be loaded"
         details={tableError}
         actions={
           <Button type="button" variant="outline" onClick={() => setAttempt((count) => count + 1)}>

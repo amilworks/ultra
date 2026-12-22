@@ -133,7 +133,7 @@ export function VolumeVideoExportDialog({
   const requestProblem = errorState?.recipeKey === recipeKey ? errorState.value : null;
   const problem: ExportProblem | null =
     requestProblem ??
-    (status?.status === "failed" ? { title: "The video couldn't be completed" } : null);
+    (status?.status === "failed" ? { title: "The video couldn’t be completed" } : null);
   const rendering = submitting || status?.status === "queued" || status?.status === "progress";
   const setCurrentStatus = useCallback((value: UploadVideoExportResponse) => {
     setStatusState({ recipeKey, value });
@@ -159,7 +159,7 @@ export function VolumeVideoExportDialog({
         setCurrentProblem(null);
       } catch (pollError) {
         if (!controller.signal.aborted) {
-          setCurrentProblem(problemFrom("The video's progress can't be read just now", pollError));
+          setCurrentProblem(problemFrom("The video’s progress can’t be read just now", pollError));
           timer = window.setTimeout(poll, 2500);
         }
       }
@@ -192,7 +192,7 @@ export function VolumeVideoExportDialog({
     try {
       setCurrentStatus(await apiClient.createUploadVideoExport(fileId, request));
     } catch (requestError) {
-      setCurrentProblem(problemFrom("The video couldn't be started", requestError));
+      setCurrentProblem(problemFrom("The video couldn’t be started", requestError));
     } finally {
       setSubmitting(false);
     }
@@ -212,7 +212,7 @@ export function VolumeVideoExportDialog({
       const suffix = status.mode === "z_sweep" ? "z-sweep" : "time-series";
       downloadBlob(blob, status.filename || `${exportFileStem(originalName)}-${suffix}.mp4`);
     } catch (downloadError) {
-      setCurrentProblem(problemFrom("The MP4 couldn't be downloaded", downloadError));
+      setCurrentProblem(problemFrom("The MP4 couldn’t be downloaded", downloadError));
     } finally {
       setDownloading(false);
     }

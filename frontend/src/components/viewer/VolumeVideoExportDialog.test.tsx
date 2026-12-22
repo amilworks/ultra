@@ -116,7 +116,7 @@ describe("VolumeVideoExportDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create MP4" }));
 
     const problem = await screen.findByRole("alert");
-    expect(problem).toHaveTextContent("The video couldn't be started");
+    expect(problem).toHaveTextContent("The video couldn’t be started");
     expect(problem).not.toHaveTextContent("renderer: no slot");
     fireEvent.click(within(problem).getByRole("button", { name: "Details" }));
     expect(problem).toHaveTextContent("renderer: no slot");

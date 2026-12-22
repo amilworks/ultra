@@ -783,7 +783,7 @@ export const DirectPlaneImage = forwardRef<ViewerCanvasHandle, DirectPlaneImageP
         ) : null}
         {failed ? (
           <div className="viewer-direct-image-error" role="status" data-viewer-image-control="true">
-            <span>This image couldn&apos;t be loaded</span>
+            <span>This image couldn’t be loaded</span>
             <ReadoutButton
               size="sm"
               onClick={(event) => {

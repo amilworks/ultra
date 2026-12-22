@@ -221,7 +221,7 @@ describe("FigureLightboxOverlay", () => {
   it("says so when a figure cannot be loaded", () => {
     render(<FigureLightboxOverlay figures={FIGURES} initialIndex={0} onClose={vi.fn()} />);
     fireEvent.error(screen.getByRole("img", { name: "0210 Heatmap Panel" }));
-    expect(screen.getByRole("alert")).toHaveTextContent("This figure couldn't be loaded");
+    expect(screen.getByRole("alert")).toHaveTextContent("This figure couldn’t be loaded");
     fireEvent.click(screen.getByRole("button", { name: "Next figure" }));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.getByRole("img", { name: "0250 Tile Uncertainty" })).toBeInTheDocument();

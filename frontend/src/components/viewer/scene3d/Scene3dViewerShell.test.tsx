@@ -324,7 +324,7 @@ describe("Scene3dViewerShell", () => {
     render(<Scene3dViewerShell viewerInfo={VIEWER_INFO} apiClient={apiClient} />);
 
     const problem = await screen.findByRole("alert");
-    expect(problem).toHaveTextContent("This scene couldn't be prepared for the viewer");
+    expect(problem).toHaveTextContent("This scene couldn’t be prepared for the viewer");
     expect(problem).toHaveTextContent("The original file is untouched.");
     expect(problem).not.toHaveTextContent("unsupported PLY property layout");
     fireEvent.click(within(problem).getByRole("button", { name: "Details" }));
@@ -391,7 +391,7 @@ describe("Scene3dViewerShell", () => {
     render(<Scene3dViewerShell viewerInfo={VIEWER_INFO} apiClient={apiClient} />);
 
     const problem = await screen.findByRole("alert");
-    expect(problem).toHaveTextContent("This scene couldn't be loaded");
+    expect(problem).toHaveTextContent("This scene couldn’t be loaded");
     expect(problem).not.toHaveTextContent("manifest: connection reset");
     fireEvent.click(within(problem).getByRole("button", { name: "Details" }));
     expect(problem).toHaveTextContent("manifest: connection reset");

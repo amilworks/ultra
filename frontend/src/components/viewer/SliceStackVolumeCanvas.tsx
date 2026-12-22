@@ -303,7 +303,7 @@ export const validateVolumeTextureGrid = (grid: VolumeGrid, max3DTextureSize: nu
     largestDimension > max3DTextureSize
   ) {
     throw new RangeError(
-      `Delivered volume exceeds this browser's 3D texture limit (${largestDimension} > ${max3DTextureSize}).`
+      `Delivered volume exceeds this browser’s 3D texture limit (${largestDimension} > ${max3DTextureSize}).`
     );
   }
 };

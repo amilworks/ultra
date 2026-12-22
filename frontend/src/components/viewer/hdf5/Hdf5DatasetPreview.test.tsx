@@ -680,7 +680,7 @@ describe("Hdf5DatasetPreview first paint", () => {
     render(<Hdf5DatasetPreview apiClient={apiClient} summary={volumeSummary} />);
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Distribution" }), { button: 0, ctrlKey: false });
 
-    expect(await screen.findByText("The histogram couldn't be loaded")).toBeInTheDocument();
+    expect(await screen.findByText("The histogram couldn’t be loaded")).toBeInTheDocument();
     expect(getHdf5DatasetHistogram).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 
@@ -718,7 +718,7 @@ describe("Hdf5DatasetPreview first paint", () => {
       />
     );
 
-    expect(await screen.findByText("The table couldn't be loaded")).toBeInTheDocument();
+    expect(await screen.findByText("The table couldn’t be loaded")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 
     expect(await screen.findByText("Diameter vs Volume")).toBeInTheDocument();

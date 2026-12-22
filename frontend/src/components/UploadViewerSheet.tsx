@@ -698,7 +698,7 @@ export function UploadViewerWorkspace({
         <DownloadOnlyPanel
           aria-label="File download"
           title="Preview unavailable"
-          message={selectedViewerInfo.message ?? "This file format can't be previewed by the image engine yet."}
+          message={selectedViewerInfo.message ?? "This file format can’t be previewed by the image engine yet."}
           downloadUrl={apiClient.resourceDownloadUrl(selectedViewerInfo.file_id)}
         />
       );
@@ -711,7 +711,7 @@ export function UploadViewerWorkspace({
         <div className="viewer-panes">
           <Problem
             className="viewer-problem"
-            title="This file couldn't be opened"
+            title="This file couldn’t be opened"
             details={selectedViewerError}
             actions={
               <>

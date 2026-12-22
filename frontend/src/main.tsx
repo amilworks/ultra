@@ -81,7 +81,7 @@ class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorBoundary
               marginTop: "1rem",
               border: "1px solid var(--line)",
               borderRadius: "999px",
-              background: "var(--bg-panel-strong)",
+              background: "var(--bg-raised)",
               color: "var(--text-main)",
               padding: "8px 14px",
               cursor: "pointer",

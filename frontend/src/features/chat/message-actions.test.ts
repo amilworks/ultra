@@ -75,7 +75,7 @@ describe("message actions reveal", () => {
 describe("message actions interaction", () => {
   it("answers hover with the house fill and an edge, never a lift", () => {
     const hover = ruleFor(".chat-message-action:hover:not(:disabled) {");
-    expect(hover).toMatch(/background: var\(--hover-fill\)/);
+    expect(hover).toMatch(/background: var\(--fill-1\)/);
     // The border is what actually carries the signal; a 6% fill alone measures
     // barely above the surface it sits on.
     expect(hover).toMatch(/border-color: var\(--line\)/);
@@ -84,7 +84,7 @@ describe("message actions interaction", () => {
 
   it("presses into the active fill", () => {
     const active = ruleFor(".chat-message-action:active:not(:disabled) {");
-    expect(active).toMatch(/background: var\(--active-fill\)/);
+    expect(active).toMatch(/background: var\(--fill-2\)/);
     expect(active).not.toMatch(/transform|box-shadow/);
   });
 

@@ -219,7 +219,7 @@ describe("sidebar settings menu", () => {
       /left:\s*min\(\s*calc\(50% \+ var\(--settings-dialog-main-offset\)\),\s*calc\(100vw - \(var\(--settings-dialog-width\) \/ 2\) - 1rem\)\s*\);/s
     );
     expect(rule).toMatch(
-      /--settings-dialog-width:\s*min\(calc\(var\(--user-chat-width\) \+ 8rem\), calc\(100vw - 2rem\)\);/
+      /--settings-dialog-width:\s*min\(calc\(var\(--frame-chat\) \+ 8rem\), calc\(100vw - 2rem\)\);/
     );
     expect(rule).toMatch(/width:\s*var\(--settings-dialog-width\);/);
     expect(rule).toMatch(/max-width:\s*var\(--settings-dialog-width\);/);

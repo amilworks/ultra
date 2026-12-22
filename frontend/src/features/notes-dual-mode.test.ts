@@ -21,6 +21,8 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { tokenValue } from "@/test/cssTokens";
+
 const read = (relative: string): string =>
   readFileSync(path.join(process.cwd(), relative), "utf8");
 
@@ -157,8 +159,8 @@ describe("==highlight== is content, shared everywhere", () => {
   });
 
   it("the wash is one amber token, themed for both modes", () => {
-    expect(styles).toMatch(/:root \{\s*--highlight-wash/);
-    expect(styles).toMatch(/\.dark \{\s*--highlight-wash/);
+    expect(tokenValue("light", "--highlight-wash")).toMatch(/^rgba\(246, 205, 90/);
+    expect(tokenValue("dark", "--highlight-wash")).toMatch(/^rgba\(246, 205, 90/);
     const markRule = styles.match(/\.pk-message-content mark\s*\{[^}]*\}/s)?.[0];
     expect(markRule).toContain("var(--highlight-wash)");
   });
@@ -220,8 +222,8 @@ describe("editor polish — tables, exits, checkboxes, code chip (user findings)
   });
 
   it("inline code wears the violet chip in both voices, from one token pair", () => {
-    expect(styles).toMatch(/:root \{\s*--inline-code-bg/);
-    expect(styles).toMatch(/\.dark \{\s*--inline-code-bg/);
+    expect(tokenValue("light", "--inline-code-bg")).toBe("rgba(103, 88, 220, 0.1)");
+    expect(tokenValue("dark", "--inline-code-bg")).toBe("rgba(158, 146, 246, 0.14)");
     const pk = styles.match(/^\.pk-inline-code\s*\{[^}]*\}/ms)?.[0];
     expect(pk).toContain("var(--inline-code-bg)");
     expect(pk).toContain("var(--inline-code-ink)");

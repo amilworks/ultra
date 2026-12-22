@@ -141,7 +141,7 @@ describe("the bar itself", () => {
     expect(rule).toMatch(/border-radius: var\(--radius-pill\)/);
     expect(rule).toMatch(/left: 50%/);
     expect(rule).toMatch(/translateX\(-50%\)/);
-    expect(rule).toMatch(/background: var\(--bg-panel-strong\)/);
+    expect(rule).toMatch(/background: var\(--bg-raised\)/);
   });
 
   it("carries focus on the pill border and suppresses every inner ring", () => {

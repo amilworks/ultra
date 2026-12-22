@@ -57,7 +57,7 @@ describe("resource browser responsive layout", () => {
     // Overlaid on unpredictable image content, so it cannot be translucent: the
     // 92% wash measured 3.96:1 over a dark thumbnail in light theme.
     expect(stylesSource).toMatch(
-      /\.resource-browser-status-overlay > div > span\s*\{[^}]*background:\s*var\(--bg-panel-strong\);[^}]*color:\s*var\(--text-main\);/s
+      /\.resource-browser-status-overlay > div > span\s*\{[^}]*background:\s*var\(--bg-raised\);[^}]*color:\s*var\(--text-main\);/s
     );
   });
 
@@ -152,7 +152,7 @@ describe("resource browser responsive layout", () => {
 
   it("keeps the resource share sheet visually opaque", () => {
     expect(stylesSource).toMatch(
-      /\.resource-browser-share-sheet\s*\{[^}]*background:\s*var\(--bg-panel-strong\);/s
+      /\.resource-browser-share-sheet\s*\{[^}]*background:\s*var\(--bg-raised\);/s
     );
   });
 });

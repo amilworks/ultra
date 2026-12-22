@@ -188,7 +188,7 @@ export function ScientificViewerPage({
               <li className="min-w-0">
                 <BrandWordmark className="truncate" />
               </li>
-              <li aria-hidden="true" className="text-muted-foreground/50">
+              <li aria-hidden="true" className="text-muted-foreground">
                 /
               </li>
               <li aria-current="page" className="min-w-0">

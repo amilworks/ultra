@@ -3126,7 +3126,7 @@ export function ImageViewerShell({
       viewerInfo.is_volume || viewerInfo.axis_sizes.Z > 1
         ? ` × ${formatNumber(viewerInfo.axis_sizes.Z)}`
         : ""
-    } vox`,
+    } ${viewerInfo.is_volume || viewerInfo.axis_sizes.Z > 1 ? "vox" : "px"}`,
     viewerInfo.dims_order ? `Axes ${viewerInfo.dims_order}` : "",
   ]
     .filter(Boolean)

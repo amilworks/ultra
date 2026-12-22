@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { tokenValue } from "@/test/cssTokens";
+
 const appSource = readFileSync(path.join(process.cwd(), "src/App.tsx"), "utf8");
 const collapsedRailSource = readFileSync(
   path.join(process.cwd(), "src/components/chat/CollapsedSidebarRail.tsx"),
@@ -26,7 +28,7 @@ describe("sidebar collapse layout", () => {
   });
 
   it("keeps the reference rail motion and task-first blank chat", () => {
-    expect(stylesSource.includes("--sidebar-motion-duration: 280ms;")).toBe(true);
+    expect(tokenValue("light", "--motion-sidebar")).toBe("280ms");
     expect(stylesSource.includes(".app-collapsed-sidebar-rail")).toBe(true);
     expect(
       stylesSource.includes(
@@ -48,9 +50,6 @@ describe("sidebar collapse layout", () => {
     expect(appSource.includes('const welcomeHeadline = "What are you working on?";')).toBe(false);
     expect(appSource.includes("Santa Barbara weather")).toBe(false);
     expect(stylesSource).toMatch(/\.blank-chat-usage-state\s*\{/);
-    expect(stylesSource).toMatch(
-      /\.app-sidebar\[data-welcome-stage="true"\]\s+\.app-sidebar-history-scroll\s*\{[^}]*opacity:\s*0\.62;/s
-    );
     expect(stylesSource).toMatch(/\.app-shell-brand\s*\{[^}]*font-weight:\s*400;/s);
   });
 

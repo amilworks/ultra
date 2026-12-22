@@ -24,7 +24,7 @@ function CodeBlock({ children, className, ...props }: CodeBlockProps) {
   return (
     <div
       className={cn(
-        "not-prose group/codeblock flex w-full flex-col overflow-hidden rounded-xl border border-[var(--line)] bg-[var(--bg-panel-strong)] shadow-[var(--shadow)]",
+        "not-prose group/codeblock flex w-full flex-col overflow-hidden rounded-xl border border-[var(--line)] bg-[var(--bg-raised)] shadow-[var(--shadow)]",
         className
       )}
       {...props}
@@ -305,7 +305,7 @@ function CodeBlockCode({
         <div className="flex items-center justify-between gap-3 border-b border-[color-mix(in_oklab,var(--line)_88%,transparent)] bg-[color-mix(in_oklab,var(--bg-panel)_94%,transparent)] px-4 py-3">
           {showLanguage ? (
             <div className="flex min-w-0 items-center gap-3">
-              <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[0.95rem] border border-[var(--line)] bg-[color-mix(in_oklab,var(--bg-main)_72%,var(--bg-panel-strong)_28%)] text-[var(--text-main)] shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]">
+              <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[0.95rem] border border-[var(--line)] bg-[color-mix(in_oklab,var(--bg-main)_72%,var(--bg-raised)_28%)] text-[var(--text-main)] shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]">
                 <LanguageIcon className="h-4 w-4" />
               </span>
               <div className="min-w-0">
@@ -327,7 +327,7 @@ function CodeBlockCode({
               title={languageMeta.copyLabel}
               onClick={onCopy}
               className={cn(
-                "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-[var(--line)] bg-[color-mix(in_oklab,var(--bg-panel-strong)_84%,var(--bg-main)_16%)] px-3 text-[12px] font-medium text-[var(--text-muted)] transition-colors duration-150 hover:border-[color-mix(in_oklab,var(--text-main)_18%,var(--line))] hover:bg-[color-mix(in_oklab,var(--bg-panel-strong)_94%,var(--bg-main)_6%)] hover:text-[var(--text-main)]",
+                "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-[var(--line)] bg-[color-mix(in_oklab,var(--bg-raised)_84%,var(--bg-main)_16%)] px-3 text-[12px] font-medium text-[var(--text-muted)] transition-colors duration-150 hover:border-[color-mix(in_oklab,var(--text-main)_18%,var(--line))] hover:bg-[color-mix(in_oklab,var(--bg-raised)_94%,var(--bg-main)_6%)] hover:text-[var(--text-main)]",
                 /* Confirmation is one ink step, not a colour. The palette has no
                    success token, and its own note says never emerald — green
                    here spends the "colour means data" budget on a transient

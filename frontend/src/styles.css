@@ -4,41 +4,23 @@
 
 @import "shadcn/tailwind.css";
 
+@import "./tokens.css";
+
 @custom-variant dark (&:is(.dark *));
 
+/* Every value of the design system comes from design-system/tokens.mjs, which writes tokens.css. What is
+   declared here is only an alias: the names shadcn and older rules read, pointed at the tokens, so
+   nothing can drift. design-system-sync.test.ts holds both halves. */
 :root {
-  --font-size-body: 0.9375rem;
-  --font-size-reading: 1rem;
-  --font-size-nav: 0.875rem;
-  --line-height-body: 1.5;
-  --line-height-reading: 1.62;
-  /* Long-form answers use the user-approved 16px Regular reading register and
-     a 45rem prose measure. The surrounding 49rem column remains available to
-     tables, code, equations, and figures. Keep the cap in rem rather than ch:
-     the measure belongs to the column, not each element's font size. */
-  --reading-measure: 45rem;
-  /* Compact UI uses Ultra Sans's measured 430 grade. Reading steps down to
-     Regular 400 at 16px to reduce dark texture and Night-mode bloom. New Chat
-     is quieter still because it is orientation rather than document structure:
-     300 on the larger desktop invitation, 350 on the smaller mobile title. */
+  /* Compact UI uses Ultra Sans's measured 430 grade. Reading steps down to Regular 400 at 16px to reduce
+     dark texture and Night-mode bloom. */
   --font-weight-body: 430;
   --font-weight-reading-body: 400;
   --font-weight-desktop-invitation: 300;
   --font-weight-invitation: 350;
-  /* 690 is the display-axis solve, not a renamed conventional weight. Retired
-     Inter at opsz 24 / w670 measured a 0.26255 lowercase stem/x-height ratio;
-     Ultra Sans pinned at opsz 13 reaches 0.26254 at w689.18. */
   --font-weight-strong: 690;
   --font-weight-reading-heading: 600;
-  /* 600, not 700. At 700 an inline
-     **emphasis** measured HEAVIER than every heading above it — h2/h3/h4 are all
-     600, so a bolded phrase out-shouted the section it sat under, and at h4's
-     16px it beat the heading at identical size. Ultra's answers are emphasis-dense
-     (findings, verdicts, method names), so 700 also stippled long passages with
-     dark blots and cost more than it marked. 400 → 600 remains an unmistakable
-     structural step without turning every emphasized phrase into a dark blot;
-     nothing in answer prose outweighs a heading. The 690 strong role is a
-     separate display job. */
+  /* 600, matching the headings above it: at 700 a bolded phrase out-shouted the section it sat under. */
   --font-weight-reading-strong: 600;
   --font-weight-nav: 500;
   --font-weight-action: 500;
@@ -46,220 +28,54 @@
   --font-weight-label: 600;
   --font-weight-panel-heading: 600;
   --font-weight-page-heading: 600;
-  /* Ultra Mono is pinned to its nominal Regular master, never inherited from
-     the surrounding proportional role. */
+  /* Ultra Mono is pinned to its nominal Regular master, never inherited from the surrounding role. */
   --font-weight-mono: 400;
-  /* Optical size for display type. `font-optical-sizing: auto` maps the CSS px
-     size onto the opsz axis, so large type gets the narrowest cut — DM Sans
-     takes 8.5% off the round lowercase across its axis, close to Inter's 8.2%.
-     This token holds the SAME target as before: the x-height/cap-height ratio
-     of the grotesques Ultra was measured against — Graphik 0.7315, Söhne
-     0.7284, TWK Lausanne 0.7240, a consensus of ~0.7275.
-     The number changed because the font did. Inter met 0.7275 at opsz 24;
-     DM Sans meets it at 12.7, so this is 13 (x/cap 0.7257). Both were solved
-     the same way, and the solve reproduces Inter's documented 0.7275 at 24.
-     Do not read 24 → 13 as "smaller optical size" — the two axes are not the
-     same scale. DM Sans spans 9–40 against Inter's 14–32, and DM Sans moves
-     its vertical proportions early (9→24) and its widths late (24→40).
-     Applied ONLY to type above ~24px, in practice the hero titles: at 34.4px
-     auto would resolve opsz 34.4 and set 'o' at 0.5640em; pinned at 13 it sets
-     0.5960em, 5.7% wider. Every other heading sits at 18–23px where the ratio
-     is already near target. Compared in frontend/font-lab/optical.html. */
+  /* Optical size for display type only (above ~24px). `auto` would take the narrowest cut there; 13 holds
+     the x-height to cap-height ratio of the grotesques Ultra was measured against (0.7257). Compared in
+     frontend/font-lab/optical.html. */
   --display-optical-size: 13;
-  /* Preserve Ultra Sans's default glyph system. Its custom C/O/G/s geometry is
-     already in the base outlines. Ligatures and contextual alternates stay on;
-     stylistic sets stay off. Generated `tnum` and slashed `zero` remain explicit
-     component-level capabilities rather than global substitutions.
-     NOTE: font-feature-settings REPLACES rather than merges — any component
-     that sets its own would drop these. Keep this the only declaration. */
+  /* Ligatures and contextual alternates on, stylistic sets off. font-feature-settings REPLACES rather than
+     merges, so keep this the only declaration. */
   font-feature-settings: "liga" 1, "calt" 1;
 
-  /* TRACKING — derived for Ultra Sans, not copied from Inter.
-     DM Sans carries its own opsz axis from 9–40, covering every mixed-case size
-     in this UI. Porting Inter's external tracking curve on top of that axis was
-     a double correction. The values below instead preserve the retired Inter
-     face's NATIVE shaped geometry: HarfBuzz `kern`/`liga`/`calt`, the live
-     weight and optical size, and a fixed seven-string scientific/UI corpus.
-
-       display regular: DM opsz13/w400 -> Inter opsz24/w400  = -0.010em
-       display strong:  DM opsz13/w690 -> Inter opsz24/w670  = -0.018em
-       reading h1 23.2px/w600                            = -0.016em
-       reading h2 20.5px/w600                            = -0.011em
-       reading h3 17.9px/w600                            = -0.007em
-       reading h4–h6 16px/w600                           = -0.003em
-
-     Body, composer, compact UI titles, and 13.8px chart titles use native zero
-     tracking: all sit inside DM Sans's text optical range. Uppercase/eyebrow
-     tracking remains positive by role, and monospace/numeric tracking is a
-     separate system. */
+  /* Sizes the older rules still read. They go as each screen moves to the type tokens. */
+  --font-size-body: 0.9375rem;
+  --line-height-body: 1.5;
+  --line-height-reading: 1.62;
+  --font-size-nav: 0.875rem;
   --tracking-display-regular: -0.01em;
   --tracking-display-strong: -0.018em;
   --tracking-reading-h1: -0.016em;
   --tracking-reading-h2: -0.011em;
   --tracking-reading-h3: -0.007em;
   --tracking-reading-small: -0.003em;
-  /* ══ MERIDIAN DRIFT · DAY ══════════════════════════════════════════════
-     The plate. Every neutral below is near-achromatic on purpose — channel
-     spread 1–2 — because the identity's crispness comes from value, not from
-     a tint. Emphasis is bought with luminance; colour is left free to carry
-     data.
 
-     THE MAGNITUDE LADDER. Hierarchy is a geometric series in CONTRAST RATIO,
-     one step = 1.80x, solved numerically against the ground the text sits on:
-
-       m0  #171B1D  16.73:1  body ink
-       m1  #424547   9.32:1  secondary / navigation
-       m2  #696B6D   5.16:1  tertiary — the LAST legible step
-       m3  #939697   2.87:1  large text and UI edges only
-       m4  #C8C9CA   1.60:1  hairlines, never text
-
-     In contrast space, NOT luminance space, and that distinction is load-
-     bearing. The ladder was first solved as a luminance series, which works on
-     a dark ground because contrast is (L_hi + 0.05)/(L_lo + 0.05) and the 0.05
-     floor dominates when L_lo is near zero. Mirrored onto this light ground it
-     collapses — m1 lands at #ACADAE, 2.02:1, unusable, and slackening the
-     ratio to 2.30x does not rescue it. Contrast-space is ground-independent,
-     so ONE step governs Day and Night. The widest step that keeps m2 at AA on
-     both grounds is 1.815x; 1.80 sits just inside that on purpose.
-     Re-derive with scripts/, do not eyeball a new grey. ══════════════════ */
-  /* The Day surface family sits ONE zoning step (~1.076x) lighter than its
-     original solve — a whole-scene shift that preserved every interval, so the
-     sidebar landed exactly on the old stage rung. The cost lives at the top:
-     lifted surfaces are clamped by the white ceiling, so the card lift is
-     compressed (1.03x, was 1.05x) and separation up there leans on shadow. */
-  --bg-page: #f5f6f6;
-  --bg-panel: rgba(254, 254, 254, 0.9);
-  --bg-panel-strong: #fefefe;
-  /* Raised work surfaces need one more value step than generic panels in Day:
-     panel-strong on main disappeared on modest displays once the enclosing
-     Resources card was removed. Keep the edge transparent and use a paper-
-     light surface plus ambient elevation instead — separation without
-     putting the box back. Night already has enough surface delta, so its
-     theme block resolves these tokens to the native panel and no shadow. */
-  --bg-raised: #ffffff;
-  /* Raised surfaces SIT: one value step and, here where white leaves almost
-     no step (1.03x), a hairline edge. The resting card shadow is gone — the
-     one shadow in the system belongs to floats (--shadow), so a card no longer
-     reads as hovering over the page it lies on. */
-  --raised-edge: var(--line);
-  --bg-main: #fafbfb;
-  /* m0. 16.73:1 on --bg-main. Not #000000, for the same reason Night's ink is
-     not #ffffff: pure black on a light ground reads as a display rather than
-     as carbon, and the ladder wants a material top end, not a clipped one. */
-  --text-main: #171b1d;
-  /* m1, formalized as a named rung. It already backs the quiet sidebar and
-     the wordmark context; naming it lets interaction states step text one
-     magnitude brighter (m2 -> m1) without minting a new grey — the search
-     well's focus treatment is the first consumer. 9.32:1 on this ground. */
-  --text-secondary: #424547;
-  /* m2 — the last rung that can legally hold text. Secondary content people
-     actually READ (timestamps, counts, meta lines, the sidebar eyebrows via
-     --sidebar-eyebrow-color). 5.16:1 on the ground, comfortably past AA; the
-     grey it replaced sat under the line.
-     Things that are inactive rather than secondary drop to m3/m4; see
-     --composer-placeholder. */
-  --text-muted: #696b6d;
-  --line: rgba(23, 27, 29, 0.12);
-  /* The hover/active step up from --line. Resolves to #c2c3c4 over --bg-main,
-     which lands on m4 — hairlines are a ladder rung, not a free-floating
-     alpha.
-     This token was consumed by three hover rules (artifact cards, document
-     chips, the report download button) for months while never being DEFINED:
-     border-color is non-inherited, so the invalid var() resolved to
-     currentcolor and those hovers silently painted FULL TEXT INK — the
-     loudest border in the product, by accident. Defined in both theme blocks
-     now (the ultra-light-theme-ink lesson: an undefined var() fails silently,
-     and any token consumed by theme-agnostic rules must exist in every
-     theme). light-theme-ink.test.ts pins both definitions. */
-  --line-strong: rgba(23, 27, 29, 0.22);
-  --brand: #171b1d;
-  --brand-strong: #0b0e0f;
-  /* Launch-only signal. The brighter source blue remains available for dots
-     and hairlines; text-bearing launch bubbles use the darker surface solve so
-     their white labels clear WCAG AA. Product chrome stays monochrome. */
+  /* A panel you can almost see through, over the page. */
+  --bg-panel: color-mix(in srgb, var(--bg-raised) 90%, transparent);
+  --viewer-panel-bg: color-mix(in srgb, var(--bg-raised) 92%, transparent);
+  --brand: var(--text-main);
+  --brand-strong: var(--solid-over);
+  --selection-fg: var(--text-main);
+  /* Launch-only signal. The brighter source blue remains available for dots and hairlines; text-bearing
+     launch bubbles use the darker surface so their white labels clear AA. Product chrome stays monochrome. */
   --ultra-launch-signal: #1994ff;
   --ultra-launch-surface: #006fd6;
   --ultra-launch-foreground: #ffffff;
-  --account-avatar-fill: #171b1d;
-  --account-avatar-foreground: #f2f3f3;
-  /* The heatmap is a sequential ramp, so it runs the ladder in reverse:
-     m4 -> m1, quiet to loud. It stops at m1, not m0 — the densest cell is a
-     fill, and a fill at body-ink strength would compete with text. */
-  --activity-heatmap-1: #c8c9ca;
-  --activity-heatmap-2: #939697;
-  --activity-heatmap-3: #696b6d;
-  --activity-heatmap-4: #424547;
-  --status-success: #047857;
-  /* Semantic warning — pending, held-out, missed. ORANGE, deliberately, and
-     never gold: brass is reserved for "running", and a warning that leaned
-     yellow would counterfeit it. 4.52:1 here; the dark block re-fires it. */
-  --status-warn: #b45309;
-  --danger: #c62828;
-  /* THE POINT OF LIGHT — Meridian's single reserved accent. Brass carries
-     exactly one meaning, product-wide: the instrument is RUNNING (a live
-     conversation, a streaming answer, a job in flight). It is the only warm
-     colour in the system, which is what makes a running thing findable from
-     across the room — and it stays findable only while nothing else is
-     allowed to borrow it. Never a text-semantic, never decoration.
-     meridian-identity.test.ts counts the literals to hold the reservation.
-     Day fires the pigment darker (4.55:1 on this ground) because night's
-     brass measures 1.66:1 on paper — same material, different exposure. */
-  --accent-live: #8a6a12;
-  /* The 36px thinking constellation is a supporting activity glyph, not the
-     primary live beacon. On Day it steps back to ladder m3 (#939697, 2.87:1):
-     motion carries its state while the quieter ink keeps it from outweighing
-     the Task label. Night restores brass where the dark ground needs light. */
-  --thinking-constellation-ink: #939697;
-  /* The recessed surface. Inputs and wells sit one value step BELOW the
-     canvas instead of declaring their boundary with a border — the de-boxing
-     rule: depth by value, edges only where a real edge exists. */
-  --bg-sunk: #edeeee;
-  --selection-bg: #c8c9ca;
-  --selection-fg: #171b1d;
-  /* The one shadow in the system: floats only (menus, popovers, dialogs,
-     sheets, toasts). design-system/tokens.mjs, DAY.floatShadow. */
-  --shadow: 0 24px 48px -16px rgba(23, 27, 29, 0.22), 0 2px 6px -2px rgba(23, 27, 29, 0.1);
-  /* HELD NEUTRAL, and held deliberately. This is the one surface the language
-     does not get to touch: a surround measurably biases how a reader judges
-     the value of adjacent greyscale tissue, and this is the screen people make
-     diagnostic calls on. Day keeps the neutral carve-out; Night does not need
-     one, because a dark surround is the radiology convention for the same
-     reason. See the .dark block. */
-  --viewer-bg: #e5e5e5;
-  --viewer-panel-bg: rgba(254, 254, 254, 0.9);
-  /* Corner radii by ROLE (design-system/tokens.mjs, RADIUS): marks 4, chips and
-     rows 8, controls 10, cards and floats 12, panels 16, sheets and dialogs
-     20, pills. A literal radius in a rule is a bug: pick the role.
-     These are the hand-written scale. Tailwind's rounded-* scale is derived
-     from --radius in @theme and runs one name lower: rounded-sm 8 (row),
-     rounded-md 10 (control), rounded-lg 12 (card), rounded-xl 16 (panel),
-     rounded-2xl 20 (sheet). Same values, two vocabularies. */
-  --radius-pill: 999px;
-  --radius-xl: 20px;
-  --radius-lg: 16px;
-  --radius-md: 12px;
-  --radius-control: 10px;
-  --radius-sm: 8px;
-  --radius-xs: 4px;
-  --user-chat-width: 49rem;
-  --sidebar-width: 260px;
+  --account-avatar-fill: var(--text-main);
+  --account-avatar-foreground: var(--on-ink);
+  /* A quiet sequential ramp: the ladder run in reverse, stopping at ink 1 so a cell never outweighs text. */
+  --activity-heatmap-1: var(--mark-faint);
+  --activity-heatmap-2: var(--mark);
+  --activity-heatmap-3: var(--text-muted);
+  --activity-heatmap-4: var(--text-secondary);
+
+  --sidebar-width: var(--frame-sidebar);
   --sidebar-section-margin-top: 1.25rem;
   --sidebar-section-padding-x: 0.5rem;
   --sidebar-item-padding-x: 0.75rem;
-  /* One voice for EVERY sidebar section label — "BisQue", "Recents",
-     "Yesterday", "Last 7 days". A section label is the quietest thing in its
-     group; it must never outrank the rows it labels. Any group that needs to
-     feel more prominent buys that with space, not with louder type.
-     The 0.02em tracking is deliberate: at ~11px Ultra Sans needs positive
-     tracking to stay legible (see the tracking note above). */
+  /* One voice for every sidebar section label. A label is the quietest thing in its group. */
   --sidebar-eyebrow-size: 0.68rem;
   --sidebar-eyebrow-weight: var(--font-weight-panel-heading);
-  /* m2, which the one-step-lighter shift made legal here again: the sidebar
-     ground now sits on the original stage rung, where m2 measures 4.81:1.
-     PER-SURFACE RULE: these ~11px labels owe 4.5:1 on the SIDEBAR ground —
-     if that ground ever departs from a ladder-solved rung, re-measure and
-     solve a per-surface grey instead of trusting the token (Night needed
-     exactly that; see the .dark block). */
   --sidebar-eyebrow-color: var(--text-muted);
   --sidebar-eyebrow-tracking: 0.02em;
   --sidebar-item-gap: 0.625rem;
@@ -268,128 +84,42 @@
   --sidebar-radius-row: calc(var(--radius) - 0.125rem);
   --sidebar-radius-menu: calc(var(--radius) + 0.2rem);
   --sidebar-radius-menu-item: calc(var(--radius) - 0.15rem);
-  /* The shadcn foreground tokens defer to the house ink tokens rather than
-     carrying their own oklch greys. Two palettes for the same job is how a
-     theme drifts: the app draws most text through --text-main/--text-muted
-     while Tailwind utilities and shadcn primitives draw through these, so an
-     ink change touching only one set leaves the other behind — which is exactly
-     what happened here before they were wired together. The .dark block is
-     wired the same way, so both palettes move only through the house tokens. */
+
+  /* shadcn's names. */
   --background: var(--bg-main);
   --foreground: var(--text-main);
-  --card: var(--bg-panel-strong);
+  --card: var(--bg-raised);
   --card-foreground: var(--text-main);
-  --popover: var(--bg-panel-strong);
+  --popover: var(--bg-raised);
   --popover-foreground: var(--text-main);
-  --primary: var(--brand);
-  --primary-foreground: var(--bg-main);
-  /* Wells sink: the shadcn quiet fills are the sunk value, in both themes. */
+  --primary: var(--text-main);
+  --primary-foreground: var(--on-ink);
   --secondary: var(--bg-sunk);
   --secondary-foreground: var(--text-main);
   --muted: var(--bg-sunk);
   --muted-foreground: var(--text-muted);
   --accent: var(--bg-sunk);
   --accent-foreground: var(--text-main);
-  /* The two interaction values, mixed from the theme's own ink: hover, then
-     pressed or open. Rows and controls change FILL on interaction; nothing
-     lifts, scales or casts a new shadow (design-system/tokens.mjs, STATE).
-     Declared once: `.dark` also sits on <html>, so --text-main resolves per
-     theme. */
-  --hover-fill: color-mix(in oklab, var(--text-main) 6%, transparent);
-  --active-fill: color-mix(in oklab, var(--text-main) 12%, transparent);
-  /* A tonal control (outline, secondary, select trigger) starts from the sunk
-     fill and takes the same ink steps. */
-  --tonal-hover: color-mix(in oklab, var(--muted) 90%, var(--text-main) 10%);
-  --tonal-active: color-mix(in oklab, var(--muted) 84%, var(--text-main) 16%);
-  /* The boundary of an unchecked checkbox or switch: half the ink, which
-     clears 3:1 on every ground in both themes (design-system-contrast.test). */
-  --control-edge: color-mix(in oklab, var(--text-main) 50%, transparent);
-  /* The active row of a menu, select or command list. --accent sits one
-     breath off the popover (1.10:1 Day) and vanished as a keyboard position;
-     the pressed step reads in both themes (1.28 Day / 1.34 Night) while row
-     text stays 13.47 / 10.32, and a highlighted row promotes its muted ink one
-     rung so detail text keeps AA too (see the chrome grammar). Soft well keeps
-     its own --composer-hover. */
-  --menu-highlight: var(--active-fill);
-  /* Destructive is the theme's danger ink, so a destructive control and an
-     error line can never disagree (and both clear AA). */
   --destructive: var(--danger);
   --border: var(--line);
   --input: var(--line);
-  /* m2, not m3. A focus ring is a UI component and owes 3:1; m3 measures
-     2.87:1 and would miss it, so the ring takes the last legible rung. */
-  --ring: #696b6d;
-  /* Ultra brand data palette — vibrant, one hue per index across light/dark,
-     leads with blue (graphite is the neutral/context tail, slot 8).
-     Colorblind-validated (dataviz Machado-2009 + WCAG). Keep in sync with
-     skills/plots-and-diagrams/references/palette.md (matplotlib shares it). */
-  --chart-1: oklch(0.513 0.155 256.3); /* blue        #1e65bd */
-  --chart-2: oklch(0.559 0.169 41.7);  /* terracotta  #c14701 */
-  --chart-3: oklch(0.601 0.104 188.9); /* teal        #00948d */
-  --chart-4: oklch(0.633 0.134 74.6);  /* ochre       #b97c00 */
-  --chart-5: oklch(0.544 0.168 15.7);  /* rose        #bd394e */
-  --chart-6: oklch(0.456 0.169 305.3); /* violet      #6e34a0 */
-  --chart-7: oklch(0.601 0.150 145.3); /* green       #399743 */
-  --chart-8: oklch(0.375 0.018 264.3); /* graphite    #3c414b */
-  /* chart chrome — quiet neutrals, never a hue. Labels and titles ride the
-     ladder (m2/m0) so a chart's hierarchy matches the prose around it. The
-     categorical scale above is UNCHANGED: it is colourblind-validated against
-     light grounds, and Day inherits it exactly. */
-  --chart-grid: rgba(23, 27, 29, 0.10);
-  --chart-axis: rgba(23, 27, 29, 0.24);
-  --chart-label: #696b6d;
-  --chart-title: #171b1d;
-  /* sequential (single-hue slate, low->high) */
-  --chart-seq-1: #e4eefb; --chart-seq-2: #c1d6f2; --chart-seq-3: #96b7e2;
-  --chart-seq-4: #6791ca; --chart-seq-5: #3a6aa8; --chart-seq-6: #1f4577;
-  --chart-seq-7: #112845;
-  /* diverging (slate <- neutral -> clay) */
-  --chart-div-1: #275591; --chart-div-2: #6488b9; --chart-div-3: #b0c3db;
-  --chart-div-mid: #eae7e4; --chart-div-5: #e0b6a4; --chart-div-6: #bb7051;
-  --chart-div-7: #9a4729;
-  /* The sidebar RECEDES from the canvas rather than floating above it, which is
-     the falloff model applied to chrome: what is further from the work is
-     further from the ground's opposite. It also makes the sidebar its own
-     ground, which matters for the rung below. */
-  --sidebar: #f2f3f3;
-  /* After the one-step-lighter shift the sidebar sits EXACTLY on the original
-     stage rung, so every ink measurement here matches the first Day solve:
-     body ink 15.60:1, m1 8.69:1, m2 4.81:1. m2 is legal on this ground, but
-     the rows keep m1 anyway — the quiet tier is a HIERARCHY decision (one
-     clean magnitude below the nav ink above it), not just an AA patch, and m1
-     leaves margin instead of shipping at the line.
-     It also gives hover somewhere to go: rest 8.69:1 -> --sidebar-ink-hover
-     17.43:1 is a 2x step, so the darkening reads as the affordance. Pinned to
-     --text-main it would have been a no-op.
-     This is the QUIET half of the sidebar: the Recents list, which is long,
-     repetitive and the actual source of sidebar noise. The fixed structural nav
-     opts back up to full ink via --sidebar-nav-foreground below. */
-  --sidebar-foreground: #424547;
-  /* Structural navigation — brand, New chat, Resources/Training/Admin/Lens, the
-     BisQue links — at body ink. There are only ever a handful of these, they do
-     not scroll, and they are the app's spine: making them recede treats
-     wayfinding as noise. Quieting the 20-plus Recents rows is what buys the
-     calm; flattening the six nav items with them just made the sidebar mushy.
-     NOTE: these rows deliberately keep a background-only hover. At full ink the
-     colour darkening to --sidebar-ink-hover would be a 1.13:1 no-op, so the
-     background carries the affordance here; the quiet Recents rows still darken,
-     because from 6.41:1 that step is worth 2.83:1 and reads clearly. */
+
+  --sidebar-foreground: var(--text-secondary);
   --sidebar-nav-foreground: var(--text-main);
-  --sidebar-primary: var(--brand);
-  --sidebar-primary-foreground: var(--bg-main);
-  --sidebar-accent: #eceded;
-  /* One step past --text-main on purpose — in Day, "nearer" means darker.
-     Drives BOTH hover and data-[active=true], so the current page reads at full
-     strength too. */
-  --sidebar-ink-hover: #0b0e0f;
+  --sidebar-primary: var(--text-main);
+  --sidebar-primary-foreground: var(--on-ink);
+  --sidebar-accent: var(--fill-1);
+  --sidebar-ink-hover: var(--text-main);
   --sidebar-accent-foreground: var(--sidebar-ink-hover);
-  --sidebar-item-hover-bg: color-mix(in oklab, var(--sidebar-accent) 92%, var(--text-main) 8%);
-  --sidebar-item-active-bg: color-mix(in oklab, var(--sidebar-accent) 88%, var(--text-main) 12%);
+  --sidebar-item-hover-bg: var(--fill-1);
+  --sidebar-item-active-bg: var(--fill-2);
+  --sidebar-border: var(--line);
+  --sidebar-ring: var(--ring);
   --collapsed-sidebar-bg: var(--sidebar);
   --collapsed-sidebar-fg: var(--sidebar-foreground);
   --collapsed-sidebar-accent: var(--sidebar-item-hover-bg);
   --collapsed-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-  --collapsed-sidebar-divider: color-mix(in oklab, var(--sidebar-border) 92%, transparent);
+  --collapsed-sidebar-divider: var(--line);
   --collapsed-sidebar-popover-bg: var(--popover);
   --collapsed-sidebar-popover-fg: var(--popover-foreground);
   --collapsed-sidebar-popover-muted: var(--muted-foreground);
@@ -398,62 +128,6 @@
   --collapsed-sidebar-action-size: 2.25rem;
   --collapsed-sidebar-icon-size: 1.125rem;
   --collapsed-sidebar-logo-size: 1.25rem;
-  /* MOTION — the house gesture.
-     One curve, everywhere: a hard ease-out where movement leaves quickly and
-     takes its time arriving, so surfaces *settle* rather than slide. This is a
-     brand signature in the same way the monochrome palette is — the product
-     should be recognisable with the logo cropped out — so every `transition`
-     uses var(--motion-ease) and never a bare `ease`. brand-motion.test.ts
-     enforces that; it was 5 declarations on the curve against 127 stray
-     `ease` keywords before this was made a rule.
-
-     Three deliberate exemptions, none of which are the gesture:
-       - `linear`   — continuous indicators (spinners, progress) must not ease.
-       - `steps()`  — discrete visibility flips.
-       - `ease-out` on one 120ms width nudge, too brief to read as motion.
-     Hover-enter is separately shortened to 60ms at the end of this file
-     (fast in, calm out) — a duration override, not a second curve.
-
-     Durations already sit inside the law's 160–280ms band: 160ms for
-     colour/opacity, 220ms for geometry, 280ms for the sidebar. Stay in it. */
-  --motion-ease: cubic-bezier(0.16, 1, 0.3, 1);
-  /* Durations by KIND of change (design-system/tokens.mjs, MOTION). Hover
-     arrives in 60ms and leaves in 160ms; anything leaving fades in 120ms,
-     opacity only; floats settle 4px into place over 200ms (tooltips 160ms),
-     dialogs 6px; sheets slide in over 240ms. */
-  --motion-hover-in: 60ms;
-  --motion-color: 160ms;
-  --motion-exit: 120ms;
-  --motion-tooltip: 160ms;
-  --motion-float: 200ms;
-  --motion-dialog: 200ms;
-  --motion-geometry: 220ms;
-  --motion-sheet: 240ms;
-  --motion-press: 40ms;
-  --float-settle: 4px;
-  --dialog-settle: 6px;
-  --sidebar-motion-duration: 280ms;
-  /* Alias kept for existing sidebar consumers — there is only one curve. */
-  --sidebar-motion-ease: var(--motion-ease);
-  --sidebar-motion-fade-duration: 160ms;
-  /* Mixes toward INK, not toward white. In Day, nearer means darker, so a hover
-     that brightened would push the control away from the pointer. */
-  --composer-control-hover-bg: color-mix(in oklab, var(--bg-main) 92%, var(--text-main) 8%);
-  /* True ghost weight, and NO LONGER derived from --text-muted. That derivation
-     assumed one grey served both roles; it doesn't. Secondary text is read, so
-     it sits at m2 (4.81:1); a placeholder is genuinely inactive, and low
-     contrast is the correct signal there rather than a compromise. Splitting
-     them is the point — pinning this value is what keeps a future --text-muted
-     change from dragging the ghost weight along with it.
-     m4, 1.49:1 on --bg-main. Deliberately below 3:1, on the same reasoning the
-     old #b1b1b1 (2.14:1) used: the textarea carries its own aria-label, so
-     nothing about the control's name or operability depends on how faint this
-     hint is drawn — it is decoration over an input that is obvious on its own. */
-  --composer-placeholder: #c8c9ca;
-  /* Controls cast no shadow; only floats do. */
-  --composer-submit-shadow: none;
-  --sidebar-border: #dcdede;
-  --sidebar-ring: #696b6d;
 }
 
 *,
@@ -715,7 +389,7 @@ body {
   width: min(100%, 460px);
   border-radius: calc(var(--radius) + 0.65rem);
   border-color: var(--line);
-  background: color-mix(in oklab, var(--bg-panel-strong) 92%, transparent);
+  background: color-mix(in oklab, var(--bg-raised) 92%, transparent);
 }
 
 .auth-card::before {
@@ -809,9 +483,9 @@ body {
 
 .auth-status-message {
   margin: 0;
-  border: 1px solid color-mix(in oklab, var(--ring) 28%, var(--line));
-  border-radius: var(--radius-md);
-  background: color-mix(in oklab, var(--bg-soft) 78%, var(--ring) 8%);
+  border: 0;
+  border-radius: var(--radius-card);
+  background: var(--bg-sunk);
   padding: 0.65rem 0.75rem;
   font-size: 0.82rem;
   line-height: 1.45;
@@ -868,8 +542,8 @@ body {
 
 [data-slot="sidebar"] [data-slot="sidebar-gap"],
 [data-slot="sidebar"] [data-slot="sidebar-container"] {
-  transition-duration: var(--sidebar-motion-duration);
-  transition-timing-function: var(--sidebar-motion-ease);
+  transition-duration: var(--motion-sidebar);
+  transition-timing-function: var(--motion-ease);
 }
 
 [data-slot="sidebar"] [data-slot="sidebar-inner"] {
@@ -887,8 +561,8 @@ body {
   visibility: visible;
   transform: translateX(0);
   transition:
-    opacity var(--sidebar-motion-fade-duration) var(--motion-ease),
-    transform var(--sidebar-motion-duration) var(--motion-ease),
+    opacity var(--motion-color) var(--motion-ease),
+    transform var(--motion-sidebar) var(--motion-ease),
     visibility 0s linear 0s;
   will-change: opacity, transform;
 }
@@ -911,9 +585,9 @@ body {
     transform: translateX(-0.35rem);
     pointer-events: none;
     transition:
-      opacity var(--sidebar-motion-fade-duration) var(--motion-ease),
-      transform var(--sidebar-motion-duration) var(--motion-ease),
-      visibility 0s linear var(--sidebar-motion-fade-duration);
+      opacity var(--motion-color) var(--motion-ease),
+      transform var(--motion-sidebar) var(--motion-ease),
+      visibility 0s linear var(--motion-color);
     will-change: opacity, transform;
   }
 }
@@ -1143,26 +817,6 @@ body {
   min-height: 0;
   overflow-y: auto;
   padding-bottom: 0.95rem;
-  opacity: 1;
-  transition: opacity 200ms var(--motion-ease);
-}
-
-/* New Chat is an instrument-ready state, so the long archive recedes until
-   the reader reaches for it. Nothing disappears or becomes noninteractive:
-   hover and keyboard focus restore full ink before selection. */
-.app-sidebar[data-welcome-stage="true"] .app-sidebar-history-scroll {
-  opacity: 0.62;
-}
-
-.app-sidebar[data-welcome-stage="true"] .app-sidebar-history-scroll:hover,
-.app-sidebar[data-welcome-stage="true"] .app-sidebar-history-scroll:focus-within {
-  opacity: 1;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .app-sidebar-history-scroll {
-    transition: none;
-  }
 }
 
 /* The first history group ("Recents") reads as the start of a new region.
@@ -1283,7 +937,7 @@ body {
 
 .app-settings-dialog[data-slot="dialog-content"] {
   --settings-dialog-main-offset: calc(var(--sidebar-width) / 2);
-  --settings-dialog-width: min(calc(var(--user-chat-width) + 8rem), calc(100vw - 2rem));
+  --settings-dialog-width: min(calc(var(--frame-chat) + 8rem), calc(100vw - 2rem));
   left: min(
     calc(50% + var(--settings-dialog-main-offset)),
     calc(100vw - (var(--settings-dialog-width) / 2) - 1rem)
@@ -2191,8 +1845,8 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
   z-index: 60;
   padding: 0.5rem 0.85rem;
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--bg-panel-strong);
+  border-radius: var(--radius-row);
+  background: var(--bg-raised);
   color: var(--text-main);
   font-size: var(--font-size-nav);
   font-weight: var(--font-weight-action);
@@ -2579,7 +2233,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 
 .chat-width-frame {
   width: 100%;
-  max-width: var(--user-chat-width);
+  max-width: var(--frame-chat);
 }
 
 .hero-state {
@@ -2823,7 +2477,7 @@ textarea.composer-editor::placeholder {
   white-space: nowrap;
   text-overflow: ellipsis;
   line-height: var(--composer-line-height);
-  color: var(--composer-muted);
+  color: var(--placeholder);
   pointer-events: none;
   user-select: none;
 }
@@ -3426,10 +3080,6 @@ textarea.composer-editor::placeholder {
   color: var(--composer-ink);
   outline: none;
   transition: border-color var(--composer-duration) var(--motion-ease);
-}
-
-.composer-menu-search::placeholder {
-  color: var(--composer-muted);
 }
 
 /* A field like any other: keyboard focus rings it, a click stays calm. */
@@ -4169,10 +3819,6 @@ textarea.composer-editor::placeholder {
   color: var(--text-secondary);
 }
 
-.resource-browser-search-field:focus-within .resource-browser-search::placeholder {
-  color: var(--text-secondary);
-}
-
 /* Keyboard focus rings the well as one control (MERIDIAN · FOCUS, field
    shells). A text field matches :focus-visible on a click too, so the ring
    waits on the focus source rather than on :focus-visible. */
@@ -4249,7 +3895,7 @@ textarea.composer-editor::placeholder {
   padding: 0.18rem 0.62rem;
   border: 1px solid color-mix(in oklab, var(--foreground) 12%, var(--line) 88%);
   border-radius: var(--radius-pill);
-  background: color-mix(in oklab, var(--bg-panel-strong) 76%, transparent);
+  background: color-mix(in oklab, var(--bg-raised) 76%, transparent);
   color: var(--text-main);
   font-size: 0.74rem;
   font-weight: 600;
@@ -4287,7 +3933,7 @@ textarea.composer-editor::placeholder {
 }
 
 .resource-browser-content[data-file-drop-active="true"] {
-  background: color-mix(in oklab, var(--bg-panel-strong) 44%, transparent);
+  background: color-mix(in oklab, var(--bg-raised) 44%, transparent);
   outline-color: color-mix(in oklab, var(--foreground) 18%, transparent);
 }
 
@@ -4443,7 +4089,7 @@ textarea.composer-editor::placeholder {
   min-width: 0;
   min-height: 3.25rem;
   border: 1px solid color-mix(in oklab, var(--line) 82%, transparent);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   background: color-mix(in oklab, var(--bg-panel) 88%, transparent);
 }
 
@@ -4462,7 +4108,7 @@ textarea.composer-editor::placeholder {
   gap: 0.65rem;
   padding: 0.62rem 0.7rem;
   border: 1px solid color-mix(in oklab, var(--line) 82%, transparent);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   background: color-mix(in oklab, var(--bg-panel) 88%, transparent);
   text-align: left;
 }
@@ -4504,7 +4150,7 @@ textarea.composer-editor::placeholder {
 }
 
 .resource-browser-collection-name {
-  color: var(--text-strong);
+  color: var(--text-main);
   font-size: 0.84rem;
   font-weight: 600;
   line-height: 1.25;
@@ -4555,7 +4201,7 @@ textarea.composer-editor::placeholder {
 .resource-browser-upload-progress-name {
   margin: 0;
   overflow: hidden;
-  color: var(--text-strong);
+  color: var(--text-main);
   font-size: 0.82rem;
   font-weight: 600;
   line-height: 1.25;
@@ -4618,7 +4264,7 @@ textarea.composer-editor::placeholder {
 
 .resource-browser-share-sheet {
   overflow: hidden;
-  background: var(--bg-panel-strong);
+  background: var(--bg-raised);
 }
 
 .resource-browser-share-header {
@@ -4630,7 +4276,7 @@ textarea.composer-editor::placeholder {
 
 .resource-browser-share-title {
   padding-right: 2.25rem;
-  color: var(--text-strong);
+  color: var(--text-main);
   font-size: 1rem;
   line-height: 1.25;
 }
@@ -4654,7 +4300,7 @@ textarea.composer-editor::placeholder {
   gap: 0.72rem;
   padding: 0.72rem;
   border: 1px solid color-mix(in oklab, var(--line) 74%, transparent);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   background: color-mix(in oklab, var(--bg-main) 58%, transparent);
 }
 
@@ -4695,8 +4341,8 @@ textarea.composer-editor::placeholder {
   max-height: 14rem;
   overflow-y: auto;
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--bg-panel-strong);
+  border-radius: var(--radius-row);
+  background: var(--bg-raised);
 }
 
 .resource-browser-share-picker-results > button {
@@ -4745,7 +4391,7 @@ textarea.composer-editor::placeholder {
   gap: 0.6rem;
   padding: 0.45rem 0.3rem 0.45rem 0.75rem;
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   background: color-mix(in oklab, var(--bg-main) 55%, transparent);
   font-size: 0.85rem;
 }
@@ -4814,7 +4460,7 @@ textarea.composer-editor::placeholder {
 }
 
 .resource-browser-share-section {
-  background: color-mix(in oklab, var(--bg-panel-strong) 54%, transparent);
+  background: color-mix(in oklab, var(--bg-raised) 54%, transparent);
 }
 
 .resource-browser-share-section-header {
@@ -4826,7 +4472,7 @@ textarea.composer-editor::placeholder {
 
 .resource-browser-share-section-header h3 {
   margin: 0;
-  color: var(--text-strong);
+  color: var(--text-main);
   font-size: 0.8rem;
   font-weight: 700;
   line-height: 1.25;
@@ -4855,7 +4501,7 @@ textarea.composer-editor::placeholder {
   min-height: 4rem;
   padding: 0.64rem;
   border: 1px solid color-mix(in oklab, var(--line) 76%, transparent);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   background: color-mix(in oklab, var(--bg-panel) 72%, transparent);
 }
 
@@ -4879,7 +4525,7 @@ textarea.composer-editor::placeholder {
   justify-content: center;
   border: 1px solid color-mix(in oklab, var(--line) 80%, transparent);
   border-radius: var(--radius-pill);
-  background: color-mix(in oklab, var(--bg-panel-strong) 74%, transparent);
+  background: color-mix(in oklab, var(--bg-raised) 74%, transparent);
   color: var(--text-muted);
   font-size: 0.68rem;
   font-weight: 700;
@@ -4895,7 +4541,7 @@ textarea.composer-editor::placeholder {
 .resource-browser-share-copy p {
   margin: 0;
   overflow: hidden;
-  color: var(--text-strong);
+  color: var(--text-main);
   font-size: 0.82rem;
   font-weight: 600;
   line-height: 1.25;
@@ -4994,7 +4640,7 @@ textarea.composer-editor::placeholder {
 }
 
 .resource-browser-bulk-summary p {
-  color: var(--text-strong);
+  color: var(--text-main);
   font-size: 0.84rem;
   font-weight: 600;
   line-height: 1.25;
@@ -5058,7 +4704,7 @@ textarea.composer-editor::placeholder {
   padding: 0.12rem 0.42rem;
   border: 1px solid color-mix(in oklab, var(--foreground) 10%, var(--line) 90%);
   border-radius: var(--radius-pill);
-  background: color-mix(in oklab, var(--bg-panel-strong) 76%, transparent);
+  background: color-mix(in oklab, var(--bg-raised) 76%, transparent);
   color: var(--text-muted);
   font-size: 0.68rem;
   font-weight: 600;
@@ -5078,7 +4724,7 @@ textarea.composer-editor::placeholder {
 .resource-browser-collection-item[data-drop-active="true"],
 .resource-browser-active-collection-clear[data-drop-active="true"] {
   border-color: color-mix(in oklab, var(--foreground) 22%, var(--line) 78%);
-  background: color-mix(in oklab, var(--bg-panel-strong) 72%, transparent);
+  background: color-mix(in oklab, var(--bg-raised) 72%, transparent);
 }
 
 .resource-browser-collection-item[data-drop-active="true"] .resource-browser-collection-button {
@@ -5111,7 +4757,7 @@ textarea.composer-editor::placeholder {
 .resource-browser-table-shell {
   overflow: auto;
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   background: var(--bg-panel);
   scrollbar-gutter: stable;
 }
@@ -5138,7 +4784,7 @@ textarea.composer-editor::placeholder {
 }
 
 .resource-browser-table th {
-  background: color-mix(in oklab, var(--bg-panel-strong) 76%, transparent);
+  background: color-mix(in oklab, var(--bg-raised) 76%, transparent);
   color: var(--text-muted);
   font-size: 0.68rem;
   font-weight: 700;
@@ -5169,7 +4815,7 @@ textarea.composer-editor::placeholder {
 }
 
 .resource-browser-table tbody tr:hover {
-  background: color-mix(in oklab, var(--bg-panel-strong) 58%, transparent);
+  background: color-mix(in oklab, var(--bg-raised) 58%, transparent);
 }
 
 .resource-browser-table tbody tr:focus-visible {
@@ -5193,7 +4839,7 @@ textarea.composer-editor::placeholder {
 }
 
 .resource-browser-table tr[data-selected="true"] {
-  background: color-mix(in oklab, var(--bg-panel-strong) 74%, transparent);
+  background: color-mix(in oklab, var(--bg-raised) 74%, transparent);
 }
 
 .resource-browser-table-name-cell {
@@ -5216,7 +4862,7 @@ textarea.composer-editor::placeholder {
   height: 1.9rem;
   border: 1px solid color-mix(in oklab, var(--foreground) 10%, var(--line) 90%);
   border-radius: 0.55rem;
-  background: color-mix(in oklab, var(--bg-main) 82%, var(--bg-panel-strong) 18%);
+  background: color-mix(in oklab, var(--bg-main) 82%, var(--bg-raised) 18%);
   color: var(--text-muted);
 }
 
@@ -5268,7 +4914,7 @@ textarea.composer-editor::placeholder {
 .resource-browser-card {
   position: relative;
   border: 1px solid var(--raised-edge);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   background: var(--bg-raised);
   overflow: hidden;
   height: 17.75rem;
@@ -5323,7 +4969,7 @@ textarea.composer-editor::placeholder {
   height: 10.75rem;
   /* No rule between image and caption — the preview well sits one value step
      below the card and the step IS the boundary. */
-  background: color-mix(in oklab, var(--bg-main) 92%, var(--bg-panel-strong) 8%);
+  background: color-mix(in oklab, var(--bg-main) 92%, var(--bg-raised) 8%);
 }
 
 .resource-browser-preview img,
@@ -5356,7 +5002,7 @@ textarea.composer-editor::placeholder {
   /* Reserve a top band so the selection checkbox (top-left) and hover quick-peek
      (top-right) never sit over the first line of content. */
   padding: 1.8rem 0.7rem 0.6rem;
-  background: var(--bg-panel-strong);
+  background: var(--bg-raised);
   text-align: left;
 }
 
@@ -5368,7 +5014,7 @@ textarea.composer-editor::placeholder {
   font-size: 0.6rem;
   letter-spacing: 0.04em;
   color: var(--text-muted);
-  background: color-mix(in oklab, var(--bg-panel-strong) 92%, transparent);
+  background: color-mix(in oklab, var(--bg-raised) 92%, transparent);
   border: 1px solid var(--line);
   border-radius: var(--radius-pill);
   padding: 0.05rem 0.42rem;
@@ -5400,7 +5046,7 @@ textarea.composer-editor::placeholder {
    the 4.5:1 floor for 10.88px text. Opaque panel + primary ink instead, so the
    contrast is the panel's own regardless of what is behind it. */
 .resource-browser-status-overlay > div > span {
-  background: var(--bg-panel-strong);
+  background: var(--bg-raised);
   color: var(--text-main);
 }
 
@@ -5950,7 +5596,7 @@ textarea.composer-editor::placeholder {
   padding: 0.12rem 0.42rem;
   border: 1px solid color-mix(in oklab, var(--foreground) 10%, var(--line) 90%);
   border-radius: var(--radius-pill);
-  background: color-mix(in oklab, var(--bg-panel-strong) 74%, transparent);
+  background: color-mix(in oklab, var(--bg-raised) 74%, transparent);
   color: var(--text-muted);
   font-size: 0.68rem;
   font-weight: 600;
@@ -6112,16 +5758,6 @@ textarea.composer-editor::placeholder {
    remembered per Note. Structure carries state (pin glyph, save whisper) — the one
    pigment in the room is the highlighter wash, and it is content. */
 
-/* The single highlight tone — amber like a real highlighter on paper.
-   Content marking, not chrome: used only by <mark> in rendered markdown. */
-:root {
-  --highlight-wash: rgba(246, 205, 90, 0.38);
-}
-
-.dark {
-  --highlight-wash: rgba(246, 205, 90, 0.26);
-}
-
 /* Inline code wears a quiet violet chip (user-chosen, GitHub-merged
    reference): code is the one content register that reads better set apart
    from prose ink, and one desaturated tone in both themes keeps it calm.
@@ -6136,16 +5772,6 @@ textarea.composer-editor::placeholder {
    palette inside blocks — whose github themes carry violet tokens it rhymes
    with. Contrast on the chip tint: 6.7:1 dark, 5.1:1 light — both AA-clear
    at chip size. */
-:root {
-  --inline-code-bg: rgba(103, 88, 220, 0.1);
-  --inline-code-ink: #5b4bc4;
-}
-
-.dark {
-  --inline-code-bg: rgba(158, 146, 246, 0.14);
-  --inline-code-ink: #a89ef2;
-}
-
 /* ==highlight== renders as <mark> everywhere house markdown renders — the
    notes editor and chat answers share one voice. */
 .pk-message-content mark {
@@ -6358,8 +5984,6 @@ textarea.composer-editor::placeholder {
   width: min(100%, 46rem);
 }
 
-.notes-title-input::placeholder { color: var(--text-muted); opacity: 0.7; }
-
 .notes-body-shell { position: relative; flex: 1; min-height: 0; display: flex; }
 
 /* Write mode IS the raw source, and the type says so: the house mono (same
@@ -6384,8 +6008,6 @@ textarea.composer-editor::placeholder {
   padding-top: 6px;
 }
 
-.notes-body-input::placeholder { color: var(--text-muted); opacity: 0.7; }
-
 .notes-slash {
   position: absolute;
   top: 2.4rem;
@@ -6394,7 +6016,7 @@ textarea.composer-editor::placeholder {
   width: 240px;
   background: var(--popover);
   border: 1px solid var(--line);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   box-shadow: var(--shadow);
   padding: 5px;
 }
@@ -6406,7 +6028,7 @@ textarea.composer-editor::placeholder {
   width: 100%;
   border: 0;
   background: transparent;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   padding: 7px 10px;
   font-family: var(--font-sans);
   font-size: 0.83rem;
@@ -6425,7 +6047,7 @@ textarea.composer-editor::placeholder {
   margin-top: 8px;
   padding: 6px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   background: var(--popover);
   box-shadow: var(--shadow);
 }
@@ -6508,7 +6130,7 @@ textarea.composer-editor::placeholder {
 .notes-md-prose li[data-item-type="task"][role="checkbox"]:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-mark);
 }
 
 .notes-md-prose li[data-item-type="task"][data-checked="true"]::before {
@@ -6598,7 +6220,7 @@ textarea.composer-editor::placeholder {
   padding: 0.9rem 1.1rem;
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: color-mix(in oklab, var(--bg-panel-strong) 94%, transparent);
+  background: color-mix(in oklab, var(--bg-raised) 94%, transparent);
   overflow-x: auto;
   font-family: var(--font-mono);
   font-weight: var(--font-weight-mono);
@@ -6883,7 +6505,7 @@ textarea.composer-editor::placeholder {
   min-height: 34px;
   padding: 5px 7px;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   background: transparent;
   cursor: pointer;
 }
@@ -7233,7 +6855,7 @@ textarea.composer-editor::placeholder {
   min-height: 30px;
   padding: 0.3rem 0.55rem;
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   background: transparent;
   color: var(--text-muted);
   font: inherit;
@@ -7285,7 +6907,7 @@ textarea.composer-editor::placeholder {
   width: min(350px, calc(100% - 36px));
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   background: var(--popover);
   box-shadow: var(--shadow);
 }
@@ -7339,7 +6961,7 @@ textarea.composer-editor::placeholder {
   margin: 0 8px 6px;
   padding: 0.45rem 0.55rem;
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   color: var(--text-muted);
 }
 
@@ -7378,7 +7000,7 @@ textarea.composer-editor::placeholder {
   width: 100%;
   padding: 0.5rem;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   background: transparent;
   color: var(--text-main);
   text-align: left;
@@ -7396,7 +7018,7 @@ textarea.composer-editor::placeholder {
   place-items: center;
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   color: var(--text-muted);
   font-size: 0.58rem;
   text-transform: uppercase;
@@ -7653,7 +7275,7 @@ textarea.composer-editor::placeholder {
        wasted ~40px before the list. */
     gap: 0.55rem;
     padding: 0.65rem 0.9rem 0.55rem;
-    background: color-mix(in oklab, var(--bg-panel-strong) 96%, transparent);
+    background: color-mix(in oklab, var(--bg-raised) 96%, transparent);
   }
 
   /* The contextual mobile nav bar already shows "Resources", so the in-panel
@@ -7682,7 +7304,7 @@ textarea.composer-editor::placeholder {
     width: 2.75rem;
     min-width: 2.75rem;
     min-height: 2.75rem;
-    border-radius: var(--radius-lg);
+    border-radius: var(--radius-panel);
     padding-inline: 0;
   }
 
@@ -7720,8 +7342,8 @@ textarea.composer-editor::placeholder {
   .resource-browser-search-field {
     min-width: 0;
     height: 2.75rem;
-    border-radius: var(--radius-lg);
-    background: color-mix(in oklab, var(--bg-main) 86%, var(--bg-panel-strong) 14%);
+    border-radius: var(--radius-panel);
+    background: color-mix(in oklab, var(--bg-main) 86%, var(--bg-raised) 14%);
     padding-inline: 0.78rem 0.15rem;
   }
 
@@ -7744,7 +7366,7 @@ textarea.composer-editor::placeholder {
     min-width: 0.92rem;
     height: 0.92rem;
     padding-inline: 0.15rem;
-    border: 1px solid var(--bg-panel-strong);
+    border: 1px solid var(--bg-raised);
     font-size: 0.6rem;
   }
 
@@ -7914,7 +7536,7 @@ textarea.composer-editor::placeholder {
 
 .admin-console {
   width: 100%;
-  max-width: min(96vw, calc(var(--user-chat-width) * 1.5));
+  max-width: min(96vw, calc(var(--frame-chat) * 1.5));
   min-height: 0;
 }
 
@@ -8155,7 +7777,7 @@ textarea.composer-editor::placeholder {
 .admin-cohort-cell {
   text-align: center;
   padding: 7px 0;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-mark);
   font-variant-numeric: tabular-nums;
 }
 
@@ -8284,7 +7906,7 @@ textarea.composer-editor::placeholder {
   gap: 0.45rem;
   padding: 0.7rem;
   border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   /* A query reads as a sunk well (ink 15.41 / 14.80, muted 4.75 / 4.55);
      the undefined --surface-subtle left it transparent. */
   background: color-mix(in oklab, var(--bg-sunk) 72%, var(--background) 28%);
@@ -8479,7 +8101,7 @@ textarea.composer-editor::placeholder {
 .admin-filter-input:is(select) {
   min-height: 2.25rem;
   border: 1px solid hsl(var(--input));
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   background: hsl(var(--background));
   color: hsl(var(--foreground));
   padding: 0 0.65rem;
@@ -8508,7 +8130,7 @@ textarea.composer-editor::placeholder {
   gap: 0.18rem;
   min-width: 0;
   border: 1px solid var(--line);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   background: color-mix(in oklab, var(--bg-panel) 78%, transparent);
   padding: 0.65rem 0.75rem;
 }
@@ -8687,7 +8309,7 @@ textarea.composer-editor::placeholder {
 .admin-issue-item {
   border: 1px solid var(--line);
   background: color-mix(in oklab, var(--bg-panel) 92%, transparent);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   padding: 0.55rem 0.65rem;
   min-width: 0;
 }
@@ -8918,7 +8540,7 @@ textarea.composer-editor::placeholder {
 .chat-tool-card {
   border-color: var(--line);
   background: var(--bg-panel);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-panel);
 }
 
 .chat-tool-card--prairie {
@@ -8939,7 +8561,7 @@ textarea.composer-editor::placeholder {
 .chat-research-digest {
   margin-top: 0.85rem;
   border: 1px solid var(--line);
-  border-radius: calc(var(--radius-lg) - 0.15rem);
+  border-radius: calc(var(--radius-panel) - 0.15rem);
   background: color-mix(in oklab, var(--bg-panel) 97%, var(--bg-main) 3%);
   padding: 0.95rem 1rem 1rem;
 }
@@ -9073,9 +8695,9 @@ textarea.composer-editor::placeholder {
 
 .chat-tool-resource-table-wrap {
   border: 1px solid var(--line);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   overflow: auto;
-  background: var(--bg-panel-strong);
+  background: var(--bg-raised);
 }
 
 .chat-scientific-result-shell {
@@ -9094,7 +8716,7 @@ textarea.composer-editor::placeholder {
 .chat-scientific-secondary-media {
   overflow: hidden;
   border: 1px solid color-mix(in oklab, var(--line) 86%, var(--text-muted) 14%);
-  border-radius: calc(var(--radius-md) + 2px);
+  border-radius: calc(var(--radius-card) + 2px);
   background: #020202;
 }
 
@@ -9281,7 +8903,7 @@ textarea.composer-editor::placeholder {
   border: 1px solid var(--line);
   border-radius: var(--radius-pill);
   padding: 0.28rem 0.65rem;
-  background: color-mix(in oklab, var(--bg-main) 78%, var(--bg-panel-strong) 22%);
+  background: color-mix(in oklab, var(--bg-main) 78%, var(--bg-raised) 22%);
   color: var(--text-main);
   text-decoration: none;
   font-weight: 600;
@@ -9293,7 +8915,7 @@ textarea.composer-editor::placeholder {
 
 .chat-tool-resource-link:hover {
   border-color: color-mix(in oklab, var(--brand) 18%, var(--line));
-  background: color-mix(in oklab, var(--bg-main) 64%, var(--bg-panel-strong) 36%);
+  background: color-mix(in oklab, var(--bg-main) 64%, var(--bg-raised) 36%);
 }
 
 .chat-tool-resource-link:focus-visible {
@@ -9331,9 +8953,9 @@ textarea.composer-editor::placeholder {
 
 .chat-tool-figure-media-wrap {
   overflow: hidden;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-panel);
   border: 1px solid color-mix(in oklab, var(--line) 84%, var(--text-muted) 16%);
-  background: color-mix(in oklab, var(--bg-main) 92%, var(--bg-panel-strong) 8%);
+  background: color-mix(in oklab, var(--bg-main) 92%, var(--bg-raised) 8%);
 }
 
 .chat-tool-figure-card--prairie .chat-tool-figure-media-wrap {
@@ -9346,7 +8968,7 @@ textarea.composer-editor::placeholder {
   width: 100%;
   max-height: min(72vh, 42rem);
   object-fit: contain;
-  background: color-mix(in oklab, var(--bg-main) 90%, var(--bg-panel-strong) 10%);
+  background: color-mix(in oklab, var(--bg-main) 90%, var(--bg-raised) 10%);
 }
 
 .chat-tool-figure-placeholder {
@@ -9403,7 +9025,7 @@ textarea.composer-editor::placeholder {
   padding: 0.8rem 0.9rem;
   border-radius: 14px;
   border: 1px solid color-mix(in oklab, var(--line) 84%, var(--text-muted) 16%);
-  background: color-mix(in oklab, var(--bg-panel-strong) 95%, var(--bg-sunk) 5%);
+  background: color-mix(in oklab, var(--bg-raised) 95%, var(--bg-sunk) 5%);
   font-size: 0.76rem;
   line-height: 1.5;
   color: color-mix(in oklab, var(--text-main) 82%, var(--text-muted) 18%);
@@ -9411,7 +9033,7 @@ textarea.composer-editor::placeholder {
 
 .chat-tool-figure-unavailable--prairie {
   border-color: color-mix(in oklab, var(--line) 78%, var(--text-muted) 22%);
-  background: color-mix(in oklab, var(--bg-panel-strong) 95%, var(--bg-sunk) 5%);
+  background: color-mix(in oklab, var(--bg-raised) 95%, var(--bg-sunk) 5%);
 }
 
 .chat-tool-carousel {
@@ -9422,9 +9044,9 @@ textarea.composer-editor::placeholder {
 .chat-tool-carousel-stage {
   position: relative;
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   overflow: hidden;
-  background: var(--bg-panel-strong);
+  background: var(--bg-raised);
 }
 
 .chat-tool-carousel-stage--prairie {
@@ -9432,8 +9054,8 @@ textarea.composer-editor::placeholder {
   background:
     linear-gradient(
       180deg,
-      color-mix(in oklab, var(--bg-panel-strong) 90%, var(--bg-sunk) 10%),
-      color-mix(in oklab, var(--bg-panel-strong) 94%, var(--bg-sunk) 6%)
+      color-mix(in oklab, var(--bg-raised) 90%, var(--bg-sunk) 10%),
+      color-mix(in oklab, var(--bg-raised) 94%, var(--bg-sunk) 6%)
     );
 }
 
@@ -9501,8 +9123,8 @@ textarea.composer-editor::placeholder {
   letter-spacing: 0.01em;
   color: white;
   white-space: nowrap;
-  background: color-mix(in oklab, var(--bg-panel-strong) 22%, black 78%);
-  border: 1px solid color-mix(in oklab, var(--bg-panel-strong) 22%, transparent);
+  background: color-mix(in oklab, var(--bg-raised) 22%, black 78%);
+  border: 1px solid color-mix(in oklab, var(--bg-raised) 22%, transparent);
   max-width: min(180px, 100%);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -9512,7 +9134,7 @@ textarea.composer-editor::placeholder {
   position: absolute;
   left: 0.5rem;
   bottom: 0.5rem;
-  background: color-mix(in oklab, var(--bg-panel-strong) 86%, black 14%);
+  background: color-mix(in oklab, var(--bg-raised) 86%, black 14%);
   border: 1px solid var(--line);
   border-radius: var(--radius-control);
   padding: 0.32rem 0.46rem;
@@ -9583,7 +9205,7 @@ textarea.composer-editor::placeholder {
   padding: 0.58rem 0.68rem;
   border: 1px solid color-mix(in oklab, var(--line) 82%, var(--text-muted) 18%);
   border-radius: 14px;
-  background: color-mix(in oklab, var(--bg-panel-strong) 94%, var(--bg-sunk) 6%);
+  background: color-mix(in oklab, var(--bg-raised) 94%, var(--bg-sunk) 6%);
 }
 
 .chat-tool-prairie-stat-label {
@@ -9610,7 +9232,7 @@ textarea.composer-editor::placeholder {
   border: 1px solid var(--line);
   border-radius: 9px;
   overflow: hidden;
-  background: var(--bg-panel-strong);
+  background: var(--bg-raised);
   height: 48px;
   padding: 0;
   cursor: pointer;
@@ -9651,7 +9273,7 @@ textarea.composer-editor::placeholder {
   appearance: none;
   -webkit-appearance: none;
   border: 1px solid var(--line);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   background: var(--bg-panel);
   overflow: hidden;
   text-decoration: none;
@@ -9719,7 +9341,7 @@ textarea.composer-editor::placeholder {
 
 .chat-document-report {
   border: 1px solid var(--line);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   background: var(--bg-panel);
   overflow: hidden;
 }
@@ -9768,7 +9390,7 @@ textarea.composer-editor::placeholder {
   flex-shrink: 0;
   padding: 0.25rem 0.55rem;
   border: 1px solid var(--line);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   font-size: 0.78rem;
   color: var(--text-muted);
   text-decoration: none;
@@ -9816,7 +9438,7 @@ textarea.composer-editor::placeholder {
   max-width: 100%;
   padding: 0;
   border: 1px solid var(--line);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   background: var(--bg-panel);
   color: inherit;
   text-decoration: none;
@@ -9866,7 +9488,7 @@ textarea.composer-editor::placeholder {
 .chat-document-chip-download:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: -2px;
-  border-radius: 0 calc(var(--radius-md) - 1px) calc(var(--radius-md) - 1px) 0;
+  border-radius: 0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px) 0;
 }
 
 .chat-document-chip-icon {
@@ -9928,9 +9550,9 @@ textarea.composer-editor::placeholder {
   gap: 0.8rem;
   width: 100%;
   padding: 0.8rem 1rem;
-  background: var(--bg-panel-strong);
+  background: var(--bg-raised);
   border: 1px solid var(--line);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   color: var(--text-main);
   font: inherit;
   text-align: left;
@@ -9952,7 +9574,7 @@ textarea.composer-editor::placeholder {
   width: 2.25rem;
   height: 2.25rem;
   flex: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   border: 1px solid var(--line);
   background: var(--bg-main);
   color: var(--text-main);
@@ -10094,9 +9716,9 @@ textarea.composer-editor::placeholder {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  background: var(--bg-panel-strong);
+  background: var(--bg-raised);
   border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-panel);
   box-shadow: var(--shadow);
   overflow: hidden;
   animation: report-canvas-in 220ms var(--motion-ease);
@@ -10176,7 +9798,7 @@ textarea.composer-editor::placeholder {
   height: 1.9rem;
   padding: 0;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
@@ -10206,7 +9828,7 @@ textarea.composer-editor::placeholder {
   padding: 0.18rem 0.5rem;
   margin-right: 0.25rem;
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   background: transparent;
   color: var(--text-main);
   font: inherit;
@@ -10257,14 +9879,14 @@ textarea.composer-editor::placeholder {
   width: 100%;
   height: 100%;
   border: none;
-  background: var(--bg-panel-strong);
+  background: var(--bg-raised);
 }
 
 /* Code, structured data, and plain-text outputs reuse the platform's bounded
    source renderer, but the canvas itself owns scrolling and chrome. */
 .report-canvas-source {
   min-height: 100%;
-  background: var(--bg-panel-strong);
+  background: var(--bg-raised);
 }
 
 .report-canvas-source .pk-code-render {
@@ -10282,7 +9904,7 @@ textarea.composer-editor::placeholder {
 
 /* Markdown reports read like the transcript: same measure, same rhythm. */
 .report-canvas-article {
-  max-width: var(--reading-measure);
+  max-width: var(--frame-reading);
   margin: 0 auto;
   padding: 2.2rem 2.4rem 4rem;
   font-size: var(--font-size-reading);
@@ -10371,8 +9993,8 @@ textarea.composer-editor::placeholder {
   gap: 0.35rem;
   padding: 1.6rem 2.4rem;
   border: 1.5px dashed color-mix(in oklab, var(--text-main) 38%, transparent);
-  border-radius: var(--radius-lg);
-  background: var(--bg-panel-strong);
+  border-radius: var(--radius-panel);
+  background: var(--bg-raised);
   box-shadow: var(--shadow);
   pointer-events: none;
 }
@@ -10401,7 +10023,7 @@ textarea.composer-editor::placeholder {
   padding: 0.55rem 1.1rem;
   border: 1px solid color-mix(in oklab, var(--text-main) 30%, transparent);
   border-radius: var(--radius-pill);
-  background: var(--bg-panel-strong);
+  background: var(--bg-raised);
   box-shadow: var(--shadow);
   font-size: 0.85rem;
   color: var(--text-main);
@@ -10726,7 +10348,7 @@ details {
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   background: color-mix(in oklab, var(--bg-main) 96%, black 4%);
 }
 
@@ -10795,7 +10417,7 @@ details {
   min-width: 132px;
   min-height: 2rem;
   justify-content: flex-start;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   color: var(--text-muted);
   font-size: 0.78rem;
   font-weight: 600;
@@ -10908,7 +10530,7 @@ details {
   min-height: clamp(520px, 68vh, 920px);
   flex: 1;
   border: 1px solid color-mix(in oklab, var(--viewer-control-line) 84%, var(--text-muted) 16%);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   overflow: hidden;
   background:
     linear-gradient(
@@ -10927,7 +10549,7 @@ details {
   height: 100%;
   min-height: clamp(520px, 68vh, 920px);
   border: 0;
-  background: var(--bg-panel-strong);
+  background: var(--bg-raised);
 }
 
 /* Text / data resource viewer — a calm sibling of the PDF/image viewers.
@@ -10994,7 +10616,7 @@ details {
 .text-viewer-toggle {
   flex: 0 0 auto;
   background: color-mix(in oklab, var(--surface-panel) 86%, var(--text-main) 8%);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   padding: 0.16rem;
   gap: 0.14rem;
   box-shadow: none;
@@ -11016,7 +10638,7 @@ details {
 }
 
 .text-viewer-toggle [data-slot="toggle-group-item"][data-state="on"] {
-  background: var(--bg-panel-strong);
+  background: var(--bg-raised);
   color: var(--text-main);
   /* The raised segment's edge: a hairline in Day, where raised sits within
      1.03x of its rail; none in Night, where the value step shows it. */
@@ -11037,7 +10659,7 @@ details {
   height: 30px;
   border: 0;
   background: transparent;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   color: var(--text-muted);
   cursor: pointer;
   transition: background-color 160ms var(--motion-ease), color 160ms var(--motion-ease);
@@ -11088,8 +10710,8 @@ details {
   min-height: clamp(360px, 58vh, 820px);
   overflow: auto;
   border: 1px solid var(--viewer-control-line);
-  border-radius: var(--radius-sm);
-  background: var(--bg-panel-strong);
+  border-radius: var(--radius-row);
+  background: var(--bg-raised);
   -webkit-overflow-scrolling: touch;
 }
 
@@ -11116,7 +10738,7 @@ details {
   user-select: none;
   padding: 0 0.75rem;
   border-right: 1px solid var(--line);
-  background: var(--bg-panel-strong);
+  background: var(--bg-raised);
   font-variant-numeric: tabular-nums;
   white-space: pre;
 }
@@ -11141,18 +10763,6 @@ details {
 
 /* Calm, low-saturation syntax accents (per-visible-line only). Theme-tuned so
    they clear WCAG AA on both the white and near-black reading surfaces. */
-:root {
-  --tv-string: #0f6e56;
-  --tv-number: #185fa5;
-  --tv-bool: #993c1d;
-  --tv-link: #185fa5;
-}
-.dark {
-  --tv-string: #5dcaa5;
-  --tv-number: #85b7eb;
-  --tv-bool: #f0997b;
-  --tv-link: #85b7eb;
-}
 .tv-k {
   color: var(--text-main);
   opacity: 0.82;
@@ -11193,7 +10803,7 @@ details {
   position: sticky;
   top: 0;
   z-index: 1;
-  background: color-mix(in oklab, var(--bg-main) 94%, var(--bg-panel-strong) 6%);
+  background: color-mix(in oklab, var(--bg-main) 94%, var(--bg-raised) 6%);
   text-align: left;
   font-weight: 500;
   font-size: 0.76rem;
@@ -11240,12 +10850,12 @@ details {
   text-align: right;
   font-family: var(--font-mono);
   color: var(--text-muted);
-  background: var(--bg-panel-strong);
+  background: var(--bg-raised);
 }
 
 .text-viewer-table thead th.text-viewer-rownum {
   z-index: 2;
-  background: color-mix(in oklab, var(--bg-main) 94%, var(--bg-panel-strong) 6%);
+  background: color-mix(in oklab, var(--bg-main) 94%, var(--bg-raised) 6%);
 }
 
 .text-viewer-table-more {
@@ -11288,8 +10898,8 @@ details {
   color: var(--text-muted);
   font-size: 0.85rem;
   border: 1px solid var(--viewer-control-line);
-  border-radius: var(--radius-sm);
-  background: var(--bg-panel-strong);
+  border-radius: var(--radius-row);
+  background: var(--bg-raised);
 }
 
 .text-viewer-status-error {
@@ -11362,7 +10972,7 @@ details {
   border-radius: 7px;
   /* No backdrop blur: one per tile, kept alive at opacity 0 across a whole
      grid, for a 14% bleed nobody could see. */
-  background: color-mix(in oklab, var(--bg-panel-strong) 92%, transparent);
+  background: color-mix(in oklab, var(--bg-raised) 92%, transparent);
   color: var(--text-muted);
   cursor: pointer;
   opacity: 0;
@@ -11377,7 +10987,7 @@ details {
 
 .resource-quick-peek-trigger:hover {
   color: var(--text-main);
-  background: var(--bg-panel-strong);
+  background: var(--bg-raised);
 }
 
 .resource-quick-peek-trigger svg {
@@ -11463,7 +11073,7 @@ details {
   min-height: clamp(420px, 60vh, 860px);
   flex: 1;
   border: 1px solid color-mix(in oklab, var(--viewer-control-line) 84%, var(--text-muted) 16%);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   overflow: hidden;
   background: #05070a;
   display: flex;
@@ -11484,7 +11094,7 @@ details {
   flex: 1;
   min-height: 320px;
   border: 1px solid var(--viewer-control-line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   overflow: hidden;
   background: var(--viewer-bg);
   position: relative;
@@ -12083,7 +11693,7 @@ details {
   max-width: calc(100% - 24px);
   padding: 0.28rem;
   border: 1px solid rgba(219, 227, 242, 0.12);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   background: rgba(8, 11, 17, 0.58);
   box-shadow: 0 10px 26px rgba(2, 6, 18, 0.18);
   backdrop-filter: blur(8px);
@@ -12259,7 +11869,7 @@ details {
 
 .viewer-controls {
   border: 1px solid var(--viewer-control-line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   background: var(--viewer-control-bg);
   padding: 0.7rem;
   display: grid;
@@ -12269,7 +11879,7 @@ details {
 
 .viewer-display-controls {
   border: 1px solid var(--viewer-control-line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.035), transparent 46%),
     var(--viewer-control-bg);
@@ -12314,7 +11924,7 @@ details {
 .viewer-volume-readout {
   min-width: 0;
   border: 1px solid var(--viewer-control-line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   background: color-mix(in oklab, var(--viewer-control-bg) 72%, transparent);
   padding: 0.56rem;
 }
@@ -12333,7 +11943,7 @@ details {
   gap: 0.55rem;
   min-width: 0;
   border: 1px solid color-mix(in oklab, var(--viewer-control-line) 82%, transparent);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   background: color-mix(in oklab, var(--viewer-control-bg) 70%, transparent);
   padding: 0.42rem 0.5rem;
 }
@@ -12525,7 +12135,7 @@ details {
   justify-content: space-between;
   gap: 0.9rem;
   min-height: 3rem;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   background: color-mix(in oklab, var(--background) 95%, var(--foreground) 5%);
   padding: 0.52rem 0.65rem;
 }
@@ -12598,7 +12208,7 @@ details {
   align-items: center;
   gap: 0.5rem;
   border: 1px solid color-mix(in oklab, var(--viewer-control-line) 78%, transparent);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   padding: 0.58rem 0.65rem;
   color: var(--text-main);
   font-size: 0.77rem;
@@ -12753,7 +12363,7 @@ details {
   align-self: stretch;
   padding: 0.52rem 0.58rem;
   border: 1px solid var(--viewer-control-line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   background: var(--viewer-control-bg-soft);
 }
 
@@ -12826,7 +12436,7 @@ details {
 .viewer-select-trigger {
   min-height: 2rem;
   width: 100%;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   border: 1px solid var(--viewer-control-line);
   background: color-mix(in oklab, var(--surface-panel) 91%, white 9%);
   color: var(--text-main);
@@ -12973,7 +12583,7 @@ details {
   align-self: stretch;
   padding: 0.5rem 0.58rem;
   border: 1px solid var(--viewer-control-line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   background: var(--viewer-control-bg-soft);
 }
 
@@ -13133,7 +12743,7 @@ details {
   display: inline-flex;
   flex-wrap: wrap;
   gap: 0.25rem;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   background: color-mix(in oklab, var(--surface-panel) 86%, var(--text-main) 8%);
   padding: 0.22rem;
 }
@@ -13233,7 +12843,7 @@ details {
   flex: 1;
   min-height: 160px;
   border: 1px dashed var(--line);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   background: var(--viewer-panel-bg);
   color: var(--text-muted);
   font-size: 0.88rem;
@@ -13274,7 +12884,7 @@ details {
   margin-bottom: 0.65rem;
   min-width: 0;
   border: 1px solid var(--viewer-control-line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   background: color-mix(in oklab, var(--viewer-control-bg) 92%, transparent);
   padding: 0.5rem 0.6rem;
 }
@@ -13345,7 +12955,7 @@ details {
   display: grid;
   gap: 0.48rem;
   border: 1px solid var(--viewer-control-line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   background: color-mix(in oklab, var(--viewer-panel-bg) 94%, black 6%);
   padding: 0.5rem;
 }
@@ -13397,7 +13007,7 @@ details {
 .viewer-intensity-actions [data-slot="button"][data-variant="ghost"],
 .viewer-window-presets-row [data-slot="button"][data-variant="outline"] {
   height: 2rem;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   border: 1px solid transparent;
   background: transparent;
   color: color-mix(in oklab, var(--text-muted) 86%, var(--text-main) 14%);
@@ -13872,7 +13482,7 @@ details {
   height: 1.15rem;
   padding: 0;
   border: 1px solid color-mix(in oklab, var(--text-main) 24%, transparent);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-mark);
   background: transparent;
   cursor: pointer;
 }
@@ -14054,7 +13664,7 @@ details {
   display: grid;
   gap: 6px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   background: var(--viewer-panel-bg);
   padding: 12px;
 }
@@ -14125,7 +13735,7 @@ details {
 .viewer-metadata-note {
   margin-top: 10px;
   border: 1px dashed color-mix(in oklab, var(--line) 88%, transparent);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   background: color-mix(in oklab, var(--viewer-panel-bg) 88%, white 12%);
   padding: 10px 12px;
   display: grid;
@@ -14167,7 +13777,7 @@ details {
     overflow-y: auto;
     overflow-x: hidden;
     border: 1px solid var(--viewer-control-line);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-row);
     background: color-mix(in oklab, var(--surface-panel) 88%, transparent);
     padding: 0.42rem;
   }
@@ -14413,11 +14023,11 @@ details {
 .chat-message-action:hover:not(:disabled) {
   color: var(--text-main);
   border-color: var(--line);
-  background: var(--hover-fill);
+  background: var(--fill-1);
 }
 
 .chat-message-action:active:not(:disabled) {
-  background: var(--active-fill);
+  background: var(--fill-2);
 }
 
 /* Focus locates, hover invites: the ring and full ink, never the hover's
@@ -14472,7 +14082,7 @@ details {
   padding: 3px;
   border: 1px solid var(--line);
   border-radius: var(--radius-control);
-  background: var(--bg-panel-strong);
+  background: var(--bg-raised);
   white-space: nowrap;
   box-shadow: var(--shadow);
   animation: chat-selection-ask-in var(--motion-float) var(--motion-ease);
@@ -14689,13 +14299,13 @@ details {
   /* A visible SURFACE, not a wash: panel-strong is white in light theme, where
      a transparent mix rendered the bubble nearly invisible (caught in a live
      screenshot). The reduced presence lives in the TEXT opacity instead. */
-  background: color-mix(in oklab, var(--bg-panel-strong) 92%, var(--text-main) 8%);
+  background: color-mix(in oklab, var(--bg-raised) 92%, var(--text-main) 8%);
   padding: 8px 12px 12px 16px;
   animation: chat-selection-ask-in 160ms var(--motion-ease);
 }
 
 .dark .chat-queued-followup-bubble {
-  background: color-mix(in oklab, var(--bg-panel-strong) 86%, var(--text-main) 14%);
+  background: color-mix(in oklab, var(--bg-raised) 86%, var(--text-main) 14%);
 }
 
 .chat-queued-followup-eyebrow {
@@ -14773,7 +14383,7 @@ details {
   padding: 0 6px 0 16px;
   border: 1px solid var(--line);
   border-radius: var(--radius-pill);
-  background: var(--bg-panel-strong);
+  background: var(--bg-raised);
   /* A float: the one shadow, in both themes. */
   box-shadow: var(--shadow);
   animation: chat-selection-ask-in 160ms var(--motion-ease);
@@ -14811,10 +14421,6 @@ details {
 .chat-find-bar input:focus-visible {
   outline: none;
   box-shadow: none;
-}
-
-.chat-find-bar input::placeholder {
-  color: var(--text-muted);
 }
 
 /* Ticks while navigating — tabular figures keep the pill from reflowing. A
@@ -14955,7 +14561,7 @@ details {
   font-size: 0.7rem;
   text-decoration: none;
   color: var(--text-muted);
-  background: var(--bg-panel-strong);
+  background: var(--bg-raised);
   white-space: nowrap;
 }
 
@@ -15015,7 +14621,7 @@ details {
 }
 
 .bisque-link-preview-copy span {
-  color: var(--text-soft);
+  color: var(--text-muted);
   font-family: var(--font-mono);
   font-size: 0.72rem;
   overflow-wrap: anywhere;
@@ -15102,7 +14708,7 @@ details {
 .pk-markdown > h3,
 .pk-markdown > h4,
 .pk-message-content-plain {
-  max-width: var(--reading-measure);
+  max-width: var(--frame-reading);
 }
 
 .pk-markdown :where(strong, b),
@@ -15160,8 +14766,8 @@ details {
   margin: 0.5rem 0 0.6rem;
   padding: 0.9rem 1rem 0.6rem;
   border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: color-mix(in oklab, var(--bg-panel-strong) 90%, var(--bg-main) 10%);
+  border-radius: var(--radius-card);
+  background: color-mix(in oklab, var(--bg-raised) 90%, var(--bg-main) 10%);
 }
 
 .pk-chart-title {
@@ -15179,8 +14785,8 @@ details {
   overflow-x: auto;
   overflow-y: hidden;
   border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: color-mix(in oklab, var(--bg-panel-strong) 90%, var(--bg-main) 10%);
+  border-radius: var(--radius-card);
+  background: color-mix(in oklab, var(--bg-raised) 90%, var(--bg-main) 10%);
   box-shadow: none;
   scrollbar-gutter: stable;
 }
@@ -15327,7 +14933,7 @@ details {
     linear-gradient(
       180deg,
       color-mix(in oklab, var(--bg-main) 70%, transparent) 0%,
-      color-mix(in oklab, var(--bg-panel-strong) 94%, transparent) 100%
+      color-mix(in oklab, var(--bg-raised) 94%, transparent) 100%
     );
 }
 
@@ -15433,7 +15039,7 @@ details {
    luminous on Night; reduced motion holds a static frame in-component. */
 .thinking-constellation {
   display: block;
-  color: var(--thinking-constellation-ink);
+  color: var(--thinking-ink);
 }
 
 @media (max-width: 640px) {
@@ -15598,9 +15204,9 @@ details {
 
 .pk-file-upload-trigger {
   border: 1px solid var(--line);
-  background: var(--bg-panel-strong);
+  background: var(--bg-raised);
   color: var(--text-main);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   padding: 6px 10px;
   font-size: 0.8rem;
   cursor: pointer;
@@ -15685,11 +15291,64 @@ details {
   }
 }
 
+/* Role corners keep their own names as utilities. `reference` emits no variable: tokens.css owns them. */
+@theme reference {
+  --radius-mark: 4px;
+  --radius-inset: 6px;
+  --radius-row: 8px;
+  --radius-control: 10px;
+  --radius-card: 12px;
+  --radius-panel: 16px;
+  --radius-dialog: 20px;
+  --radius-pill: 999px;
+}
+
 @theme inline {
   /* Every Tailwind transition rides the house curve at the colour duration;
      hover and press durations come from the snappy-hover convention. */
   --default-transition-duration: var(--motion-color);
   --default-transition-timing-function: var(--motion-ease);
+
+  /* Type by job: `text-title`, `text-heading`, `text-body`… each sets size, line, weight and tracking.
+     `text-sm` and `text-xs` reach the same two sizes for vendored components, without a weight.
+     lib/utils.ts teaches tailwind-merge these names; a new one must be added there too. */
+  --text-display: var(--font-size-display);
+  --text-display--line-height: var(--line-height-display);
+  --text-display--font-weight: var(--font-weight-desktop-invitation);
+  --text-display--letter-spacing: var(--tracking-display);
+  --text-figure: var(--font-size-figure);
+  --text-figure--line-height: var(--line-height-figure);
+  --text-figure--font-weight: 500;
+  --text-figure--letter-spacing: var(--tracking-figure);
+  --text-title: var(--font-size-title);
+  --text-title--line-height: var(--line-height-title);
+  --text-title--font-weight: 600;
+  --text-title--letter-spacing: var(--tracking-title);
+  --text-heading: var(--font-size-heading);
+  --text-heading--line-height: var(--line-height-heading);
+  --text-heading--font-weight: 600;
+  --text-heading--letter-spacing: var(--tracking-heading);
+  --text-reading: var(--font-size-reading);
+  --text-reading--line-height: 1.625;
+  --text-reading--font-weight: 400;
+  --text-body: 0.875rem;
+  --text-body--line-height: 1.4286;
+  --text-body--font-weight: var(--font-weight-body);
+  --text-action: var(--font-size-action);
+  --text-action--line-height: var(--line-height-action);
+  --text-action--font-weight: 500;
+  --text-small: var(--font-size-small);
+  --text-small--line-height: var(--line-height-small);
+  --text-small--font-weight: var(--font-weight-body);
+  --text-caption: var(--font-size-caption);
+  --text-caption--line-height: var(--line-height-caption);
+  --text-caption--font-weight: var(--font-weight-body);
+  --text-micro: var(--font-size-micro);
+  --text-micro--line-height: var(--line-height-micro);
+  --text-micro--font-weight: 500;
+
+  /* Corners by role: `rounded-control`, `rounded-card`. Tailwind's own scale reaches the same values
+     under older names for vendored source: sm 8, md 10, lg 12, xl 16, 2xl 20. */
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -15697,6 +15356,27 @@ details {
   --radius-2xl: calc(var(--radius) + 8px);
   --radius-3xl: calc(var(--radius) + 12px);
   --radius-4xl: calc(var(--radius) + 16px);
+
+  /* Grounds, fills and edges by name: `bg-raised`, `bg-fill-1`, `border-line-strong`. */
+  --color-page: var(--bg-page);
+  --color-raised: var(--bg-raised);
+  --color-sunk: var(--bg-sunk);
+  --color-fill-1: var(--fill-1);
+  --color-fill-2: var(--fill-2);
+  --color-fill-3: var(--fill-3);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-raised-edge: var(--raised-edge);
+  --color-segment-on: var(--segment-on);
+  --color-on-ink: var(--on-ink);
+  --color-ink-secondary: var(--text-secondary);
+  --color-live: var(--accent-live);
+  --color-danger: var(--danger);
+  --color-warn: var(--status-warn);
+  --color-success: var(--status-success);
+  --color-scrim: var(--scrim);
+  --color-glass: var(--glass);
+  --color-on-glass: var(--on-glass);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -15733,140 +15413,6 @@ details {
   --color-sidebar-ring: var(--sidebar-ring);
 }
 
-.dark {
-  /* ══ MERIDIAN · NIGHT — THE CHARCOAL LADDER ═════════════════════════════
-     Values come from design-system/tokens.mjs (NIGHT); the sync test holds
-     this block to it and the contrast test holds its floors.
-
-     Charcoal, not baffle black. On the old near-black ground the page, the
-     sidebar and a raised card sat within 1.03-1.07x of each other, so every
-     surface leaned on a shadow or a border to be seen. Here surfaces separate
-     by VALUE: sunk 0.92x, page 0.95x, sidebar 1.06x, raised 1.14x around the
-     working surface — the elevation rule (sit, sink, float) needs no shadow
-     below the floats.
-
-     THE MAGNITUDE LADDER on --bg-main:
-
-       m0  #EBECED  14.12:1  body ink
-       m1  #B3B4B5   8.04:1  secondary / navigation
-       m2  #8F9091   5.22:1  tertiary — the LAST legible step
-       m3  #676869   2.99:1  large text and UI edges only
-       m4  #3B3C3D   1.51:1  hairlines, never text
-
-     m2 is solved on the RAISED ground (4.57:1), the lightest that carries
-     text: menus, dialogs and cards read muted meta there, and a ladder solved
-     only on the working surface left them at 4.0:1. That puts m2 at 5.22:1
-     here, the same legibility Day's m2 has on paper (5.16:1). Re-derive with
-     design-system/ladder.mjs, never by eye. ════════════════════════════════ */
-  --bg-page: #17191b;
-  --bg-panel: rgba(38, 41, 44, 0.88);
-  --bg-panel-strong: #26292c;
-  --bg-raised: var(--bg-panel-strong);
-  --raised-edge: transparent;
-  --bg-main: #1c1e21;
-  /* m0. Chalk, not #ffffff: pure white on a dark ground blooms and tires a
-     long read. */
-  --text-main: #ebeced;
-  /* m1, the named rung — see the light block. 8.04:1 on this ground. */
-  --text-secondary: #b3b4b5;
-  /* m2 — the last rung that can legally hold text; 4.57:1 on raised. */
-  --text-muted: #8f9091;
-  --line: rgba(235, 236, 237, 0.12);
-  /* The hover/active hairline step, the same alpha pair as Day. */
-  --line-strong: rgba(235, 236, 237, 0.22);
-  --brand: #ebeced;
-  --brand-strong: #f4f5f5;
-  --account-avatar-fill: #ebeced;
-  --account-avatar-foreground: #1c1e21;
-  /* Sequential ramp, running the ladder m4 -> m1 (see the light block). */
-  --activity-heatmap-1: #3b3c3d;
-  --activity-heatmap-2: #676869;
-  --activity-heatmap-3: #8f9091;
-  --activity-heatmap-4: #b3b4b5;
-  /* Sage, clay and brick: quieter than the mint and orange they replace, each
-     past AA on every ground that carries it as text (raised included). */
-  --status-success: #7db78f;
-  --status-warn: #d08b52;
-  --danger: #d5766f;
-  /* The point of light — see the light block for the reservation. 7.98:1. */
-  --accent-live: #d9ad4a;
-  --thinking-constellation-ink: var(--accent-live);
-  --bg-sunk: #141618;
-  --selection-bg: #3b3c3d;
-  --selection-fg: #ebeced;
-  /* The one shadow: floats only. */
-  --shadow: 0 24px 48px -16px rgba(0, 0, 0, 0.55), 0 2px 6px -2px rgba(0, 0, 0, 0.3);
-  /* NATIVE here: a dark surround is the radiology and microscopy convention,
-     so Night needs no neutral carve-out for the viewer. */
-  --viewer-bg: #08090b;
-  --viewer-panel-bg: rgba(38, 41, 44, 0.94);
-  --composer-control-hover-bg: color-mix(in oklab, var(--bg-main) 92%, var(--text-main) 8%);
-  /* Fades toward the panel it sits on, NOT toward white — mixing with white on
-     a dark surface brightens a hint rather than dimming it. Matched to Day's
-     ghost weight by perceptual lightness, not by ratio. */
-  --composer-placeholder: color-mix(in oklab, var(--text-muted) 50%, var(--bg-panel-strong) 50%);
-  --composer-submit-shadow: none;
-  /* Wired to the house tokens, the way light is. */
-  --background: var(--bg-main);
-  --foreground: var(--text-main);
-  --card: var(--bg-panel-strong);
-  --card-foreground: var(--text-main);
-  --popover: var(--bg-panel-strong);
-  --popover-foreground: var(--text-main);
-  --primary: var(--brand);
-  --primary-foreground: var(--bg-main);
-  --secondary: var(--bg-sunk);
-  --secondary-foreground: var(--text-main);
-  --muted: var(--bg-sunk);
-  --muted-foreground: var(--text-muted);
-  --accent: var(--bg-sunk);
-  --accent-foreground: var(--text-main);
-  --destructive: var(--danger);
-  --border: var(--line);
-  --input: var(--line);
-  /* m2, matching Day: a focus ring owes 3:1. */
-  --ring: #8f9091;
-  /* Ultra brand data palette (dark) — same hue per index as light; only L/C shift. */
-  --chart-1: oklch(0.660 0.161 256.5); /* blue        #4a92f2 */
-  --chart-2: oklch(0.665 0.169 42.0);  /* terracotta  #e66933 */
-  --chart-3: oklch(0.671 0.116 188.9); /* teal        #00aca4 */
-  --chart-4: oklch(0.655 0.138 74.9);  /* ochre       #c18200 */
-  --chart-5: oklch(0.603 0.171 16.1);  /* rose        #d34b5d */
-  --chart-6: oklch(0.585 0.169 304.6); /* violet      #935ccb */
-  --chart-7: oklch(0.662 0.150 145.1); /* green       #4eaa55 */
-  --chart-8: oklch(0.800 0.016 260.7); /* graphite    #b8bec8 */
-  --chart-grid: rgba(235, 236, 237, 0.10);
-  --chart-axis: rgba(235, 236, 237, 0.24);
-  --chart-label: #8f9091;
-  --chart-title: #ebeced;
-  --chart-seq-1: #16223b; --chart-seq-2: #1f3a63; --chart-seq-3: #2f5991;
-  --chart-seq-4: #4f7cbb; --chart-seq-5: #7ba0da; --chart-seq-6: #a8c4ec;
-  --chart-seq-7: #d3e2f8;
-  --chart-div-1: #6294d8; --chart-div-2: #47709f; --chart-div-3: #3a5069;
-  --chart-div-mid: #3a3936; --chart-div-5: #7a4f3e; --chart-div-6: #b06f52;
-  --chart-div-7: #d17956;
-  /* Recedes from the canvas, same as Day — in Night that means one step
-     BRIGHTER than the working surface (1.06x). */
-  --sidebar: #212326;
-  /* m1 on the sidebar's own ground: 7.59:1. */
-  --sidebar-foreground: #b3b4b5;
-  /* m2 now clears AA on the sidebar too (4.93:1), so the eyebrow needs no
-     per-surface grey of its own. */
-  --sidebar-eyebrow-color: var(--text-muted);
-  --sidebar-primary: var(--brand);
-  --sidebar-primary-foreground: var(--bg-main);
-  --sidebar-accent: var(--bg-sunk);
-  /* Dark's half of the ink-goes-crisp promise: one step past --text-main, and
-     not #ffffff, so a hovered row brightens without blooming. */
-  --sidebar-ink-hover: #f4f5f5;
-  --sidebar-accent-foreground: var(--sidebar-ink-hover);
-  --sidebar-border: var(--line);
-  --sidebar-ring: #8f9091;
-  --collapsed-sidebar-bg: color-mix(in oklab, var(--sidebar) 94%, var(--background) 6%);
-  --collapsed-sidebar-popover-bg: color-mix(in oklab, var(--popover) 92%, var(--background) 8%);
-  --collapsed-sidebar-popover-shadow: var(--shadow);
-}
-
 @layer base {
   * {
     @apply border-border outline-ring/50;
@@ -15878,6 +15424,11 @@ details {
   :focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: 2px;
+  }
+  /* One placeholder ink, 4.5:1 on every ground. Firefox fades it by default. */
+  ::placeholder {
+    color: var(--placeholder);
+    opacity: 1;
   }
   body {
     @apply bg-background text-foreground;
@@ -16016,10 +15567,10 @@ details {
 .pro-mode-dev-trace {
   margin-top: 0.75rem;
   border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-panel);
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.03), rgba(255, 255, 255, 0.015)),
-    color-mix(in srgb, var(--bg-panel-strong) 88%, transparent);
+    color-mix(in srgb, var(--bg-raised) 88%, transparent);
   box-shadow: 0 14px 30px rgba(0, 0, 0, 0.18);
   overflow: hidden;
 }
@@ -16054,7 +15605,7 @@ details {
   gap: 0.35rem;
   border: 1px solid color-mix(in srgb, var(--line) 78%, transparent);
   border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--bg-panel-strong) 90%, transparent);
+  background: color-mix(in srgb, var(--bg-raised) 90%, transparent);
   color: var(--text-muted);
   padding: 0.38rem 0.7rem;
   font-size: 0.74rem;
@@ -16081,7 +15632,7 @@ details {
 .pro-mode-dev-copy-button--copied {
   color: rgb(16 185 129);
   border-color: color-mix(in srgb, rgb(16 185 129) 42%, var(--line) 58%);
-  background: color-mix(in srgb, rgb(16 185 129) 12%, var(--bg-panel-strong) 88%);
+  background: color-mix(in srgb, rgb(16 185 129) 12%, var(--bg-raised) 88%);
 }
 
 .pro-mode-dev-trace-content {
@@ -16126,7 +15677,7 @@ details {
   padding: 0.85rem 0.9rem;
   border-radius: 0.9rem;
   border: 1px solid color-mix(in srgb, var(--line) 74%, transparent);
-  background: color-mix(in srgb, var(--bg-panel-strong) 78%, transparent);
+  background: color-mix(in srgb, var(--bg-raised) 78%, transparent);
 }
 
 .pro-mode-dev-message-header {
@@ -16179,7 +15730,7 @@ details {
 }
 
 .pro-mode-dev-evidence {
-  background: color-mix(in srgb, var(--bg-panel-strong) 70%, rgba(120, 180, 255, 0.08));
+  background: color-mix(in srgb, var(--bg-raised) 70%, rgba(120, 180, 255, 0.08));
 }
 
 /* Persistent cross-page upload-in-flight chip (fixed bottom-left; clears the
@@ -16195,7 +15746,7 @@ details {
   padding: 0.42rem 0.8rem;
   border: 1px solid color-mix(in oklab, var(--line) 78%, transparent);
   border-radius: var(--radius-pill);
-  background: var(--bg-panel-strong, var(--bg-panel));
+  background: var(--bg-raised, var(--bg-panel));
   color: var(--text-main);
   font-size: 0.8rem;
   font-weight: 600;
@@ -16250,7 +15801,7 @@ details {
 .training-panel {
   border: 1px solid var(--line);
   border-radius: calc(var(--radius) + 0.85rem);
-  background: color-mix(in oklab, var(--bg-panel-strong) 92%, transparent);
+  background: color-mix(in oklab, var(--bg-raised) 92%, transparent);
   max-width: 60rem;
   margin: 0 auto;
   padding: 1.6rem 1.9rem 1.9rem;
@@ -16348,7 +15899,7 @@ details {
   color: var(--danger);
   font-size: 0.85rem;
   cursor: pointer;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   white-space: nowrap;
 }
 
@@ -16542,7 +16093,7 @@ details {
   color: var(--text-muted);
   font-size: 0.85rem;
   cursor: pointer;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
 }
 
 .training-ghost-action:hover {
@@ -16564,7 +16115,7 @@ details {
   font-size: 0.88rem;
   cursor: pointer;
   user-select: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   padding: 0 0.25rem;
 }
 
@@ -16787,14 +16338,14 @@ button:active,
   [data-slot="popover-content"] {
     background: var(--bg-raised);
     border-color: var(--line);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-card);
     box-shadow: var(--shadow);
   }
   [data-slot="dialog-content"],
   [data-slot="alert-dialog-content"] {
     background: var(--bg-raised);
     border-color: var(--line);
-    border-radius: var(--radius-xl);
+    border-radius: var(--radius-dialog);
     box-shadow: var(--shadow);
   }
   [data-slot="sheet-content"] {
@@ -16818,7 +16369,7 @@ button:active,
   [data-slot="context-menu-radio-item"],
   [data-slot="context-menu-sub-trigger"],
   [data-slot="select-item"] {
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-row);
   }
   /* A highlighted row lifts its ground by an ink step, and muted detail on it
      would fall under 4.5:1 (3.2:1 for Night's m2 on the raised float). While a

@@ -645,7 +645,7 @@
   border: 1px solid var(--line);
   border-radius: 8px;
   color: var(--text-main);
-  background: color-mix(in oklab, var(--panel-strong) 86%, transparent 14%);
+  background: var(--bg-sunk);
 }
 
 .viewer-hdf-feature-filter-form input:focus-visible {
@@ -995,7 +995,7 @@
 
 .viewer-hdf-chart-card {
   border: 1px solid var(--line);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   background: color-mix(in oklab, var(--viewer-panel-bg) 82%, white 18%);
   padding: 12px;
   display: grid;
@@ -1382,7 +1382,7 @@
 
 .viewer-hdf-table-shell {
   border: 1px solid var(--line);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   overflow: auto;
   max-height: 380px;
   background: color-mix(in oklab, var(--viewer-panel-bg) 78%, white 22%);

@@ -19,14 +19,14 @@ describe("buttonVariants", () => {
       expect(classes, variant).not.toMatch(/(^|\s)(\w+:)*shadow-/);
       expect(classes, variant).not.toMatch(/translate-|scale-/);
     }
-    expect(buttonVariants({ variant: "ghost" })).toContain("hover:bg-(--hover-fill)");
-    expect(buttonVariants({ variant: "ghost" })).toContain("active:bg-(--active-fill)");
-    expect(buttonVariants({ variant: "ghost" })).toContain("data-[state=open]:bg-(--hover-fill)");
+    expect(buttonVariants({ variant: "ghost" })).toContain("hover:bg-(--fill-1)");
+    expect(buttonVariants({ variant: "ghost" })).toContain("active:bg-(--fill-2)");
+    expect(buttonVariants({ variant: "ghost" })).toContain("data-[state=open]:bg-(--fill-1)");
     for (const variant of ["outline", "secondary"] as const) {
       const classes = buttonVariants({ variant });
-      expect(classes, variant).toContain("hover:bg-(--tonal-hover)");
-      expect(classes, variant).toContain("active:bg-(--tonal-active)");
-      expect(classes, variant).toContain("data-[state=open]:bg-(--tonal-hover)");
+      expect(classes, variant).toContain("hover:bg-(--fill-2)");
+      expect(classes, variant).toContain("active:bg-(--fill-3)");
+      expect(classes, variant).toContain("data-[state=open]:bg-(--fill-2)");
     }
     expect(buttonVariants({ variant: "default" })).toContain("active:bg-primary/80");
   });

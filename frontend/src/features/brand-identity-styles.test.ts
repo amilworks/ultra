@@ -3,6 +3,8 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { nightOverrides, tokenValue } from "@/test/cssTokens";
+
 const readSource = (relativePath: string): string =>
   readFileSync(path.join(process.cwd(), relativePath), "utf8");
 
@@ -70,12 +72,8 @@ const contrastRatio = (foreground: string, background: string): number => {
   );
 };
 
-const lightTokens = variables(blockBody(stylesSource, ":root"));
-const darkTokenOverrides = variables(blockBody(stylesSource, ".dark", "--bg-page:"));
-const darkTokens = new Map([
-  ...lightTokens,
-  ...darkTokenOverrides,
-]);
+const resolved = (theme: "light" | "dark", names: string[]): Record<string, string | undefined> =>
+  Object.fromEntries(names.map((name) => [name, tokenValue(theme, name)]));
 const typographyLightTokens = variables(blockBody(typographySource, ":root"));
 const typographyDarkTokens = new Map([
   ...typographyLightTokens,
@@ -88,20 +86,21 @@ describe("Ultra monochrome identity contract", () => {
     // magnitude ladder run in reverse (m4 -> m1, quiet to loud), so density
     // reads as brightness on the same scale the rest of the hierarchy uses,
     // rather than as a second set of greys.
-    expect(Object.fromEntries(lightTokens)).toMatchObject({
+    const light = {
       "--ultra-launch-signal": "#1994ff",
       "--ultra-launch-surface": "#006fd6",
       "--ultra-launch-foreground": "#ffffff",
       "--account-avatar-fill": "#171b1d",
-      "--account-avatar-foreground": "#f2f3f3",
+      "--account-avatar-foreground": "#ffffff",
       "--activity-heatmap-1": "#c8c9ca",
       "--activity-heatmap-2": "#939697",
       "--activity-heatmap-3": "#696b6d",
       "--activity-heatmap-4": "#424547",
       "--status-success": "#047857",
-    });
+    };
+    expect(resolved("light", Object.keys(light))).toEqual(light);
     // Night runs the charcoal ladder the same way (m4 -> m1).
-    expect(Object.fromEntries(darkTokenOverrides)).toMatchObject({
+    const night = {
       "--account-avatar-fill": "#ebeced",
       "--account-avatar-foreground": "#1c1e21",
       "--activity-heatmap-1": "#3b3c3d",
@@ -109,10 +108,9 @@ describe("Ultra monochrome identity contract", () => {
       "--activity-heatmap-3": "#8f9091",
       "--activity-heatmap-4": "#b3b4b5",
       "--status-success": "#7db78f",
-    });
-    expect(darkTokenOverrides.has("--ultra-launch-signal")).toBe(false);
-    expect(darkTokenOverrides.has("--ultra-launch-surface")).toBe(false);
-    expect(darkTokenOverrides.has("--ultra-launch-foreground")).toBe(false);
+    };
+    expect(resolved("dark", Object.keys(night))).toEqual(night);
+    expect([...nightOverrides.keys()].filter((name) => name.startsWith("--ultra-launch"))).toEqual([]);
     expect(stylesSource).toMatch(
       /\/\*\s*Launch-only signal\.[\s\S]*?Product chrome stays monochrome\.\s*\*\/\s*--ultra-launch-signal:\s*#1994ff;\s*--ultra-launch-surface:\s*#006fd6;\s*--ultra-launch-foreground:\s*#ffffff;/
     );
@@ -125,9 +123,9 @@ describe("Ultra monochrome identity contract", () => {
   });
 
   it("preserves the chart palette while identity stops borrowing chart colors", () => {
-    expect(lightTokens.get("--chart-2")).toBe("oklch(0.559 0.169 41.7)");
-    expect(darkTokens.get("--chart-2")).toBe("oklch(0.665 0.169 42.0)");
-    expect(stylesSource.match(/--chart-2\s*:/g)).toHaveLength(2);
+    expect(tokenValue("light", "--chart-2")).toBe("#c14701");
+    expect(tokenValue("dark", "--chart-2")).toBe("#e66933");
+    expect(stylesSource).not.toMatch(/--chart-\d\s*:/);
     const avatarRules = groupedBlockBody(
       stylesSource,
       '.app-sidebar-account-avatar [data-slot="avatar-fallback"],'
@@ -148,22 +146,22 @@ describe("Ultra monochrome identity contract", () => {
   it("meets avatar contrast and strict heatmap luminance requirements", () => {
     expect(
       contrastRatio(
-        lightTokens.get("--account-avatar-foreground") ?? "",
-        lightTokens.get("--account-avatar-fill") ?? ""
+        tokenValue("light", "--account-avatar-foreground") ?? "",
+        tokenValue("light", "--account-avatar-fill") ?? ""
       )
     ).toBeGreaterThanOrEqual(4.5);
     expect(
       contrastRatio(
-        darkTokens.get("--account-avatar-foreground") ?? "",
-        darkTokens.get("--account-avatar-fill") ?? ""
+        tokenValue("dark", "--account-avatar-foreground") ?? "",
+        tokenValue("dark", "--account-avatar-fill") ?? ""
       )
     ).toBeGreaterThanOrEqual(4.5);
 
     const lightLuminance = [1, 2, 3, 4].map((level) =>
-      relativeLuminance(lightTokens.get(`--activity-heatmap-${level}`) ?? "")
+      relativeLuminance(tokenValue("light", `--activity-heatmap-${level}`) ?? "")
     );
     const darkLuminance = [1, 2, 3, 4].map((level) =>
-      relativeLuminance(darkTokens.get(`--activity-heatmap-${level}`) ?? "")
+      relativeLuminance(tokenValue("dark", `--activity-heatmap-${level}`) ?? "")
     );
     expect(
       lightLuminance.every(
@@ -176,16 +174,16 @@ describe("Ultra monochrome identity contract", () => {
       )
     ).toBe(true);
     expect(
-      contrastRatio(lightTokens.get("--activity-heatmap-4") ?? "", "#ffffff")
+      contrastRatio(tokenValue("light", "--activity-heatmap-4") ?? "", "#ffffff")
     ).toBeGreaterThanOrEqual(3);
     expect(
-      contrastRatio(darkTokens.get("--activity-heatmap-4") ?? "", "#111113")
+      contrastRatio(tokenValue("dark", "--activity-heatmap-4") ?? "", "#111113")
     ).toBeGreaterThanOrEqual(3);
   });
 
   it("preserves success, warning, danger, and scientific color boundaries", () => {
-    expect(lightTokens.get("--status-success")).toBe("#047857");
-    expect(darkTokens.get("--status-success")).toBe("#7db78f");
+    expect(tokenValue("light", "--status-success")).toBe("#047857");
+    expect(tokenValue("dark", "--status-success")).toBe("#7db78f");
     const bisqueRules = [
       ".app-settings-bisque-link-status",
       '.app-settings-bisque-link-status svg[data-icon]',
@@ -202,25 +200,24 @@ describe("Ultra monochrome identity contract", () => {
     expect(runtimeGoodRules).not.toContain("var(--chart-2)");
     expect(runtimeGoodRules).toContain("var(--status-success)");
 
-    expect(lightTokens.get("--danger")).toBe("#c62828");
+    expect(tokenValue("light", "--danger")).toBe("#c62828");
     // Destructive IS danger in both themes, so a destructive control and an
     // error line can never disagree.
-    expect(lightTokens.get("--destructive")).toBe("var(--danger)");
-    expect(darkTokens.get("--destructive")).toBe("var(--danger)");
-    expect(darkTokens.get("--danger")).toBe("#d5766f");
+    expect(tokenValue("light", "--destructive")).toBe(tokenValue("light", "--danger"));
+    expect(tokenValue("dark", "--destructive")).toBe(tokenValue("dark", "--danger"));
+    expect(tokenValue("dark", "--danger")).toBe("#d5766f");
     const runtimeWarningRules = blockBody(stylesSource, ".admin-runtime-warn");
     expect(runtimeWarningRules).toContain("var(--chart-4)");
     expect(runtimeWarningRules).not.toContain("var(--status-success)");
 
-    const scientificLightTokens = variables(blockBody(stylesSource, ":root", "--tv-string:"));
-    const scientificDarkTokens = variables(blockBody(stylesSource, ".dark", "--tv-string:"));
-    expect(Object.fromEntries(scientificLightTokens)).toMatchObject({
+    const syntax = ["--tv-string", "--tv-number", "--tv-bool", "--tv-link"];
+    expect(resolved("light", syntax)).toEqual({
       "--tv-string": "#0f6e56",
       "--tv-number": "#185fa5",
       "--tv-bool": "#993c1d",
       "--tv-link": "#185fa5",
     });
-    expect(Object.fromEntries(scientificDarkTokens)).toMatchObject({
+    expect(resolved("dark", syntax)).toEqual({
       "--tv-string": "#5dcaa5",
       "--tv-number": "#85b7eb",
       "--tv-bool": "#f0997b",

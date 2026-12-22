@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { contrast, over } from "../../design-system/ladder.mjs";
 import {
   DAY,
+  GLASS,
   NIGHT,
   PIGMENT_GROUNDS,
   STATE,
@@ -13,22 +14,13 @@ import {
 /**
  * The contrast floors of the Meridian palette, computed from the source of
  * truth (design-system/tokens.mjs) with the solver that produced it. A palette
- * change that breaks a floor fails here before it reaches styles.css; the sync
- * test then holds styles.css to the tokens.
+ * change that breaks a floor fails here before it reaches tokens.css; the sync
+ * test then holds tokens.css to the source.
  */
 
 const THEMES: MeridianTheme[] = [DAY, NIGHT];
 const INKS = ["ink0", "ink1", "ink2", "ink3", "ink4"] as const;
 const PIGMENTS = ["danger", "warn", "success", "live"] as const;
-
-/** The alpha of an ink mix such as `color-mix(in oklab, var(--text-main) 12%, transparent)`. */
-const inkAlpha = (mix: string): number => {
-  const match = mix.match(/var\(--text-main\) (\d+)%, transparent\)$/);
-  if (!match) {
-    throw new Error(`not an ink-over-transparent mix: ${mix}`);
-  }
-  return Number(match[1]) / 100;
-};
 
 /** `ink` at `alpha` composited over `ground`, as the browser paints it. */
 const inkOver = (ink: string, alpha: number, ground: string): string => {
@@ -75,7 +67,7 @@ describe.each(THEMES)("Meridian $name", (theme) => {
   });
 
   it("edges an unchecked checkbox or switch at 3:1 or better on every ground", () => {
-    const alpha = inkAlpha(STATE.controlEdge);
+    const alpha = STATE.controlEdge / 100;
     for (const ground of TEXT_GROUNDS) {
       const edge = inkOver(theme.ink0, alpha, theme[ground]);
       expect(contrast(edge, theme[ground]), `control edge on ${ground}`).toBeGreaterThanOrEqual(3);
@@ -85,22 +77,44 @@ describe.each(THEMES)("Meridian $name", (theme) => {
   it("keeps a highlighted menu row legible once it promotes its muted ink to m1", () => {
     // The highlight is the pressed step over the raised float. Muted detail
     // promotes to m1 there (the chrome grammar), so m0 and m1 carry the row.
-    const row = inkOver(theme.ink0, inkAlpha(STATE.activeFill), theme.raised);
-    expect(STATE.menuHighlight).toBe("var(--active-fill)");
+    const row = inkOver(theme.ink0, STATE.fill2 / 100, theme.raised);
     expect(contrast(theme.ink0, row)).toBeGreaterThanOrEqual(4.5);
     expect(contrast(theme.ink1, row)).toBeGreaterThanOrEqual(4.5);
     // And the highlight must read as a position, not vanish into the float.
     expect(contrast(row, theme.raised)).toBeGreaterThanOrEqual(1.25);
   });
 
-  it("sets filled-button labels in the ground ink, AA on primary and on danger", () => {
-    // --primary is the m0 ink and --primary-foreground the working surface.
-    expect(contrast(theme.main, theme.ink0)).toBeGreaterThanOrEqual(4.5);
-    expect(contrast(theme.main, theme.danger)).toBeGreaterThanOrEqual(4.5);
+  it("keeps words legible on every fill, on every ground, once they step up a rung", () => {
+    // A row under the pointer or selected promotes ink 2 to ink 1, so ink 1 is the least a fill carries. Fill 3 is a button being pressed, whose label is full ink.
+    for (const ground of TEXT_GROUNDS) {
+      for (const step of [STATE.fill1, STATE.fill2]) {
+        const filled = inkOver(theme.ink0, step / 100, theme[ground]);
+        expect(contrast(theme.ink1, filled), `ink 1 on ${step}% over ${ground}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it("sets filled-button labels AA on ink and on danger, at rest, under the pointer and pressed", () => {
+    for (const share of [100, STATE.solidOver, STATE.solidDown]) {
+      expect(contrast(theme.onInk, inkOver(theme.ink0, share / 100, theme.main)), `ink ${share}%`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(theme.onInk, inkOver(theme.danger, share / 100, theme.ink0)), `danger ${share}%`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it("keeps inline code legible on its own fill", () => {
+    for (const ground of ["main", "raised"] as const) {
+      expect(contrast(theme.codeInk, over(theme.codeFill, theme[ground])), ground).toBeGreaterThanOrEqual(4.5);
+    }
   });
 });
 
 describe("Meridian across themes", () => {
+  it("reads on glass over the brightest image there is", () => {
+    const glass = over(GLASS.fill, "#ffffff");
+    expect(contrast(GLASS.ink, glass)).toBeGreaterThanOrEqual(7);
+    expect(contrast(GLASS.ink, over(GLASS.hover, glass))).toBeGreaterThanOrEqual(4.5);
+  });
+
   it("separates Night's surfaces by value, so only floats need a shadow", () => {
     // The charcoal ladder's reason for being: every ground is a visible step
     // from the working surface (the near-black Night sat within 1.07x).

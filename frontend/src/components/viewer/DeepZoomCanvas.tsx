@@ -28,6 +28,7 @@ import { ViewerZoomToolbar } from "./ViewerZoomToolbar";
 import { ZOOM_STEP, formatZoomReadout, nativeZoomLevel } from "./viewerZoom";
 import { createChromeFadeController, prefersReducedMotionSafe } from "./chromeVisibility";
 import { classifyWheelGesture } from "./wheelGesture";
+import { observeViewerTheme, resolveViewerSurround, viewerSurroundCss } from "./viewerSurround";
 
 type DeepZoomCanvasProps = {
   apiClient: ApiClient;
@@ -251,7 +252,7 @@ export const DeepZoomCanvas = forwardRef<ViewerCanvasHandle, DeepZoomCanvasProps
     }
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setClearColor(0xf5f2eb, 1);
+    renderer.setClearColor(resolveViewerSurround(container, 0xf5f2eb), 1);
     renderer.domElement.className = "viewer-webgl-canvas";
     container.appendChild(renderer.domElement);
 
@@ -496,7 +497,7 @@ export const DeepZoomCanvas = forwardRef<ViewerCanvasHandle, DeepZoomCanvasProps
           container,
           renderer.domElement,
           [".viewer-scale-bar-line", ".viewer-scale-bar-label"],
-          "#f5f2eb"
+          viewerSurroundCss(resolveViewerSurround(container, 0xf5f2eb))
         );
       },
     };
@@ -662,8 +663,15 @@ export const DeepZoomCanvas = forwardRef<ViewerCanvasHandle, DeepZoomCanvasProps
     observer.observe(container);
     resize(); // initial fit
 
+    // The space around the plane follows the theme.
+    const stopThemeWatch = observeViewerTheme(() => {
+      renderer.setClearColor(resolveViewerSurround(container, 0xf5f2eb), 1);
+      render();
+    });
+
     return () => {
       disposed = true;
+      stopThemeWatch();
       controllerRef.current = null;
       observer.disconnect();
       el.removeEventListener("pointerdown", onPointerDown);

@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { lightTokens, nightOverrides, tokenValue } from "@/test/cssTokens";
+
 /**
  * The Meridian identity contract — the parts of the language that are not
  * colour tokens: the reserved brass accent, the symbol set, the de-boxed
@@ -15,22 +17,14 @@ import { describe, expect, it } from "vitest";
 const read = (p: string): string => readFileSync(path.join(process.cwd(), p), "utf8");
 
 const stylesSource = read("src/styles.css");
+const tokensSource = read("src/tokens.css");
 const appSource = read("src/App.tsx");
 const faviconSource = read("public/favicon.svg");
 
-const lightRoot = stylesSource.slice(
-  stylesSource.indexOf(":root {"),
-  stylesSource.indexOf("\n}", stylesSource.indexOf(":root {"))
-);
-const darkBlock = (() => {
-  const start = stylesSource.lastIndexOf(".dark {");
-  return start === -1 ? "" : stylesSource.slice(start, stylesSource.indexOf("\n}", start));
-})();
-
 describe("the point of light — brass is reserved", () => {
   it("defines the live accent in both themes, with no halo in either", () => {
-    expect(lightRoot).toMatch(/--accent-live:\s*#8a6a12;/);
-    expect(darkBlock).toMatch(/--accent-live:\s*#d9ad4a;/);
+    expect(tokenValue("light", "--accent-live")).toBe("#8a6a12");
+    expect(tokenValue("dark", "--accent-live")).toBe("#d9ad4a");
     // The point is found by its pigment and its breath. The Night glow was the
     // one thing Night painted that Day did not, and a glow under an animated
     // point repaints every frame; the breath runs on opacity alone.
@@ -48,8 +42,9 @@ describe("the point of light — brass is reserved", () => {
     // The accent stays findable only while nothing else is allowed to use it.
     // Every consumer must go through var(--accent-live); the raw pigment
     // exists only at its definition.
-    expect(stylesSource.match(/#8a6a12/gi)).toHaveLength(1);
-    expect(stylesSource.match(/#d9ad4a/gi)).toHaveLength(1);
+    const everywhere = tokensSource + stylesSource;
+    expect(everywhere.match(/#8a6a12/gi)).toHaveLength(1);
+    expect(everywhere.match(/#d9ad4a/gi)).toHaveLength(1);
   });
 
   it("keeps the Day constellation quiet without weakening Night's live signal", () => {
@@ -59,12 +54,10 @@ describe("the point of light — brass is reserved", () => {
     );
     // The large moving constellation can use m3 on paper because motion
     // carries its state; Night restores brass for legibility and atmosphere.
-    expect(lightRoot).toMatch(/--thinking-constellation-ink:\s*#939697;/);
-    expect(darkBlock).toMatch(
-      /--thinking-constellation-ink:\s*var\(--accent-live\);/
-    );
+    expect(tokenValue("light", "--thinking-ink")).toBe("#939697");
+    expect(nightOverrides.get("--thinking-ink")).toBe("var(--accent-live)");
     expect(stylesSource).toMatch(
-      /\.thinking-constellation\s*\{[^}]*color:\s*var\(--thinking-constellation-ink\);/s
+      /\.thinking-constellation\s*\{[^}]*color:\s*var\(--thinking-ink\);/s
     );
     // The compact trace remains the high-salience live accent in both themes.
     expect(stylesSource).toMatch(
@@ -115,7 +108,7 @@ describe("the palette holds — no off-ladder colour returns", () => {
       "#d45e5e", "#6ee7b7",
     ];
     // --status-warn's own definition is the one permitted #b45309.
-    const withoutWarnDefinition = stylesSource.replace("--status-warn: #b45309;", "");
+    const withoutWarnDefinition = (tokensSource + stylesSource).replace("--status-warn: #b45309;", "");
     for (const hex of retired) {
       expect(withoutWarnDefinition.includes(hex), `${hex} has returned`).toBe(false);
     }
@@ -124,8 +117,8 @@ describe("the palette holds — no off-ladder colour returns", () => {
   it("defines the warning semantic on both grounds, orange never gold", () => {
     // Brass is reserved for "running"; a yellow warning would counterfeit it.
     // Night's warn is measurably darker and redder than brass (lum 0.33 vs 0.45).
-    expect(lightRoot).toMatch(/--status-warn:\s*#b45309;/);
-    expect(darkBlock).toMatch(/--status-warn:\s*#d08b52;/);
+    expect(tokenValue("light", "--status-warn")).toBe("#b45309");
+    expect(tokenValue("dark", "--status-warn")).toBe("#d08b52");
     // Consumers draw the token, and the dead `--warning` fallback is gone.
     expect(stylesSource).not.toMatch(/var\(--warning[,)]/);
     expect(stylesSource).toMatch(/\.viewer-caption-badge\s*\{[^}]*var\(--status-warn\)/s);
@@ -205,10 +198,10 @@ describe("de-boxed chrome — depth by value, edges only where real", () => {
     // Cards SIT. Day's raised value is within 1.03x of the page, so a resting
     // card keeps a hairline edge; Night's raised value is a real step (1.14x)
     // and needs none. Neither casts a shadow: only floats do.
-    expect(lightRoot).toContain("--bg-raised: #ffffff;");
-    expect(lightRoot).toMatch(/--raised-edge:\s*var\(--line\);/);
-    expect(darkBlock).toContain("--bg-raised: var(--bg-panel-strong);");
-    expect(darkBlock).toMatch(/--raised-edge:\s*transparent;/);
+    expect(tokenValue("light", "--bg-raised")).toBe("#ffffff");
+    expect(lightTokens.get("--raised-edge")).toBe("var(--line)");
+    expect(tokenValue("dark", "--bg-raised")).toBe("#26292c");
+    expect(tokenValue("dark", "--raised-edge")).toBe("transparent");
     expect(stylesSource).not.toContain("--shadow-raised");
     const card = stylesSource.match(/\n\.resource-browser-card\s*\{[^}]*\}/s)?.[0];
     expect(card).toBeTruthy();
@@ -232,8 +225,8 @@ describe("de-boxed chrome — depth by value, edges only where real", () => {
   });
 
   it("sinks the search well instead of bordering it", () => {
-    expect(lightRoot).toMatch(/--bg-sunk:\s*#edeeee;/);
-    expect(darkBlock).toMatch(/--bg-sunk:\s*#141618;/);
+    expect(tokenValue("light", "--bg-sunk")).toBe("#edeeee");
+    expect(tokenValue("dark", "--bg-sunk")).toBe("#141618");
     expect(stylesSource).toMatch(
       /\.resource-browser-search-field\s*\{[^}]*border:\s*1px solid transparent;[^}]*background:\s*var\(--bg-sunk\);/s
     );
@@ -243,8 +236,8 @@ describe("de-boxed chrome — depth by value, edges only where real", () => {
     // Clicking a text input is self-announcing (the caret); the well must not
     // light up, rise, or grow a ring. The type steps one magnitude brighter
     // instead — m2 -> m1 via the named --text-secondary rung.
-    expect(lightRoot).toMatch(/--text-secondary:\s*#424547;/);
-    expect(darkBlock).toMatch(/--text-secondary:\s*#b3b4b5;/);
+    expect(tokenValue("light", "--text-secondary")).toBe("#424547");
+    expect(tokenValue("dark", "--text-secondary")).toBe("#b3b4b5");
     const pointerFocus = stylesSource.match(
       /\.resource-browser-search-field:focus-within\s*\{[^}]*\}/s
     )?.[0];

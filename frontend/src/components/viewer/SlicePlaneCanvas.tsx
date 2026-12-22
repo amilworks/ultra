@@ -10,6 +10,7 @@ import {
   sliceBitmapToTexture,
   type ScalarSliceSource,
 } from "./sliceImageCache";
+import { observeViewerTheme, resolveViewerSurround } from "./viewerSurround";
 
 export type PlanePoint = {
   row: number;
@@ -330,7 +331,7 @@ export function SlicePlaneCanvas({
     }
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setClearColor(0x05070a, 1);
+    renderer.setClearColor(resolveViewerSurround(container, 0x05070a), 1);
     renderer.domElement.className = "viewer-webgl-canvas";
     container.appendChild(renderer.domElement);
 
@@ -490,10 +491,17 @@ export function SlicePlaneCanvas({
     controls.addEventListener("change", render);
     renderer.domElement.addEventListener("click", handleClick);
 
+    // The space around the plane follows the theme.
+    const stopThemeWatch = observeViewerTheme(() => {
+      renderer.setClearColor(resolveViewerSurround(container, 0x05070a), 1);
+      render();
+    });
+
     resize();
 
     return () => {
       disposed = true;
+      stopThemeWatch();
       controls.removeEventListener("change", render);
       renderer.domElement.removeEventListener("click", handleClick);
       observer.disconnect();

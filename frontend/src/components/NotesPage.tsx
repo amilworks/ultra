@@ -138,6 +138,8 @@ type DeviceRecoveryState = "available" | Exclude<NoteDraftRecoveryWriteResult, "
 /** What went wrong, what to do about it, and the server's own words, folded. */
 type NoteProblem = { title: string; help?: string; details?: string | null };
 
+const NOTE_GONE: NoteProblem = { title: "This note isn’t in your account any more." };
+
 /* Media references are stored as portable ultra:// URIs (shared helpers in
    lib/ultraResource): notes stay exportable, environments stay swappable,
    and both editing surfaces resolve the same scheme at render time. */
@@ -286,7 +288,7 @@ export function NotesPage({
   const [saveState, setSaveState] = useState<SaveState>("idle");
   // Kept from the first failed save until one succeeds, so it stands still while the writer types on.
   const [saveProblem, setSaveProblem] = useState<
-    { kind: "offline" } | { kind: "failed"; details: string } | null
+    { kind: "offline"; leaving?: boolean } | { kind: "failed"; details: string } | null
   >(null);
   const [conflictError, setConflictError] = useState<string | null>(null);
   const [recoveredChanges, setRecoveredChanges] = useState(false);
@@ -342,6 +344,10 @@ export function NotesPage({
   const saveQueuedRef = useRef(false);
   const recoveryTimerRef = useRef<number | null>(null);
   const pendingRecoveryRef = useRef<NoteDraft | null>(null);
+  // Every tab keeps its copy of a note in the same place. These say which one there is ours, by the time it
+  // was stored, and what another tab had there before.
+  const ownRecoveryRef = useRef(new Map<string, number>());
+  const othersRecoveryRef = useRef(new Map<string, NoteDraftRecoveryRecord>());
   // State drives the banner; this synchronous guard drives the write channel.
   // It prevents blur/unmount flushes from retrying a known-stale revision
   // before the writer has explicitly chosen which version to keep.
@@ -425,6 +431,7 @@ export function NotesPage({
       }
       const result = readNoteDraftRecovery(storage, recoveryScope, noteId);
       if (result.status === "unavailable") setDeviceRecoveryState("unavailable");
+      if (result.record) ownRecoveryRef.current.set(noteId, result.record.stored_at);
       return result.record;
     },
     [recoveryScope]
@@ -438,15 +445,23 @@ export function NotesPage({
     }
     const result = readLatestNoteDraftRecovery(storage, recoveryScope);
     if (result.status === "unavailable") setDeviceRecoveryState("unavailable");
+    if (result.record) ownRecoveryRef.current.set(result.record.note_id, result.record.stored_at);
     return result.record;
   }, [recoveryScope]);
 
+  /* Clears what was kept from here. Words another tab has not saved yet stay, or go back where they were,
+     unless the note itself is deleted. */
   const clearRecovery = useCallback(
-    (noteId: string): void => {
+    (noteId: string, deleted = false): void => {
       cancelPendingRecovery(noteId);
       const storage = resolveBrowserLocalStorage();
       if (!storage) return;
-      clearNoteDraftRecovery(storage, recoveryScope, noteId);
+      const { record } = readNoteDraftRecovery(storage, recoveryScope, noteId);
+      const other = othersRecoveryRef.current.get(noteId);
+      othersRecoveryRef.current.delete(noteId);
+      if (!deleted && record?.stored_at !== ownRecoveryRef.current.get(noteId)) return;
+      if (other && !deleted) writeNoteDraftRecovery(storage, recoveryScope, other, other.stored_at);
+      else clearNoteDraftRecovery(storage, recoveryScope, noteId);
     },
     [cancelPendingRecovery, recoveryScope]
   );
@@ -470,6 +485,8 @@ export function NotesPage({
         setDeviceRecoveryState("unavailable");
         return;
       }
+      const { record: found } = readNoteDraftRecovery(storage, recoveryScope, draft.noteId);
+      const storedAt = Date.now();
       const result = writeNoteDraftRecovery(storage, recoveryScope, {
         note_id: draft.noteId,
         title: draft.title,
@@ -488,9 +505,14 @@ export function NotesPage({
               },
             }
           : {}),
-      });
-      if (result === "stored") setDeviceRecoveryState("available");
-      else if (result !== "scope_disabled") setDeviceRecoveryState(result);
+      }, storedAt);
+      if (result === "stored") {
+        if (found && found.stored_at !== ownRecoveryRef.current.get(draft.noteId)) {
+          othersRecoveryRef.current.set(draft.noteId, found);
+        }
+        ownRecoveryRef.current.set(draft.noteId, storedAt);
+        setDeviceRecoveryState("available");
+      } else if (result !== "scope_disabled") setDeviceRecoveryState(result);
     },
     [cancelPendingRecovery, clearRecovery, recoveryScope]
   );
@@ -512,17 +534,19 @@ export function NotesPage({
     [persistRecovery]
   );
 
+  /* Whatever is not saved yet, written before or not: another tab may have taken its place since. */
   const flushRecoveryNow = useCallback((): void => {
-    settledDraft();
-    const pending = pendingRecoveryRef.current;
-    if (!pending) return;
-    pendingRecoveryRef.current = null;
-    if (recoveryTimerRef.current !== null) {
-      window.clearTimeout(recoveryTimerRef.current);
-      recoveryTimerRef.current = null;
-    }
-    persistRecovery(pending);
+    const draft = settledDraft();
+    if (draft && !draftMatchesSaved(draft, savedRef.current)) persistRecovery(draft);
   }, [persistRecovery, settledDraft]);
+
+  /** A note that is gone leaves the list, and the count if it was in it. */
+  const dropFromList = useCallback((noteId: string): void => {
+    if (!itemsRef.current.some((item) => item.note_id === noteId)) return;
+    setItems((current) => current.filter((item) => item.note_id !== noteId));
+    setTotalCount((current) => Math.max(0, current - 1));
+    setListNextOffset((current) => Math.max(0, current - 1));
+  }, []);
 
   const refreshList = useCallback(
     async (query: string, offset = 0, quiet = false) => {
@@ -931,16 +955,7 @@ export function NotesPage({
                     }
                   : current
               );
-              const removedLoadedNote = itemsRef.current.some(
-                (item) => item.note_id === snapshot.noteId
-              );
-              setItems((current) =>
-                current.filter((item) => item.note_id !== snapshot.noteId)
-              );
-              if (removedLoadedNote) {
-                setTotalCount((current) => Math.max(0, current - 1));
-                setListNextOffset((current) => Math.max(0, current - 1));
-              }
+              dropFromList(snapshot.noteId);
               setRecoveredChanges(true);
               setRecoveredMissingOriginal(true);
               saveQueuedRef.current = true;
@@ -1029,7 +1044,15 @@ export function NotesPage({
         saveInFlightRef.current = null;
       }
     }
-  }, [apiClient, clearRecovery, onActiveNoteChange, persistRecovery, refreshList, settledDraft]);
+  }, [
+    apiClient,
+    clearRecovery,
+    dropFromList,
+    onActiveNoteChange,
+    persistRecovery,
+    refreshList,
+    settledDraft,
+  ]);
 
   useEffect(() => {
     if (!onLogoutFlushReady) return;
@@ -1083,6 +1106,17 @@ export function NotesPage({
     return () => window.removeEventListener("online", handleOnline);
   }, [flushSave, heldOffline]);
 
+  /* A note is not left before it is saved. A failed save is on the page by then. Offline is calmer than
+     that, so there the page also says why nothing opened. */
+  const stayWithNote = useCallback((): void => {
+    setSaveProblem((problem) =>
+      problem?.kind === "offline" ? { kind: "offline", leaving: true } : problem
+    );
+    // Back and Forward change the address first.
+    const noteId = draftRef.current?.noteId ?? null;
+    onActiveNoteChange?.(noteId === LOCAL_DRAFT_ID ? null : noteId);
+  }, [onActiveNoteChange]);
+
   const openNote = useCallback(
     async (noteId: string) => {
       if (settledDraft()?.noteId === noteId) {
@@ -1093,6 +1127,7 @@ export function NotesPage({
         const localBlank =
           draftRef.current.noteId === LOCAL_DRAFT_ID && !meaningfulDraft(draftRef.current);
         if (!localBlank && !(await flushSave())) {
+          stayWithNote();
           return;
         }
       }
@@ -1219,9 +1254,7 @@ export function NotesPage({
             pinned: recoveredDraft.pinned,
             editor_mode: recoveredDraft.editorMode,
           });
-          setItems((current) => current.filter((item) => item.note_id !== noteId));
-          setTotalCount((current) => Math.max(0, current - 1));
-          setListNextOffset((current) => Math.max(0, current - 1));
+          dropFromList(noteId);
           startEditorSession();
           setRecoveredChanges(true);
           setRecoveredMissingOriginal(true);
@@ -1230,7 +1263,12 @@ export function NotesPage({
           scheduleSave();
           return;
         }
-        setEditorError({ title: "Ultra couldn’t open this note", details: errorDetails(error) });
+        if (error instanceof ApiError && error.status === 404) {
+          dropFromList(noteId);
+          setEditorError(NOTE_GONE);
+        } else {
+          setEditorError({ title: "Ultra couldn’t open this note", details: errorDetails(error) });
+        }
         setActiveNote(null);
       } finally {
         if (generation === noteGenerationRef.current) {
@@ -1241,6 +1279,7 @@ export function NotesPage({
     [
       apiClient,
       clearRecovery,
+      dropFromList,
       flushSave,
       onActiveNoteChange,
       persistRecovery,
@@ -1248,6 +1287,7 @@ export function NotesPage({
       scheduleSave,
       settledDraft,
       startEditorSession,
+      stayWithNote,
     ]
   );
 
@@ -1259,6 +1299,7 @@ export function NotesPage({
     const disposableBlank =
       current?.noteId === LOCAL_DRAFT_ID && !meaningfulDraft(current);
     if (current && !disposableBlank && !(await flushSave())) {
+      stayWithNote();
       return false;
     }
     ++noteGenerationRef.current;
@@ -1323,7 +1364,15 @@ export function NotesPage({
       scheduleSave();
     }
     return true;
-  }, [flushSave, onActiveNoteChange, persistRecovery, scheduleSave, settledDraft, startEditorSession]);
+  }, [
+    flushSave,
+    onActiveNoteChange,
+    persistRecovery,
+    scheduleSave,
+    settledDraft,
+    startEditorSession,
+    stayWithNote,
+  ]);
 
   const consumedInitialDraftKeyRef = useRef<string | null>(null);
   const installingInitialDraftKeyRef = useRef<string | null>(null);
@@ -1572,7 +1621,7 @@ export function NotesPage({
     }
     deleteReconciliationNoteIdRef.current = null;
     try {
-      clearRecovery(noteId);
+      clearRecovery(noteId, true);
       createReconciliationRequiredRef.current = false;
       createRetryBlockedUntilEditRef.current = false;
       draftRef.current = null;
@@ -1707,7 +1756,9 @@ export function NotesPage({
   }, [apiClient]);
 
   const sendActiveNoteToChat = useCallback(async () => {
-    if (!onUseInChat || !(await flushSave())) {
+    if (!onUseInChat) return;
+    if (!(await flushSave())) {
+      stayWithNote();
       return;
     }
     const draft = draftRef.current;
@@ -1719,7 +1770,7 @@ export function NotesPage({
       title: draft.title.trim() || titleFromBody(draft.body) || "Untitled",
       revision: draft.revision,
     });
-  }, [flushSave, onUseInChat]);
+  }, [flushSave, onUseInChat, stayWithNote]);
 
   // A committed proposal or Undo may update the Note while this page remains
   // mounted. Refresh only a clean editor; a local draft must never disappear
@@ -2201,6 +2252,7 @@ export function NotesPage({
       setSaveProblem(null);
       setRecoveredChanges(false);
     } else if (draft && !(await flushSave())) {
+      stayWithNote();
       return;
     }
     setSlashOpen(false);
@@ -2213,7 +2265,7 @@ export function NotesPage({
     setResourcePicker(null);
     setMobileListOpen(true);
     onActiveNoteChange?.(null);
-  }, [clearRecovery, flushSave, onActiveNoteChange, settledDraft]);
+  }, [clearRecovery, flushSave, onActiveNoteChange, settledDraft, stayWithNote]);
 
   // App-level Back/Forward owns the URL, while this component owns the mobile
   // split-pane state. A monotonic request bridges “?view=notes” back to the
@@ -2334,17 +2386,18 @@ export function NotesPage({
   const focused = focusMode && !compact && Boolean(activeNote);
   const keptOnDevice = deviceRecoveryState === "available" && Boolean(recoveryScope);
 
+  // A save that failed is said here until one succeeds, whatever else the page has to say.
   const syncStatus: { tone: "quiet" | "live" | "warn"; words: string } | null =
-    uploadingCount > 0
-      ? {
-          tone: "live",
-          words: `Uploading ${uploadingCount} file${uploadingCount === 1 ? "" : "s"} to Resources…`,
-        }
-      : !activeNote || saveState === "conflict"
-        ? null
-        : heldOffline
-          ? { tone: "warn", words: keptOnDevice ? "Offline, kept on this device" : "Offline, not saved yet" }
-          : saveState === "error" || (isLocalDraft && !draftHasContent)
+    activeNote && heldOffline
+      ? { tone: "warn", words: keptOnDevice ? "Offline, kept on this device" : "Offline, not saved yet" }
+      : activeNote && saveProblem
+        ? { tone: "warn", words: keptOnDevice ? "Not saved yet, kept on this device" : "Not saved yet" }
+        : uploadingCount > 0
+          ? {
+              tone: "live",
+              words: `Uploading ${uploadingCount} file${uploadingCount === 1 ? "" : "s"} to Resources…`,
+            }
+          : !activeNote || saveState === "conflict" || (isLocalDraft && !draftHasContent)
             ? null
             : saveState === "saved" || saveState === "idle"
               ? { tone: "quiet", words: "Saved" }
@@ -2388,6 +2441,10 @@ export function NotesPage({
         ? "Your edits are safe in this editor. Use the latest saved note, or save your version over it."
         : "Your edits are safe in this editor. Load the latest saved note, then choose which one to keep."}
     </Problem>
+  ) : saveProblem?.kind === "offline" && saveProblem.leaving ? (
+    <Notice title="This note stays open until it is saved.">
+      You are offline. Ultra saves it when you are back online, and then you can leave it.
+    </Notice>
   ) : editorError ? (
     <Problem
       title={editorError.title}
@@ -2710,17 +2767,21 @@ export function NotesPage({
             </div>
           ) : openFailed && activeNoteId ? (
             <div className="notes-column pt-3 md:pt-6">
-              <Problem
-                title={editorError?.title}
-                details={editorError?.details}
-                actions={
-                  <Button type="button" variant="outline" onClick={() => void openNote(activeNoteId)}>
-                    Try again
-                  </Button>
-                }
-              >
-                The note itself is not affected. Check your connection, then try again.
-              </Problem>
+              {editorError === NOTE_GONE ? (
+                <Problem title={NOTE_GONE.title} />
+              ) : (
+                <Problem
+                  title={editorError?.title}
+                  details={editorError?.details}
+                  actions={
+                    <Button type="button" variant="outline" onClick={() => void openNote(activeNoteId)}>
+                      Try again
+                    </Button>
+                  }
+                >
+                  The note itself is not affected. Check your connection, then try again.
+                </Problem>
+              )}
             </div>
           ) : compact ? null : hasNotes === false ? (
             <NoNotesYet

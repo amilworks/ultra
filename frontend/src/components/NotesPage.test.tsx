@@ -5,7 +5,7 @@ import type { NotesEditorAnchor } from "./notes/MarkdownNoteEditor";
 import { NotesPage } from "./NotesPage";
 import { PhoneBarActionProvider, PhoneBarLeadingProvider } from "@/components/layout/ScreenHeader";
 import { ApiError, type ApiClient, type NoteRecord, type NoteWritePayload } from "@/lib/api";
-import { writeNoteDraftRecovery } from "@/lib/noteDraftRecovery";
+import { readNoteDraftRecovery, writeNoteDraftRecovery } from "@/lib/noteDraftRecovery";
 
 const editorSelection = vi.hoisted(() => ({
   change: null as ((anchor: NotesEditorAnchor | null) => void) | null,
@@ -983,6 +983,75 @@ describe("NotesPage writing flow", () => {
     expect(window.localStorage.length).toBe(0);
   });
 
+  it("clears only the copy it kept itself, and puts another tab's back", async () => {
+    const { api, mocks } = apiFor([note("first")]);
+    render(<NotesPage apiClient={api} recoveryScope="researcher" />);
+    await advance();
+    await advance();
+    const kept = () => readNoteDraftRecovery(window.localStorage, "researcher", "first").record;
+    const fromAnotherTab = (body: string) =>
+      writeNoteDraftRecovery(window.localStorage, "researcher", {
+        note_id: "first",
+        title: "Note first",
+        body_markdown: body,
+        pinned: false,
+        editor_mode: "markdown",
+        expected_revision: 1,
+      });
+    const body = screen.getByLabelText("Note body");
+
+    // Written over ours, before our save is answered.
+    fireEvent.change(body, { target: { value: "One" } });
+    await advance(450);
+    expect(kept()?.body_markdown).toBe("One");
+    fromAnotherTab("Theirs");
+    await advance(250);
+    expect(screen.getByText("Saved")).toBeInTheDocument();
+    expect(kept()?.body_markdown).toBe("Theirs");
+
+    // Written over by ours.
+    fireEvent.change(body, { target: { value: "One two" } });
+    await advance(450);
+    expect(kept()?.body_markdown).toBe("One two");
+    await advance(250);
+    expect(mocks.updateNote).toHaveBeenCalledTimes(2);
+    expect(kept()?.body_markdown).toBe("Theirs");
+  });
+
+  it("keeps what it could not save when the page closes, also after another tab took its place", async () => {
+    const { api, mocks } = apiFor([note("first")]);
+    mocks.updateNote.mockRejectedValue(new TypeError("network"));
+    render(<NotesPage apiClient={api} recoveryScope="researcher" />);
+    await advance();
+    await advance();
+    fireEvent.change(screen.getByLabelText("Note body"), { target: { value: "Mine" } });
+    await advance(700);
+    window.localStorage.clear();
+    fireEvent(window, new Event("pagehide"));
+    expect(
+      readNoteDraftRecovery(window.localStorage, "researcher", "first").record?.body_markdown
+    ).toBe("Mine");
+  });
+
+  it("does not bring back a new note that was picked up again and saved", async () => {
+    const { api, mocks } = apiFor([]);
+    writeNoteDraftRecovery(window.localStorage, "researcher", {
+      note_id: "__ultra_local_note_draft__",
+      title: "",
+      body_markdown: "Written before",
+      pinned: false,
+      editor_mode: "markdown",
+      expected_revision: 0,
+    });
+    render(<NotesPage apiClient={api} recoveryScope="researcher" />);
+    await advance();
+    await advance();
+    expect(screen.getByLabelText("Note body")).toHaveValue("Written before");
+    await advance(700);
+    expect(mocks.createNote).toHaveBeenCalledOnce();
+    expect(window.localStorage.length).toBe(0);
+  });
+
   it("keeps recovered writing open for review when the server revision advanced", async () => {
     const first = note("first", { title: "Protocol", body_markdown: "Server changed", revision: 5 });
     const { api, mocks } = apiFor([first]);
@@ -1665,6 +1734,26 @@ describe("NotesPage writing flow", () => {
       expect(screen.getByTestId("notes-page")).toHaveAttribute("data-mobile-list", "true");
       expect(outcome === "moved" ? outside : screen.getByRole("button", { name: /^Note first,/ })).toHaveFocus();
     }
+  });
+
+  it("says that a note is gone, takes it off the list, and does not offer to try again", async () => {
+    const { api, mocks } = apiFor([note("first"), note("gone")]);
+    mocks.getNote.mockImplementation(async (noteId: string) => {
+      if (noteId === "gone") throw new ApiError("not found", 404, { error: "not found" });
+      return note(noteId);
+    });
+    render(<NotesPage apiClient={api} />);
+    await advance();
+    await advance();
+    fireEvent.click(screen.getByRole("button", { name: /^Note gone/ }));
+    await advance();
+    expect(screen.getByRole("alert")).toHaveTextContent(/^This note isn’t in your account any more\.$/);
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Note gone/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Note first/ }));
+    await advance();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Note body")).toHaveValue("Body first");
   });
 
   it("returns Back focus to the row of a note that could not be opened", async () => {
@@ -2465,6 +2554,67 @@ describe("NotesPage form", () => {
     await advance(400);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.getByText("Saved")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["researcher", "Not saved yet, kept on this device"],
+    [undefined, "Not saved yet"],
+  ])("says in the bar that a save failed, whatever else is on the page (copy for: %s)", async (scope, words) => {
+    const { api, mocks } = apiFor([note("first")]);
+    mocks.uploadFiles.mockRejectedValue(new Error("503"));
+    mocks.updateNote.mockRejectedValue(new Error("503"));
+    const view = render(<NotesPage apiClient={api} recoveryScope={scope} />);
+    await advance();
+    await advance();
+    const body = screen.getByLabelText("Note body");
+    fireEvent.paste(body, { clipboardData: { files: [new File(["x"], "plot.csv")] } });
+    await advance();
+    expect(screen.getByRole("alert")).toHaveTextContent("Ultra couldn’t upload this file");
+    expect(screen.queryByText(words)).not.toBeInTheDocument();
+    fireEvent.change(body, { target: { value: "Words" } });
+    await advance(700);
+    expect(screen.getByRole("alert")).toHaveTextContent("Ultra couldn’t upload this file");
+    expect(screen.getByText(words)).toBeInTheDocument();
+    fireEvent.change(body, { target: { value: "Words and more" } });
+    await advance(100);
+    expect(screen.getByText(words)).toBeInTheDocument();
+
+    // Another upload on its way does not take the place of it.
+    mocks.uploadFiles.mockReturnValue(new Promise(() => undefined));
+    fireEvent.paste(body, { clipboardData: { files: [new File(["x"], "plot.csv")] } });
+    await advance();
+    expect(screen.getByText(words)).toBeInTheDocument();
+    view.unmount();
+  });
+
+  it("says offline why the note does not close, and keeps its address", async () => {
+    const { api, mocks } = apiFor([note("first"), note("second")]);
+    const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    mocks.updateNote.mockRejectedValueOnce(new TypeError("network")).mockRejectedValueOnce(new TypeError("network"));
+    const onActiveNoteChange = vi.fn();
+    render(
+      <NotesPage apiClient={api} recoveryScope="researcher" onActiveNoteChange={onActiveNoteChange} />
+    );
+    await advance();
+    await advance();
+    fireEvent.change(screen.getByLabelText("Note body"), { target: { value: "Field entry" } });
+    await advance(700);
+    const reason = "This note stays open until it is saved.";
+    expect(screen.queryByText(reason)).not.toBeInTheDocument();
+    onActiveNoteChange.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: /^Note second/ }));
+    await advance();
+    expect(screen.getByLabelText("Note body")).toHaveValue("Field entry");
+    expect(screen.getByText(reason)).toBeInTheDocument();
+    expect(onActiveNoteChange.mock.calls).toEqual([["first"]]);
+
+    online.mockReturnValue(true);
+    fireEvent(window, new Event("online"));
+    await advance();
+    expect(screen.queryByText(reason)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Note second/ }));
+    await advance();
+    expect(screen.getByLabelText("Note body")).toHaveValue("Body second");
   });
 
   it("keeps the name one line of text, however it is put in", async () => {

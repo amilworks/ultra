@@ -124,6 +124,31 @@ describe("MiddleTruncate", () => {
     expect(Array.from(head)).toHaveLength(8);
     expect(Array.from(tail)).toHaveLength(12);
   });
+
+  it("does not split what is read as one letter: an accent, a flag, a family", () => {
+    for (const letter of ["e\u0301", "🇫🇷", "👩‍👩‍👧", "ที่"]) {
+      const [head, tail] = splitName(`${letter.repeat(20)}.png`, 12);
+      expect(head).toBe(letter.repeat(12));
+      expect(tail).toBe(`${letter.repeat(8)}.png`);
+    }
+  });
+
+  it("is one line of text until it has to be cut", () => {
+    render(<MiddleTruncate>review-import-demo-tile_0007.jpg</MiddleTruncate>);
+    const name = document.querySelector('[data-slot="middle-truncate"]');
+    expect(name).toHaveClass("block");
+    expect(name).not.toHaveClass("flex");
+  });
+
+  it("keeps the end of an Arabic name in order when the cut is within words that read to the right", () => {
+    const endOf = (name: string): Element | null => {
+      const { container } = render(<MiddleTruncate>{name}</MiddleTruncate>);
+      return container.querySelector('[data-slot="middle-truncate"] > :last-child');
+    };
+    expect(endOf("صورة مجهرية scan_0099.ome.tiff")).toHaveClass("[direction:ltr]");
+    expect(endOf("صورة مجهرية للخلايا 0099.tiff")).not.toHaveClass("[direction:ltr]");
+    expect(endOf("review-import-demo-tile_0007.jpg")).not.toHaveClass("[direction:ltr]");
+  });
 });
 
 describe("SearchField", () => {

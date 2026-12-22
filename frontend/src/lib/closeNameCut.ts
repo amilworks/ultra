@@ -1,15 +1,25 @@
-/* A browser cuts text on whole letters, so a name cut in the middle has up to a letter of nothing between
-   its “…” and its end. This moves that space to the right of the name, where it cannot be seen. CSS cannot: the space
-   is inside the box that is cut. One observer serves every name on the page, and each frame reads all of
-   them before it writes to any. */
+/* A name is one line of text until it is longer than its room. Then its two parts become two boxes, and the
+   first is cut. In two boxes letters no longer join, and a name in two directions reads in another order, so
+   a name that fits never is.
 
-type Cut = { head: HTMLElement; end: HTMLElement };
+   A browser cuts text on whole letters, so a name cut in the middle has up to a letter of nothing between
+   its “…” and its end. This takes that space from the first box, and it is left over beside the name, where
+   it cannot be seen. CSS cannot: the space is inside the box that is cut. One observer serves every name on
+   the page, and each step reads all of them before it writes to any. */
+
+type Name = { name: HTMLElement; head: HTMLElement; end: HTMLElement };
+/** `natural` is how wide the name is where nothing cuts it. */
+type Cut = Name & { natural: number };
 
 /** Layout rounds up where a canvas does not. A hair too little room would cost the name one more letter. */
 const HAIR = 0.1;
 
 /** Layout counts in parts of a pixel this size, on a page zoomed out to half. Less than one is not a cut. */
 const LAYOUT_STEP = 1 / 32;
+
+/** A name that is this much longer than its room stays in two boxes without a look at it as one line, which
+ *  would be one more layout for each step of a window that is being resized. */
+const SURELY_CUT = 24;
 
 const watched = new Set<Element>();
 const ellipsisWidths = new Map<string, number>();
@@ -80,52 +90,83 @@ const reachThatFits = (head: HTMLElement, room: number, startsRight: boolean): n
         high = middle;
       }
     }
+    // “fi” is drawn as one letter, and a cut that falls inside it takes all of it.
+    while (low > 1 && /^f[fil]/.test((text.nodeValue ?? "").slice(low - 1, low + 1))) {
+      low -= 1;
+    }
     fits = Math.max(fits, reach(0, low));
   }
   return fits;
 };
 
+/** How wide the words in `box` are, whatever its own width. Not `scrollWidth`: in whole pixels, a name that
+ *  misses by less than one looks as if it fits. */
+const widthOfWords = (box: HTMLElement): number => {
+  const words = document.createRange();
+  words.selectNodeContents(box);
+  return words.getBoundingClientRect().width;
+};
+
+const widthOf = (box: HTMLElement): number => box.getBoundingClientRect().width;
+
 const close = (names: Iterable<Element>): void => {
   const cuts: Cut[] = [];
+  const others: Name[] = [];
   for (const name of names) {
     const { firstElementChild: head, lastElementChild: end } = name;
-    if (head instanceof HTMLElement && end instanceof HTMLElement && head !== end) {
-      head.style.maxWidth = "";
-      head.style.flexShrink = "";
-      head.style.marginRight = "";
-      end.style.marginRight = "";
-      cuts.push({ head, end });
+    if (
+      name instanceof HTMLElement &&
+      head instanceof HTMLElement &&
+      end instanceof HTMLElement &&
+      head !== end
+    ) {
+      const natural = name.style.display === "flex" ? widthOfWords(head) + widthOf(end) : 0;
+      if (natural - widthOf(name) > SURELY_CUT) {
+        cuts.push({ name, head, end, natural });
+      } else {
+        others.push({ name, head, end });
+      }
     }
   }
-  const all = document.createRange();
-  const spaces = cuts.map(({ head, end }) => {
-    // Not `scrollWidth`: in whole pixels, a name that misses by less than one looks as if it fits.
-    all.selectNodeContents(head);
-    const { width } = head.getBoundingClientRect();
-    if (all.getBoundingClientRect().width - width < LAYOUT_STEP) {
+  others.forEach(({ name, head }) => {
+    name.style.display = "";
+    name.style.width = "";
+    head.style.maxWidth = "";
+    head.style.flexShrink = "";
+  });
+  others.forEach((other) => {
+    const natural = widthOfWords(other.name);
+    if (natural - widthOf(other.name) >= LAYOUT_STEP) {
+      cuts.push({ ...other, natural });
+    }
+  });
+  cuts.forEach(({ name, natural }) => {
+    name.style.display = "flex";
+    // It still asks for the room it has as one line, so it grows, and is measured again, when there is more.
+    name.style.width = `${natural}px`;
+  });
+  const reaches = cuts.map(({ name, head, end }) => {
+    const room = widthOf(name) - widthOf(end);
+    const dots = ellipsisWidth(head);
+    if (dots === 0 || widthOfWords(head) - room < LAYOUT_STEP) {
       return null;
     }
-    const dots = ellipsisWidth(head);
     const startsRight = getComputedStyle(head).direction === "rtl";
-    const used = reachThatFits(head, width - dots, startsRight) + dots;
-    return dots > 0 && used < width
-      ? { used, space: width - used, rightmost: startsRight ? head : end }
-      : null;
+    return reachThatFits(head, room - dots, startsRight) + dots;
   });
-  spaces.forEach((found, index) => {
-    if (found) {
-      // The margin takes up what the head gives back, so the name is as wide as before and nothing around
-      // it moves. Beside other things in a row the name can still lose a hair of its width to them, and
-      // the head must not: a hair is one more letter.
-      cuts[index].head.style.maxWidth = `${found.used}px`;
-      cuts[index].head.style.flexShrink = "0";
-      found.rightmost.style.marginRight = `${found.space}px`;
+  reaches.forEach((reach, index) => {
+    if (reach !== null) {
+      const { style } = cuts[index].head;
+      style.maxWidth = `${reach}px`;
+      // Beside other things in a row the name can lose a hair of its width to them, and the head must not: a
+      // hair is one more letter.
+      style.flexShrink = "0";
     }
   });
 };
 
 /** Keeps the cut of one name closed while its width, its words or its font change. */
-export const watchNameCut = (name: Element): (() => void) => {
+export const watchNameCut = (name: HTMLElement): (() => void) => {
   if (typeof ResizeObserver === "undefined") {
     return () => {};
   }
@@ -141,5 +182,8 @@ export const watchNameCut = (name: Element): (() => void) => {
   return () => {
     watched.delete(name);
     observer?.unobserve(name);
+    // The same box can hold a short name next, which has no use for the room of this one.
+    name.style.display = "";
+    name.style.width = "";
   };
 };

@@ -64,18 +64,29 @@ const around = (rects: DOMRect[]): DOMRect => {
   return rect(left, Math.max(...rects.map((each) => each.right)) - left);
 };
 
-/** A name drawn in two parts, with `room` left for the first. */
+const END = "tile_07.jpg";
+
+/** A name in two parts, with `room` left for the first. */
 const nameWith = (
   head: string,
   room: number,
   dir: "ltr" | "rtl" = "ltr"
-): { name: HTMLElement; head: HTMLElement; end: HTMLElement } => {
+): { name: HTMLElement; head: HTMLElement; roomIs: (next: number) => void } => {
   const name = document.createElement("span");
-  name.innerHTML = `<span dir="${dir}" style="direction: ${dir}">${head}</span><span>tile_07.jpg</span>`;
+  name.innerHTML = `<span dir="${dir}" style="direction: ${dir}">${head}</span><span>${END}</span>`;
   const [first, end] = Array.from(name.children) as HTMLElement[];
-  first.getBoundingClientRect = () =>
-    rect(100, Math.min(room, (first.textContent ?? "").length * LETTER));
-  return { name, head: first, end };
+  let left = room;
+  const headWidth = (): number => Math.min(left, (first.textContent ?? "").length * LETTER);
+  first.getBoundingClientRect = () => rect(100, headWidth());
+  end.getBoundingClientRect = () => rect(100 + headWidth(), END.length * LETTER);
+  name.getBoundingClientRect = () => rect(100, headWidth() + END.length * LETTER);
+  return {
+    name,
+    head: first,
+    roomIs: (next) => {
+      left = next;
+    },
+  };
 };
 
 beforeEach(() => {
@@ -116,34 +127,56 @@ afterEach(() => {
 });
 
 describe("watchNameCut", () => {
-  it("moves the space after the cut behind the end, and keeps the name as wide as it was", async () => {
+  it("takes the space after the cut from the first part", async () => {
     const { watchNameCut } = await import("./closeNameCut");
     // 57 holds five letters and the dots, and nearly one of space.
-    const { name, head, end } = nameWith("review-import-", 57);
+    const { name, head } = nameWith("review-import-", 57);
     watchNameCut(name);
     resized([{ target: name }]);
+    expect(name.style.display).toBe("flex");
     expect(parseFloat(head.style.maxWidth)).toBeCloseTo(5 * LETTER + DOTS + HAIR);
-    expect(parseFloat(end.style.marginRight)).toBeCloseTo(1 - HAIR);
+  });
+
+  it("asks for the room of the whole name while it is cut, or it could not grow again", async () => {
+    const { watchNameCut } = await import("./closeNameCut");
+    const { name, head, roomIs } = nameWith("review-import-", 57);
+    watchNameCut(name);
+    resized([{ target: name }]);
+    const natural = (14 + END.length) * LETTER;
+    expect(parseFloat(name.style.width)).toBe(natural);
+    roomIs(97);
+    resized([{ target: name }]);
+    expect(parseFloat(name.style.width)).toBe(natural);
+    expect(parseFloat(head.style.maxWidth)).toBeCloseTo(9 * LETTER + DOTS + HAIR);
+    roomIs(14 * LETTER);
+    resized([{ target: name }]);
+    expect(name.style.display).toBe("");
+    expect(name.style.width).toBe("");
+    expect(head.style.maxWidth).toBe("");
+  });
+
+  it("does not cut inside “fi”, which is drawn as one letter and goes as one", async () => {
+    const { watchNameCut } = await import("./closeNameCut");
+    const { name, head } = nameWith("scanfinalsetb", 57);
+    watchNameCut(name);
+    resized([{ target: name }]);
+    expect(parseFloat(head.style.maxWidth)).toBeCloseTo(4 * LETTER + DOTS + HAIR);
   });
 
   it("measures across a marked search match", async () => {
     const { watchNameCut } = await import("./closeNameCut");
-    const { name, head, end } = nameWith("rev<mark>iew-im</mark>port-", 68);
+    const { name, head } = nameWith("rev<mark>iew-im</mark>port-", 68);
     watchNameCut(name);
     resized([{ target: name }]);
     expect(parseFloat(head.style.maxWidth)).toBeCloseTo(6 * LETTER + DOTS + HAIR);
-    expect(parseFloat(end.style.marginRight)).toBeCloseTo(2 - HAIR);
   });
 
   it("measures a name that starts at the right from the right", async () => {
     const { watchNameCut } = await import("./closeNameCut");
-    const { name, head, end } = nameWith("REVIEWIMPORT", 57, "rtl");
+    const { name, head } = nameWith("REVIEWIMPORT", 57, "rtl");
     watchNameCut(name);
     resized([{ target: name }]);
     expect(parseFloat(head.style.maxWidth)).toBeCloseTo(5 * LETTER + DOTS + HAIR);
-    // The end of such a name is at its left, and that is where names of every kind line up.
-    expect(parseFloat(head.style.marginRight)).toBeCloseTo(1 - HAIR);
-    expect(end.style.marginRight).toBe("");
   });
 
   it("measures the letters where they stand when a name reads both ways", async () => {
@@ -163,6 +196,8 @@ describe("watchNameCut", () => {
     watchNameCut(fitting.name);
     resized([{ target: missing.name }, { target: fitting.name }]);
     expect(parseFloat(missing.head.style.maxWidth)).toBeCloseTo(13 * LETTER + DOTS + HAIR);
+    // In two boxes its letters would no longer join, and in two directions it would read in another order.
+    expect(fitting.name.style.display).toBe("");
     expect(fitting.head.style.maxWidth).toBe("");
   });
 
@@ -174,45 +209,64 @@ describe("watchNameCut", () => {
     expect(head.style.flexShrink).toBe("0");
   });
 
-  it("reads every name before it writes to one, so many names are one layout", async () => {
+  it("reads every name before it writes to one, so many names are a few layouts", async () => {
     const { watchNameCut } = await import("./closeNameCut");
     const names = Array.from({ length: 5 }, () => nameWith("review-import-", 57));
     const order: string[] = [];
     names.forEach(({ name, head }) => {
-      const measure = head.getBoundingClientRect;
-      head.getBoundingClientRect = () => {
-        order.push("read");
-        return measure();
-      };
-      const style = head.style;
-      Object.defineProperty(head, "style", {
-        value: new Proxy(style, {
-          set: (target, property, value) => {
-            order.push(value === "" ? "clear" : "write");
-            return Reflect.set(target, property, value);
-          },
-        }),
+      [name, head].forEach((box) => {
+        const measure = box.getBoundingClientRect;
+        box.getBoundingClientRect = () => {
+          order.push("read");
+          return measure();
+        };
+        Object.defineProperty(box, "style", {
+          value: new Proxy(box.style, {
+            set: (target, property, value) => {
+              if (Reflect.get(target, property) !== value) {
+                order.push("write");
+              }
+              return Reflect.set(target, property, value);
+            },
+          }),
+        });
       });
       watchNameCut(name);
     });
-    resized(names.map(({ name }) => ({ target: name })));
-    const steps = order.filter((step, index) => step !== order[index - 1]);
-    expect(steps).toEqual(["clear", "read", "write"]);
+    const stepsOfOne = (): string[] => {
+      order.length = 0;
+      resized(names.map(({ name }) => ({ target: name })));
+      return order.filter((step, index) => step !== order[index - 1]);
+    };
+    expect(stepsOfOne()).toEqual(["read", "write", "read", "write"]);
+    // Once they are cut, a window that is being resized costs one layout a step.
+    names.forEach(({ roomIs }) => roomIs(67));
+    expect(stepsOfOne()).toEqual(["read", "write"]);
   });
 
   it("leaves a name that fits alone, and lets go of a cut once there is room", async () => {
     const { watchNameCut } = await import("./closeNameCut");
-    const { name, head, end } = nameWith("review", 200);
+    const { name, head } = nameWith("review", 200);
+    name.style.display = "flex";
+    name.style.width = "10px";
     head.style.maxWidth = "10px";
     head.style.flexShrink = "0";
-    head.style.marginRight = "2px";
-    end.style.marginRight = "4px";
     watchNameCut(name);
     resized([{ target: name }]);
+    expect(name.getAttribute("style")).toBe("");
     expect(head.style.maxWidth).toBe("");
     expect(head.style.flexShrink).toBe("");
-    expect(head.style.marginRight).toBe("");
-    expect(end.style.marginRight).toBe("");
+  });
+
+  it("gives back the room it asked for when the name is no longer watched", async () => {
+    const { watchNameCut } = await import("./closeNameCut");
+    const { name } = nameWith("review-import-", 57);
+    const stop = watchNameCut(name);
+    resized([{ target: name }]);
+    expect(name.style.width).not.toBe("");
+    stop();
+    expect(name.style.display).toBe("");
+    expect(name.style.width).toBe("");
   });
 
   it("watches every name with one observer, until each goes", async () => {

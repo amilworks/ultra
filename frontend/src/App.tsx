@@ -11520,10 +11520,10 @@ export function App() {
     }
   };
 
-  const restoreSelectedResources = async (targets: ResourceRecord[]): Promise<void> => {
+  const restoreSelectedResources = async (targets: ResourceRecord[]): Promise<boolean> => {
     const fileIds = uniqueFileIds(targets.map((resource) => resource.file_id));
     if (fileIds.length === 0) {
-      return;
+      return false;
     }
     setResourceRestoringById((previous) => {
       const next = { ...previous };
@@ -11552,8 +11552,10 @@ export function App() {
       setResourceRefreshToken((value) => value + 1);
       setResourceCollectionRefreshToken((value) => value + 1);
       setResourcesError(null);
+      return true;
     } catch (error) {
       showResourceActionError("Not restored", error);
+      return false;
     } finally {
       setResourceRestoringById((previous) => {
         const next = { ...previous };
@@ -15622,7 +15624,7 @@ export function App() {
             </div>
             <MobileShellTitle className="app-mobile-shell-title">
               {activePanel === "scientific-viewer" && lensFileName ? (
-                <MiddleTruncate className="justify-center">{lensFileName}</MiddleTruncate>
+                <MiddleTruncate className="justify-center text-center">{lensFileName}</MiddleTruncate>
               ) : (
                 mobileShellTitle ?? <BrandWordmark />
               )}
@@ -15825,9 +15827,7 @@ export function App() {
                 }}
                 onRemoveResourceFromCollection={removeResourceFromActiveCollection}
                 onDeleteSelectedResources={requestBulkResourceDelete}
-                onRestoreSelectedResources={(selectedResources: ResourceRecord[]) => {
-                  void restoreSelectedResources(selectedResources);
-                }}
+                onRestoreSelectedResources={restoreSelectedResources}
                 onCreateCollectionFromSelection={createResourceFolderFromSelection}
                 onAddSelectionToCollection={addResourcesToFolderFromSelection}
                 onLoadResourceShareGrants={loadResourceShareGrantsFromResources}

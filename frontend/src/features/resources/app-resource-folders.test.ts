@@ -141,6 +141,13 @@ describe("Resources app folder search wiring", () => {
     expect(move).toMatch(/showUndoToast\([\s\S]*?return true;\s*\} catch \(error\) \{[\s\S]*?return false;/);
   });
 
+  it("answers the list whether what was picked was restored", () => {
+    expect(appSource).toContain("onRestoreSelectedResources={restoreSelectedResources}");
+    expect(actions.get("restoreSelectedResources")).toMatch(
+      /return true;\s*\} catch \(error\) \{[\s\S]*?return false;/
+    );
+  });
+
   it("tells a list that did not come from something else that went wrong", () => {
     expect(appSource).toMatch(
       /setResourcesError\(normalizeApiError\(error\)\);\s*setResourcesLoadFailed\(true\);/

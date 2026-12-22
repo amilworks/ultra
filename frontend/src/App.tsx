@@ -15622,7 +15622,7 @@ export function App() {
             </div>
             <MobileShellTitle className="app-mobile-shell-title">
               {activePanel === "scientific-viewer" && lensFileName ? (
-                <MiddleTruncate className="justify-center">{lensFileName}</MiddleTruncate>
+                <MiddleTruncate className="justify-center text-center">{lensFileName}</MiddleTruncate>
               ) : (
                 mobileShellTitle ?? <BrandWordmark />
               )}

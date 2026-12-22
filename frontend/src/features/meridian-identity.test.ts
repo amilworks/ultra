@@ -188,9 +188,14 @@ describe("the symbol set", () => {
   });
 
   it("keeps conversation-menu icons in the calm small-control register", () => {
-    expect(stylesSource).toMatch(
-      /\.conversation-history-menu-icon\s*\{[^}]*width:\s*1rem;[^}]*height:\s*1rem;[^}]*flex:\s*0 0 1rem;[^}]*stroke-width:\s*1\.6;/s
-    );
+    // Both menus on a chat draw the one list, and the menu row sizes every icon in it: 16 at the one stroke.
+    const row = read("src/components/chat/ConversationHistoryRow.tsx");
+    expect(row.match(/<ConversationMenuItems /g)).toHaveLength(2);
+    expect(row).not.toMatch(/strokeWidth|size-\d|menu-icon/);
+    for (const part of ["dropdown-menu.tsx", "context-menu.tsx"]) {
+      expect(read(`src/components/ui/${part}`), part).toContain("[&_svg:not([class*='size-'])]:size-4");
+    }
+    expect(stylesSource).not.toContain(".conversation-history-menu-icon");
   });
 
   it("animates Resources and Notes as authored Meridian navigation marks", () => {
@@ -202,7 +207,11 @@ describe("the symbol set", () => {
     expect(icons).toMatch(/data-meridian-icon="notes"[\s\S]*pathLength=\{1\}/);
     expect(appSource).toContain("<MeridianFolderIcon");
     expect(appSource).toContain("<MeridianNotesIcon");
-    expect(collapsedRail).toContain("<MeridianFolderIcon");
+    // The rail draws the sidebar's own list, so it gets the same marks.
+    expect(collapsedRail).toContain("<SidebarPlaceIcons places={places} />");
+    expect(stylesSource).toMatch(
+      /\[data-nav\]:is\(:hover, :focus-visible\)\s+\.meridian-folder-open/
+    );
     expect(stylesSource).toMatch(
       /\.meridian-folder-closed,[\s\S]*\.meridian-folder-open\s*\{[^}]*transition:[^}]*220ms var\(--motion-ease\)/s
     );

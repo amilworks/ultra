@@ -551,7 +551,6 @@ for (const [token, weight] of [
   ["reading-body", "400"],
   ["desktop-invitation", "300"],
   ["invitation", "300"],
-  ["nav", "500"],
   ["action", "500"],
   ["data", "500"],
   ["label", "600"],
@@ -729,7 +728,6 @@ for (const [part, pattern, step, weight] of [
   );
 }
 for (const [selector, token] of [
-  [".app-settings-panel-heading h2", "panel-heading"],
   [".viewer-slider-value", "data"],
 ]) {
   const escapedSelector = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

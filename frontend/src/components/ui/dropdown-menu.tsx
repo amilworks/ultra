@@ -98,6 +98,55 @@ function DropdownMenuRadioItem({
   )
 }
 
+/* One choice of a few, on one line inside a menu: the look of a ToggleGroup segment, as menu radio items, so
+   the menu's own keys reach it. Choosing leaves the menu open, because the change shows behind it. */
+function DropdownMenuSegment({
+  className,
+  onKeyDown,
+  ...props
+}: React.ComponentProps<typeof DropdownMenuPrimitive.RadioGroup>) {
+  return (
+    <DropdownMenuPrimitive.RadioGroup
+      data-slot="dropdown-menu-segment"
+      className={cn("mx-3 mt-1 mb-2 flex h-(--control) items-center gap-0.5 rounded-(--corner) bg-(--fill-1) p-1", className)}
+      onKeyDown={(event) => {
+        onKeyDown?.(event)
+        const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0
+        if (step === 0 || event.defaultPrevented) return
+        const items = Array.from(
+          event.currentTarget.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-segment-item"]')
+        )
+        const next = items[items.findIndex((item) => item === document.activeElement) + step]
+        if (!next) return
+        event.preventDefault()
+        next.focus()
+      }}
+      {...props}
+    />
+  )
+}
+
+function DropdownMenuSegmentItem({
+  className,
+  onSelect,
+  ...props
+}: React.ComponentProps<typeof DropdownMenuPrimitive.RadioItem>) {
+  return (
+    <DropdownMenuPrimitive.RadioItem
+      data-slot="dropdown-menu-segment-item"
+      className={cn(
+        "relative flex h-(--control-in) min-w-0 flex-1 cursor-default items-center justify-center rounded-(--corner-in) border border-transparent bg-clip-padding px-2 text-small font-medium outline-hidden select-none focus:bg-(--fill-2) data-[state=checked]:border-raised-edge data-[state=checked]:bg-segment-on focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-1",
+        className
+      )}
+      onSelect={(event) => {
+        event.preventDefault()
+        onSelect?.(event)
+      }}
+      {...props}
+    />
+  )
+}
+
 function DropdownMenuItemIndicator({
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.ItemIndicator>) {
@@ -152,5 +201,7 @@ export {
   DropdownMenuItem,
   DropdownMenuItemIndicator,
   DropdownMenuRadioItem,
+  DropdownMenuSegment,
+  DropdownMenuSegmentItem,
   DropdownMenuSeparator,
 }

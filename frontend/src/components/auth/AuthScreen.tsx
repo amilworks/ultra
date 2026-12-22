@@ -1,17 +1,16 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { ArrowUpRight, LockKeyhole, UserRound } from "lucide-react";
+import { useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { ArrowUpRightIcon } from "lucide-react";
 
 import { BrandWordmark } from "@/components/BrandWordmark";
 import { BisqueMarkIcon } from "@/components/icons/BisqueMarkIcon";
-import { useTextStream } from "@/components/prompt-kit/response-stream";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { cn } from "@/lib/utils";
+import { Notice } from "@/components/ui/notice";
+import { Problem } from "@/components/ui/problem";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 type AuthMode = "login" | "guest";
-
-const requestAccountLabel = "Request an Account";
 
 type AuthScreenProps = {
   authProvider?: "local" | "workos";
@@ -29,20 +28,6 @@ type AuthScreenProps = {
     affiliation: string;
   }) => Promise<void> | void;
 };
-
-const heroPhrases = [
-  "Build the future",
-  "What are we building today?",
-  "What are we working on?",
-  "Launch the next discovery",
-] as const;
-
-const HERO_PHRASE_DWELL_MS = 12_000;
-
-const getPrefersReducedMotion = (): boolean =>
-  typeof window !== "undefined" &&
-  typeof window.matchMedia === "function" &&
-  window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const hostFromUrl = (value: string): string => {
   try {
@@ -71,8 +56,6 @@ export function AuthScreen({
   const [guestEmail, setGuestEmail] = useState("");
   const [guestAffiliation, setGuestAffiliation] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
-  const [heroPhraseIndex, setHeroPhraseIndex] = useState(0);
-  const [prefersReducedMotion, setPrefersReducedMotion] = useState(getPrefersReducedMotion);
   const bisqueHost = useMemo(() => hostFromUrl(bisqueRoot), [bisqueRoot]);
   const bisqueHomeHref = useMemo(() => {
     const explicit = String(bisqueHomeUrl ?? "").trim();
@@ -82,44 +65,10 @@ export function AuthScreen({
     return `${bisqueRoot}/client_service/`;
   }, [bisqueHomeUrl, bisqueRoot]);
   const hostedAuth = authProvider === "workos";
-  const effectiveMode: AuthMode = hostedAuth || (!allowGuest && mode === "guest") ? "login" : mode;
-  const activeHeroPhrase = prefersReducedMotion ? heroPhrases[0] : heroPhrases[heroPhraseIndex];
-  const { displayedText: streamedHeroText, isComplete: heroTextComplete } = useTextStream({
-    textStream: activeHeroPhrase,
-    speed: prefersReducedMotion ? 100 : 18,
-    characterChunkSize: prefersReducedMotion ? activeHeroPhrase.length : 1,
-  });
-  const visibleHeroText = prefersReducedMotion ? activeHeroPhrase : streamedHeroText || "\u00a0";
-
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-      return undefined;
-    }
-    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const handleChange = () => {
-      setPrefersReducedMotion(media.matches);
-    };
-    media.addEventListener("change", handleChange);
-    return () => media.removeEventListener("change", handleChange);
-  }, []);
-
-  useEffect(() => {
-    if (prefersReducedMotion || !heroTextComplete) {
-      return undefined;
-    }
-    const timeoutId = window.setTimeout(() => {
-      setHeroPhraseIndex((currentIndex) => (currentIndex + 1) % heroPhrases.length);
-    }, HERO_PHRASE_DWELL_MS);
-    return () => window.clearTimeout(timeoutId);
-  }, [heroTextComplete, prefersReducedMotion]);
-
-  const submitLabel = hostedAuth
-    ? "Sign in with WorkOS"
-    : effectiveMode === "login"
-      ? "Sign in"
-      : requestAccountLabel;
+  const canRequestAccount = allowGuest && !hostedAuth;
+  const effectiveMode: AuthMode = canRequestAccount ? mode : "login";
+  const requestingAccount = effectiveMode === "guest";
   const visibleLocalError = effectiveMode === mode ? localError : null;
-  const mergedError = visibleLocalError || errorMessage || null;
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
@@ -132,7 +81,7 @@ export function AuthScreen({
       }
       return;
     }
-    if (effectiveMode === "guest") {
+    if (requestingAccount) {
       const nextName = guestName.trim();
       const nextEmail = guestEmail.trim();
       const nextAffiliation = guestAffiliation.trim();
@@ -167,179 +116,171 @@ export function AuthScreen({
     }
   };
 
+  // One line says what is missing; a refusal from the service also says what was being tried.
+  let outcome: ReactNode = null;
+  if (visibleLocalError) {
+    outcome = <Problem title={visibleLocalError} />;
+  } else if (errorMessage) {
+    outcome = (
+      <Problem title={requestingAccount ? "Couldn’t send your request" : "Couldn’t sign in"}>
+        {errorMessage}
+      </Problem>
+    );
+  } else if (statusMessage) {
+    outcome = <Notice>{statusMessage}</Notice>;
+  }
+
+  const form = (
+    <form className="auth-form grid gap-4" onSubmit={handleSubmit}>
+      {hostedAuth ? null : requestingAccount ? (
+        <>
+          <Field label="Name" htmlFor="guest-name">
+            <Input
+              id="guest-name"
+              autoComplete="name"
+              placeholder="Your full name"
+              value={guestName}
+              onChange={(event) => setGuestName(event.target.value)}
+              disabled={loading}
+            />
+          </Field>
+          <Field label="Email" htmlFor="guest-email">
+            <Input
+              id="guest-email"
+              type="email"
+              autoComplete="email"
+              placeholder="you@institution.edu"
+              value={guestEmail}
+              onChange={(event) => setGuestEmail(event.target.value)}
+              disabled={loading}
+            />
+          </Field>
+          <Field label="Affiliation" htmlFor="guest-affiliation">
+            <Input
+              id="guest-affiliation"
+              autoComplete="organization"
+              placeholder="Your lab, company or university"
+              value={guestAffiliation}
+              onChange={(event) => setGuestAffiliation(event.target.value)}
+              disabled={loading}
+            />
+          </Field>
+        </>
+      ) : (
+        <>
+          <Field label="Username" htmlFor="bisque-username">
+            <Input
+              id="bisque-username"
+              autoComplete="username"
+              value={username}
+              onChange={(event) => setUsername(event.target.value)}
+              disabled={loading}
+            />
+          </Field>
+          <Field label="Password" htmlFor="bisque-password">
+            <Input
+              id="bisque-password"
+              type="password"
+              autoComplete="current-password"
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              disabled={loading}
+            />
+          </Field>
+        </>
+      )}
+
+      {outcome}
+
+      <Button type="submit" disabled={loading} className="w-full">
+        {hostedAuth
+          ? loading
+            ? "Opening sign in…"
+            : "Sign in with WorkOS"
+          : requestingAccount
+            ? loading
+              ? "Sending request…"
+              : "Request an account"
+            : loading
+              ? "Signing in…"
+              : "Sign in"}
+      </Button>
+    </form>
+  );
+
   return (
-    <main className="auth-screen">
-      <section className="auth-screen-hero">
-        <div className="auth-screen-hero-overlay">
-          <div className="auth-screen-logo">
-            <div className="auth-screen-logo-mark">
-              <BisqueMarkIcon className="size-5" />
-            </div>
-            <BrandWordmark />
-          </div>
-          <h1 className="auth-hero-title" aria-label={heroPhrases[0]}>
-            <span className="auth-hero-typewriter" aria-hidden="true">
-              <span className="auth-hero-typewriter-text">{visibleHeroText}</span>
-              <span className="auth-hero-typewriter-caret" />
-            </span>
-          </h1>
-          <p>
+    <main className="auth-screen grid min-h-svh bg-background text-foreground lg:grid-cols-2">
+      <section className="auth-screen-hero m-3 hidden flex-col justify-between rounded-panel p-8 lg:flex">
+        <div className="auth-screen-logo flex items-center gap-2 text-action">
+          <span className="flex size-8 shrink-0 items-center justify-center rounded-row bg-(--glass-hover)">
+            <BisqueMarkIcon className="size-5" />
+          </span>
+          <BrandWordmark />
+        </div>
+        <div className="grid max-w-(--frame-list) justify-items-start gap-2">
+          <h2 className="text-display">Build the future</h2>
+          <p className="text-body">
             Sign in to bring your BisQue data, uploads, browsing, and tool calls into one
             workspace.
           </p>
-          <a href={bisqueHomeHref} target="_blank" rel="noreferrer">
+          <a
+            href={bisqueHomeHref}
+            target="_blank"
+            rel="noreferrer"
+            className="mt-2 inline-flex items-center gap-1 rounded-mark text-action underline-offset-4 hover:underline focus-visible:outline-(--on-glass)"
+          >
             Open {bisqueHost}
-            <ArrowUpRight className="size-4" />
+            <ArrowUpRightIcon aria-hidden="true" className="size-4" />
           </a>
         </div>
       </section>
 
-      <section className="auth-screen-form">
-        <Card className="auth-card">
-          <CardHeader>
-            <CardTitle>
+      <section className="grid content-start justify-items-center px-6 pt-12 pb-[max(var(--spacing)*6,env(safe-area-inset-bottom,0px))] max-md:px-4 max-md:pt-[max(var(--spacing)*8,env(safe-area-inset-top,0px))] md:content-center md:pt-6">
+        <div className="grid w-full max-w-sm gap-5">
+          <div className="flex items-center gap-2 text-action lg:hidden">
+            <span className="flex size-8 shrink-0 items-center justify-center rounded-row bg-(--fill-1) text-primary">
+              <BisqueMarkIcon className="size-5" />
+            </span>
+            <BrandWordmark />
+          </div>
+          <div className="grid gap-1">
+            <h1 className="text-title">
+              {requestingAccount ? "Request an account" : "Sign in to Ultra"}
+            </h1>
+            <p className="text-body text-muted-foreground">
               {hostedAuth
-                ? "Welcome back"
-                : effectiveMode === "login"
-                  ? "Welcome back"
-                  : requestAccountLabel}
-            </CardTitle>
-            <CardDescription>
-              {hostedAuth
-                ? "Sign in with your organization account."
-                : effectiveMode === "login"
-                  ? "Sign in with your BisQue username and password."
-                  : "Share your name, email, and affiliation so an administrator can review access."}
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            {allowGuest && !hostedAuth ? (
-              <div className="auth-mode-toggle" role="tablist" aria-label="Authentication mode">
-                <Button
-                  type="button"
-                  variant={mode === "login" ? "default" : "ghost"}
-                  className={cn("h-9 rounded-lg", mode === "login" ? "" : "text-muted-foreground")}
-                  onClick={() => {
-                    setMode("login");
-                    setLocalError(null);
-                  }}
-                >
-                  Sign in
-                </Button>
-                <Button
-                  type="button"
-                  variant={mode === "guest" ? "default" : "ghost"}
-                  className={cn("h-9 rounded-lg", mode === "guest" ? "" : "text-muted-foreground")}
-                  onClick={() => {
-                    setMode("guest");
-                    setLocalError(null);
-                  }}
-                >
-                  {requestAccountLabel}
-                </Button>
-              </div>
-            ) : null}
-
-            <form className="auth-form" onSubmit={handleSubmit}>
-              {hostedAuth ? (
-                <Button
-                  type="submit"
-                  className="h-9 w-full rounded-xl"
-                  disabled={loading}
-                >
-                  <LockKeyhole className="size-4" />
-                  {loading ? "Opening sign in..." : submitLabel}
-                </Button>
-              ) : effectiveMode === "login" ? (
-                <>
-                  <label className="auth-label" htmlFor="bisque-username">
-                    <UserRound className="size-4" />
-                    Username
-                  </label>
-                  <Input
-                    id="bisque-username"
-                    autoComplete="username"
-                    placeholder="your.username"
-                    value={username}
-                    onChange={(event) => setUsername(event.target.value)}
-                    disabled={loading}
-                  />
-
-                  <label className="auth-label" htmlFor="bisque-password">
-                    <LockKeyhole className="size-4" />
-                    Password
-                  </label>
-                  <Input
-                    id="bisque-password"
-                    type="password"
-                    autoComplete="current-password"
-                    placeholder="••••••••"
-                    value={password}
-                    onChange={(event) => setPassword(event.target.value)}
-                    disabled={loading}
-                  />
-                </>
-              ) : (
-                <>
-                  <label className="auth-label" htmlFor="guest-name">
-                    <UserRound className="size-4" />
-                    Name
-                  </label>
-                  <Input
-                    id="guest-name"
-                    autoComplete="name"
-                    placeholder="Your full name"
-                    value={guestName}
-                    onChange={(event) => setGuestName(event.target.value)}
-                    disabled={loading}
-                  />
-
-                  <label className="auth-label" htmlFor="guest-email">
-                    <UserRound className="size-4" />
-                    Email
-                  </label>
-                  <Input
-                    id="guest-email"
-                    type="email"
-                    autoComplete="email"
-                    placeholder="you@institution.edu"
-                    value={guestEmail}
-                    onChange={(event) => setGuestEmail(event.target.value)}
-                    disabled={loading}
-                  />
-
-                  <label className="auth-label" htmlFor="guest-affiliation">
-                    <UserRound className="size-4" />
-                    Affiliation
-                  </label>
-                  <Input
-                    id="guest-affiliation"
-                    autoComplete="organization"
-                    placeholder="Research lab, company, or university"
-                    value={guestAffiliation}
-                    onChange={(event) => setGuestAffiliation(event.target.value)}
-                    disabled={loading}
-                  />
-                </>
-              )}
-
-              {mergedError ? <p className="auth-error">{mergedError}</p> : null}
-              {!mergedError && statusMessage ? (
-                <p className="auth-status-message">{statusMessage}</p>
-              ) : null}
-
-              {!hostedAuth ? (
-                <Button type="submit" disabled={loading} className="w-full rounded-xl">
-                  {loading
-                    ? effectiveMode === "guest"
-                      ? "Submitting request…"
-                      : "Authenticating…"
-                    : submitLabel}
-                </Button>
-              ) : null}
-            </form>
-          </CardContent>
-        </Card>
+                ? "Use your organization account."
+                : requestingAccount
+                  ? "Share your name, email, and affiliation so an administrator can review access."
+                  : "Use your BisQue username and password."}
+            </p>
+          </div>
+          {canRequestAccount ? (
+            <Tabs
+              className="grid gap-5"
+              value={mode}
+              onValueChange={(value) => {
+                setMode(value as AuthMode);
+                setLocalError(null);
+              }}
+            >
+              <TabsList
+                variant="segment"
+                className="grid w-full grid-cols-2"
+                aria-label="Authentication mode"
+              >
+                <TabsTrigger value="login">Sign in</TabsTrigger>
+                <TabsTrigger value="guest">Request an account</TabsTrigger>
+              </TabsList>
+              {/* The first field is the next stop after the segment, not the panel around it. */}
+              <TabsContent value={mode} tabIndex={-1}>
+                {form}
+              </TabsContent>
+            </Tabs>
+          ) : (
+            form
+          )}
+        </div>
       </section>
     </main>
   );

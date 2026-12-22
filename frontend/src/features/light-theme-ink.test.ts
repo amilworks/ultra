@@ -7,6 +7,11 @@ import { describe, expect, it } from "vitest";
 import { lightTokens, tokenValue } from "@/test/cssTokens";
 
 const stylesSource = readFileSync(path.join(process.cwd(), "src/styles.css"), "utf8");
+const appSource = readFileSync(path.join(process.cwd(), "src/App.tsx"), "utf8");
+const sidebarSource = readFileSync(
+  path.join(process.cwd(), "src/components/ui/sidebar.tsx"),
+  "utf8"
+);
 const typographySource = readFileSync(path.join(process.cwd(), "src/typography.css"), "utf8");
 
 describe("light theme ink", () => {
@@ -202,49 +207,30 @@ describe("light theme ink", () => {
     // Dark shipped its Recents at full white — it never got the quiet-sidebar
     // split light had. Both grounds now carry it.
     expect(tokenValue("dark", "--sidebar-foreground")).toBe("#b3b4b5");
-    // Structural nav draws the nav token, not the quiet one.
-    expect(stylesSource).toMatch(
-      /\.app-new-chat-button,\s*\.app-resource-browser-button,\s*\.app-bisque-browser-button\s*\{[^}]*color:\s*var\(--sidebar-nav-foreground\);/s
+    // Places and chats are the one shared row, at full ink; the icon is a second line beside the word.
+    const row = sidebarSource.match(/const sidebarMenuButtonVariants = cva\([\s\S]*?\n\)/)?.[0] ?? "";
+    expect(row).toMatch(/\btext-action text-foreground\b/);
+    expect(row).toContain("[&>svg]:text-ink-secondary");
+    // Nothing outside the part re-inks a row, at rest or under the pointer.
+    expect(stylesSource).not.toMatch(/\.app-history-button/);
+    // A group's label is quieter than the rows it names.
+    expect(sidebarSource).toMatch(
+      /data-slot="sidebar-group-label"[\s\S]{0,200}?text-caption font-medium text-muted-foreground/
     );
-    expect(stylesSource).toMatch(
-      /\.app-bisque-link-button\s*\{[^}]*color:\s*var\(--sidebar-nav-foreground\);/s
-    );
-    expect(stylesSource).toMatch(
-      /\.app-sidebar-brand-button\[data-slot="button"\]\s*\{[^}]*color:\s*var\(--sidebar-nav-foreground\);/s
-    );
-    // Recents keeps the quiet token.
-    expect(stylesSource).toMatch(
-      /\n\.app-history-button\s*\{[^}]*color:\s*var\(--sidebar-nav-foreground\);/s
-    );
-    expect(stylesSource).toMatch(/color:\s*var\(--sidebar-foreground\);/);
   });
 
   it("puts the hover affordance where it can actually be seen", () => {
-    // Recents rows darken: rest m1 to --sidebar-ink-hover is a legible ~2x
-    // contrast step. This must be a real declaration, not just the
-    // --sidebar-accent-foreground token: the rows pin `color:
-    // var(--sidebar-foreground)` in unlayered CSS, which beats Tailwind v4's
-    // LAYERED hover:text-sidebar-accent-foreground utility at any specificity.
-    expect(stylesSource).toMatch(
-      /\.app-history-button:hover\s*\{[^}]*color:\s*var\(--sidebar-ink-hover\);/s
-    );
-    expect(stylesSource).toMatch(
-      /\.app-history-button\[data-active="true"\]\s*\{[^}]*color:\s*var\(--sidebar-ink-hover\);/s
-    );
-    // Structural nav must NOT darken on hover: already at full ink, so the step
-    // to #0a0a0a is 1.13:1 — invisible, and misleading to keep as if it worked.
-    // Its background shift carries the affordance instead.
-    const navHover = stylesSource.match(
-      /\.app-new-chat-button:hover,\s*\.app-resource-browser-button:hover,\s*\.app-bisque-browser-button:hover\s*\{[^}]*\}/s
-    )?.[0];
-    // Lookbehind so `border-color: transparent` does not count as a text colour.
-    const TEXT_COLOR = /(?<![-\w])color\s*:/;
-    expect(navHover).toBeTruthy();
-    expect(navHover).toMatch(/background:/);
-    expect(navHover).not.toMatch(TEXT_COLOR);
-    const linkHover = stylesSource.match(/\.app-bisque-link-button:hover\s*\{[^}]*\}/s)?.[0];
-    expect(linkHover).toMatch(/background:/);
-    expect(linkHover).not.toMatch(TEXT_COLOR);
+    // Rows rest at full ink, so ink has nowhere left to go under the pointer: a step from there is 1.13:1,
+    // invisible, and misleading to keep as if it worked. The fill carries hover, press and "you are here",
+    // one step apart, and none of the three is the solid colour.
+    const row = sidebarSource.match(/const sidebarMenuButtonVariants = cva\([\s\S]*?\n\)/)?.[0] ?? "";
+    expect(row).toContain("hover:bg-(--fill-1) active:bg-(--fill-2)");
+    expect(row).toContain("data-[active=true]:bg-(--fill-2)");
+    expect(row).not.toMatch(/hover:text-|data-\[active=true\]:(text|font)-/);
+    // New chat is a row like the others: a fill only ever means "you are here".
+    const newChat = appSource.match(/\{\s*id: "new-chat",[\s\S]*?\n {4}\}/)?.[0] ?? "";
+    expect(newChat).toContain("onSelect: createNewConversation");
+    expect(newChat).not.toMatch(/active:|className/);
   });
 
   it("keeps Ultra Sans on its authored default glyph system", () => {

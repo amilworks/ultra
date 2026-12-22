@@ -47,6 +47,7 @@ function MobileSidebarActionHarness() {
           >
             Resources
           </button>
+          <input aria-label="Rename chat" />
         </SidebarContent>
       </Sidebar>
       <main>
@@ -77,5 +78,26 @@ describe("Sidebar", () => {
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: "Resources" })).not.toBeInTheDocument();
     });
+  });
+
+  it("closes the drawer on Escape and gives the focus back to the button that opened it", async () => {
+    render(<MobileSidebarActionHarness />);
+    const trigger = screen.getByRole("button", { name: "Open navigation" });
+    trigger.focus();
+    fireEvent.click(trigger);
+
+    fireEvent.keyDown(await screen.findByRole("button", { name: "Resources" }), { key: "Escape" });
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(trigger).toHaveFocus());
+  });
+
+  it("keeps the drawer open when Escape only leaves a field in it", async () => {
+    render(<MobileSidebarActionHarness />);
+    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
+
+    fireEvent.keyDown(await screen.findByRole("textbox", { name: "Rename chat" }), { key: "Escape" });
+
+    expect(screen.getByRole("dialog", { name: "Navigation" })).toBeInTheDocument();
   });
 });

@@ -44,14 +44,17 @@ const ultraLibSource = readFileSync(
 
 describe("navigation", () => {
   it("sits directly below Resources in the sidebar with its own shortcut", () => {
-    const resourcesIndex = appSource.indexOf("<span>Resources</span>");
-    const notesIndex = appSource.indexOf("<span>Notes</span>");
-    const trainingIndex = appSource.indexOf("Training dashboard (⌘+Shift+T)");
-    expect(resourcesIndex).toBeGreaterThan(-1);
-    expect(notesIndex).toBeGreaterThan(resourcesIndex);
-    expect(notesIndex).toBeLessThan(trainingIndex);
+    const places = appSource.match(/const sidebarPlaces: SidebarPlace\[\] = \[([\s\S]*?)\n {2}\];/)?.[1] ?? "";
+    expect([...places.matchAll(/\bid: "([\w-]+)"/g)].map(([, id]) => id)).toEqual([
+      "new-chat",
+      "resources",
+      "notes",
+      "training",
+      "admin",
+      "lens",
+    ]);
+    expect(places).toMatch(/id: "notes",\s*label: "Notes",[^}]*shortcutKey: NOTES_SHORTCUT_KEY,/);
     expect(appSource).toContain('const NOTES_SHORTCUT_KEY = "u";');
-    expect(appSource).toContain('title="Notes (⌘+Shift+U)"');
   });
 
   it("participates in URL-as-state so Back/refresh keep the panel", () => {

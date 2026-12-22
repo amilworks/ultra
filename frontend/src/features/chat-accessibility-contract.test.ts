@@ -5,6 +5,10 @@ import { describe, expect, it } from "vitest";
 
 const stylesSource = readFileSync(path.join(process.cwd(), "src/styles.css"), "utf8");
 const appSource = readFileSync(path.join(process.cwd(), "src/App.tsx"), "utf8");
+const sidebarSource = readFileSync(
+  path.join(process.cwd(), "src/components/ui/sidebar.tsx"),
+  "utf8"
+);
 
 describe("chat accessibility + reading-flow contract", () => {
   it("keeps exactly one <main> landmark in the app shell", () => {
@@ -82,15 +86,24 @@ describe("sidebar keyboard focus", () => {
     // under real keyboard focus: :focus-visible matched and --tw-ring-shadow
     // resolved to a real 2px ring while the composed box-shadow stayed none,
     // leaving the conversation list with no visible focus at all (WCAG 2.4.7).
-    // Stated as an outline so a resting box-shadow can never erase it again.
-    expect(stylesSource).toMatch(
-      /\.app-history-button:focus-visible,[\s\S]{0,400}?\{[^}]*outline:\s*2px solid var\(--sidebar-ring\);[^}]*outline-offset:\s*-2px;/s
+    // Stated as an outline so a resting box-shadow can never erase it again, once, in the shared row that
+    // every place and every chat is drawn with.
+    const row = sidebarSource.match(/const sidebarMenuButtonVariants = cva\([\s\S]*?\n\)/)?.[0] ?? "";
+    expect(row).toContain(
+      "focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2"
     );
+    for (const file of ["SidebarNav.tsx", "ConversationHistoryRow.tsx", "SidebarAccountSettingsButton.tsx"]) {
+      const source = readFileSync(path.join(process.cwd(), "src/components/chat", file), "utf8");
+      expect(source, file).toContain("<SidebarMenuButton");
+    }
+    // And nothing outside the part may take the ring away again.
+    expect(stylesSource).not.toMatch(/\.app-history-button[^{]*\{[^}]*outline/s);
   });
 
   it("keeps the resting sidebar flat", () => {
     // The fix must be focus-visible-only: a pointer click never triggers it.
-    expect(stylesSource).toMatch(/\.app-history-button\s*\{[^}]*box-shadow:\s*none;/s);
+    expect(sidebarSource).not.toMatch(/(?<!\[variant=floating\]:)\bshadow-|\bring-/);
+    expect(sidebarSource).not.toMatch(/(?<![-\w])focus:/);
   });
 });
 

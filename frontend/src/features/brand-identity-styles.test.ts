@@ -172,17 +172,14 @@ describe("Ultra monochrome identity contract", () => {
   it("preserves success, warning, danger, and scientific color boundaries", () => {
     expect(tokenValue("light", "--status-success")).toBe("#047857");
     expect(tokenValue("dark", "--status-success")).toBe("#7db78f");
-    const bisqueRules = [
-      ".app-settings-bisque-link-status",
-      '.app-settings-bisque-link-status svg[data-icon]',
-      '.app-settings-bisque-linked-alert[data-slot="alert"]',
-      '.app-settings-bisque-linked-alert > svg[data-icon]',
-      '.app-settings-bisque-linked-alert [data-slot="alert-action"] [data-slot="button"]',
-    ]
-      .map((selector) => blockBody(stylesSource, selector))
-      .join("\n");
-    expect(bisqueRules).not.toContain("var(--chart-2)");
-    expect(bisqueRules).toContain("var(--status-success)");
+    // A linked account is the usual state of things: it says so in words, and borrows no colour.
+    const settingsSource = readFileSync(
+      path.join(process.cwd(), "src/components/AppSettingsDialog.tsx"),
+      "utf8"
+    );
+    expect(settingsSource).toContain('name="BisQue account linked"');
+    expect(settingsSource).not.toMatch(/--chart-|status-success|emerald|green/);
+    expect(stylesSource).not.toMatch(/\.app-settings-bisque/);
 
     expect(tokenValue("light", "--danger")).toBe("#c62828");
     // Destructive IS danger in both themes, so a destructive control and an

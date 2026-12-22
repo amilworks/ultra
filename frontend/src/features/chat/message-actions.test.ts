@@ -65,7 +65,7 @@ describe("message actions reveal", () => {
   it("still grows the buttons to a 44px target on coarse pointers", () => {
     // Several coarse-pointer blocks exist; find the one that owns these buttons
     // rather than whichever happens to appear first in the file.
-    const anchor = styles.indexOf(".chat-message-action,\n  .app-settings-close-button");
+    const anchor = styles.indexOf("  .chat-message-action {\n    min-height: 44px;");
     expect(anchor, "coarse-pointer block no longer lists .chat-message-action").toBeGreaterThan(-1);
     const block = styles.slice(anchor, styles.indexOf("}", anchor));
     expect(block).toMatch(/min-height: 44px/);
@@ -147,7 +147,7 @@ describe("message actions are labelled and honest", () => {
     // this pair must move together. If deletion ever softens back to a status
     // flip, this assertion is the thing that should fail.
     expect(appCode).not.toContain("remove its messages from storage");
-    expect(appCode).toContain("This cannot be undone.");
+    expect(appCode).toContain("its messages, results and files are erased. This can’t be undone.");
   });
 
   it("has no unwired decoration left in the row", () => {

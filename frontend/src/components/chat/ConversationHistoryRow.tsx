@@ -1,4 +1,4 @@
-import { memo, type KeyboardEvent, type ReactNode } from "react";
+import { memo, type KeyboardEvent } from "react";
 import { Button } from "@/components/ui/button";
 import {
   ContextMenu,
@@ -6,18 +6,25 @@ import {
   ContextMenuItem,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import {
+  mobileSidebarCloseProps,
+  mobileSidebarKeepOpenProps,
+  SidebarMenuAction,
   SidebarMenuButton,
   SidebarMenuItem,
-  mobileSidebarCloseProps,
 } from "@/components/ui/sidebar";
-import { Check, Copy, Link2, Pencil, Trash, X } from "lucide-react";
+import { Check, Copy, Ellipsis, Link2, Pencil, Trash, X } from "lucide-react";
 import { RunningStatusPill } from "./RunningStatusPill";
 import type { HistoryItem } from "@/features/chat/history";
 
-type ConversationHistoryMenuProps = {
-  children: ReactNode;
+type ConversationActions = {
   conversationId: string;
   conversationTitle: string;
   deleting: boolean;
@@ -28,8 +35,9 @@ type ConversationHistoryMenuProps = {
   onDelete: (conversationId: string) => void;
 };
 
-const ConversationHistoryMenu = ({
-  children,
+/** One list of actions, drawn by the button at the row's end and by a right click or a long press. */
+const ConversationMenuItems = ({
+  Item,
   conversationId,
   conversationTitle,
   deleting,
@@ -38,56 +46,28 @@ const ConversationHistoryMenu = ({
   onCopyId,
   onRename,
   onDelete,
-}: ConversationHistoryMenuProps) => (
-  <ContextMenu>
-    <ContextMenuTrigger asChild disabled={deleting}>
-      {children}
-    </ContextMenuTrigger>
-    <ContextMenuContent className="w-52 rounded-lg">
-      <ContextMenuItem
-        disabled={deleting || renaming}
-        onSelect={() => {
-          if (deleting || renaming) {
-            return;
-          }
-          onRename(conversationId, conversationTitle);
-        }}
-      >
-        <Pencil
-          aria-hidden="true"
-          className="conversation-history-menu-icon text-muted-foreground"
-        />
-        <span>Rename chat</span>
-      </ContextMenuItem>
-      <ContextMenuItem onSelect={() => void onCopyLink(conversationId)}>
-        <Link2
-          aria-hidden="true"
-          className="conversation-history-menu-icon text-muted-foreground"
-        />
-        <span>Copy chat link</span>
-      </ContextMenuItem>
-      <ContextMenuItem onSelect={() => void onCopyId(conversationId)}>
-        <Copy
-          aria-hidden="true"
-          className="conversation-history-menu-icon text-muted-foreground"
-        />
-        <span>Copy chat ID</span>
-      </ContextMenuItem>
-      <ContextMenuItem
-        variant="destructive"
-        disabled={deleting}
-        onSelect={() => {
-          if (deleting) {
-            return;
-          }
-          onDelete(conversationId);
-        }}
-      >
-        <Trash aria-hidden="true" className="conversation-history-menu-icon" />
-        <span>Delete chat</span>
-      </ContextMenuItem>
-    </ContextMenuContent>
-  </ContextMenu>
+}: ConversationActions & { Item: typeof ContextMenuItem | typeof DropdownMenuItem }) => (
+  <>
+    <Item
+      disabled={deleting || renaming}
+      onSelect={() => onRename(conversationId, conversationTitle)}
+    >
+      <Pencil aria-hidden="true" />
+      <span>Rename chat</span>
+    </Item>
+    <Item onSelect={() => void onCopyLink(conversationId)}>
+      <Link2 aria-hidden="true" />
+      <span>Copy chat link</span>
+    </Item>
+    <Item onSelect={() => void onCopyId(conversationId)}>
+      <Copy aria-hidden="true" />
+      <span>Copy chat ID</span>
+    </Item>
+    <Item variant="destructive" disabled={deleting} onSelect={() => onDelete(conversationId)}>
+      <Trash aria-hidden="true" />
+      <span>Delete chat</span>
+    </Item>
+  </>
 );
 
 type ConversationRenameEditorProps = {
@@ -108,7 +88,7 @@ export const ConversationRenameEditor = memo(function ConversationRenameEditor({
   onCancel,
 }: ConversationRenameEditorProps) {
   return (
-    <div className="app-history-rename-shell">
+    <div className="flex items-center">
       <Input
         value={value}
         onChange={(event) => {
@@ -130,35 +110,31 @@ export const ConversationRenameEditor = memo(function ConversationRenameEditor({
         maxLength={120}
         aria-label={`Rename ${conversation.title}`}
         data-testid="conversation-rename-input"
-        className="app-history-rename-input"
+        className="mr-1 flex-1 rounded-row focus-visible:-outline-offset-2"
         disabled={disabled}
       />
-      <div className="app-history-rename-actions">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="app-history-rename-button"
-          aria-label="Save chat name"
-          onClick={() => {
-            void onSubmit();
-          }}
-          disabled={disabled}
-        >
-          <Check className="size-4" />
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="app-history-rename-button"
-          aria-label="Cancel renaming chat"
-          onClick={onCancel}
-          disabled={disabled}
-        >
-          <X className="size-4" />
-        </Button>
-      </div>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        aria-label="Save chat name"
+        onClick={() => {
+          void onSubmit();
+        }}
+        disabled={disabled}
+      >
+        <Check aria-hidden="true" />
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        aria-label="Cancel renaming chat"
+        onClick={onCancel}
+        disabled={disabled}
+      >
+        <X aria-hidden="true" />
+      </Button>
     </div>
   );
 });
@@ -203,35 +179,56 @@ export const ConversationHistoryRow = memo(function ConversationHistoryRow({
   onRename,
   onDelete,
 }: ConversationHistoryRowProps) {
+  const actions: ConversationActions = {
+    conversationId: conversation.id,
+    conversationTitle: conversation.title,
+    deleting,
+    renaming,
+    onCopyLink,
+    onCopyId,
+    onRename,
+    onDelete,
+  };
+
   return (
-    <SidebarMenuItem className="app-history-item">
-      <ConversationHistoryMenu
-        conversationId={conversation.id}
-        conversationTitle={conversation.title}
-        deleting={deleting}
-        renaming={renaming}
-        onCopyLink={onCopyLink}
-        onCopyId={onCopyId}
-        onRename={onRename}
-        onDelete={onDelete}
-      >
-        <SidebarMenuButton
-          isActive={active}
-          className="app-history-button h-auto py-2"
-          onClick={() => onOpen(conversation)}
-          onKeyDown={openConversationMenuFromKeyboard}
-          aria-haspopup="menu"
-          aria-keyshortcuts="Shift+F10"
-          {...mobileSidebarCloseProps}
-        >
-          <div className="flex min-w-0 w-full items-center gap-2">
-            <span className="truncate">{conversation.title}</span>
-            <div className="ml-auto flex items-center gap-1.5">
-              {conversation.running ? <RunningStatusPill size="compact" /> : null}
-            </div>
-          </div>
-        </SidebarMenuButton>
-      </ConversationHistoryMenu>
+    <SidebarMenuItem>
+      <ContextMenu>
+        <ContextMenuTrigger asChild disabled={deleting}>
+          <SidebarMenuButton
+            isActive={active}
+            className="app-history-button text-body"
+            onClick={() => onOpen(conversation)}
+            onKeyDown={openConversationMenuFromKeyboard}
+            aria-current={active ? "page" : undefined}
+            aria-haspopup="menu"
+            aria-keyshortcuts="Shift+F10"
+            {...mobileSidebarCloseProps}
+          >
+            <span className="min-w-0 flex-1 truncate">{conversation.title}</span>
+            {conversation.running ? <RunningStatusPill size="compact" /> : null}
+          </SidebarMenuButton>
+        </ContextMenuTrigger>
+        <ContextMenuContent>
+          <ConversationMenuItems Item={ContextMenuItem} {...actions} />
+        </ContextMenuContent>
+      </ContextMenu>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <SidebarMenuAction
+            type="button"
+            showOnHover
+            className="max-md:text-muted-foreground"
+            disabled={deleting}
+            aria-label={`Conversation actions for ${conversation.title}`}
+            {...mobileSidebarKeepOpenProps}
+          >
+            <Ellipsis aria-hidden="true" />
+          </SidebarMenuAction>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <ConversationMenuItems Item={DropdownMenuItem} {...actions} />
+        </DropdownMenuContent>
+      </DropdownMenu>
     </SidebarMenuItem>
   );
 });

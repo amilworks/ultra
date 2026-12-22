@@ -387,8 +387,29 @@ const clearStoredResourceViewMode = (): void => {
   }
 };
 
+/** What can be pressed or chosen, by what it is called, in order. Saying all of it fails for what was added as
+ * well as for what was lost. */
+const namesOf = (role: "button" | "menuitem" | "radio", scope: HTMLElement = document.body): string[] =>
+  within(scope)
+    .queryAllByRole(role)
+    .map((control) => control.getAttribute("aria-label") ?? control.textContent ?? "");
+
 const openResourceFilters = (): void => {
   fireEvent.click(screen.getByRole("button", { name: /^Filters/ }));
+};
+
+/** The whole sheet: five choices, and what ends it. */
+const expectEveryFilter = (sheet: HTMLElement): void => {
+  const groups = within(sheet).getAllByRole("group");
+  expect(groups.map((group) => namesOf("radio", group))).toEqual([
+    ["Cards", "Table"],
+    ["All", "Images", "Videos", "Tables", "Files"],
+    ["All sources", "Uploads", "BisQue"],
+    ["All sharing", "Private", "Shared by me", "Shared with me", "Public"],
+    ["Active", "Deleted"],
+  ]);
+  expect(namesOf("button", sheet)).toEqual(["Reset", "Done", "Close"]);
+  expect(within(sheet).queryAllByRole("textbox")).toEqual([]);
 };
 
 const showResourcesAs = (view: "Cards" | "Table"): void => {
@@ -676,13 +697,9 @@ describe("ResourceBrowser", () => {
     expect(getResourceName("NPH_shunt_002_70yo.nii.gz")).toBeInTheDocument();
     expect(screen.getByAltText("prairie-cell-image.png")).toHaveAttribute("src", "/thumb/file_image");
     expect(screen.getByText("NIfTI")).toBeInTheDocument();
-    expect(screen.queryByText("BisQue viewer")).not.toBeInTheDocument();
-    expect(screen.queryByText("Image service")).not.toBeInTheDocument();
-    expect(screen.queryByText("Cataloged on BisQue")).not.toBeInTheDocument();
     expect(tiles()).toHaveLength(2);
     for (const tile of tiles()) {
       expect(tile.querySelector("a")).toBeNull();
-      expect(tile.querySelector('[data-slot="resource-tile-status"]')).toBeNull();
       // Under the picture: a name and one line, nothing else.
       expect(tile.querySelector('[data-slot="resource-tile-meta"]')?.children).toHaveLength(2);
     }
@@ -945,13 +962,16 @@ describe("ResourceBrowser", () => {
       />
     );
 
-    expect(
-      screen.queryByRole("button", { name: "More actions for prairie-cell-image.png" })
-    ).not.toBeInTheDocument();
+    const file = screen.getByLabelText("Resource prairie-cell-image.png");
+    expect(namesOf("button", file)).toEqual([]);
 
-    fireEvent.contextMenu(screen.getByLabelText("Resource prairie-cell-image.png"));
-    expect(await screen.findByRole("menuitem", { name: "View" })).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: "Download" })).toBeInTheDocument();
+    fireEvent.contextMenu(file);
+    expect(namesOf("menuitem", await screen.findByRole("menu"))).toEqual([
+      "View",
+      "Download",
+      "Use in chat",
+      "Move to trash",
+    ]);
     expect(screen.queryByText("1 selected")).not.toBeInTheDocument();
   });
 
@@ -1170,56 +1190,29 @@ describe("ResourceBrowser", () => {
       />
     );
 
-    expect(screen.getByRole("button", { name: "New" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Upload resources" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Upload folder" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "New folder" })).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Upload resource files")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Upload resource folder")).not.toBeInTheDocument();
+    expect(namesOf("button")).toEqual(["New", "Filters", "Refresh resources"]);
     expect(screen.getByTestId("resource-upload-files-input")).toHaveAttribute("hidden");
     expect(screen.getByTestId("resource-upload-folder-input")).toHaveAttribute("hidden");
     expect(screen.getByRole("searchbox", { name: "Search resources" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Filters" })).toHaveTextContent(/^Filters$/);
-    expect(screen.getByRole("button", { name: "Refresh resources" })).toBeInTheDocument();
 
     fireEvent.pointerDown(screen.getByRole("button", { name: "New" }), {
       button: 0,
       ctrlKey: false,
       pointerType: "mouse",
     });
-    expect(screen.getByRole("menuitem", { name: "New folder" })).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: "Upload files" })).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: "Upload folder" })).toBeInTheDocument();
+    expect(namesOf("menuitem")).toEqual(["New folder", "Upload files", "Upload folder"]);
     fireEvent.keyDown(screen.getByRole("menu", { name: "New" }), { key: "Escape" });
     expect(screen.queryByRole("menu", { name: "New" })).not.toBeInTheDocument();
 
     expect(screen.queryByRole("radio", { name: "Table" })).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Filter resources by metadata")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Filter resources by processing status")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Filter resources created after")).not.toBeInTheDocument();
 
     openResourceFilters();
 
     const sheet = screen.getByRole("dialog", { name: "Filters" });
     // The sheet says what it is; the captions say the rest.
     expect(sheet).not.toHaveAttribute("aria-describedby");
-    const choices = (group: string): string[] =>
-      within(within(sheet).getByRole("group", { name: group }))
-        .getAllByRole("radio")
-        .map((radio) => radio.textContent ?? "");
-    expect(choices("View")).toEqual(["Cards", "Table"]);
-    expect(choices("Type")).toContain("Images");
-    expect(choices("Source")).toContain("Uploads");
-    expect(choices("Sharing")).toContain("Private");
-    expect(choices("Lifecycle")).toContain("Deleted");
-    expect(screen.queryByText("Processing")).not.toBeInTheDocument();
-    expect(screen.queryByText("Details")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Filter resources by metadata")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Filter resources by processing status")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Filter resources by scientific descriptors")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Filter resources by tags")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Filter resources created after")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Filter resources created before")).not.toBeInTheDocument();
+    expectEveryFilter(sheet);
   });
 
   it("switches between preview cards and a dense table with row context-menu actions", async () => {
@@ -1244,19 +1237,15 @@ describe("ResourceBrowser", () => {
     expect(getResourceName("prairie-cell-image.png", table)).toBeInTheDocument();
     expect(getResourceName("NPH_shunt_002_70yo.nii.gz", table)).toBeInTheDocument();
     expect(within(table).getByText("Shared with 2")).toBeInTheDocument();
-    expect(within(table).queryByText("Processing")).not.toBeInTheDocument();
-    expect(within(table).queryByText("Caption ready")).not.toBeInTheDocument();
-    expect(within(table).queryByText("Metadata ready")).not.toBeInTheDocument();
-    expect(within(table).queryByText("Actions")).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "View prairie-cell-image.png" })
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "Use prairie-cell-image.png in chat" })
-    ).not.toBeInTheDocument();
-    expect(
-      within(table).queryByRole("button", { name: "More actions for prairie-cell-image.png" })
-    ).not.toBeInTheDocument();
+    expect(within(table).getAllByRole("columnheader").map((head) => head.textContent)).toEqual([
+      "Name",
+      "Type",
+      "Source",
+      "Sharing",
+      "Size",
+      "Added",
+    ]);
+    expect(namesOf("button", table)).toEqual([]);
 
     const prairieRow = getResourceRow("prairie-cell-image.png", table);
 
@@ -1476,12 +1465,7 @@ describe("ResourceBrowser", () => {
 
     openResourceFilters();
 
-    expect(screen.queryByLabelText("Filter resources by metadata")).not.toBeInTheDocument();
-    expect(screen.queryByPlaceholderText("Metadata filters")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Filter resources by processing status")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Filter resources by scientific descriptors")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Filter resources created after")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Filter resources created before")).not.toBeInTheDocument();
+    expectEveryFilter(screen.getByRole("dialog", { name: "Filters" }));
   });
 
   it("surfaces an active tag filter as a clearable chip", () => {
@@ -1555,8 +1539,7 @@ describe("ResourceBrowser", () => {
     );
 
     openResourceFilters();
-    expect(screen.queryByText("Processing")).not.toBeInTheDocument();
-    expect(screen.queryByText("Details")).not.toBeInTheDocument();
+    expectEveryFilter(screen.getByRole("dialog", { name: "Filters" }));
     fireEvent.click(screen.getByRole("button", { name: "Reset" }));
 
     expect(onKindFilterChange).toHaveBeenCalledWith("all");
@@ -2138,11 +2121,8 @@ describe("ResourceBrowser", () => {
   it("keeps Data Agent job controls out of the core resource browser", () => {
     render(<ResourceBrowser {...baseProps} />);
 
-    expect(screen.queryByLabelText("Data Agent jobs")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Refresh Data Agent jobs" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Cancel Data Agent job Extract metadata" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Retry Data Agent job Quality check" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Inspect Data Agent job Deduplicate resources" })).not.toBeInTheDocument();
+    expect(namesOf("button")).toEqual(["New", "Filters", "Refresh resources"]);
+    expect(screen.queryAllByRole("region")).toEqual([]);
     expect(screen.getByLabelText("Resource prairie-cell-image.png")).toBeInTheDocument();
     expect(screen.getByLabelText("Resource NPH_shunt_002_70yo.nii.gz")).toBeInTheDocument();
   });
@@ -2155,13 +2135,10 @@ describe("ResourceBrowser", () => {
       />
     );
 
-    expect(screen.queryByLabelText("Data Agent status for prairie-cell-image.png")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Processing status for prairie-cell-image.png")).not.toBeInTheDocument();
-    expect(screen.queryByText("Caption ready")).not.toBeInTheDocument();
-    expect(screen.queryByText("Metadata ready")).not.toBeInTheDocument();
-    expect(
-      screen.queryByText("Prairie microscopy image with deterministic metadata caption.")
-    ).not.toBeInTheDocument();
+    expect(tiles().map((tile) => tile.textContent)).toEqual([
+      "prairie-cell-image.pngImage · 152 KB · Jun 2",
+      "NIfTINPH_shunt_002_70yo.nii.gzNIfTI · 9.3 MB · Jun 2",
+    ]);
     expect(document.querySelectorAll('[class*="agent"]')).toHaveLength(0);
   });
 
@@ -2189,7 +2166,7 @@ describe("ResourceBrowser", () => {
 
     fireEvent.contextMenu(resourceCard as HTMLElement);
     expect(await screen.findByRole("menuitem", { name: "Move to trash" })).toBeInTheDocument();
-    expect(screen.queryByRole("menuitem", { name: "Delete" })).not.toBeInTheDocument();
+    expect(namesOf("menuitem").slice(-1)).toEqual(["Move to trash"]);
     fireEvent.click(screen.getByRole("menuitem", { name: "Move to trash" }));
 
     expect(onOpenResource).toHaveBeenCalledWith(imageResource);
@@ -2210,9 +2187,7 @@ describe("ResourceBrowser", () => {
       />
     );
 
-    expect(
-      screen.queryByRole("button", { name: "More actions for prairie-cell-image.png" })
-    ).not.toBeInTheDocument();
+    expect(namesOf("button", screen.getByLabelText("Resource prairie-cell-image.png"))).toEqual([]);
 
     fireEvent.contextMenu(screen.getByLabelText("Resource prairie-cell-image.png"));
     fireEvent.click(await screen.findByRole("menuitem", { name: "View" }));
@@ -2221,8 +2196,12 @@ describe("ResourceBrowser", () => {
     fireEvent.click(await screen.findByRole("menuitem", { name: "Use in chat" }));
 
     fireEvent.contextMenu(screen.getByLabelText("Resource prairie-cell-image.png"));
-    expect(await screen.findByRole("menuitem", { name: "Move to trash" })).toBeInTheDocument();
-    expect(screen.queryByRole("menuitem", { name: "Delete" })).not.toBeInTheDocument();
+    expect(namesOf("menuitem", await screen.findByRole("menu"))).toEqual([
+      "View",
+      "Download",
+      "Use in chat",
+      "Move to trash",
+    ]);
     fireEvent.click(screen.getByRole("menuitem", { name: "Move to trash" }));
 
     expect(onOpenResource).toHaveBeenCalledWith(imageResource);
@@ -2436,10 +2415,7 @@ describe("ResourceBrowser", () => {
     expect(screen.getByText("2 selected")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Share" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Move to" })).toBeInTheDocument();
-    expect(screen.queryByRole("combobox", { name: "Target folder" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Move" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Move to trash" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Clear" })).toBeInTheDocument();
     expect(
       within(screen.getByLabelText("Bulk resource actions"))
@@ -2457,10 +2433,6 @@ describe("ResourceBrowser", () => {
         .getAllByRole("button")
         .every((button) => button.textContent === "" && button.querySelector("svg") !== null)
     ).toBe(true);
-    expect(screen.queryByRole("button", { name: "Add to chat" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Tag" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Add to folder" })).not.toBeInTheDocument();
-    expect(screen.queryByPlaceholderText("Folder name")).not.toBeInTheDocument();
     expect(onCreateCollectionFromSelection).not.toHaveBeenCalled();
   });
 
@@ -2478,7 +2450,6 @@ describe("ResourceBrowser", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Select NPH_shunt_002_70yo.nii.gz" }));
 
     expect(screen.getByText("2 selected")).toBeInTheDocument();
-    expect(screen.queryByText("Chat, folders, tags, sharing, and delete actions.")).not.toBeInTheDocument();
     fireEvent.pointerDown(screen.getByRole("button", { name: "Move to" }), {
       button: 0,
       ctrlKey: false,
@@ -2658,7 +2629,9 @@ describe("ResourceBrowser", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Select NPH_shunt_002_70yo.nii.gz" }));
 
     expect(screen.getByText("2 selected")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Add to chat" })).not.toBeInTheDocument();
+    expect(
+      namesOf("button", screen.getByRole("toolbar", { name: "Bulk resource actions" }))
+    ).toEqual(["Move to trash", "Clear"]);
   });
 
   it("shows deleted resources with lifecycle restore controls", async () => {
@@ -2753,13 +2726,9 @@ describe("ResourceBrowser", () => {
     );
 
     expect(screen.getByText("1 selected")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Restore" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Clear" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Share" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("combobox", { name: "Target folder" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Move to" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Move" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Move to trash" })).not.toBeInTheDocument();
+    expect(
+      namesOf("button", screen.getByRole("toolbar", { name: "Bulk resource actions" }))
+    ).toEqual(["Restore", "Clear"]);
   });
 
   it("keeps dataset snapshot controls out of the core resource browser", () => {
@@ -2777,13 +2746,7 @@ describe("ResourceBrowser", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Select NPH_shunt_002_70yo.nii.gz" }));
 
     expect(screen.getByText("2 selected")).toBeInTheDocument();
-    expect(screen.queryByPlaceholderText("Folder name")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Add to folder" })).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Dataset snapshots")).not.toBeInTheDocument();
-    expect(screen.queryByPlaceholderText("Dataset snapshot name")).not.toBeInTheDocument();
-    expect(screen.queryByPlaceholderText("Dataset name from current results")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Create dataset" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Create from results" })).not.toBeInTheDocument();
+    expect(namesOf("button")).toEqual(["New", "Move to trash", "Clear"]);
   });
 
   it("keeps Data Agent launchers out of selected and filtered resource views", () => {
@@ -2804,13 +2767,8 @@ describe("ResourceBrowser", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Select NPH_shunt_002_70yo.nii.gz" }));
 
     expect(screen.getByText("2 selected")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Tag" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("combobox", { name: "Data Agent job type" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("combobox", { name: "Current results Data Agent job type" })).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Run Data Agent on current results")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Start Data Agent" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Run on results" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Queue agent" })).not.toBeInTheDocument();
+    expect(namesOf("button")).toEqual(["New", "Move to trash", "Clear"]);
+    expect(screen.queryAllByRole("combobox")).toEqual([]);
   });
 
   it("manages resource sharing from the resource context menu", async () => {
@@ -2841,8 +2799,10 @@ describe("ResourceBrowser", () => {
     expect(dialog).toHaveTextContent("Active");
     expect(dialog).toHaveTextContent("People with access");
     expect(dialog).toHaveTextContent("Add a person or team that can read this resource.");
-    expect(screen.queryByText("Read grants and audit state.")).not.toBeInTheDocument();
-    expect(screen.queryByText("Access grants")).not.toBeInTheDocument();
+    expect(within(dialog).getAllByRole("heading").map((heading) => heading.textContent)).toEqual([
+      "Shareprairie-cell-image.png",
+      "People with access",
+    ]);
 
     fireEvent.change(screen.getByLabelText("Person or user ID"), {
       target: { value: " charlie " },
@@ -2891,7 +2851,9 @@ describe("ResourceBrowser", () => {
     fireEvent.click(screen.getByRole("button", { name: "Share" }));
     const dialog = await screen.findByRole("dialog", { name: "Share 2 items" });
     expect(dialog).toHaveTextContent("Add a person or team that can read these resources.");
-    expect(screen.queryByText("Grant read access to selection")).not.toBeInTheDocument();
+    expect(within(dialog).getAllByRole("heading").map((heading) => heading.textContent)).toEqual([
+      "Share2 items",
+    ]);
 
     fireEvent.change(screen.getByLabelText("Person or user ID"), {
       target: { value: " charlie " },
@@ -2983,8 +2945,9 @@ describe("ResourceBrowser", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Select NPH_shunt_002_70yo.nii.gz" }));
 
     expect(screen.getByText("2 selected")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Tag" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("dialog", { name: "Tag 2 selected resources" })).not.toBeInTheDocument();
+    expect(
+      namesOf("button", screen.getByRole("toolbar", { name: "Bulk resource actions" }))
+    ).toEqual(["Move to trash", "Clear"]);
   });
 
   it("opens an existing folder from the Resources folder strip", () => {
@@ -3031,8 +2994,11 @@ describe("ResourceBrowser", () => {
     });
 
     fireEvent.contextMenu(folderButton);
-    expect(await screen.findByRole("menuitem", { name: "Move folder to trash" })).toBeInTheDocument();
-    expect(screen.queryByRole("menuitem", { name: "Delete folder" })).not.toBeInTheDocument();
+    expect(namesOf("menuitem", await screen.findByRole("menu"))).toEqual([
+      "Open",
+      "Rename",
+      "Move folder to trash",
+    ]);
     fireEvent.click(screen.getByRole("menuitem", { name: "Move folder to trash" }));
 
     await waitFor(() => {
@@ -3082,14 +3048,16 @@ describe("ResourceBrowser", () => {
       />
     );
 
-    expect(
-      screen.queryByRole("button", { name: "More actions for folder NPH review folder" })
-    ).not.toBeInTheDocument();
+    expect(namesOf("button", screen.getByRole("group", { name: "Resource folders" }))).toEqual([
+      "Open folder NPH review folder",
+    ]);
 
     fireEvent.contextMenu(screen.getByRole("button", { name: "Open folder NPH review folder" }));
-    expect(await screen.findByRole("menuitem", { name: "Open" })).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: "Rename" })).toBeInTheDocument();
-    expect(screen.queryByRole("menuitem", { name: "Delete folder" })).not.toBeInTheDocument();
+    expect(namesOf("menuitem", await screen.findByRole("menu"))).toEqual([
+      "Open",
+      "Rename",
+      "Move folder to trash",
+    ]);
     fireEvent.click(screen.getByRole("menuitem", { name: "Move folder to trash" }));
 
     await waitFor(() => {
@@ -3146,9 +3114,9 @@ describe("ResourceBrowser", () => {
       />
     );
 
-    expect(
-      screen.queryByRole("button", { name: "More actions for folder NPH review folder" })
-    ).not.toBeInTheDocument();
+    expect(namesOf("button", screen.getByRole("group", { name: "Resource folders" }))).toEqual([
+      "Open folder NPH review folder",
+    ]);
 
     fireEvent.keyDown(screen.getByRole("button", { name: "Open folder NPH review folder" }), {
       key: "F2",
@@ -3225,10 +3193,7 @@ describe("ResourceBrowser", () => {
     expect(within(path).getByText("NPH review folder").closest("[aria-current=page]")).not.toBeNull();
     // The path already says where you are, so the count is only a count.
     expect(screen.getByText("2 items")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Folder actions" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Snapshot folder" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Start folder Data Agent" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Share folder" })).not.toBeInTheDocument();
+    expect(namesOf("button", screen.getByRole("group", { name: "Active folder" }))).toEqual(["All resources", "Leave folder NPH review folder"]);
 
     const activeFolderButton = screen.getByRole("button", {
       name: "Leave folder NPH review folder",
@@ -3291,14 +3256,13 @@ describe("ResourceBrowser", () => {
       />
     );
 
-    expect(
-      screen.queryByRole("button", { name: "More actions for folder NPH review folder" })
-    ).not.toBeInTheDocument();
+    expect(namesOf("button", screen.getByRole("group", { name: "Active folder" }))).toEqual(["All resources", "Leave folder NPH review folder"]);
 
     fireEvent.contextMenu(screen.getByLabelText("Active folder"));
-    expect(await screen.findByRole("menuitem", { name: "Rename" })).toBeInTheDocument();
-    expect(screen.queryByRole("menuitem", { name: "Open" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("menuitem", { name: "Delete folder" })).not.toBeInTheDocument();
+    expect(namesOf("menuitem", await screen.findByRole("menu"))).toEqual([
+      "Rename",
+      "Move folder to trash",
+    ]);
     fireEvent.click(screen.getByRole("menuitem", { name: "Move folder to trash" }));
 
     await waitFor(() => {
@@ -3376,13 +3340,9 @@ describe("ResourceBrowser", () => {
     );
 
     expect(screen.getByLabelText("Active folder")).toHaveTextContent("NPH review folder");
-    expect(screen.queryByRole("button", { name: "Folder actions" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("dialog", { name: "Folder actions" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("dialog", { name: "Share NPH review folder" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Share folder" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Snapshot folder" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Start folder Data Agent" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("combobox", { name: "Folder Data Agent job type" })).not.toBeInTheDocument();
+    expect(namesOf("button", screen.getByRole("group", { name: "Active folder" }))).toEqual([]);
+    expect(namesOf("button")).toEqual(["New", "Filters", "Refresh resources"]);
+    expect(screen.queryAllByRole("dialog")).toEqual([]);
     expect(onCreateResourceCollectionShareGrants).not.toHaveBeenCalled();
   });
 

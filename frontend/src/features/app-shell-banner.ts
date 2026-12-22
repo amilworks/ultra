@@ -16,32 +16,33 @@ export type PageMessage =
     };
 
 export const MISSING_REQUESTED_CONVERSATION_MESSAGE =
-  "That chat is no longer available. We opened your latest chat instead.";
+  "That chat is no longer available. We opened another chat instead.";
 
 export const MISSING_REQUESTED_CONVERSATION_NEW_MESSAGE =
   "That chat is no longer available. We started a new chat instead.";
 
 /**
- * Holds the message of the chat on screen. It waits while another screen is open, belongs to the chat it is
- * first shown over, and is gone for good once the person goes to another chat or screen.
+ * Holds the message of the chat on screen. It belongs to the chat that is open when it is said, waits while
+ * another screen covers that chat, and is gone for good once the person goes to another chat, or has seen it
+ * and goes to another screen.
  */
 export const usePageMessage = (
   activePanel: ActivePanel,
   activeConversationId: string | null
 ): [PageMessage | null, (message: PageMessage | null) => void] => {
-  const [held, setHeld] = useState<{ message: PageMessage; shownOver?: string | null } | null>(null);
+  const [held, setHeld] = useState<{ message: PageMessage; chat: string | null; seen: boolean } | null>(null);
   const onChat = activePanel === "chat";
-  if (held && held.shownOver === undefined && onChat) {
-    setHeld({ ...held, shownOver: activeConversationId });
-  } else if (
-    held &&
-    held.shownOver !== undefined &&
-    (!onChat || held.shownOver !== activeConversationId)
-  ) {
-    setHeld(null);
+  if (held) {
+    // It can be said in the same step that opens the chat, so the chat is read here.
+    const chat = held.chat ?? activeConversationId;
+    if (chat !== activeConversationId || (held.seen && !onChat)) {
+      setHeld(null);
+    } else if (chat !== held.chat || (onChat && !held.seen)) {
+      setHeld({ ...held, chat, seen: onChat });
+    }
   }
   const setMessage = useCallback((message: PageMessage | null): void => {
-    setHeld(message && { message });
+    setHeld(message && { message, chat: null, seen: false });
   }, []);
   return [onChat && held ? held.message : null, setMessage];
 };

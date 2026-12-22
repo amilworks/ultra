@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { UserTokenUsagePanel } from "./UserTokenUsagePanel";
 import type { TokenUsageResponse } from "@/types";
@@ -47,7 +47,7 @@ globalThis.ResizeObserver ??= class {
 
 describe("UserTokenUsagePanel", () => {
   it("renders the usage summary and heatmap", () => {
-    render(<UserTokenUsagePanel tokenUsage={usage} />);
+    render(<UserTokenUsagePanel tokenUsage={usage} onRetry={vi.fn()} />);
 
     expect(screen.getByRole("heading", { name: "Usage" })).toBeInTheDocument();
     expect(screen.getByText("Across all runs")).toBeInTheDocument();
@@ -60,7 +60,7 @@ describe("UserTokenUsagePanel", () => {
 
   it("walks the days with the arrows and reads each one out", () => {
     render(
-      <UserTokenUsagePanel tokenUsage={{ ...usage, daily: [point(utcDay(0), 1200), point(utcDay(7), 1)] }} />
+      <UserTokenUsagePanel tokenUsage={{ ...usage, daily: [point(utcDay(0), 1200), point(utcDay(7), 1)] }} onRetry={vi.fn()} />
     );
     const heatmap = screen.getByRole("slider", { name: "Token activity" });
     const today = heatmap.getAttribute("aria-valuenow");
@@ -81,7 +81,7 @@ describe("UserTokenUsagePanel", () => {
 
   it("counts by day, by week and up to a day", () => {
     render(
-      <UserTokenUsagePanel tokenUsage={{ ...usage, daily: [point(utcDay(0), 200), point(utcDay(14), 50)] }} />
+      <UserTokenUsagePanel tokenUsage={{ ...usage, daily: [point(utcDay(0), 200), point(utcDay(14), 50)] }} onRetry={vi.fn()} />
     );
     const heatmap = screen.getByRole("slider", { name: "Token activity" });
     fireEvent.click(screen.getByRole("radio", { name: "Weekly" }));
@@ -91,15 +91,19 @@ describe("UserTokenUsagePanel", () => {
   });
 
   it("says what happened when there is nothing to show", () => {
-    const { rerender } = render(<UserTokenUsagePanel tokenUsage={null} loading />);
+    const onRetry = vi.fn();
+    const { rerender } = render(<UserTokenUsagePanel tokenUsage={null} loading onRetry={onRetry} />);
     expect(screen.getByText("Loading your usage")).toBeInTheDocument();
 
-    rerender(<UserTokenUsagePanel tokenUsage={null} error="connection refused" />);
-    expect(screen.getByText("Ultra couldn’t load your usage")).toBeInTheDocument();
+    rerender(<UserTokenUsagePanel tokenUsage={null} error="connection refused" onRetry={onRetry} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn’t load your usage");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(onRetry).toHaveBeenCalledOnce();
 
     rerender(
       <UserTokenUsagePanel
         tokenUsage={{ ...usage, summary: { ...usage.summary, lifetime_total_tokens: 0 }, daily: [] }}
+        onRetry={onRetry}
       />
     );
     expect(screen.getByRole("heading", { name: "No tokens used yet" })).toBeInTheDocument();

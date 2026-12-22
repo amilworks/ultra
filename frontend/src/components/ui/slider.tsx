@@ -12,6 +12,9 @@ function Slider({
   max = 100,
   thumbLabels,
   valueText,
+  onValueChange,
+  onPointerDown,
+  onPointerCancel,
   "aria-label": label,
   "aria-labelledby": labelledBy,
   ...props
@@ -30,6 +33,7 @@ function Slider({
           : [min, max],
     [value, defaultValue, min, max]
   )
+  const untouched = React.useRef(_values)
 
   return (
     <SliderPrimitive.Root
@@ -45,6 +49,17 @@ function Slider({
         "pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:inset-y-(--touch-inset)",
         className
       )}
+      onValueChange={onValueChange}
+      onPointerDown={(event) => {
+        untouched.current = _values
+        onPointerDown?.(event)
+      }}
+      onPointerCancel={(event) => {
+        // The handle goes to a finger as soon as it comes down. When the browser then takes the finger for a
+        // scroll, nobody meant to move the handle, and it goes back.
+        if (String(untouched.current) !== String(_values)) onValueChange?.(untouched.current)
+        onPointerCancel?.(event)
+      }}
       {...props}
     >
       <SliderPrimitive.Track

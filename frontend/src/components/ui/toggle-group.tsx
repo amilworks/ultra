@@ -24,7 +24,6 @@ function ToggleGroup({
   variant = "segment",
   children,
   onKeyDown,
-  onKeyUp,
   ...props
 }: React.ComponentProps<typeof ToggleGroupPrimitive.Root> & { variant?: ToggleLook }) {
   const arrowed = React.useRef(false)
@@ -37,12 +36,15 @@ function ToggleGroup({
       role={single ? "radiogroup" : "group"}
       className={cn(GROUP_LOOK[variant], className)}
       onKeyDown={(event) => {
-        arrowed.current = event.key.startsWith("Arrow")
+        if (event.key.startsWith("Arrow")) {
+          // Radix moves the focus in a timer it has just set, and this one runs right after it. The key may
+          // be up by then, so its keyup cannot say when to stop.
+          arrowed.current = true
+          setTimeout(() => {
+            arrowed.current = false
+          })
+        }
         onKeyDown?.(event)
-      }}
-      onKeyUp={(event) => {
-        arrowed.current = false
-        onKeyUp?.(event)
       }}
       {...props}
     >
@@ -58,13 +60,13 @@ function ToggleGroupItem({
   onFocus,
   ...props
 }: React.ComponentProps<typeof ToggleGroupPrimitive.Item> & { "data-state"?: string }) {
-  // A Tip around the item hands down its own open or closed, which would replace the item's on and off.
+  // A Tip around the item hands down its own name and its open or closed, which would replace the item's name
+  // and its on and off. The stylesheet goes by both.
   void tipState
   const { variant, arrowed } = React.useContext(ToggleGroupContext)
 
   return (
     <ToggleGroupPrimitive.Item
-      data-slot="toggle-group-item"
       data-variant={variant}
       className={cn(
         toggleVariants({ variant }),
@@ -77,6 +79,7 @@ function ToggleGroupItem({
         if (arrowed?.current && event.currentTarget.dataset.state === "off") event.currentTarget.click()
       }}
       {...props}
+      data-slot="toggle-group-item"
     >
       {variant === "chip" ? (
         <CheckIcon aria-hidden="true" className="hidden group-data-[state=on]/chip:block" />

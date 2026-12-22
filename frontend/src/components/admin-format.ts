@@ -5,11 +5,15 @@ export const formatCount = (value: number | null | undefined): string => {
   return countFormatter.format(Number.isFinite(numeric) ? numeric : 0);
 };
 
-/** A part of a whole, which the server sends as 0 to 1, in percent. The first tenths count, so 0.4% is not 0%. */
+/** A part of a whole, which the server sends as 0 to 1, in percent. At both ends the tenths count: 0.4% is not
+    none, and 99.6% is not all, beside "5 failed". */
 export const formatShare = (share: number | null | undefined): string => {
   const percent = Number(share ?? 0) * 100;
   if (!Number.isFinite(percent)) {
     return "0%";
+  }
+  if (percent > 99 && percent < 100) {
+    return `${Math.min(99.9, percent).toFixed(1)}%`;
   }
   return `${percent.toFixed(percent === 0 || Math.abs(percent) >= 10 ? 0 : 1)}%`;
 };

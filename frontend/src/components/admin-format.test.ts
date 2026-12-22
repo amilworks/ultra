@@ -28,6 +28,9 @@ describe("admin format", () => {
   it("writes the server's share of 0 to 1 as percent", () => {
     expect(formatShare(0.932)).toBe("93%");
     expect(formatShare(1)).toBe("100%");
+    // Five of 1,250 failed, so not all of them succeeded.
+    expect(formatShare(0.996)).toBe("99.6%");
+    expect(formatShare(0.9999)).toBe("99.9%");
     expect(formatShare(0.002)).toBe("0.2%");
     expect(formatShare(0)).toBe("0%");
     expect(formatShare(null)).toBe("0%");

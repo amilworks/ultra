@@ -73,12 +73,25 @@ export const formatSummaryToken = (value: string | null | undefined): string => 
       if (!part) {
         return part;
       }
+      if (part.toLowerCase() === "ids") {
+        return "IDs";
+      }
       if (part.length <= 3 && /^[a-z0-9]+$/i.test(part)) {
         return part.toUpperCase();
       }
       return part[0].toUpperCase() + part.slice(1);
     })
     .join(" ");
+};
+
+/** What the two axes of a scatter show. The reader names the upright one only in the title, "X vs Y". */
+export const scatterAxisNames = (chart: {
+  title: string;
+  x_key: string;
+  y_key: string;
+}): { x: string; y: string } => {
+  const [, x, y] = /^(?:.*: )?(.+) vs (.+)$/.exec(chart.title) ?? [];
+  return { x: x ?? chart.x_key, y: y ?? chart.y_key };
 };
 
 export const describePhaseMetadata = (

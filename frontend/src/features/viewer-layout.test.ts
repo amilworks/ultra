@@ -1,9 +1,27 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
 const stylesSource = readFileSync(path.join(process.cwd(), "src/styles.css"), "utf8");
+
+describe("the class names of the viewer", () => {
+  it("has a rule for each one in the markup, so nobody looks for a style that is not there", () => {
+    const folder = path.join(process.cwd(), "src/components/viewer");
+    const files = readdirSync(folder, { recursive: true, encoding: "utf8" });
+    const read = (name: string) => readFileSync(path.join(folder, name), "utf8");
+    const styles = stylesSource + read("hdf5/hdf5-viewer.css");
+    const markup = files.filter((name) => name.endsWith(".tsx") && !name.includes(".test.")).map(read).join("\n");
+    const names = (markup.match(/className=(?:"[^"]*"|\{[^}]*\})/g) ?? []).flatMap(
+      (found) => found.match(/(?<![\w-])viewer-[a-z0-9-]+/g) ?? []
+    );
+    // The export of a picture finds its label by this one, and a test finds the distance by the other.
+    const readElsewhere = ["viewer-scale-bar-label", "viewer-mpr-distance-readout"];
+    expect(names.length).toBeGreaterThan(50);
+    const unstyled = [...new Set(names)].filter((name) => !new RegExp(`\\.${name}(?![\\w-])`).test(styles));
+    expect(unstyled.filter((name) => !readElsewhere.includes(name))).toEqual([]);
+  });
+});
 
 describe("scientific viewer responsive layout", () => {
   it("keeps the direct-image WebGL canvas out of the mobile height calculation", () => {
@@ -25,6 +43,43 @@ describe("scientific viewer responsive layout", () => {
     expect(stage).toMatch(/overflow:\s*hidden;/);
     expect(stage).toMatch(/background:\s*var\(--viewer-bg\);/);
     expect(stage).not.toMatch(/(?:^|[;\s])(?:height|border|box-shadow):/);
+  });
+
+  it("gives the name a line of its own until there is room for the controls beside it", () => {
+    const areas = (rule: string | undefined) => rule?.match(/grid-template-areas:([^;]*);/)?.[1].match(/"[^"]*"/g);
+    expect(areas(stylesSource.match(/\n\.viewer-workspace\s*\{([^}]*)\}/)?.[1])).toEqual([
+      '"head"',
+      '"note"',
+      '"files"',
+      '"tools"',
+      '"panes"',
+    ]);
+    const wide = stylesSource.match(
+      /@media \(min-width: 1080px\)\s*\{\s*\.viewer-workspace:not\(\.viewer-workspace-headless\)\s*\{([^}]*)\}/
+    )?.[1];
+    expect(areas(wide)).toEqual(['"head tools"', '"note note"', '"files files"', '"panes panes"']);
+    // No other width changes the order.
+    expect(stylesSource.match(/\.viewer-workspace[^{}]*\{[^}]*grid-template-areas:/g)).toHaveLength(2);
+  });
+
+  it("never takes the size of the picture away: the name is cut in the middle instead", () => {
+    expect(stylesSource).toMatch(
+      /\.viewer-workspace > \[data-slot="screen-header"\] > \[data-slot="screen-context"\]\s*\{\s*flex-shrink:\s*0;/
+    );
+  });
+
+  it("puts the name over the controls in full screen on a phone, where they do not fit on one line", () => {
+    const phone = stylesSource.slice(stylesSource.lastIndexOf("@media (max-width: 719.98px)", stylesSource.indexOf(".viewer-fullscreen-toggle {")));
+    expect(phone).toMatch(
+      /\.viewer-shell\[data-viewer-fullscreen="true"\] \.viewer-surface-toolbar\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) auto;[^}]*height:\s*auto;/
+    );
+    expect(phone).toMatch(/\.viewer-fullscreen-name\s*\{\s*grid-column:\s*1 \/ -1;/);
+  });
+
+  it("edges the crosshair, which is light, for a bright picture", () => {
+    expect(stylesSource).toMatch(
+      /\.viewer-crosshair-line\s*\{[^}]*outline:\s*1px solid var\(--scrim\);[^}]*background:\s*var\(--viewer-crosshair\);/
+    );
   });
 
   it("puts the panel beside the picture from 1080, and under it below", () => {
@@ -74,9 +129,12 @@ describe("scientific viewer responsive layout", () => {
   });
 
   it("draws the keyboard ring over the picture, which would cover the ring of the element it lies in", () => {
+    // Only for the keyboard: a press focuses the picture from script, and the browser rings that too.
     expect(stylesSource).toMatch(
-      /\.viewer-canvas-root:focus-visible::after\s*\{[^}]*outline:\s*2px solid var\(--ring\);[^}]*pointer-events:\s*none;/s
+      /\n:root:not\(\[data-focus-source="pointer"\]\) \.viewer-canvas-root:focus-visible::after\s*\{[^}]*outline:\s*2px solid var\(--ring\);[^}]*pointer-events:\s*none;/s
     );
+    expect(stylesSource).toMatch(/\n\.viewer-canvas-root:focus-visible\s*\{\s*outline:\s*none;\s*\}/);
+    expect(stylesSource.match(/\.viewer-canvas-root:focus/g)).toHaveLength(2);
   });
 
   it("keeps high-dimensional channel catalogs in a bounded virtual viewport", () => {

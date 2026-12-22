@@ -6,6 +6,7 @@ import type { ApiClient, ScalarVolumePayload } from "@/lib/api";
 import { sliceChannelSelection } from "@/lib/viewerSliceContract";
 import type { UploadViewerInfo } from "@/types";
 
+import { LOADING_WORDS_AFTER_MS } from "./loadingWords";
 import {
   MAX_ACTIVE_SCALAR_VOLUME_GPU_BYTES,
   MAX_PREPARED_SCALAR_VOLUME_CACHE_BYTES,
@@ -48,6 +49,7 @@ import {
   type VolumeViewPreset,
 } from "./volumeViewPreset";
 import { resolveVolumeOrientationCue } from "./volumeOrientation";
+import { rendersVolumePerChannel, resolveDrawnVolumeProjection } from "./volumeProjection";
 import type { ResolvedScalarRendering } from "./scalarMask";
 
 export {
@@ -73,6 +75,7 @@ export { resolveVolumeClipCue, type VolumeClipCue, type VolumeClipCueAxis } from
 export { resolveScalarVolumeLighting, type ScalarVolumeLighting } from "./volumeLighting";
 export { resolveScalarVolumeTransferFunction, type ScalarVolumeTransferFunction } from "./volumeTransferFunction";
 export { resolveVolumeOrientationCue, type VolumeOrientationCue } from "./volumeOrientation";
+export { resolveVolumeProjectionMode } from "./volumeProjection";
 export {
   VOLUME_VIEW_PRESETS,
   resolveVolumeViewPreset,
@@ -692,30 +695,6 @@ export function computeVolumeInteriorCameraFrame({
     },
     lookDistance,
   };
-}
-
-export function resolveVolumeProjectionMode({
-  renderPolicy,
-  modality,
-  fusionMethod,
-}: {
-  renderPolicy?: string;
-  modality?: string;
-  fusionMethod?: string;
-}): "mip" | "composite" {
-  const normalizedPolicy = String(renderPolicy ?? "").trim().toLowerCase();
-  const normalizedModality = String(modality ?? "").trim().toLowerCase();
-  const normalizedFusion = String(fusionMethod ?? "").trim().toLowerCase();
-  if (normalizedPolicy !== "scalar") {
-    return "composite";
-  }
-  if (normalizedFusion === "m") {
-    return "mip";
-  }
-  if (normalizedFusion === "a") {
-    return "composite";
-  }
-  return normalizedModality === "microscopy" ? "mip" : "composite";
 }
 
 export function resolveAtlasVolumeRenderMode({
@@ -2113,6 +2092,7 @@ export function SliceStackVolumeCanvas({
     message: string;
   } | null>(null);
   const [retryGeneration, setRetryGeneration] = useState(0);
+  // How many parts of the volume have arrived: one for each channel, or one in all.
   const [channelLoadProgress, setChannelLoadProgress] = useState<{ loaded: number; total: number } | null>(null);
 
   const plane = useMemo(
@@ -2235,20 +2215,8 @@ export function SliceStackVolumeCanvas({
     resolvedScalarRendering?.effectiveMode === "mask";
   const rawMaskThreshold = Number(resolvedScalarRendering?.threshold);
 
-  // Any NON-MEDICAL 3D volume (single- or multi-channel microscopy / scientific
-  // scalar) renders through the full-res per-channel quality path — auto-contrast
-  // + density-gradient shading + signal-floor opacity — rather than the downsampled
-  // server-fused atlas. Medical volumes (volume_mode "scalar") deliberately stay on
-  // the clinical scalar path so their Hounsfield/window presets are not discarded
-  // by auto-contrast.
   const isPerChannelVolume = Boolean(
-    apiClient &&
-      fileId &&
-      viewerInfo?.is_volume &&
-      !effectiveMaskMode &&
-      viewerInfo?.viewer.volume_mode !== "scalar" &&
-      Boolean(viewerInfo?.viewer.available_surfaces?.includes("volume")) &&
-      Boolean(viewerInfo?.viewer.service_urls?.scalar_volume ?? viewerInfo?.service_urls?.scalar_volume)
+    apiClient && fileId && !effectiveMaskMode && rendersVolumePerChannel(viewerInfo)
   );
 
   const atlasUrl = useMemo(() => {
@@ -2513,26 +2481,13 @@ export function SliceStackVolumeCanvas({
   // the dedicated cut-face effect keep these in sync after creation.
   const effectiveClipBoundsRef = useRef(effectiveClipBounds);
   const cutawayActiveRef = useRef(cutawayActive);
-  // 3D ray-projection. `volume_projection` is the dedicated control (decoupled from
-  // the 2D `fusion_method`); when the user has set it, it wins. Otherwise pick a
-  // per-source default: multichannel fluorescence z-stacks are dense and space-
-  // filling, so a MIP maxes every ray to its brightest voxel and flattens the whole
-  // stack into a uniform cloud — composite (front-to-back, occluding) reads as a
-  // coherent 3D volume, so default per-channel volumes to composite. Scalar volumes
-  // keep the existing modality/fusion-derived default.
-  const explicitVolumeProjection =
-    displayState?.volume_projection === "mip" || displayState?.volume_projection === "composite"
-      ? displayState.volume_projection
-      : null;
-  const projectionMode =
-    explicitVolumeProjection ??
-    (isPerChannelVolume
-      ? "composite"
-      : resolveVolumeProjectionMode({
-          renderPolicy,
-          modality,
-          fusionMethod: displayState?.fusion_method,
-        }));
+  const projectionMode = resolveDrawnVolumeProjection({
+    chosen: displayState?.volume_projection,
+    perChannel: isPerChannelVolume,
+    renderPolicy,
+    modality,
+    fusionMethod: displayState?.fusion_method,
+  });
   const scalarColorMap = useMemo(
     () => resolveScalarVolumeColorMap(displayState?.scalar_colormap),
     [displayState?.scalar_colormap]
@@ -2849,6 +2804,7 @@ export function SliceStackVolumeCanvas({
     }
 
     let disposed = false;
+    let loadingWordsTimer: number | undefined;
     const volumeLoadController = new AbortController();
     const rendererSampleBudget: VolumeSampleBudget = {
       interactiveSteps: sampleBudget.interactiveSteps,
@@ -3674,6 +3630,10 @@ export function SliceStackVolumeCanvas({
           });
         });
     } else {
+      loadingWordsTimer = window.setTimeout(
+        () => setChannelLoadProgress({ loaded: 0, total: 1 }),
+        LOADING_WORDS_AFTER_MS
+      );
       const loadPromise =
       resolvedSource.kind === "scalar"
         ? (async () => {
@@ -3925,6 +3885,7 @@ export function SliceStackVolumeCanvas({
           );
 
     void loadPromise
+      .finally(() => window.clearTimeout(loadingWordsTimer))
       .then((decodedTexture) => {
         if (disposed || volumeLoadController.signal.aborted) {
           decodedTexture.dispose();
@@ -3940,6 +3901,7 @@ export function SliceStackVolumeCanvas({
           effectiveMaskMode ? "true" : "not-applicable";
         material.needsUpdate = true;
         resize({ resetQuality: true });
+        setChannelLoadProgress(null);
       })
       .catch((error: unknown) => {
         preparedResidencyReservation?.release();
@@ -3948,6 +3910,7 @@ export function SliceStackVolumeCanvas({
         if (disposed || (error instanceof DOMException && error.name === "AbortError")) {
           return;
         }
+        setChannelLoadProgress(null);
         setRenderFailure({
           sourceKey: renderSourceKey,
           message: error instanceof Error ? error.message : "Volume data failed to load",
@@ -3960,6 +3923,7 @@ export function SliceStackVolumeCanvas({
 
     return () => {
       disposed = true;
+      window.clearTimeout(loadingWordsTimer);
       volumeLoadController.abort();
       preparedResidencyReservation?.release();
       preparedResidencyReservation = null;
@@ -4096,14 +4060,9 @@ export function SliceStackVolumeCanvas({
   ]);
 
   const backendLabel = resolvedSource?.kind ?? "atlas";
-  const renderVolumeOrientationOverlay = (variant?: "fallback") => (
+  const renderVolumeOrientationOverlay = () => (
     <div
-      className={[
-        "viewer-volume-orientation-triad",
-        variant === "fallback" ? "viewer-volume-orientation-triad-fallback" : "",
-      ]
-        .filter(Boolean)
-        .join(" ")}
+      className="viewer-volume-orientation-triad"
       aria-label={`Volume orientation ${orientationCue.frame}`}
       data-viewer-volume-orientation="true"
       data-viewer-orientation-frame={orientationCue.frame}
@@ -4111,7 +4070,7 @@ export function SliceStackVolumeCanvas({
       data-viewer-orientation-y={orientationCue.y.label}
       data-viewer-orientation-z={orientationCue.z.label}
     >
-      <span className="viewer-volume-orientation-frame">{orientationCue.frame}</span>
+      <span>{orientationCue.frame}</span>
       <span className="viewer-volume-orientation-axis viewer-volume-orientation-axis-x">
         {orientationCue.x.label}
       </span>
@@ -4178,10 +4137,10 @@ export function SliceStackVolumeCanvas({
         data-viewer-clip-y-length={volumeClipCue.y.length.toFixed(4)}
         data-viewer-clip-z-length={volumeClipCue.z.length.toFixed(4)}
       >
-        <span className="viewer-volume-clip-cue-title">Cutaway</span>
-        <span className="viewer-volume-clip-chip">{volumeClipCue.x.label}</span>
-        <span className="viewer-volume-clip-chip">{volumeClipCue.y.label}</span>
-        <span className="viewer-volume-clip-chip">{volumeClipCue.z.label}</span>
+        <span>Cutaway</span>
+        <span>{volumeClipCue.x.label}</span>
+        <span>{volumeClipCue.y.label}</span>
+        <span>{volumeClipCue.z.label}</span>
       </div>
     ) : null;
   const renderVolumeSliceCursorCue = () =>
@@ -4196,7 +4155,7 @@ export function SliceStackVolumeCanvas({
         data-viewer-slice-y-label={sliceCursorCue.y.label}
         data-viewer-slice-z-label={sliceCursorCue.z.label}
       >
-        <span className="viewer-volume-slice-cue-title">Slices</span>
+        <span>Slices</span>
         <span className="viewer-volume-slice-chip viewer-volume-slice-chip-x">
           {sliceCursorCue.x.label}
           <em>{sliceCursorCue.x.positionLabel}</em>
@@ -4312,11 +4271,6 @@ export function SliceStackVolumeCanvas({
              <img src={fallbackImageUrl} alt="Volume fallback preview" className="viewer-image-fallback-media" />
            ) : null}
          </div>
-        {renderVolumeOrientationOverlay("fallback")}
-        {renderVolumeAxisCue()}
-        {renderVolumeSliceCursorCue()}
-        {renderVolumeClipCue()}
-        {renderVolumeScaleBar()}
         <p className="viewer-fallback-note">
           {activeRenderError
             ? `${backendLabel === "scalar" ? "Scalar" : "Atlas"} volume viewer unavailable: ${activeRenderError}. Showing a representative slice preview instead.`
@@ -4431,7 +4385,13 @@ export function SliceStackVolumeCanvas({
       <div ref={canvasHostRef} className="viewer-webgl-canvas-host" aria-hidden="true" />
       {channelLoadProgress ? (
         <span className="viewer-volume-load-progress" role="status" aria-live="polite">
-          Loading channels {channelLoadProgress.loaded}/{channelLoadProgress.total}
+          {channelLoadProgress.total > 1 ? (
+            <>
+              Loading channels {channelLoadProgress.loaded}/{channelLoadProgress.total}
+            </>
+          ) : (
+            "Loading volume…"
+          )}
         </span>
       ) : null}
       {renderVolumeOrientationOverlay()}

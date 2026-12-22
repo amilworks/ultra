@@ -4,9 +4,9 @@ import {
   clampImageViewport,
   computeImageFitScale,
   panImageViewport,
-  wheelDeltaToZoomFactor,
   zoomImageViewportAtPoint,
 } from "./DirectPlaneImage";
+import { wheelDeltaToZoomFactor } from "./wheelGesture";
 
 describe("DirectPlaneImage viewport math", () => {
   it("fits the natural bitmap aspect without stretching it to the container aspect", () => {

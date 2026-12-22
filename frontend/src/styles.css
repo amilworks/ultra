@@ -437,10 +437,9 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
   color: var(--text-secondary);
 }
 
-/* Regions a person scrolls or pans from the keyboard (a viewer's canvas, a
+/* Regions a person scrolls or pans from the keyboard (a viewer's panel, a
    table's scroller) fill their panel: they ring inside themselves, where the
    panel cannot clip the ring. */
-.viewer-canvas-root:focus-visible,
 .text-viewer :is(.text-viewer-surface, .text-viewer-table-scroll, .text-viewer-markdown):focus-visible,
 .viewer-panes:focus-visible,
 .viewer-panel:focus-visible {
@@ -1290,6 +1289,8 @@ textarea.composer-editor::placeholder {
   gap: var(--space-8);
   padding: var(--space-12) var(--space-16);
   overflow-x: auto;
+  /* Part of the next figure stays in sight beside the one in view. */
+  scroll-padding-inline: var(--space-48);
 }
 
 /* The figure in view has the edge in ink; the one beside it has a quiet one. */
@@ -2251,9 +2252,9 @@ textarea.composer-editor::placeholder {
   }
 }
 
-/* Lens. One grid holds every viewer: the file's name, its controls on the same line, then the picture,
-   which takes all that is left. What sits between them in the markup (the element that goes full screen,
-   the tab roots) has no box of its own, so its children land on this grid. */
+/* Lens. One grid holds every viewer: the file's name, its controls, then the picture, which takes all that
+   is left. What sits between them in the markup (the element that goes full screen, the tab roots) has no box
+   of its own, so its children land on this grid. */
 
 .viewer-workspace {
   display: grid;
@@ -2262,23 +2263,14 @@ textarea.composer-editor::placeholder {
   min-height: 0;
   flex: 1;
   grid-template-areas:
-    "head tools"
-    "note note"
-    "files files"
-    "panes panes";
-  grid-template-rows: auto auto auto minmax(0, 1fr);
-  grid-template-columns: minmax(0, 1fr) auto;
-  padding: 0 var(--gutter) var(--gutter);
-}
-
-/* In a sheet, which has its own title, the controls take a line of their own. */
-.viewer-workspace-headless {
-  grid-template-areas:
+    "head"
     "note"
     "files"
     "tools"
     "panes";
+  grid-template-rows: auto auto auto auto minmax(0, 1fr);
   grid-template-columns: minmax(0, 1fr);
+  padding: 0 var(--gutter) var(--gutter);
 }
 
 /* In the sheet the content stands under the sheet's own title. */
@@ -2299,24 +2291,43 @@ textarea.composer-editor::placeholder {
   grid-area: head;
 }
 
+/* The size of a picture is as much a part of it as its name: where they do not both fit, the name is cut in
+   the middle and the size stays. */
+.viewer-workspace > [data-slot="screen-header"] > [data-slot="screen-context"] {
+  flex-shrink: 0;
+}
+
 .viewer-surface-toolbar {
   grid-area: tools;
   display: flex;
   align-items: center;
   gap: var(--space-8);
   min-width: 0;
-  height: var(--head);
-  padding-left: var(--space-24);
+  padding-bottom: var(--space-12);
+}
+
+/* With room for both, the controls stand on the line of the name. A sheet has a title of its own, so there
+   they keep theirs. */
+@media (min-width: 1080px) {
+  .viewer-workspace:not(.viewer-workspace-headless) {
+    grid-template-areas:
+      "head tools"
+      "note note"
+      "files files"
+      "panes panes";
+    grid-template-rows: auto auto auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .viewer-workspace:not(.viewer-workspace-headless) .viewer-surface-toolbar {
+    height: var(--head);
+    padding: 0 0 0 var(--space-24);
+  }
 }
 
 /* The first of the controls that stand apart from the views, when the line is wider than they are. */
 .viewer-toolbar-end {
   margin-left: auto;
-}
-
-.viewer-workspace-headless .viewer-surface-toolbar {
-  height: auto;
-  padding: 0 0 var(--space-12);
 }
 
 .viewer-workspace-note {
@@ -2442,7 +2453,11 @@ textarea.composer-editor::placeholder {
 }
 
 .viewer-fullscreen-name {
+  display: flex;
   flex: 1;
+  align-items: baseline;
+  gap: var(--space-12);
+  min-width: 0;
   font: var(--type-action);
 }
 
@@ -2606,12 +2621,6 @@ textarea.composer-editor::placeholder {
 
 @media (max-width: 719.98px) {
   .viewer-workspace {
-    grid-template-areas:
-      "note"
-      "files"
-      "tools"
-      "panes";
-    grid-template-columns: minmax(0, 1fr);
     padding: 0;
   }
 
@@ -2624,10 +2633,21 @@ textarea.composer-editor::placeholder {
     padding-inline: var(--gutter);
   }
 
-  .viewer-surface-toolbar,
-  .viewer-workspace-headless .viewer-surface-toolbar {
+  .viewer-surface-toolbar {
+    padding: var(--space-8) var(--gutter);
+  }
+
+  /* In full screen the name has a line of its own here, over the controls. */
+  .viewer-shell[data-viewer-fullscreen="true"] .viewer-surface-toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    justify-items: start;
     height: auto;
     padding: var(--space-8) var(--gutter);
+  }
+
+  .viewer-fullscreen-name {
+    grid-column: 1 / -1;
   }
 
   .viewer-fullscreen-toggle {
@@ -2864,8 +2884,14 @@ textarea.composer-editor::placeholder {
   touch-action: none;
 }
 
-/* The picture would cover the ring of the element it lies in, so the ring is drawn over the picture. */
-.viewer-canvas-root:focus-visible::after {
+/* The picture would cover the ring of the element it lies in, so the ring is drawn over the picture. A press
+   on the picture focuses it from script, which a browser may take for the keyboard, so the ring asks
+   lib/focusSource.ts, as the text fields do. */
+.viewer-canvas-root:focus-visible {
+  outline: none;
+}
+
+:root:not([data-focus-source="pointer"]) .viewer-canvas-root:focus-visible::after {
   position: absolute;
   inset: 0;
   z-index: 1;
@@ -3253,6 +3279,11 @@ textarea.composer-editor::placeholder {
     left: var(--space-12);
     max-width: 60%;
   }
+
+  /* The volume is not there yet, and the middle is the one place no reading is in. */
+  .viewer-volume-load-progress {
+    top: 50%;
+  }
 }
 
 .viewer-crosshair-overlay,
@@ -3264,8 +3295,10 @@ textarea.composer-editor::placeholder {
   pointer-events: none;
 }
 
+/* The dark edge keeps the line in sight on a bright picture. */
 .viewer-crosshair-line {
   position: absolute;
+  outline: 1px solid var(--scrim);
   background: var(--viewer-crosshair);
 }
 

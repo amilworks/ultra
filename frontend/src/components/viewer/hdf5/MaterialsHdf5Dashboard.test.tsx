@@ -130,6 +130,27 @@ describe("MaterialsHdf5Dashboard map workspace", () => {
     );
   });
 
+  it("says that a map could not be loaded, and tries again", () => {
+    const onRetrySelectedDataset = vi.fn();
+    render(
+      <MaterialsHdf5Dashboard
+        apiClient={{} as ApiClient}
+        dashboard={dashboard}
+        section="maps"
+        selectedDatasetPath={selectedSummary.dataset_path}
+        onSelectedDatasetPathChange={vi.fn()}
+        onOpenDatasetInExplorer={vi.fn()}
+        selectedDatasetSummary={null}
+        selectedDatasetError="chunk 14 is unreadable"
+        onRetrySelectedDataset={onRetrySelectedDataset}
+      />
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("This map couldn't be loaded");
+    expect(screen.queryByText("Loading the selected materials map…")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(onRetrySelectedDataset).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps map rows selectable and the selected-map actions actionable", () => {
     const onSelectedDatasetPathChange = vi.fn();
     const onOpenDatasetInExplorer = vi.fn();
@@ -210,6 +231,7 @@ describe("MaterialsHdf5Dashboard map workspace", () => {
     const sourceOverlay = await screen.findByText("Source datasets");
     expect(overlayContainer).toContainElement(sourceOverlay);
     expect(sourceOverlay.closest("[data-hdf5-overlay='material-source']")).not.toBeNull();
+    expect(screen.getByRole("dialog", { name: "Source" })).toContainElement(sourceOverlay);
 
     unmount();
     overlayContainer.remove();

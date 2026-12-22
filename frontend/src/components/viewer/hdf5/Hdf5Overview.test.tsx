@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import type { ApiClient } from "@/lib/api";
@@ -11,7 +11,11 @@ vi.mock("./Hdf5Navigator", () => ({
 }));
 
 vi.mock("./Hdf5Inspector", () => ({
-  Hdf5Inspector: () => <div data-testid="hdf5-inspector" />,
+  Hdf5Inspector: ({ error, onRetry }: { error: string | null; onRetry: () => void }) => (
+    <div data-testid="hdf5-inspector">
+      {error ? <button onClick={onRetry}>{error}</button> : null}
+    </div>
+  ),
 }));
 
 vi.mock("./MaterialsHdf5Dashboard", () => ({
@@ -66,6 +70,32 @@ const viewerInfo = {
     },
   },
 } as unknown as UploadViewerInfo;
+
+describe("Hdf5ViewerShell datasets", () => {
+  it("reads a dataset again when it could not be read", async () => {
+    const getHdf5DatasetSummary = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("chunk 14 is unreadable"))
+      .mockResolvedValueOnce(datasetSummary);
+    const cacheDatasetSummary = vi.fn();
+    render(
+      <Hdf5ViewerShell
+        viewerInfo={viewerInfo}
+        apiClient={{ getHdf5MaterialsDashboard: vi.fn(), getHdf5DatasetSummary } as unknown as ApiClient}
+        selectedDatasetPath={datasetPath}
+        onSelectedDatasetPathChange={vi.fn()}
+        selectedDatasetSummary={null}
+        cacheDatasetSummary={cacheDatasetSummary}
+      />
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "chunk 14 is unreadable" }));
+    await waitFor(() => expect(cacheDatasetSummary).toHaveBeenCalledWith(datasetSummary));
+    expect(getHdf5DatasetSummary.mock.calls).toEqual([
+      ["file-hdf5", datasetPath],
+      ["file-hdf5", datasetPath],
+    ]);
+  });
+});
 
 describe("Hdf5ViewerShell fullscreen", () => {
   it("owns native fullscreen focus and restores the trigger after native exit", () => {
@@ -124,6 +154,7 @@ describe("Hdf5ViewerShell fullscreen", () => {
     const { container } = render(
       <Hdf5ViewerShell
         viewerInfo={viewerInfo}
+        fileContext="HDF5 · 6.4 GB"
         apiClient={apiClient}
         selectedDatasetPath={datasetPath}
         onSelectedDatasetPathChange={vi.fn()}
@@ -140,6 +171,8 @@ describe("Hdf5ViewerShell fullscreen", () => {
     expect(root).toHaveAttribute("data-hdf5-fullscreen", "true");
     expect(screen.getByRole("button", { name: "Exit full screen" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Full screen" })).not.toBeInTheDocument();
+    // Full screen covers the page's header, so it says the name and the size itself.
+    expect(root?.querySelector(".viewer-fullscreen-name")).toHaveTextContent("microstructure.dream3dHDF5 · 6.4 GB");
 
     fireEvent.keyDown(window, { key: "Escape" });
     expect(root).toHaveAttribute("data-hdf5-fullscreen", "false");

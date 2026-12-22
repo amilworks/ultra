@@ -4,7 +4,6 @@ import { Info, Maximize2, Minimize2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Loading } from "@/components/ui/loading";
-import { MiddleTruncate } from "@/components/ui/middle-truncate";
 import { Notice } from "@/components/ui/notice";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Problem } from "@/components/ui/problem";
@@ -13,6 +12,7 @@ import { Tip } from "@/components/ui/tooltip";
 import type { ApiClient } from "@/lib/api";
 import type { Hdf5DatasetSummary, Hdf5MaterialsDashboardResponse, UploadViewerInfo } from "@/types";
 
+import { ViewerFullscreenName } from "../ViewerFrame";
 import { ViewerPanelFacts } from "../ViewerPanel";
 import { Hdf5Inspector } from "./Hdf5Inspector";
 import { Hdf5OverlayContainerProvider } from "./Hdf5OverlayContainer";
@@ -25,6 +25,8 @@ import "./hdf5-viewer.css";
 
 type Hdf5ViewerShellProps = {
   viewerInfo: UploadViewerInfo;
+  /** The short line that stands beside the file's name. */
+  fileContext?: string | null;
   apiClient: ApiClient;
   selectedDatasetPath: string | null;
   onSelectedDatasetPathChange: (path: string) => void;
@@ -73,6 +75,7 @@ function Hdf5ExplorerPanel({
   selectedDatasetSummary,
   loadingPath,
   loadError,
+  onRetry,
 }: {
   apiClient: ApiClient;
   hdf5: NonNullable<UploadViewerInfo["hdf5"]>;
@@ -81,6 +84,7 @@ function Hdf5ExplorerPanel({
   selectedDatasetSummary: Hdf5DatasetSummary | null;
   loadingPath: string | null;
   loadError: string | null;
+  onRetry: () => void;
 }) {
   return (
     <div className="viewer-hdf-split" data-hdf5-workspace="true">
@@ -91,6 +95,7 @@ function Hdf5ExplorerPanel({
         hdf5={hdf5}
         loading={loadingPath === activeDatasetPath}
         error={loadError}
+        onRetry={onRetry}
       />
 
       <Hdf5Navigator
@@ -105,6 +110,7 @@ function Hdf5ExplorerPanel({
 
 export function Hdf5ViewerShell({
   viewerInfo,
+  fileContext,
   apiClient,
   selectedDatasetPath,
   onSelectedDatasetPathChange,
@@ -277,6 +283,7 @@ export function Hdf5ViewerShell({
   const loadingPath =
     datasetLoadKey && datasetLoadState.key !== datasetLoadKey ? activeDatasetPath : null;
   const loadError = datasetLoadState.key === datasetLoadKey ? datasetLoadState.error : null;
+  const retryDataset = () => setDatasetLoadState({ key: "", error: null });
 
   const materialsDashboardKey = hasMaterialsDashboard ? viewerInfo.file_id : "";
   const currentMaterialsDashboardState =
@@ -460,6 +467,8 @@ export function Hdf5ViewerShell({
         onSelectedDatasetPathChange={onSelectedDatasetPathChange}
         onOpenDatasetInExplorer={openDatasetInExplorer}
         selectedDatasetSummary={selectedDatasetSummary}
+        selectedDatasetError={loadError}
+        onRetrySelectedDataset={retryDataset}
         onUseDatasetInChat={onUseDatasetInChat}
       />
     );
@@ -474,6 +483,7 @@ export function Hdf5ViewerShell({
       selectedDatasetSummary={selectedDatasetSummary}
       loadingPath={loadingPath}
       loadError={loadError}
+      onRetry={retryDataset}
     />
   );
   const fullscreenLabel = isFullscreen ? "Exit full screen" : "Full screen";
@@ -492,7 +502,7 @@ export function Hdf5ViewerShell({
       <Hdf5OverlayContainerProvider container={overlayContainer}>
         <div className="viewer-surface-toolbar">
           {isFullscreen ? (
-            <MiddleTruncate className="viewer-fullscreen-name">{viewerInfo.original_name}</MiddleTruncate>
+            <ViewerFullscreenName name={viewerInfo.original_name} context={fileContext} />
           ) : null}
           <Popover>
             <PopoverTrigger asChild>
@@ -506,6 +516,7 @@ export function Hdf5ViewerShell({
               align="end"
               collisionPadding={12}
               className="viewer-hdf-facts"
+              aria-label="About this file"
               data-hdf5-overlay="context"
             >
               <ViewerPanelFacts rows={fileFacts} />

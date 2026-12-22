@@ -18,7 +18,6 @@ import {
   clampImageViewport,
   computeImageScaleLimits,
   panImageViewport,
-  wheelDeltaToZoomFactor,
   zoomImageViewportAtPoint,
   type ImageViewport,
   type ImageViewportSize,
@@ -27,7 +26,7 @@ import { composeViewBlob, type ViewerCanvasHandle } from "./captureView";
 import { ViewerZoomToolbar } from "./ViewerZoomToolbar";
 import { ZOOM_STEP, formatZoomReadout, nativeZoomLevel } from "./viewerZoom";
 import { createChromeFadeController, prefersReducedMotionSafe } from "./chromeVisibility";
-import { classifyWheelGesture } from "./wheelGesture";
+import { classifyWheelGesture, wheelDeltaToZoomFactor } from "./wheelGesture";
 import { observeViewerTheme, resolveViewerSurround, viewerSurroundCss } from "./viewerSurround";
 
 type DeepZoomCanvasProps = {
@@ -496,7 +495,7 @@ export const DeepZoomCanvas = forwardRef<ViewerCanvasHandle, DeepZoomCanvasProps
         return composeViewBlob(
           container,
           renderer.domElement,
-          [".viewer-scale-bar-line", ".viewer-scale-bar-label"],
+          [".viewer-scale-bar", ".viewer-scale-bar-line", ".viewer-scale-bar-label"],
           viewerSurroundCss(resolveViewerSurround(container, 0xf5f2eb))
         );
       },
@@ -757,7 +756,7 @@ export const DeepZoomCanvas = forwardRef<ViewerCanvasHandle, DeepZoomCanvasProps
       onKeyDown={handleKeyDown}
     >
       {readout.scaleBar ? (
-        <div className="viewer-scale-bar viewer-chrome-fade" aria-hidden="true">
+        <div className="viewer-scale-bar" aria-hidden="true">
           <div className="viewer-scale-bar-line" style={{ width: `${Math.round(readout.scaleBar.widthPx)}px` }} />
           <span className="viewer-scale-bar-label">{readout.scaleBar.label}</span>
         </div>

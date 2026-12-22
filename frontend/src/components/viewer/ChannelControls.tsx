@@ -52,7 +52,8 @@ const ChannelSwatch = ({ color }: { color: string }) => (
   />
 );
 
-/* One channel on one line: its colour, its name, and a check while it is part of the picture. */
+/* One channel: its colour, its name, and a check while it is part of the picture. Two stains can share a long
+   beginning, so a name wraps; in the list of the dialog, where every row has one height, it has two lines. */
 const ChannelLine = ({
   index,
   label,
@@ -92,6 +93,7 @@ const ChannelLine = ({
           <PopoverContent
             container={portalContainer}
             align="start"
+            aria-label={`Color of ${name}`}
             className="flex w-auto items-center justify-between gap-4"
           >
             <span>{name}</span>
@@ -112,14 +114,14 @@ const ChannelLine = ({
       <Button
         type="button"
         variant="ghost"
-        className="min-w-0 flex-1 justify-start px-2 text-body"
+        className="h-auto min-h-(--control) min-w-0 flex-1 justify-start px-2 py-0.5 text-left text-body whitespace-normal"
         aria-pressed={active}
         aria-label={`${name}, source channel ${index}`}
         aria-describedby={disabled ? disabledDescriptionId : undefined}
         disabled={disabled}
         onClick={() => onToggleChannel(index, active)}
       >
-        <span className="min-w-0 truncate">{name}</span>
+        <span className="min-w-0 wrap-anywhere in-data-viewer-channel-row:line-clamp-2">{name}</span>
         <span className="ml-auto shrink-0 text-small text-ink-secondary tabular-nums">{meta || `C${index}`}</span>
         <Check aria-hidden="true" className={active ? undefined : "invisible"} />
       </Button>

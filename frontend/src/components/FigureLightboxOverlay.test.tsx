@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { FigureLightboxOverlay } from "./FigureLightboxOverlay";
@@ -23,8 +23,15 @@ beforeAll(() => {
   }
 });
 
+const scrollIntoView = vi.fn();
+beforeAll(() => {
+  Element.prototype.scrollIntoView = scrollIntoView;
+});
+
 afterEach(() => {
   registerLensOpener(null);
+  scrollIntoView.mockClear();
+  vi.unstubAllGlobals();
 });
 
 const FIGURES: LightboxFigure[] = [
@@ -59,6 +66,63 @@ describe("FigureLightboxOverlay", () => {
     expect(readout).toHaveTextContent("156%");
     fireEvent.click(screen.getByRole("button", { name: "Fit image to view" }));
     expect(readout).toHaveTextContent("100%");
+  });
+
+  it("zooms with the wheel and with a pinch, and a sideways scroll moves a figure that is zoomed in", () => {
+    render(<FigureLightboxOverlay figures={FIGURES} initialIndex={0} onClose={vi.fn()} />);
+    const readout = screen.getByTestId("viewer-zoom-readout");
+    const figure = screen.getByRole("img", { name: "0210 Heatmap Panel" });
+
+    fireEvent.wheel(stage(), { deltaX: 40 });
+    expect(figure).toHaveStyle({ transform: "translate(0px, 0px) scale(1)" });
+
+    // The page behind must not scroll or zoom with it.
+    expect(fireEvent.wheel(stage(), { deltaY: -120 })).toBe(false);
+    expect(readout).toHaveTextContent("115%");
+    fireEvent.wheel(stage(), { deltaX: 40 });
+    expect(figure.style.transform).toMatch(/^translate\(-40px, 0px\)/);
+    fireEvent.wheel(stage(), { deltaY: 240 });
+    expect(readout).toHaveTextContent("100%");
+
+    fireEvent.wheel(stage(), { deltaY: -5, ctrlKey: true });
+    expect(readout).toHaveTextContent("101%");
+
+    fireEvent(stage(), Object.assign(new Event("gesturestart", { cancelable: true }), { scale: 1 }));
+    fireEvent(stage(), Object.assign(new Event("gesturechange", { cancelable: true }), { scale: 2 }));
+    expect(readout).toHaveTextContent("203%");
+  });
+
+  it("keeps the figure in view in sight in the strip, from the first one on", () => {
+    render(<FigureLightboxOverlay figures={FIGURES} initialIndex={2} onClose={vi.fn()} />);
+    const inSight = () => {
+      const [last] = scrollIntoView.mock.contexts.slice(-1) as Element[];
+      return last?.getAttribute("aria-label");
+    };
+    expect(inSight()).toBe("Survey Uncertainty Heatmap");
+    fireEvent.keyDown(window, { key: "ArrowLeft" });
+    expect(inSight()).toBe("0250 Tile Uncertainty");
+    // Zooming leaves the strip where the person has scrolled it.
+    const calls = scrollIntoView.mock.calls.length;
+    fireEvent.keyDown(window, { key: "+" });
+    expect(scrollIntoView).toHaveBeenCalledTimes(calls);
+  });
+
+  it("says which figure of how many on a phone too", () => {
+    vi.stubGlobal("innerWidth", 390);
+    render(<FigureLightboxOverlay figures={FIGURES} initialIndex={1} onClose={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "Compare" }).textContent).toBe("");
+    expect(screen.getByText("2 of 3")).toBeInTheDocument();
+  });
+
+  it("gives focus back to what opened it", async () => {
+    const opened = render(<button type="button">Open figure</button>);
+    const opener = screen.getByRole("button", { name: "Open figure" });
+    opener.focus();
+    const { unmount } = render(<FigureLightboxOverlay figures={FIGURES} initialIndex={0} onClose={vi.fn()} />);
+    expect(screen.getByRole("dialog", { name: "0210 Heatmap Panel" })).toHaveFocus();
+    unmount();
+    await waitFor(() => expect(opener).toHaveFocus());
+    opened.unmount();
   });
 
   it("leaves a press on a control to the control, even when the figure can be dragged", () => {

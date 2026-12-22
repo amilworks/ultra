@@ -69,8 +69,8 @@ export type UploadViewerWorkspaceProps = {
   /** A line about the files that could not be opened. */
   notice?: ReactNode;
   onOpenResources?: () => void;
-  /** Told the name of the file on screen, or null when none is open. */
-  onFileChange?: (name: string | null) => void;
+  /** Told the name of the file on screen and the short line beside it, or null when none is open. */
+  onFileChange?: (name: string | null, context: string | null) => void;
 };
 
 type UploadViewerSheetProps = Pick<
@@ -542,10 +542,23 @@ export function UploadViewerWorkspace({
     ? viewerHdf5DatasetSummaryByKey[selectedDatasetSummaryKey] ?? null
     : null;
   const selectedFileName = selectedFile?.original_name ?? null;
+  const fileContext = selectedFile
+    ? describeViewerFile(selectedFile, {
+        info: selectedViewerInfo,
+        textKind: selectedTextKind,
+        document: selectedFileIsPdf
+          ? "pdf"
+          : selectedFileIsOfficeDocument
+            ? "office"
+            : selectedFileIsVideo
+              ? "video"
+              : null,
+      })
+    : null;
   useEffect(() => {
-    onFileChange?.(selectedFileName);
-    return () => onFileChange?.(null);
-  }, [onFileChange, selectedFileName]);
+    onFileChange?.(selectedFileName, fileContext);
+    return () => onFileChange?.(null, null);
+  }, [fileContext, onFileChange, selectedFileName]);
 
   const retrySelected = (): void => {
     if (!selectedFileId) {
@@ -606,20 +619,6 @@ export function UploadViewerWorkspace({
     setViewerSurfaceModeById((previous) => ({ ...previous, [selectedFileId]: mode }));
   };
 
-  const fileContext = selectedFile
-    ? describeViewerFile(selectedFile, {
-        info: selectedViewerInfo,
-        textKind: selectedTextKind,
-        document: selectedFileIsPdf
-          ? "pdf"
-          : selectedFileIsOfficeDocument
-            ? "office"
-            : selectedFileIsVideo
-              ? "video"
-              : null,
-      })
-    : null;
-
   const renderViewer = (): ReactNode => {
     if (!selectedFile || !selectedFileId) {
       return (
@@ -667,18 +666,6 @@ export function UploadViewerWorkspace({
         </Suspense>
       );
     }
-    // The image engine recognized the file but cannot decode it (kind:"unsupported" /
-    // decodable:false — e.g. a Leica .lif), so there is no picture to wait for.
-    if (selectedViewerInfo?.decodable === false) {
-      return (
-        <DownloadOnlyPanel
-          aria-label="File download"
-          title="Preview unavailable"
-          message={selectedViewerInfo.message ?? "This file format can't be previewed by the image engine yet."}
-          downloadUrl={apiClient.resourceDownloadUrl(selectedViewerInfo.file_id)}
-        />
-      );
-    }
     if (showBisqueFrame && selectedBisqueLink) {
       return (
         <ViewerFrame
@@ -702,6 +689,18 @@ export function UploadViewerWorkspace({
             />
           </div>
         </ViewerFrame>
+      );
+    }
+    // The image engine recognized the file but cannot decode it (kind:"unsupported" /
+    // decodable:false — e.g. a Leica .lif), so there is no picture to wait for.
+    if (selectedViewerInfo?.decodable === false) {
+      return (
+        <DownloadOnlyPanel
+          aria-label="File download"
+          title="Preview unavailable"
+          message={selectedViewerInfo.message ?? "This file format can't be previewed by the image engine yet."}
+          downloadUrl={apiClient.resourceDownloadUrl(selectedViewerInfo.file_id)}
+        />
       );
     }
     if (loadingFileId === selectedFileId && !selectedViewerInfo) {
@@ -739,6 +738,7 @@ export function UploadViewerWorkspace({
           <LazyHdf5ViewerShell
             key={selectedViewerInfo.file_id}
             viewerInfo={selectedViewerInfo}
+            fileContext={fileContext}
             apiClient={apiClient}
             selectedDatasetPath={selectedDatasetPath}
             onSelectedDatasetPathChange={(path) =>
@@ -765,6 +765,7 @@ export function UploadViewerWorkspace({
         ) : (
           <LazyImageViewerShell
             viewerInfo={selectedViewerInfo}
+            fileContext={fileContext}
             apiClient={apiClient}
             selectedSurface={selectedSurface}
             onSurfaceChange={(surface) =>
@@ -879,13 +880,20 @@ export function UploadViewerSheet({
   apiClient,
 }: UploadViewerSheetProps) {
   const [fileName, setFileName] = useState<string | null>(null);
+  const [fileContext, setFileContext] = useState<string | null>(null);
+  const showFile = useCallback((name: string | null, context: string | null) => {
+    setFileName(name);
+    setFileContext(context);
+  }, []);
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent side="right" className="max-w-none gap-0" aria-describedby={undefined}>
-        <SheetHeader>
-          <SheetTitle>
+        {/* The size goes under a name that takes the whole line. */}
+        <SheetHeader className="flex-row flex-wrap content-center items-baseline justify-start gap-x-3">
+          <SheetTitle className="min-w-0">
             <MiddleTruncate>{fileName ?? "Lens"}</MiddleTruncate>
           </SheetTitle>
+          {fileContext ? <p className="text-body text-muted-foreground tabular-nums">{fileContext}</p> : null}
         </SheetHeader>
         <UploadViewerWorkspace
           active={open}
@@ -893,7 +901,7 @@ export function UploadViewerSheet({
           bisqueLinksByFileId={bisqueLinksByFileId}
           apiClient={apiClient}
           header={false}
-          onFileChange={setFileName}
+          onFileChange={showFile}
         />
       </SheetContent>
     </Sheet>

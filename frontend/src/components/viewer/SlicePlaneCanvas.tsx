@@ -2,8 +2,10 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react"
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 
+import { ReadoutButton } from "@/components/ui/readout";
 import type { UploadViewerInfo } from "@/types";
 
+import { LOADING_WORDS_AFTER_MS } from "./loadingWords";
 import {
   loadScalarSliceBitmap,
   loadSliceBitmap,
@@ -248,6 +250,10 @@ export function SlicePlaneCanvas({
 }: SlicePlaneCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [renderError, setRenderError] = useState<string | null>(null);
+  const source = scalarSlice ?? imageUrl;
+  // What there is to say about a slice, held with the slice it is about.
+  const [notice, setNotice] = useState<{ about: typeof source; failed: boolean } | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [overlayState, setOverlayState] = useState<OverlayState>({
     crosshairX: null,
     crosshairY: null,
@@ -345,7 +351,8 @@ export function SlicePlaneCanvas({
     controls.zoomSpeed = 0.9;
 
     const geometry = new THREE.PlaneGeometry(worldSize.width, worldSize.height);
-    const material = new THREE.MeshBasicMaterial({ toneMapped: false, transparent: true });
+    // Nothing is drawn before there is a slice: a plane without one is white, and white can be data.
+    const material = new THREE.MeshBasicMaterial({ toneMapped: false, transparent: true, visible: false });
     const mesh = new THREE.Mesh(geometry, material);
     scene.add(mesh);
 
@@ -526,6 +533,7 @@ export function SlicePlaneCanvas({
       return;
     }
     let cancelled = false;
+    const words = window.setTimeout(() => setNotice({ about: source, failed: false }), LOADING_WORDS_AFTER_MS);
     const loadPromise = scalarSlice ? loadScalarSliceBitmap(scalarSlice) : loadSliceBitmap(imageUrl);
     loadPromise
       .then((bitmap) => {
@@ -539,17 +547,28 @@ export function SlicePlaneCanvas({
         const previous = activeTextureRef.current;
         activeTextureRef.current = texture;
         material.map = texture;
+        material.visible = true;
         material.needsUpdate = true;
         previous?.dispose();
+        window.clearTimeout(words);
+        setNotice(null);
         renderRef.current?.();
       })
       .catch(() => {
+        if (cancelled || materialRef.current !== material) {
+          return;
+        }
+        // The slice before it would stand there under the number of this one.
+        material.visible = false;
+        window.clearTimeout(words);
+        setNotice({ about: source, failed: true });
         renderRef.current?.();
       });
     return () => {
       cancelled = true;
+      window.clearTimeout(words);
     };
-  }, [imageUrl, scalarSlice]);
+  }, [attempt, imageUrl, scalarSlice, source]);
 
   // Reposition crosshair/measurement overlays when they move, without rebuilding
   // the scene.
@@ -598,6 +617,9 @@ export function SlicePlaneCanvas({
       ) : null}
     </>
   );
+
+  // No letters and no crosshair either: there is nothing for them to be on.
+  const failed = notice?.about === source && notice.failed;
 
   if (renderError) {
     return (
@@ -657,7 +679,25 @@ export function SlicePlaneCanvas({
       data-crosshair-row={crosshair ? String(Math.round(crosshair.row)) : undefined}
       data-crosshair-col={crosshair ? String(Math.round(crosshair.col)) : undefined}
     >
-      {renderOverlay()}
+      {failed ? null : renderOverlay()}
+      {failed ? (
+        <div className="viewer-direct-image-error" role="status">
+          <span>This slice couldn&apos;t be loaded</span>
+          <ReadoutButton
+            size="sm"
+            onClick={() => {
+              setNotice(null);
+              setAttempt((count) => count + 1);
+            }}
+          >
+            Try again
+          </ReadoutButton>
+        </div>
+      ) : notice?.about === source ? (
+        <div className="viewer-direct-image-status" role="status">
+          Loading slice…
+        </div>
+      ) : null}
     </div>
   );
 }

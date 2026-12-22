@@ -1,6 +1,6 @@
+import { formatBytes } from "@/lib/format";
 import {
   fileTypeLabel,
-  formatBytes,
   formatChipLabel,
   isGzipName,
   type TextResourceKind,

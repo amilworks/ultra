@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Bar, BarChart, CartesianGrid, Scatter, ScatterChart, XAxis, YAxis } from "recharts";
+import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 
 import { Button } from "@/components/ui/button";
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
@@ -7,6 +7,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { ListRow } from "@/components/ui/list-row";
 import { LoadingWords } from "@/components/ui/loading";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Problem } from "@/components/ui/problem";
 import type { ApiClient } from "@/lib/api";
 import type {
   Hdf5DatasetSummary,
@@ -16,6 +17,7 @@ import type {
 
 import { Hdf5DatasetPreview, type Hdf5FeatureSelectionState } from "./Hdf5DatasetPreview";
 import { useHdf5OverlayContainer } from "./Hdf5OverlayContainer";
+import { Hdf5ScatterChart } from "./Hdf5ScatterChart";
 import { formatSummaryToken } from "./formatters";
 
 type MaterialsSection = "maps" | "grains" | "orientation" | "synthetic";
@@ -28,6 +30,9 @@ type MaterialsHdf5DashboardProps = {
   onSelectedDatasetPathChange: (path: string) => void;
   onOpenDatasetInExplorer: (path: string) => void;
   selectedDatasetSummary: Hdf5DatasetSummary | null;
+  /** Why the selected dataset could not be read. */
+  selectedDatasetError?: string | null;
+  onRetrySelectedDataset?: () => void;
   onUseDatasetInChat?: (fileId: string, datasetPaths: string[]) => void;
 };
 
@@ -73,6 +78,7 @@ function ChartSource({ paths, provenance }: { paths: string[]; provenance?: stri
       <PopoverContent
         container={overlayContainer}
         align="start"
+        aria-label="Source"
         collisionPadding={12}
         className="viewer-hdf-facts"
         data-hdf5-overlay="material-source"
@@ -122,23 +128,10 @@ function MaterialsChart({
         </div>
         {chart.description ? <p className="text-caption text-muted-foreground">{chart.description}</p> : null}
       </header>
-      <ChartContainer config={CHART_CONFIG} className="aspect-auto h-64 w-full">
-        {chart.kind === "scatter" ? (
-          <ScatterChart data={chart.data} margin={CHART_MARGIN}>
-            <CartesianGrid />
-            <XAxis type="number" dataKey={xKey} tickLine={false} axisLine={false} name={xKey} />
-            <YAxis
-              type="number"
-              dataKey={yKey}
-              tickLine={false}
-              axisLine={false}
-              width={Y_AXIS_WIDTH}
-              name={yKey}
-            />
-            <ChartTooltip cursor={false} content={<ChartTooltipContent hideIndicator />} />
-            <Scatter dataKey={yKey} fill="var(--color-value)" />
-          </ScatterChart>
-        ) : (
+      {chart.kind === "scatter" ? (
+        <Hdf5ScatterChart chart={chart} />
+      ) : (
+        <ChartContainer config={CHART_CONFIG} className="aspect-auto h-64 w-full">
           <BarChart data={chart.data} margin={CHART_MARGIN}>
             <CartesianGrid vertical={false} />
             <XAxis
@@ -152,8 +145,8 @@ function MaterialsChart({
             <ChartTooltip content={<ChartTooltipContent labelKey={xKey} />} />
             <Bar dataKey={yKey} fill="var(--color-value)" radius={[2, 2, 0, 0]} />
           </BarChart>
-        )}
-      </ChartContainer>
+        </ChartContainer>
+      )}
       {chart.source_paths.length > 0 ? (
         <footer className="flex flex-wrap items-center gap-2">
           {primaryPath ? (
@@ -184,6 +177,8 @@ function MaterialsMapsPanel({
   onSelectedDatasetPathChange,
   onOpenDatasetInExplorer,
   selectedDatasetSummary,
+  selectedDatasetError,
+  onRetrySelectedDataset,
   onUseDatasetInChat,
   featureSelection,
   onFeatureSelectionChange,
@@ -194,6 +189,8 @@ function MaterialsMapsPanel({
   onSelectedDatasetPathChange: (path: string) => void;
   onOpenDatasetInExplorer: (path: string) => void;
   selectedDatasetSummary: Hdf5DatasetSummary | null;
+  selectedDatasetError?: string | null;
+  onRetrySelectedDataset?: () => void;
   onUseDatasetInChat?: (fileId: string, datasetPaths: string[]) => void;
   featureSelection: Hdf5FeatureSelectionState | null;
   onFeatureSelectionChange: (selection: Hdf5FeatureSelectionState) => void;
@@ -252,6 +249,18 @@ function MaterialsMapsPanel({
             onFeatureSelectionChange={onFeatureSelectionChange}
           />
         </section>
+      ) : selectedDatasetError ? (
+        <div className="viewer-hdf-main">
+          <Problem
+            title="This map couldn't be loaded"
+            details={selectedDatasetError}
+            actions={
+              <Button type="button" variant="outline" onClick={onRetrySelectedDataset}>
+                Try again
+              </Button>
+            }
+          />
+        </div>
       ) : (
         <div className="viewer-hdf-main">
           <div className="viewer-stage viewer-stage-message viewer-hdf-stage">
@@ -331,6 +340,8 @@ export function MaterialsHdf5Dashboard({
   onSelectedDatasetPathChange,
   onOpenDatasetInExplorer,
   selectedDatasetSummary,
+  selectedDatasetError,
+  onRetrySelectedDataset,
   onUseDatasetInChat,
 }: MaterialsHdf5DashboardProps) {
   const [featureSelection, setFeatureSelection] = useState<Hdf5FeatureSelectionState | null>(null);
@@ -349,6 +360,8 @@ export function MaterialsHdf5Dashboard({
           onSelectedDatasetPathChange={onSelectedDatasetPathChange}
           onOpenDatasetInExplorer={onOpenDatasetInExplorer}
           selectedDatasetSummary={selectedDatasetSummary}
+          selectedDatasetError={selectedDatasetError}
+          onRetrySelectedDataset={onRetrySelectedDataset}
           onUseDatasetInChat={onUseDatasetInChat}
           featureSelection={featureSelection}
           onFeatureSelectionChange={setFeatureSelection}

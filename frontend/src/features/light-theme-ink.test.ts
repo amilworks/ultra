@@ -173,25 +173,16 @@ describe("light theme ink", () => {
     // Two palettes for one job is how a theme drifts: the app draws most text
     // through --text-main/--text-muted while Tailwind and shadcn primitives draw
     // through these, so an ink change touching one set left the other behind.
-    for (const token of [
-      "foreground",
-      "card-foreground",
-      "popover-foreground",
-      "secondary-foreground",
-      "accent-foreground",
-    ]) {
+    for (const token of ["foreground", "card-foreground", "popover-foreground"]) {
       expect(lightTokens.get(`--${token}`), token).toBe("var(--text-main)");
     }
     expect(lightTokens.get("--muted-foreground")).toBe("var(--text-muted)");
   });
 
-  it("keeps the sidebar's hover ink on the ladder: the pill says hover, not a blacker black", () => {
+  it("gives the sidebar no hover ink of its own: the pill says hover, not a blacker black", () => {
     // It used to be its own near-black (and near-white), one rung past body ink that nothing else drew.
     // Rows rest at full ink, so the fill carries hover and the ink has nowhere left to go.
-    for (const theme of ["light", "dark"] as const) {
-      expect(tokenValue(theme, "--sidebar-ink-hover")).toBe(tokenValue(theme, "--text-main"));
-      expect(tokenValue(theme, "--sidebar-accent-foreground")).toBe(tokenValue(theme, "--text-main"));
-    }
+    expect([...lightTokens.keys()].filter((name) => /^--sidebar-(ink|accent)/.test(name))).toEqual([]);
   });
 
   it("keeps the sidebar on the ladder: rows at full ink, supporting copy at m1", () => {

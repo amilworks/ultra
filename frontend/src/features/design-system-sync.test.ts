@@ -5,7 +5,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { buildTokensCss } from "../../design-system/build-tokens.mjs";
-import { DAY, NIGHT, PALETTE_VARS, TYPE, type MeridianTheme } from "../../design-system/tokens.mjs";
+import { BREAKPOINT, DAY, MORE_CONTRAST, NIGHT, PALETTE_VARS, TYPE, type MeridianTheme } from "../../design-system/tokens.mjs";
 import { cn } from "@/lib/utils";
 
 /**
@@ -76,13 +76,40 @@ describe("tokens.css follows design-system/tokens.mjs", () => {
   });
 
   it("points shadcn's names at the tokens", () => {
-    for (const name of ["--secondary", "--muted", "--accent"]) {
-      expect(aliasRoot.get(name), name).toBe("var(--bg-sunk)");
-    }
+    expect(aliasRoot.get("--muted")).toBe("var(--bg-sunk)");
     expect(aliasRoot.get("--border")).toBe("var(--line)");
-    expect(aliasRoot.get("--input")).toBe("var(--line)");
     expect(aliasRoot.get("--destructive")).toBe("var(--danger)");
     expect(aliasRoot.get("--primary-foreground")).toBe("var(--on-ink)");
+  });
+
+  it("switches Tailwind's `md:` and `lg:` at the token widths, in px like every media query", () => {
+    // In rem they grow with the browser's own letter: at 20px the sidebar left before the phone's bar was there.
+    const theme = styles.match(/@theme \{([^}]*)\}/)?.[1] ?? "";
+    expect([...theme.matchAll(/--breakpoint-([^:]+): ([^;]+);/g)].map(([, name, width]) => [name, width])).toEqual([
+      ["*", "initial"],
+      ["md", `${BREAKPOINT.phone}px`],
+      ["lg", `${BREAKPOINT.wide}px`],
+    ]);
+  });
+
+  it("gives a finger the phone's controls at any width, and the phone's frame only on a phone", () => {
+    const phone = tokens.match(/@media \(max-width: 719\.98px\) \{([\s\S]*?)\n\}/)?.[1] ?? "";
+    const finger = tokens.match(/@media \(max-width: 719\.98px\), \(pointer: coarse\) \{([\s\S]*?)\n\}/)?.[1] ?? "";
+    expect(phone).toContain("--gutter: var(--frame-phone-gutter);");
+    expect(phone).not.toContain("--control:");
+    expect(finger).toContain("--control: var(--control-lg);");
+    expect(finger).toContain("--control-in: var(--control-md);");
+    expect(finger).not.toContain("--gutter:");
+  });
+
+  it("draws edges for someone who asks for more contrast, in both themes", () => {
+    const more = tokens.match(/@media \(prefers-contrast: more\) \{\s*:root, \.dark \{([^}]*)\}/)?.[1] ?? "";
+    expect(Object.keys(MORE_CONTRAST).sort()).toEqual(["fieldEdge", "line", "lineStrong", "raisedEdge"]);
+    for (const key of Object.keys(MORE_CONTRAST) as (keyof typeof PALETTE_VARS)[]) {
+      expect(more, key).toContain(`${PALETTE_VARS[key]}: var(--control-edge);`);
+    }
+    // It outranks both palettes by coming last.
+    expect(tokens.indexOf("@media (prefers-contrast: more)")).toBeGreaterThan(tokens.indexOf(".dark {"));
   });
 
   it("puts Tailwind's transitions on the house curve", () => {
@@ -227,7 +254,7 @@ describe("the focus grammar", () => {
     .filter(({ selector }) => /:focus(-visible|-within)?\b/.test(selector));
 
   it("draws every focus ring as the one ring: 2px of ring ink, 2px off or inset", () => {
-    const RING_INKS = ["var(--ring)", "var(--sidebar-ring)"];
+    const RING_INKS = ["var(--ring)"];
     // The one ground ring ink cannot read on: glass over imagery.
     const ON_COLOUR = ["currentColor"];
     // Enough to know the parser found them. The shared parts ring themselves, so this number only falls.

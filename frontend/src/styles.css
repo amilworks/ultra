@@ -38,9 +38,8 @@
   --account-avatar-foreground: var(--on-ink);
 
   --sidebar-width: var(--frame-sidebar);
-  --radius: 0.75rem;
 
-  /* shadcn's names. */
+  /* The names of shadcn's that something here reads. */
   --background: var(--bg-main);
   --foreground: var(--text-main);
   --card: var(--bg-raised);
@@ -49,22 +48,13 @@
   --popover-foreground: var(--text-main);
   --primary: var(--text-main);
   --primary-foreground: var(--on-ink);
-  --secondary: var(--bg-sunk);
-  --secondary-foreground: var(--text-main);
   --muted: var(--bg-sunk);
   --muted-foreground: var(--text-muted);
-  --accent: var(--bg-sunk);
-  --accent-foreground: var(--text-main);
   --destructive: var(--danger);
   --border: var(--line);
-  --input: var(--line);
 
   --sidebar-foreground: var(--text-secondary);
-  --sidebar-accent: var(--fill-1);
-  --sidebar-ink-hover: var(--text-main);
-  --sidebar-accent-foreground: var(--sidebar-ink-hover);
   --sidebar-border: var(--line);
-  --sidebar-ring: var(--ring);
 }
 
 *,
@@ -4248,10 +4238,13 @@ textarea.composer-editor::placeholder {
 }
 
 /* `md:` and `max-md:` switch where the form tokens do, at 720. `lg:` is 1080, where a screen may add a
-   second pane. For anything finer use a container query. */
+   second pane. For anything finer use a container query. In px, as every media query is: a rem in one grows
+   with the browser's default letter, and `md:` would then hide the sidebar before the phone's bar is there.
+   Tailwind's other widths are gone, so nothing can use a third. */
 @theme {
-  --breakpoint-md: 45rem;
-  --breakpoint-lg: 67.5rem;
+  --breakpoint-*: initial;
+  --breakpoint-md: 720px;
+  --breakpoint-lg: 1080px;
 }
 
 @theme inline {
@@ -4280,10 +4273,10 @@ textarea.composer-editor::placeholder {
   --text-heading--font-weight: 600;
   --text-heading--letter-spacing: var(--tracking-heading);
   --text-reading: var(--font-size-reading);
-  --text-reading--line-height: 1.625;
+  --text-reading--line-height: var(--line-height-reading);
   --text-reading--font-weight: 400;
-  --text-body: 0.875rem;
-  --text-body--line-height: 1.4286;
+  --text-body: var(--font-size-body);
+  --text-body--line-height: var(--line-height-body);
   --text-body--font-weight: var(--font-weight-body);
   --text-action: var(--font-size-action);
   --text-action--line-height: var(--line-height-action);
@@ -4301,23 +4294,9 @@ textarea.composer-editor::placeholder {
   --text-code--line-height: var(--line-height-code);
   --text-code--font-weight: var(--font-weight-mono);
 
-  /* Corners by role: `rounded-control`, `rounded-card`. Tailwind's own scale reaches the same values
-     under older names for vendored source: sm 8, md 10, lg 12, xl 16, 2xl 20. */
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-  --radius-2xl: calc(var(--radius) + 8px);
-  --radius-3xl: calc(var(--radius) + 12px);
-  --radius-4xl: calc(var(--radius) + 16px);
-
-  /* Grounds, fills and edges by name: `bg-raised`, `bg-fill-1`, `border-line-strong`. */
-  --color-page: var(--bg-page);
+  /* Grounds and edges by name: `bg-raised`, `border-line-strong`. A fill is `bg-(--fill-1)`. */
   --color-raised: var(--bg-raised);
   --color-sunk: var(--bg-sunk);
-  --color-fill-1: var(--fill-1);
-  --color-fill-2: var(--fill-2);
-  --color-fill-3: var(--fill-3);
   --color-line: var(--line);
   --color-line-strong: var(--line-strong);
   --color-raised-edge: var(--raised-edge);
@@ -4339,15 +4318,10 @@ textarea.composer-editor::placeholder {
   --color-popover-foreground: var(--popover-foreground);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
-  --color-secondary: var(--secondary);
-  --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
-  --color-accent: var(--accent);
-  --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
   --color-border: var(--border);
-  --color-input: var(--input);
   --color-ring: var(--ring);
   --color-chart-1: var(--chart-1);
   --color-chart-2: var(--chart-2);
@@ -4359,10 +4333,7 @@ textarea.composer-editor::placeholder {
   --color-chart-8: var(--chart-8);
   --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar-accent: var(--sidebar-accent);
-  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
-  --color-sidebar-ring: var(--sidebar-ring);
 }
 
 @layer base {

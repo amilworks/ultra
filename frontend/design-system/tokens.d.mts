@@ -7,8 +7,8 @@ export type PaletteKey =
   | "placeholder" | "line" | "lineStrong" | "ring" | "selection"
   | "live" | "success" | "warn" | "danger" | "thinking"
   | "onInk" | "codeInk" | "codeFill" | "highlight"
-  | "syntaxString" | "syntaxNumber" | "syntaxBool" | "syntaxLink"
-  | "viewer" | "floatShadow" | "raisedEdge" | "segmentOn";
+  | "syntaxString" | "syntaxNumber" | "syntaxBool"
+  | "viewer" | "floatShadow" | "raisedEdge" | "fieldEdge" | "segmentOn";
 
 export type MeridianTheme = { name: "Day" | "Night" } & Record<PaletteKey, string>;
 
@@ -22,6 +22,7 @@ export declare const PIGMENT_GROUNDS: Ground[];
 export declare const DAY: MeridianTheme;
 export declare const NIGHT: MeridianTheme;
 export declare const PALETTE_VARS: Record<PaletteKey, string>;
+export declare const MORE_CONTRAST: Partial<Record<PaletteKey, string>>;
 export declare const GLASS: { fill: string; hover: string; ink: string };
 export declare const LENS: { volume: string; crosshair: string; measure: string };
 export declare const SCRIM: string;
@@ -35,14 +36,15 @@ export declare const CONTROL: { sm: number; md: number; lg: number };
 export declare const RADIUS: Record<"mark" | "inset" | "row" | "control" | "card" | "panel" | "dialog" | "pill", number>;
 export declare const FRAME: Record<string, number | string>;
 export declare const FORM: { desktop: Record<FormKey, string>; phone: Record<FormKey, string> };
+export declare const FORM_FRAME: FormKey[];
 export declare const FORM_VARS: Record<FormKey, string>;
 export declare const LAYER: { sticky: number; nav: number; dialog: number; menu: number; toast: number };
 export declare const BREAKPOINT: { phone: number; wide: number };
-export declare const ICON: { size: number; phoneHeader: number; stroke: number };
+export declare const ICON: { phoneHeader: number };
 export declare const MOTION: { ease: string } & Record<
   | "press" | "hoverIn" | "color" | "exit" | "tooltip" | "float" | "dialog"
   | "geometry" | "sheet" | "sidebar" | "floatSettlePx" | "dialogSettlePx",
   number
 >;
-type ChartPalette = { series: string[]; seq: string[]; div: string[] };
+type ChartPalette = { series: string[]; seq: string[] };
 export declare const CHART: { day: ChartPalette; night: ChartPalette };

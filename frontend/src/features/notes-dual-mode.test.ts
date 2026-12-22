@@ -27,6 +27,9 @@ const read = (relative: string): string =>
   readFileSync(path.join(process.cwd(), relative), "utf8");
 
 const pageSource = read("src/components/NotesPage.tsx");
+const listSource = read("src/components/notes/NotesListPane.tsx");
+const floatsSource = read("src/components/notes/NoteFloats.tsx");
+const slashSource = read("src/components/notes/slashBlocks.ts");
 const editorSource = read("src/components/notes/MarkdownNoteEditor.tsx");
 const highlightPluginSource = read("src/components/notes/notesHighlight.ts");
 const dialectSource = read("src/components/notes/notesDialect.ts");
@@ -53,7 +56,7 @@ describe("one file, progressively disclosed source mode", () => {
       /event\.shiftKey && event\.key\.toLowerCase\(\) === "e"[\s\S]{0,240}switchEditorMode/
     );
     expect(pageSource).not.toMatch(/!event\.shiftKey && event\.key\.toLowerCase\(\) === "e"/);
-    expect(pageSource).toContain('aria-label="Inline code"');
+    expect(floatsSource).toContain('label: "Inline code"');
   });
 
   it("the mode is per-note and sticky at every layer", () => {
@@ -98,20 +101,21 @@ describe("the zero-rewrite law", () => {
 describe("contextual writing controls", () => {
   it("puts inline formatting at the selection and blocks behind slash", () => {
     for (const label of ["Bold", "Italic", "Highlight", "Inline code", "Link"] as const) {
-      expect(pageSource).toContain(`aria-label="${label}"`);
+      expect(floatsSource).toMatch(new RegExp(`label(: |=)"${label}"`));
     }
-    expect(pageSource).toContain('className="notes-selection-toolbar"');
+    expect(pageSource).toMatch(/selectionAnchor && !linkOpen \? \(\s*<SelectionToolbar/);
     expect(pageSource).not.toContain('className="notes-ribbon"');
     for (const block of ["Heading", "Quote", "Bulleted list", "Table", "Code"]) {
-      expect(pageSource).toContain(`label: "${block}"`);
+      expect(slashSource).toContain(`label: "${block}"`);
     }
     // Said no to, on purpose: no color palette, no alignment buttons.
-    expect(pageSource).not.toMatch(/aria-label="Align/);
-    expect(pageSource).not.toMatch(/color-palette|text-color/i);
+    expect(floatsSource).not.toMatch(/label(: |=)"Align/);
+    expect(floatsSource).not.toMatch(/color-palette|text-color/i);
   });
 
   it("toolbar clicks keep the editor's focus and selection", () => {
-    expect(pageSource).toContain("onMouseDown={keepEditorFocus}");
+    expect(floatsSource).toMatch(/function FloatingToolbar[\s\S]*?onMouseDown=\{keepEditorFocus\}/);
+    expect(floatsSource).toMatch(/function SlashMenu[\s\S]*?onMouseDown=\{keepEditorFocus\}/);
   });
 
   it("the GDocs muscle-memory shortcuts are bound in the editor", () => {
@@ -186,10 +190,10 @@ describe("bundle discipline", () => {
 
 describe("editor polish — tables, exits, checkboxes, code chip (user findings)", () => {
   it("the caret in a table reveals labeled row/column controls", () => {
-    for (const label of ["+ Row", "− Row", "+ Column", "− Column", "Delete table"]) {
-      expect(pageSource).toContain(`>${label}</button>`);
+    for (const label of ["Add row", "Delete row", "Add column", "Delete column", "Delete table"]) {
+      expect(floatsSource).toContain(`label: "${label}"`);
     }
-    expect(pageSource).toContain("editorActive.inTable ?");
+    expect(pageSource).toMatch(/editorActive\.inTable &&[^?]*\? \(\s*<TableToolbar/);
     for (const action of ["rowBelow", "rowDelete", "colRight", "colDelete", "tableDelete"]) {
       expect(editorSource).toContain(`case "${action}"`);
     }
@@ -234,10 +238,10 @@ describe("editor polish — tables, exits, checkboxes, code chip (user findings)
 
 describe("mobile is first-class", () => {
   it("the notes list stays reachable on phones via the back chip", () => {
-    expect(pageSource).toContain('className="notes-mobile-back"');
+    expect(listSource).toMatch(/phoneLeading=\{\s*onBack \?[\s\S]{0,200}aria-label="Back to notes"/);
     expect(pageSource).toContain("data-mobile-list=");
     expect(styles).toMatch(
-      /\.notes-page\[data-mobile-list="true"\] \.notes-list \{ display: flex; \}/
+      /\.notes-page\[data-mobile-list="true"\] \.notes-list \{\s*display: flex;/
     );
     expect(styles).toMatch(
       /\.notes-page\[data-mobile-list="true"\] \.notes-editor \{ display: none; \}/
@@ -245,15 +249,22 @@ describe("mobile is first-class", () => {
   });
 
   it("no iOS focus-zoom: both editing surfaces hold 16px on phones", () => {
-    const mobile = styles.slice(styles.indexOf('.notes-page { grid-template-columns: 1fr; }'));
-    expect(mobile).toMatch(/\.notes-body-input \{ font-size: 16px; \}/);
-    expect(mobile).toMatch(/\.notes-md-prose \{ font-size: 16px; \}/);
+    // --entry-size is 16 on a phone, and the reading size is 16 everywhere.
+    const phone = read("src/tokens.css").match(/@media \(max-width: 719\.98px\) \{[\s\S]*?--entry-size: ([^;]+);/)?.[1];
+    expect(phone).toBe("var(--font-size-reading)");
+    expect(styles).toMatch(/\.notes-body-input \{[^}]*font-size: var\(--entry-size\);/);
+    expect(tokenValue("light", "--font-size-reading")).toBe("1rem");
+    expect(styles).not.toMatch(/\.notes-md-prose \{[^}]*font-size:/);
   });
 
   it("keeps visible mobile actions finger-sized without restoring a permanent ribbon", () => {
-    const mobile = styles.slice(styles.indexOf('.notes-page { grid-template-columns: 1fr; }'));
-    expect(mobile).toMatch(/\.notes-icon-button \{[^}]*width: 44px;[^}]*height: 44px;/s);
-    expect(mobile).toMatch(/\.notes-mobile-back \{[^}]*min-height: 44px;/s);
+    // The shared sizes are 44 on a phone, so the page must not set its own.
+    expect(pageSource).not.toMatch(/size="(icon-sm|sm)"/);
+    expect(pageSource).not.toMatch(/<button\b/);
+    expect(listSource).toMatch(/size="icon-lg" aria-label="Back to notes"/);
+    expect(listSource).toMatch(/size="icon-lg" aria-label="New note"/);
+    expect(floatsSource).toContain('usePhoneForm() ? "icon" : "icon-sm"');
+    expect(floatsSource).toContain('usePhoneForm() ? "default" : "sm"');
     expect(styles).not.toContain(".notes-ribbon");
   });
 

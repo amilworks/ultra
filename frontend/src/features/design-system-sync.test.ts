@@ -271,9 +271,6 @@ describe("the focus grammar", () => {
     );
     const SHELLS = [
       ".resource-browser-search-field",
-      ".notes-search",
-      ".notes-resource-search",
-      ".notes-link-pop",
       ".chat-find-bar",
       '.composer-note-picker [data-slot="command-input-wrapper"]',
     ];

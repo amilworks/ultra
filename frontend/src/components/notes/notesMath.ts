@@ -142,7 +142,6 @@ const createMathView = (displayMode: boolean): NodeViewConstructor => {
 
     const dom = document.createElement(displayMode ? "div" : "span");
     dom.className = displayMode ? "notes-math-block" : "notes-math-inline";
-    dom.setAttribute("title", "Click to edit LaTeX");
 
     const render = () => {
       if (!editing) {

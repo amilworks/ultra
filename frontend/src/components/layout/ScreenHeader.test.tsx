@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { PhoneBarActionProvider, ScreenHeader } from "./ScreenHeader";
+import { PhoneBarActionProvider, PhoneBarLeadingProvider, ScreenHeader } from "./ScreenHeader";
 
 const originalWidth = window.innerWidth;
 const setWidth = (width: number) => {
@@ -45,6 +45,31 @@ describe("ScreenHeader", () => {
     expect(screen.queryByRole("heading")).toBeNull();
     expect(slot.querySelector("button")?.getAttribute("aria-label")).toBe("New note");
     expect(screen.getAllByRole("button", { name: "New note" })).toHaveLength(1);
+    slot.remove();
+  });
+
+  it("puts the way back at the other end of the phone's bar, and nowhere on a wide screen", () => {
+    const slot = document.createElement("div");
+    document.body.append(slot);
+    const deep = (
+      <PhoneBarLeadingProvider value={slot}>
+        <ScreenHeader
+          title="Notes"
+          phoneLeading={
+            <button type="button" aria-label="Back to notes">
+              &lt;
+            </button>
+          }
+        />
+      </PhoneBarLeadingProvider>
+    );
+    setWidth(390);
+    const phone = render(deep);
+    expect(slot.querySelector("button")?.getAttribute("aria-label")).toBe("Back to notes");
+    phone.unmount();
+    setWidth(1280);
+    render(deep);
+    expect(screen.queryByRole("button", { name: "Back to notes" })).toBeNull();
     slot.remove();
   });
 });

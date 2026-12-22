@@ -63,7 +63,7 @@ import {
 } from "@/components/ui/sidebar";
 import { PHONE_MAX, useBreakpoint } from "@/hooks/use-breakpoint";
 import { cn } from "@/lib/utils";
-import { PhoneBarActionProvider } from "@/components/layout/ScreenHeader";
+import { PhoneBarActionProvider, PhoneBarLeadingProvider } from "@/components/layout/ScreenHeader";
 import {
   registerBriefToken,
   sameBriefTokens,
@@ -5402,6 +5402,7 @@ export function App() {
      gate resolves, and a mount-once effect would observe nothing forever. */
   const [mainShellElement, setMainShellElement] = useState<HTMLElement | null>(null);
   const [phoneBarActionSlot, setPhoneBarActionSlot] = useState<HTMLElement | null>(null);
+  const [phoneBarLeadingSlot, setPhoneBarLeadingSlot] = useState<HTMLElement | null>(null);
   const mainShellWidthRef = useRef<number | null>(null);
   const [mainShellWidth, setMainShellWidth] = useState<number | null>(null);
   useEffect(() => {
@@ -15546,6 +15547,7 @@ export function App() {
       ) : null}
 
       <PhoneBarActionProvider value={phoneBarActionSlot}>
+      <PhoneBarLeadingProvider value={phoneBarLeadingSlot}>
       <SidebarInset>
         {/* SidebarInset already renders the page's <main> landmark, so this
             shell is a plain div. It used to be a second <main> nested inside
@@ -15576,7 +15578,11 @@ export function App() {
         >
           <h1 className="sr-only">{documentHeading}</h1>
           <div className="app-mobile-shell-bar md:hidden">
-            <SidebarTrigger className="app-mobile-sidebar-trigger" aria-label="Open navigation" />
+            {/* A screen that has gone one level in portals its way back in here, in place of the sidebar
+                button. */}
+            <div ref={setPhoneBarLeadingSlot} className="app-mobile-shell-leading">
+              <SidebarTrigger className="app-mobile-sidebar-trigger" aria-label="Open navigation" />
+            </div>
             <div className="app-mobile-shell-title">
               {mobileShellTitle ?? <BrandWordmark />}
             </div>
@@ -16771,6 +16777,7 @@ export function App() {
           </AlertDialogContent>
         </AlertDialog>
       </SidebarInset>
+      </PhoneBarLeadingProvider>
       </PhoneBarActionProvider>
       <DeferredToaster theme={resolvedTheme} />
       {activePanel !== "resources" ? (

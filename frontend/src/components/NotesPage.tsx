@@ -8,34 +8,34 @@ import {
   useState,
   type ClipboardEvent as ReactClipboardEvent,
   type KeyboardEvent as ReactKeyboardEvent,
-  type MouseEvent as ReactMouseEvent,
   type MutableRefObject,
 } from "react";
 import {
-  AlertCircle,
-  Bold,
-  Check,
   ChevronLeft,
-  Code,
-  Expand,
-  FileText,
-  Highlighter,
-  Italic,
-  Link as LinkIcon,
-  Loader2,
-  MessageSquare,
+  Maximize2,
   Minimize2,
   MoreHorizontal,
   Paperclip,
   Pin,
-  Plus,
-  RotateCcw,
-  Search,
-  Trash,
-  Upload,
-  X,
 } from "lucide-react";
 
+import { usePhoneForm } from "@/components/layout/ScreenHeader";
+import { domCaretAnchor, textareaCaretAnchor } from "@/components/notes/noteAnchors";
+import {
+  LinkPopover,
+  ResourcePicker,
+  SelectionToolbar,
+  SlashMenu,
+  TableToolbar,
+} from "@/components/notes/NoteFloats";
+import {
+  noteContentUpdatedAt,
+  relativeTime,
+  sortBrowseNotes,
+  titleFromBody,
+} from "@/components/notes/noteText";
+import { NoNotesYet, NotesListPane } from "@/components/notes/NotesListPane";
+import { matchingSlashBlocks, SLASH_BLOCKS, type SlashBlock } from "@/components/notes/slashBlocks";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -44,6 +44,13 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Loading } from "@/components/ui/loading";
+import { Notice } from "@/components/ui/notice";
+import { Problem } from "@/components/ui/problem";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Status } from "@/components/ui/status";
+import { Tip } from "@/components/ui/tooltip";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -55,6 +62,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { FileUpload, useFileUploadContext } from "@/components/prompt-kit";
+import { useBreakpoint } from "@/hooks/use-breakpoint";
 import {
   ApiError,
   isDefinitiveNoteWriteReplayRejection,
@@ -120,72 +128,14 @@ const LazyMarkdownNoteEditor = lazyNamedWithRetry(
 const AUTOSAVE_DEBOUNCE_MS = 700;
 const NOTES_LIST_PAGE_SIZE = 50;
 const LOCAL_DRAFT_ID = "__ultra_local_note_draft__";
-const COMPACT_NOTES_MEDIA = "(max-width: 960px)";
+/** The list and the note stand side by side from here. Below it one covers the other. */
+const TWO_PANES_FROM = 1080;
 
 type SaveState = "idle" | "draft" | "dirty" | "saving" | "saved" | "conflict" | "error";
 type DeviceRecoveryState = "available" | Exclude<NoteDraftRecoveryWriteResult, "stored" | "scope_disabled">;
 
-type SlashBlock = {
-  id: string;
-  label: string;
-  hint: string;
-  insert: string;
-  cursorOffset?: number;
-};
-
-const SLASH_BLOCKS: SlashBlock[] = [
-  {
-    id: "observation",
-    label: "Observation",
-    hint: "Scientific block",
-    // NBSP survives Markdown parsing so the writer's first word never welds
-    // itself to the label before the next serialization pass.
-    insert: "> **Observation:**\u00a0",
-  },
-  {
-    id: "decision",
-    label: "Decision",
-    hint: "Scientific block",
-    insert: "> **Decision:**\u00a0",
-  },
-  {
-    id: "hypothesis",
-    label: "Hypothesis",
-    hint: "Scientific block",
-    insert: "> **Hypothesis:**\u00a0",
-  },
-  { id: "heading", label: "Heading", hint: "## ", insert: "## " },
-  { id: "todo", label: "To-do list", hint: "- [ ]", insert: "- [ ] " },
-  { id: "bullets", label: "Bulleted list", hint: "- ", insert: "- " },
-  {
-    id: "table",
-    label: "Table",
-    hint: "3 columns",
-    insert: "| Column | Column | Column |\n| --- | --- | --- |\n|  |  |  |\n",
-  },
-  {
-    id: "code",
-    label: "Code",
-    hint: "```",
-    insert: "```python\n\n```",
-    cursorOffset: 10,
-  },
-  { id: "divider", label: "Divider", hint: "---", insert: "---\n" },
-  { id: "quote", label: "Quote", hint: "> ", insert: "> " },
-  // Sentinels: handled by the page, not by direct insertion.
-  { id: "resource", label: "Ultra resource", hint: "Link existing", insert: "" },
-  { id: "media", label: "Upload file", hint: "Add to Resources", insert: "" },
-];
-
-const matchingSlashBlocks = (query: string): SlashBlock[] => {
-  const normalized = query.trim().toLocaleLowerCase();
-  if (!normalized) {
-    return SLASH_BLOCKS;
-  }
-  return SLASH_BLOCKS.filter((block) =>
-    `${block.label} ${block.hint} ${block.id}`.toLocaleLowerCase().includes(normalized)
-  );
-};
+/** What went wrong, what to do about it, and the server's own words, folded. */
+type NoteProblem = { title: string; help?: string; details?: string | null };
 
 /* Media references are stored as portable ultra:// URIs (shared helpers in
    lib/ultraResource): notes stay exportable, environments stay swappable,
@@ -246,64 +196,14 @@ const noteRecordMatchesDraftContent = (record: NoteRecord, draft: NoteDraft): bo
   record.pinned === draft.pinned &&
   record.editor_mode === draft.editorMode;
 
-const titleFromBody = (markdown: string): string => {
-  const firstLine = markdown
-    .split("\n")
-    .map((line) => {
-      const cleaned = line
-        .replace(/^\s*```.*$/, "")
-        .replace(/^#{1,6}\s+/, "")
-        .replace(/^>\s*/, "")
-        .replace(/^[-*+]\s+(?:\[[ xX]\]\s*)?/, "")
-        .replace(/^\d+[.)]\s+/, "")
-        .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-        .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-        .replace(/==([^=\n]+)==/g, "$1")
-        .replace(/[*_`~]/g, "")
-        .trim();
-      return cleaned.replace(/^(?:Observation|Decision|Hypothesis)\s*:\s*/i, "").trim();
-    })
-    .find(Boolean);
-  if (!firstLine) {
-    return "";
-  }
-  return firstLine.length > 64 ? `${firstLine.slice(0, 63).trimEnd()}…` : firstLine;
-};
+const errorDetails = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
 
-const clamp = (value: number, minimum: number, maximum: number): number =>
-  Math.min(Math.max(value, minimum), maximum);
-
-const floatingPanelPosition = (
-  anchor: NotesEditorAnchor,
-  preferredWidth: number,
-  preferredHeight: number
-): { left: number; top: number } => {
-  if (typeof window === "undefined") {
-    return { left: anchor.left, top: anchor.bottom + 8 };
-  }
-  const width = Math.min(preferredWidth, Math.max(0, window.innerWidth - 24));
-  const left = clamp(anchor.left, 12, Math.max(12, window.innerWidth - width - 12));
-  const below = anchor.bottom + 8;
-  const top =
-    below + preferredHeight <= window.innerHeight - 12
-      ? below
-      : Math.max(12, anchor.top - preferredHeight - 8);
-  return { left, top };
-};
-
-const centeredFloatingPosition = (
-  anchor: NotesEditorAnchor,
-  preferredWidth: number,
-  height: number
-): { left: number; top: number } => {
-  if (typeof window === "undefined") {
-    return { left: anchor.left, top: Math.max(8, anchor.top - height - 8) };
-  }
-  const halfWidth = Math.min(preferredWidth, Math.max(0, window.innerWidth - 16)) / 2;
-  const left = clamp(anchor.left, halfWidth + 8, Math.max(halfWidth + 8, window.innerWidth - halfWidth - 8));
-  const top = anchor.top >= height + 16 ? anchor.top - height - 8 : anchor.bottom + 8;
-  return { left, top };
-};
+const deleteProblem = (error: unknown): NoteProblem => ({
+  title: "Ultra couldn’t delete this note",
+  help: "It is still here. Try again in a moment.",
+  details: errorDetails(error),
+});
 
 const noteRecordForLocalDraft = (): NoteRecord => {
   const now = new Date().toISOString();
@@ -340,86 +240,6 @@ function FilePickerBridge({
   return null;
 }
 
-const relativeTime = (iso: string): string => {
-  const then = new Date(iso).getTime();
-  if (!Number.isFinite(then)) {
-    return "";
-  }
-  const seconds = Math.round((Date.now() - then) / 1000);
-  if (seconds < 45) return "just now";
-  if (seconds < 3600) return `${Math.max(1, Math.round(seconds / 60))}m ago`;
-  if (seconds < 86400) return `${Math.round(seconds / 3600)}h ago`;
-  return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-};
-
-const listGroupFor = (iso: string): string => {
-  const then = new Date(iso);
-  const now = new Date();
-  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  const dayDelta = Math.round((startOfDay(now) - startOfDay(then)) / 86400000);
-  if (dayDelta <= 0) return "Today";
-  if (dayDelta === 1) return "Yesterday";
-  return "Earlier";
-};
-
-const noteContentUpdatedAt = (
-  note: Pick<NoteListItem, "content_updated_at" | "updated_at">
-): string => note.content_updated_at || note.updated_at;
-
-const sortBrowseNotes = (notes: readonly NoteListItem[]): NoteListItem[] =>
-  [...notes].sort((left, right) => {
-    if (left.pinned !== right.pinned) return left.pinned ? -1 : 1;
-    const byContentTime =
-      new Date(noteContentUpdatedAt(right)).getTime() -
-      new Date(noteContentUpdatedAt(left)).getTime();
-    return byContentTime || left.note_id.localeCompare(right.note_id);
-  });
-
-const cleanSnippet = (snippet: string): string =>
-  snippet
-    .replace(/^#+\s+/gm, "")
-    .replace(/^\s*[-*+]\s+(?:\[[ xX]\]\s*)?/gm, "")
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/==([^=\n]+)==/g, "$1")
-    .replace(/[*_`~>]/g, "")
-    .replace(/\|/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 160);
-
-const listTitle = (item: Pick<NoteListItem, "title" | "snippet">): string =>
-  item.title.trim() || titleFromBody(item.snippet) || "Untitled";
-
-const listSnippet = (item: Pick<NoteListItem, "title" | "snippet">): string => {
-  const lines = item.snippet.split("\n");
-  const firstMeaningfulLine = lines.findIndex((line) => Boolean(titleFromBody(line)));
-  if (item.title.trim()) {
-    if (
-      firstMeaningfulLine >= 0 &&
-      titleFromBody(lines[firstMeaningfulLine]).toLocaleLowerCase() ===
-        item.title.trim().toLocaleLowerCase()
-    ) {
-      return cleanSnippet(lines.slice(firstMeaningfulLine + 1).join("\n"));
-    }
-    return cleanSnippet(item.snippet) || "Empty note";
-  }
-  if (firstMeaningfulLine < 0) {
-    return "";
-  }
-  return cleanSnippet(lines.slice(firstMeaningfulLine + 1).join("\n"));
-};
-
-const resourceKindLabel = (kind: string): string => {
-  const normalized = kind.trim().toLocaleLowerCase();
-  if (normalized === "table") return "DATA";
-  if (normalized === "document") return "DOC";
-  if (normalized === "image") return "IMG";
-  if (normalized === "video") return "VID";
-  if (normalized === "file") return "FILE";
-  return normalized.slice(0, 4).toLocaleUpperCase() || "FILE";
-};
-
 export type NotesPageProps = {
   apiClient: ApiClient;
   recoveryScope?: string | null;
@@ -453,7 +273,9 @@ export function NotesPage({
   const [listHasMore, setListHasMore] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
   const [listMoreError, setListMoreError] = useState<string | null>(null);
-  const [editorError, setEditorError] = useState<string | null>(null);
+  // Whether the account holds any note, whatever the search shows. Null until the list has answered.
+  const [hasNotes, setHasNotes] = useState<boolean | null>(null);
+  const [editorError, setEditorError] = useState<NoteProblem | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
   const [activeNote, setActiveNote] = useState<NoteRecord | null>(null);
@@ -461,7 +283,11 @@ export function NotesPage({
   const [editorSessionKey, setEditorSessionKey] = useState(0);
   const [noteLoading, setNoteLoading] = useState(false);
   const [saveState, setSaveState] = useState<SaveState>("idle");
-  const [saveError, setSaveError] = useState<string | null>(null);
+  // Kept from the first failed save until one succeeds, so it stands still while the writer types on.
+  const [saveProblem, setSaveProblem] = useState<
+    { kind: "offline" } | { kind: "failed"; details: string } | null
+  >(null);
+  const [conflictError, setConflictError] = useState<string | null>(null);
   const [recoveredChanges, setRecoveredChanges] = useState(false);
   const [recoveredMissingOriginal, setRecoveredMissingOriginal] = useState(false);
   const [deviceRecoveryState, setDeviceRecoveryState] =
@@ -473,28 +299,37 @@ export function NotesPage({
   const [slashAnchor, setSlashAnchor] = useState<NotesEditorAnchor | null>(null);
   const [selectionAnchor, setSelectionAnchor] = useState<NotesEditorAnchor | null>(null);
   const [caretAnchor, setCaretAnchor] = useState<NotesEditorAnchor | null>(null);
+  const [tableAnchor, setTableAnchor] = useState<NotesEditorAnchor | null>(null);
   const [editorActive, setEditorActive] = useState<NotesActiveStates>(EDITOR_IDLE);
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkValue, setLinkValue] = useState("");
   const [linkAnchor, setLinkAnchor] = useState<NotesEditorAnchor | null>(null);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
-  const [resourcePickerOpen, setResourcePickerOpen] = useState(false);
+  // Opened at a place in the text, or (no anchor) from the paperclip. `mention` is a typed "@" the
+  // editor held back, to be given back if the picker is left with Escape.
+  const [resourcePicker, setResourcePicker] = useState<{
+    anchor: NotesEditorAnchor | null;
+    mention: boolean;
+  } | null>(null);
+  const resourcePickerOpen = resourcePicker !== null;
   const [resourceQuery, setResourceQuery] = useState("");
   const [resourceItems, setResourceItems] = useState<ResourceRecord[]>([]);
   const [resourceLoading, setResourceLoading] = useState(false);
   const [resourceError, setResourceError] = useState<string | null>(null);
   const [resourceRefreshKey, setResourceRefreshKey] = useState(0);
-  // Phones begin with navigation instead of dropping people into an
+  const isPhone = usePhoneForm();
+  const compact = useBreakpoint(TWO_PANES_FROM);
+  // One pane begins with navigation instead of dropping people into an
   // arbitrary recent note. Selecting or creating a note swaps panes.
-  const [mobileListOpen, setMobileListOpen] = useState(() =>
-    typeof window !== "undefined" && typeof window.matchMedia === "function"
-      ? window.matchMedia(COMPACT_NOTES_MEDIA).matches
-      : false
-  );
+  const [mobileListOpen, setMobileListOpen] = useState(compact);
 
-  const titleRef = useRef<HTMLInputElement | null>(null);
+  const pageRef = useRef<HTMLDivElement | null>(null);
+  const listShownRef = useRef(mobileListOpen);
+  const titleRef = useRef<HTMLTextAreaElement | null>(null);
   const bodyRef = useRef<HTMLTextAreaElement | null>(null);
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const resourceButtonRef = useRef<HTMLButtonElement | null>(null);
   const plaintextTabExitArmedRef = useRef(false);
   const itemsRef = useRef(items);
   useLayoutEffect(() => {
@@ -679,6 +514,7 @@ export function NotesPage({
           return [...current, ...page.notes.filter((note) => !seen.has(note.note_id))];
         });
         setTotalCount(page.total_count);
+        if (!query) setHasNotes(page.total_count > 0);
         setListNextOffset(consumed);
         setListHasMore(page.notes.length > 0 && consumed < page.total_count);
         if (!quiet) setListLoading(false);
@@ -687,7 +523,7 @@ export function NotesPage({
         if (generation !== searchGenerationRef.current) {
           return;
         }
-        const message = error instanceof Error ? error.message : String(error);
+        const message = errorDetails(error);
         if (offset === 0) {
           setItems([]);
           setListError(message);
@@ -721,20 +557,26 @@ export function NotesPage({
   }, [searchQuery, refreshList]);
 
   useEffect(() => {
-    if (typeof window.matchMedia !== "function") {
-      return;
-    }
-    const compact = window.matchMedia(COMPACT_NOTES_MEDIA);
-    const handleChange = (event: MediaQueryListEvent) => {
-      if (event.matches && !draftRef.current) {
-        setMobileListOpen(true);
-      } else if (!event.matches) {
-        setMobileListOpen(false);
+    if (!compact) setMobileListOpen(false);
+    else if (!draftRef.current) setMobileListOpen(true);
+  }, [compact]);
+
+  // With one pane, the other goes away with whatever had the focus in it. Focus goes on from the matching
+  // place: from a row to the way back, and from there to that row.
+  useEffect(() => {
+    if (listShownRef.current === mobileListOpen) return;
+    listShownRef.current = mobileListOpen;
+    const page = pageRef.current;
+    if (!compact || !page || pendingBodyFocusRef.current) return;
+    const focused = document.activeElement;
+    if (mobileListOpen) {
+      if (focused === document.body || focused?.closest(".notes-editor")) {
+        page.querySelector<HTMLElement>("[data-last-open]")?.focus();
       }
-    };
-    compact.addEventListener("change", handleChange);
-    return () => compact.removeEventListener("change", handleChange);
-  }, []);
+    } else if (focused?.closest(".notes-list")) {
+      document.querySelector<HTMLElement>("[data-notes-back]")?.focus();
+    }
+  }, [compact, mobileListOpen]);
 
   useEffect(() => {
     if (titleEditing) {
@@ -763,7 +605,7 @@ export function NotesPage({
           if (generation !== resourceGenerationRef.current) {
             return;
           }
-          setResourceError(error instanceof Error ? error.message : String(error));
+          setResourceError(errorDetails(error));
           setResourceLoading(false);
         });
     }, 160);
@@ -815,18 +657,19 @@ export function NotesPage({
           clearRecovery(currentDraft.noteId);
           setRecoveredChanges(false);
           setSaveState("draft");
+          setSaveProblem(null);
           return true;
         }
         if (currentDraft.noteId !== LOCAL_DRAFT_ID && draftMatchesSaved(currentDraft, savedRef.current)) {
           clearRecovery(currentDraft.noteId);
           setRecoveredChanges(false);
           setSaveState("saved");
+          setSaveProblem(null);
           return true;
         }
 
         const snapshot = { ...currentDraft };
         setSaveState("saving");
-        setSaveError(null);
         try {
           if (snapshot.noteId === LOCAL_DRAFT_ID) {
             const createKey = snapshot.createKey ?? freshNoteCreateKey();
@@ -904,6 +747,7 @@ export function NotesPage({
               setTotalCount((current) => current + 1);
               setListNextOffset((current) => current + 1);
             }
+            setHasNotes(true);
             if (!draftMatchesSaved(persistedLatest, savedRef.current)) {
               persistRecovery(persistedLatest);
               saveQueuedRef.current = true;
@@ -1106,27 +950,25 @@ export function NotesPage({
               if (draftRef.current?.noteId === snapshot.noteId) {
                 setConflictRecord(latestRecord);
                 setSaveState("conflict");
-                setSaveError(
-                  "This note changed elsewhere. Your version is still open and has not been overwritten."
-                );
               }
             } catch {
               saveBlockedByConflictRef.current = true;
               setSaveState("conflict");
-              setSaveError(
-                "This note changed elsewhere. Your version is still open; reload the note before saving again."
-              );
             }
+            setSaveProblem(null);
+            setConflictError(null);
             return false;
           }
           setSaveState("error");
-          setSaveError(error instanceof Error ? error.message : "Ultra could not save this note.");
+          setSaveProblem(
+            navigator.onLine ? { kind: "failed", details: errorDetails(error) } : { kind: "offline" }
+          );
           return false;
         }
       } while (saveQueuedRef.current);
 
       setSaveState("saved");
-      setSaveError(null);
+      setSaveProblem(null);
       setRecoveredChanges(false);
       return true;
     };
@@ -1158,7 +1000,6 @@ export function NotesPage({
       return;
     }
     setSaveState(draftRef.current?.noteId === LOCAL_DRAFT_ID ? "draft" : "dirty");
-    setSaveError(null);
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
     }
@@ -1185,6 +1026,15 @@ export function NotesPage({
     window.addEventListener("pagehide", handlePageHide);
     return () => window.removeEventListener("pagehide", handlePageHide);
   }, [flushRecoveryNow, flushSave]);
+
+  // "Offline" is a promise to try again: the first moment the connection is back, once.
+  const heldOffline = saveProblem?.kind === "offline";
+  useEffect(() => {
+    if (!heldOffline) return;
+    const handleOnline = () => void flushSave({ reconcileCreate: true });
+    window.addEventListener("online", handleOnline);
+    return () => window.removeEventListener("online", handleOnline);
+  }, [flushSave, heldOffline]);
 
   const openNote = useCallback(
     async (noteId: string) => {
@@ -1213,9 +1063,10 @@ export function NotesPage({
       setCaretAnchor(null);
       setLinkOpen(false);
       setLinkAnchor(null);
-      setResourcePickerOpen(false);
+      setResourcePicker(null);
       setEditorActive(EDITOR_IDLE);
       setEditorError(null);
+      setSaveProblem(null);
       setRecoveredMissingOriginal(false);
       setMobileListOpen(false);
       const recovery = readRecovery(noteId);
@@ -1282,11 +1133,8 @@ export function NotesPage({
           saveBlockedByConflictRef.current = true;
           setConflictRecord(record);
           setSaveState("conflict");
-          setSaveError(
-            "Recovered unsaved changes, but this note also changed elsewhere. Your version is still open."
-          );
+          setConflictError(null);
         } else {
-          setSaveError(null);
           saveBlockedByConflictRef.current = false;
           setConflictRecord(null);
           if (hasRecoveredChanges) scheduleSave();
@@ -1331,12 +1179,11 @@ export function NotesPage({
           setRecoveredChanges(true);
           setRecoveredMissingOriginal(true);
           setSaveState("draft");
-          setSaveError(null);
           setEditorError(null);
           scheduleSave();
           return;
         }
-        setEditorError(error instanceof Error ? error.message : String(error));
+        setEditorError({ title: "Ultra couldn’t open this note", details: errorDetails(error) });
         setActiveNote(null);
       } finally {
         if (generation === noteGenerationRef.current) {
@@ -1398,7 +1245,7 @@ export function NotesPage({
     setEditorSessionKey((value) => value + 1);
     setNoteLoading(false);
     setSaveState("draft");
-    setSaveError(null);
+    setSaveProblem(null);
     setRecoveredChanges(Boolean(recovery));
     setRecoveredMissingOriginal(false);
     saveBlockedByConflictRef.current = false;
@@ -1411,7 +1258,7 @@ export function NotesPage({
     setCaretAnchor(null);
     setLinkOpen(false);
     setLinkAnchor(null);
-    setResourcePickerOpen(false);
+    setResourcePicker(null);
     setEditorActive(EDITOR_IDLE);
     setSearchQuery("");
     setMobileListOpen(false);
@@ -1462,8 +1309,6 @@ export function NotesPage({
       return;
     }
     initialOpenHandledRef.current = true;
-    const compact =
-      typeof window.matchMedia === "function" && window.matchMedia(COMPACT_NOTES_MEDIA).matches;
     if (initialNoteId?.trim()) {
       void openNote(initialNoteId.trim());
     } else if (!activeNoteId) {
@@ -1476,27 +1321,29 @@ export function NotesPage({
         setMobileListOpen(true);
       } else if (items.length > 0) {
         const navigationGeneration = noteGenerationRef.current;
+        const stillWaiting = () =>
+          navigationGeneration === noteGenerationRef.current && !draftRef.current;
+        // A note is on its way, so its shape stands here rather than an invitation to choose one.
+        setNoteLoading(true);
         void apiClient
           .listNotes({ sort: "recent", limit: 1, offset: 0 })
           .then((page) => {
+            if (!stillWaiting()) return;
             const mostRecent = page.notes[0];
-            if (
-              mostRecent &&
-              navigationGeneration === noteGenerationRef.current &&
-              !draftRef.current
-            ) {
-              void openNote(mostRecent.note_id);
-            }
+            if (mostRecent) void openNote(mostRecent.note_id);
+            else setNoteLoading(false);
           })
           .catch(() => {
             // The browse list remains fully usable if this convenience request
             // fails; do not replace it with a second, unrelated error state.
+            if (stillWaiting()) setNoteLoading(false);
           });
       }
     }
   }, [
     activeNoteId,
     apiClient,
+    compact,
     initialDraft,
     initialNoteId,
     items.length,
@@ -1527,6 +1374,13 @@ export function NotesPage({
         return;
       }
       const nextDraft = { ...draft, ...patch };
+      // The editor also reports a text it has only opened. Nothing changed, so there is nothing to save.
+      if (
+        draftMatchesSaved(draft, savedRef.current) &&
+        draftMatchesSaved(nextDraft, savedRef.current)
+      ) {
+        return;
+      }
       draftRef.current = nextDraft;
       createReconciliationRequiredRef.current = false;
       createRetryBlockedUntilEditRef.current = false;
@@ -1613,9 +1467,10 @@ export function NotesPage({
       !(await flushSave({ reconcileCreate: true }))
     ) {
       setDeleteDialogOpen(false);
-      setEditorError(
-        "Couldn’t confirm whether this draft was already created. It is still here; try discarding again when the connection returns."
-      );
+      setEditorError({
+        title: "Ultra couldn’t discard this draft yet",
+        help: "It may already have reached your account, so it is still here. Discard it again when you are back online.",
+      });
       return;
     }
     const noteId = draftRef.current?.noteId ?? requestedNoteId;
@@ -1631,7 +1486,7 @@ export function NotesPage({
       setActiveNoteId(null);
       setActiveNote(null);
       setSaveState("idle");
-      setSaveError(null);
+      setSaveProblem(null);
       setRecoveredChanges(false);
       saveBlockedByConflictRef.current = false;
       setConflictRecord(null);
@@ -1649,9 +1504,7 @@ export function NotesPage({
           ? null
           : noteId;
         setDeleteDialogOpen(false);
-        setEditorError(
-          error instanceof Error ? `Couldn’t delete this note — ${error.message}` : "Couldn’t delete this note."
-        );
+        setEditorError(deleteProblem(error));
         return;
       }
     }
@@ -1666,7 +1519,7 @@ export function NotesPage({
       setActiveNoteId(null);
       setActiveNote(null);
       setSaveState("idle");
-      setSaveError(null);
+      setSaveProblem(null);
       setRecoveredChanges(false);
       saveBlockedByConflictRef.current = false;
       setConflictRecord(null);
@@ -1679,6 +1532,8 @@ export function NotesPage({
       }
       if (searchQueryRef.current) {
         void refreshList(searchQueryRef.current, 0, true);
+      } else {
+        setHasNotes(totalCount > 1);
       }
       setMobileListOpen(true);
       onActiveNoteChange?.(null);
@@ -1686,11 +1541,18 @@ export function NotesPage({
       // Local cleanup should not normally throw, but retain a visible failure
       // rather than allowing a render exception to strand the page.
       setDeleteDialogOpen(false);
-      setEditorError(
-        error instanceof Error ? `Couldn’t delete this note — ${error.message}` : "Couldn’t delete this note."
-      );
+      setEditorError(deleteProblem(error));
     }
-  }, [activeNoteId, apiClient, clearRecovery, flushSave, items, onActiveNoteChange, refreshList]);
+  }, [
+    activeNoteId,
+    apiClient,
+    clearRecovery,
+    flushSave,
+    items,
+    onActiveNoteChange,
+    refreshList,
+    totalCount,
+  ]);
 
   const adoptNoteRecord = useCallback((record: NoteRecord) => {
     clearRecovery(record.note_id);
@@ -1734,7 +1596,7 @@ export function NotesPage({
     setEditorSessionKey((current) => current + 1);
     saveBlockedByConflictRef.current = false;
     setConflictRecord(null);
-    setSaveError(null);
+    setSaveProblem(null);
     setRecoveredChanges(false);
     setSaveState("saved");
   }, [clearRecovery]);
@@ -1761,7 +1623,6 @@ export function NotesPage({
     saveBlockedByConflictRef.current = false;
     setConflictRecord(null);
     setSaveState("dirty");
-    setSaveError(null);
     await flushSave();
   }, [conflictRecord, flushSave, persistRecovery]);
 
@@ -1770,18 +1631,16 @@ export function NotesPage({
     if (!noteId || noteId === LOCAL_DRAFT_ID) {
       return;
     }
-    setSaveError(null);
     try {
       const latest = await apiClient.getNote(noteId);
       if (draftRef.current?.noteId === noteId) {
+        setConflictError(null);
         setConflictRecord(latest);
       }
     } catch (error) {
-      setSaveError(
-        error instanceof Error
-          ? `Couldn’t load the latest version — ${error.message}`
-          : "Couldn’t load the latest version."
-      );
+      if (draftRef.current?.noteId === noteId) {
+        setConflictError(errorDetails(error));
+      }
     }
   }, [apiClient]);
 
@@ -1859,7 +1718,7 @@ export function NotesPage({
         setSlashAnchor(null);
         if (block.id === "resource") {
           setResourceQuery("");
-          setResourcePickerOpen(true);
+          setResourcePicker({ anchor: slashAnchor, mention: false });
         } else {
           filePickerRef.current?.();
         }
@@ -1890,7 +1749,7 @@ export function NotesPage({
       setSlashAnchor(null);
       textarea.focus();
     },
-    [updateDraft]
+    [slashAnchor, updateDraft]
   );
 
   const handleRichMenuKeyDown = useCallback(
@@ -1899,13 +1758,6 @@ export function NotesPage({
         return false;
       }
       const matches = matchingSlashBlocks(slashQuery);
-      if (event.key === "Escape") {
-        editorApiRef.current?.insertMarkdown(`/${slashQuery}`);
-        setSlashOpen(false);
-        setSlashQuery("");
-        setSlashAnchor(null);
-        return true;
-      }
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         if (matches.length > 0) {
           const delta = event.key === "ArrowDown" ? 1 : -1;
@@ -1982,9 +1834,8 @@ export function NotesPage({
   const insertResource = useCallback(
     (resource: ResourceRecord) => {
       insertAtCaret(`\n${markdownForUpload(resource)}\n`);
-      setResourcePickerOpen(false);
+      setResourcePicker(null);
       setResourceQuery("");
-      setSlashAnchor(null);
     },
     [insertAtCaret]
   );
@@ -2012,9 +1863,11 @@ export function NotesPage({
         insertAtCaret(`\n${block}\n`);
       } catch (error) {
         if (noteGeneration === noteGenerationRef.current) {
-          setEditorError(
-            error instanceof Error ? `Upload failed — ${error.message}` : "Upload failed."
-          );
+          setEditorError({
+            title: files.length === 1 ? "Ultra couldn’t upload this file" : "Ultra couldn’t upload these files",
+            help: "Nothing was added to the note. Try again.",
+            details: errorDetails(error),
+          });
         }
       } finally {
         setUploadingCount((count) => Math.max(0, count - files.length));
@@ -2062,21 +1915,28 @@ export function NotesPage({
     }
   }, []);
 
-  const handleCaretAnchor = useCallback((anchor: NotesEditorAnchor | null) => {
-    setCaretAnchor(anchor);
-  }, []);
+  const handleCaretAnchor = useCallback(
+    (anchor: NotesEditorAnchor | null, table: NotesEditorAnchor | null) => {
+      setCaretAnchor(anchor);
+      // A table that starts above the visible part keeps its bar at the top of what can be seen.
+      const visibleTop = scrollerRef.current?.getBoundingClientRect().top ?? 0;
+      setTableAnchor(table ? { ...table, top: Math.max(table.top, visibleTop + 48) } : null);
+    },
+    []
+  );
 
   const handleEditorMenuRequest = useCallback((request: NotesEditorMenuRequest) => {
     setSelectionAnchor(null);
     setLinkOpen(false);
     setLinkAnchor(null);
-    setSlashAnchor(request.anchor);
     if (request.kind === "resources") {
       setSlashOpen(false);
+      setSlashAnchor(null);
       setResourceQuery("");
-      setResourcePickerOpen(true);
+      setResourcePicker({ anchor: request.anchor, mention: true });
     } else {
-      setResourcePickerOpen(false);
+      setResourcePicker(null);
+      setSlashAnchor(request.anchor);
       setSlashIndex(0);
       setSlashQuery("");
       setSlashOpen(true);
@@ -2116,6 +1976,13 @@ export function NotesPage({
     [handleNoteFilesAdded]
   );
 
+  const openLink = useCallback(() => {
+    setLinkValue(editorActiveRef.current.linkHref ?? "");
+    // Scrolling lets go of both anchors; the caret itself is still where it was.
+    setLinkAnchor(selectionAnchor ?? caretAnchor ?? domCaretAnchor(scrollerRef.current));
+    setLinkOpen(true);
+  }, [caretAnchor, selectionAnchor]);
+
   const handleMarkdownShellKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
       if (
@@ -2131,22 +1998,14 @@ export function NotesPage({
       if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === "k") {
         event.preventDefault();
         event.stopPropagation();
-        setLinkValue(editorActiveRef.current.linkHref ?? "");
-        setLinkAnchor(selectionAnchor ?? caretAnchor);
-        setLinkOpen(true);
+        openLink();
       }
     },
-    [caretAnchor, selectionAnchor]
+    [openLink]
   );
 
   const execEditorAction = useCallback((action: NotesEditorAction) => {
     editorApiRef.current?.exec(action);
-  }, []);
-
-  /* Toolbar convention: eat mousedown so the editor keeps focus and the
-     selection the command should apply to. Click still fires. */
-  const keepEditorFocus = useCallback((event: ReactMouseEvent) => {
-    event.preventDefault();
   }, []);
 
   const applyLink = useCallback(() => {
@@ -2174,13 +2033,10 @@ export function NotesPage({
 
   const handleBodyKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+      // Escape that closed the block menu has done its work.
+      if (event.defaultPrevented) return;
       const textarea = event.currentTarget;
       if (slashOpen) {
-        if (event.key === "Escape") {
-          event.preventDefault();
-          setSlashOpen(false);
-          return;
-        }
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
           event.preventDefault();
           setSlashIndex((current) => {
@@ -2228,6 +2084,7 @@ export function NotesPage({
         const caret = textarea.selectionStart;
         const lineStart = textarea.value.lastIndexOf("\n", caret - 1) + 1;
         if (caret === lineStart) {
+          setSlashAnchor(textareaCaretAnchor(textarea));
           setSlashOpen(true);
           setSlashIndex(0);
         }
@@ -2245,6 +2102,7 @@ export function NotesPage({
       setActiveNoteId(null);
       setActiveNote(null);
       setSaveState("idle");
+      setSaveProblem(null);
       setRecoveredChanges(false);
     } else if (draft && !(await flushSave())) {
       return;
@@ -2256,7 +2114,7 @@ export function NotesPage({
     setCaretAnchor(null);
     setLinkOpen(false);
     setLinkAnchor(null);
-    setResourcePickerOpen(false);
+    setResourcePicker(null);
     setMobileListOpen(true);
     onActiveNoteChange?.(null);
   }, [clearRecovery, flushSave, onActiveNoteChange]);
@@ -2269,26 +2127,44 @@ export function NotesPage({
       return;
     }
     listRequestVersionRef.current = listRequestVersion;
-    const compact =
-      typeof window.matchMedia === "function" && window.matchMedia(COMPACT_NOTES_MEDIA).matches;
     if (compact) {
       void returnToList();
     }
-  }, [listRequestVersion, returnToList]);
+  }, [compact, listRequestVersion, returnToList]);
 
   const closeResourcePicker = useCallback(
     (restoreMention: boolean) => {
-      const shouldRestoreMention = restoreMention && Boolean(slashAnchor);
-      setResourcePickerOpen(false);
+      const mention = restoreMention && Boolean(resourcePicker?.mention);
+      setResourcePicker(null);
       setResourceQuery("");
-      setSlashAnchor(null);
-      if (shouldRestoreMention) {
+      if (mention) {
         editorApiRef.current?.insertMarkdown("@");
       }
       editorApiRef.current?.focus();
     },
-    [slashAnchor]
+    [resourcePicker]
   );
+
+  const closeSlashMenu = useCallback(() => {
+    setSlashOpen(false);
+    setSlashQuery("");
+    setSlashAnchor(null);
+  }, []);
+
+  /* Escape gives back what was typed. The formatted editor held the "/" and the query; the source has
+     them in its text already. */
+  const escapeSlashMenu = useCallback(() => {
+    closeSlashMenu();
+    if (draftRef.current?.editorMode === "plaintext") return;
+    editorApiRef.current?.insertMarkdown(`/${slashQuery}`);
+    editorApiRef.current?.focus();
+  }, [closeSlashMenu, slashQuery]);
+
+  const closeLink = useCallback((returnToText: boolean) => {
+    setLinkOpen(false);
+    setLinkAnchor(null);
+    if (returnToText) editorApiRef.current?.focus();
+  }, []);
 
   const dismissFloatingTools = useCallback(() => {
     setSelectionAnchor(null);
@@ -2298,7 +2174,7 @@ export function NotesPage({
     setSlashAnchor(null);
     setLinkOpen(false);
     setLinkAnchor(null);
-    setResourcePickerOpen(false);
+    setResourcePicker(null);
   }, []);
 
   useEffect(() => {
@@ -2330,24 +2206,7 @@ export function NotesPage({
         return;
       }
       if (event.key === "Escape") {
-        if (resourcePickerOpen) {
-          closeResourcePicker(true);
-          return;
-        }
-        if (slashOpen) {
-          editorApiRef.current?.insertMarkdown(`/${slashQuery}`);
-          setSlashOpen(false);
-          setSlashQuery("");
-          setSlashAnchor(null);
-          editorApiRef.current?.focus();
-          return;
-        }
-        if (linkOpen) {
-          setLinkOpen(false);
-          setLinkAnchor(null);
-          editorApiRef.current?.focus();
-          return;
-        }
+        // An open menu has already taken its own Escape (NoteFloats).
         if (focusMode) {
           setFocusMode(false);
           return;
@@ -2360,885 +2219,525 @@ export function NotesPage({
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [
-    flushRecoveryNow,
-    flushSave,
-    closeResourcePicker,
-    focusMode,
-    linkOpen,
-    resourcePickerOpen,
-    returnToList,
-    slashOpen,
-    slashQuery,
-    startNewNote,
-  ]);
-
-  const groupedItems = useMemo(() => {
-    const pinned = items.filter((item) => item.pinned);
-    const rest = items.filter((item) => !item.pinned);
-    const groups: Array<{ label: string; rows: NoteListItem[] }> = [];
-    if (pinned.length > 0) {
-      groups.push({ label: "Pinned", rows: pinned });
-    }
-    const byPeriod = new Map<string, NoteListItem[]>();
-    for (const item of rest) {
-      const label = listGroupFor(noteContentUpdatedAt(item));
-      const rows = byPeriod.get(label) ?? [];
-      rows.push(item);
-      byPeriod.set(label, rows);
-    }
-    for (const label of ["Today", "Yesterday", "Earlier"]) {
-      const rows = byPeriod.get(label);
-      if (rows && rows.length > 0) {
-        groups.push({ label, rows });
-      }
-    }
-    return groups;
-  }, [items]);
-  const searchActive = Boolean(searchQuery.trim());
-  const displayedGroups = useMemo(
-    () =>
-      searchActive
-        ? [{ label: null, rows: items }]
-        : groupedItems.map((group) => ({ ...group, label: group.label as string | null })),
-    [groupedItems, items, searchActive]
-  );
+  }, [flushRecoveryNow, flushSave, focusMode, returnToList, startNewNote]);
 
   const richSlashBlocks = useMemo(() => matchingSlashBlocks(slashQuery), [slashQuery]);
-  const selectionPosition = selectionAnchor
-    ? centeredFloatingPosition(selectionAnchor, 190, 40)
-    : null;
-  const linkPosition = linkAnchor
-    ? centeredFloatingPosition(linkAnchor, 480, 48)
-    : null;
-  const tablePosition = caretAnchor
-    ? centeredFloatingPosition(caretAnchor, 430, 40)
-    : null;
-  const slashPosition = slashAnchor
-    ? floatingPanelPosition(slashAnchor, 310, 440)
-    : null;
-  const resourcePosition = slashAnchor
-    ? floatingPanelPosition(slashAnchor, 350, 430)
-    : null;
-  const localDraftHasContent = Boolean(
-    activeNote &&
-      activeNote.note_id === LOCAL_DRAFT_ID &&
-      (activeNote.title.trim() || activeNote.body_markdown.trim())
+  const isPlaintext = activeNote?.editor_mode === "plaintext";
+  const isLocalDraft = activeNote?.note_id === LOCAL_DRAFT_ID;
+  const draftHasContent = Boolean(
+    activeNote && (activeNote.title.trim() || activeNote.body_markdown.trim())
   );
   const showTitleInput = Boolean(activeNote?.title.trim()) || titleEditing;
+  const openFailed = !activeNote && !noteLoading && Boolean(editorError && activeNoteId);
+  // Until the list has answered, a note may still be about to open here.
+  const waitingForNote =
+    !activeNote && !openFailed && (noteLoading || (listLoading && hasNotes === null));
+  const focused = focusMode && !compact && Boolean(activeNote);
+  const keptOnDevice = deviceRecoveryState === "available" && Boolean(recoveryScope);
 
-  const saveLabel =
-    saveState === "saving"
-      ? "Saving…"
-      : recoveredChanges && (saveState === "draft" || saveState === "dirty")
-        ? "Recovered unsaved changes"
-      : saveState === "draft"
-        ? "Draft · Not saved yet"
-      : saveState === "dirty"
-        ? "Saving soon…"
-        : saveState === "conflict"
-          ? "Review changes"
-        : saveState === "error"
-          ? "Couldn’t sync"
-          : activeNote
-            ? `Saved ${relativeTime(activeNote.updated_at)}`
-            : "";
+  const syncStatus: { tone: "quiet" | "live" | "warn"; words: string } | null =
+    uploadingCount > 0
+      ? {
+          tone: "live",
+          words: `Uploading ${uploadingCount} file${uploadingCount === 1 ? "" : "s"} to Resources…`,
+        }
+      : !activeNote || saveState === "conflict"
+        ? null
+        : heldOffline
+          ? { tone: "warn", words: keptOnDevice ? "Offline, kept on this device" : "Offline, not saved yet" }
+          : saveState === "error" || (isLocalDraft && !draftHasContent)
+            ? null
+            : saveState === "saved" || saveState === "idle"
+              ? { tone: "quiet", words: "Saved" }
+              : recoveredChanges && saveState !== "saving"
+                ? { tone: "quiet", words: "Recovered unsaved changes" }
+                : { tone: "quiet", words: "Saving…" };
+
   const deviceRecoveryMessage =
     deviceRecoveryState === "unavailable"
-      ? "Device recovery unavailable. Server autosave is still on."
+      ? "This browser can’t keep a copy on this device. Ultra still saves as you write."
       : deviceRecoveryState === "too_large"
-        ? "This note is too large for device recovery. Server autosave is still on."
+        ? "This note is too long to keep a copy on this device. Ultra still saves as you write."
         : deviceRecoveryState === "budget_exceeded"
-          ? "Device recovery is full. Server autosave is still on."
+          ? "There is no room left for a copy on this device. Ultra still saves as you write."
           : null;
+
+  /* One of these at a time, between the bar and the text: what needs an answer, then what came of the last
+     thing the writer asked for, then a save that is still failing, then what is only worth knowing. */
+  const noteMessage = !activeNote ? null : saveState === "conflict" ? (
+    <Problem
+      title="This note changed elsewhere"
+      details={conflictRecord ? null : conflictError}
+      actions={
+        conflictRecord ? (
+          <>
+            <Button type="button" variant="outline" onClick={useLatestConflictVersion}>
+              Use latest
+            </Button>
+            <Button type="button" variant="outline" onClick={() => void saveConflictVersion()}>
+              Save my version
+            </Button>
+          </>
+        ) : (
+          <Button type="button" variant="outline" onClick={() => void retryConflictLoad()}>
+            Load latest
+          </Button>
+        )
+      }
+    >
+      {conflictRecord
+        ? "Your edits are safe in this editor. Use the latest saved note, or save your version over it."
+        : "Your edits are safe in this editor. Load the latest saved note, then choose which one to keep."}
+    </Problem>
+  ) : editorError ? (
+    <Problem
+      title={editorError.title}
+      details={editorError.details}
+      actions={
+        <Button type="button" variant="outline" onClick={() => setEditorError(null)}>
+          Dismiss
+        </Button>
+      }
+    >
+      {editorError.help}
+    </Problem>
+  ) : saveProblem?.kind === "failed" ? (
+    <Problem
+      title="Ultra couldn’t save this note"
+      details={saveProblem.details}
+      actions={
+        <Button
+          type="button"
+          variant="outline"
+          disabled={saveState === "saving"}
+          onClick={() => void flushSave({ reconcileCreate: true })}
+        >
+          {saveState === "saving" ? "Saving…" : "Try again"}
+        </Button>
+      }
+    >
+      {keptOnDevice
+        ? "Your text is safe in this editor and kept on this device."
+        : "Your text is still open in this editor. Keep this page open until it is saved."}
+    </Problem>
+  ) : recoveredMissingOriginal ? (
+    <Notice title="Recovered edits are ready as a new note.">
+      The original note is gone. Ultra kept your copy and saves it as a new one.
+    </Notice>
+  ) : deviceRecoveryMessage ? (
+    <Notice>{deviceRecoveryMessage}</Notice>
+  ) : null;
+
+  const usableInChat = Boolean(onUseInChat);
 
   return (
     <div
+      ref={pageRef}
       className="notes-page"
       data-testid="notes-page"
       data-mobile-list={mobileListOpen ? "true" : undefined}
-      data-focus-mode={focusMode ? "true" : undefined}
+      data-focus-mode={focused ? "true" : undefined}
     >
-      <aside className="notes-list">
-        <div className="notes-list-head">
-          <h2>Notes</h2>
-          <Button type="button" variant="outline" size="sm" className="notes-new-button" onClick={() => void startNewNote()}>
-            <Plus data-icon="inline-start" aria-hidden="true" />
-            New note
-          </Button>
-        </div>
-        <label className="notes-search">
-          <Search aria-hidden="true" />
-          <input
-            type="search"
-            value={searchQuery}
-            placeholder="Search notes"
-            aria-label="Search notes"
-            onChange={(event) => setSearchQuery(event.target.value)}
-          />
-        </label>
-        {listLoading ? (
-          <div className="notes-list-state" role="status">
-            <Loader2 className="animate-spin" aria-hidden="true" /> Loading notes…
-          </div>
-        ) : listError ? (
-          <div className="notes-list-state notes-list-error" role="alert">
-            <span>{listError}</span>
-            <button type="button" onClick={() => void refreshList(searchQuery.trim())}>
-              Try again
-            </button>
-          </div>
-        ) : items.length === 0 ? (
-          <div className="notes-list-state notes-list-empty">
-            {searchQuery.trim() ? (
-              <>No notes match “{searchQuery.trim()}”.</>
-            ) : (
-              <>
-                <span>No notes yet.</span>
-                <button type="button" onClick={() => void startNewNote()}>Write your first note</button>
-              </>
-            )}
-          </div>
-        ) : (
-          <div className="notes-list-scroll">
-            {displayedGroups.map((group, groupIndex) => (
-              <div key={group.label ?? `results-${groupIndex}`}>
-                {group.label ? <div className="notes-group-label">{group.label}</div> : null}
-                {group.rows.map((item) => (
-                  <button
-                    key={item.note_id}
-                    type="button"
-                    className="notes-row"
-                    data-active={item.note_id === activeNoteId ? "true" : undefined}
-                    aria-label={`${item.pinned ? "Pinned, " : ""}${listTitle(item)}, ${relativeTime(noteContentUpdatedAt(item))}`}
-                    onClick={() => void openNote(item.note_id)}
-                  >
-                    <span className="notes-row-title">
-                      {item.pinned ? <Pin className="notes-row-pin" aria-label="Pinned" /> : null}
-                      {listTitle(item)}
-                    </span>
-                    <span className="notes-row-snippet">{listSnippet(item)}</span>
-                    <span className="notes-row-time">{relativeTime(noteContentUpdatedAt(item))}</span>
-                  </button>
-                ))}
-              </div>
-            ))}
-            {listHasMore && listNextOffset < totalCount ? (
-              listMoreError ? (
-                <div className="notes-list-state notes-list-error" role="alert">
-                  <span>Couldn’t load more notes.</span>
-                  <button
-                    type="button"
-                    onClick={() => void refreshList(searchQuery.trim(), listNextOffset)}
-                  >
-                    Try again
-                  </button>
-                </div>
-              ) : (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="notes-load-more"
-                  disabled={listLoadingMore}
-                  onClick={() => void refreshList(searchQuery.trim(), listNextOffset)}
-                >
-                  {listLoadingMore ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}
-                  Load more
-                </Button>
-              )
-            ) : null}
-          </div>
-        )}
-        <div className="notes-list-foot">
-          Saved Notes live in your Ultra account. Unsynced edits are also kept on this device for
-          up to 30 days and cleared when you sign out. {onUseInChat
-            ? "Ultra reads Notes only when you use one or ask it to search."
-            : "Using Notes in chat is currently unavailable."}
-        </div>
-      </aside>
+      <NotesListPane
+        items={items}
+        loading={listLoading}
+        loadingMore={listLoadingMore}
+        hasMore={listHasMore && listNextOffset < totalCount}
+        error={listError}
+        moreError={listMoreError}
+        hasNotes={hasNotes}
+        onlyPane={compact}
+        // On its own, the list has no note open beside it to point at.
+        currentNoteId={compact && mobileListOpen ? null : activeNoteId}
+        lastOpenNoteId={activeNoteId}
+        query={searchQuery}
+        usableInChat={usableInChat}
+        onQueryChange={setSearchQuery}
+        onOpen={(noteId) => void openNote(noteId)}
+        onNew={() => void startNewNote()}
+        onBack={mobileListOpen ? undefined : () => void returnToList()}
+        onRetry={() => void refreshList(searchQuery.trim())}
+        onLoadMore={() => void refreshList(searchQuery.trim(), listNextOffset)}
+      />
 
-      <section className="notes-editor" onScroll={dismissFloatingTools}>
+      <section className="notes-editor" aria-label="Note">
         <FileUpload
           onFilesAdded={(files) => void handleNoteFilesAdded(files)}
           multiple
           className="notes-editor-drop"
         >
           <FilePickerBridge openRef={filePickerRef} />
-        {activeNote ? (
-          <>
-            <div className="notes-editor-bar">
-              <div className="notes-editor-bar-lead">
-                <button
+          {activeNote || waitingForNote || openFailed ? (
+            <div className="flex min-h-(--control-lg) shrink-0 items-center gap-1 pr-1 pl-(--gutter) max-md:pt-1 md:h-(--head) md:pr-5">
+              {compact && !isPhone ? (
+                <Button
                   type="button"
-                  className="notes-mobile-back"
+                  variant="ghost"
+                  className="-ml-3 text-ink-secondary"
+                  data-notes-back=""
                   onClick={() => void returnToList()}
                 >
                   <ChevronLeft aria-hidden="true" />
                   Notes
-                </button>
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <button
+                </Button>
+              ) : null}
+              <span role="status" aria-live="polite" className="flex min-w-0 flex-1 md:justify-end md:pr-2">
+                {syncStatus ? (
+                  <Status tone={syncStatus.tone} className="min-w-0">
+                    <span className="min-w-0 truncate">{syncStatus.words}</span>
+                  </Status>
+                ) : null}
+              </span>
+              {activeNote ? (
+                <>
+                  <Tip label={activeNote.pinned ? "Unpin note" : "Pin note"} side="bottom">
+                    <Button
                       type="button"
-                      className="notes-save-state"
-                      data-state={saveState}
-                      aria-label={`Save status: ${saveLabel}`}
+                      variant="ghost"
+                      size="icon"
+                      aria-label={activeNote.pinned ? "Unpin note" : "Pin note"}
+                      aria-pressed={activeNote.pinned}
+                      onClick={() => void togglePinned()}
                     >
-                      {uploadingCount > 0 || saveState === "saving" ? (
-                        <Loader2 className="animate-spin" aria-hidden="true" />
-                      ) : saveState === "error" || saveState === "conflict" ? (
-                        <AlertCircle aria-hidden="true" />
-                      ) : saveState === "saved" || saveState === "idle" ? (
-                        <Check aria-hidden="true" />
-                      ) : null}
-                      <span role="status" aria-live="polite">
-                        {uploadingCount > 0
-                          ? `Uploading ${uploadingCount} file${uploadingCount === 1 ? "" : "s"} to Resources…`
-                          : saveLabel}
-                      </span>
-                    </button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="notes-save-menu">
-                    {saveState === "conflict" ? (
-                      <div className="notes-save-detail" role="alert">
-                        <strong>This note changed elsewhere.</strong>
-                        <span>Your edits are still open. Choose which version to keep in the editor.</span>
-                      </div>
-                    ) : saveState === "error" ? (
-                      <>
-                        <div className="notes-save-detail" role="alert">
-                          <strong>Ultra couldn’t sync this note.</strong>
-                          <span>{saveError || "Your text is still open in this editor."}</span>
-                        </div>
-                        <DropdownMenuItem
-                          onSelect={() => void flushSave({ reconcileCreate: true })}
-                        >
-                          <RotateCcw aria-hidden="true" /> Retry sync
-                        </DropdownMenuItem>
-                      </>
-                    ) : activeNote.note_id === LOCAL_DRAFT_ID ? (
-                      <div className="notes-save-detail">
-                        <strong>
-                          {localDraftHasContent ? "Waiting to sync" : "Not created yet"}
-                        </strong>
-                        <span>
-                          {localDraftHasContent
-                            ? "Ultra will create this note after you pause."
-                            : "This blank draft disappears if you leave it. Typing creates the note."}
-                        </span>
-                      </div>
-                    ) : (
-                      <div className="notes-save-detail">
-                        <strong>Synced to Ultra</strong>
-                        <span>Autosave is on. Press ⌘S anytime to save immediately.</span>
-                      </div>
-                    )}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
-              <div className="notes-editor-actions">
-                <button
-                  type="button"
-                  className="notes-icon-button"
-                  aria-label={activeNote.pinned ? "Unpin note" : "Pin note"}
-                  title={activeNote.pinned ? "Unpin note" : "Pin note"}
-                  aria-pressed={activeNote.pinned}
-                  onClick={() => void togglePinned()}
-                >
-                  <Pin aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  className="notes-icon-button"
-                  aria-label="Link an Ultra resource"
-                  title="Link an Ultra resource"
-                  onClick={() => {
-                    setSlashAnchor(null);
-                    if (resourcePickerOpen) {
-                      closeResourcePicker(false);
-                    } else {
-                      setResourceQuery("");
-                      setResourcePickerOpen(true);
-                    }
-                  }}
-                >
-                  <Paperclip aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  className="notes-icon-button notes-focus-button"
-                  aria-label={focusMode ? "Show note list" : "Focus on this note"}
-                  title={focusMode ? "Show note list" : "Focus on this note"}
-                  aria-pressed={focusMode}
-                  onClick={() => setFocusMode((current) => !current)}
-                >
-                  {focusMode ? <Minimize2 aria-hidden="true" /> : <Expand aria-hidden="true" />}
-                </button>
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <button
+                      <Pin aria-hidden="true" />
+                    </Button>
+                  </Tip>
+                  <Tip label="Link an Ultra resource" side="bottom">
+                    <Button
+                      ref={resourceButtonRef}
                       type="button"
-                      className="notes-icon-button"
-                      aria-label="More note actions"
-                      title="More note actions"
-                    >
-                      <MoreHorizontal aria-hidden="true" />
-                    </button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem
-                      onSelect={() =>
-                        switchEditorMode(activeNote.editor_mode === "plaintext" ? "markdown" : "plaintext")
-                      }
-                    >
-                      <FileText aria-hidden="true" />
-                      {activeNote.editor_mode === "plaintext"
-                        ? "Return to formatted editor"
-                        : "Edit Markdown source"}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onSelect={() => {
-                        setResourcePickerOpen(false);
-                        filePickerRef.current?.();
+                      variant="ghost"
+                      size="icon"
+                      aria-label="Link an Ultra resource"
+                      aria-haspopup="dialog"
+                      aria-expanded={resourcePicker !== null && resourcePicker.anchor === null}
+                      onClick={() => {
+                        if (resourcePickerOpen) {
+                          closeResourcePicker(false);
+                        } else {
+                          setResourceQuery("");
+                          setResourcePicker({ anchor: null, mention: false });
+                        }
                       }}
                     >
-                      <Upload aria-hidden="true" /> Upload a file
-                    </DropdownMenuItem>
-                    {onUseInChat ? (
-                      <DropdownMenuItem
-                        disabled={activeNote.note_id === LOCAL_DRAFT_ID && !localDraftHasContent}
-                        onSelect={() => void sendActiveNoteToChat()}
-                      >
-                        <MessageSquare aria-hidden="true" /> Use in chat
-                      </DropdownMenuItem>
-                    ) : null}
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem className="notes-delete-menu-item" onSelect={() => setDeleteDialogOpen(true)}>
-                      <Trash aria-hidden="true" />
-                      {activeNote.note_id === LOCAL_DRAFT_ID ? "Discard draft" : "Delete note"}
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
-            </div>
-
-            {editorError ? (
-              <div className="notes-editor-error" role="alert">
-                <AlertCircle aria-hidden="true" />
-                <span>{editorError}</span>
-                <button type="button" aria-label="Dismiss error" onClick={() => setEditorError(null)}>
-                  <X aria-hidden="true" />
-                </button>
-              </div>
-            ) : null}
-
-            {deviceRecoveryMessage ? (
-              <div className="notes-editor-error" role="status">
-                <AlertCircle aria-hidden="true" />
-                <span>{deviceRecoveryMessage}</span>
-              </div>
-            ) : null}
-
-            {recoveredMissingOriginal ? (
-              <div
-                className="border-border bg-muted/45 mx-5 mt-3 rounded-xl border px-4 py-3 text-sm sm:mx-8"
-                role="status"
-              >
-                <strong className="block font-medium">Recovered edits are ready as a new note.</strong>
-                <span className="text-muted-foreground">
-                  The original note is no longer available. Ultra kept your device copy and will save it as a new note.
-                </span>
-              </div>
-            ) : null}
-
-            {saveState === "conflict" ? (
-              <div
-                className="mx-5 mt-3 flex flex-col gap-3 rounded-xl border border-border bg-muted/45 px-4 py-3 text-sm sm:mx-8 sm:flex-row sm:items-center sm:justify-between"
-                role="alert"
-              >
-                <div className="min-w-0">
-                  <strong className="block font-medium">This note changed elsewhere.</strong>
-                  <span className="text-muted-foreground">
-                    {conflictRecord
-                      ? "Your edits are safe in this editor. Keep the latest saved note or save your version over it."
-                      : saveError || "Your edits are safe. Load the latest saved note before choosing a version."}
-                  </span>
-                </div>
-                <div className="flex shrink-0 flex-wrap gap-2">
-                  {conflictRecord ? (
-                    <>
-                      <Button type="button" variant="outline" size="sm" onClick={useLatestConflictVersion}>
-                        Use latest
-                      </Button>
-                      <Button type="button" size="sm" onClick={() => void saveConflictVersion()}>
-                        Save my version
-                      </Button>
-                    </>
-                  ) : (
-                    <Button type="button" variant="outline" size="sm" onClick={() => void retryConflictLoad()}>
-                      Load latest
+                      <Paperclip aria-hidden="true" />
                     </Button>
-                  )}
-                </div>
-              </div>
-            ) : null}
-
-            {showTitleInput ? (
-              <input
-                ref={titleRef}
-                className="notes-title-input"
-                value={activeNote.title}
-                placeholder="Add a title"
-                aria-label="Note title, optional"
-                onFocus={() => setTitleEditing(true)}
-                onBlur={() => {
-                  setTitleEditing(false);
-                  flushRecoveryNow();
-                  void flushSave();
-                }}
-                onChange={(event) => {
-                  const title = event.target.value;
-                  setActiveNote((current) => (current ? { ...current, title } : current));
-                  updateDraft({ title });
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" || (event.key === "Tab" && !event.shiftKey)) {
-                    event.preventDefault();
-                    setTitleEditing(false);
-                    if (draftRef.current?.editorMode === "markdown") {
-                      editorApiRef.current?.focus();
-                    } else {
-                      bodyRef.current?.focus();
-                    }
-                  }
-                }}
-              />
-            ) : null}
-
-            <div className="notes-document-context">
-              <span>
-                {activeNote.note_id === LOCAL_DRAFT_ID
-                  ? "Created when you start writing"
-                  : `Edited ${relativeTime(activeNote.content_updated_at ?? activeNote.updated_at)}`}
-              </span>
-              {!showTitleInput ? (
-                <button
-                  type="button"
-                  aria-label="Add a title"
-                  onClick={() => setTitleEditing(true)}
-                >
-                  Add title
-                </button>
-              ) : null}
-            </div>
-
-            {activeNote.editor_mode === "plaintext" ? (
-              <div className="notes-body-shell">
-                <div className="notes-source-banner">
-                  <span>Markdown source</span>
-                  <button type="button" onClick={() => switchEditorMode("markdown")}>
-                    Return to formatted editor
-                  </button>
-                </div>
-                <textarea
-                  ref={bodyRef}
-                  className="notes-body-input"
-                  value={activeNote.body_markdown}
-                  placeholder={'Write in markdown — "/" for blocks; drop or paste images and videos'}
-                  aria-label="Note body"
-                  onPaste={handleBodyPaste}
-                  onChange={(event) => {
-                    const body = event.target.value;
-                    setActiveNote((current) =>
-                      current ? { ...current, body_markdown: body } : current
-                    );
-                    updateDraft({ body });
-                  }}
-                  onKeyDown={handleBodyKeyDown}
-                  onBlur={() => {
-                    flushRecoveryNow();
-                    void flushSave();
-                  }}
-                />
-                {slashOpen ? (
-                  <div className="notes-slash" role="listbox" aria-label="Insert block">
-                    {SLASH_BLOCKS.map((block, index) => (
-                      <button
-                        key={block.id}
+                  </Tip>
+                  {compact ? null : (
+                    <Tip label={focusMode ? "Show note list" : "Focus on this note"} side="bottom">
+                      <Button
                         type="button"
-                        role="option"
-                        aria-selected={index === slashIndex}
-                        className="notes-slash-item"
-                        data-highlighted={index === slashIndex ? "true" : undefined}
-                        onMouseEnter={() => setSlashIndex(index)}
-                        onMouseDown={(event) => {
-                          event.preventDefault();
-                          insertSlashBlock(block);
+                        variant="ghost"
+                        size="icon"
+                        aria-label={focusMode ? "Show note list" : "Focus on this note"}
+                        aria-pressed={focusMode}
+                        onClick={() => setFocusMode((current) => !current)}
+                      >
+                        {focusMode ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
+                      </Button>
+                    </Tip>
+                  )}
+                  <DropdownMenu>
+                    <Tip label="More note actions" side="bottom" align="end">
+                      <DropdownMenuTrigger asChild>
+                        <Button type="button" variant="ghost" size="icon" aria-label="More note actions">
+                          <MoreHorizontal aria-hidden="true" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                    </Tip>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem
+                        onSelect={() => switchEditorMode(isPlaintext ? "markdown" : "plaintext")}
+                      >
+                        {isPlaintext ? "Return to formatted editor" : "Edit Markdown source"}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onSelect={() => {
+                          setResourcePicker(null);
+                          filePickerRef.current?.();
                         }}
                       >
-                        <span>{block.label}</span>
-                        <small>{block.hint}</small>
-                      </button>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-            ) : (
-              <>
-                {editorActive.inTable ? (
-                  <div
-                    className="notes-table-tools"
-                    role="toolbar"
-                    aria-label="Table actions"
-                    style={
-                      tablePosition
-                        ? { left: `${tablePosition.left}px`, top: `${tablePosition.top}px` }
-                        : undefined
-                    }
-                  >
-                    <button type="button" onMouseDown={keepEditorFocus} onClick={() => execEditorAction("rowBelow")}>+ Row</button>
-                    <button type="button" onMouseDown={keepEditorFocus} onClick={() => execEditorAction("rowDelete")}>− Row</button>
-                    <button type="button" onMouseDown={keepEditorFocus} onClick={() => execEditorAction("colRight")}>+ Column</button>
-                    <button type="button" onMouseDown={keepEditorFocus} onClick={() => execEditorAction("colDelete")}>− Column</button>
-                    <button type="button" onMouseDown={keepEditorFocus} onClick={() => execEditorAction("tableDelete")}>Delete table</button>
-                  </div>
-                ) : null}
-                {linkOpen ? (
-                  <div
-                    className="notes-link-pop notes-link-pop-contextual"
-                    style={
-                      linkPosition
-                        ? { left: `${linkPosition.left}px`, top: `${linkPosition.top}px` }
-                        : { left: "50%", top: "72px" }
-                    }
-                  >
-                    <input
-                      autoFocus
-                      type="text"
-                      value={linkValue}
-                      placeholder="Paste or type a link"
-                      aria-label="Link URL"
-                      onChange={(event) => setLinkValue(event.target.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter") {
-                          event.preventDefault();
-                          applyLink();
-                        }
-                        if (event.key === "Escape") {
-                          event.preventDefault();
-                          setLinkOpen(false);
-                          setLinkAnchor(null);
-                          editorApiRef.current?.focus();
-                        }
-                      }}
-                    />
-                    <Button type="button" variant="outline" size="sm" onClick={applyLink}>
-                      Apply
-                    </Button>
-                    {editorActive.link ? (
-                      <Button type="button" variant="outline" size="sm" onClick={removeLink}>
-                        Remove
-                      </Button>
-                    ) : null}
-                  </div>
-                ) : null}
-                <div
-                  className="notes-md-shell"
-                  onPasteCapture={handleMarkdownShellPaste}
-                  onKeyDownCapture={handleMarkdownShellKeyDown}
-                  onPointerDownCapture={dismissFloatingTools}
-                >
-                  {activeNote.body_markdown.trim() === "" ? (
-                    <div className="notes-editor-placeholder" aria-hidden="true">
-                      Start writing…
-                    </div>
-                  ) : null}
-                  <Suspense
-                    fallback={
-                      <div className="notes-editor-empty" role="status">
-                        <Loader2 className="animate-spin" aria-hidden="true" /> Loading editor…
-                      </div>
-                    }
-                  >
-                    <LazyMarkdownNoteEditor
-                      key={editorSessionKey}
-                      defaultMarkdown={activeNote.body_markdown}
-                      resourceUrl={resolveResourceUrl}
-                      onMarkdownChange={handleMarkdownChange}
-                      onBlur={handleEditorBlur}
-                      onActiveStatesChange={handleActiveStates}
-                      onSelectionAnchorChange={handleSelectionAnchor}
-                      onCaretAnchorChange={handleCaretAnchor}
-                      onMenuRequest={handleEditorMenuRequest}
-                      onMenuKeyDown={handleRichMenuKeyDown}
-                      bindApi={bindEditorApi}
-                    />
-                  </Suspense>
-                  {activeNote.body_markdown.trim() === "" ? (
-                    <div className="notes-editor-hint" aria-hidden="true">
-                      <kbd>/</kbd> blocks <span>·</span> <kbd>@</kbd> Ultra resources
-                    </div>
-                  ) : null}
-                </div>
-              </>
-            )}
+                        Upload a file
+                      </DropdownMenuItem>
+                      {onUseInChat ? (
+                        <DropdownMenuItem
+                          disabled={isLocalDraft && !draftHasContent}
+                          onSelect={() => void sendActiveNoteToChat()}
+                        >
+                          Use in chat
+                        </DropdownMenuItem>
+                      ) : null}
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem variant="destructive" onSelect={() => setDeleteDialogOpen(true)}>
+                        {isLocalDraft ? "Discard draft" : "Delete note"}
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </>
+              ) : null}
+            </div>
+          ) : null}
 
-            {selectionAnchor && activeNote.editor_mode !== "plaintext" ? (
-              <div
-                className="notes-selection-toolbar"
-                role="toolbar"
-                aria-label="Text formatting"
-                style={
-                  selectionPosition
-                    ? { left: `${selectionPosition.left}px`, top: `${selectionPosition.top}px` }
-                    : undefined
-                }
-              >
-                <button
-                  type="button"
-                  aria-label="Bold"
-                  title="Bold (⌘B)"
-                  aria-pressed={editorActive.bold}
-                  data-active={editorActive.bold ? "true" : undefined}
-                  onMouseDown={keepEditorFocus}
-                  onClick={() => execEditorAction("bold")}
-                >
-                  <Bold aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  aria-label="Italic"
-                  title="Italic (⌘I)"
-                  aria-pressed={editorActive.italic}
-                  data-active={editorActive.italic ? "true" : undefined}
-                  onMouseDown={keepEditorFocus}
-                  onClick={() => execEditorAction("italic")}
-                >
-                  <Italic aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  aria-label="Highlight"
-                  title="Highlight (⌘⇧H)"
-                  aria-pressed={editorActive.highlight}
-                  data-active={editorActive.highlight ? "true" : undefined}
-                  onMouseDown={keepEditorFocus}
-                  onClick={() => execEditorAction("highlight")}
-                >
-                  <Highlighter aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  aria-label="Inline code"
-                  title="Inline code (⌘E)"
-                  aria-pressed={editorActive.code}
-                  data-active={editorActive.code ? "true" : undefined}
-                  onMouseDown={keepEditorFocus}
-                  onClick={() => execEditorAction("code")}
-                >
-                  <Code aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  aria-label="Link"
-                  title="Link (⌘K)"
-                  aria-pressed={editorActive.link}
-                  data-active={editorActive.link ? "true" : undefined}
-                  onMouseDown={keepEditorFocus}
-                  onClick={() => {
-                    setLinkValue(editorActiveRef.current.linkHref ?? "");
-                    setLinkAnchor(selectionAnchor);
-                    setLinkOpen(true);
-                  }}
-                >
-                  <LinkIcon aria-hidden="true" />
-                </button>
-              </div>
-            ) : null}
+          {noteMessage ? <div className="notes-column shrink-0 py-2">{noteMessage}</div> : null}
 
-            {slashOpen && activeNote.editor_mode !== "plaintext" ? (
-              <div
-                className="notes-slash notes-slash-floating"
-                role="listbox"
-                aria-label="Insert block"
-                style={
-                  slashPosition
-                    ? { left: `${slashPosition.left}px`, top: `${slashPosition.top}px` }
-                    : undefined
-                }
-              >
-                <div className="notes-slash-heading">
-                  {slashQuery ? `Insert /${slashQuery}` : "Insert a block"}
-                </div>
-                {richSlashBlocks.length > 0 ? (
-                  richSlashBlocks.map((block, index) => (
-                    <button
-                      key={block.id}
-                      type="button"
-                      role="option"
-                      aria-selected={index === slashIndex}
-                      className="notes-slash-item"
-                      data-highlighted={index === slashIndex ? "true" : undefined}
-                      onMouseEnter={() => setSlashIndex(index)}
-                      onMouseDown={(event) => {
-                        event.preventDefault();
-                        insertSlashBlock(block);
-                      }}
-                    >
-                      <span>{block.label}</span>
-                      <small>{block.hint}</small>
-                    </button>
-                  ))
-                ) : (
-                  <div className="notes-slash-empty">No matching block</div>
-                )}
-              </div>
-            ) : null}
-
-            {resourcePickerOpen ? (
-              <div
-                className="notes-resource-picker"
-                role="dialog"
-                aria-label="Link an Ultra resource"
-                data-floating={slashAnchor ? "true" : undefined}
-                style={
-                  resourcePosition
-                    ? { left: `${resourcePosition.left}px`, top: `${resourcePosition.top}px` }
-                    : undefined
-                }
-              >
-                <div className="notes-resource-picker-head">
-                  <strong>Link an Ultra resource</strong>
-                  <button
-                    type="button"
-                    aria-label="Close resource picker"
-                    onClick={() => closeResourcePicker(true)}
-                  >
-                    <X aria-hidden="true" />
-                  </button>
-                </div>
-                <label className="notes-resource-search">
-                  <Search aria-hidden="true" />
-                  <input
-                    autoFocus
-                    type="search"
-                    value={resourceQuery}
-                    placeholder="Search recent resources"
-                    aria-label="Search Ultra resources"
-                    onChange={(event) => setResourceQuery(event.target.value)}
+          {activeNote ? (
+            <div ref={scrollerRef} className="notes-scroll" onScroll={dismissFloatingTools}>
+              <div className="notes-column flex min-h-full flex-col pt-3 md:pt-6">
+                {showTitleInput ? (
+                  // A textarea only so that a long name wraps. It is one line of text all the same.
+                  <textarea
+                    ref={titleRef}
+                    className="notes-title-input"
+                    rows={1}
+                    value={activeNote.title}
+                    placeholder="Add a title"
+                    aria-label="Note title, optional"
+                    onFocus={() => setTitleEditing(true)}
+                    onBlur={() => {
+                      setTitleEditing(false);
+                      flushRecoveryNow();
+                      void flushSave();
+                    }}
+                    onChange={(event) => {
+                      const title = event.target.value.replace(/\s*\n\s*/g, " ");
+                      setActiveNote((current) => (current ? { ...current, title } : current));
+                      updateDraft({ title });
+                    }}
                     onKeyDown={(event) => {
-                      if (event.key === "Escape") {
+                      if (event.key === "Enter" || (event.key === "Tab" && !event.shiftKey)) {
                         event.preventDefault();
-                        closeResourcePicker(true);
+                        setTitleEditing(false);
+                        if (draftRef.current?.editorMode === "markdown") {
+                          editorApiRef.current?.focus();
+                        } else {
+                          bodyRef.current?.focus();
+                        }
                       }
                     }}
                   />
-                </label>
-                <div className="notes-resource-results">
-                  {resourceLoading ? (
-                    <div className="notes-resource-state" role="status">
-                      <Loader2 className="animate-spin" aria-hidden="true" /> Loading resources…
-                    </div>
-                  ) : resourceError ? (
-                    <div className="notes-resource-state" role="alert">
-                      <span>{resourceError}</span>
-                      <button type="button" onClick={() => setResourceRefreshKey((value) => value + 1)}>
-                        Try again
-                      </button>
-                    </div>
-                  ) : resourceItems.length === 0 ? (
-                    <div className="notes-resource-state">No matching resources.</div>
-                  ) : (
-                    resourceItems.map((resource) => (
-                      <button
-                        key={resource.file_id}
-                        type="button"
-                        className="notes-resource-row"
-                        onClick={() => insertResource(resource)}
-                      >
-                        <span className="notes-resource-kind">
-                          {resourceKindLabel(resource.resource_kind)}
-                        </span>
-                        <span className="notes-resource-copy">
-                          <strong>{resource.original_name}</strong>
-                          <small>{relativeTime(resource.created_at)}</small>
-                        </span>
-                        <Plus aria-hidden="true" />
-                      </button>
-                    ))
+                ) : null}
+
+                <div className="flex min-h-(--control-in) flex-wrap items-center gap-x-3 text-caption text-muted-foreground">
+                  {isLocalDraft ? null : (
+                    <span>
+                      Edited {relativeTime(noteContentUpdatedAt(activeNote))}
+                      {/* On a phone the button beside it says so, and both fit on one line. */}
+                      {isPlaintext && !isPhone ? " · Markdown source" : ""}
+                    </span>
                   )}
+                  {showTitleInput ? null : (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      className="-mx-2 text-ink-secondary"
+                      aria-label="Add a title"
+                      onClick={() => setTitleEditing(true)}
+                    >
+                      Add title
+                    </Button>
+                  )}
+                  {isPlaintext ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      className="-mr-2 ml-auto text-ink-secondary"
+                      onClick={() => switchEditorMode("markdown")}
+                    >
+                      Return to formatted editor
+                    </Button>
+                  ) : null}
                 </div>
-                <button
-                  type="button"
-                  className="notes-resource-upload"
-                  onClick={() => {
-                    setResourcePickerOpen(false);
-                    setResourceQuery("");
-                    setSlashAnchor(null);
-                    filePickerRef.current?.();
-                  }}
-                >
-                  <Upload aria-hidden="true" /> Upload a new file
-                </button>
+
+                {isPlaintext ? (
+                  <textarea
+                    ref={bodyRef}
+                    className="notes-body-input"
+                    value={activeNote.body_markdown}
+                    placeholder="Write in Markdown. Type / for blocks, or drop in images and videos."
+                    aria-label="Note body"
+                    onPaste={handleBodyPaste}
+                    onChange={(event) => {
+                      const body = event.target.value;
+                      setActiveNote((current) =>
+                        current ? { ...current, body_markdown: body } : current
+                      );
+                      updateDraft({ body });
+                    }}
+                    onKeyDown={handleBodyKeyDown}
+                    onBlur={() => {
+                      flushRecoveryNow();
+                      void flushSave();
+                    }}
+                  />
+                ) : (
+                  <div
+                    className="notes-md-shell"
+                    onPasteCapture={handleMarkdownShellPaste}
+                    onKeyDownCapture={handleMarkdownShellKeyDown}
+                    onPointerDownCapture={dismissFloatingTools}
+                  >
+                    {activeNote.body_markdown.trim() === "" ? (
+                      <p className="notes-editor-placeholder" aria-hidden="true">
+                        Start writing. Type / for blocks, @ for Ultra resources.
+                      </p>
+                    ) : null}
+                    <Suspense fallback={<NoteBodyShape label="Opening the editor" />}>
+                      <LazyMarkdownNoteEditor
+                        key={editorSessionKey}
+                        defaultMarkdown={activeNote.body_markdown}
+                        resourceUrl={resolveResourceUrl}
+                        onMarkdownChange={handleMarkdownChange}
+                        onBlur={handleEditorBlur}
+                        onActiveStatesChange={handleActiveStates}
+                        onSelectionAnchorChange={handleSelectionAnchor}
+                        onCaretAnchorChange={handleCaretAnchor}
+                        onMenuRequest={handleEditorMenuRequest}
+                        onMenuKeyDown={handleRichMenuKeyDown}
+                        bindApi={bindEditorApi}
+                      />
+                    </Suspense>
+                  </div>
+                )}
               </div>
-            ) : null}
-          </>
-        ) : noteLoading ? (
-          <div className="notes-editor-empty" role="status">
-            <Loader2 className="animate-spin" aria-hidden="true" /> Opening…
-          </div>
-        ) : editorError && activeNoteId ? (
-          <div className="notes-editor-empty notes-editor-load-error" role="alert">
-            <AlertCircle aria-hidden="true" />
-            <strong>Couldn’t open this note.</strong>
-            <span>{editorError}</span>
-            <div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="notes-load-back"
-                onClick={() => void returnToList()}
-              >
-                <ChevronLeft data-icon="inline-start" aria-hidden="true" /> Back to notes
-              </Button>
-              <Button type="button" variant="outline" size="sm" onClick={() => void openNote(activeNoteId)}>
-                <RotateCcw data-icon="inline-start" aria-hidden="true" /> Try again
-              </Button>
             </div>
-          </div>
-        ) : (
-          <div className="notes-editor-empty notes-editor-welcome">
-            <span>Select a note or start a new one.</span>
-            <Button type="button" variant="outline" size="sm" onClick={() => void startNewNote()}>
-              <Plus data-icon="inline-start" aria-hidden="true" /> New note
-            </Button>
-          </div>
-        )}
+          ) : waitingForNote ? (
+            <div className="notes-column pt-3 md:pt-6">
+              <Skeleton className="mb-8 h-8 w-1/2" />
+              {/* Before the list has answered, the list pane says what is being waited for. */}
+              <NoteBodyShape label={noteLoading ? "Opening the note" : undefined} />
+            </div>
+          ) : openFailed && activeNoteId ? (
+            <div className="notes-column pt-3 md:pt-6">
+              <Problem
+                title={editorError?.title}
+                details={editorError?.details}
+                actions={
+                  <Button type="button" variant="outline" onClick={() => void openNote(activeNoteId)}>
+                    Try again
+                  </Button>
+                }
+              >
+                The note itself is not affected. Check your connection, then try again.
+              </Problem>
+            </div>
+          ) : compact ? null : hasNotes === false ? (
+            <NoNotesYet
+              usableInChat={usableInChat}
+              onNew={() => void startNewNote()}
+              className="flex-1"
+            />
+          ) : (
+            <EmptyState title="No note open" className="flex-1">
+              {items.length > 0 ? "Choose one from the list, or start a new one." : null}
+            </EmptyState>
+          )}
         </FileUpload>
       </section>
+
+      {activeNote && !isPlaintext && selectionAnchor && !linkOpen ? (
+        <SelectionToolbar
+          anchor={selectionAnchor}
+          active={editorActive}
+          onAction={execEditorAction}
+          onLink={openLink}
+          onLeave={() => setSelectionAnchor(null)}
+        />
+      ) : activeNote && !isPlaintext && editorActive.inTable && caretAnchor && tableAnchor && !linkOpen ? (
+        <TableToolbar
+          anchor={tableAnchor}
+          onAction={execEditorAction}
+          onLeave={() => setCaretAnchor(null)}
+        />
+      ) : null}
+
+      {activeNote && linkOpen && linkAnchor ? (
+        <LinkPopover
+          anchor={linkAnchor}
+          value={linkValue}
+          linked={editorActive.link}
+          onChange={setLinkValue}
+          onApply={applyLink}
+          onRemove={removeLink}
+          onEscape={() => closeLink(true)}
+          onLeave={() => closeLink(false)}
+        />
+      ) : null}
+
+      {activeNote && slashOpen && slashAnchor ? (
+        <SlashMenu
+          anchor={slashAnchor}
+          blocks={isPlaintext ? SLASH_BLOCKS : richSlashBlocks}
+          index={slashIndex}
+          query={slashQuery}
+          onHighlight={setSlashIndex}
+          onPick={insertSlashBlock}
+          onEscape={escapeSlashMenu}
+          onLeave={closeSlashMenu}
+        />
+      ) : null}
+
+      {activeNote && resourcePicker ? (
+        <ResourcePicker
+          anchor={resourcePicker.anchor ?? resourceButtonRef}
+          query={resourceQuery}
+          resources={resourceItems}
+          loading={resourceLoading}
+          error={resourceError}
+          onQueryChange={setResourceQuery}
+          onRetry={() => setResourceRefreshKey((value) => value + 1)}
+          onPick={insertResource}
+          onUpload={() => {
+            setResourcePicker(null);
+            setResourceQuery("");
+            filePickerRef.current?.();
+          }}
+          onEscape={() => closeResourcePicker(true)}
+          onLeave={() => {
+            setResourcePicker(null);
+            setResourceQuery("");
+          }}
+        />
+      ) : null}
 
       <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>
-              {activeNote?.note_id === LOCAL_DRAFT_ID ? "Discard this draft?" : "Delete this note?"}
-            </AlertDialogTitle>
+            <AlertDialogTitle>{isLocalDraft ? "Discard this draft?" : "Delete this note?"}</AlertDialogTitle>
             <AlertDialogDescription>
-              {activeNote?.note_id === LOCAL_DRAFT_ID
-                ? "This draft has not been created in Ultra. Its current text will be discarded."
-                : "This permanently deletes this Note and cannot be undone."}
+              {isLocalDraft
+                ? "It is not in your account yet. Its text goes for good."
+                : "It leaves your account and this device. You can’t undo this."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>{isLocalDraft ? "Keep draft" : "Keep note"}</AlertDialogCancel>
             <AlertDialogAction variant="destructive" onClick={() => void deleteActiveNote()}>
-              {activeNote?.note_id === LOCAL_DRAFT_ID ? "Discard draft" : "Delete note"}
+              {isLocalDraft ? "Discard draft" : "Delete note"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
     </div>
+  );
+}
+
+/* The shape of a paragraph, for a note or an editor that is still on its way. */
+function NoteBodyShape({ label }: { label?: string }) {
+  const lines = (
+    <>
+      <Skeleton className="h-3.5 w-full" />
+      <Skeleton className="h-3.5 w-11/12" />
+      <Skeleton className="h-3.5 w-full" />
+      <Skeleton className="h-3.5 w-2/5" />
+    </>
+  );
+  return label ? (
+    <Loading label={label} className="gap-3">
+      {lines}
+    </Loading>
+  ) : (
+    <div className="grid gap-3">{lines}</div>
   );
 }

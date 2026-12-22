@@ -115,6 +115,22 @@ describe("survey frame import", () => {
     await waitFor(() => expect(onAdded).toHaveBeenLastCalledWith([frame("b")]));
     expect(create.mock.calls.map((call) => call[1])).toEqual(["a", "b", "b"]);
   });
+  it("gives the focus back to the button after an import that failed", async () => {
+    let refuse!: (cause: Error) => void;
+    const create = vi.fn(() => new Promise<ReviewFrame>((_resolve, reject) => (refuse = reject)));
+    setup(create);
+    fireEvent.click(screen.getByRole("checkbox", { name: "survey-a.JPG" }));
+    const add = screen.getByRole("button", { name: "Add 1 frame" });
+    add.focus();
+    fireEvent.click(add);
+    await waitFor(() => expect(create).toHaveBeenCalledOnce());
+    expect(add).toBeDisabled();
+    // What a browser does when the focused button goes off inside a dialog.
+    screen.getByRole("dialog").focus();
+    await act(async () => refuse(new TypeError("Connection interrupted")));
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    expect(add).toHaveFocus();
+  });
   it("rejects an unbound local boxes file before importing multiple images", async () => {
     const { create } = setup();
     choose("Starting annotations", "Upload predictions JSON");

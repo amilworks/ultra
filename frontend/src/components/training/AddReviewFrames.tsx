@@ -16,6 +16,7 @@ import { MiddleTruncate } from "@/components/ui/middle-truncate";
 import { Problem } from "@/components/ui/problem";
 import { Progress } from "@/components/ui/progress";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useActionFocus } from "@/hooks/use-action-focus";
 import type { ReviewFrame } from "@/features/training/review";
 import { trackReviewWrite } from "@/features/training/reviewRecovery";
 import type { ApiClient } from "@/lib/api";
@@ -145,6 +146,7 @@ export function AddReviewFrames({
   const [results, setResults] = useState<ImportResult[]>([]);
   const mounted = useRef(false);
   const importLock = useRef(false);
+  const startedBy = useActionFocus(busy);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -182,6 +184,7 @@ export function AddReviewFrames({
   const add = async () => {
     if (!selected.length || !sourceReady || importLock.current) return;
     importLock.current = true;
+    startedBy();
     setBusy(true);
     setError(null);
     setResults([]);

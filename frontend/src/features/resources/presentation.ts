@@ -32,21 +32,31 @@ export const resourceNameTail = (name: string): number => {
   return cut > 0 && word >= NAME_TAIL_WORD.min && word <= NAME_TAIL_WORD.max ? word : NAME_TAIL_CHARS;
 };
 
+// Making a formatter costs many times what using it does, and the library needs one word for each file.
+const dayFormats = new Map<string, Intl.DateTimeFormat>();
+const dayFormat = (year: boolean, time: boolean): Intl.DateTimeFormat => {
+  const key = `${year} ${time}`;
+  const format =
+    dayFormats.get(key) ??
+    new Intl.DateTimeFormat([], {
+      month: "short",
+      day: "numeric",
+      ...(year ? { year: "numeric" } : {}),
+      ...(time ? { hour: "numeric", minute: "2-digit" } : {}),
+    });
+  dayFormats.set(key, format);
+  return format;
+};
+
 /** When a file was added: `Nov 28`, with the year once it is not this one, and the time where there is room. */
 export const formatResourceDay = (
   value: string,
   { time = false, now = new Date() }: { time?: boolean; now?: Date } = {}
 ): string => {
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return "";
-  }
-  return date.toLocaleString([], {
-    month: "short",
-    day: "numeric",
-    year: date.getFullYear() === now.getFullYear() ? undefined : "numeric",
-    ...(time ? { hour: "numeric", minute: "2-digit" } : {}),
-  });
+  return Number.isNaN(date.getTime())
+    ? ""
+    : dayFormat(date.getFullYear() !== now.getFullYear(), time).format(date);
 };
 
 const TECHNICAL_ERROR_PATTERN =

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   derivePastedTitle,
@@ -142,6 +142,17 @@ describe("formatResourceDay", () => {
       /^Nov 28, 9:05\sAM$/
     );
     expect(formatResourceDay("not a date", { now })).toBe("");
+  });
+
+  it("makes no new formatter for each file, because a library asks for hundreds at once", () => {
+    const at = new Date(2026, 10, 28, 9).toISOString();
+    formatResourceDay(at, { now });
+    const made = vi.spyOn(Intl, "DateTimeFormat");
+    const madeInside = vi.spyOn(Date.prototype, "toLocaleString");
+    formatResourceDay(at, { now });
+    expect(made).not.toHaveBeenCalled();
+    expect(madeInside).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
   });
 });
 

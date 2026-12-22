@@ -15230,8 +15230,7 @@ export function App() {
           audienceId={proModeIntroIdentity}
           onTryPro={() => handleSelectComposerIntelligenceMode("pro")}
           onDismissed={() => {
-            // A phone would answer this with its keyboard.
-            if (!isPhoneView) {
+            if (textTakesFocusBack()) {
               focusComposerTextarea();
             }
           }}
@@ -15240,7 +15239,6 @@ export function App() {
     [
       focusComposerTextarea,
       handleSelectComposerIntelligenceMode,
-      isPhoneView,
       proModeIntroIdentity,
       proNoticeActive,
     ]
@@ -15252,7 +15250,7 @@ export function App() {
     activeConversation?.hydrated === false && activeConversationLoadFailure === undefined,
     () =>
       loadAgainRef.current ??
-      (textTakesFocusBack(isPhoneView) ? (composerRef.current?.element ?? null) : null)
+      (textTakesFocusBack() ? (composerRef.current?.element ?? null) : null)
   );
   const activeConversationLoadProblem = useMemo(
     () =>

@@ -138,7 +138,7 @@ describe("a chat that does not load", () => {
     expect(problem).toContain("ref={loadAgainRef}");
     expect(problem).toMatch(/noteLoadAgain\(\);\s*void ensureConversationHydrated/);
     const focus = appSource.match(/const noteLoadAgain = useActionFocus\([\s\S]*?\n {2}\);/)?.[0];
-    expect(focus).toMatch(/loadAgainRef\.current \?\?\s*\(textTakesFocusBack\(isPhoneView\)/);
+    expect(focus).toMatch(/loadAgainRef\.current \?\?\s*\(textTakesFocusBack\(\)/);
   });
 
   it("is asked for again by the person, and not by every change to any chat", () => {

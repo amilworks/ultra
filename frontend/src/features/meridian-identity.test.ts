@@ -20,6 +20,17 @@ const stylesSource = read("src/styles.css");
 const tokensSource = read("src/tokens.css");
 const appSource = read("src/App.tsx");
 const faviconSource = read("public/favicon.svg");
+const resourceBrowserSource = read("src/components/ResourceBrowser.tsx");
+const searchFieldSource = read("src/components/ui/field.tsx");
+
+/** The class names on the element that carries a marker, up to the end of its first string of them. */
+const classNameAfter = (source: string, marker: string): string[] => {
+  const at = source.indexOf(marker);
+  expect(at, `missing: ${marker}`).toBeGreaterThan(-1);
+  const names = source.slice(at).match(/className=(?:\{cn\(\s*)?"([^"]*)"/)?.[1];
+  expect(names, `no classes after: ${marker}`).toBeTruthy();
+  return names?.split(/\s+/) ?? [];
+};
 
 describe("the point of light — brass is reserved", () => {
   it("defines the live accent in both themes, with no halo in either", () => {
@@ -203,73 +214,71 @@ describe("de-boxed chrome — depth by value, edges only where real", () => {
     expect(tokenValue("dark", "--bg-raised")).toBe("#26292c");
     expect(tokenValue("dark", "--raised-edge")).toBe("transparent");
     expect(stylesSource).not.toContain("--shadow-raised");
-    const card = stylesSource.match(/\n\.resource-browser-card\s*\{[^}]*\}/s)?.[0];
-    expect(card).toBeTruthy();
-    expect(card).toMatch(/border:\s*1px solid var\(--raised-edge\);/);
-    expect(card).toMatch(/background:\s*var\(--bg-raised\);/);
-    expect(card).not.toMatch(/box-shadow|transform/);
+    const tile = classNameAfter(resourceBrowserSource, 'data-slot="resource-tile"');
+    expect(tile).toEqual(
+      expect.arrayContaining(["border", "border-raised-edge", "bg-raised", "rounded-card"])
+    );
+    expect(tile.filter((name) => /shadow|translate|scale/.test(name))).toEqual([]);
     // Hover changes the fill, never the elevation, and never draws the box
     // the rule deletes. Focus only rings the card (MERIDIAN · FOCUS).
-    const hover = stylesSource.match(/\.resource-browser-card:hover\s*\{[^}]*\}/s)?.[0];
-    expect(hover).toBeTruthy();
-    expect(hover).toMatch(/background:/);
-    expect(hover).not.toMatch(/border-color|box-shadow|transform/);
-    const focus = stylesSource.match(/\.resource-browser-card:focus-visible\s*\{[^}]*\}/s)?.[0];
-    expect(focus).toMatch(/outline: 2px solid var\(--ring\);/);
-    expect(focus).not.toMatch(/background|border-color|box-shadow/);
+    const inState = (state: string): string[] =>
+      tile.filter((name) => name.startsWith(`${state}:`)).map((name) => name.slice(state.length + 1));
+    expect(inState("hover")).toEqual(["bg-[linear-gradient(var(--fill-1),var(--fill-1))]"]);
+    expect(inState("active")).toEqual(["bg-[linear-gradient(var(--fill-2),var(--fill-2))]"]);
+    expect(inState("focus-visible")).toEqual(["outline-2", "outline-solid", "outline-offset-2"]);
     // Selection keeps its edge on purpose: a selection boundary is a real
     // edge, like an ink contour on a silhouette.
-    expect(stylesSource).toMatch(
-      /\.resource-browser-card\[data-selected="true"\]\s*\{[^}]*border-color:/s
-    );
+    expect(inState("data-[selected=true]")).toEqual(["border-primary"]);
   });
 
   it("sinks the search well instead of bordering it", () => {
     expect(tokenValue("light", "--bg-sunk")).toBe("#edeeee");
     expect(tokenValue("dark", "--bg-sunk")).toBe("#141618");
-    expect(stylesSource).toMatch(
-      /\.resource-browser-search-field\s*\{[^}]*border:\s*1px solid transparent;[^}]*background:\s*var\(--bg-sunk\);/s
-    );
+    const well = classNameAfter(searchFieldSource, 'data-slot="search-field"');
+    expect(well).toContain("bg-sunk");
+    expect(well.filter((name) => /^border|shadow/.test(name))).toEqual([]);
   });
 
   it("keeps pointer focus calm and reserves the ring for the keyboard", () => {
     // Clicking a text input is self-announcing (the caret); the well must not
-    // light up, rise, or grow a ring. The type steps one magnitude brighter
-    // instead — m2 -> m1 via the named --text-secondary rung.
-    expect(tokenValue("light", "--text-secondary")).toBe("#424547");
-    expect(tokenValue("dark", "--text-secondary")).toBe("#b3b4b5");
-    const pointerFocus = stylesSource.match(
-      /\.resource-browser-search-field:focus-within\s*\{[^}]*\}/s
-    )?.[0];
-    expect(pointerFocus).toBeTruthy();
-    expect(pointerFocus).toContain("background: var(--bg-sunk)");
-    expect(pointerFocus).not.toMatch(/box-shadow|border-color/);
-    expect(stylesSource).toMatch(
-      /\.resource-browser-search-field:focus-within svg\s*\{[^}]*color:\s*var\(--text-secondary\);/s
-    );
+    // light up, rise, or grow a ring.
+    expect(searchFieldSource).not.toMatch(/focus(-within|-visible)?:/);
     // Keyboard focus keeps the ring, on the well as one control. A text field
     // matches :focus-visible on a click too, so the ring waits on how focus
     // arrived (lib/focusSource.ts), never on :focus-visible alone.
     expect(stylesSource).toMatch(
       /:root:not\(\[data-focus-source="pointer"\]\)\s*:is\(\s*\[data-field-shell\],[^)]*\):has\(:is\(input, textarea\):focus\) \{\s*outline: 2px solid var\(--ring\);\s*outline-offset: 2px;/s
     );
-    expect(stylesSource).not.toMatch(/\.resource-browser-search-field:has\(\.resource-browser-search:focus-visible\)/);
   });
 
   it("removes the back card — the browser sits on the canvas", () => {
     // A browser inside a panel inside a page is the box-in-box-in-box the
-    // language deletes. The shell keeps layout only.
-    const shell = stylesSource.match(/\.resource-browser-shell\s*\{[^}]*\}/s)?.[0];
-    expect(shell).toBeTruthy();
-    expect(shell).toContain("background: transparent");
-    expect(shell).toContain("border: 0");
-    expect(shell).toContain("box-shadow: none");
+    // language deletes. The screen and what holds its content keep layout only.
+    const boxed = /^(border|bg|shadow)(-|$)/;
+    const screen = classNameAfter(resourceBrowserSource, "ref={screenRef}");
+    expect(screen).toContain("resource-browser");
+    expect(screen.filter((name) => boxed.test(name))).toEqual([]);
+    expect(
+      classNameAfter(resourceBrowserSource, 'data-slot="resource-content"').filter((name) =>
+        boxed.test(name)
+      )
+    ).toEqual([]);
   });
 
-  it("de-boxes the resource toolbar controls into one quiet sunk family", () => {
-    expect(stylesSource).toMatch(
-      /\.resource-browser-new-menu,\s*\.resource-browser-filter-trigger,\s*\.resource-browser-refresh\s*\{[^}]*border-color:\s*transparent;[^}]*background:\s*var\(--bg-sunk\);[^}]*box-shadow:\s*none;/s
+  it("draws the Resources toolbar from the shared controls, with no look of its own", () => {
+    const toolbar = resourceBrowserSource.slice(
+      resourceBrowserSource.indexOf("const searchToolbar = ("),
+      resourceBrowserSource.indexOf("const selectionActionLabel")
     );
+    expect(toolbar).toContain("<SearchField");
+    expect(toolbar).toMatch(/<Button\b[^>]*variant="outline"/);
+    expect(toolbar).toMatch(/<Button\b[^>]*variant="ghost"/);
+    expect(toolbar).not.toContain("<button");
+    // Only where it goes and what its number looks like, never what a control looks like.
+    expect([...toolbar.matchAll(/className="([^"]*)"/g)].map((match) => match[1])).toEqual([
+      "flex-1",
+      "text-ink-secondary tabular-nums",
+    ]);
   });
 
   it("uses Meridian file marks for source code and unclassified formats", () => {

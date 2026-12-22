@@ -177,22 +177,22 @@ async function captureTypographyMetrics(page, testCase) {
     semanticProbe.style.cssText =
       "position:fixed;inset:auto auto 0 0;visibility:hidden;pointer-events:none";
     semanticProbe.innerHTML = `
-      <h1 class="resource-browser-title">Resources</h1>
-      <p class="resource-browser-result-summary">12 resources</p>
-      <form class="resource-browser-rename-form"><label>Resource name</label></form>
+      <h2 class="screen-title-probe text-title">Resources</h2>
+      <p class="screen-count-probe text-body">12 items</p>
+      <label class="field-label-probe text-action">Name</label>
       <h2 class="viewer-sheet-title">Volume calibration</h2>
       <label class="viewer-volume-cutaway-depth"><strong>42%</strong></label>
       <div class="text-viewer-row"><span class="tv-c">// scientific comment</span></div>
     `;
     document.body.append(semanticProbe);
     const resourcePageHeading = readStyle(
-      semanticProbe.querySelector(".resource-browser-title")
+      semanticProbe.querySelector(".screen-title-probe")
     );
     const resourceData = readStyle(
-      semanticProbe.querySelector(".resource-browser-result-summary")
+      semanticProbe.querySelector(".screen-count-probe")
     );
     const resourceLabel = readStyle(
-      semanticProbe.querySelector(".resource-browser-rename-form label")
+      semanticProbe.querySelector(".field-label-probe")
     );
     const viewerPanelHeading = readStyle(
       semanticProbe.querySelector(".viewer-sheet-title")
@@ -394,8 +394,8 @@ function assertTypographyMetrics(typography, testCase) {
     brandBisque: "400",
     brandUltra: "500",
     resourcePageHeading: "600",
-    resourceData: "500",
-    resourceLabel: "600",
+    resourceData: "430",
+    resourceLabel: "500",
     viewerPanelHeading: "600",
     viewerData: "500",
   };

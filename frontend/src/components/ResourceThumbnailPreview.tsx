@@ -2,13 +2,18 @@ import { useEffect, useMemo, useRef, useState, type ComponentType } from "react"
 
 import { getCachedResourcePreview, getResourcePreview } from "@/lib/resourcePreviewCache";
 import { parseCsv, sniffDelimiter } from "@/lib/csv";
-import { extensionOf, formatChipLabel, type TextResourceKind } from "@/lib/textFormat";
+import { extensionOf, type TextResourceKind } from "@/lib/textFormat";
 import { highlightLine } from "@/components/viewer/text-highlight";
+import { cn } from "@/lib/utils";
 import type { ResourceRecord, ResourceTextHead } from "@/types";
 
 const SNIPPET_LINES = 8;
 const GRID_ROWS = 4;
 const GRID_COLS = 4;
+
+/** The text starts under the checkbox and runs out at the edge instead of stopping at it. */
+const SNIPPET_FRAME = "absolute inset-0 overflow-hidden px-3 pt-10 pb-3 text-left";
+const FADES_OUT = "mask-r-from-75%";
 
 type Props = {
   resource: ResourceRecord;
@@ -77,15 +82,12 @@ export function ResourceThumbnailPreview({ resource, kind, fetchHead, fallbackIc
     };
   }, [resource.file_id, fetchHead, head, failed]);
 
-  const chip = formatChipLabel(kind, resource.original_name);
-
   return (
-    <div className="resource-thumb" ref={containerRef}>
-      {head && !failed ? <span className="resource-thumb-chip">{chip}</span> : null}
+    <div data-slot="resource-text-preview" className="absolute inset-0" ref={containerRef}>
       {head && !failed ? (
         <PreviewBody kind={kind} head={head} name={resource.original_name} />
       ) : (
-        <div className="resource-thumb-fallback">
+        <div className="flex size-full flex-col items-center justify-center gap-2 text-caption text-muted-foreground">
           <FallbackIcon className="size-6" aria-hidden={true} />
           <span>{fallbackLabel}</span>
         </div>
@@ -107,7 +109,11 @@ function PreviewBody({ kind, head, name }: { kind: TextResourceKind; head: Resou
 function CodeSnippetPreview({ text, kind }: { text: string; kind: TextResourceKind }) {
   const lines = useMemo(() => text.split("\n").slice(0, SNIPPET_LINES), [text]);
   return (
-    <pre className="resource-thumb-snippet" aria-hidden="true">
+    <pre
+      data-preview-kind="snippet"
+      aria-hidden="true"
+      className={cn(SNIPPET_FRAME, FADES_OUT, "font-mono text-micro whitespace-pre text-ink-secondary")}
+    >
       {lines.map((line, index) => (
         <div key={index}>{highlightLine(line, kind) || " "}</div>
       ))}
@@ -125,25 +131,35 @@ function CsvGridPreview({ text, name }: { text: string; name: string }) {
   }, [text, name]);
 
   if (grid.header.length === 0) {
-    return <pre className="resource-thumb-snippet" aria-hidden="true">{text.slice(0, 240)}</pre>;
+    return <CodeSnippetPreview text={text.slice(0, 240)} kind="text" />;
   }
   return (
-    <table className="resource-thumb-grid" aria-hidden="true">
-      <tbody>
-        <tr className="resource-thumb-grid-head">
-          {grid.header.map((cell, index) => (
-            <td key={index}>{cell}</td>
-          ))}
-        </tr>
-        {grid.body.map((row, rowIndex) => (
-          <tr key={rowIndex}>
-            {grid.header.map((_, colIndex) => (
-              <td key={colIndex}>{row[colIndex] ?? ""}</td>
+    <div className={cn(SNIPPET_FRAME, FADES_OUT)}>
+      <table
+        data-preview-kind="table"
+        aria-hidden="true"
+        className="border-collapse text-micro whitespace-nowrap text-ink-secondary tabular-nums"
+      >
+        <tbody>
+          <tr className="border-b border-line-strong font-medium text-foreground">
+            {grid.header.map((cell, index) => (
+              <td key={index} className="max-w-24 truncate py-1 pr-3">
+                {cell}
+              </td>
             ))}
           </tr>
-        ))}
-      </tbody>
-    </table>
+          {grid.body.map((row, rowIndex) => (
+            <tr key={rowIndex} className="border-b border-line">
+              {grid.header.map((_, colIndex) => (
+                <td key={colIndex} className="max-w-24 truncate py-1 pr-3">
+                  {row[colIndex] ?? ""}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -178,10 +194,16 @@ function MarkdownMiniPreview({ text }: { text: string }) {
   }, [text]);
 
   return (
-    <div className="resource-thumb-md" aria-hidden="true">
-      {mini.title ? <div className="resource-thumb-md-title">{mini.title}</div> : null}
+    <div
+      data-preview-kind="markdown"
+      aria-hidden="true"
+      className={cn(SNIPPET_FRAME, "grid content-start gap-1.5")}
+    >
+      {mini.title ? (
+        <div className="line-clamp-2 text-small font-medium text-foreground">{mini.title}</div>
+      ) : null}
       {mini.body.map((line, index) => (
-        <div key={index} className="resource-thumb-md-line">
+        <div key={index} className="line-clamp-2 text-micro text-ink-secondary">
           {line}
         </div>
       ))}

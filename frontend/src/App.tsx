@@ -5547,6 +5547,9 @@ export function App() {
   const [resourcesLoadingMore, setResourcesLoadingMore] = useState(false);
   const [resourceCollectionsLoading, setResourceCollectionsLoading] = useState(false);
   const [resourcesError, setResourcesError] = useState<string | null>(null);
+  // The list itself did not come. Kept apart from resourcesError, which also carries what went wrong with
+  // one file while the list is still good.
+  const [resourcesLoadFailed, setResourcesLoadFailed] = useState(false);
   const [resourcesUploading, setResourcesUploading] = useState(false);
   const [resourceUploadProgress, setResourceUploadProgress] = useState<ResourceUploadProgress[]>(
     () => readResourceUploadProgressFromStorage()
@@ -5590,10 +5593,6 @@ export function App() {
   const pausedResourceUploadSessionIdsRef = useRef<Set<string>>(new Set());
   const resourceListKeyRef = useRef("");
   const [resourceQuery, setResourceQuery] = useState("");
-  // Bumped by the mobile nav bar's search action; ResourceBrowser watches it and
-  // reveals + focuses its search field. The Resources header is not sticky on
-  // mobile, so this is what keeps search reachable from anywhere in the list.
-  const [resourceSearchFocusSignal, setResourceSearchFocusSignal] = useState(0);
   const [debouncedResourceQuery, setDebouncedResourceQuery] = useState("");
   const [composerResourceQuery, setComposerResourceQuery] = useState("");
   const [composerResources, setComposerResources] = useState<ResourceRecord[]>([]);
@@ -6607,6 +6606,7 @@ export function App() {
         setResources([]);
         setResourceTotalCount(0);
         setResourcesError(null);
+        setResourcesLoadFailed(false);
         setResourcesLoading(false);
         setResourcesLoadingMore(false);
       });
@@ -6631,6 +6631,7 @@ export function App() {
       setResourcesLoading(true);
       setResourcesLoadingMore(false);
       setResourcesError(null);
+      setResourcesLoadFailed(false);
       setResources([]);
     });
     const request = buildResourceListRequest(apiClient, resourceListParams, 0);
@@ -6649,6 +6650,7 @@ export function App() {
         setResources([]);
         setResourceTotalCount(0);
         setResourcesError(normalizeApiError(error));
+        setResourcesLoadFailed(true);
       })
       .finally(() => {
         if (cancelled || resourceListKeyRef.current !== activeResourceListKey) {
@@ -9967,9 +9969,8 @@ export function App() {
         setResourceRefreshToken((value) => value + 1);
         setResourceCollectionRefreshToken((value) => value + 1);
       } catch (error) {
-        const message = normalizeApiError(error);
-        setResourcesError(message);
-        throw Object.assign(new Error(message), { cause: error });
+        // The dialog this came from shows it.
+        throw Object.assign(new Error(normalizeApiError(error)), { cause: error });
       }
     },
     [activeResourceCollection, apiClient]
@@ -10018,9 +10019,8 @@ export function App() {
         );
         setResourceRefreshToken((value) => value + 1);
       } catch (error) {
-        const message = normalizeApiError(error);
-        setResourcesError(message);
-        throw Object.assign(new Error(message), { cause: error });
+        // The dialog this came from shows it.
+        throw Object.assign(new Error(normalizeApiError(error)), { cause: error });
       }
     },
     [apiClient]
@@ -10046,9 +10046,8 @@ export function App() {
         );
         setResourceCollectionRefreshToken((value) => value + 1);
       } catch (error) {
-        const message = normalizeApiError(error);
-        setResourcesError(message);
-        throw Object.assign(new Error(message), { cause: error });
+        // The dialog this came from shows it.
+        throw Object.assign(new Error(normalizeApiError(error)), { cause: error });
       }
     },
     [apiClient]
@@ -10128,7 +10127,7 @@ export function App() {
         const response = await apiClient.pushResourcesToBisque({ fileIds: [fileId] });
         const uploaded = response.uploads[0];
         const viewUrl = String(uploaded?.client_view_url ?? "").trim();
-        showSuccessToast(`Pushed "${resource.original_name}" to BisQue`, {
+        showSuccessToast(`“${resource.original_name}” is in BisQue`, {
           description: uploaded?.resource_uri ?? undefined,
           action: viewUrl
             ? {
@@ -10167,11 +10166,11 @@ export function App() {
         const viewUrl = String(dataset?.client_view_url ?? "").trim();
         const fileCount = response.uploads.length;
         showSuccessToast(
-          `Pushed folder "${collection.name}" to BisQue as a dataset`,
+          `“${collection.name}” is in BisQue as a dataset`,
           {
-            description: `${fileCount} ${fileCount === 1 ? "file" : "files"} uploaded · dataset "${
+            description: `${fileCount.toLocaleString()} ${fileCount === 1 ? "file" : "files"} · dataset “${
               dataset?.name ?? collection.name
-            }"`,
+            }”`,
             action: viewUrl
               ? {
                   label: "View in BisQue",
@@ -10216,12 +10215,11 @@ export function App() {
         // Chips and filters read share_summary from the list — refetch so the
         // UI never claims a stale sharing state.
         setResourceRefreshToken((value) => value + 1);
-        showSuccessToast("Shared — access is live");
+        showSuccessToast("Shared");
         return response.grant;
       } catch (error) {
-        const message = normalizeApiError(error);
-        setResourcesError(message);
-        throw Object.assign(new Error(message), { cause: error });
+        // The dialog this came from shows it.
+        throw Object.assign(new Error(normalizeApiError(error)), { cause: error });
       }
     },
     [apiClient]
@@ -10243,13 +10241,12 @@ export function App() {
         const response = await createBulkResourceShareGrantsRequest(apiClient, resourceIds, request);
         setResourceRefreshToken((value) => value + 1);
         showSuccessToast(
-          `Shared ${resourceIds.length} ${resourceIds.length === 1 ? "resource" : "resources"}`
+          `${resourceIds.length.toLocaleString()} ${resourceIds.length === 1 ? "item" : "items"} shared`
         );
         return response.grants;
       } catch (error) {
-        const message = normalizeApiError(error);
-        setResourcesError(message);
-        throw Object.assign(new Error(message), { cause: error });
+        // The dialog this came from shows it.
+        throw Object.assign(new Error(normalizeApiError(error)), { cause: error });
       }
     },
     [apiClient]
@@ -10272,12 +10269,11 @@ export function App() {
           request
         );
         setResourceRefreshToken((value) => value + 1);
-        showSuccessToast("Folder shared — files added later are covered too");
+        showSuccessToast("Folder shared, with files added later");
         return response.grants;
       } catch (error) {
-        const message = normalizeApiError(error);
-        setResourcesError(message);
-        throw Object.assign(new Error(message), { cause: error });
+        // The dialog this came from shows it.
+        throw Object.assign(new Error(normalizeApiError(error)), { cause: error });
       }
     },
     [apiClient]
@@ -10300,9 +10296,8 @@ export function App() {
         showSuccessToast("Access revoked");
         return response.grant;
       } catch (error) {
-        const message = normalizeApiError(error);
-        setResourcesError(message);
-        throw Object.assign(new Error(message), { cause: error });
+        // The dialog this came from shows it.
+        throw Object.assign(new Error(normalizeApiError(error)), { cause: error });
       }
     },
     [apiClient]
@@ -10345,9 +10340,8 @@ export function App() {
         showSuccessToast("Folder access revoked");
         return response.grant;
       } catch (error) {
-        const message = normalizeApiError(error);
-        setResourcesError(message);
-        throw Object.assign(new Error(message), { cause: error });
+        // The dialog this came from shows it.
+        throw Object.assign(new Error(normalizeApiError(error)), { cause: error });
       }
     },
     [apiClient]
@@ -11325,6 +11319,9 @@ export function App() {
       await apiClient.deleteResource(fileId);
       removeDeletedResourcesFromClientState([fileId]);
       setResourcesError(null);
+      showUndoToast("Moved to trash", () => {
+        void restoreResource(resource);
+      });
     } catch (error) {
       setResourcesError(normalizeApiError(error));
     } finally {
@@ -11460,6 +11457,14 @@ export function App() {
       await deleteBulkResourcesRequest(apiClient, fileIds);
       removeDeletedResourcesFromClientState(fileIds);
       setResourcesError(null);
+      showUndoToast(
+        fileIds.length === 1
+          ? "Moved to trash"
+          : `${fileIds.length.toLocaleString()} items moved to trash`,
+        () => {
+          void restoreSelectedResources(targets);
+        }
+      );
     } catch (error) {
       setResourcesError(normalizeApiError(error));
     } finally {
@@ -15593,18 +15598,6 @@ export function App() {
                 >
                   <SquarePen aria-hidden />
                 </Button>
-              ) : activePanel === "resources" ? (
-                // The Resources header scrolls away on mobile, so search lives here
-                // in the nav bar — the one row that is always on screen.
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-lg"
-                  onClick={() => setResourceSearchFocusSignal((signal) => signal + 1)}
-                  aria-label="Search resources"
-                >
-                  <Search aria-hidden />
-                </Button>
               ) : null}
             </div>
           </div>
@@ -15731,8 +15724,9 @@ export function App() {
                 loadingMore={resourcesLoadingMore}
                 hasMore={resourceHasMore}
                 error={resourcesError}
+                loadFailed={resourcesLoadFailed}
+                onDismissError={() => setResourcesError(null)}
                 query={resourceQuery}
-                focusSearchSignal={resourceSearchFocusSignal}
                 kindFilter={resourceKindFilter}
                 sourceFilter={resourceSourceFilter}
                 sharingFilter={resourceSharingFilter}
@@ -15791,7 +15785,12 @@ export function App() {
                 onRevokeCollectionShareGrant={revokeResourceCollectionShareGrantFromResources}
                 onOpenCollection={openResourceCollection}
                 onRenameCollection={renameResourceCollectionFromResources}
-                onDeleteCollection={deleteResourceCollectionFromResources}
+                onDeleteCollection={async (collection: ResourceCollectionRecord) => {
+                  await deleteResourceCollectionFromResources(collection);
+                  showUndoToast("Folder moved to trash", () => {
+                    void restoreResourceCollection(collection);
+                  });
+                }}
                 onRestoreCollection={(collection: ResourceCollectionRecord) => {
                   void restoreResourceCollection(collection);
                 }}
@@ -16685,14 +16684,11 @@ export function App() {
             }
           }}
         >
-          <AlertDialogContent size="default">
+          <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogMedia className="bg-destructive/12 text-destructive">
-                <Trash className="size-7" />
-              </AlertDialogMedia>
-              <AlertDialogTitle>Move resource to trash?</AlertDialogTitle>
+              <AlertDialogTitle>Move to trash?</AlertDialogTitle>
               <AlertDialogDescription>
-                {`Move "${pendingResourceDelete?.original_name ?? "this file"}" to Trash. You can restore it from Deleted when needed.`}
+                {`“${pendingResourceDelete?.original_name ?? "This file"}” stays in the trash until you restore it.`}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
@@ -16731,16 +16727,17 @@ export function App() {
             }
           }}
         >
-          <AlertDialogContent size="default">
+          <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogMedia className="bg-destructive/12 text-destructive">
-                <Trash className="size-7" />
-              </AlertDialogMedia>
-              <AlertDialogTitle>Move selected resources to trash?</AlertDialogTitle>
+              <AlertDialogTitle>
+                {`Move ${pendingBulkResourceDelete.length.toLocaleString()} ${
+                  pendingBulkResourceDelete.length === 1 ? "item" : "items"
+                } to trash?`}
+              </AlertDialogTitle>
               <AlertDialogDescription>
-                {`Move ${pendingBulkResourceDelete.length.toLocaleString()} selected ${
-                  pendingBulkResourceDelete.length === 1 ? "resource" : "resources"
-                } to Trash. You can restore them from Deleted when needed.`}
+                {pendingBulkResourceDelete.length === 1
+                  ? "It stays in the trash until you restore it."
+                  : "They stay in the trash until you restore them."}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

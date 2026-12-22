@@ -10,8 +10,11 @@
  *   between alphanumerics can never open emphasis — remark-stringify's
  *   blanket `\_` escape is noise our zero-rewrite law can't accept;
  * - image refs serialize verbatim (alt escaped only for []\), so
- *   `![pooled_grid.png](ultra://…)` round-trips byte-stable.
+ *   `![pooled_grid.png](ultra://…)` round-trips byte-stable;
+ * - a to-do without words is written without its box (`noteTaskItem`).
  */
+
+import { extendListItemSchemaForTask } from "@milkdown/kit/preset/gfm";
 
 import { highlightToMarkdown } from "@/lib/remarkHighlight";
 
@@ -56,6 +59,25 @@ const verbatimImage = (node: {
   const title = node.title ? ` "${String(node.title).replace(/"/g, '\\"')}"` : "";
   return `![${alt}](${wrappedUrl}${title})`;
 };
+
+/* Markdown has no box without words. "[ ]" would go on a line of its own there, out of the list, and what is
+   under it, a nested to-do or a table, would be plain text the next time the note is opened. */
+export const noteTaskItem = extendListItemSchemaForTask.extendSchema((prev) => (ctx) => {
+  const schema = prev(ctx);
+  return {
+    ...schema,
+    toMarkdown: {
+      ...schema.toMarkdown,
+      runner: (state, item) =>
+        schema.toMarkdown.runner(
+          state,
+          item.firstChild?.content.size === 0
+            ? item.type.create({ ...item.attrs, checked: null }, item.content)
+            : item
+        ),
+    },
+  };
+});
 
 /* Generic over the ctx's own Options type — remark-stringify is a transitive
    dependency (via Milkdown), so its types are not importable here and the

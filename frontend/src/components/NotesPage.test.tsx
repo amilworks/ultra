@@ -1000,7 +1000,7 @@ describe("NotesPage writing flow", () => {
     expect(window.localStorage.length).toBe(0);
   });
 
-  it("clears only the copy it kept itself, and puts another tab's back", async () => {
+  it("clears only the copy it kept itself, and leaves another tab's", async () => {
     const { api, mocks } = apiFor([note("first")]);
     render(<NotesPage apiClient={api} recoveryScope="researcher" />);
     await advance();
@@ -1008,6 +1008,7 @@ describe("NotesPage writing flow", () => {
     const kept = () => readNoteDraftRecovery(window.localStorage, "researcher", "first").record;
     const fromAnotherTab = (body: string) =>
       writeNoteDraftRecovery(window.localStorage, "researcher", {
+        copy: "another tab",
         note_id: "first",
         title: "Note first",
         body_markdown: body,
@@ -1017,7 +1018,7 @@ describe("NotesPage writing flow", () => {
       });
     const body = screen.getByLabelText("Note body");
 
-    // Written over ours, before our save is answered.
+    // Kept beside ours, before our save is answered.
     fireEvent.change(body, { target: { value: "One" } });
     await advance(450);
     expect(kept()?.body_markdown).toBe("One");
@@ -1026,13 +1027,61 @@ describe("NotesPage writing flow", () => {
     expect(screen.getByText("Saved")).toBeInTheDocument();
     expect(kept()?.body_markdown).toBe("Theirs");
 
-    // Written over by ours.
+    // Ours is the newer one now.
     fireEvent.change(body, { target: { value: "One two" } });
     await advance(450);
     expect(kept()?.body_markdown).toBe("One two");
+    expect(
+      readNoteDraftRecovery(window.localStorage, "researcher", "first").older.map((copy) => copy.body_markdown)
+    ).toEqual(["Theirs"]);
     await advance(250);
     expect(mocks.updateNote).toHaveBeenCalledTimes(2);
     expect(kept()?.body_markdown).toBe("Theirs");
+  });
+
+  it("offers what two closed tabs kept of one note, the newest first and each once", async () => {
+    let record = note("first", { body_markdown: "Start" });
+    const { api, mocks } = apiFor([record]);
+    mocks.getNote.mockImplementation(async () => record);
+    mocks.updateNote.mockRejectedValue(new TypeError("network"));
+    const closeWith = async (body: string) => {
+      const page = render(<NotesPage apiClient={api} recoveryScope="researcher" />);
+      await advance();
+      await advance();
+      return async () => {
+        fireEvent.change(within(page.container).getByLabelText("Note body"), { target: { value: body } });
+        await advance(700);
+        page.unmount();
+        await advance();
+      };
+    };
+    // Both are open at the same time, and neither can save.
+    const closeFirst = await closeWith("Start one");
+    const closeSecond = await closeWith("Start two");
+    await closeFirst();
+    await closeSecond();
+
+    mocks.updateNote.mockImplementation(async (_noteId, payload) => {
+      record = { ...record, body_markdown: payload.body_markdown ?? "", revision: record.revision + 1 };
+      return record;
+    });
+    const again = render(<NotesPage apiClient={api} recoveryScope="researcher" />);
+    await advance();
+    await advance();
+    expect(screen.getByLabelText("Note body")).toHaveValue("Start two");
+    await advance(700);
+    expect(record.body_markdown).toBe("Start two");
+    again.unmount();
+    await advance();
+
+    render(<NotesPage apiClient={api} recoveryScope="researcher" />);
+    await advance();
+    await advance();
+    expect(screen.getByLabelText("Note body")).toHaveValue("Start one");
+    fireEvent.click(screen.getByRole("button", { name: "Save my version" }));
+    await advance(700);
+    expect(record.body_markdown).toBe("Start one");
+    expect(window.localStorage.length).toBe(0);
   });
 
   it("keeps what it could not save when the page closes, also after another tab took its place", async () => {
@@ -2117,6 +2166,59 @@ describe("NotesPage writing flow", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.getByText("Saved")).toBeInTheDocument();
     expect(window.localStorage.length).toBe(0);
+  });
+
+  it("goes on from a save whose answer was lost, with the words typed since", async () => {
+    let record = note("first", { title: "Protocol", body_markdown: "Original" });
+    const { api, mocks } = apiFor([record]);
+    mocks.getNote.mockImplementation(async () => record);
+    let answers = 0;
+    mocks.updateNote.mockImplementation(async (_noteId, payload) => {
+      if (payload.expected_revision !== record.revision) {
+        throw new ApiError("note revision conflict", 409, { code: "note_revision_conflict" });
+      }
+      record = { ...record, body_markdown: payload.body_markdown ?? "", revision: record.revision + 1 };
+      if (answers++ === 0) throw new TypeError("response lost");
+      return record;
+    });
+    render(<NotesPage apiClient={api} recoveryScope="researcher" />);
+    await advance();
+    await advance();
+
+    const body = screen.getByLabelText("Note body");
+    fireEvent.change(body, { target: { value: "Original one" } });
+    await advance(700);
+    expect(screen.getByText("Ultra couldn’t save this note")).toBeInTheDocument();
+    fireEvent.change(body, { target: { value: "Original one two" } });
+    await advance(700);
+
+    expect(screen.queryByText(/changed elsewhere/i)).not.toBeInTheDocument();
+    expect(body).toHaveValue("Original one two");
+    expect(record.body_markdown).toBe("Original one two");
+    expect(screen.getByText("Saved")).toBeInTheDocument();
+    expect(window.localStorage.length).toBe(0);
+  });
+
+  it("asks when somebody else wrote after a save whose answer was lost", async () => {
+    let record = note("first", { title: "Protocol", body_markdown: "Original" });
+    const { api, mocks } = apiFor([record]);
+    mocks.getNote.mockImplementation(async () => record);
+    mocks.updateNote
+      .mockRejectedValueOnce(new TypeError("response lost"))
+      .mockRejectedValue(new ApiError("note revision conflict", 409, { code: "note_revision_conflict" }));
+    render(<NotesPage apiClient={api} recoveryScope="researcher" />);
+    await advance();
+    await advance();
+
+    const body = screen.getByLabelText("Note body");
+    fireEvent.change(body, { target: { value: "Original one" } });
+    await advance(700);
+    record = { ...record, body_markdown: "Original one, and theirs", revision: 3 };
+    fireEvent.change(body, { target: { value: "Original one two" } });
+    await advance(700);
+
+    expect(screen.getByRole("button", { name: "Save my version" })).toBeInTheDocument();
+    expect(body).toHaveValue("Original one two");
   });
 
   it("saves edits as a new Note when the original is deleted during autosave", async () => {

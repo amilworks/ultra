@@ -7,6 +7,8 @@ export const MAX_NOTE_DRAFT_RECOVERY_SCOPE_BYTES = 2 * 1024 * 1024;
 export const MAX_RECOVERED_NOTES_PER_ACCOUNT = 20;
 
 export type NoteDraftRecoveryRecord = {
+  /** Which page kept it. Every open page keeps its own, so two tabs on one note cannot cost each other a word. */
+  copy: string;
   note_id: string;
   title: string;
   body_markdown: string;
@@ -22,6 +24,9 @@ export type NoteDraftRecoveryRecord = {
   };
   stored_at: number;
 };
+
+/** One kept text, as it was when it was read or written. */
+export type NoteDraftCopy = Pick<NoteDraftRecoveryRecord, "copy" | "stored_at">;
 
 export type NoteDraftRecoveryReadResult =
   | { status: "ok"; record: NoteDraftRecoveryRecord | null }
@@ -44,13 +49,13 @@ export const normalizedNoteDraftRecoveryScope = (
 const scopePrefix = (scope: string): string =>
   `${NOTE_DRAFT_RECOVERY_PREFIX}:${encodeURIComponent(scope)}:`;
 
-const recordKey = (scope: string, noteId: string): string =>
-  `${scopePrefix(scope)}${encodeURIComponent(noteId)}`;
+const recordKey = (scope: string, noteId: string, copy = ""): string =>
+  `${scopePrefix(scope)}${encodeURIComponent(noteId)}${copy && `:${encodeURIComponent(copy)}`}`;
 
 const storageBytes = (key: string, raw: string): number =>
   utf8.encode(key).byteLength + utf8.encode(raw).byteLength;
 
-const parseRecord = (raw: string | null): NoteDraftRecoveryRecord | null => {
+const parseRecord = (raw: string | null, copy: string): NoteDraftRecoveryRecord | null => {
   if (!raw) return null;
   try {
     const value = JSON.parse(raw) as Record<string, unknown>;
@@ -90,6 +95,7 @@ const parseRecord = (raw: string | null): NoteDraftRecoveryRecord | null => {
       return null;
     }
     return {
+      copy,
       note_id: noteId,
       title: value.title,
       body_markdown: value.body_markdown,
@@ -129,7 +135,7 @@ const recordsForScope = (
   const records: StoredRecovery[] = [];
   for (const key of keys) {
     const raw = storage.getItem(key);
-    const record = parseRecord(raw);
+    const record = parseRecord(raw, decodeURIComponent(key.slice(prefix.length).split(":")[1] ?? ""));
     if (!raw || !record || now - record.stored_at > NOTE_DRAFT_RECOVERY_TTL_MS) {
       storage.removeItem(key);
       continue;
@@ -148,24 +154,25 @@ export const resolveBrowserLocalStorage = (): Storage | null => {
   }
 };
 
+/** The newest copy of a note, and what other pages kept of it before that. */
 export const readNoteDraftRecovery = (
   storage: Storage,
   scopeValue: string | null | undefined,
   noteIdValue: string,
   now = Date.now()
-): NoteDraftRecoveryReadResult => {
+): NoteDraftRecoveryReadResult & { older: NoteDraftRecoveryRecord[] } => {
   const scope = normalizedNoteDraftRecoveryScope(scopeValue);
   const noteId = noteIdValue.trim();
-  if (!scope || !noteId) return { status: "ok", record: null };
-  if (disabledScopes.has(scope)) return { status: "scope_disabled", record: null };
+  if (!scope || !noteId) return { status: "ok", record: null, older: [] };
+  if (disabledScopes.has(scope)) return { status: "scope_disabled", record: null, older: [] };
   try {
-    const record =
-      recordsForScope(storage, scope, now).find(
-        (candidate) => candidate.record.note_id === noteId
-      )?.record ?? null;
-    return { status: "ok", record };
+    const [record = null, ...older] = recordsForScope(storage, scope, now)
+      .map((stored) => stored.record)
+      .filter((candidate) => candidate.note_id === noteId)
+      .sort((left, right) => right.stored_at - left.stored_at);
+    return { status: "ok", record, older };
   } catch {
-    return { status: "unavailable", record: null };
+    return { status: "unavailable", record: null, older: [] };
   }
 };
 
@@ -191,26 +198,29 @@ export const readLatestNoteDraftRecovery = (
 export const writeNoteDraftRecovery = (
   storage: Storage,
   scopeValue: string | null | undefined,
-  draft: Omit<NoteDraftRecoveryRecord, "stored_at">,
-  now = Date.now()
+  { copy = "", ...draft }: Omit<NoteDraftRecoveryRecord, "stored_at" | "copy"> & { copy?: string },
+  now = Date.now(),
+  /** The copy this one goes on from. */
+  replaces?: NoteDraftCopy
 ): NoteDraftRecoveryWriteResult => {
   const scope = normalizedNoteDraftRecoveryScope(scopeValue);
   const noteId = draft.note_id.trim();
   if (!scope || !noteId) return "unavailable";
   if (disabledScopes.has(scope)) return "scope_disabled";
-  const record: NoteDraftRecoveryRecord = {
+  const record: Omit<NoteDraftRecoveryRecord, "copy"> = {
     ...draft,
     note_id: noteId,
     stored_at: now,
   };
-  const key = recordKey(scope, noteId);
+  const key = recordKey(scope, noteId, copy);
+  const replacedKey = replaces ? recordKey(scope, noteId, replaces.copy) : key;
   const raw = JSON.stringify(record);
   const candidateBytes = storageBytes(key, raw);
   if (candidateBytes > MAX_NOTE_DRAFT_RECOVERY_RECORD_BYTES) return "too_large";
 
   try {
     const existing = recordsForScope(storage, scope, now).filter(
-      (candidate) => candidate.key !== key
+      (candidate) => candidate.key !== key && candidate.key !== replacedKey
     );
     if (existing.length >= MAX_RECOVERED_NOTES_PER_ACCOUNT) {
       return "budget_exceeded";
@@ -220,22 +230,30 @@ export const writeNoteDraftRecovery = (
       return "budget_exceeded";
     }
     storage.setItem(key, raw);
+    if (replaces && replacedKey !== key) clearNoteDraftRecovery(storage, scope, noteId, replaces);
     return "stored";
   } catch {
     return "unavailable";
   }
 };
 
+/** Clears one copy, unless its page has written to it since. Without one, all there is of the note. */
 export const clearNoteDraftRecovery = (
   storage: Storage,
   scopeValue: string | null | undefined,
-  noteIdValue: string
+  noteIdValue: string,
+  kept?: NoteDraftCopy
 ): void => {
   const scope = normalizedNoteDraftRecoveryScope(scopeValue);
   const noteId = noteIdValue.trim();
   if (!scope || !noteId) return;
   try {
-    storage.removeItem(recordKey(scope, noteId));
+    for (const { key, record } of recordsForScope(storage, scope, Date.now())) {
+      if (record.note_id !== noteId) continue;
+      if (!kept || (record.copy === kept.copy && record.stored_at === kept.stored_at)) {
+        storage.removeItem(key);
+      }
+    }
   } catch {
     // Device recovery is best effort; API persistence remains authoritative.
   }

@@ -347,6 +347,7 @@ export function ResourcePicker({
   loading,
   error,
   onQueryChange,
+  onEnter,
   onRetry,
   onPick,
   onUpload,
@@ -359,6 +360,8 @@ export function ResourcePicker({
   loading: boolean;
   error: string | null;
   onQueryChange: (query: string) => void;
+  /** Enter in the search, where the search is also text in the note. */
+  onEnter?: () => void;
   onRetry: () => void;
   onPick: (resource: ResourceRecord) => void;
   onUpload: () => void;
@@ -389,6 +392,11 @@ export function ResourcePicker({
         placeholder="Search your resources"
         aria-label="Search Ultra resources"
         onChange={(event) => onQueryChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" || event.nativeEvent.isComposing || !onEnter) return;
+          event.preventDefault();
+          onEnter();
+        }}
         onClear={() => {
           onQueryChange("");
           searchRef.current?.focus();

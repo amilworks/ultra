@@ -432,6 +432,21 @@ describe("words typed at an open menu", () => {
     await saved(mocks, markdown);
   });
 
+  it("make way for the block that is chosen on a new line of a to-do list, under the item", async () => {
+    const { mocks } = await openAtNewLine("- [ ] one");
+    act(() => {
+      const editor = editorView()!;
+      const words = editor.state.doc.textBetween(0, editor.state.doc.content.size).length;
+      editor.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 3 + words)));
+    });
+    press("Enter");
+    press("/");
+    await write("to-do");
+    press("Enter");
+    await write("Q");
+    await saved(mocks, "- [ ] one\n-\n  - [ ] Q");
+  });
+
   it("make way for the resource that is chosen, and the next word is not part of its link", async () => {
     const { mocks } = await openAtNewLine();
     mocks.listResources.mockResolvedValue({

@@ -90,7 +90,7 @@ import { $prose, $useKeymap, $view, callCommand } from "@milkdown/kit/utils";
 import { Milkdown, MilkdownProvider, useEditor } from "@milkdown/react";
 
 import { parseUltraResourceRef, VIDEO_EXTENSION_PATTERN } from "@/lib/ultraResource";
-import { withNotesDialect } from "@/components/notes/notesDialect";
+import { noteTaskItem, withNotesDialect } from "@/components/notes/notesDialect";
 import { notesMath } from "@/components/notes/notesMath";
 import { sanitizePastedHtml } from "@/components/notes/notesPaste";
 // KaTeX styles ride this lazy chunk — the same stylesheet the chat renderer
@@ -754,6 +754,7 @@ function MarkdownNoteEditorCore({
         })
         .use(commonmark)
         .use(gfm)
+        .use(noteTaskItem)
         .use(listener)
         .use(history)
         .use(clipboard)

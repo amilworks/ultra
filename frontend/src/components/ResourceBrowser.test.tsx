@@ -3,6 +3,7 @@ import type { ComponentProps, ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 import { PhoneBarActionProvider } from "@/components/layout/ScreenHeader";
+import { ApiError } from "@/lib/api";
 
 import { ResourceBrowser } from "./ResourceBrowser";
 import type {
@@ -4104,6 +4105,113 @@ describe("the Resources screen", () => {
     expect(
       Array.from(uploads.querySelectorAll('[data-slot="middle-truncate"] > span'), (part) => part.textContent)
     ).toEqual(["flight-over-the-field-station-", "0007.csv"]);
+  });
+
+  const openShareSheet = async (name: string): Promise<HTMLElement> => {
+    fireEvent.contextMenu(screen.getByLabelText(`Resource ${name}`));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Share" }));
+    return screen.findByRole("dialog", { name: `Share ${name}` });
+  };
+  const sharing = {
+    onLoadResourceShareGrants: vi.fn(),
+    onCreateResourceShareGrant: vi.fn(),
+    onRevokeResourceShareGrant: vi.fn(),
+  };
+  const publicGrant: ResourceShareGrantRecord = {
+    grant_id: "grant_public",
+    resource_id: "file_image",
+    owner_user_id: "me",
+    grantee_user_id: "__public__",
+    role: "read",
+    status: "active",
+    created_at: "2026-07-15T12:00:00Z",
+    updated_at: "2026-07-15T12:00:00Z",
+  };
+
+  it("keeps the share sheet, and what is in it, while the list behind it comes in again", async () => {
+    const props = {
+      ...baseProps,
+      ...sharing,
+      onLoadResourceShareGrants: vi.fn().mockResolvedValue([publicGrant]),
+    };
+    const { rerender } = render(<ResourceBrowser {...props} />);
+    const sheet = await openShareSheet("prairie-cell-image.png");
+    await within(sheet).findByText("Anyone on the platform");
+    rerender(<ResourceBrowser {...props} resources={[]} loading />);
+    expect(sheet).toBeInTheDocument();
+    // Not in the first part of the new list, and still what the sheet is about.
+    rerender(<ResourceBrowser {...props} resources={[fileResource]} />);
+    expect(sheet).toBeInTheDocument();
+    expect(within(sheet).getByText("Anyone on the platform")).toBeInTheDocument();
+    expect(props.onLoadResourceShareGrants).toHaveBeenCalledTimes(1);
+
+    rerender(<ResourceBrowser {...props} />);
+    fireEvent.keyDown(sheet, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.getByLabelText("Resource prairie-cell-image.png")).toHaveFocus()
+    );
+  });
+
+  it("says in words that a file is open to everyone", async () => {
+    render(
+      <ResourceBrowser
+        {...baseProps}
+        {...sharing}
+        onLoadResourceShareGrants={vi.fn().mockResolvedValue([
+          publicGrant,
+          { ...publicGrant, grant_id: "grant_org", grantee_user_id: "", grantee_org_id: "Vision Lab" },
+        ])}
+      />
+    );
+    const sheet = await openShareSheet("prairie-cell-image.png");
+    await within(sheet).findByText("Anyone on the platform");
+    expect(within(sheet).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "Anyone on the platformRead · Jul 15ActiveRevoke",
+      "Everyone in Vision LabRead · Jul 15ActiveRevoke",
+    ]);
+    expect(
+      within(sheet).getByRole("button", { name: "Revoke read access for Anyone on the platform" })
+    ).toBeInTheDocument();
+  });
+
+  it("leaves out who has access when the server does not tell, and does not call it a failure", async () => {
+    render(
+      <ResourceBrowser
+        {...baseProps}
+        {...sharing}
+        resources={[sharedWithMeResource]}
+        onLoadResourceShareGrants={vi
+          .fn()
+          .mockRejectedValue(new ApiError("Request failed with status 404", 404, "not found"))}
+      />
+    );
+    const sheet = await openShareSheet(sharedWithMeResource.original_name);
+    await waitFor(() => expect(within(sheet).queryByText("People with access")).toBeNull());
+    expect(within(sheet).queryByRole("alert")).toBeNull();
+    expect(within(sheet).queryByText("Only you")).toBeNull();
+  });
+
+  it("does not say that nobody is there when the list of people did not load", async () => {
+    const onSearchShareTargets = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Request failed with status 500"))
+      .mockResolvedValue([]);
+    render(
+      <ResourceBrowser
+        {...baseProps}
+        {...sharing}
+        onLoadResourceShareGrants={vi.fn().mockResolvedValue([])}
+        onSearchShareTargets={onSearchShareTargets}
+      />
+    );
+    const sheet = await openShareSheet("prairie-cell-image.png");
+    expect(await within(sheet).findByText("The list of people didn’t load.")).toBeInTheDocument();
+    expect(within(sheet).queryByText("No one else is in your organization yet.")).toBeNull();
+    fireEvent.click(within(sheet).getByRole("button", { name: "Try again" }));
+    expect(
+      await within(sheet).findByText("No one else is in your organization yet.")
+    ).toBeInTheDocument();
+    expect(onSearchShareTargets).toHaveBeenCalledTimes(2);
   });
 
   it("goes to a file that was shared when the bar it was shared from is gone", async () => {

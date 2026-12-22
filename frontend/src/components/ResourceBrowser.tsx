@@ -65,6 +65,7 @@ import {
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tip } from "@/components/ui/tooltip";
 import { useBreakpoint } from "@/hooks/use-breakpoint";
+import { ApiError } from "@/lib/api";
 import { focusCameFromKeyboard } from "@/lib/focusSource";
 import { cn } from "@/lib/utils";
 import { formatBytes } from "@/lib/format";
@@ -895,13 +896,16 @@ export function ResourceBrowser({
   const [newFolderSaving, setNewFolderSaving] = useState(false);
   const [newFolderError, setNewFolderError] = useState<string | null>(null);
   const [organizingSelection, setOrganizingSelection] = useState(false);
-  const [shareSheetResourceId, setShareSheetResourceId] = useState("");
+  // The file itself, not its id: the list comes in anew after every change to who can read it.
+  const [shareSheetResource, setShareSheetResource] = useState<ResourceRecord | null>(null);
   const [shareGrantsByResourceId, setShareGrantsByResourceId] = useState<
     Record<string, ResourceShareGrantRecord[]>
   >({});
   const [shareGrantsLoading, setShareGrantsLoading] = useState(false);
   const [shareGrantsError, setShareGrantsError] = useState<string | null>(null);
   const [shareGrantsUnknown, setShareGrantsUnknown] = useState(false);
+  // Someone else’s file. Only its owner is told who can read it.
+  const [shareGrantsWithheld, setShareGrantsWithheld] = useState(false);
   const [shareGrantee, setShareGrantee] = useState<ResourceGrantee>(NO_GRANTEE);
   const [shareSaving, setShareSaving] = useState(false);
   const [shareRevokingById, setShareRevokingById] = useState<Record<string, true>>({});
@@ -1111,8 +1115,6 @@ export function ResourceBrowser({
     shouldCollapseExpiredUploads && !expiredUploadDetailsOpen
       ? visibleUploadProgress.filter((item) => !isExpiredUploadProgress(item))
       : visibleUploadProgress;
-  const shareSheetResource =
-    cardResources.find((resource) => resource.file_id === shareSheetResourceId) ?? null;
   const renameTargetName =
     renameTarget?.kind === "resource"
       ? resourceDisplayName(renameTarget.resource)
@@ -2111,8 +2113,10 @@ export function ResourceBrowser({
         [resource.file_id]: grants,
       }));
       setShareGrantsUnknown(false);
-    } catch {
-      setShareGrantsUnknown(true);
+    } catch (loadError) {
+      const withheld = loadError instanceof ApiError && loadError.status === 404;
+      setShareGrantsWithheld(withheld);
+      setShareGrantsUnknown(!withheld);
     } finally {
       setShareGrantsLoading(false);
     }
@@ -2120,14 +2124,16 @@ export function ResourceBrowser({
 
   const openShareSheet = (resource: ResourceRecord): void => {
     openedOnFileIdRef.current = resource.file_id;
-    setShareSheetResourceId(resource.file_id);
+    setShareSheetResource(resource);
     setShareGrantee(NO_GRANTEE);
     setShareGrantsError(null);
+    setShareGrantsUnknown(false);
+    setShareGrantsWithheld(false);
     void loadShareGrantsForResource(resource);
   };
 
   const closeShareSheet = (): void => {
-    setShareSheetResourceId("");
+    setShareSheetResource(null);
     setShareGrantee(NO_GRANTEE);
     setShareGrantsError(null);
     setShareSaving(false);
@@ -3519,22 +3525,24 @@ export function ResourceBrowser({
           error={shareGrantsError}
           onCloseAutoFocus={returnToFile}
         >
-          <ResourceAccessList
-            grants={shareSheetGrants}
-            loading={shareGrantsLoading}
-            failed={shareGrantsUnknown}
-            onRetry={() => {
-              void loadShareGrantsForResource(shareSheetResource);
-            }}
-            revokingById={shareRevokingById}
-            onRevoke={
-              onRevokeResourceShareGrant
-                ? (grant) => {
-                    void revokeShareGrantForSheet(grant);
-                  }
-                : undefined
-            }
-          />
+          {shareGrantsWithheld ? null : (
+            <ResourceAccessList
+              grants={shareSheetGrants}
+              loading={shareGrantsLoading}
+              failed={shareGrantsUnknown}
+              onRetry={() => {
+                void loadShareGrantsForResource(shareSheetResource);
+              }}
+              revokingById={shareRevokingById}
+              onRevoke={
+                onRevokeResourceShareGrant
+                  ? (grant) => {
+                      void revokeShareGrantForSheet(grant);
+                    }
+                  : undefined
+              }
+            />
+          )}
         </ResourceShareSheet>
       ) : null}
       <Sheet open={resourceFiltersOpen} onOpenChange={setResourceFiltersOpen}>

@@ -13,6 +13,7 @@ import type { Node as PMNode } from "prosemirror-model";
 import { EditorState, Plugin, PluginKey, Selection, type Transaction } from "prosemirror-state";
 import { Decoration, DecorationSet, EditorView, type NodeView } from "prosemirror-view";
 
+import { splitName } from "@/components/ui/middle-truncate";
 import { briefFileTokensInText } from "@/features/chat/brief-tokens";
 
 import type { ComposerEditorProps, ComposerHandle, ComposerMention } from "./composerHandle";
@@ -85,7 +86,8 @@ const CLOSE_GLYPH =
 class TokenView implements NodeView {
   dom: HTMLSpanElement;
   private kind: HTMLSpanElement;
-  private name: HTMLSpanElement;
+  private head: HTMLSpanElement;
+  private tail: HTMLSpanElement;
   private remove: HTMLButtonElement;
 
   constructor(
@@ -101,8 +103,13 @@ class TokenView implements NodeView {
     this.dom.setAttribute("contenteditable", "false");
     this.kind = document.createElement("span");
     this.kind.className = "composer-token-kind";
-    this.name = document.createElement("span");
-    this.name.className = "composer-token-name";
+    const name = document.createElement("span");
+    name.className = "composer-token-name";
+    this.head = document.createElement("span");
+    this.head.className = "composer-token-head";
+    this.tail = document.createElement("span");
+    this.tail.className = "composer-token-tail";
+    name.append(this.head, this.tail);
     this.remove = document.createElement("button");
     this.remove.type = "button";
     this.remove.tabIndex = -1;
@@ -123,7 +130,7 @@ class TokenView implements NodeView {
       this.propsRef.current.onTokenRemoveClick?.(fileId);
       this.view.focus();
     });
-    this.dom.append(this.kind, this.name, this.remove);
+    this.dom.append(this.kind, name, this.remove);
     this.render();
   }
 
@@ -143,7 +150,7 @@ class TokenView implements NodeView {
     this.dom.title = details?.title ?? `@${label}`;
     this.kind.textContent = details?.kind ?? "";
     this.kind.hidden = !details?.kind;
-    this.name.textContent = label;
+    [this.head.textContent, this.tail.textContent] = splitName(label);
     this.remove.setAttribute("aria-label", `Remove ${label}`);
     this.dom.classList.toggle("composer-token-gone", Boolean(details?.gone));
   }
@@ -365,7 +372,6 @@ export const ComposerEditor = forwardRef<ComposerHandle, ComposerEditorProps>(fu
     };
     view.dom.addEventListener("focus", handleFocus);
     view.dom.addEventListener("blur", handleBlur);
-    initial.onReady?.();
     return () => {
       view.dom.removeEventListener("focus", handleFocus);
       view.dom.removeEventListener("blur", handleBlur);
@@ -522,6 +528,11 @@ export const ComposerEditor = forwardRef<ComposerHandle, ComposerEditorProps>(fu
     }),
     []
   );
+
+  /* After the handle above is attached: the composer answers by focusing it. */
+  useLayoutEffect(() => {
+    propsRef.current.onReady?.();
+  }, []);
 
   return <div ref={mountRef} className="composer-editor-mount" />;
 });

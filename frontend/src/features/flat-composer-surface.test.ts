@@ -20,21 +20,23 @@ describe("the composer bar", () => {
   it("keeps one softly inset surface through rest, composition, and running", () => {
     const card = rule(".composer-card");
     expect(card).toMatch(/border:\s*1px solid transparent;/);
-    expect(card).toMatch(/border-radius:\s*var\(--composer-radius\);/);
-    expect(card).toMatch(/background:\s*var\(--composer-surface\);/);
-    expect(card).toMatch(/box-shadow:\s*none;/);
+    expect(card).toMatch(/border-radius:\s*var\(--radius-panel\);/);
+    expect(card).toMatch(/background:\s*var\(--bg-sunk\);/);
+    expect(card).not.toMatch(/box-shadow/);
     expect(stylesSource).not.toMatch(
       /\.composer\[data-stage="(?:rest|composing|running)"\] \.composer-card[^}]*\{[^}]*(?:background|box-shadow):/s
     );
-    expect(stylesSource).not.toContain("--composer-shell-shadow");
+    // The well has no palette and no scale of its own: it reads the system's.
+    expect(stylesSource).not.toMatch(/--composer-[\w-]+:/);
   });
 
   it("keeps one stable control bar in every writing state", () => {
-    expect(rule(".composer")).toMatch(/--composer-bar:\s*2\.75rem;/);
     const bar = rule(".composer-bar");
     expect(bar).toMatch(/align-items:\s*center;/);
-    expect(bar).toMatch(/height:\s*var\(--composer-bar\);/);
-    expect(rule(".composer-control")).toMatch(/height:\s*var\(--composer-control\);/);
+    expect(bar).toMatch(/height:\s*var\(--control-lg\);/);
+    // Its buttons are the shared ones, so nothing here sizes or paints a button.
+    expect(stylesSource).not.toMatch(/\.composer-(?:control|send|stop|attach|tag)\s*(?:,|\{)[^}]*(?:height|background|border-radius|font-size):/);
+    expect(stylesSource).not.toMatch(/\.composer-send\b/);
     // No control ever bottom-anchors to a growing text block.
     expect(stylesSource).not.toMatch(/\.composer-bar\s*\{[^}]*align-items:\s*flex-end/s);
   });
@@ -43,8 +45,11 @@ describe("the composer bar", () => {
     const text = rule(".composer-text");
     expect(text).toMatch(/max-height:\s*240px;/);
     expect(text).toMatch(/overflow-y:\s*auto;/);
-    expect(text).toMatch(/padding:\s*0 0\.125rem 0\.5rem;/);
-    expect(text).toMatch(/font-size:\s*var\(--font-size-reading\);/);
+    expect(text).toMatch(/padding:\s*0 var\(--space-2\) var\(--space-8\);/);
+    expect(text).toMatch(/font:\s*var\(--type-reading\);/);
+    expect(rule(".composer-editor")).toMatch(
+      /min-height:\s*calc\(2em \* var\(--line-height-reading\)\);/
+    );
     const closed = rule('.composer[data-read-mode="true"] .composer-text');
     expect(closed).toMatch(/max-height:\s*0;/);
     expect(closed).toMatch(/opacity:\s*0;/);
@@ -59,33 +64,47 @@ describe("the composer bar", () => {
       composerSource.indexOf('className="composer-card"'),
       composerSource.indexOf('<div className="composer-text">')
     );
-    expect(beforeText).toContain("className={statusClass}");
+    // What the run says, then what goes with the message, then the message.
+    expect(beforeText).toMatch(
+      /\{collapsed \? null : status\}\s*<div className="composer-extras">\{extras\}<\/div>/
+    );
     const status = rule(".composer-status");
-    expect(status).toMatch(/white-space:\s*normal;/);
-    expect(status).not.toMatch(/overflow:\s*hidden|text-overflow:\s*ellipsis/);
+    expect(status).toMatch(/overflow-wrap:\s*anywhere;/);
+    expect(status).not.toMatch(/overflow:\s*hidden|text-overflow:\s*ellipsis|white-space:\s*nowrap/);
   });
 
   it("marks focus at the existing neutral boundary without changing geometry", () => {
     expect(stylesSource).not.toMatch(/\.composer-card:focus-within\s*\{/);
     const focus = rule(".composer-card:has(.composer-editor:focus-visible)");
-    expect(focus).toMatch(/border-color:\s*var\(--composer-well-focus\);/);
+    expect(focus).toMatch(/border-color:\s*var\(--line-strong\);/);
     expect(focus).not.toMatch(/padding|border-width|background|box-shadow/);
   });
 
   it("marks a file drop along the same neutral boundary", () => {
     const drag = rule(".pk-file-upload-drag .composer-card");
-    expect(drag).toMatch(/border-color:\s*var\(--composer-ink\);/);
-    expect(drag).not.toMatch(/outline|inset 0 0 0/);
+    expect(drag).toMatch(/border-color:\s*var\(--line-strong\);/);
+    expect(drag).toMatch(/border-style:\s*dashed;/);
+    expect(drag).toMatch(/background:\s*var\(--fill-1\);/);
+    expect(drag).not.toMatch(/outline|box-shadow|border-width/);
+    // The zone over the whole chat is drawn the same way.
+    const zone = rule(".app-chat-drop-overlay-zone");
+    expect(zone).toMatch(/border:\s*1px dashed var\(--line-strong\);/);
+    expect(zone).toMatch(/background:\s*var\(--fill-1\);/);
+    expect(zone).toMatch(/pointer-events:\s*none;/);
+    expect(zone).not.toMatch(/box-shadow/);
   });
 
   it("uses sentence-case controls and keeps Send as the ink action", () => {
-    const tag = rule(".composer-tag");
-    expect(tag).toMatch(/font-family:\s*(?:inherit|var\(--font-sans\));/);
-    expect(tag).toMatch(/background:\s*transparent;/);
-    expect(tag).not.toMatch(/text-transform:\s*uppercase;/);
-    expect(composerSource).toMatch(/data-testid="composer-mode-tag"/);
-    expect(composerSource).toMatch(/data-testid="composer-workflow-tag"/);
-    expect(rule(".composer-send")).toMatch(/background:\s*var\(--primary\);/);
+    for (const testId of ["composer-mode-tag", "composer-workflow-tag"]) {
+      const tag = composerSource.slice(0, composerSource.indexOf(`data-testid="${testId}"`));
+      expect(tag.slice(tag.lastIndexOf("<Button")), testId).toContain('variant="ghost"');
+    }
+    expect(stylesSource).not.toMatch(/\.composer[^{]*\{[^}]*text-transform:\s*uppercase;/);
+    // Send is the one filled button: the default variant, made round.
+    const send = composerSource.slice(0, composerSource.indexOf('className="composer-send rounded-pill'));
+    const sendButton = send.slice(send.lastIndexOf("<Button"));
+    expect(sendButton).toContain('aria-label="Send prompt"');
+    expect(sendButton).not.toContain("variant=");
     expect(rule(".composer-card")).toMatch(/cursor:\s*text;/);
     expect(composerSource).toMatch(/onMouseDown=\{handleCardMouseDown\}/);
     expect(composerSource).not.toMatch(/composerSummary|status = summary/);

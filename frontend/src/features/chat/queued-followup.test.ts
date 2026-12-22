@@ -266,16 +266,17 @@ describe("the queued bubble", () => {
     expect(wrapper).toBeLessThan(anchor);
   });
 
-  it("uses the non-submit tooltip class and a WCAG-passing eyebrow", () => {
+  it("names Steer and Queue with the shared tip, and keeps a WCAG-passing eyebrow", () => {
     const running = blockFromComposer("{running ? (", 'aria-label="Stop response"');
-    // Steer and Queue take the plain composer tooltip (ComposerTooltip's
-    // default), never the send button's own class.
-    expect(running).not.toContain("app-composer-submit-tooltip");
-    const tooltipSource = readFileSync(
-      path.join(process.cwd(), "src/components/composer/ComposerTooltip.tsx"),
-      "utf8"
+    expect(running).toMatch(/<Tip label="Steer this run" shortcut="⌘↵">/);
+    expect(running).toMatch(/<Tip label="Queue for after this run" shortcut="↵">/);
+    // Steer, then Queue, then Stop, which carries its own word and never moves.
+    const at = ['aria-label="Steer this run"', 'aria-label="Queue follow-up"', 'aria-label="Stop response"'].map(
+      (label) => running.indexOf(label)
     );
-    expect(tooltipSource).toMatch(/className = "app-composer-tooltip"/);
+    expect(at[0]).toBeGreaterThan(-1);
+    expect(at[1]).toBeGreaterThan(at[0]);
+    expect(at[2]).toBeGreaterThan(at[1]);
     expect(styles).toMatch(/\.chat-queued-followup-eyebrow \{[^}]*color: color-mix\(in oklab, var\(--text-muted\) 72%, var\(--text-main\) 28%\)/s);
   });
 

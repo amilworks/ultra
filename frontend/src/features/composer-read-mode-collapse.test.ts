@@ -68,9 +68,12 @@ describe("composer read-mode collapse", () => {
   });
 
   it("swaps the status to the instruction and keeps it legible", () => {
+    expect(composerSource).toMatch(/\{collapsed \? null : status\}/);
     expect(composerSource).toMatch(
-      /\{collapsed \? <div className="composer-status">\{placeholder\}<\/div> : null\}/
+      /\{collapsed \? <div className="composer-read-hint">\{placeholder\}<\/div> : null\}/
     );
-    expect(rule('.composer[data-read-mode="true"] .composer-status')).toMatch(/color:\s*var\(--composer-muted\);/);
+    const hint = rule(".composer-read-hint");
+    expect(hint).toMatch(/color:\s*var\(--text-muted\);/);
+    expect(hint).toMatch(/font:\s*var\(--type-small\);/);
   });
 });

@@ -9,6 +9,7 @@ const read = (relativePath: string): string =>
 const appSource = read("src/App.tsx");
 const composerSource = read("src/components/composer/Composer.tsx");
 const stylesSource = read("src/styles.css");
+const tokensSource = read("src/tokens.css");
 
 describe("mobile composer layout", () => {
   it("wires scroll-away state to the composer's read mode", () => {
@@ -18,13 +19,19 @@ describe("mobile composer layout", () => {
     expect(appSource).toMatch(/phone=\{isPhoneView\}/);
   });
 
-  it("gives phones a taller bar with 44px controls", () => {
-    const phone = stylesSource.match(
-      /@media \(max-width:\s*640px\)\s*\{\s*\.composer\s*\{([^}]*)\}/
-    )?.[1];
-    expect(phone).toBeDefined();
-    expect(phone).toMatch(/--composer-bar:\s*3rem;/);
-    expect(stylesSource).toMatch(/\.composer-note-picker\s*\{\s*--composer-control:\s*2\.75rem;\s*--composer-row:\s*2\.75rem;/);
+  it("gives phones 44px controls and rows from the form tokens", () => {
+    expect(tokensSource).toMatch(/--control-lg:\s*2\.75rem;/);
+    expect(tokensSource).toMatch(
+      /@media \(max-width: 719\.98px\)\s*\{\s*:root\s*\{[^}]*--control:\s*var\(--control-lg\);/s
+    );
+    // The bar is tall enough for them at every width, so it never changes height.
+    expect(stylesSource).toMatch(/\.composer-bar\s*\{[^}]*height:\s*var\(--control-lg\);/s);
+    expect(stylesSource).toMatch(/\.composer-menu-row\s*\{[^}]*min-height:\s*var\(--control\);/s);
+    // A field under 16px makes a phone zoom the page.
+    expect(stylesSource).toMatch(/\.composer-menu-search\s*\{[^}]*font-size:\s*var\(--entry-size\);/s);
+    const attach = read("src/components/composer/ComposerAttachMenu.tsx");
+    expect(attach).toContain("max-md:w-(--control)");
+    expect(attach).toMatch(/<span className="max-md:hidden">Attach<\/span>/);
     expect(composerSource).toMatch(/data-layout=\{phone \? "phone" : "desktop"\}/);
   });
 
@@ -43,7 +50,9 @@ describe("mobile composer layout", () => {
     expect(stylesSource).toMatch(
       /\.composer-popover\s*\{[^}]*max-height:[^;}]*var\(--radix-popover-content-available-height\)/s
     );
-    expect(stylesSource).toMatch(/\.composer-menu\s*\{[^}]*background:\s*var\(--composer-raised\);/s);
+    expect(stylesSource).toMatch(
+      /\.composer-menu\s*\{[^}]*border-radius:\s*var\(--radius-card\);[^}]*background:\s*var\(--bg-raised\);[^}]*box-shadow:\s*var\(--shadow\);/s
+    );
     expect(stylesSource).toMatch(
       /\.composer-menu-list\s*\{[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto;/s
     );

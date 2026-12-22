@@ -70,11 +70,10 @@ outline in `--ring` (m2, at least 3:1 on every ground), 2px off the control and
 following its radius. Rows and regions inside a scroller (the sidebar, tables, lists,
 tab rails, scroll areas) take the ring inset, at −2px, so the scroller cannot clip it.
 There is no halo, glow, lift or fill: hover may fill a control, but focus only rings it.
-The only other ring colours are `currentColor` on glass over imagery and the launch
-notice's foreground on its own colour.
+The only other ring colour is `currentColor` on glass over imagery.
 
 - **One ring per control.** A field shell (the Resources search well, the Notes
-  searches, the find bar, the note picker's search) rings as a whole. The input inside
+  searches, the find bar) rings as a whole. The input inside
   draws nothing, and the active field steps its icon to m1. A chip with two actions
   rings the chip for its main action and the second action by itself.
 - **Pointer focus is calm.** Browsers match `:focus-visible` on every focus of a text
@@ -85,8 +84,8 @@ notice's foreground on its own colour.
 - **Writing surfaces carry no ring.** The composer keeps its faint composing
   perimeter, and a note's title and body show only the caret.
 - **List rows highlight; they never ring.** Menus, selects and command lists show the
-  keyboard position with `--menu-highlight`, and the composer's menus with
-  `--composer-hover`.
+  keyboard position with `--menu-highlight`, and the lists above the composer, whose
+  keys stay in the text, with the same `--fill-2`.
 - **Anything that states nothing** takes the baseline ring in `@layer base`, never the
   browser's auto ring.
 - **A ring never animates in.** Nothing transitions `all`, and nothing transitions

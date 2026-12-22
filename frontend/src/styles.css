@@ -17,7 +17,6 @@
   --font-weight-body: 430;
   --font-weight-reading-body: 400;
   --font-weight-desktop-invitation: 300;
-  --font-weight-invitation: 300;
   --font-weight-strong: 600;
   --font-weight-reading-heading: 600;
   /* 600, matching the headings above it: at 700 a bolded phrase out-shouted the section it sat under. */
@@ -53,11 +52,6 @@
   --brand: var(--text-main);
   --brand-strong: var(--solid-over);
   --selection-fg: var(--text-main);
-  /* Launch-only signal. The brighter source blue remains available for dots and hairlines; text-bearing
-     launch bubbles use the darker surface so their white labels clear AA. Product chrome stays monochrome. */
-  --ultra-launch-signal: #1994ff;
-  --ultra-launch-surface: #006fd6;
-  --ultra-launch-foreground: #ffffff;
   --account-avatar-fill: var(--text-main);
   --account-avatar-foreground: var(--on-ink);
   /* A quiet sequential ramp: the ladder run in reverse, stopping at ink 1 so a cell never outweighs text. */
@@ -1903,8 +1897,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
     .notes-search,
     .notes-resource-search,
     .notes-link-pop,
-    .chat-find-bar,
-    .composer-note-picker [data-slot="command-input-wrapper"]
+    .chat-find-bar
   )
   :is(input, textarea):focus-visible {
   outline: none;
@@ -1918,8 +1911,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
     .notes-search,
     .notes-resource-search,
     .notes-link-pop,
-    .chat-find-bar,
-    .composer-note-picker [data-slot="command-input-wrapper"]
+    .chat-find-bar
   ):has(:is(input, textarea):focus) {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
@@ -2089,7 +2081,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 }
 
 .app-composer-shell {
-  padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
+  padding-bottom: calc(var(--space-12) + env(safe-area-inset-bottom, 0px));
 }
 
 .app-composer-shell[data-composer-menu-open="true"] {
@@ -2210,16 +2202,9 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
   color: color-mix(in oklab, var(--text-main) 68%, transparent);
 }
 
-.blank-chat-usage-state {
-  width: 100%;
-  padding: clamp(0.75rem, 4vh, 2rem) 0 1.4rem;
-  display: flex;
-  justify-content: center;
-}
-
 /* ============================ WELCOME STAGE ============================
    An empty, hydrated desktop chat composes as ONE centered cluster:
-   eyebrow -> hero -> composer -> starter chips. The stage stops growing and
+   question -> composer -> what else you can do. The stage stops growing and
    the shell centers the group, so the primary action sits where the eye
    already is instead of docked a viewport away. The first send renders the
    optimistic message, the flag drops, the stage grows back and the composer
@@ -2235,67 +2220,20 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
   min-height: 0;
 }
 
-.app-main-shell[data-welcome-stage="true"] .blank-chat-usage-state {
-  padding-bottom: 0.5rem;
-}
-
-/* The welcome block's own 80vh min-height was the OLD centering mechanism —
-   inside the centered cluster it would just re-inflate the void the cluster
-   exists to remove. The shell centers now; the block is content-sized. */
-.app-main-shell[data-welcome-stage="true"] .blank-chat-welcome {
-  min-height: 0;
-  gap: 1.4rem;
-}
-
 .app-main-shell[data-welcome-stage="true"] .app-composer-shell {
   padding-bottom: 0;
 }
 
 /* ============================================================================
-   Soft well — the composer design system.
+   Soft well — the composer.
 
-   A stable, softly inset writing surface with ordinary text controls and
-   unboxed attachments. Portaled menus inherit the same tokens explicitly.
+   A stable, softly inset writing surface with ordinary buttons on it. Buttons,
+   menus, tips and progress are the shared parts; what stands here is the well,
+   the text in it, and the lists that open from the text.
    See components/composer/README.md for anatomy, states, and extension rules.
    ========================================================================== */
 
-:is(.composer, .composer-popover, .composer-control-menu, .composer-note-picker,
-    .app-composer-tooltip, .app-composer-submit-tooltip) {
-  --composer-surface: color-mix(in oklab, var(--bg-main) 95%, var(--text-main) 5%);
-  --composer-raised: var(--bg-raised);
-  --composer-ink: var(--text-main);
-  --composer-muted: var(--text-muted);
-  --composer-focus: var(--text-muted);
-  --composer-well-focus: var(--line);
-  --composer-hover: color-mix(in oklab, var(--text-main) 6%, transparent);
-  --composer-token-bg: color-mix(in oklab, var(--text-main) 4%, transparent);
-  --composer-token-bg-strong: var(--composer-hover);
-  --composer-faint: var(--composer-muted);
-  --composer-radius: calc(var(--radius) + 6px);
-  --composer-menu-radius: var(--radius);
-  --composer-item-radius: calc(var(--radius) - 6px);
-  --composer-control: 2.25rem;
-  --composer-row: 2.5rem;
-  --composer-remove: 1.5rem;
-  --composer-font-control: 0.8125rem;
-  --composer-font-detail: 0.75rem;
-  --composer-duration: 160ms;
-}
-
-/* Muted ink needs one step more contrast on the softly lifted Night well. */
-.dark .composer,
-.dark .composer-popover,
-.dark .composer-control-menu,
-.dark .composer-note-picker {
-  --composer-muted: color-mix(in oklab, var(--text-muted) 80%, var(--text-secondary) 20%);
-  --composer-token-bg: color-mix(in oklab, var(--text-main) 7%, transparent);
-  --composer-hover: color-mix(in oklab, var(--text-main) 10%, transparent);
-}
-
 .composer {
-  --composer-bar: 2.75rem;
-  --composer-tag: var(--composer-control);
-  --composer-line-height: 1.55;
   position: relative;
   width: 100%;
   margin: 0;
@@ -2309,19 +2247,18 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 /* The well keeps its shape, fill, and inset in every writing state. */
 .composer-card {
   position: relative;
-  padding: 1rem 1rem 0.5rem;
+  padding: var(--space-16) var(--space-16) var(--space-8);
   border: 1px solid transparent;
-  border-radius: var(--composer-radius);
-  background: var(--composer-surface);
-  box-shadow: none;
+  border-radius: var(--radius-panel);
+  background: var(--bg-sunk);
   cursor: text;
-  transition: border-color var(--composer-duration) var(--motion-ease);
+  transition: border-color var(--motion-color) var(--motion-ease);
 }
 
 /* The fill and caret identify the writing surface. Its large focus perimeter
    stays faint; compact controls retain their stronger keyboard indicators. */
 .composer-card:has(.composer-editor:focus-visible) {
-  border-color: var(--composer-well-focus);
+  border-color: var(--line-strong);
 }
 
 @media (forced-colors: active) {
@@ -2330,9 +2267,11 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
   }
 }
 
-/* A drag over the dock: one step louder than focus, still inside the card. */
+/* A drag over the dock: the same dashed zone as the one over the whole chat. */
 .pk-file-upload-drag .composer-card {
-  border-color: var(--composer-ink);
+  border-color: var(--line-strong);
+  border-style: dashed;
+  background: var(--fill-1);
 }
 
 /* The mounted editor grows with the draft, with no focus-driven expansion. */
@@ -2341,18 +2280,15 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
   max-height: 240px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 0 0.125rem 0.5rem;
-  font-size: var(--font-size-reading);
-  font-weight: var(--font-weight-reading-body);
-  line-height: var(--composer-line-height);
+  padding: 0 var(--space-2) var(--space-8);
+  font: var(--type-reading);
   letter-spacing: 0;
-  color: var(--composer-ink);
+  color: var(--text-main);
 }
 
 .composer[data-read-mode="true"] .composer-text {
   max-height: 0;
-  padding-top: 0;
-  padding-bottom: 0;
+  padding-block: 0;
   opacity: 0;
   overflow: hidden;
   pointer-events: none;
@@ -2368,7 +2304,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 .composer-editor {
   display: block;
   width: 100%;
-  min-height: calc(2em * var(--composer-line-height));
+  min-height: calc(2em * var(--line-height-reading));
   margin: 0;
   padding: 0;
   border: 0;
@@ -2406,12 +2342,10 @@ textarea.composer-editor::placeholder {
 .composer-placeholder {
   position: absolute;
   top: 0;
-  left: 0.125rem;
-  right: 0.125rem;
+  inset-inline: var(--space-2);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  line-height: var(--composer-line-height);
   color: var(--placeholder);
   pointer-events: none;
   user-select: none;
@@ -2424,33 +2358,28 @@ textarea.composer-editor::placeholder {
   align-items: center;
   gap: 0.15em;
   max-width: 100%;
-  height: 1.45em;
+  height: 1.5em;
   padding: 0 0.1em 0 0.25em;
-  border-radius: 0.25em;
-  background: transparent;
-  color: var(--composer-ink);
-  font-size: 1em;
-  line-height: 1;
-  vertical-align: -0.28em;
+  border-radius: var(--radius-inset);
   white-space: nowrap;
   cursor: default;
-  transition: background-color 160ms var(--motion-ease);
+  transition: background-color var(--motion-color) var(--motion-ease);
 }
 
 .composer-token:hover,
 .composer-token-selected {
-  background: var(--composer-token-bg-strong);
+  background: var(--fill-2);
 }
 
 .composer-token-kind {
   display: none;
 }
 
+/* Cut in the middle, like every file name: the end is what tells two apart. */
 .composer-token-name {
+  display: inline-flex;
   min-width: 0;
   max-width: 28ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .composer-token-name::before {
@@ -2458,32 +2387,47 @@ textarea.composer-editor::placeholder {
   color: var(--text-muted);
 }
 
+.composer-token-head {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.composer-token-tail {
+  flex: none;
+}
+
 .composer-token-remove {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: var(--composer-remove);
-  height: var(--composer-remove);
+  width: 1.5rem;
+  height: 1.5rem;
   margin-left: -0.05em;
   padding: 0;
   border: 0;
-  border-radius: var(--composer-item-radius);
+  border-radius: var(--radius-inset);
   background: transparent;
-  color: var(--composer-muted);
+  color: var(--text-secondary);
   opacity: 0;
   cursor: pointer;
 }
 
 .composer-token:hover .composer-token-remove,
 .composer-token-selected .composer-token-remove,
-.composer-token:focus-within .composer-token-remove,
-.composer-token-remove:hover {
+.composer-token-gone .composer-token-remove,
+.composer-token:focus-within .composer-token-remove {
   opacity: 1;
 }
 
 .composer-token-remove:hover {
-  background: var(--composer-hover);
-  color: var(--composer-ink);
+  background: var(--fill-1);
+  color: var(--text-main);
+}
+
+.composer-token-remove:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 
 /* Deleted from the library since it was written: dashed, struck, muted. */
@@ -2498,145 +2442,23 @@ textarea.composer-editor::placeholder {
   text-decoration: line-through;
 }
 
-/* THE BAR. Attach, the tags, the status, then the send or the run cluster —
-   all centred on one axis, inset so a control's edge sits the same distance
-   from the card's edge as the text does. Identical in every state. */
+/* THE BAR. Attach, the tags, then the send or the run cluster — all centred
+   on one axis. Identical in every state. Attach hangs into the margin so its
+   icon stands under the first letter of the text. */
 .composer-bar {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
-  height: var(--composer-bar);
-  padding: 0;
-}
-
-.composer-control {
-  flex: 0 0 auto;
-  width: var(--composer-control);
-  height: var(--composer-control);
-  border-radius: var(--radius-pill);
-  transition:
-    background-color var(--composer-duration) var(--motion-ease),
-    border-color var(--composer-duration) var(--motion-ease),
-    color var(--composer-duration) var(--motion-ease),
-    box-shadow var(--composer-duration) var(--motion-ease);
-}
-
-.composer-attach {
-  width: auto;
-  min-width: var(--composer-control);
-  padding: 0 0.5rem;
-  gap: 0.375rem;
-  border-radius: var(--composer-item-radius);
-  background: transparent;
-  color: var(--composer-muted);
-  font-size: var(--composer-font-control);
-  font-weight: var(--font-weight-body);
-}
-
-.composer-attach:hover,
-.composer-attach[aria-expanded="true"] {
-  background: var(--composer-hover);
-  color: var(--composer-ink);
+  gap: var(--space-4);
+  height: var(--control-lg);
+  margin-left: calc(-1 * var(--space-4));
 }
 
 .composer-end {
   display: flex;
   align-items: center;
-  gap: 0.3rem;
+  gap: var(--space-4);
   flex: 0 0 auto;
   margin-left: auto;
-}
-
-/* The primary action, through the ladder: ink fill, ground type. */
-.composer-send {
-  border: 0;
-  background: var(--primary);
-  color: var(--primary-foreground);
-  box-shadow: none;
-}
-
-.composer-send:not(:disabled):hover {
-  background: var(--brand-strong);
-}
-
-.composer-send:disabled {
-  background: var(--composer-hover);
-  color: var(--composer-muted);
-  opacity: 0.55;
-  box-shadow: none;
-}
-
-.composer-steer,
-.composer-queue {
-  background: transparent;
-  color: var(--composer-muted);
-}
-
-.composer-steer:hover,
-.composer-queue:hover {
-  background: var(--composer-hover);
-  color: var(--composer-ink);
-}
-
-/* Stop carries its word, with the same quiet treatment as other run actions. */
-.composer-stop {
-  background: transparent;
-  color: var(--composer-muted);
-  width: auto;
-  padding: 0 0.85rem 0 0.7rem;
-  gap: 0.4rem;
-  font-size: 0.875rem;
-  font-weight: var(--font-weight-action);
-}
-
-/* Workflow and Intelligence are ordinary text controls. */
-.composer-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35em;
-  flex: 0 0 auto;
-  height: var(--composer-tag);
-  padding: 0 0.5rem;
-  border: 0;
-  border-radius: var(--composer-item-radius);
-  background: transparent;
-  color: var(--composer-muted);
-  font-family: inherit;
-  font-size: var(--composer-font-control);
-  font-weight: var(--font-weight-body);
-  letter-spacing: 0;
-  text-transform: none;
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color var(--composer-duration) var(--motion-ease), color var(--composer-duration) var(--motion-ease);
-}
-
-.composer-tag:hover,
-.composer-tag[aria-expanded="true"] {
-  background: var(--composer-token-bg-strong);
-  color: var(--composer-ink);
-}
-
-.composer-tag:focus-visible {
-  outline: 2px solid var(--composer-focus);
-  outline-offset: 2px;
-}
-
-.composer-tag:disabled {
-  cursor: default;
-  opacity: 0.6;
-}
-
-.composer-tag svg {
-  width: 0.95em;
-  height: 0.95em;
-  flex: 0 0 auto;
-}
-
-.composer-tag .composer-tag-chevron {
-  width: 0.75rem;
-  height: 0.75rem;
 }
 
 .composer-tag-workflow {
@@ -2645,69 +2467,31 @@ textarea.composer-editor::placeholder {
   max-width: 45%;
 }
 
-.composer-tag-workflow span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
+/* A run can neither change its workflow nor its intelligence. */
 .composer[data-stage="running"] .composer-tag {
   display: none;
 }
 
-.composer-control:focus-visible,
-.composer-token-remove:focus-visible {
-  outline: 2px solid var(--composer-focus);
-  outline-offset: 2px;
-  box-shadow: none;
-}
-
 /* Repair messages and live status have a readable row above the draft. */
 .composer-status {
-  flex: 1 1 auto;
   min-width: 0;
-  padding: 0 0.125rem 0.75rem;
-  white-space: normal;
+  padding: 0 var(--space-2) var(--space-8);
   overflow-wrap: anywhere;
-  font-size: var(--composer-font-detail);
-  line-height: 1.5;
-  color: var(--composer-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-/* A gone file or a file-first workflow with nothing attached: the status is
-   the notice and offers the one action that repairs it. */
-.composer-status-notice {
-  color: var(--composer-ink);
-}
-
-.composer-status-notice button {
-  border: 0;
-  padding: 0;
-  background: transparent;
-  color: var(--composer-ink);
-  font: inherit;
-  text-decoration: underline;
-  text-underline-offset: 0.15em;
-  cursor: pointer;
 }
 
 /* The running eyebrow: the status line behind a live turn. Muted, small, and
    in tabular figures — the elapsed seconds and the token total tick while it
    runs, and proportional digits would reflow the line on every update. */
 .composer-eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--composer-muted);
+  width: fit-content;
+  max-width: 100%;
+  font: var(--type-caption);
+  color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
 
-.composer-status-text {
-  min-width: 0;
-}
-
 /* READ MODE — scrolled away from the end of a long answer, at every width.
-   The card closes to the bare bar and the status becomes the instruction;
+   The card closes to the bare bar and the hint becomes the instruction;
    attach, the tags and the send leave the tree (visibility, not opacity: a
    0-opacity control is still tabbable and still announced). It comes back
    the moment the composer is focused, the bottom is reached, or a run starts.
@@ -2719,497 +2503,6 @@ textarea.composer-editor::placeholder {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transition:
-    opacity var(--composer-duration) var(--motion-ease),
-    visibility 0s linear 160ms;
-}
-
-.composer[data-read-mode="true"] .composer-status {
-  padding: 0 0.25rem;
-  font-size: 12px;
-  color: var(--composer-muted);
-}
-
-/* All pickers open above the editor. The shared portal bounds their height
-   to the viewport; only results scroll, so actions remain reachable. */
-.composer-popover {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  width: min(32rem, var(--radix-popover-trigger-width));
-  max-height: min(30rem, var(--radix-popover-content-available-height));
-  background: var(--composer-raised);
-  border-radius: var(--composer-menu-radius);
-  outline: none;
-  z-index: var(--layer-menu);
-}
-
-.composer-popover[data-kind="mention"] {
-  width: min(380px, var(--radix-popover-trigger-width));
-}
-
-.composer-menu {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  max-height: inherit;
-  width: 100%;
-  padding: 6px;
-  border: 1px solid var(--line);
-  border-radius: var(--composer-menu-radius);
-  background: var(--composer-raised);
-  box-shadow: var(--shadow);
-  color: var(--composer-ink);
-  overflow: hidden;
-}
-
-.composer-popover .composer-mention-picker {
-  position: static;
-  width: 100%;
-  margin: 0;
-}
-
-.composer-menu-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: 1 1 auto;
-  min-height: 0;
-  max-height: 328px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-.composer-menu-group {
-  display: flex;
-  flex-direction: column;
-  flex-shrink: 0;
-  gap: 1px;
-}
-
-.composer-menu-group + .composer-menu-group {
-  margin-top: 2px;
-}
-
-/* Categories orient the list without competing with its choices. */
-.composer-menu-eyebrow {
-  padding: 8px 10px 3px;
-  font-family: var(--font-sans);
-  font-size: var(--composer-font-detail);
-  font-weight: var(--font-weight-action);
-  letter-spacing: 0;
-  text-transform: none;
-  color: var(--composer-faint);
-}
-
-.composer-menu-row {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 10px;
-  min-height: var(--composer-row);
-  padding: 7px 10px;
-  border-radius: var(--composer-item-radius);
-  cursor: pointer;
-  color: var(--composer-ink);
-}
-
-.composer-slash-menu .composer-menu-row {
-  min-height: var(--composer-row);
-}
-
-/* The keyboard position takes the composer's row highlight, the same step
-   as the Attach menu's rows: at the token fill (4%) it measured 1.05:1 and
-   could not be found. A chosen row keeps the quieter fill, and its check. */
-.composer-menu-row-active,
-.composer-menu-row:hover {
-  background: var(--composer-hover);
-}
-
-.composer-menu-row-selected {
-  background: var(--composer-token-bg);
-}
-
-.composer-menu-row-disabled {
-  cursor: default;
-  opacity: 0.55;
-}
-
-.composer-menu-icon {
-  width: 16px;
-  height: 16px;
-  flex: 0 0 auto;
-  color: var(--composer-muted);
-}
-
-.composer-menu-row-active .composer-menu-icon {
-  color: var(--composer-ink);
-}
-
-.composer-menu-spin {
-  animation: composer-menu-spin 0.9s linear infinite;
-}
-
-@keyframes composer-menu-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-/* The library picker's check: a quiet box that fills with ink when chosen. */
-.composer-menu-check {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-  width: 18px;
-  height: 18px;
-  border: 1px solid var(--line-strong);
-  border-radius: 5px;
-  background: var(--composer-raised);
-  color: transparent;
-  transition:
-    background-color 120ms var(--motion-ease),
-    border-color 120ms var(--motion-ease),
-    color 120ms var(--motion-ease);
-}
-
-.composer-menu-check svg {
-  width: 12px;
-  height: 12px;
-}
-
-.composer-menu-check-on {
-  border-color: var(--primary);
-  background: var(--primary);
-  color: var(--primary-foreground);
-}
-
-.composer-menu-body {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.composer-menu-title {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: var(--composer-font-control);
-  font-weight: var(--font-weight-body);
-  line-height: 1.5;
-}
-
-.composer-menu-detail {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: var(--composer-font-detail);
-  line-height: 1.5;
-  color: var(--composer-muted);
-}
-
-/* The margin: a slug, a count, a size — mono, faint, tabular. */
-.composer-menu-aside {
-  flex: 0 0 auto;
-  font-family: var(--font-mono);
-  font-size: 0.6875rem;
-  color: var(--composer-faint);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.composer-mention-match {
-  font-weight: var(--font-weight-strong);
-}
-
-.composer-menu-empty {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0.85rem 10px;
-  font-size: 0.8125rem;
-  color: var(--composer-muted);
-}
-
-.composer-menu-error {
-  color: var(--destructive, var(--composer-ink));
-}
-
-.composer-menu-footer {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 30px;
-  margin-top: 4px;
-  padding: 0 10px;
-  border-top: 1px solid color-mix(in oklab, var(--line) 66%, transparent);
-  font-size: var(--composer-font-detail);
-  color: var(--composer-faint);
-  font-variant-numeric: tabular-nums;
-}
-
-.composer-menu-workflow-footer {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  padding-top: 9px;
-  padding-bottom: 5px;
-}
-
-/* The armed row's description. The popover grows upward from the composer,
-   so a footer that changed height with the description would move every row
-   under a pointer that has not moved; it always holds exactly two lines. */
-.composer-menu-context {
-  margin: 0;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-  min-height: calc(2em * 1.45);
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-}
-
-.composer-menu-foot-action {
-  border: 0;
-  padding: 0;
-  background: transparent;
-  color: var(--composer-muted);
-  font: inherit;
-  cursor: pointer;
-}
-
-.composer-menu-foot-action:hover {
-  color: var(--composer-ink);
-  text-decoration: underline;
-  text-underline-offset: 0.15em;
-}
-
-.composer-menu-header {
-  display: flex;
-  flex-wrap: wrap;
-  flex-shrink: 0;
-  align-items: baseline;
-  gap: 12px;
-  padding: 6px 10px 8px;
-}
-
-/* The library picker's search: a sunk well, like every search in the product. */
-.composer-menu-search {
-  flex-shrink: 0;
-  width: 100%;
-  height: var(--composer-control);
-  margin: 0 0 6px;
-  padding: 0 12px;
-  border: 1px solid transparent;
-  border-radius: var(--composer-item-radius);
-  background: var(--composer-surface);
-  font: inherit;
-  font-size: var(--composer-font-control);
-  color: var(--composer-ink);
-  outline: none;
-  transition: border-color var(--composer-duration) var(--motion-ease);
-}
-
-/* A field like any other: keyboard focus rings it, a click stays calm. */
-:root:not([data-focus-source="pointer"]) .composer-menu-search:focus-visible {
-  outline: 2px solid var(--composer-focus);
-  outline-offset: 2px;
-}
-
-.composer-menu-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-/* Portals share the same surface, type, rows, and focus as the well. */
-.composer-control-menu[data-slot="dropdown-menu-content"] {
-  min-width: 11rem;
-  max-width: min(20rem, calc(100vw - 24px));
-  padding: 6px;
-  border: 1px solid var(--line);
-  border-radius: var(--composer-menu-radius);
-  background: var(--composer-raised);
-  color: var(--composer-ink);
-  box-shadow: var(--shadow);
-  animation: none;
-}
-
-.composer-control-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-radio-item"]) {
-  min-height: var(--composer-row);
-  padding: 7px 10px;
-  gap: 10px;
-  border-radius: var(--composer-item-radius);
-  font-size: var(--composer-font-control);
-  font-weight: var(--font-weight-body);
-  color: var(--composer-ink);
-}
-
-.composer-control-menu [data-slot="dropdown-menu-radio-item"] {
-  justify-content: space-between;
-}
-
-.composer-control-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-radio-item"]):focus,
-.composer-control-menu [data-highlighted] {
-  background: var(--composer-hover);
-  color: var(--composer-ink);
-}
-
-.composer-control-menu [data-slot="dropdown-menu-label"] {
-  padding: 7px 10px;
-  font-size: var(--composer-font-detail);
-  font-weight: var(--font-weight-body);
-  color: var(--composer-muted);
-}
-
-.app-composer-attach-menu-item {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.app-composer-attach-menu-detail {
-  font-size: var(--composer-font-detail);
-  line-height: 1.4;
-  color: var(--composer-muted);
-}
-
-.composer-extras {
-  max-height: min(10rem, 22vh);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-.composer-attachment-group {
-  padding: 0 0.125rem 0.625rem;
-}
-
-.composer-attachment-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  color: var(--composer-muted);
-  font-size: var(--composer-font-detail);
-}
-
-.composer-attachment-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 14px;
-}
-
-.composer-attachment {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  max-width: 100%;
-  background: transparent;
-  color: var(--composer-muted);
-  font-size: var(--composer-font-detail);
-  line-height: 1.5;
-}
-
-.composer-attachment-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 18px;
-  width: 18px;
-  height: 18px;
-}
-
-.composer-attachment-icon svg {
-  width: 14px;
-  height: 14px;
-}
-
-.composer-attachment-icon img {
-  width: 18px;
-  height: 18px;
-  border-radius: 3px;
-  object-fit: cover;
-}
-
-.composer-attachment-name {
-  min-width: 0;
-  max-width: 32ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.composer-attachment-detail {
-  flex: 0 0 auto;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.composer-attachment-remove {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-  width: var(--composer-remove);
-  height: var(--composer-remove);
-  border: 0;
-  border-radius: var(--composer-item-radius);
-  background: transparent;
-  color: var(--composer-muted);
-  cursor: pointer;
-}
-
-.composer-attachment-remove svg {
-  width: 12px;
-  height: 12px;
-}
-
-.composer-text-action {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: var(--composer-control);
-  padding: 0 6px;
-  border: 0;
-  border-radius: var(--composer-item-radius);
-  background: transparent;
-  color: var(--composer-muted);
-  font: inherit;
-  font-size: var(--composer-font-detail);
-  cursor: pointer;
-}
-
-.composer-text-action:hover,
-.composer-attachment-remove:hover,
-.composer-stop:hover {
-  background: var(--composer-hover);
-  color: var(--composer-ink);
-}
-
-.composer-text-action:focus-visible,
-.composer-attachment-remove:focus-visible,
-.composer-status button:focus-visible,
-.composer-menu-foot-action:focus-visible,
-.composer-menu-actions [data-slot="button"]:focus-visible {
-  outline: 2px solid var(--composer-focus);
-  outline-offset: 2px;
-  box-shadow: none;
-}
-
-.composer-menu-actions [data-slot="button"] {
-  min-height: var(--composer-control);
-  border-radius: var(--composer-item-radius);
-  font-size: var(--composer-font-control);
-  box-shadow: none;
 }
 
 .composer[data-read-mode="true"] .composer-card {
@@ -3220,368 +2513,326 @@ textarea.composer-editor::placeholder {
   display: none;
 }
 
-/* Notes retains its dialog and consent copy, with the same menu vocabulary. */
-.composer-note-picker[data-slot="dialog-content"] {
-  border: 1px solid var(--line);
-  border-radius: var(--composer-menu-radius);
-  background: var(--composer-raised);
-  color: var(--composer-ink);
+.composer-read-hint {
+  padding-inline: var(--space-4);
+  font: var(--type-small);
+  color: var(--text-muted);
+}
+
+/* What goes with the message stands above the text. The dock grows upward, so
+   attaching a file moves neither the text nor the bar. */
+.composer-extras {
+  max-height: min(10rem, 22vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.composer-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+  padding: 0 var(--space-2) var(--space-12);
+}
+
+/* All pickers open above the editor. The shared portal bounds their height
+   to the viewport; only results scroll, so actions remain reachable. */
+.composer-popover {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  width: min(32rem, var(--radix-popover-trigger-width));
+  max-height: min(28rem, var(--radix-popover-content-available-height));
+  outline: none;
+  z-index: var(--layer-menu);
+}
+
+.composer-popover[data-kind="mention"] {
+  width: min(27.5rem, var(--radix-popover-trigger-width));
+}
+
+/* The shared menu's look, for lists whose keys stay in the text. */
+.composer-menu {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: inherit;
+  width: 100%;
+  border: 1px solid var(--raised-edge);
+  border-radius: var(--radius-card);
+  background: var(--bg-raised);
+  background-clip: padding-box;
   box-shadow: var(--shadow);
+  color: var(--text-main);
+  overflow: hidden;
 }
 
-.composer-note-picker [data-slot="dialog-description"] {
-  color: var(--composer-muted);
-  font-size: var(--composer-font-control);
-  line-height: 1.5;
+.composer-popover .composer-mention-picker {
+  position: static;
+  width: 100%;
+  margin: 0;
 }
 
-.composer-note-picker [data-slot="command"] {
-  background: transparent;
+.composer-menu-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: var(--space-4);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.composer-menu-list[data-more-below] {
+  mask-image: linear-gradient(black calc(100% - 2.5rem), transparent);
+}
+
+/* Categories orient the list without competing with its choices. */
+.composer-menu-eyebrow {
+  padding: var(--space-8) var(--space-12) var(--space-4);
+  font: var(--type-caption);
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.composer-menu-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-height: var(--control);
+  padding: var(--space-4) var(--space-12);
+  border-radius: var(--radius-row);
+  font: var(--type-body);
+  cursor: pointer;
+}
+
+/* One row is lit, and it is the row Enter takes. The pointer lights a row by
+   arming it; only beside a draft, where it must not arm one, does hover light
+   a row, and then only until an arrow key has armed another. */
+.composer-menu-row-active,
+.composer-menu-list:not(:has(.composer-menu-row-active)) .composer-menu-row:hover {
+  --text-muted: var(--text-secondary);
+  background: var(--fill-2);
+}
+
+.composer-menu-row-disabled {
+  cursor: default;
+  opacity: var(--disabled);
+}
+
+.composer-menu-icon {
+  width: 1rem;
+  height: 1rem;
+  flex: 0 0 auto;
+  color: var(--text-muted);
+}
+
+/* A file on one line: its name, then what tells it from its namesake. */
+.composer-menu-body {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-12);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.composer-menu-title {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.composer-menu-detail {
+  flex: none;
+  max-width: 55%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font: var(--type-caption);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+/* The margin: the slug you could have typed. */
+.composer-menu-aside {
+  flex: 0 0 auto;
+  font: var(--type-code);
+  font-size: var(--font-size-caption);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.composer-mention-match {
+  font-weight: 600;
+}
+
+.composer-menu-empty {
+  padding: var(--space-12);
+  font: var(--type-body);
+  color: var(--text-muted);
+}
+
+.composer-menu-footer {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  padding: var(--space-8) var(--space-8) var(--space-8) var(--space-16);
+  border-top: 1px solid var(--line);
+  font: var(--type-small);
+  color: var(--text-secondary);
+}
+
+.composer-menu-workflow-footer {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-4);
+  padding: var(--space-12) var(--space-16);
+}
+
+/* The armed row's description. The popover grows upward from the composer,
+   so a footer that changed height with the description would move every row
+   under a pointer that has not moved; it always holds exactly two lines. */
+.composer-menu-context {
+  min-height: calc(2em * var(--line-height-small));
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.composer-menu-hint {
+  font: var(--type-caption);
+  color: var(--text-muted);
+}
+
+.composer-menu-header {
+  display: flex;
+  flex-shrink: 0;
+  align-items: baseline;
+  gap: var(--space-12);
+  padding: var(--space-12) var(--space-16);
+}
+
+/* The search is a whole row of the menu, so its caret says where you are. */
+.composer-menu-search {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
   border: 0;
+  background: transparent;
+  font: var(--type-body);
+  font-size: var(--entry-size);
+  color: var(--text-main);
+  outline: none;
 }
 
-.composer-note-picker [data-slot="command-input-wrapper"] {
-  margin: 0 14px 6px;
-  padding-inline: 10px;
-  border: 1px solid transparent;
-  border-radius: var(--composer-item-radius);
-  background: var(--composer-surface);
+.composer-menu-search::placeholder {
+  color: var(--placeholder);
 }
 
-.composer-note-picker [data-slot="command-input"] {
-  height: var(--composer-control);
-  color: var(--composer-ink);
-  font-size: var(--composer-font-control);
-}
-
-.composer-note-picker [data-slot="command-item"] {
-  min-height: var(--composer-row);
+.composer-menu-actions {
+  display: flex;
   align-items: center;
-  gap: 10px;
-  border-radius: var(--composer-item-radius);
-  color: var(--composer-ink);
-  font-size: var(--composer-font-control);
+  gap: var(--space-8);
+  margin-left: auto;
 }
 
-.composer-note-picker [data-slot="command-item"][data-selected="true"] {
-  background: var(--composer-hover);
+/* These answer a key or a press in the bar, so they are there at once. */
+.composer-control-menu {
+  animation: none;
 }
 
-.composer-note-picker [data-slot="command-item"] .text-muted-foreground {
-  color: var(--composer-muted);
-}
-
-.composer-note-picker [cmdk-group-heading] {
-  color: var(--composer-muted);
-  font-size: var(--composer-font-detail);
-  font-weight: var(--font-weight-body);
-  letter-spacing: 0;
-}
-
-.composer-note-picker [data-slot="dialog-close"] {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  top: 8px;
-  right: 8px;
-  width: var(--composer-control);
-  height: var(--composer-control);
-  border-radius: var(--composer-item-radius);
-}
-
-/* Phones retain 44px actions and 16px editable text. */
-@media (max-width: 640px) {
-  .composer {
-    --composer-bar: 3rem;
-    --composer-tag: var(--composer-control);
-  }
-  .composer,
-  .composer-popover,
-  .composer-control-menu,
-  .composer-note-picker {
-    --composer-control: 2.75rem;
-    --composer-row: 2.75rem;
-    --composer-remove: 2.75rem;
-  }
+@media (max-width: 719.98px) {
   .composer-card {
-    padding: 0.875rem 0.625rem 0.375rem;
+    padding: var(--space-16) var(--space-12) var(--space-8);
   }
-  .composer-attach {
-    width: var(--composer-control);
-    padding: 0;
-  }
-  .composer-attach-label,
   .composer-menu-hint {
     display: none;
+  }
+  .composer-menu-footer:not(.composer-menu-workflow-footer) {
+    padding-left: var(--space-4);
   }
   .composer-tag-workflow {
     max-width: none;
   }
-  .composer-menu-search,
-  .composer-note-picker [data-slot="command-input"] {
-    font-size: 1rem;
+  /* A finger's row has room for two lines, and the name needs all of the first. */
+  .composer-menu-body {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
   }
-  .composer-menu-foot-action {
-    min-height: var(--composer-control);
-  }
-  .composer-menu-footer {
-    flex-wrap: wrap;
-    gap: 6px;
-    padding-inline: 6px;
-  }
-  .composer-menu-actions {
-    margin-left: auto;
-    flex-wrap: wrap;
+  .composer-menu-detail {
+    max-width: none;
   }
   /* Inline targets stay within the prose line; the caret also removes atoms. */
   .composer-token-remove {
-    width: 24px;
-    height: 24px;
-    opacity: 0.65;
+    opacity: 1;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .composer *,
   .composer-popover *,
-  .composer-control-menu,
-  .composer-note-picker,
-  .composer-note-picker * {
+  .composer-control-menu {
     animation: none;
     transition: none;
   }
 }
 
+/* What else you can do on Home: one centred stack under the composer. */
 .welcome-starters {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 0.55rem;
-  padding: 0.9rem 1.5rem 1.9rem;
+  gap: var(--space-8);
+  padding: var(--space-12) var(--space-24) var(--space-32);
 }
 
 .welcome-resume-mobile {
   display: flex;
   flex-shrink: 0;
   justify-content: center;
-  padding: 0 0.75rem 0.75rem;
+  padding: 0 var(--space-12) var(--space-12);
 }
 
 /* Hidden while the draft has text, but its box stays: unmounting it would
-   drop the docked composer above it by the chip's height. App.tsx also makes
-   the hidden chip inert. */
+   drop the docked composer above it by the button's height. App.tsx also
+   makes the hidden button inert. */
 .welcome-resume-mobile[data-hidden="true"] {
   visibility: hidden;
 }
 
-/* Quiet ghost pills: hairline border, label at full ink, icon one voice
-   quieter — suggestions, not commands. Hover is a background whisper, the
-   same affordance model as the sidebar rows. */
-.welcome-starter-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  min-height: 2.1rem;
-  padding: 0.3rem 0.9rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
-  background: transparent;
-  font-family: var(--font-sans);
-  font-size: 0.82rem;
-  color: var(--text-main);
-  cursor: pointer;
-  transition: background-color 160ms var(--motion-ease), border-color 160ms var(--motion-ease);
-}
-
-.welcome-resume-mobile .welcome-starter-chip {
-  min-height: 2.75rem;
-  max-width: 100%;
-}
-
-.welcome-starter-chip svg {
-  width: 0.85rem;
-  height: 0.85rem;
-  color: var(--text-muted);
-  flex: none;
-}
-
-.welcome-starter-chip:hover {
-  background: color-mix(in oklab, var(--accent) 80%, transparent);
-}
-
-.welcome-starter-chip[data-kind="resume"] {
-  border-color: transparent;
-  background: var(--bg-sunk);
-}
-
-.welcome-starter-chip[data-kind="resume"]:hover {
-  background: color-mix(in oklab, var(--bg-sunk) 90%, var(--text-main) 10%);
-}
-
-.welcome-starter-chip:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-}
-
-.welcome-starter-label {
-  max-width: 26ch;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.welcome-starter-meta {
-  border-left: 1px solid var(--line);
-  padding-left: 0.55rem;
-  color: var(--text-muted);
-  font-size: 0.68rem;
-  line-height: 1;
-  white-space: nowrap;
-}
-
-/* Generic launch paths stay available without forming a second CTA row. At
-   rest this is one quiet label; opening it reveals text actions whose chrome
-   never competes with the composer. */
-.welcome-starting-points {
+/* The question Home asks. The shell centres it with the composer. */
+.welcome-greeting {
   display: flex;
   flex-direction: column;
   align-items: center;
-  border-top: 0;
-  padding-top: 0;
-}
-
-.welcome-starting-points-summary {
-  display: inline-flex;
-  min-height: 1.9rem;
-  align-items: center;
-  gap: 0.3rem;
-  border-radius: var(--radius-pill);
-  padding: 0.25rem 0.65rem;
-  color: var(--text-muted);
-  font-size: 0.78rem;
-  font-weight: 400;
-  line-height: 1.3;
-  list-style: none;
-  cursor: pointer;
-  user-select: none;
-  -webkit-tap-highlight-color: transparent;
-  transition: background-color 160ms var(--motion-ease), color 160ms var(--motion-ease);
-}
-
-.welcome-starting-points-summary::-webkit-details-marker {
-  display: none;
-}
-
-.welcome-starting-points-summary:hover,
-.welcome-starting-points[open] .welcome-starting-points-summary {
-  background: color-mix(in oklab, var(--text-main) 5%, transparent);
-  color: var(--text-main);
-}
-
-.welcome-starting-points-summary:focus-visible,
-.welcome-starting-point:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-}
-
-.welcome-starting-points-chevron {
-  width: 0.78rem;
-  height: 0.78rem;
-  transition: transform 160ms var(--motion-ease);
-}
-
-.welcome-starting-points[open] .welcome-starting-points-chevron {
-  transform: rotate(180deg);
-}
-
-.welcome-starting-points-body {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 0.25rem;
-  margin-top: 0.35rem;
-}
-
-.welcome-starting-point {
-  display: inline-flex;
-  min-height: 1.9rem;
-  align-items: center;
-  gap: 0.38rem;
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: transparent;
-  padding: 0.25rem 0.65rem;
-  color: var(--text-muted);
-  font-family: var(--font-sans);
-  font-size: 0.78rem;
-  line-height: 1.3;
-  cursor: pointer;
-  transition: background-color 160ms var(--motion-ease), color 160ms var(--motion-ease);
-}
-
-.welcome-starting-point svg {
-  width: 0.78rem;
-  height: 0.78rem;
-  flex: none;
-}
-
-.welcome-starting-point:hover {
-  background: color-mix(in oklab, var(--text-main) 5%, transparent);
-  color: var(--text-main);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .welcome-starting-points-chevron {
-    transition: none;
-  }
-}
-
-/* Mobile composer-forward empty-chat hero: a calm greeting fills the space
-   above the docked composer. Phone-only (rendered only when isPhoneView). */
-.mobile-chat-hero {
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
+  gap: var(--space-24);
+  padding: min(5.4vh, var(--space-48)) var(--space-16) var(--space-8);
   text-align: center;
-  gap: 0.5rem;
-  min-height: min(46vh, 22rem);
-  justify-content: center;
-  padding: 0.5rem 0.25rem 0;
 }
 
-.mobile-chat-hero-title {
+/* The one line set in `display`: light and large, an invitation rather than
+   a heading. Its optical size is pinned, which keeps the letters round. */
+.welcome-question {
   margin: 0;
-  font-size: 1.6rem;
-  font-weight: var(--font-weight-invitation);
-  /* Same light invitation geometry as the desktop welcome question. */
+  font: var(--type-display);
   font-optical-sizing: none;
   font-variation-settings: "opsz" var(--display-optical-size);
-  letter-spacing: var(--tracking-display-regular);
+  letter-spacing: var(--tracking-display);
   color: var(--text-main);
 }
 
-.mobile-chat-hero-subtitle {
-  margin: 0;
-  max-width: 21rem;
-  font-size: 0.95rem;
-  line-height: 1.5;
-  color: var(--text-muted);
-}
-
-/* Desktop empty/new-chat welcome: a quiet personal eyebrow over a rotating,
-   composer-forward invitation, centered in the canvas above the composer.
-   Rendered only when !isPhoneView. */
-.blank-chat-welcome {
-  width: 100%;
-  min-height: min(80vh, 52rem);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  gap: 1.9rem;
-  padding: 1rem 1rem 0;
+/* The composer is docked on a phone, so the question takes the upper half. */
+@media (max-width: 719.98px) {
+  .welcome-greeting {
+    justify-content: center;
+    gap: var(--space-32);
+    min-height: min(54vh, 26rem);
+    padding: var(--space-32) var(--space-4) var(--space-24);
+  }
 }
 
 /* The field above the prompt — the only surface where the language's one
@@ -3600,35 +2851,6 @@ textarea.composer-editor::placeholder {
   color: var(--text-main);
   display: block;
   pointer-events: none;
-}
-
-.blank-chat-welcome-greeting {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.6rem;
-}
-
-.blank-chat-welcome-eyebrow {
-  margin: 0;
-  font-size: 0.9rem;
-  letter-spacing: 0.01em;
-  color: var(--text-muted);
-}
-
-.blank-chat-welcome-hero {
-  margin: 0;
-  max-width: 24rem;
-  font-size: 1.625rem;
-  /* A quiet invitation rather than a document heading. The desktop welcome
-     stage uses its own 26px/300 role; the shared 350 invitation token remains
-     on the smaller mobile hero, where the extra weight protects legibility. */
-  font-weight: var(--font-weight-desktop-invitation);
-  font-optical-sizing: none;
-  font-variation-settings: "opsz" var(--display-optical-size);
-  line-height: 1.2;
-  letter-spacing: var(--tracking-display-regular);
-  color: var(--text-main);
 }
 
 @media (max-width: 980px) {
@@ -9892,18 +9114,16 @@ textarea.composer-editor::placeholder {
   position: relative;
 }
 
-/* Chat drop overlay ("dump files anywhere"): viewport scrim + one quiet card.
-   The overlay itself is the drop target; the card ignores pointer events so
-   the drop always lands on the full surface. */
+/* Drop files anywhere on the chat: the page gives way to one dashed zone that
+   says what a drop does. The whole overlay is the target; the zone ignores
+   the pointer so the drop always lands on the full surface. */
 .app-chat-drop-overlay {
   position: fixed;
   inset: 0;
   z-index: var(--layer-toast);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: color-mix(in oklab, var(--bg-main) 62%, transparent);
-  animation: app-chat-drop-overlay-in 160ms ease;
+  padding: var(--space-16);
+  background: var(--bg-main);
+  animation: app-chat-drop-overlay-in var(--motion-color) var(--motion-ease);
 }
 
 @keyframes app-chat-drop-overlay-in {
@@ -9921,30 +9141,18 @@ textarea.composer-editor::placeholder {
   }
 }
 
-.app-chat-drop-overlay-card {
+.app-chat-drop-overlay-zone {
   display: flex;
+  height: 100%;
   flex-direction: column;
   align-items: center;
-  gap: 0.35rem;
-  padding: 1.6rem 2.4rem;
-  border: 1.5px dashed color-mix(in oklab, var(--text-main) 38%, transparent);
+  justify-content: center;
+  gap: var(--space-4);
+  border: 1px dashed var(--line-strong);
   border-radius: var(--radius-panel);
-  background: var(--bg-raised);
-  box-shadow: var(--shadow);
+  background: var(--fill-1);
+  text-align: center;
   pointer-events: none;
-}
-
-.app-chat-drop-overlay-title {
-  margin: 0;
-  font-size: 1.05rem;
-  font-weight: 600;
-  color: var(--text-main);
-}
-
-.app-chat-drop-overlay-hint {
-  margin: 0;
-  font-size: 0.85rem;
-  color: var(--text-muted);
 }
 
 /* Resources drag hint: a quiet pill that never intercepts the drop. */
@@ -9969,169 +9177,6 @@ textarea.composer-editor::placeholder {
   .app-resources-drop-hint {
     animation: none;
   }
-}
-
-/* Keyed on aria-expanded, NOT data-state: this button is now both a tooltip
-   trigger and a menu trigger, and Radix writes `data-state` from BOTH — the
-   tooltip's value ("closed" while you are not hovering) wins the merge, so a
-   [data-state="open"] selector silently stops matching while the menu is open.
-   aria-expanded is set only by the menu trigger, so it is uncontested. */
-
-/* Release notices are the reusable product-launch exception to Ultra's
-   monochrome chrome. They attach to the control that changed and persist a
-   versioned receipt so returning users are not repeatedly interrupted. */
-.one-time-notice-anchor {
-  display: inline-flex;
-  min-width: 0;
-}
-
-.one-time-notice {
-  z-index: var(--layer-menu);
-  width: min(21.5rem, calc(100vw - 1.5rem));
-  border: 0;
-  border-radius: 1.15rem;
-  background: var(--ultra-launch-surface);
-  color: var(--ultra-launch-foreground);
-  padding: 1rem 1.05rem 1.08rem;
-  box-shadow:
-    0 18px 48px color-mix(in oklab, var(--text-main) 15%, transparent),
-    0 5px 18px color-mix(in oklab, var(--ultra-launch-surface) 18%, transparent);
-  outline: none;
-  transform-origin: var(--radix-popover-content-transform-origin);
-}
-
-.one-time-notice-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 0.85rem;
-}
-
-.one-time-notice-title {
-  margin: 0;
-  max-width: 17rem;
-  font-size: 0.98rem;
-  font-weight: 500;
-  line-height: 1.34;
-  letter-spacing: -0.01em;
-}
-
-.one-time-notice-description {
-  margin: 0.62rem 0 0;
-  max-width: 19rem;
-  font-size: 0.875rem;
-  font-weight: 400;
-  line-height: 1.52;
-  letter-spacing: 0;
-  text-wrap: pretty;
-}
-
-.one-time-notice-dismiss,
-.one-time-notice-action {
-  border: 0;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-  font-family: var(--font-sans);
-  transition: background-color 160ms var(--motion-ease), color 160ms var(--motion-ease);
-}
-
-.one-time-notice-dismiss {
-  display: inline-flex;
-  width: 1.8rem;
-  height: 1.8rem;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-  margin: -0.35rem -0.38rem 0 0;
-  border-radius: var(--radius-pill);
-}
-
-.one-time-notice-dismiss svg {
-  width: 0.86rem;
-  height: 0.86rem;
-  stroke-width: 1.7;
-}
-
-.one-time-notice-action {
-  min-height: 2rem;
-  margin-top: 0.82rem;
-  border-radius: var(--radius-pill);
-  background: color-mix(in oklab, var(--ultra-launch-foreground) 14%, transparent);
-  padding: 0.35rem 0.75rem;
-  font-size: 0.78rem;
-  font-weight: 500;
-  line-height: 1.2;
-  white-space: nowrap;
-}
-
-.one-time-notice-dismiss:hover,
-.one-time-notice-action:hover {
-  background: color-mix(in oklab, var(--ultra-launch-foreground) 14%, transparent);
-}
-
-.one-time-notice-dismiss:focus-visible,
-.one-time-notice-action:focus-visible {
-  outline: 2px solid var(--ultra-launch-foreground);
-  outline-offset: 2px;
-}
-
-.one-time-notice-arrow {
-  fill: var(--ultra-launch-surface);
-}
-
-.one-time-notice[data-state="open"] {
-  animation: one-time-notice-enter 220ms var(--motion-ease);
-}
-
-@keyframes one-time-notice-enter {
-  from {
-    opacity: 0;
-    transform: translateY(-0.2rem) scale(0.985);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .one-time-notice[data-state="open"] {
-    animation: none;
-  }
-}
-
-.app-composer-submit-tooltip {
-  border-radius: var(--composer-item-radius);
-  padding: 0.5rem 0.625rem;
-  box-shadow: var(--shadow);
-  font-size: var(--composer-font-detail);
-  line-height: 1rem;
-  font-weight: var(--font-weight-body);
-  white-space: nowrap;
-}
-
-/* Control tips use the same metrics as Send. Their colors come from the
-   house tooltip primitive; their shape and type come from Soft well. */
-.app-composer-tooltip {
-  border-radius: var(--composer-item-radius);
-  padding: 0.5rem 0.625rem;
-  box-shadow: var(--shadow);
-  font-size: var(--composer-font-detail);
-  line-height: 1rem;
-  font-weight: var(--font-weight-body);
-  white-space: nowrap;
-}
-
-.app-composer-submit-tooltip-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.625rem;
-}
-
-.app-composer-submit-tooltip-key {
-  color: currentColor;
-  opacity: 0.6;
 }
 
 /* The point of light. Brass themes itself through --accent-live, so the old
@@ -15051,15 +14096,9 @@ details {
   }
 
   .app-composer-shell {
-    padding-left: max(0.75rem, env(safe-area-inset-left, 0px));
-    padding-right: max(0.75rem, env(safe-area-inset-right, 0px));
-    padding-bottom: calc(0.95rem + env(safe-area-inset-bottom, 0px));
-    background:
-      linear-gradient(
-        180deg,
-        color-mix(in oklab, var(--background) 12%, transparent) 0%,
-        color-mix(in oklab, var(--background) 94%, transparent) 24%
-      );
+    padding-left: max(var(--space-12), env(safe-area-inset-left, 0px));
+    padding-right: max(var(--space-12), env(safe-area-inset-right, 0px));
+    padding-bottom: calc(var(--space-16) + env(safe-area-inset-bottom, 0px));
   }
 
   .hero-state {
@@ -15073,10 +14112,6 @@ details {
   .hero-subtitle {
     margin-top: 0.55rem;
     font-size: 0.88rem;
-  }
-
-  .blank-chat-usage-state {
-    padding: clamp(1rem, 5vh, 2rem) 0 1.5rem;
   }
 
   .user-token-usage-heading h2 {
@@ -16281,9 +15316,8 @@ button:active,
       [cmdk-item]
     ):is([data-highlighted], [data-selected="true"], [aria-selected="true"]) {
     --text-muted: var(--text-secondary);
-    /* Aliases computed at :root or the composer scope re-resolve here. */
+    /* An alias computed at :root re-resolves here. */
     --muted-foreground: var(--text-muted);
-    --composer-muted: var(--text-muted);
   }
 
   /* MOTION. Floats SETTLE: they fade in over --motion-float on the house curve

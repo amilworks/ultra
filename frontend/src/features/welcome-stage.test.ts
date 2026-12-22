@@ -1,7 +1,7 @@
 /**
  * Welcome stage — the empty-chat composition contract.
  *
- * On an empty, hydrated DESKTOP chat, hero + composer + starter chips render
+ * On an empty, hydrated DESKTOP chat, question + composer + what else to do render
  * as one centered cluster: the primary action sits where the eye lands, not
  * docked a viewport away. The first send drops the flag (the optimistic
  * message makes messages.length > 0) and the same composer instance re-docks
@@ -16,6 +16,11 @@ import { describe, expect, it } from "vitest";
 
 const appSource = readFileSync(path.join(process.cwd(), "src/App.tsx"), "utf8");
 const styles = readFileSync(path.join(process.cwd(), "src/styles.css"), "utf8");
+const tokens = readFileSync(path.join(process.cwd(), "src/tokens.css"), "utf8");
+const welcomeSource = readFileSync(
+  path.join(process.cwd(), "src/components/chat/Welcome.tsx"),
+  "utf8"
+);
 
 const blockFrom = (start: string, end: string): string => {
   const startIndex = appSource.indexOf(start);
@@ -67,16 +72,17 @@ describe("the centered-cluster layout", () => {
     );
   });
 
-  it("styles starter chips with tokens only — hairline ghosts, ink label, muted icon", () => {
-    const chip = styles.match(/\.welcome-starter-chip\s*\{[^}]*\}/s)?.[0];
-    expect(chip).toBeTruthy();
-    expect(chip).toContain("border: 1px solid var(--line);");
-    expect(chip).toContain("color: var(--text-main);");
-    expect(chip).not.toMatch(/#[0-9a-fA-F]{3,8}/);
-    const icon = styles.match(/\.welcome-starter-chip svg\s*\{[^}]*\}/s)?.[0];
-    expect(icon).toContain("color: var(--text-muted);");
-    // Keyboard users get a visible ring.
-    expect(styles).toMatch(/\.welcome-starter-chip:focus-visible\s*\{[^}]*var\(--ring\)/s);
+  it("lays out what stands under the composer and paints none of it", () => {
+    const starters = styles.match(/\.welcome-starters\s*\{[^}]*\}/s)?.[0];
+    expect(starters).toBeTruthy();
+    expect(starters).toContain("gap: var(--space-8);");
+    expect(starters).toContain("align-items: center;");
+    // Every button there is the shared one, so its look and its focus are too.
+    expect(styles).not.toMatch(/\.welcome-(?:starter-chip|starting-point)/);
+    for (const [, body] of styles.matchAll(/\.welcome-(?:starters|resume-mobile)[^{]*\{([^}]*)\}/g)) {
+      expect(body).not.toMatch(/background|border|color|font|box-shadow|#[0-9a-fA-F]{3,8}/);
+    }
+    expect(welcomeSource).not.toMatch(/<button\b/);
   });
 
   it("keeps the scientific field subordinate to the question", () => {
@@ -86,11 +92,11 @@ describe("the centered-cluster layout", () => {
   });
 
   it("uses a restrained typographic hierarchy for the welcome prompt", () => {
-    expect(styles).toMatch(
-      /\.blank-chat-welcome-hero\s*\{[^}]*font-size:\s*1\.625rem;[^}]*font-weight:\s*var\(--font-weight-desktop-invitation\);/s
-    );
-    expect(styles).toMatch(
-      /\.welcome-starting-points-summary\s*\{[^}]*font-weight:\s*400;/s
+    expect(styles).toMatch(/\.welcome-question\s*\{[^}]*font:\s*var\(--type-display\);/s);
+    expect(tokens).toMatch(/--type-display:\s*300 1\.625rem\/2rem/);
+    // The greeting over it is a body line in muted, on a desktop and a phone.
+    expect(welcomeSource).toContain(
+      '<p className="text-body text-muted-foreground">Welcome back, {name}</p>'
     );
   });
 
@@ -101,33 +107,27 @@ describe("the centered-cluster layout", () => {
 });
 
 describe("starter chips", () => {
-  it("shows one contextual resume-or-continue action and tucks generic starts behind disclosure", () => {
-    const starters = blockFrom(
-      "{welcomeStageActive ? (\n            <div className=\"welcome-starters\">",
-      "\n          ) : null}"
-    );
-    const chipCount = (starters.match(/className="welcome-starter-chip"/g) || []).length;
-    expect(chipCount).toBe(1);
-    expect(starters).toContain("welcomePrimaryAction");
-    expect(starters).toContain('data-kind={welcomePrimaryAction.kind}');
-    expect(starters).toContain('className="welcome-starting-points"');
-    expect(starters).toContain('className="welcome-starting-points-summary"');
-    expect(starters.match(/className="welcome-starting-point"/g)).toHaveLength(3);
+  const starters = () => blockFrom("<WelcomeStarters\n", "/>");
+
+  it("shows one contextual resume-or-continue action and tucks generic starts behind a menu", () => {
+    expect(appSource).toMatch(/\{welcomeStageActive \? \(\s*<WelcomeStarters\n/);
+    expect(starters()).toContain("primaryAction={welcomePrimaryAction}");
+    expect(welcomeSource.match(/<WelcomeResumeButton\b/g)).toHaveLength(1);
+    expect(welcomeSource).toContain("data-kind={action.kind}");
+    expect(welcomeSource.match(/\{ label: "[^"]+", icon: \w+, onSelect: \w+ \}/g)).toHaveLength(3);
   });
 
-  it("wires every chip to a REAL destination — live state, not canned copy", () => {
-    const starters = blockFrom(
-      "{welcomeStageActive ? (\n            <div className=\"welcome-starters\">",
-      "\n          ) : null}"
-    );
+  it("wires every choice to a REAL destination — live state, not canned copy", () => {
     // Resume or Continue uses the same conversation-opening path as history.
-    expect(starters).toContain("openConversationById(welcomePrimaryAction.conversationId)");
-    // Dashboard chip drafts into the composer and focuses it.
-    expect(starters).toContain("startDashboardDraft");
-    // Lens chip is the same navigation the sidebar performs.
-    expect(starters).toContain("openScientificViewerPanel");
+    expect(starters()).toContain("onOpenConversation={openConversationById}");
+    // The dashboard choice drafts into the composer and focuses it.
+    expect(starters()).toContain("onDraftDashboard={startDashboardDraft}");
+    // Lens is the same navigation the sidebar performs.
+    expect(starters()).toContain("onOpenLens={openScientificViewerPanel}");
     // First-use accounts can connect their scientific library in place.
-    expect(starters).toContain('openSettings("bisque")');
+    expect(starters()).toContain(
+      'onConnectBisque={bisqueCredentialsLinked ? undefined : () => openSettings("bisque")}'
+    );
   });
 
   it("only offers Continue when a real prior conversation exists", () => {
@@ -136,17 +136,18 @@ describe("starter chips", () => {
     expect(source).toContain("item.title.trim().length > 0");
     // Continue is the fallback only when no resumable run or draft outranks it.
     const primary = blockFrom(
-      "const welcomePrimaryAction = useMemo(",
-      ");\n  const [welcomeStartingPointsOpen"
+      "const welcomePrimaryAction = useMemo<",
+      "[conversations, welcomeResumeTarget, welcomeStarterConversation]);"
     );
     expect(primary).toContain("if (welcomeResumeTarget)");
     expect(primary).toContain("return welcomeStarterConversation");
-    expect(primary).toContain('kind: "continue" as const');
+    expect(primary).toContain('kind: "continue"');
   });
 
   it("expands first-use starting points without an onboarding modal", () => {
-    expect(appSource).toContain("setWelcomeStartingPointsOpen(historyItems.length === 0)");
-    expect(appSource).toContain("open={welcomeStartingPointsOpen}");
+    expect(starters()).toContain(
+      "firstUse={conversationsHydrated && historyItems.length === 0}"
+    );
     expect(appSource).not.toContain("WelcomeOnboardingDialog");
   });
 
@@ -160,14 +161,9 @@ describe("starter chips", () => {
 
 describe("the task-first welcome contract", () => {
   it("keeps account analytics out of the New Chat canvas", () => {
-    const welcome = blockFrom('<div className="blank-chat-welcome">', "\n          </div>");
-    const starters = blockFrom(
-      "{welcomeStageActive ? (\n            <div className=\"welcome-starters\">",
-      "\n          ) : null}"
-    );
-    expect(welcome).not.toContain("UserTokenUsagePanel");
-    expect(starters).not.toContain("welcome-usage");
-    expect(starters).not.toContain("<UserTokenUsagePanel");
+    expect(blockFrom("<WelcomeGreeting\n", "\n          />")).not.toMatch(/usage/i);
+    expect(blockFrom("<WelcomeStarters\n", "/>")).not.toMatch(/usage/i);
+    expect(welcomeSource).not.toMatch(/usage/i);
     expect(appSource).not.toContain("useBlankChatTokenUsage");
   });
 

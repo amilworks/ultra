@@ -220,7 +220,7 @@ async function captureTypographyMetrics(page, testCase) {
         body: readStyle(document.body),
         composer: readStyle(document.querySelector(".composer-editor")),
         invitation: readStyle(
-          document.querySelector(".blank-chat-welcome-hero, .mobile-chat-hero-title")
+          document.querySelector(".welcome-question")
         ),
         action: readStyle(
           document.querySelector(".app-new-chat-button, .composer-send")
@@ -376,12 +376,12 @@ function assertTypographyMetrics(typography, testCase) {
     // Compact UI stays at Ultra Sans 430. The 16px long-form reading register
     // uses Regular 400 for a lighter sustained-reading texture, and the Soft
     // well composer writes in that same register (the "Writing" row of
-    // src/components/composer/README.md). The welcome invitation is 300 at
-    // desktop scale and 350 on the smaller phone title. Keep these assertions
-    // aligned with the source typography contract.
+    // src/components/composer/README.md). Home asks one question at 300 on a
+    // desktop and a phone. Keep these assertions aligned with the source
+    // typography contract.
     body: "430",
     composer: "400",
-    invitation: testCase.mobile ? "350" : "300",
+    invitation: "300",
     action: "500",
     reading: "400",
     readingItalic: "400",
@@ -571,7 +571,7 @@ async function runCase(browser, testCase) {
       await openMobileDrawer(page);
       const newChatButton = drawer.getByRole("button", { name: /^new chat$/i });
       await newChatButton.click();
-      await page.locator(".mobile-chat-hero-title, .blank-chat-welcome-hero").first().waitFor({
+      await page.locator(".welcome-question").waitFor({
         state: "visible",
         timeout: 10000,
       });

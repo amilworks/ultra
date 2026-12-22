@@ -9,6 +9,7 @@ import {
   toComposerWorkflowPresetState,
   type ComposerWorkflowDefinition,
 } from "./composer-workflows";
+import type { ResourceRecord } from "@/types";
 
 HTMLElement.prototype.scrollIntoView ??= vi.fn();
 
@@ -170,9 +171,9 @@ describe("ComposerSlashMenu", () => {
     rerender(menu(analysis.id));
     expect(scrollTop).toBe(0);
 
-    // An arrow key arms the next row, which scrolls into view.
+    // An arrow key arms the next row, which scrolls clear of the fade at the end of the list.
     rerender(menu(image.id));
-    expect(scrollTop).toBe(32);
+    expect(scrollTop).toBe(60);
   });
 
   it("names no default in the footer until a row is armed", () => {
@@ -230,6 +231,82 @@ describe("ComposerSlashMenu", () => {
     expect(asides).toContain("/image");
     const slugs = workflowSlugs(filterComposerWorkflows(""));
     expect(slugs.get("bisque_download_resource")).not.toBe(slugs.get("find_bisque_assets"));
+  });
+
+  it("fades the end of the list only while there is more below it", () => {
+    render(
+      <ComposerSlashMenu
+        mode="workflow"
+        workflowGroups={workflowGroupsForQuery("")}
+        activeWorkflowId={null}
+      />
+    );
+    const list = screen.getByRole("listbox", { name: "Workflows" });
+    expect(list).not.toHaveAttribute("data-more-below");
+    Object.defineProperty(list, "clientHeight", { configurable: true, value: 100 });
+    Object.defineProperty(list, "scrollHeight", { configurable: true, value: 300 });
+    fireEvent.scroll(list);
+    expect(list).toHaveAttribute("data-more-below");
+    list.scrollTop = 200;
+    fireEvent.scroll(list);
+    expect(list).not.toHaveAttribute("data-more-below");
+  });
+
+  describe("the resource list", () => {
+    const resource = (file_id: string, original_name: string) =>
+      ({
+        file_id,
+        original_name,
+        content_type: "application/octet-stream",
+        size_bytes: 1_000,
+        created_at: "2026-08-20T12:00:00Z",
+        resource_kind: "file",
+        source_type: "upload",
+      }) as ResourceRecord;
+    const resources = [resource("f1", "plate.csv"), resource("f2", "cells.tif")];
+
+    it("keeps one row lit for the pointer and the keys, and checks what is chosen", () => {
+      const onHighlightResource = vi.fn();
+      const onToggleResource = vi.fn();
+      render(
+        <ComposerSlashMenu
+          mode="resource_picker"
+          resources={resources}
+          activeResourceId="f1"
+          selectedResourceIds={new Set(["f1"])}
+          onHighlightResource={onHighlightResource}
+          onToggleResource={onToggleResource}
+        />
+      );
+      const [first, second] = screen.getAllByRole("option");
+      expect(first).toHaveAttribute("aria-selected", "true");
+      expect(second).toHaveAttribute("aria-selected", "false");
+      expect(screen.getByText("1 selected")).toBeInTheDocument();
+
+      fireEvent.mouseEnter(second);
+      fireEvent.mouseMove(first);
+      expect(onHighlightResource).not.toHaveBeenCalled();
+      fireEvent.mouseMove(second);
+      expect(onHighlightResource).toHaveBeenCalledTimes(1);
+      expect(onHighlightResource).toHaveBeenCalledWith("f2");
+      fireEvent.click(second);
+      expect(onToggleResource).toHaveBeenCalledWith(resources[1]);
+    });
+
+    it("keeps the last results while the next ones load, and folds away what the server said", () => {
+      const { rerender } = render(
+        <ComposerSlashMenu mode="resource_picker" resources={resources} resourcesLoading />
+      );
+      expect(screen.getAllByRole("option")).toHaveLength(2);
+      expect(screen.getByRole("listbox", { name: "Resources" })).toHaveAttribute("aria-busy", "true");
+
+      rerender(<ComposerSlashMenu mode="resource_picker" resources={[]} resourcesError="HTTP 500" />);
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent("Your library could not be searched.");
+      expect(alert).not.toHaveTextContent("HTTP 500");
+      fireEvent.click(screen.getByRole("button", { name: "Details" }));
+      expect(alert).toHaveTextContent("HTTP 500");
+    });
   });
 
   it("labels the confirm without a count until something is chosen", () => {

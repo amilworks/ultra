@@ -3,7 +3,7 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { nightOverrides, tokenValue } from "@/test/cssTokens";
+import { tokenValue } from "@/test/cssTokens";
 
 const readSource = (relativePath: string): string =>
   readFileSync(path.join(process.cwd(), relativePath), "utf8");
@@ -81,15 +81,12 @@ const typographyDarkTokens = new Map([
 ]);
 
 describe("Ultra monochrome identity contract", () => {
-  it("defines exact monochrome identity tokens and scopes launch blue to release notices", () => {
+  it("defines exact monochrome identity tokens, with no colour kept for announcements", () => {
     // Meridian Drift. Identity is still monochrome — the heatmap is now the
     // magnitude ladder run in reverse (m4 -> m1, quiet to loud), so density
     // reads as brightness on the same scale the rest of the hierarchy uses,
     // rather than as a second set of greys.
     const light = {
-      "--ultra-launch-signal": "#1994ff",
-      "--ultra-launch-surface": "#006fd6",
-      "--ultra-launch-foreground": "#ffffff",
       "--account-avatar-fill": "#171b1d",
       "--account-avatar-foreground": "#ffffff",
       "--activity-heatmap-1": "#c8c9ca",
@@ -110,15 +107,9 @@ describe("Ultra monochrome identity contract", () => {
       "--status-success": "#7db78f",
     };
     expect(resolved("dark", Object.keys(night))).toEqual(night);
-    expect([...nightOverrides.keys()].filter((name) => name.startsWith("--ultra-launch"))).toEqual([]);
-    expect(stylesSource).toMatch(
-      /\/\*\s*Launch-only signal\.[\s\S]*?Product chrome stays monochrome\.\s*\*\/\s*--ultra-launch-signal:\s*#1994ff;\s*--ultra-launch-surface:\s*#006fd6;\s*--ultra-launch-foreground:\s*#ffffff;/
-    );
-    expect(stylesSource.match(/--ultra-launch-signal/g)).toHaveLength(1);
-    expect(stylesSource).not.toContain("var(--ultra-launch-signal)");
-    expect(stylesSource.match(/var\(--ultra-launch-surface\)/g)).toHaveLength(3);
-    expect(stylesSource.match(/var\(--ultra-launch-foreground\)/g)).toHaveLength(4);
-    expect(contrastRatio("#ffffff", "#006fd6")).toBeGreaterThanOrEqual(4.5);
+    // The launch blue left with the panel it was made for. Announcements are a
+    // Notice, in ink, and nothing may bring a second product colour back.
+    expect(stylesSource).not.toMatch(/--ultra-launch|#1994ff|#006fd6/i);
     expect(stylesSource).not.toMatch(/--ultra-accent-/);
   });
 

@@ -184,6 +184,8 @@ type ResourceBrowserProps = {
   error: string | null;
   /** The list itself did not load, as opposed to something done to a file in it. */
   loadFailed?: boolean;
+  /** The next part of the list did not load. Nothing asks for it again until the person does. */
+  loadMoreFailed?: boolean;
   onDismissError?: () => void;
   query: string;
   kindFilter: ResourceKindFilter;
@@ -228,7 +230,8 @@ type ResourceBrowserProps = {
     collection: ResourceCollectionRecord,
     request: ResourceShareGrantRequest
   ) => Promise<ResourceShareGrantRecord[]> | ResourceShareGrantRecord[];
-  onDeleteSelectedResources?: (resources: ResourceRecord[]) => Promise<void> | void;
+  /** Asks first. Resolves to whether they were moved, so what was picked stays picked when they were not. */
+  onDeleteSelectedResources?: (resources: ResourceRecord[]) => Promise<boolean>;
   onRestoreSelectedResources?: (resources: ResourceRecord[]) => Promise<void> | void;
   onRevokeResourceShareGrant?: (
     resource: ResourceRecord,
@@ -728,6 +731,7 @@ export function ResourceBrowser({
   hasMore,
   error,
   loadFailed = false,
+  loadMoreFailed = false,
   onDismissError,
   query,
   kindFilter,
@@ -931,7 +935,6 @@ export function ResourceBrowser({
     {}
   );
   const [deletingCollectionIds, setDeletingCollectionIds] = useState<Record<string, true>>({});
-  const [deletingSelection, setDeletingSelection] = useState(false);
   const [restoringSelection, setRestoringSelection] = useState(false);
   const [draggedResourceId, setDraggedResourceId] = useState("");
   const [fileDropTargetId, setFileDropTargetId] = useState("");
@@ -1141,6 +1144,7 @@ export function ResourceBrowser({
           onCreateResourceShareGrant
   );
   const selectedResourceCount = selectedResourceIdsInOrder.length;
+  const deletingSelection = selectedResourceIdsInOrder.some((fileId) => deletingFileIds[fileId]);
   const trimmedNewFolderName = newFolderName.trim();
   const canGrantShare =
     Boolean(onCreateResourceShareGrant) &&
@@ -1289,7 +1293,7 @@ export function ResourceBrowser({
   }, [resourceViewMode]);
 
   useEffect(() => {
-    if (!hasMore || loading || loadingMore) {
+    if (!hasMore || loading || loadingMore || loadMoreFailed) {
       return;
     }
     const node = loadMoreRef.current;
@@ -1307,7 +1311,7 @@ export function ResourceBrowser({
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [hasMore, loading, loadingMore, onLoadMore]);
+  }, [hasMore, loading, loadingMore, loadMoreFailed, onLoadMore]);
 
   const measureTableWindow = useCallback((): void => {
     const screenNode = screenRef.current;
@@ -1540,16 +1544,11 @@ export function ResourceBrowser({
   };
 
   const deleteSelectedResources = async (): Promise<void> => {
-    if (!onDeleteSelectedResources || selectedResourcesInOrder.length === 0 || deletingSelection) {
+    if (!onDeleteSelectedResources || !canDeleteSelectedResources) {
       return;
     }
-    const resourcesToDelete = selectedResourcesInOrder;
-    setDeletingSelection(true);
-    try {
-      await onDeleteSelectedResources(resourcesToDelete);
+    if (await onDeleteSelectedResources(selectedResourcesInOrder)) {
       clearSelection();
-    } finally {
-      setDeletingSelection(false);
     }
   };
 
@@ -1713,7 +1712,7 @@ export function ResourceBrowser({
       });
       clearSelection();
     } catch {
-      // Parent surfaces the API error in the Resources error region.
+      // The app says so. What was picked stays picked.
     } finally {
       setOrganizingSelection(false);
     }
@@ -1796,7 +1795,7 @@ export function ResourceBrowser({
       });
       clearSelection();
     } catch {
-      // Parent surfaces the API error in the Resources error region.
+      // The app says so. What was picked stays picked.
     } finally {
       setDraggedResourceId("");
       setOrganizingSelection(false);
@@ -1867,7 +1866,7 @@ export function ResourceBrowser({
       await onRemoveResourceFromCollection(resource);
       toggleResourceSelection(fileId, false);
     } catch {
-      // Parent owns the Resources error region.
+      // The app says so.
     } finally {
       setRemovingFromCollectionIds((current) => {
         const next = { ...current };
@@ -2042,7 +2041,7 @@ export function ResourceBrowser({
       await onDeleteCollection(collection);
       clearSelection();
     } catch {
-      // Parent owns the Resources error region.
+      // The app says so.
     } finally {
       setDeletingCollectionIds((current) => {
         const next = { ...current };
@@ -3395,14 +3394,29 @@ export function ResourceBrowser({
               </div>
             )}
             {hasMore ? (
-              <div ref={loadMoreRef} className="flex justify-center">
+              <div
+                ref={loadMoreRef}
+                // The button goes with the last of the list, and the keyboard then goes to the file above it.
+                data-file-id={cardResources[cardResources.length - 1]?.file_id}
+                className="flex flex-wrap items-center justify-center gap-x-3 gap-y-2"
+              >
+                {loadMoreFailed ? (
+                  <p role="alert" className="text-body text-ink-secondary">
+                    The rest of the list didn’t load.
+                  </p>
+                ) : null}
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={onLoadMore}
-                  disabled={loadingMore}
+                  onClick={() => {
+                    if (!loadingMore) {
+                      onLoadMore();
+                    }
+                  }}
+                  // Not `disabled`, which would drop the keyboard while the files come in.
+                  aria-disabled={loadingMore}
                 >
-                  {loadingMore ? "Loading…" : "Load more"}
+                  {loadingMore ? "Loading…" : loadMoreFailed ? "Try again" : "Load more"}
                 </Button>
               </div>
             ) : null}

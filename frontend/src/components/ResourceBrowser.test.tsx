@@ -973,7 +973,7 @@ describe("ResourceBrowser", () => {
   });
 
   it("supports select-all, clear, and move-to-trash keyboard shortcuts from the grid", async () => {
-    const onDeleteSelectedResources = vi.fn().mockResolvedValue(undefined);
+    const onDeleteSelectedResources = vi.fn().mockResolvedValue(true);
     render(
       <ResourceBrowser
         {...baseProps}
@@ -2624,7 +2624,7 @@ describe("ResourceBrowser", () => {
   });
 
   it("requests deletion for selected resources from the bulk toolbar", async () => {
-    const onDeleteSelectedResources = vi.fn().mockResolvedValue(undefined);
+    const onDeleteSelectedResources = vi.fn().mockResolvedValue(true);
     render(
       <ResourceBrowser
         {...baseProps}
@@ -4058,6 +4058,64 @@ describe("the Resources screen", () => {
     expect(screen.getByText("2 selected")).toBeInTheDocument();
   });
 
+  it("keeps what was picked when moving it to trash is called off", async () => {
+    let answer: (moved: boolean) => void = () => {};
+    const onDeleteSelectedResources = vi.fn(
+      () => new Promise<boolean>((resolve) => (answer = resolve))
+    );
+    render(
+      <ResourceBrowser {...baseProps} onDeleteSelectedResources={onDeleteSelectedResources} />
+    );
+    select("prairie-cell-image.png");
+    const trash = screen.getByRole("button", { name: "Move to trash" });
+    fireEvent.click(trash);
+    // While it is asked the button is still there to come back to.
+    expect(trash).toBeEnabled();
+    await act(async () => answer(false));
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
+
+    fireEvent.click(trash);
+    await act(async () => answer(true));
+    expect(screen.queryByText("1 selected")).toBeNull();
+    expect(onDeleteSelectedResources).toHaveBeenCalledTimes(2);
+  });
+
+  it("says once that the rest of the list did not load, and waits to be asked", () => {
+    const observed: Array<(entries: Array<{ isIntersecting: boolean }>) => void> = [];
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(seen: (typeof observed)[number]) {
+          observed.push(seen);
+        }
+        observe = vi.fn();
+        disconnect = vi.fn();
+      }
+    );
+    const props = { ...baseProps, totalCount: 10, hasMore: true, onLoadMore: vi.fn() };
+    const { rerender } = render(<ResourceBrowser {...props} />);
+    observed[observed.length - 1]([{ isIntersecting: true }]);
+    expect(props.onLoadMore).toHaveBeenCalledTimes(1);
+    const watchers = observed.length;
+
+    rerender(<ResourceBrowser {...props} loadMoreFailed />);
+    expect(observed).toHaveLength(watchers);
+    expect(screen.getByRole("alert")).toHaveTextContent(/^The rest of the list didn’t load\.$/);
+    expect(tiles()).toHaveLength(2);
+    const again = screen.getByRole("button", { name: "Try again" });
+    again.focus();
+    fireEvent.click(again);
+    expect(props.onLoadMore).toHaveBeenCalledTimes(2);
+
+    // The keyboard stays on the button while the files come in, and goes to the last file with the last of them.
+    rerender(<ResourceBrowser {...props} loadingMore />);
+    expect(screen.getByRole("button", { name: "Loading…" })).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "Loading…" }));
+    expect(props.onLoadMore).toHaveBeenCalledTimes(2);
+    rerender(<ResourceBrowser {...baseProps} />);
+    expect(screen.getByLabelText("Resource NPH_shunt_002_70yo.nii.gz")).toHaveFocus();
+  });
+
   it("lets go of the drop highlight when files are dragged out, and only then", () => {
     render(
       <ResourceBrowser {...baseProps} resourceCollections={[nphFolder]} onOpenCollection={vi.fn()} />
@@ -4405,7 +4463,7 @@ describe("the Resources screen", () => {
     const { rerender } = render(<ResourceBrowser {...baseProps} totalCount={10} hasMore />);
     expect(screen.getByRole("button", { name: "Load more" })).toBeEnabled();
     rerender(<ResourceBrowser {...baseProps} totalCount={10} hasMore loadingMore />);
-    expect(screen.getByRole("button", { name: "Loading…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Loading…" })).toHaveAttribute("aria-disabled", "true");
     rerender(<ResourceBrowser {...baseProps} />);
     expect(screen.queryByRole("button", { name: /load/i })).toBeNull();
   });

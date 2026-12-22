@@ -27,7 +27,7 @@ import {
 import { composeViewBlob, type ViewerCanvasHandle } from "./captureView";
 import { ViewerZoomToolbar } from "./ViewerZoomToolbar";
 import { ZOOM_STEP, formatZoomReadout, isAtFitScale, nativeZoomLevel } from "./viewerZoom";
-import { classifyWheelGesture } from "./wheelGesture";
+import { classifyWheelGesture, wheelDeltaToZoomFactor } from "./wheelGesture";
 import { observeViewerTheme, resolveViewerSurround, viewerSurroundCss } from "./viewerSurround";
 
 type DirectPlaneImageProps = {
@@ -76,10 +76,6 @@ type DragState = {
 const DEFAULT_VIEWPORT: ImageViewport = { centerX: 0, centerY: 0, scale: 1 };
 const DEVICE_PIXEL_RATIO_LIMIT = 2;
 const VIEW_EPSILON = 1e-6;
-const WHEEL_LINE_HEIGHT_PX = 16;
-const WHEEL_ZOOM_DELTA_LIMIT = 240;
-const WHEEL_ZOOM_SENSITIVITY = 0.00115;
-const PINCH_ZOOM_SENSITIVITY = 0.0027;
 
 const isUsableSize = (size: ImageViewportSize | null | undefined) =>
   Boolean(size && Number.isFinite(size.width) && Number.isFinite(size.height) && size.width > 0 && size.height > 0);
@@ -187,21 +183,6 @@ export function panImageViewport(
     minScale,
     maxScale
   );
-}
-
-export function wheelDeltaToZoomFactor(deltaY: number, deltaMode: number, ctrlKey: boolean, viewportHeight: number) {
-  if (!Number.isFinite(deltaY) || deltaY === 0) {
-    return 1;
-  }
-  const normalizedDelta =
-    deltaMode === 1
-      ? deltaY * WHEEL_LINE_HEIGHT_PX
-      : deltaMode === 2
-        ? deltaY * Math.max(1, viewportHeight)
-        : deltaY;
-  const boundedDelta = clamp(normalizedDelta, -WHEEL_ZOOM_DELTA_LIMIT, WHEEL_ZOOM_DELTA_LIMIT);
-  const sensitivity = ctrlKey ? PINCH_ZOOM_SENSITIVITY : WHEEL_ZOOM_SENSITIVITY;
-  return Math.exp(-boundedDelta * sensitivity);
 }
 
 function getLoadedImageSize(texture: THREE.Texture, descriptor: UploadViewerInfo["viewer"]["default_plane"]) {

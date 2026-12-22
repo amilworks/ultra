@@ -1290,6 +1290,8 @@ textarea.composer-editor::placeholder {
   gap: var(--space-8);
   padding: var(--space-12) var(--space-16);
   overflow-x: auto;
+  /* Part of the next figure stays in sight beside the one in view. */
+  scroll-padding-inline: var(--space-48);
 }
 
 /* The figure in view has the edge in ink; the one beside it has a quiet one. */

@@ -18,7 +18,6 @@ import {
   clampImageViewport,
   computeImageScaleLimits,
   panImageViewport,
-  wheelDeltaToZoomFactor,
   zoomImageViewportAtPoint,
   type ImageViewport,
   type ImageViewportSize,
@@ -27,7 +26,7 @@ import { composeViewBlob, type ViewerCanvasHandle } from "./captureView";
 import { ViewerZoomToolbar } from "./ViewerZoomToolbar";
 import { ZOOM_STEP, formatZoomReadout, nativeZoomLevel } from "./viewerZoom";
 import { createChromeFadeController, prefersReducedMotionSafe } from "./chromeVisibility";
-import { classifyWheelGesture } from "./wheelGesture";
+import { classifyWheelGesture, wheelDeltaToZoomFactor } from "./wheelGesture";
 import { observeViewerTheme, resolveViewerSurround, viewerSurroundCss } from "./viewerSurround";
 
 type DeepZoomCanvasProps = {

@@ -68,12 +68,12 @@ function OverviewFacts({ summary }: { summary: Hdf5DatasetSummary }) {
         <ViewerMetadataFacts
           rows={[
             { label: "Dataset path", value: summary.dataset_path },
-            { label: "Shape", value: summary.shape.length > 0 ? summary.shape.join(" x ") : "Scalar" },
+            { label: "Shape", value: summary.shape.length > 0 ? summary.shape.join(" × ") : "Scalar" },
             { label: "Total values", value: formatCount(summary.element_count) },
             { label: "Estimated size", value: formatByteEstimate(summary.estimated_bytes) },
             summary.capabilities.length > 0 && {
               label: "Preview capabilities",
-              value: summary.capabilities.map((capability) => formatSummaryToken(capability)).join(" • "),
+              value: summary.capabilities.map((capability) => formatSummaryToken(capability)).join(" · "),
             },
             {
               label: "Native 3D",
@@ -83,7 +83,7 @@ function OverviewFacts({ summary }: { summary: Hdf5DatasetSummary }) {
               label: "Dimension summary",
               value: Object.entries(summary.dimension_summary ?? {})
                 .map(([key, value]) => `${key}=${formatCount(value)}`)
-                .join(" • "),
+                .join(" · "),
             },
           ]}
         />
@@ -133,7 +133,7 @@ function SamplingFacts({ summary }: { summary: Hdf5DatasetSummary }) {
       </ViewerMetadataGroup>
       <ViewerMetadataGroup headingLevel="h4" title="Sample values" data-hdf5-detail-section="sample-values">
         <p className="viewer-hdf-caption">
-          {summary.sample_shape.length > 0 ? `sample shape ${summary.sample_shape.join(" x ")}` : "scalar sample"}
+          {summary.sample_shape.length > 0 ? `sample shape ${summary.sample_shape.join(" × ")}` : "scalar sample"}
         </p>
         <pre className="viewer-hdf-sample">{formatSampleValue(summary.sample_values)}</pre>
       </ViewerMetadataGroup>
@@ -158,15 +158,15 @@ function DatasetMetadata({ summary }: { summary: Hdf5DatasetSummary }) {
               Boolean(summary.geometry.path) && { label: "Geometry path", value: summary.geometry.path },
               Boolean(summary.geometry.dimensions?.length) && {
                 label: "Dimensions",
-                value: summary.geometry.dimensions?.join(" x "),
+                value: summary.geometry.dimensions?.join(" × "),
               },
               Boolean(summary.geometry.spacing?.length) && {
                 label: "Spacing",
-                value: summary.geometry.spacing?.join(" x "),
+                value: summary.geometry.spacing?.join(" × "),
               },
               Boolean(summary.geometry.origin?.length) && {
                 label: "Origin",
-                value: summary.geometry.origin?.join(" x "),
+                value: summary.geometry.origin?.join(", "),
               },
             ]}
           />
@@ -201,14 +201,14 @@ function FileFacts({ hdf5 }: { hdf5: NonNullable<UploadViewerInfo["hdf5"]> }) {
             { label: "Datasets", value: formatCount(hdf5.summary.dataset_count) },
             kinds.length > 0 && {
               label: "Detected dataset kinds",
-              value: kinds.map(([label, count]) => `${label} (${count})`).join(" • "),
+              value: kinds.map(([label, count]) => `${label} (${count})`).join(" · "),
             },
             rootAttributes.length > 0 && {
               label: "Root attributes",
               value: rootAttributes
                 .slice(0, 8)
                 .map(([key, value]) => `${key}=${formatPathValue(value)}`)
-                .join(" • "),
+                .join(" · "),
             },
             hdf5.limitations.length > 0 && {
               label: "Current limitations",
@@ -274,7 +274,9 @@ export function Hdf5Inspector({
             <TabsTrigger value="overview">Overview</TabsTrigger>
             <TabsTrigger value="sampling">Sampling</TabsTrigger>
             <TabsTrigger value="metadata">Metadata</TabsTrigger>
-            <TabsTrigger value="file">File</TabsTrigger>
+            <TabsTrigger value="file" className="min-w-(--control)">
+              File
+            </TabsTrigger>
           </TabsList>
         </div>
         <TabsContent

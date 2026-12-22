@@ -18,7 +18,7 @@ export function PhaseMetadataSummary({
   return (
     <div className="grid gap-1" data-hdf5-material-phases="true">
       <p className="text-muted-foreground">{description.label}</p>
-      <p>{phaseNames.join(" • ")}</p>
+      <p>{phaseNames.join(" · ")}</p>
       {description.detail ? <p className="text-caption text-muted-foreground">{description.detail}</p> : null}
     </div>
   );

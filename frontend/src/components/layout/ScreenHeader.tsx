@@ -57,9 +57,14 @@ export function ScreenHeader({
         {title}
       </Heading>
       {context ? (
-        // Four down, so 14 on 20 stands on the same line as 20 on 28.
-        <p data-slot="screen-context" className="mt-1 min-w-0 truncate text-body text-muted-foreground">
-          {context}
+        // Four down, so 14 on 20 stands on the same line as 20 on 28. The name is the last thing to give way:
+        // where they do not both fit, the context is left out whole (it drops to a second line, which is cut)
+        // rather than ending in half a number.
+        <p
+          data-slot="screen-context"
+          className="mt-1 flex h-5 min-w-0 shrink-1000 flex-wrap overflow-hidden text-body text-muted-foreground before:h-5 before:content-['']"
+        >
+          <span className="shrink-0 whitespace-nowrap">{context}</span>
         </p>
       ) : null}
       {actions ? (

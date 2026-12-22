@@ -151,7 +151,7 @@ describe("MaterialsHdf5Dashboard map workspace", () => {
     );
     expect(screen.queryByText("Canonical spatial datasets")).not.toBeInTheDocument();
     expect(within(selectedMap).queryByText(/^Feature IDs$/i)).not.toBeInTheDocument();
-    expect(within(selectedMap).getByText("Label Volume • label")).toBeInTheDocument();
+    expect(within(selectedMap).getByText("Label Volume · label")).toBeInTheDocument();
 
     expect(within(mapRail).getByRole("button", { name: /Feature IDs/ })).toHaveAttribute(
       "aria-current",

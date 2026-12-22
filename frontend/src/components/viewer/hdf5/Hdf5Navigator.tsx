@@ -41,7 +41,7 @@ const countDatasets = (nodes: Hdf5ViewerTreeNode[]): number =>
 
 const buildNodeSubtitleParts = (node: Hdf5ViewerTreeNode): string[] =>
   [
-    node.node_type === "dataset" && node.shape?.length ? node.shape.join(" x ") : null,
+    node.node_type === "dataset" && node.shape?.length ? node.shape.join(" × ") : null,
     node.dtype ?? null,
     node.preview_kind ? formatSummaryToken(node.preview_kind) : null,
   ].filter(Boolean) as string[];
@@ -126,7 +126,7 @@ const flattenDatasets = (
   nodes.flatMap((node) => {
     if (node.node_type === "dataset") {
       const contextPath = ancestors.join(" / ");
-      const summaryText = buildNodeSubtitleParts(node).join(" • ");
+      const summaryText = buildNodeSubtitleParts(node).join(" · ");
       return [
         {
           contextPath: contextPath || "Root",

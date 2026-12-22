@@ -471,7 +471,7 @@ const formatPixelType = (dtype: string, bitDepth?: number | null): string => {
     bitDepth > 0 &&
     (parsedSourceBits == null || parsedSourceBits === bitDepth)
   ) {
-    return `${normalized} • ${bitDepth}-bit`;
+    return `${normalized} · ${bitDepth}-bit`;
   }
   return normalized || "unknown";
 };
@@ -577,7 +577,7 @@ const histogramSampleLabel = (histogram: UploadViewerHistogramResponse | null): 
   if (!histogram) {
     return "";
   }
-  const dtype = histogram.dtype ? `${histogram.dtype} • ` : "";
+  const dtype = histogram.dtype ? `${histogram.dtype} · ` : "";
   const samples =
     typeof histogram.sample_count === "number" && Number.isFinite(histogram.sample_count)
       ? `${formatNumber(histogram.sample_count)} samples`
@@ -775,7 +775,7 @@ const computeCursorWorldPosition = (
     label: "Position",
     value: world
       .map((value, index) => `${axisCodes[index] ?? ["X", "Y", "Z"][index]}=${value.toFixed(2)} ${unit}`)
-      .join(" • "),
+      .join(" · "),
   });
   return output;
 };
@@ -1936,7 +1936,7 @@ export function ImageViewerShell({
         },
         {
           label: "Stack",
-          value: `${viewerInfo.axis_sizes.X} x ${viewerInfo.axis_sizes.Y} x ${viewerInfo.axis_sizes.Z}`,
+          value: `${viewerInfo.axis_sizes.X} × ${viewerInfo.axis_sizes.Y} × ${viewerInfo.axis_sizes.Z}`,
         },
       ];
       if (canShowVolumeGeometry && physicalVolumeGeometry) {
@@ -3551,7 +3551,7 @@ export function ImageViewerShell({
           ) : null}
           <TabsList variant="segment" className="viewer-surface-list">
             {viewerInfo.viewer.available_surfaces.map((surface) => (
-              <TabsTrigger key={surface} value={surface}>
+              <TabsTrigger key={surface} value={surface} className="min-w-(--control)">
                 {formatViewerSurfaceLabel(surface)}
               </TabsTrigger>
             ))}

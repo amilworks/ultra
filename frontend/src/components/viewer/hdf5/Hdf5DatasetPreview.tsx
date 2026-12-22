@@ -468,7 +468,7 @@ function Hdf5VolumePreview({
       }}
     >
       {availableAxes.map((axis) => (
-        <ToggleGroupItem key={axis} value={axis}>
+        <ToggleGroupItem key={axis} value={axis} className="min-w-(--control)">
           {axisLabel(axis)}
         </ToggleGroupItem>
       ))}
@@ -621,7 +621,7 @@ function Hdf5VolumePreview({
         <TabsContent value="distribution" className="viewer-hdf-scroll">
           <section className="grid content-start gap-4" data-hdf5-histogram="true">
             <ChartHeading title="Sampled distribution">
-              {`${histogram?.component_label ? `${histogram.component_label} • ` : ""}${buildSampleSummary(
+              {`${histogram?.component_label ? `${histogram.component_label} · ` : ""}${buildSampleSummary(
                 histogram?.sample_count,
                 summary.element_count
               )}`}

@@ -10185,6 +10185,13 @@ details {
   grid-template-columns: minmax(0, 1fr);
 }
 
+/* In the sheet the content stands under the sheet's own title. */
+@media (min-width: 720px) {
+  .viewer-workspace-headless {
+    --gutter: var(--space-20);
+  }
+}
+
 .viewer-shell,
 .viewer-surface-tabs,
 .viewer-files,
@@ -10309,6 +10316,7 @@ details {
   grid-template-rows: auto minmax(0, 1fr);
   grid-template-columns: minmax(0, 1fr);
   background: var(--bg-main);
+  --slider-ground: var(--bg-main);
 }
 
 /* Where the browser has no full screen of its own, the viewer covers the app. */
@@ -10390,8 +10398,9 @@ details {
   }
 }
 
-/* The three planes of a volume, side by side where there is room. */
+/* The three planes of a volume: one under the other, then the first with the others beside it, then a row. */
 .viewer-mpr {
+  container-type: inline-size;
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
@@ -10400,11 +10409,30 @@ details {
 .viewer-mpr-grid {
   display: grid;
   gap: var(--space-12);
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
 }
 
 .viewer-mpr-plane {
   align-self: start;
+}
+
+@container (min-width: 30rem) {
+  .viewer-mpr-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .viewer-mpr-plane:first-child {
+    grid-row: span 2;
+  }
+}
+
+@container (min-width: 72rem) {
+  .viewer-mpr-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .viewer-mpr-plane:first-child {
+    grid-row: auto;
+  }
 }
 
 .viewer-canvas-root.viewer-mpr-canvas {
@@ -10647,7 +10675,7 @@ details {
   top: 0;
   z-index: 1;
   height: var(--control);
-  background: var(--bg-main);
+  background: var(--slider-ground, var(--bg-main));
   color: var(--text-muted);
   font: var(--type-caption);
 }
@@ -10675,7 +10703,7 @@ details {
   position: sticky;
   left: 0;
   padding-left: 0;
-  background: var(--bg-main);
+  background: var(--slider-ground, var(--bg-main));
   color: var(--text-muted);
   text-align: right;
 }
@@ -10858,6 +10886,17 @@ details {
      plane. Without this the browser claims touch-drags as page scroll and pinches
      as native zoom, so the second pointer never reaches our pinch handler. */
   touch-action: none;
+}
+
+/* The picture would cover the ring of the element it lies in, so the ring is drawn over the picture. */
+.viewer-canvas-root:focus-visible::after {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+  pointer-events: none;
+  content: "";
 }
 
 .viewer-webgl-canvas-host {
@@ -11050,10 +11089,11 @@ details {
   transition: width var(--motion-color) var(--motion-ease);
 }
 
-/* The still picture that stands in when the canvas cannot draw. Its words and its button sit at the foot. */
+/* The still picture that stands in when the canvas cannot draw. Its words and its button are in the middle,
+   clear of the readings around the edge. */
 .viewer-canvas-root[data-viewer-renderer^="fallback"] {
   display: grid;
-  grid-template-rows: minmax(0, 1fr);
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   justify-items: center;
 }
 
@@ -11077,21 +11117,20 @@ details {
 }
 
 .viewer-fallback-note {
-  align-self: end;
+  align-self: center;
   max-width: min(30rem, calc(100% - var(--space-24)));
-  margin: 0 0 var(--space-48);
   padding: var(--space-8) var(--space-12);
   text-align: center;
 }
 
 .viewer-fallback-note:has(+ .viewer-fallback-retry) {
-  margin-bottom: 6.5rem;
+  margin-bottom: 5rem;
 }
 
 .viewer-fallback-retry {
-  align-self: end;
+  align-self: center;
   height: var(--control);
-  margin-bottom: var(--space-48);
+  margin-top: 3.5rem;
   padding: 0 var(--space-12);
 }
 
@@ -11103,6 +11142,7 @@ details {
 /* What a volume says about itself: which way it lies, how large it is, where the slices and the cut are.
    The three axes keep one colour each, here and on the planes drawn in the volume. */
 .viewer-stage-volume {
+  container: viewer-volume / inline-size;
   --viewer-axis-x: #f47f72;
   --viewer-axis-y: #66c78d;
   --viewer-axis-z: #74a7ff;
@@ -11124,15 +11164,11 @@ details {
   left: var(--space-12);
 }
 
+/* Under the line with the size: 12, a line of 32, 8. */
 .viewer-volume-orientation-triad {
-  bottom: var(--space-12);
+  top: 3.25rem;
   left: var(--space-12);
   flex-direction: column;
-}
-
-.viewer-volume-orientation-triad-fallback {
-  top: var(--space-48);
-  bottom: auto;
 }
 
 .viewer-volume-clip-cue {
@@ -11142,7 +11178,7 @@ details {
 
 .viewer-volume-slice-cue {
   right: var(--space-12);
-  bottom: 4.5rem;
+  bottom: var(--space-12);
   max-width: min(34rem, calc(100% - var(--space-24)));
 }
 
@@ -11182,13 +11218,13 @@ details {
   font-style: normal;
 }
 
+/* The line is the width of the volume, and the bracket is the part of it that the label measures. */
 .viewer-volume-scale-bar {
-  right: var(--space-12);
   bottom: var(--space-12);
+  left: var(--space-12);
   display: grid;
   gap: var(--space-4);
-  width: min(12rem, 34%);
-  min-width: 7.5rem;
+  width: 9rem;
   padding: var(--space-8) var(--space-12);
   pointer-events: none;
 }
@@ -11197,6 +11233,10 @@ details {
 .viewer-volume-scale-measure {
   display: block;
   height: var(--space-8);
+}
+
+.viewer-volume-scale-track {
+  border-bottom: 1px solid color-mix(in srgb, var(--on-glass) 30%, transparent);
 }
 
 .viewer-volume-scale-measure {
@@ -11218,16 +11258,24 @@ details {
   transform: translateX(-50%);
 }
 
-@media (max-width: 719.98px) {
+/* Too narrow for two readings on one line: the slices go above the scale, and the cut under the size. */
+@container viewer-volume (max-width: 44rem) {
   .viewer-volume-slice-cue {
+    right: auto;
+    bottom: 4rem;
     left: var(--space-12);
-    bottom: 7.5rem;
+  }
+
+  .viewer-volume-orientation-triad {
+    right: var(--space-12);
+    left: auto;
   }
 
   .viewer-volume-clip-cue {
-    top: var(--space-48);
+    top: 3.25rem;
     right: auto;
     left: var(--space-12);
+    max-width: 60%;
   }
 }
 

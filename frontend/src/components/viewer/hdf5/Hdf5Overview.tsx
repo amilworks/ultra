@@ -396,7 +396,7 @@ export function Hdf5ViewerShell({
 
   const geometry = hdf5.summary.geometry;
   const geometrySummary = geometry?.dimensions?.length
-    ? geometry.dimensions.join(" x ")
+    ? geometry.dimensions.join(" × ")
     : geometry?.path ?? "No geometry metadata";
   const datasetKinds = Object.entries(hdf5.summary.dataset_kinds ?? {})
     .filter(([, count]) => Number(count) > 0)
@@ -408,11 +408,11 @@ export function Hdf5ViewerShell({
     { label: "Groups", value: formatCount(hdf5.summary.group_count) },
     { label: "Datasets", value: formatCount(hdf5.summary.dataset_count) },
     { label: "Geometry", value: geometrySummary },
-    datasetKinds.length > 0 ? { label: "Dataset families", value: datasetKinds.join(" • ") } : null,
+    datasetKinds.length > 0 ? { label: "Dataset families", value: datasetKinds.join(" · ") } : null,
     materials?.capabilities?.length
       ? {
           label: "Capabilities",
-          value: materials.capabilities.map((capability) => formatSummaryToken(capability)).join(" • "),
+          value: materials.capabilities.map((capability) => formatSummaryToken(capability)).join(" · "),
         }
       : null,
   ].filter((fact) => fact !== null);

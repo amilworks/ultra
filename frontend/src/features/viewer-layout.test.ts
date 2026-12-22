@@ -58,6 +58,25 @@ describe("scientific viewer responsive layout", () => {
     }
   });
 
+  it("keeps the readings around a volume clear of each other", () => {
+    // The scale is at the bottom left; the slices are at the right of it, and above it on a narrow stage.
+    const at = (selector: string) =>
+      Array.from(stylesSource.matchAll(new RegExp(`\\n\\.${selector}\\s*\\{([^}]*)\\}`, "g")), (rule) => rule[1]).join("");
+    for (const scale of ["viewer-scale-bar", "viewer-volume-scale-bar"]) {
+      expect(at(scale), scale).toMatch(/bottom:\s*var\(--space-12\);\s*left:\s*var\(--space-12\);/);
+    }
+    expect(at("viewer-volume-slice-cue")).toMatch(/right:\s*var\(--space-12\);\s*bottom:\s*var\(--space-12\);/);
+    expect(stylesSource).toMatch(
+      /@container viewer-volume \(max-width: 44rem\)\s*\{\s*\.viewer-volume-slice-cue\s*\{[^}]*bottom:\s*4rem;/s
+    );
+  });
+
+  it("draws the keyboard ring over the picture, which would cover the ring of the element it lies in", () => {
+    expect(stylesSource).toMatch(
+      /\.viewer-canvas-root:focus-visible::after\s*\{[^}]*outline:\s*2px solid var\(--ring\);[^}]*pointer-events:\s*none;/s
+    );
+  });
+
   it("keeps high-dimensional channel catalogs in a bounded virtual viewport", () => {
     // Its height, and the height of a row, are set where the windowing counts on them: ChannelControls.tsx.
     expect(stylesSource).toMatch(

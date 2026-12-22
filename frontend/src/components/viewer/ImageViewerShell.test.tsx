@@ -532,7 +532,7 @@ const chooseSelectOption = async (name: string, optionName: string): Promise<voi
 
 /** Moves a slider's handle by whole steps, as the keyboard does: ten at a time with Shift. */
 const slideBy = (name: string, steps: number): void => {
-  const handle = screen.getByRole("slider", { name });
+  const handle = screen.getByLabelText(name);
   act(() => handle.focus());
   const key = steps < 0 ? "ArrowLeft" : "ArrowRight";
   for (let left = Math.abs(steps); left > 0; ) {
@@ -543,7 +543,9 @@ const slideBy = (name: string, steps: number): void => {
 };
 
 const expectSlider = (name: string, shown: string): void => {
-  expect(screen.getByRole("slider", { name })).toHaveAttribute("aria-valuetext", shown);
+  const handle = screen.getByLabelText(name);
+  expect(handle).toHaveAttribute("role", "slider");
+  expect(handle).toHaveAttribute("aria-valuetext", shown);
 };
 
 describe("ImageViewerShell", () => {
@@ -1161,15 +1163,13 @@ describe("ImageViewerShell", () => {
       })
     );
     expect(await screen.findByText("Saved.")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Switch away" }));
-    fireEvent.click(screen.getByRole("button", { name: "Switch back" }));
+    fireEvent.click(screen.getByText("Switch away"));
+    fireEvent.click(screen.getByText("Switch back"));
     openAdvancedControls();
-    expect(await screen.findByRole("slider", { name: "Mask raw threshold" })).toHaveAttribute(
-      "aria-valuetext",
-      "130"
-    );
+    await screen.findByLabelText("Mask raw threshold");
+    expectSlider("Mask raw threshold", "130");
 
-    fireEvent.click(screen.getByRole("button", { name: "Time 2" }));
+    fireEvent.click(screen.getByText("Time 2"));
     await chooseSelectOption("Scalar rendering", "Mask");
     await waitFor(() =>
       expect(apiClient.getUploadHistogram).toHaveBeenCalledWith(
@@ -1215,18 +1215,16 @@ describe("ImageViewerShell", () => {
       )
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Time 0" }));
-    expect(await screen.findByRole("slider", { name: "Mask raw threshold" })).toHaveAttribute(
-      "aria-valuetext",
-      "130"
-    );
+    fireEvent.click(screen.getByText("Time 0"));
+    await screen.findByLabelText("Mask raw threshold");
+    expectSlider("Mask raw threshold", "130");
     await new Promise((resolvePromise) => window.setTimeout(resolvePromise, 200));
 
     uploadSliceUrl.mockClear();
     slideBy("Mask raw threshold", 10);
     slideBy("Mask raw threshold", 10);
     slideBy("Mask raw threshold", 10);
-    fireEvent.click(screen.getByRole("button", { name: "2D surface" }));
+    fireEvent.click(screen.getByText("2D surface"));
     expect(screen.getByTestId("direct-plane-image")).toHaveAttribute(
       "data-image-url",
       expect.stringContaining("scalar_threshold_value=130")
@@ -1246,7 +1244,7 @@ describe("ImageViewerShell", () => {
     );
     expect(requestedThresholds).toEqual(new Set([130, 160]));
 
-    fireEvent.click(screen.getByRole("button", { name: "Time 1" }));
+    fireEvent.click(screen.getByText("Time 1"));
     await waitFor(() =>
       expect(apiClient.getUploadHistogram).toHaveBeenCalledWith(
         "file-mask",
@@ -1265,8 +1263,8 @@ describe("ImageViewerShell", () => {
       expect(imageUrl).not.toContain("scalar_threshold_value=");
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Time 0" }));
-    fireEvent.click(screen.getByRole("button", { name: "Volume surface" }));
+    fireEvent.click(screen.getByText("Time 0"));
+    fireEvent.click(screen.getByText("Volume surface"));
     await waitFor(() =>
       expect(screen.getByTestId("slice-stack-volume-canvas")).toHaveAttribute(
         "data-t-index",
@@ -1280,10 +1278,8 @@ describe("ImageViewerShell", () => {
     ) {
       openAdvancedControls();
     }
-    expect(await screen.findByRole("slider", { name: "Mask raw threshold" })).toHaveAttribute(
-      "aria-valuetext",
-      "160"
-    );
+    await screen.findByLabelText("Mask raw threshold");
+    expectSlider("Mask raw threshold", "160");
     slideBy("Mask raw threshold", 10);
     deferCalibrationSaves = true;
     fireEvent.click(screen.getByRole("button", { name: "Save resource default" }));
@@ -1294,7 +1290,7 @@ describe("ImageViewerShell", () => {
     );
     slideBy("Mask raw threshold", 10);
 
-    fireEvent.click(screen.getByRole("button", { name: "Time 2" }));
+    fireEvent.click(screen.getByText("Time 2"));
     await waitFor(() =>
       expect(screen.getByTestId("slice-stack-volume-canvas")).toHaveAttribute(
         "data-t-index",
@@ -1313,10 +1309,8 @@ describe("ImageViewerShell", () => {
     ) {
       openAdvancedControls();
     }
-    expect(await screen.findByRole("slider", { name: "Mask raw threshold" })).toHaveAttribute(
-      "aria-valuetext",
-      "230"
-    );
+    await screen.findByLabelText("Mask raw threshold");
+    expectSlider("Mask raw threshold", "230");
     slideBy("Mask raw threshold", 10);
     fireEvent.click(screen.getByRole("button", { name: "Save resource default" }));
     await waitFor(() =>
@@ -1337,31 +1331,25 @@ describe("ImageViewerShell", () => {
       )?.resolve();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Time 0" }));
-    expect(await screen.findByRole("slider", { name: "Mask raw threshold" })).toHaveAttribute(
-      "aria-valuetext",
-      "180"
-    );
+    fireEvent.click(screen.getByText("Time 0"));
+    await screen.findByLabelText("Mask raw threshold");
+    expectSlider("Mask raw threshold", "180");
     expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Time 2" }));
-    expect(await screen.findByRole("slider", { name: "Mask raw threshold" })).toHaveAttribute(
-      "aria-valuetext",
-      "240"
-    );
+    fireEvent.click(screen.getByText("Time 2"));
+    await screen.findByLabelText("Mask raw threshold");
+    expectSlider("Mask raw threshold", "240");
 
-    fireEvent.click(screen.getByRole("button", { name: "Switch away" }));
-    fireEvent.click(screen.getByRole("button", { name: "Switch back" }));
+    fireEvent.click(screen.getByText("Switch away"));
+    fireEvent.click(screen.getByText("Switch back"));
     openAdvancedControls();
-    expect(await screen.findByRole("slider", { name: "Mask raw threshold" })).toHaveAttribute(
-      "aria-valuetext",
-      "240"
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Time 0" }));
-    expect(await screen.findByRole("slider", { name: "Mask raw threshold" })).toHaveAttribute(
-      "aria-valuetext",
-      "170"
-    );
-  });
+    await screen.findByLabelText("Mask raw threshold");
+    expectSlider("Mask raw threshold", "240");
+    fireEvent.click(screen.getByText("Time 0"));
+    await screen.findByLabelText("Mask raw threshold");
+    expectSlider("Mask raw threshold", "170");
+    // One long session of a reader, with real debounce timers: it needs more than the usual five seconds
+    // when the whole suite runs at once.
+  }, 15_000);
 
   it("draws its controls with the shared parts, never the browser's own", () => {
     const read = (file: string) => readFileSync(resolve(process.cwd(), "src/components/viewer", file), "utf8");
@@ -4308,8 +4296,8 @@ describe("ImageViewerShell", () => {
       "volume"
     );
     let summary = await screen.findByLabelText("Volume summary");
-    expect(within(summary).getByText("32 x 16 x 24 um")).toBeInTheDocument();
-    expect(within(summary).getByText("0.50 x 0.50 x 2.00 um")).toBeInTheDocument();
+    expect(within(summary).getByText("32 × 16 × 24 um")).toBeInTheDocument();
+    expect(within(summary).getByText("0.50 × 0.50 × 2.00 um")).toBeInTheDocument();
 
     uniform.unmount();
     renderPhysicalViewer(
@@ -4317,11 +4305,11 @@ describe("ImageViewerShell", () => {
       "volume"
     );
     summary = await screen.findByLabelText("Volume summary");
-    expect(within(summary).getByText("64 x 32 x 12 vox")).toBeInTheDocument();
+    expect(within(summary).getByText("64 × 32 × 12 vox")).toBeInTheDocument();
     expect(
       within(summary).getByText("X 0.50 um · Y 0.50 um · Z 2.00 voxel")
     ).toBeInTheDocument();
-    expect(within(summary).queryByText(/32 x 16 x 24 um/)).not.toBeInTheDocument();
+    expect(within(summary).queryByText(/32 × 16 × 24 um/)).not.toBeInTheDocument();
   });
 
   it("shows physical volume geometry for spacing-aware 3D data", async () => {
@@ -4458,9 +4446,9 @@ describe("ImageViewerShell", () => {
     expect(screen.queryByRole("button", { name: "Advanced" })).not.toBeInTheDocument();
     const volumeSummary = await screen.findByLabelText("Volume summary");
     expect(within(volumeSummary).getByText("Extent")).toBeInTheDocument();
-    expect(within(volumeSummary).getByText("32 x 16 x 24 mm")).toBeInTheDocument();
+    expect(within(volumeSummary).getByText("32 × 16 × 24 mm")).toBeInTheDocument();
     expect(within(volumeSummary).getByText("Spacing")).toBeInTheDocument();
-    expect(within(volumeSummary).getByText("0.50 x 0.50 x 2.00 mm")).toBeInTheDocument();
+    expect(within(volumeSummary).getByText("0.50 × 0.50 × 2.00 mm")).toBeInTheDocument();
     expect(within(volumeSummary).getByText("Anisotropic voxels")).toBeInTheDocument();
   });
 

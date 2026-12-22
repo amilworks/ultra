@@ -221,7 +221,7 @@ function MaterialsMapsPanel({
             <div className="grid min-w-0">
               <h3 className="truncate text-heading">{selectedDatasetSummary.dataset_name}</h3>
               {selectionFacts.length > 0 ? (
-                <p className="text-small text-muted-foreground">{selectionFacts.join(" • ")}</p>
+                <p className="text-small text-muted-foreground">{selectionFacts.join(" · ")}</p>
               ) : null}
             </div>
             <div className="flex flex-wrap gap-2">

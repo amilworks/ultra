@@ -51,7 +51,7 @@ export function AssistantTurnRecovery({
       details={errorReason}
       actions={
         <>
-          <Button type="button" variant="secondary" onClick={onRetry}>
+          <Button type="button" variant="outline" onClick={onRetry}>
             Try again
           </Button>
           <Button type="button" variant="ghost" className="text-foreground" onClick={onEdit}>

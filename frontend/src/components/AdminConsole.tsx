@@ -101,7 +101,7 @@ export function AdminConsole({
         actions={
           <>
             {page === "platform" ? period("min-w-36") : null}
-            <Button type="button" variant="secondary" {...refresh}>
+            <Button type="button" variant="outline" {...refresh}>
               <RefreshCw aria-hidden="true" />
               Refresh
             </Button>

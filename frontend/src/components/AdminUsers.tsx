@@ -376,7 +376,7 @@ function ReviewActions({
     <div className="flex gap-2 pb-3 pl-6" onClick={(event) => event.stopPropagation()}>
       <Button
         type="button"
-        variant="secondary"
+        variant="outline"
         size="sm"
         aria-label={`Approve user ${user.user_id}`}
         disabled={updating}

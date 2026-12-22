@@ -16,6 +16,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Problem } from "@/components/ui/problem";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableRow } from "@/components/ui/table";
+import { useActionFocus } from "@/hooks/use-action-focus";
 import { cn } from "@/lib/utils";
 
 /* The pieces Admin's three pages share. */
@@ -151,21 +152,24 @@ export function AdminBars({
   );
 }
 
-/** One part of Admin that didn't load. It stands where that part would be. */
+/** One part of Admin that didn't load. It stands where that part would be, or, when `stale`, over the rows
+    it had before, and says so: nobody may take those for the answer. */
 export function AdminLoadProblem({
   title,
   details,
   onRetry,
+  stale = false,
   className,
 }: {
   title: string;
   details: string;
   onRetry: () => void;
+  stale?: boolean;
   className?: string;
 }) {
   return (
     <Problem
-      className={className}
+      className={cn(stale && "pt-2 pb-4", className)}
       title={title}
       details={details}
       actions={
@@ -173,7 +177,9 @@ export function AdminLoadProblem({
           Try again
         </Button>
       }
-    />
+    >
+      {stale ? "The list below is the last one that loaded." : null}
+    </Problem>
   );
 }
 
@@ -260,6 +266,7 @@ export function ConfirmButton({
   consequence,
   confirmLabel,
   onConfirm,
+  disabled,
   children,
   ...props
 }: Omit<ComponentProps<typeof Button>, "onClick"> & {
@@ -270,9 +277,10 @@ export function ConfirmButton({
 }) {
   const [asking, setAsking] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const startedBy = useActionFocus(Boolean(disabled));
   return (
     <>
-      <Button ref={buttonRef} type="button" onClick={() => setAsking(true)} {...props}>
+      <Button ref={buttonRef} type="button" disabled={disabled} onClick={() => setAsking(true)} {...props}>
         {children}
       </Button>
       <AlertDialog open={asking} onOpenChange={setAsking}>
@@ -288,7 +296,13 @@ export function ConfirmButton({
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={onConfirm}>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => {
+                startedBy(buttonRef.current);
+                onConfirm();
+              }}
+            >
               {confirmLabel}
             </AlertDialogAction>
           </AlertDialogFooter>

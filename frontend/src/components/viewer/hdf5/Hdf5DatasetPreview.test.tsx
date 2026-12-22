@@ -154,7 +154,7 @@ describe("Hdf5DatasetPreview first paint", () => {
     expect(screen.queryByTestId("volume-canvas")).not.toBeInTheDocument();
     expect(getHdf5ScalarVolume).not.toHaveBeenCalled();
     expect(screen.getByRole("group", { name: "Slice orientation" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "XY" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("radio", { name: "XY" })).toBeChecked();
     expect(screen.getByRole("slider", { name: "XY plane slice" })).toHaveAttribute(
       "aria-valuetext",
       "Slice 7 of 12"
@@ -258,8 +258,8 @@ describe("Hdf5DatasetPreview first paint", () => {
 
     const renderControls = screen.getByRole("group", { name: "Categorical volume rendering" });
     expect(renderControls).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Surface" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("button", { name: "X-ray" })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("radio", { name: "Surface" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "X-ray" })).not.toBeChecked();
     expect(screen.getByRole("button", { name: "Cutaway" })).toHaveAttribute("aria-pressed", "false");
     expect(screen.queryByRole("slider", { name: "Cutaway Z depth" })).not.toBeInTheDocument();
     expect(screen.queryByRole("note")).not.toBeInTheDocument();
@@ -278,8 +278,8 @@ describe("Hdf5DatasetPreview first paint", () => {
       })
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "X-ray" }));
-    expect(screen.getByRole("button", { name: "X-ray" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("radio", { name: "X-ray" }));
+    expect(screen.getByRole("radio", { name: "X-ray" })).toBeChecked();
     expect(screen.getByRole("note")).toHaveTextContent(
       "X-ray blends labels for depth context; blended colors do not represent feature IDs."
     );
@@ -289,10 +289,13 @@ describe("Hdf5DatasetPreview first paint", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Cutaway" }));
     const depth = screen.getByRole("slider", { name: "Cutaway Z depth" });
-    expect(depth).toHaveAttribute("min", "0");
-    expect(depth).toHaveAttribute("max", "11");
+    expect(depth).toHaveAttribute("aria-valuemin", "0");
+    expect(depth).toHaveAttribute("aria-valuemax", "11");
     expect(depth).toHaveAttribute("aria-valuetext", "Preview-grid Z 6 of 12");
-    fireEvent.change(depth, { target: { value: "8" } });
+    for (let step = 0; step < 3; step += 1) {
+      fireEvent.keyDown(depth, { key: "ArrowRight" });
+    }
+    expect(depth).toHaveAttribute("aria-valuetext", "Preview-grid Z 9 of 12");
     expect(volumeCanvasSpy).toHaveBeenLastCalledWith(
       expect.objectContaining({ categoricalMode: "xray", volumeCutaway: true, zIndex: 8 })
     );
@@ -316,7 +319,7 @@ describe("Hdf5DatasetPreview first paint", () => {
 
   it("keeps one compact grain disclosure mounted with its state across preview tabs", () => {
     const { apiClient } = buildApiClient();
-    render(<Hdf5DatasetPreview apiClient={apiClient} summary={categoricalSummary} compactLayout />);
+    render(<Hdf5DatasetPreview apiClient={apiClient} summary={categoricalSummary} />);
     const trigger = openFeatureFilter();
     const input = screen.getByRole("textbox", { name: "Feature IDs" });
     fireEvent.change(input, { target: { value: "25" } });
@@ -599,7 +602,7 @@ describe("Hdf5DatasetPreview first paint", () => {
     });
 
     expect(screen.queryByRole("group", { name: "Categorical volume rendering" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Surface" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: "Surface" })).not.toBeInTheDocument();
   });
 
   it("reuses an in-flight histogram request when Distribution is reopened", async () => {

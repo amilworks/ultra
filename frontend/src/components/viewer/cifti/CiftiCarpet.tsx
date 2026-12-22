@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { Button } from "@/components/ui/button";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { CiftiCarpetResponse } from "@/types";
+
+import { ViewerPanelGroup } from "../ViewerPanel";
+import { CiftiHover, CiftiPanel, CiftiStage } from "./CiftiPlot";
 import {
   COLORMAP_LABELS,
   COLORMAPS,
@@ -68,12 +73,10 @@ export function CiftiCarpet({ carpet }: Props) {
     const line = cssVar("--line") || cssVar("--border");
     const ink = cssVar("--text-main") || cssVar("--foreground");
     const muted = cssVar("--text-muted") || cssVar("--muted-foreground");
-    const panel = cssVar("--bg-panel") || cssVar("--background");
-    const bg = cssVar("--bg-main") || panel;
+    // The plot stands on the page, so it is cleared and not painted.
+    const bg = cssVar("--bg-main") || cssVar("--background");
 
     ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = panel;
-    ctx.fillRect(0, 0, w, h);
 
     ctx.imageSmoothingEnabled = view.f1 - view.f0 > R.w;
     ctx.drawImage(off, view.f0, 0, view.f1 - view.f0, rows, R.x, R.y, R.w, R.h);
@@ -390,29 +393,8 @@ export function CiftiCarpet({ carpet }: Props) {
   };
 
   return (
-    <div className="cifti-view">
-      <div className="cifti-toolbar">
-        <div className="cifti-toolgroup">
-          <span className="cifti-toollabel">Colormap</span>
-          <div className="cifti-seg" role="group" aria-label="Colormap">
-            {CMAP_ORDER.map((key) => (
-              <button
-                key={key}
-                type="button"
-                aria-pressed={cmap === key}
-                onClick={() => setCmap(key)}
-              >
-                {COLORMAP_LABELS[key]}
-              </button>
-            ))}
-          </div>
-        </div>
-        <button type="button" className="cifti-btn" onClick={resetZoom} style={{ marginLeft: "auto" }}>
-          Reset zoom
-        </button>
-      </div>
-
-      <div className="cifti-stage">
+    <>
+      <CiftiStage>
         <canvas
           ref={canvasRef}
           className="cifti-canvas"
@@ -423,37 +405,47 @@ export function CiftiCarpet({ carpet }: Props) {
           onClick={onClick}
         />
         {hover ? (
-          <div className="cifti-tip" style={{ left: hover.x, top: hover.y }}>
-            <span className="cifti-tip-sw" style={{ background: hover.color }} />
-            {hover.struct} · gord {hover.gord.toLocaleString()}
-            <br />
+          <CiftiHover
+            x={hover.x}
+            y={hover.y}
+            color={hover.color}
+            value={`${hover.struct} · gord ${hover.gord.toLocaleString()}`}
+          >
             {step > 0 ? "frame" : "index"} {hover.frame} · {hover.time} · z {hover.z}
-          </div>
+          </CiftiHover>
         ) : null}
-      </div>
+      </CiftiStage>
 
-      <div className="cifti-readout">
-        <span>
-          <span className="cifti-k">matrix</span>{" "}
-          <b>
-            {rows.toLocaleString()} × {cols.toLocaleString()}
-          </b>
-        </span>
-        {sourceRows !== rows ? (
-          <span>
-            <span className="cifti-k">grayordinates</span> <b>{sourceRows.toLocaleString()}</b>{" "}
-            <span className="cifti-k">(sampled to {rows})</span>
-          </span>
-        ) : null}
-        {step > 0 ? (
-          <span>
-            <span className="cifti-k">TR</span> <b>{step}s</b>
-          </span>
-        ) : null}
-        <span style={{ marginLeft: "auto" }}>
-          <span className="cifti-k">view</span> <b>{zoomed ? "zoomed" : "all frames"}</b>
-        </span>
-      </div>
-    </div>
+      <CiftiPanel
+        facts={[
+          { label: "Matrix", value: `${rows.toLocaleString()} × ${cols.toLocaleString()}` },
+          ...(sourceRows !== rows
+            ? [{ label: "Grayordinates", value: `${sourceRows.toLocaleString()} (sampled to ${rows})` }]
+            : []),
+          ...(step > 0 ? [{ label: "TR", value: `${step}s` }] : []),
+          { label: "View", value: zoomed ? "zoomed" : "all frames" },
+        ]}
+      >
+        <ViewerPanelGroup title="Colormap">
+          <ToggleGroup
+            type="single"
+            aria-label="Colormap"
+            value={cmap}
+            onValueChange={(key) => {
+              if (key) setCmap(key as ColormapKey);
+            }}
+          >
+            {CMAP_ORDER.map((key) => (
+              <ToggleGroupItem key={key} value={key}>
+                {COLORMAP_LABELS[key]}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+          <Button type="button" variant="outline" className="justify-self-start" onClick={resetZoom}>
+            Reset zoom
+          </Button>
+        </ViewerPanelGroup>
+      </CiftiPanel>
+    </>
   );
 }

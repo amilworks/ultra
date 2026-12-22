@@ -8,14 +8,12 @@ describe("ViewerZoomToolbar", () => {
     render(
       <ViewerZoomToolbar
         readout="73%"
-        extraReadout="6000 x 4000"
         onZoomOut={() => {}}
         onZoomIn={() => {}}
         onFit={() => {}}
       />
     );
     expect(screen.getByTestId("viewer-zoom-readout")).toHaveTextContent("73%");
-    expect(screen.getByText("6000 x 4000")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Zoom out" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Zoom in" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Fit image to view" })).toBeInTheDocument();

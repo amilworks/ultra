@@ -24,6 +24,7 @@ import {
   ThinkingBar,
 } from "./components/prompt-kit";
 import { Button } from "@/components/ui/button";
+import { MiddleTruncate } from "@/components/ui/middle-truncate";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -5517,6 +5518,8 @@ export function App() {
   const [notesRefreshVersion, setNotesRefreshVersion] = useState(0);
   const [notesListRequestVersion, setNotesListRequestVersion] = useState(0);
   const [viewerOpen, setViewerOpen] = useState(false);
+  // The file on screen in Lens. The phone's top bar carries its name.
+  const [lensFileName, setLensFileName] = useState<string | null>(null);
   const [conversationDeletingById, setConversationDeletingById] = useState<
     Record<string, boolean>
   >({});
@@ -15053,7 +15056,7 @@ export function App() {
         : activePanel === "admin"
           ? "Admin"
           : activePanel === "scientific-viewer"
-            ? "Lens"
+            ? lensFileName ?? "Lens"
             : activeConversation &&
                 activeConversation.messages.some((message) => message.role === "user")
               ? activeConversation.title
@@ -15065,8 +15068,11 @@ export function App() {
   // mobile bar, a page header, or nothing at all in chat), so this H1 is
   // screen-reader-only — it gives assistive tech a stable "where am I" anchor
   // without adding a second visible title.
+  // Lens names its file in a heading of its own, so this one stays the view's name.
   const documentHeading =
-    mobileShellTitle ?? (activePanel === "chat" ? "New chat" : "Ultra");
+    activePanel === "scientific-viewer"
+      ? "Lens"
+      : (mobileShellTitle ?? (activePanel === "chat" ? "New chat" : "Ultra"));
   const showAppShellBanner = shouldShowAppShellBanner(activePanel, uiErrorBanner);
 
   if (authStatus !== "authenticated") {
@@ -15578,7 +15584,11 @@ export function App() {
           <div className="app-mobile-shell-bar md:hidden">
             <SidebarTrigger className="app-mobile-sidebar-trigger" aria-label="Open navigation" />
             <div className="app-mobile-shell-title">
-              {mobileShellTitle ?? <BrandWordmark />}
+              {activePanel === "scientific-viewer" && lensFileName ? (
+                <MiddleTruncate className="justify-center">{lensFileName}</MiddleTruncate>
+              ) : (
+                mobileShellTitle ?? <BrandWordmark />
+              )}
             </div>
             {/* One action. Home and Chat put theirs here; every other screen portals its own into this
                 slot from its ScreenHeader, where the action's state lives. */}
@@ -15890,6 +15900,7 @@ export function App() {
                 onOpenResources={openResourcesPanel}
                 onOpenChat={openChatPanelFromLens}
                 onRetry={retryLensOpen}
+                onFileChange={setLensFileName}
               />
             </Suspense>
           ) : (

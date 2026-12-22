@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -54,8 +54,12 @@ describe("VolumeVideoExportDialog", () => {
     const apiClient = renderDialog();
 
     fireEvent.click(screen.getByRole("button", { name: /export video/i }));
-    fireEvent.click(screen.getByRole("button", { name: /time series/i }));
-    fireEvent.click(screen.getByRole("button", { name: /complete/i }));
+    const sequence = within(screen.getByRole("group", { name: "Sequence" }));
+    const range = within(screen.getByRole("group", { name: "Frame range" }));
+    fireEvent.click(sequence.getByRole("radio", { name: "Time series" }));
+    fireEvent.click(range.getByRole("radio", { name: /^Complete/ }));
+    expect(sequence.getByRole("radio", { name: "Time series" })).toBeChecked();
+    expect(range.getByRole("radio", { name: /^Complete/ })).toBeChecked();
     fireEvent.click(screen.getByRole("button", { name: /create mp4/i }));
 
     await waitFor(() => {
@@ -80,13 +84,42 @@ describe("VolumeVideoExportDialog", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /export video/i }));
 
-    expect(screen.getByRole("dialog", { name: "Export video" })).toHaveClass(
-      "viewer-video-export-dialog"
-    );
-    expect(screen.queryByRole("button", { name: /z sweep/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Export video" })).toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: /z sweep/i })).not.toBeInTheDocument();
     expect(screen.getByText("240 frames")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /complete/i })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: /^Complete/ })).toBeDisabled();
     expect(screen.getByText("240 of 2401")).toBeInTheDocument();
     expect(screen.getByText(/first and last source plane/i)).toBeInTheDocument();
+  });
+
+  it("shows how far the render is, then what went wrong with a way to start again", async () => {
+    const apiClient = renderDialog();
+    vi.mocked(apiClient.createUploadVideoExport).mockResolvedValueOnce({
+      ...queuedExport,
+      status: "progress",
+      frames_completed: 81,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Export video" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create MP4" }));
+
+    const bar = await screen.findByRole("progressbar", { name: "Rendering the video" });
+    expect(bar).toHaveAttribute("aria-valuenow", "81");
+    expect(bar).toHaveAttribute("aria-valuemax", "405");
+    expect(screen.getByText("81 of 405 frames")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Create MP4" })).toBeDisabled();
+  });
+
+  it("keeps the reason a render did not start under Details, and offers it again", async () => {
+    const apiClient = renderDialog();
+    vi.mocked(apiClient.createUploadVideoExport).mockRejectedValueOnce(new Error("renderer: no slot"));
+    fireEvent.click(screen.getByRole("button", { name: "Export video" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create MP4" }));
+
+    const problem = await screen.findByRole("alert");
+    expect(problem).toHaveTextContent("The video couldn't be started");
+    expect(problem).not.toHaveTextContent("renderer: no slot");
+    fireEvent.click(within(problem).getByRole("button", { name: "Details" }));
+    expect(problem).toHaveTextContent("renderer: no slot");
+    expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
   });
 });

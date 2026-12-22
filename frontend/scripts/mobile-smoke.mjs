@@ -180,8 +180,8 @@ async function captureTypographyMetrics(page, testCase) {
       <h1 class="resource-browser-title">Resources</h1>
       <p class="resource-browser-result-summary">12 resources</p>
       <form class="resource-browser-rename-form"><label>Resource name</label></form>
-      <h2 class="viewer-sheet-title">Volume calibration</h2>
-      <label class="viewer-volume-cutaway-depth"><strong>42%</strong></label>
+      <h2 class="text-title">scan-0007.ome.tiff</h2>
+      <span class="viewer-slider-value">42%</span>
       <div class="text-viewer-row"><span class="tv-c">// scientific comment</span></div>
     `;
     document.body.append(semanticProbe);
@@ -194,11 +194,9 @@ async function captureTypographyMetrics(page, testCase) {
     const resourceLabel = readStyle(
       semanticProbe.querySelector(".resource-browser-rename-form label")
     );
-    const viewerPanelHeading = readStyle(
-      semanticProbe.querySelector(".viewer-sheet-title")
-    );
+    const viewerScreenTitle = readStyle(semanticProbe.querySelector(".text-title"));
     const viewerData = readStyle(
-      semanticProbe.querySelector(".viewer-volume-cutaway-depth strong")
+      semanticProbe.querySelector(".viewer-slider-value")
     );
     const monoComment = readStyle(semanticProbe.querySelector(".tv-c"));
     const wordmarkScope = document.querySelector(
@@ -239,7 +237,7 @@ async function captureTypographyMetrics(page, testCase) {
         resourcePageHeading,
         resourceData,
         resourceLabel,
-        viewerPanelHeading,
+        viewerScreenTitle,
         viewerData,
         monoComment,
       },
@@ -396,7 +394,7 @@ function assertTypographyMetrics(typography, testCase) {
     resourcePageHeading: "600",
     resourceData: "500",
     resourceLabel: "600",
-    viewerPanelHeading: "600",
+    viewerScreenTitle: "600",
     viewerData: "500",
   };
   if (!testCase.mobile) {

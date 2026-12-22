@@ -1,19 +1,19 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { ChevronDown } from "lucide-react";
-import { Select as SelectPrimitive } from "radix-ui";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { ChevronDown, X } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Scatter, ScatterChart, XAxis, YAxis } from "recharts";
 
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import {
-  Select,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Input } from "@/components/ui/input";
+import { Loading } from "@/components/ui/loading";
+import { Problem } from "@/components/ui/problem";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { cn } from "@/lib/utils";
 import type {
   Hdf5DatasetHistogramResponse,
   Hdf5DatasetSummary,
@@ -23,12 +23,12 @@ import { canonicalizeHdf5FeatureIds, type ApiClient } from "@/lib/api";
 
 import { SlicePlaneCanvas } from "../SlicePlaneCanvas";
 import { SliceStackVolumeCanvas } from "../SliceStackVolumeCanvas";
+import { ViewerPanelSelect, ViewerSlider } from "../ViewerPanel";
 import { useHdf5OverlayContainer } from "./Hdf5OverlayContainer";
 
 type Hdf5DatasetPreviewProps = {
   apiClient: ApiClient;
   summary: Hdf5DatasetSummary;
-  compactLayout?: boolean;
   featureSelection?: Hdf5FeatureSelectionState | null;
   onFeatureSelectionChange?: (selection: Hdf5FeatureSelectionState) => void;
 };
@@ -67,7 +67,7 @@ type TablePreviewState = {
 };
 
 const HISTOGRAM_CHART_CONFIG = {
-  count: { label: "Count", color: "var(--chart-2)" },
+  count: { label: "Count", color: "var(--chart-1)" },
 };
 
 const SCATTER_CHART_CONFIG = {
@@ -122,28 +122,19 @@ const canRenderNativeVolume = (summary: Hdf5DatasetSummary): boolean =>
       (summary.render_policy === "scalar" || summary.atlas_scheme)
   );
 
-function Hdf5SelectContent({ children }: { children: ReactNode }) {
-  const overlayContainer = useHdf5OverlayContainer();
+/** A chart's title and what was counted for it. */
+function ChartHeading({ title, children }: { title: string; children: string }) {
   return (
-    <SelectPrimitive.Portal container={overlayContainer}>
-      <SelectPrimitive.Content
-        data-slot="select-content"
-        data-hdf5-overlay="select"
-        position="item-aligned"
-        className="viewer-hdf-select-content"
-      >
-        <SelectPrimitive.Viewport className="viewer-hdf-select-viewport">
-          {children}
-        </SelectPrimitive.Viewport>
-      </SelectPrimitive.Content>
-    </SelectPrimitive.Portal>
+    <header className="grid gap-1">
+      <h4 className="text-action">{title}</h4>
+      <p className="text-caption text-muted-foreground tabular-nums">{children}</p>
+    </header>
   );
 }
 
 function Hdf5VolumePreview({
   apiClient,
   summary,
-  compactLayout = false,
   selectedFeatureIds,
   manualFeatureId,
   featureSelectionError,
@@ -152,6 +143,7 @@ function Hdf5VolumePreview({
   onRemoveFeatureId,
   onClearFeatureIds,
 }: Hdf5DatasetPreviewProps & Hdf5FeatureSelectionProps) {
+  const overlayContainer = useHdf5OverlayContainer();
   const availableAxes = useMemo(
     () => (summary.slice_axes.length > 0 ? summary.slice_axes : (["z"] as Array<"z" | "y" | "x">)),
     [summary.slice_axes]
@@ -167,6 +159,7 @@ function Hdf5VolumePreview({
     Math.floor((categoricalDepth - 1) / 2)
   );
   const [featureFilterOpen, setFeatureFilterOpen] = useState(Boolean(featureSelectionError));
+  const filterOpen = featureFilterOpen || Boolean(featureSelectionError);
   const featureFilterDescriptionId = useId();
   const featureFilterErrorId = useId();
   const [selectedTab, setSelectedTab] = useState<"volume" | "visual" | "distribution">("visual");
@@ -311,34 +304,6 @@ function Hdf5VolumePreview({
   ]);
   const previewTabCount = (canRenderVolume ? 1 : 0) + 1 + (summary.capabilities.includes("histogram") ? 1 : 0);
 
-  const renderPreviewTabsList = () =>
-    previewTabCount > 1 ? (
-      <TabsList variant="segment" className="viewer-hdf-preview-tabs-list">
-        {canRenderVolume ? <TabsTrigger value="volume">Volume</TabsTrigger> : null}
-        <TabsTrigger value="visual">Slice</TabsTrigger>
-        {summary.capabilities.includes("histogram") ? <TabsTrigger value="distribution">Distribution</TabsTrigger> : null}
-      </TabsList>
-    ) : null;
-
-  const renderComponentField = () =>
-    summary.preview_kind === "vector_volume" ? (
-      <label className="viewer-hdf-inline-field viewer-hdf-inline-field-compact">
-        <span>Component</span>
-        <Select value={String(activeComponent)} onValueChange={(value) => setSelectedComponent(Number(value) || 0)}>
-          <SelectTrigger className="viewer-hdf-select">
-            <SelectValue placeholder="Select component" />
-          </SelectTrigger>
-          <Hdf5SelectContent>
-            {componentLabels.map((label, index) => (
-              <SelectItem key={`${label}:${index}`} value={String(index)}>
-                {label}
-              </SelectItem>
-            ))}
-          </Hdf5SelectContent>
-        </Select>
-      </label>
-    ) : null;
-
   useEffect(() => {
     histogramKeyRef.current = histogramRequestKey;
   }, [histogramRequestKey]);
@@ -374,7 +339,7 @@ function Hdf5VolumePreview({
       .catch((error: unknown) => {
         const cachedError = {
           histogram: null,
-          error: error instanceof Error ? error.message : "Failed to load histogram preview.",
+          error: error instanceof Error ? error.message : "The histogram could not be read.",
         };
         setHistogramCache((current) => new Map(current).set(histogramRequestKey, cachedError));
         if (mountedRef.current && histogramKeyRef.current === histogramRequestKey) {
@@ -399,12 +364,154 @@ function Hdf5VolumePreview({
     summary.preview_kind,
   ]);
 
-  const renderFeatureFilter = () =>
-    summary.feature_filter ? (
+  const filterTrigger = summary.feature_filter ? (
+    <>
+      <CollapsibleTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          aria-label={
+            selectedFeatureIds.length > 0
+              ? `Filter grains, ${selectedFeatureIds.length.toLocaleString()} selected`
+              : "Filter grains"
+          }
+        >
+          Filter grains
+          <ChevronDown
+            aria-hidden="true"
+            className={cn("transition-transform duration-(--motion-geometry)", filterOpen && "rotate-180")}
+          />
+        </Button>
+      </CollapsibleTrigger>
+      {selectedFeatureIds.length > 0 ? (
+        <div className="flex items-center gap-1">
+          <span className="text-small text-ink-secondary tabular-nums" aria-live="polite">
+            {selectedFeatureIds.length.toLocaleString()} selected
+          </span>
+          <Button type="button" variant="ghost" aria-label="Clear grain filter" onClick={onClearFeatureIds}>
+            Clear
+          </Button>
+        </div>
+      ) : null}
+    </>
+  ) : null;
+
+  const filterForm = summary.feature_filter ? (
+    <CollapsibleContent className="grid gap-2 pb-4">
+      <p id={featureFilterDescriptionId} className="text-caption text-muted-foreground">
+        Raw Feature IDs; background 0 excluded.
+      </p>
+      <form
+        className="flex max-w-(--frame-list) gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          onApplyFeatureIds(manualFeatureId.split(","));
+        }}
+      >
+        <Input
+          type="text"
+          inputMode="text"
+          value={manualFeatureId}
+          aria-label="Feature IDs"
+          aria-invalid={featureSelectionError ? "true" : undefined}
+          aria-describedby={
+            featureSelectionError
+              ? `${featureFilterDescriptionId} ${featureFilterErrorId}`
+              : featureFilterDescriptionId
+          }
+          placeholder="e.g. 7, 25"
+          onChange={(event) => {
+            setFeatureFilterOpen(true);
+            onManualFeatureIdChange(event.currentTarget.value);
+          }}
+        />
+        <Button type="submit" variant="outline" disabled={!manualFeatureId.trim()}>
+          Apply
+        </Button>
+      </form>
+      {featureSelectionError ? (
+        <p id={featureFilterErrorId} className="text-caption text-destructive" role="alert">
+          {featureSelectionError}
+        </p>
+      ) : null}
+      {selectedFeatureIds.length > 0 ? (
+        <div
+          className="flex max-h-28 flex-wrap gap-2 overflow-y-auto p-0.5"
+          role="group"
+          aria-label="Selected Feature IDs"
+        >
+          {selectedFeatureIds.map((featureId) => (
+            <Button
+              key={featureId}
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-label={`Remove Feature ID ${featureId}`}
+              onClick={() => onRemoveFeatureId(featureId)}
+            >
+              ID {featureId}
+              <X aria-hidden="true" />
+            </Button>
+          ))}
+        </div>
+      ) : null}
+    </CollapsibleContent>
+  ) : null;
+
+  const orientationControl = (
+    <ToggleGroup
+      type="single"
+      aria-label="Slice orientation"
+      value={selectedAxis}
+      onValueChange={(axis) => {
+        if (axis) handleSelectedAxisChange(axis as "z" | "y" | "x");
+      }}
+    >
+      {availableAxes.map((axis) => (
+        <ToggleGroupItem key={axis} value={axis}>
+          {axisLabel(axis)}
+        </ToggleGroupItem>
+      ))}
+    </ToggleGroup>
+  );
+
+  const categoricalControls = (
+    <div className="flex gap-2" role="group" aria-label="Categorical volume rendering">
+      <ToggleGroup
+        type="single"
+        aria-label="Rendering"
+        value={categoricalMode}
+        onValueChange={(mode) => {
+          if (mode === "surface" || mode === "xray") setCategoricalMode(mode);
+        }}
+      >
+        <ToggleGroupItem value="surface">Surface</ToggleGroupItem>
+        <ToggleGroupItem value="xray">X-ray</ToggleGroupItem>
+      </ToggleGroup>
+      <Button
+        type="button"
+        variant="outline"
+        aria-pressed={categoricalCutaway}
+        onClick={() => setCategoricalCutaway((active) => !active)}
+      >
+        Cutaway
+      </Button>
+    </div>
+  );
+
+  const showsVolume = selectedTab === "volume" && canRenderVolume;
+  const planeLabel = activePlane?.label ?? `${axisLabel(selectedAxis)} plane`;
+
+  return (
+    <Tabs
+      value={selectedTab}
+      onValueChange={(value) => setSelectedTab(value as "volume" | "visual" | "distribution")}
+      className="viewer-hdf-fill"
+      data-hdf5-preview-kind={summary.preview_kind ?? "unknown"}
+    >
       <Collapsible
-        className="viewer-hdf-feature-filter"
-        data-hdf5-feature-filter="true"
-        open={featureFilterOpen || Boolean(featureSelectionError)}
+        data-hdf5-feature-filter={summary.feature_filter ? "true" : undefined}
+        open={filterOpen}
         onOpenChange={(open) => {
           if (!open && featureSelectionError) {
             return;
@@ -412,321 +519,147 @@ function Hdf5VolumePreview({
           setFeatureFilterOpen(open);
         }}
       >
-        <div className="viewer-hdf-feature-filter-heading">
-          <CollapsibleTrigger asChild>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="viewer-hdf-feature-filter-trigger"
-              aria-label={
-                selectedFeatureIds.length > 0
-                  ? `Filter grains, ${selectedFeatureIds.length.toLocaleString()} selected`
-                  : "Filter grains"
-              }
-            >
-              Filter grains
-              <ChevronDown data-icon="inline-end" aria-hidden="true" />
-            </Button>
-          </CollapsibleTrigger>
-          {selectedFeatureIds.length > 0 ? (
-            <span className="viewer-hdf-feature-filter-count" aria-live="polite">
-              {selectedFeatureIds.length.toLocaleString()} selected
-            </span>
+        <div className="viewer-hdf-bar">
+          {previewTabCount > 1 ? (
+            <TabsList variant="segment" aria-label="Preview" className="viewer-hdf-segments">
+              {canRenderVolume ? <TabsTrigger value="volume">Volume</TabsTrigger> : null}
+              <TabsTrigger value="visual">Slice</TabsTrigger>
+              {summary.capabilities.includes("histogram") ? (
+                <TabsTrigger value="distribution">Distribution</TabsTrigger>
+              ) : null}
+            </TabsList>
           ) : null}
-          {selectedFeatureIds.length > 0 ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              aria-label="Clear grain filter"
-              onClick={onClearFeatureIds}
-            >
-              Clear
-            </Button>
-          ) : null}
+          <div className="flex flex-wrap items-center gap-2">
+            {selectedTab === "visual" ? orientationControl : null}
+            {showsVolume && isCategoricalVolume ? categoricalControls : null}
+            {summary.preview_kind === "vector_volume" ? (
+              <ViewerPanelSelect
+                label="Component"
+                value={String(activeComponent)}
+                options={componentLabels.map((label, index) => ({ value: String(index), label }))}
+                onValueChange={(value) => setSelectedComponent(Number(value) || 0)}
+                container={overlayContainer}
+              />
+            ) : null}
+            {filterTrigger}
+          </div>
         </div>
-        <CollapsibleContent className="viewer-hdf-feature-filter-content">
-          <p id={featureFilterDescriptionId} className="viewer-hdf-feature-filter-helper">
-            Raw Feature IDs; background 0 excluded.
-          </p>
-          <form
-            className="viewer-hdf-feature-filter-form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              onApplyFeatureIds(manualFeatureId.split(","));
-            }}
-          >
-            <input
-              type="text"
-              inputMode="text"
-              value={manualFeatureId}
-              aria-label="Feature IDs"
-              aria-invalid={featureSelectionError ? "true" : undefined}
-              aria-describedby={
-                featureSelectionError
-                  ? `${featureFilterDescriptionId} ${featureFilterErrorId}`
-                  : featureFilterDescriptionId
-              }
-              placeholder="e.g. 7, 25"
-              onChange={(event) => {
-                setFeatureFilterOpen(true);
-                onManualFeatureIdChange(event.currentTarget.value);
-              }}
-            />
-            <Button type="submit" size="sm" variant="outline" disabled={!manualFeatureId.trim()}>
-              Apply
-            </Button>
-          </form>
-          {featureSelectionError ? (
-            <p id={featureFilterErrorId} className="viewer-hdf-feature-filter-error" role="alert">
-              {featureSelectionError}
+        {filterForm}
+      </Collapsible>
+
+      {canRenderVolume && hdf5VolumeSource ? (
+        <TabsContent value="volume" className="viewer-hdf-fill" tabIndex={-1}>
+          {isCategoricalVolume && categoricalMode === "xray" ? (
+            <p className="viewer-hdf-caption" role="note">
+              X-ray blends labels for depth context; blended colors do not represent feature IDs.
             </p>
           ) : null}
-          {selectedFeatureIds.length > 0 ? (
-            <div className="viewer-hdf-feature-id-list" aria-label="Selected Feature IDs">
-              {selectedFeatureIds.map((featureId) => (
-                <button
-                  key={featureId}
-                  type="button"
-                  aria-label={`Remove Feature ID ${featureId}`}
-                  onClick={() => onRemoveFeatureId(featureId)}
-                >
-                  ID {featureId}<span aria-hidden="true">×</span>
-                </button>
-              ))}
+          <div className="viewer-stage viewer-stage-volume viewer-hdf-stage" data-hdf5-volume-preview="true">
+            <SliceStackVolumeCanvas
+              volumeSource={hdf5VolumeSource}
+              categoricalMode={isCategoricalVolume ? categoricalMode : undefined}
+              volumeCutaway={isCategoricalVolume ? categoricalCutaway : undefined}
+              zIndex={isCategoricalVolume ? categoricalDepthIndex : undefined}
+              featureMask={selectedFeatureIds.length > 0}
+              cameraPersistenceKey={`${summary.file_id}:${summary.dataset_path}`}
+              className="viewer-canvas-root"
+            />
+          </div>
+          {isCategoricalVolume && categoricalCutaway ? (
+            <div className="viewer-hdf-scrub">
+              <ViewerSlider
+                label="Z depth"
+                name="Cutaway Z depth"
+                value={categoricalDepthIndex}
+                display={`Preview-grid Z ${categoricalDepthIndex + 1} of ${categoricalDepth}`}
+                min={0}
+                max={Math.max(0, categoricalDepth - 1)}
+                onValueChange={setCategoricalDepthIndex}
+              />
+              <p className="text-caption text-muted-foreground">
+                Depth follows the bounded preview grid, not native source topology.
+              </p>
             </div>
           ) : null}
-        </CollapsibleContent>
-      </Collapsible>
-    ) : null;
-
-  const renderPreviewToolbarActions = () => (
-    <div className="viewer-hdf-preview-toolbar-actions">
-      {renderComponentField()}
-      {renderFeatureFilter()}
-    </div>
-  );
-
-  const hasToolbarContent =
-    previewTabCount > 1 || summary.preview_kind === "vector_volume" || Boolean(summary.feature_filter);
-
-  const renderCompactToolbar = () =>
-    compactLayout && hasToolbarContent ? (
-      <div className="viewer-hdf-preview-compact-toolbar">
-        {renderPreviewTabsList()}
-        {renderPreviewToolbarActions()}
-      </div>
-    ) : null;
-
-  return (
-    <div className="viewer-hdf-preview-body" data-hdf5-preview-kind={summary.preview_kind ?? "unknown"}>
-      <Tabs
-        value={selectedTab}
-        onValueChange={(value) => setSelectedTab(value as "volume" | "visual" | "distribution")}
-        className={`viewer-hdf-preview-tabs${compactLayout ? " viewer-hdf-preview-tabs-compact" : ""}`}
-      >
-        {compactLayout
-          ? renderCompactToolbar()
-          : hasToolbarContent ? (
-              <div className="viewer-hdf-preview-toolbar">
-                {renderPreviewTabsList()}
-                {renderPreviewToolbarActions()}
-              </div>
-            ) : null}
-
-        {canRenderVolume && hdf5VolumeSource ? (
-          <TabsContent value="volume" className="viewer-hdf-preview-tab">
-            {isCategoricalVolume ? (
-              <div
-                className="viewer-hdf-categorical-controls"
-                role="group"
-                aria-label="Categorical volume rendering"
-              >
-                <div className="viewer-hdf-categorical-modes">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={categoricalMode === "surface" ? "secondary" : "outline"}
-                    aria-pressed={categoricalMode === "surface"}
-                    onClick={() => setCategoricalMode("surface")}
-                  >
-                    Surface
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={categoricalMode === "xray" ? "secondary" : "outline"}
-                    aria-pressed={categoricalMode === "xray"}
-                    onClick={() => setCategoricalMode("xray")}
-                  >
-                    X-ray
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={categoricalCutaway ? "secondary" : "outline"}
-                    aria-pressed={categoricalCutaway}
-                    onClick={() => setCategoricalCutaway((active) => !active)}
-                  >
-                    Cutaway
-                  </Button>
-                </div>
-                {categoricalMode === "xray" ? (
-                  <p className="viewer-hdf-categorical-caveat" role="note">
-                    X-ray blends labels for depth context; blended colors do not represent feature IDs.
-                  </p>
-                ) : null}
-                {categoricalCutaway ? (
-                  <label className="viewer-hdf-categorical-depth">
-                    <span className="viewer-hdf-categorical-depth-label">
-                      <strong>Z depth</strong>
-                      <span>
-                        Preview-grid Z {categoricalDepthIndex + 1} of {categoricalDepth}
-                      </span>
-                    </span>
-                    <input
-                      type="range"
-                      className="viewer-hdf-slider"
-                      aria-label="Cutaway Z depth"
-                      aria-valuetext={`Preview-grid Z ${categoricalDepthIndex + 1} of ${categoricalDepth}`}
-                      min={0}
-                      max={Math.max(0, categoricalDepth - 1)}
-                      step={1}
-                      value={categoricalDepthIndex}
-                      onChange={(event) => setCategoricalDepthIndex(Number(event.currentTarget.value))}
-                    />
-                    <small>Depth follows the bounded preview grid, not native source topology.</small>
-                  </label>
-                ) : null}
-              </div>
-            ) : null}
-            <div className="viewer-hdf-slice-shell" data-hdf5-volume-preview="true">
-              <SliceStackVolumeCanvas
-                volumeSource={hdf5VolumeSource}
-                categoricalMode={isCategoricalVolume ? categoricalMode : undefined}
-                volumeCutaway={isCategoricalVolume ? categoricalCutaway : undefined}
-                zIndex={isCategoricalVolume ? categoricalDepthIndex : undefined}
-                featureMask={selectedFeatureIds.length > 0}
-                cameraPersistenceKey={`${summary.file_id}:${summary.dataset_path}`}
-                className="viewer-canvas-root viewer-hdf-slice-canvas"
-              />
-            </div>
-          </TabsContent>
-        ) : null}
-
-        <TabsContent value="visual" className="viewer-hdf-preview-tab">
-          <div className="viewer-hdf-slice-layout">
-            <div className="viewer-hdf-slice-sidebar">
-              <div className="viewer-hdf-preview-controls">
-                <div className="viewer-hdf-axis-toggle" role="group" aria-label="Slice orientation">
-                  {availableAxes.map((axis) => (
-                    <Button
-                      key={axis}
-                      type="button"
-                      size="sm"
-                      variant={selectedAxis === axis ? "secondary" : "outline"}
-                      aria-pressed={selectedAxis === axis}
-                      onClick={() => handleSelectedAxisChange(axis)}
-                    >
-                      {axisLabel(axis)}
-                    </Button>
-                  ))}
-                </div>
-              </div>
-
-              {!canRenderVolume && summary.volume_reason ? (
-                <p className="viewer-hdf-detail-caption" data-hdf5-slice-only="true">
-                  {summary.volume_reason}
-                </p>
-              ) : null}
-
-              <Card className="viewer-hdf-slider-panel">
-                <CardContent className="viewer-hdf-slider-panel-content">
-                  <div className="viewer-hdf-inline-field viewer-hdf-slider-field">
-                    <div className="viewer-hdf-slider-header">
-                      <span>{activePlane?.label ?? `${axisLabel(selectedAxis)} plane`}</span>
-                      <span>
-                        slice {selectedIndex + 1} / {maxIndex}
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      className="viewer-hdf-slider"
-                      aria-label={`${activePlane?.label ?? `${axisLabel(selectedAxis)} plane`} slice`}
-                      aria-valuetext={`Slice ${selectedIndex + 1} of ${maxIndex}`}
-                      min={0}
-                      max={Math.max(0, maxIndex - 1)}
-                      step={1}
-                      value={selectedIndex}
-                      onChange={(event) => setSelectedIndex(Number(event.currentTarget.value))}
-                    />
-                  </div>
-                </CardContent>
-              </Card>
-            </div>
-
-            {activePlane ? (
-              <div className="viewer-hdf-slice-shell" data-hdf5-slice-preview="true">
-                <SlicePlaneCanvas
-                  imageUrl={previewUrl}
-                  descriptor={activePlane}
-                  title={`${summary.dataset_name}-${selectedAxis}`}
-                  className="viewer-canvas-root viewer-hdf-slice-canvas"
-                />
-              </div>
-            ) : (
-              <div className="viewer-empty">Slice descriptor unavailable for this dataset.</div>
-            )}
-          </div>
         </TabsContent>
+      ) : null}
 
-        {summary.capabilities.includes("histogram") ? (
-          <TabsContent value="distribution" className="viewer-hdf-preview-tab">
-            <section className="viewer-hdf-chart-card" data-hdf5-histogram="true">
-              <div className="viewer-hdf-tree-header">
-                <strong>Sampled distribution</strong>
-                <span>
-                  {histogram?.component_label ? `${histogram.component_label} • ` : ""}
-                  {buildSampleSummary(histogram?.sample_count, summary.element_count)}
-                </span>
-              </div>
-              {selectedFeatureIds.length > 0 ? (
-                <p className="viewer-hdf-histogram-filter-note" role="note">
-                  Histogram values remain an unfiltered bounded sample of the full dataset.
-                </p>
-              ) : null}
-              {histogramLoading ? (
-                <div className="viewer-empty">Loading histogram preview...</div>
-              ) : histogramError ? (
-                <div className="viewer-metadata-note">
-                  <strong>Histogram unavailable</strong>
-                  <span>{histogramError}</span>
-                </div>
-              ) : histogram && histogram.bins.length > 0 ? (
-                <>
-                  <div className="viewer-hdf-histogram-summary">
-                    <span>Min {formatRangeValue(histogram.min)}</span>
-                    <span>Max {formatRangeValue(histogram.max)}</span>
-                  </div>
-                  <ChartContainer config={HISTOGRAM_CHART_CONFIG} className="viewer-hdf-chart-canvas h-[260px] w-full">
-                    <BarChart data={histogram.bins}>
-                      <CartesianGrid vertical={false} />
-                      <XAxis dataKey="label" tickLine={false} axisLine={false} minTickGap={18} />
-                      <YAxis allowDecimals={false} tickLine={false} axisLine={false} />
-                      <ChartTooltip content={<ChartTooltipContent labelKey="label" />} />
-                      <Bar dataKey="count" fill="var(--color-count)" radius={[6, 6, 0, 0]} />
-                    </BarChart>
-                  </ChartContainer>
-                </>
-              ) : (
-                <div className="viewer-empty">No histogram data available for this dataset.</div>
-              )}
-            </section>
-          </TabsContent>
+      <TabsContent value="visual" className="viewer-hdf-fill" tabIndex={-1}>
+        {!canRenderVolume && summary.volume_reason ? (
+          <p className="viewer-hdf-caption" data-hdf5-slice-only="true">
+            {summary.volume_reason}
+          </p>
         ) : null}
-      </Tabs>
-    </div>
+        {activePlane ? (
+          <div className="viewer-stage viewer-hdf-stage" data-hdf5-slice-preview="true">
+            <SlicePlaneCanvas
+              imageUrl={previewUrl}
+              descriptor={activePlane}
+              title={`${summary.dataset_name}-${selectedAxis}`}
+              className="viewer-canvas-root"
+            />
+          </div>
+        ) : (
+          <EmptyState title="This dataset has no slice to show" />
+        )}
+        {maxIndex > 1 ? (
+          <div className="viewer-hdf-scrub">
+            <ViewerSlider
+              label={planeLabel}
+              name={`${planeLabel} slice`}
+              value={selectedIndex}
+              display={`Slice ${selectedIndex + 1} of ${maxIndex}`}
+              min={0}
+              max={maxIndex - 1}
+              onValueChange={setSelectedIndex}
+            />
+          </div>
+        ) : null}
+      </TabsContent>
+
+      {summary.capabilities.includes("histogram") ? (
+        <TabsContent value="distribution" className="viewer-hdf-scroll">
+          <section className="grid content-start gap-4" data-hdf5-histogram="true">
+            <ChartHeading title="Sampled distribution">
+              {`${histogram?.component_label ? `${histogram.component_label} • ` : ""}${buildSampleSummary(
+                histogram?.sample_count,
+                summary.element_count
+              )}`}
+            </ChartHeading>
+            {selectedFeatureIds.length > 0 ? (
+              <p className="text-caption text-muted-foreground" role="note">
+                Histogram values remain an unfiltered bounded sample of the full dataset.
+              </p>
+            ) : null}
+            {histogramLoading ? (
+              <Loading label="Loading the histogram">
+                <Skeleton className="h-64" />
+              </Loading>
+            ) : histogramError ? (
+              <Problem title="The histogram couldn't be loaded" details={histogramError} />
+            ) : histogram && histogram.bins.length > 0 ? (
+              <>
+                <ChartContainer config={HISTOGRAM_CHART_CONFIG} className="aspect-auto h-64 w-full">
+                  <BarChart data={histogram.bins}>
+                    <CartesianGrid vertical={false} />
+                    <XAxis dataKey="label" tickLine={false} axisLine={false} minTickGap={18} />
+                    <YAxis allowDecimals={false} tickLine={false} axisLine={false} />
+                    <ChartTooltip content={<ChartTooltipContent labelKey="label" />} />
+                    <Bar dataKey="count" fill="var(--color-count)" radius={[2, 2, 0, 0]} />
+                  </BarChart>
+                </ChartContainer>
+                <p className="flex justify-between text-caption text-muted-foreground tabular-nums">
+                  <span>Min {formatRangeValue(histogram.min)}</span>
+                  <span>Max {formatRangeValue(histogram.max)}</span>
+                </p>
+              </>
+            ) : (
+              <p className="text-body text-muted-foreground">No histogram data available for this dataset.</p>
+            )}
+          </section>
+        </TabsContent>
+      ) : null}
+    </Tabs>
   );
 }
 
@@ -738,13 +671,10 @@ function Hdf5TablePreview({ apiClient, summary }: Hdf5DatasetPreviewProps) {
     error: null,
   });
   const tableRequestKey = [summary.file_id, summary.dataset_path, offset].join("\u0000");
-  const currentTableState =
-    tableState.key === tableRequestKey
-      ? tableState
-      : { key: tableRequestKey, preview: null, error: null };
-  const tablePreview = currentTableState.preview;
-  const tableError = currentTableState.error;
+  // The page on screen stays until the next one has arrived, so the open tab and the place in it do too.
+  const tablePreview = tableState.preview;
   const tableLoading = tableState.key !== tableRequestKey;
+  const tableError = tableLoading ? null : tableState.error;
 
   useEffect(() => {
     let cancelled = false;
@@ -763,7 +693,7 @@ function Hdf5TablePreview({ apiClient, summary }: Hdf5DatasetPreviewProps) {
         setTableState({
           key: tableRequestKey,
           preview: null,
-          error: error instanceof Error ? error.message : "Failed to load table preview.",
+          error: error instanceof Error ? error.message : "The table could not be read.",
         });
       });
     return () => {
@@ -771,132 +701,136 @@ function Hdf5TablePreview({ apiClient, summary }: Hdf5DatasetPreviewProps) {
     };
   }, [apiClient, offset, summary.dataset_path, summary.file_id, tableRequestKey]);
 
-  const canGoBack = offset > 0;
-  const canGoForward = tablePreview ? offset + tablePreview.rows.length < tablePreview.total_rows : false;
-  const defaultTab = tablePreview?.charts.length ? "charts" : "rows";
+  if (tableError) {
+    return <Problem title="The table couldn't be loaded" details={tableError} />;
+  }
+  if (!tablePreview) {
+    return <Loading label="Loading the table" />;
+  }
+
+  const canGoForward = offset + tablePreview.limit < tablePreview.total_rows;
+  const isNumeric = (key: string) => tablePreview.rows.some((row) => typeof row[key] === "number");
 
   return (
-    <div className="viewer-hdf-preview-body" data-hdf5-preview-kind={summary.preview_kind ?? "table"}>
-      {tableLoading ? (
-        <div className="viewer-empty">Loading table preview...</div>
-      ) : tableError ? (
-        <div className="viewer-metadata-note">
-          <strong>Table preview unavailable</strong>
-          <span>{tableError}</span>
-        </div>
-      ) : tablePreview ? (
-        <Tabs key={summary.dataset_path} defaultValue={defaultTab} className="viewer-hdf-preview-tabs">
-          <TabsList variant="segment" className="viewer-hdf-preview-tabs-list">
-            {tablePreview.charts.length > 0 ? <TabsTrigger value="charts">Charts</TabsTrigger> : null}
+    <Tabs
+      defaultValue={tablePreview.charts.length > 0 ? "charts" : "rows"}
+      className="viewer-hdf-fill"
+      data-hdf5-preview-kind={summary.preview_kind ?? "table"}
+    >
+      {tablePreview.charts.length > 0 ? (
+        <div className="viewer-hdf-bar">
+          <TabsList variant="segment" aria-label="Preview" className="viewer-hdf-segments">
+            <TabsTrigger value="charts">Charts</TabsTrigger>
             <TabsTrigger value="rows">Rows</TabsTrigger>
           </TabsList>
+        </div>
+      ) : null}
 
-          {tablePreview.charts.length > 0 ? (
-            <TabsContent value="charts" className="viewer-hdf-preview-tab">
-              <div className="viewer-hdf-chart-grid">
-                {tablePreview.charts.map((chart) => (
-                  <section
-                    key={`${chart.kind}:${chart.title}`}
-                    className="viewer-hdf-chart-card"
-                    data-hdf5-chart-kind={chart.kind}
-                  >
-                    <div className="viewer-hdf-tree-header">
-                      <strong>{chart.title}</strong>
-                      <span>
-                        {chart.description ? `${chart.description} ` : ""}
-                        {`${formatCount(chart.data.length)} sampled row${chart.data.length === 1 ? "" : "s"}`}
-                      </span>
-                    </div>
-                    <ChartContainer
-                      config={chart.kind === "histogram" ? HISTOGRAM_CHART_CONFIG : SCATTER_CHART_CONFIG}
-                      className="viewer-hdf-chart-canvas h-[260px] w-full"
-                    >
-                      {chart.kind === "histogram" ? (
-                        <BarChart data={chart.data}>
-                          <CartesianGrid vertical={false} />
-                          <XAxis dataKey={chart.x_key} tickLine={false} axisLine={false} minTickGap={18} />
-                          <YAxis allowDecimals={false} tickLine={false} axisLine={false} />
-                          <ChartTooltip content={<ChartTooltipContent labelKey={chart.x_key} />} />
-                          <Bar dataKey={chart.y_key} fill="var(--color-count)" radius={[6, 6, 0, 0]} />
-                        </BarChart>
-                      ) : (
-                        <ScatterChart data={chart.data}>
-                          <CartesianGrid />
-                          <XAxis type="number" dataKey={chart.x_key} tickLine={false} axisLine={false} name={chart.x_key} />
-                          <YAxis type="number" dataKey={chart.y_key} tickLine={false} axisLine={false} name={chart.y_key} />
-                          <ChartTooltip cursor={false} content={<ChartTooltipContent hideIndicator />} />
-                          <Scatter dataKey={chart.y_key} fill="var(--color-value)" />
-                        </ScatterChart>
-                      )}
-                    </ChartContainer>
-                  </section>
+      {tablePreview.charts.length > 0 ? (
+        <TabsContent value="charts" className="viewer-hdf-scroll">
+          <div className="viewer-hdf-charts">
+            {tablePreview.charts.map((chart) => (
+              <section
+                key={`${chart.kind}:${chart.title}`}
+                className="grid min-w-0 content-start gap-4"
+                data-hdf5-chart-kind={chart.kind}
+              >
+                <ChartHeading title={chart.title}>
+                  {`${chart.description ? `${chart.description} ` : ""}${formatCount(chart.data.length)} sampled row${
+                    chart.data.length === 1 ? "" : "s"
+                  }`}
+                </ChartHeading>
+                <ChartContainer
+                  config={chart.kind === "histogram" ? HISTOGRAM_CHART_CONFIG : SCATTER_CHART_CONFIG}
+                  className="aspect-auto h-64 w-full"
+                >
+                  {chart.kind === "histogram" ? (
+                    <BarChart data={chart.data}>
+                      <CartesianGrid vertical={false} />
+                      <XAxis dataKey={chart.x_key} tickLine={false} axisLine={false} minTickGap={18} />
+                      <YAxis allowDecimals={false} tickLine={false} axisLine={false} />
+                      <ChartTooltip content={<ChartTooltipContent labelKey={chart.x_key} />} />
+                      <Bar dataKey={chart.y_key} fill="var(--color-count)" radius={[2, 2, 0, 0]} />
+                    </BarChart>
+                  ) : (
+                    <ScatterChart data={chart.data}>
+                      <CartesianGrid />
+                      <XAxis type="number" dataKey={chart.x_key} tickLine={false} axisLine={false} name={chart.x_key} />
+                      <YAxis type="number" dataKey={chart.y_key} tickLine={false} axisLine={false} name={chart.y_key} />
+                      <ChartTooltip cursor={false} content={<ChartTooltipContent hideIndicator />} />
+                      <Scatter dataKey={chart.y_key} fill="var(--color-value)" />
+                    </ScatterChart>
+                  )}
+                </ChartContainer>
+              </section>
+            ))}
+          </div>
+        </TabsContent>
+      ) : null}
+
+      <TabsContent value="rows" className="viewer-hdf-fill" tabIndex={-1}>
+        <Table
+          containerClassName="viewer-hdf-scroll"
+          data-hdf5-table-preview="true"
+          aria-busy={tableLoading || undefined}
+        >
+          <TableHeader>
+            <TableRow>
+              <TableHead numeric>Row</TableHead>
+              {tablePreview.columns.map((column) => (
+                <TableHead key={column.key} numeric={isNumeric(column.key)}>
+                  {column.label}
+                </TableHead>
+              ))}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {tablePreview.rows.map((row, index) => (
+              <TableRow key={`${tablePreview.offset}:${index}`}>
+                <TableCell numeric className="text-muted-foreground">
+                  {formatCount(Number(row.row_index ?? tablePreview.offset + index))}
+                </TableCell>
+                {tablePreview.columns.map((column) => (
+                  <TableCell key={column.key} numeric={isNumeric(column.key)}>
+                    {String(row[column.key] ?? "—")}
+                  </TableCell>
                 ))}
-              </div>
-            </TabsContent>
-          ) : null}
-
-          <TabsContent value="rows" className="viewer-hdf-preview-tab viewer-hdf-preview-tab-rows">
-            <div className="viewer-hdf-pagination">
-              <span>
-                Rows {formatCount(tablePreview.offset + 1)}-{formatCount(tablePreview.offset + tablePreview.rows.length)} of {formatCount(tablePreview.total_rows)}
-              </span>
-              <div className="viewer-hdf-pagination-actions">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={!canGoBack}
-                  onClick={() => setOffset((current) => Math.max(0, current - tablePreview.limit))}
-                >
-                  Previous
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={!canGoForward}
-                  onClick={() => setOffset((current) => current + tablePreview.limit)}
-                >
-                  Next
-                </Button>
-              </div>
-            </div>
-
-            <div className="viewer-hdf-table-shell" data-hdf5-table-preview="true">
-              <table className="viewer-hdf-table">
-                <thead>
-                  <tr>
-                    <th>Row</th>
-                    {tablePreview.columns.map((column) => (
-                      <th key={column.key}>{column.label}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {tablePreview.rows.map((row, index) => (
-                    <tr key={`${tablePreview.offset}:${index}`}>
-                      <td>{formatCount(Number(row.row_index ?? tablePreview.offset + index))}</td>
-                      {tablePreview.columns.map((column) => (
-                        <td key={`${tablePreview.offset}:${index}:${column.key}`}>{String(row[column.key] ?? "—")}</td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </TabsContent>
-        </Tabs>
-      ) : (
-        <div className="viewer-empty">Table preview unavailable.</div>
-      )}
-    </div>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-3">
+          <p className="text-small text-muted-foreground tabular-nums" role="status">
+            Rows {formatCount(tablePreview.offset + 1)}-
+            {formatCount(tablePreview.offset + tablePreview.rows.length)} of {formatCount(tablePreview.total_rows)}
+          </p>
+          <div className="flex gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={offset === 0}
+              onClick={() => setOffset((current) => Math.max(0, current - tablePreview.limit))}
+            >
+              Previous
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={!canGoForward}
+              onClick={() => setOffset((current) => current + tablePreview.limit)}
+            >
+              Next
+            </Button>
+          </div>
+        </div>
+      </TabsContent>
+    </Tabs>
   );
 }
 
 export function Hdf5DatasetPreview({
   apiClient,
   summary,
-  compactLayout = false,
   featureSelection,
   onFeatureSelectionChange,
 }: Hdf5DatasetPreviewProps) {
@@ -987,7 +921,6 @@ export function Hdf5DatasetPreview({
     previewKind,
     summary.slice_axes.join(","),
     canRenderNativeVolume(summary) ? "volume" : "slice",
-    compactLayout ? "compact" : "full",
   ].join(":");
 
   if (VOLUME_PREVIEW_KINDS.has(previewKind)) {
@@ -996,19 +929,18 @@ export function Hdf5DatasetPreview({
         key={previewKey}
         apiClient={apiClient}
         summary={summary}
-        compactLayout={compactLayout}
         {...featureSelectionProps}
       />
     );
   }
 
   if (previewKind === "table" || previewKind === "series") {
-    return <Hdf5TablePreview key={previewKey} apiClient={apiClient} summary={summary} compactLayout={compactLayout} />;
+    return <Hdf5TablePreview key={previewKey} apiClient={apiClient} summary={summary} />;
   }
 
   return (
-    <div className="viewer-empty">
-      This dataset is currently best represented as metadata. Structured preview surfaces remain intentionally disabled.
-    </div>
+    <EmptyState className="m-auto" title="This dataset has no preview">
+      Its shape, its sample and its metadata are in the other tabs.
+    </EmptyState>
   );
 }

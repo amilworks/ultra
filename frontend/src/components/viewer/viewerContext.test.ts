@@ -1,0 +1,65 @@
+import { describe, expect, it } from "vitest";
+
+import type { UploadedFileRecord, UploadViewerInfo } from "@/types";
+
+import { describeViewerFile } from "./viewerContext";
+
+const file = (original_name: string, size_bytes = 2048): UploadedFileRecord => ({
+  file_id: "file-1",
+  original_name,
+  content_type: "application/octet-stream",
+  size_bytes,
+  sha256: "0",
+  created_at: "2026-01-01T00:00:00Z",
+});
+
+const info = (overrides: Record<string, unknown>): UploadViewerInfo =>
+  ({
+    kind: "image",
+    file_id: "file-1",
+    axis_sizes: { T: 1, C: 1, Z: 1, Y: 512, X: 512 },
+    is_volume: false,
+    ...overrides,
+  }) as unknown as UploadViewerInfo;
+
+describe("describeViewerFile", () => {
+  it("says what a picture is and the grid it is measured on", () => {
+    expect(describeViewerFile(file("cell.png"), { info: info({}) })).toBe("Image · 512 × 512 px");
+    expect(
+      describeViewerFile(file("scan.tif"), { info: info({ axis_sizes: { T: 1, C: 1, Z: 12, Y: 4000, X: 6000 } }) })
+    ).toBe("Stack · 6,000 × 4,000 × 12 vox");
+    expect(
+      describeViewerFile(file("head.nii.gz"), {
+        info: info({ is_volume: true, axis_sizes: { T: 1, C: 1, Z: 36, Y: 246, X: 246 } }),
+      })
+    ).toBe("Volume · 246 × 246 × 36 vox");
+  });
+
+  it("says what a file is before, or without, the engine", () => {
+    expect(describeViewerFile(file("cell.tiff"))).toMatch(/· 2\.0 KB$/);
+    expect(describeViewerFile(file("cell.tiff"))).not.toMatch(/×/);
+    expect(describeViewerFile(file("stack.lif"), { info: info({ decodable: false }) })).toMatch(/· 2\.0 KB$/);
+    expect(describeViewerFile(file("cell.tiff", 0))).not.toMatch(/KB/);
+  });
+
+  it("names the documents and the data files", () => {
+    expect(describeViewerFile(file("paper.pdf", 4_250_000), { document: "pdf" })).toBe("Document · PDF · 4.3 MB");
+    expect(describeViewerFile(file("fly.mp4"), { document: "video" })).toBe("Video · 2.0 KB");
+    expect(describeViewerFile(file("table.csv.gz"), { textKind: "csv" })).toBe("CSV · Gzip · 2.0 KB");
+  });
+
+  it("names the scientific containers, and leaves out what is not known", () => {
+    expect(describeViewerFile(file("run.dream3d"), { info: info({ kind: "hdf5" }) })).toBe("HDF5 · 2.0 KB");
+    expect(
+      describeViewerFile(file("rest.pconn.nii"), {
+        info: info({ kind: "cifti", cifti: { cifti_type: "pconn", rows: 360, cols: 360 } }),
+      })
+    ).toBe("CIFTI-2 · pconn · 360 × 360");
+    expect(
+      describeViewerFile(file("scene.ply"), { info: info({ kind: "scene3d", scene3d: { scene_kind: "splat" } }) })
+    ).toBe("3D scene · splat · 2.0 KB");
+    expect(
+      describeViewerFile(file("scene.ply"), { info: info({ kind: "scene3d", scene3d: { scene_kind: "unknown" } }) })
+    ).toBe("3D scene · 2.0 KB");
+  });
+});

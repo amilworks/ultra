@@ -92,7 +92,7 @@ describe("Hdf5ViewerShell fullscreen", () => {
         />
       );
       const root = container.querySelector<HTMLElement>("[data-hdf5-workspace-root='true']")!;
-      const trigger = screen.getByRole("button", { name: "Enter HDF5 fullscreen" });
+      const trigger = screen.getByRole("button", { name: "Full screen" });
       Object.defineProperty(root, "requestFullscreen", {
         configurable: true,
         value: vi.fn(async () => undefined),
@@ -136,12 +136,10 @@ describe("Hdf5ViewerShell fullscreen", () => {
     expect(root).toHaveAttribute("data-hdf5-fullscreen", "false");
     expect(getHdf5MaterialsDashboard).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Enter HDF5 fullscreen" }));
+    fireEvent.click(screen.getByRole("button", { name: "Full screen" }));
     expect(root).toHaveAttribute("data-hdf5-fullscreen", "true");
-    expect(screen.getByRole("button", { name: "Exit HDF5 fullscreen" })).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
+    expect(screen.getByRole("button", { name: "Exit full screen" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Full screen" })).not.toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: "Escape" });
     expect(root).toHaveAttribute("data-hdf5-fullscreen", "false");

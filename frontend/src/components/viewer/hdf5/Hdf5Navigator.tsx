@@ -1,14 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
 import {
   Command,
   CommandEmpty,
@@ -149,6 +142,7 @@ const flattenDatasets = (
   });
 
 export function Hdf5Navigator({ tree, selectedPath, onSelect, truncated }: Hdf5NavigatorProps) {
+  const headingId = useId();
   const [searchQuery, setSearchQuery] = useState("");
   const [activePath, setActivePath] = useState<string | null>(null);
   /* JS twin of the CSS stacked regime: the shell is the @container the
@@ -161,8 +155,10 @@ export function Hdf5Navigator({ tree, selectedPath, onSelect, truncated }: Hdf5N
      cmdk's value empty there starves that scroller (it targets
      [aria-selected="true"], which never exists); keyboard flow is
      unaffected because this component handles the arrow and enter keys
-     itself. The two-pane regime keeps stock cmdk selection and hover. */
-  const [stackedLayout, setStackedLayout] = useState(false);
+     itself. The two-pane regime gives cmdk the same active row, so the
+     pointer and the arrow keys move one cursor. It starts out stacked, so
+     nothing scrolls before the shell has been measured. */
+  const [stackedLayout, setStackedLayout] = useState(true);
   const shellProbeRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -250,125 +246,126 @@ export function Hdf5Navigator({ tree, selectedPath, onSelect, truncated }: Hdf5N
   };
 
   return (
-    <Card
-      className="viewer-hdf-dashboard-card viewer-hdf-navigator-card gap-0 py-0 shadow-none"
-      data-hdf5-navigator="true"
-    >
-      <CardHeader className="viewer-hdf-dashboard-header viewer-hdf-dashboard-header-split">
-        <div>
-          <CardTitle>Dataset browser</CardTitle>
-          <CardDescription>
-            {trimmedQuery
-              ? `${displayedEntries.length.toLocaleString()} matching dataset${displayedEntries.length === 1 ? "" : "s"}`
-              : `${datasetCount.toLocaleString()} dataset${datasetCount === 1 ? "" : "s"}`}
-          </CardDescription>
+    <aside className="viewer-hdf-side" aria-labelledby={headingId} data-hdf5-navigator="true">
+      <header className="flex min-h-(--control) items-center gap-2 px-3">
+        <h3 id={headingId} className="text-action">
+          Dataset browser
+        </h3>
+        <p className="text-small text-muted-foreground tabular-nums">
+          {trimmedQuery
+            ? `${displayedEntries.length.toLocaleString()} matching dataset${displayedEntries.length === 1 ? "" : "s"}`
+            : `${datasetCount.toLocaleString()} dataset${datasetCount === 1 ? "" : "s"}`}
+        </p>
+      </header>
+      {truncated ? <p className="px-3 pb-2 text-caption text-muted-foreground">Fast-open summary</p> : null}
+      <Command
+        className="min-h-0 flex-1 rounded-none bg-transparent"
+        label="Find datasets"
+        shouldFilter={false}
+        loop
+        {...(stackedLayout
+          ? { value: "", defaultValue: "" }
+          : { value: resolvedActivePath ?? "", onValueChange: setActivePathValue })}
+      >
+        <div className="relative" data-hdf5-search="true" ref={shellProbeRef}>
+          <CommandInput
+            value={searchQuery}
+            onValueChange={(nextValue) => {
+              setSearchQuery(nextValue);
+              const nextEntries = filterDatasetEntries(datasetEntries, nextValue, selectedPath);
+              setActivePathValue(resolveActivePath(nextEntries, activePath, selectedPath));
+            }}
+            className="pr-(--control)"
+            placeholder="Find by name, path or type"
+            onKeyDown={(event) => {
+              if (event.key === "ArrowDown") {
+                event.preventDefault();
+                moveActivePath(1, event.currentTarget.value);
+                return;
+              }
+              if (event.key === "ArrowUp") {
+                event.preventDefault();
+                moveActivePath(-1, event.currentTarget.value);
+                return;
+              }
+              if (event.key === "Enter") {
+                const currentEntries = filterDatasetEntries(
+                  datasetEntries,
+                  event.currentTarget.value,
+                  selectedPath
+                );
+                const targetPath = resolveActivePath(
+                  currentEntries,
+                  activePath,
+                  selectedPath
+                );
+                if (!targetPath) {
+                  return;
+                }
+                event.preventDefault();
+                setActivePathValue(targetPath);
+                onSelect(targetPath);
+              }
+            }}
+          />
+          {trimmedQuery ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="absolute inset-y-0 right-1 my-auto"
+              aria-label="Clear search"
+              onClick={() => {
+                setSearchQuery("");
+                setActivePathValue(resolveActivePath(datasetEntries, activePath, selectedPath));
+              }}
+            >
+              <X aria-hidden="true" />
+            </Button>
+          ) : null}
         </div>
-        {truncated ? <p className="viewer-hdf-dashboard-note">Fast-open summary</p> : null}
-      </CardHeader>
 
-      <CardContent className="viewer-hdf-dashboard-content viewer-hdf-navigator-content">
-        <Command
-          className="viewer-hdf-command"
-          shouldFilter={false}
-          loop
-          {...(stackedLayout ? { value: "", defaultValue: "" } : {})}
+        <CommandList
+          className="viewer-hdf-dataset-list"
+          data-hdf5-dataset-list="true"
         >
-          <div className="viewer-hdf-command-toolbar" data-hdf5-search="true" ref={shellProbeRef}>
-            <CommandInput
-              value={searchQuery}
-              onValueChange={(nextValue) => {
-                setSearchQuery(nextValue);
-                const nextEntries = filterDatasetEntries(datasetEntries, nextValue, selectedPath);
-                setActivePathValue(resolveActivePath(nextEntries, activePath, selectedPath));
-              }}
-              placeholder="Find datasets by name, path, or type"
-              aria-label="Find datasets"
-              onKeyDown={(event) => {
-                if (event.key === "ArrowDown") {
-                  event.preventDefault();
-                  moveActivePath(1, event.currentTarget.value);
-                  return;
-                }
-                if (event.key === "ArrowUp") {
-                  event.preventDefault();
-                  moveActivePath(-1, event.currentTarget.value);
-                  return;
-                }
-                if (event.key === "Enter") {
-                  const currentEntries = filterDatasetEntries(
-                    datasetEntries,
-                    event.currentTarget.value,
-                    selectedPath
-                  );
-                  const targetPath = resolveActivePath(
-                    currentEntries,
-                    activePath,
-                    selectedPath
-                  );
-                  if (!targetPath) {
-                    return;
-                  }
-                  event.preventDefault();
-                  setActivePathValue(targetPath);
-                  onSelect(targetPath);
-                }
-              }}
-            />
-            {trimmedQuery ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  setSearchQuery("");
-                  setActivePathValue(resolveActivePath(datasetEntries, activePath, selectedPath));
-                }}
-              >
-                <X className="size-4" />
-                Clear
-              </Button>
-            ) : null}
-          </div>
-
-          <CommandList
-            className="viewer-hdf-scroll-area viewer-hdf-tree-scroll viewer-hdf-search-results"
-            data-hdf5-scroll-region="navigator"
-            data-hdf5-dataset-list="true"
-          >
-            <CommandEmpty>No datasets matched this filter. Clear the search or choose a broader term.</CommandEmpty>
-            {groupedEntries.map(([sectionLabel, entries]) => (
-              <CommandGroup key={sectionLabel} heading={sectionLabel}>
-                {entries.map((entry) => (
-                  <CommandItem
-                    key={entry.path}
-                    value={entry.path}
-                    keywords={[entry.name, entry.contextPath, entry.summaryText]}
-                    onSelect={() => {
-                      setActivePathValue(entry.path);
-                      onSelect(entry.path);
-                    }}
-                    data-hdf5-path={entry.path}
-                    ref={(element) => {
-                      itemRefs.current.set(entry.path, element);
-                    }}
-                    className={cn(
-                      "viewer-hdf-command-item",
-                      selectedPath === entry.path && "is-selected",
-                      resolvedActivePath === entry.path && "is-active"
-                    )}
-                  >
-                    <div className="viewer-hdf-command-item-copy">
-                      <span className="viewer-hdf-node-name">{entry.name}</span>
-                      {entry.summaryText ? <span className="viewer-hdf-node-meta">{entry.summaryText}</span> : null}
-                      <span className="viewer-hdf-command-path">{entry.contextPath}</span>
-                    </div>
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            ))}
-          </CommandList>
-        </Command>
-      </CardContent>
-    </Card>
+          <CommandEmpty>No dataset matches. Clear the search or try a broader word.</CommandEmpty>
+          {groupedEntries.map(([sectionLabel, entries]) => (
+            <CommandGroup key={sectionLabel} heading={sectionLabel} className="px-0">
+              {entries.map((entry) => (
+                <CommandItem
+                  key={entry.path}
+                  value={entry.path}
+                  keywords={[entry.name, entry.contextPath, entry.summaryText]}
+                  onSelect={() => {
+                    setActivePathValue(entry.path);
+                    onSelect(entry.path);
+                  }}
+                  data-hdf5-path={entry.path}
+                  ref={(element) => {
+                    itemRefs.current.set(entry.path, element);
+                  }}
+                  aria-current={selectedPath === entry.path ? "true" : undefined}
+                  className={cn(
+                    "grid gap-0 py-2",
+                    selectedPath === entry.path
+                      ? "bg-(--fill-2)"
+                      : resolvedActivePath === entry.path
+                        ? "bg-(--fill-1) data-[selected=true]:bg-(--fill-1)"
+                        : "hover:bg-(--fill-1)"
+                  )}
+                >
+                  <span className="truncate text-action">{entry.name}</span>
+                  {entry.summaryText ? (
+                    <span className="truncate text-caption text-ink-secondary">{entry.summaryText}</span>
+                  ) : null}
+                  <span className="truncate text-caption text-muted-foreground">{entry.contextPath}</span>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          ))}
+        </CommandList>
+      </Command>
+    </aside>
   );
 }

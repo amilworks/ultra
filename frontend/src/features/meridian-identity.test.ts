@@ -121,7 +121,6 @@ describe("the palette holds — no off-ladder colour returns", () => {
     expect(tokenValue("dark", "--status-warn")).toBe("#d08b52");
     // Consumers draw the token, and the dead `--warning` fallback is gone.
     expect(stylesSource).not.toMatch(/var\(--warning[,)]/);
-    expect(stylesSource).toMatch(/\.viewer-caption-badge\s*\{[^}]*var\(--status-warn\)/s);
     expect(stylesSource).toMatch(/\.training-held-out-flag\s*\{[^}]*var\(--status-warn\)/s);
   });
 
@@ -136,6 +135,14 @@ describe("the palette holds — no off-ladder colour returns", () => {
 
   it("marks viewer progress with the live accent — loading IS the instrument running", () => {
     expect(stylesSource).toMatch(/\.viewer-progress-bar\s*\{[^}]*background:\s*var\(--accent-live\);/s);
+    // Every other bar in the viewers is the shared one, which is brass while Ultra works.
+    expect(read("src/components/ui/progress.tsx")).toContain('yours ? "bg-primary" : "bg-live"');
+    for (const viewer of [
+      "src/components/viewer/scene3d/Scene3dViewerShell.tsx",
+      "src/components/viewer/VolumeVideoExportDialog.tsx",
+    ]) {
+      expect(read(viewer), viewer).toMatch(/<Progress\b/);
+    }
     // The dead --accent-strong fallback went with it.
     expect(stylesSource).not.toMatch(/var\(--accent-strong[,)]/);
   });

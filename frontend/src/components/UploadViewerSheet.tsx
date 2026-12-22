@@ -1,26 +1,32 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Download, ExternalLink, FileText, FileVideo, FileWarning, Layers3, RefreshCw } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Download, ExternalLink } from "lucide-react";
 
-import { Badge } from "@/components/ui/badge";
+import { ScreenHeader, ScreenToolbar } from "@/components/layout/ScreenHeader";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
+import { MiddleTruncate } from "@/components/ui/middle-truncate";
+import { Problem } from "@/components/ui/problem";
 import {
   Sheet,
   SheetContent,
-  SheetDescription,
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/utils";
 import { classifyTextResource } from "@/lib/textFormat";
 import type { ApiClient } from "../lib/api";
 import type { Hdf5DatasetSummary, UploadViewerInfo, UploadedFileRecord } from "../types";
 
+import { ViewerFrame, ViewerWait } from "./viewer/ViewerFrame";
 import {
   buildInitialViewerIndices,
   clampViewerIndex,
   type ViewerIndices,
   type ViewerSurface,
 } from "./viewer/shared";
+import { describeViewerFile } from "./viewer/viewerContext";
 
 const LazyImageViewerShell = lazy(() =>
   import("./viewer/ImageViewerShell").then((module) => ({
@@ -52,23 +58,25 @@ const LazyTextResourceViewer = lazy(() =>
   }))
 );
 
-function ViewerPanelFallback() {
-  return (
-    <div className="viewer-stage viewer-stage-loading min-h-[28rem] items-center justify-center rounded-xl border border-border/70 bg-background text-sm font-medium text-muted-foreground">
-      Loading viewer...
-    </div>
-  );
-}
-
 export type UploadViewerWorkspaceProps = {
   uploadedFiles: UploadedFileRecord[];
   bisqueLinksByFileId: Record<string, BisqueViewerLink>;
   apiClient: ApiClient;
   active?: boolean;
   className?: string;
+  /** Off where something around the viewer already carries the file's name. */
+  header?: boolean;
+  /** A line about the files that could not be opened. */
+  notice?: ReactNode;
+  onOpenResources?: () => void;
+  /** Told the name of the file on screen, or null when none is open. */
+  onFileChange?: (name: string | null) => void;
 };
 
-type UploadViewerSheetProps = Omit<UploadViewerWorkspaceProps, "active" | "className"> & {
+type UploadViewerSheetProps = Pick<
+  UploadViewerWorkspaceProps,
+  "uploadedFiles" | "bisqueLinksByFileId" | "apiClient"
+> & {
   open: boolean;
   onOpenChange: (open: boolean) => void;
 };
@@ -255,172 +263,83 @@ const isVideoUpload = (file: UploadedFileRecord | null | undefined): boolean => 
   return /\.(mp4|mov|avi|mkv|webm|m4v|mpg|mpeg|wmv|flv|ogv)$/.test(originalName);
 };
 
-const formatDocumentFileSize = (bytes: number | null | undefined): string | null => {
-  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) {
-    return null;
-  }
+function OpenInTab({ href }: { href: string }) {
+  return (
+    <Button asChild variant="ghost">
+      <a href={href} target="_blank" rel="noreferrer">
+        <ExternalLink aria-hidden="true" />
+        Open in tab
+      </a>
+    </Button>
+  );
+}
 
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let value = bytes;
-  let unitIndex = 0;
-  while (value >= 1000 && unitIndex < units.length - 1) {
-    value /= 1000;
-    unitIndex += 1;
-  }
-
-  if (unitIndex === 0) {
-    return `${Math.round(value)} ${units[unitIndex]}`;
-  }
-
-  return `${value >= 10 ? value.toFixed(0) : value.toFixed(1)} ${units[unitIndex]}`;
-};
-
-const buildPdfStageMeta = (file: UploadedFileRecord): string =>
-  ["Document", "PDF", formatDocumentFileSize(file.size_bytes)].filter(Boolean).join(" · ");
+function DownloadOriginal({ href }: { href: string }) {
+  return (
+    <Button asChild variant="outline">
+      <a href={href} download>
+        <Download aria-hidden="true" />
+        Download original
+      </a>
+    </Button>
+  );
+}
 
 function PdfViewerPanel({ file, apiClient }: { file: UploadedFileRecord; apiClient: ApiClient }) {
   const pdfUrl = apiClient.uploadDisplayUrl(file.file_id);
-
   return (
-    <section className="viewer-pdf-reader" aria-label="PDF reader" role="region">
-      <div className="viewer-stage-header viewer-pdf-header">
-        <div className="viewer-stage-heading">
-          <div className="viewer-pdf-title-row">
-            <FileText aria-hidden="true" />
-            <div className="viewer-stage-title viewer-pdf-title">{file.original_name}</div>
-            <Badge variant="secondary" className="viewer-pdf-badge">
-              PDF
-            </Badge>
-          </div>
-          <div className="viewer-stage-meta">{buildPdfStageMeta(file)}</div>
-        </div>
-        <div className="viewer-pdf-actions">
-          <Button asChild type="button" size="sm" variant="outline">
-            <a href={pdfUrl} target="_blank" rel="noreferrer">
-              <ExternalLink data-icon="inline-start" />
-              Open in tab
-            </a>
-          </Button>
-        </div>
-      </div>
-
-      <div className="viewer-pdf-shell">
+    <ViewerFrame aria-label="PDF reader" toolbar={<OpenInTab href={pdfUrl} />}>
+      <div className="viewer-stage">
         <iframe
           src={pdfUrl}
           title={`PDF viewer for ${file.original_name}`}
-          className="viewer-pdf-frame"
+          className="viewer-document-frame"
           loading="lazy"
         />
       </div>
-    </section>
+    </ViewerFrame>
   );
 }
-
-function UnsupportedOfficeDocumentPanel({
-  file,
-  apiClient,
-}: {
-  file: UploadedFileRecord;
-  apiClient: ApiClient;
-}) {
-  const downloadUrl = apiClient.resourceDownloadUrl(file.file_id);
-  return (
-    <section className="viewer-stage-document" aria-label="Office document download" role="region">
-      <div className="viewer-empty flex flex-col items-center gap-3 text-center">
-        <FileWarning className="size-8 opacity-60" aria-hidden />
-        <div className="text-base font-medium">Document preview unavailable</div>
-        <p className="max-w-md text-sm opacity-70">
-          This Office document is ready to download, but it cannot be previewed here.
-        </p>
-        <p className="text-xs opacity-50">{file.original_name}</p>
-        <Button asChild size="sm" variant="secondary">
-          <a href={downloadUrl} download>
-            <Download className="mr-1.5 size-3.5" />
-            Download original
-          </a>
-        </Button>
-      </div>
-    </section>
-  );
-}
-
-const buildVideoStageMeta = (file: UploadedFileRecord): string =>
-  ["Video", formatDocumentFileSize(file.size_bytes)].filter(Boolean).join(" · ");
 
 function VideoViewerPanel({ file, apiClient }: { file: UploadedFileRecord; apiClient: ApiClient }) {
   // Raw file streamed via HTTP range (http.ServeFile) — the player only buffers
   // what is played, so a long video never downloads in full. The poster is the
   // server ffmpeg frame.
   const videoUrl = apiClient.uploadDisplayUrl(file.file_id);
-  const posterUrl = apiClient.resourceThumbnailUrl(file.file_id);
-
   return (
-    <section className="viewer-video-reader" aria-label="Video player" role="region">
-      <div className="viewer-stage-header viewer-pdf-header">
-        <div className="viewer-stage-heading">
-          <div className="viewer-pdf-title-row">
-            <FileVideo aria-hidden="true" />
-            <div className="viewer-stage-title viewer-pdf-title">{file.original_name}</div>
-            <Badge variant="secondary" className="viewer-pdf-badge">
-              Video
-            </Badge>
-          </div>
-          <div className="viewer-stage-meta">{buildVideoStageMeta(file)}</div>
-        </div>
-        <div className="viewer-pdf-actions">
-          <Button asChild type="button" size="sm" variant="outline">
-            <a href={videoUrl} target="_blank" rel="noreferrer">
-              <ExternalLink data-icon="inline-start" />
-              Open in tab
-            </a>
-          </Button>
-        </div>
-      </div>
-
-      <div className="viewer-video-shell">
+    <ViewerFrame aria-label="Video player" toolbar={<OpenInTab href={videoUrl} />}>
+      <div className="viewer-stage viewer-stage-volume">
         <video
-          className="viewer-video-frame"
+          className="viewer-document-frame"
           src={videoUrl}
-          poster={posterUrl}
+          poster={apiClient.resourceThumbnailUrl(file.file_id)}
           controls
           playsInline
           preload="metadata"
         />
       </div>
-    </section>
+    </ViewerFrame>
   );
 }
 
-/**
- * Calm fallback shown when the image engine recognized the file but cannot decode it
- * (kind:"unsupported" / decodable:false — e.g. a Leica .lif). Replaces the broken 1×1
- * canvas + endless "Loading…" with a clear message and a download-original action.
- */
-function UnsupportedFormatPanel({
-  info,
-  apiClient,
+/** A file that Ultra keeps but cannot draw: one sentence, and the way to get the file itself. */
+function DownloadOnlyPanel({
+  title,
+  message,
+  downloadUrl,
+  ...props
 }: {
-  info: UploadViewerInfo;
-  apiClient: ApiClient;
+  title: string;
+  message: string;
+  downloadUrl: string;
+  "aria-label": string;
 }) {
-  const downloadUrl = apiClient.resourceDownloadUrl(info.file_id);
-  const message =
-    info.message ?? "This file format can't be previewed by the image engine yet.";
   return (
-    <section className="viewer-stage-document">
-      <div className="viewer-empty flex flex-col items-center gap-3 text-center">
-        <FileWarning className="size-8 opacity-60" aria-hidden />
-        <div className="text-base font-medium">Preview unavailable</div>
-        <p className="max-w-md text-sm opacity-70">{message}</p>
-        <p className="text-xs opacity-50">{info.original_name}</p>
-        <Button asChild size="sm" variant="secondary">
-          <a href={downloadUrl} download>
-            <Download className="mr-1.5 size-3.5" />
-            Download original
-          </a>
-        </Button>
-      </div>
-    </section>
+    <ViewerFrame {...props}>
+      <EmptyState className="m-auto" title={title} action={<DownloadOriginal href={downloadUrl} />}>
+        {message}
+      </EmptyState>
+    </ViewerFrame>
   );
 }
 
@@ -430,6 +349,10 @@ export function UploadViewerWorkspace({
   apiClient,
   active = true,
   className,
+  header = true,
+  notice,
+  onOpenResources,
+  onFileChange,
 }: UploadViewerWorkspaceProps) {
   const [requestedSelectedFileId, setRequestedSelectedFileId] = useState<string | null>(null);
   const [viewerInfoById, setViewerInfoById] = useState<Record<string, UploadViewerInfo>>({});
@@ -618,7 +541,11 @@ export function UploadViewerWorkspace({
   const selectedDatasetSummary = selectedDatasetSummaryKey
     ? viewerHdf5DatasetSummaryByKey[selectedDatasetSummaryKey] ?? null
     : null;
-  const showFileStrip = uploadedFiles.length !== 1;
+  const selectedFileName = selectedFile?.original_name ?? null;
+  useEffect(() => {
+    onFileChange?.(selectedFileName);
+    return () => onFileChange?.(null);
+  }, [onFileChange, selectedFileName]);
 
   const retrySelected = (): void => {
     if (!selectedFileId) {
@@ -672,253 +599,274 @@ export function UploadViewerWorkspace({
     setViewerHdf5DatasetSummaryByKey((previous) => ({ ...previous, [cacheKey]: summary }));
   }, []);
 
+  const setSurfaceMode = (mode: ViewerSurfaceMode): void => {
+    if (!selectedFileId) {
+      return;
+    }
+    setViewerSurfaceModeById((previous) => ({ ...previous, [selectedFileId]: mode }));
+  };
+
+  const fileContext = selectedFile
+    ? describeViewerFile(selectedFile, {
+        info: selectedViewerInfo,
+        textKind: selectedTextKind,
+        document: selectedFileIsPdf
+          ? "pdf"
+          : selectedFileIsOfficeDocument
+            ? "office"
+            : selectedFileIsVideo
+              ? "video"
+              : null,
+      })
+    : null;
+
+  const renderViewer = (): ReactNode => {
+    if (!selectedFile || !selectedFileId) {
+      return (
+        <div className="viewer-panes">
+          <EmptyState
+            className="m-auto"
+            title="Open a file from Resources"
+            action={
+              onOpenResources ? (
+                <Button type="button" variant="outline" onClick={onOpenResources}>
+                  Open Resources
+                </Button>
+              ) : null
+            }
+          />
+        </div>
+      );
+    }
+    if (selectedFileIsPdf) {
+      return <PdfViewerPanel file={selectedFile} apiClient={apiClient} />;
+    }
+    if (selectedFileIsOfficeDocument) {
+      return (
+        <DownloadOnlyPanel
+          aria-label="Office document download"
+          title="Document preview unavailable"
+          message="This Office document is ready to download, but it cannot be previewed here."
+          downloadUrl={apiClient.resourceDownloadUrl(selectedFile.file_id)}
+        />
+      );
+    }
+    if (selectedFileIsVideo) {
+      return <VideoViewerPanel file={selectedFile} apiClient={apiClient} />;
+    }
+    if (selectedTextKind) {
+      return (
+        <Suspense fallback={<ViewerWait label="Opening the file…" />}>
+          {/* key by file id so switching files fully remounts (resets view/state). */}
+          <LazyTextResourceViewer
+            key={selectedFile.file_id}
+            file={selectedFile}
+            kind={selectedTextKind}
+            apiClient={apiClient}
+          />
+        </Suspense>
+      );
+    }
+    // The image engine recognized the file but cannot decode it (kind:"unsupported" /
+    // decodable:false — e.g. a Leica .lif), so there is no picture to wait for.
+    if (selectedViewerInfo?.decodable === false) {
+      return (
+        <DownloadOnlyPanel
+          aria-label="File download"
+          title="Preview unavailable"
+          message={selectedViewerInfo.message ?? "This file format can't be previewed by the image engine yet."}
+          downloadUrl={apiClient.resourceDownloadUrl(selectedViewerInfo.file_id)}
+        />
+      );
+    }
+    if (showBisqueFrame && selectedBisqueLink) {
+      return (
+        <ViewerFrame
+          aria-label="BisQue viewer"
+          toolbar={
+            <Button asChild variant="ghost">
+              <a href={selectedBisqueLink.clientViewUrl} target="_blank" rel="noreferrer">
+                <ExternalLink aria-hidden="true" />
+                Open in BisQue tab
+              </a>
+            </Button>
+          }
+        >
+          <div className="viewer-stage">
+            <iframe
+              src={selectedBisqueLink.clientViewUrl}
+              title={`BisQue resource ${selectedFile.original_name}`}
+              className="viewer-document-frame"
+              loading="lazy"
+              referrerPolicy="no-referrer"
+            />
+          </div>
+        </ViewerFrame>
+      );
+    }
+    if (loadingFileId === selectedFileId && !selectedViewerInfo) {
+      return <ViewerWait label="Opening the file…" />;
+    }
+    if (selectedViewerError) {
+      return (
+        <div className="viewer-panes">
+          <Problem
+            className="viewer-problem"
+            title="This file couldn't be opened"
+            details={selectedViewerError}
+            actions={
+              <>
+                <Button type="button" variant="outline" onClick={retrySelected}>
+                  Try again
+                </Button>
+                {selectedBisqueLink?.clientViewUrl ? (
+                  <Button type="button" variant="ghost" onClick={() => setSurfaceMode("bisque")}>
+                    Open in the BisQue viewer
+                  </Button>
+                ) : null}
+              </>
+            }
+          />
+        </div>
+      );
+    }
+    if (!selectedViewerInfo) {
+      return null;
+    }
+    return (
+      <Suspense fallback={<ViewerWait label="Opening the viewer…" />}>
+        {isHdf5Viewer ? (
+          <LazyHdf5ViewerShell
+            key={selectedViewerInfo.file_id}
+            viewerInfo={selectedViewerInfo}
+            apiClient={apiClient}
+            selectedDatasetPath={selectedDatasetPath}
+            onSelectedDatasetPathChange={(path) =>
+              setViewerHdf5SelectedDatasetById((previous) => ({
+                ...previous,
+                [selectedFileId]: path,
+              }))
+            }
+            selectedDatasetSummary={selectedDatasetSummary}
+            cacheDatasetSummary={cacheDatasetSummary}
+          />
+        ) : isCiftiViewer ? (
+          <LazyCiftiViewerShell
+            key={selectedViewerInfo.file_id}
+            viewerInfo={selectedViewerInfo}
+            apiClient={apiClient}
+          />
+        ) : isScene3dViewer ? (
+          <LazyScene3dViewerShell
+            key={selectedViewerInfo.file_id}
+            viewerInfo={selectedViewerInfo}
+            apiClient={apiClient}
+          />
+        ) : (
+          <LazyImageViewerShell
+            viewerInfo={selectedViewerInfo}
+            apiClient={apiClient}
+            selectedSurface={selectedSurface}
+            onSurfaceChange={(surface) =>
+              setViewerSurfaceById((previous) => ({
+                ...previous,
+                [selectedFileId]: normalizeSurface(selectedViewerInfo, surface),
+              }))
+            }
+            selectedDisplayState={selectedDisplayState}
+            updateSelectedDisplay={updateSelectedDisplay}
+            clampedIndices={clampedIndices}
+            debouncedX={debouncedX}
+            debouncedY={debouncedY}
+            debouncedZ={debouncedZ}
+            debouncedT={debouncedT}
+            xAxisSize={xAxisSize}
+            yAxisSize={yAxisSize}
+            zAxisSize={zAxisSize}
+            tAxisSize={tAxisSize}
+            setSelectedIndex={setSelectedIndex}
+            onViewerCalibrationsChange={(calibrations) => {
+              if (!calibrations) {
+                return;
+              }
+              setViewerInfoById((previous) => {
+                const current = previous[selectedFileId];
+                return current
+                  ? {
+                      ...previous,
+                      [selectedFileId]: {
+                        ...current,
+                        viewer_calibrations: mergeViewerCalibrations(
+                          current.viewer_calibrations,
+                          calibrations
+                        ),
+                      },
+                    }
+                  : previous;
+              });
+            }}
+            selectedCaption=""
+            captionLoading={false}
+          />
+        )}
+      </Suspense>
+    );
+  };
+
+  const canSwitchViewer = Boolean(
+    selectedBisqueLink?.clientViewUrl && (showBisqueFrame || selectedViewerInfo)
+  );
+
   return (
     <section
-      className={cn(
-        "viewer-workspace",
-        !showFileStrip && "viewer-workspace-single-file",
-        (selectedFileIsPdf ||
-          selectedFileIsOfficeDocument ||
-          selectedFileIsVideo ||
-          selectedFileIsText) &&
-          "viewer-workspace-document",
-        isHdf5Viewer && "viewer-workspace-hdf5",
-        selectedViewerInfo && !isHdf5Viewer && `viewer-workspace-surface-${selectedSurface}`,
-        className
-      )}
+      className={cn("viewer-workspace", !header && "viewer-workspace-headless", className)}
       aria-label="Scientific viewer workspace"
     >
-      <div className="viewer-body">
-        {showFileStrip ? (
-          <aside className="viewer-file-strip">
-            {uploadedFiles.length === 0 ? (
-              <p className="viewer-empty">No uploaded files yet.</p>
-            ) : (
-              uploadedFiles.map((file) => {
-                const isActive = file.file_id === selectedFileId;
-                return (
-                  <Button
-                    key={file.file_id}
-                    type="button"
-                    variant={isActive ? "secondary" : "outline"}
-                    size="sm"
-                    className={cn("viewer-file-chip", isActive && "viewer-file-chip-active")}
-                    onClick={() => setRequestedSelectedFileId(file.file_id)}
-                  >
-                    {file.original_name}
-                  </Button>
-                );
-              })
-            )}
-          </aside>
-        ) : null}
-
-        <section className="viewer-stage">
-          {!selectedFileId ? (
-            <div className="viewer-empty">Select a file to start.</div>
-          ) : selectedFileIsPdf && selectedFile ? (
-            <PdfViewerPanel file={selectedFile} apiClient={apiClient} />
-          ) : selectedFileIsOfficeDocument && selectedFile ? (
-            <UnsupportedOfficeDocumentPanel file={selectedFile} apiClient={apiClient} />
-          ) : selectedFileIsVideo && selectedFile ? (
-            <VideoViewerPanel file={selectedFile} apiClient={apiClient} />
-          ) : selectedFileIsText && selectedTextKind && selectedFile ? (
-            <Suspense fallback={<ViewerPanelFallback />}>
-              {/* key by file id so switching files fully remounts (resets view/state). */}
-              <LazyTextResourceViewer
-                key={selectedFile.file_id}
-                file={selectedFile}
-                kind={selectedTextKind}
-                apiClient={apiClient}
-              />
-            </Suspense>
-          ) : selectedViewerInfo?.decodable === false ? (
-            <UnsupportedFormatPanel info={selectedViewerInfo} apiClient={apiClient} />
-          ) : showBisqueFrame ? (
-            <>
-              <div className="viewer-stage-header">
-                <div className="viewer-stage-heading">
-                  <div className="viewer-stage-title">{selectedFile?.original_name ?? "BisQue Viewer"}</div>
-                  <div className="viewer-stage-meta">BisQue fallback surface</div>
-                </div>
-              </div>
-              <div className="viewer-mode-toggle">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() =>
-                    selectedFileId &&
-                    setViewerSurfaceModeById((previous) => ({
-                      ...previous,
-                      [selectedFileId]: "native",
-                    }))
-                  }
-                >
-                  Native viewer
-                </Button>
-                <Button type="button" size="sm" variant="secondary">
-                  BisQue iframe
-                </Button>
-              </div>
-              <div className="viewer-canvas-shell">
-                <iframe
-                  src={selectedBisqueLink?.clientViewUrl}
-                  title={`BisQue resource ${selectedFile?.original_name ?? selectedFileId}`}
-                  className="viewer-bisque-iframe"
-                  loading="lazy"
-                  referrerPolicy="no-referrer"
-                />
-              </div>
-              <div className="viewer-bisque-footer">
-                <a
-                  href={selectedBisqueLink?.clientViewUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="viewer-bisque-open-link"
-                >
-                  <ExternalLink className="size-3.5" />
-                  Open in BisQue tab
-                </a>
-                {selectedBisqueLink?.clientViewUrl ? (
-                  <p className="viewer-meta-line">view={selectedBisqueLink.clientViewUrl}</p>
-                ) : null}
-              </div>
-            </>
-          ) : loadingFileId === selectedFileId && !selectedViewerInfo ? (
-            <div className="viewer-empty">Loading viewer metadata…</div>
-          ) : selectedViewerError ? (
-            <div className="viewer-error">
-              <p>{selectedViewerError}</p>
-              <div className="flex items-center gap-2">
-                <Button type="button" variant="outline" size="sm" onClick={retrySelected}>
-                  <RefreshCw className="mr-2 size-3.5" />
-                  Retry
-                </Button>
-                {selectedBisqueLink?.clientViewUrl ? (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    onClick={() =>
-                      selectedFileId &&
-                      setViewerSurfaceModeById((previous) => ({
-                        ...previous,
-                        [selectedFileId]: "bisque",
-                      }))
-                    }
-                  >
-                    Switch to BisQue iframe
-                  </Button>
-                ) : null}
-              </div>
-            </div>
-          ) : selectedViewerInfo ? (
-            <>
-              {selectedBisqueLink?.clientViewUrl ? (
-                <div className="viewer-mode-toggle">
-                  <Button type="button" size="sm" variant="secondary">
-                    Native viewer
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() =>
-                      selectedFileId &&
-                      setViewerSurfaceModeById((previous) => ({
-                        ...previous,
-                        [selectedFileId]: "bisque",
-                      }))
-                    }
-                  >
-                    BisQue iframe
-                  </Button>
-                </div>
-              ) : null}
-
-              <Suspense fallback={<ViewerPanelFallback />}>
-                {isHdf5Viewer ? (
-	                  <LazyHdf5ViewerShell
-	                    key={selectedViewerInfo.file_id}
-	                    viewerInfo={selectedViewerInfo}
-                    apiClient={apiClient}
-                    selectedDatasetPath={selectedDatasetPath}
-                    onSelectedDatasetPathChange={(path) =>
-                      selectedFileId &&
-                      setViewerHdf5SelectedDatasetById((previous) => ({
-                        ...previous,
-                        [selectedFileId]: path,
-                      }))
-                    }
-                    selectedDatasetSummary={selectedDatasetSummary}
-                    cacheDatasetSummary={cacheDatasetSummary}
-                  />
-                ) : isCiftiViewer ? (
-                  <LazyCiftiViewerShell
-                    key={selectedViewerInfo.file_id}
-                    viewerInfo={selectedViewerInfo}
-                    apiClient={apiClient}
-                  />
-                ) : isScene3dViewer ? (
-                  <LazyScene3dViewerShell
-                    key={selectedViewerInfo.file_id}
-                    viewerInfo={selectedViewerInfo}
-                    apiClient={apiClient}
-                  />
-                ) : (
-                  <LazyImageViewerShell
-                    viewerInfo={selectedViewerInfo}
-                    apiClient={apiClient}
-                    selectedSurface={selectedSurface}
-                    onSurfaceChange={(surface) =>
-                      selectedFileId &&
-                      setViewerSurfaceById((previous) => ({
-                        ...previous,
-                        [selectedFileId]: normalizeSurface(selectedViewerInfo, surface),
-                      }))
-                    }
-                    selectedDisplayState={selectedDisplayState}
-                    updateSelectedDisplay={updateSelectedDisplay}
-                    clampedIndices={clampedIndices}
-                    debouncedX={debouncedX}
-                    debouncedY={debouncedY}
-                    debouncedZ={debouncedZ}
-                    debouncedT={debouncedT}
-                    xAxisSize={xAxisSize}
-                    yAxisSize={yAxisSize}
-                    zAxisSize={zAxisSize}
-                    tAxisSize={tAxisSize}
-                    setSelectedIndex={setSelectedIndex}
-                    onViewerCalibrationsChange={(calibrations) => {
-                      if (!selectedFileId || !calibrations) {
-                        return;
-                      }
-                      setViewerInfoById((previous) => {
-                        const current = previous[selectedFileId];
-                        return current
-                          ? {
-                              ...previous,
-                              [selectedFileId]: {
-                                ...current,
-                                viewer_calibrations: mergeViewerCalibrations(
-                                  current.viewer_calibrations,
-                                  calibrations
-                                ),
-                              },
-                            }
-                          : previous;
-                      });
-                    }}
-                    selectedCaption=""
-                    captionLoading={false}
-                  />
-                )}
-              </Suspense>
-            </>
+      {header ? (
+        <ScreenHeader
+          title={selectedFile ? <MiddleTruncate>{selectedFile.original_name}</MiddleTruncate> : "Lens"}
+          context={fileContext}
+        />
+      ) : null}
+      {notice || canSwitchViewer ? (
+        <div className="viewer-workspace-note">
+          {notice}
+          {canSwitchViewer ? (
+            <ScreenToolbar>
+              <ToggleGroup
+                type="single"
+                aria-label="Viewer"
+                value={selectedSurfaceMode}
+                onValueChange={(mode) => mode && setSurfaceMode(mode as ViewerSurfaceMode)}
+              >
+                <ToggleGroupItem value="native">Ultra</ToggleGroupItem>
+                <ToggleGroupItem value="bisque">BisQue</ToggleGroupItem>
+              </ToggleGroup>
+            </ScreenToolbar>
           ) : null}
-        </section>
-      </div>
+        </div>
+      ) : null}
+      {uploadedFiles.length > 1 && selectedFileId ? (
+        <Tabs
+          value={selectedFileId}
+          onValueChange={setRequestedSelectedFileId}
+          activationMode="manual"
+          className="viewer-files"
+        >
+          <TabsList aria-label="Open files" className="viewer-file-list">
+            {uploadedFiles.map((file) => (
+              <TabsTrigger key={file.file_id} value={file.file_id} className="viewer-file-tab">
+                <MiddleTruncate>{file.original_name}</MiddleTruncate>
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          <TabsContent value={selectedFileId} className="viewer-file-panel">
+            {renderViewer()}
+          </TabsContent>
+        </Tabs>
+      ) : (
+        renderViewer()
+      )}
     </section>
   );
 }
@@ -930,26 +878,22 @@ export function UploadViewerSheet({
   bisqueLinksByFileId,
   apiClient,
 }: UploadViewerSheetProps) {
+  const [fileName, setFileName] = useState<string | null>(null);
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className="viewer-sheet w-full p-0 sm:max-w-none">
-        <SheetHeader className="viewer-sheet-header border-b px-4 pb-3">
-          <SheetTitle className="viewer-sheet-title flex items-center gap-2">
-            <Layers3 className="size-4" />
-            Lens
+      <SheetContent side="right" className="max-w-none gap-0" aria-describedby={undefined}>
+        <SheetHeader>
+          <SheetTitle>
+            <MiddleTruncate>{fileName ?? "Lens"}</MiddleTruncate>
           </SheetTitle>
-          <SheetDescription className="viewer-sheet-description">
-            Native scientific imaging workspace for 2D planes, orthogonal slices, metadata, and Three.js volume
-            rendering.
-          </SheetDescription>
         </SheetHeader>
-
         <UploadViewerWorkspace
           active={open}
           uploadedFiles={uploadedFiles}
           bisqueLinksByFileId={bisqueLinksByFileId}
           apiClient={apiClient}
-          className="viewer-workspace-sheet"
+          header={false}
+          onFileChange={setFileName}
         />
       </SheetContent>
     </Sheet>

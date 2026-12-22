@@ -154,18 +154,15 @@ describe("MaterialsHdf5Dashboard map workspace", () => {
     expect(within(selectedMap).getByText("Label Volume • label")).toBeInTheDocument();
 
     expect(within(mapRail).getByRole("button", { name: /Feature IDs/ })).toHaveAttribute(
-      "aria-pressed",
+      "aria-current",
       "true"
     );
     const eulerMap = screen.getByRole("button", { name: /Euler angles/ });
-    expect(eulerMap).toHaveAttribute("aria-pressed", "false");
+    expect(eulerMap).not.toHaveAttribute("aria-current");
     fireEvent.click(eulerMap);
     expect(onSelectedDatasetPathChange).toHaveBeenCalledWith("/Data/EulerAngles");
-    expect(eulerMap).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("button", { name: /Feature IDs/ })).toHaveAttribute(
-      "aria-pressed",
-      "false"
-    );
+    expect(eulerMap).toHaveAttribute("aria-current", "true");
+    expect(screen.getByRole("button", { name: /Feature IDs/ })).not.toHaveAttribute("aria-current");
     expect(screen.getByTestId("materials-map-preview")).toHaveTextContent("/Data/EulerAngles");
 
     fireEvent.click(screen.getByRole("button", { name: "Open in Explorer" }));
@@ -209,7 +206,7 @@ describe("MaterialsHdf5Dashboard map workspace", () => {
       </Hdf5OverlayContainerProvider>
     );
 
-    fireEvent.pointerEnter(screen.getByRole("button", { name: "Source" }));
+    fireEvent.click(screen.getByRole("button", { name: "Source" }));
     const sourceOverlay = await screen.findByText("Source datasets");
     expect(overlayContainer).toContainElement(sourceOverlay);
     expect(sourceOverlay.closest("[data-hdf5-overlay='material-source']")).not.toBeNull();

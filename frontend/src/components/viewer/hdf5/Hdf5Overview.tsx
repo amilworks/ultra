@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, Copy, Maximize2, Minimize2 } from "lucide-react";
-import { HoverCard as HoverCardPrimitive } from "radix-ui";
+import { Info, Maximize2, Minimize2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { HoverCard, HoverCardTrigger } from "@/components/ui/hover-card";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Loading } from "@/components/ui/loading";
+import { MiddleTruncate } from "@/components/ui/middle-truncate";
+import { Notice } from "@/components/ui/notice";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Problem } from "@/components/ui/problem";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tip } from "@/components/ui/tooltip";
 import type { ApiClient } from "@/lib/api";
-import { writeClipboardText } from "@/lib/clipboard";
 import type { Hdf5DatasetSummary, Hdf5MaterialsDashboardResponse, UploadViewerInfo } from "@/types";
 
+import { ViewerPanelFacts } from "../ViewerPanel";
 import { Hdf5Inspector } from "./Hdf5Inspector";
 import { Hdf5OverlayContainerProvider } from "./Hdf5OverlayContainer";
 import { MaterialsHdf5Dashboard } from "./MaterialsHdf5Dashboard";
@@ -78,7 +83,7 @@ function Hdf5ExplorerPanel({
   loadError: string | null;
 }) {
   return (
-    <div className="viewer-hdf-dashboard" data-hdf5-workspace="true">
+    <div className="viewer-hdf-split" data-hdf5-workspace="true">
       <Hdf5Inspector
         apiClient={apiClient}
         summary={selectedDatasetSummary}
@@ -136,7 +141,7 @@ export function Hdf5ViewerShell({
   const [activeSection, setActiveSection] = useState<MaterialsSection>(
     hasMaterialsDashboard && materials?.recommended_view === "materials" ? "maps" : "explorer"
   );
-  const shellRef = useRef<HTMLDivElement | null>(null);
+  const shellRef = useRef<HTMLElement | null>(null);
   const [overlayContainer, setOverlayContainer] = useState<HTMLElement | null>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   const nativeFullscreenOwnedRef = useRef(false);
@@ -144,15 +149,6 @@ export function Hdf5ViewerShell({
   const [nativeFullscreen, setNativeFullscreen] = useState(false);
   const [cssFullscreen, setCssFullscreen] = useState(false);
   const isFullscreen = nativeFullscreen || cssFullscreen;
-  const [pathCopied, setPathCopied] = useState(false);
-
-  useEffect(() => {
-    if (!pathCopied) {
-      return;
-    }
-    const timeout = window.setTimeout(() => setPathCopied(false), 1600);
-    return () => window.clearTimeout(timeout);
-  }, [pathCopied]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -186,7 +182,7 @@ export function Hdf5ViewerShell({
 
   const toggleFullscreen = useCallback(() => {
     const shell = shellRef.current as
-      | (HTMLDivElement & { webkitRequestFullscreen?: () => void })
+      | (HTMLElement & { webkitRequestFullscreen?: () => void })
       | null;
     if (!shell) {
       return;
@@ -321,7 +317,7 @@ export function Hdf5ViewerShell({
         }
         setDatasetLoadState({
           key: datasetLoadKey,
-          error: error instanceof Error ? error.message : "Failed to load HDF5 dataset summary.",
+          error: error instanceof Error ? error.message : "The dataset summary could not be read.",
         });
       });
     return () => {
@@ -373,7 +369,7 @@ export function Hdf5ViewerShell({
           key: materialsDashboardKey,
           status: "error",
           dashboard: null,
-          error: error instanceof Error ? error.message : "Failed to load the materials dashboard.",
+          error: error instanceof Error ? error.message : "The materials dashboard could not be read.",
         });
       })
       .finally(() => {
@@ -391,31 +387,35 @@ export function Hdf5ViewerShell({
   ]);
 
   if (!hdf5) {
-    return <div className="viewer-empty">HDF5 metadata unavailable.</div>;
+    return (
+      <div className="viewer-panes">
+        <EmptyState title="HDF5 metadata unavailable" />
+      </div>
+    );
   }
 
   const geometry = hdf5.summary.geometry;
   const geometrySummary = geometry?.dimensions?.length
     ? geometry.dimensions.join(" x ")
     : geometry?.path ?? "No geometry metadata";
-  const activeDatasetPathSegments = activeDatasetPath?.split("/") ?? [];
-  const activeDatasetName =
-    selectedDatasetSummary?.dataset_name ??
-    activeDatasetPathSegments[activeDatasetPathSegments.length - 1] ??
-    "No dataset selected";
   const datasetKinds = Object.entries(hdf5.summary.dataset_kinds ?? {})
     .filter(([, count]) => Number(count) > 0)
     .map(([label, count]) => `${formatSummaryToken(label)} (${count})`);
-  const summaryMetrics = [
-    `${formatCount(hdf5.summary.group_count)} groups`,
-    `${formatCount(hdf5.summary.dataset_count)} datasets`,
-    geometrySummary,
-    selectedDatasetSummary?.preview_kind
-      ? formatSummaryToken(selectedDatasetSummary.preview_kind)
-      : activeDatasetPath
-        ? "Loading preview"
-        : "No preview",
-  ];
+  const fileFacts = [
+    { label: "Viewer", value: hdf5.supported ? "Native preview" : "Metadata only" },
+    hdf5.summary.truncated ? { label: "Structure", value: "Fast-open summary" } : null,
+    materials?.schema ? { label: "Schema", value: materials.schema } : null,
+    { label: "Groups", value: formatCount(hdf5.summary.group_count) },
+    { label: "Datasets", value: formatCount(hdf5.summary.dataset_count) },
+    { label: "Geometry", value: geometrySummary },
+    datasetKinds.length > 0 ? { label: "Dataset families", value: datasetKinds.join(" • ") } : null,
+    materials?.capabilities?.length
+      ? {
+          label: "Capabilities",
+          value: materials.capabilities.map((capability) => formatSummaryToken(capability)).join(" • "),
+        }
+      : null,
+  ].filter((fact) => fact !== null);
   const openDatasetInExplorer = (path: string) => {
     onSelectedDatasetPathChange(path);
     setActiveSection("explorer");
@@ -430,21 +430,26 @@ export function Hdf5ViewerShell({
   };
   const renderMaterialsSection = (section: Exclude<MaterialsSection, "explorer">) => {
     if (materialsDashboardLoading) {
-      return <div className="viewer-empty">Loading the materials dashboard…</div>;
+      return <Loading label="Loading the materials dashboard" />;
     }
     if (materialsDashboardError) {
       return (
-        <div className="viewer-metadata-note viewer-hdf-material-error">
-          <strong>Materials dashboard unavailable</strong>
-          <span>{materialsDashboardError}</span>
-          <Button type="button" variant="outline" size="sm" onClick={retryMaterialsDashboard}>
-            Retry
-          </Button>
-        </div>
+        <Problem
+          className="viewer-problem"
+          title="The materials dashboard couldn't be loaded"
+          details={materialsDashboardError}
+          actions={
+            <Button type="button" variant="outline" onClick={retryMaterialsDashboard}>
+              Try again
+            </Button>
+          }
+        >
+          The datasets are still there under Explorer.
+        </Problem>
       );
     }
     if (!materialsDashboard) {
-      return <div className="viewer-empty">Materials dashboard unavailable.</div>;
+      return <EmptyState title="Materials dashboard unavailable" />;
     }
     return (
       <MaterialsHdf5Dashboard
@@ -460,177 +465,108 @@ export function Hdf5ViewerShell({
     );
   };
 
+  const explorer = (
+    <Hdf5ExplorerPanel
+      apiClient={apiClient}
+      hdf5={hdf5}
+      activeDatasetPath={activeDatasetPath}
+      onSelectedDatasetPathChange={onSelectedDatasetPathChange}
+      selectedDatasetSummary={selectedDatasetSummary}
+      loadingPath={loadingPath}
+      loadError={loadError}
+    />
+  );
+  const fullscreenLabel = isFullscreen ? "Exit full screen" : "Full screen";
+  const FullscreenIcon = isFullscreen ? Minimize2 : Maximize2;
+
   return (
-    <div
+    <section
       ref={shellRef}
-      className="viewer-hdf-shell"
+      className={cssFullscreen ? "viewer-shell viewer-shell-css-fullscreen" : "viewer-shell"}
+      aria-label="HDF5 viewer"
       data-hdf5-workspace-root="true"
       data-hdf5-fullscreen={isFullscreen ? "true" : "false"}
+      data-viewer-fullscreen={isFullscreen ? "true" : "false"}
       tabIndex={-1}
     >
       <Hdf5OverlayContainerProvider container={overlayContainer}>
-      <div className="viewer-hdf-shell-top">
-        <section className="viewer-hdf-hero">
-          <div className="viewer-hdf-hero-copy">
-            <div className="viewer-hdf-hero-heading">
-              <div className="viewer-hdf-hero-title-stack">
-                <h3>{viewerInfo.original_name}</h3>
-                {activeDatasetPath ? (
-                  <p className="viewer-hdf-current-inline" data-hdf5-active-dataset="true">
-                    <span>Current dataset</span>
-                    <strong>{activeDatasetName}</strong>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-xs"
-                      className="viewer-hdf-copy-path"
-                      aria-label={pathCopied ? "Dataset path copied" : "Copy dataset path"}
-                      onClick={() => {
-                        void writeClipboardText(activeDatasetPath).then(() => setPathCopied(true));
-                      }}
-                    >
-                      {pathCopied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-                    </Button>
-                  </p>
-                ) : null}
-              </div>
-              <div className="viewer-hdf-hero-badges">
-                <HoverCard openDelay={120} closeDelay={80}>
-                  <HoverCardTrigger asChild>
-                    <Button type="button" variant="outline" size="sm" className="viewer-hdf-context-trigger">
-                      Context
-                    </Button>
-                  </HoverCardTrigger>
-                  <HoverCardPrimitive.Portal container={overlayContainer}>
-                    <HoverCardPrimitive.Content
-                      align="end"
-                      sideOffset={4}
-                      className="viewer-hdf-context-card"
-                      data-hdf5-overlay="context"
-                    >
-                    <div className="viewer-hdf-context-card-grid">
-                      <div className="viewer-hdf-context-card-section">
-                        <strong>Viewer</strong>
-                        <p>{hdf5.supported ? "Native preview" : "Metadata only"}</p>
-                        {hdf5.summary.truncated ? <p>Fast-open summary</p> : null}
-                        {materials?.schema ? <p>{materials.schema}</p> : null}
-                      </div>
-                      {activeDatasetPath ? (
-                        <div className="viewer-hdf-context-card-section">
-                          <strong>Current dataset</strong>
-                          <code className="viewer-hdf-context-code">{activeDatasetPath}</code>
-                        </div>
-                      ) : null}
-                      {summaryMetrics.map((metric) => (
-                        <div key={metric} className="viewer-hdf-context-card-row">
-                          <span>{metric}</span>
-                        </div>
-                      ))}
-                      {datasetKinds.length > 0 ? (
-                        <div className="viewer-hdf-context-card-section">
-                          <strong>Dataset families</strong>
-                          <p>{datasetKinds.join(" • ")}</p>
-                        </div>
-                      ) : null}
-                      <PhaseMetadataSummary
-                        phaseNames={materials?.phase_names ?? []}
-                        source={materials?.phase_names_source}
-                        provenance={materials?.phase_names_provenance}
-                      />
-                      {materials?.capabilities?.length ? (
-                        <div className="viewer-hdf-context-card-section">
-                          <strong>Capabilities</strong>
-                          <p>{materials.capabilities.map((capability) => formatSummaryToken(capability)).join(" • ")}</p>
-                        </div>
-                      ) : null}
-                    </div>
-                    </HoverCardPrimitive.Content>
-                  </HoverCardPrimitive.Portal>
-                </HoverCard>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon-xs"
-                  className="viewer-hdf-fullscreen-toggle"
-                  aria-label={isFullscreen ? "Exit HDF5 fullscreen" : "Enter HDF5 fullscreen"}
-                  aria-pressed={isFullscreen}
-                  onClick={toggleFullscreen}
-                >
-                  {isFullscreen ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
-                </Button>
-              </div>
-            </div>
+        <div className="viewer-surface-toolbar">
+          {isFullscreen ? (
+            <MiddleTruncate className="viewer-fullscreen-name">{viewerInfo.original_name}</MiddleTruncate>
+          ) : null}
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button type="button" variant="outline">
+                <Info aria-hidden="true" />
+                About this file
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent
+              container={overlayContainer}
+              align="end"
+              collisionPadding={12}
+              className="viewer-hdf-facts"
+              data-hdf5-overlay="context"
+            >
+              <ViewerPanelFacts rows={fileFacts} />
+              <PhaseMetadataSummary
+                phaseNames={materials?.phase_names ?? []}
+                source={materials?.phase_names_source}
+                provenance={materials?.phase_names_provenance}
+              />
+            </PopoverContent>
+          </Popover>
+          <Tip label={fullscreenLabel} side="bottom" align="end">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="viewer-fullscreen-toggle"
+              aria-label={fullscreenLabel}
+              onClick={toggleFullscreen}
+            >
+              <FullscreenIcon aria-hidden="true" />
+            </Button>
+          </Tip>
+        </div>
+
+        <div className="viewer-panes">
+          <div className="viewer-hdf-shell">
+            {hdf5.error ? <Notice title="Viewer status:">{hdf5.error}</Notice> : null}
+            {hasMaterialsDashboard ? (
+              <Tabs
+                value={activeSection}
+                onValueChange={(value) => setActiveSection(value as MaterialsSection)}
+                className="viewer-hdf-sections"
+              >
+                <TabsList aria-label="Sections">
+                  <TabsTrigger value="maps">Maps</TabsTrigger>
+                  {materials?.capabilities.includes("grain_metrics") ? (
+                    <TabsTrigger value="grains">Grains</TabsTrigger>
+                  ) : null}
+                  {materials?.capabilities.includes("orientation") ? (
+                    <TabsTrigger value="orientation">Orientation</TabsTrigger>
+                  ) : null}
+                  {materials?.capabilities.includes("synthetic_stats") ? (
+                    <TabsTrigger value="synthetic">Synthetic stats</TabsTrigger>
+                  ) : null}
+                  <TabsTrigger value="explorer">Explorer</TabsTrigger>
+                </TabsList>
+                {(["maps", "grains", "orientation", "synthetic"] as const).map((section) => (
+                  <TabsContent key={section} value={section} className="viewer-hdf-page" tabIndex={-1}>
+                    {renderMaterialsSection(section)}
+                  </TabsContent>
+                ))}
+                <TabsContent value="explorer" className="viewer-hdf-page" tabIndex={-1}>
+                  {explorer}
+                </TabsContent>
+              </Tabs>
+            ) : (
+              <div className="viewer-hdf-page">{explorer}</div>
+            )}
           </div>
-        </section>
-
-        {hdf5.error ? (
-          <div className="viewer-metadata-note">
-            <strong>Viewer status</strong>
-            <span>{hdf5.error}</span>
-          </div>
-        ) : null}
-      </div>
-
-      {hasMaterialsDashboard ? (
-        <Tabs
-          value={activeSection}
-          onValueChange={(value) => setActiveSection(value as MaterialsSection)}
-          className="viewer-hdf-workspace-tabs"
-        >
-          <TabsList className="viewer-hdf-workspace-tabs-list">
-            <TabsTrigger value="maps">Maps</TabsTrigger>
-            {materials?.capabilities.includes("grain_metrics") ? (
-              <TabsTrigger value="grains">Grains</TabsTrigger>
-            ) : null}
-            {materials?.capabilities.includes("orientation") ? (
-              <TabsTrigger value="orientation">Orientation</TabsTrigger>
-            ) : null}
-            {materials?.capabilities.includes("synthetic_stats") ? (
-              <TabsTrigger value="synthetic">Synthetic Stats</TabsTrigger>
-            ) : null}
-            <TabsTrigger value="explorer">Explorer</TabsTrigger>
-          </TabsList>
-
-          <TabsContent value="maps" className="viewer-hdf-workspace-tab">
-            {renderMaterialsSection("maps")}
-          </TabsContent>
-
-          <TabsContent value="grains" className="viewer-hdf-workspace-tab">
-            {renderMaterialsSection("grains")}
-          </TabsContent>
-
-          <TabsContent value="orientation" className="viewer-hdf-workspace-tab">
-            {renderMaterialsSection("orientation")}
-          </TabsContent>
-
-          <TabsContent value="synthetic" className="viewer-hdf-workspace-tab">
-            {renderMaterialsSection("synthetic")}
-          </TabsContent>
-
-          <TabsContent value="explorer" className="viewer-hdf-workspace-tab">
-            <Hdf5ExplorerPanel
-              apiClient={apiClient}
-              hdf5={hdf5}
-              activeDatasetPath={activeDatasetPath}
-              onSelectedDatasetPathChange={onSelectedDatasetPathChange}
-              selectedDatasetSummary={selectedDatasetSummary}
-              loadingPath={loadingPath}
-              loadError={loadError}
-            />
-          </TabsContent>
-        </Tabs>
-      ) : (
-        <Hdf5ExplorerPanel
-          apiClient={apiClient}
-          hdf5={hdf5}
-          activeDatasetPath={activeDatasetPath}
-          onSelectedDatasetPathChange={onSelectedDatasetPathChange}
-          selectedDatasetSummary={selectedDatasetSummary}
-          loadingPath={loadingPath}
-          loadError={loadError}
-        />
-      )}
+        </div>
       </Hdf5OverlayContainerProvider>
-    </div>
+    </section>
   );
 }

@@ -65,6 +65,21 @@ describe("the message above a chat", () => {
     expect(page.shown()).toBe(missingChat);
   });
 
+  it("belongs to the chat that is open when it is said, also behind another screen", () => {
+    const page = open("resources", "a");
+    page.say(missingChat);
+    expect(page.shown()).toBeNull();
+    page.go("chat", "a");
+    expect(page.shown()).toBe(missingChat);
+
+    page.go("resources", "a");
+    page.say(missingChat);
+    page.go("chat", "b");
+    expect(page.shown()).toBeNull();
+    page.go("chat", "a");
+    expect(page.shown()).toBeNull();
+  });
+
   it("can be taken back, and a newer one takes the place of an older one", () => {
     const page = open("chat", "a");
     page.say(missingChat);
@@ -115,12 +130,21 @@ describe("a chat that does not load", () => {
     const problem = appSource.match(/const activeConversationLoadProblem = useMemo\([\s\S]*?\n {2}\);/)?.[0];
     expect(problem).toContain('title="Couldn’t load this chat"');
     expect(problem).toContain("details={activeConversationLoadFailure}");
-    expect(problem).toMatch(/ensureConversationHydrated\(activeConversationId\)\}\s*>\s*Try again/);
+    expect(problem).toMatch(/ensureConversationHydrated\(activeConversationId\);\s*\}\}\s*>\s*Try again/);
+  });
+
+  it("keeps the keyboard's place when Try again goes away while the chat loads", () => {
+    const problem = appSource.match(/const activeConversationLoadProblem = useMemo\([\s\S]*?\n {2}\);/)?.[0];
+    expect(problem).toContain("ref={loadAgainRef}");
+    expect(problem).toMatch(/noteLoadAgain\(\);\s*void ensureConversationHydrated/);
+    const focus = appSource.match(/const noteLoadAgain = useActionFocus\([\s\S]*?\n {2}\);/)?.[0];
+    expect(focus).toMatch(/loadAgainRef\.current \?\?\s*\(textTakesFocusBack\(isPhoneView\)/);
   });
 
   it("is asked for again by the person, and not by every change to any chat", () => {
-    expect(appSource).toContain(
-      "if (!activeConversation || activeConversation.hydrated || activeConversationLoadFailure) {"
+    // Compared with undefined, because a failure can come with no words.
+    expect(appSource).toMatch(
+      /if \(\s*!activeConversation \|\|\s*activeConversation\.hydrated \|\|\s*activeConversationLoadFailure !== undefined\s*\) \{\s*return;/
     );
   });
 });

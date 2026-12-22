@@ -55,6 +55,7 @@ import {
   mobileSidebarCloseProps,
 } from "@/components/ui/sidebar";
 import { Tip } from "@/components/ui/tooltip";
+import { useActionFocus } from "@/hooks/use-action-focus";
 import { PHONE_MAX, useBreakpoint } from "@/hooks/use-breakpoint";
 import { cn } from "@/lib/utils";
 import { PhoneBarActionProvider, PhoneBarLeadingProvider } from "@/components/layout/ScreenHeader";
@@ -5661,6 +5662,8 @@ export function App() {
       }, 150),
     [briefTokensByConversationId]
   );
+  // What is written in the composer before there is a chat to keep it, with the parts that were pasted.
+  const draftBeforeChatsRef = useRef<{ text: string; pasted: string[] }>({ text: "", pasted: [] });
   // Exact small text fragments observed entering through paste. They remain
   // visible in the composer/model prompt, but can never be interpreted as the
   // user's own authorization to search private Notes. The same fragments are
@@ -5971,6 +5974,15 @@ export function App() {
         );
       } catch (error) {
         if (error instanceof ApiError && error.status === 404) {
+          conversationSnapshotWriter.cancelPending(normalizedConversationId);
+          delete persistedConversationHashesRef.current[normalizedConversationId];
+          if (currentConversation && activeConversationIdentityRef.current !== normalizedConversationId) {
+            // The person has gone on to another chat, and stays there. Only the row goes.
+            setConversations((previous) =>
+              previous.filter((conversation) => conversation.id !== normalizedConversationId)
+            );
+            return;
+          }
           const existingFallbackConversation = selectLatestAvailableConversation(
             conversations,
             normalizedConversationId,
@@ -5981,8 +5993,6 @@ export function App() {
           if (!conversations.some((conversation) => conversation.id === fallbackConversation.id)) {
             optimisticConversationIdsRef.current.add(fallbackConversation.id);
           }
-          conversationSnapshotWriter.cancelPending(normalizedConversationId);
-          delete persistedConversationHashesRef.current[normalizedConversationId];
           setConversations((previous) => {
             const withoutMissing = previous.filter(
               (conversation) => conversation.id !== normalizedConversationId
@@ -7046,7 +7056,11 @@ export function App() {
       return;
     }
     // One that failed waits to be asked for: this runs again with every change to any chat.
-    if (!activeConversation || activeConversation.hydrated || activeConversationLoadFailure) {
+    if (
+      !activeConversation ||
+      activeConversation.hydrated ||
+      activeConversationLoadFailure !== undefined
+    ) {
       return;
     }
     return queueEffectUpdate(() => {
@@ -7138,7 +7152,11 @@ export function App() {
   const recordInlinePastedText = useCallback(
     (text: string): void => {
       const conversationId = activeConversation?.id;
-      if (!conversationId || !text) return;
+      if (!text) return;
+      if (!conversationId) {
+        draftBeforeChatsRef.current.pasted.push(text);
+        return;
+      }
       const existing = pastedComposerTextByConversationRef.current.get(conversationId) ?? [];
       setPastedComposerTextForConversation(conversationId, [...existing, text]);
     },
@@ -7793,6 +7811,8 @@ export function App() {
       await apiClient.deleteConversation(conversationId);
       focusNext = neighbouringHistoryRow(conversationId);
       clearComposerDraft(conversationId);
+      // The server's list is one shorter, so the next page starts one earlier.
+      setConversationListOffset((offset) => Math.max(0, offset - 1));
       setConversations((previous) => {
         const filtered = previous.filter((item) => item.id !== conversationId);
         if (filtered.length === 0) {
@@ -7853,8 +7873,11 @@ export function App() {
     [conversationDeletingById, conversationRenamingById]
   );
 
+  // A save can end after the person has gone on to rename another chat, so this closes only its own field.
   const closeConversationRename = useCallback((conversationId: string): void => {
-    flushSync(() => setPendingConversationRename(null));
+    flushSync(() =>
+      setPendingConversationRename((current) => (current?.id === conversationId ? null : current))
+    );
     focusHistoryRow(conversationId);
   }, []);
 
@@ -8125,6 +8148,7 @@ export function App() {
     setComposerDraftsByConversationId({});
     setComposerDraftExcludedNoteIntentTextByConversationId({});
     pastedComposerTextByConversationRef.current.clear();
+    draftBeforeChatsRef.current = { text: "", pasted: [] };
     setSelectionAsk(null);
     setNoteSelectionCapture(null);
     setNoteSelectionDialogOpen(false);
@@ -12279,6 +12303,8 @@ export function App() {
     nextValue: string | ((previous: string) => string)
   ): void => {
     if (!activeConversation) {
+      const early = draftBeforeChatsRef.current;
+      early.text = typeof nextValue === "function" ? nextValue(early.text) : nextValue;
       return;
     }
     let resolvedValue = activeConversation.prompt;
@@ -12304,6 +12330,19 @@ export function App() {
       setDismissedSlashPrompt(null);
     }
   }, [activeConversation, dismissedSlashPrompt]);
+
+  // The composer takes text before the list of chats is in. The first chat to open keeps it.
+  useEffect(() => {
+    const early = draftBeforeChatsRef.current;
+    if (!activeConversation || !early.text) {
+      return;
+    }
+    draftBeforeChatsRef.current = { text: "", pasted: [] };
+    early.pasted.forEach(recordInlinePastedText);
+    setActivePromptValue((draft) =>
+      draft.trim() ? `${draft.replace(/\s+$/, "")}\n\n${early.text}` : early.text
+    );
+  }, [activeConversation, recordInlinePastedText, setActivePromptValue]);
 
   /* Paste-to-focus: ⌘V anywhere in a chat routes the clipboard to the composer,
      the paste sibling of type-to-focus above and of the Resources-panel
@@ -15171,7 +15210,8 @@ export function App() {
      Re-fires per conversation so switching into any empty chat lands typing-
      ready, exactly like the New-chat action feels. */
   useEffect(() => {
-    if (welcomeStageActive) {
+    // The chats can come in under a menu or Recents, and taking the focus would close those.
+    if (welcomeStageActive && !hasBlockingOverlay()) {
       focusComposerTextarea();
     }
   }, [welcomeStageActive, activeConversationId, focusComposerTextarea]);
@@ -15201,6 +15241,14 @@ export function App() {
     ]
   );
 
+  // Try again goes while the chat loads. Then the text takes the focus, or a new Try again.
+  const loadAgainRef = useRef<HTMLButtonElement | null>(null);
+  const noteLoadAgain = useActionFocus(
+    activeConversation?.hydrated === false && activeConversationLoadFailure === undefined,
+    () =>
+      loadAgainRef.current ??
+      (textTakesFocusBack(isPhoneView) ? (composerRef.current?.element ?? null) : null)
+  );
   const activeConversationLoadProblem = useMemo(
     () =>
       activeConversationId && activeConversationLoadFailure !== undefined ? (
@@ -15210,16 +15258,20 @@ export function App() {
           details={activeConversationLoadFailure}
           actions={
             <Button
+              ref={loadAgainRef}
               type="button"
               variant="outline"
-              onClick={() => void ensureConversationHydrated(activeConversationId)}
+              onClick={() => {
+                noteLoadAgain();
+                void ensureConversationHydrated(activeConversationId);
+              }}
             >
               Try again
             </Button>
           }
         />
       ) : null,
-    [activeConversationId, activeConversationLoadFailure, ensureConversationHydrated]
+    [activeConversationId, activeConversationLoadFailure, ensureConversationHydrated, noteLoadAgain]
   );
 
   // Contextual title for the mobile top bar: the panel name, or the active

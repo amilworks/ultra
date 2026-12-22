@@ -31,10 +31,12 @@ for (const file of css) {
   root.walkAtRules("media", (a) => { for (const m of a.params.match(/(?:(?:min|max)-width:|width\s*[<>]=?)\s*[\d.]+(?:px|rem|em)/g) ?? []) widths.push({ at: `${at}:${a.source.start.line}`, px: parseFloat(m.match(/[\d.]+/)[0]) * (/r?em$/.test(m) ? 16 : 1) }); });
 }
 const styles = decls.filter((d) => !d.prop.startsWith("--")), cssRule = (test) => styles.filter(test).map((d) => `${d.at}  ${d.sel.slice(0, 70)} { ${d.prop}: ${d.value.slice(0, 60)} }`);
-const tsxRule = (re, skip = () => false) => tsx.filter((f) => !skip(path.relative(SRC, f))).flatMap((f) => { const t = read(f); return [...t.matchAll(re)].map((m) => `${path.relative(SRC, f)}:${t.slice(0, m.index).split("\n").length}  ${m[0].trim().slice(0, 60)}`); });
+const tsxRule = (re, skip = () => false, exempt = () => false) => tsx.filter((f) => !skip(path.relative(SRC, f))).flatMap((f) => { const t = read(f); return [...t.matchAll(re)].filter((m) => !exempt(t.slice(0, m.index))).map((m) => `${path.relative(SRC, f)}:${t.slice(0, m.index).split("\n").length}  ${m[0].trim().slice(0, 60)}`); });
 
 const COLOUR = /#[0-9a-f]{3,8}\b|\b(?:rgb|hsl|oklch|oklab)a?\([^)]*\)/i;
 const HUE = /\b(?:text|bg|border|fill|stroke|ring|from|to|via)-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}(?:\/\d+)?/g;
+/* These shared parts take their heading as a `title` prop and draw it. Everywhere else `title` is the browser's tooltip. */
+const DRAWS_ITS_TITLE = /<(?:EmptyState|ListRow|Notice|Problem|ScreenHeader)\b[^<>]*$/;
 /* The vocabulary itself is exempt from "unread": tokens.css is generated whole, and Tailwind reads @theme. */
 const vocabulary = new Set(decls.filter((d) => d.prop.startsWith("--") && (/^tokens\.css:/.test(d.at) || d.sel === "@theme")).map((d) => d.prop));
 const names = new Set(decls.filter((d) => d.prop.startsWith("--")).map((d) => d.prop)), source = code.map(read).join("\n");
@@ -55,7 +57,7 @@ export const RULES = {
   "unread-token": ["tokens defined and never read", [...names].filter((n) => !vocabulary.has(n) && !/^--(tw|animate|color-)/.test(n) && !new RegExp(`var\\(\\s*${n}(?![\\w-])`).test(everything) && !new RegExp(`getPropertyValue\\(\\s*["'\`]${n}["'\`]`).test(everything)).map((n) => `${decls.find((d) => d.prop === n)?.at ?? "code"}  ${n}`)],
   "breakpoint": ["distinct widths in media queries other than 720 and 1080", [...new Set(widths.map((w) => w.px))].filter((px) => ![719, 719.98, 720, 1079, 1079.98, 1080].includes(px)).sort((a, z) => a - z).map((px) => `${widths.find((w) => w.px === px).at}  ${px}px`)],
   "layer": ["z-index values that do not read a layer token", cssRule((d) => d.prop === "z-index" && !/var\(--|^(auto|inherit|0|1|-1)$/.test(d.value))],
-  "native-title": ["title attributes doing a tooltip's job", tsxRule(/\btitle=\{?["'`{]/g)],
+  "native-title": ["title attributes doing a tooltip's job", tsxRule(/\btitle=\{?["'`{]/g, undefined, (before) => DRAWS_ITS_TITLE.test(before.slice(-600)))],
   "raw-button": ["buttons that skip the shared Button", tsxRule(/<button\b/g, (f) => f.startsWith("components/ui/"))],
 };
 

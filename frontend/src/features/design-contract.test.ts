@@ -1,7 +1,8 @@
 /// <reference types="node" />
 
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
 
@@ -30,4 +31,23 @@ it("names every rule in the budget, so a new rule cannot ship without one", () =
   const budget = JSON.parse(readFileSync(path.join(process.cwd(), "design-system/budget.json"), "utf8"));
   const rules = [...contract().matchAll(/^([\w-]+)\s+\d+\s/gm)].map((match) => match[1]);
   expect(Object.keys(budget).sort()).toEqual(rules.sort());
+}, 20_000);
+
+it("counts a browser tooltip, and not the heading a shared part draws from the same word", () => {
+  const src = mkdtempSync(path.join(tmpdir(), "design-contract-"));
+  try {
+    writeFileSync(
+      path.join(src, "screen.tsx"),
+      [
+        '<Problem title="Ultra couldn’t open this" />',
+        '<Button title="Pin note" />',
+        '<Notice><span title="Kept">Kept</span></Notice>',
+        '<ProblemList title="Not a shared part" />',
+      ].join("\n")
+    );
+    const places = contract("--src", src, "--list", "native-title").trim().split("\n");
+    expect(places.map((place) => place.split("  ")[0])).toEqual(["screen.tsx:2", "screen.tsx:3", "screen.tsx:4"]);
+  } finally {
+    rmSync(src, { recursive: true, force: true });
+  }
 }, 20_000);

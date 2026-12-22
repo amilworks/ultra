@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/sidebar";
 import { Tip } from "@/components/ui/tooltip";
 import type { HistoryItem } from "@/features/chat/history";
+import { HistoryListStatus, type HistoryListState } from "./HistoryListStatus";
 import { RunningStatusPill } from "./RunningStatusPill";
 import { SidebarPlaceIcons, type SidebarPlace } from "./SidebarNav";
 
@@ -21,6 +22,7 @@ type CollapsedSidebarRailProps = {
   places: SidebarPlace[];
   bisquePlaces: SidebarPlace[];
   recentItems: HistoryItem[];
+  recentsState: HistoryListState;
   activeConversationId: string | null;
   onOpenRecent: (conversation: HistoryItem) => void;
   /** The account button, pinned at the foot as it is in the open sidebar. */
@@ -35,6 +37,7 @@ export const CollapsedSidebarRail = memo(function CollapsedSidebarRail({
   places,
   bisquePlaces,
   recentItems,
+  recentsState,
   activeConversationId,
   onOpenRecent,
   account,
@@ -91,9 +94,10 @@ export const CollapsedSidebarRail = memo(function CollapsedSidebarRail({
                       </SidebarMenuItem>
                     ))}
                   </SidebarMenu>
-                ) : (
-                  <p className="px-3 pt-1 pb-2 text-body text-muted-foreground">No chats yet</p>
-                )}
+                ) : null}
+                {recentItems.length === 0 || recentsState === "failed" ? (
+                  <HistoryListStatus state={recentsState} />
+                ) : null}
               </PopoverContent>
             </Popover>
           </SidebarMenuItem>

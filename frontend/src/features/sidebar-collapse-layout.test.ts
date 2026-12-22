@@ -32,18 +32,25 @@ describe("sidebar collapse layout", () => {
   });
 
   it("never calls an account empty while its chats are on the way or did not arrive", () => {
-    const list = appSource.slice(
-      appSource.indexOf("{conversationListFailed ? ("),
-      appSource.indexOf('<Loading label="Loading chats…"')
+    // What each state says is held in HistoryListStatus.test.tsx. Both forms of the sidebar draw it.
+    expect(appSource).toMatch(
+      /const historyListState: HistoryListState =\s*conversationListFailure !== null \? "failed" : conversationsHydrated \? "ready" : "loading";/
     );
-    const failed = list.indexOf("Couldn’t load your chats");
-    const empty = list.indexOf("No chats yet");
-    expect(failed).toBeGreaterThan(0);
-    expect(list.indexOf("Reload")).toBeGreaterThan(failed);
-    expect(list.indexOf(") : conversationsHydrated ? (")).toBeGreaterThan(failed);
-    expect(empty).toBeGreaterThan(list.indexOf(") : conversationsHydrated ? ("));
-    expect(appSource.match(/setConversationListFailed\(true\)/g)).toHaveLength(1);
-    expect(appSource.match(/setConversationListFailed\(false\)/g)).toHaveLength(1);
+    expect(appSource).toContain("<HistoryListStatus state={historyListState} />");
+    expect(appSource).toContain("recentsState={historyListState}");
+    expect(collapsedRailSource).toContain("<HistoryListStatus state={recentsState} />");
+    expect(`${appSource}${collapsedRailSource}`).not.toMatch(/>\s*No chats yet/);
+    expect(appSource.match(/setConversationListFailure\(normalizeApiError\(error\)\)/g)).toHaveLength(1);
+    expect(appSource.match(/setConversationListFailure\(null\)/g)).toHaveLength(1);
+  });
+
+  it("says once that the chats did not load: in the open sidebar, else in the page", () => {
+    expect(appSource).toMatch(
+      /conversationListFailure !== null && newChatLandingActive && \(isPhoneView \|\| !sidebarOpen\)/
+    );
+    // The server's words are folded under Details, and nothing prints them in the open.
+    expect(appSource).toMatch(/title: "Couldn’t load your chats",\s*details: conversationListFailure,/);
+    expect(appSource).not.toMatch(/`Failed to |"Failed to /);
   });
 
   it("draws the rail only where it can be seen, and nothing of the sidebar on a key", () => {

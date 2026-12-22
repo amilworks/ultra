@@ -27,6 +27,43 @@ describe("scientific viewer responsive layout", () => {
     expect(stage).not.toMatch(/(?:^|[;\s])(?:height|border|box-shadow):/);
   });
 
+  it("gives the name a line of its own until there is room for the controls beside it", () => {
+    const areas = (rule: string | undefined) => rule?.match(/grid-template-areas:([^;]*);/)?.[1].match(/"[^"]*"/g);
+    expect(areas(stylesSource.match(/\n\.viewer-workspace\s*\{([^}]*)\}/)?.[1])).toEqual([
+      '"head"',
+      '"note"',
+      '"files"',
+      '"tools"',
+      '"panes"',
+    ]);
+    const wide = stylesSource.match(
+      /@media \(min-width: 1080px\)\s*\{\s*\.viewer-workspace:not\(\.viewer-workspace-headless\)\s*\{([^}]*)\}/
+    )?.[1];
+    expect(areas(wide)).toEqual(['"head tools"', '"note note"', '"files files"', '"panes panes"']);
+    // No other width changes the order.
+    expect(stylesSource.match(/\.viewer-workspace[^{}]*\{[^}]*grid-template-areas:/g)).toHaveLength(2);
+  });
+
+  it("never takes the size of the picture away: the name is cut in the middle instead", () => {
+    expect(stylesSource).toMatch(
+      /\.viewer-workspace > \[data-slot="screen-header"\] > \[data-slot="screen-context"\]\s*\{\s*flex-shrink:\s*0;/
+    );
+  });
+
+  it("puts the name over the controls in full screen on a phone, where they do not fit on one line", () => {
+    const phone = stylesSource.slice(stylesSource.lastIndexOf("@media (max-width: 719.98px)", stylesSource.indexOf(".viewer-fullscreen-toggle {")));
+    expect(phone).toMatch(
+      /\.viewer-shell\[data-viewer-fullscreen="true"\] \.viewer-surface-toolbar\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) auto;[^}]*height:\s*auto;/
+    );
+    expect(phone).toMatch(/\.viewer-fullscreen-name\s*\{\s*grid-column:\s*1 \/ -1;/);
+  });
+
+  it("edges the crosshair, which is light, for a bright picture", () => {
+    expect(stylesSource).toMatch(
+      /\.viewer-crosshair-line\s*\{[^}]*outline:\s*1px solid var\(--scrim\);[^}]*background:\s*var\(--viewer-crosshair\);/
+    );
+  });
+
   it("puts the panel beside the picture from 1080, and under it below", () => {
     // Below 1080 the picture keeps its height when a group of the panel opens, and the two scroll together.
     expect(stylesSource).toMatch(
@@ -74,9 +111,12 @@ describe("scientific viewer responsive layout", () => {
   });
 
   it("draws the keyboard ring over the picture, which would cover the ring of the element it lies in", () => {
+    // Only for the keyboard: a press focuses the picture from script, and the browser rings that too.
     expect(stylesSource).toMatch(
-      /\.viewer-canvas-root:focus-visible::after\s*\{[^}]*outline:\s*2px solid var\(--ring\);[^}]*pointer-events:\s*none;/s
+      /\n:root:not\(\[data-focus-source="pointer"\]\) \.viewer-canvas-root:focus-visible::after\s*\{[^}]*outline:\s*2px solid var\(--ring\);[^}]*pointer-events:\s*none;/s
     );
+    expect(stylesSource).toMatch(/\n\.viewer-canvas-root:focus-visible\s*\{\s*outline:\s*none;\s*\}/);
+    expect(stylesSource.match(/\.viewer-canvas-root:focus/g)).toHaveLength(2);
   });
 
   it("keeps high-dimensional channel catalogs in a bounded virtual viewport", () => {

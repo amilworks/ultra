@@ -124,6 +124,7 @@ describe("Hdf5ViewerShell fullscreen", () => {
     const { container } = render(
       <Hdf5ViewerShell
         viewerInfo={viewerInfo}
+        fileContext="HDF5 · 6.4 GB"
         apiClient={apiClient}
         selectedDatasetPath={datasetPath}
         onSelectedDatasetPathChange={vi.fn()}
@@ -140,6 +141,8 @@ describe("Hdf5ViewerShell fullscreen", () => {
     expect(root).toHaveAttribute("data-hdf5-fullscreen", "true");
     expect(screen.getByRole("button", { name: "Exit full screen" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Full screen" })).not.toBeInTheDocument();
+    // Full screen covers the page's header, so it says the name and the size itself.
+    expect(root?.querySelector(".viewer-fullscreen-name")).toHaveTextContent("microstructure.dream3dHDF5 · 6.4 GB");
 
     fireEvent.keyDown(window, { key: "Escape" });
     expect(root).toHaveAttribute("data-hdf5-fullscreen", "false");

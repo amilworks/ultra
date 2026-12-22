@@ -1,6 +1,7 @@
 import type { ComponentProps, ReactNode } from "react";
 
 import { LoadingWords } from "@/components/ui/loading";
+import { MiddleTruncate } from "@/components/ui/middle-truncate";
 import { cn } from "@/lib/utils";
 
 /* What every viewer is made of: its own controls, which the workspace sets on the line with the file's name,
@@ -26,13 +27,29 @@ export function ViewerFrame({
   );
 }
 
-/** The place where the picture will be, with words only if the wait gets long. */
+/** What the header of the page says, for full screen, which covers it: the file's name, and its size. */
+export function ViewerFullscreenName({ name, context }: { name: string; context?: string | null }) {
+  return (
+    <p className="viewer-fullscreen-name">
+      <MiddleTruncate>{name}</MiddleTruncate>
+      {context ? <span className="shrink-0 text-body text-muted-foreground tabular-nums">{context}</span> : null}
+    </p>
+  );
+}
+
+/** The place where the picture will be, under the line its controls will take, with words only if the wait
+    gets long. */
 export function ViewerWait({ label }: { label: string }) {
   return (
-    <div className="viewer-panes" aria-busy="true">
-      <div className="viewer-stage viewer-stage-message">
-        <LoadingWords>{label}</LoadingWords>
+    <>
+      <div className="viewer-surface-toolbar" aria-hidden="true">
+        <span className="h-(--control)" />
       </div>
-    </div>
+      <div className="viewer-panes" aria-busy="true">
+        <div className="viewer-stage viewer-stage-message">
+          <LoadingWords>{label}</LoadingWords>
+        </div>
+      </div>
+    </>
   );
 }

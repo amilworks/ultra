@@ -22,7 +22,6 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { MiddleTruncate } from "@/components/ui/middle-truncate";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Readout, ReadoutButton } from "@/components/ui/readout";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -71,6 +70,7 @@ import {
   type ScalarSliceAxis,
 } from "./scalarSlice";
 import { SliceStackVolumeCanvas } from "./SliceStackVolumeCanvas";
+import { ViewerFullscreenName } from "./ViewerFrame";
 import { ViewerMetadataFacts, ViewerMetadataGroup } from "./ViewerMetadata";
 import {
   ViewerHistogram,
@@ -97,7 +97,7 @@ import { computePhysicalVolumeGeometry } from "./volumeGeometry";
 import { resolveScalarVolumeLighting } from "./volumeLighting";
 import { resolveScalarVolumeTransferFunction, type ScalarVolumeTransferFunction } from "./volumeTransferFunction";
 import { VOLUME_VIEW_PRESETS } from "./volumeViewPreset";
-import { isTypingTarget, keyToFullscreenAction } from "./fullscreenState";
+import { isInLayerOverViewer, isTypingTarget, keyToFullscreenAction } from "./fullscreenState";
 import {
   canonicalMaskThreshold,
   isExactMaskDtype,
@@ -181,6 +181,8 @@ const sameMaskCalibrationContent = (
 
 type ImageViewerShellProps = {
   viewerInfo: UploadViewerInfo;
+  /** The short line that stands beside the file's name. */
+  fileContext?: string | null;
   apiClient: ApiClient;
   selectedSurface: ViewerSurface;
   onSurfaceChange: (surface: string) => void;
@@ -816,6 +818,7 @@ const normalizeSelectedChannelIndices = (
 
 export function ImageViewerShell({
   viewerInfo,
+  fileContext,
   apiClient,
   selectedSurface,
   onSurfaceChange,
@@ -975,16 +978,13 @@ export function ImageViewerShell({
   // from also closing a host sheet; ignored while typing or holding a modifier.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target instanceof Element ? event.target : null;
-      if (
-        event.key === "Escape" &&
-        target?.closest('[role="dialog"], [data-radix-dismissable-layer]')
-      ) {
+      const isEscape = event.key === "Escape" || event.key === "Esc";
+      if (isEscape && isInLayerOverViewer(event.target, shellRef.current)) {
         return;
       }
       const action = keyToFullscreenAction(
         event.key,
-        isTypingTarget(event.target),
+        !isEscape && isTypingTarget(event.target),
         event.ctrlKey || event.metaKey || event.altKey
       );
       if (!action) {
@@ -2926,7 +2926,7 @@ export function ImageViewerShell({
               <Info aria-hidden="true" />
             </Button>
           </PopoverTrigger>
-          <PopoverContent container={shellPortalContainer} side="top">
+          <PopoverContent container={shellPortalContainer} side="top" aria-label="About Otsu threshold">
             Otsu computes one deterministic raw-value threshold from this exact channel and timepoint. It is
             unavailable until matching histogram evidence loads.
           </PopoverContent>
@@ -2972,7 +2972,7 @@ export function ImageViewerShell({
           <PopoverTrigger asChild>
             <ReadoutButton size="sm">Unstitched mosaic</ReadoutButton>
           </PopoverTrigger>
-          <PopoverContent container={shellPortalContainer} align="start">
+          <PopoverContent container={shellPortalContainer} align="start" aria-label="Unstitched mosaic">
             {`Unstitched ${unstitchedMosaic.tiles}-field mosaic${
               typeof unstitchedMosaic.overlap === "number"
                 ? ` (${Math.round(unstitchedMosaic.overlap * 100)}% overlap)`
@@ -3547,9 +3547,9 @@ export function ImageViewerShell({
       <Tabs value={selectedSurface} onValueChange={handleSurfaceChange} className="viewer-surface-tabs">
         <div className="viewer-surface-toolbar">
           {isFullscreen ? (
-            <MiddleTruncate className="viewer-fullscreen-name">{viewerInfo.original_name}</MiddleTruncate>
+            <ViewerFullscreenName name={viewerInfo.original_name} context={fileContext} />
           ) : null}
-          <TabsList variant="segment" className="viewer-surface-list">
+          <TabsList variant="segment">
             {viewerInfo.viewer.available_surfaces.map((surface) => (
               <TabsTrigger key={surface} value={surface} className="min-w-(--control)">
                 {formatViewerSurfaceLabel(surface)}

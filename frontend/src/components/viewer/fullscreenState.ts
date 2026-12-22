@@ -41,6 +41,18 @@ export function keyToFullscreenAction(
   return null;
 }
 
+/**
+ * Whether a key press belongs to something open over the viewer: a dialog, a menu, a list of choices. A sheet
+ * the viewer lies in is under it, so Escape there leaves full screen first and closes the sheet next time.
+ */
+export function isInLayerOverViewer(target: EventTarget | null, viewer: Element | null): boolean {
+  const layer =
+    target instanceof Element
+      ? target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')
+      : null;
+  return Boolean(layer && !layer.contains(viewer));
+}
+
 /** Whether an event target is a text-entry control we must not hijack. */
 export function isTypingTarget(target: EventTarget | null): boolean {
   if (typeof HTMLElement === "undefined" || !(target instanceof HTMLElement)) {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { isTypingTarget, keyToFullscreenAction, nextFullscreen } from "./fullscreenState";
+import { isInLayerOverViewer, isTypingTarget, keyToFullscreenAction, nextFullscreen } from "./fullscreenState";
 
 describe("nextFullscreen", () => {
   it("toggles from the current flag", () => {
@@ -35,6 +35,35 @@ describe("keyToFullscreenAction", () => {
 
   it("ignores unrelated keys", () => {
     expect(keyToFullscreenAction("g", false)).toBeNull();
+  });
+});
+
+describe("isInLayerOverViewer", () => {
+  const viewer = document.createElement("div");
+  const within = (role: string, ...children: Element[]) => {
+    const layer = document.createElement("div");
+    layer.setAttribute("role", role);
+    layer.append(...children);
+    return layer;
+  };
+
+  it("leaves a key to a dialog, a menu or a list that is open over the viewer", () => {
+    for (const role of ["dialog", "alertdialog", "menu", "listbox"]) {
+      const key = document.createElement("button");
+      viewer.replaceChildren(within(role, key));
+      expect(isInLayerOverViewer(key, viewer), role).toBe(true);
+    }
+  });
+
+  it("keeps a key pressed in the viewer, or in the sheet the viewer lies in", () => {
+    const picture = document.createElement("div");
+    viewer.replaceChildren(picture);
+    expect(isInLayerOverViewer(picture, viewer)).toBe(false);
+    const close = document.createElement("button");
+    within("dialog", close, viewer);
+    expect(isInLayerOverViewer(picture, viewer)).toBe(false);
+    expect(isInLayerOverViewer(close, viewer)).toBe(false);
+    expect(isInLayerOverViewer(null, viewer)).toBe(false);
   });
 });
 

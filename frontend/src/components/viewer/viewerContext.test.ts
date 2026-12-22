@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { formatBytes } from "@/lib/format";
 import type { UploadedFileRecord, UploadViewerInfo } from "@/types";
 
 import { describeViewerFile } from "./viewerContext";
@@ -43,9 +44,18 @@ describe("describeViewerFile", () => {
   });
 
   it("names the documents and the data files", () => {
-    expect(describeViewerFile(file("paper.pdf", 4_250_000), { document: "pdf" })).toBe("Document · PDF · 4.3 MB");
+    expect(describeViewerFile(file("paper.pdf", 4_250_000), { document: "pdf" })).toBe("Document · PDF · 4.1 MB");
     expect(describeViewerFile(file("fly.mp4"), { document: "video" })).toBe("Video · 2.0 KB");
     expect(describeViewerFile(file("table.csv.gz"), { textKind: "csv" })).toBe("CSV · Gzip · 2.0 KB");
+  });
+
+  it("counts a file's bytes as Resources does, so one file has one size", () => {
+    for (const bytes of [1_500, 128_000, 4_250_000, 6_900_000_000]) {
+      expect(describeViewerFile(file("run.h5", bytes), { info: info({ kind: "hdf5" }) })).toBe(
+        `HDF5 · ${formatBytes(bytes)}`
+      );
+    }
+    expect(describeViewerFile(file("run.h5", 6_900_000_000), { info: info({ kind: "hdf5" }) })).toBe("HDF5 · 6.4 GB");
   });
 
   it("names the scientific containers, and leaves out what is not known", () => {

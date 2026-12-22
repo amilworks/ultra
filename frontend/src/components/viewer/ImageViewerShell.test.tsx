@@ -12,6 +12,7 @@ import {
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import type { ApiClient, ScalarVolumePayload } from "@/lib/api";
 import type { UploadViewerHistogramResponse, UploadViewerInfo } from "@/types";
 
@@ -1528,6 +1529,59 @@ describe("ImageViewerShell", () => {
     );
     // A plane is a picture, so it lies on the ground of the theme; only the volume itself keeps its own dark one.
     expect(stageOf()).not.toHaveClass("viewer-stage-volume");
+  });
+
+  it("leaves full screen on Escape and nothing more, in the sheet the viewer lies in too", async () => {
+    const onOpenChange = vi.fn();
+    render(
+      <Sheet open onOpenChange={onOpenChange}>
+        <SheetContent aria-describedby={undefined}>
+          <SheetTitle>Lens</SheetTitle>
+          <ImageViewerShell
+            viewerInfo={viewerInfo}
+            fileContext="Image · 4 × 1 px"
+            apiClient={
+              {
+                getUploadHistogram: vi.fn(async () => histogram),
+                uploadDisplayUrl: vi.fn(buildDisplayUrl),
+                uploadSliceUrl: vi.fn(buildSliceUrl),
+                uploadPreviewUrl: vi.fn(() => "https://ultra.example.org/v2/uploads/file-123/preview"),
+              } as unknown as ApiClient
+            }
+            selectedSurface="2d"
+            onSurfaceChange={() => {}}
+            selectedDisplayState={viewerInfo.display_defaults ?? null}
+            updateSelectedDisplay={() => {}}
+            clampedIndices={{ x: 0, y: 0, z: 0, t: 0 }}
+            debouncedX={0}
+            debouncedY={0}
+            debouncedZ={0}
+            debouncedT={0}
+            xAxisSize={4}
+            yAxisSize={1}
+            zAxisSize={1}
+            tAxisSize={1}
+            setSelectedIndex={() => {}}
+            selectedCaption=""
+            captionLoading={false}
+          />
+        </SheetContent>
+      </Sheet>
+    );
+    const shell = () => document.querySelector(".viewer-shell") as HTMLElement;
+    fireEvent.click(screen.getByRole("button", { name: "Full screen" }));
+    await waitFor(() => expect(shell()).toHaveAttribute("data-viewer-fullscreen", "true"));
+    // It covers the sheet's title, so it says the name and the size itself.
+    expect(shell().querySelector(".viewer-fullscreen-name")).toHaveTextContent(
+      `${viewerInfo.original_name}Image · 4 × 1 px`
+    );
+
+    fireEvent.keyDown(screen.getByTestId("direct-plane-image"), { key: "Escape" });
+    await waitFor(() => expect(shell()).toHaveAttribute("data-viewer-fullscreen", "false"));
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(screen.getByTestId("direct-plane-image"), { key: "Escape" });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
   it("lets direct multichannel images choose the visualized channel", async () => {

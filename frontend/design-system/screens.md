@@ -8,9 +8,9 @@ One centred column, `frame-chat` wide, with nothing at its edges.
 
 - The drawing of the grid, then a line of `body` in `text-muted`, then the question in `display`.
 - The `Composer`, already focused, so people can start typing.
-- Under it, in this order: a `Notice` if there is one, a tonal `Button` (`outline`) that continues the last conversation, and a `ghost` one that opens the starting points.
+- Under it, in this order: a `Notice` if there is one, a tonal `Button` (`outline`) that continues the last conversation, and a `ghost` one that opens the starting points. Someone with no conversations yet sees the starting points themselves.
 
-**On a phone** the drawing goes, the question sits in the upper half, and the `Composer` stays at the bottom. The top bar shows the `BrandWordmark`.
+**On a phone** the drawing and the starting points go, the question sits in the upper half with the `Notice` under it, and the `Composer` stays at the bottom. The button under it is there only while a run or a draft waits for you. The top bar shows the `BrandWordmark`.
 
 ## Chat
 
@@ -27,15 +27,15 @@ One centred column, `frame-chat` wide, with the `Composer` pinned under it. Ther
 - **Header:** “Resources”, then the count as context. New at the right opens a `DropdownMenu`.
 - **Toolbar:** a `SearchField` that takes the spare width, Filters, Refresh.
 - **Content:** a grid of tiles, or a `Table`. The choice is in Filters. The tile and its grid are in `ResourceBrowser.tsx`.
-- **Filters** open as a `Sheet` from the right, 400 wide. View is a `ToggleGroup` drawn as a `segment`, and each other group is one drawn as a `chip`, under a `caption` label. Reset and Done are at the foot.
+- **Filters** open as a `Sheet` from the right, 400 wide. View is a `ToggleGroup` drawn as a `segment`, and each other group is one drawn as a `chip`, under a `caption` label. Reset and Done come after the last one.
 - **While files are selected**, their count and what you can do with them take the toolbar’s place. The search returns when nothing is selected.
 
-**On a phone** Filters becomes an icon and its sheet comes up from the bottom. Tiles are two across.
+**On a phone** Filters becomes an icon and its sheet comes up from the bottom. Tiles are two across, and have no quick look.
 
 ## Notes
 
 - **The list** is `frame-list` wide. The title sits at its top, on the gutter, then a `SearchField`, then one `ListRow` for each note. Where notes are kept is one line of `caption` at its foot.
-- **The note** fills the rest, in `reading`, at most `frame-reading` wide. Its first line is its name.
+- **The note** fills the rest, in `reading`, at most `frame-reading` wide. Its name is the first line, in `figure`.
 - **New note** is in the header once there are notes. While there are none it is in the `EmptyState`, and only there.
 
 **On a phone** the list is the screen. Opening a note replaces it, and the top bar gets a way back.
@@ -60,8 +60,8 @@ One centred column, `frame-chat` wide, with the `Composer` pinned under it. Ther
 ## Lens
 
 - **Header:** the file’s name is the title, cut in the middle. Its type and size are the context. `Tabs` drawn as a `segment` change the view, and Full screen is beside them.
-- **Content:** the stage, on `viewer-bg`, fills the rest of the screen. Controls over the picture are on a `Readout`: zoom at the top right, the scale at the bottom left.
-- **Controls for the data**, such as channels, slices and contrast, sit beside the stage in a panel `frame-list` wide. They use `Slider`, `Switch` and `Select`, never glass.
+- **Content:** the stage, on `viewer-bg`, fills the rest of the screen. Zoom is over the picture at the top right, on a `Readout`. The scale is at the bottom left, on the same `glass`. A volume stands on `viewer-volume`, dark in both themes.
+- **Controls for the data**, such as channels, slices and contrast, sit beside the stage in a panel `frame-list` wide, and under it below 1080. They use `Slider`, `Switch` and `Select`, never glass.
 
 **On a phone** the stage runs edge to edge. The view control and Full screen share one row under the top bar.
 
@@ -70,8 +70,8 @@ One centred column, `frame-chat` wide, with the `Composer` pinned under it. Ther
 A `Dialog`, 880 by 560, that opens over whatever you were doing.
 
 - **At the left**, a list of pages 224 wide on `sidebar`: `Tabs` drawn as `rows`.
-- **At the right**, the page’s name in `heading`, then one row for each setting: its name in `action`, one line under it in `small` if it needs one, and its control at the end.
-- Settings apply at once. A page has a Save only when you type into it.
+- **At the right**, the page’s name in `heading`, then one row for each setting: its name in `action`, one line under it in `small` if it needs one, and its control at the end. Profile is a form, and Usage is `Stats` over the days.
+- Settings apply at once. Only Profile, which you type into, has a Save.
 
 **On a phone** it is a sheet that covers all but the top edge, with its `Tabs` across the top as a `line`.
 

@@ -17,8 +17,8 @@ is made of is in [`screens.md`](screens.md).
 - **A value:** edit `tokens.mjs`, run `pnpm design:tokens`, then `pnpm design:check`. Solve an ink with
   `solveInk(ground, ratio)`; don't pick it by eye.
 - **How a control looks:** edit its file in `components/ui`. Never restyle a shared part from a screen.
-  `src/styles.css` is unlayered, so a rule there beats the part's own classes everywhere, and the two
-  drift apart.
+  A rule in `src/styles.css` beats the part's own classes everywhere, except in its `@layer base`, and the
+  two drift apart.
 - **A screen:** start from its recipe in `screens.md`. Use Tailwind's names for the tokens
   (`text-title`, `rounded-card`, `bg-(--fill-1)`, `h-(--control)`), and `var(--…)` in CSS.
 - **After removing old rules:** `node scripts/design-contract.mjs --write` lowers the budget to today's
@@ -43,7 +43,7 @@ Each rule comes with a test you can run by eye.
 
 Day is paper and Night is charcoal. Both use the same names, so a component never asks which theme it is in.
 
-**Grounds.** Put a screen on `bg-main`. Put what sits or floats on `bg-raised`, and what you type into on `bg-sunk`. The sidebar has a ground of its own, `sidebar`. A card may hold a field. It never holds another card.
+**Grounds.** Put a screen on `bg-main`. Put what sits or floats on `bg-raised`, and what you type or have typed on `bg-sunk`. The sidebar has a ground of its own, `sidebar`. A card may hold a field. It never holds another card.
 
 **Ink.** Use `text-main` for what matters, `text-secondary` for second lines and icons, and `text-muted` for hints and metadata. All three hold 4.5:1 on every ground in both themes. `mark` and `mark-faint` are for marks that repeat what the words already say, such as an underline. They are never for words. `mark-faint` is also the ground of selected text.
 
@@ -53,10 +53,12 @@ Day is paper and Night is charcoal. Both use the same names, so a component neve
 
 | Token | It says | It never says |
 | --- | --- | --- |
-| `accent-live` | This is running | New, featured, or on brand |
+| `accent-live` | This is running | New or featured |
 | `danger` | This needs you, or can’t be undone | A number went down |
 | `status-warn` | Look when you can | Nothing in particular |
 | `status-success` | What you were waiting for is done | Everything is fine |
+
+One drawing borrows `accent-live`: the still point in the grid on Home.
 
 **Data.**
 
@@ -64,7 +66,7 @@ Day is paper and Night is charcoal. Both use the same names, so a component neve
 - Amounts run from `chart-seq-1` to `chart-seq-7`. Zero is `fill-1`, not the first step. Numbers are `text-main` on steps 1 to 3 and `on-ink` on steps 5 to 7. Step 4 carries no number.
 - Names and numbers stay in ink, next to a line or dot in the series colour. Gridlines are `line`, the axis is `line-strong`, and labels are `caption` in `text-muted`.
 
-**Over an image.** Controls sit on `glass` in `on-glass`, in both themes, because the image under them can be any colour. Fade the controls if you must. Never fade the file’s name or its size.
+**Over an image.** Controls sit on `glass` in `on-glass`, in both themes, because the image under them can be any colour. The checkbox on a tile is the exception: it brings its own ground. Fade the controls if you must. Never fade the file’s name or its size.
 
 **Code in a sentence** is `inline-code-ink` on `inline-code-bg`. That violet belongs to code and appears nowhere else.
 
@@ -76,19 +78,19 @@ Choose a style by its job, never by its size. If nothing fits, the element proba
 
 | Job | Style |
 | --- | --- |
-| The question on Home, and the line beside the picture you sign in at | `display` |
-| The name of a screen, one per screen | `title` |
-| A card, a dialog, a section, an empty screen | `heading` |
+| The question on Home, and the line on the picture you sign in at | `display` |
+| The name of a screen, one per screen. An answer’s second heading | `title` |
+| A card, a dialog, a section, an empty screen, and on a phone the name of the screen. An answer’s other headings | `heading` |
 | An answer or a note | `reading` |
-| Something you can press | `action` |
+| Something you can press, and the name of a field or a setting | `action` |
 | A second line, a file name, a status | `small` |
 | Metadata, group labels, table heads, axis labels | `caption` |
-| A headline number | `figure` |
+| A headline number, the name of a note, an answer’s first heading | `figure` |
 | Code, a path, an identifier | `code` |
-| A readout over an image | `micro` |
+| A readout over an image, a key’s name, the start of a file on its tile | `micro` |
 | Everything else | `body` |
 
-- Weight has five values: 300 for `display`; 400 to read; 430 for the interface; 500 to press and for figures; 600 to name things.
+- Weight has five values: 300 for `display`; 400 to read; 430 for the interface; 500 to press, for figures and for readouts; 600 to name things.
 - Write in sentence case. Don’t set labels in capitals and don’t space them out.
 - Numbers that line up in a column, or that change while you watch, use tabular figures. All others are proportional.
 - Cut a file name in the middle, `review…0007.jpg`, because files differ at the end. `MiddleTruncate` does it, and keeps the whole name in the page for search, for copying and for a screen reader. Cut everything else at the end.
@@ -96,24 +98,24 @@ Choose a style by its job, never by its size. If nothing fits, the element proba
 
 ## Frame and space
 
-Every screen except Chat and Home opens on these lines.
+Every screen except Chat and Home opens on these lines. Lens has no row under the header from 1080: its controls stand beside the name, and the picture starts at once.
 
 | Line | Desktop | Phone |
 | --- | --- | --- |
 | Sidebar | `frame-sidebar`, 260 | A drawer with the same rows |
-| Header | `frame-header`, 72. The title starts on the gutter | `frame-phone-header`, 56. The title is centred, with one control at each end |
+| Header | `frame-header`, 72. The title starts on the gutter | `frame-phone-header`, 56. The title is centred, with a control at the left and, where the screen has one, its own at the right |
 | Sides | `frame-gutter`, 32 | `frame-phone-gutter`, 16 |
 | Under the header | A toolbar, as high as a control, 36, or tabs, `frame-tabs`, 40 | A toolbar, 44, or tabs, `frame-phone-tabs`, 44 |
 | Down to the content | `space-20` | `space-12` |
 
 Chat and Home use one centred column, `frame-chat`. A list beside its content is `frame-list` wide.
 
-- Space comes from nine steps and nothing between them: 2, 4, 8, 12, 16, 20, 24, 32, 48.
+- The space between things comes from nine steps: 2, 4, 8, 12, 16, 20, 24, 32, 48. Inside a part a padding may be what its height, its icon and its words leave over, such as the 10 at each side of a small button.
 - Controls come in three heights. A part reads `control` and `control-in`, which are `control-md` and `control-sm` with a mouse, and `control-lg` and `control-md` on a phone or under a finger.
 - Below 720 the phone form applies. From 1080 a screen may add a second pane. For anything finer, use a container query on the component.
 - The two widths are in px, in `md:`, `lg:` and every media query. A rem there grows with the browser’s own letter, and the sidebar and the phone’s bar would no longer change places at one width.
-- The phone form is a few values set in one place: controls go from 36 to 44, what sits inside them from 28 to 36, corners from 10 to 12 and from 6 to 8, and text in a field from 14 to 16. A touch screen gets those at any width. The frame follows the width alone.
-- A finger can hit 44 by 44 on everything. A part drawn smaller reaches past its edges by `touch-inset`, which is worked out from its own size. Parts that stand side by side are spaced so that no two reach over each other.
+- The phone form is a few values set in one place: controls go from 36 to 44, what sits inside them from 28 to 36, corners from 10 to 12 and from 6 to 8, tabs from 40 to 44, a checkbox from 16 to 20, and text in a field from 14 to 16. A touch screen gets those at any width. The header, the sides and the space above the content follow the width alone.
+- A finger has to be able to hit 44 by 44. A shared control drawn smaller reaches past its edges by `touch-inset`, which is worked out from its own size, so leave room: put controls that stand side by side far enough apart that no two reach over each other.
 - On a phone the top bar belongs to the app. A screen puts its one action there with `PhoneBarAction`, and its way back with `PhoneBarLeading`, which takes the place of the button that opens the sidebar. `ScreenHeader` does both from `phoneAction` and `phoneLeading`.
 
 ## Shape and elevation
@@ -132,7 +134,7 @@ Behind a dialog, a sheet or the phone’s drawer, `scrim` covers the screen. A m
 
 `field-edge` is clear. It is there for people who ask for more contrast: then it, `line`, `line-strong` and `raised-edge` all become `control-edge`, which is at least 3:1, so fields, chips, cards and lines have an edge you can see.
 
-Nothing lifts, grows or glows under the pointer. There are no textures, and no coloured stripes down the side of a box. Two things fade, each for a reason: the picture on the sign-in screen darkens so its words can be read, and a list over the composer thins out at its foot while there is more below.
+Nothing lifts, grows or glows under the pointer. There are no textures, and no coloured stripes down the side of a box. Three things fade, each for a reason: the picture on the sign-in screen darkens so its words can be read, a list over the composer thins out at its foot while there is more below, and so does the text of a file where its tile cuts it off.
 
 ## States
 
@@ -154,7 +156,7 @@ A state is an amount of ink. The numbers are the steps `fill-1`, `fill-2` and `f
 - **Off** is the whole control at `disabled`. Say why nearby if it isn’t obvious.
 - **Hover hides nothing.** What the pointer reveals, the keyboard reveals too, and on a touch screen it is simply there.
 
-**Focus** is one outline: 2px, `ring`, 2px away from the control. Inside a list that would clip it, it sits 2px inside. Two differ: an underlined tab has it 6px inside, clear of its line, and a slider’s handle 1px away.
+**Focus** is one outline: 2px, `ring`, 2px away from the control. Inside a list that would clip it, it sits 2px inside. A few differ: an underlined tab has it 6px inside, clear of its line, a slider’s handle 1px away, and a frame in Training and the days in Usage 4px away. It is `on-glass` over a picture, and `danger` on a button that deletes or a field that is wrong.
 
 - It follows the keyboard. Clicking a control does not light it, and typing never lights a field. Browsers
   match `:focus-visible` on every focus of a text field, a click included, so
@@ -176,7 +178,7 @@ A state is an amount of ink. The numbers are the steps `fill-1`, `fill-2` and `f
 
 The shared parts are in `src/components/ui`, and a part that needs explaining says so at the top of its file. These are the ones people miss.
 
-- **`ConfirmDialog`** asks before something is done that matters. Its title is the question, one line says what happens, and the button repeats the verb. `destructive` is only for what is gone afterwards.
+- **`ConfirmDialog`**, in `src/components/ConfirmDialog.tsx`, asks before something is done that matters. Its title is the question, one line says what happens, and the button repeats the verb. `destructive` is only for what is gone afterwards.
 - **`Tabs`** has three looks. `line` is the pages of a screen, `segment` a few views of the same thing, and `rows` a list of pages beside what they show, drawn as sidebar rows.
 - **`DropdownMenuSegment`** is a small choice inside a menu, such as the theme. Choosing leaves the menu open, so you see what you chose.
 - **A tooltip** (`Tip`) gives a control without words its name. The pointer waits for it, the keyboard gets it at once, and a click never brings it.
@@ -198,21 +200,21 @@ One curve, `cubic-bezier(0.16, 1, 0.3, 1)`, and a time for each kind of change.
 | A sheet slides in 24px | 240 ms |
 | The sidebar opens or closes | 280 ms |
 
-- Floats settle 4px into place from the side they open on. Dialogs settle 6. They leave by fading. A sheet leaves at once.
+- Floats settle 4px into place from the side they open on. Dialogs settle 6. They leave by fading. A sheet leaves at once. On a phone a dialog is a sheet: it slides in like one, and leaves by fading.
 - Animate opacity, position and flat colour. Never animate a shadow, and never transition `all`. One blur
   is animated: the words of an answer come into focus as they arrive. A `backdrop-filter` under a nearly
   opaque fill cannot be seen and still costs a repaint.
 - Two marks keep moving, and both mean Ultra is working: the brass point, which breathes every 2.8 seconds, and the constellation beside an answer in progress. Nothing else does. There are no spinners, and words and loading shapes stand still.
-- Two things move for pleasure. The folder and the notebook in the sidebar stir when you point at them, at a pace of their own, and Home’s drawing resolves once.
+- Two things move for pleasure. The folder and the notebook in the sidebar stir when you point at them or reach them with the keyboard, at a pace of their own, and Home’s drawing resolves once.
 - When someone asks for less motion, things appear in place.
 
 ## Icons
 
-Icons are Lucide, 16px (`size-4`) with Lucide’s own stroke, and 20 in the phone’s top bar (`icon-size-phone-header`). An icon is `text-secondary` beside a label, and an icon button turns `text-main` under the pointer. Resources and Notes use Ultra’s own drawings of Lucide’s folder and notebook, because those two move. One icon is filled, the square that stops Ultra. There are no emoji.
+Icons are Lucide, 16px (`size-4`) with Lucide’s own stroke. They are 20 in the phone’s top bar (`icon-size-phone-header`), 20 or 24 where a picture is missing, and 12 in a checkbox and for the pin in a note’s row. In the sidebar, a menu or a list an icon is `text-secondary` beside its label. In a button it takes the ink of the words. An icon button is `text-secondary` and turns `text-main` under the pointer. Resources and Notes use Ultra’s own drawings of Lucide’s folder and notebook, because those two move. One icon is filled, the square that stops Ultra. There are no emoji.
 
 An icon stands beside its word. It stands alone only when there is no room and the meaning is common, and then it has a label for screen readers and a tooltip.
 
-Every meaning has one icon, and every icon one meaning.
+Give a meaning one icon, and keep an icon to one meaning. New chat breaks the first: it is `plus` in the sidebar and `square-pen` in the phone’s top bar. The second bends where the word beside the icon settles it: `database` is also a dataset and BisQue’s page in Settings, `check` and `x` are also yes and no in Training, and a chevron at the side of a picture goes to the next one.
 
 | Meaning | Lucide |
 | --- | --- |
@@ -238,7 +240,7 @@ Every meaning has one icon, and every icon one meaning.
 The product calls itself Ultra and calls the reader you. It is plain, exact and short, the way a good lab notebook is.
 
 - **Start a button with a verb.** “Add frames”, “Try again”, “Keep note”. One or two words, no full stop.
-- **Say what happened, then what to do.** “Ultra couldn’t finish this answer. The model stopped responding before it wrote anything.” Then a button: “Try again”.
+- **Say what happened, then what to do.** “Ultra couldn’t finish this answer. It stopped before it wrote anything. Try again, or change the question first.” Then a button: “Try again”.
 - **Say what will happen before it can’t be undone.** “It leaves your account and this device. You can’t undo this.”
 - **Don’t explain the interface.** If a control needs a sentence, change the control.
 - **Fold away the technical part.** It waits under Details, in `code`.
@@ -251,7 +253,7 @@ The product calls itself Ultra and calls the reader you. It is plain, exact and 
 | Retry | Try again |
 | Admin Console | Admin |
 
-Numbers keep their units: `90.2 KB`, `512 × 512 px`. Use pixels for a picture, voxels for a volume, and micrometres when the file is calibrated. A middle dot separates metadata, as in “Image · 90.2 KB · Nov 13”. Dates read “Nov 28”, with the year only when it isn’t this one.
+Numbers keep their units: `90.2 KB`, `512 × 512 px`. Use pixels for a picture, voxels for a volume, and micrometres when the file is calibrated. A middle dot separates metadata, as in “Image · 90.2 KB · Nov 13”. Write a date as “Nov 28”, and give the year only when it isn’t this one.
 
 ## Stacking
 

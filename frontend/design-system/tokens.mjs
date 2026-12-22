@@ -164,9 +164,9 @@ export const DISABLED = 0.4;
 /** Seven sizes. [size, line, weight, tracking in em, what it is for]. px at a 16px root. */
 export const TYPE = {
   display: [26, 32, 300, -0.018, "The question on Home, and the line on the sign-in picture"],
-  figure: [26, 32, 500, -0.015, "A headline number, and an answer's first heading"],
-  title: [20, 28, 600, -0.012, "The name of the screen"],
-  heading: [16, 24, 600, -0.006, "Cards, dialogs, sections, empty states"],
+  figure: [26, 32, 500, -0.015, "A headline number, the name of a note, an answer's first heading"],
+  title: [20, 28, 600, -0.012, "The name of the screen, and an answer's second heading"],
+  heading: [16, 24, 600, -0.006, "Cards, dialogs, sections, empty states, and the name of the screen on a phone"],
   reading: [16, 26, 400, 0, "Answers and notes, at most 45rem wide"],
   body: [14, 20, 430, 0, "Everything else in the interface"],
   action: [14, 20, 500, 0, "Labels you can press: buttons, tabs, places"],
@@ -215,7 +215,7 @@ export const LAYER = { sticky: 10, nav: 20, dialog: 30, menu: 40, toast: 50 };
 export const BREAKPOINT = { phone: 720, wide: 1080 };
 
 /** An icon is Lucide's at 16 (`size-4`), with Lucide's own stroke of 2: 1.33px there, beside the 1.40px stem of a
- *  500-weight label at 14. Only the phone's top bar is larger. */
+ *  500-weight label at 14. Of the controls, only those in the phone's top bar have a larger one. */
 export const ICON = { phoneHeader: 20 };
 
 /**

@@ -174,6 +174,12 @@ describe("Hdf5ViewerShell fullscreen", () => {
     // Full screen covers the page's header, so it says the name and the size itself.
     expect(root?.querySelector(".viewer-fullscreen-name")).toHaveTextContent("microstructure.dream3dHDF5 · 6.4 GB");
 
+    // What is open over the file closes first, and the file stays as it is.
+    fireEvent.click(screen.getByRole("button", { name: "About this file" }));
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "About this file" }), { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "About this file" })).not.toBeInTheDocument();
+    expect(root).toHaveAttribute("data-hdf5-fullscreen", "true");
+
     fireEvent.keyDown(window, { key: "Escape" });
     expect(root).toHaveAttribute("data-hdf5-fullscreen", "false");
   });

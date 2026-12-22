@@ -78,35 +78,32 @@ export function FigureLightboxOverlay({ figures, initialIndex, onClose }: Props)
     setCompare((value) => !value);
   }, []);
 
+  // `px` and `py` are the point that stays where it is, from the middle of the figure.
+  const zoomBy = useCallback((factor: number, px = 0, py = 0) => {
+    setTransform(({ scale, x, y }) => {
+      const next = clamp(scale * factor, MIN_SCALE, MAX_SCALE);
+      if (next === MIN_SCALE) {
+        return IDENTITY;
+      }
+      const ratio = next / scale;
+      return { scale: next, x: px - (px - x) * ratio, y: py - (py - y) * ratio };
+    });
+  }, []);
+
   const zoomAround = useCallback(
     (factor: number, clientX: number, clientY: number) => {
       if (!stage) {
         return;
       }
-      const rect = stage.getBoundingClientRect();
-      const { scale, x, y } = transformRef.current;
-      const next = clamp(scale * factor, MIN_SCALE, MAX_SCALE);
-      if (next === MIN_SCALE) {
-        setTransform(IDENTITY);
-        return;
-      }
-      const ratio = next / scale;
-      const px = clientX - rect.left - rect.width / 2;
-      const py = clientY - rect.top - rect.height / 2;
-      setTransform({ scale: next, x: px - (px - x) * ratio, y: py - (py - y) * ratio });
+      // Side by side, each figure is in the middle of a pane of its own.
+      const rect =
+        Array.from(stage.querySelectorAll(".figure-lightbox-pane"), (pane) => pane.getBoundingClientRect()).find(
+          (pane) =>
+            clientX >= pane.left && clientX <= pane.right && clientY >= pane.top && clientY <= pane.bottom
+        ) ?? stage.getBoundingClientRect();
+      zoomBy(factor, clientX - rect.left - rect.width / 2, clientY - rect.top - rect.height / 2);
     },
-    [stage]
-  );
-
-  const zoomCenter = useCallback(
-    (factor: number) => {
-      if (!stage) {
-        return;
-      }
-      const rect = stage.getBoundingClientRect();
-      zoomAround(factor, rect.left + rect.width / 2, rect.top + rect.height / 2);
-    },
-    [stage, zoomAround]
+    [stage, zoomBy]
   );
 
   // Wheel + iOS pinch (gesture*) zoom — attached non-passive so preventDefault works.
@@ -138,7 +135,7 @@ export function FigureLightboxOverlay({ figures, initialIndex, onClose }: Props)
     const onGestureChange = (event: Event) => {
       event.preventDefault();
       const scale = clamp(gestureBase * (event as unknown as { scale: number }).scale, MIN_SCALE, MAX_SCALE);
-      zoomCenter(scale / transformRef.current.scale);
+      zoomBy(scale / transformRef.current.scale);
     };
     const prevent = (event: Event) => event.preventDefault();
     stage.addEventListener("wheel", onWheel, { passive: false });
@@ -151,7 +148,7 @@ export function FigureLightboxOverlay({ figures, initialIndex, onClose }: Props)
       stage.removeEventListener("gesturechange", onGestureChange);
       stage.removeEventListener("gestureend", prevent);
     };
-  }, [stage, zoomAround, zoomCenter]);
+  }, [stage, zoomAround, zoomBy]);
 
   // The strip is wider than a phone, so it follows the figure in view.
   useEffect(() => {
@@ -168,16 +165,16 @@ export function FigureLightboxOverlay({ figures, initialIndex, onClose }: Props)
       } else if (event.key === "ArrowRight") {
         goTo(index + 1);
       } else if (event.key === "+" || event.key === "=") {
-        zoomCenter(1.25);
+        zoomBy(1.25);
       } else if (event.key === "-") {
-        zoomCenter(1 / 1.25);
+        zoomBy(1 / 1.25);
       } else if (event.key.toLowerCase() === "c" && total > 1) {
         toggleCompare();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [index, total, goTo, zoomCenter, toggleCompare]);
+  }, [index, total, goTo, zoomBy, toggleCompare]);
 
   // Pointer drag to pan when zoomed in.
   const dragRef = useRef<{ startX: number; startY: number; origin: Transform } | null>(null);
@@ -342,8 +339,8 @@ export function FigureLightboxOverlay({ figures, initialIndex, onClose }: Props)
             ) : null}
             <ViewerZoomToolbar
               readout={`${zoomPct}%`}
-              onZoomOut={() => zoomCenter(1 / 1.25)}
-              onZoomIn={() => zoomCenter(1.25)}
+              onZoomOut={() => zoomBy(1 / 1.25)}
+              onZoomIn={() => zoomBy(1.25)}
               onFit={() => setTransform(IDENTITY)}
             />
           </div>

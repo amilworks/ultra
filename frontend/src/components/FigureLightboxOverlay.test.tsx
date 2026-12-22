@@ -92,6 +92,36 @@ describe("FigureLightboxOverlay", () => {
     expect(readout).toHaveTextContent("203%");
   });
 
+  it("keeps the point under the pointer while it zooms, also with two figures side by side", () => {
+    render(<FigureLightboxOverlay figures={FIGURES} initialIndex={0} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Compare" }));
+    // Two panes of 500 by 400 with a gap of 2 between them.
+    const box = (element: Element, left: number, width: number) => {
+      element.getBoundingClientRect = () => new DOMRect(left, 0, width, 400);
+    };
+    box(stage(), 0, 1002);
+    box(panes()[0], 0, 500);
+    box(panes()[1], 502, 500);
+
+    // 100 to the right of the middle of the second figure, zoomed by e^(200 x 0.00115).
+    fireEvent.wheel(stage(), { deltaY: -200, clientX: 852, clientY: 200 });
+    const figure = screen.getByRole("img", { name: "0210 Heatmap Panel" });
+    const [, x, y, scale] = /translate\((.+)px, (.+)px\) scale\((.+)\)/.exec(figure.style.transform)!.map(Number);
+    expect(scale).toBeCloseTo(1.2586, 3);
+    expect(100 * scale + x).toBeCloseTo(100, 6);
+    expect(y).toBeCloseTo(0, 6);
+  });
+
+  it("counts every step of a wheel that turns faster than the screen is drawn", () => {
+    render(<FigureLightboxOverlay figures={FIGURES} initialIndex={0} onClose={vi.fn()} />);
+    act(() => {
+      for (let step = 0; step < 5; step += 1) {
+        stage().dispatchEvent(new WheelEvent("wheel", { deltaY: -100, cancelable: true }));
+      }
+    });
+    expect(screen.getByTestId("viewer-zoom-readout")).toHaveTextContent("178%");
+  });
+
   it("keeps the figure in view in sight in the strip, from the first one on", () => {
     render(<FigureLightboxOverlay figures={FIGURES} initialIndex={2} onClose={vi.fn()} />);
     const inSight = () => {

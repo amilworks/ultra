@@ -64,6 +64,10 @@ describe("isInLayerOverViewer", () => {
     expect(isInLayerOverViewer(picture, viewer)).toBe(false);
     expect(isInLayerOverViewer(close, viewer)).toBe(false);
     expect(isInLayerOverViewer(null, viewer)).toBe(false);
+    const searched = within("listbox", picture);
+    searched.setAttribute("cmdk-list", "");
+    viewer.replaceChildren(searched);
+    expect(isInLayerOverViewer(picture, viewer)).toBe(false);
   });
 });
 

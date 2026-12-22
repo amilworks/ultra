@@ -14,7 +14,7 @@ import { createRequire } from "node:module";
 const args = process.argv.slice(2);
 const opt = (name, fallback) => { const i = args.indexOf(name); return i < 0 ? fallback : args[i + 1]; };
 const SRC = path.resolve(opt("--src", "src")), BUDGET = path.resolve(opt("--budget", "design-system/budget.json"));
-const postcss = createRequire(path.resolve("package.json"))("postcss");
+const require = createRequire(path.resolve("package.json")), postcss = require("postcss"), ts = require("typescript");
 
 const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
 const files = walk(SRC).filter((f) => !/\.(test|spec)\.[a-z]+$/.test(f));
@@ -32,6 +32,24 @@ for (const file of css) {
 }
 const styles = decls.filter((d) => !d.prop.startsWith("--")), cssRule = (test) => styles.filter(test).map((d) => `${d.at}  ${d.sel.slice(0, 70)} { ${d.prop}: ${d.value.slice(0, 60)} }`);
 const tsxRule = (re, skip = () => false) => tsx.filter((f) => !skip(path.relative(SRC, f))).flatMap((f) => { const t = read(f); return [...t.matchAll(re)].map((m) => `${path.relative(SRC, f)}:${t.slice(0, m.index).split("\n").length}  ${m[0].trim().slice(0, 60)}`); });
+
+/* `title` is a tooltip on an element, and on a component that passes it down. A component that takes `title`
+   for itself (Problem, EmptyState, ListRow) writes it on the page, so its use is not one. */
+const titles = [], writesTitle = new Set();
+for (const f of tsx) {
+  const root = ts.createSourceFile(f, read(f), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const visit = (n) => {
+    const props = ts.isFunctionLike(n) && n.parameters[0]?.name;
+    if (props && ts.isObjectBindingPattern(props) && props.elements.some((e) => (e.propertyName ?? e.name).getText() === "title")) {
+      let owner = n.name ? n : n.parent;
+      while (ts.isCallExpression(owner)) owner = owner.parent; // forwardRef, memo
+      if (owner.name) writesTitle.add(owner.name.getText());
+    }
+    if (ts.isJsxAttribute(n) && n.name.getText() === "title") titles.push({ tag: n.parent.parent.tagName.getText(), hit: `${path.relative(SRC, f)}:${root.getLineAndCharacterOfPosition(n.getStart()).line + 1}  ${n.getText().replace(/\s+/g, " ").slice(0, 60)}` });
+    ts.forEachChild(n, visit);
+  };
+  visit(root);
+}
 
 const COLOUR = /#[0-9a-f]{3,8}\b|\b(?:rgb|hsl|oklch|oklab)a?\([^)]*\)/i;
 const HUE = /\b(?:text|bg|border|fill|stroke|ring|from|to|via)-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}(?:\/\d+)?/g;
@@ -55,7 +73,7 @@ export const RULES = {
   "unread-token": ["tokens defined and never read", [...names].filter((n) => !vocabulary.has(n) && !/^--(tw|animate|color-)/.test(n) && !new RegExp(`var\\(\\s*${n}(?![\\w-])`).test(everything) && !new RegExp(`getPropertyValue\\(\\s*["'\`]${n}["'\`]`).test(everything)).map((n) => `${decls.find((d) => d.prop === n)?.at ?? "code"}  ${n}`)],
   "breakpoint": ["distinct widths in media queries other than 720 and 1080", [...new Set(widths.map((w) => w.px))].filter((px) => ![719, 719.98, 720, 1079, 1079.98, 1080].includes(px)).sort((a, z) => a - z).map((px) => `${widths.find((w) => w.px === px).at}  ${px}px`)],
   "layer": ["z-index values that do not read a layer token", cssRule((d) => d.prop === "z-index" && !/var\(--|^(auto|inherit|0|1|-1)$/.test(d.value))],
-  "native-title": ["title attributes doing a tooltip's job", tsxRule(/\btitle=\{?["'`{]/g)],
+  "native-title": ["title attributes doing a tooltip's job", titles.filter((t) => !writesTitle.has(t.tag)).map((t) => t.hit)],
   "raw-button": ["buttons that skip the shared Button", tsxRule(/<button\b/g, (f) => f.startsWith("components/ui/"))],
 };
 

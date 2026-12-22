@@ -65,7 +65,7 @@ import {
   type BriefFileToken,
   uniqueBriefLabel,
 } from "./features/chat/brief-tokens";
-import { resourceDisplayName } from "./features/resources/presentation";
+import { readResourceError, resourceDisplayName } from "./features/resources/presentation";
 import { resourceMentionKindLabel } from "./features/chat/resource-mention";
 import {
   BRIEF_TOKEN_STORAGE_KEY,
@@ -3058,6 +3058,16 @@ const toBisqueClientViewUrl = (urlValue: string | null | undefined): string | nu
   return null;
 };
 
+/** Says that something done to a file did not happen. The file can be far down a long list, where a message at
+ * the top of it is out of sight. */
+const showResourceActionError = (title: string, error: unknown): void => {
+  showErrorToast(title, {
+    description:
+      readResourceError(normalizeApiError(error)).message ??
+      "Check your connection, then try again.",
+  });
+};
+
 const normalizeApiError = (error: unknown): string => {
   if (error instanceof ApiError) {
     if (
@@ -5451,8 +5461,9 @@ export function App() {
   const [resourceCollectionsLoading, setResourceCollectionsLoading] = useState(false);
   const [resourcesError, setResourcesError] = useState<string | null>(null);
   // The list itself did not come. Kept apart from resourcesError, which also carries what went wrong with
-  // one file while the list is still good.
+  // an upload while the list is still good.
   const [resourcesLoadFailed, setResourcesLoadFailed] = useState(false);
+  const [resourcesLoadMoreFailed, setResourcesLoadMoreFailed] = useState(false);
   const [resourcesUploading, setResourcesUploading] = useState(false);
   const [resourceUploadProgress, setResourceUploadProgress] = useState<ResourceUploadProgress[]>(
     () => readResourceUploadProgressFromStorage()
@@ -5580,6 +5591,7 @@ export function App() {
   >({});
   const [pendingResourceDelete, setPendingResourceDelete] = useState<ResourceRecord | null>(null);
   const [pendingBulkResourceDelete, setPendingBulkResourceDelete] = useState<ResourceRecord[]>([]);
+  const answerBulkResourceDeleteRef = useRef<(moved: boolean | Promise<boolean>) => void>(() => {});
   const [adminOverview, setAdminOverview] = useState<AdminOverviewResponse | null>(null);
   const [adminMetrics, setAdminMetrics] = useState<AdminMetricsResponse | null>(null);
   const [adminLoadingMetrics, setAdminLoadingMetrics] = useState(false);
@@ -6542,6 +6554,7 @@ export function App() {
         setResourcesLoadFailed(false);
         setResourcesLoading(false);
         setResourcesLoadingMore(false);
+        setResourcesLoadMoreFailed(false);
       });
     }
     let cancelled = false;
@@ -6563,6 +6576,7 @@ export function App() {
       }
       setResourcesLoading(true);
       setResourcesLoadingMore(false);
+      setResourcesLoadMoreFailed(false);
       setResourcesError(null);
       setResourcesLoadFailed(false);
       setResources([]);
@@ -10082,9 +10096,8 @@ export function App() {
         setResourceRefreshToken((value) => value + 1);
         setResourceCollectionRefreshToken((value) => value + 1);
       } catch (error) {
-        const message = normalizeApiError(error);
-        setResourcesError(message);
-        throw Object.assign(new Error(message), { cause: error });
+        showResourceActionError("Not moved", error);
+        throw error;
       }
     },
     [apiClient]
@@ -10161,9 +10174,8 @@ export function App() {
         setResourceRefreshToken((value) => value + 1);
         setResourceCollectionRefreshToken((value) => value + 1);
       } catch (error) {
-        const message = normalizeApiError(error);
-        setResourcesError(message);
-        throw Object.assign(new Error(message), { cause: error });
+        showResourceActionError("Folder not moved to trash", error);
+        throw error;
       }
     },
     [activeResourceCollectionId, apiClient]
@@ -10191,9 +10203,8 @@ export function App() {
         );
         setResourceCollectionRefreshToken((value) => value + 1);
       } catch (error) {
-        const message = normalizeApiError(error);
-        setResourcesError(message);
-        throw Object.assign(new Error(message), { cause: error });
+        showResourceActionError("Not removed from the folder", error);
+        throw error;
       }
     },
     [activeResourceCollection?.collection_id, apiClient]
@@ -10206,9 +10217,9 @@ export function App() {
         return;
       }
       if (!bisqueCredentialsLinked) {
-        setResourcesError(
-          "Link your BisQue account in Settings before pushing resources to BisQue."
-        );
+        showErrorToast("Not pushed to BisQue", {
+          description: "Link your BisQue account in Settings first.",
+        });
         return;
       }
       setResourcesError(null);
@@ -10228,7 +10239,7 @@ export function App() {
             : undefined,
         });
       } catch (error) {
-        setResourcesError(normalizeApiError(error));
+        showResourceActionError("Not pushed to BisQue", error);
       }
     },
     [apiClient, bisqueCredentialsLinked]
@@ -10241,9 +10252,9 @@ export function App() {
         return;
       }
       if (!bisqueCredentialsLinked) {
-        setResourcesError(
-          "Link your BisQue account in Settings before pushing folders to BisQue."
-        );
+        showErrorToast("Folder not pushed to BisQue", {
+          description: "Link your BisQue account in Settings first.",
+        });
         return;
       }
       setResourcesError(null);
@@ -10271,7 +10282,7 @@ export function App() {
           }
         );
       } catch (error) {
-        setResourcesError(normalizeApiError(error));
+        showResourceActionError("Folder not pushed to BisQue", error);
       }
     },
     [apiClient, bisqueCredentialsLinked]
@@ -10460,6 +10471,7 @@ export function App() {
     };
     const activeResourceListKey = buildResourceListKey(resourceListParams);
     setResourcesLoadingMore(true);
+    setResourcesLoadMoreFailed(false);
     const request = buildResourceListRequest(apiClient, resourceListParams, offset);
     void request
       .then((payload) => {
@@ -10479,11 +10491,11 @@ export function App() {
         });
         setResourceTotalCount(Math.max(0, Math.floor(Number(payload.count) || 0)));
       })
-      .catch((error) => {
+      .catch(() => {
         if (resourceListKeyRef.current !== activeResourceListKey) {
           return;
         }
-        setResourcesError(normalizeApiError(error));
+        setResourcesLoadMoreFailed(true);
       })
       .finally(() => {
         if (resourceListKeyRef.current !== activeResourceListKey) {
@@ -11435,7 +11447,7 @@ export function App() {
         void restoreResource(resource);
       });
     } catch (error) {
-      setResourcesError(normalizeApiError(error));
+      showResourceActionError("Not moved to trash", error);
     } finally {
       setResourceDeletingById((previous) => {
         const next = { ...previous };
@@ -11464,7 +11476,7 @@ export function App() {
       setResourceCollectionRefreshToken((value) => value + 1);
       setResourcesError(null);
     } catch (error) {
-      setResourcesError(normalizeApiError(error));
+      showResourceActionError("Not restored", error);
     } finally {
       setResourceRestoringById((previous) => {
         const next = { ...previous };
@@ -11498,7 +11510,7 @@ export function App() {
       setResourceCollectionRefreshToken((value) => value + 1);
       setResourcesError(null);
     } catch (error) {
-      setResourcesError(normalizeApiError(error));
+      showResourceActionError("Folder not restored", error);
     } finally {
       setResourceCollectionRestoringById((previous) => {
         const next = { ...previous };
@@ -11541,7 +11553,7 @@ export function App() {
       setResourceCollectionRefreshToken((value) => value + 1);
       setResourcesError(null);
     } catch (error) {
-      setResourcesError(normalizeApiError(error));
+      showResourceActionError("Not restored", error);
     } finally {
       setResourceRestoringById((previous) => {
         const next = { ...previous };
@@ -11553,10 +11565,10 @@ export function App() {
     }
   };
 
-  const deleteSelectedResources = async (targets: ResourceRecord[]): Promise<void> => {
+  const deleteSelectedResources = async (targets: ResourceRecord[]): Promise<boolean> => {
     const fileIds = uniqueFileIds(targets.map((resource) => resource.file_id));
     if (fileIds.length === 0) {
-      return;
+      return false;
     }
     setResourceDeletingById((previous) => {
       const next = { ...previous };
@@ -11577,8 +11589,10 @@ export function App() {
           void restoreSelectedResources(targets);
         }
       );
+      return true;
     } catch (error) {
-      setResourcesError(normalizeApiError(error));
+      showResourceActionError("Not moved to trash", error);
+      return false;
     } finally {
       setResourceDeletingById((previous) => {
         const next = { ...previous };
@@ -11594,9 +11608,12 @@ export function App() {
     setPendingResourceDelete(resource);
   };
 
-  const requestBulkResourceDelete = (resourcesToDelete: ResourceRecord[]): void => {
-    setPendingBulkResourceDelete(resourcesToDelete);
-  };
+  /** Asks, and resolves to whether they were moved. */
+  const requestBulkResourceDelete = (resourcesToDelete: ResourceRecord[]): Promise<boolean> =>
+    new Promise((resolve) => {
+      answerBulkResourceDeleteRef.current = resolve;
+      setPendingBulkResourceDelete(resourcesToDelete);
+    });
 
   const { uploads: composerUploads, trackUpload: trackComposerUpload } = useComposerUploads();
   const activeUploadPercent = activeConversation ? composerUploads[activeConversation.id] : undefined;
@@ -15766,6 +15783,7 @@ export function App() {
                 hasMore={resourceHasMore}
                 error={resourcesError}
                 loadFailed={resourcesLoadFailed}
+                loadMoreFailed={resourcesLoadMoreFailed}
                 onDismissError={() => setResourcesError(null)}
                 query={resourceQuery}
                 kindFilter={resourceKindFilter}
@@ -15806,9 +15824,7 @@ export function App() {
                   void restoreResource(resource);
                 }}
                 onRemoveResourceFromCollection={removeResourceFromActiveCollection}
-                onDeleteSelectedResources={(selectedResources: ResourceRecord[]) => {
-                  requestBulkResourceDelete(selectedResources);
-                }}
+                onDeleteSelectedResources={requestBulkResourceDelete}
                 onRestoreSelectedResources={(selectedResources: ResourceRecord[]) => {
                   void restoreSelectedResources(selectedResources);
                 }}
@@ -16571,11 +16587,13 @@ export function App() {
               Boolean(resourceDeletingById[resource.file_id])
             )
           }
-          onClose={() => setPendingBulkResourceDelete([])}
-          onConfirm={() => {
-            const targets = pendingBulkResourceDelete;
+          onClose={() => {
             setPendingBulkResourceDelete([]);
-            void deleteSelectedResources(targets);
+            answerBulkResourceDeleteRef.current(false);
+          }}
+          onConfirm={() => {
+            // Closing comes next and says no, but only the first answer counts.
+            answerBulkResourceDeleteRef.current(deleteSelectedResources(pendingBulkResourceDelete));
           }}
         >
           {pendingBulkResourceDelete.length === 1

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "./sheet";
 
 describe("Sheet", () => {
-  it("does not keep state slide transforms on anchored side sheets", () => {
+  it("is moved by the stylesheet, which goes by its side and state, and by nothing of its own", () => {
     render(
       <Sheet open>
         <SheetContent side="right" data-testid="sheet-content">
@@ -14,14 +14,11 @@ describe("Sheet", () => {
       </Sheet>
     );
 
-    expect(screen.getByTestId("sheet-content").className).not.toContain(
-      "data-[state=open]:slide-in-from-right"
-    );
-    expect(screen.getByTestId("sheet-content").className).not.toContain(
-      "data-[state=closed]:slide-out-to-right"
-    );
-    expect(screen.getByTestId("sheet-content").className).toContain(
-      "data-[state=closed]:hidden"
-    );
+    const sheet = screen.getByTestId("sheet-content");
+    expect(sheet).toHaveAttribute("data-slot", "sheet-content");
+    expect(sheet).toHaveAttribute("data-side", "right");
+    expect(sheet).toHaveAttribute("data-state", "open");
+    expect(sheet.className).not.toMatch(/animate-|transition|slide-(?:in|out)|translate-/);
+    expect(sheet.className).toContain("data-[state=closed]:hidden");
   });
 });

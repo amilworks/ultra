@@ -106,6 +106,13 @@ describe("MiddleTruncate", () => {
     ).toBe("review-tile_07.jpg");
   });
 
+  it("lets a name read in its own direction, both halves in the same one", () => {
+    render(<MiddleTruncate>תוצאות-ניסוי-מיקרוסקופ-0012.csv</MiddleTruncate>);
+    const name = document.querySelector('[data-slot="middle-truncate"]');
+    expect(name).toHaveAttribute("dir", "auto");
+    expect(name?.querySelectorAll("[dir]")).toHaveLength(0);
+  });
+
   it("does not split a short name, or a character outside the first plane", () => {
     expect(splitName("a.png", 12)).toEqual(["", "a.png"]);
     const [head, tail] = splitName("𝒳".repeat(20), 12);

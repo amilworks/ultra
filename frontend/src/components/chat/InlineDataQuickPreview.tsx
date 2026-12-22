@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -152,6 +152,8 @@ function Hdf5PreviewTile({
       ? previewState
       : createHdf5PreviewTileState(file.file_id);
   const { viewerInfo, datasetSummary, tablePreview, error } = currentPreviewState;
+  const [attempt, setAttempt] = useState(0);
+  const tileRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -253,7 +255,7 @@ function Hdf5PreviewTile({
     return () => {
       cancelled = true;
     };
-  }, [apiClient, file.file_id]);
+  }, [apiClient, attempt, file.file_id]);
 
   const rootKeys = viewerInfo?.kind === "hdf5" ? viewerInfo.hdf5?.root_keys ?? [] : [];
   const caption = [
@@ -264,19 +266,27 @@ function Hdf5PreviewTile({
   ]
     .filter(Boolean)
     .join(" · ");
+  const holds = rootKeys.join(", ");
+  const opensOn = datasetSummary?.dataset_path;
+  // What it holds is known before a dataset is, and a file can have none to open on.
+  const contents = opensOn
+    ? `Opens on ${opensOn}${holds ? `; the file holds ${holds}` : ""}`
+    : holds && `Holds ${holds}`;
   const rows = tablePreview?.rows ?? [];
 
   return (
-    <div className="col-span-full flex min-w-0 flex-col gap-3">
+    <div
+      ref={tileRef}
+      // Focus comes here when Try again goes away. Not a stop on the way round.
+      tabIndex={-1}
+      className="col-span-full flex min-w-0 flex-col gap-3 outline-none"
+    >
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
         <div className="min-w-0 flex-1 basis-60">
           <p className="text-action [overflow-wrap:anywhere]">{file.original_name}</p>
           <p className="text-caption text-muted-foreground">{caption}</p>
-          {datasetSummary?.dataset_path ? (
-            <p className="text-caption text-muted-foreground [overflow-wrap:anywhere]">
-              Opens on {datasetSummary.dataset_path}
-              {rootKeys.length > 0 ? `; the file holds ${rootKeys.join(", ")}` : null}
-            </p>
+          {contents ? (
+            <p className="text-caption text-muted-foreground [overflow-wrap:anywhere]">{contents}</p>
           ) : null}
         </div>
         <div className="-mx-2 flex flex-wrap items-center">
@@ -308,7 +318,23 @@ function Hdf5PreviewTile({
         </Table>
       ) : null}
       {error ? (
-        <Problem role="status" title="Ultra couldn’t read this file here" details={error}>
+        <Problem
+          role="status"
+          title="Ultra couldn’t read this file here"
+          details={error}
+          actions={
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                tileRef.current?.focus({ preventScroll: true });
+                setAttempt((value) => value + 1);
+              }}
+            >
+              Try again
+            </Button>
+          }
+        >
           Open it in Lens to look inside.
         </Problem>
       ) : null}

@@ -495,7 +495,7 @@ export const DeepZoomCanvas = forwardRef<ViewerCanvasHandle, DeepZoomCanvasProps
         return composeViewBlob(
           container,
           renderer.domElement,
-          [".viewer-scale-bar-line", ".viewer-scale-bar-label"],
+          [".viewer-scale-bar", ".viewer-scale-bar-line", ".viewer-scale-bar-label"],
           viewerSurroundCss(resolveViewerSurround(container, 0xf5f2eb))
         );
       },
@@ -756,7 +756,7 @@ export const DeepZoomCanvas = forwardRef<ViewerCanvasHandle, DeepZoomCanvasProps
       onKeyDown={handleKeyDown}
     >
       {readout.scaleBar ? (
-        <div className="viewer-scale-bar viewer-chrome-fade" aria-hidden="true">
+        <div className="viewer-scale-bar" aria-hidden="true">
           <div className="viewer-scale-bar-line" style={{ width: `${Math.round(readout.scaleBar.widthPx)}px` }} />
           <span className="viewer-scale-bar-label">{readout.scaleBar.label}</span>
         </div>

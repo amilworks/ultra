@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { canCopyImageToClipboard, exportFileStem } from "./captureView";
+import { canCopyImageToClipboard, composeViewBlob, exportFileStem } from "./captureView";
 
 describe("captureView helpers", () => {
   it("derives a safe export filename stem from a resource name", () => {
@@ -16,5 +16,93 @@ describe("captureView helpers", () => {
   it("reports clipboard-image support without throwing", () => {
     // jsdom has no ClipboardItem, so support is false here; the call must be safe.
     expect(typeof canCopyImageToClipboard()).toBe("boolean");
+  });
+});
+
+describe("composeViewBlob", () => {
+  /** A stage with a picture, a scale bar and an orientation letter, and a 2D context that writes down what is drawn. */
+  const compose = async (selectors: string[]) => {
+    const box = (left: number, top: number, width: number, height: number) =>
+      ({ left, top, width, height, right: left + width, bottom: top + height }) as DOMRect;
+    const place = <T extends HTMLElement>(node: T, rect: DOMRect): T => {
+      node.getBoundingClientRect = () => rect;
+      Object.defineProperty(node, "offsetParent", { value: document.body });
+      return node;
+    };
+    const part = (className: string, style: string, rect: DOMRect, text = "") => {
+      const node = place(document.createElement("div"), rect);
+      node.className = className;
+      node.style.cssText = style;
+      node.textContent = text;
+      return node;
+    };
+    const host = document.createElement("div");
+    const picture = place(document.createElement("canvas"), box(100, 50, 400, 300));
+    picture.width = 800;
+    picture.height = 600;
+    Object.defineProperty(picture, "clientWidth", { value: 400 });
+    const glass = "background-color: rgba(20, 22, 24, 0.78); border-radius: 9px;";
+    const bar = part("viewer-scale-bar", glass, box(112, 300, 90, 38));
+    bar.append(
+      part("viewer-scale-bar-line", "background-color: rgb(242, 243, 243);", box(124, 308, 66, 2)),
+      part("viewer-scale-bar-label", "color: rgb(242, 243, 243);", box(124, 314, 66, 16), "50 µm")
+    );
+    host.append(
+      picture,
+      bar,
+      part("viewer-orientation-label", `${glass} color: rgb(242, 243, 243); text-align: center;`, box(288, 62, 24, 24), "A")
+    );
+    document.body.replaceChildren(host);
+
+    const drawn: string[] = [];
+    let start: number[] = [];
+    const context = {
+      fillStyle: "",
+      font: "",
+      textAlign: "",
+      beginPath: () => (start = []),
+      moveTo: (x: number, y: number) => start.push(x, y),
+      arcTo: () => undefined,
+      closePath: () => undefined,
+      drawImage: () => drawn.push("picture"),
+      fill: () => drawn.push(`plate ${context.fillStyle} at ${start[1]}`),
+      fillRect: (...rect: number[]) => drawn.push(`rect ${context.fillStyle} ${rect.join(",")}`),
+      fillText: (text: string, x: number, y: number) =>
+        drawn.push(`${text} ${context.fillStyle} ${context.textAlign} ${x},${y}`),
+    };
+    const getContext = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue(context as unknown as CanvasRenderingContext2D);
+    const toBlob = vi
+      .spyOn(HTMLCanvasElement.prototype, "toBlob")
+      .mockImplementation((done) => done(new Blob(["png"], { type: "image/png" })));
+    try {
+      expect(await composeViewBlob(host, picture, selectors, "rgb(229, 229, 229)")).toBeInstanceOf(Blob);
+    } finally {
+      getContext.mockRestore();
+      toBlob.mockRestore();
+      document.body.replaceChildren();
+    }
+    return drawn;
+  };
+
+  it("draws the scale bar as the screen shows it: on its plate, with the words where they stand", async () => {
+    // Two canvas pixels to one of the screen. Without the plate a white bar is lost on a bright slide.
+    expect(await compose([".viewer-scale-bar", ".viewer-scale-bar-line", ".viewer-scale-bar-label"])).toEqual([
+      "rect rgb(229, 229, 229) 0,0,800,600",
+      "picture",
+      "plate rgba(20, 22, 24, 0.78) at 500",
+      "rect rgb(242, 243, 243) 48,516,132,4",
+      "50 µm rgb(242, 243, 243) left 48,544",
+    ]);
+  });
+
+  it("draws an orientation letter in the middle of its pill", async () => {
+    expect(await compose([".viewer-orientation-label"])).toEqual([
+      "rect rgb(229, 229, 229) 0,0,800,600",
+      "picture",
+      "plate rgba(20, 22, 24, 0.78) at 24",
+      "A rgb(242, 243, 243) center 400,48",
+    ]);
   });
 });

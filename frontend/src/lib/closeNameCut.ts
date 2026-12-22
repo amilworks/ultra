@@ -8,6 +8,9 @@ type Cut = { head: HTMLElement; end: HTMLElement };
 /** Layout rounds up where a canvas does not. A hair too little room would cost the name one more letter. */
 const HAIR = 0.1;
 
+/** Layout counts in parts of a pixel this size, on a page zoomed out to half. Less than one is not a cut. */
+const LAYOUT_STEP = 1 / 32;
+
 const watched = new Set<Element>();
 const ellipsisWidths = new Map<string, number>();
 let observer: ResizeObserver | null = null;
@@ -31,34 +34,54 @@ const ellipsisWidth = (element: Element): number => {
   return width;
 };
 
-/** How wide the longest beginning of `head` is that fits in `room`. */
-const widthThatFits = (head: HTMLElement, room: number): number => {
-  const left = head.getBoundingClientRect().left;
+/** Whether the letters of `range` stand in the order they are read. A name in two directions is in pieces. */
+const inOnePiece = (range: Range): boolean => {
+  const { width } = range.getBoundingClientRect();
+  // Not a count: the browser may also name the part of a cut text that shows.
+  return Array.from(range.getClientRects()).some((piece) => width - piece.width < LAYOUT_STEP);
+};
+
+/** How far the letters of `head` that fit in `room` reach from the side the name starts on. */
+const reachThatFits = (head: HTMLElement, room: number): number => {
+  const { left, right } = head.getBoundingClientRect();
+  const startsRight = getComputedStyle(head).direction === "rtl";
   const range = document.createRange();
   const texts = document.createTreeWalker(head, NodeFilter.SHOW_TEXT);
   let fits = 0;
   for (let text = texts.nextNode(); text; text = texts.nextNode()) {
     const { length } = text.nodeValue ?? "";
-    const widthTo = (offset: number): number => {
-      range.setStart(text, 0);
-      range.setEnd(text, offset);
-      return range.getBoundingClientRect().right - left;
+    /** Where the letters from one offset to another end, or nothing when that is too far. */
+    const reach = (from: number, to: number): number => {
+      range.setStart(text, from);
+      range.setEnd(text, to);
+      const letters = range.getBoundingClientRect();
+      const found = startsRight ? right - letters.left : letters.right - left;
+      return found <= room ? found : 0;
     };
-    if (widthTo(length) <= room) {
-      fits = widthTo(length);
+    const whole = reach(0, length);
+    if (whole > 0) {
+      fits = Math.max(fits, whole);
       continue;
     }
-    let low = 0;
+    if (!inOnePiece(range) || !reach(0, 1)) {
+      // The browser cuts letters in the order they stand, so where that is not the order they are read,
+      // each one is asked.
+      for (let letter = 0; letter < length; letter += 1) {
+        fits = Math.max(fits, reach(letter, letter + 1));
+      }
+      continue;
+    }
+    let low = 1;
     let high = length;
     while (high - low > 1) {
       const middle = (low + high) >> 1;
-      if (widthTo(middle) <= room) {
+      if (reach(0, middle)) {
         low = middle;
       } else {
         high = middle;
       }
     }
-    return low > 0 ? widthTo(low) : fits;
+    fits = Math.max(fits, reach(0, low));
   }
   return fits;
 };
@@ -69,25 +92,31 @@ const close = (names: Iterable<Element>): void => {
     const { firstElementChild: head, lastElementChild: end } = name;
     if (head instanceof HTMLElement && end instanceof HTMLElement && head !== end) {
       head.style.maxWidth = "";
-      end.style.marginRight = "";
+      head.style.flexShrink = "";
+      end.style.marginInlineEnd = "";
       cuts.push({ head, end });
     }
   }
+  const all = document.createRange();
   const spaces = cuts.map(({ head }) => {
-    if (head.scrollWidth <= head.clientWidth) {
+    // Not `scrollWidth`: in whole pixels, a name that misses by less than one looks as if it fits.
+    all.selectNodeContents(head);
+    const { width } = head.getBoundingClientRect();
+    if (all.getBoundingClientRect().width - width < LAYOUT_STEP) {
       return null;
     }
-    const { width } = head.getBoundingClientRect();
     const dots = ellipsisWidth(head);
-    const used = widthThatFits(head, width - dots) + dots;
+    const used = reachThatFits(head, width - dots) + dots;
     return dots > 0 && used < width ? { used, space: width - used } : null;
   });
   spaces.forEach((found, index) => {
     if (found) {
       // The margin takes up what the head gives back, so the name is as wide as before and nothing around
-      // it moves.
+      // it moves. Beside other things in a row the name can still lose a hair of its width to them, and
+      // the head must not: a hair is one more letter.
       cuts[index].head.style.maxWidth = `${found.used}px`;
-      cuts[index].end.style.marginRight = `${found.space}px`;
+      cuts[index].head.style.flexShrink = "0";
+      cuts[index].end.style.marginInlineEnd = `${found.space}px`;
     }
   });
 };

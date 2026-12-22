@@ -4,7 +4,8 @@ import { watchNameCut } from "@/lib/closeNameCut"
 import { cn } from "@/lib/utils"
 
 /* Files differ at the end (`…0007.jpg`), so their names are cut in the middle. The whole name stays in the
-   text, for screen readers, for search and for copying. */
+   text, for screen readers, for search and for copying. A name reads in its own direction: one that starts
+   in Arabic or Hebrew starts at the right and has its end at the left, but stands where any other would. */
 const TAIL_CHARS = 12
 
 function splitName(name: string, tail = TAIL_CHARS): [string, string] {
@@ -32,7 +33,13 @@ function MiddleTruncate({
     [head, end]
   )
   return (
-    <span ref={nameRef} data-slot="middle-truncate" className={cn("flex min-w-0 max-w-full", className)} {...props}>
+    <span
+      ref={nameRef}
+      data-slot="middle-truncate"
+      dir="auto"
+      className={cn("flex min-w-0 max-w-full [justify-content:left]", className)}
+      {...props}
+    >
       {head ? <span className="min-w-0 truncate whitespace-pre">{renderPart(head, 0)}</span> : null}
       <span className={cn("whitespace-pre", head ? "shrink-0" : "min-w-0 truncate")}>
         {renderPart(end, head.length)}

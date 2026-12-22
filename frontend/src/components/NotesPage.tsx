@@ -2490,6 +2490,8 @@ export function NotesPage({
         onLoadMore={() => void refreshList(searchQuery.trim(), listNextOffset)}
       />
 
+      {/* The list carries the name of the screen, and a phone's top bar does. Without either it is still said. */}
+      {!isPhone && (focused || (compact && !mobileListOpen)) ? <h1 className="sr-only">Notes</h1> : null}
       <section className="notes-editor" aria-label="Note" aria-busy={noteLoading}>
         <FileUpload
           onFilesAdded={(files) => void handleNoteFilesAdded(files)}

@@ -11,6 +11,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { NotesPage } from "./NotesPage";
 import type { ApiClient, NoteRecord, NoteWritePayload } from "@/lib/api";
 import { readNoteDraftRecovery } from "@/lib/noteDraftRecovery";
+import { stopTimersAfterTests } from "@/test/stopTimersAfterTests";
 
 const at = "2026-08-08T18:00:00.000Z";
 
@@ -119,6 +120,8 @@ const openPage = async (api: ApiClient) => {
 const originalWidth = window.innerWidth;
 const originalRects = Object.getOwnPropertyDescriptor(Range.prototype, "getClientRects");
 const originalRect = Object.getOwnPropertyDescriptor(Range.prototype, "getBoundingClientRect");
+
+stopTimersAfterTests();
 
 beforeAll(async () => {
   // The page loads the editor when it is needed. Load it first, so no test waits for the module.

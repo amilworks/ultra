@@ -4273,7 +4273,7 @@ export function SliceStackVolumeCanvas({
          </div>
         <p className="viewer-fallback-note">
           {activeRenderError
-            ? `${backendLabel === "scalar" ? "Scalar" : "Atlas"} volume viewer unavailable: ${activeRenderError}. Showing a representative slice preview instead.`
+            ? `${backendLabel === "scalar" ? "Scalar" : "Atlas"} volume viewer unavailable: ${activeRenderError.replace(/\.+$/, "")}. Showing a representative slice preview instead.`
             : "Volume viewer unavailable. Showing a representative slice preview instead."}
         </p>
         {renderError && !volumeSelection.error ? (

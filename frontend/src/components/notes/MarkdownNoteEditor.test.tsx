@@ -6,6 +6,7 @@ import { CellSelection } from "@milkdown/kit/prose/tables";
 import { undo, redo } from "@milkdown/kit/prose/history";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { MarkdownNoteEditor, type NotesEditorHandle } from "@/components/notes/MarkdownNoteEditor";
+import { stopTimersAfterTests } from "@/test/stopTimersAfterTests";
 
 const TABLE_NOTE = [
   "## Transects",
@@ -18,6 +19,8 @@ const TABLE_NOTE = [
   "| 3 | 1.1 cm | yes |",
   "| 7 | 1.4 cm | no |",
 ].join("\n");
+
+stopTimersAfterTests();
 
 describe("MarkdownNoteEditor", () => {
   const originalGetClientRects = Object.getOwnPropertyDescriptor(

@@ -2527,6 +2527,21 @@ describe("NotesPage form", () => {
     expect(screen.getByRole("button", { name: /^Note second/ })).toHaveFocus();
   });
 
+  it("says the name of the screen also where the list that carries it is out of sight", async () => {
+    setWidth(ONE_PANE);
+    const { container } = render(<NotesPage apiClient={apiFor([note("first")]).api} />);
+    await advance();
+    // The styles, which these tests do not have, hide the list itself while a note is over it.
+    const saidByThePage = () => container.querySelector("h1.sr-only");
+    expect(saidByThePage()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Note first/ }));
+    await advance();
+    expect(saidByThePage()).toHaveTextContent("Notes");
+    fireEvent.click(screen.getByRole("button", { name: "Notes" }));
+    await advance();
+    expect(saidByThePage()).toBeNull();
+  });
+
   it("leaves the search alone after a tap, which would raise the phone's keyboard", async () => {
     document.documentElement.dataset.focusSource = "pointer";
     try {

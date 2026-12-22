@@ -232,7 +232,8 @@ type ResourceBrowserProps = {
   ) => Promise<ResourceShareGrantRecord[]> | ResourceShareGrantRecord[];
   /** Asks first. Resolves to whether they were moved, so what was picked stays picked when they were not. */
   onDeleteSelectedResources?: (resources: ResourceRecord[]) => Promise<boolean>;
-  onRestoreSelectedResources?: (resources: ResourceRecord[]) => Promise<void> | void;
+  /** Resolves to whether they were restored. */
+  onRestoreSelectedResources?: (resources: ResourceRecord[]) => Promise<boolean>;
   onRevokeResourceShareGrant?: (
     resource: ResourceRecord,
     grant: ResourceShareGrantRecord
@@ -847,6 +848,11 @@ export function ResourceBrowser({
       heldRef.current = null;
       if (focused === document.body) {
         focusFile(held.fileId);
+        // Only a list that comes in anew brings it back. A long table lets go of a row that you scrolled
+        // away from, and must not scroll back to it.
+        if (!loading) {
+          awaitedFileIdRef.current = "";
+        }
       }
     } else if (awaitedFileIdRef.current && !loading) {
       // The list is in. It goes to the file only if nothing else was given the keyboard meanwhile.
@@ -910,6 +916,7 @@ export function ResourceBrowser({
   const [shareGrantsUnknown, setShareGrantsUnknown] = useState(false);
   // Someone else’s file. Only its owner is told who can read it.
   const [shareGrantsWithheld, setShareGrantsWithheld] = useState(false);
+  const shareGrantsRequestRef = useRef(0);
   const [shareGrantee, setShareGrantee] = useState<ResourceGrantee>(NO_GRANTEE);
   const [shareSaving, setShareSaving] = useState(false);
   const [shareRevokingById, setShareRevokingById] = useState<Record<string, true>>({});
@@ -1552,13 +1559,25 @@ export function ResourceBrowser({
     onClearActiveCollection?.();
   };
 
+  /** An action from the bar is over. The files it was done with are no longer picked, and what was picked
+   *  while it ran still is. */
+  const finishSelectionAction = (doneIds: string[]): void => {
+    setSelectedResourceIds((current) =>
+      Object.fromEntries(Object.entries(current).filter(([fileId]) => !doneIds.includes(fileId)))
+    );
+    setSelectionAnchorResourceId((current) => (doneIds.includes(current) ? "" : current));
+    // Its button was switched off while it ran, and a button that goes off drops the keyboard.
+    if (document.activeElement === document.body) {
+      screenRef.current?.focus({ preventScroll: true });
+    }
+  };
+
   const deleteSelectedResources = async (): Promise<void> => {
     if (!onDeleteSelectedResources || !canDeleteSelectedResources) {
       return;
     }
-    if (await onDeleteSelectedResources(selectedResourcesInOrder)) {
-      clearSelection();
-    }
+    const moved = await onDeleteSelectedResources(selectedResourcesInOrder);
+    finishSelectionAction(moved ? selectedResourceIdsInOrder : []);
   };
 
   const restoreSelectedResources = async (): Promise<void> => {
@@ -1569,11 +1588,10 @@ export function ResourceBrowser({
     ) {
       return;
     }
-    const resourcesToRestore = selectedResourcesInOrder;
     setRestoringSelection(true);
     try {
-      await onRestoreSelectedResources(resourcesToRestore);
-      clearSelection();
+      const restored = await onRestoreSelectedResources(selectedResourcesInOrder);
+      finishSelectionAction(restored ? selectedResourceIdsInOrder : []);
     } finally {
       setRestoringSelection(false);
     }
@@ -1719,9 +1737,10 @@ export function ResourceBrowser({
         collectionId: targetCollectionId,
         resourceIds,
       });
-      clearSelection();
+      finishSelectionAction(resourceIds);
     } catch {
       // The app says so. What was picked stays picked.
+      finishSelectionAction([]);
     } finally {
       setOrganizingSelection(false);
     }
@@ -2111,6 +2130,10 @@ export function ResourceBrowser({
     if (!onLoadResourceShareGrants) {
       return;
     }
+    shareGrantsRequestRef.current += 1;
+    const request = shareGrantsRequestRef.current;
+    /** An answer that comes after another file was opened says nothing about that one. */
+    const isCurrent = (): boolean => request === shareGrantsRequestRef.current;
     setShareGrantsLoading(true);
     setShareGrantsError(null);
     try {
@@ -2119,13 +2142,19 @@ export function ResourceBrowser({
         ...current,
         [resource.file_id]: grants,
       }));
-      setShareGrantsUnknown(false);
+      if (isCurrent()) {
+        setShareGrantsUnknown(false);
+      }
     } catch (loadError) {
-      const withheld = loadError instanceof ApiError && loadError.status === 404;
-      setShareGrantsWithheld(withheld);
-      setShareGrantsUnknown(!withheld);
+      if (isCurrent()) {
+        const withheld = loadError instanceof ApiError && loadError.status === 404;
+        setShareGrantsWithheld(withheld);
+        setShareGrantsUnknown(!withheld);
+      }
     } finally {
-      setShareGrantsLoading(false);
+      if (isCurrent()) {
+        setShareGrantsLoading(false);
+      }
     }
   };
 
@@ -2139,11 +2168,13 @@ export function ResourceBrowser({
   };
 
   const closeShareSheet = (): void => {
+    // Whether it was shared, or is still shared, is said in this sheet and nowhere else.
+    if (shareSaving || Object.keys(shareRevokingById).length > 0) {
+      return;
+    }
     setShareSheetResource(null);
     setShareGrantee(NO_GRANTEE);
     setShareGrantsError(null);
-    setShareSaving(false);
-    setShareRevokingById({});
   };
 
   const openCollectionShareSheet = (collection: ResourceCollectionRecord): void => {

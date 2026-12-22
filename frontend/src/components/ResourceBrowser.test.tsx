@@ -2672,7 +2672,7 @@ describe("ResourceBrowser", () => {
       file_id: "file_deleted_b",
       original_name: "deleted-followup-NPH.nii.gz",
     };
-    const onRestoreSelectedResources = vi.fn().mockResolvedValue(undefined);
+    const onRestoreSelectedResources = vi.fn().mockResolvedValue(true);
     render(
       <ResourceBrowser
         {...baseProps}
@@ -2716,7 +2716,7 @@ describe("ResourceBrowser", () => {
         onAddSelectionToCollection={vi.fn().mockResolvedValue(undefined)}
         onCreateBulkResourceShareGrants={vi.fn().mockResolvedValue([])}
         onDeleteSelectedResources={vi.fn().mockResolvedValue(undefined)}
-        onRestoreSelectedResources={vi.fn().mockResolvedValue(undefined)}
+        onRestoreSelectedResources={vi.fn().mockResolvedValue(true)}
       />
     );
 
@@ -4039,6 +4039,63 @@ describe("the Resources screen", () => {
     expect(onDeleteSelectedResources).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps what was picked while the files before it were on their way to trash", async () => {
+    let answer: (moved: boolean) => void = () => {};
+    render(
+      <ResourceBrowser
+        {...baseProps}
+        onDeleteSelectedResources={() => new Promise<boolean>((resolve) => (answer = resolve))}
+      />
+    );
+    select("prairie-cell-image.png");
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    select(fileResource.original_name);
+    await act(async () => answer(true));
+    expect(screen.getByRole("checkbox", { name: "Select prairie-cell-image.png" })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: `Select ${fileResource.original_name}` })).toBeChecked();
+  });
+
+  it("keeps the pick and the keyboard when files are not restored", async () => {
+    let answer: (restored: boolean) => void = () => {};
+    render(
+      <ResourceBrowser
+        {...baseProps}
+        resources={[deletedFileResource]}
+        statusFilter="deleted"
+        onRestoreSelectedResources={() => new Promise<boolean>((resolve) => (answer = resolve))}
+      />
+    );
+    select(deletedFileResource.original_name);
+    // Nothing has the keyboard while it runs: a browser drops it from the button, which is off.
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    expect(document.body).toHaveFocus();
+    await act(async () => answer(false));
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
+    expect(document.querySelector(".resource-browser")).toHaveFocus();
+  });
+
+  it("does not scroll back to a row that was scrolled out of a long table", () => {
+    const resources = Array.from({ length: 250 }, (_, index) => ({
+      ...fileResource,
+      file_id: `file_${index}`,
+      original_name: `volume_${index}.nii.gz`,
+    }));
+    localStorage.setItem("bisque.resources.view_mode", "table");
+    render(<ResourceBrowser {...baseProps} resources={resources} totalCount={250} />);
+    const root = document.querySelector<HTMLElement>(".resource-browser")!;
+    Object.defineProperty(root, "clientHeight", { value: 420, configurable: true });
+    const scrollTo = (top: number): void => {
+      Object.defineProperty(root, "scrollTop", { value: top, configurable: true });
+      fireEvent.scroll(root);
+    };
+    screen.getByLabelText("Resource volume_0.nii.gz").focus();
+    scrollTo(100 * 44);
+    expect(screen.queryByLabelText("Resource volume_0.nii.gz")).toBeNull();
+    expect(root).toHaveFocus();
+    scrollTo(0);
+    expect(screen.getByLabelText("Resource volume_0.nii.gz")).not.toHaveFocus();
+  });
+
   it("says once that the rest of the list did not load, and waits to be asked", () => {
     const observed: Array<(entries: Array<{ isIntersecting: boolean }>) => void> = [];
     vi.stubGlobal(
@@ -4206,6 +4263,51 @@ describe("the Resources screen", () => {
     await waitFor(() => expect(within(sheet).queryByText("People with access")).toBeNull());
     expect(within(sheet).queryByRole("alert")).toBeNull();
     expect(within(sheet).queryByText("Only you")).toBeNull();
+  });
+
+  it("says nothing about a file from the late answer for the one before it", async () => {
+    const answers: Record<string, { ok: (grants: ResourceShareGrantRecord[]) => void; fail: (error: Error) => void }> = {};
+    render(
+      <ResourceBrowser
+        {...baseProps}
+        {...sharing}
+        onLoadResourceShareGrants={(resource: ResourceRecord) =>
+          new Promise<ResourceShareGrantRecord[]>((ok, fail) => {
+            answers[resource.file_id] = { ok, fail };
+          })
+        }
+      />
+    );
+    fireEvent.keyDown(await openShareSheet("prairie-cell-image.png"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const sheet = await openShareSheet(fileResource.original_name);
+    await act(async () => answers[imageResource.file_id].fail(new Error("Request failed with status 500")));
+    expect(within(sheet).queryByRole("alert")).toBeNull();
+    expect(within(sheet).getByText("Loading who has access")).toBeInTheDocument();
+    await act(async () => answers[fileResource.file_id].ok([{ ...publicGrant, resource_id: fileResource.file_id }]));
+    expect(within(sheet).getByText("Anyone on the platform")).toBeInTheDocument();
+  });
+
+  it("stays open while access is being taken away, so that a failure is seen", async () => {
+    let fail: (error: Error) => void = () => {};
+    render(
+      <ResourceBrowser
+        {...baseProps}
+        {...sharing}
+        onLoadResourceShareGrants={vi.fn().mockResolvedValue([publicGrant])}
+        onRevokeResourceShareGrant={() => new Promise((_, reject) => (fail = reject))}
+      />
+    );
+    const sheet = await openShareSheet("prairie-cell-image.png");
+    fireEvent.click(
+      await within(sheet).findByRole("button", { name: "Revoke read access for Anyone on the platform" })
+    );
+    fireEvent.keyDown(sheet, { key: "Escape" });
+    expect(sheet).toBeInTheDocument();
+    await act(async () => fail(new Error("The access was not taken away.")));
+    expect(within(sheet).getByText("The access was not taken away.")).toBeInTheDocument();
+    fireEvent.keyDown(sheet, { key: "Escape" });
+    await waitFor(() => expect(sheet).not.toBeInTheDocument());
   });
 
   it("does not say that nobody is there when the list of people did not load", async () => {

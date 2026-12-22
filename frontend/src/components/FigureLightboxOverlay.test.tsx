@@ -94,7 +94,10 @@ describe("FigureLightboxOverlay", () => {
 
   it("keeps the figure in view in sight in the strip, from the first one on", () => {
     render(<FigureLightboxOverlay figures={FIGURES} initialIndex={2} onClose={vi.fn()} />);
-    const inSight = () => (scrollIntoView.mock.contexts.at(-1) as Element | undefined)?.getAttribute("aria-label");
+    const inSight = () => {
+      const [last] = scrollIntoView.mock.contexts.slice(-1) as Element[];
+      return last?.getAttribute("aria-label");
+    };
     expect(inSight()).toBe("Survey Uncertainty Heatmap");
     fireEvent.keyDown(window, { key: "ArrowLeft" });
     expect(inSight()).toBe("0250 Tile Uncertainty");

@@ -3388,12 +3388,12 @@ export function ResourceBrowser({
               >
                 {resourceGridEntries.map((entry) =>
                   entry.kind === "label" ? (
-                    <h3
+                    <h2
                       key={`label:${entry.label}`}
                       className="col-span-full mt-2 text-caption font-medium text-muted-foreground first:mt-0"
                     >
                       {entry.label}
-                    </h3>
+                    </h2>
                   ) : (
                     renderTile(entry.resource)
                   )

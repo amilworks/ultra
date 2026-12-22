@@ -198,7 +198,7 @@ describe("UploadViewerWorkspace unsupported Office documents", () => {
     ).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 1, name: originalName })).toBeInTheDocument();
     expect(
-      screen.getByRole("heading", { level: 3, name: "Document preview unavailable" })
+      screen.getByRole("heading", { level: 2, name: "Document preview unavailable" })
     ).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Download original" })).toHaveAttribute(
       "href",
@@ -263,7 +263,7 @@ describe("UploadViewerWorkspace open files", () => {
       />
     );
     expect(screen.getByRole("heading", { level: 1, name: "Lens" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 3, name: "Open a file from Resources" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "Open a file from Resources" })).toBeInTheDocument();
     expect(screen.queryByRole("tablist", { name: "Open files" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Open Resources" }));
     expect(onOpenResources).toHaveBeenCalledTimes(1);

@@ -33,9 +33,9 @@ export function ViewerPanelGroup({
   return (
     <section aria-labelledby={headingId} className={cn("grid min-w-0 gap-2", className)} {...props}>
       <div className="flex min-h-(--control-in) items-center justify-between gap-2">
-        <h3 id={headingId} className="text-action text-foreground">
+        <h2 id={headingId} className="text-action text-foreground">
           {title}
-        </h3>
+        </h2>
         {action}
       </div>
       {children}

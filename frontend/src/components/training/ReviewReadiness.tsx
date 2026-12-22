@@ -154,9 +154,9 @@ export function ReviewReadiness({
       ) : null}
       <div className="grid gap-3">
         <div className="flex flex-wrap items-baseline justify-between gap-x-6">
-          <h3 className="text-heading text-foreground">
+          <h2 className="text-heading text-foreground">
             {status.last_retrain_at ? "New since the last update" : "Progress toward the first update"}
-          </h3>
+          </h2>
           <p className="text-small text-muted-foreground tabular-nums">
             {status.reviewed_images} complete · {status.unreviewed_images} unfinished
           </p>

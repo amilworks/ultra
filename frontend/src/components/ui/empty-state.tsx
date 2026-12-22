@@ -8,7 +8,7 @@ function EmptyState({
   children,
   action,
   className,
-  headingLevel: Heading = "h3",
+  headingLevel: Heading = "h2",
   ...props
 }: Omit<React.ComponentProps<"div">, "title"> & {
   title: React.ReactNode

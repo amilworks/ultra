@@ -49,8 +49,10 @@ export function useReturnFocus({
       if (event.defaultPrevented) {
         return;
       }
+      // A sheet that holds this dialog takes focus on its own frame first: nobody chose that either.
+      const active = document.activeElement;
       const focusIsFree =
-        document.activeElement === null || document.activeElement === document.body;
+        active === null || active === document.body || (active !== target && active.contains(target ?? null));
       if (!focusIsFree) {
         event.preventDefault();
       } else if (target) {

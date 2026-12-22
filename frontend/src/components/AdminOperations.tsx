@@ -424,9 +424,9 @@ function RunDetail({
       />
 
       <section className="grid gap-2">
-        <h4 className="text-action">
+        <h3 className="text-action">
           {events && events.length > EVENTS_SHOWN ? `Last ${EVENTS_SHOWN} of ${events.length} events` : "Events"}
-        </h4>
+        </h3>
         {events && events.length > 0 ? (
           <ol className="grid gap-1">
             {events.slice(-EVENTS_SHOWN).map((event, index) => (

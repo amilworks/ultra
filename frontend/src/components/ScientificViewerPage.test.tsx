@@ -84,7 +84,7 @@ describe("ScientificViewerPage", () => {
       renderPage({ unavailableFileIds: ["missing-1"], onOpenResources });
 
       expect(
-        screen.getByRole("heading", { level: 3, name: "This resource isn't available" })
+        screen.getByRole("heading", { level: 2, name: "This resource isn't available" })
       ).toBeInTheDocument();
       expect(
         screen.getByText("It may have been removed, or it isn't shared with you.")
@@ -108,7 +108,7 @@ describe("ScientificViewerPage", () => {
       renderPage({ failedFileIds: ["flaky-1"], onRetry });
 
       expect(
-        screen.getByRole("heading", { level: 3, name: "This resource couldn't be loaded" })
+        screen.getByRole("heading", { level: 2, name: "This resource couldn't be loaded" })
       ).toBeInTheDocument();
       expect(screen.getByText("Check your connection and try again.")).toBeInTheDocument();
       expect(screen.queryByTestId("viewer-workspace")).not.toBeInTheDocument();
@@ -123,7 +123,7 @@ describe("ScientificViewerPage", () => {
     it("prefers the failed variant when nothing opened and both kinds of miss occurred", () => {
       renderPage({ unavailableFileIds: ["missing-1"], failedFileIds: ["flaky-1"] });
       expect(
-        screen.getByRole("heading", { level: 3, name: "This resource couldn't be loaded" })
+        screen.getByRole("heading", { level: 2, name: "This resource couldn't be loaded" })
       ).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
     });

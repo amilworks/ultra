@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Notice } from "@/components/ui/notice";
 import { Problem } from "@/components/ui/problem";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useActionFocus } from "@/hooks/use-action-focus";
 
 type AuthMode = "login" | "guest";
 
@@ -51,6 +52,8 @@ export function AuthScreen({
 }: AuthScreenProps) {
   const panelId = useId();
   const [mode, setMode] = useState<AuthMode>("login");
+  // The fields are off while the service answers. After a refusal the person is back where they pressed Enter.
+  const startedBy = useActionFocus(loading);
   // What the service was last asked, so its answer stays with the form that asked.
   const [askedMode, setAskedMode] = useState<AuthMode>("login");
   const [username, setUsername] = useState("");
@@ -75,6 +78,7 @@ export function AuthScreen({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
+    startedBy();
     if (hostedAuth) {
       setLocalError(null);
       try {

@@ -1393,7 +1393,7 @@ export function ReviewWorkspace({
             <div>
               {queue.some((item) => item.frame !== frame) && (
                 <>
-                  <h4 className="text-caption font-medium text-ink-secondary">Up next</h4>
+                  <h3 className="text-caption font-medium text-ink-secondary">Up next</h3>
                   <div className="mt-2 mb-4 grid grid-cols-4 gap-2">
                     {queue
                       .filter((item) => item.frame !== frame)
@@ -1437,7 +1437,7 @@ function Question({ step, title, children }: { step?: string; title: string; chi
   return (
     <div>
       {step ? <p className="mb-1 text-caption text-muted-foreground tabular-nums">{step}</p> : null}
-      <h3 className="text-heading text-foreground">{title}</h3>
+      <h2 className="text-heading text-foreground">{title}</h2>
       <p className="mt-1 text-small text-ink-secondary">{children}</p>
     </div>
   );

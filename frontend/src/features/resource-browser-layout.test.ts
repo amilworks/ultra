@@ -87,7 +87,7 @@ describe("resource browser responsive layout", () => {
     );
     // Rows are as tall as what is in them. Equal rows once stretched a date to the height of a tile.
     expect(grid).not.toMatch(/auto-rows|grid-rows/);
-    expect(browser).toMatch(/<h3[^>]*className="col-span-full /);
+    expect(browser).toMatch(/<h2[^>]*className="col-span-full /);
   });
 
   it("keeps the picture square and the words under it to what they need", () => {

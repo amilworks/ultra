@@ -80,7 +80,7 @@ export function UserTokenUsagePanel({
           <TokenActivityHeatmap daily={tokenUsage.daily} />
         </>
       ) : (
-        <EmptyState title="No tokens used yet">Each run you start is counted here.</EmptyState>
+        <EmptyState headingLevel="h3" title="No tokens used yet">Each run you start is counted here.</EmptyState>
       )}
     </section>
   );

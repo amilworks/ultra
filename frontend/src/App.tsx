@@ -15547,7 +15547,7 @@ export function App() {
                   onClick={() => {
                     void loadMoreConversations();
                   }}
-                  disabled={conversationListLoadingMore}
+                  aria-disabled={conversationListLoadingMore || undefined}
                 >
                   {conversationListLoadingMore ? "Loading chats…" : "Load 25 more chats"}
                 </Button>

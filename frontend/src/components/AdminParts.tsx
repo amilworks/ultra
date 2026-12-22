@@ -49,7 +49,7 @@ export function AdminCard({
   return (
     <Card className={className}>
       <CardHeader className="grid-cols-[minmax(0,1fr)_auto] gap-x-3">
-        <CardTitle role="heading" aria-level={3}>
+        <CardTitle role="heading" aria-level={2}>
           {title}
         </CardTitle>
         {aside ? (

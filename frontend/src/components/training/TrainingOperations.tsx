@@ -476,7 +476,7 @@ export function TrainingOperations({
 
       <section className="grid gap-1" aria-label="Versions">
         <div className="flex min-h-(--control) items-center justify-between gap-3">
-          <h3 className="text-heading text-foreground">Versions</h3>
+          <h2 className="text-heading text-foreground">Versions</h2>
           {retiredVersion ? (
             <Button variant="ghost" className="-mr-3" disabled={busy} onClick={() => ask("rollback")}>
               Roll back

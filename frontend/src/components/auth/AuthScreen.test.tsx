@@ -258,4 +258,27 @@ describe("AuthScreen", () => {
     expect(screen.getByRole("status")).toHaveTextContent(/pending administrator approval/i);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
+
+  it("puts the person back in the field they pressed Enter in when sign-in is refused", async () => {
+    const screenWith = (loading: boolean, errorMessage: string | null) => (
+      <AuthScreen
+        bisqueRoot="https://bisque.example.org"
+        loading={loading}
+        errorMessage={errorMessage}
+        onAuthenticate={vi.fn()}
+        onRequestAccount={vi.fn()}
+      />
+    );
+    const { rerender } = render(screenWith(false, null));
+    fireEvent.change(screen.getByLabelText("Username"), { target: { value: "ada" } });
+    const password = screen.getByLabelText("Password");
+    fireEvent.change(password, { target: { value: "wrong" } });
+    password.focus();
+    fireEvent.submit(password.closest("form")!);
+    rerender(screenWith(true, null));
+    // A browser takes the focus from a field that goes off. jsdom leaves it there.
+    password.blur();
+    rerender(screenWith(false, "Incorrect username or password"));
+    await waitFor(() => expect(password).toHaveFocus());
+  });
 });

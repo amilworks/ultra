@@ -56,6 +56,7 @@ import {
   TableSkeleton,
   type AdminActionError,
   type AdminLoadErrors,
+  useRowActionFocus,
 } from "./AdminParts";
 import { formatAdminDateTime, formatCount } from "./admin-format";
 
@@ -387,11 +388,7 @@ function ReviewActions({
   updating: boolean;
   onUpdateUserStatus: NonNullable<AdminUsersProps["onUpdateUserStatus"]>;
 }) {
-  const startedBy = useActionFocus(updating);
-  const answer = (status: AdminUserStatus) => {
-    startedBy();
-    void onUpdateUserStatus(user.user_id, status);
-  };
+  const answer = (status: AdminUserStatus) => void onUpdateUserStatus(user.user_id, status);
   return (
     <div className="flex gap-2 pb-3 pl-6" onClick={(event) => event.stopPropagation()}>
       <Button
@@ -428,7 +425,6 @@ function UserDetail({
 }: { user: AdminUserSummary; organization: string } & UserActions) {
   const status = statusOf(user);
   const canReturn = status === "disabled" || status === "rejected";
-  const startedBy = useActionFocus(updating);
   return (
     <div className="grid gap-4 pt-1 pb-4 @2xl:pl-6">
       <AdminFacts
@@ -462,10 +458,7 @@ function UserDetail({
           className="justify-self-start"
           aria-label={`Re-enable user ${user.user_id}`}
           disabled={updating}
-          onClick={() => {
-            startedBy();
-            void onUpdateUserStatus(user.user_id, "active");
-          }}
+          onClick={() => void onUpdateUserStatus(user.user_id, "active")}
         >
           {updating ? "Updating…" : "Re-enable"}
         </Button>
@@ -502,6 +495,17 @@ function UsersTable({
 >) {
   const detailId = useId();
   const [openUserId, setOpenUserId] = useState<string | null>(null);
+  const startedOn = useRowActionFocus([userUpdatingById, userDeletingById]);
+  const deleteUser: UserActions["onDeleteUser"] = (userId) => {
+    startedOn(userId);
+    return onDeleteUser(userId);
+  };
+  const updateUserStatus: UserActions["onUpdateUserStatus"] =
+    onUpdateUserStatus &&
+    ((userId, status) => {
+      startedOn(userId);
+      return onUpdateUserStatus(userId, status);
+    });
   // Whoever is waiting for an answer comes first.
   const rows = useMemo(
     () => [...users].sort((a, b) => Number(statusOf(b) === "pending") - Number(statusOf(a) === "pending")),
@@ -527,15 +531,19 @@ function UsersTable({
           const problem = actionError?.subject === user.user_id ? actionError : null;
           return (
             <Fragment key={user.user_id}>
-              <OpenRow open={open} onToggle={() => setOpenUserId(open ? null : user.user_id)}>
+              <OpenRow
+                data-row={user.user_id}
+                open={open}
+                onToggle={() => setOpenUserId(open ? null : user.user_id)}
+              >
                 <TableCell className="w-full">
                   <OpenRowName open={open} controls={detailId} name={user.display_name || user.user_id}>
                     <span className="text-caption font-normal text-muted-foreground group-hover/open:text-ink-secondary [overflow-wrap:anywhere]">
                       {user.email || "No email"}
                     </span>
                   </OpenRowName>
-                  {statusOf(user) === "pending" && onUpdateUserStatus ? (
-                    <ReviewActions user={user} updating={updating} onUpdateUserStatus={onUpdateUserStatus} />
+                  {statusOf(user) === "pending" && updateUserStatus ? (
+                    <ReviewActions user={user} updating={updating} onUpdateUserStatus={updateUserStatus} />
                   ) : null}
                   {problem ? <Problem className="mb-3 ml-6" title={problem.title} details={problem.detail} /> : null}
                 </TableCell>
@@ -560,8 +568,8 @@ function UsersTable({
                       organization={organization}
                       deleting={Boolean(userDeletingById[user.user_id])}
                       updating={updating}
-                      onDeleteUser={onDeleteUser}
-                      onUpdateUserStatus={onUpdateUserStatus}
+                      onDeleteUser={deleteUser}
+                      onUpdateUserStatus={updateUserStatus}
                     />
                   </TableCell>
                 </TableRow>

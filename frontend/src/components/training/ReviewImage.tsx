@@ -288,7 +288,7 @@ export function ReviewImage({
                   type="button"
                   variant="ghost"
                   size="icon-sm"
-                  className="max-md:w-(--control)"
+                  className="max-md:w-(--control) pointer-coarse:w-(--control)"
                   aria-label={label}
                   disabled={locked}
                   onClick={onClick}

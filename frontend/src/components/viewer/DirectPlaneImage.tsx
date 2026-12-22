@@ -12,6 +12,7 @@ import {
 import * as THREE from "three";
 
 import { ReadoutButton } from "@/components/ui/readout";
+import { keepFocusNear } from "@/hooks/use-return-focus";
 import type { UploadViewerInfo } from "@/types";
 
 import {
@@ -783,7 +784,13 @@ export const DirectPlaneImage = forwardRef<ViewerCanvasHandle, DirectPlaneImageP
         {failed ? (
           <div className="viewer-direct-image-error" role="status" data-viewer-image-control="true">
             <span>This image couldn&apos;t be loaded</span>
-            <ReadoutButton size="sm" onClick={() => setAttempt((count) => count + 1)}>
+            <ReadoutButton
+              size="sm"
+              onClick={(event) => {
+                keepFocusNear(event.currentTarget);
+                setAttempt((count) => count + 1);
+              }}
+            >
               Try again
             </ReadoutButton>
           </div>

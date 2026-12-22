@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 
 import { Button } from "@/components/ui/button";
+import { formatResourceDay } from "@/features/resources/presentation";
 import { buildBisqueThumbnailUrl } from "@/lib/bisquePreview";
 
 import { PreviewFigure, previewGridClass } from "./PreviewFigure";
@@ -38,15 +39,7 @@ const formatCreatedLabel = (value: string | null | undefined): string | null => 
   if (!raw) {
     return null;
   }
-  const parsed = new Date(raw.replace(" ", "T"));
-  if (Number.isNaN(parsed.getTime())) {
-    return raw;
-  }
-  return new Intl.DateTimeFormat(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  }).format(parsed);
+  return formatResourceDay(raw.replace(" ", "T")) || raw;
 };
 
 const downloadLabelForTitle = (title: string): string => {

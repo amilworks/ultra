@@ -128,6 +128,15 @@ describe("Resources app folder search wiring", () => {
     expect(appSource).toContain("loadMoreFailed={resourcesLoadMoreFailed}");
   });
 
+  it("goes on past files that a page brings a second time, so that one page is not asked for without end", () => {
+    // One file was added on top meanwhile: 101 are here, the server has 102, and the page after them is the last.
+    expect(appSource).toContain("const resourceOffset = resources.length + resourcesRepeated;");
+    expect(appSource).toContain("const resourceHasMore = resourceOffset < resourceTotalCount;");
+    expect(actions.get("loadMoreResources")).toMatch(
+      /payload\.resources\.length > 0 \? previous \+ repeated : Math\.max\(0, count - loaded\.size\)/
+    );
+  });
+
   it("answers the list whether what was picked was moved to trash", () => {
     // The first answer counts, and the dialog closes after Move to trash as well as after Cancel.
     expect(appSource).toContain("onDeleteSelectedResources={requestBulkResourceDelete}");

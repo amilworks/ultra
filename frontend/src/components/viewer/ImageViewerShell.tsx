@@ -3557,7 +3557,7 @@ export function ImageViewerShell({
           {isFullscreen ? (
             <ViewerFullscreenName name={viewerInfo.original_name} context={fileContext} />
           ) : null}
-          <TabsList variant="segment">
+          <TabsList variant="segment" aria-label="View">
             {viewerInfo.viewer.available_surfaces.map((surface) => (
               <TabsTrigger key={surface} value={surface} className="min-w-(--control)">
                 {formatViewerSurfaceLabel(surface)}

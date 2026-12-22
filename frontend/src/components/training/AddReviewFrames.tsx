@@ -21,6 +21,7 @@ import type { ReviewFrame } from "@/features/training/review";
 import { trackReviewWrite } from "@/features/training/reviewRecovery";
 import type { ApiClient } from "@/lib/api";
 import type { ResourceRecord } from "@/types";
+import { formatDay } from "./format";
 import type { Trouble } from "./trouble";
 
 type ImportResult = { id: string; name: string; error?: string };
@@ -405,7 +406,7 @@ export function AddReviewFrames({
               <SelectContent>
                 {predictionResources.map((r) => (
                   <SelectItem key={r.file_id} value={r.file_id}>
-                    {r.original_name} · {new Date(r.created_at).toLocaleDateString()}
+                    {r.original_name} · {formatDay(r.created_at)}
                   </SelectItem>
                 ))}
               </SelectContent>

@@ -1,4 +1,4 @@
-import { Fragment, useId, useMemo, useState } from "react";
+import { Fragment, useId, useMemo, useRef, useState } from "react";
 import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
 
 import { Button } from "@/components/ui/button";
@@ -31,7 +31,6 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { useActionFocus } from "@/hooks/use-action-focus";
 import { formatBytes } from "@/lib/format";
 import { plural, sentenceCase } from "@/lib/words";
 import type {
@@ -57,6 +56,7 @@ import {
   OpenRowName,
   OpenTable,
   TableSkeleton,
+  useRowActionFocus,
   type AdminActionError,
   type AdminLoadErrors,
 } from "./AdminParts";
@@ -135,6 +135,8 @@ const ISSUE_NAMES: Record<string, string> = {
 
 /** Healthy consumers that are waiting for work fold away after this many. */
 const CONSUMERS_SHOWN = 6;
+/** How many runs Admin asks the server for. The server searches in no more than these either. */
+const RUNS_ASKED_FOR = 250;
 /** The events worth reading in place are the latest ones. */
 const EVENTS_SHOWN = 12;
 
@@ -384,7 +386,6 @@ function RunDetail({
   const conversationKey = `${run.user_id || ""}:${run.conversation_id || ""}`;
   const deleting = deletingConversationKey === conversationKey;
   const lease = describeLease(run);
-  const startedBy = useActionFocus(cancelling || requeueing);
   const problem =
     actionError && (actionError.subject === run.run_id || actionError.subject === conversationKey)
       ? actionError
@@ -456,10 +457,7 @@ function RunDetail({
             type="button"
             variant="outline"
             disabled={requeueing}
-            onClick={() => {
-              startedBy();
-              onRequeueRun(run.run_id);
-            }}
+            onClick={() => onRequeueRun(run.run_id)}
           >
             {requeueing ? "Requeueing…" : "Requeue run"}
           </Button>
@@ -469,10 +467,7 @@ function RunDetail({
             type="button"
             variant="outline"
             disabled={cancelling}
-            onClick={() => {
-              startedBy();
-              onCancelRun(run.run_id);
-            }}
+            onClick={() => onCancelRun(run.run_id)}
           >
             {cancelling ? "Canceling…" : "Cancel run"}
           </Button>
@@ -507,6 +502,12 @@ function RunsCard(props: AdminOperationsProps) {
     onInspectRunEvents,
   } = props;
   const detailId = useId();
+  // A run that was cancelled isn't running any more, and the status it is filtered by hides it.
+  const statusRef = useRef<HTMLButtonElement>(null);
+  const startedOn = useRowActionFocus(
+    [props.runCancellingById, props.runRequeueingById],
+    () => statusRef.current
+  );
   const statusWord = RUN_STATUSES.find((option) => option.value === runStatusFilter)?.label.toLowerCase();
   return (
     <AdminCard title="Runs" note="Open a run to see what it is doing, cancel it, or requeue it when it is stale.">
@@ -523,7 +524,7 @@ function RunsCard(props: AdminOperationsProps) {
           value={runStatusFilter || ANY_STATUS}
           onValueChange={(value) => onRunStatusFilterChange(value === ANY_STATUS ? "" : value)}
         >
-          <SelectTrigger aria-label="Run status" className="min-w-32">
+          <SelectTrigger ref={statusRef} aria-label="Run status" className="min-w-32">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -562,7 +563,7 @@ function RunsCard(props: AdminOperationsProps) {
               const status = runStatus(run);
               return (
                 <Fragment key={run.run_id}>
-                  <OpenRow open={open} onToggle={() => onInspectRunEvents(run.run_id)}>
+                  <OpenRow data-row={run.run_id} open={open} onToggle={() => onInspectRunEvents(run.run_id)}>
                     <TableCell className="w-full">
                       <OpenRowName open={open} controls={detailId} name={run.goal || "No goal recorded"}>
                         <span className="font-mono text-code text-muted-foreground group-hover/open:text-ink-secondary [overflow-wrap:anywhere]">
@@ -599,8 +600,17 @@ function RunsCard(props: AdminOperationsProps) {
                           cancelling={Boolean(props.runCancellingById[run.run_id])}
                           requeueing={Boolean(props.runRequeueingById[run.run_id])}
                           deletingConversationKey={props.deletingConversationKey}
-                          onCancelRun={props.onCancelRun}
-                          onRequeueRun={props.onRequeueRun}
+                          onCancelRun={(runId) => {
+                            startedOn(runId);
+                            props.onCancelRun(runId);
+                          }}
+                          onRequeueRun={
+                            props.onRequeueRun &&
+                            ((runId) => {
+                              startedOn(runId);
+                              props.onRequeueRun?.(runId);
+                            })
+                          }
                           onDeleteConversation={props.onDeleteConversation}
                         />
                       </TableCell>
@@ -636,6 +646,11 @@ function RunsCard(props: AdminOperationsProps) {
               : "No runs yet"}
         </NoData>
       )}
+      {runs.length >= RUNS_ASKED_FOR && !runQuery.trim() ? (
+        <p className="mt-3 pl-3 text-small text-muted-foreground">
+          {`The ${formatCount(runs.length)} most recently updated. Search looks only in these.`}
+        </p>
+      ) : null}
     </AdminCard>
   );
 }

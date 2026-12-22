@@ -3,6 +3,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 
 import { ReadoutButton } from "@/components/ui/readout";
+import { keepFocusNear } from "@/hooks/use-return-focus";
 import type { UploadViewerInfo } from "@/types";
 
 import { LOADING_WORDS_AFTER_MS } from "./loadingWords";
@@ -685,7 +686,8 @@ export function SlicePlaneCanvas({
           <span>This slice couldn&apos;t be loaded</span>
           <ReadoutButton
             size="sm"
-            onClick={() => {
+            onClick={(event) => {
+              keepFocusNear(event.currentTarget);
               setNotice(null);
               setAttempt((count) => count + 1);
             }}

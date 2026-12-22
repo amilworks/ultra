@@ -84,18 +84,26 @@ describe("a slice that is late or does not come", () => {
 
   it("takes the slice before it away when one fails, says so, and tries again", async () => {
     loadSliceBitmap.mockResolvedValueOnce({ z: 1 });
-    const { rerender } = render(plane("/slice?z=1"));
+    const stage = (src: string) => (
+      <div tabIndex={-1} data-testid="stage">
+        {plane(src)}
+      </div>
+    );
+    const { rerender } = render(stage("/slice?z=1"));
     await waitFor(() => expect(materials[0].visible).toBe(true));
     expect(screen.getByText("A")).toBeInTheDocument();
 
     loadSliceBitmap.mockRejectedValueOnce(new Error("500"));
-    rerender(plane("/slice?z=2"));
+    rerender(stage("/slice?z=2"));
     expect(await screen.findByText("This slice couldn't be loaded")).toBeInTheDocument();
     expect(materials[0].visible).toBe(false);
     expect(screen.queryByText("A")).not.toBeInTheDocument();
 
     loadSliceBitmap.mockResolvedValueOnce({ z: 2 });
+    screen.getByRole("button", { name: "Try again" }).focus();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    // The button goes, and the keys go on from the picture it stood in.
+    expect(screen.getByTestId("stage")).toHaveFocus();
     await waitFor(() => expect(materials[0].visible).toBe(true));
     expect(loadSliceBitmap.mock.calls.map(([url]) => url)).toEqual(["/slice?z=1", "/slice?z=2", "/slice?z=2"]);
     expect(screen.queryByText("This slice couldn't be loaded")).not.toBeInTheDocument();

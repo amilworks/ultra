@@ -760,6 +760,61 @@ describe("AdminConsole", () => {
     }
   });
 
+  it("goes to the row when what was done to it takes the button away", () => {
+    const pending = makeUser({ user_id: "user_pending", display_name: "Pending Scientist", status: "pending" });
+    const props = { ...baseProps(), ...everyoneIs([makeUser(), pending]), onUpdateUserStatus: vi.fn() };
+    const { rerender } = render(<AdminConsole {...props} />);
+    openUsersManagement();
+    const approve = screen.getByRole("button", { name: "Approve user user_pending" });
+    approve.focus();
+    fireEvent.click(approve);
+    const approved = everyoneIs([makeUser(), { ...pending, status: "active" }]);
+    rerender(<AdminConsole {...props} {...approved} userUpdatingById={{ user_pending: true }} />);
+    loseFocus();
+    rerender(<AdminConsole {...props} {...approved} />);
+    expect(screen.getByRole("button", { name: /Pending Scientist/ })).toHaveFocus();
+  });
+
+  it("goes to the run when it has been requeued", () => {
+    const props = { ...baseProps(), runs: [staleRun], activeRunEventRunId: "run_stale", onRequeueRun: vi.fn() };
+    const { rerender } = render(<AdminConsole {...props} />);
+    openOperations();
+    const requeue = screen.getByRole("button", { name: "Requeue run" });
+    requeue.focus();
+    fireEvent.click(requeue);
+    expect(props.onRequeueRun).toHaveBeenCalledWith("run_stale");
+    const runs = [{ ...staleRun, status: "queued", stale: false, stale_reason: null }];
+    rerender(<AdminConsole {...props} runs={runs} runRequeueingById={{ run_stale: true }} />);
+    loseFocus();
+    rerender(<AdminConsole {...props} runs={runs} />);
+    expect(screen.queryByRole("button", { name: "Requeue run" })).not.toBeInTheDocument();
+    expect(document.activeElement).toHaveAttribute("aria-expanded", "true");
+    expect(document.activeElement).toHaveTextContent("run_stale");
+  });
+
+  it("goes to the status when that hides the run it was done to", () => {
+    const props = { ...baseProps(), runs: [staleRun], activeRunEventRunId: "run_stale" };
+    const { rerender } = render(<AdminConsole {...props} />);
+    openOperations();
+    const cancel = screen.getByRole("button", { name: "Cancel run" });
+    cancel.focus();
+    fireEvent.click(cancel);
+    rerender(<AdminConsole {...props} runs={[]} runCancellingById={{ run_stale: true }} />);
+    loseFocus();
+    rerender(<AdminConsole {...props} runs={[]} />);
+    expect(screen.getByRole("combobox", { name: "Run status" })).toHaveFocus();
+  });
+
+  it("says where the list of runs ends, and that search ends there too", () => {
+    const words = /most recently updated\. Search looks only in these\./;
+    const runs = Array.from({ length: 250 }, (_, index) => ({ ...staleRun, run_id: `run_${index}` }));
+    const { rerender } = render(<AdminConsole {...baseProps()} runs={runs} />);
+    openOperations();
+    expect(screen.getByText(words)).toHaveTextContent("The 250 most recently updated.");
+    rerender(<AdminConsole {...baseProps()} runs={runs.slice(1)} />);
+    expect(screen.queryByText(words)).not.toBeInTheDocument();
+  });
+
   it("goes on from Refresh when Try again leaves with its problem", () => {
     const props = { ...baseProps(), overview: null, loadErrors: { overview: "a", runs: "b", issues: "c" } };
     const { rerender } = render(<AdminConsole {...props} />);

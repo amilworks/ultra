@@ -326,6 +326,7 @@ export function Hdf5Navigator({ tree, selectedPath, onSelect, truncated }: Hdf5N
         </div>
 
         <CommandList
+          label="Datasets"
           className="viewer-hdf-dataset-list"
           data-hdf5-dataset-list="true"
         >

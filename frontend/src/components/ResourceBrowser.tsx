@@ -2822,7 +2822,7 @@ export function ResourceBrowser({
             <TableCell className="first:pl-3">
               <div className="flex min-w-0 items-center gap-3">
                 {selectionEnabled ? (
-                  <Checkbox {...picker} className="pointer-coarse:after:-inset-3.75" />
+                  <Checkbox {...picker} />
                 ) : null}
                 <KindIcon className="size-4 shrink-0 text-ink-secondary" aria-hidden="true" />
                 <ResourceName

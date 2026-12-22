@@ -260,6 +260,29 @@ export function OpenRowName({
   );
 }
 
+/**
+ * What was done to a row often takes its button away. The focus then goes to the name of that row, which is
+ * marked with `data-row`, or to `instead` where the whole row is gone. Call what this returns with the row when
+ * the action starts.
+ */
+export function useRowActionFocus(
+  busyById: Record<string, boolean>[],
+  instead?: () => HTMLElement | null
+) {
+  const row = useRef("");
+  const startedBy = useActionFocus(
+    busyById.some((rows) => Object.values(rows).some(Boolean)),
+    () =>
+      document.querySelector<HTMLElement>(`[data-row="${CSS.escape(row.current)}"] button`) ??
+      instead?.() ??
+      null
+  );
+  return (id: string) => {
+    row.current = id;
+    startedBy();
+  };
+}
+
 /** A button that asks first. The question says what will happen; the keyboard comes back to the button. */
 export function ConfirmButton({
   question,

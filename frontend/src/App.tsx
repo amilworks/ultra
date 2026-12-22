@@ -2,7 +2,9 @@ import {
   Suspense,
   memo,
   type CSSProperties,
+  type Dispatch,
   type ReactNode,
+  type SetStateAction,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -5448,6 +5450,9 @@ export function App() {
   const [activeResourceCollectionSnapshot, setActiveResourceCollectionSnapshot] =
     useState<ResourceCollectionRecord | null>(null);
   const [resourceTotalCount, setResourceTotalCount] = useState(0);
+  // A file that is added while the list is open moves the others down, so the next page starts with files that
+  // are here already. They count as passed, or the same page would be asked for without end.
+  const [resourcesRepeated, setResourcesRepeated] = useState(0);
   const [resourcesLoading, setResourcesLoading] = useState(false);
   const [resourcesLoadingMore, setResourcesLoadingMore] = useState(false);
   const [resourceCollectionsLoading, setResourceCollectionsLoading] = useState(false);
@@ -6589,6 +6594,7 @@ export function App() {
           return;
         }
         setResources(payload.resources);
+        setResourcesRepeated(0);
         setResourceTotalCount(Math.max(0, Math.floor(Number(payload.count) || 0)));
       })
       .catch((error) => {
@@ -6748,6 +6754,11 @@ export function App() {
     }
   }, [activePanel, authIsAdmin]);
 
+  const adminRowsToSettleRef = useRef<Record<"runs" | "users", (() => void)[]>>({ runs: [], users: [] });
+  const settleAdminRows = useCallback((list: "runs" | "users"): void => {
+    adminRowsToSettleRef.current[list].splice(0).forEach((settle) => settle());
+  }, []);
+
   // Each part of Admin that didn't load says so where it would have been.
   const noteAdminLoad = useCallback((part: AdminLoadPart, error: string | null): void => {
     setAdminLoadErrors((previous) =>
@@ -6883,6 +6894,7 @@ export function App() {
         setAdminEveryone(null);
         adminEveryoneRefreshRef.current = null;
         setAdminLoadingUsers(false);
+        settleAdminRows("users");
       });
     }
     let cancelled = false;
@@ -6918,18 +6930,29 @@ export function App() {
           return;
         }
         setAdminLoadingUsers(false);
+        settleAdminRows("users");
       });
     return () => {
       cancelled = true;
       cancelQueuedReset();
     };
-  }, [activePanel, adminRefreshToken, adminUserQuery, apiClient, authIsAdmin, authStatus, noteAdminLoad]);
+  }, [
+    activePanel,
+    adminRefreshToken,
+    adminUserQuery,
+    apiClient,
+    authIsAdmin,
+    authStatus,
+    noteAdminLoad,
+    settleAdminRows,
+  ]);
 
   useEffect(() => {
     if (authStatus !== "authenticated" || !authIsAdmin || activePanel !== "admin") {
       return queueEffectUpdate(() => {
         setAdminRuns([]);
         setAdminLoadingRuns(false);
+        settleAdminRows("runs");
       });
     }
     let cancelled = false;
@@ -6965,6 +6988,7 @@ export function App() {
           return;
         }
         setAdminLoadingRuns(false);
+        settleAdminRows("runs");
       });
     return () => {
       cancelled = true;
@@ -6979,6 +7003,7 @@ export function App() {
     authIsAdmin,
     authStatus,
     noteAdminLoad,
+    settleAdminRows,
   ]);
 
   useEffect(() => {
@@ -10462,18 +10487,19 @@ export function App() {
     [apiClient]
   );
 
-  const resourceHasMore = resources.length < resourceTotalCount;
+  const resourceOffset = resources.length + resourcesRepeated;
+  const resourceHasMore = resourceOffset < resourceTotalCount;
 
   const loadMoreResources = useCallback((): void => {
     if (
       authStatus !== "authenticated" ||
       resourcesLoading ||
       resourcesLoadingMore ||
-      resources.length >= resourceTotalCount
+      !resourceHasMore
     ) {
       return;
     }
-    const offset = resources.length;
+    const loaded = new Set(resources.map((resource) => resource.file_id));
     const resourceListParams: ResourceListRequestParams = {
       collectionId: activeResourceCollection?.collection_id ?? "",
       query: debouncedResourceQuery.trim(),
@@ -10487,7 +10513,7 @@ export function App() {
     const activeResourceListKey = buildResourceListKey(resourceListParams);
     setResourcesLoadingMore(true);
     setResourcesLoadMoreFailed(false);
-    const request = buildResourceListRequest(apiClient, resourceListParams, offset);
+    const request = buildResourceListRequest(apiClient, resourceListParams, resourceOffset);
     void request
       .then((payload) => {
         if (resourceListKeyRef.current !== activeResourceListKey) {
@@ -10504,7 +10530,13 @@ export function App() {
           });
           return merged;
         });
-        setResourceTotalCount(Math.max(0, Math.floor(Number(payload.count) || 0)));
+        const count = Math.max(0, Math.floor(Number(payload.count) || 0));
+        const repeated = payload.resources.filter((resource) => loaded.has(resource.file_id)).length;
+        setResourcesRepeated((previous) =>
+          // Nothing at all is the end, whatever the count says.
+          payload.resources.length > 0 ? previous + repeated : Math.max(0, count - loaded.size)
+        );
+        setResourceTotalCount(count);
       })
       .catch(() => {
         if (resourceListKeyRef.current !== activeResourceListKey) {
@@ -10529,8 +10561,9 @@ export function App() {
     resourceSourceFilter,
     resourceStatusFilter,
     resourceTagFilter,
-    resourceTotalCount,
-    resources.length,
+    resourceHasMore,
+    resourceOffset,
+    resources,
     resourcesLoading,
     resourcesLoadingMore,
   ]);
@@ -10559,58 +10592,59 @@ export function App() {
     }
   };
 
-  const deleteAdminConsoleUser = async (userId: string): Promise<void> => {
-    const key = String(userId || "").trim();
+  // The server has done it before the list shows it, and until then the button would do it a second time: a run
+  // that is requeued twice starts twice. So a row stays busy until its list has loaded again.
+  const actOnAdminRow = async (
+    id: string,
+    {
+      list,
+      setBusy,
+      refusal,
+      action,
+    }: {
+      list: "runs" | "users";
+      setBusy: Dispatch<SetStateAction<Record<string, boolean>>>;
+      refusal: string;
+      action: (key: string) => Promise<unknown>;
+    }
+  ): Promise<void> => {
+    const key = String(id || "").trim();
     if (!key) {
       return;
     }
-    setAdminUserDeletingById((previous) => ({ ...previous, [key]: true }));
-    try {
-      await deleteAdminUser(apiClient, key);
-      setAdminActionError(null);
-      refreshAdminConsole();
-    } catch (error) {
-      setAdminActionError({
-        subject: key,
-        title: "Ultra couldn’t deactivate this account",
-        detail: normalizeApiError(error),
-      });
-    } finally {
-      setAdminUserDeletingById((previous) => {
+    const settle = (): void =>
+      setBusy((previous) => {
         const next = { ...previous };
         delete next[key];
         return next;
       });
+    setBusy((previous) => ({ ...previous, [key]: true }));
+    try {
+      await action(key);
+      setAdminActionError(null);
+      adminRowsToSettleRef.current[list].push(settle);
+      refreshAdminConsole();
+    } catch (error) {
+      setAdminActionError({ subject: key, title: refusal, detail: normalizeApiError(error) });
+      settle();
     }
   };
 
-  const updateAdminConsoleUserStatus = async (
-    userId: string,
-    status: AdminUserStatus
-  ): Promise<void> => {
-    const key = String(userId || "").trim();
-    if (!key) {
-      return;
-    }
-    setAdminUserUpdatingById((previous) => ({ ...previous, [key]: true }));
-    try {
-      await updateAdminUserStatus(apiClient, key, status);
-      setAdminActionError(null);
-      refreshAdminConsole();
-    } catch (error) {
-      setAdminActionError({
-        subject: key,
-        title: "Ultra couldn’t change this account",
-        detail: normalizeApiError(error),
-      });
-    } finally {
-      setAdminUserUpdatingById((previous) => {
-        const next = { ...previous };
-        delete next[key];
-        return next;
-      });
-    }
-  };
+  const deleteAdminConsoleUser = (userId: string): Promise<void> =>
+    actOnAdminRow(userId, {
+      list: "users",
+      setBusy: setAdminUserDeletingById,
+      refusal: "Ultra couldn’t deactivate this account",
+      action: (key) => deleteAdminUser(apiClient, key),
+    });
+
+  const updateAdminConsoleUserStatus = (userId: string, status: AdminUserStatus): Promise<void> =>
+    actOnAdminRow(userId, {
+      list: "users",
+      setBusy: setAdminUserUpdatingById,
+      refusal: "Ultra couldn’t change this account",
+      action: (key) => updateAdminUserStatus(apiClient, key, status),
+    });
 
   const inspectAdminRunEvents = async (runId: string): Promise<void> => {
     const key = String(runId || "").trim();
@@ -10654,55 +10688,21 @@ export function App() {
     refreshAdminConsole();
   }, [authIsAdmin, refreshAdminConsole, rememberActiveConversationScrollPosition]);
 
-  const cancelAdminRun = async (runId: string): Promise<void> => {
-    const key = String(runId || "").trim();
-    if (!key) {
-      return;
-    }
-    setAdminRunCancellingById((previous) => ({ ...previous, [key]: true }));
-    try {
-      await apiClient.cancelAdminRun(key);
-      setAdminActionError(null);
-      refreshAdminConsole();
-    } catch (error) {
-      setAdminActionError({
-        subject: key,
-        title: "Ultra couldn’t cancel this run",
-        detail: normalizeApiError(error),
-      });
-    } finally {
-      setAdminRunCancellingById((previous) => {
-        const next = { ...previous };
-        delete next[key];
-        return next;
-      });
-    }
-  };
+  const cancelAdminRun = (runId: string): Promise<void> =>
+    actOnAdminRow(runId, {
+      list: "runs",
+      setBusy: setAdminRunCancellingById,
+      refusal: "Ultra couldn’t cancel this run",
+      action: (key) => apiClient.cancelAdminRun(key),
+    });
 
-  const requeueAdminRun = async (runId: string): Promise<void> => {
-    const key = String(runId || "").trim();
-    if (!key) {
-      return;
-    }
-    setAdminRunRequeueingById((previous) => ({ ...previous, [key]: true }));
-    try {
-      await apiClient.requeueAdminRun(key, "admin requeue");
-      setAdminActionError(null);
-      refreshAdminConsole();
-    } catch (error) {
-      setAdminActionError({
-        subject: key,
-        title: "Ultra couldn’t requeue this run",
-        detail: normalizeApiError(error),
-      });
-    } finally {
-      setAdminRunRequeueingById((previous) => {
-        const next = { ...previous };
-        delete next[key];
-        return next;
-      });
-    }
-  };
+  const requeueAdminRun = (runId: string): Promise<void> =>
+    actOnAdminRow(runId, {
+      list: "runs",
+      setBusy: setAdminRunRequeueingById,
+      refusal: "Ultra couldn’t requeue this run",
+      action: (key) => apiClient.requeueAdminRun(key, "admin requeue"),
+    });
 
   const deleteAdminConversation = async (
     conversationId: string,

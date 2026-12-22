@@ -20,6 +20,15 @@ const openerOf = (element: Element | null): HTMLElement | null => {
   return opener?.matches(FOCUSABLE) ? opener : (opener?.querySelector<HTMLElement>(FOCUSABLE) ?? null);
 };
 
+/** The part of the screen around `element` that can hold the focus when what is in it goes away. */
+const screenAround = (element: Element | null | undefined): HTMLElement | null =>
+  element?.parentElement?.closest<HTMLElement>('[tabindex="-1"]') ?? null;
+
+/** For a button that leaves with its press, as Try again does: the keys go on from the same part of the screen. */
+export function keepFocusNear(button: Element): void {
+  screenAround(button)?.focus({ preventScroll: true });
+}
+
 type AutoFocusHandlers = {
   onOpenAutoFocus?: (event: Event) => void;
   onCloseAutoFocus?: (event: Event) => void;
@@ -35,11 +44,11 @@ export function useReturnFocus({
   onOpenAutoFocus,
   onCloseAutoFocus,
 }: AutoFocusHandlers = {}): Required<AutoFocusHandlers> {
-  const places = React.useRef<Array<HTMLElement | null | undefined>>([]);
+  const places = React.useRef<Array<HTMLElement | null>>([]);
   return {
     onOpenAutoFocus: (event) => {
       const opener = openerOf(document.activeElement);
-      places.current = [opener, opener?.parentElement?.closest<HTMLElement>('[tabindex="-1"]')];
+      places.current = [opener, screenAround(opener)];
       onOpenAutoFocus?.(event);
     },
     onCloseAutoFocus: (event) => {

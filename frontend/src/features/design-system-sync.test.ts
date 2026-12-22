@@ -265,6 +265,7 @@ describe("the chrome grammar", () => {
       return host.querySelector("*")!.matches(promoted.replace(/:hover|:active/g, ".pointed"));
     };
     for (const html of [
+      '<button data-variant="outline"></button>',
       '<button class="pointed"></button>',
       '<summary class="pointed"></summary>',
       '<button aria-haspopup="menu" aria-expanded="true"></button>',
@@ -277,7 +278,7 @@ describe("the chrome grammar", () => {
       expect(matches(html), html).toBe(true);
     }
     for (const html of [
-      "<button></button>",
+      '<button data-variant="ghost"></button>',
       '<button aria-pressed="false" aria-current="false"></button>',
       // A disclosure that is unfolded is not filled.
       '<button aria-expanded="true"></button>',

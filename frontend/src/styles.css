@@ -4487,7 +4487,8 @@ button:active,
   /* Anything that fills lifts its ground by an ink step, and muted words on it
      would fall under 4.5:1 (3.2:1 for Night's m2 on the raised float). So while a
      row is highlighted, or a control is under the pointer, pressed, open or on,
-     it promotes its muted ink one rung, to m1. */
+     it promotes its muted ink one rung, to m1. A tonal button is filled from the
+     start. */
   :is(
       [role="menuitem"],
       [role="menuitemcheckbox"],
@@ -4496,6 +4497,7 @@ button:active,
       [cmdk-item]
     ):is([data-highlighted], [data-selected="true"], [aria-selected="true"]),
   :is(button, summary, a[data-slot], tr[data-interactive]):is(
+      [data-variant="outline"],
       :hover,
       :active,
       [aria-selected="true"],

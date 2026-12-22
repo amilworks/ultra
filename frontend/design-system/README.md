@@ -47,7 +47,7 @@ Day is paper and Night is charcoal. Both use the same names, so a component neve
 
 **Ink.** Use `text-main` for what matters, `text-secondary` for second lines and icons, and `text-muted` for hints and metadata. All three hold 4.5:1 on every ground in both themes. `mark` and `mark-faint` are for marks that repeat what the words already say, such as an underline. They are never for words. `mark-faint` is also the ground of selected text.
 
-**Fills.** `fill-1`, `fill-2` and `fill-3` are the theme’s own ink at 6, 12 and 18%, laid over whatever is underneath. When a row, a button or a fold fills, its quiet words step up: `text-muted` becomes `text-secondary`. One rule in `src/styles.css` does it for all of them, so no part and no screen does it again.
+**Fills.** `fill-1`, `fill-2` and `fill-3` are the theme’s own ink at 6, 12 and 18%, laid over whatever is underneath. When a row, a button or a fold fills, its quiet words step up: `text-muted` becomes `text-secondary`. A tonal button is filled from the start. One rule in `src/styles.css` does it for all of them, so no part and no screen does it again.
 
 **Meaning.** Four colours speak, and none of them speaks alone. Each sits beside a word or an icon.
 

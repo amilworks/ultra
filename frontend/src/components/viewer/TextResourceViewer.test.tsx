@@ -164,6 +164,41 @@ describe("TextResourceViewer", () => {
     expect(screen.getByText(/Download for the full file/)).toBeInTheDocument();
   });
 
+  it("still says that a file is cut short when it cannot be converted for that reason", async () => {
+    const head: ResourceTextHead = {
+      file_id: "f1",
+      original_name: "runs.json",
+      content_type: "application/json",
+      format: "json",
+      total_size_bytes: 9_000_000,
+      offset: 0,
+      returned_bytes: 2_000_000,
+      next_offset: 2_000_000,
+      truncated: true,
+      encoding: "utf-8",
+      eol: "lf",
+      line_count: 24_893,
+      approx_total_lines: 90_005,
+      text: '{"runs":[{"id":1},',
+    };
+    const apiClient = fakeClient({ resourceTextHead: vi.fn().mockResolvedValue(head) });
+    const { container } = render(
+      <TextResourceViewer file={file({ original_name: "runs.json", content_type: "application/json" })} kind="json" apiClient={apiClient} />
+    );
+    const notice = () => container.querySelector("[data-slot='notice']")?.textContent;
+    await waitFor(() =>
+      expect(notice()).toBe(
+        "Large file: showing the first 24,893 lines of about 90,005. Download for the full file."
+      )
+    );
+    fireEvent.click(screen.getByText("YAML"));
+    await waitFor(() =>
+      expect(notice()).toBe(
+        "Large file: showing the first 24,893 lines of about 90,005, as they are: only a whole document can be converted. Download for the full file."
+      )
+    );
+  });
+
   it("says when a file cannot be read, and reads it again on demand", async () => {
     const head: ResourceTextHead = {
       file_id: "f1",

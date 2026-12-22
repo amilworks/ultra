@@ -579,14 +579,17 @@ function TruncationNotice({
       <Notice>Showing the first rows of this compressed file. Download for the full file.</Notice>
     ) : null;
   }
-  if (convertError) {
-    return <Notice>Conversion needs a valid, complete document, so this is the file as it is.</Notice>;
+  if (head?.truncated) {
+    return (
+      <Notice>
+        Large file: showing the first {head.line_count.toLocaleString()} lines of about{" "}
+        {head.approx_total_lines.toLocaleString()}
+        {convertError ? ", as they are: only a whole document can be converted" : null}. Download for the full file.
+      </Notice>
+    );
   }
-  return head?.truncated ? (
-    <Notice>
-      Large file: showing the first {head.line_count.toLocaleString()} lines of about{" "}
-      {head.approx_total_lines.toLocaleString()}. Download for the full file.
-    </Notice>
+  return convertError ? (
+    <Notice>Conversion needs a valid, complete document, so this is the file as it is.</Notice>
   ) : null;
 }
 

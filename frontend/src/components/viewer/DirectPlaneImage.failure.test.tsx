@@ -66,6 +66,8 @@ const plane = (imageUrl: string) => (
   />
 );
 
+const lastDrawn = () => drawn[drawn.length - 1];
+
 describe("a 2D picture that does not come", () => {
   beforeEach(() => {
     drawn.length = 0;
@@ -77,13 +79,13 @@ describe("a 2D picture that does not come", () => {
   it("takes the slice before it away, says so, and tries again", async () => {
     loadSliceBitmap.mockResolvedValueOnce({ z: 1 });
     const { rerender } = render(plane("/slice?z=1"));
-    await waitFor(() => expect(drawn.at(-1)).toBe(true));
+    await waitFor(() => expect(lastDrawn()).toBe(true));
     expect(screen.getByText("A")).toBeInTheDocument();
 
     loadSliceBitmap.mockRejectedValueOnce(new Error("500"));
     rerender(plane("/slice?z=2"));
     expect(await screen.findByText("This image couldn't be loaded")).toBeInTheDocument();
-    expect(drawn.at(-1)).toBe(false);
+    expect(lastDrawn()).toBe(false);
     expect(screen.queryByText("A")).not.toBeInTheDocument();
 
     loadSliceBitmap.mockResolvedValueOnce({ z: 2 });
@@ -94,7 +96,7 @@ describe("a 2D picture that does not come", () => {
     fireEvent.pointerDown(again);
     expect(capture).not.toHaveBeenCalled();
     fireEvent.click(again);
-    await waitFor(() => expect(drawn.at(-1)).toBe(true));
+    await waitFor(() => expect(lastDrawn()).toBe(true));
     expect(loadSliceBitmap.mock.calls.map(([url]) => url)).toEqual(["/slice?z=1", "/slice?z=2", "/slice?z=2"]);
     expect(screen.queryByText("This image couldn't be loaded")).not.toBeInTheDocument();
     expect(screen.getByText("A")).toBeInTheDocument();

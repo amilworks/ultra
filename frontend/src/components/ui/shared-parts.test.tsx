@@ -136,6 +136,21 @@ describe("ToggleGroup", () => {
     expect(chip.getAttribute("aria-pressed")).toBe("true");
     expect(chip.querySelector("svg")).toBeTruthy();
   });
+
+  it("stays on inside a Tip, whose own open and closed would replace it", () => {
+    render(
+      <ToggleGroup type="single" value="grid" aria-label="View">
+        <Tip label="Cards">
+          <ToggleGroupItem value="grid" aria-label="Cards" />
+        </Tip>
+        <Tip label="List">
+          <ToggleGroupItem value="list" aria-label="List" />
+        </Tip>
+      </ToggleGroup>
+    );
+    expect(screen.getByRole("radio", { name: "Cards" }).dataset.state).toBe("on");
+    expect(screen.getByRole("radio", { name: "List" }).dataset.state).toBe("off");
+  });
 });
 
 describe("Status", () => {
@@ -156,6 +171,25 @@ describe("Progress", () => {
     expect((bar.firstElementChild as HTMLElement).style.transform).toBe("scaleX(0.25)");
     rerender(<Progress label="Uploading" />);
     expect(screen.getByRole("progressbar").hasAttribute("aria-valuenow")).toBe(false);
+  });
+
+  it("can stand beside its words in a toolbar, and keeps its name when they are more than text", () => {
+    render(
+      <Progress
+        inline
+        yours
+        value={1}
+        max={6}
+        label={
+          <>
+            <b>1 of 6</b> complete
+          </>
+        }
+      />
+    );
+    const bar = screen.getByRole("progressbar", { name: "1 of 6 complete" });
+    // The words say it all on a phone, where there is no room for the line.
+    expect(bar.className).toContain("max-md:hidden");
   });
 });
 

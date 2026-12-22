@@ -1,18 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Check,
-  CheckCheck,
-  Download,
-  Grid2X2,
-  ImagePlus,
-  Pencil,
-  Plus,
-  RefreshCw,
-  ScanSearch,
-  SkipForward,
-  Undo2,
-  X,
-} from "lucide-react";
+import { Check, Grid2X2, Pencil, Plus, RefreshCw, ScanSearch, SkipForward, X } from "lucide-react";
+import { ScreenToolbar } from "@/components/layout/ScreenHeader";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -25,8 +13,19 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { ListRow } from "@/components/ui/list-row";
+import { Loading } from "@/components/ui/loading";
+import { MiddleTruncate } from "@/components/ui/middle-truncate";
+import { Problem } from "@/components/ui/problem";
+import { Progress } from "@/components/ui/progress";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Status } from "@/components/ui/status";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Tip } from "@/components/ui/tooltip";
 import { ApiError, type ApiClient } from "@/lib/api";
 import type { TrainingJobProgress } from "@/features/training/jobs";
 import {
@@ -52,9 +51,13 @@ import {
   trackReviewWrite,
   type PendingReview,
 } from "@/features/training/reviewRecovery";
+import { cn } from "@/lib/utils";
 import type { ResourceRecord } from "@/types";
-import { AddReviewFrames } from "./AddReviewFrames";
+import { AddReviewFrames, MAX_POOL } from "./AddReviewFrames";
+import { ClassName } from "./ClassDot";
+import { Fold } from "./Fold";
 import { ReviewImage, type ReviewEdit } from "./ReviewImage";
+import { ShortcutKey } from "./ShortcutKey";
 
 const MODEL = "yolov5_rarespot";
 type Selection = { frameId: string; proposalId: string | null };
@@ -65,8 +68,11 @@ const reviewId = () =>
   typeof crypto.randomUUID === "function"
     ? crypto.randomUUID()
     : Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
-const messageForError = (cause: unknown) =>
-  cause instanceof Error ? cause.message : "This request could not be completed.";
+/** What went wrong, what to do about it, and the raw message for whoever wants it. */
+type Trouble = { title: string; help?: string; details?: string; reload?: boolean };
+const rawMessage = (cause: unknown) => (cause instanceof Error ? cause.message : undefined);
+/** A failure this workspace can explain in its own words. */
+class ReviewTrouble extends Error {}
 // A device recovery copy this workspace cannot use: unreadable, or bound to
 // another owner. It blocks new decisions until it is downloaded or discarded.
 type RecoveryProblem = { message: string; raw: string | null };
@@ -96,7 +102,7 @@ export function ReviewWorkspace({
   const [frames, setFrames] = useState<ReviewFrame[]>([]),
     [ownerId, setOwnerId] = useState("");
   const [loading, setLoading] = useState(true),
-    [error, setError] = useState<string | null>(null);
+    [error, setError] = useState<Trouble | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [contextChoice, setContext] = useState<"crop" | "frame">("crop"),
     [layout, setLayout] = useState<"focus" | "grid">("focus");
@@ -121,6 +127,7 @@ export function ReviewWorkspace({
   const lifecycle = useRef(0),
     writeLock = useRef(false);
   const workspaceRef = useRef<HTMLDivElement>(null);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
   const queue = useMemo(() => buildReviewQueue(frames, activeVersion), [frames, activeVersion]);
   const later = frames.filter(deferredFrame);
   const awaiting = frames.filter((f) => needsScore(f, activeVersion));
@@ -197,7 +204,7 @@ export function ReviewWorkspace({
       for (;;) {
         const page = await apiClient.listTrainingReviewFrames(MODEL, offset);
         if (principal && principal !== page.owner_id)
-          throw new Error("Your account changed. Reload the review workspace.");
+          throw new ReviewTrouble("Your account changed. Reload this page.");
         principal = page.owner_id;
         if (offset === 0) {
           version = page.active_version;
@@ -246,12 +253,14 @@ export function ReviewWorkspace({
           ? previous
           : null,
       );
-      if (saved) {
-        setSelection({ frameId: saved.frame.frame_id, proposalId: null });
-        setNotice("Retry your earlier save to confirm it.");
-      }
+      if (saved) setSelection({ frameId: saved.frame.frame_id, proposalId: null });
     } catch (cause) {
-      if (lifecycle.current === token) setError(messageForError(cause));
+      if (lifecycle.current === token)
+        setError({
+          title: "Ultra couldn’t load your images",
+          reload: true,
+          ...(cause instanceof ReviewTrouble ? { help: cause.message } : { details: rawMessage(cause) }),
+        });
     } finally {
       if (lifecycle.current === token) setLoading(false);
     }
@@ -366,11 +375,13 @@ export function ReviewWorkspace({
       } catch (cause) {
         // Recovery problems carry a specific, user-facing reason. Storage
         // exceptions (quota, access) do not, so they keep the generic text.
-        setError(
-          cause instanceof ReviewRecoveryError
-            ? cause.message
-            : "Browser recovery storage is unavailable. Free space or enable storage before saving a review.",
-        );
+        setError({
+          title: "Ultra couldn’t save this decision",
+          help:
+            cause instanceof ReviewRecoveryError
+              ? cause.message
+              : "This browser has no storage free to keep a copy while it saves. Free some space or allow storage first.",
+        });
         return;
       }
       writeLock.current = true;
@@ -461,19 +472,32 @@ export function ReviewWorkspace({
             // superseded: it does not prove the change was never applied.
             setError(
               cause.status === 409
-                ? attempt.frame.source_name +
-                    " changed since this decision (it may have been applied and then replaced). Check the current image."
-                : attempt.frame.source_name + " changed or was removed. Your change was not applied.",
+                ? {
+                    title: attempt.frame.source_name + " changed since this decision",
+                    help: "It may have been applied and then replaced. Check the current image.",
+                  }
+                : {
+                    title: attempt.frame.source_name + " changed or was removed",
+                    help: "Your change was not applied.",
+                  },
             );
-          } else setError(messageForError(cause));
+          } else {
+            setNotice("");
+            setError({ title: "Ultra couldn’t save this decision", details: rawMessage(cause) });
+          }
         } else if (cause instanceof ApiError && cause.status === 401) {
-          setNotice("Your decision is saved on this device.");
-          setError(
-            "Your session has expired. Reload this page and sign in again — your decision stays on this device — then Retry save.",
-          );
+          setNotice("");
+          setError({
+            title: "Your session has expired",
+            help: "Your decision is kept on this device. Reload this page and sign in again, then try the save again.",
+          });
         } else {
-          setNotice("Your decision is saved locally. Retry to confirm it.");
-          setError(messageForError(cause));
+          setNotice("");
+          setError({
+            title: "Ultra couldn’t confirm this decision",
+            help: "It’s kept on this device. Try the save again before you continue.",
+            details: rawMessage(cause),
+          });
         }
       } finally {
         writeLock.current = false;
@@ -586,7 +610,10 @@ export function ReviewWorkspace({
     const latest = frames.find((f) => f.frame_id === undo.frame.frame_id);
     if (!latest || latest.revision !== undo.revision) {
       setUndo(null);
-      setError("This frame has changed since that decision. Open it to review the current annotations.");
+      setError({
+        title: "This frame has changed since that decision",
+        help: "Open it to check the boxes it has now.",
+      });
       return;
     }
     submit(undo.frame.annotations, undo.frame.status, nextQuestion(undo.frame), true, latest);
@@ -624,8 +651,7 @@ export function ReviewWorkspace({
         if (key === "escape") {
           setEditing(null);
           workspaceRef.current?.focus({ preventScroll: true });
-        }
-        else if (key === "enter" && !target.closest("button,a,summary,[role=button]")) saveEdit();
+        } else if (key === "enter" && !target.closest("button,a,summary,[role=button]")) saveEdit();
         else if (key === "1" || key === "2")
           setEditing({ ...editing, class_name: key === "1" ? "prairie_dog" : "burrow" });
         else return;
@@ -661,154 +687,212 @@ export function ReviewWorkspace({
       setJob((previous) => (previous && ["failed", "canceled"].includes(previous.status) ? null : previous));
   };
 
+  const openAddDialog = () => setAddDialogOpen(true);
+  const poolFull = frames.length >= MAX_POOL;
+  const scoringFailed = awaiting.length > 0 && failedScore;
+  const showsImages = layout === "focus" ? !!frame : frames.length > 0;
+  const findingSuggestions = `Finding suggestions for ${awaiting.length} ${awaiting.length === 1 ? "image" : "images"}`;
+  const editIsValid = !!frame && !!editing?.box && validBox(editing.box, frame.width, frame.height);
+
   return (
-    <div ref={workspaceRef} className="training-review" tabIndex={-1}>
-      <div className="training-review-heading">
-        <div className="review-progress-summary">
-          <span>
-            {frames.length ? (
-              <>
-                <strong>
-                  {completed} of {frames.length}
-                </strong>{" "}
-                complete
-              </>
-            ) : (
-              "Survey images"
+    <div ref={workspaceRef} className="training-review flex flex-col gap-2 outline-none md:gap-3" tabIndex={-1}>
+      {frames.length > 0 && (
+        <ScreenToolbar className="flex-wrap justify-between">
+          <div className="flex items-center gap-1 md:gap-2">
+            <Progress
+              yours
+              inline
+              className="text-small text-ink-secondary"
+              label={
+                <>
+                  <span className="font-medium text-foreground tabular-nums">
+                    {completed} of {frames.length}
+                  </span>{" "}
+                  {/* Beside the images saved for later there is no room for the word where it is narrow. */}
+                  <span className={cn(later.length && "@max-lg:sr-only")}>complete</span>
+                </>
+              }
+              value={completed}
+              max={frames.length}
+            />
+            {!!later.length && (
+              <Button variant="ghost" disabled={locked || !!editing} onClick={reviewLater}>
+                Later ({later.length})
+              </Button>
             )}
-          </span>
-          {!!frames.length && <progress aria-label="Images completed" max={frames.length} value={completed} />}
-          {!!later.length && (
-            <Button size="sm" variant="ghost" disabled={locked || !!editing} onClick={reviewLater}>
-              Later ({later.length})
-            </Button>
-          )}
-        </div>
-        <div className="training-review-toolbar-actions">
-          <AddReviewFrames
-            apiClient={apiClient}
-            modelKey={MODEL}
-            resources={resources}
-            frames={frames}
-            disabled={locked || !!editing}
-            ownerScope={ownerScope}
-            onAdded={addFrames}
-            onOpenChange={setAddDialogOpen}
-          />
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Refresh review pool"
-            disabled={locked || !!editing}
-            onClick={() => void refresh()}
-          >
-            <RefreshCw aria-hidden />
-          </Button>
-          <div className="training-review-segment" aria-label="Review layout">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Focus review"
-              aria-pressed={layout === "focus"}
-              disabled={locked || !!editing}
-              onClick={() => setLayout("focus")}
-            >
-              <ScanSearch aria-hidden />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Frame grid"
-              aria-pressed={layout === "grid"}
-              disabled={locked || !!editing}
-              onClick={() => setLayout("grid")}
-            >
-              <Grid2X2 aria-hidden />
-            </Button>
           </div>
-        </div>
-      </div>
-      {awaiting.length > 0 && (
-        <div role="status" className="review-scoring">
-          {failedScore ? (
+          <div className="ml-auto flex items-center gap-2">
+            {poolFull && (
+              <span className="text-caption text-muted-foreground">
+                Full at {MAX_POOL.toLocaleString()} images
+              </span>
+            )}
+            <Button
+              ref={addButtonRef}
+              variant="outline"
+              className="@max-lg:w-(--control) @max-lg:px-0"
+              disabled={locked || !!editing || poolFull}
+              onClick={openAddDialog}
+            >
+              <Plus aria-hidden />
+              <span className="@max-lg:sr-only">Add frames</span>
+            </Button>
+            <Tip label="Refresh">
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="Refresh review pool"
+                disabled={locked || !!editing}
+                onClick={() => void refresh()}
+              >
+                <RefreshCw aria-hidden />
+              </Button>
+            </Tip>
+            <ToggleGroup
+              type="single"
+              aria-label="Review layout"
+              value={layout}
+              disabled={locked || !!editing}
+              onValueChange={(next) => next && setLayout(next as typeof layout)}
+            >
+              <Tip label="One frame">
+                <ToggleGroupItem value="focus" aria-label="One frame" className="max-md:has-[>svg:only-child]:w-(--control)">
+                  <ScanSearch aria-hidden />
+                </ToggleGroupItem>
+              </Tip>
+              <Tip label="All frames">
+                <ToggleGroupItem value="grid" aria-label="All frames" className="max-md:has-[>svg:only-child]:w-(--control)">
+                  <Grid2X2 aria-hidden />
+                </ToggleGroupItem>
+              </Tip>
+            </ToggleGroup>
+          </div>
+        </ScreenToolbar>
+      )}
+      <AddReviewFrames
+        apiClient={apiClient}
+        modelKey={MODEL}
+        resources={resources}
+        frames={frames}
+        ownerScope={ownerScope}
+        open={addDialogOpen}
+        onOpenChange={setAddDialogOpen}
+        onAdded={addFrames}
+        // The button that opened it may have left with the empty state.
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          (addButtonRef.current ?? workspaceRef.current)?.focus({ preventScroll: true });
+        }}
+      />
+      {recoveryProblem && (
+        <Problem
+          title={recoveryProblem.message.replace(/\.$/, "")}
+          actions={
             <>
-              RareSpot couldn’t finish. Your reviews are safe.{" "}
-              <Button variant="outline" size="sm" onClick={() => void startScoring()}>
-                Try again
+              {recoveryProblem.raw && (
+                <Button variant="outline" asChild>
+                  <a download="unconfirmed-review.json" href={jsonHref(recoveryProblem.raw)}>
+                    Download saved decision
+                  </a>
+                </Button>
+              )}
+              <Button variant="ghost" onClick={() => setDiscarding("problem")}>
+                Discard saved decision
               </Button>
             </>
-          ) : (
+          }
+        >
+          Download it to keep a copy, or discard it to keep reviewing.
+        </Problem>
+      )}
+      {pending && !saving ? (
+        <Problem
+          title={error?.title ?? "A saved decision needs confirmation"}
+          details={error?.details}
+          actions={
             <>
-              Finding suggestions for {awaiting.length} {awaiting.length === 1 ? "image" : "images"}…
+              <Button variant="outline" onClick={() => void save(pending)}>
+                Try again
+              </Button>
+              <Button variant="ghost" onClick={() => setDiscarding("pending")}>
+                Discard this decision
+              </Button>
             </>
-          )}
-        </div>
+          }
+        >
+          {error?.help ?? "It’s kept on this device. Try the save again before you continue."}
+        </Problem>
+      ) : (
+        (error || conflict || lostDecision) && (
+          <Problem
+            className="[overflow-wrap:anywhere]"
+            title={error?.title ?? (conflict ? "Your edit was not saved" : "Your decision was not saved")}
+            details={error?.details}
+            actions={
+              conflict || lostDecision ? (
+                <>
+                  {conflict && recoverable && (
+                    <Button
+                      variant="outline"
+                      disabled={locked || !!editing}
+                      onClick={() => {
+                        select({ frameId: recoverable.frame_id, proposalId: conflict.added ? null : conflict.id });
+                        setEditing({ ...conflict, revision: recoverable.revision });
+                        setConflict(null);
+                        setNotice("Check your edit against the latest image before saving.");
+                      }}
+                    >
+                      Compare my edit
+                    </Button>
+                  )}
+                  <Button variant={conflict && recoverable ? "ghost" : "outline"} asChild>
+                    <a download="unsaved-review.json" href={jsonHref(conflict ?? lostDecision)}>
+                      {conflict ? "Download unsaved edit" : "Download unsaved decision"}
+                    </a>
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    onClick={() => {
+                      if (conflict) setConflict(null);
+                      else setLostDecision(null);
+                      setError(null);
+                    }}
+                  >
+                    Dismiss
+                  </Button>
+                </>
+              ) : (
+                error?.reload && (
+                  <Button variant="outline" disabled={loading} onClick={() => void refresh()}>
+                    Try again
+                  </Button>
+                )
+              )
+            }
+          >
+            {error?.help}
+          </Problem>
+        )
       )}
-      {conflict && (
-        <div className="training-review-recovery">
-          {recoverable && (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={locked || !!editing}
-              onClick={() => {
-                select({ frameId: recoverable.frame_id, proposalId: conflict.added ? null : conflict.id });
-                setEditing({ ...conflict, revision: recoverable.revision });
-                setConflict(null);
-                setNotice("Check your edit against the latest image before saving.");
-              }}
-            >
-              Compare my edit
+      {scoringFailed ? (
+        <Problem
+          title="RareSpot couldn’t finish"
+          details={job?.error}
+          actions={
+            <Button variant="outline" onClick={() => void startScoring()}>
+              Try again
             </Button>
-          )}
-          <a download="unsaved-review.json" href={jsonHref(conflict)}>
-            Download unsaved edit
-          </a>
-          <Button variant="ghost" size="sm" onClick={() => setConflict(null)}>
-            Dismiss
-          </Button>
-        </div>
-      )}
-      {lostDecision && !conflict && (
-        <div className="training-review-recovery">
-          <a download="unsaved-review.json" href={jsonHref(lostDecision)}>
-            Download unsaved decision
-          </a>
-          <Button variant="ghost" size="sm" onClick={() => setLostDecision(null)}>
-            Dismiss
-          </Button>
-        </div>
-      )}
-      {recoveryProblem && (
-        <div className="training-review-recovery" role="alert">
-          <span>
-            {recoveryProblem.message} Download it to keep a copy, or discard it to keep reviewing.
-          </span>
-          {recoveryProblem.raw && (
-            <a download="unconfirmed-review.json" href={jsonHref(recoveryProblem.raw)}>
-              Download saved decision
-            </a>
-          )}
-          <Button variant="outline" size="sm" onClick={() => setDiscarding("problem")}>
-            Discard saved decision
-          </Button>
-        </div>
-      )}
-      {error && (
-        <p role="alert" className="training-inline-error">
-          {error}
-        </p>
-      )}
-      {pending && !saving && (
-        <div className="training-review-recovery" role="status">
-          <span>A saved decision needs confirmation before you continue.</span>
-          <Button variant="outline" size="sm" onClick={() => void save(pending)}>
-            Retry save
-          </Button>
-          <Button variant="ghost" size="sm" onClick={() => setDiscarding("pending")}>
-            Discard this decision
-          </Button>
-        </div>
+          }
+        >
+          Your reviews are safe.
+        </Problem>
+      ) : (
+        awaiting.length > 0 &&
+        (showsImages || !!later.length) && (
+          <Status tone="live" role="status">
+            {findingSuggestions}
+          </Status>
+        )
       )}
       <AlertDialog
         open={discarding !== null}
@@ -829,7 +913,7 @@ export function ReviewWorkspace({
           </AlertDialogHeader>
           <AlertDialogFooter>
             {(discarding === "pending" ? pending : recoveryProblem?.raw) && (
-              <Button variant="ghost" asChild>
+              <Button variant="outline" className="md:mr-auto" asChild>
                 <a
                   download="unconfirmed-review.json"
                   href={jsonHref(
@@ -842,7 +926,6 @@ export function ReviewWorkspace({
                       : recoveryProblem?.raw,
                   )}
                 >
-                  <Download aria-hidden />
                   Download a copy
                 </a>
               </Button>
@@ -855,111 +938,121 @@ export function ReviewWorkspace({
         </AlertDialogContent>
       </AlertDialog>
       {loading && !frames.length ? (
-        <div className="training-review-empty" role="status">
-          <ScanSearch aria-hidden />
-          <h3>Loading your review pool…</h3>
-        </div>
-      ) : (!frame && layout === "focus") || !frames.length ? (
-        <div className="training-review-empty">
-          {frames.length ? <CheckCheck aria-hidden /> : <ImagePlus aria-hidden />}
-          <h3>
-            {!frames.length
-              ? error
-                ? "Couldn’t load your images"
-                : "Start with a survey image"
-              : later.length
-                ? "Take another look"
-                : awaiting.length
-                  ? "Preparing your images"
-                  : "All images reviewed"}
-          </h3>
-          <p>
-            {!frames.length
-              ? "Add JPEGs from Resources. Check each suggestion, then look through the whole image for anything missed."
-              : later.length
-                ? "Images saved for later stay out of training until you finish them."
-                : awaiting.length
-                  ? "Your images will appear here when RareSpot finishes."
-                  : "Your confirmed labels are ready to check for the next model update."}
-          </p>
-          {!!later.length && (
-            <Button disabled={locked} onClick={reviewLater}>
-              Review uncertain images
-            </Button>
-          )}
-          {completed > 0 && (
-            <Button variant={later.length ? "outline" : "default"} onClick={onOpenTraining}>
-              Training &amp; versions
-            </Button>
-          )}
-          {error && (
-            <Button variant="outline" onClick={() => void refresh()}>
-              Try again
-            </Button>
-          )}
-          {undo && (
-            <Button variant="ghost" disabled={locked} onClick={undoLast}>
-              <Undo2 aria-hidden />
-              Undo last change
-            </Button>
-          )}
-        </div>
+        <Loading label="Loading your images">
+          <div className="flex h-(--control) items-center justify-between">
+            <Skeleton className="h-3.5 w-32" />
+            <Skeleton className="h-(--control) w-40 rounded-(--corner)" />
+          </div>
+          <div className="training-review-layout">
+            <div className="flex h-(--control) items-center">
+              <Skeleton className="h-3.5 w-48" />
+            </div>
+            <div className="training-review-stage" />
+            <div className="training-review-aside">
+              <div className="grid gap-3">
+                <Skeleton className="h-3.5 w-24" />
+                <Skeleton className="h-5 w-40" />
+                <Skeleton className="mt-3 h-(--control-lg) w-full rounded-card" />
+              </div>
+            </div>
+          </div>
+        </Loading>
+      ) : !frames.length ? (
+        !error && (
+          <EmptyState
+            title="Start with a survey image"
+            action={
+              <Button ref={addButtonRef} disabled={locked} onClick={openAddDialog}>
+                Add frames
+              </Button>
+            }
+          >
+            Add JPEGs from Resources. Check each suggestion, then look through the whole image for anything missed.
+          </EmptyState>
+        )
+      ) : !showsImages ? (
+        later.length || !awaiting.length ? (
+          <EmptyState
+            title={later.length ? "Take another look" : "All images reviewed"}
+            action={
+              <>
+                {!!later.length && (
+                  <Button disabled={locked} onClick={reviewLater}>
+                    Review uncertain images
+                  </Button>
+                )}
+                {completed > 0 && (
+                  <Button variant={later.length ? "outline" : "default"} onClick={onOpenTraining}>
+                    Training &amp; versions
+                  </Button>
+                )}
+                {undo && (
+                  <Button variant="ghost" disabled={locked} onClick={undoLast}>
+                    Undo last change
+                  </Button>
+                )}
+              </>
+            }
+          >
+            {later.length
+              ? "Images saved for later stay out of training until you finish them."
+              : "Your confirmed labels are ready to check for the next model update."}
+          </EmptyState>
+        ) : (
+          !scoringFailed && (
+            <EmptyState
+              role="status"
+              title={findingSuggestions}
+              action={
+                undo && (
+                  <Button variant="ghost" disabled={locked} onClick={undoLast}>
+                    Undo last change
+                  </Button>
+                )
+              }
+            >
+              They appear here when RareSpot finishes.
+            </EmptyState>
+          )
+        )
       ) : layout === "grid" || !frame ? (
         <>
-          <div className="training-review-frame-grid">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] gap-x-3 gap-y-5 md:grid-cols-[repeat(auto-fill,minmax(12rem,1fr))] md:gap-x-4">
             {frames.slice(0, visibleFrames).map((f) => (
-              <button
-                className="training-review-frame-card"
+              <FrameTile
                 key={f.frame_id}
-                disabled={needsScore(f, activeVersion)}
-                onClick={() => select(nextQuestion(f))}
-              >
-                <img src={apiClient.resourceThumbnailUrl(f.resource_id)} alt="" loading="lazy" />
-                <span>{f.source_name}</span>
-                <small>
-                  {needsScore(f, activeVersion)
-                    ? "Finding suggestions…"
-                    : deferredFrame(f)
-                      ? "Saved for later"
-                      : f.status === "complete"
-                        ? "Completed"
-                        : `${f.annotations.length} decisions · ${f.proposals.length} proposals`}
-                </small>
-              </button>
+                frame={f}
+                thumbnailUrl={apiClient.resourceThumbnailUrl(f.resource_id)}
+                waiting={needsScore(f, activeVersion)}
+                onOpen={() => select(nextQuestion(f))}
+              />
             ))}
           </div>
           {visibleFrames < frames.length && (
-            <Button variant="ghost" onClick={() => setVisibleFrames((n) => n + 24)}>
+            <Button variant="ghost" className="self-center" onClick={() => setVisibleFrames((n) => n + 24)}>
               Show more frames
             </Button>
           )}
         </>
       ) : (
         <div className="training-review-layout">
-          <div className="training-review-stage">
-            <div className="training-review-source-row">
-              <span>{frame.source_name}</span>
-              <div className="training-review-segment" aria-label="Image context">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  aria-pressed={context === "crop"}
-                  disabled={!chosen || !!editing || locked}
-                  onClick={() => setContext("crop")}
-                >
-                  Close-up
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  aria-pressed={context === "frame"}
-                  disabled={!!editing || locked}
-                  onClick={() => setContext("frame")}
-                >
-                  Full frame
-                </Button>
-              </div>
-            </div>
+          <div className="flex min-h-(--control) min-w-0 items-center justify-between gap-2">
+            <MiddleTruncate className="text-small text-muted-foreground">{frame.source_name}</MiddleTruncate>
+            <ToggleGroup
+              type="single"
+              className="shrink-0"
+              aria-label="Image context"
+              value={context}
+              disabled={!!editing || locked}
+              onValueChange={(next) => next && setContext(next as typeof context)}
+            >
+              <ToggleGroupItem value="crop" disabled={!chosen}>
+                Close-up
+              </ToggleGroupItem>
+              <ToggleGroupItem value="frame">Full frame</ToggleGroupItem>
+            </ToggleGroup>
+          </div>
+          <div className="min-w-0">
             <ReviewImage
               key={frame.frame_id + frame.source_sha256}
               frame={frame}
@@ -971,17 +1064,28 @@ export function ReviewWorkspace({
               onEdit={setEditing}
               onLoad={() => setImageState({ id: frame.frame_id, status: "ready" })}
               onError={() => setImageState({ id: frame.frame_id, status: "error" })}
+              problem={
+                imageState?.id === frame.frame_id &&
+                imageState.status === "error" && (
+                  <Problem
+                    title="Ultra couldn’t load this image"
+                    actions={
+                      <Button
+                        variant="outline"
+                        onClick={() => {
+                          setImageState(null);
+                          setImageAttempt((n) => n + 1);
+                        }}
+                      >
+                        Try again
+                      </Button>
+                    }
+                  />
+                )
+              }
             />
-            {imageState?.id === frame.frame_id && imageState.status === "error" && (
-              <div className="training-review-image-error" role="alert">
-                This source image could not be loaded.
-                <Button variant="ghost" size="sm" onClick={() => setImageAttempt((n) => n + 1)}>
-                  Retry image
-                </Button>
-              </div>
-            )}
-            <div className="training-review-image-caption">
-              <span>
+            <div className="mt-2 flex flex-wrap gap-x-4 text-caption text-muted-foreground">
+              <span className="max-md:hidden">
                 {frame.width.toLocaleString()} × {frame.height.toLocaleString()} px ·{" "}
                 {frame.prediction_source || frame.provenance.startsWith("Imported")
                   ? "Imported boxes"
@@ -992,61 +1096,37 @@ export function ReviewWorkspace({
               )}
             </div>
           </div>
-          <aside className="training-review-session" aria-label="Image review">
-            <div className="review-decision">
-              <div className="review-step">
-                {editing
-                  ? "Edit label"
-                  : frame.status === "complete"
-                    ? "Complete"
-                    : chosen
-                      ? deferredFrame(frame)
-                        ? "Saved for later"
-                        : "Suggestion " +
-                          Math.min(
-                            frame.proposals.length,
-                            frame.proposals.length - pendingBoxes(frame).length + 1,
-                          ) +
-                          " of " +
-                          frame.proposals.length
-                      : "Full image"}
-              </div>
+          <aside className="training-review-aside" aria-label="Image review">
+            <div className="grid gap-5">
               {editing ? (
-                <div className="training-review-editor">
-                  <div>
-                    <h3>{editing.added ? "Mark a missed object" : "Correct this annotation"}</h3>
-                    <p>Draw a box or drag its corners. Confirm the class below.</p>
-                  </div>
-                  <div className="training-review-class-picker">
+                <div className="training-review-editor grid gap-5">
+                  <Question title={editing.added ? "Mark a missed object" : "Correct this annotation"}>
+                    Draw a box or drag its corners. Confirm the class below.
+                  </Question>
+                  <ToggleGroup
+                    type="single"
+                    aria-label="Class"
+                    value={editing.class_name}
+                    disabled={locked}
+                    onValueChange={(next) =>
+                      next && setEditing({ ...editing, class_name: next as ReviewEdit["class_name"] })
+                    }
+                  >
                     {(["prairie_dog", "burrow"] as const).map((name, i) => (
-                      <Button
-                        key={name}
-                        variant="outline"
-                        size="sm"
-                        aria-pressed={editing.class_name === name}
-                        aria-keyshortcuts={String(i + 1)}
-                        disabled={locked}
-                        onClick={() => setEditing({ ...editing, class_name: name })}
-                      >
-                        <span className="training-review-dot" data-class={name} />
-                        {reviewClassName(name)}
-                        <kbd aria-hidden>{i + 1}</kbd>
-                      </Button>
+                      <ToggleGroupItem key={name} value={name} aria-keyshortcuts={String(i + 1)}>
+                        <ClassName name={name} />
+                        <ShortcutKey>{String(i + 1)}</ShortcutKey>
+                      </ToggleGroupItem>
                     ))}
-                  </div>
-                  <details className="training-review-coordinates">
-                    <summary>Edit box coordinates</summary>
-                    <div>
+                  </ToggleGroup>
+                  <Fold title="Edit box coordinates">
+                    <div className="grid grid-cols-2 gap-3">
                       {(["x", "y", "width", "height"] as const).map((key) => (
-                        <div key={key}>
-                          <Label htmlFor={`review-${key}`}>
-                            {key === "x" || key === "y"
-                              ? key.toUpperCase()
-                              : key === "width"
-                                ? "Width"
-                                : "Height"}{" "}
-                            · px
-                          </Label>
+                        <Field
+                          key={key}
+                          htmlFor={`review-${key}`}
+                          label={`${key === "x" || key === "y" ? key.toUpperCase() : key === "width" ? "Width" : "Height"} · px`}
+                        >
                           <Input
                             id={`review-${key}`}
                             type="number"
@@ -1064,243 +1144,297 @@ export function ReviewWorkspace({
                               })
                             }
                           />
-                        </div>
+                        </Field>
                       ))}
                     </div>
-                  </details>
-                  {editing.box && !validBox(editing.box, frame.width, frame.height) && (
-                    <p role="status">Draw a box at least two pixels wide and tall inside the image.</p>
+                  </Fold>
+                  {editing.box && !editIsValid && (
+                    <p role="status" className="text-small text-ink-secondary">
+                      Draw a box at least two pixels wide and tall inside the image.
+                    </p>
                   )}
-                  <div className="training-review-actions">
+                  <div className="flex flex-wrap items-center gap-2">
                     <Button
+                      size="lg"
                       aria-keyshortcuts="Enter"
-                      disabled={
-                        locked ||
-                        !imageReady ||
-                        !editing.box ||
-                        !validBox(editing.box, frame.width, frame.height)
-                      }
+                      disabled={locked || !imageReady || !editIsValid}
                       onClick={saveEdit}
                     >
                       Save {editing.added ? "annotation" : "correction"}
-                      <kbd aria-hidden>↵</kbd>
+                      <ShortcutKey>↵</ShortcutKey>
                     </Button>
                     <Button
+                      size="lg"
                       variant="ghost"
                       aria-keyshortcuts="Escape"
                       disabled={locked}
                       onClick={() => setEditing(null)}
                     >
-                      Cancel<kbd aria-hidden>Esc</kbd>
+                      Cancel<ShortcutKey>Esc</ShortcutKey>
                     </Button>
                   </div>
                 </div>
               ) : frame.status === "complete" ? (
-                <div className="training-review-complete">
-                  <div>
-                    <h3>
-                      <CheckCheck aria-hidden />
-                      Frame reviewed
-                    </h3>
-                    <p>Only the boxes you confirmed will count.</p>
-                  </div>
-                  <div className="training-review-actions">
+                <>
+                  <Question title="Frame reviewed">Only the boxes you confirmed will count.</Question>
+                  <div className="flex flex-wrap items-center gap-2">
                     <Button variant="outline" asChild>
                       <a href={apiClient.trainingReviewLabelsUrl(MODEL, frame.frame_id)} download>
-                        <Download aria-hidden />
                         Download labels
                       </a>
                     </Button>
-                    <Button
-                      variant="ghost"
-                      disabled={locked}
-                      onClick={() => submit(frame.annotations, "draft")}
-                    >
+                    <Button variant="ghost" disabled={locked} onClick={() => submit(frame.annotations, "draft")}>
                       Reopen review
                     </Button>
                   </div>
-                </div>
+                </>
               ) : chosen ? (
                 <>
-                  <div className="training-review-question">
-                    <h2>Is this a {reviewClassName(chosen.class_name).toLowerCase()}?</h2>
-                    <p>Choose No if the outlined object isn’t there.</p>
-                  </div>
-                  <div className="training-review-decisions">
-                    <Button
-                      size="lg"
-                      aria-keyshortcuts="Y"
-                      disabled={locked || !imageReady || !validBox(chosen.box, frame.width, frame.height)}
-                      onClick={() => decide("accepted")}
-                    >
-                      <Check aria-hidden />
-                      Yes, correct<kbd aria-hidden>Y</kbd>
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="lg"
-                      aria-keyshortcuts="N"
-                      disabled={locked || !imageReady}
-                      onClick={() => decide("rejected")}
-                    >
-                      <X aria-hidden />
-                      No<kbd aria-hidden>N</kbd>
-                    </Button>
-                  </div>
-                  <div className="training-review-secondary-actions">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      aria-keyshortcuts="B"
-                      disabled={locked || !imageReady}
-                      onClick={() => startEdit(false)}
-                    >
-                      <Pencil aria-hidden />
-                      Fix box or label<kbd aria-hidden>B</kbd>
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      aria-keyshortcuts="S"
-                      disabled={locked || !imageReady}
-                      onClick={() => decide("deferred")}
-                    >
-                      <SkipForward aria-hidden />
-                      Can’t tell<kbd aria-hidden>S</kbd>
-                    </Button>
-                    {canComplete && (
+                  <Question
+                    step={
+                      deferredFrame(frame)
+                        ? "Saved for later"
+                        : `Suggestion ${Math.min(
+                            frame.proposals.length,
+                            frame.proposals.length - pendingBoxes(frame).length + 1,
+                          )} of ${frame.proposals.length}`
+                    }
+                    title={`Is this a ${reviewClassName(chosen.class_name).toLowerCase()}?`}
+                  >
+                    Choose No if the outlined object isn’t there.
+                  </Question>
+                  <div className="grid gap-1">
+                    <div className="grid grid-cols-2 gap-2">
+                      <Button
+                        size="lg"
+                        aria-keyshortcuts="Y"
+                        disabled={locked || !imageReady || !validBox(chosen.box, frame.width, frame.height)}
+                        onClick={() => decide("accepted")}
+                      >
+                        <Check aria-hidden />
+                        Yes, correct<ShortcutKey>Y</ShortcutKey>
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="lg"
+                        aria-keyshortcuts="N"
+                        disabled={locked || !imageReady}
+                        onClick={() => decide("rejected")}
+                      >
+                        <X aria-hidden />
+                        No<ShortcutKey>N</ShortcutKey>
+                      </Button>
+                    </div>
+                    {/* The words stand on the column's edges; the buttons' padding hangs outside it. */}
+                    <div className="-mx-3 flex flex-wrap justify-between gap-x-2">
                       <Button
                         variant="ghost"
-                        size="sm"
-                        disabled={locked}
-                        onClick={() => select({ frameId: frame.frame_id, proposalId: null })}
+                        aria-keyshortcuts="B"
+                        disabled={locked || !imageReady}
+                        onClick={() => startEdit(false)}
                       >
-                        Finish this frame
+                        <Pencil aria-hidden />
+                        Fix box or label<ShortcutKey>B</ShortcutKey>
                       </Button>
-                    )}
+                      <Button
+                        variant="ghost"
+                        aria-keyshortcuts="S"
+                        disabled={locked || !imageReady}
+                        onClick={() => decide("deferred")}
+                      >
+                        <SkipForward aria-hidden />
+                        Can’t tell<ShortcutKey>S</ShortcutKey>
+                      </Button>
+                      {canComplete && (
+                        <Button
+                          variant="ghost"
+                          disabled={locked}
+                          onClick={() => select({ frameId: frame.frame_id, proposalId: null })}
+                        >
+                          Finish this frame
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 </>
               ) : (
-                <div className="training-review-frame-check">
-                  <h3>Check the full source frame</h3>
-                  <p>Look for any prairie dogs or burrows without a box.</p>
+                <>
+                  <Question title="Check the full source frame">
+                    Look for any prairie dogs or burrows without a box.
+                  </Question>
+                  {(frame.proposals.length > 0 || frame.annotations.length > 0) && (
+                    // The rows' words stand on the column's edges, and their fill hangs outside.
+                    <div className="-mx-3 grid max-h-60 overflow-y-auto">
+                      {[
+                        ...frame.proposals,
+                        ...frame.annotations.filter((a) => !frameIndex?.proposalIds.has(a.id)),
+                      ].map((p) => {
+                        const a = frameIndex?.annotations.get(p.id);
+                        return (
+                          <ListRow
+                            key={p.id}
+                            disabled={locked}
+                            title={<ClassName name={a?.class_name ?? p.class_name} />}
+                            end={
+                              !a
+                                ? "Needs review"
+                                : a.decision === "deferred"
+                                  ? "Can’t tell · resolve"
+                                  : a.decision === "rejected"
+                                    ? "Rejected"
+                                    : "Accepted"
+                            }
+                            onClick={() => select({ frameId: frame.frame_id, proposalId: p.id })}
+                          />
+                        );
+                      })}
+                    </div>
+                  )}
                   <Button
                     variant="outline"
-                    size="sm"
+                    className="justify-self-start"
                     onClick={() => startEdit(true)}
                     disabled={locked || !imageReady}
                   >
                     <Plus aria-hidden />
                     Add missed object
                   </Button>
-                  <div className="training-review-annotation-list">
-                    {[
-                      ...frame.proposals,
-                      ...frame.annotations.filter((a) => !frameIndex?.proposalIds.has(a.id)),
-                    ].map((p) => {
-                      const a = frameIndex?.annotations.get(p.id);
-                      return (
-                        <button
-                          key={p.id}
-                          disabled={locked}
-                          onClick={() => select({ frameId: frame.frame_id, proposalId: p.id })}
-                        >
-                          <span className="training-review-dot" data-class={a?.class_name ?? p.class_name} />
-                          <span>{reviewClassName(a?.class_name ?? p.class_name)}</span>
-                          <small>
-                            {!a
-                              ? "Needs review"
-                              : a.decision === "deferred"
-                                ? "Can’t tell · resolve"
-                                : a.decision === "rejected"
-                                  ? "Rejected"
-                                  : "Accepted"}
-                          </small>
-                          <Pencil aria-hidden size={13} />
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <Label className="training-review-confirm">
-                    <Checkbox
-                      checked={confirmedFrame === `${frame.frame_id}:${frame.revision}`}
-                      disabled={locked || !imageReady || !canComplete}
-                      onCheckedChange={(checked) =>
-                        setConfirmedFrame(checked === true ? `${frame.frame_id}:${frame.revision}` : null)
+                  <div className="grid gap-3">
+                    <Label className="min-h-(--control) text-body text-ink-secondary">
+                      <Checkbox
+                        checked={confirmedFrame === `${frame.frame_id}:${frame.revision}`}
+                        disabled={locked || !imageReady || !canComplete}
+                        onCheckedChange={(checked) =>
+                          setConfirmedFrame(checked === true ? `${frame.frame_id}:${frame.revision}` : null)
+                        }
+                      />
+                      I checked the whole image for both classes.
+                    </Label>
+                    <Button
+                      size="lg"
+                      disabled={
+                        locked ||
+                        !imageReady ||
+                        !canComplete ||
+                        confirmedFrame !== `${frame.frame_id}:${frame.revision}`
                       }
-                    />
-                    I checked the whole image for both classes.
-                  </Label>
-                  <Button
-                    disabled={
-                      locked ||
-                      !imageReady ||
-                      !canComplete ||
-                      confirmedFrame !== `${frame.frame_id}:${frame.revision}`
-                    }
-                    onClick={() => submit(frame.annotations, "complete")}
-                  >
-                    <CheckCheck aria-hidden />
-                    Complete frame
-                  </Button>
-                  {!canComplete && (
-                    <p className="training-review-help">Open each remaining box above to check it.</p>
-                  )}
-                </div>
+                      onClick={() => submit(frame.annotations, "complete")}
+                    >
+                      Complete frame
+                    </Button>
+                    {!canComplete && (
+                      <p className="text-small text-muted-foreground">Open each remaining box above to check it.</p>
+                    )}
+                  </div>
+                </>
               )}
-              <div className="training-review-save" role="status" aria-live="polite">
-                <span>{notice}</span>
+              {/* Always there, so a save changes words and not the layout. */}
+              <div className="-mt-4 flex min-h-(--control) items-center justify-between gap-2 text-small text-ink-secondary">
+                <span role="status" aria-live="polite">
+                  {notice}
+                </span>
                 {undo && !editing && (
                   <Button
                     variant="ghost"
-                    size="sm"
+                    className="-mr-3 text-foreground"
                     aria-keyshortcuts="Z"
                     disabled={locked}
                     onClick={undoLast}
                   >
-                    <Undo2 aria-hidden />
-                    Undo<kbd aria-hidden>Z</kbd>
+                    Undo<ShortcutKey>Z</ShortcutKey>
                   </Button>
                 )}
               </div>
             </div>
-            <div className="review-upcoming">
+            <div>
               {queue.some((item) => item.frame !== frame) && (
                 <>
-                  <div className="training-review-session-title">Up next</div>
-                  <div className="training-review-queue">
+                  <h4 className="text-caption font-medium text-ink-secondary">Up next</h4>
+                  <div className="mt-2 mb-4 grid grid-cols-4 gap-2">
                     {queue
                       .filter((item) => item.frame !== frame)
                       .slice(0, 4)
                       .map(({ frame: next }) => (
-                        <button
-                          key={next.frame_id}
-                          aria-label={"Open " + next.source_name}
-                          title={next.source_name}
-                          disabled={locked || !!editing}
-                          onClick={() => select(nextQuestion(next))}
-                        >
-                          <img src={apiClient.resourceThumbnailUrl(next.resource_id)} alt="" loading="lazy" />
-                        </button>
+                        <Tip key={next.frame_id} label={next.source_name}>
+                          <button
+                            type="button"
+                            aria-label={"Open " + next.source_name}
+                            className="training-review-tile aspect-4/3 rounded-row"
+                            disabled={locked || !!editing}
+                            onClick={() => select(nextQuestion(next))}
+                          >
+                            <img src={apiClient.resourceThumbnailUrl(next.resource_id)} alt="" loading="lazy" />
+                          </button>
+                        </Tip>
                       ))}
                   </div>
                 </>
               )}
-              <details>
-                <summary>How are images chosen?</summary>
-                <p>
+              <Fold title="How are images chosen?" className="border-t border-line pt-1.5">
+                <p className="text-small text-ink-secondary">
                   RareSpot brings uncertain boxes and predictions that change with lighting or blur forward. It
                   spaces out similar images and includes some with no detections to help catch misses.
                 </p>
-                <p>
+                <p className="text-small text-ink-secondary">
                   “Can’t tell” sets an image aside. Only completed images count. You decide when to train a new
                   version.
                 </p>
-              </details>
+              </Fold>
             </div>
           </aside>
         </div>
       )}
     </div>
+  );
+}
+
+/** Where you are, what is asked, and one line of help. */
+function Question({ step, title, children }: { step?: string; title: string; children: string }) {
+  return (
+    <div>
+      {step ? <p className="mb-1 text-caption text-muted-foreground tabular-nums">{step}</p> : null}
+      <h3 className="text-heading text-foreground">{title}</h3>
+      <p className="mt-1 text-small text-ink-secondary">{children}</p>
+    </div>
+  );
+}
+
+function FrameTile({
+  frame,
+  thumbnailUrl,
+  waiting,
+  onOpen,
+}: {
+  frame: ReviewFrame;
+  thumbnailUrl: string;
+  waiting: boolean;
+  onOpen: () => void;
+}) {
+  const suggestions = frame.proposals.length;
+  const state = waiting
+    ? "Finding suggestions"
+    : deferredFrame(frame)
+      ? "Saved for later"
+      : frame.status === "complete"
+        ? "Complete"
+        : suggestions
+          ? `${suggestions - pendingBoxes(frame).length} of ${suggestions} checked`
+          : "No suggestions";
+  return (
+    <button
+      type="button"
+      className="group/tile grid min-w-0 content-start gap-2 rounded-card text-left focus-visible:outline-offset-4 disabled:opacity-(--disabled)"
+      aria-label={`${frame.source_name}, ${state.charAt(0).toLowerCase()}${state.slice(1)}`}
+      disabled={waiting}
+      onClick={onOpen}
+    >
+      <span className="training-review-tile aspect-4/3 rounded-card">
+        <img src={thumbnailUrl} alt="" loading="lazy" />
+      </span>
+      <span className="grid min-w-0">
+        <MiddleTruncate className="text-small text-foreground">{frame.source_name}</MiddleTruncate>
+        <span className="text-caption text-muted-foreground">{state}</span>
+      </span>
+    </button>
   );
 }

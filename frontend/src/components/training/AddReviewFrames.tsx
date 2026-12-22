@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { FileJson, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -9,17 +8,27 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog";
-import { Label } from "@/components/ui/label";
+import { Field, SearchField } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { MiddleTruncate } from "@/components/ui/middle-truncate";
+import { Problem } from "@/components/ui/problem";
+import { Progress } from "@/components/ui/progress";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { ReviewFrame } from "@/features/training/review";
 import { trackReviewWrite } from "@/features/training/reviewRecovery";
 import type { ApiClient } from "@/lib/api";
 import type { ResourceRecord } from "@/types";
 
 type ImportResult = { id: string; name: string; error?: string };
+/** What went wrong, what to do about it, and the raw message for whoever wants it. */
+type Trouble = { title: string; help: string; details?: string };
+/** A file this dialog can say something about before it sends anything. */
+class PredictionsProblem extends Error {}
 const MAX_BATCH = 50;
+/** The most images one collection holds. */
+export const MAX_POOL = 1000;
 
 // Own the dialog's search and pagination independently of the Resources tab.
 // Keep earlier selections available as the visible query changes.
@@ -69,7 +78,7 @@ function useReviewResources(
             more: resources.length > 0 && (resources.length === 100 || offset + resources.length < count),
           }));
         } catch {
-          if (!stale) setError("Couldn’t load Resources. Try again.");
+          if (!stale) setError("Ultra couldn’t load your resources.");
         } finally {
           if (!stale) setLoading(false);
         }
@@ -88,15 +97,18 @@ function useReviewResources(
   const all = Array.from(new Map([...initial, ...known].map((r) => [r.file_id, r])).values());
   const more =
     error || (page?.query === query && page.more) ? (
-      <Button
-        type="button"
-        size="sm"
-        variant="ghost"
-        disabled={loading}
-        onClick={() => setRequest({ query, offset: page?.query === query ? page.offset : 0 })}
-      >
-        {error || (loading ? "Loading…" : images ? "Show more images" : "Show more files")}
-      </Button>
+      <div className="flex min-h-(--control) items-center gap-1 px-1 text-small text-ink-secondary">
+        {error && !loading ? <span role="alert">{error}</span> : null}
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={loading}
+          onClick={() => setRequest({ query, offset: page?.query === query ? page.offset : 0 })}
+        >
+          {loading ? "Loading…" : error ? "Try again" : images ? "Show more images" : "Show more files"}
+        </Button>
+      </div>
     ) : null;
   return { visible, all, more, loading };
 }
@@ -106,28 +118,30 @@ export function AddReviewFrames({
   modelKey,
   resources,
   frames,
-  disabled,
   ownerScope,
+  open,
   onAdded,
   onOpenChange,
+  onCloseAutoFocus,
 }: {
   apiClient: ApiClient;
   modelKey: string;
   resources: ResourceRecord[];
   frames: ReviewFrame[];
-  disabled: boolean;
   ownerScope: string;
+  open: boolean;
   onAdded: (frames: ReviewFrame[]) => void;
   onOpenChange: (open: boolean) => void;
+  /** The button that opens this belongs to the screen, so the screen takes the focus back. */
+  onCloseAutoFocus: (event: Event) => void;
 }) {
-  const [open, setOpen] = useState(false);
   const [sourceIds, setSourceIds] = useState<string[]>([]);
   const [query, setQuery] = useState("");
   const [method, setMethod] = useState<"suggest" | "manual" | "resource" | "file">("suggest");
   const [predictionId, setPredictionId] = useState("");
   const [predictions, setPredictions] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<Trouble | null>(null);
   const [results, setResults] = useState<ImportResult[]>([]);
   const mounted = useRef(false);
   const importLock = useRef(false);
@@ -152,11 +166,10 @@ export function AddReviewFrames({
     method === "suggest" ||
     method === "manual" ||
     (method === "resource" ? !!predictionResource : !!predictions);
-  const capacity = Math.min(MAX_BATCH, Math.max(0, 1000 - frames.length));
+  const capacity = Math.min(MAX_BATCH, Math.max(0, MAX_POOL - frames.length));
 
   const changeOpen = (next: boolean) => {
     if (importLock.current) return;
-    setOpen(next);
     onOpenChange(next);
     setError(null);
     setResults([]);
@@ -180,17 +193,17 @@ export function AddReviewFrames({
       try {
         if (method === "file" && predictions) {
           if (predictions.size > 8_000_000)
-            throw new Error("Choose a predictions JSON file smaller than 8 MB.");
+            throw new PredictionsProblem("Choose a predictions JSON file smaller than 8 MB.");
           payload = JSON.parse(await predictions.text());
           if (!payload || typeof payload !== "object" || Array.isArray(payload))
-            throw new Error("Choose a RareSpot predictions file.");
+            throw new PredictionsProblem("Choose a RareSpot predictions file.");
           if (
             batch.length > 1 &&
             (!payload ||
               typeof payload !== "object" ||
               !Array.isArray((payload as { predictions?: unknown }).predictions))
           ) {
-            throw new Error(
+            throw new PredictionsProblem(
               "For several images, use a RareSpot file with a predictions array that identifies each source. A boxes-only file can annotate one image at a time.",
             );
           }
@@ -231,18 +244,27 @@ export function AddReviewFrames({
         const failed = outcomes.filter((result) => result.error);
         setSourceIds(failed.map((result) => result.id));
         if (failed.length) {
-          setError(
-            `${confirmed.length} added · ${failed.length} need another try. Already saved reviews are preserved.`,
-          );
+          setError({
+            title: `${confirmed.length} added · ${failed.length} ${failed.length === 1 ? "needs" : "need"} another try`,
+            help: `${failed.length === 1 ? "It’s" : "They’re"} still selected. Nothing you already reviewed has changed.`,
+            details: failed.map((result) => `${result.name}: ${result.error}`).join("\n"),
+          });
         } else {
-          setOpen(false);
           onOpenChange(false);
           setPredictions(null);
           setQuery("");
         }
       } catch (cause) {
         if (mounted.current)
-          setError(cause instanceof Error ? cause.message : "Could not read these predictions.");
+          setError({
+            title: "Ultra can’t use this predictions file",
+            ...(cause instanceof PredictionsProblem
+              ? { help: cause.message }
+              : {
+                  help: "Choose the predictions.json that RareSpot wrote.",
+                  details: cause instanceof Error ? cause.message : undefined,
+                }),
+          });
       } finally {
         importLock.current = false;
         if (mounted.current) setBusy(false);
@@ -253,171 +275,175 @@ export function AddReviewFrames({
 
   return (
     <Dialog open={open} onOpenChange={changeOpen}>
-      <DialogTrigger asChild>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={disabled || !capacity}
-          title={!capacity ? "Collection full · 1,000 images" : undefined}
-        >
-          <Plus aria-hidden />
-          Add frames
-        </Button>
-      </DialogTrigger>
-      <DialogContent className="training-add-dialog">
+      <DialogContent showCloseButton={!busy} onCloseAutoFocus={onCloseAutoFocus}>
         <DialogHeader>
           <DialogTitle>Add survey frames</DialogTitle>
-          <DialogDescription>
-            Choose JPEGs from Resources. RareSpot can find prairie dogs and burrows for you to check.
-          </DialogDescription>
+          <DialogDescription>Choose JPEGs from Resources.</DialogDescription>
         </DialogHeader>
-        <>
-          <div className="training-review-field">
-            <Label htmlFor="training-review-search">Survey images</Label>
-            <Input
-              id="training-review-search"
-              placeholder="Filter images…"
-              value={query}
-              disabled={busy}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-            <div className="training-review-import-selection">
-              <span>
-                {selected.length} selected · up to {capacity}
-              </span>
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={busy || !visible.length}
-                onClick={() =>
-                  setSourceIds((ids) =>
-                    [...new Set([...ids, ...visible.map((r) => r.file_id)])].slice(0, capacity),
-                  )
-                }
+        <div className="grid min-w-0 gap-2">
+          <SearchField
+            aria-label="Search survey images"
+            placeholder="Search images"
+            value={query}
+            disabled={busy}
+            onChange={(e) => setQuery(e.target.value)}
+            onClear={() => setQuery("")}
+          />
+          <div
+            className="grid max-h-[min(15rem,30dvh)] min-h-20 content-start overflow-y-auto rounded-card border border-line p-1"
+            role="group"
+            aria-label="Survey images"
+          >
+            {visible.map((resource) => (
+              <Label
+                key={resource.file_id}
+                className="min-h-(--control) min-w-0 gap-3 rounded-row px-2 text-body transition-colors hover:bg-(--fill-1)"
               >
-                Select visible
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={busy || !selected.length}
-                onClick={() => setSourceIds([])}
-              >
-                Clear
-              </Button>
-            </div>
-            <div className="training-review-source-list" role="group" aria-label="Survey images">
-              {visible.map((resource) => (
-                <Label key={resource.file_id} className="training-review-source-option">
-                  <Checkbox
-                    checked={sourceIds.includes(resource.file_id)}
-                    disabled={busy || (selected.length >= capacity && !sourceIds.includes(resource.file_id))}
-                    onCheckedChange={(checked) => toggle(resource.file_id, checked === true)}
-                  />
-                  <span>{resource.original_name}</span>
-                </Label>
-              ))}
-              {!visible.length && (
-                <p>
-                  {images.loading
-                    ? "Searching…"
-                    : "No new JPEGs here. Try another search or add images in Resources."}
-                </p>
-              )}
-              {images.more}
-            </div>
+                <Checkbox
+                  aria-label={resource.original_name}
+                  className="focus-visible:-outline-offset-2"
+                  checked={sourceIds.includes(resource.file_id)}
+                  disabled={busy || (selected.length >= capacity && !sourceIds.includes(resource.file_id))}
+                  onCheckedChange={(checked) => toggle(resource.file_id, checked === true)}
+                />
+                <MiddleTruncate className="flex-1">{resource.original_name}</MiddleTruncate>
+              </Label>
+            ))}
+            {!visible.length && (images.loading || !images.more) && (
+              <p className="px-2 py-2 text-small text-muted-foreground">
+                {images.loading
+                  ? "Searching…"
+                  : "No new JPEGs here. Try another search, or add images in Resources."}
+              </p>
+            )}
+            {images.more}
           </div>
-          <div className="training-review-field">
-            <Label htmlFor="training-review-method">Starting annotations</Label>
-            <select
-              id="training-review-method"
-              value={method}
+          <div className="flex min-h-(--control-in) items-center gap-1 text-small text-ink-secondary">
+            <span className="mr-auto tabular-nums">
+              {selected.length} selected · up to {capacity}
+            </span>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={busy || !visible.length}
+              onClick={() =>
+                setSourceIds((ids) =>
+                  [...new Set([...ids, ...visible.map((r) => r.file_id)])].slice(0, capacity),
+                )
+              }
+            >
+              Select visible
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={busy || !selected.length}
+              onClick={() => setSourceIds([])}
+            >
+              Clear
+            </Button>
+          </div>
+        </div>
+        <Field label="Starting annotations" htmlFor="training-review-method">
+          <Select
+            value={method}
+            disabled={busy}
+            onValueChange={(next) => {
+              setMethod(next as typeof method);
+              setError(null);
+            }}
+          >
+            <SelectTrigger id="training-review-method" className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="suggest">Find suggestions with RareSpot</SelectItem>
+              <SelectItem value="manual">Annotate manually</SelectItem>
+              <SelectItem value="resource">Predictions in Resources</SelectItem>
+              <SelectItem value="file">Upload predictions JSON</SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>
+        {method === "resource" && (
+          <Field
+            label="Prediction file"
+            htmlFor="training-review-prediction-resource"
+            help="Choose predictions.json from a RareSpot run. Each image is matched to its own boxes."
+          >
+            <SearchField
+              aria-label="Search prediction files"
+              placeholder="Search files"
+              value={fileQuery}
               disabled={busy}
               onChange={(e) => {
-                setMethod(e.target.value as typeof method);
+                setFileQuery(e.target.value);
+                setPredictionId("");
+              }}
+              onClear={() => {
+                setFileQuery("");
+                setPredictionId("");
+              }}
+            />
+            <Select
+              value={predictionId}
+              disabled={busy || !predictionResources.length}
+              onValueChange={setPredictionId}
+            >
+              <SelectTrigger
+                id="training-review-prediction-resource"
+                aria-describedby="training-review-prediction-resource-note"
+                className="w-full"
+              >
+                <SelectValue
+                  placeholder={
+                    predictionResources.length || files.loading ? "Choose predictions" : "No JSON files here"
+                  }
+                />
+              </SelectTrigger>
+              <SelectContent>
+                {predictionResources.map((r) => (
+                  <SelectItem key={r.file_id} value={r.file_id}>
+                    {r.original_name} · {new Date(r.created_at).toLocaleDateString()}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {files.more}
+          </Field>
+        )}
+        {method === "file" && (
+          <Field
+            label="Predictions JSON"
+            htmlFor="training-review-predictions"
+            help="A RareSpot predictions.json can hold boxes for several images. A file with only boxes fits one image."
+          >
+            <Input
+              id="training-review-predictions"
+              aria-describedby="training-review-predictions-note"
+              type="file"
+              className="text-body"
+              accept=".json,application/json"
+              disabled={busy}
+              onChange={(e) => {
+                setPredictions(e.target.files?.[0] ?? null);
                 setError(null);
               }}
-            >
-              <option value="suggest">Find suggestions with RareSpot</option>
-              <option value="manual">Annotate manually</option>
-              <option value="resource">Predictions in Resources</option>
-              <option value="file">Upload predictions JSON</option>
-            </select>
-          </div>
-          {method === "resource" && (
-            <div className="training-review-field">
-              <Label htmlFor="training-review-prediction-resource">
-                <FileJson aria-hidden size={15} />
-                Prediction file
-              </Label>
-              <Input
-                aria-label="Find prediction files"
-                placeholder="Search files…"
-                value={fileQuery}
-                onChange={(e) => {
-                  setFileQuery(e.target.value);
-                  setPredictionId("");
-                }}
-              />
-              <select
-                id="training-review-prediction-resource"
-                value={predictionId}
-                disabled={busy}
-                onChange={(e) => setPredictionId(e.target.value)}
-              >
-                <option value="">Choose predictions</option>
-                {predictionResources.map((r) => (
-                  <option key={r.file_id} value={r.file_id}>
-                    {r.original_name} · {new Date(r.created_at).toLocaleDateString()}
-                  </option>
-                ))}
-              </select>
-              {files.more}
-              <p>Choose predictions.json from a RareSpot run. Each image is matched to its own boxes.</p>
-            </div>
-          )}
-          {method === "file" && (
-            <div className="training-review-field">
-              <Label htmlFor="training-review-predictions">
-                <FileJson aria-hidden size={15} />
-                Predictions JSON
-              </Label>
-              <Input
-                id="training-review-predictions"
-                type="file"
-                accept=".json,application/json"
-                disabled={busy}
-                onChange={(e) => {
-                  setPredictions(e.target.files?.[0] ?? null);
-                  setError(null);
-                }}
-              />
-              <p>
-                RareSpot predictions.json can supply boxes for several images. A boxes-only JSON file applies to
-                one selected image.
-              </p>
-            </div>
-          )}
-        </>
-        {results.length > 0 && (
-          <div className="training-review-import-results" aria-live="polite">
-            <p>
-              {results.length} processed · {results.filter((r) => !r.error).length} added
-            </p>
-            <ul>
-              {results.map((result) => (
-                <li key={result.id}>
-                  <span>{result.name}</span>
-                  <span>{result.error || "Added"}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
+            />
+          </Field>
+        )}
+        {busy && (
+          <Progress
+            yours
+            label="Adding frames"
+            value={results.length}
+            max={selected.length}
+            detail={`${results.length} of ${selected.length}`}
+          />
         )}
         {error && (
-          <p role="alert" className="training-inline-error">
-            {error}
-          </p>
+          <Problem title={error.title} details={error.details}>
+            {error.help}
+          </Problem>
         )}
         <DialogFooter>
           <Button variant="ghost" onClick={() => changeOpen(false)} disabled={busy}>
@@ -425,8 +451,10 @@ export function AddReviewFrames({
           </Button>
           <Button onClick={() => void add()} disabled={!selected.length || !sourceReady || busy}>
             {busy
-              ? `Adding frames… ${results.length} / ${selected.length}`
-              : `Add ${selected.length || ""} ${selected.length === 1 ? "frame" : "frames"}`}
+              ? "Adding…"
+              : selected.length
+                ? `Add ${selected.length} ${selected.length === 1 ? "frame" : "frames"}`
+                : "Add frames"}
           </Button>
         </DialogFooter>
       </DialogContent>

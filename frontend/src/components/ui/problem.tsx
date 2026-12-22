@@ -44,14 +44,14 @@ function Problem({
             <Button
               type="button"
               variant="ghost"
-              className="gap-1 pl-2 text-muted-foreground"
+              className={cn("gap-1 pl-2 text-muted-foreground", !actions && "-ml-2")}
               aria-expanded={open}
               aria-controls={detailsId}
               onClick={() => setOpen((value) => !value)}
             >
               <ChevronRightIcon
                 aria-hidden="true"
-                className={cn("transition-transform duration-(--motion-geometry)", open && "rotate-90")}
+                className={cn("transition-transform duration-(--motion-geometry) motion-reduce:transition-none", open && "rotate-90")}
               />
               Details
             </Button>

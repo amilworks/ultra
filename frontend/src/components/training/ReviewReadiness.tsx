@@ -1,10 +1,19 @@
 import { Button } from "@/components/ui/button";
+import { Notice } from "@/components/ui/notice";
+import { Problem } from "@/components/ui/problem";
+import { Progress } from "@/components/ui/progress";
+import { Stat, Stats } from "@/components/ui/stats";
 import type { TrainingModelStatus } from "@/types";
+import { FinetuneProgress } from "./FocalCard";
+import { formatCount, plainText } from "./format";
+import { Step } from "./Step";
 
 type Props = {
   status: TrainingModelStatus;
   busy: boolean;
   reviewing: boolean;
+  /** A training run is on its way, whichever job is doing it. */
+  retraining?: boolean;
   releaseInProgress: boolean;
   onReview?: () => void;
   onCheck: () => void;
@@ -17,6 +26,7 @@ export function ReviewReadiness({
   status,
   busy,
   reviewing,
+  retraining = false,
   releaseInProgress,
   onReview,
   onCheck,
@@ -29,8 +39,8 @@ export function ReviewReadiness({
   const minClass = thresholds.min_per_class_objects as Record<string, number> | undefined;
   const added = status.per_class_new_objects;
   const job = status.review_job;
-  const running = job && ["queued", "running"].includes(job.status);
-  const checking = reviewing || (running && job.job_type === "training.sync");
+  const jobRunning = !!job && ["queued", "running"].includes(job.status);
+  const checking = reviewing || (jobRunning && job.job_type === "training.sync");
   const failed = job && ["failed", "canceled"].includes(job.status);
   const rows = [
     ["Images", Number(counts.reviewed_images), Number(thresholds.min_reviewed)],
@@ -42,127 +52,157 @@ export function ReviewReadiness({
   const frozen = status.gold?.freeze_state === "frozen";
   const waiting = status.gold?.freeze_state === "freezing" || !!status.running_benchmark;
   const needsCheck = status.reviewed_images > 0 && !counts.synced;
+  const inFlight = checking || jobRunning || retraining || waiting;
   let title = "Keep reviewing images";
   let text = "Finish more images to give RareSpot examples of both prairie dogs and burrows.";
   let action: (() => void) | undefined = onReview;
   let label = status.reviewed_images + status.unreviewed_images === 0 ? "Add images" : "Continue reviewing";
-  if (checking || running || waiting) {
+  if (inFlight) {
     title = checking
-      ? "Checking your reviews…"
-      : running
-        ? "Training a new version…"
+      ? "Checking your reviews"
+      : jobRunning || retraining
+        ? "Training a new version"
         : status.running_benchmark
-          ? "Testing the current model…"
-          : "Preparing the test images…";
-    text = "You can keep reviewing. The current model stays in use.";
+          ? "Testing the current version"
+          : "Preparing the test images";
+    text = "You can keep reviewing. The current version stays in use.";
     action = undefined;
-  } else if (needsCheck && !releaseInProgress) {
+  } else if (needsCheck) {
     title = "Check your completed images";
     text =
-      "We'll check the labels and look for related images that need to stay together. This step won’t start training.";
+      "Ultra checks the labels and looks for related images that need to stay together. This doesn’t start training.";
     label = "Check reviews";
     action = onCheck;
-  } else if (releaseInProgress) {
-    title = "A new version is being reviewed";
-    text = "Compare its results below before starting another update.";
-    action = undefined;
   } else if (counts.synced && Number(counts.independent_groups) < 2) {
     title = "Add a different survey";
     text =
-      "We need labeled images from at least two separate flights so we can check the model on images it hasn’t learned from.";
+      "Labeled images from at least two separate flights let Ultra check the model on images it hasn’t learned from.";
   } else if (status.retrain_gate) {
     title = "Ready to train a new version";
     text =
-      "RareSpot will learn from a copy of your checked images. You’ll compare the results before deciding whether to switch.";
+      "RareSpot learns from a copy of your checked images. You compare the results before deciding whether to switch.";
     action = onTrain;
     label = "Train a new version";
   } else if (enough) {
     action = undefined;
     if (!frozen) {
       title = "Set aside independent test images";
-      text = "A separate, labeled survey lets us compare both versions fairly.";
+      text = "A separate, labeled survey lets you compare both versions fairly.";
       if (counts.gold_source_configured) {
         action = onFreeze;
-        label = status.gold?.freeze_state === "failed" ? "Retry test setup" : "Prepare test images";
+        label = status.gold?.freeze_state === "failed" ? "Try again" : "Prepare test images";
       }
     } else if (!counts.baseline_passed) {
       title = "Test the current version";
-      text = "It needs to pass the same checks as a new version before training can start.";
+      text = "It has to pass the same checks as a new version before training can start.";
       action = onBaseline;
       label = "Test current version";
     } else if (Number(counts.days_remaining) > 0) {
+      const hours = Math.ceil(Number(counts.days_remaining) * 24);
       title = "Waiting for the next update";
-      text = "Training can run again in about " + Math.ceil(Number(counts.days_remaining) * 24) + " hours.";
+      text = `Training can run again in about ${formatCount(hours)} ${hours === 1 ? "hour" : "hours"}.`;
     } else {
       title = "Training isn’t available yet";
       text = "Your checked images are saved.";
     }
   }
+  const freezeFailures = releaseInProgress ? [] : (status.gold?.freeze_failure_reasons ?? []);
+  const missing = [
+    !frozen && !counts.gold_source_configured && "an independent test survey",
+    !counts.compute_configured && "a training GPU",
+  ].filter(Boolean);
   return (
-    <section className="review-readiness" aria-label="Model update">
-      <div className="review-update-lead">
-        <div aria-live="polite">
-          <h2>{title}</h2>
-          <p>{text}</p>
+    <section className="grid gap-6" aria-label="Model update">
+      {/* While a new version waits for a decision, that decision is the next step. */}
+      {releaseInProgress ? null : (
+        <div className="grid gap-4">
+          <Step
+            title={title}
+            running={inFlight}
+            actions={
+              action && (
+                <Button disabled={busy} onClick={action}>
+                  {label}
+                </Button>
+              )
+            }
+          >
+            <p>{text}</p>
+          </Step>
+          {inFlight && !checking ? <FinetuneProgress finetune={status.running_finetune} /> : null}
         </div>
-        {action && (
-          <Button disabled={busy} onClick={action}>
-            {label}
-          </Button>
-        )}
-      </div>
-      {status.gold?.freeze_failure_reasons?.map((reason) => (
-        <p key={reason} role="alert">
-          {reason}
-        </p>
-      ))}
-      {failed && !checking && (
-        <p role="alert">
-          {job.job_type === "training.sync"
-            ? "The last check didn’t finish."
-            : "The update didn’t finish. Your current version is unchanged."}{" "}
-          {job.error}
-        </p>
       )}
-      <div className="review-milestones">
-        <h3>
-          {status.last_retrain_at ? "New since the last training run" : "Progress toward the first update"}
-        </h3>
-        <p>
-          {status.reviewed_images} complete · {status.unreviewed_images} unfinished
-        </p>
-        <div className="review-metrics">
-          {rows.map(([name, n, min]) => (
-            <div key={name}>
-              <span>{name}</span>
-              <strong>
-                {Number.isFinite(n) ? n : "—"} <small>of {min || "—"}</small>
-              </strong>
-              {min != null && min > 0 && <progress max={min} value={Math.min(n ?? 0, min)} aria-label={name} />}
-            </div>
-          ))}
+      {freezeFailures.length ? (
+        <Problem
+          title="The test images didn’t pass their checks"
+          details={freezeFailures.map(plainText).join("\n")}
+        >
+          Some of them may be too close to the training images.
+        </Problem>
+      ) : null}
+      {failed && !checking ? (
+        <Problem
+          title={
+            job.job_type === "training.sync" ? "Ultra couldn’t check your reviews" : "Ultra couldn’t finish training"
+          }
+          details={job.error}
+        >
+          {job.job_type === "training.sync"
+            ? "Your reviews are safe. Check them again when you’re ready."
+            : "Your current version is unchanged."}
+        </Problem>
+      ) : null}
+      <div className="grid gap-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-6">
+          <h3 className="text-heading text-foreground">
+            {status.last_retrain_at ? "New since the last update" : "Progress toward the first update"}
+          </h3>
+          <p className="text-small text-muted-foreground tabular-nums">
+            {status.reviewed_images} complete · {status.unreviewed_images} unfinished
+          </p>
         </div>
+        <Stats className="@max-2xl:grid-cols-2">
+          {rows.map(([name, n, min]) => {
+            const have = Number.isFinite(n) ? Number(n) : null;
+            return (
+              <Stat
+                key={name}
+                label={name}
+                value={
+                  <>
+                    {have == null ? "—" : formatCount(have)}{" "}
+                    {min ? (
+                      <span className="text-body text-muted-foreground">
+                        {have != null && have >= min ? `${formatCount(min)} needed` : `of ${formatCount(min)}`}
+                      </span>
+                    ) : null}
+                  </>
+                }
+              >
+                {min ? (
+                  <Progress
+                    yours
+                    className="mt-2 gap-0"
+                    label={<span className="sr-only">{name}</span>}
+                    value={Math.min(have ?? 0, min)}
+                    max={min}
+                  />
+                ) : null}
+              </Stat>
+            );
+          })}
+        </Stats>
         {counts.synced === true && (
-          <p>
+          <p className="text-caption text-muted-foreground">
             Reviews checked · {String(counts.independent_groups)} independent{" "}
             {counts.independent_groups === 1 ? "group" : "groups"} with labels
           </p>
         )}
       </div>
-      {((!frozen && !counts.gold_source_configured) || !counts.compute_configured) && (
-        <div className="review-setup">
-          <h3>Before training can start</h3>
-          <p>
-            A workspace administrator needs to connect{" "}
-            {[
-              !frozen && !counts.gold_source_configured && "an independent test survey",
-              !counts.compute_configured && "a training GPU",
-            ]
-              .filter(Boolean)
-              .join(" and ")}
-            . You can still review and check images.
-          </p>
-        </div>
+      {missing.length > 0 && (
+        <Notice title="Training can’t start yet.">
+          A workspace administrator needs to connect {missing.join(" and ")}. You can still review and check images.
+        </Notice>
       )}
     </section>
   );

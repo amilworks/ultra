@@ -702,7 +702,6 @@ for (const [selector, token] of [
   [".viewer-volume-cutaway-depth strong", "data"],
   [".viewer-volume-geometry-panel strong", "data"],
   [".viewer-slider-field-head strong", "data"],
-  [".training-header-title h2", "page-heading"],
 ]) {
   const escapedSelector = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   check(

@@ -479,7 +479,7 @@ describe("normalizeGateClauses + verdict grouping + arithmetic", () => {
     expect(gate.passed).toBe(1);
     expect(gate.excluded).toBe(1);
     expect(gate.evaluated).toBe(1);
-    expect(gate.clauses[0].tolerance).toBe("≤ 0.005 drop vs active");
+    expect(gate.clauses[0].tolerance).toBe("≤ 0.005 drop vs current");
     expect(gate.clauses[0].label).toBe("mAP50 (all)");
   });
 
@@ -499,7 +499,7 @@ describe("normalizeGateClauses + verdict grouping + arithmetic", () => {
         },
       ],
     });
-    expect(gate.clauses[0].label).toBe("prairie_dog recall floor");
+    expect(gate.clauses[0].label).toBe("Prairie dog recall floor");
     expect(gate.clauses[0].tolerance).toBe("≥ 0.5");
   });
 
@@ -512,9 +512,9 @@ describe("normalizeGateClauses + verdict grouping + arithmetic", () => {
 
   it("groups clauses into plain language and never greens an excluded group", () => {
     const groups = groupVerdict(normalizeGateClauses(passingGuardrails()));
-    const heldOut = groups.find((row) => row.label === "Performs on unseen geography");
+    const heldOut = groups.find((row) => row.label === "Works on a survey it hasn’t seen");
     expect(heldOut?.outcome).toBe("excluded");
-    const aggregate = groups.find((row) => row.label === "Overall accuracy has not regressed");
+    const aggregate = groups.find((row) => row.label === "Overall accuracy hasn’t dropped");
     expect(aggregate?.outcome).toBe("passed");
   });
 
@@ -542,10 +542,13 @@ describe("normalizeGateClauses + verdict grouping + arithmetic", () => {
   it("verdict arithmetic is exclusion-honest", () => {
     const withExclusion = normalizeGateClauses(passingGuardrails());
     expect(verdictSentence("v1", withExclusion)).toBe(
-      "Candidate v1 passed every check that can run — 1 of 1. One check is waiting on new survey data."
+      "v1 passed the one check that could run. One more is waiting for new survey data."
     );
-    // Forbidden forms: never "all N" with exclusions, never "M of N" that reads as failure.
-    expect(verdictSentence("v1", withExclusion)).not.toContain("passed all");
+    // Forbidden forms: never "all N" without saying that some could not run, never "M of N" that reads as failure.
+    expect(verdictSentence("v1", withExclusion)).not.toMatch(/passed all(?!.*that could run)/);
+    expect(verdictSentence("v1", { ...withExclusion, passed: 7, evaluated: 7, excluded: 2 })).toBe(
+      "v1 passed all 7 checks that could run. 2 more are waiting for new survey data."
+    );
 
     const clean = normalizeGateClauses({
       passed: true,
@@ -561,10 +564,10 @@ describe("normalizeGateClauses + verdict grouping + arithmetic", () => {
         },
       ],
     });
-    expect(verdictSentence("v1", clean, "gold-v1")).toBe("Candidate v1 passed all 1 checks against gold-v1.");
+    expect(verdictSentence("v1", clean, "gold-v1")).toBe("v1 passed the one check on gold-v1.");
 
     const failed = normalizeGateClauses(passingGuardrails({ clauses: undefined, passed: false, reasons: ["r1", "r2"] }));
-    expect(verdictSentence("v1", failed)).toContain("failed 2 of 2 evaluated checks — it will not be promoted.");
+    expect(verdictSentence("v1", failed)).toBe("v1 failed 2 of the 2 checks that could run.");
   });
 });
 
@@ -602,8 +605,8 @@ describe("binding constraint + digest", () => {
 
 describe("comparatorPhrase map is total", () => {
   it("covers all four comparators", () => {
-    expect(comparatorPhrase("max_drop_vs_active", 0.02)).toBe("≤ 0.02 drop vs active");
-    expect(comparatorPhrase("max_rise_vs_active", 0.1)).toBe("≤ 0.1 rise vs active");
+    expect(comparatorPhrase("max_drop_vs_active", 0.02)).toBe("≤ 0.02 drop vs current");
+    expect(comparatorPhrase("max_rise_vs_active", 0.1)).toBe("≤ 0.1 rise vs current");
     expect(comparatorPhrase("abs_floor", 0.5)).toBe("≥ 0.5");
     expect(comparatorPhrase("abs_ceiling", 3)).toBe("≤ 3");
   });

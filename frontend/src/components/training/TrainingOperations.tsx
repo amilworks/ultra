@@ -1,10 +1,16 @@
 // Existing gated training and release controls, now the secondary workspace.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import type { TrainingJobProgress } from "@/features/training/jobs";
 import { Button } from "@/components/ui/button";
-import { Separator } from "@/components/ui/separator";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Loading } from "@/components/ui/loading";
+import { Notice } from "@/components/ui/notice";
+import { Problem } from "@/components/ui/problem";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Status } from "@/components/ui/status";
 import { ApiError, type ApiClient } from "@/lib/api";
 import { loadTrainingSnapshot, type TrainingModelSnapshot } from "@/features/training/client";
 import {
@@ -15,16 +21,17 @@ import {
   hasCapability,
   type TrainingPhaseState,
 } from "@/features/training/state";
-import type { TrainingVersionPromoteRequest } from "../../types";
+import type { TrainingVersionPromoteRequest } from "@/types";
 import { FocalCard } from "./FocalCard";
+import { Fold } from "./Fold";
 import { HowItWorks } from "./HowItWorks";
 import { ModelSwitcher } from "./ModelSwitcher";
 import { ReviewReadiness } from "./ReviewReadiness";
 import { TrainingDialogs, type TrainingDialogKind } from "./RollbackControl";
 import { SinceDigest } from "./SinceDigest";
-import { StatusLine } from "./StatusLine";
 import { TrainingStatTiles } from "./TrainingStatTiles";
 import { VersionHistory } from "./VersionHistory";
+import { VersionTable } from "./VersionTable";
 import { formatCount, formatTimestamp } from "./format";
 
 type TrainingOperationsProps = {
@@ -33,8 +40,13 @@ type TrainingOperationsProps = {
   reviewPool?: boolean;
   // False while another Training tab is shown; this view stays mounted.
   active?: boolean;
+  // The row above, which this view shares with the choice of training images.
+  toolbar?: HTMLElement | null;
   onReview?: () => void;
 };
+
+/** What went wrong, and the raw message for whoever wants it. */
+type Trouble = { title: string; help?: string; details?: string; reload?: boolean };
 
 const DEFAULT_MODEL_KEY = "yolov5_rarespot";
 const POLL_INTERVAL_MS = 5000;
@@ -75,6 +87,7 @@ export function TrainingOperations({
   isAdmin,
   reviewPool = false,
   active = true,
+  toolbar,
   onReview,
 }: TrainingOperationsProps) {
   void isAdmin; // accepted per the App.tsx contract; the page renders identically
@@ -83,11 +96,12 @@ export function TrainingOperations({
   const [syncJob, setSyncJob] = useState<TrainingJobProgress | null>(null);
   const requestGeneration = useRef({ value: 0 });
   const [snapshot, setSnapshot] = useState<TrainingModelSnapshot | null>(null);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [error, setError] = useState<Trouble | null>(null);
   const [busyMessage, setBusyMessage] = useState<string | null>(null);
   const [transientNote, setTransientNote] = useState<string | null>(null);
   const [dialog, setDialog] = useState<TrainingDialogKind>(null);
-  const historyRef = useRef<HTMLDetailsElement | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const historyRef = useRef<HTMLDivElement | null>(null);
   const focalRef = useRef<HTMLDivElement | null>(null);
   // Read once per model at render time (pure), written back on unmount.
   const lastVisit = useMemo(
@@ -101,9 +115,10 @@ export function TrainingOperations({
       const next = await loadTrainingSnapshot(apiClient, modelKey, { reviewPool: personal });
       if (generation !== requestGeneration.current.value) return;
       setSnapshot(next);
-      setErrorMessage(null);
+      setError(null);
     } catch (cause) {
-      if (generation === requestGeneration.current.value) setErrorMessage(normalizeError(cause));
+      if (generation === requestGeneration.current.value)
+        setError({ title: "Ultra couldn’t load training", details: normalizeError(cause), reload: true });
     }
   }, [apiClient, modelKey, personal]);
   // An action that resolves after the model switcher moved on must reload the
@@ -148,11 +163,16 @@ export function TrainingOperations({
           if (canceled) return;
           setSyncJob(job);
           if (job.status === "succeeded") setTransientNote(null);
-          else setErrorMessage(job.error || `Sync ${job.status}.`);
+          else setError({ title: "Ultra couldn’t finish checking the images", details: job.error });
           return;
         }
       } catch (cause) {
-        if (!canceled) setErrorMessage(`Sync is still awaiting confirmation: ${normalizeError(cause)}`);
+        if (!canceled)
+          setError({
+            title: "Ultra lost touch with the check",
+            help: "It may still be running. Ultra keeps asking.",
+            details: normalizeError(cause),
+          });
       }
       if (!canceled) timer = window.setTimeout(() => void poll(), 2000);
     };
@@ -207,10 +227,10 @@ export function TrainingOperations({
   }, [active, refresh]);
 
   const act = useCallback(
-    async (label: string, action: () => Promise<unknown>, successNote?: string) => {
+    async (label: string, failure: string, action: () => Promise<unknown>, successNote?: string) => {
       try {
         setBusyMessage(label);
-        setErrorMessage(null);
+        setError(null);
         await action();
         if (successNote) {
           setTransientNote(successNote);
@@ -219,7 +239,7 @@ export function TrainingOperations({
         await refreshRef.current();
         focalRef.current?.focus();
       } catch (cause) {
-        setErrorMessage(normalizeError(cause));
+        setError({ title: failure, details: normalizeError(cause) });
       } finally {
         setBusyMessage(null);
       }
@@ -227,23 +247,33 @@ export function TrainingOperations({
     [],
   );
 
-  if (!snapshot && !errorMessage) {
-    return (
-      <section className="mx-auto flex-1 overflow-y-auto px-4 py-6 sm:px-6">
-        <div className="training-panel">
-          <p className="training-gloss">Loading training status…</p>
-        </div>
-      </section>
-    );
-  }
+  const problem = error ? (
+    <Problem
+      title={error.title}
+      details={error.details}
+      actions={
+        error.reload ? (
+          <Button variant="outline" onClick={() => void refresh()}>
+            Try again
+          </Button>
+        ) : null
+      }
+    >
+      {error.help}
+    </Problem>
+  ) : null;
 
   if (!snapshot || !state) {
     return (
-      <section className="mx-auto flex-1 overflow-y-auto px-4 py-6 sm:px-6">
-        <div className="training-panel">
-          <p className="training-inline-error">{errorMessage ?? "Training status is unavailable."}</p>
-        </div>
-      </section>
+      problem ?? (
+        <Loading label="Loading training" className="gap-6">
+          <div className="flex flex-col gap-2">
+            <Skeleton className="h-5 w-56 max-w-full" />
+            <Skeleton className="h-3.5 w-96 max-w-full" />
+          </div>
+          <Skeleton className="h-24 w-full rounded-card" />
+        </Loading>
+      )
     );
   }
 
@@ -253,32 +283,36 @@ export function TrainingOperations({
   const digestEvents = deriveDigest(status.recent_events, lastVisit);
   const activeVersion = state.active;
   const retiredVersion = versions.find((row) => row.status === "retired") ?? null;
+  const priorFrames = status.gold?.per_slice_counts?.prior_train ?? status.gold?.qualifying_prior_frames ?? 0;
+  const newFrames = status.gold?.per_slice_counts?.held_out_test ?? 0;
   const goldDraftSummary = status.gold?.per_slice_counts
-    ? `${formatCount(status.gold.per_slice_counts?.prior_train ?? status.gold.qualifying_prior_frames ?? 0)} prior-survey frames · ${formatCount(status.gold.per_slice_counts?.held_out_test ?? 0)} held-out frames${(status.gold.per_slice_counts?.held_out_test ?? 0) === 0 ? " — held-out joins at the next post-checkpoint survey." : "."}`
-    : "Use the independent test survey configured for this workspace.";
+    ? `${formatCount(priorFrames)} images from earlier surveys and ${newFrames ? formatCount(newFrames) : "none yet"} from a new one.`
+    : "Ultra uses the independent test survey this workspace is set up with.";
+  const releaseInProgress = !!state.canary || !!state.candidate;
+  const busy = !!busyMessage;
 
   const confirmDialog = (kind: Exclude<TrainingDialogKind, null>, reason?: string) => {
     if (kind === "rollback" && activeVersion) {
-      void act("Rolling back…", () =>
+      void act("Rolling back", "Ultra couldn’t roll back", () =>
         apiClient.rollbackTrainingModelVersion(activeVersion.version_id, {
           target_version_id: retiredVersion?.version_id ?? null,
         }),
       );
     }
     if (kind === "override" && state.canary) {
-      void act("Promoting with override…", () =>
+      void act("Switching everyone", "Ultra couldn’t switch to this version", () =>
         apiClient.promoteTrainingModelVersion(state.canary!.version_id, {
           override_reason: reason ?? "",
         } satisfies TrainingVersionPromoteRequest),
       );
     }
     if (kind === "dismiss" && state.candidate) {
-      void act("Dismissing candidate…", () =>
+      void act("Setting the version aside", "Ultra couldn’t set this version aside", () =>
         apiClient.rejectModelVersion(state.candidate!.version_id, reason),
       );
     }
     if (kind === "freeze") {
-      void act("Submitting the gold freeze…", async () => {
+      void act("Preparing the test images", "Ultra couldn’t prepare the test images", async () => {
         const draft =
           status.gold?.gold_set_id && ["ready", "failed"].includes(status.gold.freeze_state ?? "")
             ? status.gold
@@ -291,201 +325,196 @@ export function TrainingOperations({
     }
   };
 
+  const lastChecked = status.last_sync_at ? `last checked ${formatTimestamp(status.last_sync_at)}` : undefined;
+
   return (
-    <section className="mx-auto flex-1 overflow-y-auto px-4 py-6 sm:px-6">
-      <div className="training-panel">
-        {!personal && (
-          <div className="training-header-row">
-            <div className="training-header-title">
-              <h2>Training &amp; versions</h2>
+    <div className="@container grid grid-cols-[minmax(0,1fr)] gap-8">
+      {!personal && toolbar
+        ? createPortal(
+            <>
               <ModelSwitcher models={models} selected={modelKey} onSelect={setModelKey} />
-            </div>
-            {canSync ? (
-              <Button
-                variant="outline"
-                disabled={!!busyMessage || !!activeSync}
-                onClick={() =>
-                  void act(
-                    "Submitting the sync…",
-                    async () => {
-                      setSyncJob(
-                        await apiClient.syncTrainingModel(modelKey),
-                      );
-                    },
-                    "Sync queued.",
+              {canSync ? (
+                <Button
+                  variant="outline"
+                  disabled={busy || !!activeSync}
+                  onClick={() =>
+                    void act(
+                      "Starting the sync",
+                      "Ultra couldn’t start the sync",
+                      async () => {
+                        setSyncJob(await apiClient.syncTrainingModel(modelKey));
+                      },
+                      "Sync started",
+                    )
+                  }
+                >
+                  {activeSync ? "Syncing…" : "Sync from BisQue"}
+                </Button>
+              ) : null}
+            </>,
+            toolbar,
+          )
+        : null}
+
+      {busyMessage || transientNote || problem || notConfigured || !model ? (
+        <div className="grid gap-3">
+          {busyMessage ? (
+            <Status tone="live" role="status">
+              {busyMessage}
+            </Status>
+          ) : transientNote ? (
+            <Status role="status">{transientNote}</Status>
+          ) : null}
+          {problem}
+          {notConfigured ? (
+            <Notice title="Training isn’t set up on this server.">You can still read its data and history.</Notice>
+          ) : null}
+          {!model ? <Notice>{`Ultra has no training record for ${modelKey}.`}</Notice> : null}
+        </div>
+      ) : null}
+
+      {/* What comes next, and where the focus goes after an action has replaced the button that did it. */}
+      <div ref={focalRef} tabIndex={-1} className="grid gap-8 outline-none empty:hidden">
+        {/* Your own reviews have their next step below, unless a new version is waiting for a decision. */}
+        {notConfigured || (personal && !releaseInProgress) ? null : (
+          <FocalCard
+            state={state}
+            status={status}
+            busy={busy}
+            onFreezeGold={() => setDialog("freeze")}
+            onRunBaseline={() =>
+              void act("Starting the test", "Ultra couldn’t test the current version", () =>
+                apiClient.runTrainingBenchmark(modelKey, { mode: "canonical_only" }),
+              )
+            }
+            onRequestRetrain={() =>
+              void act("Asking for a new version", "Ultra couldn’t start training", () =>
+                apiClient.requestTrainingRetrain(modelKey, { review_pool: personal }),
+              )
+            }
+            onRunBenchmark={() =>
+              state.candidate
+                ? void act("Starting the comparison", "Ultra couldn’t compare the versions", () =>
+                    apiClient.runTrainingBenchmark(modelKey, {
+                      mode: "promotion_packet",
+                      version_id: state.candidate!.version_id,
+                    }),
                   )
-                }
-              >
-                {activeSync ? "Syncing…" : "Sync from BisQue"}
-              </Button>
-            ) : null}
-          </div>
+                : undefined
+            }
+            onPromoteCanary={() =>
+              state.candidate
+                ? void act("Starting the live trial", "Ultra couldn’t start the live trial", () =>
+                    apiClient.promoteTrainingModelVersion(state.candidate!.version_id, {}),
+                  )
+                : undefined
+            }
+            onPromoteActive={() =>
+              state.canary
+                ? void act("Switching everyone", "Ultra couldn’t switch to this version", () =>
+                    apiClient.promoteTrainingModelVersion(state.canary!.version_id, {}),
+                  )
+                : undefined
+            }
+            onOverridePromote={() => setDialog("override")}
+            onDismissCandidate={() => setDialog("dismiss")}
+          />
         )}
         {personal && (
           <ReviewReadiness
             status={status}
             onReview={onReview}
-            busy={!!busyMessage || notConfigured}
+            busy={busy || notConfigured}
             reviewing={!!activeSync}
-            releaseInProgress={!!state.canary || !!state.candidate}
+            retraining={state.phase === "retrain-running"}
+            releaseInProgress={releaseInProgress}
             onCheck={() =>
-              void act("Checking reviews…", async () =>
+              void act("Starting the check", "Ultra couldn’t check your reviews", async () =>
                 setSyncJob(await apiClient.syncTrainingModel(modelKey, true)),
               )
             }
             onFreeze={() => setDialog("freeze")}
             onBaseline={() =>
-              void act("Testing the current version…", () =>
+              void act("Starting the test", "Ultra couldn’t test the current version", () =>
                 apiClient.runTrainingBenchmark(modelKey, { mode: "canonical_only" }),
               )
             }
             onTrain={() =>
-              void act("Sending images for training…", () =>
+              void act("Sending images for training", "Ultra couldn’t start training", () =>
                 apiClient.requestTrainingRetrain(modelKey, { review_pool: true }),
               )
             }
           />
         )}
-
-        {!model ? <p className="training-gloss">lineage not found for {modelKey}</p> : null}
-
-        {(!personal || !!state.canary || !!state.candidate || !!retiredVersion) && (
-          <StatusLine
-            state={state}
-            status={status}
-            versions={versions}
-            onRollback={() => setDialog("rollback")}
-          />
-        )}
-
-        {notConfigured ? (
-          <p className="training-gloss" style={{ marginTop: "0.9rem" }}>
-            Training services aren't configured on this deployment. Data and history are read-only.
-          </p>
-        ) : null}
-
-        {!personal && (
-          <SinceDigest
-            events={digestEvents}
-            demoted={state.demoted}
-            firstVisit={lastVisit == null}
-            onOpenHistory={() => {
-              if (historyRef.current) {
-                historyRef.current.open = true;
-                historyRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
-              }
-            }}
-          />
-        )}
-
-        <div ref={focalRef} tabIndex={-1}>
-          {notConfigured ||
-          (personal &&
-            !state.phase.startsWith("candidate") &&
-            !state.phase.startsWith("canary") &&
-            !["benchmark-running", "retrain-running"].includes(state.phase)) ? null : (
-            <FocalCard
-              state={state}
-              status={status}
-              onFreezeGold={() => setDialog("freeze")}
-              onRetryFreeze={() => setDialog("freeze")}
-              onRunBaseline={() =>
-                void act("Running the baseline benchmark…", () =>
-                  apiClient.runTrainingBenchmark(modelKey, { mode: "canonical_only" }),
-                )
-              }
-              onRequestRetrain={() =>
-                void act("Submitting the retraining request…", () =>
-                  apiClient.requestTrainingRetrain(modelKey, { review_pool: personal }),
-                )
-              }
-              onRunBenchmark={() =>
-                state.candidate
-                  ? void act("Running the benchmark…", () =>
-                      apiClient.runTrainingBenchmark(modelKey, {
-                        mode: "promotion_packet",
-                        version_id: state.candidate!.version_id,
-                      }),
-                    )
-                  : undefined
-              }
-              onPromoteCanary={() =>
-                state.candidate
-                  ? void act("Promoting to canary…", () =>
-                      apiClient.promoteTrainingModelVersion(state.candidate!.version_id, {}),
-                    )
-                  : undefined
-              }
-              onPromoteActive={() =>
-                state.canary
-                  ? void act("Promoting to active…", () =>
-                      apiClient.promoteTrainingModelVersion(state.canary!.version_id, {}),
-                    )
-                  : undefined
-              }
-              onOverridePromote={() => setDialog("override")}
-              onDismissCandidate={() => setDialog("dismiss")}
-            />
-          )}
-        </div>
-
-        {busyMessage ? <p className="training-inline-busy">{busyMessage}</p> : null}
-        {transientNote ? <p className="training-inline-busy">{transientNote}</p> : null}
-        {errorMessage ? <p className="training-inline-error">{errorMessage}</p> : null}
-
-        <Separator className="mt-5" />
-
-        <details className="training-disclosure">
-          <summary>
-            <span className="training-disclosure-chevron" aria-hidden="true">
-              ›
-            </span>
-            {personal ? "My reviews" : "Data"} · {formatCount(Number(status.reviewed_images ?? 0))} complete
-            {status.last_sync_at ? ` · last checked ${formatTimestamp(status.last_sync_at)}` : ""}
-          </summary>
-          <div className="training-disclosure-body">
-            <TrainingStatTiles status={status} />
-          </div>
-        </details>
-
-        <details className="training-disclosure" ref={historyRef}>
-          <summary>
-            <span className="training-disclosure-chevron" aria-hidden="true">
-              ›
-            </span>
-            History
-            {retrainRequests.length > 0 ? ` — ${formatCount(retrainRequests.length)} retrain requests` : ""}
-          </summary>
-          <div className="training-disclosure-body">
-            <VersionHistory status={status} versions={versions} retrainRequests={retrainRequests} />
-          </div>
-        </details>
-
-        <details className="training-disclosure">
-          <summary>
-            <span className="training-disclosure-chevron" aria-hidden="true">
-              ›
-            </span>
-            How this works
-          </summary>
-          <div className="training-disclosure-body">
-            <HowItWorks reviewPool={personal} />
-          </div>
-        </details>
-
-        <TrainingDialogs
-          kind={dialog}
-          targetVersionId={
-            dialog === "rollback"
-              ? (retiredVersion?.version_id ?? "the previous version")
-              : (state.candidate?.version_id ?? state.canary?.version_id ?? "")
-          }
-          activeVersionId={activeVersion?.version_id ?? ""}
-          goldDraftSummary={goldDraftSummary}
-          onConfirm={confirmDialog}
-          onClose={() => setDialog(null)}
-        />
       </div>
-    </section>
+
+      {!personal && (
+        <SinceDigest
+          events={digestEvents}
+          // The step above already says that a live trial is in the way.
+          demoted={state.demoted.filter(
+            (note) => !(state.canarySuppressesPromote && note.state === "canary-soaking"),
+          )}
+          firstVisit={lastVisit == null}
+          onOpenHistory={() => {
+            setHistoryOpen(true);
+            // Once it is open, so there is something to scroll to.
+            window.requestAnimationFrame(() => historyRef.current?.scrollIntoView({ block: "start" }));
+          }}
+        />
+      )}
+
+      <section className="grid gap-1" aria-label="Versions">
+        <div className="flex min-h-(--control) items-center justify-between gap-3">
+          <h3 className="text-heading text-foreground">Versions</h3>
+          {retiredVersion ? (
+            <Button variant="ghost" className="-mr-3" disabled={busy} onClick={() => setDialog("rollback")}>
+              Roll back
+            </Button>
+          ) : null}
+        </div>
+        {versions.length ? (
+          <VersionTable versions={versions} state={state} activatedAt={status.active_version_activated_at} />
+        ) : (
+          <EmptyState title="No versions yet">A new version appears here when training finishes.</EmptyState>
+        )}
+      </section>
+
+      <div className="grid border-t border-line pt-3">
+        <Fold title={personal ? "My reviews" : "Data"} note={lastChecked}>
+          <TrainingStatTiles status={status} />
+        </Fold>
+        <div ref={historyRef}>
+          <Fold
+            title="History"
+            note={
+              retrainRequests.length
+                ? `${formatCount(retrainRequests.length)} training ${retrainRequests.length === 1 ? "request" : "requests"}`
+                : undefined
+            }
+            open={historyOpen}
+            onOpenChange={setHistoryOpen}
+          >
+            <VersionHistory status={status} versions={versions} retrainRequests={retrainRequests} />
+          </Fold>
+        </div>
+        <Fold title="How this works">
+          <HowItWorks reviewPool={personal} />
+        </Fold>
+      </div>
+
+      <TrainingDialogs
+        kind={dialog}
+        targetVersionId={
+          dialog === "rollback"
+            ? (retiredVersion?.version_id ?? "the previous version")
+            : (state.candidate?.version_id ?? state.canary?.version_id ?? "")
+        }
+        activeVersionId={activeVersion?.version_id ?? ""}
+        goldDraftSummary={goldDraftSummary}
+        onConfirm={confirmDialog}
+        onClose={() => setDialog(null)}
+      />
+    </div>
   );
 }

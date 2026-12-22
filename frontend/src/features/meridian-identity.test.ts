@@ -122,7 +122,10 @@ describe("the palette holds — no off-ladder colour returns", () => {
     // Consumers draw the token, and the dead `--warning` fallback is gone.
     expect(stylesSource).not.toMatch(/var\(--warning[,)]/);
     expect(stylesSource).toMatch(/\.viewer-caption-badge\s*\{[^}]*var\(--status-warn\)/s);
-    expect(stylesSource).toMatch(/\.training-held-out-flag\s*\{[^}]*var\(--status-warn\)/s);
+    // Training's "not checked on a new survey" says it through the shared Status.
+    expect(read("src/components/training/Step.tsx")).toMatch(/function Caveat[\s\S]*<Status tone="warn">/);
+    expect(read("src/components/ui/status.tsx")).toMatch(/warn:\s*"bg-warn"/);
+    expect(stylesSource).toMatch(/--color-warn:\s*var\(--status-warn\)/);
   });
 
   it("sends the primary composer action through the ladder, not clipped black", () => {

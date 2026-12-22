@@ -69,7 +69,28 @@ describe("navigation defeats virtualization", () => {
       appSource.indexOf("const transcriptFindTarget = useMemo"),
       appSource.indexOf("transcriptFindActive,\n    ]")
     );
-    expect(memo).toMatch(/currentFindMessageId,\s*currentFindMessageIndex,\s*transcriptFindNonce,/);
+    expect(memo).toMatch(
+      /currentFindMessageId,\s*currentFindMessageIndex,\s*currentFindOccurrence,\s*transcriptFindNonce,/
+    );
+  });
+
+  it("goes to the match itself, and to its message only when the page has no such match", () => {
+    const effect = appSource.slice(
+      appSource.indexOf("/* ⌘F: bring the current match into view."),
+      appSource.indexOf("}, [findTarget]);")
+    );
+    expect(effect).toContain("locateFindMatch(findTarget)");
+    expect(effect).toMatch(/revealFindMatch\(match, transcript, bar\?\.getBoundingClientRect\(\)\.bottom/);
+    // Tried first: a match already on the page must not be left for the middle of its message.
+    expect(effect.indexOf("if (reveal(12))")).toBeLessThan(effect.indexOf("scrollToIndex("));
+    expect(effect.match(/return \(\) => window\.clearTimeout\(timer\);/g)).toHaveLength(2);
+  });
+
+  it("leaves room for the bar above a phone's first message", () => {
+    expect(styles).toMatch(
+      /@media \(max-width: 719\.98px\) \{\s*\.chat-find-bar \+ \[role="log"\] \.chat-transcript \{\s*padding-top:/
+    );
+    expect(appSource).toContain('className="chat-transcript px-4');
   });
 
   it("clamps the index while matches shift under a streaming answer", () => {

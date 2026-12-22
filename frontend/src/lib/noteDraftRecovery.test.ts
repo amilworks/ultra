@@ -65,6 +65,56 @@ describe("Note draft recovery", () => {
     expect(readNoteDraftRecovery(storage, "workos:user-1:org-1", "note_2").record).toBeNull();
   });
 
+  it("keeps a copy of the same Note for every page, and gives the newest first", () => {
+    const now = 1_800_000_000_000;
+    const keep = (copy: string, body: string, at: number) =>
+      writeNoteDraftRecovery(storage, "two-tabs", { ...draft("note_1", body), copy }, at);
+    expect(keep("tab one", "One", now)).toBe("stored");
+    expect(keep("tab two", "Two", now + 1)).toBe("stored");
+    expect(keep("tab one", "One more", now + 2)).toBe("stored");
+
+    const { record, older } = readNoteDraftRecovery(storage, "two-tabs", "note_1", now + 2);
+    expect([record, ...older].map((kept) => [kept?.copy, kept?.body_markdown])).toEqual([
+      ["tab one", "One more"],
+      ["tab two", "Two"],
+    ]);
+  });
+
+  it("clears one copy, unless its page has written to it since", () => {
+    const now = Date.now();
+    const keep = (copy: string, at: number) =>
+      writeNoteDraftRecovery(storage, "clear-one", { ...draft("note_1", copy), copy }, at);
+    const left = () => {
+      const { record, older } = readNoteDraftRecovery(storage, "clear-one", "note_1");
+      return [record, ...older].map((kept) => kept?.copy);
+    };
+    keep("one", now);
+    keep("two", now - 1);
+    clearNoteDraftRecovery(storage, "clear-one", "note_1", { copy: "one", stored_at: now - 5 });
+    expect(left()).toEqual(["one", "two"]);
+    clearNoteDraftRecovery(storage, "clear-one", "note_1", { copy: "one", stored_at: now });
+    expect(left()).toEqual(["two"]);
+    keep("one", now);
+    clearNoteDraftRecovery(storage, "clear-one", "note_1");
+    expect(values.size).toBe(0);
+  });
+
+  it("goes on from the copy it found, which then makes way, also when the space is all in use", () => {
+    const now = Date.now();
+    for (let index = 0; index < MAX_RECOVERED_NOTES_PER_ACCOUNT; index += 1) {
+      writeNoteDraftRecovery(storage, "goes-on", draft(`note_${index}`), now);
+    }
+    const next = { ...draft("note_0", "Exact unsaved text, and more"), copy: "this page" };
+    expect(writeNoteDraftRecovery(storage, "goes-on", next, now + 1)).toBe("budget_exceeded");
+    expect(
+      writeNoteDraftRecovery(storage, "goes-on", next, now + 1, { copy: "", stored_at: now })
+    ).toBe("stored");
+    expect(readNoteDraftRecovery(storage, "goes-on", "note_0")).toMatchObject({
+      record: { copy: "this page", body_markdown: "Exact unsaved text, and more" },
+      older: [],
+    });
+  });
+
   it("keeps the exact TTL boundary and removes the record one millisecond later", () => {
     const now = 1_800_000_000_000;
     expect(writeNoteDraftRecovery(storage, "ttl-user", draft("note_1"), now)).toBe("stored");

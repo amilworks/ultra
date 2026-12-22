@@ -243,6 +243,21 @@ describe("words typed in the last moment", () => {
     expect(mocks.updateNote).toHaveBeenCalledWith("a", expect.objectContaining({ body_markdown: "Late Body a" }));
   });
 
+  it("are saved once in a title that ends in a space, which the account keeps without it", async () => {
+    const { api, mocks } = apiFor([note("a")]);
+    mocks.updateNote.mockImplementation(async (noteId, payload) => {
+      await new Promise((resolve) => window.setTimeout(resolve, 10));
+      return written(noteId, { ...payload, title: payload.title?.trim() }, (payload.expected_revision ?? 0) + 1);
+    });
+    await openPage(api);
+    const title = screen.getByLabelText("Note title, optional");
+    fireEvent.change(title, { target: { value: "Two " } });
+    await waitFor(() => expect(screen.getByText("Saved")).toBeInTheDocument(), { timeout: 3000 });
+    await pass(100);
+    expect(mocks.updateNote).toHaveBeenCalledOnce();
+    expect(title).toHaveValue("Two ");
+  });
+
   it("are there when the source takes the editor's place", async () => {
     const { api, mocks } = apiFor([note("a")]);
     await openPage(api);

@@ -83,6 +83,7 @@ import {
   resolveBrowserLocalStorage,
   writeNoteDraftRecovery,
   type NoteDraftRecoveryWriteResult,
+  type NoteDraftCopy,
   type NoteDraftRecoveryRecord,
 } from "@/lib/noteDraftRecovery";
 import { markdownForUpload } from "@/lib/ultraResource";
@@ -179,22 +180,28 @@ type SavedDraft = Pick<NoteDraft, "title" | "body" | "pinned" | "editorMode" | "
 const meaningfulDraft = (draft: NoteDraft): boolean =>
   draft.title.trim().length > 0 || draft.body.trim().length > 0;
 
-const freshNoteCreateKey = (): string =>
+const freshId = (): string =>
   typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-    ? `note-create:${crypto.randomUUID()}`
-    : `note-create:${Date.now()}:${Math.random().toString(16).slice(2)}`;
+    ? crypto.randomUUID()
+    : `${Date.now()}:${Math.random().toString(16).slice(2)}`;
+
+const freshNoteCreateKey = (): string => `note-create:${freshId()}`;
+
+/* An account keeps a title without the spaces around it. Without this a title that ends in one, as it does
+   between two words, would never count as saved. */
+const sameTitle = (left: string, right: string): boolean => left.trim() === right.trim();
 
 const draftMatchesSaved = (draft: NoteDraft, saved: SavedDraft | null): boolean =>
   Boolean(
     saved &&
-      saved.title === draft.title &&
+      sameTitle(saved.title, draft.title) &&
       saved.body === draft.body &&
       saved.pinned === draft.pinned &&
       saved.editorMode === draft.editorMode
   );
 
 const noteRecordMatchesDraftContent = (record: NoteRecord, draft: NoteDraft): boolean =>
-  record.title === draft.title &&
+  sameTitle(record.title, draft.title) &&
   record.body_markdown === draft.body &&
   record.pinned === draft.pinned &&
   record.editor_mode === draft.editorMode;
@@ -343,12 +350,14 @@ export function NotesPage({
   const saveTimerRef = useRef<number | null>(null);
   const saveInFlightRef = useRef<Promise<boolean> | null>(null);
   const saveQueuedRef = useRef(false);
+  /** Saves of the open note that may or may not have arrived: they failed without an answer. */
+  const unansweredSavesRef = useRef<NoteDraft[]>([]);
   const recoveryTimerRef = useRef<number | null>(null);
   const pendingRecoveryRef = useRef<NoteDraft | null>(null);
-  // Every tab keeps its copy of a note in the same place. These say which one there is ours, by the time it
-  // was stored, and what another tab had there before.
-  const ownRecoveryRef = useRef(new Map<string, number>());
-  const othersRecoveryRef = useRef(new Map<string, NoteDraftRecoveryRecord>());
+  // This page's name for what it keeps on the device, and the copy it has there of each note: the one it
+  // found and goes on from, then its own.
+  const [copyName] = useState(freshId);
+  const keptCopiesRef = useRef(new Map<string, NoteDraftCopy>());
   // State drives the banner; this synchronous guard drives the write channel.
   // It prevents blur/unmount flushes from retrying a known-stale revision
   // before the writer has explicitly chosen which version to keep.
@@ -424,17 +433,17 @@ export function NotesPage({
     }
   }, []);
 
+  /** What was kept of a note, the newest first. */
   const readRecovery = useCallback(
-    (noteId: string): NoteDraftRecoveryRecord | null => {
+    (noteId: string): NoteDraftRecoveryRecord[] => {
       const storage = resolveBrowserLocalStorage();
       if (!storage) {
         setDeviceRecoveryState("unavailable");
-        return null;
+        return [];
       }
-      const result = readNoteDraftRecovery(storage, recoveryScope, noteId);
-      if (result.status === "unavailable") setDeviceRecoveryState("unavailable");
-      if (result.record) ownRecoveryRef.current.set(noteId, result.record.stored_at);
-      return result.record;
+      const { status, record, older } = readNoteDraftRecovery(storage, recoveryScope, noteId);
+      if (status === "unavailable") setDeviceRecoveryState("unavailable");
+      return record ? [record, ...older] : [];
     },
     [recoveryScope]
   );
@@ -447,23 +456,19 @@ export function NotesPage({
     }
     const result = readLatestNoteDraftRecovery(storage, recoveryScope);
     if (result.status === "unavailable") setDeviceRecoveryState("unavailable");
-    if (result.record) ownRecoveryRef.current.set(result.record.note_id, result.record.stored_at);
     return result.record;
   }, [recoveryScope]);
 
-  /* Clears what was kept from here. Words another tab has not saved yet stay, or go back where they were,
-     unless the note itself is deleted. */
+  /* Clears what this page kept of a note. Words another tab has not saved yet stay, unless the note itself
+     is deleted. */
   const clearRecovery = useCallback(
     (noteId: string, deleted = false): void => {
       cancelPendingRecovery(noteId);
       const storage = resolveBrowserLocalStorage();
-      if (!storage) return;
-      const { record } = readNoteDraftRecovery(storage, recoveryScope, noteId);
-      const other = othersRecoveryRef.current.get(noteId);
-      othersRecoveryRef.current.delete(noteId);
-      if (!deleted && record?.stored_at !== ownRecoveryRef.current.get(noteId)) return;
-      if (other && !deleted) writeNoteDraftRecovery(storage, recoveryScope, other, other.stored_at);
-      else clearNoteDraftRecovery(storage, recoveryScope, noteId);
+      const kept = keptCopiesRef.current.get(noteId);
+      if (!storage || (!kept && !deleted)) return;
+      clearNoteDraftRecovery(storage, recoveryScope, noteId, deleted ? undefined : kept);
+      keptCopiesRef.current.delete(noteId);
     },
     [cancelPendingRecovery, recoveryScope]
   );
@@ -487,9 +492,9 @@ export function NotesPage({
         setDeviceRecoveryState("unavailable");
         return;
       }
-      const { record: found } = readNoteDraftRecovery(storage, recoveryScope, draft.noteId);
       const storedAt = Date.now();
       const result = writeNoteDraftRecovery(storage, recoveryScope, {
+        copy: copyName,
         note_id: draft.noteId,
         title: draft.title,
         body_markdown: draft.body,
@@ -507,16 +512,13 @@ export function NotesPage({
               },
             }
           : {}),
-      }, storedAt);
+      }, storedAt, keptCopiesRef.current.get(draft.noteId));
       if (result === "stored") {
-        if (found && found.stored_at !== ownRecoveryRef.current.get(draft.noteId)) {
-          othersRecoveryRef.current.set(draft.noteId, found);
-        }
-        ownRecoveryRef.current.set(draft.noteId, storedAt);
+        keptCopiesRef.current.set(draft.noteId, { copy: copyName, stored_at: storedAt });
         setDeviceRecoveryState("available");
       } else if (result !== "scope_disabled") setDeviceRecoveryState(result);
     },
-    [cancelPendingRecovery, clearRecovery, recoveryScope]
+    [cancelPendingRecovery, clearRecovery, copyName, recoveryScope]
   );
 
   const scheduleRecovery = useCallback(
@@ -536,7 +538,7 @@ export function NotesPage({
     [persistRecovery]
   );
 
-  /* Whatever is not saved yet, written before or not: another tab may have taken its place since. */
+  /* Whatever is not saved yet, written before or not: another tab may have gone on from it since. */
   const flushRecoveryNow = useCallback((): void => {
     const draft = settledDraft();
     if (draft && !draftMatchesSaved(draft, savedRef.current)) persistRecovery(draft);
@@ -738,6 +740,62 @@ export function NotesPage({
       return await saveInFlightRef.current;
     }
 
+    // The account holds this version, and it came from here. What was typed since stays, and goes next.
+    const acknowledge = (record: NoteRecord): void => {
+      unansweredSavesRef.current = [];
+      const latest = settledDraft();
+      if (latest && latest.noteId === record.note_id) {
+        const revisedLatest = { ...latest, revision: record.revision };
+        draftRef.current = revisedLatest;
+        savedRef.current = {
+          title: record.title,
+          body: record.body_markdown,
+          pinned: record.pinned,
+          editorMode: record.editor_mode,
+          revision: record.revision,
+        };
+        setItems((current) => {
+          const existing = current.find((item) => item.note_id === record.note_id);
+          if (!existing) {
+            return current;
+          }
+          const updated: NoteListItem = {
+            ...existing,
+            title: latest.title,
+            snippet: latest.body.slice(0, 300),
+            pinned: latest.pinned,
+            revision: record.revision,
+            content_updated_at: record.content_updated_at ?? record.updated_at,
+            updated_at: record.updated_at,
+          };
+          const next = current.map((item) =>
+            item.note_id === record.note_id ? updated : item
+          );
+          return searchQueryRef.current ? next : sortBrowseNotes(next);
+        });
+        setActiveNote((current) =>
+          current && current.note_id === record.note_id
+            ? {
+                ...current,
+                revision: record.revision,
+                content_digest: record.content_digest,
+                content_updated_at: record.content_updated_at ?? record.updated_at,
+                updated_at: record.updated_at,
+              }
+            : current
+        );
+        if (searchQueryRef.current) {
+          void refreshList(searchQueryRef.current, 0, true);
+        }
+        if (!draftMatchesSaved(revisedLatest, savedRef.current)) {
+          persistRecovery(revisedLatest);
+          saveQueuedRef.current = true;
+        } else {
+          clearRecovery(record.note_id);
+        }
+      }
+    };
+
     const run = async (): Promise<boolean> => {
       do {
         saveQueuedRef.current = false;
@@ -858,57 +916,7 @@ export function NotesPage({
               editor_mode: snapshot.editorMode,
               expected_revision: snapshot.revision,
             });
-            const latest = settledDraft();
-            if (latest && latest.noteId === record.note_id) {
-              const revisedLatest = { ...latest, revision: record.revision };
-              draftRef.current = revisedLatest;
-              savedRef.current = {
-                title: record.title,
-                body: record.body_markdown,
-                pinned: record.pinned,
-                editorMode: record.editor_mode,
-                revision: record.revision,
-              };
-              setItems((current) => {
-                const existing = current.find((item) => item.note_id === record.note_id);
-                if (!existing) {
-                  return current;
-                }
-                const updated: NoteListItem = {
-                  ...existing,
-                  title: latest.title,
-                  snippet: latest.body.slice(0, 300),
-                  pinned: latest.pinned,
-                  revision: record.revision,
-                  content_updated_at: record.content_updated_at ?? record.updated_at,
-                  updated_at: record.updated_at,
-                };
-                const next = current.map((item) =>
-                  item.note_id === record.note_id ? updated : item
-                );
-                return searchQueryRef.current ? next : sortBrowseNotes(next);
-              });
-              setActiveNote((current) =>
-                current && current.note_id === record.note_id
-                  ? {
-                      ...current,
-                      revision: record.revision,
-                      content_digest: record.content_digest,
-                      content_updated_at: record.content_updated_at ?? record.updated_at,
-                      updated_at: record.updated_at,
-                    }
-                  : current
-              );
-              if (searchQueryRef.current) {
-                void refreshList(searchQueryRef.current, 0, true);
-              }
-              if (!draftMatchesSaved(revisedLatest, savedRef.current)) {
-                persistRecovery(revisedLatest);
-                saveQueuedRef.current = true;
-              } else {
-                clearRecovery(record.note_id);
-              }
-            }
+            acknowledge(record);
           }
         } catch (error) {
           if (snapshot.noteId === LOCAL_DRAFT_ID) {
@@ -990,47 +998,13 @@ export function NotesPage({
           if (snapshot.noteId !== LOCAL_DRAFT_ID && isNoteRevisionConflict(error)) {
             try {
               const latestRecord = await apiClient.getNote(snapshot.noteId);
-              if (noteRecordMatchesDraftContent(latestRecord, snapshot)) {
-                const latest = draftRef.current;
-                if (latest?.noteId === snapshot.noteId) {
-                  const revisedLatest = { ...latest, revision: latestRecord.revision };
-                  draftRef.current = revisedLatest;
-                  savedRef.current = {
-                    title: latestRecord.title,
-                    body: latestRecord.body_markdown,
-                    pinned: latestRecord.pinned,
-                    editorMode: latestRecord.editor_mode,
-                    revision: latestRecord.revision,
-                  };
-                  setItems((current) => {
-                    const next = current.map((item) =>
-                      item.note_id === latestRecord.note_id
-                        ? {
-                            ...item,
-                            title: latestRecord.title,
-                            snippet: latestRecord.body_markdown.slice(0, 300),
-                            pinned: latestRecord.pinned,
-                            revision: latestRecord.revision,
-                            content_updated_at:
-                              latestRecord.content_updated_at ?? latestRecord.updated_at,
-                            updated_at: latestRecord.updated_at,
-                          }
-                        : item
-                    );
-                    return searchQueryRef.current ? next : sortBrowseNotes(next);
-                  });
-                  setActiveNote((current) =>
-                    current?.note_id === latestRecord.note_id ? latestRecord : current
-                  );
-                  saveBlockedByConflictRef.current = false;
-                  setConflictRecord(null);
-                  if (draftMatchesSaved(revisedLatest, savedRef.current)) {
-                    clearRecovery(latestRecord.note_id);
-                  } else {
-                    persistRecovery(revisedLatest);
-                    saveQueuedRef.current = true;
-                  }
-                }
+              // A save whose answer was lost may have arrived. Then what is there is ours, and nobody has to choose.
+              const ours = [snapshot, ...unansweredSavesRef.current].some(
+                (sent) =>
+                  sent.noteId === latestRecord.note_id && noteRecordMatchesDraftContent(latestRecord, sent)
+              );
+              if (ours) {
+                acknowledge(latestRecord);
                 continue;
               }
               saveBlockedByConflictRef.current = true;
@@ -1045,6 +1019,9 @@ export function NotesPage({
             setSaveProblem(null);
             setConflictError(null);
             return false;
+          }
+          if (snapshot.noteId !== LOCAL_DRAFT_ID && !isDeterministicNoteWriteRejection(error)) {
+            unansweredSavesRef.current = [snapshot, ...unansweredSavesRef.current].slice(0, 20);
           }
           setSaveState("error");
           setSaveProblem(
@@ -1176,7 +1153,7 @@ export function NotesPage({
       setSaveProblem(null);
       setRecoveredMissingOriginal(false);
       setMobileListOpen(false);
-      const recovery = readRecovery(noteId);
+      const copies = readRecovery(noteId);
       try {
         const record = await apiClient.getNote(noteId);
         if (generation !== noteGenerationRef.current) {
@@ -1192,29 +1169,28 @@ export function NotesPage({
           createKey: null,
           createAttempt: null,
         };
-        const recoveredDraft: NoteDraft | null = recovery
-          ? {
-              noteId: record.note_id,
-              title: recovery.title,
-              body: recovery.body_markdown,
-              pinned: recovery.pinned,
-              editorMode: recovery.editor_mode,
-              revision: recovery.expected_revision,
-              createKey: null,
-              createAttempt: null,
-            }
-          : null;
-        const hasRecoveredChanges = Boolean(
-          recoveredDraft && !draftMatchesSaved(recoveredDraft, {
-            title: serverDraft.title,
-            body: serverDraft.body,
-            pinned: serverDraft.pinned,
-            editorMode: serverDraft.editorMode,
-            revision: serverDraft.revision,
-          })
-        );
-        if (recovery && !hasRecoveredChanges) clearRecovery(noteId);
-        draftRef.current = hasRecoveredChanges && recoveredDraft ? recoveredDraft : serverDraft;
+        // What the account has already is done with. The newest of the rest goes on here, and an older one, from
+        // another tab, waits until the note is opened again.
+        let recoveredDraft: NoteDraft | null = null;
+        for (const copy of copies) {
+          keptCopiesRef.current.set(noteId, copy);
+          const draft: NoteDraft = {
+            noteId: record.note_id,
+            title: copy.title,
+            body: copy.body_markdown,
+            pinned: copy.pinned,
+            editorMode: copy.editor_mode,
+            revision: copy.expected_revision,
+            createKey: null,
+            createAttempt: null,
+          };
+          if (!noteRecordMatchesDraftContent(record, draft)) {
+            recoveredDraft = draft;
+            break;
+          }
+          clearRecovery(noteId);
+        }
+        draftRef.current = recoveredDraft ?? serverDraft;
         savedRef.current = {
           title: record.title,
           body: record.body_markdown,
@@ -1223,7 +1199,7 @@ export function NotesPage({
           revision: record.revision,
         };
         setActiveNote(
-          hasRecoveredChanges && recoveredDraft
+          recoveredDraft
             ? {
                 ...record,
                 title: recoveredDraft.title,
@@ -1235,8 +1211,8 @@ export function NotesPage({
         );
         setTitleEditing(false);
         startEditorSession();
-        setRecoveredChanges(hasRecoveredChanges);
-        if (hasRecoveredChanges && recoveredDraft?.revision !== record.revision) {
+        setRecoveredChanges(recoveredDraft !== null);
+        if (recoveredDraft && recoveredDraft.revision !== record.revision) {
           saveBlockedByConflictRef.current = true;
           setConflictRecord(record);
           setSaveState("conflict");
@@ -1244,13 +1220,14 @@ export function NotesPage({
         } else {
           saveBlockedByConflictRef.current = false;
           setConflictRecord(null);
-          if (hasRecoveredChanges) scheduleSave();
+          if (recoveredDraft) scheduleSave();
           else setSaveState("idle");
         }
       } catch (error) {
         if (generation !== noteGenerationRef.current) {
           return;
         }
+        const recovery: NoteDraftRecoveryRecord | undefined = copies[0];
         if (recovery && error instanceof ApiError && error.status === 404) {
           const recoveredDraft: NoteDraft = {
             noteId: LOCAL_DRAFT_ID,
@@ -1262,6 +1239,7 @@ export function NotesPage({
             createKey: freshNoteCreateKey(),
             createAttempt: null,
           };
+          keptCopiesRef.current.set(noteId, recovery);
           clearRecovery(noteId);
           draftRef.current = recoveredDraft;
           savedRef.current = null;
@@ -1358,6 +1336,7 @@ export function NotesPage({
     // reconciliation guard so blur/unmount cannot hot-loop it afterward.
     createReconciliationRequiredRef.current = false;
     createRetryBlockedUntilEditRef.current = false;
+    if (recovery) keptCopiesRef.current.set(LOCAL_DRAFT_ID, recovery);
     persistRecovery(nextDraft);
     savedRef.current = null;
     pendingBodyFocusRef.current = true;

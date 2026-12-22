@@ -1072,8 +1072,8 @@ describe("ResourceBrowser", () => {
       original_name: `volume_${index}.nii.gz`,
       sha256: `sha-${index}`,
     }));
+    localStorage.setItem("bisque.resources.view_mode", "table");
     render(<ResourceBrowser {...baseProps} resources={resources} totalCount={250} onDeleteSelectedResources={vi.fn()} />);
-    showResourcesAs("Table");
     fireEvent.click(screen.getByRole("checkbox", { name: "Select volume_0.nii.gz" }));
     const screenElement = document.querySelector(".resource-browser");
     if (!(screenElement instanceof HTMLElement)) throw new Error("The Resources screen was not rendered.");
@@ -1428,7 +1428,6 @@ describe("ResourceBrowser", () => {
         totalCount={largeResources.length}
       />
     );
-
 
     const table = screen.getByRole("table", { name: "Resources table" });
     // The page scrolls, not the table, so a list has one scroll bar.

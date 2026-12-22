@@ -25,17 +25,6 @@ import {
 } from "./components/prompt-kit";
 import { Button } from "@/components/ui/button";
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogMedia,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import {
   Composer,
   type ComposerMentionState,
   type ComposerNotice,
@@ -55,12 +44,14 @@ import {
   SidebarHeader,
   SidebarInset,
   SidebarMenu,
-  SidebarMenuButton,
   SidebarMenuItem,
   SidebarProvider,
   SidebarTrigger,
   mobileSidebarCloseProps,
 } from "@/components/ui/sidebar";
+import { Loading } from "@/components/ui/loading";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Tip } from "@/components/ui/tooltip";
 import { PHONE_MAX, useBreakpoint } from "@/hooks/use-breakpoint";
 import { cn } from "@/lib/utils";
 import { PhoneBarActionProvider } from "@/components/layout/ScreenHeader";
@@ -79,6 +70,7 @@ import {
   serializeBriefTokenStorage,
   type BriefTokenStorageState,
 } from "./lib/briefTokenStorage";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { lazyNamedWithRetry } from "@/lib/lazy-retry";
 import {
@@ -408,6 +400,7 @@ import {
   type ConversationScrollMemory,
 } from "./components/chat/ChatAutoScroll";
 import { CollapsedSidebarRail } from "./components/chat/CollapsedSidebarRail";
+import { SidebarPlaces, type SidebarPlace } from "./components/chat/SidebarNav";
 import {
   ConversationHistoryRow,
   ConversationRenameEditor,
@@ -526,7 +519,7 @@ const formatBisqueShortcutLabel = (
   plural: string
 ): string => {
   if (!Number.isFinite(count)) {
-    return plural;
+    return `${plural.charAt(0).toUpperCase()}${plural.slice(1)}`;
   }
   const normalizedCount = Math.max(0, Math.floor(Number(count)));
   return `${normalizedCount.toLocaleString()} ${
@@ -5512,6 +5505,8 @@ export function App() {
   const [conversationListLoadingMore, setConversationListLoadingMore] = useState(false);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [conversationsHydrated, setConversationsHydrated] = useState(false);
+  // The first page of chats did not arrive, which is not the same as an account without chats.
+  const [conversationListFailed, setConversationListFailed] = useState(false);
   const [activePanel, setActivePanel] = useState<ActivePanel>("chat");
   const [activeNotesPageNoteId, setActiveNotesPageNoteId] = useState<string | null>(null);
   const [notesRefreshVersion, setNotesRefreshVersion] = useState(0);
@@ -6262,6 +6257,7 @@ export function App() {
     const cancelQueuedReset = queueEffectUpdate(() => {
       if (!isCancelled) {
         setConversationsHydrated(false);
+        setConversationListFailed(false);
       }
     });
     void (async () => {
@@ -6413,9 +6409,10 @@ export function App() {
           return;
         }
         // A failed bootstrap must be visible: silently seeding a blank draft
-        // presented a populated account as "No history yet" until a manual
+        // presented a populated account as "No chats yet" until a manual
         // reload (list hydration is per-row resilient now, so reaching this
         // means the thread list itself failed).
+        setConversationListFailed(true);
         setUiErrorBanner(`Failed to load conversations: ${normalizeApiError(error)}`);
         const seed = createConversationState();
         optimisticConversationIdsRef.current.add(seed.id);
@@ -7174,7 +7171,7 @@ export function App() {
     (note: SelectedNoteChip): void => {
       if (!activeConversation) return;
       if (dispatchInFlightRef.current.has(activeConversation.id)) {
-        showErrorToast("The queued message is starting. Add this Note after it begins.");
+        showErrorToast("The queued message is starting. Add this note after it begins.");
         return;
       }
       const notesForNextTurn = activeConversation.queuedFollowup
@@ -7184,7 +7181,7 @@ export function App() {
         notesForNextTurn.length >= 8 &&
         !notesForNextTurn.some((item) => item.note_id === note.note_id)
       ) {
-        showErrorToast("Remove a Note before adding another. Up to eight Notes can be used per message.");
+        showErrorToast("Remove a note before adding another. A message can use up to eight.");
         return;
       }
       const unsupportedContext = notesTurnHasUnsupportedAnalysisContext({
@@ -7340,7 +7337,7 @@ export function App() {
       const alreadyPending = activeConversation?.pendingFiles.length ?? 0;
       if (alreadyPending + files.length > MAX_DROPPED_FILES) {
         showErrorToast(
-          `Attachments are limited to ${MAX_DROPPED_FILES.toLocaleString()} files per message (${alreadyPending.toLocaleString()} already attached).`
+          `A message can carry up to ${MAX_DROPPED_FILES.toLocaleString()} files. ${alreadyPending.toLocaleString()} are already attached.`
         );
         return;
       }
@@ -8068,13 +8065,8 @@ export function App() {
         limit: 1,
         countAll: true,
       });
-      const imageCount = Math.max(0, Number(search.count) || 0);
-      showSuccessToast("Successfully linked BisQue account", {
-        description: `Found ${imageCount.toLocaleString()} image${
-          imageCount === 1 ? "" : "s"
-        } on BisQue.`,
-      });
-      return { imageCount };
+      // Settings shows the linked account and this count, so nothing else has to announce it.
+      return { imageCount: Math.max(0, Number(search.count) || 0) };
     },
     [apiClient]
   );
@@ -8252,7 +8244,7 @@ export function App() {
       // failing review copy gets an explicit discard choice of its own. A
       // discarded copy stays until the server confirms departure below.
       if (!discardReview) {
-        showErrorToast(error instanceof Error ? error.message : "Finish the pending Training review save before signing out.");
+        showErrorToast(error instanceof Error ? error.message : "Finish saving your Training review before signing out.");
         setUnsafeTrainingDeparture(departure);
         return;
       }
@@ -8267,8 +8259,8 @@ export function App() {
         setNoteSelectionDialogOpen(true);
         showErrorToast(
           error instanceof Error
-            ? `Couldn’t safely finish the paused Note add — ${error.message}`
-            : "Couldn’t safely finish the paused Note add. Stay signed in and retry."
+            ? `Couldn’t finish adding to your note: ${error.message}`
+            : "Couldn’t finish adding to your note. Stay signed in and try again."
         );
         return;
       }
@@ -9699,7 +9691,9 @@ export function App() {
         }).length;
         if (reusedCount > 0) {
           showSuccessToast(
-            `${reusedCount} ${reusedCount === 1 ? "file" : "files"} matched existing content — reused your ${reusedCount === 1 ? "copy" : "copies"} instead of duplicating`
+            reusedCount === 1
+              ? "1 file was already in Resources, so the copy there is used"
+              : `${reusedCount} files were already in Resources, so the copies there are used`
           );
         }
         if (activeUploadCollectionId && uploadedFileIds.length > 0) {
@@ -9768,12 +9762,12 @@ export function App() {
               const plural = groupFileIds.length === 1 ? "file" : "files";
               showSuccessToast(
                 existingCollection
-                  ? `Added ${groupFileIds.length} ${plural} to "${folderName}"`
-                  : `Created folder "${folderName}" with ${groupFileIds.length} ${plural}`
+                  ? `Added ${groupFileIds.length} ${plural} to “${folderName}”`
+                  : `Created folder “${folderName}” with ${groupFileIds.length} ${plural}`
               );
             } catch (error) {
               setResourcesError(
-                `Uploaded, but could not file into folder "${folderName}": ${normalizeApiError(error)}`
+                `Uploaded, but couldn’t add to folder “${folderName}”: ${normalizeApiError(error)}`
               );
             }
           }
@@ -10128,7 +10122,7 @@ export function App() {
         const response = await apiClient.pushResourcesToBisque({ fileIds: [fileId] });
         const uploaded = response.uploads[0];
         const viewUrl = String(uploaded?.client_view_url ?? "").trim();
-        showSuccessToast(`Pushed "${resource.original_name}" to BisQue`, {
+        showSuccessToast(`Pushed “${resource.original_name}” to BisQue`, {
           description: uploaded?.resource_uri ?? undefined,
           action: viewUrl
             ? {
@@ -10167,11 +10161,11 @@ export function App() {
         const viewUrl = String(dataset?.client_view_url ?? "").trim();
         const fileCount = response.uploads.length;
         showSuccessToast(
-          `Pushed folder "${collection.name}" to BisQue as a dataset`,
+          `Pushed folder “${collection.name}” to BisQue as a dataset`,
           {
-            description: `${fileCount} ${fileCount === 1 ? "file" : "files"} uploaded · dataset "${
+            description: `${fileCount} ${fileCount === 1 ? "file" : "files"} uploaded · dataset “${
               dataset?.name ?? collection.name
-            }"`,
+            }”`,
             action: viewUrl
               ? {
                   label: "View in BisQue",
@@ -10216,7 +10210,7 @@ export function App() {
         // Chips and filters read share_summary from the list — refetch so the
         // UI never claims a stale sharing state.
         setResourceRefreshToken((value) => value + 1);
-        showSuccessToast("Shared — access is live");
+        showSuccessToast("Shared");
         return response.grant;
       } catch (error) {
         const message = normalizeApiError(error);
@@ -10272,7 +10266,7 @@ export function App() {
           request
         );
         setResourceRefreshToken((value) => value + 1);
-        showSuccessToast("Folder shared — files added later are covered too");
+        showSuccessToast("Folder shared. Files added later are shared too.");
         return response.grants;
       } catch (error) {
         const message = normalizeApiError(error);
@@ -12268,8 +12262,8 @@ export function App() {
     window.getSelection()?.removeAllRanges();
     if (activeNoteSelectionCapture?.attempt) {
       setNoteSelectionDialogOpen(true);
-      showActionToast("Finish the earlier Note add first", {
-        description: `Your earlier selection and target “${activeNoteSelectionCapture.attempt.note_title}” are still protected.`,
+      showActionToast("Finish adding the earlier selection first", {
+        description: `It is still waiting to go into “${activeNoteSelectionCapture.attempt.note_title}”.`,
         duration: 5000,
       });
       return;
@@ -12380,7 +12374,7 @@ export function App() {
                 showErrorToast(
                   error instanceof Error
                     ? error.message
-                    : "This note changed, so the append can’t be undone automatically."
+                    : "This note has changed, so this can’t be undone here."
                 );
               });
           },
@@ -12956,7 +12950,7 @@ export function App() {
         }
         setActivePromptValue(content);
         focusComposerTextarea();
-        showUndoToast("Editing — the turn was removed", () => {
+        showUndoToast("Message moved back to the composer", () => {
           updateConversation(conversationId, (current) => ({
             ...current,
             updatedAt: Date.now(),
@@ -14350,7 +14344,7 @@ export function App() {
       conversation.selectedNotes
     );
     if (queuedNotes.length > 8) {
-      showErrorToast("Remove a Note before queueing. Up to eight Notes can be used per message.");
+      showErrorToast("Remove a note before queueing. A message can use up to eight.");
       return;
     }
     const pastedReferenceText =
@@ -14402,7 +14396,7 @@ export function App() {
       conversation.queuedFollowupNotes
     );
     if (restoredNotes.length > 8) {
-      showErrorToast("Remove a Note from the current draft before returning this queued message.");
+      showErrorToast("Remove a note from the current draft before returning this queued message.");
       return;
     }
     const currentPastedText =
@@ -15100,6 +15094,116 @@ export function App() {
     );
   }
 
+  // The sidebar and the collapsed rail both draw these, in this order.
+  const sidebarPlaces: SidebarPlace[] = [
+    {
+      id: "new-chat",
+      label: "New chat",
+      icon: <PlusIcon aria-hidden />,
+      shortcutKey: NEW_CHAT_SHORTCUT_KEY,
+      onSelect: createNewConversation,
+    },
+    {
+      id: "resources",
+      label: "Resources",
+      icon: <MeridianFolderIcon />,
+      shortcutKey: RESOURCES_SHORTCUT_KEY,
+      active: activePanel === "resources",
+      onSelect: openResourcesPanel,
+    },
+    {
+      id: "notes",
+      label: "Notes",
+      icon: <MeridianNotesIcon />,
+      shortcutKey: NOTES_SHORTCUT_KEY,
+      active: activePanel === "notes",
+      onSelect: openNotesPanel,
+    },
+    {
+      id: "training",
+      label: "Training",
+      icon: <Database aria-hidden />,
+      shortcutKey: TRAINING_SHORTCUT_KEY,
+      active: activePanel === "training",
+      onSelect: openTrainingPanel,
+    },
+    ...(authIsAdmin
+      ? [
+          {
+            id: "admin",
+            label: "Admin",
+            icon: <Shield aria-hidden />,
+            active: activePanel === "admin",
+            onSelect: openAdminPanel,
+          },
+        ]
+      : []),
+    {
+      id: "lens",
+      label: "Lens",
+      icon: <LensSidebarIcon active={activePanel === "scientific-viewer"} aria-hidden="true" />,
+      active: activePanel === "scientific-viewer",
+      onSelect: openScientificViewerPanel,
+    },
+  ];
+  const bisquePlaces: SidebarPlace[] = bisqueNavLinks
+    ? [
+        {
+          id: "bisque",
+          label: "Go to BisQue",
+          icon: <BisqueMarkIcon />,
+          shortcutKey: GO_TO_BISQUE_SHORTCUT_KEY,
+          href: bisqueNavLinks.home,
+        },
+        ...(bisqueCredentialsLinked
+          ? [
+              {
+                id: "bisque-images",
+                label: formatBisqueShortcutLabel(bisqueResourceCounts?.image, "image", "images"),
+                icon: <Images aria-hidden />,
+                href: bisqueNavLinks.images,
+              },
+              {
+                id: "bisque-datasets",
+                label: formatBisqueShortcutLabel(bisqueResourceCounts?.dataset, "dataset", "datasets"),
+                icon: <Database aria-hidden />,
+                href: bisqueNavLinks.datasets,
+              },
+              {
+                id: "bisque-tables",
+                label: formatBisqueShortcutLabel(bisqueResourceCounts?.table, "table", "tables"),
+                icon: <Table2 aria-hidden />,
+                href: bisqueNavLinks.tables,
+              },
+            ]
+          : [
+              {
+                id: "bisque-link",
+                label: "Link BisQue account",
+                icon: <Link2 aria-hidden />,
+                onSelect: () => openSettings("bisque"),
+              },
+            ]),
+      ]
+    : [
+        {
+          id: "bisque-unavailable",
+          label: "BisQue links unavailable",
+          icon: <ImageIcon aria-hidden />,
+          disabled: true,
+        },
+      ];
+  const accountMenuProps = {
+    authUser,
+    authMode,
+    authIsAdmin,
+    themePreference,
+    onThemePreferenceChange: setThemePreference,
+    onOpenUsage: () => openSettings("usage"),
+    onOpenSettings: () => openSettings("general"),
+    onLogout: logoutBisque,
+  };
+
   return (
     <SidebarProvider
       className="app-shell h-dvh overflow-hidden"
@@ -15113,7 +15217,7 @@ export function App() {
           every load. A button rather than an `href="#..."` anchor on purpose:
           this app keeps its navigation state in the query string with no
           router, and a hash would write a phantom entry into that state. */}
-      <button
+      <Button
         type="button"
         className="app-skip-link"
         onClick={() => {
@@ -15126,340 +15230,86 @@ export function App() {
         }}
       >
         Skip to chat
-      </button>
+      </Button>
       <Sidebar
         collapsible="icon"
         className="app-sidebar"
       >
         <CollapsedSidebarRail
+          places={sidebarPlaces}
+          bisquePlaces={bisquePlaces}
           recentItems={collapsedRecentItems}
-          activeConversationId={activeConversation?.id ?? null}
-          resourcesActive={activePanel === "resources"}
-          trainingActive={activePanel === "training"}
-          lensActive={activePanel === "scientific-viewer"}
-          adminActive={activePanel === "admin"}
-          isAdmin={authIsAdmin}
-          onCreateConversation={createNewConversation}
-          onOpenResources={openResourcesPanel}
-          onOpenTraining={openTrainingPanel}
-          onOpenLens={openScientificViewerPanel}
-          onOpenAdmin={openAdminPanel}
+          activeConversationId={activePanel === "chat" ? (activeConversation?.id ?? null) : null}
           onOpenRecent={openHistoryItem}
+          account={<SidebarAccountSettingsButton {...accountMenuProps} compact />}
         />
-        <SidebarHeader className="app-sidebar-header flex flex-row items-center justify-between gap-2 px-3 py-4">
+        <SidebarHeader className="app-sidebar-header box-content h-(--frame-header) shrink-0 flex-row items-center justify-between pt-[env(safe-area-inset-top,0px)] pr-2 pb-0 pl-4">
           <Button
             type="button"
             variant="ghost"
-            className="app-sidebar-brand-button min-w-0"
+            className="app-sidebar-brand-button -ml-1 h-10 min-w-0 justify-start rounded-card pr-2 pl-1"
             onClick={createNewConversation}
             aria-label="Start a new chat"
-            title="Start a new chat"
             {...mobileSidebarCloseProps}
           >
-            <span className="app-sidebar-brand-mark bg-primary/10 text-primary flex size-8 items-center justify-center rounded-md">
+            <span className="app-sidebar-brand-mark flex size-8 shrink-0 items-center justify-center rounded-row bg-(--fill-1) text-primary">
               <BisqueMarkIcon className="size-4" />
             </span>
-            <BrandWordmark className="app-shell-brand text-primary truncate" />
+            <BrandWordmark className="app-shell-brand truncate" />
           </Button>
-          <SidebarTrigger
-            className="app-sidebar-trigger app-sidebar-header-trigger shrink-0"
-            aria-label="Collapse sidebar"
-            title="Collapse sidebar"
-          />
+          <Tip label="Collapse sidebar" shortcut="⌘B" side="right">
+            <SidebarTrigger aria-label="Collapse sidebar" />
+          </Tip>
         </SidebarHeader>
-        <SidebarContent className="app-sidebar-content overflow-hidden pt-4">
-          <div className="app-sidebar-static">
-            <div className="app-sidebar-actions">
-              <Button
-                variant="ghost"
-                className="app-new-chat-button group/new-chat mb-1 flex w-full items-center justify-between gap-2"
-                onClick={createNewConversation}
-                title="New chat (⌘+Shift+K)"
-                aria-keyshortcuts="Control+Shift+K Meta+Shift+K"
-                {...mobileSidebarCloseProps}
-              >
-                <span className="flex items-center gap-2">
-                  <PlusIcon className="size-4" />
-                  <span>New chat</span>
-                </span>
-                <span className="app-sidebar-shortcut-hint text-muted-foreground pointer-events-none ml-auto inline-flex items-center gap-1 text-[10px] opacity-0 transition-opacity duration-150 group-hover/new-chat:opacity-100">
-                  <kbd className="bg-muted border-border/70 inline-flex h-5 min-w-5 items-center justify-center rounded border px-1 font-medium leading-none">
-                    ⌘
-                  </kbd>
-                  <kbd className="bg-muted border-border/70 inline-flex h-5 min-w-5 items-center justify-center rounded border px-1 font-medium leading-none">
-                    ⇧
-                  </kbd>
-                  <kbd className="bg-muted border-border/70 inline-flex h-5 min-w-5 items-center justify-center rounded border px-1 font-medium leading-none">
-                    K
-                  </kbd>
-                </span>
-              </Button>
-              <Button
-                variant={activePanel === "resources" ? "secondary" : "ghost"}
-                className="app-resource-browser-button group/resources mb-1 flex w-full items-center justify-between gap-2"
-                onClick={openResourcesPanel}
-                title="Resources (⌘+Shift+E)"
-                aria-keyshortcuts="Control+Shift+E Meta+Shift+E"
-                {...mobileSidebarCloseProps}
-              >
-                <span className="flex items-center gap-2">
-                  <MeridianFolderIcon className="size-4" />
-                  <span>Resources</span>
-                </span>
-                <span className="app-sidebar-shortcut-hint text-muted-foreground pointer-events-none ml-auto inline-flex items-center gap-1 text-[10px] opacity-0 transition-opacity duration-150 group-hover/resources:opacity-100">
-                  <kbd className="bg-muted border-border/70 inline-flex h-5 min-w-5 items-center justify-center rounded border px-1 font-medium leading-none">
-                    ⌘
-                  </kbd>
-                  <kbd className="bg-muted border-border/70 inline-flex h-5 min-w-5 items-center justify-center rounded border px-1 font-medium leading-none">
-                    ⇧
-                  </kbd>
-                  <kbd className="bg-muted border-border/70 inline-flex h-5 min-w-5 items-center justify-center rounded border px-1 font-medium leading-none">
-                    E
-                  </kbd>
-                </span>
-              </Button>
-              <Button
-                variant={activePanel === "notes" ? "secondary" : "ghost"}
-                className="app-resource-browser-button group/notes mb-1 flex w-full items-center justify-between gap-2"
-                onClick={openNotesPanel}
-                title="Notes (⌘+Shift+U)"
-                aria-keyshortcuts="Control+Shift+U Meta+Shift+U"
-                {...mobileSidebarCloseProps}
-              >
-                <span className="flex items-center gap-2">
-                  <MeridianNotesIcon className="size-4" />
-                  <span>Notes</span>
-                </span>
-                <span className="app-sidebar-shortcut-hint text-muted-foreground pointer-events-none ml-auto inline-flex items-center gap-1 text-[10px] opacity-0 transition-opacity duration-150 group-hover/notes:opacity-100">
-                  <kbd className="bg-muted border-border/70 inline-flex h-5 min-w-5 items-center justify-center rounded border px-1 font-medium leading-none">
-                    ⌘
-                  </kbd>
-                  <kbd className="bg-muted border-border/70 inline-flex h-5 min-w-5 items-center justify-center rounded border px-1 font-medium leading-none">
-                    ⇧
-                  </kbd>
-                  <kbd className="bg-muted border-border/70 inline-flex h-5 min-w-5 items-center justify-center rounded border px-1 font-medium leading-none">
-                    U
-                  </kbd>
-                </span>
-              </Button>
-              <Button
-                variant={activePanel === "training" ? "secondary" : "ghost"}
-                className="app-resource-browser-button group/training mb-1 flex w-full items-center justify-between gap-2"
-                onClick={openTrainingPanel}
-                title="Training dashboard (⌘+Shift+T)"
-                aria-keyshortcuts="Control+Shift+T Meta+Shift+T"
-                {...mobileSidebarCloseProps}
-              >
-                <span className="flex items-center gap-2">
-                  <Database className="size-4" />
-                  <span>Training</span>
-                </span>
-                <span className="app-sidebar-shortcut-hint text-muted-foreground pointer-events-none ml-auto inline-flex items-center gap-1 text-[10px] opacity-0 transition-opacity duration-150 group-hover/training:opacity-100">
-                  <kbd className="bg-muted border-border/70 inline-flex h-5 min-w-5 items-center justify-center rounded border px-1 font-medium leading-none">
-                    ⌘
-                  </kbd>
-                  <kbd className="bg-muted border-border/70 inline-flex h-5 min-w-5 items-center justify-center rounded border px-1 font-medium leading-none">
-                    ⇧
-                  </kbd>
-                  <kbd className="bg-muted border-border/70 inline-flex h-5 min-w-5 items-center justify-center rounded border px-1 font-medium leading-none">
-                    T
-                  </kbd>
-                </span>
-              </Button>
-              {authIsAdmin ? (
-                <Button
-                  variant={activePanel === "admin" ? "secondary" : "ghost"}
-                  className="app-resource-browser-button mb-1 flex w-full items-center gap-2"
-                  onClick={openAdminPanel}
-                  {...mobileSidebarCloseProps}
-                >
-                  <Shield className="size-4" />
-                  <span>Admin</span>
-                </Button>
-              ) : null}
-              <Button
-                variant={activePanel === "scientific-viewer" ? "secondary" : "ghost"}
-                className="app-resource-browser-button group/scientific-viewer mb-1 flex w-full items-center justify-between gap-2"
-                onClick={openScientificViewerPanel}
-                title="Lens — scientific image viewer"
-                {...mobileSidebarCloseProps}
-              >
-                <span className="flex items-center gap-2">
-                  <LensSidebarIcon
-                    active={activePanel === "scientific-viewer"}
-                    data-icon="inline-start"
-                    aria-hidden="true"
-                  />
-                  <span>Lens</span>
-                </span>
-              </Button>
-            </div>
-            <SidebarGroup className="app-bisque-group">
+        <SidebarContent className="app-sidebar-content gap-0 overflow-x-hidden overscroll-contain max-md:pt-1 max-md:pb-2">
+          <div className="app-sidebar-static shrink-0">
+            <SidebarGroup>
+              <SidebarPlaces places={sidebarPlaces} />
+            </SidebarGroup>
+            <SidebarGroup className="mt-5">
               <SidebarGroupLabel>BisQue</SidebarGroupLabel>
-              <SidebarMenu>
-                {bisqueNavLinks ? (
-                  <>
-                    <SidebarMenuItem>
-                      <SidebarMenuButton
-                        asChild
-                        className="app-bisque-link-button group/bisque-shortcut justify-between gap-2"
-                      >
-                        <a
-                          href={bisqueNavLinks.home}
-                          target="_blank"
-                          rel="noreferrer"
-                          title="Go to BisQue (⌘+Shift+O)"
-                          aria-keyshortcuts="Control+Shift+O Meta+Shift+O"
-                          {...mobileSidebarCloseProps}
-                        >
-                          <span className="app-bisque-link-main flex min-w-0 items-center gap-2">
-                            <BisqueMarkIcon className="size-4 shrink-0" />
-                            <span className="truncate">Go to BisQue</span>
-                          </span>
-                          <div className="app-sidebar-shortcut-hint text-muted-foreground pointer-events-none ml-auto inline-flex items-center gap-1 text-[10px] opacity-0 transition-opacity duration-150 group-hover/bisque-shortcut:opacity-100">
-                            <kbd className="bg-muted border-border/70 inline-flex h-5 min-w-5 items-center justify-center rounded border px-1 font-medium leading-none">
-                              ⌘
-                            </kbd>
-                            <kbd className="bg-muted border-border/70 inline-flex h-5 min-w-5 items-center justify-center rounded border px-1 font-medium leading-none">
-                              ⇧
-                            </kbd>
-                            <kbd className="bg-muted border-border/70 inline-flex h-5 min-w-5 items-center justify-center rounded border px-1 font-medium leading-none">
-                              O
-                            </kbd>
-                          </div>
-                        </a>
-                      </SidebarMenuButton>
-                    </SidebarMenuItem>
-                    {bisqueCredentialsLinked ? (
-                      <>
-                        <SidebarMenuItem>
-                          <SidebarMenuButton asChild className="app-bisque-link-button">
-                            <a
-                              href={bisqueNavLinks.images}
-                              target="_blank"
-                              rel="noreferrer"
-                              {...mobileSidebarCloseProps}
-                            >
-                              <Images className="size-4" />
-                              <span>
-                                {formatBisqueShortcutLabel(
-                                  bisqueResourceCounts?.image,
-                                  "Image",
-                                  "Images"
-                                )}
-                              </span>
-                            </a>
-                          </SidebarMenuButton>
-                        </SidebarMenuItem>
-                        <SidebarMenuItem>
-                          <SidebarMenuButton asChild className="app-bisque-link-button">
-                            <a
-                              href={bisqueNavLinks.datasets}
-                              target="_blank"
-                              rel="noreferrer"
-                              {...mobileSidebarCloseProps}
-                            >
-                              <Database className="size-4" />
-                              <span>
-                                {formatBisqueShortcutLabel(
-                                  bisqueResourceCounts?.dataset,
-                                  "Dataset",
-                                  "Datasets"
-                                )}
-                              </span>
-                            </a>
-                          </SidebarMenuButton>
-                        </SidebarMenuItem>
-                        <SidebarMenuItem>
-                          <SidebarMenuButton asChild className="app-bisque-link-button">
-                            <a
-                              href={bisqueNavLinks.tables}
-                              target="_blank"
-                              rel="noreferrer"
-                              {...mobileSidebarCloseProps}
-                            >
-                              <Table2 className="size-4" />
-                              <span>
-                                {formatBisqueShortcutLabel(
-                                  bisqueResourceCounts?.table,
-                                  "Table",
-                                  "Tables"
-                                )}
-                              </span>
-                            </a>
-                          </SidebarMenuButton>
-                        </SidebarMenuItem>
-                      </>
-                    ) : (
-                      <SidebarMenuItem>
-                        <SidebarMenuButton
-                          className="app-bisque-link-button app-bisque-link-cta"
-                          onClick={() => openSettings("bisque")}
-                          title="Link your BisQue account"
-                          {...mobileSidebarCloseProps}
-                        >
-                          <Link2 className="size-4" />
-                          <span>Link BisQue account</span>
-                        </SidebarMenuButton>
-                      </SidebarMenuItem>
-                    )}
-                  </>
-                ) : (
-                  <SidebarMenuItem>
-                    <SidebarMenuButton className="app-bisque-link-button" disabled>
-                      <ImageIcon className="size-4" />
-                      <span>BisQue links unavailable</span>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                )}
-              </SidebarMenu>
+              <SidebarPlaces places={bisquePlaces} />
             </SidebarGroup>
           </div>
 
-          <div className="app-sidebar-history-scroll">
-            {historyGroups.length === 0 && !conversationsHydrated ? (
-              // Bootstrap still in flight (or failed and retriable): claiming
-              // "No history yet" here reads as an empty account while the
-              // list is simply not loaded yet.
-              <SidebarGroup className="app-history-group">
-                <SidebarGroupLabel>
-                  {"Recents"}
-                </SidebarGroupLabel>
-                <SidebarMenu>
-                  <SidebarMenuItem>
-                    <SidebarMenuButton className="app-history-button" disabled>
-                      <span>
-                        {"Loading conversations…"}
-                      </span>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                </SidebarMenu>
-              </SidebarGroup>
-            ) : historyGroups.length === 0 ? (
-              <SidebarGroup className="app-history-group">
-                <SidebarGroupLabel>
-                  {"Recents"}
-                </SidebarGroupLabel>
-                <SidebarMenu>
-                  <SidebarMenuItem>
-                    <SidebarMenuButton className="app-history-button" disabled>
-                      <span>
-                        {"No history yet"}
-                      </span>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                </SidebarMenu>
+          {/* On a desktop the places stay put and only the chats scroll, until a low window would leave
+              them no room. On a phone the whole list scrolls under the account row. */}
+          <div className="app-sidebar-history-scroll min-h-48 flex-1 overflow-y-auto overscroll-contain pb-2 max-md:min-h-0 max-md:flex-none max-md:overflow-visible">
+            {historyGroups.length === 0 ? (
+              <SidebarGroup className="app-history-group mt-5">
+                <SidebarGroupLabel>Recents</SidebarGroupLabel>
+                {conversationListFailed ? (
+                  <div className="flex items-center justify-between pl-3 text-body text-muted-foreground">
+                    <p role="status">Couldn’t load your chats</p>
+                    <Button type="button" variant="ghost" onClick={() => window.location.reload()}>
+                      Reload
+                    </Button>
+                  </div>
+                ) : conversationsHydrated ? (
+                  <p className="flex h-(--control) items-center px-3 text-body text-muted-foreground">
+                    No chats yet
+                  </p>
+                ) : (
+                  // The list is still on its way. Saying "No chats yet" here would read as an empty account.
+                  <Loading label="Loading chats…" className="gap-0 px-3">
+                    {["w-4/5", "w-3/5", "w-2/3", "w-1/2"].map((width) => (
+                      <div key={width} className="flex h-(--control) items-center">
+                        <Skeleton className={cn("h-3.5", width)} />
+                      </div>
+                    ))}
+                  </Loading>
+                )}
               </SidebarGroup>
             ) : (
               historyGroups.map((group) => (
-                <SidebarGroup key={group.period} className="app-history-group">
+                <SidebarGroup key={group.period} className="app-history-group mt-5">
                   <SidebarGroupLabel>
                     {group.period === "Today" ? "Recents" : group.period}
                   </SidebarGroupLabel>
                   <SidebarMenu>
                     {group.conversations.map((conversation) =>
                       pendingConversationRename?.id === conversation.id ? (
-                        <SidebarMenuItem key={conversation.id} className="app-history-item">
+                        <SidebarMenuItem key={conversation.id}>
                           <ConversationRenameEditor
                             conversation={conversation}
                             value={pendingConversationRename.title}
@@ -15492,32 +15342,23 @@ export function App() {
               ))
             )}
             {conversationListHasMore ? (
-              <div className="px-3 pb-4">
+              <SidebarGroup>
                 <Button
                   type="button"
-                  variant="outline"
-                  className="w-full"
+                  variant="ghost"
+                  className="mt-2 w-full justify-start text-ink-secondary focus-visible:-outline-offset-2"
                   onClick={() => {
                     void loadMoreConversations();
                   }}
                   disabled={conversationListLoadingMore}
                 >
-                  {conversationListLoadingMore ? "Loading chats..." : "Load 25 more chats"}
+                  {conversationListLoadingMore ? "Loading chats…" : "Load 25 more chats"}
                 </Button>
-              </div>
+              </SidebarGroup>
             ) : null}
           </div>
-          <SidebarAccountSettingsButton
-            authUser={authUser}
-            authMode={authMode}
-            authIsAdmin={authIsAdmin}
-            themePreference={themePreference}
-            onThemePreferenceChange={setThemePreference}
-            onOpenUsage={() => openSettings("usage")}
-            onOpenSettings={() => openSettings("general")}
-            onLogout={logoutBisque}
-          />
         </SidebarContent>
+        <SidebarAccountSettingsButton {...accountMenuProps} />
       </Sidebar>
       {settingsDialogOpen ? (
         <Suspense fallback={null}>
@@ -15530,7 +15371,6 @@ export function App() {
             authIsAdmin={authIsAdmin}
             bisqueCredentialsLinked={bisqueCredentialsLinked}
             themePreference={themePreference}
-            resolvedTheme={resolvedTheme}
             bisqueNavLinks={bisqueNavLinks}
             onThemePreferenceChange={setThemePreference}
             onOpenAdmin={openAdminPanel}
@@ -15638,8 +15478,8 @@ export function App() {
                           setNoteSelectionDialogOpen(true);
                           showErrorToast(
                             error instanceof Error
-                              ? `Couldn’t safely discard this add — ${error.message}`
-                              : "Couldn’t safely discard this add. The exact attempt is still here."
+                              ? `Couldn’t discard this: ${error.message}`
+                              : "Couldn’t discard this. It is still here."
                           );
                         }
                       );
@@ -16521,255 +16361,125 @@ export function App() {
             />
           </Suspense>
         ) : null}
-        <AlertDialog
+        <ConfirmDialog
           open={unsafeNotesDeparturePending !== null}
-          onOpenChange={(open) => {
-            if (!open) setUnsafeNotesDeparturePending(null);
+          question="Discard unsaved note changes?"
+          cancelLabel="Stay signed in"
+          confirmLabel="Discard changes"
+          destructive
+          onClose={() => setUnsafeNotesDeparturePending(null)}
+          onConfirm={() => {
+            const held = unsafeNotesDeparturePending;
+            setUnsafeNotesDeparturePending(null);
+            if (held) void leaveAuthenticatedAccount(held.departure, true, held.discardReview);
           }}
         >
-          <AlertDialogContent size="default">
-            <AlertDialogHeader>
-              <AlertDialogMedia className="bg-amber-500/12 text-amber-700 dark:text-amber-300">
-                <NotebookPen className="size-7" />
-              </AlertDialogMedia>
-              <AlertDialogTitle>Some Note changes aren’t confirmed</AlertDialogTitle>
-              <AlertDialogDescription>
-                Ultra couldn’t finish syncing or reconciling a Note change before sign-out.
-                Stay signed in to retry, or discard the device recovery copy and continue.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>Stay signed in</AlertDialogCancel>
-              <AlertDialogAction
-                variant="destructive"
-                onClick={() => {
-                  const held = unsafeNotesDeparturePending;
-                  setUnsafeNotesDeparturePending(null);
-                  if (held) void leaveAuthenticatedAccount(held.departure, true, held.discardReview);
-                }}
-              >
-                Discard unsaved changes &amp; continue
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-        <AlertDialog
+          Ultra couldn’t save some changes to your notes. Stay signed in to try again, or discard the
+          copy on this device.
+        </ConfirmDialog>
+        <ConfirmDialog
           open={unsafeTrainingDeparture !== null}
-          onOpenChange={(open) => {
-            if (!open) setUnsafeTrainingDeparture(null);
+          question="Discard your review decision?"
+          cancelLabel="Stay signed in"
+          confirmLabel="Discard decision"
+          destructive
+          onClose={() => setUnsafeTrainingDeparture(null)}
+          onConfirm={() => {
+            const departure = unsafeTrainingDeparture;
+            setUnsafeTrainingDeparture(null);
+            // Skip only the review hold: Notes still flush and can still
+            // hold departure, and the review copy is removed only after
+            // the server confirms it.
+            if (departure) void leaveAuthenticatedAccount(departure, false, true);
           }}
         >
-          <AlertDialogContent size="default">
-            <AlertDialogHeader>
-              <AlertDialogMedia className="bg-amber-500/12 text-amber-700 dark:text-amber-300">
-                <Database className="size-7" />
-              </AlertDialogMedia>
-              <AlertDialogTitle>A Training review save isn’t confirmed</AlertDialogTitle>
-              <AlertDialogDescription>
-                Ultra couldn’t confirm a Training review decision before{" "}
-                {unsafeTrainingDeparture === "unlink" ? "unlinking" : "sign-out"}. Stay signed in
-                to retry it from Training, or discard the decision saved on this device and
-                continue. If your session has expired, reload this page and sign in again — your
-                decision stays on this device.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>Stay signed in</AlertDialogCancel>
-              <AlertDialogAction
-                variant="destructive"
-                onClick={() => {
-                  const departure = unsafeTrainingDeparture;
-                  setUnsafeTrainingDeparture(null);
-                  // Skip only the review hold: Notes still flush and can still
-                  // hold departure, and the review copy is removed only after
-                  // the server confirms it.
-                  if (departure) void leaveAuthenticatedAccount(departure, false, true);
-                }}
-              >
-                Discard review decision &amp; continue
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-        {/* Message delete. Deliberately the same dialog grammar as conversation
-            delete: the two differ in scope, not in kind, and a lighter-weight
-            confirmation here would imply this one is safe to fire blind. */}
-        <AlertDialog
+          Ultra couldn’t save a decision you made in Training. Stay signed in to save it there. If your
+          session has expired, reload this page and sign in again: the decision stays on this device.
+        </ConfirmDialog>
+        {/* The same dialog as for a whole chat: the two differ in scope, not in kind. */}
+        <ConfirmDialog
           open={Boolean(pendingMessageDeletion)}
-          onOpenChange={(open) => {
-            if (!open) {
-              cancelDeleteUserMessage();
-            }
-          }}
+          question="Delete this message?"
+          confirmLabel="Delete"
+          destructive
+          onClose={cancelDeleteUserMessage}
+          onConfirm={confirmDeleteUserMessage}
         >
-          <AlertDialogContent size="default">
-            <AlertDialogHeader>
-              <AlertDialogMedia className="bg-destructive/12 text-destructive">
-                <Trash className="size-7" />
-              </AlertDialogMedia>
-              <AlertDialogTitle>Delete this message?</AlertDialogTitle>
-              <AlertDialogDescription>
-                {pendingMessageDeletion && pendingMessageDeletion.repliesRemoved > 0
-                  ? pendingMessageDeletion.repliesRemoved === 1
-                    ? "This also removes the reply it produced."
-                    : `This also removes the ${pendingMessageDeletion.repliesRemoved} replies it produced.`
-                  : "This removes it from the conversation."}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel onClick={cancelDeleteUserMessage}>Cancel</AlertDialogCancel>
-              <AlertDialogAction variant="destructive" onClick={confirmDeleteUserMessage}>
-                Delete
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-        <AlertDialog
+          {pendingMessageDeletion && pendingMessageDeletion.repliesRemoved > 0
+            ? pendingMessageDeletion.repliesRemoved === 1
+              ? "This also removes the reply it produced."
+              : `This also removes the ${pendingMessageDeletion.repliesRemoved} replies it produced.`
+            : "This removes it from the conversation."}
+        </ConfirmDialog>
+        {/* The strong wording is true: the handler hard-deletes the thread row, the schema
+            cascades take the messages, runs, events and artifacts with it, and the artifact
+            blobs are unlinked afterwards. If deletion ever softens, soften this in the same
+            commit. */}
+        <ConfirmDialog
           open={Boolean(pendingConversationDelete)}
-          onOpenChange={(open) => {
-            if (!open) {
-              setPendingConversationDelete(null);
+          question="Delete this conversation?"
+          confirmLabel="Delete"
+          destructive
+          confirmDisabled={
+            !pendingConversationDelete ||
+            Boolean(conversationDeletingById[pendingConversationDelete.id])
+          }
+          onClose={() => setPendingConversationDelete(null)}
+          onConfirm={() => {
+            if (!pendingConversationDelete) {
+              return;
             }
+            const targetId = pendingConversationDelete.id;
+            setPendingConversationDelete(null);
+            void deleteConversationFromHistory(targetId);
           }}
         >
-          <AlertDialogContent size="default">
-            <AlertDialogHeader>
-              <AlertDialogMedia className="bg-destructive/12 text-destructive">
-                <Trash className="size-7" />
-              </AlertDialogMedia>
-              <AlertDialogTitle>Delete conversation?</AlertDialogTitle>
-              {/* The strong wording is back, and now it is true: the handler
-                  hard-deletes the thread row, the schema cascades take the
-                  messages, runs, events and artifacts with it, and the artifact
-                  blobs are unlinked afterwards. Between the audit and that
-                  change this read "removed from your history", because the
-                  backend was only flipping a status column. If deletion ever
-                  softens again, soften this sentence in the same commit. */}
-              <AlertDialogDescription>
-                {`Permanently delete "${pendingConversationDelete?.title ?? "this conversation"}"? Its messages, results, and files it produced are erased. This cannot be undone.`}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel
-                onClick={() => {
-                  setPendingConversationDelete(null);
-                }}
-              >
-                Cancel
-              </AlertDialogCancel>
-              <AlertDialogAction
-                variant="destructive"
-                disabled={
-                  !pendingConversationDelete ||
-                  Boolean(conversationDeletingById[pendingConversationDelete.id])
-                }
-                onClick={() => {
-                  if (!pendingConversationDelete) {
-                    return;
-                  }
-                  const targetId = pendingConversationDelete.id;
-                  setPendingConversationDelete(null);
-                  void deleteConversationFromHistory(targetId);
-                }}
-              >
-                Delete
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-        <AlertDialog
+          {`“${pendingConversationDelete?.title ?? "This conversation"}”, its messages, results and files are erased. This can’t be undone.`}
+        </ConfirmDialog>
+        <ConfirmDialog
           open={Boolean(pendingResourceDelete)}
-          onOpenChange={(open) => {
-            if (!open) {
-              setPendingResourceDelete(null);
+          question="Move this file to trash?"
+          confirmLabel="Move to trash"
+          confirmDisabled={
+            !pendingResourceDelete || Boolean(resourceDeletingById[pendingResourceDelete.file_id])
+          }
+          onClose={() => setPendingResourceDelete(null)}
+          onConfirm={() => {
+            if (!pendingResourceDelete) {
+              return;
             }
+            const target = pendingResourceDelete;
+            setPendingResourceDelete(null);
+            void deleteResource(target);
           }}
         >
-          <AlertDialogContent size="default">
-            <AlertDialogHeader>
-              <AlertDialogMedia className="bg-destructive/12 text-destructive">
-                <Trash className="size-7" />
-              </AlertDialogMedia>
-              <AlertDialogTitle>Move resource to trash?</AlertDialogTitle>
-              <AlertDialogDescription>
-                {`Move "${pendingResourceDelete?.original_name ?? "this file"}" to Trash. You can restore it from Deleted when needed.`}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel
-                onClick={() => {
-                  setPendingResourceDelete(null);
-                }}
-              >
-                Cancel
-              </AlertDialogCancel>
-              <AlertDialogAction
-                variant="destructive"
-                disabled={
-                  !pendingResourceDelete ||
-                  Boolean(resourceDeletingById[pendingResourceDelete.file_id])
-                }
-                onClick={() => {
-                  if (!pendingResourceDelete) {
-                    return;
-                  }
-                  const target = pendingResourceDelete;
-                  setPendingResourceDelete(null);
-                  void deleteResource(target);
-                }}
-              >
-                Move to trash
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-        <AlertDialog
+          {`You can restore “${pendingResourceDelete?.original_name ?? "this file"}” from Deleted.`}
+        </ConfirmDialog>
+        <ConfirmDialog
           open={pendingBulkResourceDelete.length > 0}
-          onOpenChange={(open) => {
-            if (!open) {
-              setPendingBulkResourceDelete([]);
-            }
+          question={
+            pendingBulkResourceDelete.length === 1
+              ? "Move 1 item to trash?"
+              : `Move ${pendingBulkResourceDelete.length.toLocaleString()} items to trash?`
+          }
+          confirmLabel="Move to trash"
+          confirmDisabled={
+            pendingBulkResourceDelete.length === 0 ||
+            pendingBulkResourceDelete.some((resource) =>
+              Boolean(resourceDeletingById[resource.file_id])
+            )
+          }
+          onClose={() => setPendingBulkResourceDelete([])}
+          onConfirm={() => {
+            const targets = pendingBulkResourceDelete;
+            setPendingBulkResourceDelete([]);
+            void deleteSelectedResources(targets);
           }}
         >
-          <AlertDialogContent size="default">
-            <AlertDialogHeader>
-              <AlertDialogMedia className="bg-destructive/12 text-destructive">
-                <Trash className="size-7" />
-              </AlertDialogMedia>
-              <AlertDialogTitle>Move selected resources to trash?</AlertDialogTitle>
-              <AlertDialogDescription>
-                {`Move ${pendingBulkResourceDelete.length.toLocaleString()} selected ${
-                  pendingBulkResourceDelete.length === 1 ? "resource" : "resources"
-                } to Trash. You can restore them from Deleted when needed.`}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel
-                onClick={() => {
-                  setPendingBulkResourceDelete([]);
-                }}
-              >
-                Cancel
-              </AlertDialogCancel>
-              <AlertDialogAction
-                variant="destructive"
-                disabled={
-                  pendingBulkResourceDelete.length === 0 ||
-                  pendingBulkResourceDelete.some((resource) =>
-                    Boolean(resourceDeletingById[resource.file_id])
-                  )
-                }
-                onClick={() => {
-                  const targets = pendingBulkResourceDelete;
-                  setPendingBulkResourceDelete([]);
-                  void deleteSelectedResources(targets);
-                }}
-              >
-                Move to trash
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
+          {pendingBulkResourceDelete.length === 1
+            ? "You can restore it from Deleted."
+            : "You can restore them from Deleted."}
+        </ConfirmDialog>
       </SidebarInset>
       </PhoneBarActionProvider>
       <DeferredToaster theme={resolvedTheme} />

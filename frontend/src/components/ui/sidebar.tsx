@@ -4,6 +4,7 @@ import { PanelLeftIcon } from "lucide-react"
 import { Slot } from "radix-ui"
 
 import { PHONE_MAX, useBreakpoint } from "@/hooks/use-breakpoint"
+import { useReturnFocus } from "@/hooks/use-return-focus"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import {
@@ -13,18 +14,14 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet"
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/components/ui/tooltip"
+import { TooltipProvider } from "@/components/ui/tooltip"
 
 const SIDEBAR_COOKIE_NAME = "sidebar:state"
 const SIDEBAR_COOKIE_MAX_AGE = 60 * 60 * 24 * 7
 const SIDEBAR_WIDTH = "var(--frame-sidebar)"
 const SIDEBAR_WIDTH_MOBILE = "min(88vw, 22.5rem)"
-const SIDEBAR_WIDTH_ICON = "4rem"
+/* 56: a row's icon sits 20 in and is 16 wide, so centred in 56 it stays where it was when the words go. */
+const SIDEBAR_WIDTH_ICON = "3.5rem"
 const SIDEBAR_KEYBOARD_SHORTCUT = "b"
 
 type SidebarContextProps = {
@@ -33,9 +30,7 @@ type SidebarContextProps = {
   setOpen: (open: boolean) => void
   openMobile: boolean
   setOpenMobile: (open: boolean) => void
-  isMobile: boolean
   isMobileView: boolean
-  isMdView: boolean
   toggleSidebar: () => void
 }
 
@@ -54,8 +49,6 @@ function SidebarProvider({
   defaultOpen = true,
   open: openProp,
   onOpenChange: setOpenProp,
-  viewportWidth = PHONE_MAX,
-  mdViewportWidth = 1024,
   className,
   style,
   children,
@@ -64,11 +57,8 @@ function SidebarProvider({
   defaultOpen?: boolean
   open?: boolean
   onOpenChange?: (open: boolean) => void
-  viewportWidth?: number
-  mdViewportWidth?: number
 }) {
-  const isMobileView = useBreakpoint(viewportWidth)
-  const isMdView = useBreakpoint(mdViewportWidth)
+  const isMobileView = useBreakpoint(PHONE_MAX)
   const [openMobile, setOpenMobile] = React.useState(false)
 
   // This is the internal state of the sidebar.
@@ -122,9 +112,7 @@ function SidebarProvider({
       state,
       open,
       setOpen,
-      isMobile: isMobileView,
       isMobileView,
-      isMdView,
       openMobile,
       setOpenMobile,
       toggleSidebar,
@@ -134,7 +122,6 @@ function SidebarProvider({
       open,
       setOpen,
       isMobileView,
-      isMdView,
       openMobile,
       setOpenMobile,
       toggleSidebar,
@@ -179,6 +166,7 @@ function Sidebar({
   collapsible?: "offcanvas" | "icon" | "none"
 }) {
   const { isMobileView, state, openMobile, setOpenMobile } = useSidebar()
+  const returnFocus = useReturnFocus()
   const closeMobileSidebarAfterClick = React.useCallback(() => {
     window.setTimeout(() => {
       setOpenMobile(false)
@@ -222,7 +210,7 @@ function Sidebar({
           data-slot="sidebar"
           data-mobile="true"
           className={cn(
-            "bg-sidebar text-sidebar-foreground h-dvh w-(--sidebar-width) max-w-none overflow-hidden p-0 [&>button]:hidden",
+            "bg-sidebar text-sidebar-foreground h-dvh w-(--sidebar-width) max-w-none overflow-hidden p-0",
             className
           )}
           style={
@@ -231,10 +219,18 @@ function Sidebar({
             } as React.CSSProperties
           }
           side={side}
+          showCloseButton={false}
+          {...returnFocus}
+          onEscapeKeyDown={(event) => {
+            // In the rename field Escape leaves the field. A second one closes the drawer.
+            if (event.target instanceof HTMLInputElement) {
+              event.preventDefault()
+            }
+          }}
         >
           <SheetHeader className="sr-only">
-            <SheetTitle>Sidebar</SheetTitle>
-            <SheetDescription>Displays the mobile sidebar.</SheetDescription>
+            <SheetTitle>Navigation</SheetTitle>
+            <SheetDescription>The places in Ultra and your chats.</SheetDescription>
           </SheetHeader>
           <div
             className="flex h-full w-full flex-col"
@@ -260,7 +256,7 @@ function Sidebar({
       <div
         data-slot="sidebar-gap"
         className={cn(
-          "relative w-(--sidebar-width) bg-transparent transition-[width] duration-200 ease-linear",
+          "relative w-(--sidebar-width) bg-transparent transition-[width] duration-(--motion-sidebar)",
           "group-data-[collapsible=offcanvas]:w-0",
           "group-data-[side=right]:rotate-180",
           variant === "floating" || variant === "inset"
@@ -271,7 +267,7 @@ function Sidebar({
       <div
         data-slot="sidebar-container"
         className={cn(
-          "fixed inset-y-0 z-(--layer-nav) hidden h-svh w-(--sidebar-width) transition-[left,right,width] duration-200 ease-linear md:flex",
+          "fixed inset-y-0 z-(--layer-nav) hidden h-svh w-(--sidebar-width) transition-[left,right,width] duration-(--motion-sidebar) md:flex",
           side === "left"
             ? "left-0 group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)]"
             : "right-0 group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)]",
@@ -316,7 +312,7 @@ function SidebarTrigger({
       {...props}
     >
       <PanelLeftIcon />
-      <span className="sr-only">Toggle Sidebar</span>
+      <span className="sr-only">Toggle sidebar</span>
     </Button>
   )
 }
@@ -387,8 +383,7 @@ function SidebarGroupLabel({
       data-slot="sidebar-group-label"
       data-sidebar="group-label"
       className={cn(
-        "flex h-(--control-in) shrink-0 items-center px-3 text-caption font-medium text-muted-foreground outline-hidden transition-[margin,opacity] duration-(--motion-sidebar) [&>svg]:size-4 [&>svg]:shrink-0 focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2",
-        "group-data-[collapsible=icon]:-mt-8 group-data-[collapsible=icon]:opacity-0",
+        "flex h-7 shrink-0 items-center px-3 text-caption font-medium text-muted-foreground",
         className
       )}
       {...props}
@@ -401,7 +396,7 @@ function SidebarMenu({ className, ...props }: React.ComponentProps<"ul">) {
     <ul
       data-slot="sidebar-menu"
       data-sidebar="menu"
-      className={cn("flex w-full min-w-0 flex-col gap-0.5", className)}
+      className={cn("flex w-full min-w-0 flex-col gap-0.5 max-md:gap-0", className)}
       {...props}
     />
   )
@@ -419,7 +414,13 @@ function SidebarMenuItem({ className, ...props }: React.ComponentProps<"li">) {
 }
 
 const sidebarMenuButtonVariants = cva(
-  "peer/menu-button flex w-full items-center gap-2 overflow-hidden rounded-row px-3 text-left text-action text-foreground outline-hidden transition-[background-color,color] hover:bg-(--fill-1) active:bg-(--fill-2) disabled:pointer-events-none disabled:opacity-(--disabled) aria-disabled:pointer-events-none aria-disabled:opacity-(--disabled) group-has-data-[sidebar=menu-action]/menu-item:pr-9 data-[active=true]:bg-(--fill-2) group-data-[collapsible=icon]:size-(--control)! group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:p-0! [&>span:last-child]:truncate [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-ink-secondary focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2",
+  [
+    "peer/menu-button flex w-full items-center gap-2 overflow-hidden rounded-row px-3 text-left text-action text-foreground outline-hidden transition-[background-color,color] hover:bg-(--fill-1) active:bg-(--fill-2) disabled:pointer-events-none disabled:opacity-(--disabled) aria-disabled:pointer-events-none aria-disabled:opacity-(--disabled) data-[active=true]:bg-(--fill-2) [&[aria-haspopup][aria-expanded=true]]:bg-(--fill-2) [&>span:last-child]:truncate [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-ink-secondary focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2",
+    // Room for a SidebarMenuAction at the row's end. One that shows itself on hover takes the room only then.
+    "group-has-data-[sidebar=menu-action]/menu-item:pr-9 max-md:group-has-data-[sidebar=menu-action]/menu-item:pr-11",
+    "md:pointer-fine:group-has-data-[reveal=hover]/menu-item:pr-3",
+    "md:pointer-fine:group-hover/menu-item:group-has-data-[reveal=hover]/menu-item:pr-9 md:pointer-fine:group-has-focus-visible/menu-item:group-has-data-[reveal=hover]/menu-item:pr-9 md:pointer-fine:group-has-[[data-reveal=hover][aria-expanded=true]]/menu-item:pr-9",
+  ],
   {
     variants: {
       variant: {
@@ -429,7 +430,7 @@ const sidebarMenuButtonVariants = cva(
       size: {
         default: "h-(--control)",
         sm: "h-(--control-in) text-small",
-        lg: "h-13 group-data-[collapsible=icon]:p-0!",
+        lg: "h-13",
       },
     },
     defaultVariants: {
@@ -444,18 +445,15 @@ function SidebarMenuButton({
   isActive = false,
   variant = "default",
   size = "default",
-  tooltip,
   className,
   ...props
 }: React.ComponentProps<"button"> & {
   asChild?: boolean
   isActive?: boolean
-  tooltip?: string | React.ComponentProps<typeof TooltipContent>
 } & VariantProps<typeof sidebarMenuButtonVariants>) {
   const Comp = asChild ? Slot.Root : "button"
-  const { isMobileView, state } = useSidebar()
 
-  const button = (
+  return (
     <Comp
       data-slot="sidebar-menu-button"
       data-sidebar="menu-button"
@@ -464,28 +462,6 @@ function SidebarMenuButton({
       className={cn(sidebarMenuButtonVariants({ variant, size }), className)}
       {...props}
     />
-  )
-
-  if (!tooltip) {
-    return button
-  }
-
-  if (typeof tooltip === "string") {
-    tooltip = {
-      children: tooltip,
-    }
-  }
-
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>{button}</TooltipTrigger>
-      <TooltipContent
-        side="right"
-        align="center"
-        hidden={state !== "collapsed" || isMobileView}
-        {...tooltip}
-      />
-    </Tooltip>
   )
 }
 
@@ -504,13 +480,14 @@ function SidebarMenuAction({
     <Comp
       data-slot="sidebar-menu-action"
       data-sidebar="menu-action"
+      data-reveal={showOnHover ? "hover" : undefined}
       className={cn(
         "absolute top-1/2 right-1 flex size-(--control-in) -translate-y-1/2 items-center justify-center rounded-(--corner-in) p-0 text-ink-secondary outline-hidden transition-[background-color,color,opacity] hover:bg-(--fill-1) hover:text-foreground active:bg-(--fill-2) aria-expanded:bg-(--fill-2) aria-expanded:text-foreground [&>svg]:size-4 [&>svg]:shrink-0 focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2",
-        // Increases the hit area of the button on mobile.
-        "after:absolute after:-inset-1 md:after:hidden",
-        "group-data-[collapsible=icon]:hidden",
+        // A finger gets 4 more all round, so 36 answers as 44.
+        "pointer-coarse:after:absolute pointer-coarse:after:-inset-1",
+        // A mouse and a keyboard bring it up; a finger cannot hover, so there it is always shown.
         showOnHover &&
-          "group-focus-within/menu-item:opacity-100 group-hover/menu-item:opacity-100 aria-expanded:opacity-100 md:pointer-fine:opacity-0",
+          "md:pointer-fine:opacity-0 md:pointer-fine:group-hover/menu-item:opacity-100 md:pointer-fine:group-has-focus-visible/menu-item:opacity-100 md:pointer-fine:aria-expanded:opacity-100",
         className
       )}
       {...props}

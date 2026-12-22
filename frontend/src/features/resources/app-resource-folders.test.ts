@@ -37,10 +37,17 @@ describe("Resources app folder search wiring", () => {
   });
 
   it("uses recoverable trash language for resource lifecycle confirmations", () => {
-    expect(appSource).toContain("Move resource to trash?");
-    expect(appSource).toContain("Move selected resources to trash?");
-    expect(appSource).toContain("You can restore it from Deleted when needed.");
-    expect(appSource).toContain("You can restore them from Deleted when needed.");
+    expect(appSource).toContain('question="Move this file to trash?"');
+    expect(appSource).toContain("items to trash?`");
+    expect(appSource).toContain("You can restore “${pendingResourceDelete?.original_name");
+    expect(appSource).toContain("You can restore them from Deleted.");
+    // Nothing is lost, so neither button is the red one.
+    const trash = appSource.slice(
+      appSource.indexOf('question="Move this file to trash?"'),
+      appSource.indexOf("</SidebarInset>")
+    );
+    expect(trash.match(/confirmLabel="Move to trash"/g)).toHaveLength(2);
+    expect(trash).not.toMatch(/\bdestructive\b/);
     expect(appSource).not.toContain("Delete uploaded resource?");
     expect(appSource).not.toContain("Delete selected resources?");
     expect(appSource).not.toContain("from your resource browser, BisQue catalog, and local cache?");

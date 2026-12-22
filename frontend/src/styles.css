@@ -22,7 +22,6 @@
   --font-weight-reading-heading: 600;
   /* 600, matching the headings above it: at 700 a bolded phrase out-shouted the section it sat under. */
   --font-weight-reading-strong: 600;
-  --font-weight-nav: 500;
   --font-weight-action: 500;
   --font-weight-data: 500;
   --font-weight-label: 600;
@@ -67,20 +66,8 @@
   --activity-heatmap-4: var(--text-secondary);
 
   --sidebar-width: var(--frame-sidebar);
-  --sidebar-section-margin-top: 1.25rem;
-  --sidebar-section-padding-x: 0.5rem;
-  --sidebar-item-padding-x: 0.75rem;
-  /* One voice for every sidebar section label. A label is the quietest thing in its group. */
-  --sidebar-eyebrow-size: 0.68rem;
-  --sidebar-eyebrow-weight: var(--font-weight-panel-heading);
-  --sidebar-eyebrow-color: var(--text-muted);
-  --sidebar-eyebrow-tracking: 0.02em;
-  --sidebar-item-gap: 0.625rem;
   --radius: 0.75rem;
-  --sidebar-radius-action: calc(var(--radius) + 0.05rem);
   --sidebar-radius-row: calc(var(--radius) - 0.125rem);
-  --sidebar-radius-menu: calc(var(--radius) + 0.2rem);
-  --sidebar-radius-menu-item: calc(var(--radius) - 0.15rem);
 
   /* shadcn's names. */
   --background: var(--bg-main);
@@ -103,28 +90,11 @@
 
   --sidebar-foreground: var(--text-secondary);
   --sidebar-nav-foreground: var(--text-main);
-  --sidebar-primary: var(--text-main);
-  --sidebar-primary-foreground: var(--on-ink);
   --sidebar-accent: var(--fill-1);
   --sidebar-ink-hover: var(--text-main);
   --sidebar-accent-foreground: var(--sidebar-ink-hover);
-  --sidebar-item-hover-bg: var(--fill-1);
-  --sidebar-item-active-bg: var(--fill-2);
   --sidebar-border: var(--line);
   --sidebar-ring: var(--ring);
-  --collapsed-sidebar-bg: var(--sidebar);
-  --collapsed-sidebar-fg: var(--sidebar-foreground);
-  --collapsed-sidebar-accent: var(--sidebar-item-hover-bg);
-  --collapsed-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-  --collapsed-sidebar-divider: var(--line);
-  --collapsed-sidebar-popover-bg: var(--popover);
-  --collapsed-sidebar-popover-fg: var(--popover-foreground);
-  --collapsed-sidebar-popover-muted: var(--muted-foreground);
-  --collapsed-sidebar-popover-item-bg: var(--accent);
-  --collapsed-sidebar-popover-shadow: var(--shadow);
-  --collapsed-sidebar-action-size: 2.25rem;
-  --collapsed-sidebar-icon-size: 1.125rem;
-  --collapsed-sidebar-logo-size: 1.25rem;
 }
 
 *,
@@ -192,332 +162,12 @@ body {
   color: var(--selection-fg);
 }
 
-.auth-screen {
-  min-height: 100svh;
-  display: grid;
-  grid-template-columns: minmax(300px, 1.1fr) minmax(320px, 0.9fr);
-  background: var(--bg-page);
-}
-
+/* A dark picture in both themes, so its words are always the light ones. The veil deepens towards them. */
 .auth-screen-hero {
-  display: none;
-  padding: clamp(1.1rem, 2vw, 2rem);
-}
-
-.auth-screen-hero-overlay {
-  position: relative;
-  overflow: hidden;
-  width: 100%;
-  border-radius: calc(var(--radius) + 0.7rem);
-  border: 1px solid color-mix(in oklab, white 20%, transparent);
-  padding: clamp(1.6rem, 2.8vw, 2.4rem);
-  /* Always Night, in both themes: the charcoal ladder's m0 over its main,
-     raised and sunk values. */
-  color: #ebeced;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 1rem;
-  background: linear-gradient(145deg, #1c1e21 0%, #26292c 55%, #141618 100%);
-  box-shadow:
-    0 22px 56px rgba(6, 8, 10, 0.34),
-    0 8px 22px rgba(6, 8, 10, 0.22),
-    inset 0 1px 0 rgba(255, 255, 255, 0.12);
-}
-
-.auth-screen-hero-overlay::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background-image: var(--auth-login-hero-image, url("/login-hero.webp"));
-  background-size: cover;
-  background-position: center;
-  background-repeat: no-repeat;
-  opacity: 0.88;
-}
-
-.auth-screen-hero-overlay::after {
-  content: "";
-  position: absolute;
-  inset: 0;
   background:
-    radial-gradient(
-      120% 120% at 8% 92%,
-      rgba(242, 243, 243, 0.12) 0%,
-      rgba(242, 243, 243, 0.04) 18%,
-      transparent 46%
-    ),
-    repeating-linear-gradient(
-      325deg,
-      rgba(242, 243, 243, 0) 0px,
-      rgba(242, 243, 243, 0) 18px,
-      rgba(242, 243, 243, 0.03) 18px,
-      rgba(242, 243, 243, 0.03) 19px,
-      rgba(242, 243, 243, 0) 19px,
-      rgba(242, 243, 243, 0) 46px
-    ),
-    radial-gradient(circle at 78% 78%, rgba(255, 255, 255, 0.1), transparent 40%),
-    linear-gradient(160deg, rgba(6, 8, 10, 0.62) 0%, rgba(10, 12, 15, 0.82) 100%);
-  background-size: 145% 145%, 220% 220%, auto, auto;
-  animation: auth-space-drift 15s linear infinite;
-  will-change: background-position;
-}
-
-.auth-screen-hero-overlay > * {
-  position: relative;
-  z-index: 1;
-}
-
-@keyframes auth-space-drift {
-  0% {
-    background-position: 0% 0%, 0% 0%, 0% 0%, 0% 0%;
-  }
-  100% {
-    background-position: 0% 0%, -30% 30%, 0% 0%, 0% 0%;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .auth-screen-hero-overlay::after {
-    animation: none;
-  }
-}
-
-.auth-screen-logo {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.65rem;
-  font-size: 0.95rem;
-  font-weight: 400;
-}
-
-.auth-screen-logo-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 2rem;
-  height: 2rem;
-  border-radius: 0.7rem;
-  background: rgba(255, 255, 255, 0.16);
-}
-
-.auth-screen-hero h1 {
-  margin: 0;
-  font-size: 2.45rem;
-  font-weight: 400;
-  /* 39–46px across breakpoints. Ultra Sans stays pinned to the reference
-     display proportions; its regular display tracking is the shaped-width
-     match documented with the root tracking tokens. */
-  font-optical-sizing: none;
-  font-variation-settings: "opsz" var(--display-optical-size);
-  line-height: 1.08;
-  letter-spacing: var(--tracking-display-regular);
-}
-
-.auth-hero-title {
-  display: grid;
-  align-items: center;
-  min-height: 6.8rem;
-  max-width: 16em;
-}
-
-.auth-hero-typewriter {
-  display: inline;
-  max-width: min(13em, 100%);
-}
-
-.auth-hero-typewriter-text {
-  white-space: pre-wrap;
-  overflow-wrap: break-word;
-  text-wrap: balance;
-}
-
-.auth-hero-typewriter-caret {
-  display: inline-block;
-  width: 0.08em;
-  height: 0.9em;
-  margin-left: 0.08em;
-  border-radius: var(--radius-pill);
-  background: currentColor;
-  transform: translateY(0.08em);
-  animation: auth-hero-caret 920ms steps(1, end) infinite;
-}
-
-@keyframes auth-hero-caret {
-  0%,
-  48% {
-    opacity: 1;
-  }
-  49%,
-  100% {
-    opacity: 0.18;
-  }
-}
-
-.auth-screen-hero p {
-  margin: 0;
-  font-size: 0.95rem;
-  line-height: 1.6;
-  color: rgba(235, 236, 237, 0.92);
-  max-width: 34ch;
-}
-
-.auth-screen-hero a {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  color: #ebeced;
-  text-decoration: none;
-  width: fit-content;
-  font-weight: 500;
-}
-
-.auth-screen-form {
-  display: grid;
-  place-items: center;
-  padding: clamp(1rem, 2vw, 1.8rem);
-}
-
-.auth-card {
-  position: relative;
-  isolation: isolate;
-  overflow: hidden;
-  width: min(100%, 460px);
-  border-radius: calc(var(--radius) + 0.65rem);
-  border-color: var(--line);
-  background: color-mix(in oklab, var(--bg-raised) 92%, transparent);
-}
-
-.auth-card::before {
-  content: "";
-  position: absolute;
-  z-index: 0;
-  inset: -1px auto -1px 0;
-  width: 44%;
-  pointer-events: none;
-  opacity: 0;
-  background: linear-gradient(
-    105deg,
-    transparent 0%,
-    rgba(255, 255, 255, 0.1) 28%,
-    rgba(255, 255, 255, 0.72) 48%,
-    rgba(255, 255, 255, 0.16) 62%,
-    transparent 100%
-  );
-  transform: translate3d(-135%, 0, 0) skewX(-18deg);
-}
-
-.auth-card:hover::before,
-.auth-card:focus-within::before {
-  /* Same house curve, via the token — a sheen is a long decorative sweep, so it
-     sits outside the transition duration band on purpose, but not outside the
-     gesture. */
-  animation: auth-card-sheen 880ms var(--motion-ease);
-}
-
-.auth-card > * {
-  position: relative;
-  z-index: 1;
-}
-
-@keyframes auth-card-sheen {
-  0% {
-    opacity: 0;
-    transform: translate3d(-135%, 0, 0) skewX(-18deg);
-  }
-  18%,
-  58% {
-    opacity: 0.52;
-  }
-  100% {
-    opacity: 0;
-    transform: translate3d(250%, 0, 0) skewX(-18deg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .auth-hero-typewriter-caret {
-    animation: none;
-    opacity: 0.72;
-  }
-
-  .auth-card:hover::before,
-  .auth-card:focus-within::before {
-    animation: none;
-  }
-}
-
-.auth-mode-toggle {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.25rem;
-  padding: 0.2rem;
-  border: 1px solid var(--line);
-  border-radius: calc(var(--radius) + 0.25rem);
-  background: color-mix(in oklab, var(--bg-main) 78%, white 22%);
-}
-
-.auth-form {
-  margin-top: 1rem;
-  display: grid;
-  gap: 0.7rem;
-}
-
-.auth-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  font-size: 0.79rem;
-  color: var(--text-muted);
-}
-
-.auth-error {
-  margin: 0;
-  font-size: 0.82rem;
-  color: var(--danger);
-}
-
-.auth-status-message {
-  margin: 0;
-  border: 0;
-  border-radius: var(--radius-card);
-  background: var(--bg-sunk);
-  padding: 0.65rem 0.75rem;
-  font-size: 0.82rem;
-  line-height: 1.45;
-  color: var(--text-muted);
-}
-
-@media (min-width: 1280px) {
-  .auth-screen-hero h1 {
-    font-size: 2.9rem;
-  }
-
-  .auth-hero-title {
-    min-height: 7.8rem;
-  }
-}
-
-@media (min-width: 960px) and (max-width: 1100px) {
-  .auth-screen-hero h1 {
-    font-size: 2.2rem;
-  }
-
-  .auth-hero-title {
-    min-height: 6.2rem;
-  }
-}
-
-@media (min-width: 960px) {
-  .auth-screen-hero {
-    display: flex;
-  }
-}
-
-@media (max-width: 959px) {
-  .auth-screen {
-    grid-template-columns: 1fr;
-  }
+    linear-gradient(to bottom, var(--scrim), var(--glass)),
+    var(--auth-login-hero-image, url("/login-hero.webp")) center / cover no-repeat;
+  color: var(--on-glass);
 }
 
 .app-shell {
@@ -536,252 +186,61 @@ body {
      did nothing but mislead audits of the rendered ground. */
 }
 
-[data-slot="sidebar"] [data-slot="sidebar-gap"],
-[data-slot="sidebar"] [data-slot="sidebar-container"] {
-  transition-duration: var(--motion-sidebar);
-  transition-timing-function: var(--motion-ease);
-}
-
 [data-slot="sidebar"] [data-slot="sidebar-inner"] {
   position: relative;
   overflow: hidden;
 }
 
-.app-sidebar-header {
-  min-height: 4.1rem;
-}
-
-.app-sidebar-header,
-.app-sidebar-content {
-  opacity: 1;
-  visibility: visible;
-  transform: translateX(0);
-  transition:
-    opacity var(--motion-color) var(--motion-ease),
-    transform var(--motion-sidebar) var(--motion-ease),
-    visibility 0s linear 0s;
-  will-change: opacity, transform;
-}
-
+/* The open sidebar and the collapsed rail sit on top of each other and trade
+   places. The icons stand at the same height and the same distance from the edge
+   in both, so folding the sidebar takes the words away and nothing else moves. */
 .app-collapsed-sidebar-rail {
   display: none;
 }
 
-@media (min-width: 768px) {
+@media (min-width: 720px) {
+  /* The open sidebar keeps its full width while the frame closes over it, so no
+     line is cut or wrapped on the way. */
+  :is(.app-sidebar-header, .app-sidebar-content, .app-sidebar-user-menu):not([data-compact]) {
+    width: calc(var(--sidebar-width) - 1px);
+    transition:
+      opacity var(--motion-color) var(--motion-ease),
+      visibility 0s;
+  }
+
+  [data-slot="sidebar"][data-collapsible="icon"]
+    :is(.app-sidebar-header, .app-sidebar-content, .app-sidebar-user-menu):not([data-compact]) {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition:
+      opacity var(--motion-exit) var(--motion-ease),
+      visibility 0s linear var(--motion-exit);
+  }
+
   .app-collapsed-sidebar-rail {
     position: absolute;
     inset: 0 auto 0 0;
     display: flex;
     width: var(--sidebar-width-icon);
-    height: 100%;
     flex-direction: column;
     align-items: center;
     opacity: 0;
     visibility: hidden;
-    transform: translateX(-0.35rem);
     pointer-events: none;
     transition:
+      opacity var(--motion-exit) var(--motion-ease),
+      visibility 0s linear var(--motion-exit);
+  }
+
+  [data-slot="sidebar"][data-collapsible="icon"] .app-collapsed-sidebar-rail {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transition:
       opacity var(--motion-color) var(--motion-ease),
-      transform var(--motion-sidebar) var(--motion-ease),
-      visibility 0s linear var(--motion-color);
-    will-change: opacity, transform;
+      visibility 0s;
   }
-}
-
-[data-slot="sidebar"][data-collapsible="icon"] .app-sidebar {
-  border-right: 0;
-}
-
-[data-slot="sidebar"][data-collapsible="icon"] [data-slot="sidebar-inner"] {
-  background: var(--collapsed-sidebar-bg);
-}
-
-[data-slot="sidebar"][data-collapsible="icon"] .app-sidebar-header,
-[data-slot="sidebar"][data-collapsible="icon"] .app-sidebar-content {
-  opacity: 0;
-  visibility: hidden;
-  transform: translateX(-0.55rem);
-  pointer-events: none;
-  transition:
-    opacity 120ms var(--motion-ease),
-    transform 220ms var(--motion-ease),
-    visibility 0s linear 120ms;
-}
-
-[data-slot="sidebar"][data-collapsible="icon"] .app-collapsed-sidebar-rail {
-  opacity: 1;
-  visibility: visible;
-  transform: translateX(0);
-  pointer-events: auto;
-  transition-delay: 80ms, 80ms, 0s;
-  padding-top: calc(1.35rem + env(safe-area-inset-top, 0px));
-  color: var(--collapsed-sidebar-fg);
-}
-
-/* Full-bleed, because this divider is the collapsed stand-in for the expanded
-   sidebar's right border — and that border runs the whole viewport height. When
-   this was inset (top 3.65rem / bottom 2.35rem) collapsing turned a continuous
-   edge into a floating 902px segment, so the seam visibly broke at the top on
-   every toggle. Same line, same length, both states. */
-[data-slot="sidebar"][data-collapsible="icon"] .app-collapsed-sidebar-rail::after {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: 1px;
-  content: "";
-  background: var(--collapsed-sidebar-divider);
-  pointer-events: none;
-}
-
-@media (min-width: 768px) {
-  [data-slot="sidebar"][data-collapsible="icon"] + [data-slot="sidebar-inset"] .app-sidebar-trigger {
-    display: none;
-  }
-}
-
-.app-collapsed-sidebar-toggle,
-.app-collapsed-sidebar-action {
-  position: relative;
-  z-index: 1;
-  width: var(--collapsed-sidebar-action-size);
-  height: var(--collapsed-sidebar-action-size);
-  border-radius: 0.85rem;
-  color: var(--collapsed-sidebar-fg);
-  background: transparent;
-  box-shadow: none;
-}
-
-/* One hover treatment for every rail control, toggle included — the expand
-   button is a rail button like the others, not a special surface. Keep this
-   selector list intact: an earlier edit inserted the tooltip rule between the
-   toggle and action selectors, which orphaned `.app-collapsed-sidebar-toggle:hover`
-   onto the tooltip bubble and gave the toggle a drop-shadow card on hover. */
-.app-collapsed-sidebar-toggle:hover,
-.app-collapsed-sidebar-action:hover,
-.app-collapsed-sidebar-action[data-active="true"] {
-  background: var(--collapsed-sidebar-accent);
-  color: var(--collapsed-sidebar-accent-foreground);
-}
-
-/* Rail tooltip: same bubble language as the composer's, plus a muted shortcut
-   chip. The icon is a collapsed control's only label, so these carry the
-   keyboard hint the expanded row shows on hover — collapsing costs nothing.
-   Colour comes from the tooltip primitive (bg-foreground/text-background). */
-.app-collapsed-sidebar-tooltip {
-  display: flex;
-  align-items: center;
-  gap: 0.625rem;
-  border-radius: var(--radius-control);
-  padding: 0.5rem 0.625rem;
-  box-shadow: var(--shadow);
-  font-size: 0.75rem;
-  line-height: 1rem;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.app-collapsed-sidebar-tooltip-key {
-  color: currentColor;
-  opacity: 0.6;
-}
-
-.app-collapsed-sidebar-toggle svg {
-  width: var(--collapsed-sidebar-logo-size);
-  height: var(--collapsed-sidebar-logo-size);
-}
-
-.app-collapsed-sidebar-action svg[data-icon] {
-  width: var(--collapsed-sidebar-icon-size);
-  height: var(--collapsed-sidebar-icon-size);
-  stroke-width: 2;
-}
-
-.app-collapsed-sidebar-actions {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.65rem;
-  margin-top: 1.9rem;
-}
-
-.app-collapsed-recents-popover[data-slot="popover-content"] {
-  width: min(24rem, calc(100vw - 5rem));
-  max-height: min(32rem, calc(100dvh - 2rem));
-  overflow: hidden;
-  border: 1px solid var(--collapsed-sidebar-divider);
-  border-radius: 1.05rem;
-  background: var(--collapsed-sidebar-popover-bg);
-  padding: 0.85rem 0.7rem 0.7rem;
-  color: var(--collapsed-sidebar-popover-fg);
-  box-shadow: var(--collapsed-sidebar-popover-shadow);
-}
-
-.app-collapsed-recents-popover[data-slot="popover-content"][data-state="open"] {
-  opacity: 1;
-  transform: none;
-  animation: none;
-}
-
-.app-collapsed-recents-header {
-  padding: 0 0.65rem 0.55rem;
-  font-family: var(--font-sans);
-  font-size: var(--font-size-nav);
-  font-weight: var(--font-weight-panel-heading);
-  line-height: 1.35;
-  color: var(--collapsed-sidebar-popover-fg);
-}
-
-.app-collapsed-recents-list {
-  display: flex;
-  max-height: min(27rem, calc(100dvh - 7rem));
-  flex-direction: column;
-  gap: 0.12rem;
-  overflow-y: auto;
-}
-
-.app-collapsed-recent-item {
-  display: flex;
-  min-height: 2.35rem;
-  width: 100%;
-  align-items: center;
-  gap: 0.55rem;
-  border: 0;
-  border-radius: 0.7rem;
-  background: transparent;
-  padding: 0 0.65rem;
-  font-family: var(--font-sans);
-  font-size: var(--font-size-nav);
-  font-weight: var(--font-weight-nav);
-  line-height: 1.35;
-  color: var(--collapsed-sidebar-popover-fg);
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 160ms var(--motion-ease), color 160ms var(--motion-ease);
-}
-
-/* Same ink-goes-crisp promise as its expanded twin .app-history-button — the
-   collapsed rail is the same navigation, so hovering a recent has to darken
-   identically rather than stopping at --accent-foreground's resting ink. */
-.app-collapsed-recent-item:hover,
-.app-collapsed-recent-item[data-active="true"] {
-  background: var(--collapsed-sidebar-popover-item-bg);
-  color: var(--sidebar-ink-hover);
-}
-
-/* A row in the rail's popover list rings inset, like every row. */
-.app-collapsed-recent-item:focus-visible {
-  outline: 2px solid var(--sidebar-ring);
-  outline-offset: -2px;
-}
-
-.app-collapsed-recents-empty {
-  padding: 0.65rem;
-  font-family: var(--font-sans);
-  font-size: var(--font-size-nav);
-  color: var(--collapsed-sidebar-popover-muted);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -789,502 +248,45 @@ body {
   [data-slot="sidebar"] [data-slot="sidebar-container"],
   .app-sidebar-header,
   .app-sidebar-content,
+  .app-sidebar-user-menu,
   .app-collapsed-sidebar-rail {
-    transition-duration: 0.01ms;
-    transition-delay: 0s;
+    transition: none;
   }
-}
-
-.app-sidebar-content {
-  display: flex;
-  min-height: 0;
-  flex: 1 1 auto;
-  flex-direction: column;
-  gap: 0;
-  overflow: hidden;
-}
-
-.app-sidebar-static {
-  flex: 0 0 auto;
-}
-
-.app-sidebar-history-scroll {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  padding-bottom: 0.95rem;
-}
-
-/* The first history group ("Recents") reads as the start of a new region.
-   That separation is bought here, with space, rather than by shouting its
-   label — see the eyebrow note on the group-label rule. */
-.app-sidebar-history-scroll > .app-history-group:first-child {
-  margin-top: 1.25rem;
-}
-
-.app-sidebar-user-menu {
-  flex: 0 0 auto;
-  padding: 0.42rem 0.75rem calc(0.52rem + env(safe-area-inset-bottom, 0px));
-  border-top: 0;
-  background: transparent;
-}
-
-.app-sidebar-account-button {
-  width: 100%;
-  min-height: 2.55rem;
-  justify-content: flex-start;
-  gap: 0.55rem;
-  border-radius: var(--sidebar-radius-row);
-  border: 1px solid transparent;
-  padding: 0.2rem 0.3rem;
-  background: transparent;
-  text-align: left;
-  box-shadow: none;
-}
-
-.app-sidebar-account-button:hover {
-  border-color: transparent;
-  background: color-mix(in oklab, var(--sidebar-accent) 56%, transparent);
 }
 
 .app-sidebar-account-avatar [data-slot="avatar-fallback"],
 .app-settings-account-avatar [data-slot="avatar-fallback"] {
   background: var(--account-avatar-fill);
   color: var(--account-avatar-foreground);
-  font-weight: 600;
 }
 
-.app-sidebar-account-avatar [data-slot="avatar-fallback"] {
-  font-size: 0.72rem;
-  font-weight: 600;
-}
-
-.app-sidebar-account-copy {
-  display: flex;
-  min-width: 0;
-  flex: 1 1 auto;
-  flex-direction: column;
-  gap: 0.1rem;
-  line-height: 1.15;
-}
-
-.app-sidebar-account-name,
-.app-sidebar-account-subtitle {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.app-sidebar-account-name {
-  color: var(--sidebar-foreground);
-  font-size: 0.82rem;
-  font-weight: 500;
-}
-
-.app-sidebar-account-subtitle {
-  color: var(--text-muted);
-  font-size: 0.75rem;
-  font-weight: 400;
-}
-
-.app-sidebar-account-button svg[data-icon] {
-  color: var(--text-muted);
-  width: 0.95rem;
-  height: 0.95rem;
-  opacity: 0.68;
-}
-
-.app-sidebar-account-menu[data-slot="dropdown-menu-content"] {
-  width: min(15.75rem, calc(var(--sidebar-width) - 1rem));
-  border-color: color-mix(in oklab, var(--sidebar-border) 82%, transparent);
-  border-radius: var(--sidebar-radius-menu);
-  background: color-mix(in oklab, var(--sidebar) 90%, var(--background) 10%);
-  padding: 0.35rem;
-  color: var(--sidebar-foreground);
-  box-shadow: var(--shadow);
-}
-
-.app-sidebar-account-menu [data-slot="dropdown-menu-item"] {
-  min-height: 2.15rem;
-  border-radius: var(--sidebar-radius-menu-item);
-  gap: 0.65rem;
-  padding: 0.42rem 0.55rem;
-  color: var(--sidebar-foreground);
-  font-size: 0.875rem;
-  font-weight: 500;
-  line-height: 1.3;
-}
-
-.app-sidebar-account-menu [data-slot="dropdown-menu-item"]:focus {
-  background: color-mix(in oklab, var(--sidebar-accent) 72%, transparent);
-  color: var(--sidebar-foreground);
-}
-
-.app-sidebar-account-menu [data-slot="dropdown-menu-item"] svg[data-icon] {
-  opacity: 0.78;
-}
-
-.app-sidebar-account-menu-current {
-  margin-left: auto;
-  color: var(--sidebar-foreground);
-  font-size: 0.9rem;
-  line-height: 1;
-}
-
+/* Settings opens over the screen it was called from, so it is centred on that and not on the window: half
+   the sidebar to the right, for as long as it still fits. */
 .app-settings-dialog[data-slot="dialog-content"] {
   --settings-dialog-main-offset: calc(var(--sidebar-width) / 2);
-  --settings-dialog-width: min(calc(var(--frame-chat) + 8rem), calc(100vw - 2rem));
-  left: min(
-    calc(50% + var(--settings-dialog-main-offset)),
-    calc(100vw - (var(--settings-dialog-width) / 2) - 1rem)
-  );
-  width: var(--settings-dialog-width);
-  max-width: var(--settings-dialog-width);
-  max-height: min(37rem, calc(100dvh - 2rem));
-  overflow: hidden;
-  padding: 0;
-  border-color: color-mix(in oklab, var(--border) 88%, transparent);
-  border-radius: calc(var(--radius) + 0.45rem);
-  background: var(--popover);
-  color: var(--popover-foreground);
-  box-shadow: var(--shadow);
+  --settings-dialog-width: min(55rem, calc(100vw - 2rem));
 }
 
 body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[data-slot="dialog-content"] {
-  --settings-dialog-main-offset: calc(var(--sidebar-width-icon, 4rem) / 2);
+  --settings-dialog-main-offset: 1.75rem;
 }
 
-.app-settings-shell {
-  display: grid;
-  grid-template-columns: minmax(11.25rem, 13rem) minmax(0, 1fr);
-  min-height: min(31rem, calc(100dvh - 2rem));
-  gap: 0;
+@media (min-width: 720px) {
+  .app-settings-dialog[data-slot="dialog-content"] {
+    left: min(
+      calc(50% + var(--settings-dialog-main-offset)),
+      calc(100vw - (var(--settings-dialog-width) / 2) - 1rem)
+    );
+    width: var(--settings-dialog-width);
+    max-width: var(--settings-dialog-width);
+    height: min(35rem, calc(100dvh - 2rem));
+  }
 }
 
-.app-settings-sidebar-pane {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 0.7rem;
-  border-right: 1px solid color-mix(in oklab, var(--border) 82%, transparent);
-  background: color-mix(in oklab, var(--popover) 98%, var(--muted) 2%);
-  padding: 0.72rem 0.65rem;
-}
-
-.app-settings-close-button {
-  width: 2rem;
-  height: 2rem;
-  align-self: flex-start;
-  border-radius: var(--sidebar-radius-row);
-  color: var(--muted-foreground);
-  background: transparent;
-  box-shadow: none;
-}
-
-.app-settings-close-button:hover {
-  background: color-mix(in oklab, var(--muted) 52%, transparent);
-  color: var(--popover-foreground);
-}
-
-.app-settings-close-button svg[data-icon] {
-  width: 1rem;
-  height: 1rem;
-  opacity: 0.76;
-}
-
-.app-settings-header {
-  gap: 0.25rem;
-  padding: 0 0.45rem 0.15rem;
-  text-align: left;
-}
-
-.app-settings-header [data-slot="dialog-title"] {
-  color: var(--popover-foreground);
-  font-size: 0.95rem;
-  font-weight: 600;
-  letter-spacing: 0;
-  line-height: 1.2;
-}
-
-.app-settings-header [data-slot="dialog-description"] {
-  max-width: 11.5rem;
-  color: var(--muted-foreground);
-  font-size: 0.76rem;
-  line-height: 1.35;
-}
-
-.app-settings-nav-list[data-slot="tabs-list"] {
-  display: flex;
-  height: auto;
-  width: 100%;
-  flex-direction: column;
-  align-items: stretch;
-  justify-content: flex-start;
-  gap: 0.16rem;
-  border-radius: 0;
-  background: transparent;
-  padding: 0;
-}
-
-.app-settings-nav-item[data-slot="tabs-trigger"] {
-  min-height: 2.08rem;
-  width: 100%;
-  justify-content: flex-start;
-  gap: var(--sidebar-item-gap);
-  border-radius: var(--sidebar-radius-row);
-  padding: 0 var(--sidebar-item-padding-x);
-  background: transparent;
-  color: var(--muted-foreground);
-  font-size: 0.875rem;
-  font-weight: 500;
-  line-height: 1.3;
-  box-shadow: none;
-  transition: background-color 160ms var(--motion-ease), color 160ms var(--motion-ease);
-}
-
-.app-settings-nav-item[data-slot="tabs-trigger"]:hover {
-  background: color-mix(in oklab, var(--muted) 52%, transparent);
-  color: var(--popover-foreground);
-}
-
-.app-settings-nav-item[data-slot="tabs-trigger"] svg[data-icon] {
-  width: 1rem;
-  height: 1rem;
-  flex: 0 0 1rem;
-  color: currentColor;
-  opacity: 0.74;
-  stroke-width: 2;
-}
-
-.app-settings-nav-item[data-state="active"] {
-  background: color-mix(in oklab, var(--muted) 68%, transparent);
-  color: var(--popover-foreground);
-  font-weight: 500;
-}
-
-.app-settings-nav-item[data-state="active"] svg[data-icon] {
-  opacity: 0.9;
-}
-
-.app-settings-content-pane {
-  min-width: 0;
-  overflow: auto;
-  padding: 1.125rem 1.25rem;
-}
-
-.app-settings-tab-content[data-slot="tabs-content"] {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 0.75rem;
-  margin: 0;
-}
-
-.app-settings-panel-heading {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 0.2rem;
-}
-
-.app-settings-panel-heading h2 {
-  margin: 0;
-  color: var(--popover-foreground);
-  font-size: 0.98rem;
-  font-weight: var(--font-weight-panel-heading);
-  letter-spacing: 0;
-  line-height: 1.25;
-}
-
-.app-settings-panel-heading p,
-.app-settings-row-copy p {
-  margin: 0;
-  color: var(--muted-foreground);
-  font-size: 0.8125rem;
-  line-height: 1.35;
-}
-
-.app-settings-row,
-.app-settings-account-summary {
-  display: flex;
-  min-width: 0;
-  min-height: 3.25rem;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-}
-
-.app-settings-row-copy,
-.app-settings-account-copy {
-  display: flex;
-  min-width: 0;
-  flex: 1 1 auto;
-  flex-direction: column;
-  gap: 0.22rem;
-}
-
-.app-settings-row-title,
-.app-settings-account-name {
-  color: var(--popover-foreground);
-  font-size: 0.86rem;
-  font-weight: 500;
-  line-height: 1.3;
-}
-
-.app-settings-account-subtitle {
-  color: var(--muted-foreground);
-  font-size: 0.8125rem;
-}
-
-.app-settings-select-trigger {
-  min-width: 8.25rem;
-  border-color: var(--border);
-  border-radius: var(--sidebar-radius-row);
-  background: var(--background);
-}
-
-.app-settings-row [data-slot="badge"],
-.app-settings-account-summary [data-slot="badge"] {
-  font-size: 0.72rem;
-  font-weight: 500;
-}
-
-.app-settings-action-row {
-  display: flex;
-  justify-content: flex-end;
-}
-
-.app-settings-bisque-link-form {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 0.75rem;
-}
-
-.app-settings-bisque-credential-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.65rem;
-}
-
-.app-settings-field {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 0.35rem;
-}
-
-.app-settings-field [data-slot="label"] {
-  color: var(--muted-foreground);
-  font-size: 0.76rem;
-  font-weight: 500;
-}
-
-.app-settings-field [data-slot="input"] {
-  border-radius: var(--sidebar-radius-row);
-  background: var(--background);
-}
-
-.app-settings-bisque-link-status {
-  display: flex;
-  align-items: center;
-  gap: 0.45rem;
-  border-radius: calc(var(--radius) + 0.2rem);
-  background: color-mix(in oklab, var(--status-success) 14%, var(--background) 86%);
-  padding: 0.6rem 0.7rem;
-  color: var(--popover-foreground);
-  font-size: 0.8125rem;
-  line-height: 1.35;
-}
-
-.app-settings-bisque-link-status svg[data-icon] {
-  color: var(--status-success);
-}
-
-.app-settings-about-alert[data-slot="alert"] {
-  border-color: color-mix(in oklab, var(--primary) 28%, var(--border) 72%);
-  background: color-mix(in oklab, var(--primary) 8%, var(--background) 92%);
-  color: var(--popover-foreground);
-}
-
-.app-settings-about-alert > svg[data-icon] {
-  color: var(--primary);
-}
-
-.app-settings-about-alert [data-slot="alert-title"] {
-  font-size: 0.86rem;
-  font-weight: 600;
-}
-
-.app-settings-about-alert [data-slot="alert-description"] {
-  color: color-mix(in oklab, var(--popover-foreground) 72%, var(--muted-foreground) 28%);
-  font-size: 0.8125rem;
-}
-
-.app-settings-bisque-linked-alert[data-slot="alert"] {
-  border-color: color-mix(in oklab, var(--status-success) 46%, var(--border) 54%);
-  background: color-mix(in oklab, var(--status-success) 12%, var(--background) 88%);
-  color: var(--popover-foreground);
-}
-
-.app-settings-bisque-linked-alert > svg[data-icon] {
-  color: var(--status-success);
-}
-
-.app-settings-bisque-linked-alert [data-slot="alert-title"] {
-  font-size: 0.86rem;
-  font-weight: 600;
-}
-
-.app-settings-bisque-linked-alert [data-slot="alert-description"] {
-  color: color-mix(in oklab, var(--popover-foreground) 72%, var(--muted-foreground) 28%);
-  font-size: 0.8125rem;
-}
-
-.app-settings-bisque-linked-alert [data-slot="alert-action"] [data-slot="button"] {
-  min-height: 2rem;
-  border-radius: var(--sidebar-radius-row);
-  background: color-mix(in oklab, var(--background) 86%, var(--status-success) 14%);
-}
-
-.app-settings-inline-actions {
-  display: flex;
-  flex-wrap: nowrap;
-  justify-content: flex-end;
-  gap: 0.5rem;
-}
-
-/* Profile tab */
-.app-settings-profile-form {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 0.85rem;
-}
-
-.app-settings-profile-loading {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-}
-
-.app-settings-field-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.65rem;
-}
-
-.app-settings-field [data-slot="textarea"] {
-  border-radius: var(--sidebar-radius-row);
-  background: var(--background);
-  resize: vertical;
-  min-height: 2.5rem;
-}
-
-.app-settings-field-hint {
-  color: var(--muted-foreground);
-  font-size: 0.72rem;
-  line-height: 1.4;
+@media (max-width: 719.98px) {
+  .app-settings-dialog[data-slot="dialog-content"] {
+    height: calc(100dvh - var(--control-lg));
+  }
 }
 
 /* Usage panel */
@@ -1520,158 +522,6 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
   height: var(--token-heatmap-legend-cell-size);
 }
 
-@media (max-width: 760px) {
-  .app-settings-dialog[data-slot="dialog-content"] {
-    --settings-dialog-main-offset: 0px;
-    left: 50%;
-    width: min(100vw - 1rem, 34rem);
-    max-width: calc(100vw - 1rem);
-    max-height: calc(100dvh - 1rem);
-    border-radius: calc(var(--radius) + 0.55rem);
-  }
-
-  .app-settings-shell {
-    grid-template-columns: minmax(0, 1fr);
-    min-height: 0;
-  }
-
-  .app-settings-sidebar-pane {
-    gap: 0.75rem;
-    border-right: 0;
-    border-bottom: 1px solid color-mix(in oklab, var(--line) 82%, transparent);
-    padding: 0.85rem;
-  }
-
-  .app-settings-header [data-slot="dialog-description"] {
-    max-width: none;
-  }
-
-  .app-settings-nav-list[data-slot="tabs-list"] {
-    flex-direction: row;
-    overflow-x: auto;
-  }
-
-  .app-settings-nav-item[data-slot="tabs-trigger"] {
-    width: auto;
-    flex: 0 0 auto;
-    padding: 0.58rem 0.7rem;
-  }
-
-  .app-settings-content-pane {
-    max-height: calc(100dvh - 12.5rem);
-    padding: 1rem;
-  }
-
-  .app-settings-row,
-  .app-settings-account-summary {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-
-  .app-settings-select-trigger,
-  .app-settings-row > [data-slot="button"] {
-    width: 100%;
-  }
-
-  .app-settings-bisque-credential-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .app-settings-inline-actions,
-  .app-settings-action-row {
-    width: 100%;
-    flex-wrap: wrap;
-    justify-content: stretch;
-  }
-
-  .app-settings-inline-actions > [data-slot="button"],
-  .app-settings-action-row > [data-slot="button"] {
-    flex: 1 1 auto;
-  }
-}
-
-.app-sidebar-content [data-slot="sidebar-group-label"] {
-  padding-inline: var(--sidebar-item-padding-x);
-  font-size: var(--sidebar-eyebrow-size);
-  font-weight: var(--sidebar-eyebrow-weight);
-  color: var(--sidebar-eyebrow-color);
-  letter-spacing: var(--sidebar-eyebrow-tracking);
-}
-
-/* History groups differ from the other sidebar groups only in LAYOUT — they
-   stack inside a scroll container and need their own vertical rhythm. Type is
-   inherited from the shared eyebrow tokens above; do NOT re-declare size,
-   weight, colour, or tracking here.
-
-   This previously promoted the first history group's label to 0.875rem/600 at
-   full --sidebar-foreground, which made "Recents" tie for the brightest text in
-   the sidebar and rendered it larger and heavier than the conversation rows it
-   labels — while "Yesterday" and "Last 7 days" directly beneath it, same
-   component and same role, stayed quiet muted eyebrows. A `:not(:first-child)`
-   rule then partially undid it, leaving three sizes (0.68 / 0.72 / 0.875rem)
-   for one role. The first group's prominence is bought with space instead —
-   see .app-sidebar-history-scroll > .app-history-group:first-child. */
-.app-sidebar-content .app-history-group [data-slot="sidebar-group-label"] {
-  height: auto;
-  padding-block: 0 0.5rem;
-  line-height: 1.25;
-}
-
-.app-sidebar-actions {
-  display: grid;
-  gap: 0.42rem;
-  padding-inline: var(--sidebar-section-padding-x);
-  padding-bottom: 0.85rem;
-}
-
-.app-new-chat-button,
-.app-resource-browser-button,
-.app-bisque-browser-button {
-  justify-content: flex-start;
-  min-height: 2.42rem;
-  padding-inline: var(--sidebar-item-padding-x);
-  border-radius: var(--sidebar-radius-row);
-  border: 1px solid transparent;
-  background: transparent;
-  box-shadow: none;
-  font-family: var(--font-sans);
-  font-size: 0.875rem;
-  line-height: 1.35;
-  font-weight: var(--font-weight-action);
-  color: var(--sidebar-nav-foreground);
-  transition: background-color 160ms var(--motion-ease), border-color 160ms var(--motion-ease), color 160ms var(--motion-ease);
-}
-
-.app-new-chat-button {
-  border-radius: var(--sidebar-radius-action);
-  background: color-mix(in oklab, var(--sidebar-accent) 74%, transparent);
-}
-
-/* Background-only hover, deliberately. These rows sit at full ink
-   (--sidebar-nav-foreground), so darkening the text to --sidebar-ink-hover would
-   be a 1.13:1 change — invisible, and misleading to leave in as though it did
-   something. The background shift is the affordance here. The Recents rows are
-   the ones that darken, because from 6.41:1 that step is a legible 2.83:1. */
-.app-new-chat-button:hover,
-.app-resource-browser-button:hover,
-.app-bisque-browser-button:hover {
-  background: color-mix(in oklab, var(--sidebar-accent) 86%, var(--sidebar-foreground) 4%);
-  border-color: transparent;
-}
-
-.app-new-chat-button[data-variant="secondary"],
-.app-resource-browser-button[data-variant="secondary"],
-.app-bisque-browser-button[data-variant="secondary"] {
-  background: var(--sidebar-item-active-bg);
-  border-color: transparent;
-}
-
-.app-new-chat-button[data-variant="secondary"]:hover,
-.app-resource-browser-button[data-variant="secondary"]:hover,
-.app-bisque-browser-button[data-variant="secondary"]:hover {
-  background: var(--sidebar-item-active-bg);
-}
-
 /* Sidebar navigation carries its meaning in the drawing, not in extra colour.
    Resources exchanges a closed and open silhouette; Notes writes one short
    normalized stroke. The shared easing keeps both marks in the same family. */
@@ -1696,13 +546,13 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
   transform: translateY(0.65px) scale(0.975);
 }
 
-:is(.app-resource-browser-button, .app-collapsed-sidebar-action):is(:hover, :focus-visible)
+[data-nav]:is(:hover, :focus-visible)
   .meridian-folder-closed {
   opacity: 0;
   transform: translateY(-0.45px) scale(0.985);
 }
 
-:is(.app-resource-browser-button, .app-collapsed-sidebar-action):is(:hover, :focus-visible)
+[data-nav]:is(:hover, :focus-visible)
   .meridian-folder-open {
   opacity: 1;
   transform: translateY(0) scale(1);
@@ -1719,12 +569,12 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
   stroke-dashoffset: 1;
 }
 
-:is(.app-resource-browser-button, .app-collapsed-sidebar-action):is(:hover, :focus-visible)
+[data-nav]:is(:hover, :focus-visible)
   .meridian-notes-pen {
   animation: meridian-notes-pen-write 280ms var(--motion-ease) both;
 }
 
-:is(.app-resource-browser-button, .app-collapsed-sidebar-action):is(:hover, :focus-visible)
+[data-nav]:is(:hover, :focus-visible)
   .meridian-notes-ink {
   animation: meridian-notes-ink-write 280ms var(--motion-ease) both;
 }
@@ -1765,14 +615,14 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
     transition: none;
   }
 
-  :is(.app-resource-browser-button, .app-collapsed-sidebar-action):is(:hover, :focus-visible)
+  [data-nav]:is(:hover, :focus-visible)
     .meridian-notes-pen,
-  :is(.app-resource-browser-button, .app-collapsed-sidebar-action):is(:hover, :focus-visible)
+  [data-nav]:is(:hover, :focus-visible)
     .meridian-notes-ink {
     animation: none;
   }
 
-  :is(.app-resource-browser-button, .app-collapsed-sidebar-action):is(:hover, :focus-visible)
+  [data-nav]:is(:hover, :focus-visible)
     .meridian-notes-ink {
     opacity: 0.58;
     stroke-dashoffset: 0;
@@ -1784,86 +634,29 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
   transition: fill 160ms var(--motion-ease);
 }
 
-.app-resource-browser-button[data-variant="secondary"]:hover .app-lens-sidebar-icon[data-lens-icon="active"] > path:first-of-type {
+[data-nav][data-active="true"]:hover .app-lens-sidebar-icon[data-lens-icon="active"] > path:first-of-type {
   fill: currentColor;
 }
 
-.app-bisque-group {
-  padding-top: 0;
-  padding-inline: var(--sidebar-section-padding-x);
-  margin-top: var(--sidebar-section-margin-top);
-}
-
-.app-bisque-link-button {
-  border-radius: var(--sidebar-radius-row);
-  min-height: 2.3rem;
-  padding-inline: var(--sidebar-item-padding-x);
-  /* Structural nav, so full ink rather than the inherited quiet
-     --sidebar-foreground. Stated explicitly because this rule never set a colour
-     and simply inherited the sidebar root's. */
-  color: var(--sidebar-nav-foreground);
-  font-family: var(--font-sans);
-  font-size: var(--font-size-nav);
-  line-height: 1.35;
-  font-weight: var(--font-weight-nav);
-  transition: background-color 160ms var(--motion-ease), border-color 160ms var(--motion-ease), color 160ms var(--motion-ease);
-}
-
-/* Background-only, same reasoning as the nav rows above: already at full ink. */
-.app-bisque-link-button:hover {
-  background: var(--sidebar-item-hover-bg);
-}
-
-.app-history-group {
-  padding-top: 0;
-  padding-inline: var(--sidebar-section-padding-x);
-  margin-top: 1rem;
-}
-
-.app-history-item {
-  padding-inline: 0;
-}
-
-.app-history-group [data-slot="sidebar-menu"] {
-  display: flex;
-  flex-direction: column;
-  gap: 0.18rem;
-}
-
-/* Skip link. Off-screen until it takes keyboard focus, then it lands as a
-   normal small control in the top-left — the one piece of chrome that is
-   allowed to appear from nowhere, because it only ever appears for the person
-   who needs it. Pointer users never see it. */
+/* Skip link. Off the screen until the keyboard reaches it: it only ever appears for the person who
+   needs it. Not `display: none` and not `visibility: hidden`, which would take it out of the tab
+   order, the one thing it must stay in. */
 .app-skip-link {
   position: fixed;
-  top: 0.6rem;
-  left: 0.6rem;
+  top: var(--space-8);
+  left: var(--space-8);
   z-index: var(--layer-toast);
-  padding: 0.5rem 0.85rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-row);
-  background: var(--bg-raised);
-  color: var(--text-main);
-  font-size: var(--font-size-nav);
-  font-weight: var(--font-weight-action);
-  box-shadow: var(--shadow);
-  /* Not `display: none` and not `visibility: hidden` — either would take it
-     out of the tab order, which is the one thing it must stay in. */
   transform: translateY(-200%);
   opacity: 0;
   pointer-events: none;
 }
 
-/* `:focus`, not `:focus-visible`: the control is off-screen and
-   pointer-events:none, so the only way to reach it at all is the keyboard —
-   and gating on focus-visible would leave it invisible for any focus the
-   browser declines to call keyboard-initiated. */
+/* `:focus`, not `:focus-visible`: no pointer can reach it, so any focus is the keyboard's, and a missed
+   heuristic would leave it invisible. */
 .app-skip-link:focus {
   transform: translateY(0);
   opacity: 1;
   pointer-events: auto;
-  outline: 2px solid var(--sidebar-ring);
-  outline-offset: 2px;
 }
 
 /* ══ MERIDIAN · FOCUS ═══════════════════════════════════════════════════════
@@ -1939,102 +732,10 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
   outline-offset: -2px;
 }
 
-/* Keyboard focus in the sidebar.
-
-   The vendored sidebar button ships Tailwind's `outline-hidden` (which removes
-   the browser's own focus ring) paired with `focus-visible:ring-2` to replace
-   it — and Tailwind paints that ring THROUGH box-shadow. Every flat sidebar
-   control here then states `box-shadow: none` for its resting look, which
-   silently erased the replacement: measured under real keyboard focus on a
-   conversation row, `:focus-visible` matched and `--tw-ring-shadow` resolved
-   to a real `0 0 0 2px` ring, while the composed `box-shadow` stayed `none`
-   and `outline-style` stayed `none`. The result was no visible focus at all on
-   the app's most-travelled controls — the conversation list, the brand button,
-   and the collapsed-rail actions — which fails WCAG 2.4.7 and makes the
-   sidebar unusable without a mouse.
-
-   Stated as an outline rather than a box-shadow so it cannot be erased again
-   by a resting `box-shadow: none`, and inset by its own width so the ring hugs
-   the row's rounded rect instead of colliding with the sidebar edge. Keyboard
-   users only — `:focus-visible` never fires for a pointer click, so the
-   resting sidebar stays flat. */
-.app-history-button:focus-visible,
-.app-sidebar-brand-button[data-slot="button"]:focus-visible,
-.app-collapsed-sidebar-toggle:focus-visible,
-.app-collapsed-sidebar-action:focus-visible,
-.app-sidebar-header-trigger[data-slot="sidebar-trigger"]:focus-visible,
-.app-new-chat-button:focus-visible,
-.app-resource-browser-button:focus-visible,
-.app-sidebar-account-button:focus-visible {
-  outline: 2px solid var(--sidebar-ring);
-  outline-offset: -2px;
-}
-
-.app-history-button {
-  border-radius: var(--sidebar-radius-row);
-  min-height: 2.18rem;
-  padding-inline: var(--sidebar-item-padding-x);
-  background: transparent;
-  box-shadow: none;
-  font-family: var(--font-sans);
-  font-size: 0.875rem;
-  line-height: 1.35;
-  font-weight: 400;
-  /* Every sidebar label rests at full ink — the same voice as the nav items —
-     and the pill background alone carries hover/selection (the macOS-sidebar
-     model). Resting recents a shade lighter read as disabled next to the nav
-     and cost contrast for no hierarchy the eyebrows don't already provide. */
-  color: var(--sidebar-nav-foreground);
-  transition: background-color 160ms var(--motion-ease), border-color 160ms var(--motion-ease), color 160ms var(--motion-ease);
-}
-
-.app-sidebar-brand-button[data-slot="button"] {
-  justify-content: flex-start;
-  min-height: 2.55rem;
-  height: auto;
-  max-width: 100%;
-  padding: 0.25rem 0.6rem 0.25rem 0.25rem;
-  border-radius: var(--sidebar-radius-action);
-  background: transparent;
-  color: var(--sidebar-nav-foreground);
-  box-shadow: none;
-  font-family: var(--font-sans);
-  line-height: 1.35;
-  transition: background-color 160ms var(--motion-ease), color 160ms var(--motion-ease);
-}
-
-.app-sidebar-brand-button[data-slot="button"]:hover {
-  background: color-mix(in oklab, var(--sidebar-accent) 86%, var(--sidebar-foreground) 4%);
-  color: var(--sidebar-accent-foreground);
-}
-
-.app-sidebar-brand-mark {
-  flex: 0 0 2rem;
-}
-
 .app-shell-brand {
   font-size: 0.92rem;
   font-weight: 400;
   letter-spacing: -0.008em;
-}
-
-.app-sidebar-header-trigger[data-slot="sidebar-trigger"] {
-  width: 2rem;
-  height: 2rem;
-  border-radius: var(--sidebar-radius-row);
-  color: var(--sidebar-foreground);
-  background: transparent;
-  box-shadow: none;
-}
-
-.app-sidebar-header-trigger[data-slot="sidebar-trigger"]:hover {
-  background: color-mix(in oklab, var(--sidebar-accent) 82%, transparent);
-  color: var(--text-main);
-}
-
-.app-sidebar-header-trigger[data-slot="sidebar-trigger"] svg {
-  width: 1rem;
-  height: 1rem;
 }
 
 .app-main-shell {
@@ -2095,75 +796,6 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 .app-composer-shell[data-composer-menu-open="true"] {
   position: relative;
   z-index: var(--layer-nav);
-}
-
-.app-history-button:hover {
-  background: color-mix(in oklab, var(--sidebar-accent) 70%, transparent);
-  color: var(--sidebar-ink-hover);
-}
-
-.app-history-button[data-active="true"] {
-  background: color-mix(in oklab, var(--sidebar-accent) 88%, var(--sidebar-foreground) 8%);
-  color: var(--sidebar-ink-hover);
-  box-shadow: none;
-}
-
-.app-history-button[data-active="true"] .text-muted-foreground {
-  color: var(--text-muted);
-}
-
-/* Context actions are labels with quiet wayfinding marks, not an icon tray.
-   Keep the glyphs in the same small, hairline register as Meridian and leave
-   row spacing to the shared menu primitive. */
-.conversation-history-menu-icon {
-  width: 1rem;
-  height: 1rem;
-  flex: 0 0 1rem;
-  stroke-width: 1.6;
-}
-
-.app-history-rename-shell {
-  display: flex;
-  align-items: center;
-  gap: 0.35rem;
-  width: 100%;
-  padding-inline: var(--sidebar-item-padding-x);
-}
-
-.app-history-rename-input {
-  height: 2.1rem;
-  border: 0;
-  border-radius: calc(var(--radius) + 0.28rem);
-  background: var(--sidebar-item-active-bg);
-  box-shadow: none;
-  font-family: var(--font-sans);
-  font-size: var(--font-size-nav);
-  font-weight: var(--font-weight-nav);
-  color: var(--text-main);
-}
-
-/* The field's keyboard ring, inset like the row it replaces. */
-.app-history-rename-input:focus-visible {
-  outline-offset: -2px;
-}
-
-.app-history-rename-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.2rem;
-  flex-shrink: 0;
-}
-
-.app-history-rename-button {
-  width: 1.9rem;
-  height: 1.9rem;
-  border-radius: var(--radius-pill);
-  color: var(--text-muted);
-}
-
-.app-history-rename-button:hover {
-  background: var(--sidebar-item-hover-bg);
-  color: var(--text-main);
 }
 
 .chat-width-frame {
@@ -14937,8 +13569,8 @@ details {
 }
 
 /* Touch: enlarge the chat-reading controls that fall below the 44px target on
-   coarse pointers — the per-message action buttons (copy / edit / delete, in an
-   unclamped flex row) and the settings dialog close button. min-* keeps the
+   coarse pointers: the per-message action buttons (copy / edit / delete, in an
+   unclamped flex row). min-* keeps the
    glyph compact while the tappable area grows; fine-pointer desktops keep their
    density. Scoped deliberately: a blanket icon-button rule would also hit the
    fixed-height scroll-to-bottom shell and dense viewer toolbars.
@@ -14951,8 +13583,7 @@ details {
    visible under (pointer: coarse) — so the description is finally true. */
 @media (pointer: coarse) {
   .pk-message-actions button,
-  .chat-message-action,
-  .app-settings-close-button {
+  .chat-message-action {
     min-height: 44px;
     min-width: 44px;
   }
@@ -14984,72 +13615,6 @@ details {
 }
 
 @media (max-width: 640px) {
-  .auth-screen-form {
-    align-content: start;
-    padding:
-      max(0.9rem, env(safe-area-inset-top, 0px))
-      max(0.9rem, env(safe-area-inset-right, 0px))
-      max(1rem, env(safe-area-inset-bottom, 0px))
-      max(0.9rem, env(safe-area-inset-left, 0px));
-  }
-
-  .auth-card {
-    width: 100%;
-    max-width: 30rem;
-    border-radius: calc(var(--radius) + 0.5rem);
-  }
-
-  .app-sidebar[data-mobile="true"] {
-    border-right: 1px solid color-mix(in oklab, var(--line) 82%, transparent);
-    box-shadow: var(--shadow);
-  }
-
-  .app-sidebar[data-mobile="true"] .app-sidebar-header {
-    min-height: auto;
-    padding-top: calc(0.95rem + env(safe-area-inset-top, 0px));
-    padding-bottom: 0.8rem;
-  }
-
-  .app-sidebar[data-mobile="true"] .app-sidebar-content {
-    overflow-x: hidden;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    padding-top: 0.25rem !important;
-  }
-
-  .app-sidebar[data-mobile="true"] .app-sidebar-history-scroll {
-    flex: 0 0 auto;
-    min-height: auto;
-    overflow: visible;
-    padding-bottom: 0.9rem;
-  }
-
-  .app-sidebar[data-mobile="true"] .app-sidebar-shortcut-hint {
-    display: none;
-  }
-
-  .app-sidebar[data-mobile="true"] .app-new-chat-button,
-  .app-sidebar[data-mobile="true"] .app-resource-browser-button,
-  .app-sidebar[data-mobile="true"] .app-bisque-link-button,
-  .app-sidebar[data-mobile="true"] .app-history-button {
-    min-height: 3rem;
-    font-size: var(--font-size-nav);
-    border-radius: 0.95rem;
-  }
-
-  .app-sidebar[data-mobile="true"] .app-bisque-link-button {
-    min-height: 2.9rem;
-  }
-
-  .app-sidebar[data-mobile="true"] .app-history-rename-shell {
-    min-height: 3rem;
-  }
-
-  .app-sidebar[data-mobile="true"] .app-history-rename-input {
-    height: 2.7rem;
-    font-size: 1rem;
-  }
-
   .app-composer-shell {
     padding-left: max(0.75rem, env(safe-area-inset-left, 0px));
     padding-right: max(0.75rem, env(safe-area-inset-right, 0px));
@@ -15345,8 +13910,6 @@ details {
   --color-chart-8: var(--chart-8);
   --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar-primary: var(--sidebar-primary);
-  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
   --color-sidebar-accent: var(--sidebar-accent);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);

@@ -26,17 +26,17 @@ const benchmarkBudgets = {
 const cases = [
   {
     name: "resources-route",
-    buttonSelector: '.app-sidebar-static button[title^="Resources"]',
+    buttonSelector: '.app-sidebar-static button[data-nav="resources"]',
     readySelector: ".resource-browser",
   },
   {
     name: "training-route",
-    buttonSelector: '.app-sidebar-static button[title^="Training dashboard"]',
+    buttonSelector: '.app-sidebar-static button[data-nav="training"]',
     readySelector: ".training-panel",
   },
   {
     name: "scientific-viewer-route",
-    buttonSelector: '.app-sidebar-static button[title^="Lens"]',
+    buttonSelector: '.app-sidebar-static button[data-nav="lens"]',
     readySelector: ".viewer-workspace",
   },
 ];

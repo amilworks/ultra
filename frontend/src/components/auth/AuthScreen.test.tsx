@@ -4,8 +4,31 @@ import { describe, expect, it, vi } from "vitest";
 import { AuthScreen } from "./AuthScreen";
 
 describe("AuthScreen", () => {
-  it("uses an upbeat typewriter hero instead of account-connection copy", () => {
-    const { container } = render(
+  it("names the screen and keeps its one line of hero copy still", () => {
+    vi.useFakeTimers();
+    try {
+      const { container } = render(
+        <AuthScreen
+          bisqueRoot="https://bisque.example.org"
+          loading={false}
+          onAuthenticate={vi.fn()}
+          onRequestAccount={vi.fn()}
+        />
+      );
+
+      expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Sign in to Ultra");
+      expect(screen.getByRole("heading", { name: "Build the future" })).toBeInTheDocument();
+
+      const before = container.innerHTML;
+      vi.advanceTimersByTime(60_000);
+      expect(container.innerHTML).toBe(before);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("goes from the BisQue link to the segment to the fields to the button", () => {
+    render(
       <AuthScreen
         bisqueRoot="https://bisque.example.org"
         loading={false}
@@ -13,14 +36,59 @@ describe("AuthScreen", () => {
         onRequestAccount={vi.fn()}
       />
     );
+    const stops = [
+      screen.getByRole("link", { name: "Open bisque.example.org" }),
+      // One stop; it hands the focus to the choice that is on.
+      screen.getByRole("tablist", { name: "Authentication mode" }),
+      screen.getByLabelText("Username"),
+      screen.getByLabelText("Password"),
+      screen.getByRole("button", { name: "Sign in" }),
+    ];
+    const reachable = [
+      ...document.querySelectorAll<HTMLElement>("a[href], button, input, [tabindex]"),
+    ].filter((element) => element.tabIndex >= 0);
+    expect(reachable).toEqual(stops);
+  });
 
-    expect(screen.queryByText(/connect your bisque account/i)).not.toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: /build the future/i })).toBeInTheDocument();
+  it("says what is missing, and what the service answered", async () => {
+    const onAuthenticate = vi.fn();
+    const props = {
+      bisqueRoot: "https://bisque.example.org",
+      loading: false,
+      onAuthenticate,
+      onRequestAccount: vi.fn(),
+    };
+    const { rerender } = render(<AuthScreen {...props} />);
 
-    expect(container.querySelector(".auth-hero-typewriter")).toBeInTheDocument();
-    expect(container.querySelector(".auth-hero-typewriter-text")).toBeInTheDocument();
-    expect(container.querySelector(".auth-hero-typewriter-caret")).toBeInTheDocument();
-    expect(container.querySelector(".auth-hero-rotator")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("Username and password are required.");
+    expect(onAuthenticate).not.toHaveBeenCalled();
+
+    // Moving to the other form starts it clean.
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Request an account" }), { button: 0 });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Request an account" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Name, email, and affiliation are required."
+    );
+
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Sign in" }), { button: 0 });
+    rerender(<AuthScreen {...props} errorMessage="Incorrect username or password." />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn’t sign in");
+    expect(screen.getByRole("alert")).toHaveTextContent("Incorrect username or password.");
+  });
+
+  it("waits in words, on the button that was pressed", () => {
+    render(
+      <AuthScreen
+        bisqueRoot="https://bisque.example.org"
+        loading
+        onAuthenticate={vi.fn()}
+        onRequestAccount={vi.fn()}
+      />
+    );
+    expect(screen.getByRole("button", { name: "Signing in…" })).toBeDisabled();
+    expect(screen.getByLabelText("Username")).toBeDisabled();
   });
 
   it("uses a hosted WorkOS sign-in surface without credential fields", () => {
@@ -51,12 +119,14 @@ describe("AuthScreen", () => {
       />
     );
 
-    expect(screen.getByRole("button", { name: "Request an Account" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /continue as guest/i })).not.toBeInTheDocument();
+    const requestTab = screen.getByRole("tab", { name: "Request an account" });
+    expect(screen.queryByText(/continue as guest/i)).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Request an Account" }));
+    fireEvent.mouseDown(requestTab, { button: 0 });
 
-    expect(screen.getAllByText("Request an Account").length).toBeGreaterThanOrEqual(2);
+    expect(requestTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Request an account");
+    expect(screen.getByRole("button", { name: "Request an account" })).toBeInTheDocument();
     expect(screen.getByText(/administrator can review access/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/affiliation/i)).toBeInTheDocument();
   });
@@ -72,7 +142,7 @@ describe("AuthScreen", () => {
       />
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Request an Account" }));
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Request an account" }), { button: 0 });
     fireEvent.change(screen.getByLabelText("Name"), {
       target: { value: "Ada Lovelace" },
     });
@@ -82,8 +152,7 @@ describe("AuthScreen", () => {
     fireEvent.change(screen.getByLabelText("Affiliation"), {
       target: { value: "Analytical Engine Lab" },
     });
-    const requestButtons = screen.getAllByRole("button", { name: "Request an Account" });
-    fireEvent.click(requestButtons[requestButtons.length - 1]);
+    fireEvent.click(screen.getByRole("button", { name: "Request an account" }));
 
     expect(onRequestAccount).toHaveBeenCalledWith({
       name: "Ada Lovelace",
@@ -93,7 +162,7 @@ describe("AuthScreen", () => {
   });
 
   it("shows account approval status messages without marking them as form errors", () => {
-    const { container } = render(
+    render(
       <AuthScreen
         bisqueRoot="https://bisque.example.org"
         loading={false}
@@ -103,8 +172,7 @@ describe("AuthScreen", () => {
       />
     );
 
-    expect(screen.getByText(/pending administrator approval/i)).toBeInTheDocument();
-    expect(container.querySelector(".auth-status-message")).toBeInTheDocument();
-    expect(container.querySelector(".auth-error")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(/pending administrator approval/i);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });

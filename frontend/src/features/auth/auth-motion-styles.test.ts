@@ -6,24 +6,30 @@ import { describe, expect, it } from "vitest";
 const readSource = (relativePath: string): string =>
   readFileSync(path.join(process.cwd(), relativePath), "utf8");
 
-describe("auth motion styles", () => {
-  it("keeps login motion keyboard-like, hover-driven, and reduced-motion aware", () => {
-    const styles = readSource("src/styles.css");
-    const authScreen = readSource("src/components/auth/AuthScreen.tsx");
+describe("signed-out screens", () => {
+  const styles = readSource("src/styles.css");
+  const authScreen = readSource("src/components/auth/AuthScreen.tsx");
+  const shellScreens = readSource("src/components/auth/AuthShellScreens.tsx");
 
-    expect(styles).toMatch(/\.auth-hero-typewriter/);
-    expect(styles).toMatch(/\.auth-hero-typewriter-caret/);
-    expect(styles).toMatch(/@keyframes auth-hero-caret/);
-    expect(styles).not.toMatch(/@keyframes auth-hero-flip/);
-    expect(styles).not.toMatch(/rotateX/);
-    expect(styles).toMatch(/\.auth-card::before/);
-    expect(styles).toMatch(/\.auth-card:hover::before/);
-    expect(styles).toMatch(/@keyframes auth-card-sheen/);
-    expect(styles).toMatch(/@media \(prefers-reduced-motion: reduce\)/);
-    expect(styles).toMatch(/\.auth-screen-logo\s*{[^}]*font-weight:\s*400;/s);
-    expect(styles).toMatch(/\.auth-screen-hero h1\s*{[^}]*font-weight:\s*400;/s);
-    expect(authScreen).toMatch(/<BrandWordmark \/>/);
-    expect(authScreen).toMatch(/const HERO_PHRASE_DWELL_MS = 12_000;/);
-    expect(authScreen).not.toMatch(/}, 2200\)/);
+  it("holds still: no drift, no typing, no caret, no sheen and no spinner", () => {
+    expect(styles).not.toMatch(/@keyframes auth-/);
+    for (const [, body] of styles.matchAll(/\.auth-[^{}]*\{([^{}]*)\}/g)) {
+      expect(body).not.toMatch(/animation|transition|transform/);
+    }
+    for (const source of [authScreen, shellScreens]) {
+      expect(source).not.toMatch(/useTextStream|setInterval|setTimeout|animate-|Loader\b/);
+    }
+  });
+
+  it("is drawn with the shared parts, and keeps one rule of its own: the picture", () => {
+    expect([...new Set([...styles.matchAll(/\.(auth-[\w-]+)/g)].map(([, name]) => name))]).toEqual([
+      "auth-screen-hero",
+    ]);
+    for (const part of ["field", "input", "button", "problem", "tabs"]) {
+      expect(authScreen, part).toContain(`from "@/components/ui/${part}"`);
+    }
+    // The picture is dark in both themes, so its words take the ink made for that, wordmark included.
+    expect(styles).toMatch(/\.auth-screen-hero\s*\{[^}]*color:\s*var\(--on-glass\);/s);
+    expect(authScreen).toMatch(/auth-screen-logo[\s\S]{0,300}<BrandWordmark \/>/);
   });
 });

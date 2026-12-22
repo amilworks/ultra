@@ -550,7 +550,6 @@ for (const [token, weight] of [
   ["reading-body", "400"],
   ["desktop-invitation", "300"],
   ["invitation", "300"],
-  ["nav", "500"],
   ["action", "500"],
   ["data", "500"],
   ["label", "600"],
@@ -694,7 +693,6 @@ if (caddyfile === null) {
 }
 
 for (const [selector, token] of [
-  [".app-settings-panel-heading h2", "panel-heading"],
   [".resource-browser-title", "page-heading"],
   [".resource-browser-result-summary", "data"],
   [".resource-browser-rename-form label", "label"],

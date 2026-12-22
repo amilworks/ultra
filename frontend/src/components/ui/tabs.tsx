@@ -7,9 +7,10 @@ function Tabs({ ...props }: React.ComponentProps<typeof TabsPrimitive.Root>) {
   return <TabsPrimitive.Root data-slot="tabs" {...props} />;
 }
 
-/* Two looks, for two jobs. `line` is for the pages inside a screen: labels on a hairline, the open one
-   underlined. `segment` is for a few views of the same thing: a track, the open one lighter than it. */
-type TabsLook = "line" | "segment";
+/* Three looks, for three jobs. `line` is for the pages inside a screen: labels on a hairline, the open one
+   underlined. `segment` is for a few views of the same thing: a track, the open one lighter than it. `rows`
+   is a list of pages beside what they show, drawn as sidebar rows; give its Tabs a vertical orientation. */
+type TabsLook = "line" | "segment" | "rows";
 const TabsLookContext = React.createContext<TabsLook>("line");
 
 const LIST_LOOK: Record<TabsLook, string> = {
@@ -17,12 +18,14 @@ const LIST_LOOK: Record<TabsLook, string> = {
   // gutter; its hit area hangs outside.
   line: "flex h-(--tabs) w-full items-stretch justify-start overflow-x-auto bg-[linear-gradient(var(--line),var(--line))] bg-[length:100%_1px] bg-bottom bg-no-repeat [scrollbar-width:none]! [--tab-pad:--spacing(3)] max-md:[--tab-pad:--spacing(2)]",
   segment: "inline-flex h-(--control) w-fit items-center gap-0.5 rounded-(--corner) bg-(--fill-1) p-1",
+  rows: "flex flex-col gap-0.5",
 };
 
 const TRIGGER_LOOK: Record<TabsLook, string> = {
   line: "rounded-card px-(--tab-pad) text-action text-muted-foreground first:-ml-(--tab-pad) hover:text-foreground data-[state=active]:text-foreground after:absolute after:inset-x-(--tab-pad) after:bottom-0 after:h-0.5 after:bg-foreground after:opacity-0 data-[state=active]:after:opacity-100 focus-visible:-outline-offset-6",
   segment:
     "h-(--control-in) gap-1 rounded-(--corner-in) border border-transparent bg-clip-padding px-3 text-small font-medium text-foreground data-[state=active]:border-raised-edge data-[state=active]:bg-segment-on focus-visible:-outline-offset-2 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-1",
+  rows: "h-(--control) justify-start gap-2 rounded-row px-3 text-action text-foreground hover:bg-(--fill-1) active:bg-(--fill-2) data-[state=active]:bg-(--fill-2) [&_svg]:text-ink-secondary focus-visible:-outline-offset-2",
 };
 
 function TabsList({

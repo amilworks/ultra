@@ -16,6 +16,10 @@ const runningStatusSource = readFileSync(
   "utf8"
 );
 const stylesSource = readFileSync(path.join(process.cwd(), "src/styles.css"), "utf8");
+const sidebarPartSource = readFileSync(
+  path.join(process.cwd(), "src/components/ui/sidebar.tsx"),
+  "utf8"
+);
 
 describe("sidebar collapse layout", () => {
   it("wires the desktop sidebar to the collapsed icon rail", () => {
@@ -27,21 +31,35 @@ describe("sidebar collapse layout", () => {
     expect(appSource.includes("const collapsedRecentItems")).toBe(true);
   });
 
+  it("never calls an account empty while its chats are on the way or did not arrive", () => {
+    const list = appSource.slice(
+      appSource.indexOf("{conversationListFailed ? ("),
+      appSource.indexOf('<Loading label="Loading chats…"')
+    );
+    const failed = list.indexOf("Couldn’t load your chats");
+    const empty = list.indexOf("No chats yet");
+    expect(failed).toBeGreaterThan(0);
+    expect(list.indexOf("Reload")).toBeGreaterThan(failed);
+    expect(list.indexOf(") : conversationsHydrated ? (")).toBeGreaterThan(failed);
+    expect(empty).toBeGreaterThan(list.indexOf(") : conversationsHydrated ? ("));
+    expect(appSource.match(/setConversationListFailed\(true\)/g)).toHaveLength(1);
+    expect(appSource.match(/setConversationListFailed\(false\)/g)).toHaveLength(1);
+  });
+
   it("keeps the reference rail motion and task-first blank chat", () => {
     expect(tokenValue("light", "--motion-sidebar")).toBe("280ms");
-    expect(stylesSource.includes(".app-collapsed-sidebar-rail")).toBe(true);
-    expect(
-      stylesSource.includes(
-        '[data-slot="sidebar"][data-collapsible="icon"] .app-collapsed-sidebar-rail'
-      )
-    ).toBe(true);
-    expect(
-      stylesSource.includes(
-        '[data-slot="sidebar"][data-collapsible="icon"] + [data-slot="sidebar-inset"] .app-sidebar-trigger'
-      )
-    ).toBe(true);
+    // The words fold away and nothing else moves: the frame takes the sidebar's own time, and the rail and
+    // the open sidebar trade places by opacity alone.
+    expect(sidebarPartSource.match(/duration-\(--motion-sidebar\)/g)).toHaveLength(2);
+    expect(sidebarPartSource).not.toMatch(/duration-\d|ease-linear/);
+    const railShown = stylesSource.match(
+      /\[data-slot="sidebar"\]\[data-collapsible="icon"\] \.app-collapsed-sidebar-rail\s*\{([^}]*)\}/s
+    )?.[1];
+    expect(railShown).toMatch(/opacity:\s*1;/);
+    expect(railShown).toMatch(/visibility:\s*visible;/);
+    expect(railShown).not.toMatch(/transform/);
     expect(appSource.includes("<UserTokenUsagePanel")).toBe(false);
-    expect(appSource.includes('onOpenUsage={() => openSettings("usage")}')).toBe(true);
+    expect(appSource.includes('onOpenUsage: () => openSettings("usage")')).toBe(true);
     // Soft well keeps one invitation everywhere, the welcome stage included.
     expect(
       readFileSync(path.join(process.cwd(), "src/components/composer/composerModel.ts"), "utf8")
@@ -58,8 +76,8 @@ describe("sidebar collapse layout", () => {
       /<Button\s+type="button"\s+variant="ghost"\s+className="app-sidebar-brand-button[^"]*"\s+onClick=\{createNewConversation\}/s
     );
     expect(appSource).toMatch(/aria-label="Start a new chat"/);
-    expect(stylesSource).toMatch(/\.app-sidebar-brand-button\[data-slot="button"\]/);
-    expect(stylesSource).toMatch(/\.app-sidebar-brand-button\[data-slot="button"\]:hover/);
+    // The shared ghost button draws it: no rule of its own.
+    expect(stylesSource).not.toContain(".app-sidebar-brand-button");
   });
 
   it("marks running sidebar chats with the point of light, not a spinner", () => {
@@ -82,7 +100,7 @@ describe("sidebar collapse layout", () => {
     expect(appSource.includes("LensSidebarIcon")).toBe(true);
     expect(stylesSource).toMatch(/\.app-lens-sidebar-icon\[data-lens-icon="active"\]/);
     expect(stylesSource).toMatch(
-      /\.app-resource-browser-button\[data-variant="secondary"\]:hover\s+\.app-lens-sidebar-icon\[data-lens-icon="active"\]\s*>\s*path:first-of-type\s*\{[^}]*fill:\s*currentColor;/s
+      /\[data-nav\]\[data-active="true"\]:hover\s+\.app-lens-sidebar-icon\[data-lens-icon="active"\]\s*>\s*path:first-of-type\s*\{[^}]*fill:\s*currentColor;/s
     );
     expect(stylesSource).not.toMatch(/@keyframes app-lens-active-hover/);
     expect(stylesSource).not.toMatch(/app-lens-active-hover/);
@@ -97,11 +115,12 @@ describe("sidebar collapse layout", () => {
     expect(stylesSource).toMatch(
       /\.app-mobile-shell-bar\s*\{[^}]*grid-template-columns:\s*var\(--control-lg\) minmax\(0, 1fr\) var\(--control-lg\);/s
     );
-    expect(stylesSource).toMatch(
-      /\.app-sidebar\[data-mobile="true"\] \.app-sidebar-content\s*\{[^}]*overflow-y:\s*auto;/s
+    // In the drawer the whole list scrolls as one, and the account row under it stays put.
+    expect(appSource).toMatch(
+      /className="app-sidebar-history-scroll [^"]*\bmax-md:flex-none max-md:overflow-visible"/
     );
-    expect(stylesSource).toMatch(
-      /\.app-sidebar\[data-mobile="true"\] \.app-sidebar-history-scroll\s*\{[^}]*overflow:\s*visible;/s
+    expect(appSource).toMatch(
+      /<\/SidebarContent>\s*<SidebarAccountSettingsButton \{\.\.\.accountMenuProps\} \/>\s*<\/Sidebar>/
     );
     expect(stylesSource).toMatch(
       /@media \(min-width:\s*720px\)\s*\{[^}]*\.app-mobile-shell-bar\s*\{[^}]*display:\s*none;/s

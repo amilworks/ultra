@@ -80,21 +80,28 @@ describe("ConversationHistoryRow", () => {
     vi.unstubAllGlobals();
   });
 
-  it("opens the chat actions from a context click without rendering a hover ellipsis", async () => {
+  it("opens the same actions from the button at the row's end and from a context click", async () => {
     const callbacks = renderHistoryRow();
     const row = screen.getByRole("button", { name: conversation.title });
+    const more = screen.getByRole("button", {
+      name: `Conversation actions for ${conversation.title}`,
+    });
 
-    expect(
-      screen.queryByRole("button", { name: `Conversation actions for ${conversation.title}` })
-    ).not.toBeInTheDocument();
+    fireEvent.pointerDown(more, { button: 0, ctrlKey: false });
+    const fromButton = (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
+    expect(fromButton).toEqual(["Rename chat", "Copy chat link", "Copy chat ID", "Delete chat"]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy chat ID" }));
+    expect(callbacks.onCopyId).toHaveBeenCalledWith(conversation.id);
+    expect(callbacks.onOpen).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    });
 
     fireEvent.contextMenu(row, { clientX: 80, clientY: 120 });
 
     const renameItem = await screen.findByRole("menuitem", { name: "Rename chat" });
-    expect(screen.getByRole("menuitem", { name: "Copy chat link" })).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: "Copy chat ID" })).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: "Delete chat" })).toBeInTheDocument();
-    const menuIcons = screen.getByRole("menu").querySelectorAll(".conversation-history-menu-icon");
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(fromButton);
+    const menuIcons = screen.getByRole("menu").querySelectorAll("svg");
     expect(menuIcons).toHaveLength(4);
     for (const icon of menuIcons) {
       expect(icon).toHaveAttribute("aria-hidden", "true");
@@ -107,6 +114,22 @@ describe("ConversationHistoryRow", () => {
     await waitFor(() => {
       expect(screen.queryByRole("menuitem", { name: "Rename chat" })).not.toBeInTheDocument();
     });
+  });
+
+  it("shows the button on hover and keyboard focus, and always where there is nothing to hover with", () => {
+    renderHistoryRow();
+    const more = screen.getByRole("button", {
+      name: `Conversation actions for ${conversation.title}`,
+    });
+    // Hidden only for a mouse on a desktop, and every way back is named beside it.
+    expect([...more.classList].filter((name) => name.includes("opacity-"))).toEqual([
+      "md:pointer-fine:opacity-0",
+      "md:pointer-fine:group-hover/menu-item:opacity-100",
+      "md:pointer-fine:group-has-focus-visible/menu-item:opacity-100",
+      "md:pointer-fine:aria-expanded:opacity-100",
+    ]);
+    // It stays in the tab order either way.
+    expect(more.tabIndex).toBe(0);
   });
 
   it("supports the standard keyboard context-menu shortcut", async () => {

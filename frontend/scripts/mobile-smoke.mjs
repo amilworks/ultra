@@ -223,7 +223,7 @@ async function captureTypographyMetrics(page, testCase) {
           document.querySelector(".blank-chat-welcome-hero, .mobile-chat-hero-title")
         ),
         action: readStyle(
-          document.querySelector(".app-new-chat-button, .composer-send")
+          document.querySelector('[data-nav="new-chat"], .composer-send')
         ),
         account: readStyle(document.querySelector(".app-sidebar-account-name")),
         label: readStyle(
@@ -402,7 +402,7 @@ function assertTypographyMetrics(typography, testCase) {
   if (!testCase.mobile) {
     Object.assign(expectedWeights, {
       account: "500",
-      label: "600",
+      label: "500",
     });
   }
   for (const [role, expectedWeight] of Object.entries(expectedWeights)) {

@@ -332,9 +332,9 @@ describe("the primitives speak the grammar", () => {
 
   it("rings rows and regions inset, where their scroller cannot clip the ring", () => {
     for (const [name, inset] of [
-      ["sidebar.tsx", 3],
+      ["sidebar.tsx", 2],
       ["scroll-area.tsx", 1],
-      ["tabs.tsx", 2],
+      ["tabs.tsx", 3],
       ["list-row.tsx", 1],
     ] as const) {
       const source = primitives.find(([file]) => file === name)?.[1] ?? "";

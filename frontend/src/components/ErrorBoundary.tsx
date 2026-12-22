@@ -1,7 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
-import { CircleAlert } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { Problem } from "@/components/ui/problem";
 import { reportClientError, type ClientErrorSource } from "@/lib/client-diagnostics";
 
 type FallbackArgs = {
@@ -11,7 +11,7 @@ type FallbackArgs = {
 
 type ErrorBoundaryProps = {
   children: ReactNode;
-  /** Custom fallback; defaults to a calm inline notice. */
+  /** Custom fallback; defaults to a Problem in the place of what failed. */
   fallback?: (args: FallbackArgs) => ReactNode;
   /** When any value here changes, a caught error is cleared and children re-render. */
   resetKeys?: ReadonlyArray<unknown>;
@@ -77,32 +77,42 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     if (this.props.fallback) {
       return this.props.fallback({ error, reset: this.reset });
     }
-    return <InlineErrorFallback reset={this.reset} />;
+    return <InlineErrorFallback />;
   }
 }
 
-function InlineErrorFallback({ reset }: { reset: () => void }): ReactNode {
+function InlineErrorFallback(): ReactNode {
   return (
-    <div
-      role="alert"
-      className="my-2 flex items-start gap-2.5 rounded-xl border bg-card px-3.5 py-3 text-sm shadow-sm"
+    <Problem
+      className="my-2"
+      title="Couldn’t show this part"
+      actions={<ReloadButton />}
     >
-      <CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive/80" />
-      <div className="min-w-0 flex-1">
-        <p className="font-medium text-foreground">This part couldn’t be displayed.</p>
-        <p className="mt-0.5 text-muted-foreground">
-          The rest of your conversation is unaffected.
-        </p>
-      </div>
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        onClick={reset}
-        className="shrink-0 rounded-full"
+      The rest of your conversation is unaffected.
+    </Problem>
+  );
+}
+
+/** For the boundary around the whole app, where there is nothing left to go on with. */
+export function AppErrorScreen({ error }: { error: Error }): ReactNode {
+  return (
+    <main className="grid min-h-svh place-items-center bg-background p-6 text-foreground">
+      <Problem
+        className="w-full max-w-sm"
+        title="Couldn’t show Ultra"
+        actions={<ReloadButton />}
+        details={error.message}
       >
-        Try again
-      </Button>
-    </div>
+        Reload to pick up where you left off.
+      </Problem>
+    </main>
+  );
+}
+
+function ReloadButton(): ReactNode {
+  return (
+    <Button type="button" variant="secondary" onClick={() => window.location.reload()}>
+      Reload
+    </Button>
   );
 }

@@ -20,11 +20,14 @@ describe("frontend build chunking", () => {
     expectVite8Chunking(readConfig("vite.config.ts"));
   });
 
-  it("keeps the Lens route benchmark selector aligned with the sidebar label", () => {
+  it("keeps the Lens route benchmark selector aligned with the sidebar", () => {
     const source = readConfig("scripts/ui-performance-benchmark.mjs");
 
-    expect(source).toContain('button[title^="Lens"]');
-    expect(source).not.toContain('button[title="Scientific Viewer"]');
+    expect(source).toContain('button[data-nav="lens"]');
+    expect(source).not.toContain("button[title");
+    // The benchmark finds the row by the id the sidebar gives it.
+    expect(readConfig("src/App.tsx")).toMatch(/id: "lens",\s*label: "Lens",/);
+    expect(readConfig("src/components/chat/SidebarNav.tsx")).toContain("data-nav={id}");
   });
 
   it("keeps z-scrub thumbnails from statically pulling the Three-backed slice cache", () => {

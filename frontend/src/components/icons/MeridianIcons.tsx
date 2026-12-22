@@ -91,7 +91,7 @@ export function MeridianFolderIcon({ className, ...props }: SVGProps<SVGSVGEleme
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={1.6}
+      strokeWidth={2}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
@@ -117,7 +117,7 @@ export function MeridianNotesIcon({ className, ...props }: SVGProps<SVGSVGElemen
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={1.6}
+      strokeWidth={2}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"

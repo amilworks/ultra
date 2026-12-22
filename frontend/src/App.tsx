@@ -9481,6 +9481,11 @@ export function App() {
     () => composerWorkflows?.filterComposerWorkflows(slashWorkflowQuery) ?? [],
     [composerWorkflows, slashWorkflowQuery]
   );
+  // The arrows, the lit row and Enter keep to these. The others are only listed.
+  const choosableSlashWorkflows = useMemo(
+    () => filteredSlashWorkflows.filter((workflow) => !workflow.comingSoon),
+    [filteredSlashWorkflows]
+  );
   const slashWorkflowGroups = useMemo<ComposerWorkflowGroup[]>(() => {
     if (!composerWorkflows) {
       return [];
@@ -9528,11 +9533,16 @@ export function App() {
     };
   }, [composerWorkflows, slashMenuOpen]);
 
+  // A row armed for one query says nothing about the next.
+  useEffect(() => {
+    setActiveSlashWorkflowId(null);
+  }, [slashWorkflowQuery]);
+
   const resolvedActiveSlashWorkflowId = useMemo(() => {
-    if (!slashMenuOpen || filteredSlashWorkflows.length === 0) {
+    if (!slashMenuOpen || !composerWorkflows) {
       return null;
     }
-    if (activeSlashWorkflowId && filteredSlashWorkflows.some((workflow) => workflow.id === activeSlashWorkflowId)) {
+    if (activeSlashWorkflowId && choosableSlashWorkflows.some((workflow) => workflow.id === activeSlashWorkflowId)) {
       return activeSlashWorkflowId;
     }
     // The toolbar picker opens beside a draft the user may keep writing. Only
@@ -9541,8 +9551,15 @@ export function App() {
     if (composerWorkflowPickerOpen) {
       return null;
     }
-    return filteredSlashWorkflows[0]?.id ?? null;
-  }, [activeSlashWorkflowId, composerWorkflowPickerOpen, filteredSlashWorkflows, slashMenuOpen]);
+    return composerWorkflows.bestComposerWorkflow(slashWorkflowQuery, choosableSlashWorkflows)?.id ?? null;
+  }, [
+    activeSlashWorkflowId,
+    choosableSlashWorkflows,
+    composerWorkflowPickerOpen,
+    composerWorkflows,
+    slashMenuOpen,
+    slashWorkflowQuery,
+  ]);
 
   const resolvedActiveComposerResourceId = useMemo(() => {
     if (!composerResourcePickerOpen || composerResources.length === 0) {
@@ -14743,14 +14760,14 @@ export function App() {
         return true;
       }
       if (slashMenuOpen) {
-        if ((event.key === "ArrowDown" || event.key === "ArrowUp") && filteredSlashWorkflows.length > 0) {
+        if ((event.key === "ArrowDown" || event.key === "ArrowUp") && choosableSlashWorkflows.length > 0) {
           event.preventDefault();
           const direction = event.key === "ArrowDown" ? 1 : -1;
-          const currentIndex = filteredSlashWorkflows.findIndex(
+          const currentIndex = choosableSlashWorkflows.findIndex(
             (workflow) => workflow.id === resolvedActiveSlashWorkflowId
           );
-          const nextIndex = cycleListIndex(currentIndex, direction, filteredSlashWorkflows.length);
-          setActiveSlashWorkflowId(filteredSlashWorkflows[nextIndex]?.id ?? null);
+          const nextIndex = cycleListIndex(currentIndex, direction, choosableSlashWorkflows.length);
+          setActiveSlashWorkflowId(choosableSlashWorkflows[nextIndex]?.id ?? null);
           return true;
         }
         if (event.key === "Enter" && composerWorkflowPickerOpen) {
@@ -14760,7 +14777,7 @@ export function App() {
             return false;
           }
           event.preventDefault();
-          const highlightedWorkflow = filteredSlashWorkflows.find(
+          const highlightedWorkflow = choosableSlashWorkflows.find(
             (workflow) => workflow.id === resolvedActiveSlashWorkflowId
           );
           if (highlightedWorkflow) {
@@ -14769,9 +14786,9 @@ export function App() {
           return true;
         }
         if (event.key === "Enter") {
-          const selectedWorkflow =
-            filteredSlashWorkflows.find((workflow) => workflow.id === resolvedActiveSlashWorkflowId) ??
-            filteredSlashWorkflows[0];
+          const selectedWorkflow = choosableSlashWorkflows.find(
+            (workflow) => workflow.id === resolvedActiveSlashWorkflowId
+          );
           event.preventDefault();
           if (selectedWorkflow) {
             handleSelectComposerWorkflow(selectedWorkflow);

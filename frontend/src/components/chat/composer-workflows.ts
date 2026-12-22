@@ -343,3 +343,20 @@ export const filterComposerWorkflows = (
     return searchText.includes(query);
   });
 };
+
+/** The row a typed query lights: one whose name has a word that starts with it, then one with it anywhere in
+    its name, then the first that matches at all. */
+export const bestComposerWorkflow = (
+  rawQuery: string,
+  workflows: readonly ComposerWorkflowDefinition[]
+): ComposerWorkflowDefinition | null => {
+  const query = normalizeWorkflowToken(rawQuery);
+  const nameOf = (workflow: ComposerWorkflowDefinition): string =>
+    ` ${workflow.label.toLowerCase().replace(/[^a-z0-9]+/g, " ")}`;
+  return (
+    workflows.find((workflow) => nameOf(workflow).includes(` ${query}`)) ??
+    workflows.find((workflow) => nameOf(workflow).includes(query)) ??
+    workflows[0] ??
+    null
+  );
+};

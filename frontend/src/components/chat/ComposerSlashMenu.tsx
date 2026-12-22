@@ -210,7 +210,7 @@ export function ComposerSlashMenu({
                     // mouseover also fire when the list opens or scrolls
                     // under a pointer that has not moved.
                     onMouseMove={() => {
-                      if (onHighlightWorkflow && workflow.id !== activeWorkflowId) {
+                      if (onHighlightWorkflow && !comingSoon && workflow.id !== activeWorkflowId) {
                         pointerArmedIdRef.current = workflow.id;
                         onHighlightWorkflow(workflow.id);
                       }

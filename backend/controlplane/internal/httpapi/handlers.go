@@ -164,9 +164,20 @@ func (deps ServerDeps) workerRequestAuth(r *http.Request) workerAuthState {
 	return workerAuthInvalid
 }
 
+// Training job mutations (lease, events, status and the result writers) are
+// made only by the training worker. External version registration is also a
+// worker call. Both are worker-scoped so a valid worker token bypasses WorkOS.
+var (
+	trainingWorkerPath   = regexp.MustCompile(`^/v2/training/jobs/[^/]+/(lease|events|status|benchmark-result|gold-result|status-result)$`)
+	trainingRegisterPath = regexp.MustCompile(`^/v2/training/models/[^/]+/versions$`)
+)
+
 // isWorkerScopedEndpoint reports whether the request targets one of the
 // endpoints workers are allowed to reach with a worker token.
 func isWorkerScopedEndpoint(r *http.Request) bool {
+	if trainingWorkerPath.MatchString(r.URL.Path) || (r.Method == http.MethodPost && trainingRegisterPath.MatchString(r.URL.Path)) {
+		return true
+	}
 	path := r.URL.Path
 	switch {
 	case r.Method == http.MethodGet && workerRunPathPattern.MatchString(path):
@@ -643,6 +654,7 @@ func NewRouter(deps ServerDeps) http.Handler {
 		r.Post("/auth/logout", handleAuthLogout(deps))
 		r.Get("/auth/workos/callback", deps.handleWorkOSCallback)
 		r.Group(func(r chi.Router) {
+			r.Use(deps.requireTrainingWorker)
 			if deps.WorkOS.Enabled() {
 				r.Use(deps.requireWorkOSAccount)
 			}
@@ -1491,6 +1503,20 @@ func (deps ServerDeps) requireWorkOSAccount(next http.Handler) http.Handler {
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), workOSPrincipalContextKey{}, resolvedSnapshot)))
+	})
+}
+
+// requireTrainingWorker refuses every caller except the training worker on the
+// training job mutation paths once a worker token is configured. Without it an
+// approved user session could post a job's lease, status or results. A
+// deployment without a worker token keeps the old open behaviour.
+func (deps ServerDeps) requireTrainingWorker(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if trainingWorkerPath.MatchString(r.URL.Path) && deps.WorkerToken != "" && deps.workerRequestAuth(r) != workerAuthValid {
+			writeError(w, http.StatusUnauthorized, errors.New("worker credentials required"))
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 

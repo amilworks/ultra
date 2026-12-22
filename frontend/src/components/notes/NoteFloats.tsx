@@ -117,32 +117,26 @@ export function SlashMenu({
       <p className="px-3 pt-2 pb-1 text-caption font-medium text-muted-foreground">
         {query ? `Insert /${query}` : "Insert a block"}
       </p>
-      {blocks.length > 0 ? (
-        <div role="listbox" aria-label="Insert block">
-          {blocks.map((block, position) => (
-            <div
-              key={block.id}
-              ref={position === index ? highlightedRef : undefined}
-              role="option"
-              aria-selected={position === index}
-              className="flex min-h-(--control) cursor-default scroll-my-1 items-center gap-2 rounded-row px-3 py-1 text-body select-none aria-selected:bg-(--fill-2)"
-              onMouseMove={() => (position === index ? undefined : onHighlight(position))}
-              onClick={() => onPick(block)}
-            >
-              {block.label}
-              {block.hint ? (
-                <span aria-hidden="true" className="ml-auto font-mono text-caption text-ink-secondary">
-                  {block.hint}
-                </span>
-              ) : null}
-            </div>
-          ))}
-        </div>
-      ) : (
-        <p role="status" className="px-3 py-2 text-body text-ink-secondary">
-          No matching block
-        </p>
-      )}
+      <div role="listbox" aria-label="Insert block">
+        {blocks.map((block, position) => (
+          <div
+            key={block.id}
+            ref={position === index ? highlightedRef : undefined}
+            role="option"
+            aria-selected={position === index}
+            className="flex min-h-(--control) cursor-default scroll-my-1 items-center gap-2 rounded-row px-3 py-1 text-body select-none aria-selected:bg-(--fill-2)"
+            onMouseMove={() => (position === index ? undefined : onHighlight(position))}
+            onClick={() => onPick(block)}
+          >
+            {block.label}
+            {block.hint ? (
+              <span aria-hidden="true" className="ml-auto font-mono text-caption text-ink-secondary">
+                {block.hint}
+              </span>
+            ) : null}
+          </div>
+        ))}
+      </div>
     </AnchoredPopover>
   );
 }

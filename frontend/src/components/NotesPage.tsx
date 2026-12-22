@@ -309,13 +309,14 @@ export function NotesPage({
   const [linkAnchor, setLinkAnchor] = useState<NotesEditorAnchor | null>(null);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
-  // Opened at a place in the text, or (no anchor) from the paperclip. `mention` is a typed "@" the
-  // editor held back, to be given back if the picker is left with Escape.
+  // Opened at a place in the text, or (no anchor) from the paperclip. `mention` is a typed "@": it and
+  // the search after it stand in the note too, until a choice takes their place.
   const [resourcePicker, setResourcePicker] = useState<{
     anchor: NotesEditorAnchor | null;
     mention: boolean;
   } | null>(null);
   const resourcePickerOpen = resourcePicker !== null;
+  const mentioning = Boolean(resourcePicker?.mention);
   const [resourceQuery, setResourceQuery] = useState("");
   const [resourceItems, setResourceItems] = useState<ResourceRecord[]>([]);
   const [resourceLoading, setResourceLoading] = useState(false);
@@ -373,7 +374,8 @@ export function NotesPage({
   const editorApiRef = useRef<NotesEditorHandle | null>(null);
   const editorSessionRef = useRef(0);
   const editorActiveRef = useRef<NotesActiveStates>(EDITOR_IDLE);
-  const pendingBodyFocusRef = useRef(false);
+  /** Whether the editor takes the focus once it is there. A number is the place its caret goes back to. */
+  const pendingBodyFocusRef = useRef<boolean | number>(false);
   const pendingFormattedFocusRef = useRef<{
     generation: number;
     origin: Element | null;
@@ -643,7 +645,7 @@ export function NotesPage({
           page.querySelector<HTMLElement>('.notes-list input[type="search"]')?.focus();
         }
       }
-    } else if (!pendingBodyFocusRef.current && focused?.closest(".notes-list")) {
+    } else if (pendingBodyFocusRef.current === false && focused?.closest(".notes-list")) {
       document.querySelector<HTMLElement>("[data-notes-back]")?.focus();
     }
   }, [compact, mobileListOpen]);
@@ -653,6 +655,18 @@ export function NotesPage({
       titleRef.current?.focus();
     }
   }, [titleEditing]);
+
+  const closeResourcePicker = useCallback((returnToText: boolean) => {
+    setResourcePicker(null);
+    setResourceQuery("");
+    if (returnToText) (editorApiRef.current ?? bodyRef.current)?.focus();
+  }, []);
+
+  const closeSlashMenu = useCallback(() => {
+    setSlashOpen(false);
+    setSlashQuery("");
+    setSlashAnchor(null);
+  }, []);
 
   useEffect(() => {
     if (!resourcePickerOpen) {
@@ -670,6 +684,10 @@ export function NotesPage({
           }
           setResourceItems(page.resources);
           setResourceLoading(false);
+          // "@maria, please check": no resource, so words like any others.
+          if (mentioning && resourceQuery.trim() && page.resources.length === 0) {
+            closeResourcePicker(true);
+          }
         })
         .catch((error: unknown) => {
           if (generation !== resourceGenerationRef.current) {
@@ -680,7 +698,14 @@ export function NotesPage({
         });
     }, 160);
     return () => window.clearTimeout(handle);
-  }, [apiClient, resourcePickerOpen, resourceQuery, resourceRefreshKey]);
+  }, [
+    apiClient,
+    closeResourcePicker,
+    mentioning,
+    resourcePickerOpen,
+    resourceQuery,
+    resourceRefreshKey,
+  ]);
 
   const flushSave = useCallback(async (
     options: { reconcileCreate?: boolean } = {}
@@ -1799,7 +1824,10 @@ export function NotesPage({
       .then((record) => {
         // Asked again, because somebody may have written on while the answer was on its way.
         if (!cancelled && cleanNoteId() === record.note_id) {
+          // The editor is built anew around that text. Somebody who has the caret in it keeps it.
+          const caret = editorApiRef.current?.caret() ?? false;
           adoptNoteRecord(record);
+          pendingBodyFocusRef.current = caret;
         }
       })
       .catch(() => {
@@ -1819,8 +1847,8 @@ export function NotesPage({
         return;
       }
       if (block.id === "media" || block.id === "resource") {
-        // Remove the "/" that opened the menu, then hand off to the picker;
-        // the upload path inserts the reference at this caret.
+        // Remove what opened the menu, then hand off to the picker; the
+        // upload path inserts the reference at this caret.
         if (textarea && draft.editorMode === "plaintext") {
           const caret = textarea.selectionStart;
           const value =
@@ -1829,10 +1857,10 @@ export function NotesPage({
           textarea.setSelectionRange(Math.max(0, caret - 1), Math.max(0, caret - 1));
           updateDraft({ body: value });
           setActiveNote((current) => (current ? { ...current, body_markdown: value } : current));
+        } else {
+          editorApiRef.current?.replaceMenuText("");
         }
-        setSlashOpen(false);
-        setSlashQuery("");
-        setSlashAnchor(null);
+        closeSlashMenu();
         if (block.id === "resource") {
           setResourceQuery("");
           setResourcePicker({ anchor: slashAnchor, mention: false });
@@ -1842,10 +1870,10 @@ export function NotesPage({
         return;
       }
       if (draft.editorMode === "markdown") {
-        editorApiRef.current?.insertMarkdown(block.insert);
-        setSlashOpen(false);
-        setSlashQuery("");
-        setSlashAnchor(null);
+        editorApiRef.current?.replaceMenuText("");
+        if (block.action) editorApiRef.current?.exec(block.action);
+        else editorApiRef.current?.insertMarkdown(block.insert);
+        closeSlashMenu();
         return;
       }
       if (!textarea) {
@@ -1861,52 +1889,10 @@ export function NotesPage({
       textarea.setSelectionRange(caret, caret);
       updateDraft({ body: nextValue });
       setActiveNote((current) => (current ? { ...current, body_markdown: nextValue } : current));
-      setSlashOpen(false);
-      setSlashQuery("");
-      setSlashAnchor(null);
+      closeSlashMenu();
       textarea.focus();
     },
-    [slashAnchor, updateDraft]
-  );
-
-  const handleRichMenuKeyDown = useCallback(
-    (event: KeyboardEvent): boolean => {
-      if (!slashOpen) {
-        return false;
-      }
-      const matches = matchingSlashBlocks(slashQuery);
-      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        if (matches.length > 0) {
-          const delta = event.key === "ArrowDown" ? 1 : -1;
-          setSlashIndex((current) => (current + delta + matches.length) % matches.length);
-        }
-        return true;
-      }
-      if (event.key === "Enter" || event.key === "Tab") {
-        const block = matches[slashIndex];
-        if (block) {
-          insertSlashBlock(block);
-        }
-        return true;
-      }
-      if (event.key === "Backspace") {
-        if (slashQuery.length === 0) {
-          setSlashOpen(false);
-          setSlashAnchor(null);
-        } else {
-          setSlashQuery((current) => current.slice(0, -1));
-          setSlashIndex(0);
-        }
-        return true;
-      }
-      if (!event.metaKey && !event.ctrlKey && !event.altKey && event.key.length === 1) {
-        setSlashQuery((current) => current + event.key);
-        setSlashIndex(0);
-        return true;
-      }
-      return false;
-    },
-    [insertSlashBlock, slashIndex, slashOpen, slashQuery]
+    [closeSlashMenu, slashAnchor, updateDraft]
   );
 
   const [uploadingCount, setUploadingCount] = useState(0);
@@ -1950,11 +1936,11 @@ export function NotesPage({
 
   const insertResource = useCallback(
     (resource: ResourceRecord) => {
+      if (mentioning) editorApiRef.current?.replaceMenuText("");
       insertAtCaret(`\n${markdownForUpload(resource)}\n`);
-      setResourcePicker(null);
-      setResourceQuery("");
+      closeResourcePicker(true);
     },
-    [insertAtCaret]
+    [closeResourcePicker, insertAtCaret, mentioning]
   );
 
   /* Dropped/pasted/picked files ride the SAME upload pipeline as chat
@@ -2024,9 +2010,10 @@ export function NotesPage({
         api.focus();
       }
     }
-    if (api && pendingBodyFocusRef.current) {
+    if (api && pendingBodyFocusRef.current !== false) {
+      const caret = pendingBodyFocusRef.current;
       pendingBodyFocusRef.current = false;
-      api.focus();
+      api.focus(caret === true ? undefined : caret);
     }
   }, []);
 
@@ -2037,11 +2024,8 @@ export function NotesPage({
 
   const handleSelectionAnchor = useCallback((anchor: NotesEditorAnchor | null) => {
     setSelectionAnchor(anchor);
-    if (anchor) {
-      setSlashOpen(false);
-      setSlashAnchor(null);
-    }
-  }, []);
+    if (anchor) closeSlashMenu();
+  }, [closeSlashMenu]);
 
   const handleCaretAnchor = useCallback(
     (anchor: NotesEditorAnchor | null, table: NotesEditorAnchor | null) => {
@@ -2058,8 +2042,7 @@ export function NotesPage({
     setLinkOpen(false);
     setLinkAnchor(null);
     if (request.kind === "resources") {
-      setSlashOpen(false);
-      setSlashAnchor(null);
+      closeSlashMenu();
       setResourceQuery("");
       setResourcePicker({ anchor: request.anchor, mention: true });
     } else {
@@ -2069,7 +2052,7 @@ export function NotesPage({
       setSlashQuery("");
       setSlashOpen(true);
     }
-  }, []);
+  }, [closeSlashMenu]);
 
   const handleMarkdownChange = useCallback(
     (markdown: string) => {
@@ -2280,33 +2263,56 @@ export function NotesPage({
     }
   }, [compact, listRequestVersion, returnToList]);
 
-  const closeResourcePicker = useCallback(
-    (restoreMention: boolean) => {
-      const mention = restoreMention && Boolean(resourcePicker?.mention);
-      setResourcePicker(null);
-      setResourceQuery("");
-      if (mention) {
-        editorApiRef.current?.insertMarkdown("@");
+  /* Escape leaves focus mode, or a new note nothing was written in. */
+  const leaveOnEscape = useCallback((): boolean => {
+    if (focusMode) {
+      setFocusMode(false);
+      return true;
+    }
+    const draft = settledDraft();
+    if (draft?.noteId !== LOCAL_DRAFT_ID || meaningfulDraft(draft)) return false;
+    void returnToList();
+    return true;
+  }, [focusMode, returnToList, settledDraft]);
+
+  const handleRichMenuKeyDown = useCallback(
+    (event: KeyboardEvent): boolean => {
+      if (!slashOpen) {
+        return event.key === "Escape" && leaveOnEscape();
       }
-      editorApiRef.current?.focus();
+      const matches = matchingSlashBlocks(slashQuery);
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        const delta = event.key === "ArrowDown" ? 1 : -1;
+        setSlashIndex((current) => (current + delta + matches.length) % matches.length);
+        return true;
+      }
+      if (event.key === "Enter" || event.key === "Tab") {
+        insertSlashBlock(matches[slashIndex]);
+        return true;
+      }
+      return false;
     },
-    [resourcePicker]
+    [insertSlashBlock, leaveOnEscape, slashIndex, slashOpen, slashQuery]
   );
 
-  const closeSlashMenu = useCallback(() => {
-    setSlashOpen(false);
-    setSlashQuery("");
-    setSlashAnchor(null);
-  }, []);
-
-  /* Escape gives back what was typed. The formatted editor held the "/" and the query; the source has
-     them in its text already. */
-  const escapeSlashMenu = useCallback(() => {
-    closeSlashMenu();
-    if (draftRef.current?.editorMode === "plaintext") return;
-    editorApiRef.current?.insertMarkdown(`/${slashQuery}`);
-    editorApiRef.current?.focus();
-  }, [closeSlashMenu, slashQuery]);
+  /* The menus read what they look for from the text. Text no block answers to is not a question. */
+  const handleMenuTextChange = useCallback(
+    (text: string | null) => {
+      if (slashOpen) {
+        const query = text?.slice(1) ?? null;
+        if (query === null || matchingSlashBlocks(query).length === 0) {
+          closeSlashMenu();
+        } else {
+          setSlashQuery(query);
+          setSlashIndex(0);
+        }
+      } else if (mentioning) {
+        if (text === null) closeResourcePicker(false);
+        else setResourceQuery(text.slice(1));
+      }
+    },
+    [closeResourcePicker, closeSlashMenu, mentioning, slashOpen]
+  );
 
   const closeLink = useCallback((returnToText: boolean) => {
     setLinkOpen(false);
@@ -2315,18 +2321,17 @@ export function NotesPage({
   }, []);
 
   const dismissFloatingTools = useCallback(() => {
-    if (selectionToolbarRef.current?.contains(document.activeElement)) {
-      editorApiRef.current?.focus();
+    // Whoever was typing in one of them types on in the text.
+    if (document.activeElement?.closest('[data-slot="popover-content"]')) {
+      (editorApiRef.current ?? bodyRef.current)?.focus();
     }
     setSelectionAnchor(null);
     setCaretAnchor(null);
-    setSlashOpen(false);
-    setSlashQuery("");
-    setSlashAnchor(null);
+    closeSlashMenu();
     setLinkOpen(false);
     setLinkAnchor(null);
-    setResourcePicker(null);
-  }, []);
+    closeResourcePicker(false);
+  }, [closeResourcePicker, closeSlashMenu]);
 
   useEffect(() => {
     window.addEventListener("resize", dismissFloatingTools);
@@ -2356,21 +2361,12 @@ export function NotesPage({
         void flushSave();
         return;
       }
-      if (event.key === "Escape") {
-        // An open menu has already taken its own Escape (NoteFloats).
-        if (focusMode) {
-          setFocusMode(false);
-          return;
-        }
-        const draft = settledDraft();
-        if (draft?.noteId === LOCAL_DRAFT_ID && !meaningfulDraft(draft)) {
-          void returnToList();
-        }
-      }
+      // An open menu has already taken its own Escape (NoteFloats).
+      if (event.key === "Escape") leaveOnEscape();
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [flushRecoveryNow, flushSave, focusMode, returnToList, settledDraft, startNewNote]);
+  }, [flushRecoveryNow, flushSave, leaveOnEscape, startNewNote]);
 
   const richSlashBlocks = useMemo(() => matchingSlashBlocks(slashQuery), [slashQuery]);
   const isPlaintext = activeNote?.editor_mode === "plaintext";
@@ -2569,7 +2565,7 @@ export function NotesPage({
                       aria-expanded={resourcePicker !== null && resourcePicker.anchor === null}
                       onClick={() => {
                         if (resourcePickerOpen) {
-                          closeResourcePicker(false);
+                          closeResourcePicker(true);
                         } else {
                           setResourceQuery("");
                           setResourcePicker({ anchor: null, mention: false });
@@ -2751,6 +2747,7 @@ export function NotesPage({
                         onSelectionAnchorChange={handleSelectionAnchor}
                         onCaretAnchorChange={handleCaretAnchor}
                         onMenuRequest={handleEditorMenuRequest}
+                        onMenuTextChange={handleMenuTextChange}
                         onMenuKeyDown={handleRichMenuKeyDown}
                         bindApi={bindEditorApi}
                       />
@@ -2839,7 +2836,7 @@ export function NotesPage({
           query={slashQuery}
           onHighlight={setSlashIndex}
           onPick={insertSlashBlock}
-          onEscape={escapeSlashMenu}
+          onEscape={closeSlashMenu}
           onLeave={closeSlashMenu}
         />
       ) : null}
@@ -2851,19 +2848,19 @@ export function NotesPage({
           resources={resourceItems}
           loading={resourceLoading}
           error={resourceError}
-          onQueryChange={setResourceQuery}
+          onQueryChange={(query) => {
+            setResourceQuery(query);
+            if (mentioning) editorApiRef.current?.replaceMenuText(`@${query}`);
+          }}
           onRetry={() => setResourceRefreshKey((value) => value + 1)}
           onPick={insertResource}
           onUpload={() => {
-            setResourcePicker(null);
-            setResourceQuery("");
+            if (mentioning) editorApiRef.current?.replaceMenuText("");
+            closeResourcePicker(false);
             filePickerRef.current?.();
           }}
           onEscape={() => closeResourcePicker(true)}
-          onLeave={() => {
-            setResourcePicker(null);
-            setResourceQuery("");
-          }}
+          onLeave={() => closeResourcePicker(false)}
         />
       ) : null}
 

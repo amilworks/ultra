@@ -70,6 +70,7 @@ describe("MarkdownNoteEditor", () => {
         onSelectionAnchorChange={() => undefined}
         onCaretAnchorChange={() => undefined}
         onMenuRequest={() => undefined}
+        onMenuTextChange={() => undefined}
         onMenuKeyDown={() => false}
         bindApi={(api) => {
           if (!api) return;
@@ -98,6 +99,7 @@ describe("MarkdownNoteEditor", () => {
           onSelectionAnchorChange={onSelectionAnchorChange}
           onCaretAnchorChange={() => undefined}
           onMenuRequest={() => undefined}
+          onMenuTextChange={() => undefined}
           onMenuKeyDown={() => false}
           bindApi={bindApi}
         />
@@ -129,6 +131,7 @@ describe("MarkdownNoteEditor", () => {
         onSelectionAnchorChange={() => undefined}
         onCaretAnchorChange={() => undefined}
         onMenuRequest={() => undefined}
+        onMenuTextChange={() => undefined}
         onMenuKeyDown={() => false}
         bindApi={() => undefined}
       />
@@ -147,6 +150,7 @@ describe("MarkdownNoteEditor", () => {
         "aria-checked",
         "true"
       );
+      expect(screen.getByRole("checkbox", { name: "Calibrate sample" })).toHaveFocus();
       expect(onMarkdownChange).toHaveBeenCalledWith(
         expect.stringContaining("- [x] Calibrate sample")
       );
@@ -179,6 +183,7 @@ describe("MarkdownNoteEditor", () => {
         onSelectionAnchorChange={() => undefined}
         onCaretAnchorChange={() => undefined}
         onMenuRequest={() => undefined}
+        onMenuTextChange={() => undefined}
         onMenuKeyDown={() => false}
         bindApi={(api) => { handle.current = api; }}
       />
@@ -263,6 +268,7 @@ describe("MarkdownNoteEditor", () => {
         onSelectionAnchorChange={() => undefined}
         onCaretAnchorChange={() => undefined}
         onMenuRequest={() => undefined}
+        onMenuTextChange={() => undefined}
         onMenuKeyDown={() => false}
         bindApi={(api) => { handle.current = api; }}
       />
@@ -370,6 +376,7 @@ describe("MarkdownNoteEditor", () => {
         onSelectionAnchorChange={() => undefined}
         onCaretAnchorChange={() => undefined}
         onMenuRequest={() => undefined}
+        onMenuTextChange={() => undefined}
         onMenuKeyDown={() => false}
         bindApi={(nextEditor) => {
           editor = nextEditor;
@@ -437,5 +444,68 @@ describe("MarkdownNoteEditor", () => {
       await new Promise((resolve) => window.setTimeout(resolve, 250));
     });
     expect(onMarkdownChange).toHaveBeenCalledTimes(1);
+  });
+
+  const written = (handle: { current: NotesEditorHandle | null }, onMarkdownChange: ReturnType<typeof vi.fn>) => {
+    act(() => handle.current!.settle());
+    return onMarkdownChange.mock.lastCall?.[0].trimEnd();
+  };
+
+  it.each<[string, (api: NotesEditorHandle) => void, string]>([
+    ["to-do", (api) => api.exec("task"), "- [ ] Q"],
+    ["divider", (api) => api.exec("divider"), "---\n\nQ"],
+    ["heading", (api) => api.insertMarkdown("## "), "## Q"],
+    ["code", (api) => api.insertMarkdown("```python\n\n```"), "```python\nQ\n```"],
+    ["quote", (api) => api.insertMarkdown("> "), "> Q"],
+  ])("puts the caret at the end of a new %s, between two paragraphs and in front of one", async (_name, insert, block) => {
+    const { view, handle, onMarkdownChange } = await renderLinkedNote("first\n\nlast", 0);
+    const start = view.state.doc.child(0).nodeSize;
+    // An empty line between them.
+    act(() => view.dispatch(view.state.tr.insert(start, view.state.schema.nodes.paragraph.create())));
+    act(() => view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, start + 1))));
+    act(() => insert(handle.current!));
+    act(() => view.dispatch(view.state.tr.insertText("Q")));
+    expect(written(handle, onMarkdownChange)).toBe(`first\n\n${block}\n\nlast`);
+
+    act(() => view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1))));
+    act(() => insert(handle.current!));
+    act(() => view.dispatch(view.state.tr.insertText("Q")));
+    expect(written(handle, onMarkdownChange)).toBe(`${block}\n\nfirst\n\n${block}\n\nlast`);
+  });
+
+  it("ticks the box that was clicked, however deep it is", async () => {
+    const { view, handle, onMarkdownChange } = await renderLinkedNote("- [ ] one\n  - [ ] two\n    - [ ] three", 0);
+    // Where a click on a box lands: in front of its item, to the left of it.
+    const click = (name: string) => {
+      let at = 0;
+      view.state.doc.descendants((node, pos) => {
+        if (node.type.name === "list_item" && node.firstChild?.textContent === name) at = pos;
+      });
+      const event = new MouseEvent("click", { clientX: -16 });
+      act(() => {
+        view.someProp("handleClick", (handleClick) => handleClick(view, at, event));
+      });
+      return written(handle, onMarkdownChange);
+    };
+    expect(click("two")).toBe("- [ ] one\n  - [x] two\n    - [ ] three");
+    expect(click("three")).toBe("- [ ] one\n  - [x] two\n    - [x] three");
+    expect(click("one")).toBe("- [x] one\n  - [x] two\n    - [x] three");
+  });
+
+  it("formats from a button that keeps the focus", async () => {
+    const { view, handle, onMarkdownChange } = await renderLinkedNote("Plain words", 0);
+    act(() => view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1, 6))));
+    const button = document.body.appendChild(document.createElement("button"));
+    act(() => button.focus());
+    act(() => handle.current!.exec("bold"));
+    act(() => handle.current!.exec("italic"));
+    expect(button).toHaveFocus();
+    expect(written(handle, onMarkdownChange)).toBe("***Plain*** words");
+    button.remove();
+  });
+
+  it("draws a formula it cannot read in the theme's own danger colour", async () => {
+    const { view } = await renderLinkedNote("Bad $\\frac{a$ formula", 0);
+    expect(view.dom.querySelector(".katex-error")).toHaveStyle({ color: "var(--danger)" });
   });
 });

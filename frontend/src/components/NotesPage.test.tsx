@@ -22,6 +22,7 @@ vi.mock("@/components/notes/MarkdownNoteEditor", async () => {
     onBlur,
     onSelectionAnchorChange,
     onMenuRequest,
+    onMenuTextChange,
     onMenuKeyDown,
     bindApi,
   }: {
@@ -30,12 +31,15 @@ vi.mock("@/components/notes/MarkdownNoteEditor", async () => {
     onBlur: (event: FocusEvent) => void;
     onSelectionAnchorChange: (anchor: NotesEditorAnchor | null) => void;
     onMenuRequest: (request: { kind: "blocks" | "resources"; anchor: NotesEditorAnchor }) => void;
+    onMenuTextChange: (text: string | null) => void;
     onMenuKeyDown: (event: KeyboardEvent) => boolean;
     bindApi: (api: {
       exec: () => void;
       applyLink: () => void;
       removeLink: () => void;
       insertMarkdown: (markdown: string) => void;
+      replaceMenuText: (text: string) => void;
+      caret: () => number | null;
       settle: () => void;
       focus: () => void;
     } | null) => void;
@@ -44,18 +48,26 @@ vi.mock("@/components/notes/MarkdownNoteEditor", async () => {
     const [value, setValue] = React.useState(defaultMarkdown);
     const valueRef = React.useRef(defaultMarkdown);
     const bodyRef = React.useRef<HTMLTextAreaElement | null>(null);
+    // Where the "/" or "@" of an open menu stands. What is typed after it is reported as well as written.
+    const menuFromRef = React.useRef<number | null>(null);
 
     React.useEffect(() => {
+      const write = (next: string) => {
+        valueRef.current = next;
+        setValue(next);
+        onMarkdownChange(`${next}\n`);
+      };
       const bind = () => bindApi({
         exec: () => undefined,
         applyLink: () => undefined,
         removeLink: () => undefined,
-        insertMarkdown: (markdown) => {
-          const next = valueRef.current + markdown;
-          valueRef.current = next;
-          setValue(next);
-          onMarkdownChange(`${next}\n`);
+        insertMarkdown: (markdown) => write(valueRef.current + markdown),
+        replaceMenuText: (text) => {
+          if (menuFromRef.current === null) return;
+          write(valueRef.current.slice(0, menuFromRef.current) + text);
+          onMenuTextChange(text || null);
         },
+        caret: () => null,
         // This one reports every key, so nothing is ever left to say.
         settle: () => undefined,
         focus: () => bodyRef.current?.focus(),
@@ -66,7 +78,7 @@ vi.mock("@/components/notes/MarkdownNoteEditor", async () => {
         if (timer !== null) clearTimeout(timer);
         bindApi(null);
       };
-    }, [bindApi, onMarkdownChange]);
+    }, [bindApi, onMarkdownChange, onMenuTextChange]);
 
     // Milkdown reports the text once as it opens it, before anything was typed.
     const openedRef = React.useRef(false);
@@ -88,11 +100,15 @@ vi.mock("@/components/notes/MarkdownNoteEditor", async () => {
         }
         onBlur={(event) => onBlur(event.nativeEvent)}
         onKeyDown={(event) => {
-          // An open menu takes the keys first; "/" and "@" are held back for the menus they open.
+          // An open menu takes the keys first; "/" and "@" open one, and are written like any other.
           if (onMenuKeyDown(event.nativeEvent)) {
             event.preventDefault();
           } else if (event.key === "/" || event.key === "@") {
             event.preventDefault();
+            menuFromRef.current = valueRef.current.length;
+            valueRef.current += event.key;
+            setValue(valueRef.current);
+            onMarkdownChange(`${valueRef.current}\n`);
             onMenuRequest({
               kind: event.key === "/" ? "blocks" : "resources",
               anchor: { left: 40, top: 100, bottom: 124 },
@@ -106,6 +122,7 @@ vi.mock("@/components/notes/MarkdownNoteEditor", async () => {
           // Milkdown's serializer appends a trailing newline; the page owns
           // trimming it without rewriting the durable Markdown source.
           onMarkdownChange(`${next}\n`);
+          if (menuFromRef.current !== null) onMenuTextChange(next.slice(menuFromRef.current) || null);
         }}
       />
     );
@@ -2626,7 +2643,7 @@ describe("NotesPage form", () => {
     expect(title).toHaveValue("Transects, second pass");
   });
 
-  it("inserts a block from the menu, and gives back what was typed on Escape", async () => {
+  it("inserts a block from the menu, and leaves what was typed on Escape", async () => {
     render(<NotesPage apiClient={apiFor([note("first", { body_markdown: "" })]).api} />);
     await advance();
     await advance();
@@ -2638,8 +2655,8 @@ describe("NotesPage form", () => {
     expect(within(menu).getAllByRole("option")[0]).toHaveAttribute("aria-selected", "true");
     expect(body).toHaveFocus();
 
-    fireEvent.keyDown(body, { key: "h" });
-    fireEvent.keyDown(body, { key: "e" });
+    expect(body).toHaveValue("/");
+    fireEvent.change(body, { target: { value: "/he" } });
     await advance();
     expect(within(menu).getAllByRole("option").map((row) => row.textContent)).toEqual([
       "Hypothesis",
@@ -2680,8 +2697,33 @@ describe("NotesPage form", () => {
     expect(body).toHaveValue("/");
   });
 
-  it("links a resource from @, and gives the @ back on Escape", async () => {
+  it("takes text no block answers to out of the menu, and leaves it in the note", async () => {
+    const { api, mocks } = apiFor([note("first", { body_markdown: "" })]);
+    render(<NotesPage apiClient={api} />);
+    await advance();
+    await advance();
+    const body = screen.getByLabelText("Note body");
+    body.focus();
+    fireEvent.keyDown(body, { key: "/" });
+    fireEvent.change(body, { target: { value: "/d" } });
+    await advance();
+    expect(screen.getByRole("listbox", { name: "Insert block" })).toBeInTheDocument();
+    fireEvent.change(body, { target: { value: "/data/run7" } });
+    await advance();
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(body).toHaveValue("/data/run7");
+    expect(body).toHaveFocus();
+    await advance(700);
+    expect(mocks.updateNote).toHaveBeenLastCalledWith(
+      "first",
+      expect.objectContaining({ body_markdown: "/data/run7" })
+    );
+  });
+
+  it("links a resource from @, writes the search into the note, and leaves it there on Escape", async () => {
     const { api, mocks } = apiFor([note("first", { body_markdown: "See " })]);
+    const scan = { file_id: "f1", original_name: "scan.csv", resource_kind: "table", created_at: now };
+    mocks.listResources.mockResolvedValue({ count: 1, resources: [scan] });
     render(<NotesPage apiClient={api} />);
     await advance();
     await advance();
@@ -2691,16 +2733,63 @@ describe("NotesPage form", () => {
     await advance(160);
     const search = screen.getByRole("searchbox", { name: "Search Ultra resources" });
     expect(search).toHaveFocus();
-    expect(screen.getByText("No resources yet")).toBeInTheDocument();
+    expect(body).toHaveValue("See @");
     fireEvent.change(search, { target: { value: "scan" } });
+    expect(body).toHaveValue("See @scan");
     await advance(160);
     expect(mocks.listResources).toHaveBeenLastCalledWith({ limit: 10, query: "scan" });
-    expect(screen.getByText("Nothing matches “scan”")).toBeInTheDocument();
 
     fireEvent.keyDown(search, { key: "Escape" });
     await advance();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(body).toHaveValue("See @");
+    expect(body).toHaveValue("See @scan");
     expect(body).toHaveFocus();
+
+    fireEvent.keyDown(body, { key: "@" });
+    await advance(160);
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search Ultra resources" }), {
+      target: { value: "sc" },
+    });
+    await advance(160);
+    fireEvent.click(screen.getByRole("button", { name: /scan\.csv/ }));
+    await advance();
+    expect(body).toHaveValue("See @scan\n[scan.csv](ultra://resource/f1/scan.csv)\n");
+    expect(body).toHaveFocus();
+  });
+
+  it("goes on in the note when @ and a name find no resource", async () => {
+    const { api } = apiFor([note("first", { body_markdown: "" })]);
+    render(<NotesPage apiClient={api} />);
+    await advance();
+    await advance();
+    const body = screen.getByLabelText("Note body");
+    body.focus();
+    fireEvent.keyDown(body, { key: "@" });
+    await advance(160);
+    const search = screen.getByRole("searchbox", { name: "Search Ultra resources" });
+    expect(screen.getByText("No resources yet")).toBeInTheDocument();
+    fireEvent.change(search, { target: { value: "maria please" } });
+    await advance(160);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(body).toHaveValue("@maria please");
+    expect(body).toHaveFocus();
+  });
+
+  it("leaves nothing in the note from a search the paperclip opened", async () => {
+    const { api, mocks } = apiFor([note("first", { body_markdown: "See" })]);
+    render(<NotesPage apiClient={api} />);
+    await advance();
+    await advance();
+    fireEvent.click(screen.getByRole("button", { name: "Link an Ultra resource" }));
+    await advance(160);
+    const search = screen.getByRole("searchbox", { name: "Search Ultra resources" });
+    fireEvent.change(search, { target: { value: "scan" } });
+    await advance(160);
+    expect(screen.getByText("Nothing matches “scan”")).toBeInTheDocument();
+    fireEvent.keyDown(search, { key: "Escape" });
+    await advance(700);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Note body")).toHaveValue("See");
+    expect(mocks.updateNote).not.toHaveBeenCalled();
   });
 });

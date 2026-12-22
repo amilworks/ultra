@@ -106,10 +106,10 @@ describe("the bars over a note", () => {
 });
 
 describe("the block menu", () => {
-  const menu = (query: string, blocks = SLASH_BLOCKS) => (
+  const menu = (query: string) => (
     <SlashMenu
       anchor={anchor}
-      blocks={blocks}
+      blocks={SLASH_BLOCKS}
       index={1}
       query={query}
       onHighlight={onHighlight}
@@ -135,10 +135,8 @@ describe("the block menu", () => {
     expect(onPick).toHaveBeenCalledWith(SLASH_BLOCKS[3]);
   });
 
-  it("says so when nothing matches, and hands Escape back", () => {
-    render(menu("zz", []));
-    expect(screen.queryByRole("listbox")).toBeNull();
-    expect(screen.getByRole("status").textContent).toBe("No matching block");
+  it("hands Escape back", () => {
+    render(menu("he"));
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(onEscape).toHaveBeenCalledOnce();
   });

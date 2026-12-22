@@ -1,5 +1,7 @@
 /* What "/" can insert. */
 
+import type { NotesEditorAction } from "@/components/notes/MarkdownNoteEditor";
+
 export type SlashBlock = {
   id: string;
   label: string;
@@ -8,6 +10,8 @@ export type SlashBlock = {
   /** Other words that find it. */
   keywords?: string;
   insert: string;
+  /** What the formatted editor does instead, where the Markdown alone comes out as something else. */
+  action?: NotesEditorAction;
   cursorOffset?: number;
 };
 
@@ -33,7 +37,7 @@ export const SLASH_BLOCKS: SlashBlock[] = [
     insert: "> **Hypothesis:**\u00a0",
   },
   { id: "heading", label: "Heading", hint: "##", insert: "## " },
-  { id: "todo", label: "To-do list", hint: "- [ ]", insert: "- [ ] " },
+  { id: "todo", label: "To-do list", hint: "- [ ]", insert: "- [ ] ", action: "task" },
   { id: "bullets", label: "Bulleted list", hint: "-", insert: "- " },
   {
     id: "table",
@@ -48,7 +52,7 @@ export const SLASH_BLOCKS: SlashBlock[] = [
     insert: "```python\n\n```",
     cursorOffset: 10,
   },
-  { id: "divider", label: "Divider", hint: "---", insert: "---\n" },
+  { id: "divider", label: "Divider", hint: "---", insert: "---\n", action: "divider" },
   { id: "quote", label: "Quote", hint: ">", insert: "> " },
   // Sentinels: handled by the page, not by direct insertion.
   { id: "resource", label: "Ultra resource", hint: "@", keywords: "link existing", insert: "" },

@@ -74,10 +74,29 @@ async function openMobileDrawer(page) {
   await page.locator('.app-sidebar[data-mobile="true"]').waitFor({ state: "visible" });
 }
 
+/* A screen's name is written once: in its header on a desktop, in the app's top bar on a phone. */
+async function readScreenTitle(page, name) {
+  const title = page
+    .locator('[data-slot="screen-title"], .app-mobile-shell-title')
+    .filter({ hasText: name, visible: true });
+  await title.waitFor({ state: "visible", timeout: 10_000 });
+  return title.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { size: style.fontSize, weight: style.fontWeight, family: style.fontFamily };
+  });
+}
+
+function assertScreenTitle(title, testCase, name) {
+  const size = testCase.mobile ? "16px" : "20px";
+  assert(
+    title.size === size && title.weight === "600" && title.family.includes(uiFamily),
+    `${testCase.name}: the title of ${name} is ${title.weight} ${title.size} ${title.family}, expected 600 ${size}`
+  );
+}
+
 async function captureCommonMetrics(page) {
   return page.evaluate(() => {
     const query = (selector) => document.querySelector(selector);
-    const title = query(".app-header-title-text");
     const composer = query(".composer-text");
     const bodyStyles = getComputedStyle(document.body);
     const composerStyles = composer ? getComputedStyle(composer) : null;
@@ -94,7 +113,6 @@ async function captureCommonMetrics(page) {
       },
       fonts: {
         body: bodyStyles.fontSize,
-        title: title ? getComputedStyle(title).fontSize : null,
         composer: composerStyles?.fontSize ?? null,
       },
       composerRect: composer
@@ -180,7 +198,6 @@ async function captureTypographyMetrics(page, testCase) {
       <h2 class="screen-title-probe text-title">Resources</h2>
       <p class="screen-count-probe text-body">12 items</p>
       <label class="field-label-probe text-action">Name</label>
-      <h2 class="text-title">scan-0007.ome.tiff</h2>
       <span class="viewer-slider-value">42%</span>
       <div class="text-viewer-row"><span class="tv-c">// scientific comment</span></div>
     `;
@@ -194,7 +211,6 @@ async function captureTypographyMetrics(page, testCase) {
     const resourceLabel = readStyle(
       semanticProbe.querySelector(".field-label-probe")
     );
-    const viewerScreenTitle = readStyle(semanticProbe.querySelector(".text-title"));
     const viewerData = readStyle(
       semanticProbe.querySelector(".viewer-slider-value")
     );
@@ -237,7 +253,6 @@ async function captureTypographyMetrics(page, testCase) {
         resourcePageHeading,
         resourceData,
         resourceLabel,
-        viewerScreenTitle,
         viewerData,
         monoComment,
       },
@@ -394,7 +409,6 @@ function assertTypographyMetrics(typography, testCase) {
     resourcePageHeading: "600",
     resourceData: "430",
     resourceLabel: "500",
-    viewerScreenTitle: "600",
     viewerData: "500",
   };
   if (!testCase.mobile) {
@@ -559,7 +573,8 @@ async function runCase(browser, testCase) {
 
       const resourcesButton = drawer.getByRole("button", { name: /^resources$/i });
       await resourcesButton.click();
-      await page.getByText(/Resource browser|Resources/i).first().waitFor({ state: "visible" });
+      result.titles = { resources: await readScreenTitle(page, "Resources") };
+      assertScreenTitle(result.titles.resources, testCase, "Resources");
       const resourceMetrics = await captureCommonMetrics(page);
       assertNoHorizontalOverflow(resourceMetrics, testCase.name, "resources");
       result.resourceOverflow = resourceMetrics.overflow;
@@ -586,6 +601,14 @@ async function runCase(browser, testCase) {
   } else {
     const sidebar = page.locator('[data-slot="sidebar-container"]');
     assert(await sidebar.isVisible(), `${testCase.name}: desktop sidebar should remain visible`);
+    result.titles = {};
+    for (const name of ["Resources", "Lens"]) {
+      await sidebar.getByRole("button", { name, exact: true }).click();
+      result.titles[name.toLowerCase()] = await readScreenTitle(page, name);
+      assertScreenTitle(result.titles[name.toLowerCase()], testCase, name);
+    }
+    await sidebar.getByRole("button", { name: "New chat", exact: true }).click();
+    await page.locator(".welcome-question").waitFor({ state: "visible", timeout: 10_000 });
   }
 
   const { attempted, successfulLocal } = requestAudit.assertLocalSuccess(assert, testCase.name);

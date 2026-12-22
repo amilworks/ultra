@@ -229,6 +229,25 @@ describe("training dashboard", () => {
     expect(review).toHaveFocus();
   });
 
+  it("goes to the next step after an action that worked, unless the focus has moved on", async () => {
+    let work: () => void = () => {};
+    renderDashboard({ runTrainingBenchmark: () => new Promise<void>((resolve) => (work = resolve)) });
+    selectTab("Training & versions");
+    const rerun = await screen.findByRole("button", { name: "Compare again" });
+    fireEvent.click(rerun);
+    const review = screen.getByRole("tab", { name: "Review" });
+    review.focus();
+    work();
+    await waitFor(() => expect(rerun).toBeEnabled());
+    expect(review).toHaveFocus();
+
+    fireEvent.click(rerun);
+    review.blur();
+    work();
+    await waitFor(() => expect(rerun).toBeEnabled());
+    expect(document.activeElement).toContainElement(rerun);
+  });
+
   it("gives the focus back to the button behind a confirmation when the action fails", async () => {
     let fail: (cause: Error) => void = () => {};
     const rejectModelVersion = vi.fn(() => new Promise((_resolve, reject) => (fail = reject)));

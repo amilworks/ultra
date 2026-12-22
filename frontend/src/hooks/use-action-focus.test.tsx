@@ -16,6 +16,10 @@ function Screen({ leaves = false }: { leaves?: boolean }) {
   const [state, setState] = useState<"idle" | "busy" | "over">("idle");
   const placeRef = useRef<HTMLDivElement>(null);
   const startedBy = useActionFocus(state === "busy", () => placeRef.current);
+  const startedByItself = () => {
+    startedBy();
+    setState("over");
+  };
   return (
     <div ref={placeRef} tabIndex={-1} data-testid="place">
       {leaves && state === "over" ? null : (
@@ -33,6 +37,9 @@ function Screen({ leaves = false }: { leaves?: boolean }) {
       <input aria-label="Search" />
       <button type="button" onClick={() => setState("over")}>
         Answer
+      </button>
+      <button type="button" onClick={startedByItself}>
+        Next image
       </button>
     </div>
   );
@@ -69,6 +76,17 @@ describe("useActionFocus", () => {
     search.focus();
     answer();
     expect(search).toHaveFocus();
+  });
+
+  it("doesn't go back to a button that was never off once someone has left it", () => {
+    const { rerender } = render(<Screen />);
+    const next = screen.getByRole("button", { name: "Next image" });
+    next.focus();
+    fireEvent.click(next);
+    expect(next).toHaveFocus();
+    next.blur();
+    rerender(<Screen />);
+    expect(document.body).toHaveFocus();
   });
 
   it("counts a dialog that took the focus from its own button as nothing", () => {

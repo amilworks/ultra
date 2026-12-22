@@ -27,7 +27,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Status } from "@/components/ui/status";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tip } from "@/components/ui/tooltip";
-import { useActionFocus } from "@/hooks/use-action-focus";
+import { focusHasLeft, useActionFocus } from "@/hooks/use-action-focus";
 import { ApiError, type ApiClient } from "@/lib/api";
 import type { TrainingJobProgress } from "@/features/training/jobs";
 import {
@@ -89,6 +89,16 @@ const nextQuestion = (f: ReviewFrame, exclude?: string): Selection => ({
   frameId: f.frame_id,
   proposalId: pendingBoxes(f).find((p) => p.id !== exclude)?.id ?? null,
 });
+/** The box a decision that isn't confirmed is about: the one it answers anew. The next one if it was applied. */
+const unconfirmedQuestion = (f: ReviewFrame, { frame: before, request }: PendingReview): Selection => {
+  const answer = ({ decision, class_name, box }: ReviewAnnotation) =>
+    [decision, class_name, box.x, box.y, box.width, box.height].join();
+  const known = new Map(before.annotations.map((a) => [a.id, answer(a)]));
+  const proposalId = request.annotations.find((a) => known.get(a.id) !== answer(a))?.id ?? null;
+  return f.revision === before.revision && [...f.proposals, ...f.annotations].some((a) => a.id === proposalId)
+    ? { frameId: f.frame_id, proposalId }
+    : nextQuestion(f);
+};
 
 export function ReviewWorkspace({
   apiClient,
@@ -264,7 +274,7 @@ export function ReviewWorkspace({
           : null,
       );
       const undecided = saved && all.find((f) => f.frame_id === saved.frame.frame_id);
-      if (undecided) setSelection(nextQuestion(undecided));
+      if (saved && undecided) setSelection(unconfirmedQuestion(undecided, saved));
     } catch (cause) {
       if (lifecycle.current === token)
         setError({
@@ -449,7 +459,8 @@ export function ReviewWorkspace({
                 ? "Saved for later"
                 : "Saved",
         );
-        workspaceRef.current?.focus({ preventScroll: true });
+        // Taken from a field somewhere else, the next letter typed there would be a decision here.
+        if (!focusHasLeft(workspaceRef.current)) workspaceRef.current?.focus({ preventScroll: true });
       } catch (cause) {
         if (lifecycle.current !== token) return;
         // 401 is not applied server-side and is safe to retry with the same
@@ -717,9 +728,11 @@ export function ReviewWorkspace({
   };
   const showMore = () => {
     flushSync(() => setVisibleFrames((n) => n + 24));
-    // The button leaves with the last images, so the first one it brought takes the focus from it.
-    if (document.activeElement === document.body)
-      tilesRef.current?.querySelectorAll("button")[visibleFrames]?.focus({ preventScroll: true });
+    // The button leaves with the last images, so the first one it brought that opens takes the focus from it.
+    if (document.activeElement === document.body) {
+      const brought = [...(tilesRef.current?.querySelectorAll("button") ?? [])].slice(visibleFrames);
+      (brought.find((tile) => !tile.disabled) ?? workspaceRef.current)?.focus({ preventScroll: true });
+    }
   };
   const poolFull = frames.length >= MAX_POOL;
   const scoringFailed = awaiting.length > 0 && failedScore;

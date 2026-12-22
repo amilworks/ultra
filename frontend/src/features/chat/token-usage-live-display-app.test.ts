@@ -24,18 +24,22 @@ describe("assistant token usage live display wiring", () => {
     const assistantHeader = appSource.slice(assistantReturnStart, leadingCardsStart);
     // Token usage (now shown alongside the elapsed time) must render directly,
     // not behind a completed-message-only branch.
-    expect(assistantHeader).toContain("{tokenUsage || elapsedLabel ? (");
+    // While the answer runs, beside the thinking line; once it is done, in the run line.
     expect(assistantHeader).toContain("isStreamingAssistant ? (");
     expect(assistantHeader).toContain("<AnimatedTokenCount value={tokenUsage.total_tokens} />");
-    expect(assistantHeader).toContain("formatTokens(tokenUsage.total_tokens)");
+    expect(assistantHeader).toMatch(/<RunLine[\s\S]*?tokenUsage=\{tokenUsage\}/);
+    const runLine = readFileSync(
+      path.join(process.cwd(), "src/components/chat/RunLine.tsx"),
+      "utf8"
+    );
+    expect(runLine).toContain("formatTokens(tokenUsage.total_tokens)");
     // This is inline prose metadata, not an aligned numeric column. Tabular
     // figures put the narrow `1` inside the same wide cell as `9`, which makes
     // a value such as 91.0K look as though it contains an accidental space.
-    expect(assistantHeader).toContain('className="proportional-nums"');
-    expect(assistantHeader).not.toContain('className="tabular-nums"');
-    expect(assistantHeader).not.toContain(
-      ") : reasonedDurationLabel || summaryModeLabel || tokenUsage ? ("
-    );
+    for (const source of [assistantHeader, runLine]) {
+      expect(source).toContain("proportional-nums");
+      expect(source).not.toContain("tabular-nums");
+    }
   });
 
   it("keeps the live token ticker in the composer, and keeps it calm", () => {
@@ -74,7 +78,7 @@ describe("assistant token usage live display wiring", () => {
     // bare token count is the original bug: the plain-language reassurance
     // disappeared exactly when a turn ran long enough to need it.
     expect(label).toContain("BisQue Ultra is processing");
-    expect(label).toContain("formatElapsedDuration(activeElapsedSeconds)");
+    expect(label).toContain("formatElapsed(activeElapsedSeconds)");
     expect(label).toContain("formatTokens(activeStreamingTokenUsage.total_tokens)");
   });
 

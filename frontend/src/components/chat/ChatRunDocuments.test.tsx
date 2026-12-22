@@ -63,7 +63,7 @@ describe("ChatRunDocuments", () => {
     const card = screen.getByRole("button", { name: /benchmark/ });
     expect(card).toHaveAttribute("data-open", "true");
     expect(card).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByText(/open in canvas/)).toBeInTheDocument();
+    expect(screen.getByText(/open beside the chat/)).toBeInTheDocument();
   });
 
   it("shows the conversation-level version on the card", () => {
@@ -113,6 +113,6 @@ describe("ChatRunDocuments", () => {
       "aria-expanded",
       "true"
     );
-    expect(screen.getByText(/Code · 20.3 KB · open in canvas/)).toBeInTheDocument();
+    expect(screen.getByText(/Code · 20.3 KB · open beside the chat/)).toBeInTheDocument();
   });
 });

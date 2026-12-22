@@ -38,7 +38,9 @@ describe("scientific viewer responsive layout", () => {
   });
 
   it("keeps a volume on its own dark ground in both themes", () => {
-    expect(stylesSource).toMatch(/\n\.viewer-stage-volume\s*\{[^}]*background:\s*#08090b;/s);
+    expect(stylesSource).toMatch(/\n\.viewer-stage-volume\s*\{[^}]*background:\s*var\(--viewer-volume\);/s);
+    const tokens = readFileSync(path.join(process.cwd(), "src/tokens.css"), "utf8");
+    expect(tokens.match(/--viewer-volume:[^;]*;/g)).toEqual(["--viewer-volume: #08090b;"]);
     expect(stylesSource).not.toMatch(/\.dark[^{]*\.viewer-stage/);
   });
 

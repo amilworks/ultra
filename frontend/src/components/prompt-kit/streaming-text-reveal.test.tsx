@@ -104,7 +104,7 @@ describe("streaming prose reveal", () => {
 
   it("uses a short focus transition and honors reduced motion", () => {
     expect(stylesSource).toMatch(
-      /\.pk-stream-tail\s*\{[^}]*animation-duration:\s*180ms;[^}]*will-change:\s*filter, opacity;/s
+      /\.pk-stream-tail\s*\{[^}]*animation-duration:\s*var\(--motion-color\);[^}]*will-change:\s*filter, opacity;/s
     );
     expect(stylesSource).toMatch(/@keyframes pk-stream-focus-0/);
     expect(stylesSource).toMatch(/@keyframes pk-stream-focus-1/);

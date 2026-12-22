@@ -1,22 +1,20 @@
 import { useEffect, useMemo, useState } from "react";
-import {
-  ChevronDown,
-  ChevronRight,
-  ExternalLink,
-  Eye,
-  FileImage,
-  Layers3,
-  Table2,
-} from "lucide-react";
 
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
+import { Problem } from "@/components/ui/problem";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { buildBisqueThumbnailUrl } from "@/lib/bisquePreview";
 import { cn } from "@/lib/utils";
 import type {
@@ -27,6 +25,8 @@ import type {
 } from "@/types";
 
 import type { ApiClient } from "../../lib/api";
+import { FoldButton } from "./Fold";
+import { PreviewFigure, previewGridClass } from "./PreviewFigure";
 
 type PreviewBisqueLink = {
   clientViewUrl: string;
@@ -105,6 +105,33 @@ const createHdf5PreviewTileState = (fileId: string): Hdf5PreviewTileState => ({
   tablePreview: null,
   error: null,
 });
+
+function PreviewActions({
+  fileId,
+  bisqueLink,
+  onOpenInViewer,
+}: {
+  fileId: string;
+  bisqueLink?: PreviewBisqueLink;
+  onOpenInViewer: (fileIds: string[]) => void;
+}) {
+  return (
+    <>
+      <Button type="button" size="sm" variant="ghost" onClick={() => onOpenInViewer([fileId])}>
+        Open in Lens
+      </Button>
+      {bisqueLink?.clientViewUrl ? (
+        <Button type="button" size="sm" variant="ghost" asChild>
+          <a href={bisqueLink.clientViewUrl} target="_blank" rel="noreferrer">
+            Open in BisQue
+          </a>
+        </Button>
+      ) : null}
+    </>
+  );
+}
+
+const isNumber = (value: unknown): boolean => typeof value === "number";
 
 function Hdf5PreviewTile({
   file,
@@ -228,97 +255,64 @@ function Hdf5PreviewTile({
     };
   }, [apiClient, file.file_id]);
 
-  const summaryBadges = useMemo(() => {
-    if (!datasetSummary) {
-      return [];
-    }
-    return [
-      `Kind: ${datasetSummary.preview_kind ?? "dataset"}`,
-      `Shape: ${formatShape(datasetSummary.shape)}`,
-      `Dtype: ${datasetSummary.dtype}`,
-    ];
-  }, [datasetSummary]);
+  const rootKeys = viewerInfo?.kind === "hdf5" ? viewerInfo.hdf5?.root_keys ?? [] : [];
+  const caption = [
+    "HDF5",
+    datasetSummary?.preview_kind,
+    datasetSummary ? formatShape(datasetSummary.shape) : null,
+    datasetSummary?.dtype,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const rows = tablePreview?.rows ?? [];
 
   return (
-    <article className="rounded-xl border border-border/70 bg-background/80 p-4 shadow-sm">
-      <div className="flex items-start justify-between gap-3">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <Table2 className="size-4 text-muted-foreground" />
-            <p className="text-sm font-medium">{file.original_name}</p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Badge variant="outline">HDF5</Badge>
-            {summaryBadges.map((value) => (
-              <Badge key={value} variant="secondary">
-                {value}
-              </Badge>
-            ))}
-          </div>
-        </div>
-        <div className="flex flex-wrap justify-end gap-2">
-          <Button type="button" size="sm" variant="outline" onClick={() => onOpenInViewer([file.file_id])}>
-            <Eye className="mr-2 size-3.5" />
-            Open viewer
-          </Button>
-          {bisqueLink?.clientViewUrl ? (
-            <Button type="button" size="sm" variant="ghost" asChild>
-              <a href={bisqueLink.clientViewUrl} target="_blank" rel="noreferrer">
-                <ExternalLink className="mr-2 size-3.5" />
-                BisQue
-              </a>
-            </Button>
+    <div className="col-span-full flex min-w-0 flex-col gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
+        <div className="min-w-0 flex-1 basis-60">
+          <p className="text-action [overflow-wrap:anywhere]">{file.original_name}</p>
+          <p className="text-caption text-muted-foreground">{caption}</p>
+          {datasetSummary?.dataset_path ? (
+            <p className="text-caption text-muted-foreground [overflow-wrap:anywhere]">
+              Opens on {datasetSummary.dataset_path}
+              {rootKeys.length > 0 ? `; the file holds ${rootKeys.join(", ")}` : null}
+            </p>
           ) : null}
         </div>
+        <div className="-mx-2 flex flex-wrap items-center">
+          <PreviewActions fileId={file.file_id} bisqueLink={bisqueLink} onOpenInViewer={onOpenInViewer} />
+        </div>
       </div>
-      {datasetSummary?.dataset_path ? (
-        <p className="mt-3 text-xs text-muted-foreground">
-          Default dataset: <code>{datasetSummary.dataset_path}</code>
-        </p>
-      ) : null}
-      {viewerInfo?.kind === "hdf5" && (viewerInfo.hdf5?.root_keys?.length ?? 0) > 0 ? (
-        <div className="mt-3 text-xs text-muted-foreground">
-          <span className="font-medium text-foreground">Top-level keys:</span>{" "}
-          {viewerInfo.hdf5?.root_keys?.map((key) => (
-            <code key={`${file.file_id}-${key}`} className="mr-1">
-              {key}
-            </code>
-          ))}
-        </div>
-      ) : null}
-      {tablePreview?.rows.length ? (
-        <div className="mt-3 overflow-x-auto rounded-lg border border-border/70">
-          <table className="min-w-full text-sm">
-            <thead className="bg-muted/60">
-              <tr>
-                {tablePreview.columns.map((column) => (
-                  <th key={column.key} className="px-3 py-2 text-left font-medium">
-                    {column.label}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {tablePreview.rows.map((row, rowIndex) => (
-                <tr key={`${file.file_id}-row-${rowIndex}`} className="border-t border-border/60">
-                  {tablePreview.columns.map((column) => (
-                    <td key={`${file.file_id}-${rowIndex}-${column.key}`} className="px-3 py-2 align-top">
-                      {String(row[column.key] ?? "—")}
-                    </td>
-                  ))}
-                </tr>
+      {tablePreview && rows.length > 0 ? (
+        <Table className="text-small">
+          <TableHeader>
+            <TableRow>
+              {tablePreview.columns.map((column) => (
+                <TableHead key={column.key} numeric={isNumber(rows[0][column.key])}>
+                  {column.label}
+                </TableHead>
               ))}
-            </tbody>
-          </table>
-        </div>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((row, rowIndex) => (
+              <TableRow key={`${file.file_id}-row-${rowIndex}`}>
+                {tablePreview.columns.map((column) => (
+                  <TableCell key={column.key} numeric={isNumber(row[column.key])}>
+                    {String(row[column.key] ?? "—")}
+                  </TableCell>
+                ))}
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
       ) : null}
-      {datasetSummary && !tablePreview?.rows.length ? (
-        <p className="mt-3 text-sm text-muted-foreground">
-          Quick view ready. Open the scientific viewer for the full HDF5 navigator and dataset tools.
-        </p>
+      {error ? (
+        <Problem role="status" title="Ultra couldn’t read this file here" details={error}>
+          Open it in Lens to look inside.
+        </Problem>
       ) : null}
-      {error ? <p className="mt-3 text-sm text-amber-700">{error}</p> : null}
-    </article>
+    </div>
   );
 }
 
@@ -335,34 +329,6 @@ function PreviewTile({
   const isHdf5 = looksLikeHdf5(file);
   const localPreviewUrl = looksLikeImage(file) ? apiClient.uploadPreviewUrl(file.file_id) : null;
   const bisquePreviewUrl = buildBisqueThumbnailUrl(bisqueLink?.imageServiceUrl);
-  const previewCandidates = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          [localPreviewUrl, bisquePreviewUrl, bisqueLink?.imageServiceUrl]
-            .map((value) => String(value ?? "").trim())
-            .filter(Boolean)
-        )
-      ),
-    [bisqueLink?.imageServiceUrl, bisquePreviewUrl, localPreviewUrl]
-  );
-  const previewCandidatesKey = previewCandidates.join("\u0000");
-  const [previewCursor, setPreviewCursor] = useState(() => ({
-    key: previewCandidatesKey,
-    index: previewCandidates.length > 0 ? 0 : -1,
-  }));
-  const previewIndex =
-    previewCursor.key === previewCandidatesKey
-      ? previewCursor.index
-      : previewCandidates.length > 0
-        ? 0
-        : -1;
-
-  const previewUrl =
-    previewIndex >= 0 && previewIndex < previewCandidates.length
-      ? previewCandidates[previewIndex]
-      : null;
-
   if (isHdf5) {
     return (
       <Hdf5PreviewTile
@@ -375,62 +341,14 @@ function PreviewTile({
   }
 
   return (
-    <article className="overflow-hidden rounded-xl border border-border/70 bg-background/80 shadow-sm">
-      <div className="aspect-[4/3] bg-muted/40">
-        {previewUrl ? (
-          <img
-            src={previewUrl}
-            alt={file.original_name}
-            loading="lazy"
-	            className="h-full w-full object-cover"
-	            onError={() => {
-	              setPreviewCursor((current) => {
-	                const currentIndex = current.key === previewCandidatesKey ? current.index : previewIndex;
-	                if (currentIndex < 0) {
-	                  return { key: previewCandidatesKey, index: currentIndex };
-	                }
-	                const next = currentIndex + 1;
-	                return {
-	                  key: previewCandidatesKey,
-	                  index: next < previewCandidates.length ? next : -1,
-	                };
-	              });
-	            }}
-          />
-        ) : (
-          <div className="flex h-full items-center justify-center text-muted-foreground">
-            <FileImage className="size-8" />
-          </div>
-        )}
-      </div>
-      <div className="space-y-3 p-4">
-        <div className="space-y-1">
-          <p className="text-sm font-medium">{file.original_name}</p>
-          <div className="flex flex-wrap gap-2">
-            <Badge variant="outline">
-              {looksLikeImage(file) ? "Image preview" : "Imported file"}
-            </Badge>
-            {bisqueLink?.resourceUri ? (
-              <Badge variant="secondary">BisQue-linked</Badge>
-            ) : null}
-          </div>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button type="button" size="sm" variant="outline" onClick={() => onOpenInViewer([file.file_id])}>
-            <Eye className="mr-2 size-3.5" />
-            Open viewer
-          </Button>
-          {bisqueLink?.clientViewUrl ? (
-            <Button type="button" size="sm" variant="ghost" asChild>
-              <a href={bisqueLink.clientViewUrl} target="_blank" rel="noreferrer">
-                <ExternalLink className="mr-2 size-3.5" />
-                BisQue
-              </a>
-            </Button>
-          ) : null}
-        </div>
-      </div>
-    </article>
+    <PreviewFigure
+      name={file.original_name}
+      caption={bisqueLink?.resourceUri ? "In BisQue" : null}
+      sources={[localPreviewUrl, bisquePreviewUrl, bisqueLink?.imageServiceUrl]}
+      actions={
+        <PreviewActions fileId={file.file_id} bisqueLink={bisqueLink} onOpenInViewer={onOpenInViewer} />
+      }
+    />
   );
 }
 
@@ -473,45 +391,24 @@ export function InlineDataQuickPreview({
   }
 
   return (
-    <Card
-      className="mt-3 border border-border/70 bg-card/95 shadow-sm supports-[backdrop-filter]:bg-card/90"
-      data-testid="chat-inline-quick-preview"
-    >
+    <section aria-label="Files used" className="chat-answer-extra" data-testid="chat-inline-quick-preview">
       <Collapsible open={open} onOpenChange={setOpen}>
-        <CardHeader className="pb-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="space-y-1">
-              <CardTitle className="flex items-center gap-2 text-base">
-                <Layers3 className="size-4" />
-                Quick preview
-              </CardTitle>
-              <p className="text-sm text-muted-foreground">
-                Resolved {items.length} resource{items.length === 1 ? "" : "s"} from the recent BisQue selection.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <CollapsibleTrigger asChild>
-                <Button type="button" size="sm" variant="ghost" className="gap-2">
-                  {open ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
-                  {open ? "Collapse" : "Expand"}
-                </Button>
-              </CollapsibleTrigger>
-            </div>
-          </div>
-        </CardHeader>
-        <CollapsibleContent>
-          <CardContent className={cn("grid gap-4 pb-5", items.length === 1 ? "grid-cols-1" : "grid-cols-1 xl:grid-cols-2")}>
-            {items.map((item) => (
-              <PreviewTile
-                key={item.file.file_id}
-                item={item}
-                apiClient={apiClient}
-                onOpenInViewer={onOpenInViewer}
-              />
-            ))}
-          </CardContent>
+        <CollapsibleTrigger asChild>
+          <FoldButton open={open}>
+            {items.length} {items.length === 1 ? "file" : "files"} from BisQue
+          </FoldButton>
+        </CollapsibleTrigger>
+        <CollapsibleContent className={cn("pt-3", previewGridClass(items.length))}>
+          {items.map((item) => (
+            <PreviewTile
+              key={item.file.file_id}
+              item={item}
+              apiClient={apiClient}
+              onOpenInViewer={onOpenInViewer}
+            />
+          ))}
         </CollapsibleContent>
       </Collapsible>
-    </Card>
+    </section>
   );
 }

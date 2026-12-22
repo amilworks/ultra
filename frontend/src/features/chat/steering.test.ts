@@ -205,10 +205,17 @@ describe("the steering eyebrow", () => {
   });
 
   it("keeps the label quieter than the content, reserving color for missed", () => {
-    expect(styles).toMatch(/\.chat-steering-eyebrow \{[^}]*font-size: 0\.72rem/s);
-    expect(styles).toMatch(/\.chat-steering-eyebrow\[data-steering="missed"\]/);
-    const reduced = styles.indexOf(".chat-steering-eyebrow", styles.indexOf("@media (prefers-reduced-motion: reduce)", styles.indexOf(".chat-steering-eyebrow")));
-    expect(reduced).toBeGreaterThan(-1);
+    const start = styles.indexOf(".chat-steering-eyebrow {");
+    expect(start).toBeGreaterThan(-1);
+    const rule = styles.slice(start, styles.indexOf("}", start));
+    expect(rule).toMatch(/font: var\(--type-small\);/);
+    expect(rule).toMatch(/color: var\(--text-muted\);/);
+    // It stands still in every phase, so there is nothing for reduced motion to undo.
+    expect(rule).not.toMatch(/animation|transition/);
+    expect(styles).toMatch(
+      /\.chat-steering-eyebrow\[data-steering="missed"\] \{\s*color: var\(--status-warn\);\s*\}/
+    );
+    expect(styles.match(/\.chat-steering-eyebrow\[data-steering=/g)).toHaveLength(1);
   });
 });
 

@@ -23,6 +23,7 @@ export declare const DAY: MeridianTheme;
 export declare const NIGHT: MeridianTheme;
 export declare const PALETTE_VARS: Record<PaletteKey, string>;
 export declare const GLASS: { fill: string; hover: string; ink: string };
+export declare const LENS: { volume: string; crosshair: string; measure: string };
 export declare const SCRIM: string;
 /** Percentages of the theme's own ink. */
 export declare const STATE: { fill1: number; fill2: number; fill3: number; solidOver: number; solidDown: number; controlEdge: number };

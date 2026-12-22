@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 const stylesSource = readFileSync(path.join(process.cwd(), "src/styles.css"), "utf8");
+const tokensSource = readFileSync(path.join(process.cwd(), "src/tokens.css"), "utf8");
 const appSource = readFileSync(path.join(process.cwd(), "src/App.tsx"), "utf8");
 const sidebarSource = readFileSync(
   path.join(process.cwd(), "src/components/ui/sidebar.tsx"),
@@ -113,15 +114,23 @@ describe("display-math copy affordance", () => {
     // on touch the button is permanently visible, so it covered glyphs
     // permanently. Symmetric padding keeps display math optically centered.
     expect(stylesSource).toMatch(
-      /\.pk-math-display-shell \.katex-display,[\s\S]{0,120}?\.katex-display\s*\{[^}]*padding-inline:\s*2\.1rem;/s
+      /\.pk-math-display-shell \.katex-display,[\s\S]{0,120}?\.katex-display\s*\{[^}]*padding-inline:\s*calc\(var\(--control-sm\) \+ var\(--space-4\)\);/s
     );
   });
 
   it("grows the hit area to the house touch minimum without growing the ink", () => {
-    expect(stylesSource).toMatch(
-      /\.pk-math-copy::after\s*\{[^}]*position:\s*absolute;[^}]*inset:\s*-0\.53rem;/s
+    // The box stays the small control (28), and a coarse pointer reaches 8 past it on every side: 44.
+    const markdownSource = readFileSync(
+      path.join(process.cwd(), "src/components/prompt-kit/markdown.tsx"),
+      "utf8"
     );
-    // The visual box stays a ghost-sized 1.7rem.
-    expect(stylesSource).toMatch(/\.pk-math-copy\s*\{[^}]*width:\s*1\.7rem;/s);
+    expect(markdownSource).toContain(
+      'className="pk-math-copy size-(--control-sm) pointer-coarse:after:-inset-2"'
+    );
+    expect(tokensSource).toMatch(/--control-sm:\s*1\.75rem;/);
+    // Always on show where there is no hover to wait for.
+    expect(stylesSource).toMatch(
+      /@media \(hover: none\)\s*\{\s*\.pk-math-copy\s*\{\s*opacity:\s*1;/
+    );
   });
 });

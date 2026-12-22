@@ -35,7 +35,7 @@ describe("LiveStreamRegion", () => {
         onComplete={() => {}}
       />
     );
-    expect(screen.queryByText("Show live reasoning")).not.toBeInTheDocument();
+    expect(screen.queryByText("Live reasoning")).not.toBeInTheDocument();
     // The stream body renders inline.
     expect(document.getElementById("m1")).toBeInTheDocument();
   });
@@ -49,7 +49,7 @@ describe("LiveStreamRegion", () => {
         onComplete={() => {}}
       />
     );
-    expect(screen.getByText("Show live reasoning")).toBeInTheDocument();
+    expect(screen.getByText("Live reasoning")).toBeInTheDocument();
     const details = container.querySelector("details.live-reasoning");
     expect(details).toBeInTheDocument();
     // Calm default: collapsed (no `open` attribute).

@@ -138,6 +138,10 @@ export const PALETTE_VARS = {
 /** Controls drawn over an image. The same in both themes, because the image is. Its ink holds 8:1 even over pure white. */
 export const GLASS = { fill: "rgba(20, 22, 24, 0.78)", hover: "rgba(255, 255, 255, 0.12)", ink: "#f2f3f3" };
 
+/** Drawn in or over the picture in Lens, so the same in both themes: a volume is light in the dark, and the lines over
+ *  a slice have to stand out from any tissue. */
+export const LENS = { volume: "#08090b", crosshair: "rgba(115, 223, 255, 0.92)", measure: "#ffcb5c" };
+
 /** The dimming behind a dialog, a sheet or the phone drawer. */
 export const SCRIM = "rgba(11, 14, 15, 0.4)";
 

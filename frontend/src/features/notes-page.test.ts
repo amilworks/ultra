@@ -138,7 +138,7 @@ describe("frictionless editing", () => {
     expect(appSource).toContain('label="Opening Notes"');
     expect(appSource).not.toContain("stay out of the main bundle");
     expect(listSource).toContain("Using Notes in chat is currently unavailable.");
-    expect(appSource).toContain("is paused. Your exact selection is protected.");
+    expect(appSource).toContain("is paused. Your selection is kept.");
     expect(appSource).not.toContain('showActionToast("Add to note paused"');
   });
 });
@@ -159,8 +159,9 @@ describe("plumbing", () => {
   });
 
   it("styles stay in tokens, and the page collapses to the editor on phones", () => {
-    const start = styles.indexOf(".notes-page {");
-    const block = styles.slice(start, styles.indexOf("\n@media (max-width: 720px)", start));
+    const block = [...styles.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]*\.notes-[^{}]*)\{([^{}]*)\}/g)]
+      .map(([rule]) => rule)
+      .join("");
     expect(block.length).toBeGreaterThan(1000);
     // Every size, corner, colour and shadow is a token; a raw one here is a second design system starting.
     expect(block).not.toMatch(/font-size:\s*[\d.]+(px|rem)/);
@@ -170,7 +171,7 @@ describe("plumbing", () => {
     // Shared parts are not restyled from here: the page's own rules are the frame and the writing surface.
     expect(block).not.toMatch(/\.notes-[\w-]*(button|menu|toolbar|search|row|dialog|pop)\b/);
     expect(block).toContain("grid-template-columns: var(--frame-list) minmax(0, 1fr);");
-    expect(block).toMatch(
+    expect(styles).toMatch(
       /@media \(max-width: 1079\.98px\) \{\s*\.notes-page \{ display: flex; \}\s*\.notes-list \{ display: none; \}/
     );
   });

@@ -19,7 +19,8 @@ describe("light theme ink", () => {
     const productStack =
       '"BisQue Ultra Sans", "BisQue Inter Coverage", system-ui, "Segoe UI", sans-serif';
     expect(typographySource).toContain(`--font-sans: ${productStack};`);
-    expect(typographySource).toContain(`--font-reading: ${productStack};`);
+    // One stack, one name: a second token with the same value is a way for the two to drift.
+    expect(typographySource).not.toContain("--font-reading:");
   });
 
   it("puts body and secondary text on the Meridian magnitude ladder", () => {
@@ -164,7 +165,8 @@ describe("light theme ink", () => {
     expect(tokenValue("light", "--line-strong")).toBe("rgba(23, 27, 29, 0.22)");
     expect(tokenValue("dark", "--line-strong")).toBe("rgba(235, 236, 237, 0.22)");
     // And it must stay consumed — a defined-but-dead token is the opposite drift.
-    expect(stylesSource).toMatch(/border-color:\s*var\(--line-strong\)/);
+    expect(stylesSource).toMatch(/border(-left)?:\s*[\d.]+px solid var\(--line-strong\)/);
+    expect(stylesSource).toMatch(/--color-line-strong:\s*var\(--line-strong\);/);
   });
 
   it("points the shadcn foreground tokens at the house ink tokens", () => {
@@ -198,7 +200,6 @@ describe("light theme ink", () => {
     // keeps that model and puts the QUIET tier — account copy and labels that
     // draw --sidebar-foreground — on m1, measured against the sidebar's own
     // ground (8.69:1 light / 7.59:1 dark).
-    expect(lightTokens.get("--sidebar-nav-foreground")).toBe("var(--text-main)");
     // m1. After the one-step-lighter shift the sidebar sits on the original
     // stage rung (m2 measures a legal 4.81:1 there), but the rows keep m1 —
     // the quiet tier is a hierarchy decision, one clean magnitude below the
@@ -286,6 +287,21 @@ describe("response reading typography", () => {
     expect(questions[0][1]).not.toMatch(/font-(size|weight):/);
   });
 
+  it("sets an answer's headings on the approved ladder: 26, 20, 16", () => {
+    expect(tokenValue("light", "--type-figure")).toBe("500 1.625rem/2rem var(--font-sans)");
+    expect(tokenValue("light", "--type-title")).toBe("600 1.25rem/1.75rem var(--font-sans)");
+    expect(tokenValue("light", "--type-heading")).toBe("600 1rem/1.5rem var(--font-sans)");
+    expect(tokenValue("light", "--type-reading")).toBe("400 1rem/1.625rem var(--font-sans)");
+    // A figure is drawn at 500 and a heading at 600, so h1 takes the size and states the weight.
+    expect(stylesSource).toMatch(
+      /\.pk-markdown > :where\(h1\) \{[^}]*font: var\(--type-figure\);\s*font-weight: var\(--font-weight-reading-heading\);/s
+    );
+    // Below h3 the size stops falling. Ink says the rest.
+    expect(stylesSource).toMatch(
+      /\.pk-markdown > :where\(h4, h5, h6\) \{\s*color: var\(--text-secondary\);\s*\}/
+    );
+  });
+
   it("never lets inline emphasis outweigh a heading", () => {
     // h2/h3/h4 are all --font-weight-reading-heading. At 700, inline **emphasis**
     // was heavier than every heading above it, and at h4's 16px it beat the
@@ -295,8 +311,6 @@ describe("response reading typography", () => {
     expect(heading).toBe("600");
     expect(strong).toBe("600");
     expect(Number(strong)).toBeLessThanOrEqual(Number(heading));
-    // Weight has five values, 300 to 600. Chrome names things at 600 too, and size keeps them apart.
-    expect(tokenValue("light", "--font-weight-strong")).toBe("600");
   });
 
   it("pins mono surfaces so they never inherit the proportional reading grade", () => {
@@ -312,27 +326,26 @@ describe("response reading typography", () => {
 
   it("uses Ultra Sans spacing derived by size and role", () => {
     for (const [token, value] of [
-      ["display-regular", "-0.01em"],
-      ["display-strong", "-0.018em"],
-      ["reading-h1", "-0.016em"],
-      ["reading-h2", "-0.011em"],
-      ["reading-h3", "-0.007em"],
-      ["reading-small", "-0.003em"],
+      ["display", "-0.018em"],
+      ["figure", "-0.015em"],
+      ["title", "-0.012em"],
+      ["heading", "-0.006em"],
     ]) {
       expect(tokenValue("light", `--tracking-${token}`), token).toBe(value);
     }
-    expect(stylesSource).toMatch(
-      /\.hero-title\s*\{[^}]*letter-spacing:\s*var\(--tracking-display-strong\);/s
-    );
-    expect(stylesSource).toMatch(
-      /\.pk-markdown > :where\(h1\)\s*\{[^}]*letter-spacing:\s*var\(--tracking-reading-h1\);/s
-    );
-    expect(stylesSource).toMatch(
-      /\.pk-markdown > :where\(h2\)\s*\{[^}]*letter-spacing:\s*var\(--tracking-reading-h2\);/s
-    );
-    expect(stylesSource).toMatch(
-      /\.pk-markdown > :where\(h3\)\s*\{[^}]*letter-spacing:\s*var\(--tracking-reading-h3\);/s
-    );
+    // An answer has no tracking of its own: each heading takes the role it is set in, whole.
+    expect(stylesSource).not.toMatch(/--tracking-(reading-|display-strong)/);
+    for (const [heading, role] of [
+      ["h1", "figure"],
+      ["h2", "title"],
+      ["h3, h4, h5, h6", "heading"],
+    ]) {
+      const start = stylesSource.indexOf(`.pk-markdown > :where(${heading}) {`);
+      expect(start, heading).toBeGreaterThan(-1);
+      const rule = stylesSource.slice(start, stylesSource.indexOf("}", start));
+      expect(rule, heading).toContain(`font: var(--type-${role});`);
+      expect(rule, heading).toContain(`letter-spacing: var(--tracking-${role});`);
+    }
     expect(stylesSource).toMatch(
       /\.composer-text\s*\{[^}]*letter-spacing:\s*0;/s
     );
@@ -368,7 +381,7 @@ describe("response reading typography", () => {
     // At ~86 characters `hyphens: auto` absorbed the ragged gaps; at ~70 it fired
     // constantly ("bur-rows", "enhance-ment"), which reads as a rendering defect.
     expect(stylesSource).toMatch(
-      /\.pk-markdown :where\(p, li, blockquote\)\s*\{[^}]*hyphens:\s*manual;/s
+      /\.pk-markdown :where\(p, li, blockquote, a, strong, em\)\s*\{[^}]*hyphens:\s*manual;/s
     );
     // overflow-wrap still catches tokens too long to fit, so nothing overflows.
     expect(stylesSource).toMatch(

@@ -238,8 +238,10 @@ describe("ReportCanvas", () => {
       />
     );
 
-    expect(screen.getByText(/Preview is not available for this data format yet/)).toBeInTheDocument();
-    expect(screen.getByText("download it")).toHaveAttribute(
+    // A format without a reader is a limit, not a failure: the way out is offered, no alarm raised.
+    expect(screen.getByText("Ultra can’t show this data here")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Download" })).toHaveAttribute(
       "href",
       binaryDataVersion.document.downloadUrl
     );
@@ -309,7 +311,14 @@ describe("ReportCanvas", () => {
     await waitFor(() =>
       expect(loadDocumentText).toHaveBeenCalledWith(markdownVersion.document.downloadUrl)
     );
-    expect(screen.getByRole("button", { name: /Version 2 of 2/ })).toBeInTheDocument();
+    const menu = screen.getByRole("button", { name: /Version 2 of 2/ });
+    expect(menu).toHaveTextContent("v2");
+    expect(screen.queryByText(/older version/)).toBeNull();
+
+    /* …and the line under the title speaks up only once you leave the latest. */
+    fireEvent.keyDown(menu, { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: /run_older/ }));
+    expect(await screen.findByText(/older version · run_older/)).toBeInTheDocument();
   });
 
   it("never pulls an oversized report into memory — offers the download instead", async () => {
@@ -331,8 +340,9 @@ describe("ReportCanvas", () => {
       />
     );
 
-    expect(await screen.findByText(/too large to render inline/)).toBeInTheDocument();
-    expect(screen.getByText("Download it")).toHaveAttribute(
+    expect(await screen.findByText("This report is too large to show here")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Download" })).toHaveAttribute(
       "href",
       htmlVersion.document.downloadUrl
     );
@@ -358,7 +368,7 @@ describe("ReportCanvas", () => {
       />
     );
 
-    expect(screen.getByText(/too large to render inline/)).toBeInTheDocument();
+    expect(screen.getByText("This code is too large to show here")).toBeInTheDocument();
     expect(loadDocumentText).not.toHaveBeenCalled();
   });
 

@@ -30,10 +30,14 @@ function Stat({
   children?: React.ReactNode
 }) {
   return (
-    <div data-slot="stat" className={cn(
+    <div
+      data-slot="stat"
+      className={cn(
         "min-w-0 px-5 py-4 outline-1 outline-[color-mix(in_srgb,var(--text-main)_12%,var(--bg-raised))] outline-solid",
         className
-      )} {...props}>
+      )}
+      {...props}
+    >
       <dt className="text-caption font-medium text-ink-secondary">{label}</dt>
       <dd className="text-figure text-foreground">{value}</dd>
       {children ? <dd className="mt-1 text-caption text-muted-foreground">{children}</dd> : null}

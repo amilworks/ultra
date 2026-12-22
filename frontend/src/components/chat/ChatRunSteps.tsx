@@ -1,18 +1,12 @@
-import { useMemo } from "react";
+import { Fragment, useMemo, type ReactNode } from "react";
 
-import { cn } from "@/lib/utils";
 import { toRecord } from "@/lib/coerce";
-import {
-  Steps,
-  StepsBar,
-  StepsContent,
-  StepsItem,
-  StepsTrigger,
-} from "@/components/prompt-kit/steps";
-import { TextShimmer } from "@/components/prompt-kit/text-shimmer";
 import { ThinkingConstellation } from "@/components/chat/ThinkingConstellation";
+import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Status, type StatusTone } from "@/components/ui/status";
 import type { ProgressEvent, RunEvent } from "@/types";
-import { Check, Circle, CircleAlert, CircleDot, Loader2 } from "lucide-react";
+import { Check, ChevronRight } from "lucide-react";
 import {
   DEFAULT_THINKING_TEXT,
   getPhaseDetail,
@@ -26,9 +20,8 @@ type ChatRunStepsProps = {
   isStreaming: boolean;
   /** Calm phase-level status (from runStepCopy) shown when no tool step is active. */
   statusText?: string | null;
-  onStop?: () => void;
-  stopLabel?: string;
-  className?: string;
+  /** What the run has cost so far, after the line. */
+  meta?: ReactNode;
 };
 
 type StepStatus = "running" | "completed" | "failed";
@@ -357,50 +350,48 @@ export const buildStepItems = (
   return deduped.slice(0, 12);
 };
 
-const renderPlanTodoIcon = (status: PlanTodoStatus) => {
-  if (status === "completed") {
-    return <Check className="size-3" />;
-  }
-  if (status === "in_progress") {
-    return <CircleDot className="size-3" />;
-  }
-  return <Circle className="size-3" />;
+const STEP_STATUS: Record<StepStatus, { tone: StatusTone; word: string }> = {
+  running: { tone: "live", word: "Running" },
+  completed: { tone: "quiet", word: "Done" },
+  failed: { tone: "bad", word: "Failed" },
 };
 
-const renderStepIcon = (item: ChatStepItem) => {
-  if (item.status === "running") {
-    return <Loader2 className="size-3.5 animate-spin" />;
-  }
-  if (item.status === "failed") {
-    return <CircleAlert className="size-3.5" />;
-  }
-  return <Check className="size-3.5" />;
+const TODO_WORD: Record<PlanTodoStatus, string> = {
+  completed: "Done",
+  in_progress: "Now",
+  pending: "Next",
 };
 
-function StopAffordance({ onStop, stopLabel }: { onStop: () => void; stopLabel: string }) {
+function PlanTodos({ todos }: { todos: PlanTodo[] }) {
   return (
-    <button
-      type="button"
-      onClick={(event) => {
-        // The trigger wraps this row; don't toggle the steps when stopping.
-        event.stopPropagation();
-        onStop();
-      }}
-      className="text-muted-foreground hover:text-foreground border-muted-foreground/50 hover:border-foreground shrink-0 border-b border-dotted text-sm transition-colors"
-    >
-      {stopLabel}
-    </button>
+    <ul className="chat-run-step-plan">
+      {todos.map((todo) => (
+        <li key={todo.content} data-status={todo.status}>
+          <span className="grid h-lh w-4 place-items-center" aria-hidden="true">
+            {todo.status === "completed" ? (
+              <Check className="size-4" />
+            ) : (
+              <span className="size-1.5 rounded-pill bg-current" />
+            )}
+          </span>
+          <span className="min-w-0">
+            <span className="sr-only">{TODO_WORD[todo.status]}: </span>
+            {todo.content}
+          </span>
+        </li>
+      ))}
+    </ul>
   );
 }
 
+/* A run while it runs: the constellation where the answer will be, one line that names the current
+   step, and the steps behind it. Stop lives in the composer, once. */
 export function ChatRunSteps({
   runEvents,
   progressEvents,
   isStreaming,
   statusText,
-  onStop,
-  stopLabel = "Stop",
-  className,
+  meta,
 }: ChatRunStepsProps) {
   // Memoize the step derivation so it only recomputes when the event arrays actually change.
   // Their references change on STRUCTURAL events only — token deltas never touch
@@ -422,112 +413,69 @@ export function ChatRunSteps({
     }
   }
   const lastItem = stepItems[stepItems.length - 1] ?? null;
-  const hasFailure = stepItems.some((item) => item.status === "failed");
   const liveLabel = String(
     activeItem?.label || statusText || lastItem?.label || DEFAULT_THINKING_TEXT
   ).trim();
-  const hasSteps = stepItems.length > 0;
 
-  // The constellation is the activity pulse; the shimmer is the words. One
-  // gesture together, in both layouts below.
-  const shimmer = (
-    <span className="flex min-w-0 items-center gap-2">
+  const line = (
+    <>
       <ThinkingConstellation className="shrink-0" />
-      <TextShimmer className="min-w-0 truncate font-medium">{liveLabel}</TextShimmer>
-    </span>
+      <span className="min-w-0 truncate">{liveLabel}</span>
+    </>
   );
 
-  // No steps yet: a single calm shimmer line + Stop, no chevron.
-  if (!hasSteps) {
+  // No steps yet: the line alone, with nothing to open.
+  if (stepItems.length === 0) {
     return (
-      <div className={cn("chat-run-steps flex w-full items-center justify-between gap-3", className)}>
-        {shimmer}
-        {onStop ? <StopAffordance onStop={onStop} stopLabel={stopLabel} /> : null}
+      <div className="chat-thinking">
+        <span className="flex min-w-0 items-center gap-2">{line}</span>
+        {meta}
       </div>
     );
   }
 
-  // Steps exist: same calm line, now an expandable disclosure (collapsed by default).
   return (
-    <Steps
-      defaultOpen={false}
-      className={cn("chat-run-steps w-full", className)}
-      data-testid="chat-run-steps"
-    >
-      <div className="flex w-full items-center justify-between gap-3">
-        <StepsTrigger className="w-auto min-w-0 flex-1">{shimmer}</StepsTrigger>
-        {onStop ? <StopAffordance onStop={onStop} stopLabel={stopLabel} /> : null}
+    <Collapsible defaultOpen={false} data-testid="chat-run-steps">
+      <div className="chat-thinking">
+        <CollapsibleTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            className="group -ml-1 h-auto min-h-(--control) min-w-0 shrink pr-2 pl-1 text-ink-secondary"
+          >
+            {line}
+            <ChevronRight
+              className="text-muted-foreground transition-transform duration-(--motion-geometry) group-data-[state=open]:rotate-90"
+              aria-hidden="true"
+            />
+          </Button>
+        </CollapsibleTrigger>
+        {meta}
       </div>
-      <StepsContent
-        className="chat-run-steps-content"
-        bar={
-          <StepsBar
-            className={cn("ml-1.5 mr-2", hasFailure ? "bg-destructive/30" : "bg-muted")}
-          />
-        }
-      >
-        <div className="space-y-1.5">
-          {stepItems.map((item) => (
-            <StepsItem key={item.id} className="chat-run-step-item">
-              <div className="flex items-center gap-2">
-                <span
-                  className={cn(
-                    "shrink-0",
-                    item.status === "failed"
-                      ? "text-destructive/70"
-                      : item.status === "running"
-                        ? "text-muted-foreground"
-                        : "text-muted-foreground"
-                  )}
-                >
-                  {renderStepIcon(item)}
-                </span>
-                <span
-                  className={cn(
-                    "min-w-0 truncate text-sm leading-5",
-                    item.status === "running" ? "text-ink-secondary" : "text-muted-foreground"
-                  )}
-                >
-                  {item.label}
-                </span>
-              </div>
-              {item.id === "reasoning" && item.detail ? (
-                <div className="chat-run-step-reasoning">{item.detail}</div>
-              ) : null}
-              {item.id === "plan" && item.todos && item.todos.length > 0 ? (
-                <div className="chat-run-step-plan">
-                  {item.todos.map((todo) => (
-                    <div key={todo.content} className="flex items-start gap-2">
-                      <span
-                        className={cn(
-                          "mt-1 shrink-0",
-                          todo.status === "in_progress"
-                            ? "text-ink-secondary"
-                            : "text-muted-foreground"
-                        )}
-                      >
-                        {renderPlanTodoIcon(todo.status)}
-                      </span>
-                      <span
-                        className={cn(
-                          "min-w-0 text-sm leading-5",
-                          todo.status === "in_progress"
-                            ? "text-ink-secondary"
-                            : todo.status === "completed"
-                              ? "text-muted-foreground"
-                              : "text-muted-foreground"
-                        )}
-                      >
-                        {todo.content}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              ) : null}
-            </StepsItem>
-          ))}
-        </div>
-      </StepsContent>
-    </Steps>
+      <CollapsibleContent>
+        <ul className="chat-run-steps">
+          {stepItems.map((item) => {
+            const { tone, word } = STEP_STATUS[item.status];
+            const planning = item.id === "plan" && item.status !== "failed" && item.detail;
+            return (
+              <Fragment key={item.id}>
+                <li data-status={item.status}>
+                  <span className="min-w-0 truncate">{item.label}</span>
+                  <Status tone={tone}>{planning ? item.detail : word}</Status>
+                </li>
+                {item.id === "reasoning" && item.detail ? (
+                  <li className="reasoning-trace-body">{item.detail}</li>
+                ) : null}
+                {item.todos && item.todos.length > 0 ? (
+                  <li>
+                    <PlanTodos todos={item.todos} />
+                  </li>
+                ) : null}
+              </Fragment>
+            );
+          })}
+        </ul>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }

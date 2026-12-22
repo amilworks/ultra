@@ -15,6 +15,10 @@ import { describe, expect, it } from "vitest";
 
 const appSource = readFileSync(path.join(process.cwd(), "src/App.tsx"), "utf8");
 const styles = readFileSync(path.join(process.cwd(), "src/styles.css"), "utf8");
+const message = readFileSync(
+  path.join(process.cwd(), "src/components/prompt-kit/message.tsx"),
+  "utf8"
+);
 const codeBlock = readFileSync(
   path.join(process.cwd(), "src/components/prompt-kit/code-block.tsx"),
   "utf8"
@@ -37,6 +41,7 @@ const stripComments = (source: string): string =>
 
 const appCode = stripComments(appSource);
 const codeBlockCode = stripComments(codeBlock);
+const messageCode = stripComments(message);
 
 describe("message actions reveal", () => {
   it("is visible on touch devices, where there is no hover to wait for", () => {
@@ -59,52 +64,40 @@ describe("message actions reveal", () => {
 
   it("keeps the last turn's actions pinned without requiring a hover", () => {
     expect(styles).toMatch(/\.chat-message-actions\[data-pinned="true"\]/);
-    expect(appSource).toMatch(/data-pinned=\{isLastMessage \|\| undefined\}/);
+    // Both rows of the last turn, the question's and the answer's.
+    expect(appSource).toMatch(/<MessageActions from="user" pinned=\{isLastMessage\}/);
+    expect(appSource).toMatch(/<MessageActions from="assistant" pinned=\{isLastMessage\}/);
+    expect(messageCode).toMatch(/data-pinned=\{pinned \|\| undefined\}/);
   });
 
   it("still grows the buttons to a 44px target on coarse pointers", () => {
     // Several coarse-pointer blocks exist; find the one that owns these buttons
     // rather than whichever happens to appear first in the file.
-    const anchor = styles.indexOf("  .chat-message-action {\n    min-height: 44px;");
-    expect(anchor, "coarse-pointer block no longer lists .chat-message-action").toBeGreaterThan(-1);
+    const anchor = styles.indexOf("  .chat-message-actions button {\n    min-height: 44px;");
+    expect(anchor, "coarse-pointer block no longer lists the message actions").toBeGreaterThan(-1);
     const block = styles.slice(anchor, styles.indexOf("}", anchor));
     expect(block).toMatch(/min-height: 44px/);
+    expect(block).toMatch(/min-width: 44px/);
   });
 });
 
 describe("message actions interaction", () => {
-  it("answers hover with the house fill and an edge, never a lift", () => {
-    const hover = ruleFor(".chat-message-action:hover:not(:disabled) {");
-    expect(hover).toMatch(/background: var\(--fill-1\)/);
-    // The border is what actually carries the signal; a 6% fill alone measures
-    // barely above the surface it sits on.
-    expect(hover).toMatch(/border-color: var\(--line\)/);
-    expect(hover).not.toMatch(/transform|box-shadow/);
+  it("is the shared ghost icon Button with a Tip, and draws no surface of its own", () => {
+    // Hover, press, focus and disabled all come from Button, so one look serves every icon button.
+    const action = messageCode.slice(messageCode.indexOf("export function MessageAction("));
+    expect(action).toMatch(/<Tip label=\{tip\}>\s*<Button/);
+    expect(action).toMatch(/variant="ghost"\s*size="icon"\s*aria-label=\{label\}/);
+    expect(styles).not.toMatch(/\.chat-message-action[ ,.:[{]/);
+    expect(styles).not.toMatch(/\.chat-message-actions button[^{]*:(hover|active|focus)/);
   });
 
-  it("presses into the active fill", () => {
-    const active = ruleFor(".chat-message-action:active:not(:disabled) {");
-    expect(active).toMatch(/background: var\(--fill-2\)/);
-    expect(active).not.toMatch(/transform|box-shadow/);
-  });
-
-  it("needs no Night twin: the fills are mixed from each theme's own ink", () => {
-    expect(styles).not.toContain(".dark .chat-message-action");
-  });
-
-  it("locates on focus without lifting", () => {
-    const focus = ruleFor(".chat-message-action:focus-visible {");
-    expect(focus).toMatch(/outline:/);
-    expect(focus).not.toMatch(/translateY\(-1px\)/);
-  });
-
-  it("stays on the brand curve and off Tailwind's", () => {
-    const rest = ruleFor(".chat-message-action {");
-    expect(rest).toMatch(/var\(--motion-ease\)/);
-    // Tailwind's transition-colors ships cubic-bezier(0.4, 0, 0.2, 1) — the one
-    // off-brand curve that lived in this row, and one the motion guard cannot
-    // see because it only parses `transition:` shorthands in styles.css.
+  it("shows and hides the row on the brand's timing, and never moves it", () => {
+    const rest = ruleFor(".chat-message-actions {");
+    expect(rest).toMatch(/transition: opacity var\(--motion-color\) var\(--motion-ease\)/);
+    expect(rest).not.toMatch(/transform|box-shadow/);
+    // Tailwind's transition-colors ships cubic-bezier(0.4, 0, 0.2, 1), which is off the brand curve.
     expect(appCode).not.toMatch(/transition-colors duration-150/);
+    expect(messageCode).not.toMatch(/transition-colors/);
   });
 });
 
@@ -114,23 +107,22 @@ describe("message actions are labelled and honest", () => {
     // Without these a screen reader announced anonymous buttons per message.
     // Edit and Delete carry literal labels; Copy's is an expression that flips
     // with state, so assert the strings themselves rather than the attribute.
-    expect(appCode).toContain('aria-label="Edit message"');
-    expect(appCode).toContain('aria-label="Delete message"');
+    expect(messageCode).toMatch(/aria-label=\{label\}/);
+    expect(appCode).toContain('label="Edit message"');
+    expect(appCode).toContain('label="Delete message"');
     for (const label of ["Copy message", "Copy response"]) {
       expect(appCode).toContain(`"${label}"`);
     }
     // Copy flips its own label so the confirmation is announced, not just drawn.
-    expect(appSource).toMatch(/aria-label=\{isCopied \? "Message copied"/);
-    expect(appSource).toMatch(/aria-label=\{isCopied \? "Response copied"/);
+    expect(appSource).toMatch(/label=\{isCopied \? "Message copied"/);
+    expect(appSource).toMatch(/label=\{isCopied \? "Response copied"/);
   });
 
   it("marks Delete destructive by intent, with no red at rest", () => {
-    expect(appSource).toMatch(/data-tone="destructive"/);
-    const rest = ruleFor(".chat-message-action {");
-    expect(rest).not.toMatch(/--danger|--destructive/);
-    expect(styles).toMatch(
-      /\.chat-message-action\[data-tone="destructive"\]:hover:not\(:disabled\)/
-    );
+    const start = appSource.indexOf('label="Delete message"');
+    const props = appSource.slice(start, appSource.indexOf(">\n", start));
+    expect(props).toContain('className="hover:text-destructive"');
+    expect(ruleFor(".chat-message-actions {")).not.toMatch(/--danger|--destructive/);
   });
 
   it("routes Delete through a confirmation that names the blast radius", () => {
@@ -157,15 +149,21 @@ describe("message actions are labelled and honest", () => {
 
   it("confirms copy with an ink step, never emerald", () => {
     // emerald-500/emerald-600/... class usages, not the word in prose.
-    for (const source of [appCode, codeBlockCode]) {
+    for (const source of [appCode, codeBlockCode, messageCode]) {
       expect(source).not.toMatch(/emerald-\d/);
     }
-    expect(styles).toMatch(/\.chat-message-action\[data-state="copied"\]/);
+    // The mark itself changes: the copy glyph becomes a check, in the same ink.
+    expect(appCode.match(/isCopied \? <Check aria-hidden="true" \/> : <Copy/g)).toHaveLength(2);
   });
 
   it("disables Copy while the answer is still streaming", () => {
     // Otherwise Copy captures a truncated message.
     expect(appSource).toMatch(/disabled=\{isStreamingAssistant\}/);
+    // And the row shows nothing until there is an answer to copy, without giving up its place.
+    expect(appSource).toMatch(/waiting=\{isStreamingAssistant\}/);
+    expect(styles).toMatch(
+      /\.chat-message-actions\[data-waiting="true"\] \{\s*visibility: hidden;/
+    );
   });
 });
 

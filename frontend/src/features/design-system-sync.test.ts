@@ -195,18 +195,20 @@ describe("the chrome grammar", () => {
     );
   });
 
-  it("routes radii through the role tokens and holds the off-scale legacy", () => {
-    // A literal on the role scale is a token nobody used.
-    expect(stylesNoComments).not.toMatch(/border-radius:\s*(4|8|10|12|16|20|999)px;/);
-    const offScale = [...stylesNoComments.matchAll(/border-radius:\s*[\d.]+(px|rem)\b/g)];
-    expect(offScale.length).toBeLessThanOrEqual(86);
+  it("routes radii through the role tokens", () => {
+    // A literal on the role scale is a token nobody used, and one off it is a corner of its own.
+    expect(stylesNoComments).not.toMatch(/border-radius:\s*[\d.]+(px|rem|em)\b/);
   });
 
   it("keeps keyboard focus at the ring ink, never a faded mix", () => {
     expect(stylesNoComments).not.toMatch(
       /:focus-visible[^{]*\{[^}]*outline:\s*2px solid color-mix\(in oklab, var\(--(foreground|text-main|brand|ring)\) \d+%, transparent\)/
     );
-    expect(rule(".chat-find-bar:focus-within")).toContain("border-color: var(--ring)");
+    expect(stylesNoComments).toMatch(
+      /\.chat-find-bar\s*\):has\(:is\(input, textarea\):focus\) \{\s*outline: 2px solid var\(--ring\);/
+    );
+    // The find bar takes that ring from the field-shell rule and draws none of its own.
+    expect(rule(".chat-find-bar")).not.toMatch(/outline|--ring/);
   });
 });
 
@@ -228,7 +230,8 @@ describe("the focus grammar", () => {
     const RING_INKS = ["var(--ring)", "var(--sidebar-ring)"];
     // The one ground ring ink cannot read on: glass over imagery.
     const ON_COLOUR = ["currentColor"];
-    expect(focusRules.length).toBeGreaterThan(50);
+    // Enough to know the parser found them. The shared parts ring themselves, so this number only falls.
+    expect(focusRules.length).toBeGreaterThan(10);
     for (const { selector, body } of focusRules) {
       const outline = body.match(/(?:^|;|\s)outline:\s*([^;]+);/)?.[1].trim();
       if (outline && outline !== "none") {

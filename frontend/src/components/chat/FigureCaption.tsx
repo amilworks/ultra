@@ -15,7 +15,7 @@ type Props = {
   className?: string;
 };
 
-// A calm, academic-style caption beneath a run-output figure. The caption is
+// The caption beneath a run-output figure, as a paper would print it. The caption is
 // generated + cached by the backend (a grounded VLM describing only what's visible);
 // here it is fetched lazily the first time the figure scrolls into view and rendered
 // in the muted "Figure. …" style of a paper. Renders an (invisible) sentinel until a
@@ -75,7 +75,7 @@ export function FigureCaption({ runId, path, apiClient, className }: Props) {
   }, [key, runId, path, caption, apiClient]);
 
   return (
-    <p ref={ref} className={cn("chat-figure-caption", !caption && "chat-figure-caption-empty", className)}>
+    <p ref={ref} className={cn("chat-figure-caption", className)}>
       {caption ? (
         <>
           <span className="chat-figure-caption-label">Figure.</span> {caption}

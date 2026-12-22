@@ -116,9 +116,10 @@ describe("the bar itself", () => {
     }
   });
 
-  it("reuses the shared icon-button class — no bespoke button styling", () => {
-    const buttons = bar.match(/className="chat-message-action"/g) ?? [];
-    expect(buttons.length).toBe(3);
+  it("uses the shared icon Button and Tip — no bespoke button styling", () => {
+    expect(bar.match(/<Tip label="(Previous|Next|Close)" side="bottom">\s*<Button\s+type="button"\s+variant="ghost"\s+size="icon"/g)).toHaveLength(3);
+    expect(bar).not.toMatch(/<button/);
+    expect(styles).not.toMatch(/\.chat-find-bar [^{,]*button/);
   });
 
   it("Enter advances, Shift+Enter retreats, Escape closes, IME is respected", () => {
@@ -133,21 +134,29 @@ describe("the bar itself", () => {
     expect(styles).toMatch(/\.chat-find-count \{[^}]*font-variant-numeric: tabular-nums/s);
   });
 
-  it("is the slim composer's sibling: centered stadium pill on the panel surface", () => {
+  it("is a float: centered, on the raised surface, with the one shadow", () => {
     const rule = styles.slice(
       styles.indexOf(".chat-find-bar {"),
       styles.indexOf("}", styles.indexOf(".chat-find-bar {"))
     );
-    expect(rule).toMatch(/border-radius: var\(--radius-pill\)/);
+    expect(rule).toMatch(/border-radius: var\(--radius-panel\)/);
+    expect(rule).toMatch(/border: 1px solid var\(--raised-edge\)/);
+    expect(rule).toMatch(/box-shadow: var\(--shadow\)/);
     expect(rule).toMatch(/left: 50%/);
     expect(rule).toMatch(/translateX\(-50%\)/);
     expect(rule).toMatch(/background: var\(--bg-raised\)/);
   });
 
-  it("carries focus on the pill border and suppresses every inner ring", () => {
-    // The review screenshot showed a stray blue UA focus ring on the input.
-    expect(styles).toMatch(/\.chat-find-bar:focus-within \{\s*border-color: var\(--ring\);/);
-    expect(styles).toMatch(/\.chat-find-bar input:focus,\s*\.chat-find-bar input:focus-visible \{\s*outline: none;\s*box-shadow: none;/);
+  it("rings as one field shell for the keyboard and suppresses every inner ring", () => {
+    // The review screenshot showed a stray blue UA focus ring on the input. The shared field-shell
+    // rules carry both halves: the input draws nothing, and the bar rings unless a pointer did it.
+    expect(styles).toMatch(
+      /:is\([^)]*\.chat-find-bar\s*\)\s*:is\(input, textarea\):focus-visible \{\s*outline: none;\s*box-shadow: none;/
+    );
+    expect(styles).toMatch(
+      /:root:not\(\[data-focus-source="pointer"\]\)\s*:is\([^)]*\.chat-find-bar\s*\):has\(:is\(input, textarea\):focus\) \{\s*outline: 2px solid var\(--ring\);\s*outline-offset: 2px;/
+    );
+    expect(styles).not.toMatch(/\.chat-find-bar:focus-within \{/);
   });
 
   it("hardens per the second adversarial review", () => {
@@ -180,7 +189,7 @@ describe("the bar itself", () => {
   });
 
   it("yields to small viewports and keeps its live region mounted", () => {
-    expect(styles).toMatch(/\.chat-find-bar \{[^}]*max-width: calc\(100% - 24px\)/s);
+    expect(styles).toMatch(/\.chat-find-bar \{[^}]*max-width: calc\(100% - var\(--space-24\)\)/s);
     // A live region inserted with its content is not reliably announced.
     expect(bar).not.toMatch(/query\.trim\(\) \? \(\s*<span/);
     expect(bar).toMatch(/aria-live="polite"/);

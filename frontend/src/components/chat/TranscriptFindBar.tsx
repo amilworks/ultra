@@ -1,6 +1,9 @@
 import { forwardRef } from "react";
 import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
 
+import { Button } from "@/components/ui/button";
+import { Tip } from "@/components/ui/tooltip";
+
 type TranscriptFindBarProps = {
   query: string;
   matchCount: number;
@@ -15,11 +18,6 @@ type TranscriptFindBarProps = {
 /**
  * The ⌘F bar for find-within-conversation. Presentational — matching,
  * navigation and highlighting live in App, which owns the message data.
- *
- * Quiet by the house rules: panel surface, hairline border, muted count in
- * tabular figures (it ticks while navigating), and the shared
- * .chat-message-action buttons so hover/focus/touch-target behaviour is
- * identical to every other icon control in the chat.
  *
  * The ref exposes the input so ⌘F can focus-and-select it — pressing ⌘F with
  * the bar already open re-selects the query, matching browser find.
@@ -57,7 +55,7 @@ export const TranscriptFindBar = forwardRef<HTMLInputElement, TranscriptFindBarP
           }
         }}
       >
-        <Search className="chat-find-icon size-4" aria-hidden="true" />
+        <Search className="chat-find-icon size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
         <input
           ref={inputRef}
           type="text"
@@ -77,32 +75,41 @@ export const TranscriptFindBar = forwardRef<HTMLInputElement, TranscriptFindBarP
               : "Not found"
             : ""}
         </span>
-        <button
-          type="button"
-          className="chat-message-action"
-          aria-label="Previous match"
-          disabled={matchCount === 0}
-          onClick={onPrevious}
-        >
-          <ChevronUp className="size-4" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="chat-message-action"
-          aria-label="Next match"
-          disabled={matchCount === 0}
-          onClick={onNext}
-        >
-          <ChevronDown className="size-4" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="chat-message-action"
-          aria-label="Close find"
-          onClick={onClose}
-        >
-          <X className="size-4" aria-hidden="true" />
-        </button>
+        <Tip label="Previous" side="bottom">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label="Previous match"
+            disabled={matchCount === 0}
+            onClick={onPrevious}
+          >
+            <ChevronUp aria-hidden="true" />
+          </Button>
+        </Tip>
+        <Tip label="Next" side="bottom">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label="Next match"
+            disabled={matchCount === 0}
+            onClick={onNext}
+          >
+            <ChevronDown aria-hidden="true" />
+          </Button>
+        </Tip>
+        <Tip label="Close" side="bottom">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label="Close find"
+            onClick={onClose}
+          >
+            <X aria-hidden="true" />
+          </Button>
+        </Tip>
       </div>
     );
   }

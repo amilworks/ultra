@@ -1,62 +1,68 @@
 import { Button } from "@/components/ui/button";
-import { CircleAlert, CircleSlash, Pencil, RotateCcw } from "lucide-react";
+import { Notice } from "@/components/ui/notice";
+import { Problem } from "@/components/ui/problem";
 
 type AssistantTurnRecoveryProps = {
   status: "stopped" | "failed";
+  /** Whether part of an answer stands above this. */
+  hasAnswer: boolean;
+  /** The server's own words, kept under Details. */
   errorReason?: string;
   onRetry: () => void;
   onEdit: () => void;
 };
 
-// Calm inline recovery affordance for a stopped or failed assistant turn —
-// understated muted status line + ghost Retry/Edit actions, matching the app's
-// "Could not …" voice. Replaces the previous silent dead-end.
+/* Where an answer should have been. Failing is a problem with a way out; stopping was the person's own
+   choice, so it is one grey line. Both are announced politely: a chat opened a week later must not
+   interrupt with them. */
 export function AssistantTurnRecovery({
   status,
+  hasAnswer,
   errorReason,
   onRetry,
   onEdit,
 }: AssistantTurnRecoveryProps) {
-  const stopped = status === "stopped";
+  if (status === "stopped") {
+    return (
+      <Notice
+        aria-live="polite"
+        className="-mr-3"
+        action={
+          <>
+            <Button type="button" variant="ghost" onClick={onRetry}>
+              Try again
+            </Button>
+            <Button type="button" variant="ghost" onClick={onEdit}>
+              Edit question
+            </Button>
+          </>
+        }
+      >
+        You stopped this answer.
+      </Notice>
+    );
+  }
   return (
-    <div className="mt-1.5 flex flex-col gap-1.5" role="status" aria-live="polite">
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm">
-        <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-          {stopped ? (
-            <CircleSlash aria-hidden className="size-3.5" />
-          ) : (
-            <CircleAlert aria-hidden className="size-3.5 text-destructive/70" />
-          )}
-          {stopped ? "You stopped this response." : "This response couldn’t be completed."}
-        </span>
-        <div className="flex items-center gap-1">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-7 gap-1.5 rounded-full px-2.5 text-muted-foreground hover:text-foreground"
-            onClick={onRetry}
-          >
-            <RotateCcw className="size-3.5" />
-            Retry
+    <Problem
+      role="status"
+      aria-live="polite"
+      className="mt-2"
+      title="Ultra couldn’t finish this answer"
+      details={errorReason}
+      actions={
+        <>
+          <Button type="button" variant="secondary" onClick={onRetry}>
+            Try again
           </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-7 gap-1.5 rounded-full px-2.5 text-muted-foreground hover:text-foreground"
-            onClick={onEdit}
-          >
-            <Pencil className="size-3.5" />
-            Edit
+          <Button type="button" variant="ghost" className="text-foreground" onClick={onEdit}>
+            Edit question
           </Button>
-        </div>
-      </div>
-      {!stopped && errorReason ? (
-        <p className="font-mono text-[11px] leading-relaxed text-muted-foreground">
-          {errorReason}
-        </p>
-      ) : null}
-    </div>
+        </>
+      }
+    >
+      {hasAnswer
+        ? "It stopped partway. Try again for a complete answer, or change the question first."
+        : "It stopped before it wrote anything. Try again, or change the question first."}
+    </Problem>
   );
 }

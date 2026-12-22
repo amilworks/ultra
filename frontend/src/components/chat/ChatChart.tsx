@@ -63,7 +63,14 @@ function ChartInner({ spec }: { spec: ChartSpec }) {
     return (
       <PieChart>
         <ChartTooltip content={<ChartTooltipContent nameKey={spec.x} hideLabel />} />
-        <Pie data={spec.data} dataKey={valueKey} nameKey={spec.x} innerRadius={48} strokeWidth={2}>
+        <Pie
+          data={spec.data}
+          dataKey={valueKey}
+          nameKey={spec.x}
+          innerRadius={48}
+          strokeWidth={2}
+          isAnimationActive={false}
+        >
           {spec.data.map((_row, i) => (
             <Cell key={i} fill={chartTokenVar((i % 8) + 1)} />
           ))}
@@ -87,6 +94,7 @@ function ChartInner({ spec }: { spec: ChartSpec }) {
             dataKey={s.key}
             fill={`var(--color-${s.key})`}
             shape={SCATTER_SHAPES[i % SCATTER_SHAPES.length]}
+            isAnimationActive={false}
           />
         ))}
         {legend}
@@ -114,6 +122,7 @@ function ChartInner({ spec }: { spec: ChartSpec }) {
             fill={`var(--color-${s.key})`}
             radius={spec.stacked ? 0 : 3}
             stackId={spec.stacked ? "a" : undefined}
+            isAnimationActive={false}
           />
         ))}
         {legend}
@@ -134,6 +143,7 @@ function ChartInner({ spec }: { spec: ChartSpec }) {
             fillOpacity={0.12}
             strokeWidth={2}
             stackId={spec.stacked ? "a" : undefined}
+            isAnimationActive={false}
           />
         ))}
         {legend}
@@ -152,6 +162,7 @@ function ChartInner({ spec }: { spec: ChartSpec }) {
           stroke={`var(--color-${s.key})`}
           strokeWidth={2}
           dot={false}
+          isAnimationActive={false}
         />
       ))}
       {legend}
@@ -186,7 +197,7 @@ export default function ChatChart({ source }: { source: string }) {
   return (
     <figure className="pk-chart" role="group" aria-label={spec.title ?? "chart"}>
       {spec.title ? <figcaption className="pk-chart-title">{spec.title}</figcaption> : null}
-      <ChartContainer config={config} className="h-[260px] w-full">
+      <ChartContainer config={config} className="h-64 w-full">
         <ChartInner spec={spec} />
       </ChartContainer>
     </figure>

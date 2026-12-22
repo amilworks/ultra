@@ -76,15 +76,24 @@ describe("training review departure", () => {
     const settle = departure.indexOf("await settleTrainingReviewBeforeDeparture(logoutScope)");
     const skip = departure.indexOf("if (!discardReview) {", settle);
     const hold = departure.indexOf("setUnsafeTrainingDeparture(departure);", settle);
-    const notesFlush = departure.indexOf("const flushNotes = notesLogoutFlushRef.current");
+    const fence = departure.indexOf("if (notesRecoveryScopeRef.current !== logoutScope) return;", settle);
+    const notesFlush = departure.indexOf(
+      "quiesceOwnerBoundNotes(departure, discardUnconfirmed, discardReview)"
+    );
     const signedOut = departure.indexOf("requestAuthenticatedAccountDeparture");
     const cleared = departure.indexOf("clearTrainingReviewRecovery(logoutScope);");
     expect(settle).toBeGreaterThan(-1);
-    expect(skip).toBeGreaterThan(settle);
+    // Another account may be here once the review write has settled. It is not asked about this one's copy.
+    expect(fence).toBeGreaterThan(settle);
+    expect(skip).toBeGreaterThan(fence);
     expect(hold).toBeGreaterThan(skip);
+    expect(notesFlush).toBeGreaterThan(hold);
     expect(departure.indexOf("return;", hold)).toBeLessThan(notesFlush);
     // A Notes hold carries the review choice, so its continue doesn't ask again.
-    expect(departure).toContain("setUnsafeNotesDeparturePending({ departure, discardReview });");
+    const quiesceStart = source.indexOf("const quiesceOwnerBoundNotes");
+    const quiesce = source.slice(quiesceStart, source.indexOf("const purgePreparedOwnerState", quiesceStart));
+    expect(quiesce).toContain("const flushNotes = notesLogoutFlushRef.current");
+    expect(quiesce).toContain("setUnsafeNotesDeparture({ kind: pendingDeparture, discardReview });");
     // The copy is removed only after the server confirms departure, never earlier.
     expect(cleared).toBeGreaterThan(signedOut);
     expect(departure.indexOf("clearTrainingReviewRecovery")).toBe(cleared);
@@ -101,6 +110,22 @@ describe("training review departure", () => {
     const notesStart = source.indexOf("Discard unsaved note changes?");
     expect(notesStart).toBeGreaterThan(-1);
     const notesDialog = source.slice(notesStart, source.indexOf("</ConfirmDialog>", notesStart));
-    expect(notesDialog).toContain("leaveAuthenticatedAccount(held.departure, true, held.discardReview);");
+    expect(notesDialog).toContain("const { kind: departure, discardReview } = unsafeNotesDeparture;");
+    expect(notesDialog).toContain("void leaveAuthenticatedAccount(departure, true, discardReview);");
+  });
+
+  it("waits for a review write before a WorkOS account unlinks BisQue, and never discards its copy", () => {
+    const source = appSource();
+    const start = source.indexOf("const unlinkBisqueAccount = useCallback");
+    const unlink = source.slice(start, source.indexOf("const promptBisqueAuthentication", start));
+    const settle = unlink.indexOf("await settleTrainingReviewBeforeDeparture(ownerScope)");
+    expect(settle).toBeGreaterThan(-1);
+    expect(unlink.indexOf("quiesceOwnerBoundNotes(", settle)).toBeGreaterThan(settle);
+    expect(unlink).not.toContain("clearTrainingReviewRecovery");
+    // Nor do the Notes copies take it along when unlinking turns out to sign the account out.
+    const purgeStart = source.indexOf("const purgePreparedOwnerState");
+    const purge = source.slice(purgeStart, source.indexOf("const leaveAuthenticatedAccount", purgeStart));
+    expect(purge).toContain("purgeAndDisableNoteDraftRecovery(");
+    expect(purge).not.toContain("clearTrainingReviewRecovery");
   });
 });

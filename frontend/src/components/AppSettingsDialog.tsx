@@ -1,4 +1,11 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import {
   Activity,
   Database,
@@ -59,6 +66,8 @@ export type AppSettingsDialogProps = {
   authMode: AuthMode | null;
   authIsAdmin: boolean;
   bisqueCredentialsLinked: boolean;
+  /** An unlink that outlived the dialog that asked for it. */
+  bisqueUnlinkPending?: boolean;
   themePreference: ThemePreference;
   bisqueNavLinks: BisqueNavLinks | null;
   onThemePreferenceChange: (value: ThemePreference) => void;
@@ -66,7 +75,8 @@ export type AppSettingsDialogProps = {
   onLogout: () => Promise<void>;
   onUnlinkBisqueAccount: () => Promise<void>;
   onLinkBisqueAccount: (payload: LinkBisqueAccountPayload) => Promise<{
-    imageCount: number;
+    /** Null when the account was linked but its images could not be counted. */
+    imageCount: number | null;
   }>;
   loadProfile?: () => Promise<CurrentUserResponse>;
   saveProfile?: (profile: CurrentUserProfile) => Promise<CurrentUserResponse>;
@@ -150,8 +160,8 @@ function SettingRow({
     >
       <div className="flex min-w-0 items-center gap-3">
         {lead}
-        <div className="min-w-0">
-          <p className="text-action [overflow-wrap:anywhere]">{name}</p>
+        <div className="min-w-0 [overflow-wrap:anywhere]">
+          <p className="text-action">{name}</p>
           {note ? <p className="mt-0.5 text-small text-muted-foreground">{note}</p> : null}
         </div>
       </div>
@@ -172,6 +182,48 @@ const ProfileShape = () => (
   </Loading>
 );
 
+/** The page names. On a phone they are a strip that can run past the edge, so the open one is kept in view. */
+function SettingsPageList(props: ComponentProps<typeof TabsList>) {
+  const listRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) {
+      return;
+    }
+    const keepOpenPageVisible = (): void => {
+      const tab = list
+        .querySelector('[role="tab"][aria-selected="true"]')
+        ?.getBoundingClientRect();
+      if (!tab) {
+        return;
+      }
+      const strip = list.getBoundingClientRect();
+      // The strip hangs out to the left of its column, and the dialog cuts off what hangs out.
+      const left = Math.max(strip.left, list.parentElement?.getBoundingClientRect().left ?? 0);
+      if (tab.left < left) {
+        list.scrollLeft += Math.floor(tab.left - left);
+      } else if (tab.right > strip.right) {
+        list.scrollLeft += Math.ceil(tab.right - strip.right);
+      }
+    };
+
+    keepOpenPageVisible();
+    // The browser leaves a tab that is partly in view where it is when it takes focus, so the strip
+    // follows the choice as well as its own width.
+    const selection = new MutationObserver(keepOpenPageVisible);
+    selection.observe(list, { subtree: true, attributeFilter: ["aria-selected"] });
+    const width = new ResizeObserver(keepOpenPageVisible);
+    width.observe(list);
+    return () => {
+      selection.disconnect();
+      width.disconnect();
+    };
+  }, []);
+
+  return <TabsList ref={listRef} {...props} />;
+}
+
 export function AppSettingsDialog({
   open,
   onOpenChange,
@@ -180,6 +232,7 @@ export function AppSettingsDialog({
   authMode,
   authIsAdmin,
   bisqueCredentialsLinked,
+  bisqueUnlinkPending = false,
   themePreference,
   bisqueNavLinks,
   onThemePreferenceChange,
@@ -210,13 +263,26 @@ export function AppSettingsDialog({
   const [bisquePassword, setBisquePassword] = useState("");
   const [bisqueLinking, setBisqueLinking] = useState(false);
   const [bisqueUnlinking, setBisqueUnlinking] = useState(false);
+  const bisqueUnlinkBusy = bisqueUnlinking || bisqueUnlinkPending;
   const [bisqueProblem, setBisqueProblem] = useState<{
     during: "link" | "unlink";
     message: string;
   } | null>(null);
-  const [bisqueImageCount, setBisqueImageCount] = useState<number | null>(null);
+  /** Undefined until an account is linked here, null when its images could not be counted. */
+  const [bisqueImageCount, setBisqueImageCount] = useState<number | null | undefined>();
   const bisqueLinked = Boolean(bisqueCredentialsLinked && authUser);
+  const bisqueUsernameRef = useRef<HTMLInputElement>(null);
+  const wasBisqueLinkedRef = useRef(bisqueLinked);
   const bisqueRootHref = bisqueNavLinks?.home ?? DEFAULT_BISQUE_BROWSER_URL;
+
+  // Unlinking takes away the button that was pressed. The form that replaces it is the next stop.
+  useEffect(() => {
+    const wasLinked = wasBisqueLinkedRef.current;
+    wasBisqueLinkedRef.current = bisqueLinked;
+    if (open && wasLinked && !bisqueLinked) {
+      bisqueUsernameRef.current?.focus();
+    }
+  }, [bisqueLinked, open]);
 
   const profileEnabled = Boolean(loadProfile && saveProfile);
   const usageEnabled = Boolean(loadTokenUsage);
@@ -341,23 +407,23 @@ export function AppSettingsDialog({
         username,
         password: bisquePassword,
       });
+      setBisquePassword("");
       setBisqueImageCount(result.imageCount);
     } catch (error) {
       setBisqueProblem({ during: "link", message: formatError(error) });
     } finally {
-      setBisquePassword("");
       setBisqueLinking(false);
     }
   };
 
   const unlinkBisqueAccount = async (): Promise<void> => {
-    if (bisqueUnlinking) {
+    if (bisqueUnlinkBusy) {
       return;
     }
     setBisqueUnlinking(true);
     setBisqueProblem(null);
     setBisquePassword("");
-    setBisqueImageCount(null);
+    setBisqueImageCount(undefined);
     try {
       await onUnlinkBisqueAccount();
     } catch (error) {
@@ -372,10 +438,7 @@ export function AppSettingsDialog({
       title={
         bisqueProblem.during === "unlink"
           ? "Couldn’t unlink your BisQue account"
-          : bisqueLinked
-            ? // The sign-in went through; what failed is the count that follows it.
-              "Your account is linked, but its images couldn’t be counted"
-            : "Couldn’t link your BisQue account"
+          : "Couldn’t link your BisQue account"
       }
     >
       {bisqueProblem.message}
@@ -392,12 +455,7 @@ export function AppSettingsDialog({
           returnFocus.onOpenAutoFocus(event);
           // The dialog itself, so opening it lights nothing. The first Tab goes to the open page's name.
           event.preventDefault();
-          const dialog = event.currentTarget as HTMLElement;
-          dialog.focus();
-          // On a narrow phone the names run past the edge; the open one may start out there.
-          dialog
-            .querySelector('[role="tab"][data-state="active"]')
-            ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+          (event.currentTarget as HTMLElement).focus();
         }}
       >
         <Tabs
@@ -409,7 +467,7 @@ export function AppSettingsDialog({
             <DialogTitle className="flex h-16 shrink-0 items-center px-3 max-md:h-14 max-md:px-4">
               Settings
             </DialogTitle>
-            <TabsList
+            <SettingsPageList
               variant={isPhone ? "line" : "rows"}
               className="max-md:px-4"
               aria-label="Settings pages"
@@ -442,7 +500,7 @@ export function AppSettingsDialog({
                 {isPhone ? null : <Info aria-hidden="true" />}
                 About
               </TabsTrigger>
-            </TabsList>
+            </SettingsPageList>
           </div>
 
           <div className="isolate min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain pb-[env(safe-area-inset-bottom,0px)]">
@@ -615,11 +673,13 @@ export function AppSettingsDialog({
                   <SettingRow
                     name="BisQue account linked"
                     note={`Signed in as ${authUser ?? ""}.${
-                      bisqueImageCount === null
+                      bisqueImageCount === undefined
                         ? ""
-                        : ` ${bisqueImageCount.toLocaleString()} ${
-                            bisqueImageCount === 1 ? "image" : "images"
-                          }.`
+                        : bisqueImageCount === null
+                          ? " Its images couldn’t be counted."
+                          : ` ${bisqueImageCount.toLocaleString()} ${
+                              bisqueImageCount === 1 ? "image" : "images"
+                            }.`
                     }`}
                     stack
                   >
@@ -632,12 +692,12 @@ export function AppSettingsDialog({
                       type="button"
                       variant="outline"
                       className="max-md:flex-1"
-                      aria-disabled={bisqueUnlinking || undefined}
+                      aria-disabled={bisqueUnlinkBusy || undefined}
                       onClick={() => {
                         void unlinkBisqueAccount();
                       }}
                     >
-                      {bisqueUnlinking ? "Unlinking…" : "Unlink account"}
+                      {bisqueUnlinkBusy ? "Unlinking…" : "Unlink account"}
                     </Button>
                   </SettingRow>
                   {bisqueProblemNote}
@@ -651,11 +711,13 @@ export function AppSettingsDialog({
                   <div className="grid grid-cols-2 gap-4 max-md:grid-cols-1">
                     <Field label="Username" htmlFor="settings-bisque-username">
                       <Input
+                        ref={bisqueUsernameRef}
                         id="settings-bisque-username"
                         value={bisqueUsername}
                         onChange={(event) => setBisqueUsername(event.target.value)}
                         autoComplete="username"
                         readOnly={bisqueLinking}
+                        aria-disabled={bisqueLinking || undefined}
                       />
                     </Field>
                     <Field label="Password" htmlFor="settings-bisque-password">
@@ -666,6 +728,7 @@ export function AppSettingsDialog({
                         onChange={(event) => setBisquePassword(event.target.value)}
                         autoComplete="current-password"
                         readOnly={bisqueLinking}
+                        aria-disabled={bisqueLinking || undefined}
                       />
                     </Field>
                   </div>

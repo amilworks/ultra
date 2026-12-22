@@ -1,11 +1,12 @@
 /* What floats over a note: the block menu, the bar over a selection, the table's own bar, the link field
    and the resource picker. All of them are the shared Popover, opened at a place in the text.
 
-   The writer keeps the caret. The two bars and the block menu never take focus, and a press on them is
-   caught before the editor could lose its selection; the link field and the picker are typed into, so
-   they take it and the page hands it back. */
+   The writer keeps the caret. The two bars and the block menu do not take focus when they open, and a press
+   on them is caught before the editor could lose its selection. Tab walks from a selection into its bar, and
+   Escape walks back. The link field and the picker are typed into, so they take focus and the page hands it
+   back. */
 
-import { useEffect, useMemo, useRef, type ComponentProps, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, type ComponentProps, type MouseEvent, type ReactNode, type Ref } from "react";
 import { Bold, Code, Highlighter, Italic, Link as LinkIcon } from "lucide-react";
 
 import { usePhoneForm } from "@/components/layout/ScreenHeader";
@@ -151,14 +152,13 @@ function FloatingToolbar({
   children,
   className,
   ...props
-}: Omit<ComponentProps<typeof AnchoredPopover>, "onEscape"> & { label: string; children: ReactNode }) {
+}: ComponentProps<typeof AnchoredPopover> & { label: string; children: ReactNode }) {
   return (
     <AnchoredPopover
       side="top"
       role="toolbar"
       aria-label={label}
       className={cn("flex w-auto gap-0.5 p-1", className)}
-      onEscape={props.onLeave}
       onMouseDown={keepEditorFocus}
       {...props}
     >
@@ -175,21 +175,39 @@ const FORMATS = [
 ] as const;
 
 export function SelectionToolbar({
+  ref,
   anchor,
   active,
   onAction,
   onLink,
+  onEscape,
   onLeave,
 }: {
+  ref?: Ref<HTMLDivElement>;
   anchor: NotesEditorAnchor;
   active: NotesActiveStates;
   onAction: (action: NotesEditorAction) => void;
   onLink: () => void;
+  onEscape: () => void;
   onLeave: () => void;
 }) {
   const size = usePhoneForm() ? "icon" : "icon-sm";
   return (
-    <FloatingToolbar label="Text formatting" align="center" anchor={anchor} onLeave={onLeave}>
+    <FloatingToolbar
+      ref={ref}
+      label="Text formatting"
+      align="center"
+      anchor={anchor}
+      onEscape={onEscape}
+      onLeave={onLeave}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) onLeave();
+      }}
+      // A button's tip takes the first Escape for itself. One press is enough to be back in the text.
+      onKeyDown={(event) => {
+        if (event.key === "Escape") onEscape();
+      }}
+    >
       {FORMATS.map(({ action, label, shortcut, icon: Icon }) => (
         <Tip key={action} label={label} shortcut={shortcut}>
           <Button
@@ -239,7 +257,13 @@ export function TableToolbar({
 }) {
   const size = usePhoneForm() ? "default" : "sm";
   return (
-    <FloatingToolbar label="Table actions" className="flex-wrap" anchor={anchor} onLeave={onLeave}>
+    <FloatingToolbar
+      label="Table actions"
+      className="flex-wrap"
+      anchor={anchor}
+      onEscape={onLeave}
+      onLeave={onLeave}
+    >
       {TABLE_ACTIONS.map(({ action, label }) => (
         <Button key={action} type="button" variant="ghost" size={size} onClick={() => onAction(action)}>
           {label}

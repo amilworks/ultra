@@ -119,7 +119,7 @@ describe("AppSettingsDialog pages", () => {
     expect(onOpenAdmin).toHaveBeenCalledOnce();
   });
 
-  it("links BisQue only with a name and a password, and forgets the password after a refusal", async () => {
+  it("links BisQue only with a name and a password, and keeps both after a refusal", async () => {
     const onLinkBisqueAccount = vi.fn(async () => {
       throw new Error("Incorrect username or password.");
     });
@@ -137,7 +137,7 @@ describe("AppSettingsDialog pages", () => {
     expect(onLinkBisqueAccount).toHaveBeenCalledWith({ username: "ada", password: "test-value" });
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t link your BisQue account");
     expect(screen.getByRole("alert")).toHaveTextContent("Incorrect username or password.");
-    expect(screen.getByLabelText("Password")).toHaveValue("");
+    expect(screen.getByLabelText("Password")).toHaveValue("test-value");
     expect(screen.getByLabelText("Username")).toHaveValue(" ada ");
   });
 });
@@ -216,7 +216,114 @@ describe("AppSettingsDialog Profile save", () => {
   });
 });
 
+describe("AppSettingsDialog BisQue link", () => {
+  it("keeps pending controls focusable and leaves a failed attempt ready to retry", async () => {
+    let rejectLink: (reason?: unknown) => void = () => undefined;
+    const onLinkBisqueAccount = vi.fn(
+      () =>
+        new Promise<{ imageCount: number }>((_resolve, reject) => {
+          rejectLink = reject;
+        })
+    );
+    render(settings({ initialTab: "bisque", onLinkBisqueAccount }));
+
+    const usernameInput = screen.getByLabelText("Username");
+    const passwordInput = screen.getByLabelText("Password");
+    const linkForm = passwordInput.closest("form") as HTMLFormElement;
+    fireEvent.change(usernameInput, { target: { value: "ada" } });
+    fireEvent.change(passwordInput, { target: { value: "secret" } });
+
+    const linkButton = screen.getByRole("button", { name: "Link account" });
+    linkButton.focus();
+    fireEvent.click(linkButton);
+
+    await waitFor(() => expect(linkButton).toHaveAccessibleName("Linking…"));
+    expect(linkButton).toHaveFocus();
+    expect(linkButton).not.toBeDisabled();
+    expect(linkButton).toHaveAttribute("aria-disabled", "true");
+    expect(usernameInput).not.toBeDisabled();
+    expect(usernameInput).toHaveAttribute("readonly");
+    expect(usernameInput).toHaveAttribute("aria-disabled", "true");
+    expect(passwordInput).not.toBeDisabled();
+    expect(passwordInput).toHaveAttribute("readonly");
+    expect(passwordInput).toHaveAttribute("aria-disabled", "true");
+
+    fireEvent.submit(linkForm);
+    expect(onLinkBisqueAccount).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      rejectLink(new Error("BisQue authentication unavailable"));
+    });
+
+    await waitFor(() => expect(linkButton).toHaveAccessibleName("Link account"));
+    expect(linkButton).toHaveFocus();
+    expect(linkButton).not.toBeDisabled();
+    expect(linkButton).not.toHaveAttribute("aria-disabled");
+    expect(passwordInput).toHaveValue("secret");
+    expect(passwordInput).not.toHaveAttribute("readonly");
+    expect(passwordInput).not.toHaveAttribute("aria-disabled");
+    expect(screen.getByText("BisQue authentication unavailable")).toBeVisible();
+
+    onLinkBisqueAccount.mockResolvedValueOnce({ imageCount: 3 });
+    passwordInput.focus();
+    fireEvent.submit(linkForm);
+
+    await waitFor(() => expect(onLinkBisqueAccount).toHaveBeenCalledTimes(2));
+  });
+
+  it("links an account whose images could not be counted, and forgets its password", async () => {
+    const onLinkBisqueAccount = vi.fn(async () => ({ imageCount: null }));
+    const props = { initialTab: "bisque" as const, onLinkBisqueAccount };
+    const { rerender } = render(settings(props));
+    fireEvent.change(screen.getByLabelText("Username"), { target: { value: "ada" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "secret" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Link account" }));
+    });
+
+    rerender(settings({ ...props, bisqueCredentialsLinked: true }));
+    expect(screen.getByText("BisQue account linked")).toBeInTheDocument();
+    expect(screen.getByText(/Its images couldn’t be counted\./)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    rerender(settings(props));
+    expect(screen.getByLabelText("Password")).toHaveValue("");
+  });
+});
+
 describe("AppSettingsDialog BisQue unlink", () => {
+  it("reflects a parent-owned unlink continuation and blocks duplicate requests", () => {
+    const onUnlinkBisqueAccount = vi.fn(async () => undefined);
+    render(
+      settings({
+        initialTab: "bisque",
+        bisqueCredentialsLinked: true,
+        bisqueUnlinkPending: true,
+        onUnlinkBisqueAccount,
+      })
+    );
+
+    const unlinkButton = screen.getByRole("button", { name: "Unlinking…" });
+    expect(unlinkButton).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(unlinkButton);
+    expect(onUnlinkBisqueAccount).not.toHaveBeenCalled();
+  });
+
+  it("focuses the credential form after a successful unlink", async () => {
+    const onUnlinkBisqueAccount = vi.fn(async () => undefined);
+    const props = { initialTab: "bisque" as const, onUnlinkBisqueAccount };
+    const { rerender } = render(settings({ ...props, bisqueCredentialsLinked: true }));
+
+    const unlinkButton = screen.getByRole("button", { name: "Unlink account" });
+    unlinkButton.focus();
+    fireEvent.click(unlinkButton);
+    await waitFor(() => expect(onUnlinkBisqueAccount).toHaveBeenCalledTimes(1));
+
+    rerender(settings({ ...props, bisqueCredentialsLinked: false }));
+
+    await waitFor(() => expect(screen.getByLabelText("Username")).toHaveFocus());
+  });
+
   it("keeps the unlink control focusable while a failed request can be retried", async () => {
     let rejectUnlink: (reason?: unknown) => void = () => undefined;
     const onUnlinkBisqueAccount = vi.fn(
@@ -275,5 +382,112 @@ describe("AppSettingsDialog BisQue unlink", () => {
     fireEvent.click(unlinkButton);
 
     await waitFor(() => expect(onUnlinkBisqueAccount).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe("AppSettingsDialog page strip on a phone", () => {
+  const horizontalRect = (left: number, right: number): DOMRect =>
+    ({
+      x: left,
+      y: 0,
+      top: 0,
+      right,
+      bottom: 40,
+      left,
+      width: right - left,
+      height: 40,
+      toJSON: () => ({}),
+    }) as DOMRect;
+
+  const renderStrip = (initialTab: "about" | "usage") => {
+    render(settings({ initialTab }));
+    const strip = screen.getByRole("tablist", { name: "Settings pages" });
+    vi.spyOn(strip, "getBoundingClientRect").mockReturnValue(horizontalRect(20, 370));
+    Object.defineProperty(strip, "scrollLeft", { configurable: true, writable: true, value: 0 });
+    return strip;
+  };
+
+  beforeEach(() => {
+    setPhone(true);
+  });
+
+  it("keeps the open page visible when the strip narrows", () => {
+    let notifyResize: ResizeObserverCallback | null = null;
+    const observeList = vi.fn();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          notifyResize = callback;
+        }
+
+        observe = observeList;
+        unobserve = vi.fn();
+        disconnect = vi.fn();
+      }
+    );
+    const strip = renderStrip("about");
+    const aboutTab = screen.getByRole("tab", { name: "About" });
+    const aboutBounds = vi
+      .spyOn(aboutTab, "getBoundingClientRect")
+      .mockReturnValue(horizontalRect(510, 600.2));
+    act(() => {
+      aboutTab.focus();
+    });
+
+    expect(observeList).toHaveBeenCalledWith(strip);
+    expect(notifyResize).not.toBeNull();
+    act(() => {
+      notifyResize?.([], {} as ResizeObserver);
+    });
+
+    expect(aboutTab).toHaveFocus();
+    expect(aboutTab).toHaveAttribute("aria-selected", "true");
+    expect(strip.scrollLeft).toBe(231);
+
+    aboutBounds.mockReturnValue(horizontalRect(40, 130));
+    strip.scrollLeft = 17;
+    act(() => {
+      notifyResize?.([], {} as ResizeObserver);
+    });
+    expect(strip.scrollLeft).toBe(17);
+  });
+
+  it("brings a page chosen in the strip fully into view", async () => {
+    // The strip never resizes here, so only the choice can move it.
+    const strip = renderStrip("usage");
+    const aboutTab = screen.getByRole("tab", { name: "About" });
+    const generalTab = screen.getByRole("tab", { name: "General" });
+    vi.spyOn(aboutTab, "getBoundingClientRect").mockReturnValue(horizontalRect(330, 420.4));
+    vi.spyOn(generalTab, "getBoundingClientRect").mockReturnValue(horizontalRect(-12.5, 60));
+
+    // Keyboard: focusing a tab selects it, and the partly hidden tab scrolls in.
+    await act(async () => {
+      aboutTab.focus();
+    });
+    expect(aboutTab).toHaveAttribute("aria-selected", "true");
+    expect(strip.scrollLeft).toBe(51);
+
+    // Pointer: pressing a tab selects it, focused or not.
+    await act(async () => {
+      fireEvent.mouseDown(generalTab);
+    });
+    expect(generalTab).toHaveAttribute("aria-selected", "true");
+    expect(strip.scrollLeft).toBe(51 - 33);
+  });
+
+  it("measures from the column, because the strip hangs out to the left of it", async () => {
+    const strip = renderStrip("about");
+    vi.spyOn(strip.parentElement as HTMLElement, "getBoundingClientRect").mockReturnValue(
+      horizontalRect(28, 370)
+    );
+    const generalTab = screen.getByRole("tab", { name: "General" });
+    vi.spyOn(generalTab, "getBoundingClientRect").mockReturnValue(horizontalRect(20, 92));
+    strip.scrollLeft = 40;
+
+    await act(async () => {
+      generalTab.focus();
+    });
+    expect(strip.scrollLeft).toBe(32);
   });
 });

@@ -185,7 +185,11 @@ import {
   inferBisqueRootFromUrl,
   type BisqueNavLinks,
 } from "./features/auth/bisqueNavigation";
-import { requestAuthenticatedAccountDeparture } from "./features/auth/accountDeparture";
+import { loadOptionalBisqueImageCount } from "./features/auth/bisqueLinking";
+import {
+  requestAuthenticatedAccountDeparture,
+  performAuthenticatedBisqueUnlink,
+} from "./features/auth/accountDeparture";
 import {
   createAdminOrganization,
   createAdminUser,
@@ -425,6 +429,11 @@ type ThemePreference = "system" | "light" | "dark";
 type AuthMode = "bisque" | "guest" | "workos";
 type AuthProvider = "local" | "workos";
 type AuthStatus = "checking" | "authenticated" | "unauthenticated";
+type UnsafeNotesDeparture = "logout" | "unlink" | "workos-unlink";
+type PreparedOwnerState = {
+  captureScope: string | null;
+  recoveryScope: string | null;
+};
 type OwnedNoteSelectionCapture = NoteSelectionCapture & {
   ownerScope: string | null;
 };
@@ -5216,18 +5225,24 @@ export function App() {
   const [authError, setAuthError] = useState<string | null>(() => readAuthErrorFromLocation());
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [authSubmitting, setAuthSubmitting] = useState(false);
+  // Which departure the Notes dialog holds. It outlives the dialog, so the
+  // words don't change as it fades.
   // discardReview: the departure already chose to discard an unconfirmed
   // Training review save, so continuing past Notes must not ask about it again.
-  const [unsafeNotesDeparturePending, setUnsafeNotesDeparturePending] = useState<{
-    departure: "logout" | "unlink";
+  const [unsafeNotesDeparture, setUnsafeNotesDeparture] = useState<{
+    kind: UnsafeNotesDeparture;
     discardReview: boolean;
-  } | null>(null);
+  }>({ kind: "logout", discardReview: false });
+  const [unsafeNotesDepartureOpen, setUnsafeNotesDepartureOpen] = useState(false);
   // An account departure held by a Training review save that is unconfirmed,
   // or whose device recovery copy can't be read. Separate from the Notes
   // dialog: discarding the review copy must not also skip the Notes flush.
   const [unsafeTrainingDeparture, setUnsafeTrainingDeparture] = useState<
     "logout" | "unlink" | null
   >(null);
+  const [bisqueUnlinkTransitionPending, setBisqueUnlinkTransitionPending] =
+    useState(false);
+  const bisqueUnlinkTransitionInFlightRef = useRef(false);
   const [authGuestEnabled, setAuthGuestEnabled] = useState(true);
   // Private Notes never enter a model turn until the server explicitly
   // advertises the production read path. Missing/unreachable config is off.
@@ -7824,7 +7839,7 @@ export function App() {
     setAuthSubmitting(true);
     setAuthError(null);
     setAuthNotice(null);
-    setUnsafeNotesDeparturePending(null);
+    setUnsafeNotesDepartureOpen(false);
     setUnsafeTrainingDeparture(null);
     try {
       const session = await apiClient.loginBisque(payload);
@@ -7921,7 +7936,9 @@ export function App() {
   );
 
   const linkBisqueAccountFromSettings = useCallback(
-    async (payload: { username: string; password: string }): Promise<{ imageCount: number }> => {
+    async (
+      payload: { username: string; password: string }
+    ): Promise<{ imageCount: number | null }> => {
       const session = await apiClient.loginBisque(payload);
       if (!session.authenticated) {
         throw new Error("Authentication did not complete.");
@@ -7944,14 +7961,11 @@ export function App() {
       setAuthStatus("authenticated");
       setAuthError(null);
 
-      const search = await apiClient.searchBisqueResources({
-        resourceType: "image",
-        scope: "owner",
-        limit: 1,
-        countAll: true,
-      });
+      const imageCount = await loadOptionalBisqueImageCount((options) =>
+        apiClient.searchBisqueResources(options)
+      );
       // Settings shows the linked account and this count, so nothing else has to announce it.
-      return { imageCount: Math.max(0, Number(search.count) || 0) };
+      return { imageCount };
     },
     [apiClient]
   );
@@ -8015,7 +8029,7 @@ export function App() {
     setBisqueCredentialsLinked(false);
     setAuthError(null);
     setAuthNotice(null);
-    setUnsafeNotesDeparturePending(null);
+    setUnsafeNotesDepartureOpen(false);
     setUnsafeTrainingDeparture(null);
     setBisqueResourceCountsState({ requestKey: "", counts: null });
     setComposerDraftsByConversationId({});
@@ -8051,6 +8065,37 @@ export function App() {
     setAdminDeletingConversationKey(null);
   }, [conversationSnapshotWriter]);
 
+  const applyAuthenticatedSession = useCallback(
+    (session: BisqueAuthSessionResponse): void => {
+      const sessionUser =
+        String(session.username ?? "").trim() ||
+        String(session.user?.email ?? "").trim() ||
+        String(session.user?.username ?? "").trim() ||
+        String(session.user?.id ?? "").trim() ||
+        null;
+      setNotesRecoveryScope(noteRecoveryScopeFromSession(session));
+      setAuthUser(sessionUser);
+      setAuthStatus("authenticated");
+      setAuthMode(
+        session.mode === "guest"
+          ? "guest"
+          : session.mode === "workos"
+            ? "workos"
+            : "bisque"
+      );
+      setAuthProvider(
+        session.provider === "workos" || session.mode === "workos"
+          ? "workos"
+          : "local"
+      );
+      setAuthIsAdmin(Boolean(session.is_admin));
+      setBisqueCredentialsLinked(Boolean(session.bisque_linked));
+      setAuthError(null);
+      setAuthNotice(null);
+    },
+    []
+  );
+
   // Re-validate the session when the user returns to a long-idle tab so an
   // expired or revoked WorkOS session routes back to sign-in instead of
   // surfacing as scattered request failures. Only a definitive
@@ -8079,29 +8124,7 @@ export function App() {
               // bound cache/view before applying B so A's transcript,
               // resources, admin data, and Note affordances never flash in B.
               clearAuthViewState();
-              setNotesRecoveryScope(nextScope);
-              const sessionUser =
-                String(session.username ?? "").trim() ||
-                String(session.user?.email ?? "").trim() ||
-                String(session.user?.username ?? "").trim() ||
-                String(session.user?.id ?? "").trim() ||
-                null;
-              setAuthUser(sessionUser);
-              setAuthStatus("authenticated");
-              setAuthMode(
-                session.mode === "guest"
-                  ? "guest"
-                  : session.mode === "workos"
-                    ? "workos"
-                    : "bisque"
-              );
-              setAuthProvider(
-                session.provider === "workos" || session.mode === "workos"
-                  ? "workos"
-                  : "local"
-              );
-              setAuthIsAdmin(Boolean(session.is_admin));
-              setBisqueCredentialsLinked(Boolean(session.bisque_linked));
+              applyAuthenticatedSession(session);
             }
             return;
           }
@@ -8114,7 +8137,76 @@ export function App() {
     return () => {
       document.removeEventListener("visibilitychange", revalidateSession);
     };
-  }, [apiClient, authStatus, clearAuthViewState, notesRecoveryScope]);
+  }, [
+    apiClient,
+    applyAuthenticatedSession,
+    authStatus,
+    clearAuthViewState,
+    notesRecoveryScope,
+  ]);
+
+  const quiesceOwnerBoundNotes = useCallback(async (
+    pendingDeparture: UnsafeNotesDeparture,
+    discardUnconfirmed = false,
+    discardReview = false
+  ): Promise<PreparedOwnerState | null> => {
+    const recoveryScope = notesRecoveryScope;
+    if (notesRecoveryScopeRef.current !== recoveryScope) return null;
+    const selectionSnapshot = activeNoteSelectionCapture;
+    if (selectionSnapshot?.attempt) {
+      try {
+        const reconcileAndClear = discardSelectionAppendAttemptRef.current;
+        if (!reconcileAndClear) return null;
+        await reconcileAndClear(selectionSnapshot, true);
+      } catch (error) {
+        if (notesRecoveryScopeRef.current !== recoveryScope) return null;
+        setNoteSelectionDialogOpen(true);
+        showErrorToast(
+          error instanceof Error
+            ? `Couldn’t finish adding to your note: ${error.message}`
+            : "Couldn’t finish adding to your note. Stay signed in and try again."
+        );
+        return null;
+      }
+    }
+    if (notesRecoveryScopeRef.current !== recoveryScope) return null;
+
+    let noteDraftsConfirmed = discardUnconfirmed || !notesLogoutFlushRef.current;
+    const flushNotes = notesLogoutFlushRef.current;
+    if (!discardUnconfirmed && flushNotes) {
+      try {
+        // An account-changing request cannot race an uncancelable create or
+        // PATCH. Await the serialized writer while the current principal still
+        // owns the session used by that mutation.
+        noteDraftsConfirmed = await flushNotes();
+      } catch {
+        noteDraftsConfirmed = false;
+      }
+    }
+    if (notesRecoveryScopeRef.current !== recoveryScope) return null;
+    if (!noteDraftsConfirmed) {
+      setUnsafeNotesDeparture({ kind: pendingDeparture, discardReview });
+      setUnsafeNotesDepartureOpen(true);
+      return null;
+    }
+
+    setUnsafeNotesDepartureOpen(false);
+    return {
+      captureScope: selectionSnapshot?.ownerScope ?? recoveryScope,
+      recoveryScope,
+    };
+  }, [activeNoteSelectionCapture, notesRecoveryScope]);
+
+  const purgePreparedOwnerState = useCallback((prepared: PreparedOwnerState): void => {
+    clearNoteSelectionCaptureRecovery(
+      resolveBrowserSessionStorage(),
+      prepared.captureScope
+    );
+    purgeAndDisableNoteDraftRecovery(
+      resolveBrowserLocalStorage(),
+      prepared.recoveryScope
+    );
+  }, []);
 
   const leaveAuthenticatedAccount = useCallback(async (
     departure: "logout" | "unlink",
@@ -8126,6 +8218,7 @@ export function App() {
       // Waits for an in-flight review write even when discarding.
       await settleTrainingReviewBeforeDeparture(logoutScope);
     } catch (error) {
+      if (notesRecoveryScopeRef.current !== logoutScope) return;
       // Never trap the account: an unconfirmed, unreadable or permanently
       // failing review copy gets an explicit discard choice of its own. A
       // discarded copy stays until the server confirms departure below.
@@ -8135,49 +8228,9 @@ export function App() {
         return;
       }
     }
-    const selectionSnapshot = activeNoteSelectionCapture;
-    if (selectionSnapshot?.attempt) {
-      try {
-        const reconcileAndClear = discardSelectionAppendAttemptRef.current;
-        if (!reconcileAndClear) return;
-        await reconcileAndClear(selectionSnapshot, true);
-      } catch (error) {
-        setNoteSelectionDialogOpen(true);
-        showErrorToast(
-          error instanceof Error
-            ? `Couldn’t finish adding to your note: ${error.message}`
-            : "Couldn’t finish adding to your note. Stay signed in and try again."
-        );
-        return;
-      }
-    } else {
-      clearNoteSelectionCaptureRecovery(
-        resolveBrowserSessionStorage(),
-        selectionSnapshot?.ownerScope ?? logoutScope
-      );
-    }
-
-    let noteDraftsConfirmed = discardUnconfirmed || !notesLogoutFlushRef.current;
-    const flushNotes = notesLogoutFlushRef.current;
-    if (!discardUnconfirmed && flushNotes) {
-      try {
-        // Account departure cannot race an uncancelable create/PATCH. Await
-        // the real serialized writer so purge is never authorized while a
-        // response may still arrive and change the server outcome.
-        noteDraftsConfirmed = await flushNotes();
-      } catch {
-        noteDraftsConfirmed = false;
-      }
-    }
-    if (noteDraftsConfirmed) {
-      purgeAndDisableNoteDraftRecovery(resolveBrowserLocalStorage(), logoutScope);
-    }
-    if (!noteDraftsConfirmed) {
-      setUnsafeNotesDeparturePending({ departure, discardReview });
-      return;
-    }
-
-    setUnsafeNotesDeparturePending(null);
+    const prepared = await quiesceOwnerBoundNotes(departure, discardUnconfirmed, discardReview);
+    if (!prepared) return;
+    purgePreparedOwnerState(prepared);
 
     let logoutUrl: string;
     try {
@@ -8186,7 +8239,7 @@ export function App() {
       // The server may still hold a valid session. Keep the protected account
       // view mounted, re-enable device recovery for subsequent edits, and let
       // the person retry instead of presenting a false signed-out state.
-      enableNoteDraftRecoveryScope(logoutScope);
+      enableNoteDraftRecoveryScope(prepared.recoveryScope);
       showErrorToast(
         departure === "logout"
           ? "Couldn’t sign out. You’re still signed in; try again."
@@ -8199,16 +8252,85 @@ export function App() {
     if (logoutUrl && typeof window !== "undefined") {
       window.location.assign(logoutUrl);
     }
-  }, [activeNoteSelectionCapture, apiClient, clearAuthViewState, notesRecoveryScope]);
+  }, [
+    apiClient,
+    clearAuthViewState,
+    notesRecoveryScope,
+    purgePreparedOwnerState,
+    quiesceOwnerBoundNotes,
+  ]);
 
   const logoutBisque = useCallback(
     async (): Promise<void> => await leaveAuthenticatedAccount("logout"),
     [leaveAuthenticatedAccount]
   );
 
-  const unlinkBisqueAccount = useCallback(async (): Promise<void> => {
-    await leaveAuthenticatedAccount("unlink");
-  }, [leaveAuthenticatedAccount]);
+  const unlinkBisqueAccount = useCallback(async (
+    discardUnconfirmed = false
+  ): Promise<void> => {
+    if (bisqueUnlinkTransitionInFlightRef.current) return;
+    const ownerScope = notesRecoveryScopeRef.current;
+    bisqueUnlinkTransitionInFlightRef.current = true;
+    setBisqueUnlinkTransitionPending(true);
+    try {
+      if (authProvider !== "workos") {
+        await leaveAuthenticatedAccount("unlink", discardUnconfirmed);
+        return;
+      }
+
+      await performAuthenticatedBisqueUnlink({
+        apiClient,
+        ownerScope,
+        currentOwnerScope: () => notesRecoveryScopeRef.current,
+        prepareOwnerState: async () => {
+          // The account stays, so an unconfirmed review copy asks for no
+          // choice here. It is kept on this device whatever the result.
+          await settleTrainingReviewBeforeDeparture(ownerScope).catch(() => undefined);
+          return await quiesceOwnerBoundNotes("workos-unlink", discardUnconfirmed);
+        },
+        applyResult: (result, prepared) => {
+          if (result.kind === "indeterminate") {
+            // Neither response could prove which principal now owns the cookie.
+            // Hide A while retaining its scope-isolated device recovery.
+            clearAuthViewState();
+            setAuthError(
+              "Ultra couldn’t verify whether BisQue was unlinked or which account is active. Sign in again."
+            );
+            return;
+          }
+          if (result.kind === "signed-out") {
+            purgePreparedOwnerState(prepared);
+            clearAuthViewState();
+            setAuthNotice(accountApprovalMessageFromSession(result.session));
+            return;
+          }
+          if (result.kind === "principal-changed") {
+            purgePreparedOwnerState(prepared);
+            clearAuthViewState();
+            applyAuthenticatedSession(result.session);
+            return;
+          }
+
+          // WorkOS remains the account authority after its linked BisQue
+          // credentials are removed. Keep the protected workspace and owner-bound
+          // Notes state mounted; only clear the now-invalid BisQue projection.
+          setBisqueCredentialsLinked(false);
+          setBisqueResourceCountsState({ requestKey: "", counts: null });
+        },
+      });
+    } finally {
+      bisqueUnlinkTransitionInFlightRef.current = false;
+      setBisqueUnlinkTransitionPending(false);
+    }
+  }, [
+    apiClient,
+    applyAuthenticatedSession,
+    authProvider,
+    clearAuthViewState,
+    leaveAuthenticatedAccount,
+    purgePreparedOwnerState,
+    quiesceOwnerBoundNotes,
+  ]);
 
   const promptBisqueAuthentication = useCallback(async (message: string): Promise<void> => {
     const nextMessage = message.trim() || "BisQue authentication is required.";
@@ -15312,6 +15434,7 @@ export function App() {
             authMode={authMode}
             authIsAdmin={authIsAdmin}
             bisqueCredentialsLinked={bisqueCredentialsLinked}
+            bisqueUnlinkPending={bisqueUnlinkTransitionPending}
             themePreference={themePreference}
             bisqueNavLinks={bisqueNavLinks}
             onThemePreferenceChange={setThemePreference}
@@ -16184,20 +16307,35 @@ export function App() {
           </Suspense>
         ) : null}
         <ConfirmDialog
-          open={unsafeNotesDeparturePending !== null}
-          question="Discard unsaved note changes?"
-          cancelLabel="Stay signed in"
-          confirmLabel="Discard changes"
+          open={unsafeNotesDepartureOpen}
+          question={
+            unsafeNotesDeparture.kind === "workos-unlink"
+              ? "Unlink BisQue anyway?"
+              : "Discard unsaved note changes?"
+          }
+          cancelLabel={
+            unsafeNotesDeparture.kind === "workos-unlink" ? "Keep BisQue linked" : "Stay signed in"
+          }
+          confirmLabel={
+            unsafeNotesDeparture.kind === "workos-unlink" ? "Unlink anyway" : "Discard changes"
+          }
           destructive
-          onClose={() => setUnsafeNotesDeparturePending(null)}
+          onClose={() => setUnsafeNotesDepartureOpen(false)}
           onConfirm={() => {
-            const held = unsafeNotesDeparturePending;
-            setUnsafeNotesDeparturePending(null);
-            if (held) void leaveAuthenticatedAccount(held.departure, true, held.discardReview);
+            const { kind: departure, discardReview } = unsafeNotesDeparture;
+            setUnsafeNotesDepartureOpen(false);
+            if (departure === "workos-unlink") {
+              void unlinkBisqueAccount(true).catch((error) => {
+                showErrorToast(`Couldn’t unlink this account. ${normalizeApiError(error)}`);
+              });
+            } else {
+              void leaveAuthenticatedAccount(departure, true, discardReview);
+            }
           }}
         >
-          Ultra couldn’t save some changes to your notes. Stay signed in to try again, or discard the
-          copy on this device.
+          {unsafeNotesDeparture.kind === "workos-unlink"
+            ? "Ultra couldn’t save some changes to your notes. Keep BisQue linked to try again. If you unlink now, the copy on this device stays unless you’re signed out or the account changes."
+            : "Ultra couldn’t save some changes to your notes. Stay signed in to try again, or discard the copy on this device."}
         </ConfirmDialog>
         <ConfirmDialog
           open={unsafeTrainingDeparture !== null}

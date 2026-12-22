@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { ArrowUpRightIcon } from "lucide-react";
 
 import { BrandWordmark } from "@/components/BrandWordmark";
@@ -49,6 +49,7 @@ export function AuthScreen({
   onStartHostedAuth,
   onRequestAccount,
 }: AuthScreenProps) {
+  const panelId = useId();
   const [mode, setMode] = useState<AuthMode>("login");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -269,11 +270,16 @@ export function AuthScreen({
                 className="grid w-full grid-cols-2"
                 aria-label="Authentication mode"
               >
-                <TabsTrigger value="login">Sign in</TabsTrigger>
-                <TabsTrigger value="guest">Request an account</TabsTrigger>
+                {/* Both change the one panel below, so both name it. */}
+                <TabsTrigger value="login" aria-controls={panelId}>
+                  Sign in
+                </TabsTrigger>
+                <TabsTrigger value="guest" aria-controls={panelId}>
+                  Request an account
+                </TabsTrigger>
               </TabsList>
               {/* The first field is the next stop after the segment, not the panel around it. */}
-              <TabsContent value={mode} tabIndex={-1}>
+              <TabsContent id={panelId} value={mode} tabIndex={-1}>
                 {form}
               </TabsContent>
             </Tabs>

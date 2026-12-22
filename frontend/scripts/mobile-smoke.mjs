@@ -538,7 +538,8 @@ async function runCase(browser, testCase) {
     const mobileMetrics = await captureCommonMetrics(page);
     result.fonts = mobileMetrics.fonts;
     result.composerRect = mobileMetrics.composerRect;
-    assert(metrics.fonts.body === "16px", `${testCase.name}: body font expected 16px`);
+    // Interface text is 14px at every width. Text in a field is 16px on a phone, where a browser would zoom in on less.
+    assert(metrics.fonts.body === "14px", `${testCase.name}: body font expected 14px`);
     assert(
       mobileMetrics.fonts.composer === "16px",
       `${testCase.name}: composer font expected 16px`

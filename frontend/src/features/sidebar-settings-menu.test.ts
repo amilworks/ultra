@@ -72,6 +72,13 @@ describe("sidebar settings menu", () => {
     expect(settingsDialog).toMatch(/Open BisQue/);
     expect(settingsDialog).toMatch(/Unlink account/);
     expect(app + settingsDialog).not.toMatch(/successfully/i);
+    const settingsLinkHandler = app.match(
+      /const linkBisqueAccountFromSettings = useCallback\([\s\S]*?\n {2}\);\n\n {2}const requestAccount/
+    )?.[0];
+    expect(settingsLinkHandler, "Settings BisQue link handler is missing").toBeDefined();
+    expect(settingsLinkHandler).toMatch(
+      /const imageCount = await loadOptionalBisqueImageCount\(\(options\) =>\s*apiClient\.searchBisqueResources\(options\)\s*\)/s
+    );
     expect(deferredToaster).toMatch(/<LazyToaster/);
     expect(accountButton).toMatch(/app-sidebar-user-menu/);
     expect(accountButton).toMatch(/<Avatar className="app-sidebar-account-avatar">/);

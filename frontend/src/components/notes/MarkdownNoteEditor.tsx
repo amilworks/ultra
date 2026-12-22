@@ -5,7 +5,8 @@
  *   view of it; serialization is remark-stringify pinned to the house
  *   dialect (`-` bullets, `---` rules) plus the ==highlight== handler.
  * - Opening a note never rewrites it: markdown leaves this component only
- *   through the listener's markdownUpdated, which fires on real doc changes.
+ *   through reportMarkdown, which knows what opening does to a text. The
+ *   listener calls it after a pause in the typing, the page's settle at once.
  * - Typography rides the SAME pk-message-content voice chat answers use —
  *   the editable surface IS the rendered note (no separate preview).
  * - ultra://resource media render through node views resolved against the
@@ -15,16 +16,16 @@
  * file only when a Markdown-mode note is open.
  */
 
-import { useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 
 import {
   commandsCtx,
   defaultValueCtx,
-  editorStateCtx,
   editorViewCtx,
   editorViewOptionsCtx,
   remarkStringifyOptionsCtx,
   rootCtx,
+  serializerCtx,
   Editor,
 } from "@milkdown/kit/core";
 import type { Ctx } from "@milkdown/kit/ctx";
@@ -66,7 +67,7 @@ import { listener, listenerCtx } from "@milkdown/kit/plugin/listener";
 import { trailing } from "@milkdown/kit/plugin/trailing";
 import { exitCode } from "@milkdown/kit/prose/commands";
 import type { MarkType, Node as ProseNode } from "@milkdown/kit/prose/model";
-import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
+import { type EditorState, Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import { deleteColumn, deleteRow, deleteTable } from "@milkdown/kit/prose/tables";
 import {
   Decoration,
@@ -139,6 +140,8 @@ export type NotesEditorHandle = {
   applyLink: (href: string) => void;
   removeLink: () => void;
   insertMarkdown: (markdown: string) => void;
+  /** Reports what was typed since the last report. By itself the editor waits for a pause in the typing. */
+  settle: () => void;
   focus: () => void;
 };
 
@@ -158,7 +161,7 @@ export type MarkdownNoteEditorProps = {
   /** Resolves a Resources file id to its download URL (apiClient-bound). */
   resourceUrl: (fileId: string) => string;
   onMarkdownChange: (markdown: string) => void;
-  onBlur: () => void;
+  onBlur: (event: FocusEvent) => void;
   onActiveStatesChange: (states: NotesActiveStates) => void;
   onSelectionAnchorChange: (anchor: NotesEditorAnchor | null) => void;
   /** Where the caret is and, inside a table, where that table is. */
@@ -237,11 +240,10 @@ const notesKeymap = $useKeymap("ultraNotesKeymap", {
   },
 });
 
-const markIsActive = (ctx: Ctx, type: MarkType | undefined): boolean => {
+const markIsActive = (state: EditorState, type: MarkType | undefined): boolean => {
   if (!type) {
     return false;
   }
-  const state = ctx.get(editorStateCtx);
   const { empty, from, to, $from } = state.selection;
   if (empty) {
     return Boolean(type.isInSet(state.storedMarks ?? $from.marks()));
@@ -262,8 +264,7 @@ const tableAnchorAt = (view: EditorView): NotesEditorAnchor | null => {
   return null;
 };
 
-const readActiveStates = (ctx: Ctx): NotesActiveStates => {
-  const state = ctx.get(editorStateCtx);
+const readActiveStates = (ctx: Ctx, state: EditorState): NotesActiveStates => {
   const { $from } = state.selection;
   let block: NotesActiveStates["block"] = "body";
   let inTable = false;
@@ -278,18 +279,29 @@ const readActiveStates = (ctx: Ctx): NotesActiveStates => {
     }
   }
   const linkType = linkSchema.type(ctx);
-  const linkActive = markIsActive(ctx, linkType);
+  const linkActive = markIsActive(state, linkType);
   let linkHref: string | null = null;
   if (linkActive) {
-    const mark = linkType.isInSet(state.storedMarks ?? $from.marks());
-    linkHref = mark ? String(mark.attrs.href ?? "") : null;
+    if (state.selection.empty) {
+      const mark = linkType.isInSet(state.storedMarks ?? $from.marks());
+      linkHref = mark ? String(mark.attrs.href ?? "") : null;
+    } else {
+      // At a link's left boundary, $from.marks() can describe the preceding
+      // plain text. Read the selected content that made the link active.
+      state.doc.nodesBetween(state.selection.from, state.selection.to, (node) => {
+        const mark = linkType.isInSet(node.marks);
+        if (linkHref === null && mark) {
+          linkHref = String(mark.attrs.href ?? "");
+        }
+      });
+    }
   }
   return {
-    bold: markIsActive(ctx, strongSchema.type(ctx)),
-    italic: markIsActive(ctx, emphasisSchema.type(ctx)),
-    strike: markIsActive(ctx, strikethroughSchema.type(ctx)),
-    code: markIsActive(ctx, inlineCodeSchema.type(ctx)),
-    highlight: markIsActive(ctx, highlightSchema.type(ctx)),
+    bold: markIsActive(state, strongSchema.type(ctx)),
+    italic: markIsActive(state, emphasisSchema.type(ctx)),
+    strike: markIsActive(state, strikethroughSchema.type(ctx)),
+    code: markIsActive(state, inlineCodeSchema.type(ctx)),
+    highlight: markIsActive(state, highlightSchema.type(ctx)),
     link: linkActive,
     linkHref,
     block,
@@ -450,6 +462,7 @@ function MarkdownNoteEditorCore({
     resourceUrl,
   ]);
   const initialMarkdownRef = useRef(defaultMarkdown);
+  const reportedRef = useRef<{ doc: ProseNode | null; markdown: string } | null>(null);
   const activeFrameRef = useRef<number | null>(null);
 
   /* ultra://resource media render as real players/images inside the editing
@@ -501,9 +514,53 @@ function MarkdownNoteEditorCore({
     []
   );
 
-  const { get } = useEditor(
-    (root) =>
-      Editor.make()
+  const reportMarkdown = useCallback((markdown: string, doc: ProseNode | null = null) => {
+    const prevMarkdown = reportedRef.current?.markdown;
+    reportedRef.current = { doc, markdown };
+    // The trailing plugin appends an empty paragraph after terminal
+    // tables/lists/code so the caret can escape. Its one-newline
+    // hydration delta is editor structure, not a durable note edit.
+    if (markdown !== prevMarkdown && markdown !== `${prevMarkdown}\n`) {
+      callbacksRef.current.onMarkdownChange(markdown);
+    }
+  }, []);
+
+  const { get, loading } = useEditor(
+    (root) => {
+      const activeStatesPlugin = $prose(
+        (ctx) => new Plugin({
+          view: (view) => {
+            reportedRef.current = {
+              doc: view.state.doc,
+              markdown: ctx.get(serializerCtx)(view.state.doc),
+            };
+            const publish = (state: EditorState) => {
+              const states = readActiveStates(ctx, state);
+              if (import.meta.env.DEV) {
+                (window as unknown as { __notesLastStates?: unknown }).__notesLastStates = states;
+              }
+              callbacksRef.current.onActiveStatesChange(states);
+            };
+            publish(view.state);
+            return {
+              update: (nextView, previousState) => {
+                const state = nextView.state;
+                if (
+                  state.doc !== previousState.doc ||
+                  !state.selection.eq(previousState.selection) ||
+                  state.storedMarks !== previousState.storedMarks
+                ) {
+                  // Marks can change without moving the selection. Publish from
+                  // the committed view before a following command opens its UI.
+                  publish(state);
+                }
+              },
+            };
+          },
+        })
+      );
+
+      return Editor.make()
         .config((ctx) => {
           ctx.set(rootCtx, root);
           ctx.set(defaultValueCtx, initialMarkdownRef.current);
@@ -527,6 +584,20 @@ function MarkdownNoteEditorCore({
                 autocapitalize: "sentences",
                 autocorrect: "on",
                 "aria-label": "Note body",
+              },
+              handleDOMEvents: {
+                ...options.handleDOMEvents,
+                blur: (view, event) => {
+                  // A queued selection update must not reopen tools after
+                  // focus has moved to the toolbar or another field.
+                  if (activeFrameRef.current !== null) {
+                    window.clearTimeout(activeFrameRef.current);
+                    activeFrameRef.current = null;
+                  }
+                  callbacksRef.current.onCaretAnchorChange(null, null);
+                  callbacksRef.current.onBlur(event);
+                  return options.handleDOMEvents?.blur?.(view, event) ?? false;
+                },
               },
               handleKeyDown: (view, event) => {
                 if (callbacksRef.current.onMenuKeyDown(event)) {
@@ -562,27 +633,20 @@ function MarkdownNoteEditorCore({
           ctx.update(remarkStringifyOptionsCtx, withNotesDialect);
           ctx
             .get(listenerCtx)
-            .markdownUpdated((_listenerCtx, markdown, prevMarkdown) => {
-              if (markdown !== prevMarkdown) {
-                callbacksRef.current.onMarkdownChange(markdown);
-              }
-            })
-            .blur(() => {
-              callbacksRef.current.onSelectionAnchorChange(null);
-              callbacksRef.current.onCaretAnchorChange(null, null);
-              callbacksRef.current.onBlur();
-            })
+            .markdownUpdated((_listenerCtx, markdown) => reportMarkdown(markdown))
             .selectionUpdated((listenerInnerCtx) => {
               if (activeFrameRef.current !== null) {
                 return;
               }
               // A short timeout, not requestAnimationFrame: rAF freezes in
-              // hidden tabs, which would stall contextual control state until the next
+              // hidden tabs, which would stall contextual geometry until the next
               // visible frame. A timer coalesces bursts just as well.
               activeFrameRef.current = window.setTimeout(() => {
                 activeFrameRef.current = null;
-                const states = readActiveStates(listenerInnerCtx);
                 const view = listenerInnerCtx.get(editorViewCtx);
+                if (!view.hasFocus()) {
+                  return;
+                }
                 const selection = view.state.selection;
                 const caretCoords = view.coordsAtPos(selection.from);
                 const caretAnchor: NotesEditorAnchor = {
@@ -601,11 +665,6 @@ function MarkdownNoteEditorCore({
                     bottom: Math.max(start.bottom, end.bottom),
                   };
                 }
-                if (import.meta.env.DEV) {
-                  // Stress-harness breadcrumb, dev builds only.
-                  (window as unknown as { __notesLastStates?: unknown }).__notesLastStates = states;
-                }
-                callbacksRef.current.onActiveStatesChange(states);
                 callbacksRef.current.onSelectionAnchorChange(anchor);
                 callbacksRef.current.onCaretAnchorChange(caretAnchor, tableAnchorAt(view));
               }, 32);
@@ -624,11 +683,16 @@ function MarkdownNoteEditorCore({
         .use(notesMath)
         .use(notesKeymap)
         .use(taskTogglePlugin)
-        .use(mediaView),
+        .use(activeStatesPlugin)
+        .use(mediaView);
+    },
     []
   );
 
   useEffect(() => {
+    // A non-null handle must be usable immediately, including during a
+    // source-to-formatted focus handoff after asynchronous initialization.
+    if (loading || !get()) return;
     const api: NotesEditorHandle = {
       exec: (action) => {
         const editor = get();
@@ -704,7 +768,9 @@ function MarkdownNoteEditorCore({
         if (!editor) {
           return;
         }
-        const hasLink = editor.action((ctx) => markIsActive(ctx, linkSchema.type(ctx)));
+        const hasLink = editor.action((ctx) =>
+          markIsActive(ctx.get(editorViewCtx).state, linkSchema.type(ctx))
+        );
         editor.action(
           callCommand(hasLink ? updateLinkCommand.key : toggleLinkCommand.key, { href })
         );
@@ -715,11 +781,57 @@ function MarkdownNoteEditorCore({
         if (!editor) {
           return;
         }
-        editor.action(callCommand(toggleLinkCommand.key, {}));
+        editor.action((ctx) => {
+          const view = ctx.get(editorViewCtx);
+          const { state } = view;
+          const { empty, $from, ranges } = state.selection;
+          const linkType = linkSchema.type(ctx);
+          const tr = state.tr;
+          if (empty) {
+            // A mark toggle at a caret only changes future typing. Remove
+            // the contiguous document link, including other formatting splits.
+            const link = linkType.isInSet($from.marks());
+            if (link) {
+              const parent = $from.parent;
+              let child = parent.childBefore($from.parentOffset);
+              if (!child.node || !link.isInSet(child.node.marks)) {
+                child = parent.childAfter($from.parentOffset);
+              }
+              if (child.node && link.isInSet(child.node.marks)) {
+                let start = $from.start() + child.offset;
+                let end = start + child.node.nodeSize;
+                for (let i = child.index - 1; i >= 0; i -= 1) {
+                  const sibling = parent.child(i);
+                  if (!link.isInSet(sibling.marks)) break;
+                  start -= sibling.nodeSize;
+                }
+                for (let i = child.index + 1; i < parent.childCount; i += 1) {
+                  const sibling = parent.child(i);
+                  if (!link.isInSet(sibling.marks)) break;
+                  end += sibling.nodeSize;
+                }
+                tr.removeMark(start, end, link);
+              }
+            }
+            tr.setStoredMarks(linkType.removeFromSet(state.storedMarks ?? $from.marks()));
+          } else {
+            // Table selections have a separate range for each selected cell.
+            for (const range of ranges) {
+              tr.removeMark(range.$from.pos, range.$to.pos, linkType);
+            }
+          }
+          view.dispatch(tr);
+        });
         api.focus();
       },
       insertMarkdown: (markdown) => {
         get()?.action(insert(markdown));
+      },
+      settle: () => {
+        get()?.action((ctx) => {
+          const { doc } = ctx.get(editorViewCtx).state;
+          if (doc !== reportedRef.current?.doc) reportMarkdown(ctx.get(serializerCtx)(doc), doc);
+        });
       },
       focus: () => {
         get()?.action((ctx) => {
@@ -741,7 +853,7 @@ function MarkdownNoteEditorCore({
         delete (window as unknown as { __notesEditorView?: unknown }).__notesEditorView;
       }
     };
-  }, [bindApi, get]);
+  }, [bindApi, get, loading, reportMarkdown]);
 
   useEffect(() => {
     return () => {

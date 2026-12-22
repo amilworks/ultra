@@ -1,10 +1,17 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { NotesEditorAnchor } from "./notes/MarkdownNoteEditor";
 import { NotesPage } from "./NotesPage";
 import { PhoneBarActionProvider, PhoneBarLeadingProvider } from "@/components/layout/ScreenHeader";
 import { ApiError, type ApiClient, type NoteRecord, type NoteWritePayload } from "@/lib/api";
 import { writeNoteDraftRecovery } from "@/lib/noteDraftRecovery";
+
+const editorSelection = vi.hoisted(() => ({
+  change: null as ((anchor: NotesEditorAnchor | null) => void) | null,
+}));
+
+const editorReadiness = vi.hoisted(() => ({ delay: 0 }));
 
 vi.mock("@/components/notes/MarkdownNoteEditor", async () => {
   const React = await import("react");
@@ -13,32 +20,33 @@ vi.mock("@/components/notes/MarkdownNoteEditor", async () => {
     defaultMarkdown,
     onMarkdownChange,
     onBlur,
+    onSelectionAnchorChange,
     onMenuRequest,
     onMenuKeyDown,
     bindApi,
   }: {
     defaultMarkdown: string;
     onMarkdownChange: (markdown: string) => void;
-    onBlur: () => void;
-    onMenuRequest: (request: {
-      kind: "blocks" | "resources";
-      anchor: { left: number; top: number; bottom: number };
-    }) => void;
+    onBlur: (event: FocusEvent) => void;
+    onSelectionAnchorChange: (anchor: NotesEditorAnchor | null) => void;
+    onMenuRequest: (request: { kind: "blocks" | "resources"; anchor: NotesEditorAnchor }) => void;
     onMenuKeyDown: (event: KeyboardEvent) => boolean;
     bindApi: (api: {
       exec: () => void;
       applyLink: () => void;
       removeLink: () => void;
       insertMarkdown: (markdown: string) => void;
+      settle: () => void;
       focus: () => void;
     } | null) => void;
   }) {
+    editorSelection.change = onSelectionAnchorChange;
     const [value, setValue] = React.useState(defaultMarkdown);
     const valueRef = React.useRef(defaultMarkdown);
     const bodyRef = React.useRef<HTMLTextAreaElement | null>(null);
 
     React.useEffect(() => {
-      bindApi({
+      const bind = () => bindApi({
         exec: () => undefined,
         applyLink: () => undefined,
         removeLink: () => undefined,
@@ -48,9 +56,16 @@ vi.mock("@/components/notes/MarkdownNoteEditor", async () => {
           setValue(next);
           onMarkdownChange(`${next}\n`);
         },
+        // This one reports every key, so nothing is ever left to say.
+        settle: () => undefined,
         focus: () => bodyRef.current?.focus(),
       });
-      return () => bindApi(null);
+      const timer = editorReadiness.delay > 0 ? setTimeout(bind, editorReadiness.delay) : null;
+      if (timer === null) bind();
+      return () => {
+        if (timer !== null) clearTimeout(timer);
+        bindApi(null);
+      };
     }, [bindApi, onMarkdownChange]);
 
     // Milkdown reports the text once as it opens it, before anything was typed.
@@ -66,7 +81,12 @@ vi.mock("@/components/notes/MarkdownNoteEditor", async () => {
         ref={bodyRef}
         aria-label="Note body"
         value={value}
-        onBlur={onBlur}
+        onSelect={({ currentTarget: { selectionStart, selectionEnd } }) =>
+          onSelectionAnchorChange(
+            selectionStart === selectionEnd ? null : { left: 100, top: 100, bottom: 120 }
+          )
+        }
+        onBlur={(event) => onBlur(event.nativeEvent)}
         onKeyDown={(event) => {
           // An open menu takes the keys first; "/" and "@" are held back for the menus they open.
           if (onMenuKeyDown(event.nativeEvent)) {
@@ -207,8 +227,43 @@ const startDraft = async () => {
   return screen.getByLabelText("Note body") as HTMLTextAreaElement;
 };
 
+const selectWords = () => {
+  const body = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Note body" });
+  act(() => body.focus());
+  body.setSelectionRange(0, 4);
+  fireEvent.select(body);
+  return body;
+};
+
+/** jsdom lays nothing out. This gives the bar over a selection a size and the window its width. */
+const measureToolbar = (viewport: number, size: { width: number; height: number }) => {
+  setWidth(viewport);
+  const holdsToolbar = (element: HTMLElement) =>
+    element.matches('[role="toolbar"], :has([role="toolbar"])') && element !== document.body;
+  const spies = [
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return holdsToolbar(this) ? size.width : 0;
+    }),
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return holdsToolbar(this) ? size.height : 0;
+    }),
+    vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(viewport),
+    vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(800),
+  ];
+  return () => spies.forEach((spy) => spy.mockRestore());
+};
+
+const toolbarPlace = () => {
+  const placed = screen
+    .getByRole("toolbar", { name: "Text formatting" })
+    .closest<HTMLElement>("[data-radix-popper-content-wrapper]")!;
+  const [left, top] = placed.style.transform.match(/-?[\d.]+(?=px)/g)!.map(Number);
+  return { left, top };
+};
+
 describe("NotesPage writing flow", () => {
   beforeEach(() => {
+    editorReadiness.delay = 0;
     vi.useFakeTimers();
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
       callback(0);
@@ -232,6 +287,230 @@ describe("NotesPage writing flow", () => {
     setWidth(originalWidth);
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it("keeps the selection toolbar mounted while keyboard focus moves through its controls", async () => {
+    const { api, mocks } = apiFor([note("toolbar")]);
+    render(<NotesPage apiClient={api} initialNoteId="toolbar" />);
+    await advance();
+    selectWords();
+
+    const bold = screen.getByRole("button", { name: "Bold" });
+    act(() => bold.focus());
+    expect(bold).toHaveFocus();
+    expect(screen.getByRole("toolbar", { name: "Text formatting" })).toBeVisible();
+    const italic = screen.getByRole("button", { name: "Italic" });
+    act(() => italic.focus());
+    expect(italic).toHaveFocus();
+    expect(mocks.updateNote).not.toHaveBeenCalled();
+
+    const search = screen.getByRole("searchbox", { name: "Search notes" });
+    act(() => search.focus());
+    expect(search).toHaveFocus();
+    expect(screen.queryByRole("toolbar", { name: "Text formatting" })).not.toBeInTheDocument();
+  });
+
+  it("returns toolbar Escape to the editor without leaving note focus mode", async () => {
+    const { api } = apiFor([note("toolbar")]);
+    render(<NotesPage apiClient={api} initialNoteId="toolbar" />);
+    await advance();
+    fireEvent.click(screen.getByRole("button", { name: "Focus on this note" }));
+    const body = selectWords();
+    const bold = screen.getByRole("button", { name: "Bold" });
+    act(() => bold.focus());
+    fireEvent.keyDown(bold, { key: "Escape" });
+    expect(body).toHaveFocus();
+    expect(screen.queryByRole("toolbar", { name: "Text formatting" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show note list" })).toBeInTheDocument();
+  });
+
+  it("walks Tab from a selection into its toolbar, unless the editor had a use for Tab", async () => {
+    const { api } = apiFor([note("toolbar")]);
+    render(<NotesPage apiClient={api} initialNoteId="toolbar" />);
+    await advance();
+    const body = selectWords();
+    const indents = (event: KeyboardEvent) => event.preventDefault();
+    body.addEventListener("keydown", indents);
+    fireEvent.keyDown(body, { key: "Tab" });
+    expect(body).toHaveFocus();
+    body.removeEventListener("keydown", indents);
+    fireEvent.keyDown(body, { key: "Tab", shiftKey: true });
+    expect(body).toHaveFocus();
+    expect(fireEvent.keyDown(body, { key: "Tab" })).toBe(false);
+    expect(screen.getByRole("button", { name: "Bold" })).toHaveFocus();
+    expect(screen.getByRole("toolbar", { name: "Text formatting" })).toBeVisible();
+  });
+
+  it("gives focus back to the text when scrolling takes the toolbar away", async () => {
+    const { api } = apiFor([note("toolbar")]);
+    render(<NotesPage apiClient={api} initialNoteId="toolbar" />);
+    await advance();
+    const body = selectWords();
+    act(() => screen.getByRole("button", { name: "Bold" }).focus());
+    fireEvent.scroll(body.closest(".notes-scroll")!);
+    expect(screen.queryByRole("toolbar", { name: "Text formatting" })).not.toBeInTheDocument();
+    expect(body).toHaveFocus();
+  });
+
+  it("does not bring the toolbar back when a link opened from it is left", async () => {
+    const { api } = apiFor([note("toolbar")]);
+    render(<NotesPage apiClient={api} initialNoteId="toolbar" />);
+    await advance();
+    selectWords();
+    const link = screen.getByRole("button", { name: "Link" });
+    act(() => link.focus());
+    fireEvent.click(link);
+    await advance();
+    expect(screen.getByRole("textbox", { name: "Link URL" })).toHaveFocus();
+    const title = screen.getByLabelText("Note title, optional");
+    act(() => title.focus());
+    expect(screen.queryByRole("textbox", { name: "Link URL" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("toolbar", { name: "Text formatting" })).not.toBeInTheDocument();
+    expect(title).toHaveFocus();
+  });
+
+  it("dismisses selection controls when focus leaves the editor for another field", async () => {
+    const { api } = apiFor([note("toolbar")]);
+    render(<NotesPage apiClient={api} initialNoteId="toolbar" />);
+    await advance();
+    selectWords();
+    const title = screen.getByRole("textbox", { name: "Note title, optional" });
+    act(() => title.focus());
+    expect(title).toHaveFocus();
+    expect(screen.queryByRole("toolbar", { name: "Text formatting" })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { label: "phone left edge", viewport: 390, width: 238, height: 54, anchor: { left: 55, top: 240, bottom: 260 } },
+    { label: "phone right edge", viewport: 390, width: 238, height: 54, anchor: { left: 380, top: 240, bottom: 260 } },
+    { label: "desktop center", viewport: 1280, width: 178, height: 42, anchor: { left: 640, top: 240, bottom: 260 } },
+    { label: "near top edge", viewport: 390, width: 238, height: 54, anchor: { left: 55, top: 60, bottom: 80 } },
+  ])("places the measured formatting toolbar within the $label", async ({ viewport, width, height, anchor }) => {
+    const restore = measureToolbar(viewport, { width, height });
+    try {
+      const { api } = apiFor([note("first")]);
+      render(<NotesPage apiClient={api} initialNoteId="first" />);
+      await advance();
+      await advance();
+      act(() => editorSelection.change!(anchor));
+      await advance();
+      const { left, top } = toolbarPlace();
+      expect(left).toBeGreaterThanOrEqual(8);
+      expect(left + width).toBeLessThanOrEqual(viewport - 8);
+      if (anchor.top >= height + 16) {
+        expect(top + height).toBe(anchor.top - 8);
+      } else {
+        expect(top).toBe(anchor.bottom + 8);
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  it("repositions when the rendered toolbar grows and stops observing when dismissed", async () => {
+    const watching = new Map<Element, () => void>();
+    vi.stubGlobal("ResizeObserver", class {
+      private seen: Element[] = [];
+      constructor(private callback: (entries: unknown[]) => void) {}
+      observe(element: Element) {
+        this.seen.push(element);
+        watching.set(element, () => this.callback([]));
+      }
+      unobserve(element: Element) { watching.delete(element); }
+      disconnect() { this.seen.forEach((element) => watching.delete(element)); }
+    });
+    const size = { width: 178, height: 42 };
+    const restore = measureToolbar(390, size);
+    try {
+      const { api } = apiFor([note("first")]);
+      render(<NotesPage apiClient={api} initialNoteId="first" />);
+      await advance();
+      await advance();
+      act(() => editorSelection.change!({ left: 55, top: 240, bottom: 260 }));
+      await advance();
+      const placed = screen
+        .getByRole("toolbar", { name: "Text formatting" })
+        .closest("[data-radix-popper-content-wrapper]")!;
+      expect(toolbarPlace().top + 42).toBe(232);
+      size.width = 238;
+      size.height = 54;
+      act(() => watching.get(placed)!());
+      await advance();
+      expect(toolbarPlace().left).toBe(8);
+      expect(toolbarPlace().top + size.height).toBe(232);
+      act(() => editorSelection.change!(null));
+      expect(screen.queryByRole("toolbar", { name: "Text formatting" })).not.toBeInTheDocument();
+      expect(watching.has(placed)).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+
+  const openLinkEditor = async () => {
+    const body = screen.getByLabelText("Note body");
+    act(() => body.focus());
+    fireEvent.keyDown(body, { key: "k", metaKey: true });
+    // The popover starts to listen for a press outside once the one that opened it is over.
+    await advance();
+    return screen.getByRole("textbox", { name: "Link URL" });
+  };
+
+  it("dismisses the link editor on an outside pointer without stealing destination focus", async () => {
+    const { api, mocks } = apiFor([note("a")]);
+    render(<NotesPage apiClient={api} initialNoteId="a" />);
+    await advance();
+    await openLinkEditor();
+    const title = screen.getByLabelText("Note title, optional");
+
+    fireEvent.pointerDown(title);
+    act(() => title.focus());
+
+    expect(screen.queryByRole("textbox", { name: "Link URL" })).not.toBeInTheDocument();
+    expect(title).toHaveFocus();
+    expect(mocks.updateNote).not.toHaveBeenCalled();
+  });
+
+  it("dismisses the link editor when keyboard focus leaves its controls", async () => {
+    const { api, mocks } = apiFor([note("a")]);
+    render(<NotesPage apiClient={api} initialNoteId="a" />);
+    await advance();
+    await openLinkEditor();
+    const search = screen.getByRole("searchbox", { name: "Search notes" });
+
+    act(() => search.focus());
+
+    expect(screen.queryByRole("textbox", { name: "Link URL" })).not.toBeInTheDocument();
+    expect(search).toHaveFocus();
+    expect(mocks.updateNote).not.toHaveBeenCalled();
+  });
+
+  it("dismisses the link editor on a non-focusable outside surface", async () => {
+    const { api } = apiFor([note("a")]);
+    render(<NotesPage apiClient={api} initialNoteId="a" />);
+    await advance();
+    await openLinkEditor();
+
+    fireEvent.pointerDown(screen.getByRole("heading", { name: "Notes" }));
+
+    expect(screen.queryByRole("textbox", { name: "Link URL" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the link editor open for internal pointer and focus changes and restores the body on Escape", async () => {
+    const { api } = apiFor([note("a")]);
+    render(<NotesPage apiClient={api} initialNoteId="a" />);
+    await advance();
+    const input = await openLinkEditor();
+    fireEvent.change(input, { target: { value: "https://example.org/research" } });
+    fireEvent.pointerDown(input);
+    const apply = screen.getByRole("button", { name: "Apply" });
+    fireEvent.pointerDown(apply);
+    act(() => apply.focus());
+
+    expect(input).toHaveValue("https://example.org/research");
+    expect(apply).toHaveFocus();
+    fireEvent.keyDown(apply, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "Link URL" })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Note body")).toHaveFocus();
   });
 
   it("focuses the body and creates nothing until the draft has meaningful text", async () => {
@@ -370,6 +649,85 @@ describe("NotesPage writing flow", () => {
     fireEvent.keyDown(body, { key: "Escape" });
     expect(fireEvent.keyDown(body, { key: "Tab" })).toBe(true);
     expect(body).toHaveValue("  Raw body");
+  });
+
+  it("does not reclaim focus moved away while a new formatted note initializes", async () => {
+    const { api } = apiFor();
+    render(<NotesPage apiClient={api} />);
+    await advance();
+    editorReadiness.delay = 100;
+    await startDraft();
+    const search = screen.getByRole("searchbox", { name: "Search notes" });
+    search.focus();
+    await advance(100);
+    expect(search).toHaveFocus();
+  });
+
+  it.each([0, 100])("focuses the formatted body after returning from source with %i ms initialization", async (delay) => {
+    const { api, mocks } = apiFor([note("first", { editor_mode: "plaintext" })]);
+    render(<NotesPage apiClient={api} />);
+    await advance();
+    await advance();
+    editorReadiness.delay = delay;
+
+    const exit = screen.getByRole("button", { name: "Return to formatted editor" });
+    exit.focus();
+    fireEvent.click(exit);
+    await advance(delay);
+
+    expect(screen.getByLabelText("Note body")).toHaveFocus();
+    expect(screen.getByLabelText("Note body")).toHaveValue("Body first");
+    expect(mocks.updateNote).toHaveBeenCalledWith("first", expect.objectContaining({
+      editor_mode: "markdown", body_markdown: "Body first",
+    }));
+  });
+
+  it.each([false, true])("preserves moved focus while the formatted editor initializes (blur: %s)", async (blur) => {
+    const { api } = apiFor([note("first", { editor_mode: "plaintext" })]);
+    render(<NotesPage apiClient={api} />);
+    await advance();
+    await advance();
+    editorReadiness.delay = 100;
+
+    const exit = screen.getByRole("button", { name: "Return to formatted editor" });
+    exit.focus();
+    fireEvent.click(exit);
+    await advance();
+    const title = screen.getByLabelText("Note title, optional");
+    title.focus();
+    if (blur) title.blur();
+    await advance(100);
+
+    expect(screen.getByLabelText("Note body")).not.toHaveFocus();
+    expect(blur ? document.body : title).toHaveFocus();
+  });
+
+  it("does not carry source-return focus into another note", async () => {
+    const { api } = apiFor([
+      note("first", { editor_mode: "plaintext" }), note("second"),
+    ]);
+    const { rerender } = render(<NotesPage apiClient={api} initialNoteId="first" />);
+    await advance();
+    await advance();
+    editorReadiness.delay = 100;
+    const exit = screen.getByRole("button", { name: "Return to formatted editor" });
+    exit.focus();
+    fireEvent.click(exit);
+    await advance();
+    rerender(<NotesPage apiClient={api} initialNoteId="second" />);
+    await advance();
+    await advance(100);
+
+    expect(screen.getByLabelText("Note body")).toHaveValue("Body second");
+    expect(screen.getByLabelText("Note body")).not.toHaveFocus();
+  });
+
+  it("does not focus the body when simply opening a saved formatted note", async () => {
+    const { api } = apiFor([note("first")]);
+    render(<NotesPage apiClient={api} initialNoteId="first" />);
+    await advance();
+    await advance();
+    expect(screen.getByLabelText("Note body")).not.toHaveFocus();
   });
 
   it("updates the visible Edited time from content_updated_at after autosave", async () => {
@@ -1249,6 +1607,193 @@ describe("NotesPage writing flow", () => {
     expect(mocks.getNote).toHaveBeenCalledTimes(2);
   });
 
+  it.each([true, false])("returns Back focus to the departed row (listed: %s)", async (listed) => {
+    setWidth(ONE_PANE);
+    const first = note("first");
+    const { api } = apiFor(listed ? [first] : []);
+    const onActiveNoteChange = vi.fn();
+    render(<NotesPage apiClient={api} initialNoteId="first" onActiveNoteChange={onActiveNoteChange} />);
+    await advance();
+
+    const back = screen.getByRole("button", { name: "Notes" });
+    back.focus();
+    fireEvent.click(back);
+    await advance();
+
+    expect(screen.getByTestId("notes-page")).toHaveAttribute("data-mobile-list", "true");
+    expect(listed
+      ? screen.getByRole("button", { name: /^Note first,/ })
+      : screen.getByRole("searchbox", { name: "Search notes" })
+    ).toHaveFocus();
+    expect(onActiveNoteChange).toHaveBeenLastCalledWith(null);
+  });
+
+  it.each(["saved", "failed", "moved"])("respects a pending save when returning Back focus: %s", async (outcome) => {
+    setWidth(ONE_PANE);
+    const first = note("first");
+    const { api, mocks } = apiFor([first]);
+    let resolveSave!: (record: NoteRecord) => void;
+    let rejectSave!: (error: Error) => void;
+    mocks.updateNote.mockImplementationOnce(() => new Promise<NoteRecord>((resolve, reject) => {
+      resolveSave = resolve;
+      rejectSave = reject;
+    }));
+    const onActiveNoteChange = vi.fn();
+    render(<><button>Outside Notes</button><NotesPage apiClient={api} initialNoteId="first" onActiveNoteChange={onActiveNoteChange} /></>);
+    await advance();
+    fireEvent.change(screen.getByLabelText("Note body"), { target: { value: "Edited body" } });
+    const back = screen.getByRole("button", { name: "Notes" });
+    back.focus();
+    fireEvent.click(back);
+    await advance();
+    expect(mocks.updateNote).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("notes-page")).not.toHaveAttribute("data-mobile-list");
+    expect(back).toHaveFocus();
+
+    const outside = screen.getByRole("button", { name: "Outside Notes" });
+    if (outcome === "moved") outside.focus();
+    await act(async () => {
+      if (outcome === "failed") rejectSave(new Error("offline"));
+      else resolveSave(note("first", { body_markdown: "Edited body", revision: 2 }));
+    });
+    await advance();
+    if (outcome === "failed") {
+      expect(screen.getByTestId("notes-page")).not.toHaveAttribute("data-mobile-list");
+      expect(back).toHaveFocus();
+      expect(onActiveNoteChange).not.toHaveBeenCalledWith(null);
+    } else {
+      expect(screen.getByTestId("notes-page")).toHaveAttribute("data-mobile-list", "true");
+      expect(outcome === "moved" ? outside : screen.getByRole("button", { name: /^Note first,/ })).toHaveFocus();
+    }
+  });
+
+  it("returns Back focus to the row of a note that could not be opened", async () => {
+    setWidth(ONE_PANE);
+    const { api, mocks } = apiFor([note("first")]);
+    mocks.getNote.mockRejectedValue(new Error("offline"));
+    render(<NotesPage apiClient={api} initialNoteId="first" />);
+    await advance();
+    const back = screen.getByRole("button", { name: "Notes" });
+    back.focus();
+    fireEvent.click(back);
+    await advance();
+    expect(screen.getByRole("button", { name: /^Note first,/ })).toHaveFocus();
+  });
+
+  it.each([true, false])("returns Back focus after a new draft (meaningful: %s)", async (meaningful) => {
+    setWidth(ONE_PANE);
+    const { api, mocks } = apiFor();
+    render(<NotesPage apiClient={api} />);
+    await advance();
+    const body = await startDraft();
+    if (meaningful) fireEvent.change(body, { target: { value: "New finding" } });
+    const back = screen.getByRole("button", { name: "Notes" });
+    back.focus();
+    fireEvent.click(back);
+    await advance();
+    expect(mocks.createNote).toHaveBeenCalledTimes(meaningful ? 1 : 0);
+    expect(meaningful
+      ? screen.getByRole("button", { name: /^New finding,/ })
+      : screen.getByRole("searchbox", { name: "Search notes" })
+    ).toHaveFocus();
+  });
+
+  it.each([false, true])("hands focus from the row to the way back while a note opens (load fails: %s)", async (fails) => {
+    setWidth(ONE_PANE);
+    const first = note("first", { title: "First note" });
+    const { api, mocks } = apiFor([first]);
+    let resolveLoad!: (record: NoteRecord) => void;
+    let rejectLoad!: (error: Error) => void;
+    mocks.getNote.mockReturnValue(new Promise((resolve, reject) => {
+      resolveLoad = resolve;
+      rejectLoad = reject;
+    }));
+    render(<NotesPage apiClient={api} />);
+    await advance();
+
+    const row = screen.getByRole("button", { name: /First note/ });
+    row.focus();
+    fireEvent.click(row);
+    await advance();
+
+    const reader = screen.getByRole("region", { name: "Note" });
+    const back = within(reader).getByRole("button", { name: "Notes" });
+    expect(back).toHaveFocus();
+    expect(reader).toHaveAttribute("aria-busy", "true");
+    await act(async () => {
+      if (fails) rejectLoad(new Error("request timed out"));
+      else resolveLoad(first);
+    });
+    await advance();
+    expect(back).toHaveFocus();
+    expect(reader).toHaveAttribute("aria-busy", "false");
+    if (fails) expect(screen.getByRole("alert")).toHaveTextContent("Ultra couldn’t open this note");
+    else expect(screen.getByLabelText("Note body")).toHaveValue("Body first");
+  });
+
+  it("hands focus to the way back when reopening the warm note without another fetch", async () => {
+    setWidth(ONE_PANE);
+    const { api, mocks } = apiFor([note("first", { title: "First note" })]);
+    render(<NotesPage apiClient={api} />);
+    await advance();
+    fireEvent.click(screen.getByRole("button", { name: /First note/ }));
+    await advance();
+    fireEvent.click(screen.getByRole("button", { name: "Notes" }));
+    await advance();
+    const row = screen.getByRole("button", { name: /First note/ });
+    row.focus();
+    fireEvent.click(row);
+    await advance();
+
+    expect(screen.getByRole("button", { name: "Notes" })).toHaveFocus();
+    expect(mocks.getNote).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not reclaim focus when a pending note load completes", async () => {
+    setWidth(ONE_PANE);
+    const first = note("first", { title: "First note" });
+    const { api, mocks } = apiFor([first]);
+    let resolveLoad!: (record: NoteRecord) => void;
+    mocks.getNote.mockReturnValue(new Promise((resolve) => { resolveLoad = resolve; }));
+    render(<><button>Outside Notes</button><NotesPage apiClient={api} /></>);
+    await advance();
+    const row = screen.getByRole("button", { name: /First note/ });
+    row.focus();
+    fireEvent.click(row);
+    await advance();
+    expect(screen.getByRole("button", { name: "Notes" })).toHaveFocus();
+    const outside = screen.getByRole("button", { name: "Outside Notes" });
+    outside.focus();
+    await act(async () => { resolveLoad(first); });
+    await advance();
+    expect(outside).toHaveFocus();
+  });
+
+  it("preserves desktop row focus when selecting a different note", async () => {
+    const { api } = apiFor([note("first"), note("second")]);
+    render(<NotesPage apiClient={api} />);
+    await advance();
+    const row = screen.getByRole("button", { name: /Note second/ });
+    row.focus();
+    fireEvent.click(row);
+    await advance();
+    expect(screen.getByLabelText("Note body")).toHaveValue("Body second");
+    expect(row).toHaveFocus();
+  });
+
+  it("preserves existing focus when a note opens through a deep link", async () => {
+    setWidth(ONE_PANE);
+    const { api } = apiFor([note("first")]);
+    const view = render(<><button>Outside Notes</button><NotesPage apiClient={api} /></>);
+    await advance();
+    const outside = screen.getByRole("button", { name: "Outside Notes" });
+    outside.focus();
+    view.rerender(<><button>Outside Notes</button><NotesPage apiClient={api} initialNoteId="first" /></>);
+    await advance();
+    expect(screen.getByLabelText("Note body")).toHaveValue("Body first");
+    expect(outside).toHaveFocus();
+  });
+
   it("clears the specific-note deep link when mobile navigation returns to the list", async () => {
     setWidth(ONE_PANE);
     const first = note("first", { title: "First note", body_markdown: "First body" });
@@ -1772,6 +2317,47 @@ describe("NotesPage form", () => {
     fireEvent.click(back);
     await advance();
     expect(screen.getByRole("button", { name: /^Note second/ })).toHaveFocus();
+  });
+
+  it("hands the focus to and from the phone's top bar, and to the search when the draft came to nothing", async () => {
+    const { leading, done } = renderOnPhone(apiFor([note("first")]).api);
+    await advance();
+    const row = screen.getByRole("button", { name: /^Note first/ });
+    row.focus();
+    fireEvent.click(row);
+    await advance();
+    const back = within(leading).getByRole("button", { name: "Back to notes" });
+    expect(back).toHaveFocus();
+    fireEvent.click(back);
+    await advance();
+    expect(screen.getByRole("button", { name: /^Note first/ })).toHaveFocus();
+
+    await startDraft();
+    expect(screen.getByLabelText("Note body")).toHaveFocus();
+    fireEvent.click(within(leading).getByRole("button", { name: "Back to notes" }));
+    await advance();
+    expect(screen.getByRole("searchbox", { name: "Search notes" })).toHaveFocus();
+    done();
+  });
+
+  it("leaves the focus alone when the window gets narrower with no note open", async () => {
+    let resized: (() => void)[] = [];
+    vi.stubGlobal("matchMedia", (media: string) => ({
+      matches: false,
+      media,
+      addEventListener: (_type: string, listener: () => void) => resized.push(listener),
+      removeEventListener: (_type: string, listener: () => void) => {
+        resized = resized.filter((other) => other !== listener);
+      },
+    }));
+    render(<NotesPage apiClient={apiFor().api} />);
+    await advance();
+    act(() => {
+      setWidth(ONE_PANE);
+      resized.forEach((listener) => listener());
+    });
+    expect(screen.getByTestId("notes-page")).toHaveAttribute("data-mobile-list", "true");
+    expect(document.body).toHaveFocus();
   });
 
   it("does not take the focus when a link opens a note by itself", async () => {

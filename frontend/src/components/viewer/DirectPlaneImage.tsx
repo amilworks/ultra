@@ -768,7 +768,7 @@ export const DirectPlaneImage = forwardRef<ViewerCanvasHandle, DirectPlaneImageP
               aria-valuenow={loadProgress != null ? Math.round(loadProgress * 100) : undefined}
             >
               <div
-                className={`viewer-progress-bar${loadProgress == null ? " viewer-progress-bar--indeterminate" : ""}`}
+                className="viewer-progress-bar"
                 style={loadProgress != null ? { width: `${Math.round(loadProgress * 100)}%` } : undefined}
               />
             </div>

@@ -1,9 +1,27 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
 const stylesSource = readFileSync(path.join(process.cwd(), "src/styles.css"), "utf8");
+
+describe("the class names of the viewer", () => {
+  it("has a rule for each one in the markup, so nobody looks for a style that is not there", () => {
+    const folder = path.join(process.cwd(), "src/components/viewer");
+    const files = readdirSync(folder, { recursive: true, encoding: "utf8" });
+    const read = (name: string) => readFileSync(path.join(folder, name), "utf8");
+    const styles = stylesSource + read("hdf5/hdf5-viewer.css");
+    const markup = files.filter((name) => name.endsWith(".tsx") && !name.includes(".test.")).map(read).join("\n");
+    const names = (markup.match(/className=(?:"[^"]*"|\{[^}]*\})/g) ?? []).flatMap(
+      (found) => found.match(/(?<![\w-])viewer-[a-z0-9-]+/g) ?? []
+    );
+    // The export of a picture finds its label by this one, and a test finds the distance by the other.
+    const readElsewhere = ["viewer-scale-bar-label", "viewer-mpr-distance-readout"];
+    expect(names.length).toBeGreaterThan(50);
+    const unstyled = [...new Set(names)].filter((name) => !new RegExp(`\\.${name}(?![\\w-])`).test(styles));
+    expect(unstyled.filter((name) => !readElsewhere.includes(name))).toEqual([]);
+  });
+});
 
 describe("scientific viewer responsive layout", () => {
   it("keeps the direct-image WebGL canvas out of the mobile height calculation", () => {

@@ -1066,6 +1066,7 @@ describe("ResourceBrowser", () => {
       sha256: `sha-volume-${index}`,
       created_at: `2026-06-02T22:${String(index % 60).padStart(2, "0")}:00Z`,
     }));
+    localStorage.setItem("bisque.resources.view_mode", "table");
     render(
       <ResourceBrowser
         {...baseProps}
@@ -1074,7 +1075,6 @@ describe("ResourceBrowser", () => {
       />
     );
 
-    showResourcesAs("Table");
 
     const table = screen.getByRole("table", { name: "Resources table" });
     // The page scrolls, not the table, so a list has one scroll bar.

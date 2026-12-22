@@ -2547,8 +2547,9 @@ export function ResourceBrowser({
                   aria-label={`Select ${displayName}`}
                   checked={isSelected}
                   // Not here until you point at the tile, reach it with the keyboard, or have started
-                  // selecting. A finger cannot point, so on a touch screen it is simply there.
-                  className="absolute top-3 left-3 opacity-0 group-focus-within/tile:opacity-100 group-hover/tile:opacity-100 group-data-[selecting=true]/tiles:opacity-100 pointer-coarse:opacity-100"
+                  // selecting. A finger cannot point, so on a touch screen it is simply there. The tile cuts
+                  // off what reaches past its corner, so a finger's 44 grows to the right and down.
+                  className="absolute top-3 left-3 pointer-coarse:after:size-11 opacity-0 group-focus-within/tile:opacity-100 group-hover/tile:opacity-100 group-data-[selecting=true]/tiles:opacity-100 pointer-coarse:opacity-100"
                   onCheckedChange={(checked) =>
                     toggleResourceSelection(resource.file_id, checked === true)
                   }
@@ -2625,6 +2626,7 @@ export function ResourceBrowser({
                   <Checkbox
                     aria-label={`Select ${displayName}`}
                     checked={isSelected}
+                    className="pointer-coarse:after:-inset-3.75"
                     onCheckedChange={(checked) =>
                       toggleResourceSelection(resource.file_id, checked === true)
                     }

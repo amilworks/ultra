@@ -45,9 +45,9 @@ Day is paper and Night is charcoal. Both use the same names, so a component neve
 
 **Grounds.** Put a screen on `bg-main`. Put what sits or floats on `bg-raised`, and what you type into on `bg-sunk`. The sidebar has a ground of its own, `sidebar`. A card may hold a field. It never holds another card.
 
-**Ink.** Use `text-main` for what matters, `text-secondary` for second lines and icons, and `text-muted` for hints and metadata. All three hold 4.5:1 on every ground in both themes. `mark` and `mark-faint` are for marks that repeat what the words already say, such as an underline. They are never for words.
+**Ink.** Use `text-main` for what matters, `text-secondary` for second lines and icons, and `text-muted` for hints and metadata. All three hold 4.5:1 on every ground in both themes. `mark` and `mark-faint` are for marks that repeat what the words already say, such as an underline. They are never for words. `mark-faint` is also the ground of selected text.
 
-**Fills.** `fill-1`, `fill-2` and `fill-3` are the theme’s own ink at 6, 12 and 18%, laid over whatever is underneath. When a row fills, its quiet words step up: `text-muted` becomes `text-secondary` on `fill-1` and `fill-2`, and everything is `text-main` on `fill-3`.
+**Fills.** `fill-1`, `fill-2` and `fill-3` are the theme’s own ink at 6, 12 and 18%, laid over whatever is underneath. When a row, a button or a fold fills, its quiet words step up: `text-muted` becomes `text-secondary`. One rule in `src/styles.css` does it for all of them, so no part and no screen does it again.
 
 **Meaning.** Four colours speak, and none of them speaks alone. Each sits beside a word or an icon.
 
@@ -62,7 +62,6 @@ Day is paper and Night is charcoal. Both use the same names, so a component neve
 
 - Series take `chart-1` to `chart-7` in that order. A series keeps its colour when others are filtered away. `chart-8` is graphite, for “Other” or a baseline.
 - Amounts run from `chart-seq-1` to `chart-seq-7`. Zero is `fill-1`, not the first step. Numbers are `text-main` on steps 1 to 3 and `on-ink` on steps 5 to 7. Step 4 carries no number.
-- Differences run from `chart-div-1` through `chart-div-mid` to `chart-div-7`.
 - Names and numbers stay in ink, next to a line or dot in the series colour. Gridlines are `line`, the axis is `line-strong`, and labels are `caption` in `text-muted`.
 
 **Over an image.** Controls sit on `glass` in `on-glass`, in both themes, because the image under them can be any colour. Fade the controls if you must. Never fade the file’s name or its size.
@@ -77,7 +76,7 @@ Choose a style by its job, never by its size. If nothing fits, the element proba
 
 | Job | Style |
 | --- | --- |
-| The question on Home, and nothing else | `display` |
+| The question on Home, and the line beside the picture you sign in at | `display` |
 | The name of a screen, one per screen | `title` |
 | A card, a dialog, a section, an empty screen | `heading` |
 | An answer or a note | `reading` |
@@ -89,10 +88,10 @@ Choose a style by its job, never by its size. If nothing fits, the element proba
 | A readout over an image | `micro` |
 | Everything else | `body` |
 
-- Weight has five values: 300 once, on Home; 400 to read; 430 for the interface; 500 to press and for figures; 600 to name things.
+- Weight has five values: 300 for `display`; 400 to read; 430 for the interface; 500 to press and for figures; 600 to name things.
 - Write in sentence case. Don’t set labels in capitals and don’t space them out.
 - Numbers that line up in a column, or that change while you watch, use tabular figures. All others are proportional.
-- Cut a file name in the middle, `review…0007.jpg`, because files differ at the end. Cut everything else at the end.
+- Cut a file name in the middle, `review…0007.jpg`, because files differ at the end. `MiddleTruncate` does it, and keeps the whole name in the page for search, for copying and for a screen reader. Cut everything else at the end.
 - Keep a line of reading under `frame-reading`.
 
 ## Frame and space
@@ -102,17 +101,20 @@ Every screen except Chat and Home opens on these lines.
 | Line | Desktop | Phone |
 | --- | --- | --- |
 | Sidebar | `frame-sidebar`, 260 | A drawer with the same rows |
-| Header | `frame-header`, 72. The title starts on the gutter | `frame-phone-header`, 56. The title is centred, with one action |
+| Header | `frame-header`, 72. The title starts on the gutter | `frame-phone-header`, 56. The title is centred, with one control at each end |
 | Sides | `frame-gutter`, 32 | `frame-phone-gutter`, 16 |
-| Under the header | A toolbar, 36, or tabs, 40 | A toolbar, 44, or tabs, 44 |
+| Under the header | A toolbar, as high as a control, 36, or tabs, `frame-tabs`, 40 | A toolbar, 44, or tabs, `frame-phone-tabs`, 44 |
 | Down to the content | `space-20` | `space-12` |
 
 Chat and Home use one centred column, `frame-chat`. A list beside its content is `frame-list` wide.
 
 - Space comes from nine steps and nothing between them: 2, 4, 8, 12, 16, 20, 24, 32, 48.
-- Controls come in three heights. Use `control-md` on a desktop, `control-lg` on a phone, and `control-sm` inside a track or a line of text.
+- Controls come in three heights. A part reads `control` and `control-in`, which are `control-md` and `control-sm` with a mouse, and `control-lg` and `control-md` on a phone or under a finger.
 - Below 720 the phone form applies. From 1080 a screen may add a second pane. For anything finer, use a container query on the component.
-- The phone form is a few values set in one place: controls go from 36 to 44, what sits inside them from 28 to 36, corners from 10 to 12 and from 6 to 8, and text in a field from 14 to 16.
+- The two widths are in px, in `md:`, `lg:` and every media query. A rem there grows with the browser’s own letter, and the sidebar and the phone’s bar would no longer change places at one width.
+- The phone form is a few values set in one place: controls go from 36 to 44, what sits inside them from 28 to 36, corners from 10 to 12 and from 6 to 8, and text in a field from 14 to 16. A touch screen gets those at any width. The frame follows the width alone.
+- A finger can hit 44 by 44 on everything. A part drawn smaller reaches past its edges by `touch-inset`, which is worked out from its own size. Parts that stand side by side are spaced so that no two reach over each other.
+- On a phone the top bar belongs to the app. A screen puts its one action there with `PhoneBarAction`, and its way back with `PhoneBarLeading`, which takes the place of the button that opens the sidebar. `ScreenHeader` does both from `phoneAction` and `phoneLeading`.
 
 ## Shape and elevation
 
@@ -123,12 +125,14 @@ A surface does one of three things.
 | It | Ground | Edge | Shadow | Examples |
 | --- | --- | --- | --- | --- |
 | Sits | `bg-raised` | `raised-edge` | None | Card, tile, stat strip |
-| Sinks | `bg-sunk` | None | None | Field, composer, your message |
+| Sinks | `bg-sunk` | `field-edge` on a field | None | Field, composer, your message |
 | Floats | `bg-raised` | `raised-edge` | `shadow` | Menu, dialog, tooltip, toast |
 
 Behind a dialog, a sheet or the phone’s drawer, `scrim` covers the screen. A menu, a tooltip and a toast leave the screen as it is.
 
-Nothing lifts, grows or glows under the pointer. There are no gradients, no textures, and no coloured stripes down the side of a box.
+`field-edge` is clear. It is there for people who ask for more contrast: then it, `line`, `line-strong` and `raised-edge` all become `control-edge`, which is at least 3:1, so fields, chips, cards and lines have an edge you can see.
+
+Nothing lifts, grows or glows under the pointer. There are no textures, and no coloured stripes down the side of a box. Two things fade, each for a reason: the picture on the sign-in screen darkens so its words can be read, and a list over the composer thins out at its foot while there is more below.
 
 ## States
 
@@ -141,25 +145,43 @@ A state is an amount of ink. The numbers are the steps `fill-1`, `fill-2` and `f
 | Sidebar row, list row | None | 1 | 2 | 2 |
 | Menu row | None | 2 | 2 | A check at its end |
 | Filter chip | An outline | 1 | 2 | 2 and a check |
-| Segment | None | Full ink | Full ink | `segment-on`, lighter than its track |
+| Segment | None | No change | No change | `segment-on`, lighter than its track |
 | Tab | None | Full ink | Full ink | An underline |
 
-- **On is never only a shade.** It also has a check, an underline, a lighter ground or an icon, and it is announced with `aria-pressed`, `aria-checked`, `aria-selected` or `aria-current`.
+- **On is a second sign as well as a shade**: a check, an underline, or the one light piece in a track. The row you are on, in the sidebar or a list, and an icon button that is on, such as Pin, have their fill alone. Every one of them is announced, with `aria-pressed`, `aria-checked`, `aria-selected` or `aria-current`.
+- **One choice of a few** in a `ToggleGroup` is a radio group: the arrows choose as they go. When several can be on, each is a button.
+- **Under forced colours** the system takes the grounds away. What is chosen, on or current is then drawn in its `Highlight`, from one block in `src/styles.css`.
 - **Off** is the whole control at `disabled`. Say why nearby if it isn’t obvious.
 - **Hover hides nothing.** What the pointer reveals, the keyboard reveals too, and on a touch screen it is simply there.
 
-**Focus** is one outline: 2px, `ring`, 2px away from the control. Inside a list that would clip it, it sits 2px inside.
+**Focus** is one outline: 2px, `ring`, 2px away from the control. Inside a list that would clip it, it sits 2px inside. Two differ: an underlined tab has it 6px inside, clear of its line, and a slider’s handle 1px away.
 
-- It follows the keyboard. A click never lights a control, and typing never lights a field. Browsers
+- It follows the keyboard. Clicking a control does not light it, and typing never lights a field. Browsers
   match `:focus-visible` on every focus of a text field, a click included, so
   [`src/lib/focusSource.ts`](../src/lib/focusSource.ts) writes `data-focus-source` on `<html>` and
   fields ring only when it says `keyboard`.
 - A field with something in it, such as a search with its icon and its clear button, is one control.
-  Mark the shell `data-field-shell` and it rings as a whole.
+  Mark the shell `data-field-shell` and it rings as a whole. The search at the head of a picker runs from
+  edge to edge, so it is marked `data-field-shell="inset"` and rings 2px inside.
 - A menu needs no ring. Its highlighted row is the focused one.
 - The composer and a note carry no ring either. The caret says where you are.
 - Draw it with `outline`, never with `box-shadow`, so nothing can erase it by accident. In Tailwind v4
   `focus-visible:outline-2` only sets the width, so pair it with `focus-visible:outline-solid`.
+- **When a dialog or a sheet closes, focus goes back to what opened it**, or to the button or the tile of
+  the menu it was chosen from. `DialogContent`, `AlertDialogContent` and `SheetContent` do this by
+  themselves. A screen that knows a better place, because what opened the dialog is gone, says so in
+  `onCloseAutoFocus`: it prevents the event and focuses that.
+
+## Parts to know
+
+The shared parts are in `src/components/ui`, and a part that needs explaining says so at the top of its file. These are the ones people miss.
+
+- **`ConfirmDialog`** asks before something is done that matters. Its title is the question, one line says what happens, and the button repeats the verb. `destructive` is only for what is gone afterwards.
+- **`Tabs`** has three looks. `line` is the pages of a screen, `segment` a few views of the same thing, and `rows` a list of pages beside what they show, drawn as sidebar rows.
+- **`DropdownMenuSegment`** is a small choice inside a menu, such as the theme. Choosing leaves the menu open, so you see what you chose.
+- **A tooltip** (`Tip`) gives a control without words its name. The pointer waits for it, the keyboard gets it at once, and a click never brings it.
+- **A toast** says that something happened out of sight. It is at the bottom right on a desktop. On a phone it is at the top, under the bar, so it never covers the composer or a sheet.
+- **`Problem`** says a failure once, in one place, with a way forward. The server’s own words are in Details.
 
 ## Motion
 
@@ -173,19 +195,20 @@ One curve, `cubic-bezier(0.16, 1, 0.3, 1)`, and a time for each kind of change.
 | Colour changes, hover leaves, a tooltip arrives | 160 ms |
 | A menu or a dialog settles | 200 ms |
 | Size or position changes | 220 ms |
-| A sheet slides in | 240 ms |
+| A sheet slides in 24px | 240 ms |
 | The sidebar opens or closes | 280 ms |
 
-- Floats settle 4px into place from the side they open on. Dialogs settle 6. Everything leaves by fading.
-- Animate opacity, position and flat colour. Never animate a shadow or a blur, and never transition
-  `all`. A `backdrop-filter` under a nearly opaque fill cannot be seen and still costs a repaint.
+- Floats settle 4px into place from the side they open on. Dialogs settle 6. They leave by fading. A sheet leaves at once.
+- Animate opacity, position and flat colour. Never animate a shadow, and never transition `all`. One blur
+  is animated: the words of an answer come into focus as they arrive. A `backdrop-filter` under a nearly
+  opaque fill cannot be seen and still costs a repaint.
 - Two marks keep moving, and both mean Ultra is working: the brass point, which breathes every 2.8 seconds, and the constellation beside an answer in progress. Nothing else does. There are no spinners, and words and loading shapes stand still.
-- Two things move for pleasure. The folder and the notebook in the sidebar stir when you point at them, and Home’s drawing resolves once.
+- Two things move for pleasure. The folder and the notebook in the sidebar stir when you point at them, at a pace of their own, and Home’s drawing resolves once.
 - When someone asks for less motion, things appear in place.
 
 ## Icons
 
-Icons are Lucide, at `icon-size` and `icon-stroke`, in `text-secondary` beside a label and `text-main` under the pointer. Resources and Notes use Ultra’s own drawings of Lucide’s folder and notebook, because those two move. One icon is filled, the square that stops Ultra. There are no emoji.
+Icons are Lucide, 16px (`size-4`) with Lucide’s own stroke, and 20 in the phone’s top bar (`icon-size-phone-header`). An icon is `text-secondary` beside a label, and an icon button turns `text-main` under the pointer. Resources and Notes use Ultra’s own drawings of Lucide’s folder and notebook, because those two move. One icon is filled, the square that stops Ultra. There are no emoji.
 
 An icon stands beside its word. It stands alone only when there is no room and the meaning is common, and then it has a label for screen readers and a tooltip.
 
@@ -203,6 +226,8 @@ Every meaning has one icon, and every icon one meaning.
 | Folds and unfolds | `chevron-right` |
 | Chosen | `check` |
 | Close | `x` |
+| Delete | `trash-2` |
+| Zoom | `zoom-in`, `zoom-out` |
 | Send | `arrow-up` |
 | Problem | `circle-alert` |
 | Steer, queue, stop | `zap`, `arrow-up`, `square` with its word |
@@ -247,9 +272,11 @@ Five layers, and nothing between them: `layer-sticky` 10, `layer-nav` 20, `layer
 
 | Check | Holds |
 |---|---|
-| `pnpm design:check` | `src/tokens.css` matches `tokens.mjs`, and no count in `budget.json` went up. |
-| `src/features/design-system-sync.test.ts` | One shadow, no lifts, settling floats, outline focus, calm pointer focus, and parts free of zoom, shadow and ring classes. |
+| `pnpm design:check` | `src/tokens.css` matches `tokens.mjs`, and no count in `budget.json` went up. One of the counts is tokens that nothing reads. |
+| `src/features/design-contract.test.ts` | That the counts can go up: it breaks the rules on purpose. |
+| `src/features/design-system-sync.test.ts` | One shadow, no lifts, settling floats, nothing moving for someone who asked for less motion, quiet words that step up on a fill, the more-contrast edges, forced colours, outline focus, calm pointer focus, and parts free of zoom, shadow and ring classes. |
 | `src/features/design-system-contrast.test.ts` | Every contrast floor above, computed from `tokens.mjs`. |
 | `src/features/light-theme-ink.test.ts`, `meridian-identity.test.ts` | The ladder, the brass reservation and the retired colours. |
-| `src/components/ui/*.test.tsx` | How the parts behave: names, roles, states. |
+| `src/components/ui/*.test.tsx`, `src/hooks/use-return-focus.test.tsx` | How the parts behave: names, roles, states, reach under a finger, and where focus goes. |
+| `scripts/mobile-smoke.mjs` | In a browser: the faces, and the size of a screen’s title on a desktop and on a phone. |
 | `scripts/check-typography-contract.mjs` | The faces, the reading sizes and the wordmark. |

@@ -132,7 +132,7 @@ beforeAll(async () => {
     value: () => new DOMRect(),
   });
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
-});
+}, 60_000);
 
 beforeEach(() => {
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));

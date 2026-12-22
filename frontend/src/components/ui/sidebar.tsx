@@ -4,7 +4,6 @@ import { PanelLeftIcon } from "lucide-react"
 import { Slot } from "radix-ui"
 
 import { PHONE_MAX, useBreakpoint } from "@/hooks/use-breakpoint"
-import { useReturnFocus } from "@/hooks/use-return-focus"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import {
@@ -166,7 +165,6 @@ function Sidebar({
   collapsible?: "offcanvas" | "icon" | "none"
 }) {
   const { isMobileView, state, openMobile, setOpenMobile } = useSidebar()
-  const returnFocus = useReturnFocus()
   const closeMobileSidebarAfterClick = React.useCallback(() => {
     window.setTimeout(() => {
       setOpenMobile(false)
@@ -220,7 +218,6 @@ function Sidebar({
           }
           side={side}
           showCloseButton={false}
-          {...returnFocus}
           onEscapeKeyDown={(event) => {
             // In the rename field Escape leaves the field. A second one closes the drawer.
             if (event.target instanceof HTMLInputElement) {

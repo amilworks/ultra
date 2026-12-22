@@ -2,6 +2,7 @@ import * as React from "react"
 import { CheckIcon } from "lucide-react"
 import { ContextMenu as ContextMenuPrimitive } from "radix-ui"
 
+import { rememberContextMenuOpener } from "@/hooks/use-return-focus"
 import { cn } from "@/lib/utils"
 
 function ContextMenu({
@@ -53,9 +54,15 @@ function ContextMenuPortal({
   return <ContextMenuPrimitive.Portal data-slot="context-menu-portal" {...props} />
 }
 
+function RememberOpener() {
+  React.useEffect(rememberContextMenuOpener, [])
+  return null
+}
+
 function ContextMenuContent({
   className,
   container,
+  children,
   ...props
 }: React.ComponentProps<typeof ContextMenuPrimitive.Content> & {
   container?: HTMLElement | null
@@ -69,7 +76,10 @@ function ContextMenuContent({
           className
         )}
         {...props}
-      />
+      >
+        <RememberOpener />
+        {children}
+      </ContextMenuPrimitive.Content>
     </ContextMenuPortal>
   )
 }

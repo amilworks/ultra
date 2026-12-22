@@ -10,7 +10,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { useReturnFocus } from "@/hooks/use-return-focus";
 
 type ConfirmDialogProps = {
   open: boolean;
@@ -41,7 +40,6 @@ export function ConfirmDialog({
   onConfirm,
   onClose,
 }: ConfirmDialogProps) {
-  const returnFocus = useReturnFocus();
   return (
     <AlertDialog
       open={open}
@@ -51,7 +49,7 @@ export function ConfirmDialog({
         }
       }}
     >
-      <AlertDialogContent {...returnFocus}>
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{question}</AlertDialogTitle>
           <AlertDialogDescription className="[overflow-wrap:anywhere]">

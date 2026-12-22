@@ -1,6 +1,7 @@
 import * as React from "react"
 import { Tooltip as TooltipPrimitive } from "radix-ui"
 
+import { focusCameFromKeyboard } from "@/lib/focusSource"
 import { cn } from "@/lib/utils"
 
 /** The pointer waits this long, so crossing a toolbar shows nothing. The keyboard waits for nothing. */
@@ -30,9 +31,20 @@ function Tooltip({
 }
 
 function TooltipTrigger({
+  onFocus,
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Trigger>) {
-  return <TooltipPrimitive.Trigger data-slot="tooltip-trigger" {...props} />
+  return (
+    <TooltipPrimitive.Trigger
+      data-slot="tooltip-trigger"
+      {...props}
+      onFocus={(event) => {
+        onFocus?.(event)
+        // A menu or dialog that closes after a click gives its button focus, and nobody asked for the name.
+        if (!focusCameFromKeyboard()) event.preventDefault()
+      }}
+    />
+  )
 }
 
 function TooltipContent({
@@ -78,7 +90,10 @@ function Tip({
   const hasProvider = React.useContext(HasTooltipProvider)
   const tip = (
     <Tooltip>
-      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      {/* The control already carries these words as its name, so they are not its description too. */}
+      <TooltipTrigger asChild aria-describedby={undefined}>
+        {children}
+      </TooltipTrigger>
       <TooltipContent side={side} align={align} aria-hidden="true">
         {label}
         {shortcut ? <kbd>{shortcut}</kbd> : null}

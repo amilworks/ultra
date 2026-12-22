@@ -16,7 +16,6 @@ import {
 } from "lucide-react";
 
 import { usePhoneForm } from "@/components/layout/ScreenHeader";
-import { useReturnFocus } from "@/hooks/use-return-focus";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -246,7 +245,6 @@ export function AppSettingsDialog({
   formatError,
 }: AppSettingsDialogProps) {
   const isPhone = usePhoneForm();
-  const returnFocus = useReturnFocus();
   const accountName = getAccountDisplayName(authUser, authMode);
   const defaultBisqueUsername = authMode === "bisque" ? authUser ?? "" : "";
   const [bisqueUsernameState, setBisqueUsernameState] = useState(() => ({
@@ -450,9 +448,7 @@ export function AppSettingsDialog({
       <DialogContent
         className="app-settings-dialog block overflow-hidden p-0 max-md:overflow-hidden max-md:p-0"
         aria-describedby={undefined}
-        onCloseAutoFocus={returnFocus.onCloseAutoFocus}
         onOpenAutoFocus={(event) => {
-          returnFocus.onOpenAutoFocus(event);
           // The dialog itself, so opening it lights nothing. The first Tab goes to the open page's name.
           event.preventDefault();
           (event.currentTarget as HTMLElement).focus();

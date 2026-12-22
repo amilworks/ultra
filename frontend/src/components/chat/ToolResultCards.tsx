@@ -1,5 +1,4 @@
 import { Suspense, lazy, type ComponentType } from "react";
-import { ImageIcon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -7,6 +6,7 @@ import { MiddleTruncate } from "@/components/ui/middle-truncate";
 import { Stat, Stats } from "@/components/ui/stats";
 import { Status } from "@/components/ui/status";
 import { openFigureLightbox, type LightboxFigure } from "@/lib/figureLightbox";
+import { FigurePicture, NoPicture } from "./FigurePicture";
 
 type LazyModule = Record<string, unknown>;
 
@@ -332,22 +332,16 @@ function YoloFigureStack({
             data-testid={variant === "prairie" ? "prairie-figure-card" : "yolo-figure-card"}
           >
             {figure.previewable ? (
-              <button
-                type="button"
-                className="chat-figure-button"
-                aria-label={`View ${figure.title}`}
-                onClick={() => openYoloFigureLightbox(figures, figure.previewUrl)}
-              >
-                <img
-                  src={figure.previewUrl}
-                  alt={figure.title}
-                  loading={index === 0 ? "eager" : "lazy"}
-                  className="max-h-[70vh] w-full object-contain"
-                  data-testid={variant === "prairie" ? "prairie-figure-image" : "yolo-figure-image"}
-                />
-              </button>
+              <FigurePicture
+                src={figure.previewUrl}
+                title={figure.title}
+                onOpen={() => openYoloFigureLightbox(figures, figure.previewUrl)}
+                loading={index === 0 ? "eager" : "lazy"}
+                className="max-h-[70vh] w-full object-contain"
+                data-testid={variant === "prairie" ? "prairie-figure-image" : "yolo-figure-image"}
+              />
             ) : (
-              <NoPreview />
+              <NoPicture />
             )}
             <figcaption className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
               <div className="min-w-0 flex-1 basis-60">
@@ -390,15 +384,6 @@ function YoloFigureStack({
           </figure>
         );
       })}
-    </div>
-  );
-}
-
-function NoPreview() {
-  return (
-    <div className="flex h-40 flex-col items-center justify-center gap-2 rounded-card bg-sunk text-caption text-muted-foreground">
-      <ImageIcon className="size-5" aria-hidden="true" />
-      No preview
     </div>
   );
 }

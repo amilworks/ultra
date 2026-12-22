@@ -121,6 +121,7 @@ import { scheduleStorageWrite } from "./lib/scheduleStorageWrite";
 import { FigureLightboxRoot } from "./components/FigureLightboxRoot";
 import { AnimatedTokenCount } from "./components/chat/AnimatedTokenCount";
 import { FigureCaption } from "./components/chat/FigureCaption";
+import { FigurePicture, NoPicture } from "./components/chat/FigurePicture";
 import {
   ProNotice,
   WelcomeGreeting,
@@ -2533,25 +2534,19 @@ const ConversationMessageRow = memo(
               {runArtifacts.map((artifact) => (
                 <figure key={artifact.path}>
                   {artifact.previewable ? (
-                    <button
-                      type="button"
-                      className="chat-figure-button"
-                      aria-label={`View ${artifact.title}`}
-                      onClick={() => {
+                    <FigurePicture
+                      src={artifact.url}
+                      title={artifact.title}
+                      onOpen={() => {
                         const figures = runArtifactsToFigures(runArtifacts);
                         openFigureLightbox(
                           figures,
                           figures.findIndex((figure) => figure.url === artifact.url)
                         );
                       }}
-                    >
-                      <img src={artifact.url} alt={artifact.title} loading="lazy" />
-                    </button>
+                    />
                   ) : (
-                    <div className="flex h-40 flex-col items-center justify-center gap-2 rounded-card bg-sunk text-caption text-muted-foreground">
-                      <ImageIcon className="size-5" aria-hidden="true" />
-                      No preview
-                    </div>
+                    <NoPicture />
                   )}
                   <figcaption>
                     {artifact.title}

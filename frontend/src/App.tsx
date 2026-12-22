@@ -140,8 +140,7 @@ import {
   applyTranscriptFindHighlights,
   clearTranscriptFindHighlights,
   computeTranscriptFindMatches,
-  locateFindMatch,
-  revealFindMatch,
+  holdFindMatch,
 } from "./lib/transcript-find";
 import { textFromSelection } from "./lib/selection-capture";
 import { TranscriptFindBar } from "./components/chat/TranscriptFindBar";
@@ -2664,7 +2663,7 @@ const ConversationTranscript = memo(
       () => collectConversationRunArtifacts(messages),
       [messages]
     );
-    const { scrollRef } = useStickToBottomContext();
+    const { scrollRef, stopScroll } = useStickToBottomContext();
     const [virtualizedScrollParent, setVirtualizedScrollParent] = useState<HTMLElement | null>(null);
     useLayoutEffect(() => {
       setVirtualizedScrollParent(scrollRef.current);
@@ -2704,28 +2703,17 @@ const ConversationTranscript = memo(
       if (index < 0) {
         return;
       }
-      let timer = 0;
-      /* Again until it holds still: a row that mounts, or takes its real
-         height, moves everything below it. */
-      const reveal = (attemptsLeft: number): boolean => {
-        const transcript = scrollRef.current;
-        const match = transcript ? locateFindMatch(findTarget) : null;
-        const bar = document.querySelector(".chat-find-bar");
-        const settled =
-          transcript !== null &&
-          match !== null &&
-          !revealFindMatch(match, transcript, bar?.getBoundingClientRect().bottom ?? 0);
-        if (!settled && attemptsLeft > 0) {
-          timer = window.setTimeout(() => reveal(attemptsLeft - 1), 90);
-        }
-        return match !== null;
-      };
-      if (reveal(12)) {
-        return () => window.clearTimeout(timer);
+      const transcript = scrollRef.current;
+      if (!transcript) {
+        return;
       }
-      if (shouldVirtualizeMessages) {
-        virtuosoRef.current?.scrollToIndex({ index, align: "center" });
-      } else {
+      // Rows take their real height on the way there, and a chat held at its bottom answers that by going back.
+      stopScroll();
+      return holdFindMatch(findTarget, transcript, () => {
+        if (shouldVirtualizeMessages) {
+          virtuosoRef.current?.scrollToIndex({ index, align: "center" });
+          return;
+        }
         const hiddenCount = Math.max(messages.length - messageWindow, 0);
         if (index < hiddenCount) {
           // The match is behind the "Show earlier messages" fold — widen the
@@ -2737,8 +2725,7 @@ const ConversationTranscript = memo(
             .querySelector(`[data-message-id="${CSS.escape(findTarget.messageId)}"]`)
             ?.scrollIntoView({ block: "center" });
         });
-      }
-      return () => window.clearTimeout(timer);
+      });
       // Deliberately narrow: re-running on every messages identity change would
       // yank the scroll position on each streaming delta while find is open.
       // eslint-disable-next-line react-hooks/exhaustive-deps

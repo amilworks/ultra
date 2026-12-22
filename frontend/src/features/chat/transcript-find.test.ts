@@ -79,11 +79,12 @@ describe("navigation defeats virtualization", () => {
       appSource.indexOf("/* ⌘F: bring the current match into view."),
       appSource.indexOf("}, [findTarget]);")
     );
-    expect(effect).toContain("locateFindMatch(findTarget)");
-    expect(effect).toMatch(/revealFindMatch\(match, transcript, bar\?\.getBoundingClientRect\(\)\.bottom/);
-    // Tried first: a match already on the page must not be left for the middle of its message.
-    expect(effect.indexOf("if (reveal(12))")).toBeLessThan(effect.indexOf("scrollToIndex("));
-    expect(effect.match(/return \(\) => window\.clearTimeout\(timer\);/g)).toHaveLength(2);
+    // The message is the second way: holdFindMatch looks for the match first (lib/transcript-find.test.ts).
+    // What it returns ends it, so the next target does not meet the last one still scrolling.
+    expect(effect).toMatch(/return holdFindMatch\(findTarget, transcript, \(\) => \{\s*if \(shouldVirtualizeMessages\) \{\s*virtuosoRef/);
+    // A chat held at its bottom goes back there when the rows on the way take their height.
+    expect(effect.indexOf("stopScroll();")).toBeGreaterThan(-1);
+    expect(effect.indexOf("stopScroll();")).toBeLessThan(effect.indexOf("holdFindMatch("));
   });
 
   it("leaves room for the bar above a phone's first message", () => {

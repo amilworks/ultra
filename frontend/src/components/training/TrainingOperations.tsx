@@ -11,7 +11,7 @@ import { Notice } from "@/components/ui/notice";
 import { Problem } from "@/components/ui/problem";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Status } from "@/components/ui/status";
-import { useActionFocus } from "@/hooks/use-action-focus";
+import { focusHasLeft, useActionFocus } from "@/hooks/use-action-focus";
 import { ApiError, type ApiClient } from "@/lib/api";
 import { loadTrainingSnapshot, type TrainingModelSnapshot } from "@/features/training/client";
 import {
@@ -247,7 +247,7 @@ export function TrainingOperations({
           window.setTimeout(() => setTransientNote(null), 4000);
         }
         await refreshRef.current();
-        focalRef.current?.focus();
+        if (!focusHasLeft(focalRef.current)) focalRef.current?.focus();
       } catch (cause) {
         setError({ title: failure, details: normalizeError(cause) });
       } finally {

@@ -10,6 +10,12 @@ const focusIsLostFrom = (button: Element): boolean => {
   );
 };
 
+/** The person has gone on to something outside `place`. Nothing focused at all isn't somewhere else. */
+export const focusHasLeft = (place: Element | null): boolean => {
+  const focused = document.activeElement;
+  return !!focused && focused !== document.body && !place?.contains(focused);
+};
+
 /**
  * A button goes off, or leaves, while the action it started runs, and the browser takes the focus from it.
  * Call what this returns when the action starts. Once `busy` is over the focus goes back to the button, or to
@@ -31,7 +37,10 @@ export function useActionFocus(busy: boolean, instead?: () => HTMLElement | null
     if (focusIsLostFrom(button)) {
       started.current = null;
       const usable = button instanceof HTMLElement && button.isConnected && !button.matches(":disabled");
-      (usable ? button : instead?.())?.focus({ preventScroll: true });
+      // A button that was never off kept its focus until the person left it.
+      if (ran || !usable) {
+        (usable ? button : instead?.())?.focus({ preventScroll: true });
+      }
     } else if (ran || document.activeElement !== button) {
       started.current = null;
     }

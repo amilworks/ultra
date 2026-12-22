@@ -142,6 +142,57 @@ describe("review workspace", () => {
     expect(screen.getByText("Is this a prairie dog?")).toBeInTheDocument();
     await waitFor(() => expect(container.querySelector(".training-review")).toHaveFocus());
   });
+  it("comes back to a box that was put off when its new answer isn't confirmed", async () => {
+    const frame = fixture();
+    const [dog] = frame.proposals;
+    frame.annotations = [{ ...dog, decision: "deferred" }];
+    retainPendingReview("owner-a", {
+      ownerId: "owner-a",
+      frame,
+      request: {
+        mutation_id: "unsent",
+        expected_revision: 1,
+        annotations: [{ ...dog, decision: "accepted" }],
+        status: "draft",
+        full_frame_reviewed: false,
+      },
+    });
+    const first = mount(mockApi(frame));
+    expect(await screen.findByText("Is this a prairie dog?")).toBeInTheDocument();
+    first.unmount();
+
+    // The server had it after all, so the next step is what is left of the frame.
+    mount(mockApi({ ...frame, revision: 2, annotations: [{ ...dog, decision: "accepted" }] }));
+    expect(await screen.findByText("Check the full source frame")).toBeInTheDocument();
+  });
+  it("leaves the focus in a field somewhere else when a save is through, so no letter there decides", async () => {
+    const frame = fixture(),
+      api = mockApi(frame);
+    frame.proposals.push({ ...frame.proposals[0], id: "burrow", class_name: "burrow" });
+    let confirm!: () => void;
+    api.updateTrainingReviewFrame.mockImplementation(
+      (_model: string, _id: string, attempt: ReviewUpdate) =>
+        new Promise((resolve) => {
+          confirm = () =>
+            resolve({
+              mutation_id: attempt.mutation_id,
+              frame: { ...frame, annotations: attempt.annotations, revision: 2 },
+            });
+        }),
+    );
+    const { container } = mount(api);
+    await ready(container);
+    fireEvent.keyDown(document.body, { key: "y" });
+    const search = document.body.appendChild(document.createElement("input"));
+    try {
+      search.focus();
+      await act(async () => confirm());
+      expect(await screen.findByText("Is this a burrow?")).toBeInTheDocument();
+      expect(search).toHaveFocus();
+    } finally {
+      search.remove();
+    }
+  });
   it("gives the focus back after a refused decision, and lets the refusal be put away", async () => {
     const api = mockApi(fixture());
     let refuse!: (cause: Error) => void;
@@ -209,7 +260,22 @@ describe("review workspace", () => {
     const api = mockApi(fixture());
     api.listTrainingReviewFrames.mockResolvedValue({
       owner_id: "owner-a",
-      frames: many.slice(0, 30),
+      // The first one of the next page still waits for its suggestions, so it can't be opened.
+      active_version: "newer",
+      frames: many.slice(0, 30).map((frame, i) =>
+        i === 24
+          ? {
+              ...frame,
+              suggestion: {
+                version_id: "older",
+                weights_sha256: "b".repeat(64),
+                phash: "0".repeat(16),
+                revision: 1,
+                job_id: "j",
+              },
+            }
+          : frame,
+      ),
       has_more: false,
       offset: 0,
     });
@@ -220,7 +286,7 @@ describe("review workspace", () => {
     more.focus();
     fireEvent.click(more);
     expect(more).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "survey-24.JPG, 0 of 1 checked" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "survey-25.JPG, 0 of 1 checked" })).toHaveFocus();
     first.unmount();
 
     api.listTrainingReviewFrames.mockResolvedValue({

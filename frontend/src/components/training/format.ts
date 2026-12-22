@@ -1,5 +1,9 @@
 // Shared formatting for the Training screen. A missing value is a dash, or words the caller chooses.
 
+/** A date says its year only when it isn't this one. */
+const yearOf = (date: Date) =>
+  date.getFullYear() === new Date().getFullYear() ? undefined : ("numeric" as const);
+
 export const formatTimestamp = (value: string | null | undefined): string => {
   const token = String(value ?? "").trim();
   if (!token) {
@@ -9,7 +13,13 @@ export const formatTimestamp = (value: string | null | undefined): string => {
   if (Number.isNaN(date.getTime())) {
     return token;
   }
-  return date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return date.toLocaleString(undefined, {
+    year: yearOf(date),
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
 };
 
 export const formatDay = (value: string | null | undefined): string => {
@@ -21,7 +31,7 @@ export const formatDay = (value: string | null | undefined): string => {
   if (Number.isNaN(date.getTime())) {
     return token;
   }
-  return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return date.toLocaleDateString(undefined, { year: yearOf(date), month: "short", day: "numeric" });
 };
 
 export const formatCount = (value: number): string =>

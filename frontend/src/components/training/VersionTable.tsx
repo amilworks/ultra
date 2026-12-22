@@ -56,12 +56,10 @@ export function VersionTable({
           return (
             <TableRow key={version.version_id}>
               <TableCell className="max-md:py-2">
-                <span className="block font-mono text-code whitespace-nowrap">{version.version_id}</span>
+                <span className="block font-mono text-code [overflow-wrap:anywhere]">{version.version_id}</span>
                 {phone ? stateWords : null}
                 {version.metadata?.is_baked ? (
-                  <span className="block text-caption whitespace-nowrap text-muted-foreground">
-                    The model Ultra came with
-                  </span>
+                  <span className="block text-caption text-muted-foreground">The model Ultra came with</span>
                 ) : null}
               </TableCell>
               {phone ? null : <TableCell>{stateWords}</TableCell>}

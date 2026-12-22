@@ -383,6 +383,40 @@ describe("words typed at an open menu", () => {
     await saved(mocks, "@maria please check");
   });
 
+  it("go on under it when Enter is pressed in the search", async () => {
+    const { mocks } = await openAtNewLine();
+    press("@");
+    fireEvent.change(await search(), { target: { value: "maria" } });
+    fireEvent.keyDown(await search(), { key: "Enter" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(bodyField()).toHaveFocus();
+    await write("next");
+    await saved(mocks, "@maria\n\nnext");
+  });
+
+  it("go on in the text when a file that was being uploaded arrives", async () => {
+    const { api, mocks } = apiFor([note("a", { body_markdown: "" })]);
+    let answer!: () => void;
+    const uploadFiles = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ uploaded: [{ file_id: "f1", original_name: "scan.csv", resource_kind: "table" }] });
+        })
+    );
+    const view = await openPage({ ...api, uploadFiles } as unknown as ApiClient);
+    act(() => bodyField().focus());
+    fireEvent.change(view.container.querySelector('input[type="file"]')!, {
+      target: { files: [new File(["a"], "scan.csv", { type: "text/csv" })] },
+    });
+    press("@");
+    fireEvent.change(await search(), { target: { value: "ma" } });
+    await act(async () => answer());
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(bodyField()).toHaveFocus();
+    await write("Q");
+    await waitFor(() => expect(lastBody(mocks)).toMatch(/@ma[^]*scan\.csv[^]*Q/), { timeout: 3000 });
+  });
+
   it.each([
     ["to-do", "- [ ] Q"],
     ["divider", "---\n\nQ"],
@@ -453,6 +487,26 @@ describe("an open formula", () => {
     await pass(1000);
     expect(bodyField().querySelector("annotation")).toHaveTextContent("E=mc^2");
     expect(mocks.updateNote).not.toHaveBeenCalled();
+  });
+
+  it("on a line of its own stays when the next words are typed", async () => {
+    const page = apiFor([note("a", { body_markdown: "" })]);
+    await openPage(page.api);
+    act(() => bodyField().focus());
+    await write("$$");
+    // The space that makes a formula of it. A dispatched transaction would pass the input rules by.
+    act(() => {
+      const view = editorView()!;
+      const { from, to } = view.state.selection;
+      view.someProp("handleTextInput", (handle) => handle(view, from, to, " ", () => view.state.tr));
+    });
+    fireEvent.mouseDown(bodyField().querySelector(".notes-math-block")!);
+    const field = screen.getByLabelText("LaTeX source");
+    fireEvent.input(field, { target: { value: "a+b" } });
+    fireEvent.keyDown(field, { key: "Enter", metaKey: true });
+    expect(bodyField()).toHaveFocus();
+    await write("words");
+    await saved(page.mocks, "$$\na+b\n$$\n\nwords");
   });
 
   it("does not take the focus back from the title", async () => {

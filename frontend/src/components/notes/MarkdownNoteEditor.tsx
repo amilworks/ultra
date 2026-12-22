@@ -157,6 +157,8 @@ export type NotesEditorHandle = {
   /** Writes over what was typed to open a menu, its "/" or "@" included: with nothing, for the choice that
       takes its place, or with what is now in the menu's own field. */
   replaceMenuText: (text: string) => void;
+  /** What Enter does at the caret, when it was pressed in a menu's own field. */
+  enter: () => void;
   /** Reports what was typed since the last report. By itself the editor waits for a pause in the typing. */
   settle: () => void;
   /** Where the caret is, or null while the focus is somewhere else. */
@@ -927,6 +929,13 @@ function MarkdownNoteEditorCore({
           if (from === null) return;
           const to = view.state.selection.head;
           view.dispatch(text ? view.state.tr.insertText(text, from, to) : view.state.tr.delete(from, to));
+        });
+      },
+      enter: () => {
+        get()?.action((ctx) => {
+          const view = ctx.get(editorViewCtx);
+          const event = new KeyboardEvent("keydown", { key: "Enter" });
+          view.someProp("handleKeyDown", (handle) => handle(view, event));
         });
       },
       settle: () => {

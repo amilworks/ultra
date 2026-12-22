@@ -24,6 +24,7 @@ import remarkMath from "remark-math";
 import type { Ctx } from "@milkdown/kit/ctx";
 import { InputRule } from "@milkdown/kit/prose/inputrules";
 import type { Node as ProseNode } from "@milkdown/kit/prose/model";
+import { NodeSelection, Selection } from "@milkdown/kit/prose/state";
 import type { EditorView, NodeViewConstructor } from "@milkdown/kit/prose/view";
 import { $inputRule, $nodeSchema, $remark, $view } from "@milkdown/kit/utils";
 
@@ -169,6 +170,11 @@ const createMathView = (displayMode: boolean): NodeViewConstructor => {
       }
       write(value);
       render();
+      // Made on a line of its own it is still selected whole, and the next word typed would take its place.
+      const { doc, selection, tr } = view.state;
+      if (pos != null && selection instanceof NodeSelection && selection.from === pos) {
+        view.dispatch(tr.setSelection(Selection.near(doc.resolve(selection.to))));
+      }
     };
 
     const startEditing = () => {

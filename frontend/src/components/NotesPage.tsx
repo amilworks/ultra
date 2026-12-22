@@ -2286,7 +2286,8 @@ export function NotesPage({
           setSlashIndex(0);
         }
       } else if (mentioning) {
-        if (text === null) closeResourcePicker(false);
+        // An upload that arrives moves the caret on. Whoever was typing in the search goes with it.
+        if (text === null) closeResourcePicker(true);
         else setResourceQuery(text.slice(1));
       }
     },
@@ -2831,6 +2832,14 @@ export function NotesPage({
             setResourceQuery(query);
             if (mentioning) editorApiRef.current?.replaceMenuText(`@${query}`);
           }}
+          onEnter={
+            mentioning
+              ? () => {
+                  closeResourcePicker(true);
+                  editorApiRef.current?.enter();
+                }
+              : undefined
+          }
           onRetry={() => setResourceRefreshKey((value) => value + 1)}
           onPick={insertResource}
           onUpload={() => {

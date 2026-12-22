@@ -376,12 +376,12 @@ function assertTypographyMetrics(typography, testCase) {
     // Compact UI stays at Ultra Sans 430. The 16px long-form reading register
     // uses Regular 400 for a lighter sustained-reading texture, and the Soft
     // well composer writes in that same register (the "Writing" row of
-    // src/components/composer/README.md). The welcome invitation is 300 at
-    // desktop scale and 350 on the smaller phone title. Keep these assertions
-    // aligned with the source typography contract.
+    // src/components/composer/README.md). Home asks one question at 300 on a
+    // desktop and a phone. Keep these assertions aligned with the source
+    // typography contract.
     body: "430",
     composer: "400",
-    invitation: testCase.mobile ? "350" : "300",
+    invitation: "300",
     action: "500",
     reading: "400",
     readingItalic: "400",
@@ -540,7 +540,8 @@ async function runCase(browser, testCase) {
     const mobileMetrics = await captureCommonMetrics(page);
     result.fonts = mobileMetrics.fonts;
     result.composerRect = mobileMetrics.composerRect;
-    assert(metrics.fonts.body === "16px", `${testCase.name}: body font expected 16px`);
+    // Interface text is 14px at every width. Text in a field is 16px on a phone, where a browser would zoom in on less.
+    assert(metrics.fonts.body === "14px", `${testCase.name}: body font expected 14px`);
     assert(
       mobileMetrics.fonts.composer === "16px",
       `${testCase.name}: composer font expected 16px`

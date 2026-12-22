@@ -3,9 +3,12 @@ import { describe, expect, it } from "vitest";
 import {
   derivePastedTitle,
   findQueryMatches,
+  formatResourceDay,
   groupResourcesByDateSection,
   isPastedTextName,
+  readResourceError,
   resourceDisplayName,
+  resourceNameTail,
 } from "./presentation";
 
 describe("resourceDisplayName", () => {
@@ -109,5 +112,64 @@ describe("findQueryMatches", () => {
 
   it("returns nothing for an empty or whitespace query", () => {
     expect(findQueryMatches("anything", "  ")).toEqual([]);
+  });
+});
+
+describe("resourceNameTail", () => {
+  it("keeps the last word of a name with its extension", () => {
+    expect(resourceNameTail("review-demo-tile_0007.jpg")).toBe("tile_0007.jpg".length);
+    expect(resourceNameTail("notes on segmentation.md")).toBe("segmentation.md".length);
+  });
+
+  it("falls back to a fixed length when the last word is too short or too long to help", () => {
+    expect(resourceNameTail("scan-1.png")).toBe(12);
+    expect(resourceNameTail("a-max_projection_final_version_copy(2).ome.tiff")).toBe(12);
+    expect(resourceNameTail("compute_xrd.py")).toBe(12);
+    expect(resourceNameTail("-leading.png")).toBe(12);
+  });
+});
+
+describe("formatResourceDay", () => {
+  const now = new Date(2026, 11, 20);
+
+  it("leaves out the year while it is this one", () => {
+    expect(formatResourceDay(new Date(2026, 10, 28, 9).toISOString(), { now })).toBe("Nov 28");
+    expect(formatResourceDay(new Date(2025, 10, 28, 9).toISOString(), { now })).toBe("Nov 28, 2025");
+  });
+
+  it("adds the time where there is room, and says nothing about a date it cannot read", () => {
+    expect(formatResourceDay(new Date(2026, 10, 28, 9, 5).toISOString(), { now, time: true })).toMatch(
+      /^Nov 28, 9:05\sAM$/
+    );
+    expect(formatResourceDay("not a date", { now })).toBe("");
+  });
+});
+
+describe("readResourceError", () => {
+  it("passes the server's own sentence on, as a sentence", () => {
+    expect(readResourceError("a folder with that name already exists")).toEqual({
+      message: "A folder with that name already exists.",
+      details: null,
+    });
+    expect(readResourceError("You can’t share this file.")).toEqual({
+      message: "You can’t share this file.",
+      details: null,
+    });
+  });
+
+  it.each([
+    "Request failed with status 502",
+    "Failed to fetch",
+    "NetworkError when attempting to fetch resource.",
+    '{"error":"internal"}',
+    "<html>Bad gateway</html>",
+    "TypeError: x is undefined",
+  ])("keeps %s for the details", (raw) => {
+    expect(readResourceError(raw)).toEqual({ message: null, details: raw });
+  });
+
+  it("has nothing to say about nothing", () => {
+    expect(readResourceError("  ")).toEqual({ message: null, details: null });
+    expect(readResourceError(null)).toEqual({ message: null, details: null });
   });
 });

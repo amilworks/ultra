@@ -270,7 +270,7 @@ describe("the focus grammar", () => {
       /:root\[data-focus-source="pointer"\]\s*:is\(\s*input:not\([^)]*\),\s*textarea\s*\):focus-visible \{\s*outline: none;/
     );
     const SHELLS = [
-      ".resource-browser-search-field",
+      "[data-field-shell]",
       ".chat-find-bar",
       '.composer-note-picker [data-slot="command-input-wrapper"]',
     ];

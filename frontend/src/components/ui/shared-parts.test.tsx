@@ -81,6 +81,28 @@ describe("MiddleTruncate", () => {
     expect(document.querySelector('[data-slot="middle-truncate"]')?.textContent).toBe(name);
   });
 
+  it("hands each half to renderPart with where it starts, so a match can be marked across the cut", () => {
+    const seen: Array<[string, number]> = [];
+    render(
+      <MiddleTruncate
+        tail={8}
+        renderPart={(text, from) => {
+          seen.push([text, from]);
+          return <mark>{text}</mark>;
+        }}
+      >
+        review-tile_07.jpg
+      </MiddleTruncate>
+    );
+    expect(seen).toEqual([
+      ["review-til", 0],
+      ["e_07.jpg", 10],
+    ]);
+    expect(
+      Array.from(document.querySelectorAll("mark"), (mark) => mark.textContent).join("")
+    ).toBe("review-tile_07.jpg");
+  });
+
   it("does not split a short name, or a character outside the first plane", () => {
     expect(splitName("a.png", 12)).toEqual(["", "a.png"]);
     const [head, tail] = splitName("𝒳".repeat(20), 12);

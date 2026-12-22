@@ -47,7 +47,6 @@ export function VideoThumbnail({ posterUrl, videoUrl, alt, className, onError }:
       {hovering ? (
         <video
           ref={videoRef}
-          className="resource-browser-video-poster"
           src={videoUrl}
           poster={posterUrl}
           muted
@@ -60,7 +59,6 @@ export function VideoThumbnail({ posterUrl, videoUrl, alt, className, onError }:
         />
       ) : (
         <img
-          className="resource-browser-video-poster"
           src={posterUrl}
           alt={alt}
           loading="lazy"

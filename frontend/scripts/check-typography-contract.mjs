@@ -710,11 +710,26 @@ if (caddyfile === null) {
   );
 }
 
+// Resources takes its title, its count and its field names from the shared parts, so the weight of each is
+// the weight of the step the part uses.
+for (const [part, pattern, step, weight] of [
+  ["src/components/layout/ScreenHeader.tsx", /data-slot="screen-title"[^>]*\btext-title\b/, "title", "600"],
+  [
+    "src/components/layout/ScreenHeader.tsx",
+    /data-slot="screen-context"[^>]*\btext-body\b/,
+    "body",
+    "var(--font-weight-body)",
+  ],
+  ["src/components/ui/label.tsx", /\btext-action\b/, "action", "500"],
+]) {
+  check(pattern.test(read(part)), `${part} must use the ${step} step`);
+  check(
+    stylesCss.includes(`--text-${step}--font-weight: ${weight};`),
+    `The ${step} step must weigh ${weight}`
+  );
+}
 for (const [selector, token] of [
   [".app-settings-panel-heading h2", "panel-heading"],
-  [".resource-browser-title", "page-heading"],
-  [".resource-browser-result-summary", "data"],
-  [".resource-browser-rename-form label", "label"],
   [".viewer-slider-value", "data"],
 ]) {
   const escapedSelector = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

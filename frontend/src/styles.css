@@ -11,6 +11,7 @@
 /* Every value of the design system comes from design-system/tokens.mjs, which writes tokens.css. What is
    declared here is only an alias: the names shadcn and older rules read, pointed at the tokens, so
    nothing can drift. design-system-sync.test.ts holds both halves. */
+
 :root {
   /* Compact UI uses Ultra Sans's measured 430 grade. Reading steps down to Regular 400 at 16px to reduce
      dark texture and Night-mode bloom. */
@@ -159,6 +160,7 @@ body {
 
 /* Touch devices: comfortable hit targets + no accidental text selection on
    the chrome controls. Scoped to coarse pointers so desktop is untouched. */
+
 @media (pointer: coarse) {
   .app-mobile-shell-bar button {
     min-height: var(--control-lg);
@@ -617,6 +619,7 @@ body {
    this was inset (top 3.65rem / bottom 2.35rem) collapsing turned a continuous
    edge into a floating 902px segment, so the seam visibly broke at the top on
    every toggle. Same line, same length, both states. */
+
 [data-slot="sidebar"][data-collapsible="icon"] .app-collapsed-sidebar-rail::after {
   position: absolute;
   top: 0;
@@ -651,6 +654,7 @@ body {
    selector list intact: an earlier edit inserted the tooltip rule between the
    toggle and action selectors, which orphaned `.app-collapsed-sidebar-toggle:hover`
    onto the tooltip bubble and gave the toggle a drop-shadow card on hover. */
+
 .app-collapsed-sidebar-toggle:hover,
 .app-collapsed-sidebar-action:hover,
 .app-collapsed-sidebar-action[data-active="true"] {
@@ -662,6 +666,7 @@ body {
    chip. The icon is a collapsed control's only label, so these carry the
    keyboard hint the expanded row shows on hover — collapsing costs nothing.
    Colour comes from the tooltip primitive (bg-foreground/text-background). */
+
 .app-collapsed-sidebar-tooltip {
   display: flex;
   align-items: center;
@@ -759,6 +764,7 @@ body {
 /* Same ink-goes-crisp promise as its expanded twin .app-history-button — the
    collapsed rail is the same navigation, so hovering a recent has to darken
    identically rather than stopping at --accent-foreground's resting ink. */
+
 .app-collapsed-recent-item:hover,
 .app-collapsed-recent-item[data-active="true"] {
   background: var(--collapsed-sidebar-popover-item-bg);
@@ -766,6 +772,7 @@ body {
 }
 
 /* A row in the rail's popover list rings inset, like every row. */
+
 .app-collapsed-recent-item:focus-visible {
   outline: 2px solid var(--sidebar-ring);
   outline-offset: -2px;
@@ -812,6 +819,7 @@ body {
 /* The first history group ("Recents") reads as the start of a new region.
    That separation is bought here, with space, rather than by shouting its
    label — see the eyebrow note on the group-label rule. */
+
 .app-sidebar-history-scroll > .app-history-group:first-child {
   margin-top: 1.25rem;
 }
@@ -1249,6 +1257,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 }
 
 /* Profile tab */
+
 .app-settings-profile-form {
   display: flex;
   min-width: 0;
@@ -1372,6 +1381,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
    rule then partially undid it, leaving three sizes (0.68 / 0.72 / 0.875rem)
    for one role. The first group's prominence is bought with space instead —
    see .app-sidebar-history-scroll > .app-history-group:first-child. */
+
 .app-sidebar-content .app-history-group [data-slot="sidebar-group-label"] {
   height: auto;
   padding-block: 0 0.5rem;
@@ -1413,6 +1423,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
    be a 1.13:1 change — invisible, and misleading to leave in as though it did
    something. The background shift is the affordance here. The Recents rows are
    the ones that darken, because from 6.41:1 that step is a legible 2.83:1. */
+
 .app-new-chat-button:hover,
 .app-resource-browser-button:hover,
 .app-bisque-browser-button:hover {
@@ -1436,6 +1447,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 /* Sidebar navigation carries its meaning in the drawing, not in extra colour.
    Resources exchanges a closed and open silhouette; Notes writes one short
    normalized stroke. The shared easing keeps both marks in the same family. */
+
 .meridian-nav-icon {
   overflow: visible;
 }
@@ -1571,6 +1583,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 }
 
 /* Background-only, same reasoning as the nav rows above: already at full ink. */
+
 .app-bisque-link-button:hover {
   background: var(--sidebar-item-hover-bg);
 }
@@ -1595,6 +1608,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
    normal small control in the top-left — the one piece of chrome that is
    allowed to appear from nowhere, because it only ever appears for the person
    who needs it. Pointer users never see it. */
+
 .app-skip-link {
   position: fixed;
   top: 0.6rem;
@@ -1619,6 +1633,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
    pointer-events:none, so the only way to reach it at all is the keyboard —
    and gating on focus-visible would leave it invisible for any focus the
    browser declines to call keyboard-initiated. */
+
 .app-skip-link:focus {
   transform: translateY(0);
   opacity: 1;
@@ -1650,6 +1665,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
    @layer base. design-system-sync.test.ts holds every focus rule to this. */
 
 /* A click into a text field is not a request for a ring. */
+
 :root[data-focus-source="pointer"]
   :is(
     input:not([type="button"], [type="checkbox"], [type="color"], [type="file"], [type="image"], [type="radio"], [type="range"], [type="reset"], [type="submit"]),
@@ -1660,7 +1676,6 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 
 :is(
     [data-field-shell],
-    .resource-browser-search-field,
     .chat-find-bar,
     .composer-note-picker [data-slot="command-input-wrapper"]
   )
@@ -1672,7 +1687,6 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 :root:not([data-focus-source="pointer"])
   :is(
     [data-field-shell],
-    .resource-browser-search-field,
     .chat-find-bar,
     .composer-note-picker [data-slot="command-input-wrapper"]
   ):has(:is(input, textarea):focus) {
@@ -1687,6 +1701,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 /* Regions a person scrolls or pans from the keyboard (a viewer's canvas, a
    table's scroller) fill their panel: they ring inside themselves, where the
    panel cannot clip the ring. */
+
 .viewer-canvas-root:focus-visible,
 .text-viewer :is(.text-viewer-surface, .text-viewer-table-scroll, .text-viewer-markdown):focus-visible,
 .viewer-panes:focus-visible,
@@ -1714,6 +1729,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
    the row's rounded rect instead of colliding with the sidebar edge. Keyboard
    users only — `:focus-visible` never fires for a pointer click, so the
    resting sidebar stays flat. */
+
 .app-history-button:focus-visible,
 .app-sidebar-brand-button[data-slot="button"]:focus-visible,
 .app-collapsed-sidebar-toggle:focus-visible,
@@ -1801,6 +1817,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 
 /* The phone's top bar: the way back to the sidebar, the name of the screen, one action. The name lives here
    and nowhere else, so a screen's own header is gone at this width (layout/ScreenHeader.tsx). */
+
 .app-mobile-shell-bar {
   position: relative;
   z-index: var(--layer-nav);
@@ -1840,6 +1857,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 }
 
 /* One control at each end: a way back takes the place of the sidebar button. */
+
 .app-mobile-shell-leading > .app-mobile-sidebar-trigger:not(:only-child) {
   display: none;
 }
@@ -1877,6 +1895,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 /* Context actions are labels with quiet wayfinding marks, not an icon tray.
    Keep the glyphs in the same small, hairline register as Meridian and leave
    row spacing to the shared menu primitive. */
+
 .conversation-history-menu-icon {
   width: 1rem;
   height: 1rem;
@@ -1905,6 +1924,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 }
 
 /* The field's keyboard ring, inset like the row it replaces. */
+
 .app-history-rename-input:focus-visible {
   outline-offset: -2px;
 }
@@ -1988,6 +2008,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
    re-docks — one composer instance, no remount, the draft survives. `safe`
    keeps short viewports top-anchored instead of clipping both ends; the
    :not() guard leaves the split report-canvas grid alone. */
+
 .app-main-shell[data-welcome-stage="true"]:not([data-report-canvas]) {
   justify-content: safe center;
 }
@@ -2004,6 +2025,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 /* The welcome block's own 80vh min-height was the OLD centering mechanism —
    inside the centered cluster it would just re-inflate the void the cluster
    exists to remove. The shell centers now; the block is content-sized. */
+
 .app-main-shell[data-welcome-stage="true"] .blank-chat-welcome {
   min-height: 0;
   gap: 1.4rem;
@@ -2045,6 +2067,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 }
 
 /* Muted ink needs one step more contrast on the softly lifted Night well. */
+
 .dark .composer,
 .dark .composer-popover,
 .dark .composer-control-menu,
@@ -2064,11 +2087,13 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 }
 
 /* A menu above the bar must clear the transcript's own controls. */
+
 .composer[data-menu-open="true"] {
   z-index: var(--layer-nav);
 }
 
 /* The well keeps its shape, fill, and inset in every writing state. */
+
 .composer-card {
   position: relative;
   padding: 1rem 1rem 0.5rem;
@@ -2082,6 +2107,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 
 /* The fill and caret identify the writing surface. Its large focus perimeter
    stays faint; compact controls retain their stronger keyboard indicators. */
+
 .composer-card:has(.composer-editor:focus-visible) {
   border-color: var(--composer-well-focus);
 }
@@ -2093,11 +2119,13 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 }
 
 /* A drag over the dock: one step louder than focus, still inside the card. */
+
 .pk-file-upload-drag .composer-card {
   border-color: var(--composer-ink);
 }
 
 /* The mounted editor grows with the draft, with no focus-driven expansion. */
+
 .composer-text {
   position: relative;
   max-height: 240px;
@@ -2122,6 +2150,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 
 /* The editor: ProseMirror's contenteditable, or the fallback textarea. Both
    inherit the block's type; neither draws a box of its own. */
+
 .composer-editor-mount {
   display: block;
   min-width: 0;
@@ -2154,6 +2183,7 @@ textarea.composer-editor {
 }
 
 /* The layout draws the one placeholder; the fallback's own stays out of sight. */
+
 textarea.composer-editor::placeholder {
   color: transparent;
 }
@@ -2165,6 +2195,7 @@ textarea.composer-editor::placeholder {
 
 /* The placeholder adds no line box. Two lines of breathing room remain
    available in both the real editor and its loading fallback. */
+
 .composer-placeholder {
   position: absolute;
   top: 0;
@@ -2181,6 +2212,7 @@ textarea.composer-editor::placeholder {
 
 /* A file reference with a remove action revealed on interaction. It is a
    real node the caret steps over and Backspace removes whole. */
+
 .composer-token {
   display: inline-flex;
   align-items: center;
@@ -2249,6 +2281,7 @@ textarea.composer-editor::placeholder {
 }
 
 /* Deleted from the library since it was written: dashed, struck, muted. */
+
 .composer-token-gone {
   background: transparent;
   outline: 1px dashed var(--line-strong);
@@ -2263,6 +2296,7 @@ textarea.composer-editor::placeholder {
 /* THE BAR. Attach, the tags, the status, then the send or the run cluster —
    all centred on one axis, inset so a control's edge sits the same distance
    from the card's edge as the text does. Identical in every state. */
+
 .composer-bar {
   display: flex;
   align-items: center;
@@ -2310,6 +2344,7 @@ textarea.composer-editor::placeholder {
 }
 
 /* The primary action, through the ladder: ink fill, ground type. */
+
 .composer-send {
   border: 0;
   background: var(--primary);
@@ -2341,6 +2376,7 @@ textarea.composer-editor::placeholder {
 }
 
 /* Stop carries its word, with the same quiet treatment as other run actions. */
+
 .composer-stop {
   background: transparent;
   color: var(--composer-muted);
@@ -2352,6 +2388,7 @@ textarea.composer-editor::placeholder {
 }
 
 /* Workflow and Intelligence are ordinary text controls. */
+
 .composer-tag {
   display: inline-flex;
   align-items: center;
@@ -2424,6 +2461,7 @@ textarea.composer-editor::placeholder {
 }
 
 /* Repair messages and live status have a readable row above the draft. */
+
 .composer-status {
   flex: 1 1 auto;
   min-width: 0;
@@ -2438,6 +2476,7 @@ textarea.composer-editor::placeholder {
 
 /* A gone file or a file-first workflow with nothing attached: the status is
    the notice and offers the one action that repairs it. */
+
 .composer-status-notice {
   color: var(--composer-ink);
 }
@@ -2456,6 +2495,7 @@ textarea.composer-editor::placeholder {
 /* The running eyebrow: the status line behind a live turn. Muted, small, and
    in tabular figures — the elapsed seconds and the token total tick while it
    runs, and proportional digits would reflow the line on every update. */
+
 .composer-eyebrow {
   display: inline-flex;
   align-items: center;
@@ -2474,6 +2514,7 @@ textarea.composer-editor::placeholder {
    0-opacity control is still tabbable and still announced). It comes back
    the moment the composer is focused, the bottom is reached, or a run starts.
    The bar itself never changes height: there is no 30px strip to misjudge. */
+
 .composer[data-read-mode="true"] .composer-attach,
 .composer[data-read-mode="true"] .composer-tag,
 .composer[data-read-mode="true"] .composer-end {
@@ -2494,6 +2535,7 @@ textarea.composer-editor::placeholder {
 
 /* All pickers open above the editor. The shared portal bounds their height
    to the viewport; only results scroll, so actions remain reachable. */
+
 .composer-popover {
   display: flex;
   flex-direction: column;
@@ -2554,6 +2596,7 @@ textarea.composer-editor::placeholder {
 }
 
 /* Categories orient the list without competing with its choices. */
+
 .composer-menu-eyebrow {
   padding: 8px 10px 3px;
   font-family: var(--font-sans);
@@ -2583,6 +2626,7 @@ textarea.composer-editor::placeholder {
 /* The keyboard position takes the composer's row highlight, the same step
    as the Attach menu's rows: at the token fill (4%) it measured 1.05:1 and
    could not be found. A chosen row keeps the quieter fill, and its check. */
+
 .composer-menu-row-active,
 .composer-menu-row:hover {
   background: var(--composer-hover);
@@ -2619,6 +2663,7 @@ textarea.composer-editor::placeholder {
 }
 
 /* The library picker's check: a quiet box that fills with ink when chosen. */
+
 .composer-menu-check {
   display: inline-flex;
   align-items: center;
@@ -2675,6 +2720,7 @@ textarea.composer-editor::placeholder {
 }
 
 /* The margin: a slug, a count, a size — mono, faint, tabular. */
+
 .composer-menu-aside {
   flex: 0 0 auto;
   font-family: var(--font-mono);
@@ -2727,6 +2773,7 @@ textarea.composer-editor::placeholder {
 /* The armed row's description. The popover grows upward from the composer,
    so a footer that changed height with the description would move every row
    under a pointer that has not moved; it always holds exactly two lines. */
+
 .composer-menu-context {
   margin: 0;
   line-height: 1.45;
@@ -2763,6 +2810,7 @@ textarea.composer-editor::placeholder {
 }
 
 /* The library picker's search: a sunk well, like every search in the product. */
+
 .composer-menu-search {
   flex-shrink: 0;
   width: 100%;
@@ -2780,6 +2828,7 @@ textarea.composer-editor::placeholder {
 }
 
 /* A field like any other: keyboard focus rings it, a click stays calm. */
+
 :root:not([data-focus-source="pointer"]) .composer-menu-search:focus-visible {
   outline: 2px solid var(--composer-focus);
   outline-offset: 2px;
@@ -2792,6 +2841,7 @@ textarea.composer-editor::placeholder {
 }
 
 /* Portals share the same surface, type, rows, and focus as the well. */
+
 .composer-control-menu[data-slot="dropdown-menu-content"] {
   min-width: 11rem;
   max-width: min(20rem, calc(100vw - 24px));
@@ -2983,6 +3033,7 @@ textarea.composer-editor::placeholder {
 }
 
 /* Notes retains its dialog and consent copy, with the same menu vocabulary. */
+
 .composer-note-picker[data-slot="dialog-content"] {
   border: 1px solid var(--line);
   border-radius: var(--composer-menu-radius);
@@ -3052,6 +3103,7 @@ textarea.composer-editor::placeholder {
 }
 
 /* Phones retain 44px actions and 16px editable text. */
+
 @media (max-width: 640px) {
   .composer {
     --composer-bar: 3rem;
@@ -3132,6 +3184,7 @@ textarea.composer-editor::placeholder {
 /* Hidden while the draft has text, but its box stays: unmounting it would
    drop the docked composer above it by the chip's height. App.tsx also makes
    the hidden chip inert. */
+
 .welcome-resume-mobile[data-hidden="true"] {
   visibility: hidden;
 }
@@ -3139,6 +3192,7 @@ textarea.composer-editor::placeholder {
 /* Quiet ghost pills: hairline border, label at full ink, icon one voice
    quieter — suggestions, not commands. Hover is a background whisper, the
    same affordance model as the sidebar rows. */
+
 .welcome-starter-chip {
   display: inline-flex;
   align-items: center;
@@ -3204,6 +3258,7 @@ textarea.composer-editor::placeholder {
 /* Generic launch paths stay available without forming a second CTA row. At
    rest this is one quiet label; opening it reveals text actions whose chrome
    never competes with the composer. */
+
 .welcome-starting-points {
   display: flex;
   flex-direction: column;
@@ -3300,6 +3355,7 @@ textarea.composer-editor::placeholder {
 
 /* Mobile composer-forward empty-chat hero: a calm greeting fills the space
    above the docked composer. Phone-only (rendered only when isPhoneView). */
+
 .mobile-chat-hero {
   width: 100%;
   display: flex;
@@ -3334,6 +3390,7 @@ textarea.composer-editor::placeholder {
 /* Desktop empty/new-chat welcome: a quiet personal eyebrow over a rotating,
    composer-forward invitation, centered in the canvas above the composer.
    Rendered only when !isPhoneView. */
+
 .blank-chat-welcome {
   width: 100%;
   min-height: min(80vh, 52rem);
@@ -3350,6 +3407,7 @@ textarea.composer-editor::placeholder {
    impossibility lives (MeridianField.tsx draws it from the live tokens).
    Height is deliberately modest: the welcome stage's calm is its emptiness,
    and the measurement must never crowd the greeting on a phone. */
+
 .meridian-field {
   /* Fluid, not fixed: the registration map takes a wide share of the column
      and settles between phone and cinema widths. Its curve PRECISION scales
@@ -3393,1431 +3451,9 @@ textarea.composer-editor::placeholder {
   color: var(--text-main);
 }
 
-.resource-browser {
-  width: 100%;
-  max-width: min(100%, 72rem);
-  min-width: 0;
-  min-height: 0;
-}
-
-/* DE-BOXED: the back card is gone. A browser inside a panel inside a page is
-   exactly the box-in-box-in-box the language deletes — the mockup's Resources
-   frame put the toolbar and cards directly on the canvas, and the chrome that
-   needs a surface (cards, the search well) already carries its own value
-   step. The shell keeps only its layout duties. */
-.resource-browser-shell {
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-  min-width: 0;
-  min-height: min(100%, calc(100svh - 7.2rem));
-}
-
-.resource-browser-header {
-  gap: 1.25rem;
-  padding-bottom: 0.75rem;
-}
-
-.resource-browser-header-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-}
-
-.resource-browser-header-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 0.5rem;
-  flex: 0 0 auto;
-}
-
-.resource-browser-new-menu,
-.resource-browser-filter-trigger,
-.resource-browser-refresh {
-  min-height: 2.55rem;
-  border-color: transparent;
-  border-radius: 0.95rem;
-  background: var(--bg-sunk);
-  box-shadow: none;
-}
-
-.resource-browser-new-menu:hover,
-.resource-browser-filter-trigger:hover,
-.resource-browser-refresh:hover {
-  border-color: transparent;
-  background: color-mix(in oklab, var(--bg-sunk) 90%, var(--text-main) 10%);
-}
-
-.resource-browser-refresh {
-  width: 2.55rem;
-  height: 2.55rem;
-}
-
-.resource-browser-title {
-  font-size: 1.15rem;
-  font-weight: var(--font-weight-page-heading);
-}
-
-.resource-browser-heading {
-  display: grid;
-  gap: 0.24rem;
-  min-width: 0;
-}
-
-.resource-browser-controls {
-  display: grid;
-  gap: 0.65rem;
-}
-
-.resource-browser-toolbar {
-  display: grid;
-  grid-template-columns: minmax(12rem, 1fr) auto auto;
-  align-items: center;
-  gap: 0.65rem;
-}
-
-/* De-boxed: the search well is SUNK — one value step below the canvas — and
-   rises to panel level when focused. The focus ring stays: focus is a real
-   edge, the one boundary the de-boxing rule never deletes. */
-.resource-browser-search-field {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  min-width: 0;
-  height: 2.55rem;
-  border: 1px solid transparent;
-  border-radius: 0.95rem;
-  background: var(--bg-sunk);
-  padding-inline: 0.78rem 0.2rem;
-  transition:
-    border-color 150ms var(--motion-ease),
-    background-color 150ms var(--motion-ease);
-}
-
-/* Pointer focus stays CALM: the well does not light up, rise, or grow a ring
-   — the type inside simply steps one magnitude brighter (m2 -> m1) and the
-   caret does the rest. A text input's activation is self-evident to the
-   person who just clicked it; announcing it with a glow was chrome shouting
-   about the obvious. */
-.resource-browser-search-field:focus-within {
-  background: var(--bg-sunk);
-}
-
-.resource-browser-search-field:focus-within svg {
-  color: var(--text-secondary);
-}
-
-/* Keyboard focus rings the well as one control (MERIDIAN · FOCUS, field
-   shells). A text field matches :focus-visible on a click too, so the ring
-   waits on the focus source rather than on :focus-visible. */
-
-.resource-browser-search-field svg {
-  width: 1rem;
-  height: 1rem;
-  flex: 0 0 auto;
-  color: color-mix(in oklab, var(--text-muted) 78%, var(--text-main) 22%);
-}
-
-.resource-browser-search {
-  width: 100%;
-  min-width: 0;
-  height: 100%;
-  border: 0;
-  background: transparent;
-  padding-left: 0;
-  box-shadow: none;
-}
-
-.resource-browser-search:focus-visible {
-  border-color: transparent;
-  box-shadow: none;
-}
-
-.resource-browser-result-summary {
-  margin: 0;
-  color: var(--text-muted);
-  font-size: 0.78rem;
-  font-weight: var(--font-weight-data);
-  line-height: 1.4;
-}
-
-/* De-boxed secondary control: same sunk well as the search field beside it —
-   the toolbar reads as one family of recesses in the canvas. Hover steps the
-   surface toward ink, which is "nearer" in both themes (darker on the plate,
-   brighter in the field). Borders on buttons are reserved for the primary
-   action's solid fill and for focus; a hairline on a secondary control was
-   declaring an edge nothing needed. */
-.resource-browser-filter-trigger {
-  flex: 0 0 auto;
-  padding-inline: 0.9rem;
-  white-space: nowrap;
-}
-
-.resource-browser-filter-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 1.15rem;
-  height: 1.15rem;
-  padding-inline: 0.25rem;
-  border-radius: var(--radius-pill);
-  background: var(--foreground);
-  color: var(--background);
-  font-size: 0.72rem;
-  line-height: 1;
-}
-
-.resource-browser-active-filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.35rem;
-  min-width: 0;
-}
-
-.resource-browser-active-filter-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.32rem;
-  min-height: 1.7rem;
-  max-width: 100%;
-  padding: 0.18rem 0.62rem;
-  border: 1px solid color-mix(in oklab, var(--foreground) 12%, var(--line) 88%);
-  border-radius: var(--radius-pill);
-  background: color-mix(in oklab, var(--bg-raised) 76%, transparent);
-  color: var(--text-main);
-  font-size: 0.74rem;
-  font-weight: 600;
-  line-height: 1.1;
-  cursor: pointer;
-}
-
-.resource-browser-active-filter-chip:hover {
-  border-color: color-mix(in oklab, var(--foreground) 20%, var(--line) 80%);
-}
-
-.resource-browser-active-filter-chip > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.resource-browser-active-filter-chip svg {
-  width: 0.85rem;
-  height: 0.85rem;
-  flex: 0 0 auto;
-}
-
-.resource-browser-content {
-  display: grid;
-  gap: 1rem;
-  min-width: 0;
-  min-height: 0;
-  border-radius: 0.9rem;
-  outline: 1px solid transparent;
-  outline-offset: 0.35rem;
-  transition:
-    background-color 140ms var(--motion-ease),
-    outline-color 140ms var(--motion-ease);
-}
-
-.resource-browser-content[data-file-drop-active="true"] {
-  background: color-mix(in oklab, var(--bg-raised) 44%, transparent);
-  outline-color: color-mix(in oklab, var(--foreground) 18%, transparent);
-}
-
-.resource-browser-content > * {
-  min-width: 0;
-  max-width: 100%;
-}
-
-.resource-browser-error {
-  margin: 0;
-  font-size: 0.82rem;
-  color: var(--danger);
-}
-
-.resource-browser-active-collection {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 0.75rem;
-  padding: 0.62rem 0.72rem;
-  border: 1px solid color-mix(in oklab, var(--foreground) 11%, var(--line) 89%);
-  border-radius: 0.8rem;
-  background: color-mix(in oklab, var(--bg-panel) 88%, transparent);
-}
-
-.resource-browser-active-collection-copy {
-  display: grid;
-  min-width: 0;
-  gap: 0.2rem;
-}
-
-.resource-browser-active-collection-path {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.34rem;
-  min-width: 0;
-}
-
-.resource-browser-active-collection-root,
-.resource-browser-active-collection-parent,
-.resource-browser-active-collection-current {
-  appearance: none;
-  border: 0;
-  font: inherit;
-}
-
-.resource-browser-active-collection-root,
-.resource-browser-active-collection-parent {
-  display: inline-flex;
-  align-items: center;
-  max-width: min(18rem, 42vw);
-  min-height: 1.8rem;
-  min-width: 0;
-  padding: 0 0.2rem;
-  border-radius: 0.38rem;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  font-size: 0.86rem;
-  font-weight: 600;
-  line-height: 1.2;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.resource-browser-active-collection-root:is(span) {
-  cursor: default;
-}
-
-.resource-browser-active-collection-root:not(span):hover,
-.resource-browser-active-collection-parent:hover {
-  background: color-mix(in oklab, var(--foreground) 5%, transparent);
-  color: var(--text-main);
-}
-
-.resource-browser-active-collection-current {
-  display: inline-flex;
-  align-items: center;
-  max-width: min(100%, 34rem);
-  min-height: 1.9rem;
-  min-width: 0;
-  gap: 0.4rem;
-  padding: 0 0.2rem;
-  border-radius: 0.38rem;
-  background: transparent;
-  color: var(--text-main);
-  cursor: pointer;
-}
-
-.resource-browser-active-collection-current:hover {
-  background: color-mix(in oklab, var(--foreground) 5%, transparent);
-}
-
-.resource-browser-active-collection-current[data-static="true"] {
-  cursor: default;
-}
-
-.resource-browser-active-collection-current svg {
-  flex: 0 0 auto;
-}
-
-.resource-browser-active-collection-current strong {
-  display: block;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-main);
-  font-size: 0.9rem;
-  font-weight: 700;
-  line-height: 1.22;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.resource-browser-active-collection-separator {
-  flex: 0 0 auto;
-  color: color-mix(in oklab, var(--text-muted) 82%, transparent);
-  font-size: 0.86rem;
-  font-weight: 600;
-  line-height: 1.2;
-}
-
-.resource-browser-active-collection-clear {
-  flex: 0 0 auto;
-  border-radius: 0.68rem;
-}
-
-.resource-browser-active-collection-clear-label {
-  display: inline;
-}
-
-.resource-browser-active-collection-actions {
-  display: flex;
-  flex: 0 1 auto;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 0.5rem;
-  min-width: 0;
-}
-
-.resource-browser-collection-strip {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
-  gap: 0.58rem;
-}
-
-.resource-browser-collection-item {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  min-width: 0;
-  min-height: 3.25rem;
-  border: 1px solid color-mix(in oklab, var(--line) 82%, transparent);
-  border-radius: var(--radius-row);
-  background: color-mix(in oklab, var(--bg-panel) 88%, transparent);
-}
-
-.resource-browser-collection-item:hover {
-  border-color: color-mix(in oklab, var(--foreground) 16%, var(--border) 84%);
-  background: color-mix(in oklab, var(--muted) 48%, transparent);
-}
-
-.resource-browser-collection-button {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  width: 100%;
-  height: auto;
-  min-height: 3.25rem;
-  gap: 0.65rem;
-  padding: 0.62rem 0.7rem;
-  border: 1px solid color-mix(in oklab, var(--line) 82%, transparent);
-  border-radius: var(--radius-row);
-  background: color-mix(in oklab, var(--bg-panel) 88%, transparent);
-  text-align: left;
-}
-
-.resource-browser-collection-item .resource-browser-collection-button {
-  min-width: 0;
-  border: 0;
-  border-radius: 8px 0 0 8px;
-  background: transparent;
-  box-shadow: none;
-}
-
-.resource-browser-collection-item .resource-browser-collection-button:hover {
-  border-color: transparent;
-  background: transparent;
-}
-
-.resource-browser-collection-strip-deleted .resource-browser-collection-button {
-  cursor: default;
-}
-
-.resource-browser-collection-button:hover {
-  border-color: color-mix(in oklab, var(--foreground) 16%, var(--border) 84%);
-  background: color-mix(in oklab, var(--muted) 48%, transparent);
-}
-
-.resource-browser-collection-copy {
-  display: grid;
-  min-width: 0;
-  gap: 0.12rem;
-}
-
-.resource-browser-collection-name,
-.resource-browser-collection-count {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.resource-browser-collection-name {
-  color: var(--text-main);
-  font-size: 0.84rem;
-  font-weight: 600;
-  line-height: 1.25;
-}
-
-.resource-browser-collection-count {
-  color: var(--text-muted);
-  font-size: 0.73rem;
-  font-weight: 500;
-  line-height: 1.25;
-}
-
-.resource-browser-collection-restore {
-  margin-left: auto;
-  border-radius: 0.62rem;
-}
-
-.resource-browser-upload-progress {
-  display: grid;
-  gap: 0.62rem;
-  padding: 0.72rem;
-  border: 1px solid color-mix(in oklab, var(--line) 78%, transparent);
-  border-radius: 0.85rem;
-  background: color-mix(in oklab, var(--bg-panel) 82%, transparent);
-}
-
-.resource-browser-upload-progress-item {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(7.5rem, 18%);
-  align-items: center;
-  gap: 0.8rem;
-}
-
-.resource-browser-upload-progress-summary {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 0.8rem;
-  padding: 0.1rem 0.05rem;
-}
-
-.resource-browser-upload-progress-copy {
-  display: grid;
-  min-width: 0;
-  gap: 0.2rem;
-}
-
-.resource-browser-upload-progress-name {
-  margin: 0;
-  overflow: hidden;
-  color: var(--text-main);
-  font-size: 0.82rem;
-  font-weight: 600;
-  line-height: 1.25;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.resource-browser-upload-progress-detail {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.35rem 0.58rem;
-  margin: 0;
-  color: var(--text-muted);
-  font-size: 0.74rem;
-  line-height: 1.35;
-}
-
-.resource-browser-upload-progress-error {
-  margin: 0;
-  color: var(--danger);
-  font-size: 0.74rem;
-  line-height: 1.35;
-}
-
-.resource-browser-upload-progress-side {
-  display: grid;
-  min-width: 0;
-  gap: 0.42rem;
-}
-
-.resource-browser-upload-progress-track {
-  position: relative;
-  height: 0.46rem;
-  overflow: hidden;
-  border-radius: var(--radius-pill);
-  background: color-mix(in oklab, var(--muted) 62%, transparent);
-}
-
-.resource-browser-upload-progress-track > span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: color-mix(in oklab, var(--accent) 58%, var(--foreground));
-  transition: width 160ms var(--motion-ease);
-}
-
-.resource-browser-upload-progress-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 0.36rem;
-}
-
-.resource-browser-upload-progress-action {
-  justify-self: end;
-  min-height: 2rem;
-  border-radius: 0.62rem;
-  padding-inline: 0.64rem;
-}
-
-.resource-browser-share-sheet {
-  overflow: hidden;
-  background: var(--bg-raised);
-}
-
-.resource-browser-share-header {
-  gap: 0.35rem;
-  padding: 1.05rem 1.15rem 0.65rem;
-  border-bottom: 1px solid color-mix(in oklab, var(--line) 82%, transparent);
-  text-align: left;
-}
-
-.resource-browser-share-title {
-  padding-right: 2.25rem;
-  color: var(--text-main);
-  font-size: 1rem;
-  line-height: 1.25;
-}
-
-.resource-browser-share-description {
-  max-width: 30rem;
-  line-height: 1.45;
-}
-
-.resource-browser-share-body {
-  display: grid;
-  gap: 0.82rem;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 0.85rem 1.15rem 1.2rem;
-}
-
-.resource-browser-share-form,
-.resource-browser-share-section {
-  display: grid;
-  gap: 0.72rem;
-  padding: 0.72rem;
-  border: 1px solid color-mix(in oklab, var(--line) 74%, transparent);
-  border-radius: var(--radius-row);
-  background: color-mix(in oklab, var(--bg-main) 58%, transparent);
-}
-
-.resource-browser-rename-dialog {
-  border-radius: 14px;
-}
-
-.resource-browser-rename-form {
-  display: grid;
-  gap: 0.55rem;
-}
-
-.resource-browser-rename-form label {
-  color: var(--text-muted);
-  font-size: 0.76rem;
-  font-weight: var(--font-weight-label);
-}
-
-/* Share-target picker: one quiet search, results as plain rows. The org row
-   ("Everyone in your organization") is data with meaning, so it carries a
-   slightly stronger ink — never a color. */
-.resource-browser-share-picker {
-  display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
-}
-
-.resource-browser-share-picker > label {
-  font-size: 0.74rem;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--text-muted);
-}
-
-.resource-browser-share-picker-results {
-  display: flex;
-  flex-direction: column;
-  max-height: 14rem;
-  overflow-y: auto;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-row);
-  background: var(--bg-raised);
-}
-
-.resource-browser-share-picker-results > button {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.6rem;
-  padding: 0.5rem 0.75rem;
-  border: 0;
-  border-bottom: 1px solid color-mix(in oklab, var(--line) 70%, transparent);
-  background: transparent;
-  text-align: left;
-  cursor: pointer;
-  font-size: 0.85rem;
-  color: var(--text-main);
-}
-
-.resource-browser-share-picker-results > button:last-child {
-  border-bottom: 0;
-}
-
-.resource-browser-share-picker-results > button:hover {
-  background: color-mix(in oklab, var(--bg-main) 60%, transparent);
-}
-
-.resource-browser-share-picker-results > button[data-share-target-kind="org"] .resource-browser-share-picker-label {
-  font-weight: 600;
-}
-
-.resource-browser-share-picker-detail {
-  font-size: 0.74rem;
-  color: var(--text-muted);
-}
-
-.resource-browser-share-picker-empty {
-  margin: 0;
-  padding: 0.6rem 0.75rem;
-  font-size: 0.8rem;
-  color: var(--text-muted);
-}
-
-.resource-browser-share-picked {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.6rem;
-  padding: 0.45rem 0.3rem 0.45rem 0.75rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-row);
-  background: color-mix(in oklab, var(--bg-main) 55%, transparent);
-  font-size: 0.85rem;
-}
-
-.resource-browser-share-access {
-  display: flex;
-  flex-direction: column;
-  gap: 0.3rem;
-  margin-top: 0.9rem;
-  padding-top: 0.7rem;
-  border-top: 1px solid color-mix(in oklab, var(--text-main) 14%, transparent);
-}
-
-.resource-browser-share-access-title {
-  margin: 0;
-  font-size: 0.74rem;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--text-muted);
-}
-
-.resource-browser-share-access-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.6rem;
-  font-size: 0.85rem;
-}
-
-.resource-browser-share-access-empty {
-  margin: 0.2rem 0 0;
-  font-size: 0.8rem;
-  color: var(--text-muted);
-}
-
-.resource-browser-share-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.62rem;
-}
-
-.resource-browser-share-grid > div {
-  display: grid;
-  min-width: 0;
-  gap: 0.28rem;
-}
-
-.resource-browser-share-grid label {
-  color: var(--text-muted);
-  font-size: 0.7rem;
-  font-weight: 600;
-  line-height: 1.25;
-}
-
-.resource-browser-share-submit {
-  justify-self: start;
-  min-height: 2.2rem;
-  border-radius: 0.62rem;
-}
-
-.resource-browser-share-error {
-  margin: 0;
-  color: var(--danger);
-  font-size: 0.76rem;
-  line-height: 1.4;
-}
-
-.resource-browser-share-section {
-  background: color-mix(in oklab, var(--bg-raised) 54%, transparent);
-}
-
-.resource-browser-share-section-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.7rem;
-}
-
-.resource-browser-share-section-header h3 {
-  margin: 0;
-  color: var(--text-main);
-  font-size: 0.8rem;
-  font-weight: 700;
-  line-height: 1.25;
-}
-
-.resource-browser-share-section-header span {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.24rem;
-  color: var(--text-muted);
-  font-size: 0.72rem;
-  font-weight: 600;
-  line-height: 1.25;
-}
-
-.resource-browser-share-list {
-  display: grid;
-  gap: 0.52rem;
-}
-
-.resource-browser-share-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 0.72rem;
-  min-height: 4rem;
-  padding: 0.64rem;
-  border: 1px solid color-mix(in oklab, var(--line) 76%, transparent);
-  border-radius: var(--radius-row);
-  background: color-mix(in oklab, var(--bg-panel) 72%, transparent);
-}
-
-.resource-browser-share-row[data-status="revoked"] {
-  background: color-mix(in oklab, var(--bg-main) 70%, transparent);
-}
-
-.resource-browser-share-row-main {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 0.58rem;
-}
-
-.resource-browser-share-avatar {
-  display: inline-flex;
-  flex: 0 0 2rem;
-  width: 2rem;
-  height: 2rem;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid color-mix(in oklab, var(--line) 80%, transparent);
-  border-radius: var(--radius-pill);
-  background: color-mix(in oklab, var(--bg-raised) 74%, transparent);
-  color: var(--text-muted);
-  font-size: 0.68rem;
-  font-weight: 700;
-  line-height: 1;
-}
-
-.resource-browser-share-copy {
-  display: grid;
-  min-width: 0;
-  gap: 0.18rem;
-}
-
-.resource-browser-share-copy p {
-  margin: 0;
-  overflow: hidden;
-  color: var(--text-main);
-  font-size: 0.82rem;
-  font-weight: 600;
-  line-height: 1.25;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.resource-browser-share-copy div {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.22rem;
-}
-
-.resource-browser-share-copy div > span,
-.resource-browser-share-status {
-  display: inline-flex;
-  align-items: center;
-  min-height: 1.32rem;
-  padding: 0.12rem 0.42rem;
-  border: 1px solid color-mix(in oklab, var(--foreground) 10%, var(--line) 90%);
-  border-radius: var(--radius-pill);
-  background: color-mix(in oklab, var(--bg-main) 74%, var(--bg-panel) 26%);
-  color: var(--text-muted);
-  font-size: 0.68rem;
-  font-weight: 600;
-  line-height: 1.1;
-}
-
-.resource-browser-share-status {
-  background: color-mix(in oklab, var(--accent) 10%, var(--bg-main) 90%);
-  color: color-mix(in oklab, var(--accent) 58%, var(--foreground));
-}
-
-.resource-browser-share-row[data-status="revoked"] .resource-browser-share-status {
-  background: color-mix(in oklab, var(--muted) 74%, transparent);
-  color: var(--text-muted);
-}
-
-.resource-browser-share-row-side {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 0.4rem;
-  min-width: min(12rem, 100%);
-}
-
-.resource-browser-share-row-side > span:not(.resource-browser-share-status) {
-  color: var(--text-muted);
-  font-size: 0.7rem;
-  line-height: 1.25;
-}
-
-.resource-browser-share-revoke {
-  border-radius: 0.58rem;
-}
-
-.resource-browser-share-empty {
-  margin: 0;
-  color: var(--text-muted);
-  font-size: 0.78rem;
-  line-height: 1.45;
-}
-
-.resource-browser-share-skeleton-title {
-  width: min(14rem, 72%);
-  height: 0.85rem;
-}
-
-.resource-browser-share-skeleton-line {
-  width: min(18rem, 88%);
-  height: 0.72rem;
-}
-
-.resource-browser-bulk-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem 1rem;
-  padding: 0.72rem;
-  border: 1px solid color-mix(in oklab, var(--foreground) 12%, var(--line) 88%);
-  border-radius: 0.85rem;
-  background: color-mix(in oklab, var(--bg-panel) 88%, var(--bg-main) 12%);
-}
-
-.resource-browser-bulk-summary {
-  display: grid;
-  min-width: min(100%, 12rem);
-  gap: 0.16rem;
-}
-
-.resource-browser-bulk-summary p,
-.resource-browser-bulk-summary span {
-  margin: 0;
-}
-
-.resource-browser-bulk-summary p {
-  color: var(--text-main);
-  font-size: 0.84rem;
-  font-weight: 600;
-  line-height: 1.25;
-}
-
-.resource-browser-bulk-summary span {
-  color: var(--text-muted);
-  font-size: 0.74rem;
-  line-height: 1.35;
-}
-
-.resource-browser-bulk-controls {
-  display: flex;
-  flex: 1 1 24rem;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 0.5rem;
-}
-
-.resource-browser-bulk-action,
-.resource-browser-bulk-clear {
-  border-radius: 0.68rem;
-}
-
-.resource-browser-bulk-move-action {
-  white-space: nowrap;
-}
-
-.resource-browser-bulk-action-label {
-  white-space: nowrap;
-}
-
-.resource-browser-resource-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.24rem;
-  min-width: 0;
-}
-
-/* Only where the tile height is fixed: a thumbnail tile has room for exactly three
-   text rows there, so tag pills could only render as a clipped sliver of borders.
-   Tags are interactive filter buttons with a touch-target obligation, so they
-   can't join the corner overlay either — they stay on compact tiles (which have
-   slack), and in the table's name cell. The table has no tags column, so this
-   matches it. Mobile is deliberately excluded: below 721px the card is height:auto
-   and the table is downgraded to cards, so hiding tags there would make them
-   unreachable rather than merely tidy. */
-@media (min-width: 721px) {
-  .resource-browser-card[data-preview="true"] .resource-browser-resource-tags {
-    display: none;
-  }
-}
-
-.resource-browser-resource-tags > button,
-.resource-browser-resource-tags > span {
-  display: inline-flex;
-  align-items: center;
-  min-height: 1.32rem;
-  max-width: 100%;
-  padding: 0.12rem 0.42rem;
-  border: 1px solid color-mix(in oklab, var(--foreground) 10%, var(--line) 90%);
-  border-radius: var(--radius-pill);
-  background: color-mix(in oklab, var(--bg-raised) 76%, transparent);
-  color: var(--text-muted);
-  font-size: 0.68rem;
-  font-weight: 600;
-  line-height: 1.1;
-}
-
-.resource-browser-resource-tags > button {
-  cursor: pointer;
-}
-
-.resource-browser-resource-tags > button:hover {
-  border-color: color-mix(in oklab, var(--foreground) 18%, var(--line) 82%);
-  color: var(--text-main);
-}
-
-.resource-browser-collection-button[data-drop-active="true"],
-.resource-browser-collection-item[data-drop-active="true"],
-.resource-browser-active-collection-clear[data-drop-active="true"] {
-  border-color: color-mix(in oklab, var(--foreground) 22%, var(--line) 78%);
-  background: color-mix(in oklab, var(--bg-raised) 72%, transparent);
-}
-
-.resource-browser-collection-item[data-drop-active="true"] .resource-browser-collection-button {
-  background: transparent;
-}
-
-.resource-browser-table-tags {
-  margin-top: 0.18rem;
-}
-
-.resource-browser-empty {
-  margin: 0;
-  padding: 1.4rem 0.35rem;
-  color: var(--text-muted);
-  font-size: 0.86rem;
-}
-
-.resource-browser-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  /* `auto`, not `1fr`: cards carry a fixed height, so card rows come out
-     identical either way — but `1fr` sizes EVERY implicit row to the tallest
-     row in the grid, which blew the calendar section labels up to full card
-     height (measured 284px for a 29px eyebrow). Content-sized rows keep the
-     labels at label height and change nothing for the fixed-height cards. */
-  grid-auto-rows: auto;
-  gap: 0.9rem;
-}
-
-.resource-browser-table-shell {
-  overflow: auto;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-row);
-  background: var(--bg-panel);
-  scrollbar-gutter: stable;
-}
-
-.resource-browser-table-shell[data-virtualized="true"] {
-  max-height: min(66vh, 46rem);
-}
-
-.resource-browser-table {
-  width: 100%;
-  min-width: 860px;
-  border-collapse: collapse;
-  table-layout: fixed;
-}
-
-.resource-browser-table th,
-.resource-browser-table td {
-  padding: 0.62rem 0.72rem;
-  border-bottom: 1px solid var(--line);
-  vertical-align: middle;
-  text-align: left;
-  font-size: 0.78rem;
-  line-height: 1.35;
-}
-
-.resource-browser-table th {
-  background: color-mix(in oklab, var(--bg-raised) 76%, transparent);
-  color: var(--text-muted);
-  font-size: 0.68rem;
-  font-weight: 700;
-  text-transform: uppercase;
-}
-
-.resource-browser-table th:nth-child(1) {
-  width: 30%;
-}
-
-.resource-browser-table th:nth-child(2),
-.resource-browser-table th:nth-child(3),
-.resource-browser-table th:nth-child(4) {
-  width: 10%;
-}
-
-.resource-browser-table th:nth-child(5),
-.resource-browser-table th:nth-child(6) {
-  width: 15%;
-}
-
-.resource-browser-table tbody tr:last-child td {
-  border-bottom: 0;
-}
-
-.resource-browser-table tbody tr {
-  height: 4.25rem;
-}
-
-.resource-browser-table tbody tr:hover {
-  background: color-mix(in oklab, var(--bg-raised) 58%, transparent);
-}
-
-.resource-browser-table tbody tr:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: -2px;
-}
-
-.resource-browser-table tbody tr[draggable="true"] {
-  cursor: grab;
-}
-
-.resource-browser-table tbody tr.resource-browser-table-spacer,
-.resource-browser-table tbody tr.resource-browser-table-spacer:hover {
-  height: auto;
-  background: transparent;
-}
-
-.resource-browser-table-spacer td {
-  padding: 0;
-  border-bottom: 0;
-}
-
-.resource-browser-table tr[data-selected="true"] {
-  background: color-mix(in oklab, var(--bg-raised) 74%, transparent);
-}
-
-.resource-browser-table-name-cell {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 0.55rem;
-}
-
-.resource-browser-table-select {
-  flex: 0 0 auto;
-}
-
-.resource-browser-table-kind {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-  width: 1.9rem;
-  height: 1.9rem;
-  border: 1px solid color-mix(in oklab, var(--foreground) 10%, var(--line) 90%);
-  border-radius: 0.55rem;
-  background: color-mix(in oklab, var(--bg-main) 82%, var(--bg-raised) 18%);
-  color: var(--text-muted);
-}
-
-.resource-browser-table-primary {
-  display: grid;
-  min-width: 0;
-  gap: 0.08rem;
-}
-
-.resource-browser-table-title,
-.resource-browser-table-subtitle {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.resource-browser-table-title {
-  color: var(--text-main);
-  font-size: 0.82rem;
-  font-weight: var(--font-weight-action);
-  /* Same digit discipline as the card names: machine-stamped siblings differ
-     only in a digit run, and equal-width digits make a column of them
-     scannable top-to-bottom. */
-  font-variant-numeric: tabular-nums;
-  line-height: 1.35;
-}
-
-.resource-browser-table-subtitle,
-.resource-browser-table-muted {
-  color: var(--text-muted);
-  font-size: 0.72rem;
-}
-
-.resource-browser-table-status {
-  display: flex;
-  min-width: 0;
-  flex-wrap: wrap;
-  gap: 0.24rem;
-}
-
-/* DE-BOXED (the Meridian structural rule): the card separates from the canvas
-   by a raised value step, not by an enclosure. Day adds restrained ambient
-   elevation because panel-on-main vanished on modest displays; Night resolves
-   the same tokens to its native panel with no resting shadow. The border stays
-   1px TRANSPARENT so layout is byte-identical and selection can still paint a
-   real edge into the same box. Hover is lift and shadow only; a border appearing
-   on hover would reintroduce the box the rule deletes. Selection keeps its edge
-   on purpose: a selection boundary is a real ink contour. */
-.resource-browser-card {
-  position: relative;
-  border: 1px solid var(--raised-edge);
-  border-radius: var(--radius-row);
-  background: var(--bg-raised);
-  overflow: hidden;
-  height: 17.75rem;
-  display: grid;
-  grid-template-rows: 10.75rem minmax(0, 1fr);
-  /* The implicit column must be pinned too. Left implicit, it sizes to the
-     widest item's min-content — and the text-preview snippet is `white-space:
-     pre`, so one long source line inflated the inner column to the snippet's
-     longest line (measured 1877px inside a 365px card). The meta row then
-     stretched to that phantom track and filenames laid out on a giant single
-     line: the 2-line clamp never engaged and the card edge hard-clipped the
-     name with no ellipsis — while cards without text previews stayed fine,
-     which made the bug look intermittent. */
-  grid-template-columns: minmax(0, 1fr);
-  transition:
-    border-color var(--motion-color) var(--motion-ease),
-    background-color var(--motion-color) var(--motion-ease);
-}
-
-/* Cards SIT: hover changes the fill, never the elevation. A lift plus a new
-   shadow said "this floats" about a card that does not, and repainted a
-   blurred shadow under the pointer on every crossing of the grid. */
-.resource-browser-card:hover {
-  background: color-mix(in oklab, var(--bg-raised) 94%, var(--text-main) 6%);
-}
-
-.resource-browser-card:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-}
-
-.resource-browser-card[draggable="true"] {
-  cursor: grab;
-}
-
-.resource-browser-card[data-selected="true"] {
-  border-color: color-mix(in oklab, var(--foreground) 28%, var(--accent) 18%);
-  box-shadow: 0 0 0 1px color-mix(in oklab, var(--foreground) 12%, transparent);
-}
-
-.resource-browser-card[data-preview="false"] {
-  min-height: 5.75rem;
-  height: auto;
-  grid-template-columns: 5rem minmax(0, 1fr);
-  grid-template-rows: 1fr;
-  align-items: stretch;
-}
-
-.resource-browser-preview {
-  position: relative;
-  width: 100%;
-  height: 10.75rem;
-  /* No rule between image and caption — the preview well sits one value step
-     below the card and the step IS the boundary. */
-  background: color-mix(in oklab, var(--bg-main) 92%, var(--bg-raised) 8%);
-}
-
-.resource-browser-preview img,
-.resource-browser-preview video.resource-browser-video-poster,
-.resource-browser-video-thumb {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  display: block;
-}
-
-.resource-browser-preview-fallback {
-  width: 100%;
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 0.35rem;
-  font-size: 0.78rem;
-  color: var(--text-muted);
-}
-
-/* Content-preview thumbnail for text/data resources (calm, clipped, top-aligned). */
-.resource-thumb {
-  position: relative;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-  /* Reserve a top band so the selection checkbox (top-left) and hover quick-peek
-     (top-right) never sit over the first line of content. */
-  padding: 1.8rem 0.7rem 0.6rem;
-  background: var(--bg-raised);
-  text-align: left;
-}
-
-.resource-thumb-chip {
-  position: absolute;
-  bottom: 0.45rem;
-  right: 0.45rem;
-  font-family: var(--font-mono);
-  font-size: 0.6rem;
-  letter-spacing: 0.04em;
-  color: var(--text-muted);
-  background: color-mix(in oklab, var(--bg-raised) 92%, transparent);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
-  padding: 0.05rem 0.42rem;
-}
-
-/* Single-slot status (duplicate / lifecycle / sharing) rides the preview's free
-   bottom-left corner instead of the meta stack. The meta track is a fixed
-   5.555rem that fits exactly three rows — name, type/size, date (79.7px of
-   79.7px + 9.2px slack) — while one chip row costs 26.6px, so any chip in that
-   flow could only be bought by crushing the primary lines. The other three
-   corners are taken: select top-left, quick-peek top-right, thumb-chip
-   bottom-right. */
-.resource-browser-status-overlay {
-  position: absolute;
-  bottom: 0.45rem;
-  left: 0.45rem;
-  z-index: 2;
-  display: flex;
-  flex-wrap: nowrap;
-  gap: 0.24rem;
-  min-width: 0;
-  max-width: calc(100% - 0.9rem);
-  overflow: hidden;
-}
-
-/* Overlaid on unpredictable thumbnail content — a black volume slice, a white
-   microscopy field — so unlike the in-flow chips it cannot be translucent: at the
-   92% wash the label measured 3.96:1 over a dark thumbnail in light theme, under
-   the 4.5:1 floor for 10.88px text. Opaque panel + primary ink instead, so the
-   contrast is the panel's own regardless of what is behind it. */
-.resource-browser-status-overlay > div > span {
-  background: var(--bg-raised);
-  color: var(--text-main);
-}
-
-.resource-thumb-fallback {
-  width: 100%;
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 0.35rem;
-  font-size: 0.78rem;
-  color: var(--text-muted);
-}
-
-.resource-thumb-snippet {
-  margin: 0;
-  font-family: var(--font-mono);
-  font-size: 0.66rem;
-  line-height: 1.5;
-  color: var(--text-muted);
-  white-space: pre;
-  overflow: hidden;
-  /* Source lines run far past the card (measured ~1600px of overflow), so the
-     crop is inevitable — but a hard mid-glyph cut reads as broken. The mask
-     fades the last stretch of every line into the card ground instead, which
-     reads as "the text continues", not "the text is damaged". Mask, not a
-     gradient overlay: it works over any ground in both themes without naming
-     a color. */
-  mask-image: linear-gradient(to right, black calc(100% - 1.5rem), transparent);
-}
-
-.resource-thumb-snippet > div {
-  overflow: hidden;
-}
-
-.resource-thumb-grid {
-  border-collapse: collapse;
-  width: 100%;
-  table-layout: fixed;
-  font-size: 0.64rem;
-  font-variant-numeric: tabular-nums;
-}
-
-.resource-thumb-grid td {
-  border-bottom: 1px solid var(--line);
-  border-right: 1px solid var(--line);
-  padding: 0.18rem 0.42rem;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--text-muted);
-}
-
-.resource-thumb-grid-head td {
-  color: var(--text-main);
-  opacity: 0.7;
-}
-
-.resource-thumb-md-title {
-  font-size: 0.82rem;
-  font-weight: 600;
-  color: var(--text-main);
-  margin-bottom: 0.3rem;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.resource-thumb-md-line {
-  font-size: 0.7rem;
-  line-height: 1.5;
-  color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 /* The figures of a run, over the conversation: a line of controls, the figure on the same ground and under
    the same glass as in Lens, and a strip of all of them. */
+
 .figure-lightbox {
   position: fixed;
   inset: 0;
@@ -4928,6 +3564,7 @@ textarea.composer-editor::placeholder {
 }
 
 /* The figure in view has the edge in ink; the one beside it has a quiet one. */
+
 .figure-lightbox-thumb {
   flex: 0 0 auto;
   width: 4.5rem;
@@ -4976,6 +3613,7 @@ textarea.composer-editor::placeholder {
 }
 
 /* Chat figure thumbnails are buttons that open the lightbox. */
+
 .chat-tool-figure-imagebtn {
   display: block;
   width: 100%;
@@ -4994,338 +3632,6 @@ textarea.composer-editor::placeholder {
 
 .chat-tool-carousel-image--zoomable {
   cursor: zoom-in;
-}
-
-.resource-browser-card[data-preview="false"] .resource-browser-preview {
-  align-self: center;
-  width: 3.8rem;
-  height: 3rem;
-  margin-left: 0.82rem;
-  border: 0;
-  border-radius: 0.8rem;
-}
-
-.resource-browser-card[data-preview="false"] .resource-browser-preview-fallback {
-  gap: 0.12rem;
-  align-items: flex-end;
-  padding-right: 0.35rem;
-}
-
-.resource-browser-card[data-preview="false"] .resource-browser-preview-fallback span {
-  position: static;
-  width: auto;
-  height: auto;
-  max-width: 3rem;
-  overflow: hidden;
-  font-family: var(--font-mono);
-  font-size: 0.625rem;
-  font-weight: var(--font-weight-mono);
-  letter-spacing: 0.03em;
-  line-height: 1.1;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.resource-browser-select {
-  position: absolute;
-  top: 0.6rem;
-  left: 0.6rem;
-  z-index: 2;
-  border-color: color-mix(in oklab, var(--foreground) 20%, var(--border) 80%);
-  background: color-mix(in oklab, var(--background) 90%, transparent);
-}
-
-.resource-browser-card[data-selected="true"] .resource-browser-select {
-  border-color: var(--foreground);
-  background: var(--foreground);
-  color: var(--background);
-  box-shadow: 0 0 0 2px color-mix(in oklab, var(--background) 86%, transparent);
-}
-
-.resource-browser-card[data-preview="false"] .resource-browser-select {
-  top: 50%;
-  left: 0.18rem;
-  transform: translateY(-50%);
-}
-
-.resource-browser-meta {
-  display: grid;
-  align-content: start;
-  /* Every row takes its own content height. Without this the implicit `auto`
-     rows shrink inside the card's fixed meta track: the name (min-height 2.5em)
-     and any chip (min-height 1.32rem) are effectively fixed, so grid stole the
-     leftover from the flexible text rows — the type/size and date lines were
-     squeezed to 7.7px against a 16px line box and clipped mid-glyph whenever a
-     chip was present. Content-sized rows keep the primary lines whole; if the
-     stack ever exceeds the track, overflow clips the trailing (least important)
-     row instead of mangling every line. */
-  grid-auto-rows: min-content;
-  gap: 0.34rem;
-  min-height: 0;
-  overflow: hidden;
-  padding: 0.78rem 0.85rem 0.54rem;
-}
-
-.resource-browser-card[data-preview="false"] .resource-browser-meta {
-  justify-content: stretch;
-  align-content: center;
-  padding: 0.72rem 2.95rem 0.68rem 0.15rem;
-}
-
-/* Calendar eyebrows over the card grid — the sidebar history's exact recipe
-   (size, weight, tracking, muted ink, sentence case) so both surfaces group
-   time in one voice. Spans the full grid row; the first one leans on the
-   grid's own top spacing instead of adding its own. */
-.resource-browser-section-label {
-  grid-column: 1 / -1;
-  margin: 0;
-  font-size: 0.68rem;
-  font-weight: var(--font-weight-panel-heading);
-  letter-spacing: 0.02em;
-  color: var(--text-muted);
-  line-height: 1.25;
-  padding: 0.6rem 0.15rem 0;
-}
-
-.resource-browser-grid > .resource-browser-section-label:first-child {
-  padding-top: 0;
-}
-
-/* Search matches in resource names: ink emphasis, not pigment. The amber
-   highlighter wash stays reserved for content marking in rendered markdown;
-   a transient filter echo brightens by weight alone. */
-.resource-name-match {
-  background: transparent;
-  color: inherit;
-  font-weight: var(--font-weight-strong);
-}
-
-.resource-browser-name {
-  margin: 0;
-  min-height: 2.64em;
-  /* Filenames are unbreakable underscore tokens, so without this they overflow
-     the column horizontally with no ellipsis (measured 274px of text in a 213px
-     box at the 240px minimum column). The 2-line clamp still governs height, so
-     the meta budget is unchanged. */
-  overflow-wrap: anywhere;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  /* The nav rung, not body: a filename is an object label the eye sweeps past
-     at scroll speed, and the label rung fits a full machine-stamped name
-     (30+ chars) in fewer wraps at the 240px column minimum. The nav token is
-     also regime-stable — body inflates on mobile, which blew two-line names
-     to three on 180px phone columns. Tabular figures because sibling files
-     differ only in a digit run (upload stamps, tile indices, counters):
-     equal-width digits put the differing characters at the same x position
-     on every card, so adjacent names diff at a glance instead of a read. */
-  font-size: var(--font-size-nav);
-  font-weight: var(--font-weight-action);
-  font-variant-numeric: tabular-nums;
-  line-height: 1.32;
-  color: var(--text-main);
-  overflow: hidden;
-}
-
-.resource-browser-details,
-.resource-browser-date {
-  margin: 0;
-  font-size: 0.76rem;
-  color: var(--text-muted);
-  line-height: 1.35;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  /* Same digit discipline as the name row: sizes and timestamps column-align
-     across a row of cards instead of jittering per-card. */
-  font-variant-numeric: tabular-nums;
-}
-
-.resource-browser-share-status-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.24rem;
-  min-width: 0;
-}
-
-.resource-browser-lifecycle-chip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.24rem;
-  min-width: 0;
-}
-
-/* Duplicate chip shares the quiet chip register — it is information, not an
-   alarm: identical content (sha256+size) appearing more than once in view. */
-.resource-browser-dup-chip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.24rem;
-  min-width: 0;
-}
-
-.resource-browser-dup-chip > span,
-.resource-browser-share-status-chips > span,
-.resource-browser-lifecycle-chip > span {
-  display: inline-flex;
-  align-items: center;
-  min-height: 1.32rem;
-  max-width: 100%;
-  padding: 0.12rem 0.42rem;
-  border: 1px solid color-mix(in oklab, var(--foreground) 10%, var(--line) 90%);
-  border-radius: var(--radius-pill);
-  background: color-mix(in oklab, var(--bg-raised) 74%, transparent);
-  color: var(--text-muted);
-  font-size: 0.68rem;
-  font-weight: 600;
-  line-height: 1.1;
-}
-
-.resource-browser-sync-error {
-  margin: 0.1rem 0 0;
-  color: var(--danger);
-  font-size: 0.72rem;
-  line-height: 1.35;
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  text-overflow: ellipsis;
-}
-
-.resource-browser-context-menu svg {
-  width: 1rem;
-  height: 1rem;
-}
-
-.resource-browser-skeleton-card {
-  pointer-events: none;
-}
-
-.resource-browser-skeleton-preview {
-  height: 10.75rem;
-  border-radius: 0;
-}
-
-.resource-browser-skeleton-title {
-  height: 2.25rem;
-  width: 86%;
-}
-
-.resource-browser-skeleton-line {
-  height: 0.85rem;
-  width: 74%;
-}
-
-.resource-browser-skeleton-line-short {
-  width: 46%;
-}
-
-.resource-browser-load-more {
-  min-height: 2.5rem;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-muted);
-  font-size: 0.78rem;
-}
-
-.resource-browser-filter-sheet {
-  display: grid;
-  gap: 1rem;
-  align-content: start;
-  overflow-y: auto;
-}
-
-.resource-browser-sheet-section {
-  display: grid;
-  gap: 0.7rem;
-}
-
-.resource-browser-sheet-label {
-  margin: 0;
-  font-size: 0.78rem;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  color: var(--text-muted);
-}
-
-.resource-browser-sheet-options {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.55rem;
-}
-
-.resource-browser-sheet-view-toggle {
-  width: 100%;
-}
-
-.resource-browser-sheet-view-toggle [data-slot="toggle-group-item"] {
-  flex: 1 1 0;
-  justify-content: center;
-}
-
-.resource-browser-sheet-actions {
-  display: flex;
-  justify-content: space-between;
-  gap: 0.75rem;
-}
-
-.resource-browser-sheet-actions > * {
-  flex: 1 1 0;
-}
-
-@media (max-width: 960px) {
-  .resource-browser-active-collection {
-    align-items: stretch;
-    grid-template-columns: 1fr;
-  }
-
-  .resource-browser-active-collection-actions {
-    align-items: stretch;
-    flex-direction: column;
-    justify-content: stretch;
-  }
-
-  .resource-browser-active-collection-clear {
-    width: 100%;
-  }
-
-  .resource-browser-upload-progress-summary,
-  .resource-browser-upload-progress-item {
-    grid-template-columns: 1fr;
-    align-items: stretch;
-  }
-
-  .resource-browser-upload-progress-action {
-    width: 100%;
-  }
-
-  .resource-browser-upload-progress-actions {
-    display: grid;
-    justify-content: stretch;
-  }
-
-  .resource-browser-table {
-    min-width: 0;
-  }
-
-  .resource-browser-table th:nth-child(1) {
-    width: auto;
-  }
-
-  .resource-browser-table th:nth-child(2),
-  .resource-browser-table td:nth-child(2),
-  .resource-browser-table th:nth-child(3),
-  .resource-browser-table td:nth-child(3),
-  .resource-browser-table th:nth-child(4),
-  .resource-browser-table td:nth-child(4),
-  .resource-browser-table th:nth-child(5),
-  .resource-browser-table td:nth-child(5),
-  .resource-browser-table th:nth-child(6),
-  .resource-browser-table td:nth-child(6) {
-    display: none;
-  }
 }
 
 /* ============================ NOTES ============================
@@ -5350,14 +3656,17 @@ textarea.composer-editor::placeholder {
    palette inside blocks — whose github themes carry violet tokens it rhymes
    with. Contrast on the chip tint: 6.7:1 dark, 5.1:1 light — both AA-clear
    at chip size. */
+
 /* ==highlight== renders as <mark> everywhere house markdown renders — the
    notes editor and chat answers share one voice. */
+
 .pk-message-content mark {
   background: var(--highlight-wash);
   color: inherit;
   border-radius: var(--radius-mark);
   padding: 0 0.15em;
 }
+
 .notes-page {
   display: grid;
   grid-template-columns: var(--frame-list) minmax(0, 1fr);
@@ -5368,6 +3677,7 @@ textarea.composer-editor::placeholder {
 }
 
 /* The list keeps its width while its column closes, and leaves by the left edge: nothing in it reflows. */
+
 .notes-list {
   display: flex;
   flex-direction: column;
@@ -5409,6 +3719,7 @@ textarea.composer-editor::placeholder {
 }
 
 /* The text and everything said about it share one column, --frame-reading wide inside its gutters. */
+
 .notes-column {
   box-sizing: border-box;
   width: 100%;
@@ -5418,6 +3729,7 @@ textarea.composer-editor::placeholder {
 }
 
 /* The note's name, body and source carry no focus ring: the caret says where writing goes. */
+
 .notes-title-input {
   display: block;
   width: 100%;
@@ -5437,6 +3749,7 @@ textarea.composer-editor::placeholder {
    plaintext you can dump into" the way a code editor does. Ligatures off on
    purpose: raw text must never render != as a single glyph. It grows with
    what is in it, so the page scrolls and not a box inside the page. */
+
 .notes-body-input {
   flex: 1 0 auto;
   width: 100%;
@@ -5465,6 +3778,7 @@ textarea.composer-editor::placeholder {
 }
 
 /* Milkdown's own wrappers, so that the writing surface reaches the foot of the pane. */
+
 .notes-md-shell > div,
 .notes-md-shell .milkdown {
   display: flex;
@@ -5484,6 +3798,7 @@ textarea.composer-editor::placeholder {
 
 /* The editable ProseMirror root. pk-message-content supplies the reading
    voice; these lines supply only what an EDITOR needs on top. */
+
 .notes-md-prose {
   flex: 1;
   width: 100%;
@@ -5498,9 +3813,11 @@ textarea.composer-editor::placeholder {
 .notes-md-prose.ProseMirror-hideselection *::selection { background: transparent; }
 
 /* Milkdown wraps every list item's text in a <p>; keep lists tight. */
+
 .notes-md-prose li > p { margin: 0; }
 
 /* What chat gets from its components, on the raw elements the editor emits. */
+
 .notes-md-prose a {
   color: var(--brand-strong);
   text-decoration: underline;
@@ -5522,6 +3839,7 @@ textarea.composer-editor::placeholder {
 
 /* The editor's bare inline <code> wears the same violet chip as chat's
    pk-inline-code — one register, both surfaces. */
+
 .notes-md-prose :not(pre) > code {
   font-family: var(--font-mono);
   font-weight: var(--font-weight-mono);
@@ -5536,6 +3854,7 @@ textarea.composer-editor::placeholder {
    checkbox crisply (borders, not glyphs: sharp at every DPR) and let a
    click on the box toggle it (taskTogglePlugin). The box is the shared one:
    --tick big, in the middle of the first line. */
+
 .notes-md-prose ul:has(> li[data-item-type="task"]) {
   padding-left: calc(var(--tick) + var(--space-8));
 }
@@ -5568,6 +3887,7 @@ textarea.composer-editor::placeholder {
 }
 
 /* The tick: two borders turned — crisper than any glyph. */
+
 .notes-md-prose li[data-item-type="task"][data-checked="true"]::after {
   content: "";
   position: absolute;
@@ -5589,6 +3909,7 @@ textarea.composer-editor::placeholder {
 
 /* Gap cursor (plugin-cursor): the blinking landing strip beside block
    atoms — how you arrow past a table, formula, or media block. */
+
 .notes-md-prose .ProseMirror-gapcursor {
   display: none;
   pointer-events: none;
@@ -5612,6 +3933,7 @@ textarea.composer-editor::placeholder {
 .notes-md-prose.ProseMirror-focused .ProseMirror-gapcursor { display: block; }
 
 /* The shared Table's look on the raw elements ProseMirror emits. */
+
 .notes-md-prose table {
   width: 100%;
   border-collapse: collapse;
@@ -5634,9 +3956,11 @@ textarea.composer-editor::placeholder {
 }
 
 .notes-md-prose :is(td, th):first-child { padding-left: 0; }
+
 .notes-md-prose tr:last-child td { border-bottom: 0; }
 
 /* A cell's text is a paragraph; it speaks in the table's size, not the page's. */
+
 .notes-md-prose :is(td, th) p {
   margin: 0;
   line-height: inherit;
@@ -5644,6 +3968,7 @@ textarea.composer-editor::placeholder {
 
 /* Code blocks: the house code stage (chat gets it from CodeBlock components;
    ProseMirror emits a bare pre>code). Editable, so no copy chrome. */
+
 .notes-md-prose pre {
   padding: var(--space-16);
   overflow-x: auto;
@@ -5656,6 +3981,7 @@ textarea.composer-editor::placeholder {
 .notes-md-prose pre code { font: inherit; }
 
 /* prosemirror-tables affordances. */
+
 .notes-md-prose .selectedCell::after {
   content: "";
   position: absolute;
@@ -5681,6 +4007,7 @@ textarea.composer-editor::placeholder {
 /* LaTeX atoms: KaTeX renders the formula; click flips to a raw-TeX editor
    in place. The affordance is a quiet hover fill — math is content, and its
    chrome stays out of the way. */
+
 .notes-math-inline {
   display: inline-block;
   padding: 0 0.15em;
@@ -5703,9 +4030,11 @@ textarea.composer-editor::placeholder {
 }
 
 /* Its room is the block's own padding, without KaTeX's margin on top. */
+
 .notes-math-block .katex-display { margin: 0; }
 
 /* While it is being written, the field is the block. */
+
 .notes-math-block:has(> .notes-math-editor) {
   padding: 0;
   background: none;
@@ -5735,6 +4064,7 @@ textarea.composer-editor::placeholder {
 
 /* Media blocks: the column, not the file, bounds them. A video keeps a dark
    stage in both themes so letterboxing reads as intentional. */
+
 .notes-media-img {
   display: block;
   max-width: 100%;
@@ -5762,6 +4092,7 @@ textarea.composer-editor::placeholder {
 }
 
 /* A formula or a picture the caret has landed on. */
+
 .notes-md-prose :is(.notes-math-inline, .notes-math-block, .notes-md-media).is-selected {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
@@ -5769,6 +4100,7 @@ textarea.composer-editor::placeholder {
 }
 
 /* One pane at a time: the list, or the note over it. */
+
 @media (max-width: 1079.98px) {
   .notes-page { display: flex; }
   .notes-list { display: none; }
@@ -5785,303 +4117,6 @@ textarea.composer-editor::placeholder {
   .notes-page,
   .notes-list {
     transition: none;
-  }
-}
-
-@media (max-width: 720px) {
-  .resource-browser-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .resource-browser {
-    max-width: 100%;
-    padding: 0.9rem 0.6rem calc(1rem + env(safe-area-inset-bottom, 0px));
-  }
-
-  /* shadcn CardContent ships px-6 (24px each side); on a ~390px phone that plus
-     the section inset steals ~48px, squishing the cards/strip. Drop it on mobile. */
-  .resource-browser .resource-browser-content {
-    padding-left: 0;
-    padding-right: 0;
-  }
-
-  .resource-browser-shell {
-    min-height: calc(100dvh - 6.75rem);
-    border-radius: 1.4rem;
-  }
-
-  .resource-browser-filter-sheet {
-    max-height: 100svh;
-  }
-
-  .resource-browser-header {
-    /* Not pinned on mobile. This row used to be sticky, permanently spending
-       ~63px of a ~844px viewport and — being translucent — letting the list ghost
-       through it. The app nav bar now carries the persistent "Search resources"
-       action instead, so the row can simply scroll away and the whole viewport
-       below the nav bar belongs to the resources. */
-    position: static;
-    margin: 0 -1px;
-    /* Tighter than the desktop header: the leaked 1.25rem gap + tall padding
-       wasted ~40px before the list. */
-    gap: 0.55rem;
-    padding: 0.65rem 0.9rem 0.55rem;
-    background: color-mix(in oklab, var(--bg-raised) 96%, transparent);
-  }
-
-  /* The contextual mobile nav bar already shows "Resources", so the in-panel
-     title is redundant; let the count be the slim header label. */
-  .resource-browser-title {
-    display: none;
-  }
-
-  .resource-browser-result-summary {
-    font-size: 0.8rem;
-  }
-
-  .resource-browser-header-row {
-    align-items: center;
-    gap: 0.75rem;
-  }
-
-  .resource-browser-header-actions {
-    justify-content: flex-end;
-    width: auto;
-  }
-
-  .resource-browser-new-menu,
-  .resource-browser-refresh,
-  .resource-browser-filter-trigger {
-    width: 2.75rem;
-    min-width: 2.75rem;
-    min-height: 2.75rem;
-    border-radius: var(--radius-panel);
-    padding-inline: 0;
-  }
-
-  .resource-browser-new-menu svg[data-icon="inline-end"] {
-    display: none;
-  }
-
-  .resource-browser-upload-label {
-    display: none;
-  }
-
-  .resource-browser-upload-progress-summary,
-  .resource-browser-upload-progress-item {
-    grid-template-columns: 1fr;
-    align-items: stretch;
-  }
-
-  .resource-browser-upload-progress-action {
-    width: 100%;
-    min-height: 2.5rem;
-    justify-self: stretch;
-  }
-
-  .resource-browser-upload-progress-actions {
-    display: grid;
-    justify-content: stretch;
-  }
-
-  .resource-browser-toolbar {
-    align-items: center;
-    grid-template-columns: minmax(0, 1fr) 2.75rem 2.75rem;
-    gap: 0.45rem;
-  }
-
-  .resource-browser-search-field {
-    min-width: 0;
-    height: 2.75rem;
-    border-radius: var(--radius-panel);
-    background: color-mix(in oklab, var(--bg-main) 86%, var(--bg-raised) 14%);
-    padding-inline: 0.78rem 0.15rem;
-  }
-
-  .resource-browser-search {
-    font-size: 1rem;
-  }
-
-  .resource-browser-filter-trigger {
-    position: relative;
-  }
-
-  .resource-browser-filter-label {
-    display: none;
-  }
-
-  .resource-browser-filter-count {
-    position: absolute;
-    top: 0.28rem;
-    right: 0.28rem;
-    min-width: 0.92rem;
-    height: 0.92rem;
-    padding-inline: 0.15rem;
-    border: 1px solid var(--bg-raised);
-    font-size: 0.6rem;
-  }
-
-  .resource-browser-active-collection {
-    align-items: center;
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 0.5rem;
-    padding: 0.58rem 0.62rem;
-  }
-
-  .resource-browser-active-collection-path {
-    flex-wrap: nowrap;
-    overflow: hidden;
-  }
-
-  .resource-browser-active-collection-root,
-  .resource-browser-active-collection-parent {
-    flex: 0 1 auto;
-    min-width: 2.5rem;
-    max-width: min(40vw, 7rem);
-  }
-
-  /* The active folder is what the user is looking at — give it priority over the
-     parent crumbs so a long parent name can't shrink it to a couple of letters. */
-  .resource-browser-active-collection-current {
-    flex: 2 1 auto;
-    min-width: 6rem;
-    max-width: 100%;
-  }
-
-  .resource-browser-active-collection-actions {
-    align-items: center;
-    flex-direction: row;
-    justify-content: flex-end;
-  }
-
-  .resource-browser-active-collection-clear {
-    min-width: 2.75rem;
-    width: 2.75rem;
-    min-height: 2.75rem;
-    padding-inline: 0.45rem;
-  }
-
-  .resource-browser-active-collection-clear-label {
-    display: none;
-  }
-
-  .resource-browser-collection-button {
-    width: 100%;
-  }
-
-  .resource-browser-share-grid,
-  .resource-browser-share-row {
-    grid-template-columns: 1fr;
-  }
-
-  .resource-browser-share-row {
-    align-items: stretch;
-  }
-
-  .resource-browser-share-row-side {
-    justify-content: flex-start;
-    min-width: 0;
-  }
-
-  .resource-browser-share-submit,
-  .resource-browser-share-revoke {
-    width: 100%;
-  }
-
-  /* Wrap rather than scroll sideways: a hidden horizontal scroller buried the
-     destructive Trash/Move actions off the right edge on a phone. Let them wrap. */
-  .resource-browser-bulk-toolbar {
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: flex-start;
-    gap: 0.45rem;
-    overflow-x: visible;
-    padding: 0.5rem;
-  }
-
-  .resource-browser-bulk-summary {
-    min-width: auto;
-    flex: 1 1 100%;
-    padding-inline: 0.15rem 0.25rem;
-    white-space: nowrap;
-  }
-
-  .resource-browser-bulk-controls {
-    flex: 0 0 auto;
-    flex-wrap: nowrap;
-    justify-content: flex-start;
-    gap: 0.42rem;
-  }
-
-  .resource-browser-bulk-action,
-  .resource-browser-bulk-clear {
-    flex: 0 0 auto;
-    min-width: 0;
-    min-height: 2.5rem;
-    width: auto;
-    max-width: none;
-  }
-
-  .resource-browser-bulk-move-action {
-    white-space: nowrap;
-  }
-
-  .resource-browser-bulk-action-label {
-    display: none;
-  }
-
-  .resource-browser-bulk-move-action svg[data-icon="inline-end"] {
-    display: none;
-  }
-
-  .resource-browser-search {
-    min-width: 0;
-  }
-
-  .resource-browser-filter-trigger {
-    padding-inline: 0.8rem;
-  }
-
-  /* The base card is a fixed 17.75rem with a 10.75rem preview track; the mobile
-     180px preview slightly exceeds that track and clipped the meta row. Let the
-     single-column card grow with its content instead of fighting a fixed height. */
-  .resource-browser-card {
-    height: auto;
-    grid-template-rows: auto minmax(0, 1fr);
-  }
-
-  /* The desktop grid uses `grid-auto-rows: 1fr` to keep the tile matrix uniform,
-     but `1fr` resolves as minmax(auto, 1fr): every row grows to the tallest row's
-     size. In one column that means each card inherits the height of the tallest
-     card on the page — a compact, thumbnail-less card that wants 92px was being
-     stretched to 315px of mostly empty panel. Content-sized rows put that space
-     back into the scroll area (measured ~2.7 -> ~5 cards per screen). */
-  .resource-browser-grid {
-    grid-auto-rows: min-content;
-  }
-
-  .resource-browser-preview {
-    min-height: 180px;
-    max-height: 240px;
-  }
-
-  .resource-browser-card[data-preview="false"] .resource-browser-preview {
-    min-height: 0;
-    max-height: none;
-    height: 3rem;
-  }
-
-  .resource-browser-table {
-    min-width: 0;
-  }
-
-  .resource-browser-table th,
-  .resource-browser-table td {
-    padding: 0.58rem 0.62rem;
-  }
-
-  .resource-browser-meta {
-    padding: 0.95rem 0.95rem 0.7rem;
   }
 }
 
@@ -6840,6 +4875,7 @@ textarea.composer-editor::placeholder {
 }
 
 /* The edge carries hover; the card stays where it sits. */
+
 .chat-artifact-card:hover {
   border-color: var(--line-strong);
 }
@@ -6868,6 +4904,7 @@ textarea.composer-editor::placeholder {
 }
 
 /* Academic-style figure caption beneath a run-output figure: calm, muted, paper-like. */
+
 .chat-figure-caption {
   margin: 0.45rem 0.15rem 0;
   font-size: 0.76rem;
@@ -7011,6 +5048,7 @@ textarea.composer-editor::placeholder {
 /* The chip is its open action: focus on it rings the whole chip. The
    download segment is a second control and rings itself, inset on the
    chip's right corners. */
+
 .chat-document-chip:has(.chat-document-chip-open:focus-visible) {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
@@ -7114,10 +5152,12 @@ textarea.composer-editor::placeholder {
   cursor: pointer;
   transition: border-color 160ms var(--motion-ease), background 160ms var(--motion-ease);
 }
+
 .chat-report-card:hover {
   border-color: color-mix(in oklab, var(--text-main) 16%, transparent);
   transition-duration: 60ms;
 }
+
 .chat-report-card[data-open="true"] {
   border-color: color-mix(in oklab, var(--text-main) 26%, transparent);
 }
@@ -7163,6 +5203,7 @@ textarea.composer-editor::placeholder {
   color: var(--text-muted);
   transition: transform 220ms var(--motion-ease);
 }
+
 .chat-report-card[data-open="true"] .chat-report-card-chevron {
   transform: rotate(90deg);
 }
@@ -7170,6 +5211,7 @@ textarea.composer-editor::placeholder {
 /* --- the split column: main flips from flex column to a named-area grid.
    The transcript keeps minmax(0,1fr); the canvas column rides the attribute
    so open/close is one 220ms gesture on the house curve. */
+
 .app-main-shell[data-report-canvas] {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 0px;
@@ -7180,30 +5222,38 @@ textarea.composer-editor::placeholder {
     "composer canvas";
   transition: grid-template-columns var(--motion-geometry) var(--motion-ease);
 }
+
 .app-main-shell[data-report-canvas="open"] {
   /* The column is the reader's: the divider drags it between the host's
      bounds, and the variable is the single width authority (the frame below
      derives from it, so panel and column can never disagree). */
   grid-template-columns: minmax(0, 1fr) var(--report-canvas-col, 40.5rem);
 }
+
 /* Mid-gesture the grid must track the pointer, not the 220ms curve. */
+
 .app-main-shell[data-canvas-resizing="true"] {
   transition: none;
   user-select: none;
 }
+
 .app-main-shell[data-canvas-resizing="true"] .report-canvas-body iframe {
   /* Belt on top of pointer capture: the frame never swallows the drag. */
   pointer-events: none;
 }
+
 .app-main-shell[data-report-canvas] .app-mobile-shell-bar {
   grid-area: bar;
 }
+
 .app-main-shell[data-report-canvas] .chat-stage-scroller {
   grid-area: stage;
 }
+
 .app-main-shell[data-report-canvas] .app-composer-shell {
   grid-area: composer;
 }
+
 .app-main-shell[data-report-canvas] .report-canvas[data-mode="split"] {
   grid-area: canvas;
 }
@@ -7212,20 +5262,25 @@ textarea.composer-editor::placeholder {
   min-width: 0;
   min-height: 0;
 }
+
 .report-canvas[data-mode="split"] {
   position: relative;
   padding: 0.75rem 0.75rem 0.75rem 0;
 }
+
 /* The inner frame holds the SAME width the column variable carries, so the
    report never reflows mid-open/close — the column reveals it like a
    curtain — and dragging the divider moves both in lockstep. */
+
 .report-canvas[data-mode="split"] .report-canvas-frame {
   width: calc(var(--report-canvas-col, 40.5rem) - 0.75rem);
   margin-left: auto;
 }
+
 /* The reader's handle on the panel edge: an invisible 12px hit area whose
    hairline appears on hover/focus. Ink-quiet until touched, per the calm
    law — the affordance is the cursor, not chrome. */
+
 .report-canvas-resize {
   position: absolute;
   left: -0.25rem;
@@ -7236,6 +5291,7 @@ textarea.composer-editor::placeholder {
   touch-action: none;
   z-index: 5;
 }
+
 .report-canvas-resize::before {
   content: "";
   position: absolute;
@@ -7247,16 +5303,20 @@ textarea.composer-editor::placeholder {
   background: transparent;
   transition: background 160ms var(--motion-ease);
 }
+
 .report-canvas-resize:hover::before,
 .report-canvas-resize:active::before {
   background: var(--line-strong);
 }
+
 .report-canvas-resize:focus-visible {
   outline: none;
 }
+
 .report-canvas-resize:focus-visible::before {
   background: color-mix(in oklab, var(--accent) 62%, var(--line) 38%);
 }
+
 .report-canvas[data-mode="sheet"] {
   position: fixed;
   inset: 0;
@@ -7277,12 +5337,14 @@ textarea.composer-editor::placeholder {
   overflow: hidden;
   animation: report-canvas-in 220ms var(--motion-ease);
 }
+
 .report-canvas[data-mode="sheet"] .report-canvas-frame {
   border: none;
   border-radius: 0;
   box-shadow: none;
   animation: none;
 }
+
 .report-canvas[data-closing="true"] .report-canvas-frame {
   opacity: 0;
   transition: opacity 160ms var(--motion-ease);
@@ -7308,6 +5370,7 @@ textarea.composer-editor::placeholder {
   padding: 0.5rem 0.6rem 0.5rem 1rem;
   border-bottom: 1px solid var(--line);
 }
+
 .report-canvas[data-mode="sheet"] .report-canvas-head {
   padding-left: 0.5rem;
   padding-top: calc(0.5rem + env(safe-area-inset-top, 0px));
@@ -7358,6 +5421,7 @@ textarea.composer-editor::placeholder {
   cursor: pointer;
   transition: background 160ms var(--motion-ease), color 160ms var(--motion-ease);
 }
+
 .report-canvas-button:hover {
   background: var(--bg-main);
   color: var(--text-main);
@@ -7392,6 +5456,7 @@ textarea.composer-editor::placeholder {
   cursor: pointer;
   transition: border-color 160ms var(--motion-ease);
 }
+
 .report-canvas-version-chip:hover {
   border-color: color-mix(in oklab, var(--text-main) 16%, transparent);
   transition-duration: 60ms;
@@ -7427,6 +5492,7 @@ textarea.composer-editor::placeholder {
 }
 
 /* HTML reports and PDFs fill the body; each frame is the document. */
+
 .report-canvas-html-frame,
 .report-canvas-pdf-frame {
   display: block;
@@ -7438,6 +5504,7 @@ textarea.composer-editor::placeholder {
 
 /* Code, structured data, and plain-text outputs reuse the platform's bounded
    source renderer, but the canvas itself owns scrolling and chrome. */
+
 .report-canvas-source {
   min-height: 100%;
   background: var(--bg-raised);
@@ -7457,6 +5524,7 @@ textarea.composer-editor::placeholder {
 }
 
 /* Markdown reports read like the transcript: same measure, same rhythm. */
+
 .report-canvas-article {
   max-width: var(--frame-reading);
   margin: 0 auto;
@@ -7464,6 +5532,7 @@ textarea.composer-editor::placeholder {
   font-size: var(--font-size-reading);
   line-height: var(--line-height-reading);
 }
+
 .report-canvas[data-mode="sheet"] .report-canvas-article {
   padding: 1.4rem 1.25rem 3rem;
 }
@@ -7476,9 +5545,11 @@ textarea.composer-editor::placeholder {
   font-size: 0.82rem;
   color: var(--text-muted);
 }
+
 .report-canvas-status-error {
   color: var(--danger);
 }
+
 .report-canvas-inline-link {
   color: inherit;
   text-decoration: underline;
@@ -7514,6 +5585,7 @@ textarea.composer-editor::placeholder {
 /* Chat drop overlay ("dump files anywhere"): viewport scrim + one quiet card.
    The overlay itself is the drop target; the card ignores pointer events so
    the drop always lands on the full surface. */
+
 .app-chat-drop-overlay {
   position: fixed;
   inset: 0;
@@ -7567,6 +5639,7 @@ textarea.composer-editor::placeholder {
 }
 
 /* Resources drag hint: a quiet pill that never intercepts the drop. */
+
 .app-resources-drop-hint {
   position: fixed;
   bottom: 1.5rem;
@@ -7599,6 +5672,7 @@ textarea.composer-editor::placeholder {
 /* Release notices are the reusable product-launch exception to Ultra's
    monochrome chrome. They attach to the control that changed and persist a
    versioned receipt so returning users are not repeatedly interrupted. */
+
 .one-time-notice-anchor {
   display: inline-flex;
   min-width: 0;
@@ -7732,6 +5806,7 @@ textarea.composer-editor::placeholder {
 
 /* Control tips use the same metrics as Send. Their colors come from the
    house tooltip primitive; their shape and type come from Soft well. */
+
 .app-composer-tooltip {
   border-radius: var(--composer-item-radius);
   padding: 0.5rem 0.625rem;
@@ -7759,6 +5834,7 @@ textarea.composer-editor::placeholder {
    a dark ground is the one bloom Meridian permits, because it is the signal,
    not a surface. Supersedes the CircularLoader spinner (and the rejected
    "beacon"): a running instrument is marked by light, not by motion. */
+
 .running-status-pill {
   --running-status-ink: var(--accent-live);
   display: inline-flex;
@@ -7794,6 +5870,7 @@ textarea.composer-editor::placeholder {
 }
 
 /* The dot of ui/status.tsx while something runs. */
+
 .status-breathe {
   animation: running-point-breathe 2.8s ease-in-out infinite;
 }
@@ -7807,6 +5884,7 @@ textarea.composer-editor::placeholder {
    beat, and starts a new line; it never loops, because a reasoning trace is a
    record, not a spinner passing time. pathLength=1 on the SVG normalises the
    dash math. Brass: thinking is the instrument running. */
+
 .thinking-bar-trace {
   width: 1.6rem;
   height: 0.6rem;
@@ -7890,6 +5968,7 @@ details {
 /* Lens. One grid holds every viewer: the file's name, its controls on the same line, then the picture,
    which takes all that is left. What sits between them in the markup (the element that goes full screen,
    the tab roots) has no box of its own, so its children land on this grid. */
+
 .viewer-workspace {
   display: grid;
   width: 100%;
@@ -7907,6 +5986,7 @@ details {
 }
 
 /* In a sheet, which has its own title, the controls take a line of their own. */
+
 .viewer-workspace-headless {
   grid-template-areas:
     "note"
@@ -7917,6 +5997,7 @@ details {
 }
 
 /* In the sheet the content stands under the sheet's own title. */
+
 @media (min-width: 720px) {
   .viewer-workspace-headless {
     --gutter: var(--space-20);
@@ -7945,6 +6026,7 @@ details {
 }
 
 /* The first of the controls that stand apart from the views, when the line is wider than they are. */
+
 .viewer-toolbar-end {
   margin-left: auto;
 }
@@ -7982,6 +6064,7 @@ details {
 }
 
 /* Under 1080 the panel goes below the picture, and the two scroll together. */
+
 .viewer-panes[data-viewer-panel="true"] {
   grid-template-rows: max(16rem, 60%) auto;
   align-content: start;
@@ -7998,6 +6081,7 @@ details {
 }
 
 /* The ground the picture floats on. It follows the theme, and the canvases clear to the same colour. */
+
 .viewer-stage {
   position: relative;
   min-width: 0;
@@ -8008,6 +6092,7 @@ details {
 }
 
 /* A volume is light in the dark, in both themes. */
+
 .viewer-stage-volume {
   background: #08090b;
 }
@@ -8038,6 +6123,7 @@ details {
 }
 
 /* Full screen: the same line of controls, and the picture up to the edges. */
+
 .viewer-shell:fullscreen,
 .viewer-shell-css-fullscreen {
   display: grid;
@@ -8051,6 +6137,7 @@ details {
 }
 
 /* Where the browser has no full screen of its own, the viewer covers the app. */
+
 .viewer-shell-css-fullscreen {
   position: fixed;
   inset: 0;
@@ -8082,6 +6169,7 @@ details {
 }
 
 /* The panel beside the picture. The padding is room for the focus ring, which the scroller would cut. */
+
 .viewer-panel {
   display: grid;
   align-content: start;
@@ -8114,6 +6202,7 @@ details {
 }
 
 /* Where the threshold falls. */
+
 .viewer-histogram > i {
   position: absolute;
   inset-block: 0;
@@ -8130,6 +6219,7 @@ details {
 }
 
 /* The three planes of a volume: one under the other, then the first with the others beside it, then a row. */
+
 .viewer-mpr {
   container-type: inline-size;
   min-width: 0;
@@ -8291,6 +6381,7 @@ details {
 
 /* A document, a table or data in words. The text sits on the sunk ground code has everywhere; a table is on
    the page itself. */
+
 .text-viewer {
   display: flex;
   flex-direction: column;
@@ -8362,18 +6453,23 @@ details {
 }
 
 /* Quiet syntax colours, tuned per theme so they hold AA on the sunk ground. */
+
 .tv-s {
   color: var(--tv-string);
 }
+
 .tv-n {
   color: var(--tv-number);
 }
+
 .tv-b {
   color: var(--tv-bool);
 }
+
 .tv-p {
   color: var(--text-muted);
 }
+
 .tv-c {
   color: var(--text-muted);
   font-weight: 400;
@@ -8412,6 +6508,7 @@ details {
 }
 
 /* The windowing counts on this height: see CSV_ROW_HEIGHT. */
+
 .text-viewer-data-row td {
   max-width: 28rem;
   height: var(--text-viewer-row);
@@ -8503,112 +6600,6 @@ details {
   }
 }
 
-/* Resources list quick-look: a calm hover/tap peek at the first lines. */
-.resource-quick-peek-slot {
-  position: absolute;
-  top: 0.4rem;
-  right: 0.4rem;
-  z-index: 2;
-}
-
-.resource-quick-peek-trigger {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  /* No backdrop blur: one per tile, kept alive at opacity 0 across a whole
-     grid, for a 14% bleed nobody could see. */
-  background: color-mix(in oklab, var(--bg-raised) 92%, transparent);
-  color: var(--text-muted);
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity 160ms var(--motion-ease), color 160ms var(--motion-ease), background-color 160ms var(--motion-ease);
-}
-
-.resource-browser-card:hover .resource-quick-peek-trigger,
-.resource-browser-card:focus-within .resource-quick-peek-trigger,
-.resource-quick-peek-trigger[data-state="open"] {
-  opacity: 1;
-}
-
-.resource-quick-peek-trigger:hover {
-  color: var(--text-main);
-  background: var(--bg-raised);
-}
-
-.resource-quick-peek-trigger svg {
-  width: 15px;
-  height: 15px;
-}
-
-@media (pointer: coarse) {
-  .resource-quick-peek-trigger {
-    opacity: 1;
-    width: 32px;
-    height: 32px;
-  }
-}
-
-.resource-quick-peek {
-  width: min(30rem, 88vw);
-  padding: 0;
-  overflow: hidden;
-}
-
-.resource-quick-peek-head {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.55rem 0.7rem;
-  border-bottom: 1px solid var(--line);
-}
-
-.resource-quick-peek-name {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-size: 0.82rem;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.resource-quick-peek-chip {
-  flex: 0 0 auto;
-  font-family: var(--font-mono);
-  font-size: 0.62rem;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--text-muted);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
-  padding: 0.05rem 0.45rem;
-}
-
-.resource-quick-peek-body {
-  margin: 0;
-  max-height: 16rem;
-  overflow: auto;
-  padding: 0.6rem 0.75rem;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 1.55;
-  white-space: pre;
-  color: var(--text-main);
-}
-
-.resource-quick-peek-status {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 1rem 0.75rem;
-  font-size: 0.8rem;
-  color: var(--text-muted);
-}
-
 .viewer-canvas-root {
   position: relative;
   width: 100%;
@@ -8620,6 +6611,7 @@ details {
 }
 
 /* The picture would cover the ring of the element it lies in, so the ring is drawn over the picture. */
+
 .viewer-canvas-root:focus-visible::after {
   position: absolute;
   inset: 0;
@@ -8671,6 +6663,7 @@ details {
 
 /* What is written over a picture is on the one dark glass, in both themes: the picture under it can be any
    colour. The zoom is at the top right, the scale at the bottom left. */
+
 .viewer-zoom-toolbar,
 .viewer-stage-flag,
 .viewer-stage-label,
@@ -8717,6 +6710,7 @@ details {
 
 /* In full screen the picture is alone after a moment without the pointer; a move or the keyboard brings the
    controls back. */
+
 .viewer-shell[data-viewer-fullscreen="true"] .viewer-zoom-toolbar {
   transition: opacity var(--motion-color) var(--motion-ease);
 }
@@ -8804,6 +6798,7 @@ details {
 }
 
 /* How much of the plane has arrived. While that is not known the line stays empty and the words say it. */
+
 .viewer-progress {
   width: 7.5rem;
   height: 4px;
@@ -8822,6 +6817,7 @@ details {
 
 /* The still picture that stands in when the canvas cannot draw. Its words and its button are in the middle,
    clear of the readings around the edge. */
+
 .viewer-canvas-root[data-viewer-renderer^="fallback"] {
   display: grid;
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
@@ -8872,6 +6868,7 @@ details {
 
 /* What a volume says about itself: which way it lies, how large it is, where the slices and the cut are.
    The three axes keep one colour each, here and on the planes drawn in the volume. */
+
 .viewer-stage-volume {
   container: viewer-volume / inline-size;
   --viewer-axis-x: #f47f72;
@@ -8896,6 +6893,7 @@ details {
 }
 
 /* Under the line with the size: 12, a line of 32, 8. */
+
 .viewer-volume-orientation-triad {
   top: 3.25rem;
   left: var(--space-12);
@@ -8950,6 +6948,7 @@ details {
 }
 
 /* The line is the width of the volume, and the bracket is the part of it that the label measures. */
+
 .viewer-volume-scale-bar {
   bottom: var(--space-12);
   left: var(--space-12);
@@ -8990,6 +6989,7 @@ details {
 }
 
 /* Too narrow for two readings on one line: the slices go above the scale, and the cut under the size. */
+
 @container viewer-volume (max-width: 44rem) {
   .viewer-volume-slice-cue {
     right: auto;
@@ -9051,6 +7051,7 @@ details {
 
 /* The catalog keeps only the rows in view, so its height is set in the component. The margin is room for
    the focus ring and lets the fills reach the dialog's text. */
+
 .viewer-channel-catalog {
   margin-inline: calc(-1 * var(--space-8));
   overflow-y: auto;
@@ -9058,6 +7059,7 @@ details {
 }
 
 /* The browser's own colour well, as a square of the colour. */
+
 .viewer-channel-color {
   width: var(--control);
   height: var(--control);
@@ -9142,6 +7144,7 @@ details {
    Tailwind's own cubic-bezier(0.4, 0, 0.2, 1), the single off-brand curve in
    this row, which brand-motion.test.ts structurally cannot see because it only
    parses `transition:` shorthands in this file. */
+
 .chat-message-actions {
   display: flex;
   align-items: center;
@@ -9159,6 +7162,7 @@ details {
    inset that flushes the first icon with the text column above it. The
    attribute selector (0,2,0) is what outranks the unlayered
    `.pk-message-actions { justify-content: flex-end }` (0,1,0) above. */
+
 .chat-message-actions[data-role="assistant"] {
   justify-content: flex-start;
   margin-inline-start: -8px;
@@ -9170,6 +7174,7 @@ details {
    Tailwind class on a component this file does not own — if that markup ever
    changes, the keyboard reveal must not go with it. Tabbing into a button that
    stays at opacity 0 is the accessibility half of the touch bug. */
+
 .chat-message-actions:focus-within,
 .group:hover > .chat-message-actions,
 .group:focus-within > .chat-message-actions,
@@ -9194,6 +7199,7 @@ details {
    The BORDER and the hover fill carry the hover signal; press deepens the fill.
    Nothing lifts: rows and controls change fill only, the rule every card and
    control follows. */
+
 .chat-message-action {
   display: inline-flex;
   align-items: center;
@@ -9222,6 +7228,7 @@ details {
 
 /* Focus locates, hover invites: the ring and full ink, never the hover's
    edge as well, which would draw a second ring inside the first. */
+
 .chat-message-action:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
@@ -9235,6 +7242,7 @@ details {
 
 /* Copied: one ink step, never a colour. The palette has no success token and
    its own note downstream says never emerald. */
+
 .chat-message-action[data-state="copied"] {
   color: var(--text-main);
   border-color: var(--line);
@@ -9245,6 +7253,7 @@ details {
    hover and focus. No red icon, no red at rest, no shouting. One rule for both
    themes: Night's danger is solved for its own grounds (4.76:1 on this tint
    over the transcript; Day 4.79:1). */
+
 .chat-message-action[data-tone="destructive"]:hover:not(:disabled) {
   color: var(--danger);
   border-color: color-mix(in oklab, var(--danger) 26%, transparent);
@@ -9255,10 +7264,10 @@ details {
   color: var(--danger);
 }
 
-
 /* Selection actions float above transcript text. Quiet by design — muted ink
    on the raised surface, the one float shadow, no colour. They are an offer,
    not an announcement; hover moves nothing (each button takes the hover fill). */
+
 .chat-selection-ask {
   position: fixed;
   /* Below every Radix overlay (dialogs, sheets, menus are z-50): the chip only
@@ -9323,7 +7332,6 @@ details {
   color: var(--text-main);
 }
 
-
 @keyframes chat-selection-ask-in {
   from {
     opacity: 0;
@@ -9344,6 +7352,7 @@ details {
    and a DOM selection captures BOTH, so quoting a selected formula garbled it
    doubled (review finding). Selection sticks to the visible layer only; screen
    readers still see the MathML, which does not depend on selectability. */
+
 .katex-mathml {
   user-select: none;
 }
@@ -9362,6 +7371,7 @@ details {
    overflow-y stays hidden because a horizontal scrollport would otherwise report
    a fractional vertical overflow from KaTeX's negative struts and show a useless
    vertical scrollbar on tall math. Height is content-driven, so nothing clips. */
+
 /* KaTeX's stock 1.21em factor lifts a low-x-height serif math face up to the
    x-height of a typical text face. Ultra Sans is a high-x-height grotesk, so
    the same factor overshoots on the extenders instead: caps, parentheses and
@@ -9371,6 +7381,7 @@ details {
    heights even out) while math lowercase stays optically near the prose.
    KaTeX's own stylesheet loads lazily after this one but loses on
    specificity, deliberately. */
+
 .pk-markdown .katex,
 .pk-message-content-plain .katex {
   font-size: 1.13em;
@@ -9395,6 +7406,7 @@ details {
    formula scrolls under it. Ghost ink treatment: invisible until the block is
    hovered or the button holds keyboard focus; pointers that cannot hover get
    a quiet constant presence instead of an unreachable affordance. */
+
 .pk-math-display-shell {
   position: relative;
   display: block;
@@ -9411,6 +7423,7 @@ details {
    the button instead of underneath it. Padding on a horizontal scrollport is
    part of the scrollable extent, so the glyphs cannot reach the gutter at
    either end of the scroll. */
+
 .pk-markdown .pk-math-display-shell .katex-display,
 .pk-message-content-plain .pk-math-display-shell .katex-display {
   padding-inline: 2.1rem;
@@ -9438,6 +7451,7 @@ details {
 /* A 27px visual box is right for a ghost affordance and wrong for a finger.
    The pseudo-element grows the HIT area to ~44px (the house touch minimum)
    without growing the ink. */
+
 .pk-math-copy::after {
   content: "";
   position: absolute;
@@ -9474,6 +7488,7 @@ details {
 /* Queued follow-up ("send when this run finishes"): a user-bubble-shaped card
    at reduced presence — real ink, but visibly not yet part of the record. The
    eyebrow states the contract; the × un-queues back to the composer. */
+
 .chat-queued-followup {
   display: flex;
   justify-content: flex-end;
@@ -9534,6 +7549,7 @@ details {
    bubble. Same voice as the queued-followup eyebrow — a label may never be
    louder than its content — with color reserved for the one state that needs
    attention (missed). */
+
 .chat-steering-eyebrow {
   font-size: 0.72rem;
   letter-spacing: 0.01em;
@@ -9557,6 +7573,7 @@ details {
    grammar as the idle composer, so it reads as part of the family rather than
    an afterthought pinned to a corner. Anchored to the non-scrolling chat
    wrapper (the scroll container would carry it away with the content). */
+
 .chat-find-bar {
   position: absolute;
   top: 14px;
@@ -9584,6 +7601,7 @@ details {
    around the input. The border takes the ring ink, so focused-vs-not reads at
    better than 3:1 on its own (a mid-grey shift measured 1.46:1, too subtle to
    locate the keyboard); the shadow stays the one float shadow. */
+
 .chat-find-bar:focus-within {
   border-color: var(--ring);
 }
@@ -9607,6 +7625,7 @@ details {
 /* Kill every focus treatment the browser or a global reset might paint on the
    inner input — the review screenshot showed a stray blue UA ring here. The
    pill's :focus-within border above is the one and only focus signal. */
+
 .chat-find-bar input:focus,
 .chat-find-bar input:focus-visible {
   outline: none;
@@ -9615,6 +7634,7 @@ details {
 
 /* Ticks while navigating — tabular figures keep the pill from reflowing. A
    hairline separates data from controls. */
+
 .chat-find-count {
   margin-left: 6px;
   padding: 0 10px;
@@ -9636,6 +7656,7 @@ details {
    mutation, so streaming re-renders can never orphan a wrapper span. The tint
    reuses the code-selection precedent (color-mix over --brand): a find match
    IS data meaning, which is what the colour budget is reserved for. */
+
 ::highlight(ultra-find-match) {
   background-color: color-mix(in oklab, var(--brand) 20%, transparent);
 }
@@ -9649,6 +7670,7 @@ details {
    so at 45% over the dark panel the current match's own text fell to ~4.3:1 —
    under WCAG AA. 32% measures ~6:1. (The current range is also excluded from
    the match set in code, so the two tints can never stack.) */
+
 .dark ::highlight(ultra-find-current) {
   background-color: color-mix(in oklab, var(--brand) 32%, transparent);
 }
@@ -9656,6 +7678,7 @@ details {
 /* The live prose tail resolves like a measurement reaching focus. Only one
    word is wrapped at a time, and the two identical names alternate so a new
    word restarts the transition without reanimating the settled paragraph. */
+
 .pk-stream-tail {
   animation-duration: 180ms;
   animation-timing-function: cubic-bezier(0.22, 0.61, 0.36, 1);
@@ -9878,6 +7901,7 @@ details {
    `overflow-wrap: break-word` on the rule above still catches tokens too long to
    fit, so nothing overflows. Scope is prose only — table cells already opt out
    through .pk-table-cell's `hyphens: none`, so they are untouched here. */
+
 .pk-markdown :where(p, li, blockquote) {
   hyphens: manual;
 }
@@ -9889,6 +7913,7 @@ details {
    prose measure starts wrapping cells that were readable at full width, which
    trades one legibility problem for a worse one.
    The left edges stay aligned, so wide blocks simply reach further right. */
+
 .pk-markdown > p,
 .pk-markdown > ul,
 .pk-markdown > ol,
@@ -9952,6 +7977,7 @@ details {
 }
 
 /* Agent-emitted ```chart figure (declarative spec -> recharts). */
+
 .pk-chart {
   margin: 0.5rem 0 0.6rem;
   padding: 0.9rem 1rem 0.6rem;
@@ -9987,6 +8013,7 @@ details {
    hog a row: `.pk-table-cell-long` caps their intrinsic contribution at 72ch.
    A table whose unbreakable content (numbers, identifiers) exceeds the wrap
    width scrolls horizontally inside it rather than squeezing values apart. */
+
 .pk-table {
   width: 100%;
   min-width: 33rem;
@@ -10011,6 +8038,7 @@ details {
    never scrolls vertically so sticky never engaged, and the tinted band was a
    second device doing the rule's job. No uppercase — headers are often literal
    identifiers, and recasing mutates data. */
+
 .pk-table-head-cell {
   color: var(--text-muted);
   font-size: 0.74rem;
@@ -10027,6 +8055,7 @@ details {
    chat table rows are inert, and in this app hover marks actionable surfaces
    (nav items, chips, buttons) — data at rest stays at rest. If rows ever gain
    an action, add hover back per the motion spec behind @media (hover: hover). */
+
 .pk-table-body .pk-table-row:nth-child(even) .pk-table-cell {
   background: color-mix(in oklab, var(--bg-main) 60%, transparent);
 }
@@ -10045,6 +8074,7 @@ details {
    `:where(a, strong, em)` arm must sit AFTER the `.pk-markdown :where(...)`
    prose rule (equal specificity) to win back inline elements it re-targets
    inside cells. */
+
 .pk-table-head-cell,
 .pk-table-cell {
   word-break: normal;
@@ -10062,6 +8092,7 @@ details {
    .pk-inline-code anywhere-break; cells flagged .pk-table-cell-long (56+ char
    tokens, e.g. hashes) are exempt so they can still break within their 72ch
    measure. */
+
 .pk-table-cell:not(.pk-table-cell-long) .pk-inline-code,
 .pk-table-head-cell:not(.pk-table-cell-long) .pk-inline-code {
   white-space: nowrap;
@@ -10162,6 +8193,7 @@ details {
    33rem table floor so simple tables fit the viewport, and tighten type +
    padding so more fits before any in-box horizontal scroll is needed. Code
    keeps min-width:max-content so it scrolls instead of wrapping. */
+
 @media (max-width: 640px) {
   .pk-table {
     min-width: auto;
@@ -10198,6 +8230,7 @@ details {
    was growing an invisible Delete to a comfortable 44px. The reveal is now
    owned by .chat-message-actions above, which makes the row genuinely always
    visible under (pointer: coarse) — so the description is finally true. */
+
 @media (pointer: coarse) {
   .pk-message-actions button,
   .chat-message-action,
@@ -10227,6 +8260,7 @@ details {
 /* The live-thinking activity pulse: a canvas constellation drawing in
    currentColor only. The theme token makes it ladder-quiet on paper and
    luminous on Night; reduced motion holds a static frame in-component. */
+
 .thinking-constellation {
   display: block;
   color: var(--thinking-ink);
@@ -10326,27 +8360,6 @@ details {
 
   .blank-chat-usage-state {
     padding: clamp(1rem, 5vh, 2rem) 0 1.5rem;
-  }
-
-  /* The Resources toolbar rules that used to live here were duplicates of the
-     `max-width: 720px` block (which already covers every width this one does).
-     Being later in source order they silently won, so a future edit to the 720px
-     block would no-op below 640px. Deleted: 720px is the single source of truth. */
-
-  .resource-browser-filter-sheet {
-    gap: 0.9rem;
-  }
-
-  .resource-browser-sheet-options {
-    gap: 0.5rem;
-  }
-
-  .resource-browser-sheet-options > * {
-    min-height: 2.45rem;
-  }
-
-  .resource-browser-sheet-actions {
-    padding-top: 0.2rem;
   }
 
   .chat-run-steps-content {
@@ -10449,6 +8462,7 @@ details {
 }
 
 /* Role corners keep their own names as utilities. `reference` emits no variable: tokens.css owns them. */
+
 @theme reference {
   --radius-mark: 4px;
   --radius-inset: 6px;
@@ -10462,6 +8476,7 @@ details {
 
 /* `md:` and `max-md:` switch where the form tokens do, at 720. `lg:` is 1080, where a screen may add a
    second pane. For anything finer use a container query. */
+
 @theme {
   --breakpoint-md: 45rem;
   --breakpoint-lg: 67.5rem;
@@ -10647,6 +8662,7 @@ details {
 
 /* The live plan checklist inside the "Planning the work" step (ChatRunSteps expansion) —
    the latest write_todos list, one row per item. Mirrors the reasoning indent. */
+
 .chat-run-step-plan {
   margin-top: 0.25rem;
   margin-left: 1.375rem;
@@ -10658,6 +8674,7 @@ details {
 }
 
 /* The reasoning chain-of-thought inside the live "Thinking" step (ChatRunSteps expansion). */
+
 .chat-run-step-reasoning {
   margin-top: 0.25rem;
   margin-left: 1.375rem;
@@ -10672,6 +8689,7 @@ details {
 
 /* The persisted, collapsed-by-default "Thought process" disclosure under a completed answer. Mirrors
    the live-reasoning affordance; the body scrolls so a long trace stays bounded. */
+
 .reasoning-trace {
   margin-top: 0.375rem;
 }
@@ -10900,63 +8918,6 @@ details {
   background: color-mix(in srgb, var(--bg-raised) 70%, rgba(120, 180, 255, 0.08));
 }
 
-/* Persistent cross-page upload-in-flight chip (fixed bottom-left; clears the
-   bottom-right viewer status pills, which are absolute within the viewer). */
-.upload-flight-chip {
-  position: fixed;
-  left: 1rem;
-  bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
-  z-index: var(--layer-toast);
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  padding: 0.42rem 0.8rem;
-  border: 1px solid color-mix(in oklab, var(--line) 78%, transparent);
-  border-radius: var(--radius-pill);
-  background: var(--bg-raised, var(--bg-panel));
-  color: var(--text-main);
-  font-size: 0.8rem;
-  font-weight: 600;
-  line-height: 1;
-  letter-spacing: 0.01em;
-  box-shadow: var(--shadow);
-  cursor: pointer;
-  transition: border-color var(--motion-color) var(--motion-ease);
-}
-
-.upload-flight-chip:hover {
-  border-color: color-mix(in oklab, var(--primary) 45%, var(--line) 55%);
-}
-
-.upload-flight-chip:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-}
-
-.upload-flight-chip-spinner {
-  width: 0.95rem;
-  height: 0.95rem;
-  flex: 0 0 auto;
-  color: var(--primary);
-  animation: upload-flight-chip-spin 0.9s linear infinite;
-}
-
-.upload-flight-chip-label {
-  white-space: nowrap;
-}
-
-@keyframes upload-flight-chip-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .upload-flight-chip-spinner {
-    animation: none;
-  }
-}
-
 /* ---------------------------------------------------------------------------
    Snappy hover convention: interactive chrome answers the pointer ~instantly
    and releases calmly. The duration declared in the :hover/:active state
@@ -10965,17 +8926,15 @@ details {
    shadcn button fleet included). Fill and edge hovers read as immediate at
    60ms (nothing lifts any more; see the chrome grammar below); menus stay
    intentionally instant (their items carry no transitions at all). */
+
 button:hover,
 [role="button"]:hover,
 a:hover,
 summary:hover,
-.resource-browser-card:hover,
 .chat-artifact-card:hover,
 .chat-document-chip:hover,
 .chat-document-report-download:hover,
-.upload-flight-chip:hover,
-.figure-lightbox-thumb:hover,
-.resource-quick-peek-trigger:hover {
+.figure-lightbox-thumb:hover {
   transition-duration: var(--motion-hover-in);
 }
 
@@ -10994,6 +8953,7 @@ button:active,
    and as a layer it yields to every unlayered rule in this file, at any
    specificity. A component's own decision (the composer's menus are instant)
    always wins over the grammar, whatever the source order. */
+
 @layer meridian {
   /* ELEVATION. Surfaces SIT (cards, tiles: a value step, an edge where the step
      is small), SINK (inputs, wells, tracks) or FLOAT (menus, popovers, selects,

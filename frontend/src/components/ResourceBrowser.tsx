@@ -1,11 +1,13 @@
 import {
   type DragEvent,
+  type FormEvent,
   type KeyboardEvent,
   type MouseEvent,
+  type ReactElement,
   type ReactNode,
-  type UIEvent,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -17,8 +19,8 @@ import {
   snapshotDropPayload,
   summarizeDropIssues,
 } from "@/lib/dropTraversal";
+import { ScreenHeader, ScreenToolbar, usePhoneForm } from "@/components/layout/ScreenHeader";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   ContextMenu,
@@ -30,7 +32,6 @@ import {
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -38,64 +39,85 @@ import {
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Field, SearchField } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { LoadingWords } from "@/components/ui/loading";
+import { MiddleTruncate } from "@/components/ui/middle-truncate";
+import { Notice } from "@/components/ui/notice";
+import { Problem } from "@/components/ui/problem";
+import { Progress } from "@/components/ui/progress";
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
-import { PHONE_MAX, useBreakpoint } from "@/hooks/use-breakpoint";
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Tip } from "@/components/ui/tooltip";
+import { useBreakpoint } from "@/hooks/use-breakpoint";
 import { cn } from "@/lib/utils";
 import { formatBytes } from "@/lib/format";
 import { VideoThumbnail } from "./viewer/VideoThumbnail";
 import { ZScrubThumbnail } from "./viewer/ZScrubThumbnail";
 import { ResourceQuickPeek } from "./ResourceQuickPeek";
+import {
+  CollectionAccessList,
+  hasGrantee,
+  NO_GRANTEE,
+  RESOURCE_SHEET_BODY,
+  RESOURCE_SHEET_FRAME,
+  ResourceAccessList,
+  ResourceShareSheet,
+  type ResourceGrantee,
+} from "./ResourceShareSheet";
 import { ResourceThumbnailPreview } from "./ResourceThumbnailPreview";
 import { classifyTextResource, fileTypeLabel, isSourceCodeName } from "@/lib/textFormat";
 import { MeridianFileIcon, MeridianSourceFileIcon } from "@/components/icons/MeridianIcons";
 import {
   derivePastedTitle,
   findQueryMatches,
+  formatResourceDay,
   groupResourcesByDateSection,
   isPastedTextName,
+  readResourceError,
   resourceDisplayName,
+  resourceNameTail,
 } from "@/features/resources/presentation";
 import { getCachedResourcePreview, getResourcePreview } from "@/lib/resourcePreviewCache";
 import {
-  ArrowLeft,
   ChevronDown,
+  ChevronRight,
   CloudUpload,
   Download,
   Eye,
   FileText,
-  Folder,
-  FolderMinus,
   Film,
+  Folder,
+  FolderInput,
+  FolderMinus,
   FolderPlus,
   FolderUp,
   ImageIcon,
   LayoutGrid,
-  Loader2,
-  Pause,
+  MessageSquarePlus,
   Pencil,
+  Plus,
   RefreshCw,
   RotateCcw,
-  Search,
   Share2,
   SlidersHorizontal,
   Table2,
   Trash2,
   Upload,
-  UserPlus,
-  XCircle,
+  X,
 } from "lucide-react";
 import type {
   ResourceCollectionRecord,
@@ -156,6 +178,9 @@ type ResourceBrowserProps = {
   loadingMore: boolean;
   hasMore: boolean;
   error: string | null;
+  /** The list itself did not load, as opposed to something done to a file in it. */
+  loadFailed?: boolean;
+  onDismissError?: () => void;
   query: string;
   kindFilter: ResourceKindFilter;
   sourceFilter: ResourceSourceFilter;
@@ -165,8 +190,6 @@ type ResourceBrowserProps = {
   deletingFileIds: Record<string, boolean>;
   restoringFileIds?: Record<string, boolean>;
   onQueryChange: (value: string) => void;
-  /** Bumped by the mobile nav bar's search action to reveal + focus the field. */
-  focusSearchSignal?: number;
   onKindFilterChange: (value: ResourceKindFilter) => void;
   onSourceFilterChange: (value: ResourceSourceFilter) => void;
   onSharingFilterChange?: (value: ResourceSharingFilter) => void;
@@ -268,8 +291,27 @@ const statusFilters: Array<{ value: ResourceStatusFilter; label: string }> = [
 ];
 
 const RESOURCE_SKELETON_COUNT = 8;
+const RESOURCE_TAGS_SHOWN = 2;
+
+/** Tiles and folders share one grid, so they line up. Never fewer than two across: one tile the width of
+ * the screen is a poster, not a list. */
+const TILE_GRID =
+  "grid grid-cols-[repeat(auto-fill,minmax(min(196px,calc(50%-(--spacing(2)))),1fr))] gap-4 max-md:gap-3";
+const FOLDER_ROW =
+  "h-auto min-h-14 w-full min-w-0 justify-start gap-3 rounded-card px-3 py-2 text-left font-normal";
+
+/** The table drops its least useful columns as its own width runs out, not the window's, so a name keeps at
+ * least 240 of it. */
+const TABLE_COLUMN = {
+  type: "w-28 @max-2xl:hidden",
+  source: "w-24 @max-5xl:hidden",
+  sharing: "w-32 @max-4xl:hidden",
+  size: "w-24",
+  added: "w-44 @max-lg:hidden",
+} as const;
 const RESOURCE_TABLE_VIRTUALIZATION_THRESHOLD = 80;
-const RESOURCE_TABLE_ROW_HEIGHT = 68;
+/** `--control-lg`, which counts the line under the row. */
+const RESOURCE_TABLE_ROW_HEIGHT = 44;
 const RESOURCE_TABLE_OVERSCAN_ROWS = 8;
 const RESOURCE_TABLE_FALLBACK_VIEWPORT_ROWS = 12;
 const RESOURCE_VIEW_MODE_STORAGE_KEY = "bisque.resources.view_mode";
@@ -320,48 +362,55 @@ const parseDraggedResourceIds = (value: string): string[] => {
   }
 };
 
-// Search matches render as ink emphasis, not pigment: the amber <mark> wash is
-// reserved for content highlighting in rendered markdown, while this is a
-// transient UI signal on chrome-adjacent text.
-const renderNameWithMatches = (text: string, query: string): ReactNode => {
-  const ranges = findQueryMatches(text, query);
-  if (ranges.length === 0) {
-    return text;
-  }
+// What a search found is said in weight, not in colour: the brass wash is kept for marks people make in
+// their own text.
+const markMatches = (
+  text: string,
+  ranges: ReadonlyArray<{ start: number; end: number }>,
+  from = 0
+): ReactNode => {
   const parts: ReactNode[] = [];
   let cursor = 0;
-  ranges.forEach((range, index) => {
-    if (range.start > cursor) {
-      parts.push(text.slice(cursor, range.start));
+  for (const range of ranges) {
+    const start = Math.max(cursor, range.start - from);
+    const end = Math.min(text.length, range.end - from);
+    if (end <= start) {
+      continue;
+    }
+    if (start > cursor) {
+      parts.push(text.slice(cursor, start));
     }
     parts.push(
-      <mark key={index} className="resource-name-match">
-        {text.slice(range.start, range.end)}
+      <mark key={start} data-slot="name-match" className="bg-transparent font-semibold text-inherit">
+        {text.slice(start, end)}
       </mark>
     );
-    cursor = range.end;
-  });
+    cursor = end;
+  }
+  if (parts.length === 0) {
+    return text;
+  }
   if (cursor < text.length) {
     parts.push(text.slice(cursor));
   }
   return parts;
 };
 
-// The visible name for a resource row/card. For chat-pasted text files —
-// whose machine-stamped filenames carry no identity — it swaps in a title
-// derived from the file's own first words (via the same bounded, deduped
-// preview cache the card thumbnails use), falling back to the filename until
-// the head arrives or when nothing usable can be derived. The REAL filename
-// stays on the parent's `title` hover and in the rename flow; note that
-// server-side search still matches the real filename, not the derived title.
-function ResourceNameText({
+// The visible name of a file, on one line. A file name is cut in the middle, because files differ at the
+// end. Text pasted into a chat has a machine-stamped name that says nothing, so it shows its own first words
+// instead, read through the same bounded, deduplicated preview cache as the tiles; until they arrive, or
+// when none can be used, the file name stands. The real name stays in the `title` and in Rename. The
+// server searches the real name, not the derived one.
+function ResourceName({
   resource,
   query,
   fetchHead,
+  className,
 }: {
   resource: ResourceRecord;
   query: string;
   fetchHead?: (fileId: string, maxBytes: number) => Promise<ResourceTextHead>;
+  className?: string;
 }) {
   const realName = resourceDisplayName(resource);
   const isPasted = isPastedTextName(realName);
@@ -390,35 +439,23 @@ function ResourceNameText({
       cancelled = true;
     };
   }, [isPasted, derivedTitle, fetchHead, resource.file_id]);
-  return <>{renderNameWithMatches(derivedTitle ?? realName, query)}</>;
+  const name = derivedTitle ?? realName;
+  const matches = findQueryMatches(name, query);
+  return (
+    <span data-slot="resource-name" title={realName} className={cn("block min-w-0 overflow-hidden", className)}>
+      {derivedTitle ? (
+        <span className="block truncate">{markMatches(name, matches)}</span>
+      ) : (
+        <MiddleTruncate
+          tail={resourceNameTail(name)}
+          renderPart={(text, from) => markMatches(text, matches, from)}
+        >
+          {name}
+        </MiddleTruncate>
+      )}
+    </span>
+  );
 }
-
-const formatResourceDate = (value: string): string => {
-  try {
-    return new Date(value).toLocaleString([], {
-      month: "short",
-      day: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-    });
-  } catch {
-    return value;
-  }
-};
-
-const formatResourceAuditDate = (value: string): string => {
-  try {
-    return new Date(value).toLocaleString([], {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-    });
-  } catch {
-    return value;
-  }
-};
 
 const resourceKindLabel = (kind: string): string => {
   const normalized = String(kind || "").toLowerCase();
@@ -462,6 +499,8 @@ const uploadProgressStatusLabel = (value: string): string => {
       return "Ready to resume";
     case "failed":
       return "Failed";
+    case "canceled":
+      return "Canceled";
     case "uploading":
     default:
       return "Uploading";
@@ -474,7 +513,7 @@ const uploadProgressRecoveryLabel = (value: string): string | null => {
     return "Resume";
   }
   if (normalized === "failed") {
-    return "Retry";
+    return "Try again";
   }
   return null;
 };
@@ -485,14 +524,14 @@ const uploadProgressErrorLabel = (value: string | null | undefined): string | nu
     return null;
   }
   if (/request failed with status (404|410)/i.test(text)) {
-    return "Upload session expired. Start this upload again.";
+    return "This upload expired. Start it again.";
   }
-  return text;
+  return readResourceError(text).message ?? "It stopped before it finished.";
 };
 
 const isExpiredUploadProgress = (item: ResourceUploadProgress): boolean =>
   String(item.status || "").toLowerCase() === "failed" &&
-  uploadProgressErrorLabel(item.error) === "Upload session expired. Start this upload again.";
+  uploadProgressErrorLabel(item.error) === "This upload expired. Start it again.";
 
 const canDismissUploadProgress = (value: string): boolean => {
   const normalized = String(value || "").toLowerCase();
@@ -593,33 +632,24 @@ const fileMatchesUploadProgress = (file: File, item: ResourceUploadProgress): bo
 const pluralSummary = (count: number, singular: string, plural = `${singular}s`): string =>
   `${count.toLocaleString()} ${count === 1 ? singular : plural}`;
 
-type ResourceShareStatusChip = {
-  key: string;
-  label: string;
-  title: string;
-};
-
-const resourceShareStatusChips = (resource: ResourceRecord): ResourceShareStatusChip[] => {
+/** Who else can read a file, in a few words. Null while it is private. */
+const resourceSharingLabel = (resource: ResourceRecord): string | null => {
   const summary = resource.share_summary;
   if (!summary) {
-    return [];
+    return null;
   }
   const status = String(summary.share_status || "").toLowerCase();
   const grantCount = Math.max(0, Math.floor(Number(summary.active_grant_count) || 0));
   if (status === "shared_by_me") {
-    const label =
-      grantCount > 0
-        ? `${grantCount.toLocaleString()} active ${grantCount === 1 ? "grant" : "grants"}`
-        : "Shared by me";
-    return [{ key: "shared_by_me", label, title: "Shared by me" }];
+    return grantCount > 0 ? `Shared with ${grantCount.toLocaleString()}` : "Shared by me";
   }
   if (status === "shared_with_me") {
-    return [{ key: "shared_with_me", label: "Shared with me", title: "Shared with me" }];
+    return "Shared with me";
   }
   if (status === "public") {
-    return [{ key: "public", label: "Public", title: "Public resource" }];
+    return "Public";
   }
-  return [];
+  return null;
 };
 
 const resourceLifecycleStatus = (resource: ResourceRecord): ResourceStatusFilter =>
@@ -640,36 +670,6 @@ const normalizeResourceTags = (tags: readonly unknown[] | undefined): string[] =
     result.push(trimmed);
   });
   return result;
-};
-
-const resourceShareGrantStatusLabel = (value: string): string => {
-  switch (String(value || "").toLowerCase()) {
-    case "active":
-      return "Active";
-    case "revoked":
-      return "Revoked";
-    default:
-      return String(value || "Unknown")
-        .replace(/[_-]+/g, " ")
-        .replace(/\s+/g, " ")
-        .trim()
-        .replace(/^\w/, (first) => first.toUpperCase());
-  }
-};
-
-const resourceShareGrantIdentity = (grant: ResourceShareGrantRecord): string => {
-  const userId = String(grant.grantee_user_id ?? "").trim();
-  const orgId = String(grant.grantee_org_id ?? "").trim();
-  return userId || orgId || grant.grant_id;
-};
-
-const resourceShareGrantRoleLabel = (value: string): string => {
-  const role = String(value || "").trim() || "read";
-  return role
-    .replace(/[_-]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/^\w/, (first) => first.toUpperCase());
 };
 
 const iconForResource = (resource: ResourceRecord) => {
@@ -711,186 +711,6 @@ const shouldRequestThumbnail = (
   return resource.has_thumbnail === true && resolvedThumbnailUrl !== "";
 };
 
-// Share-target picker: grantees are chosen from real principals (same-org
-// people + the org itself), never typed as raw ids — a typed id that matches
-// nobody is sharing's worst silent failure. Falls back to nothing when the
-// search capability is absent; callers keep their legacy inputs in that case.
-function ShareTargetPicker({
-  idPrefix,
-  onSearch,
-  selectedLabel,
-  hasSelection,
-  disabled,
-  onPick,
-  onClear,
-}: {
-  idPrefix: string;
-  onSearch: (query: string) => Promise<ShareTargetRecord[]>;
-  selectedLabel: string;
-  hasSelection: boolean;
-  disabled?: boolean;
-  onPick: (target: ShareTargetRecord) => void;
-  onClear: () => void;
-}) {
-  const [query, setQuery] = useState("");
-  const [targets, setTargets] = useState<ShareTargetRecord[]>([]);
-  const [searching, setSearching] = useState(false);
-  useEffect(() => {
-    if (hasSelection) {
-      return;
-    }
-    let cancelled = false;
-    setSearching(true);
-    const handle = window.setTimeout(() => {
-      onSearch(query)
-        .then((results) => {
-          if (!cancelled) {
-            setTargets(results);
-            setSearching(false);
-          }
-        })
-        .catch(() => {
-          if (!cancelled) {
-            setTargets([]);
-            setSearching(false);
-          }
-        });
-    }, 250);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(handle);
-    };
-  }, [query, onSearch, hasSelection]);
-
-  if (hasSelection) {
-    return (
-      <div className="resource-browser-share-picked" data-testid={`${idPrefix}-picked`}>
-        <span>{selectedLabel || "Selected"}</span>
-        <Button type="button" variant="ghost" size="sm" onClick={onClear} disabled={disabled}>
-          Change
-        </Button>
-      </div>
-    );
-  }
-  return (
-    <div className="resource-browser-share-picker">
-      <label htmlFor={`${idPrefix}-target`}>Share with</label>
-      <Input
-        id={`${idPrefix}-target`}
-        value={query}
-        placeholder="Search people in your organization"
-        onChange={(event) => setQuery(event.target.value)}
-        autoComplete="off"
-        disabled={disabled}
-      />
-      <div className="resource-browser-share-picker-results" role="listbox" aria-label="Share targets">
-        {searching && targets.length === 0 ? (
-          <p className="resource-browser-share-picker-empty">Searching…</p>
-        ) : null}
-        {!searching && targets.length === 0 ? (
-          <p className="resource-browser-share-picker-empty">No matches in your organization</p>
-        ) : null}
-        {targets.map((target) => (
-          <button
-            key={`${target.kind}:${target.grantee_user_id ?? ""}:${target.grantee_org_id ?? ""}`}
-            type="button"
-            role="option"
-            aria-selected="false"
-            data-share-target-kind={target.kind}
-            onClick={() => onPick(target)}
-            disabled={disabled}
-          >
-            <span className="resource-browser-share-picker-label">{target.label}</span>
-            {target.detail ? (
-              <span className="resource-browser-share-picker-detail">{target.detail}</span>
-            ) : null}
-          </button>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-// "People with access" for a folder: lists collection-level grants and lets
-// the owner revoke one — a single revoke cascades to every inherited member
-// grant server-side.
-function CollectionAccessList({
-  collection,
-  load,
-  revoke,
-}: {
-  collection: ResourceCollectionRecord;
-  load: (collection: ResourceCollectionRecord) => Promise<ResourceCollectionShareGrantRecord[]>;
-  revoke?: (
-    collection: ResourceCollectionRecord,
-    grant: ResourceCollectionShareGrantRecord
-  ) => Promise<ResourceCollectionShareGrantRecord>;
-}) {
-  const [grants, setGrants] = useState<ResourceCollectionShareGrantRecord[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [revision, setRevision] = useState(0);
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    load(collection)
-      .then((records) => {
-        if (!cancelled) {
-          setGrants(records.filter((grant) => grant.status === "active"));
-          setLoading(false);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setGrants([]);
-          setLoading(false);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [collection, load, revision]);
-  const describeGrantee = (grant: ResourceCollectionShareGrantRecord): string => {
-    const user = String(grant.grantee_user_id ?? "").trim();
-    if (user === "__public__") {
-      return "Anyone on the platform";
-    }
-    if (user) {
-      return user;
-    }
-    const org = String(grant.grantee_org_id ?? "").trim();
-    return org ? `Everyone in ${org}` : "Unknown";
-  };
-  if (loading) {
-    return <p className="resource-browser-share-access-empty">Loading access…</p>;
-  }
-  return (
-    <div className="resource-browser-share-access" aria-label="People with access">
-      <p className="resource-browser-share-access-title">People with access</p>
-      {grants.length === 0 ? (
-        <p className="resource-browser-share-access-empty">Only you</p>
-      ) : (
-        grants.map((grant) => (
-          <div key={grant.grant_id} className="resource-browser-share-access-row">
-            <span>{describeGrantee(grant)}</span>
-            {revoke ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  void revoke(collection, grant).then(() => setRevision((value) => value + 1));
-                }}
-              >
-                Revoke
-              </Button>
-            ) : null}
-          </div>
-        ))
-      )}
-    </div>
-  );
-}
-
 export function ResourceBrowser({
   resources,
   resourceCollections = [],
@@ -900,6 +720,8 @@ export function ResourceBrowser({
   loadingMore,
   hasMore,
   error,
+  loadFailed = false,
+  onDismissError,
   query,
   kindFilter,
   sourceFilter,
@@ -909,7 +731,6 @@ export function ResourceBrowser({
   deletingFileIds,
   restoringFileIds = {},
   onQueryChange,
-  focusSearchSignal = 0,
   onKindFilterChange,
   onSourceFilterChange,
   onSharingFilterChange,
@@ -956,25 +777,9 @@ export function ResourceBrowser({
   onPushResourceToBisque,
   onPushCollectionToBisque,
 }: ResourceBrowserProps) {
-  const isMobileView = useBreakpoint(PHONE_MAX);
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
-  // Seeded with the mount-time value, so a signal that was already spent before
-  // this mount is not replayed. The counter lives in App and never resets, and
-  // this panel unmounts on every panel switch — without the latch, one tap of the
-  // nav-bar search action would silently steal focus into the field on every
-  // later return to Resources.
-  const handledSearchSignalRef = useRef(focusSearchSignal);
-  // The mobile header scrolls away with the list, so by the time you want to
-  // search the field is usually off-screen. The nav bar's search action bumps
-  // this signal: bring the field back into view and focus it.
-  useEffect(() => {
-    if (focusSearchSignal === handledSearchSignalRef.current) return;
-    handledSearchSignalRef.current = focusSearchSignal;
-    const input = searchInputRef.current;
-    if (!input) return;
-    input.scrollIntoView({ block: "nearest" });
-    input.focus();
-  }, [focusSearchSignal]);
+  const isPhone = usePhoneForm();
+  // Below 1080 the sidebar can leave under 400 for the bar, too little for four actions in words.
+  const compactActions = useBreakpoint(1080);
   const [resourceFiltersOpen, setResourceFiltersOpen] = useState(false);
   const [expiredUploadDetailsOpen, setExpiredUploadDetailsOpen] = useState(false);
   const [resourceViewMode, setResourceViewMode] = useState<ResourceViewMode>(
@@ -1025,22 +830,18 @@ export function ResourceBrowser({
   >({});
   const [shareGrantsLoading, setShareGrantsLoading] = useState(false);
   const [shareGrantsError, setShareGrantsError] = useState<string | null>(null);
-  const [shareGranteeUserId, setShareGranteeUserId] = useState("");
-  const [shareGranteeOrgId, setShareGranteeOrgId] = useState("");
-  const [shareGranteeLabel, setShareGranteeLabel] = useState("");
-  const [bulkShareGranteeLabel, setBulkShareGranteeLabel] = useState("");
-  const [collectionShareGranteeLabel, setCollectionShareGranteeLabel] = useState("");
+  const [shareGrantsUnknown, setShareGrantsUnknown] = useState(false);
+  const [shareGrantee, setShareGrantee] = useState<ResourceGrantee>(NO_GRANTEE);
   const [shareSaving, setShareSaving] = useState(false);
   const [shareRevokingById, setShareRevokingById] = useState<Record<string, true>>({});
   const [bulkShareOpen, setBulkShareOpen] = useState(false);
-  const [bulkShareGranteeUserId, setBulkShareGranteeUserId] = useState("");
-  const [bulkShareGranteeOrgId, setBulkShareGranteeOrgId] = useState("");
+  const [bulkShareGrantee, setBulkShareGrantee] = useState<ResourceGrantee>(NO_GRANTEE);
   const [bulkShareSaving, setBulkShareSaving] = useState(false);
   const [bulkShareError, setBulkShareError] = useState<string | null>(null);
   const [collectionShareTarget, setCollectionShareTarget] =
     useState<ResourceCollectionRecord | null>(null);
-  const [collectionShareGranteeUserId, setCollectionShareGranteeUserId] = useState("");
-  const [collectionShareGranteeOrgId, setCollectionShareGranteeOrgId] = useState("");
+  const [collectionShareGrantee, setCollectionShareGrantee] =
+    useState<ResourceGrantee>(NO_GRANTEE);
   const [collectionShareSaving, setCollectionShareSaving] = useState(false);
   const [collectionShareError, setCollectionShareError] = useState<string | null>(null);
   const [renameTarget, setRenameTarget] = useState<
@@ -1059,9 +860,13 @@ export function ResourceBrowser({
   const [restoringSelection, setRestoringSelection] = useState(false);
   const [draggedResourceId, setDraggedResourceId] = useState("");
   const [fileDropTargetId, setFileDropTargetId] = useState("");
-  const [tableScrollTop, setTableScrollTop] = useState(0);
+  // The first row in view and how many fit, in whole rows, so scrolling renders once a row and not once
+  // a pixel.
+  const [tableWindow, setTableWindow] = useState({ firstRow: 0, rows: 0 });
+  const screenRef = useRef<HTMLElement | null>(null);
+  const selectionBarRef = useRef<HTMLDivElement | null>(null);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
-  const tableShellRef = useRef<HTMLDivElement | null>(null);
+  const tableRef = useRef<HTMLDivElement | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const folderUploadInputRef = useRef<HTMLInputElement | null>(null);
   const pendingUploadReselectionRef = useRef<ResourceUploadProgress | null>(null);
@@ -1095,14 +900,15 @@ export function ResourceBrowser({
     ]);
   }, [cardResources, query]);
   const effectiveResourceViewMode: ResourceViewMode =
-    isMobileView && resourceViewMode === "table" ? "cards" : resourceViewMode;
+    isPhone && resourceViewMode === "table" ? "cards" : resourceViewMode;
   const tableVirtualized =
     effectiveResourceViewMode === "table" &&
     cardResources.length > RESOURCE_TABLE_VIRTUALIZATION_THRESHOLD;
   const tableVisibleRowCount = tableVirtualized
     ? Math.min(
         cardResources.length,
-        RESOURCE_TABLE_FALLBACK_VIEWPORT_ROWS + RESOURCE_TABLE_OVERSCAN_ROWS * 2
+        Math.max(RESOURCE_TABLE_FALLBACK_VIEWPORT_ROWS, tableWindow.rows) +
+          RESOURCE_TABLE_OVERSCAN_ROWS * 2
       )
     : cardResources.length;
   const tableStartIndex = tableVirtualized
@@ -1110,8 +916,7 @@ export function ResourceBrowser({
         Math.max(0, cardResources.length - tableVisibleRowCount),
         Math.max(
           0,
-          Math.floor(tableScrollTop / RESOURCE_TABLE_ROW_HEIGHT) -
-            RESOURCE_TABLE_OVERSCAN_ROWS
+          tableWindow.firstRow - RESOURCE_TABLE_OVERSCAN_ROWS
         )
       )
     : 0;
@@ -1217,19 +1022,16 @@ export function ResourceBrowser({
     (activeParentCollection && onOpenCollection) || onClearActiveCollection
   );
   const activeTagFilter = tagFilter.trim();
-  const visibleFilterCount =
+  const trimmedQuery = query.trim();
+  const activeFilterCount =
     Number(kindFilter !== "all") +
     Number(sourceFilter !== "all") +
     Number(sharingFilter !== "all") +
     Number(statusFilter !== "active") +
     Number(activeTagFilter.length > 0);
-  const resultSummary = loading
-    ? activeCollectionName
-      ? `Loading ${activeCollectionName}...`
-      : "Searching resources..."
-    : activeCollectionName
-      ? `${visibleCount.toLocaleString()} of ${safeTotalCount.toLocaleString()} resources in ${activeCollectionName}`
-      : `${visibleCount.toLocaleString()} of ${safeTotalCount.toLocaleString()} resources`;
+  // Nothing is said while there is nothing to count: the screen itself says why.
+  const itemCount = loading ? 0 : Math.max(safeTotalCount, visibleCount);
+  const countLabel = itemCount > 0 ? pluralSummary(itemCount, "item") : undefined;
   const visibleUploadProgress = uploadProgress.filter(
     (item) => item.status !== "completed" && item.status !== "canceled"
   );
@@ -1241,7 +1043,6 @@ export function ResourceBrowser({
       : visibleUploadProgress;
   const shareSheetResource =
     cardResources.find((resource) => resource.file_id === shareSheetResourceId) ?? null;
-  const shareSheetResourceName = shareSheetResource ? resourceDisplayName(shareSheetResource) : "";
   const renameTargetName =
     renameTarget?.kind === "resource"
       ? resourceDisplayName(renameTarget.resource)
@@ -1269,27 +1070,17 @@ export function ResourceBrowser({
   );
   const selectedResourceCount = selectedResourceIdsInOrder.length;
   const trimmedNewFolderName = newFolderName.trim();
-  const trimmedShareGranteeUserId = shareGranteeUserId.trim();
-  const trimmedShareGranteeOrgId = shareGranteeOrgId.trim();
-  const trimmedBulkShareGranteeUserId = bulkShareGranteeUserId.trim();
-  const trimmedBulkShareGranteeOrgId = bulkShareGranteeOrgId.trim();
-  const trimmedCollectionShareGranteeUserId = collectionShareGranteeUserId.trim();
-  const trimmedCollectionShareGranteeOrgId = collectionShareGranteeOrgId.trim();
   const canGrantShare =
     Boolean(onCreateResourceShareGrant) &&
     Boolean(shareSheetResource) &&
-    (trimmedShareGranteeUserId.length > 0 || trimmedShareGranteeOrgId.length > 0) &&
+    hasGrantee(shareGrantee) &&
     !shareSaving;
   const canGrantBulkShare =
-    canUseBulkShare &&
-    selectedResourceCount > 0 &&
-    (trimmedBulkShareGranteeUserId.length > 0 || trimmedBulkShareGranteeOrgId.length > 0) &&
-    !bulkShareSaving;
+    canUseBulkShare && selectedResourceCount > 0 && hasGrantee(bulkShareGrantee) && !bulkShareSaving;
   const canGrantCollectionShare =
     Boolean(onCreateResourceCollectionShareGrants) &&
     Boolean(collectionShareTarget) &&
-    (trimmedCollectionShareGranteeUserId.length > 0 ||
-      trimmedCollectionShareGranteeOrgId.length > 0) &&
+    hasGrantee(collectionShareGrantee) &&
     !collectionShareSaving;
   const canSaveRename =
     Boolean(renameTarget) &&
@@ -1322,9 +1113,9 @@ export function ResourceBrowser({
     !organizingSelection;
 
   const resetTableScroll = (): void => {
-    setTableScrollTop(0);
-    if (tableShellRef.current) {
-      tableShellRef.current.scrollTop = 0;
+    setTableWindow((current) => ({ ...current, firstRow: 0 }));
+    if (screenRef.current) {
+      screenRef.current.scrollTop = 0;
     }
   };
 
@@ -1359,7 +1150,7 @@ export function ResourceBrowser({
     const matchingFile = files.find((file) => fileMatchesUploadProgress(file, resumeFrom)) ?? null;
     if (!matchingFile) {
       setUploadReselectionError(
-        `Select ${resumeFrom.fileName} to resume this upload. The selected file did not match the interrupted upload.`
+        `That isn’t the same file. Choose “${resumeFrom.fileName}” to continue this upload.`
       );
       return;
     }
@@ -1439,27 +1230,31 @@ export function ResourceBrowser({
           onLoadMore();
         }
       },
-      { root: null, rootMargin: "560px 0px 560px 0px", threshold: 0.01 }
+      // The screen itself scrolls, so the margin has to be measured from it to reach ahead at all.
+      { root: screenRef.current, rootMargin: "560px 0px 560px 0px", threshold: 0.01 }
     );
     observer.observe(node);
     return () => observer.disconnect();
   }, [hasMore, loading, loadingMore, onLoadMore]);
 
-  const handleTableScroll = (event: UIEvent<HTMLDivElement>): void => {
-    const scrollNode = event.currentTarget;
-    const nextScrollTop = Math.max(0, scrollNode.scrollTop);
-    if (tableVirtualized) {
-      setTableScrollTop((current) => (current === nextScrollTop ? current : nextScrollTop));
-    }
-    if (!hasMore || loading || loadingMore) {
+  const measureTableWindow = useCallback((): void => {
+    const screenNode = screenRef.current;
+    if (!screenNode || !tableVirtualized) {
       return;
     }
-    const remainingScroll =
-      scrollNode.scrollHeight - nextScrollTop - Math.max(1, scrollNode.clientHeight);
-    if (remainingScroll <= RESOURCE_TABLE_ROW_HEIGHT * 6) {
-      onLoadMore();
-    }
-  };
+    const scrolled = Math.max(0, screenNode.scrollTop - (tableRef.current?.offsetTop ?? 0));
+    const firstRow = Math.floor(scrolled / RESOURCE_TABLE_ROW_HEIGHT);
+    const rows = Math.ceil(screenNode.clientHeight / RESOURCE_TABLE_ROW_HEIGHT);
+    setTableWindow((current) =>
+      current.firstRow === firstRow && current.rows === rows ? current : { firstRow, rows }
+    );
+  }, [tableVirtualized]);
+
+  useEffect(() => {
+    measureTableWindow();
+    window.addEventListener("resize", measureTableWindow);
+    return () => window.removeEventListener("resize", measureTableWindow);
+  }, [measureTableWindow]);
 
   const toggleResourceSelection = (fileId: string, checked: boolean): void => {
     if (!selectionEnabled) {
@@ -1584,15 +1379,34 @@ export function ResourceBrowser({
     });
   };
 
-  const clearSelection = (): void => {
+  const clearSelection = useCallback((): void => {
+    // The bar is about to leave. If the keyboard is in it, hand it back to the screen, or Tab starts over
+    // from the top of the page.
+    if (selectionBarRef.current?.contains(document.activeElement)) {
+      screenRef.current?.focus({ preventScroll: true });
+    }
     setSelectedResourceIds({});
     setSelectionAnchorResourceId("");
     setBulkShareOpen(false);
-    setBulkShareGranteeUserId("");
-    setBulkShareGranteeOrgId("");
-    setBulkShareGranteeLabel("");
+    setBulkShareGrantee(NO_GRANTEE);
     setBulkShareError(null);
-  };
+  }, []);
+
+  // Escape clears from anywhere on the screen. A menu, a sheet or a dialog takes its own Escape first and
+  // marks it as handled.
+  useEffect(() => {
+    if (selectedResourceCount === 0) {
+      return;
+    }
+    const clearOnEscape = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        event.preventDefault();
+        clearSelection();
+      }
+    };
+    document.addEventListener("keydown", clearOnEscape);
+    return () => document.removeEventListener("keydown", clearOnEscape);
+  }, [clearSelection, selectedResourceCount]);
 
   const navigateToAllResources = (): void => {
     clearSelection();
@@ -1651,7 +1465,11 @@ export function ResourceBrowser({
   };
 
   const handleResourceBrowserKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
-    if (keyboardStartedInResourceControl(event.target, event.currentTarget)) {
+    // React also hands over the keys pressed in menus and sheets opened from here.
+    if (
+      !event.currentTarget.contains(event.target as Node) ||
+      keyboardStartedInResourceControl(event.target, event.currentTarget)
+    ) {
       return;
     }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "a") {
@@ -1660,11 +1478,6 @@ export function ResourceBrowser({
       }
       event.preventDefault();
       selectAllVisibleResources();
-      return;
-    }
-    if (event.key === "Escape" && selectedResourceCount > 0) {
-      event.preventDefault();
-      clearSelection();
       return;
     }
     if ((event.key === "Delete" || event.key === "Backspace") && selectedResourceCount > 0) {
@@ -1757,7 +1570,7 @@ export function ResourceBrowser({
       setNewFolderName("");
     } catch (folderError) {
       setNewFolderError(
-        folderError instanceof Error ? folderError.message : "Unable to create folder."
+        folderError instanceof Error ? folderError.message : "The folder wasn’t created."
       );
     } finally {
       setNewFolderSaving(false);
@@ -1919,7 +1732,7 @@ export function ResourceBrowser({
       setRenameInput("");
     } catch (renameSaveError) {
       setRenameError(
-        renameSaveError instanceof Error ? renameSaveError.message : "Unable to rename item."
+        renameSaveError instanceof Error ? renameSaveError.message : "The name wasn’t changed."
       );
     } finally {
       setRenameSaving(false);
@@ -1961,11 +1774,7 @@ export function ResourceBrowser({
           onSelect={() => onRestoreResource?.(resource)}
           disabled={state.isRestoring || !onRestoreResource}
         >
-          {state.isRestoring ? (
-            <Loader2 data-icon="inline-start" className="animate-spin" />
-          ) : (
-            <RotateCcw data-icon="inline-start" />
-          )}
+          <RotateCcw data-icon="inline-start" />
           Restore
         </ContextMenuItem>
       );
@@ -1985,7 +1794,7 @@ export function ResourceBrowser({
           </ContextMenuItem>
         ) : null}
         <ContextMenuItem onSelect={() => onUseInChat(resource)}>
-          <Upload data-icon="inline-start" />
+          <MessageSquarePlus data-icon="inline-start" />
           Use in chat
         </ContextMenuItem>
         {onPushResourceToBisque ? (
@@ -2017,11 +1826,7 @@ export function ResourceBrowser({
             }}
             disabled={state.isRemovingFromCollection}
           >
-            {state.isRemovingFromCollection ? (
-              <Loader2 data-icon="inline-start" className="animate-spin" />
-            ) : (
-              <FolderMinus data-icon="inline-start" />
-            )}
+            <FolderMinus data-icon="inline-start" />
             Remove from folder
           </ContextMenuItem>
         ) : null}
@@ -2031,11 +1836,7 @@ export function ResourceBrowser({
           onSelect={() => onDeleteResource(resource)}
           disabled={state.isDeleting}
         >
-          {state.isDeleting ? (
-            <Loader2 data-icon="inline-start" className="animate-spin" />
-          ) : (
-            <Trash2 data-icon="inline-start" />
-          )}
+          <Trash2 data-icon="inline-start" />
           Move to trash
         </ContextMenuItem>
       </>
@@ -2104,11 +1905,7 @@ export function ResourceBrowser({
               }}
               disabled={deletingCollection}
             >
-              {deletingCollection ? (
-                <Loader2 data-icon="inline-start" className="animate-spin" />
-              ) : (
-                <Trash2 data-icon="inline-start" />
-              )}
+              <Trash2 data-icon="inline-start" />
               Move folder to trash
             </ContextMenuItem>
           </>
@@ -2147,9 +1944,7 @@ export function ResourceBrowser({
       return;
     }
     setBulkShareOpen(false);
-    setBulkShareGranteeUserId("");
-    setBulkShareGranteeOrgId("");
-    setBulkShareGranteeLabel("");
+    setBulkShareGrantee(NO_GRANTEE);
     setBulkShareError(null);
   };
 
@@ -2162,8 +1957,8 @@ export function ResourceBrowser({
       return;
     }
     const request: ResourceShareGrantRequest = {
-      granteeUserId: trimmedBulkShareGranteeUserId || undefined,
-      granteeOrgId: trimmedBulkShareGranteeOrgId || undefined,
+      granteeUserId: bulkShareGrantee.userId.trim() || undefined,
+      granteeOrgId: bulkShareGrantee.orgId.trim() || undefined,
       role: "read",
     };
     setBulkShareSaving(true);
@@ -2179,7 +1974,7 @@ export function ResourceBrowser({
       clearSelection();
     } catch (shareError) {
       setBulkShareError(
-        shareError instanceof Error ? shareError.message : "Unable to share selected resources."
+        shareError instanceof Error ? shareError.message : "They weren’t shared."
       );
     } finally {
       setBulkShareSaving(false);
@@ -2198,10 +1993,9 @@ export function ResourceBrowser({
         ...current,
         [resource.file_id]: grants,
       }));
-    } catch (shareError) {
-      setShareGrantsError(
-        shareError instanceof Error ? shareError.message : "Unable to load resource shares."
-      );
+      setShareGrantsUnknown(false);
+    } catch {
+      setShareGrantsUnknown(true);
     } finally {
       setShareGrantsLoading(false);
     }
@@ -2209,18 +2003,14 @@ export function ResourceBrowser({
 
   const openShareSheet = (resource: ResourceRecord): void => {
     setShareSheetResourceId(resource.file_id);
-    setShareGranteeUserId("");
-    setShareGranteeOrgId("");
-    setShareGranteeLabel("");
+    setShareGrantee(NO_GRANTEE);
     setShareGrantsError(null);
     void loadShareGrantsForResource(resource);
   };
 
   const closeShareSheet = (): void => {
     setShareSheetResourceId("");
-    setShareGranteeUserId("");
-    setShareGranteeOrgId("");
-    setShareGranteeLabel("");
+    setShareGrantee(NO_GRANTEE);
     setShareGrantsError(null);
     setShareSaving(false);
     setShareRevokingById({});
@@ -2228,9 +2018,7 @@ export function ResourceBrowser({
 
   const openCollectionShareSheet = (collection: ResourceCollectionRecord): void => {
     setCollectionShareTarget(collection);
-    setCollectionShareGranteeUserId("");
-    setCollectionShareGranteeOrgId("");
-    setCollectionShareGranteeLabel("");
+    setCollectionShareGrantee(NO_GRANTEE);
     setCollectionShareError(null);
     setCollectionShareSaving(false);
   };
@@ -2240,9 +2028,7 @@ export function ResourceBrowser({
       return;
     }
     setCollectionShareTarget(null);
-    setCollectionShareGranteeUserId("");
-    setCollectionShareGranteeOrgId("");
-    setCollectionShareGranteeLabel("");
+    setCollectionShareGrantee(NO_GRANTEE);
     setCollectionShareError(null);
   };
 
@@ -2258,17 +2044,15 @@ export function ResourceBrowser({
     setCollectionShareError(null);
     try {
       await onCreateResourceCollectionShareGrants(collectionShareTarget, {
-        granteeUserId: trimmedCollectionShareGranteeUserId || undefined,
-        granteeOrgId: trimmedCollectionShareGranteeOrgId || undefined,
+        granteeUserId: collectionShareGrantee.userId.trim() || undefined,
+        granteeOrgId: collectionShareGrantee.orgId.trim() || undefined,
         role: "read",
       });
       setCollectionShareTarget(null);
-      setCollectionShareGranteeUserId("");
-      setCollectionShareGranteeOrgId("");
-    setCollectionShareGranteeLabel("");
+      setCollectionShareGrantee(NO_GRANTEE);
     } catch (shareError) {
       setCollectionShareError(
-        shareError instanceof Error ? shareError.message : "Unable to share this folder."
+        shareError instanceof Error ? shareError.message : "The folder wasn’t shared."
       );
     } finally {
       setCollectionShareSaving(false);
@@ -2283,8 +2067,8 @@ export function ResourceBrowser({
     setShareGrantsError(null);
     try {
       const grant = await onCreateResourceShareGrant(shareSheetResource, {
-        granteeUserId: trimmedShareGranteeUserId,
-        granteeOrgId: trimmedShareGranteeOrgId || undefined,
+        granteeUserId: shareGrantee.userId.trim(),
+        granteeOrgId: shareGrantee.orgId.trim() || undefined,
         role: "read",
       });
       setShareGrantsByResourceId((current) => {
@@ -2297,12 +2081,10 @@ export function ResourceBrowser({
           ],
         };
       });
-      setShareGranteeUserId("");
-      setShareGranteeOrgId("");
-    setShareGranteeLabel("");
+      setShareGrantee(NO_GRANTEE);
     } catch (shareError) {
       setShareGrantsError(
-        shareError instanceof Error ? shareError.message : "Unable to grant resource access."
+        shareError instanceof Error ? shareError.message : "It wasn’t shared."
       );
     } finally {
       setShareSaving(false);
@@ -2335,7 +2117,7 @@ export function ResourceBrowser({
       });
     } catch (shareError) {
       setShareGrantsError(
-        shareError instanceof Error ? shareError.message : "Unable to revoke resource access."
+        shareError instanceof Error ? shareError.message : "Access wasn’t revoked."
       );
     } finally {
       setShareRevokingById((current) => {
@@ -2346,1707 +2128,1531 @@ export function ResourceBrowser({
     }
   };
 
-  return (
-    <section className="resource-browser mx-auto flex-1 overflow-y-auto px-3 py-6 sm:px-6 sm:py-8">
-      <Card className="resource-browser-shell">
-        <CardHeader className="resource-browser-header">
-          <div className="resource-browser-header-row">
-            <div className="resource-browser-heading">
-              <CardTitle className="resource-browser-title">Resources</CardTitle>
-              <p className="resource-browser-result-summary">{resultSummary}</p>
-            </div>
-            <div className="resource-browser-header-actions">
-              <input
-                ref={uploadInputRef}
-                aria-hidden="true"
-                className="sr-only"
-                data-testid="resource-upload-files-input"
-                hidden
-                multiple
-                tabIndex={-1}
-                type="file"
-                onChange={(event) => {
-                  const files = Array.from(event.currentTarget.files ?? []);
-                  event.currentTarget.value = "";
-                  handleUploadInputSelection(files);
-                }}
-              />
-              <input
-                ref={folderUploadInputRef}
-                aria-hidden="true"
-                className="sr-only"
-                data-testid="resource-upload-folder-input"
-                hidden
-                multiple
-                tabIndex={-1}
-                type="file"
-                {...{ directory: "", webkitdirectory: "" }}
-                onChange={(event) => {
-                  const files = Array.from(event.currentTarget.files ?? []);
-                  event.currentTarget.value = "";
-                  handleUploadInputSelection(files);
-                }}
-              />
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="resource-browser-new-menu"
-                    aria-label="New"
-                    disabled={uploading || loading || newFolderSaving}
-                  >
-                    {uploading ? (
-                      <Loader2 data-icon="inline-start" className="animate-spin" />
-                    ) : (
-                      <FolderPlus data-icon="inline-start" />
-                    )}
-                    <span className="resource-browser-upload-label">
-                      {uploading ? "Uploading..." : "New"}
-                    </span>
-                    <ChevronDown data-icon="inline-end" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="resource-browser-create-menu">
-                  <DropdownMenuGroup>
-                    {onCreateCollectionFromSelection ? (
-                      <DropdownMenuItem onSelect={openNewFolderDialog}>
-                        <FolderPlus data-icon="inline-start" />
-                        New folder
-                      </DropdownMenuItem>
-                    ) : null}
-                    <DropdownMenuItem
-                      disabled={uploading || loading}
-                      onSelect={() => {
-                        pendingUploadReselectionRef.current = null;
-                        setUploadReselectionError(null);
-                        uploadInputRef.current?.click();
-                      }}
-                    >
-                      <Upload data-icon="inline-start" />
-                      Upload files
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      disabled={uploading || loading}
-                      onSelect={() => {
-                        pendingUploadReselectionRef.current = null;
-                        setUploadReselectionError(null);
-                        folderUploadInputRef.current?.click();
-                      }}
-                    >
-                      <FolderUp data-icon="inline-start" />
-                      Upload folder
-                    </DropdownMenuItem>
-                  </DropdownMenuGroup>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
-          </div>
-          <div className="resource-browser-controls">
-            <div className="resource-browser-toolbar">
-              <div className="resource-browser-search-field">
-                <Search data-icon="inline-start" aria-hidden="true" />
-                <Input
-                  ref={searchInputRef}
-                  value={query}
-                  onChange={(event) => {
-                    clearSelection();
-                    resetTableScroll();
-                    onQueryChange(event.target.value);
-                  }}
-                  // The nav bar's search action points here, and the magnifier is
-                  // aria-hidden, so give the control a name of its own rather than
-                  // leaning on the placeholder.
-                  aria-label="Search resources"
-                  placeholder="Search resources"
-                  className="resource-browser-search"
-                />
-              </div>
+  const chooseUpload = (kind: "files" | "folder"): void => {
+    pendingUploadReselectionRef.current = null;
+    setUploadReselectionError(null);
+    (kind === "files" ? uploadInputRef : folderUploadInputRef).current?.click();
+  };
+
+  // On a phone this menu is the one action in the app's top bar, so it is written once and handed to the
+  // header, which puts it where the form wants it.
+  const newMenu = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        {isPhone ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-lg"
+            aria-label="New"
+            disabled={uploading || newFolderSaving}
+          >
+            <Plus aria-hidden="true" />
+          </Button>
+        ) : (
+          <Button type="button" variant="outline" disabled={uploading || newFolderSaving}>
+            <Plus aria-hidden="true" />
+            {uploading ? "Uploading…" : "New"}
+            <ChevronDown aria-hidden="true" />
+          </Button>
+        )}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        {onCreateCollectionFromSelection ? (
+          <DropdownMenuItem onSelect={openNewFolderDialog}>
+            <FolderPlus data-icon="inline-start" />
+            New folder
+          </DropdownMenuItem>
+        ) : null}
+        <DropdownMenuItem disabled={uploading || loading} onSelect={() => chooseUpload("files")}>
+          <Upload data-icon="inline-start" />
+          Upload files
+        </DropdownMenuItem>
+        <DropdownMenuItem disabled={uploading || loading} onSelect={() => chooseUpload("folder")}>
+          <FolderUp data-icon="inline-start" />
+          Upload folder
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
+  const changeQuery = (value: string): void => {
+    clearSelection();
+    resetTableScroll();
+    onQueryChange(value);
+  };
+
+  /** Every filter goes through here: a new list starts with nothing selected and at its top. */
+  const changeFilter = (apply: () => void): void => {
+    clearSelection();
+    resetTableScroll();
+    apply();
+  };
+
+  const resetFilters = (): void =>
+    changeFilter(() => {
+      onKindFilterChange("all");
+      onSourceFilterChange("all");
+      onSharingFilterChange?.("all");
+      onStatusFilterChange?.("active");
+      onTagFilterChange?.("");
+    });
+
+  const searchToolbar = (
+    <ScreenToolbar>
+      <SearchField
+        value={query}
+        onChange={(event) => changeQuery(event.target.value)}
+        onClear={() => changeQuery("")}
+        aria-label="Search resources"
+        placeholder="Search resources"
+        className="flex-1"
+      />
+      <Button
+        type="button"
+        variant="outline"
+        size={isPhone && activeFilterCount === 0 ? "icon" : "default"}
+        aria-label={
+          activeFilterCount > 0 ? `Filters, ${activeFilterCount.toLocaleString()} on` : "Filters"
+        }
+        aria-haspopup="dialog"
+        aria-expanded={resourceFiltersOpen}
+        onClick={() => setResourceFiltersOpen(true)}
+      >
+        <SlidersHorizontal aria-hidden="true" />
+        {isPhone ? null : "Filters"}
+        {activeFilterCount > 0 ? (
+          <span className="text-ink-secondary tabular-nums">{activeFilterCount}</span>
+        ) : null}
+      </Button>
+      <Tip label="Refresh">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-label="Refresh resources"
+          onClick={() => {
+            clearSelection();
+            onRefresh();
+          }}
+          disabled={loading || loadingMore}
+        >
+          <RefreshCw aria-hidden="true" />
+        </Button>
+      </Tip>
+    </ScreenToolbar>
+  );
+
+  // An action in the selection bar is a word, or its icon and a tip where words do not fit.
+  const selectionActionLabel = (Icon: typeof Share2, label: string): ReactNode =>
+    compactActions ? <Icon aria-hidden="true" /> : label;
+  const selectionActionSize = compactActions ? "icon" : "default";
+  const withTip = (label: string, control: ReactElement): ReactElement =>
+    compactActions && !isPhone ? <Tip label={label}>{control}</Tip> : control;
+
+  const selectionBar = (
+    <ScreenToolbar>
+      <div
+        ref={selectionBarRef}
+        role="toolbar"
+        aria-label="Bulk resource actions"
+        className="flex min-w-0 flex-1 items-center gap-2"
+      >
+        <p role="status" className="mr-auto min-w-0 truncate text-action tabular-nums">
+          {selectedResourceCount.toLocaleString()} selected
+        </p>
+        {canUseBulkShare
+          ? withTip(
+              "Share",
               <Button
                 type="button"
                 variant="outline"
-                className="resource-browser-filter-trigger"
-                aria-label="More filters"
-                onClick={() => setResourceFiltersOpen(true)}
+                size={selectionActionSize}
+                aria-label="Share"
+                onClick={openBulkShareSheet}
+                disabled={bulkShareSaving}
               >
-                <SlidersHorizontal data-icon="inline-start" />
-                <span className="resource-browser-filter-label">More filters</span>
-                {visibleFilterCount > 0 ? (
-                  <span className="resource-browser-filter-count">{visibleFilterCount}</span>
-                ) : null}
+                {selectionActionLabel(Share2, "Share")}
               </Button>
+            )
+          : null}
+        {onRestoreSelectedResources && isDeletedResourceView
+          ? withTip(
+              "Restore",
+              <Button
+                type="button"
+                variant="outline"
+                size={selectionActionSize}
+                aria-label="Restore"
+                onClick={() => {
+                  void restoreSelectedResources();
+                }}
+                disabled={!canRestoreSelectedResources}
+              >
+                {selectionActionLabel(RotateCcw, restoringSelection ? "Restoring…" : "Restore")}
+              </Button>
+            )
+          : null}
+        {canShowBulkMoveToFolder ? (
+          <DropdownMenu>
+            {withTip(
+              "Move to",
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size={selectionActionSize}
+                  aria-label="Move to"
+                  disabled={!canMoveSelectionToFolder}
+                >
+                  {selectionActionLabel(FolderInput, organizingSelection ? "Moving…" : "Move to")}
+                  {compactActions ? null : <ChevronDown aria-hidden="true" />}
+                </Button>
+              </DropdownMenuTrigger>
+            )}
+            <DropdownMenuContent align="end" className="max-w-(--frame-list)">
+              {availableFolderCollections.map((collection) => (
+                <DropdownMenuItem
+                  key={collection.collection_id}
+                  onSelect={() => {
+                    void addSelectionToExistingFolder(collection.collection_id);
+                  }}
+                  disabled={!canMoveSelectionToFolder}
+                >
+                  <Folder data-icon="inline-start" />
+                  <span className="min-w-0 flex-1 truncate">{collection.name}</span>
+                  <span className="text-caption text-muted-foreground">
+                    {collectionCountLabel(collection)}
+                  </span>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : null}
+        {onDeleteSelectedResources && !isDeletedResourceView
+          ? withTip(
+              "Move to trash",
+              <Button
+                type="button"
+                variant="outline"
+                size={selectionActionSize}
+                aria-label="Move to trash"
+                onClick={() => {
+                  void deleteSelectedResources();
+                }}
+                disabled={!canDeleteSelectedResources}
+              >
+                {selectionActionLabel(Trash2, "Move to trash")}
+              </Button>
+            )
+          : null}
+        {withTip(
+          "Clear",
+          <Button
+            type="button"
+            variant="ghost"
+            size={selectionActionSize}
+            aria-label="Clear"
+            onClick={clearSelection}
+            disabled={organizingSelection || deletingSelection || restoringSelection}
+          >
+            {selectionActionLabel(X, "Clear")}
+          </Button>
+        )}
+      </div>
+    </ScreenToolbar>
+  );
+
+  const canDragResources =
+    Boolean(onAddSelectionToCollection) ||
+    Boolean(activeResourceCollection && onRemoveResourceFromCollection);
+
+  /** What a tile and a table row share: opening, selecting, dragging, renaming, and the menu. */
+  const describeResource = (resource: ResourceRecord) => {
+    const displayName = resourceDisplayName(resource);
+    const isDeleted = isDeletedResource(resource);
+    return {
+      displayName,
+      isDeleted,
+      isSelected: Boolean(selectedResourceIds[resource.file_id]),
+      sharingLabel: resourceSharingLabel(resource),
+      tags: normalizeResourceTags(resource.tags),
+      surface: {
+        "aria-label": `Resource ${displayName}`,
+        draggable: !isDeleted && canDragResources,
+        tabIndex: 0,
+        onClick: (event: MouseEvent<HTMLElement>) => selectResourceFromSurfaceClick(event, resource),
+        onDragStart: (event: DragEvent<HTMLElement>) => handleResourceDragStart(event, resource),
+        onDragEnd: () => setDraggedResourceId(""),
+        onDoubleClick: () => {
+          if (isDeleted) {
+            onRestoreResource?.(resource);
+          }
+        },
+        onKeyDown: (event: KeyboardEvent<HTMLElement>) =>
+          handleResourceItemKeyDown(event, resource, isDeleted),
+      },
+      menu: (
+        <ContextMenuContent>
+          {renderResourceContextMenuContent(resource, {
+            isDeleted,
+            isRestoring: Boolean(restoringFileIds[resource.file_id]),
+            isDeleting: Boolean(deletingFileIds[resource.file_id]),
+            isRemovingFromCollection: Boolean(removingFromCollectionIds[resource.file_id]),
+          })}
+        </ContextMenuContent>
+      ),
+    };
+  };
+
+  // Two tags and a count, on one line, so every tile in a row is as tall as its neighbours.
+  const renderTags = (tags: string[], displayName: string, className?: string): ReactNode => {
+    if (tags.length === 0) {
+      return null;
+    }
+    const more = tags.slice(RESOURCE_TAGS_SHOWN);
+    return (
+      <div
+        className={cn("flex min-w-0 gap-1", className)}
+        role="group"
+        aria-label={`Tags for ${displayName}`}
+      >
+        {tags.slice(0, RESOURCE_TAGS_SHOWN).map((tag) => (
+          <Button
+            key={tag}
+            type="button"
+            variant="outline"
+            size="xs"
+            className={tag.length > 8 ? "min-w-0 shrink" : undefined}
+            onClick={() => applyTagFilter(tag)}
+            disabled={!onTagFilterChange}
+            aria-label={`Filter by tag ${tag}`}
+          >
+            <span className="truncate">{tag}</span>
+          </Button>
+        ))}
+        {more.length > 0 ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
               <Button
                 type="button"
                 variant="ghost"
-                size="icon"
-                className="resource-browser-refresh"
-                aria-label="Refresh resources"
-                onClick={() => {
-                  clearSelection();
-                  onRefresh();
-                }}
-                disabled={loading || loadingMore}
+                size="xs"
+                className="text-ink-secondary max-md:min-w-11"
+                aria-label={`${pluralSummary(more.length, "more tag")} for ${displayName}`}
               >
-                <RefreshCw data-icon="icon" className={cn((loading || loadingMore) && "animate-spin")} />
+                +{more.length}
               </Button>
-            </div>
-            {activeTagFilter && onTagFilterChange ? (
-              <div className="resource-browser-active-filters" aria-label="Active filters">
-                <button
-                  type="button"
-                  className="resource-browser-active-filter-chip"
-                  aria-label={`Clear tag filter ${activeTagFilter}`}
-                  onClick={() => applyTagFilter("")}
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="max-w-(--frame-list)">
+              {more.map((tag) => (
+                <DropdownMenuItem
+                  key={tag}
+                  disabled={!onTagFilterChange}
+                  onSelect={() => applyTagFilter(tag)}
                 >
-                  <span>Tag: {activeTagFilter}</span>
-                  <XCircle data-icon="inline-end" />
-                </button>
-              </div>
-            ) : null}
-          </div>
-        </CardHeader>
-        <CardContent
-          className="resource-browser-content"
-          data-file-drop-active={fileDropTargetId === "resources" ? "true" : undefined}
-          onDragLeave={(event) => {
-            if (event.currentTarget === event.target && fileDropTargetId === "resources") {
-              setFileDropTargetId("");
-            }
-          }}
-          onDragOver={(event) => {
-            handleExternalFileDragOver(event, "resources");
-          }}
-          onDrop={(event) => {
-            uploadDroppedFiles(event, activeResourceCollection ?? null);
-          }}
-          onKeyDown={handleResourceBrowserKeyDown}
-        >
-          {error ? <p className="resource-browser-error">{error}</p> : null}
-          {activeResourceCollection ? (
-            <ContextMenu>
-              <ContextMenuTrigger asChild>
-                <div
-                  className="resource-browser-active-collection"
-                  aria-label="Active folder"
-                  tabIndex={0}
-                  onKeyDown={(event) => handleCollectionKeyDown(event, activeResourceCollection)}
-                >
-                  <div className="resource-browser-active-collection-copy">
-                    <div className="resource-browser-active-collection-path" aria-label="Folder path">
-                      {onClearActiveCollection ? (
-                        <button
-                          type="button"
-                          className="resource-browser-active-collection-root"
-                          aria-label="Go to all resources"
-                          onClick={navigateToAllResources}
-                        >
-                          Resources
-                        </button>
-                      ) : (
-                        <span className="resource-browser-active-collection-root">Resources</span>
-                      )}
-                      <span className="resource-browser-active-collection-separator" aria-hidden="true">
-                        &gt;
-                      </span>
-                      {activeParentCollection && onOpenCollection ? (
-                        <>
-                          <button
-                            type="button"
-                            className="resource-browser-active-collection-parent"
-                            aria-label={`Go up to folder ${
-                              activeParentCollectionName || "Parent folder"
-                            }`}
-                            onClick={navigateFromActiveFolder}
-                          >
-                            {activeParentCollectionName || "Parent folder"}
-                          </button>
-                          <span
-                            className="resource-browser-active-collection-separator"
-                            aria-hidden="true"
-                          >
-                            &gt;
-                          </span>
-                        </>
-                      ) : null}
-                      {canNavigateFromActiveFolder ? (
-                        <button
-                          type="button"
-                          className="resource-browser-active-collection-current"
-                          aria-label={activeFolderNavigationLabel}
-                          onClick={navigateFromActiveFolder}
-                        >
-                          <Folder data-icon="inline-start" />
-                          <strong>{activeFolderName}</strong>
-                        </button>
-                      ) : (
-                        <span
-                          className="resource-browser-active-collection-current"
-                          data-static="true"
-                        >
-                          <Folder data-icon="inline-start" />
-                          <strong>{activeFolderName}</strong>
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <div className="resource-browser-active-collection-actions">
-                    {onClearActiveCollection ? (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="resource-browser-active-collection-clear"
-                        aria-label="All resources"
-                        data-drop-active={draggedResourceId ? "true" : undefined}
-                        onDragOver={(event) => {
-                          if (onRemoveResourceFromCollection && draggedResourceId) {
-                            event.preventDefault();
-                            event.dataTransfer.dropEffect = "move";
-                          }
-                        }}
-                        onDrop={(event) => {
-                          void handleAllResourcesDrop(event);
-                        }}
-                        onClick={navigateToAllResources}
-                      >
-                        <ArrowLeft data-icon="inline-start" />
-                        <span className="resource-browser-active-collection-clear-label">
-                          All resources
-                        </span>
-                      </Button>
-                    ) : null}
-                  </div>
-                </div>
-              </ContextMenuTrigger>
-              <ContextMenuContent className="resource-browser-context-menu">
-                {renderCollectionContextMenuContent(activeResourceCollection, {
-                  includeOpen: false,
-                })}
-              </ContextMenuContent>
-            </ContextMenu>
-          ) : null}
-          {onOpenCollection && visibleFolderCollections.length > 0 ? (
-            <div className="resource-browser-collection-strip" aria-label="Resource folders">
-              {visibleFolderCollections.map((collection) => {
-                const resourceCount = Math.max(0, Number(collection.resource_count) || 0);
-                return (
-                  <ContextMenu key={collection.collection_id}>
-                    <ContextMenuTrigger asChild>
-                      <div
-                        className="resource-browser-collection-item"
-                        data-drop-active={
-                          draggedResourceId || fileDropTargetId === collection.collection_id
-                            ? "true"
-                            : undefined
-                        }
-                        onDragLeave={(event) => {
-                          if (
-                            event.currentTarget === event.target &&
-                            fileDropTargetId === collection.collection_id
-                          ) {
-                            setFileDropTargetId("");
-                          }
-                        }}
-                        onDragOver={(event) => {
-                          if (handleExternalFileDragOver(event, collection.collection_id)) {
-                            return;
-                          }
-                          if (onAddSelectionToCollection && draggedResourceId) {
-                            event.preventDefault();
-                            event.dataTransfer.dropEffect = "move";
-                          }
-                        }}
-                        onDrop={(event) => {
-                          if (uploadDroppedFiles(event, collection)) {
-                            return;
-                          }
-                          void handleFolderDrop(event, collection);
-                        }}
-                      >
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          className="resource-browser-collection-button"
-                          aria-label={`Open folder ${collection.name}`}
-                          onKeyDown={(event) => handleCollectionKeyDown(event, collection)}
-                          onClick={() => {
-                            clearSelection();
-                            onOpenCollection(collection);
-                          }}
-                        >
-                          <Folder data-icon="inline-start" />
-                          <span className="resource-browser-collection-copy">
-                            <span className="resource-browser-collection-name">{collection.name}</span>
-                            <span className="resource-browser-collection-count">
-                              {resourceCount.toLocaleString()}{" "}
-                              {resourceCount === 1 ? "resource" : "resources"}
-                            </span>
-                          </span>
-                        </Button>
-                      </div>
-                    </ContextMenuTrigger>
-                    <ContextMenuContent className="resource-browser-context-menu">
-                      {renderCollectionContextMenuContent(collection, {
-                        includeOpen: true,
-                      })}
-                    </ContextMenuContent>
-                  </ContextMenu>
-                );
-              })}
-            </div>
-          ) : null}
-          {!activeResourceCollection &&
-          statusFilter === "deleted" &&
-          onRestoreCollection &&
-          deletedFolderCollections.length > 0 ? (
+                  <span className="truncate">{tag}</span>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : null}
+      </div>
+    );
+  };
+
+  const renderPreview = (resource: ResourceRecord, displayName: string): ReactNode => {
+    const thumbnailUrl = resource.has_thumbnail === true ? thumbnailUrlFor(resource) : "";
+    const failureKey = thumbnailFailureKey(resource, thumbnailUrl);
+    if (shouldRequestThumbnail(resource, thumbnailUrl, failedThumbnailKeys)) {
+      const onError = (): void => markThumbnailFailed(failureKey);
+      if (
+        resource.thumbnail_interaction === "video_hover" &&
+        isVideoResource(resource) &&
+        downloadUrlFor
+      ) {
+        // Server ffmpeg poster by default; previews on hover.
+        return (
+          <VideoThumbnail
+            posterUrl={thumbnailUrl}
+            videoUrl={downloadUrlFor(resource)}
+            alt={displayName}
+            className="size-full"
+            onError={onError}
+          />
+        );
+      }
+      if (zScrubThumbnail && resource.thumbnail_interaction === "z_scrub") {
+        return (
+          <ZScrubThumbnail
+            fileId={resource.file_id}
+            alt={displayName}
+            staticThumbnailUrl={thumbnailUrl}
+            sliceUrlFor={(z) => zScrubThumbnail.sliceUrlFor(resource.file_id, z)}
+            loadZCount={zScrubThumbnail.loadZCount}
+            onError={onError}
+          />
+        );
+      }
+      return <img src={thumbnailUrl} alt={displayName} loading="lazy" onError={onError} />;
+    }
+    const KindIcon = iconForResource(resource);
+    const typeLabel = resourceTypeLabel(resource);
+    // Text and data show their own first lines, fetched as the tile comes into view.
+    const textKind =
+      quickPeekFetch && !isVideoResource(resource) ? classifyTextResource(resource) : null;
+    if (textKind && quickPeekFetch) {
+      return (
+        <ResourceThumbnailPreview
+          resource={resource}
+          kind={textKind}
+          fetchHead={quickPeekFetch}
+          fallbackIcon={KindIcon}
+          fallbackLabel={typeLabel}
+        />
+      );
+    }
+    return null;
+  };
+
+  const renderTile = (resource: ResourceRecord): ReactNode => {
+    const { displayName, isDeleted, isSelected, sharingLabel, tags, surface, menu } =
+      describeResource(resource);
+    const KindIcon = iconForResource(resource);
+    const typeLabel = resourceTypeLabel(resource);
+    const preview = renderPreview(resource, displayName);
+    const copies = isDeleted ? 0 : duplicateCountFor(resource);
+    return (
+      <ContextMenu key={resource.file_id}>
+        <ContextMenuTrigger asChild>
+          <article
+            data-slot="resource-tile"
+            data-preview={preview ? "true" : "false"}
+            data-selected={isSelected ? "true" : undefined}
+            className="group/tile relative flex min-w-0 cursor-pointer flex-col overflow-hidden rounded-card border border-raised-edge bg-raised bg-clip-padding transition-[background-color,border-color] hover:bg-[linear-gradient(var(--fill-1),var(--fill-1))] focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 active:bg-[linear-gradient(var(--fill-2),var(--fill-2))] data-[selected=true]:border-primary"
+            {...surface}
+          >
             <div
-              className="resource-browser-collection-strip resource-browser-collection-strip-deleted"
-              aria-label="Deleted resource folders"
+              data-slot="resource-tile-preview"
+              className="relative aspect-square w-full overflow-hidden bg-sunk [&_:is(img,video)]:block [&_:is(img,video)]:size-full [&_:is(img,video)]:object-contain"
             >
-              {deletedFolderCollections.map((collection) => {
-                const resourceCount = Math.max(0, Number(collection.resource_count) || 0);
-                const restoringCollection = Boolean(restoringCollectionIds[collection.collection_id]);
-                return (
-                  <div key={collection.collection_id} className="resource-browser-collection-button">
-                    <Folder data-icon="inline-start" />
-                    <span className="resource-browser-collection-copy">
-                      <span className="resource-browser-collection-name">{collection.name}</span>
-                      <span className="resource-browser-collection-count">
-                        {resourceCount.toLocaleString()} {resourceCount === 1 ? "resource" : "resources"}
-                      </span>
+              {preview ?? (
+                <div className="flex size-full flex-col items-center justify-center gap-2 text-caption text-muted-foreground">
+                  <KindIcon className="size-6" aria-hidden="true" />
+                  <span>{typeLabel}</span>
+                </div>
+              )}
+              {selectionEnabled ? (
+                <Checkbox
+                  aria-label={`Select ${displayName}`}
+                  checked={isSelected}
+                  // Not here until you point at the tile, reach it with the keyboard, or have started
+                  // selecting. A finger cannot point, so on a touch screen it is simply there. The tile cuts
+                  // off what reaches past its corner, so a finger's 44 grows to the right and down.
+                  className="absolute top-3 left-3 pointer-coarse:after:size-11 opacity-0 group-focus-within/tile:opacity-100 group-hover/tile:opacity-100 group-data-[selecting=true]/tiles:opacity-100 pointer-coarse:opacity-100"
+                  onCheckedChange={(checked) =>
+                    toggleResourceSelection(resource.file_id, checked === true)
+                  }
+                />
+              ) : null}
+              {quickPeekFetch && !isPhone ? (
+                <ResourceQuickPeek
+                  resource={resource}
+                  fetchHead={quickPeekFetch}
+                  className="absolute top-1.5 right-1.5 opacity-0 group-focus-within/tile:opacity-100 group-hover/tile:opacity-100 aria-expanded:opacity-100 pointer-coarse:opacity-100"
+                />
+              ) : null}
+              {isDeleted || copies > 1 || sharingLabel ? (
+                <div
+                  data-slot="resource-tile-status"
+                  className="pointer-events-none absolute inset-x-3 bottom-3 flex flex-wrap gap-1 [&>span]:inline-flex [&>span]:h-5 [&>span]:items-center [&>span]:rounded-pill [&>span]:bg-glass [&>span]:px-2 [&>span]:text-micro [&>span]:text-on-glass"
+                >
+                  {isDeleted ? (
+                    <span aria-label={`Lifecycle status for ${displayName}`}>Deleted</span>
+                  ) : null}
+                  {copies > 1 ? (
+                    <span aria-label={`${displayName} has identical copies in view`}>
+                      Duplicate ×{copies}
                     </span>
+                  ) : null}
+                  {sharingLabel ? (
+                    <span aria-label={`Sharing status for ${displayName}`}>{sharingLabel}</span>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+            <div data-slot="resource-tile-meta" className="flex min-w-0 flex-col gap-0.5 p-3">
+              <ResourceName
+                resource={resource}
+                query={query}
+                fetchHead={quickPeekFetch}
+                className="text-small font-medium"
+              />
+              <p className="truncate text-caption text-muted-foreground">
+                {[typeLabel, formatBytes(resource.size_bytes), formatResourceDay(resource.created_at)]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+              {resource.sync_error ? (
+                <p className="truncate text-caption text-destructive">BisQue sync failed</p>
+              ) : null}
+              {renderTags(tags, displayName, "mt-1.5")}
+            </div>
+          </article>
+        </ContextMenuTrigger>
+        {menu}
+      </ContextMenu>
+    );
+  };
+
+  const renderRow = (resource: ResourceRecord, rowIndex: number): ReactNode => {
+    const { displayName, isDeleted, isSelected, sharingLabel, tags, surface, menu } =
+      describeResource(resource);
+    const KindIcon = iconForResource(resource);
+    return (
+      <ContextMenu key={resource.file_id}>
+        <ContextMenuTrigger asChild>
+          <TableRow
+            data-slot="resource-row"
+            interactive
+            aria-rowindex={rowIndex}
+            aria-selected={isSelected}
+            className="focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2"
+            {...surface}
+          >
+            <TableCell className="first:pl-3">
+              <div className="flex min-w-0 items-center gap-3">
+                {selectionEnabled ? (
+                  <Checkbox
+                    aria-label={`Select ${displayName}`}
+                    checked={isSelected}
+                    className="pointer-coarse:after:-inset-3.75"
+                    onCheckedChange={(checked) =>
+                      toggleResourceSelection(resource.file_id, checked === true)
+                    }
+                  />
+                ) : null}
+                <KindIcon className="size-4 shrink-0 text-ink-secondary" aria-hidden="true" />
+                <ResourceName
+                  resource={resource}
+                  query={query}
+                  fetchHead={quickPeekFetch}
+                  className="shrink text-action tabular-nums"
+                />
+                {renderTags(tags, displayName, "max-w-2/5 shrink-0 @max-4xl:hidden")}
+              </div>
+            </TableCell>
+            <TableCell className={TABLE_COLUMN.type}>{resourceTypeLabel(resource)}</TableCell>
+            <TableCell className={TABLE_COLUMN.source}>{sourceLabel(resource.source_type)}</TableCell>
+            <TableCell className={TABLE_COLUMN.sharing}>
+              {isDeleted ? (
+                <span aria-label={`Lifecycle status for ${displayName}`}>Deleted</span>
+              ) : (
+                <span aria-label={`Sharing status for ${displayName}`}>
+                  {sharingLabel ?? "Private"}
+                </span>
+              )}
+            </TableCell>
+            <TableCell numeric className={TABLE_COLUMN.size}>
+              {formatBytes(resource.size_bytes)}
+            </TableCell>
+            <TableCell numeric className={cn(TABLE_COLUMN.added, "last:pr-3")}>
+              {formatResourceDay(resource.created_at, { time: true })}
+            </TableCell>
+          </TableRow>
+        </ContextMenuTrigger>
+        {menu}
+      </ContextMenu>
+    );
+  };
+
+  const renderSpacer = (height: number): ReactNode =>
+    height > 0 ? (
+      <tr aria-hidden="true">
+        <td colSpan={6} className="p-0" style={{ height }} />
+      </tr>
+    ) : null;
+
+  const renderTable = (rows: ReactNode): ReactNode => (
+    // Twelve out on both sides, so the fill of a row reaches past its words and the names still start on
+    // the gutter.
+    <div ref={tableRef} data-slot="resource-table" className="@container -mx-3">
+      <Table
+        aria-label="Resources table"
+        aria-rowcount={loading ? undefined : cardResources.length + 1}
+        className="table-fixed"
+        containerClassName="overflow-visible"
+      >
+        {/* The heads stay under the toolbar, which stays under the top of the screen. */}
+        <TableHeader className="[&_th]:sticky [&_th]:top-14 [&_th]:z-1 [&_th]:bg-background">
+          <TableRow aria-rowindex={1}>
+            <TableHead className="first:pl-3">Name</TableHead>
+            <TableHead className={TABLE_COLUMN.type}>Type</TableHead>
+            <TableHead className={TABLE_COLUMN.source}>Source</TableHead>
+            <TableHead className={TABLE_COLUMN.sharing}>Sharing</TableHead>
+            <TableHead numeric className={TABLE_COLUMN.size}>
+              Size
+            </TableHead>
+            <TableHead numeric className={cn(TABLE_COLUMN.added, "last:pr-3")}>
+              Added
+            </TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>{rows}</TableBody>
+      </Table>
+    </div>
+  );
+
+  const loadingShapes = (
+    <div aria-busy="true" data-slot="resource-loading">
+      {effectiveResourceViewMode === "table" ? (
+        renderTable(
+          Array.from({ length: RESOURCE_SKELETON_COUNT }, (_value, index) => (
+            <TableRow key={index} data-slot="resource-skeleton">
+              <TableCell className="first:pl-3">
+                <Skeleton className="h-3.5 w-3/5" />
+              </TableCell>
+              <TableCell className={TABLE_COLUMN.type}>
+                <Skeleton className="h-3.5 w-3/5" />
+              </TableCell>
+              <TableCell className={TABLE_COLUMN.source} />
+              <TableCell className={TABLE_COLUMN.sharing} />
+              <TableCell className={TABLE_COLUMN.size}>
+                <Skeleton className="ml-auto h-3.5 w-3/5" />
+              </TableCell>
+              <TableCell className={cn(TABLE_COLUMN.added, "last:pr-3")}>
+                <Skeleton className="ml-auto h-3.5 w-3/5" />
+              </TableCell>
+            </TableRow>
+          ))
+        )
+      ) : (
+        <div className={TILE_GRID}>
+          {Array.from({ length: RESOURCE_SKELETON_COUNT }, (_value, index) => (
+            <div
+              key={index}
+              data-slot="resource-skeleton"
+              className="overflow-hidden rounded-card border border-raised-edge bg-raised bg-clip-padding"
+            >
+              <Skeleton className="aspect-square rounded-none" />
+              <div className="grid gap-2 px-3 pt-4 pb-3.5">
+                <Skeleton className="h-3 w-4/5" />
+                <Skeleton className="h-2.5 w-3/5" />
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      <LoadingWords className="pt-4 text-center">Loading resources</LoadingWords>
+    </div>
+  );
+
+  // Nothing to show has several causes, and each needs its own next step.
+  const emptyState = ((): {
+    title: string;
+    words?: string;
+    step?: { label: string; does: "upload" | "clear" };
+  } => {
+    if (trimmedQuery) {
+      return {
+        title: `Nothing matches “${trimmedQuery}”`,
+        ...(activeFilterCount > 0
+          ? {
+              words: `${pluralSummary(activeFilterCount, "filter")} on as well.`,
+              step: { label: "Clear search and filters", does: "clear" },
+            }
+          : {
+              words: "Check the spelling, or search for less of the name.",
+              step: { label: "Clear search", does: "clear" },
+            }),
+      };
+    }
+    if (isDeletedResourceView && activeFilterCount === 1) {
+      return {
+        title: deletedFolderCollections.length > 0 ? "No deleted files" : "Trash is empty",
+        step: { label: "Show all resources", does: "clear" },
+      };
+    }
+    if (activeFilterCount > 0) {
+      return {
+        title:
+          activeTagFilter && activeFilterCount === 1
+            ? `Nothing is tagged “${activeTagFilter}”`
+            : "Nothing matches these filters",
+        step: { label: "Clear filters", does: "clear" },
+      };
+    }
+    const step = onUploadFiles ? ({ label: "Upload files", does: "upload" } as const) : undefined;
+    if (activeResourceCollection) {
+      return {
+        title: "This folder is empty",
+        words: isPhone ? undefined : "Drop files here, or upload them.",
+        step,
+      };
+    }
+    return {
+      title: visibleFolderCollections.length > 0 ? "No files outside folders" : "No resources yet",
+      words: isPhone ? undefined : "Drop files or folders here, or upload them.",
+      step,
+    };
+  })();
+  const takeEmptyStep = (): void => {
+    if (emptyState.step?.does === "upload") {
+      chooseUpload("files");
+      return;
+    }
+    if (query) {
+      changeQuery("");
+    }
+    if (activeFilterCount > 0) {
+      resetFilters();
+    }
+  };
+
+  // What the server says about a list that did not come is for support. What it says about something you
+  // just did is for you.
+  const problem = loadFailed ? { message: null, details: error } : readResourceError(error);
+  const problemBlock = error || loadFailed ? (
+    <Problem
+      title={loadFailed ? "Your resources didn’t load." : "That didn’t go through."}
+      details={problem.details}
+      className={cn(loadFailed && "mx-auto max-w-(--frame-list) py-8")}
+      actions={
+        loadFailed ? (
+          <Button type="button" variant="outline" onClick={onRefresh}>
+            Try again
+          </Button>
+        ) : onDismissError ? (
+          <Button type="button" variant="outline" onClick={onDismissError}>
+            Dismiss
+          </Button>
+        ) : null
+      }
+    >
+      {problem.message ?? "Check your connection, then try again."}
+    </Problem>
+  ) : null;
+
+  return (
+    <section
+      ref={screenRef}
+      // Focus comes here when what had it goes away. Not a stop on the way round.
+      tabIndex={-1}
+      className="resource-browser relative flex min-h-0 w-full flex-1 flex-col overflow-y-auto outline-none"
+      onScroll={tableVirtualized ? measureTableWindow : undefined}
+      onKeyDown={handleResourceBrowserKeyDown}
+    >
+      <input
+        ref={uploadInputRef}
+        aria-hidden="true"
+        data-testid="resource-upload-files-input"
+        hidden
+        multiple
+        tabIndex={-1}
+        type="file"
+        onChange={(event) => {
+          const files = Array.from(event.currentTarget.files ?? []);
+          event.currentTarget.value = "";
+          handleUploadInputSelection(files);
+        }}
+      />
+      <input
+        ref={folderUploadInputRef}
+        aria-hidden="true"
+        data-testid="resource-upload-folder-input"
+        hidden
+        multiple
+        tabIndex={-1}
+        type="file"
+        {...{ directory: "", webkitdirectory: "" }}
+        onChange={(event) => {
+          const files = Array.from(event.currentTarget.files ?? []);
+          event.currentTarget.value = "";
+          handleUploadInputSelection(files);
+        }}
+      />
+      <ScreenHeader
+        title="Resources"
+        context={countLabel}
+        actions={newMenu}
+        phoneAction={newMenu}
+        className="px-(--gutter)"
+      />
+      {/* The toolbar stays while the list scrolls, and so does what takes its place: what you can do with
+          the files you picked is always in reach. Twelve above it when it has reached the top. */}
+      <div className="sticky top-0 z-(--layer-sticky) shrink-0 bg-background px-(--gutter) pt-3 pb-2 md:-mt-3">
+        {selectionEnabled && selectedResourceCount > 0 ? selectionBar : searchToolbar}
+      </div>
+      {isPhone && countLabel ? (
+        <p role="status" className="sr-only">
+          {countLabel}
+        </p>
+      ) : null}
+      <div
+        data-slot="resource-content"
+        data-file-drop-active={fileDropTargetId === "resources" ? "true" : undefined}
+        className="mx-1 mb-1 flex shrink-0 grow flex-col gap-5 rounded-panel px-[calc(var(--gutter)-var(--space-4))] pt-3 pb-8 -outline-offset-1 outline-(--line-strong) max-md:pb-6 data-[file-drop-active=true]:bg-(--fill-1) data-[file-drop-active=true]:outline-1 data-[file-drop-active=true]:outline-dashed"
+        onDragLeave={(event) => {
+          if (event.currentTarget === event.target && fileDropTargetId === "resources") {
+            setFileDropTargetId("");
+          }
+        }}
+        onDragOver={(event) => {
+          handleExternalFileDragOver(event, "resources");
+        }}
+        onDrop={(event) => {
+          uploadDroppedFiles(event, activeResourceCollection ?? null);
+        }}
+      >
+        {loadFailed ? null : problemBlock}
+        {uploadReselectionError ? (
+          <Notice onDismiss={() => setUploadReselectionError(null)}>{uploadReselectionError}</Notice>
+        ) : null}
+        {activeTagFilter && onTagFilterChange ? (
+          <div role="group" aria-label="Active filters" className="flex">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-label={`Clear tag filter ${activeTagFilter}`}
+              onClick={() => applyTagFilter("")}
+            >
+              Tag: {activeTagFilter}
+              <X aria-hidden="true" />
+            </Button>
+          </div>
+        ) : null}
+        {activeResourceCollection ? (
+          <ContextMenu>
+            <ContextMenuTrigger asChild>
+              <div
+                role="group"
+                aria-label="Active folder"
+                tabIndex={0}
+                className="-mx-2 flex min-h-(--control) items-center rounded-row focus-visible:outline-2 focus-visible:outline-solid"
+                onKeyDown={(event) => handleCollectionKeyDown(event, activeResourceCollection)}
+              >
+                <nav aria-label="Folder path" className="flex min-w-0 items-center gap-0.5">
+                  {onClearActiveCollection ? (
                     <Button
                       type="button"
-                      variant="outline"
-                      size="sm"
-                      className="resource-browser-collection-restore"
-                      aria-label={`Restore folder ${collection.name}`}
-                      disabled={restoringCollection}
-                      onClick={() => {
-                        clearSelection();
-                        void onRestoreCollection(collection);
+                      variant="ghost"
+                      className="px-2 text-ink-secondary data-[drop-active=true]:bg-(--fill-1)"
+                      data-drop-active={draggedResourceId ? "true" : undefined}
+                      onDragOver={(event) => {
+                        if (onRemoveResourceFromCollection && draggedResourceId) {
+                          event.preventDefault();
+                          event.dataTransfer.dropEffect = "move";
+                        }
                       }}
+                      onDrop={(event) => {
+                        void handleAllResourcesDrop(event);
+                      }}
+                      onClick={navigateToAllResources}
                     >
-                      {restoringCollection ? (
-                        <Loader2 data-icon="inline-start" className="animate-spin" />
-                      ) : (
-                        <RotateCcw data-icon="inline-start" />
-                      )}
-                      Restore
+                      All resources
                     </Button>
-                  </div>
-                );
-              })}
-            </div>
-          ) : null}
-          {visibleUploadProgress.length > 0 ? (
-            <div className="resource-browser-upload-progress" aria-label="Resource upload progress">
-              {uploadReselectionError ? (
-                <p className="resource-browser-upload-progress-error" role="status">
-                  {uploadReselectionError}
-                </p>
-              ) : null}
-              {shouldCollapseExpiredUploads ? (
-                <div className="resource-browser-upload-progress-summary">
-                  <div className="resource-browser-upload-progress-copy">
-                    <p className="resource-browser-upload-progress-name">
-                      {expiredUploadProgress.length.toLocaleString()} uploads need attention
-                    </p>
-                    <p className="resource-browser-upload-progress-detail">
-                      Expired sessions can be restarted when needed.
-                    </p>
-                  </div>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="resource-browser-upload-progress-action"
-                    aria-label={
-                      expiredUploadDetailsOpen
-                        ? "Hide upload recovery details"
-                        : "Show upload recovery details"
-                    }
-                    onClick={() => setExpiredUploadDetailsOpen((open) => !open)}
-                  >
-                    {expiredUploadDetailsOpen ? "Hide details" : "Show details"}
-                  </Button>
-                </div>
-              ) : null}
-              {renderedUploadProgress.map((item) => {
-                const totalBytes = Math.max(0, Number(item.totalBytes) || 0);
-                const bytesVerified = Math.min(totalBytes, Math.max(0, Number(item.bytesVerified) || 0));
-                const percent = totalBytes > 0 ? Math.round((bytesVerified / totalBytes) * 100) : 0;
-                const statusLabel = uploadProgressStatusLabel(item.status);
-                const recoveryLabel = uploadProgressRecoveryLabel(item.status);
-                const errorLabel = uploadProgressErrorLabel(item.error);
-                const dismissable = Boolean(onDismissUploadProgress) && canDismissUploadProgress(item.status);
-                const pausable = Boolean(onPauseUploadProgress) && canPauseUploadProgress(item);
-                const cancelable = Boolean(onCancelUploadProgress) && canCancelUploadProgress(item);
-                return (
-                  <div key={item.id} className="resource-browser-upload-progress-item">
-                    <div className="resource-browser-upload-progress-copy">
-                      <p className="resource-browser-upload-progress-name" title={item.fileName}>
-                        {item.fileName}
-                      </p>
-                      <p className="resource-browser-upload-progress-detail">
-                        <span>{statusLabel}</span>
-                        <span>{formatBytes(bytesVerified)} verified</span>
-                        {totalBytes > 0 ? <span>{formatBytes(totalBytes)} total</span> : null}
-                      </p>
-                      {errorLabel ? <p className="resource-browser-upload-progress-error">{errorLabel}</p> : null}
-                    </div>
-                    <div className="resource-browser-upload-progress-side">
-                      <div
-                        className="resource-browser-upload-progress-track"
-                        role="progressbar"
-                        aria-label={`${item.fileName} upload progress`}
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                        aria-valuenow={percent}
-                      >
-                        <span style={{ width: `${percent}%` }} />
-                      </div>
-                      {recoveryLabel || pausable || dismissable || cancelable ? (
-                        <div className="resource-browser-upload-progress-actions">
-                          {recoveryLabel ? (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              className="resource-browser-upload-progress-action"
-                              aria-label={`${recoveryLabel} ${item.fileName} upload`}
-                              title={
-                                item.relativePath
-                                  ? "Select the same folder to continue this upload"
-                                  : "Select the same file to continue this upload"
-                              }
-                              onClick={() => requestUploadReselection(item)}
-                            >
-                              <RotateCcw data-icon="inline-start" />
-                              {recoveryLabel}
-                            </Button>
-                          ) : null}
-                          {pausable ? (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              className="resource-browser-upload-progress-action"
-                              aria-label={`Pause ${item.fileName} upload`}
-                              onClick={() => onPauseUploadProgress?.(item)}
-                            >
-                              <Pause data-icon="inline-start" />
-                              Pause
-                            </Button>
-                          ) : null}
-                          {cancelable ? (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              className="resource-browser-upload-progress-action"
-                              aria-label={`Cancel ${item.fileName} upload`}
-                              onClick={() => onCancelUploadProgress?.(item)}
-                            >
-                              <XCircle data-icon="inline-start" />
-                              Cancel
-                            </Button>
-                          ) : null}
-                          {dismissable ? (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              className="resource-browser-upload-progress-action"
-                              aria-label={`Dismiss ${item.fileName} upload`}
-                              onClick={() => onDismissUploadProgress?.(item)}
-                            >
-                              <XCircle data-icon="inline-start" />
-                              Dismiss
-                            </Button>
-                          ) : null}
-                        </div>
-                      ) : null}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          ) : null}
-          {selectionEnabled && selectedResourceCount > 0 ? (
-            <div className="resource-browser-bulk-toolbar" aria-label="Bulk resource actions">
-              <div className="resource-browser-bulk-summary">
-                <p>{selectedResourceCount.toLocaleString()} selected</p>
-              </div>
-              <div className="resource-browser-bulk-controls">
-                {canUseBulkShare ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="resource-browser-bulk-action resource-browser-bulk-share-action"
-                    onClick={openBulkShareSheet}
-                    disabled={bulkShareSaving}
-                    aria-label="Share"
-                  >
-                    {bulkShareSaving ? (
-                      <Loader2 data-icon="inline-start" className="animate-spin" />
-                    ) : (
-                      <Share2 data-icon="inline-start" />
-                    )}
-                    <span className="resource-browser-bulk-action-label">Share</span>
-                  </Button>
-                ) : null}
-                {onRestoreSelectedResources && statusFilter === "deleted" ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="resource-browser-bulk-action resource-browser-bulk-restore-action"
-                    onClick={() => {
-                      void restoreSelectedResources();
-                    }}
-                    disabled={!canRestoreSelectedResources}
-                    aria-label="Restore"
-                  >
-                    {restoringSelection ? (
-                      <Loader2 data-icon="inline-start" className="animate-spin" />
-                    ) : (
-                      <RotateCcw data-icon="inline-start" />
-                    )}
-                    <span className="resource-browser-bulk-action-label">Restore</span>
-                  </Button>
-                ) : null}
-                {canShowBulkMoveToFolder ? (
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
+                  ) : (
+                    <span className="px-2 text-action text-ink-secondary">All resources</span>
+                  )}
+                  {activeParentCollection && onOpenCollection ? (
+                    <>
+                      <ChevronRight
+                        aria-hidden="true"
+                        className="size-4 shrink-0 text-muted-foreground"
+                      />
                       <Button
                         type="button"
-                        variant="outline"
-                        size="sm"
-                        className="resource-browser-bulk-action resource-browser-bulk-move-action"
-                        disabled={!canMoveSelectionToFolder}
-                        aria-label="Move to"
+                        variant="ghost"
+                        className="min-w-0 shrink px-2 text-ink-secondary"
+                        aria-label={`Go up to folder ${activeParentCollectionName || "Parent folder"}`}
+                        onClick={navigateFromActiveFolder}
                       >
-                        {organizingSelection || resourceCollectionsLoading ? (
-                          <Loader2 data-icon="inline-start" className="animate-spin" />
-                        ) : (
-                          <FolderPlus data-icon="inline-start" />
-                        )}
-                        <span className="resource-browser-bulk-action-label">Move to</span>
-                        <ChevronDown data-icon="inline-end" />
+                        <span className="truncate">
+                          {activeParentCollectionName || "Parent folder"}
+                        </span>
                       </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent
-                      align="start"
-                      className="resource-browser-bulk-move-menu"
+                    </>
+                  ) : null}
+                  <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                  {canNavigateFromActiveFolder ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      className="min-w-0 shrink px-2"
+                      aria-current="page"
+                      aria-label={activeFolderNavigationLabel}
+                      onClick={navigateFromActiveFolder}
                     >
-                      <DropdownMenuGroup>
-                        {availableFolderCollections.map((collection) => (
-                          <DropdownMenuItem
-                            key={collection.collection_id}
-                            onSelect={() => {
-                              void addSelectionToExistingFolder(collection.collection_id);
-                            }}
-                            disabled={!canMoveSelectionToFolder}
-                          >
-                            <Folder data-icon="inline-start" />
-                            {collection.name} ·{" "}
-                            {Math.max(0, Number(collection.resource_count) || 0).toLocaleString()} resources
-                          </DropdownMenuItem>
-                        ))}
-                      </DropdownMenuGroup>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                ) : null}
-                {onDeleteSelectedResources && statusFilter !== "deleted" ? (
+                      <span className="truncate">{activeFolderName}</span>
+                    </Button>
+                  ) : (
+                    <span aria-current="page" className="min-w-0 truncate px-2 text-action">
+                      {activeFolderName}
+                    </span>
+                  )}
+                </nav>
+              </div>
+            </ContextMenuTrigger>
+            <ContextMenuContent>
+              {renderCollectionContextMenuContent(activeResourceCollection, { includeOpen: false })}
+            </ContextMenuContent>
+          </ContextMenu>
+        ) : null}
+        {onOpenCollection && visibleFolderCollections.length > 0 ? (
+          <div role="group" aria-label="Resource folders" className={TILE_GRID}>
+            {visibleFolderCollections.map((collection) => (
+              <ContextMenu key={collection.collection_id}>
+                <ContextMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    data-slot="resource-folder"
+                    variant="outline"
+                    className={cn(
+                      FOLDER_ROW,
+                      "border border-transparent data-[drop-active=true]:border-dashed data-[drop-active=true]:border-line-strong"
+                    )}
+                    aria-label={`Open folder ${collection.name}`}
+                    data-drop-active={
+                      draggedResourceId || fileDropTargetId === collection.collection_id
+                        ? "true"
+                        : undefined
+                    }
+                    onDragLeave={() => {
+                      if (fileDropTargetId === collection.collection_id) {
+                        setFileDropTargetId("");
+                      }
+                    }}
+                    onDragOver={(event) => {
+                      if (handleExternalFileDragOver(event, collection.collection_id)) {
+                        event.stopPropagation();
+                        return;
+                      }
+                      if (onAddSelectionToCollection && draggedResourceId) {
+                        event.preventDefault();
+                        event.dataTransfer.dropEffect = "move";
+                      }
+                    }}
+                    onDrop={(event) => {
+                      if (uploadDroppedFiles(event, collection)) {
+                        return;
+                      }
+                      void handleFolderDrop(event, collection);
+                    }}
+                    onKeyDown={(event) => handleCollectionKeyDown(event, collection)}
+                    onClick={() => {
+                      clearSelection();
+                      onOpenCollection(collection);
+                    }}
+                  >
+                    <FolderWords collection={collection} />
+                  </Button>
+                </ContextMenuTrigger>
+                <ContextMenuContent>
+                  {renderCollectionContextMenuContent(collection, { includeOpen: true })}
+                </ContextMenuContent>
+              </ContextMenu>
+            ))}
+          </div>
+        ) : null}
+        {!activeResourceCollection &&
+        isDeletedResourceView &&
+        onRestoreCollection &&
+        deletedFolderCollections.length > 0 ? (
+          <div
+            role="group"
+            aria-label="Deleted resource folders"
+            className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,17.5rem),1fr))] gap-4 max-md:gap-3"
+          >
+            {deletedFolderCollections.map((collection) => {
+              const restoring = Boolean(restoringCollectionIds[collection.collection_id]);
+              return (
+                <div
+                  key={collection.collection_id}
+                  className={cn(FOLDER_ROW, "flex items-center border border-raised-edge bg-raised")}
+                >
+                  <FolderWords collection={collection} />
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="resource-browser-bulk-action resource-browser-bulk-delete-action"
+                    aria-label={`Restore folder ${collection.name}`}
+                    disabled={restoring}
                     onClick={() => {
-                      void deleteSelectedResources();
+                      clearSelection();
+                      void onRestoreCollection(collection);
                     }}
-                    disabled={!canDeleteSelectedResources}
-                    aria-label="Move to trash"
                   >
-                    {deletingSelection ? (
-                      <Loader2 data-icon="inline-start" className="animate-spin" />
-                    ) : (
-                      <Trash2 data-icon="inline-start" />
-                    )}
-                    <span className="resource-browser-bulk-action-label">Move to trash</span>
+                    {restoring ? "Restoring…" : "Restore"}
                   </Button>
-                ) : null}
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
+        {visibleUploadProgress.length > 0 ? (
+          <section
+            aria-label="Resource upload progress"
+            className="grid grid-cols-1 gap-y-4 rounded-card border border-raised-edge bg-raised bg-clip-padding p-4 md:grid-cols-[minmax(0,1fr)_auto]"
+          >
+            {shouldCollapseExpiredUploads ? (
+              <div className="col-span-full flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-action">
+                    {expiredUploadProgress.length.toLocaleString()} uploads need attention
+                  </p>
+                  <p className="text-caption text-muted-foreground">
+                    They took too long. Start them again when you need them.
+                  </p>
+                </div>
                 <Button
                   type="button"
                   variant="ghost"
-                  size="sm"
-                  className="resource-browser-bulk-clear"
-                  onClick={clearSelection}
-                  disabled={organizingSelection || deletingSelection || restoringSelection}
-                  aria-label="Clear"
+                  aria-expanded={expiredUploadDetailsOpen}
+                  onClick={() => setExpiredUploadDetailsOpen((open) => !open)}
                 >
-                  <XCircle data-icon="inline-start" />
-                  <span className="resource-browser-bulk-action-label">Clear</span>
+                  {expiredUploadDetailsOpen ? "Hide details" : "Show details"}
                 </Button>
               </div>
-            </div>
-          ) : null}
-          {loading ? (
-            <div className="resource-browser-grid" aria-label="Loading resources">
-              {Array.from({ length: RESOURCE_SKELETON_COUNT }).map((_value, index) => (
-                <article key={`resource-skeleton-${index}`} className="resource-browser-card resource-browser-skeleton-card">
-                  <Skeleton className="resource-browser-skeleton-preview" />
-                  <div className="resource-browser-meta">
-                    <Skeleton className="resource-browser-skeleton-title" />
-                    <Skeleton className="resource-browser-skeleton-line" />
-                    <Skeleton className="resource-browser-skeleton-line resource-browser-skeleton-line-short" />
-                  </div>
-                </article>
-              ))}
-            </div>
-          ) : cardResources.length === 0 ? (
-            <p className="resource-browser-empty">No resources match the current filters.</p>
-          ) : (
-            <>
-              {effectiveResourceViewMode === "table" ? (
-                <div
-                  ref={tableShellRef}
-                  className="resource-browser-table-shell"
-                  data-virtualized={tableVirtualized ? "true" : undefined}
-                  onScroll={handleTableScroll}
+            ) : null}
+            {renderedUploadProgress.map((item) => (
+              <UploadRow
+                key={item.id}
+                item={item}
+                onReselect={requestUploadReselection}
+                onPause={onPauseUploadProgress}
+                onCancel={onCancelUploadProgress}
+                onDismiss={onDismissUploadProgress}
+              />
+            ))}
+          </section>
+        ) : null}
+        {loading ? (
+          loadingShapes
+        ) : loadFailed && problemBlock ? (
+          problemBlock
+        ) : cardResources.length === 0 ? (
+          <EmptyState
+            title={emptyState.title}
+            className="py-24 max-md:py-16"
+            action={
+              emptyState.step ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={uploading && emptyState.step.does === "upload"}
+                  onClick={takeEmptyStep}
                 >
-                  <table
-                    className="resource-browser-table"
-                    aria-label="Resources table"
-                    aria-rowcount={cardResources.length + 1}
-                  >
-                    <thead>
-                      <tr aria-rowindex={1}>
-                        <th scope="col">Name</th>
-                        <th scope="col">Type</th>
-                        <th scope="col">Source</th>
-                        <th scope="col">Size</th>
-                        <th scope="col">Sharing</th>
-                        <th scope="col">Created</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {tableTopSpacerHeight > 0 ? (
-                        <tr className="resource-browser-table-spacer" aria-hidden="true">
-                          <td colSpan={6} style={{ height: tableTopSpacerHeight }} />
-                        </tr>
-                      ) : null}
-                      {tableResources.map((resource, rowOffset) => {
-                        const KindIcon = iconForResource(resource);
-                        const displayName = resourceDisplayName(resource);
-                        const isDeleting = Boolean(deletingFileIds[resource.file_id]);
-                        const isDeleted = isDeletedResource(resource);
-                        const isRestoring = Boolean(restoringFileIds[resource.file_id]);
-                        const isSelected = Boolean(selectedResourceIds[resource.file_id]);
-                        const isRemovingFromCollection = Boolean(
-                          removingFromCollectionIds[resource.file_id]
-                        );
-                        const shareStatusChips = resourceShareStatusChips(resource);
-                        const resourceTags = normalizeResourceTags(resource.tags);
-                        const subtitle = resource.content_type || resource.file_id;
-                        const rowIndex = tableStartIndex + rowOffset + 2;
-                        return (
-                          <ContextMenu key={resource.file_id}>
-                            <ContextMenuTrigger asChild>
-                              <tr
-                                aria-label={`Resource ${displayName}`}
-                                aria-rowindex={rowIndex}
-                                data-selected={isSelected ? "true" : undefined}
-                                draggable={
-                                  !isDeleted &&
-                                  (Boolean(onAddSelectionToCollection) ||
-                                    Boolean(
-                                      activeResourceCollection && onRemoveResourceFromCollection
-                                    ))
-                                }
-                                tabIndex={0}
-                                onClick={(event) => selectResourceFromSurfaceClick(event, resource)}
-                                onDragStart={(event) => handleResourceDragStart(event, resource)}
-                                onDragEnd={() => setDraggedResourceId("")}
-                                onDoubleClick={() => {
-                                  if (isDeleted) {
-                                    onRestoreResource?.(resource);
-                                  }
-                                }}
-                                onKeyDown={(event) =>
-                                  handleResourceItemKeyDown(event, resource, isDeleted)
-                                }
-                              >
-                                <td>
-                                  <div className="resource-browser-table-name-cell">
-                                    {selectionEnabled ? (
-                                      <Checkbox
-                                        aria-label={`Select ${displayName}`}
-                                        checked={isSelected}
-                                        className="resource-browser-table-select"
-                                        onCheckedChange={(checked) =>
-                                          toggleResourceSelection(resource.file_id, checked === true)
-                                        }
-                                      />
-                                    ) : null}
-                                    <span className="resource-browser-table-kind" aria-hidden="true">
-                                      <KindIcon data-icon="icon" />
-                                    </span>
-                                    <span className="resource-browser-table-primary">
-                                      <span className="resource-browser-table-title" title={displayName}>
-                                        <ResourceNameText
-                                          resource={resource}
-                                          query={query}
-                                          fetchHead={quickPeekFetch}
-                                        />
-                                      </span>
-                                      <span className="resource-browser-table-subtitle" title={subtitle}>
-                                        {subtitle}
-                                      </span>
-                                      {resourceTags.length > 0 ? (
-                                        <span
-                                          className="resource-browser-resource-tags resource-browser-table-tags"
-                                          aria-label={`Tags for ${displayName}`}
-                                        >
-                                          {resourceTags.slice(0, 4).map((tag) =>
-                                            onTagFilterChange ? (
-                                              <button
-                                                key={tag}
-                                                type="button"
-                                                onClick={() => applyTagFilter(tag)}
-                                                aria-label={`Filter by tag ${tag}`}
-                                              >
-                                                {tag}
-                                              </button>
-                                            ) : (
-                                              <span key={tag}>{tag}</span>
-                                            )
-                                          )}
-                                        </span>
-                                      ) : null}
-                                    </span>
-                                  </div>
-                                </td>
-                                <td>{resourceTypeLabel(resource)}</td>
-                                <td>{sourceLabel(resource.source_type)}</td>
-                                <td>{formatBytes(resource.size_bytes)}</td>
-                                <td>
-                                  {isDeleted ? (
-                                    <div
-                                      className="resource-browser-table-status resource-browser-lifecycle-chip"
-                                      aria-label={`Lifecycle status for ${displayName}`}
-                                    >
-                                      <span>Deleted</span>
-                                    </div>
-                                  ) : shareStatusChips.length > 0 ? (
-                                    <div
-                                      className="resource-browser-table-status resource-browser-share-status-chips"
-                                      aria-label={`Sharing status for ${displayName}`}
-                                    >
-                                      {shareStatusChips.map((chip) => (
-                                        <span key={chip.key} title={chip.title}>
-                                          {chip.label}
-                                        </span>
-                                      ))}
-                                    </div>
-                                  ) : (
-                                    <span className="resource-browser-table-muted">Private</span>
-                                  )}
-                                </td>
-                                <td>{formatResourceDate(resource.created_at)}</td>
-                              </tr>
-                            </ContextMenuTrigger>
-                            <ContextMenuContent className="resource-browser-context-menu">
-                              {renderResourceContextMenuContent(resource, {
-                                isDeleted,
-                                isRestoring,
-                                isDeleting,
-                                isRemovingFromCollection,
-                              })}
-                            </ContextMenuContent>
-                          </ContextMenu>
-                        );
-                      })}
-                      {tableBottomSpacerHeight > 0 ? (
-                        <tr className="resource-browser-table-spacer" aria-hidden="true">
-                          <td colSpan={6} style={{ height: tableBottomSpacerHeight }} />
-                        </tr>
-                      ) : null}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <div className="resource-browser-grid">
-                  {resourceGridEntries.map((entry) => {
-                    if (entry.kind === "label") {
-                      return (
-                        <h3
-                          key={`label:${entry.label}`}
-                          className="resource-browser-section-label"
-                        >
-                          {entry.label}
-                        </h3>
-                      );
-                    }
-                    const resource = entry.resource;
-                    const KindIcon = iconForResource(resource);
-                    const displayName = resourceDisplayName(resource);
-                    const resolvedThumbnailUrl =
-                      resource.has_thumbnail === true ? thumbnailUrlFor(resource) : "";
-                    const failureKey = thumbnailFailureKey(resource, resolvedThumbnailUrl);
-                    const thumbnailReady = shouldRequestThumbnail(
-                      resource,
-                      resolvedThumbnailUrl,
-                      failedThumbnailKeys
-                    );
-                    // Text/data resources get a content-preview thumbnail (filling the
-                    // full preview area like image cards) instead of a tiny icon chip.
-                    const textPreviewKind =
-                      quickPeekFetch && !thumbnailReady && !isVideoResource(resource)
-                        ? classifyTextResource(resource)
-                        : null;
-                    const hasPreviewSurface = thumbnailReady || textPreviewKind !== null;
-                    const isDeleting = Boolean(deletingFileIds[resource.file_id]);
-                    const isDeleted = isDeletedResource(resource);
-                    const isRestoring = Boolean(restoringFileIds[resource.file_id]);
-                    const isSelected = Boolean(selectedResourceIds[resource.file_id]);
-                    const isRemovingFromCollection = Boolean(
-                      removingFromCollectionIds[resource.file_id]
-                    );
-                    const shareStatusChips = resourceShareStatusChips(resource);
-                    const resourceTags = normalizeResourceTags(resource.tags);
-                    const secondaryLine = [
-                      sourceLabel(resource.source_type),
-                      resourceTypeLabel(resource),
-                      formatBytes(resource.size_bytes),
-                    ].join(" · ");
-                    // Single-slot status chips. The meta box fits exactly three
-                    // text rows (name, type/size, date), so on a tile that has a
-                    // thumbnail these ride the preview's free bottom-left corner
-                    // instead — otherwise a chip row could only be paid for by
-                    // crushing the primary lines. Compact tiles have vertical
-                    // slack, so there they stay in the meta flow.
-                    const statusChipNodes = [
-                      isDeleted ? (
-                        <div
-                          key="lifecycle"
-                          className="resource-browser-lifecycle-chip"
-                          aria-label={`Lifecycle status for ${displayName}`}
-                        >
-                          <span>Deleted</span>
-                        </div>
-                      ) : null,
-                      !isDeleted && duplicateCountFor(resource) > 1 ? (
-                        <div
-                          key="duplicate"
-                          className="resource-browser-dup-chip"
-                          aria-label={`${displayName} has identical copies in view`}
-                          title="Identical content (same checksum and size) appears more than once in this view"
-                        >
-                          <span>Duplicate ×{duplicateCountFor(resource)}</span>
-                        </div>
-                      ) : null,
-                      shareStatusChips.length > 0 ? (
-                        <div
-                          key="share"
-                          className="resource-browser-share-status-chips"
-                          aria-label={`Sharing status for ${displayName}`}
-                        >
-                          {shareStatusChips.map((chip) => (
-                            <span key={chip.key} title={chip.title}>
-                              {chip.label}
-                            </span>
-                          ))}
-                        </div>
-                      ) : null,
-                    ].filter(Boolean);
-                    return (
-                      <ContextMenu key={resource.file_id}>
-                        <ContextMenuTrigger asChild>
-                          <article
-                            className="resource-browser-card group/resource"
-                            data-preview={hasPreviewSurface ? "true" : "false"}
-                            data-selected={isSelected ? "true" : undefined}
-                            draggable={
-                              !isDeleted &&
-                              (Boolean(onAddSelectionToCollection) ||
-                                Boolean(activeResourceCollection && onRemoveResourceFromCollection))
-                            }
-                            tabIndex={0}
-                            aria-label={`Resource ${displayName}`}
-                            onClick={(event) => selectResourceFromSurfaceClick(event, resource)}
-                            onDragStart={(event) => handleResourceDragStart(event, resource)}
-                            onDragEnd={() => setDraggedResourceId("")}
-                            onDoubleClick={() => {
-                              if (isDeleted) {
-                                onRestoreResource?.(resource);
-                              }
-                            }}
-                            onKeyDown={(event) =>
-                              handleResourceItemKeyDown(event, resource, isDeleted)
-                            }
-                          >
-                        <div className="resource-browser-preview">
-                          {quickPeekFetch ? (
-                            <div className="resource-quick-peek-slot">
-                              <ResourceQuickPeek resource={resource} fetchHead={quickPeekFetch} />
-                            </div>
-                          ) : null}
-                          {selectionEnabled ? (
-                            <Checkbox
-                              aria-label={`Select ${displayName}`}
-                              checked={isSelected}
-                              className="resource-browser-select"
-                              onCheckedChange={(checked) =>
-                                toggleResourceSelection(resource.file_id, checked === true)
-                              }
-                            />
-                          ) : null}
-                          {thumbnailReady &&
-                          resource.thumbnail_interaction === "video_hover" &&
-                          isVideoResource(resource) &&
-                          downloadUrlFor &&
-                          !failedThumbnailKeys[failureKey] ? (
-                            // Server ffmpeg poster by default; previews on hover.
-                            <VideoThumbnail
-                              posterUrl={resolvedThumbnailUrl}
-                              videoUrl={downloadUrlFor(resource)}
-                              alt={displayName}
-                              className="resource-browser-video-thumb"
-                              onError={() => markThumbnailFailed(failureKey)}
-                            />
-                          ) : thumbnailReady ? (
-                            zScrubThumbnail && resource.thumbnail_interaction === "z_scrub" ? (
-                              <ZScrubThumbnail
-                                fileId={resource.file_id}
-                                alt={displayName}
-                                staticThumbnailUrl={resolvedThumbnailUrl}
-                                sliceUrlFor={(z) => zScrubThumbnail!.sliceUrlFor(resource.file_id, z)}
-                                loadZCount={zScrubThumbnail.loadZCount}
-                                onError={() => markThumbnailFailed(failureKey)}
-                              />
-                            ) : (
-                              <img
-                                src={resolvedThumbnailUrl}
-                                alt={displayName}
-                                loading="lazy"
-                                onError={() => markThumbnailFailed(failureKey)}
-                              />
-                            )
-                          ) : textPreviewKind && quickPeekFetch ? (
-                            <ResourceThumbnailPreview
-                              resource={resource}
-                              kind={textPreviewKind}
-                              fetchHead={quickPeekFetch}
-                              fallbackIcon={KindIcon}
-                              fallbackLabel={resourceTypeLabel(resource)}
-                            />
-                          ) : (
-                            <div className="resource-browser-preview-fallback">
-                              <KindIcon className="size-6" aria-hidden="true" />
-                              <span>{resourceTypeLabel(resource)}</span>
-                            </div>
-                          )}
-                          {hasPreviewSurface && statusChipNodes.length > 0 ? (
-                            <div className="resource-browser-status-overlay">{statusChipNodes}</div>
-                          ) : null}
-                        </div>
-                        <div className="resource-browser-meta">
-                          <p className="resource-browser-name" title={displayName}>
-                            <ResourceNameText
-                              resource={resource}
-                              query={query}
-                              fetchHead={quickPeekFetch}
-                            />
-                          </p>
-                          <p className="resource-browser-details">{secondaryLine}</p>
-                          <p className="resource-browser-date">{formatResourceDate(resource.created_at)}</p>
-                          {hasPreviewSurface ? null : statusChipNodes}
-                          {resourceTags.length > 0 ? (
-                            <div
-                              className="resource-browser-resource-tags"
-                              aria-label={`Tags for ${displayName}`}
-                            >
-                              {resourceTags.slice(0, 6).map((tag) =>
-                                onTagFilterChange ? (
-                                  <button
-                                    key={tag}
-                                    type="button"
-                                    onClick={() => applyTagFilter(tag)}
-                                    aria-label={`Filter by tag ${tag}`}
-                                  >
-                                    {tag}
-                                  </button>
-                                ) : (
-                                  <span key={tag}>{tag}</span>
-                                )
-                              )}
-                            </div>
-                          ) : null}
-                          {resource.sync_error ? (
-                            <p className="resource-browser-sync-error" title={resource.sync_error}>
-                              {resource.sync_error}
-                            </p>
-                          ) : null}
-                        </div>
-                          </article>
-                        </ContextMenuTrigger>
-                        <ContextMenuContent className="resource-browser-context-menu">
-                          {renderResourceContextMenuContent(resource, {
-                            isDeleted,
-                            isRestoring,
-                            isDeleting,
-                            isRemovingFromCollection,
-                          })}
-                        </ContextMenuContent>
-                      </ContextMenu>
-                    );
-                  })}
-                </div>
-              )}
-              <div ref={loadMoreRef} className="resource-browser-load-more" aria-live="polite">
-                {hasMore ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={onLoadMore}
-                    disabled={loadingMore}
-                  >
-                    {loadingMore ? <Loader2 data-icon="inline-start" className="animate-spin" /> : null}
-                    {loadingMore ? "Loading more..." : "Load more"}
-                  </Button>
-                ) : safeTotalCount > 0 ? (
-                  <span>End of results</span>
-                ) : null}
+                  {emptyState.step.label}
+                </Button>
+              ) : null
+            }
+          >
+            {emptyState.words}
+          </EmptyState>
+        ) : (
+          <>
+            {effectiveResourceViewMode === "table" ? (
+              renderTable(
+                <>
+                  {renderSpacer(tableTopSpacerHeight)}
+                  {tableResources.map((resource, rowOffset) =>
+                    renderRow(resource, tableStartIndex + rowOffset + 2)
+                  )}
+                  {renderSpacer(tableBottomSpacerHeight)}
+                </>
+              )
+            ) : (
+              <div
+                data-slot="resource-tiles"
+                data-selecting={selectedResourceCount > 0 ? "true" : undefined}
+                className={cn(TILE_GRID, "group/tiles")}
+              >
+                {resourceGridEntries.map((entry) =>
+                  entry.kind === "label" ? (
+                    <h3
+                      key={`label:${entry.label}`}
+                      className="col-span-full mt-2 text-caption font-medium text-muted-foreground first:mt-0"
+                    >
+                      {entry.label}
+                    </h3>
+                  ) : (
+                    renderTile(entry.resource)
+                  )
+                )}
               </div>
-            </>
-          )}
-        </CardContent>
-      </Card>
-      <Dialog
+            )}
+            {hasMore ? (
+              <div ref={loadMoreRef} className="flex justify-center">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={onLoadMore}
+                  disabled={loadingMore}
+                >
+                  {loadingMore ? "Loading…" : "Load more"}
+                </Button>
+              </div>
+            ) : null}
+          </>
+        )}
+      </div>
+      <NameDialog
         open={newFolderDialogOpen}
-        onOpenChange={(open) => {
-          if (!open) {
-            closeNewFolderDialog();
-          } else {
-            openNewFolderDialog();
-          }
+        onClose={closeNewFolderDialog}
+        heading="New folder"
+        fieldId="resource-browser-new-folder-input"
+        label="Folder name"
+        value={newFolderName}
+        onValueChange={setNewFolderName}
+        saving={newFolderSaving}
+        error={newFolderError}
+        canSave={canCreateEmptyFolder}
+        onSave={() => {
+          void createEmptyFolder();
         }}
-      >
-        <DialogContent className="resource-browser-rename-dialog sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>New folder</DialogTitle>
-            <DialogDescription className="sr-only">Create a folder in Resources.</DialogDescription>
-          </DialogHeader>
-          <div className="resource-browser-rename-form">
-            <label htmlFor="resource-browser-new-folder-input">Folder name</label>
-            <Input
-              id="resource-browser-new-folder-input"
-              value={newFolderName}
-              onChange={(event) => setNewFolderName(event.target.value)}
-              disabled={newFolderSaving}
-              autoFocus
-            />
-            {newFolderError ? <p className="resource-browser-share-error">{newFolderError}</p> : null}
-          </div>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={closeNewFolderDialog}
-              disabled={newFolderSaving}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              onClick={() => {
-                void createEmptyFolder();
-              }}
-              disabled={!canCreateEmptyFolder}
-            >
-              {newFolderSaving ? (
-                <Loader2 data-icon="inline-start" className="animate-spin" />
-              ) : (
-                <FolderPlus data-icon="inline-start" />
-              )}
-              Create
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-      <Dialog
+        saveLabel="Create"
+        savingLabel="Creating…"
+      />
+      <NameDialog
         open={Boolean(renameTarget)}
-        onOpenChange={(open) => {
-          if (!open) {
-            closeRenameDialog();
-          }
+        onClose={closeRenameDialog}
+        heading={renameTarget?.kind === "collection" ? "Rename folder" : "Rename resource"}
+        fieldId="resource-browser-rename-input"
+        label="Name"
+        value={renameInput}
+        onValueChange={setRenameInput}
+        saving={renameSaving}
+        error={renameError}
+        canSave={canSaveRename}
+        onSave={() => {
+          void saveRename();
         }}
-      >
-        <DialogContent className="resource-browser-rename-dialog sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>
-              Rename {renameTarget?.kind === "collection" ? "folder" : "resource"}
-            </DialogTitle>
-            <DialogDescription>{renameTargetName || "Choose a clear name."}</DialogDescription>
-          </DialogHeader>
-          <div className="resource-browser-rename-form">
-            <label htmlFor="resource-browser-rename-input">Name</label>
-            <Input
-              id="resource-browser-rename-input"
-              value={renameInput}
-              onChange={(event) => setRenameInput(event.target.value)}
-              disabled={renameSaving}
-              autoFocus
-            />
-            {renameError ? <p className="resource-browser-share-error">{renameError}</p> : null}
-          </div>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={closeRenameDialog}
-              disabled={renameSaving}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              onClick={() => {
-                void saveRename();
-              }}
-              disabled={!canSaveRename}
-            >
-              {renameSaving ? (
-                <Loader2 data-icon="inline-start" className="animate-spin" />
-              ) : (
-                <Pencil data-icon="inline-start" />
-              )}
-              Rename
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-      <Sheet
+        saveLabel="Rename"
+        savingLabel="Renaming…"
+      />
+      <ResourceShareSheet
         open={bulkShareOpen}
         onOpenChange={(open) => {
-          if (!open) {
-            closeBulkShareSheet();
-          } else {
+          if (open) {
             setBulkShareOpen(true);
+          } else {
+            closeBulkShareSheet();
           }
         }}
-      >
-        <SheetContent
-          side="right"
-          className="resource-browser-share-sheet w-[min(100vw,38rem)] sm:max-w-lg"
+        subject={pluralSummary(selectedResourceCount, "item")}
+        description={`Add a person or team that can read ${
+          selectedResourceCount === 1 ? "this resource" : "these resources"
+        }.`}
+        idPrefix="resource-bulk-share"
+        grantee={bulkShareGrantee}
+        onGranteeChange={setBulkShareGrantee}
+        onSearchShareTargets={onSearchShareTargets}
+        submitLabel="Share selected"
+        saving={bulkShareSaving}
+        canSubmit={canGrantBulkShare}
+        onSubmit={() => {
+          void createBulkShareGrants();
+        }}
+        error={bulkShareError}
+      />
+      {collectionShareTarget ? (
+        <ResourceShareSheet
+          open
+          onOpenChange={(open) => {
+            if (!open) {
+              closeCollectionShareSheet();
+            }
+          }}
+          subject={collectionShareTarget.name}
+          description="Add a person or team that can read every resource in this folder."
+          idPrefix="resource-folder-share"
+          grantee={collectionShareGrantee}
+          onGranteeChange={setCollectionShareGrantee}
+          onSearchShareTargets={onSearchShareTargets}
+          submitLabel="Share folder"
+          saving={collectionShareSaving}
+          canSubmit={canGrantCollectionShare}
+          onSubmit={() => {
+            void createCollectionShareGrantsForSheet();
+          }}
+          error={collectionShareError}
         >
-          <SheetHeader className="resource-browser-share-header">
-            <SheetTitle className="resource-browser-share-title">
-              Share {selectedResourceCount.toLocaleString()} selected{" "}
-              {selectedResourceCount === 1 ? "resource" : "resources"}
-            </SheetTitle>
-            <SheetDescription className="resource-browser-share-description">
-              {pluralSummary(selectedResourceCount, "resource")} selected. Add a person or team
-              that can read these resources.
-            </SheetDescription>
-          </SheetHeader>
-          <div className="resource-browser-share-body">
-            <div className="resource-browser-share-form">
-              {onSearchShareTargets ? (
-                <ShareTargetPicker
-                  idPrefix="resource-bulk-share"
-                  onSearch={onSearchShareTargets}
-                  selectedLabel={bulkShareGranteeLabel}
-                  hasSelection={Boolean(bulkShareGranteeUserId.trim() || bulkShareGranteeOrgId.trim())}
-                  disabled={bulkShareSaving}
-                  onPick={(target) => {
-                    setBulkShareGranteeUserId(target.grantee_user_id ?? "");
-                    setBulkShareGranteeOrgId(target.grantee_org_id ?? "");
-                    setBulkShareGranteeLabel(target.label);
-                  }}
-                  onClear={() => {
-                    setBulkShareGranteeUserId("");
-                    setBulkShareGranteeOrgId("");
-                    setBulkShareGranteeLabel("");
-                  }}
-                />
-              ) : (
-              <div className="resource-browser-share-grid">
-                <div>
-                  <label htmlFor="resource-bulk-share-user-id">Person or user ID</label>
-                  <Input
-                    id="resource-bulk-share-user-id"
-                    value={bulkShareGranteeUserId}
-                    onChange={(event) => setBulkShareGranteeUserId(event.target.value)}
-                    autoComplete="off"
-                    disabled={bulkShareSaving}
-                  />
-                </div>
-                <div>
-                  <label htmlFor="resource-bulk-share-org-id">Team or organization ID</label>
-                  <Input
-                    id="resource-bulk-share-org-id"
-                    value={bulkShareGranteeOrgId}
-                    onChange={(event) => setBulkShareGranteeOrgId(event.target.value)}
-                    autoComplete="off"
-                    disabled={bulkShareSaving}
-                  />
-                </div>
-              </div>
-              )}
-              <Button
-                type="button"
-                variant="default"
-                size="sm"
-                className="resource-browser-share-submit"
-                onClick={() => {
-                  void createBulkShareGrants();
-                }}
-                disabled={!canGrantBulkShare}
-              >
-                {bulkShareSaving ? (
-                  <Loader2 data-icon="inline-start" className="animate-spin" />
-                ) : (
-                  <UserPlus data-icon="inline-start" />
-                )}
-                Share selected
-              </Button>
-            </div>
-            {bulkShareError ? (
-              <p className="resource-browser-share-error">{bulkShareError}</p>
-            ) : null}
-          </div>
-        </SheetContent>
-      </Sheet>
-      <Sheet
-        open={Boolean(collectionShareTarget)}
-        onOpenChange={(open) => {
-          if (!open) {
-            closeCollectionShareSheet();
-          }
-        }}
-      >
-        {collectionShareTarget ? (
-          <SheetContent
-            side="right"
-            className="resource-browser-share-sheet w-[min(100vw,38rem)] sm:max-w-lg"
-          >
-            <SheetHeader className="resource-browser-share-header">
-              <SheetTitle className="resource-browser-share-title">
-                Share {collectionShareTarget.name}
-              </SheetTitle>
-              <SheetDescription className="resource-browser-share-description">
-                Add a person or team that can read every resource in this folder.
-              </SheetDescription>
-            </SheetHeader>
-            <div className="resource-browser-share-body">
-              <div className="resource-browser-share-form">
-                {onSearchShareTargets ? (
-                  <ShareTargetPicker
-                    idPrefix="resource-folder-share"
-                    onSearch={onSearchShareTargets}
-                    selectedLabel={collectionShareGranteeLabel}
-                    hasSelection={Boolean(
-                      collectionShareGranteeUserId.trim() || collectionShareGranteeOrgId.trim()
-                    )}
-                    disabled={collectionShareSaving}
-                    onPick={(target) => {
-                      setCollectionShareGranteeUserId(target.grantee_user_id ?? "");
-                      setCollectionShareGranteeOrgId(target.grantee_org_id ?? "");
-                      setCollectionShareGranteeLabel(target.label);
-                    }}
-                    onClear={() => {
-                      setCollectionShareGranteeUserId("");
-                      setCollectionShareGranteeOrgId("");
-                      setCollectionShareGranteeLabel("");
-                    }}
-                  />
-                ) : (
-                <div className="resource-browser-share-grid">
-                  <div>
-                    <label htmlFor="resource-folder-share-user-id">Person or user ID</label>
-                    <Input
-                      id="resource-folder-share-user-id"
-                      value={collectionShareGranteeUserId}
-                      onChange={(event) => setCollectionShareGranteeUserId(event.target.value)}
-                      autoComplete="off"
-                      disabled={collectionShareSaving}
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="resource-folder-share-org-id">
-                      Team or organization ID
-                    </label>
-                    <Input
-                      id="resource-folder-share-org-id"
-                      value={collectionShareGranteeOrgId}
-                      onChange={(event) => setCollectionShareGranteeOrgId(event.target.value)}
-                      autoComplete="off"
-                      disabled={collectionShareSaving}
-                    />
-                  </div>
-                </div>
-                )}
-                {collectionShareTarget && onLoadCollectionShareGrants ? (
-                  <CollectionAccessList
-                    collection={collectionShareTarget}
-                    load={onLoadCollectionShareGrants}
-                    revoke={onRevokeCollectionShareGrant}
-                  />
-                ) : null}
-                <Button
-                  type="button"
-                  variant="default"
-                  size="sm"
-                  className="resource-browser-share-submit"
-                  onClick={() => {
-                    void createCollectionShareGrantsForSheet();
-                  }}
-                  disabled={!canGrantCollectionShare}
-                >
-                  {collectionShareSaving ? (
-                    <Loader2 data-icon="inline-start" className="animate-spin" />
-                  ) : (
-                    <UserPlus data-icon="inline-start" />
-                  )}
-                  Share folder
-                </Button>
-              </div>
-              {collectionShareError ? (
-                <p className="resource-browser-share-error">{collectionShareError}</p>
-              ) : null}
-            </div>
-          </SheetContent>
-        ) : null}
-      </Sheet>
-      <Sheet
-        open={Boolean(shareSheetResource)}
-        onOpenChange={(open) => {
-          if (!open) {
-            closeShareSheet();
-          }
-        }}
-      >
-        {shareSheetResource ? (
-          <SheetContent
-            side="right"
-            className="resource-browser-share-sheet w-[min(100vw,38rem)] sm:max-w-lg"
-          >
-            <SheetHeader className="resource-browser-share-header">
-              <SheetTitle className="resource-browser-share-title">
-                Share {shareSheetResourceName}
-              </SheetTitle>
-              <SheetDescription className="resource-browser-share-description">
-                Add a person or team that can read this resource.
-              </SheetDescription>
-            </SheetHeader>
-            <div className="resource-browser-share-body">
-              <div className="resource-browser-share-form">
-                {onSearchShareTargets ? (
-                  <ShareTargetPicker
-                    idPrefix="resource-share"
-                    onSearch={onSearchShareTargets}
-                    selectedLabel={shareGranteeLabel}
-                    hasSelection={Boolean(shareGranteeUserId.trim() || shareGranteeOrgId.trim())}
-                    onPick={(target) => {
-                      setShareGranteeUserId(target.grantee_user_id ?? "");
-                      setShareGranteeOrgId(target.grantee_org_id ?? "");
-                      setShareGranteeLabel(target.label);
-                    }}
-                    onClear={() => {
-                      setShareGranteeUserId("");
-                      setShareGranteeOrgId("");
-                      setShareGranteeLabel("");
-                    }}
-                  />
-                ) : (
-                <div className="resource-browser-share-grid">
-                  <div>
-                    <label htmlFor="resource-share-user-id">Person or user ID</label>
-                    <Input
-                      id="resource-share-user-id"
-                      value={shareGranteeUserId}
-                      onChange={(event) => setShareGranteeUserId(event.target.value)}
-                      autoComplete="off"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="resource-share-org-id">Team or organization ID</label>
-                    <Input
-                      id="resource-share-org-id"
-                      value={shareGranteeOrgId}
-                      onChange={(event) => setShareGranteeOrgId(event.target.value)}
-                      autoComplete="off"
-                    />
-                  </div>
-                </div>
-                )}
-                <Button
-                  type="button"
-                  variant="default"
-                  size="sm"
-                  className="resource-browser-share-submit"
-                  onClick={() => {
-                    void createShareGrantForSheet();
-                  }}
-                  disabled={!canGrantShare}
-                >
-                  {shareSaving ? (
-                    <Loader2 data-icon="inline-start" className="animate-spin" />
-                  ) : (
-                    <UserPlus data-icon="inline-start" />
-                  )}
-                  Share
-                </Button>
-              </div>
-
-              {shareGrantsError ? (
-                <p className="resource-browser-share-error">{shareGrantsError}</p>
-              ) : null}
-
-              <section className="resource-browser-share-section" aria-label="People with access">
-                <div className="resource-browser-share-section-header">
-                  <h3>People with access</h3>
-                  {shareGrantsLoading ? (
-                    <span>
-                      <Loader2 data-icon="inline-start" className="animate-spin" />
-                      Loading
-                    </span>
-                  ) : (
-                    <span>{shareSheetGrants.length.toLocaleString()}</span>
-                  )}
-                </div>
-                {shareGrantsLoading && shareSheetGrants.length === 0 ? (
-                  <div className="resource-browser-share-list" aria-label="Loading share grants">
-                    {Array.from({ length: 3 }).map((_item, index) => (
-                      <div key={`share-skeleton-${index}`} className="resource-browser-share-row">
-                        <Skeleton className="resource-browser-share-skeleton-title" />
-                        <Skeleton className="resource-browser-share-skeleton-line" />
-                      </div>
-                    ))}
-                  </div>
-                ) : shareSheetGrants.length === 0 ? (
-                  <p className="resource-browser-share-empty">No share grants yet.</p>
-                ) : (
-                  <div className="resource-browser-share-list">
-                    {shareSheetGrants.map((grant) => {
-                      const identity = resourceShareGrantIdentity(grant);
-                      const status = String(grant.status || "").toLowerCase();
-                      const isRevoking = Boolean(shareRevokingById[grant.grant_id]);
-                      const canRevoke =
-                        status === "active" && Boolean(onRevokeResourceShareGrant) && !isRevoking;
-                      const grantDetails = [
-                        grant.grantee_user_id && grant.grantee_user_id !== identity
-                          ? grant.grantee_user_id
-                          : "",
-                        grant.grantee_org_id && grant.grantee_org_id !== identity
-                          ? grant.grantee_org_id
-                          : "",
-                        resourceShareGrantRoleLabel(grant.role),
-                      ].filter((detail): detail is string => Boolean(detail));
-                      return (
-                        <article
-                          key={grant.grant_id}
-                          className="resource-browser-share-row"
-                          data-status={status}
-                        >
-                          <div className="resource-browser-share-row-main">
-                            <div className="resource-browser-share-avatar" aria-hidden="true">
-                              {identity.slice(0, 2).toUpperCase()}
-                            </div>
-                            <div className="resource-browser-share-copy">
-                              <p>{identity}</p>
-                              <div>
-                                {grantDetails.map((detail) => (
-                                  <span key={detail}>{detail}</span>
-                                ))}
-                              </div>
-                            </div>
-                          </div>
-                          <div className="resource-browser-share-row-side">
-                            <span className="resource-browser-share-status">
-                              {resourceShareGrantStatusLabel(grant.status)}
-                            </span>
-                            <span>{formatResourceAuditDate(grant.updated_at || grant.created_at)}</span>
-                            {status === "active" ? (
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                className="resource-browser-share-revoke"
-                                onClick={() => {
-                                  void revokeShareGrantForSheet(grant);
-                                }}
-                                disabled={!canRevoke}
-                                aria-label={`Revoke read access for ${identity}`}
-                              >
-                                {isRevoking ? (
-                                  <Loader2 data-icon="inline-start" className="animate-spin" />
-                                ) : null}
-                                Revoke
-                              </Button>
-                            ) : null}
-                          </div>
-                        </article>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
-            </div>
-          </SheetContent>
-        ) : null}
-      </Sheet>
+          {onLoadCollectionShareGrants ? (
+            <CollectionAccessList
+              collection={collectionShareTarget}
+              load={onLoadCollectionShareGrants}
+              revoke={onRevokeCollectionShareGrant}
+            />
+          ) : null}
+        </ResourceShareSheet>
+      ) : null}
+      {shareSheetResource ? (
+        <ResourceShareSheet
+          open
+          onOpenChange={(open) => {
+            if (!open) {
+              closeShareSheet();
+            }
+          }}
+          subject={resourceDisplayName(shareSheetResource)}
+          description="Add a person or team that can read this resource."
+          idPrefix="resource-share"
+          grantee={shareGrantee}
+          onGranteeChange={setShareGrantee}
+          onSearchShareTargets={onSearchShareTargets}
+          submitLabel="Share"
+          saving={shareSaving}
+          canSubmit={canGrantShare}
+          onSubmit={() => {
+            void createShareGrantForSheet();
+          }}
+          error={shareGrantsError}
+        >
+          <ResourceAccessList
+            grants={shareSheetGrants}
+            loading={shareGrantsLoading}
+            failed={shareGrantsUnknown}
+            onRetry={() => {
+              void loadShareGrantsForResource(shareSheetResource);
+            }}
+            revokingById={shareRevokingById}
+            onRevoke={
+              onRevokeResourceShareGrant
+                ? (grant) => {
+                    void revokeShareGrantForSheet(grant);
+                  }
+                : undefined
+            }
+          />
+        </ResourceShareSheet>
+      ) : null}
       <Sheet open={resourceFiltersOpen} onOpenChange={setResourceFiltersOpen}>
         <SheetContent
-          side={isMobileView ? "bottom" : "right"}
-          className={cn(
-            "resource-browser-filter-sheet",
-            isMobileView
-              ? "rounded-t-[1.75rem] px-4 pb-[calc(1.2rem+env(safe-area-inset-bottom,0px))] pt-3"
-              : "w-[min(100vw,32rem)] px-5 py-5 sm:max-w-md"
-          )}
+          side={isPhone ? "bottom" : "right"}
+          aria-describedby={undefined}
+          className={RESOURCE_SHEET_FRAME}
         >
-          <SheetHeader className="gap-2 text-left">
-            <SheetTitle className="text-base">Resource filters and view</SheetTitle>
-            <SheetDescription className="text-sm leading-6 text-muted-foreground">
-              Choose a view, then narrow by type, source, sharing, or lifecycle.
-            </SheetDescription>
+          <SheetHeader>
+            <SheetTitle>Filters</SheetTitle>
           </SheetHeader>
-          <div className="resource-browser-sheet-section">
-            <p className="resource-browser-sheet-label">View</p>
-            <ToggleGroup
-              type="single"
-              value={effectiveResourceViewMode}
-              onValueChange={(value) => {
-                if (value === "cards" || value === "table") {
-                  resetTableScroll();
-                  setResourceViewMode(value);
-                }
-              }}
-              className="resource-browser-sheet-view-toggle"
-              aria-label="Resource view mode"
-            >
-              <ToggleGroupItem value="cards" aria-label="Card view">
-                <LayoutGrid data-icon="inline-start" />
-                <span>Cards</span>
-              </ToggleGroupItem>
-              {!isMobileView ? (
-                <ToggleGroupItem value="table" aria-label="Table view">
-                  <Table2 data-icon="inline-start" />
-                  <span>Table</span>
-                </ToggleGroupItem>
-              ) : null}
-            </ToggleGroup>
-          </div>
-          <div className="resource-browser-sheet-section">
-            <p className="resource-browser-sheet-label">Type</p>
-            <div className="resource-browser-sheet-options">
-              {kindFilters.map((item) => (
-                <Button
-                  key={item.value}
-                  type="button"
-                  variant={kindFilter === item.value ? "secondary" : "outline"}
-                  size="sm"
-                  onClick={() => {
-                    clearSelection();
-                    resetTableScroll();
-                    onKindFilterChange(item.value);
-                  }}
-                >
-                  {item.label}
-                </Button>
-              ))}
+          <div className={RESOURCE_SHEET_BODY}>
+            {/* A phone has one view, so there is nothing to choose. */}
+            {isPhone ? null : (
+              <ToggleField label="View">
+                {(labelId) => (
+                  <ToggleGroup
+                    type="single"
+                    aria-labelledby={labelId}
+                    value={effectiveResourceViewMode}
+                    onValueChange={(value) => {
+                      if (value === "cards" || value === "table") {
+                        resetTableScroll();
+                        setResourceViewMode(value);
+                      }
+                    }}
+                    className="flex w-full"
+                  >
+                    <ToggleGroupItem value="cards" className="flex-1">
+                      <LayoutGrid aria-hidden="true" />
+                      Cards
+                    </ToggleGroupItem>
+                    <ToggleGroupItem value="table" className="flex-1">
+                      <Table2 aria-hidden="true" />
+                      Table
+                    </ToggleGroupItem>
+                  </ToggleGroup>
+                )}
+              </ToggleField>
+            )}
+            <FilterGroup
+              label="Type"
+              options={kindFilters}
+              value={kindFilter}
+              onChange={(value) => changeFilter(() => onKindFilterChange(value))}
+            />
+            <FilterGroup
+              label="Source"
+              options={sourceFilters}
+              value={sourceFilter}
+              onChange={(value) => changeFilter(() => onSourceFilterChange(value))}
+            />
+            <FilterGroup
+              label="Sharing"
+              options={sharingFilters}
+              value={sharingFilter}
+              onChange={(value) => changeFilter(() => onSharingFilterChange?.(value))}
+            />
+            <FilterGroup
+              label="Lifecycle"
+              options={statusFilters}
+              value={statusFilter}
+              onChange={(value) => changeFilter(() => onStatusFilterChange?.(value))}
+            />
+            <div className="flex gap-2 pt-1 max-md:pt-2 [&>*]:flex-1">
+              <Button type="button" variant="outline" onClick={resetFilters}>
+                Reset
+              </Button>
+              <Button type="button" onClick={() => setResourceFiltersOpen(false)}>
+                Done
+              </Button>
             </div>
-          </div>
-          <div className="resource-browser-sheet-section">
-            <p className="resource-browser-sheet-label">Source</p>
-            <div className="resource-browser-sheet-options">
-              {sourceFilters.map((item) => (
-                <Button
-                  key={item.value}
-                  type="button"
-                  variant={sourceFilter === item.value ? "secondary" : "outline"}
-                  size="sm"
-                  onClick={() => {
-                    clearSelection();
-                    resetTableScroll();
-                    onSourceFilterChange(item.value);
-                  }}
-                >
-                  {item.label}
-                </Button>
-              ))}
-            </div>
-          </div>
-          <div className="resource-browser-sheet-section">
-            <p className="resource-browser-sheet-label">Sharing</p>
-            <div className="resource-browser-sheet-options">
-              {sharingFilters.map((item) => (
-                <Button
-                  key={item.value}
-                  type="button"
-                  variant={sharingFilter === item.value ? "secondary" : "outline"}
-                  size="sm"
-                  onClick={() => {
-                    clearSelection();
-                    resetTableScroll();
-                    onSharingFilterChange?.(item.value);
-                  }}
-                >
-                  {item.label}
-                </Button>
-              ))}
-            </div>
-          </div>
-          <div className="resource-browser-sheet-section">
-            <p className="resource-browser-sheet-label">Lifecycle</p>
-            <div className="resource-browser-sheet-options">
-              {statusFilters.map((item) => (
-                <Button
-                  key={item.value}
-                  type="button"
-                  variant={statusFilter === item.value ? "secondary" : "outline"}
-                  size="sm"
-                  onClick={() => {
-                    clearSelection();
-                    resetTableScroll();
-                    onStatusFilterChange?.(item.value);
-                  }}
-                >
-                  {item.label}
-                </Button>
-              ))}
-            </div>
-          </div>
-          <div className="resource-browser-sheet-actions">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => {
-                clearSelection();
-                resetTableScroll();
-                onKindFilterChange("all");
-                onSourceFilterChange("all");
-                onSharingFilterChange?.("all");
-                onStatusFilterChange?.("active");
-                onTagFilterChange?.("");
-              }}
-            >
-              Reset
-            </Button>
-            <Button type="button" onClick={() => setResourceFiltersOpen(false)}>
-              Done
-            </Button>
           </div>
         </SheetContent>
       </Sheet>
     </section>
+  );
+}
+
+const collectionCountLabel = (collection: ResourceCollectionRecord): string =>
+  pluralSummary(Math.max(0, Number(collection.resource_count) || 0), "item");
+
+function FolderWords({ collection }: { collection: ResourceCollectionRecord }) {
+  return (
+    <>
+      <Folder aria-hidden="true" className="size-4 shrink-0 text-ink-secondary" />
+      <span className="grid min-w-0 flex-1 gap-0.5">
+        <span className="truncate text-small font-medium">{collection.name}</span>
+        <span className="text-caption text-muted-foreground">
+          {collectionCountLabel(collection)}
+        </span>
+      </span>
+    </>
+  );
+}
+
+/** One upload: its name and how much has arrived, what it is doing, and what you can do about it. */
+function UploadRow({
+  item,
+  onReselect,
+  onPause,
+  onCancel,
+  onDismiss,
+}: {
+  item: ResourceUploadProgress;
+  onReselect: (item: ResourceUploadProgress) => void;
+  onPause?: (item: ResourceUploadProgress) => void;
+  onCancel?: (item: ResourceUploadProgress) => void;
+  onDismiss?: (item: ResourceUploadProgress) => void;
+}) {
+  const totalBytes = Math.max(0, Number(item.totalBytes) || 0);
+  const bytesVerified = Math.min(totalBytes, Math.max(0, Number(item.bytesVerified) || 0));
+  const percent = totalBytes > 0 ? Math.round((bytesVerified / totalBytes) * 100) : 0;
+  const recoveryLabel = uploadProgressRecoveryLabel(item.status);
+  const note =
+    uploadProgressErrorLabel(item.error) ??
+    (recoveryLabel ? `Choose the same ${item.relativePath ? "folder" : "file"} to continue.` : null);
+  const actions: Array<{ label: string; name: string; tonal?: boolean; run: () => void }> = [];
+  if (recoveryLabel) {
+    actions.push({
+      label: recoveryLabel,
+      name:
+        recoveryLabel === "Resume"
+          ? `Resume ${item.fileName} upload`
+          : `Try ${item.fileName} upload again`,
+      tonal: true,
+      run: () => onReselect(item),
+    });
+  }
+  if (onPause && canPauseUploadProgress(item)) {
+    actions.push({
+      label: "Pause",
+      name: `Pause ${item.fileName} upload`,
+      tonal: true,
+      run: () => onPause(item),
+    });
+  }
+  if (onCancel && canCancelUploadProgress(item)) {
+    actions.push({
+      label: "Cancel",
+      name: `Cancel ${item.fileName} upload`,
+      run: () => onCancel(item),
+    });
+  }
+  if (onDismiss && canDismissUploadProgress(item.status)) {
+    actions.push({
+      label: "Dismiss",
+      name: `Dismiss ${item.fileName} upload`,
+      run: () => onDismiss(item),
+    });
+  }
+  return (
+    // The columns are the card's, so every line is as long as the next whatever its buttons say.
+    <div className="col-span-full grid grid-cols-subgrid items-end gap-y-2">
+      <div className="grid min-w-0 grid-cols-1 gap-1.5">
+        <Progress
+          yours
+          className="grid-cols-1"
+          value={percent}
+          label={item.fileName}
+          detail={
+            totalBytes > 0 ? `${formatBytes(bytesVerified)} of ${formatBytes(totalBytes)}` : undefined
+          }
+        />
+        <p className="text-caption text-muted-foreground">
+          <span className="font-medium text-ink-secondary">
+            {uploadProgressStatusLabel(item.status)}
+          </span>
+          {note ? <span> · {note}</span> : null}
+        </p>
+      </div>
+      {actions.length > 0 ? (
+        <div className="flex flex-wrap gap-2 md:pl-6">
+          {actions.map((action) => (
+            <Button
+              key={action.label}
+              type="button"
+              variant={action.tonal ? "outline" : "ghost"}
+              size="sm"
+              aria-label={action.name}
+              onClick={action.run}
+            >
+              {action.label}
+            </Button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** A caption over a row of choices, which is also what the row is called. */
+function ToggleField({
+  label,
+  children,
+}: {
+  label: string;
+  children: (labelId: string) => ReactNode;
+}) {
+  const labelId = useId();
+  return (
+    <div className="grid gap-2">
+      <p id={labelId} className="text-caption font-medium text-muted-foreground">
+        {label}
+      </p>
+      {children(labelId)}
+    </div>
+  );
+}
+
+function FilterGroup<Value extends string>({
+  label,
+  options,
+  value,
+  onChange,
+}: {
+  label: string;
+  options: ReadonlyArray<{ value: Value; label: string }>;
+  value: Value;
+  onChange: (value: Value) => void;
+}) {
+  return (
+    <ToggleField label={label}>
+      {(labelId) => (
+        <ToggleGroup
+          type="single"
+          variant="chip"
+          aria-labelledby={labelId}
+          value={value}
+          onValueChange={(next) => {
+            // Pressing the chip that is on hands back nothing: there is always one choice.
+            if (next) {
+              onChange(next as Value);
+            }
+          }}
+        >
+          {options.map((option) => (
+            <ToggleGroupItem key={option.value} value={option.value}>
+              {option.label}
+            </ToggleGroupItem>
+          ))}
+        </ToggleGroup>
+      )}
+    </ToggleField>
+  );
+}
+
+/** One field, one name: a new folder, or a new name for something. Enter saves. */
+function NameDialog({
+  open,
+  onClose,
+  heading,
+  fieldId,
+  label,
+  value,
+  onValueChange,
+  saving,
+  error,
+  canSave,
+  onSave,
+  saveLabel,
+  savingLabel,
+}: {
+  open: boolean;
+  onClose: () => void;
+  heading: string;
+  fieldId: string;
+  label: string;
+  value: string;
+  onValueChange: (value: string) => void;
+  saving: boolean;
+  error: string | null;
+  canSave: boolean;
+  onSave: () => void;
+  saveLabel: string;
+  savingLabel: string;
+}) {
+  const submit = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault();
+    if (canSave) {
+      onSave();
+    }
+  };
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) {
+          onClose();
+        }
+      }}
+    >
+      <DialogContent aria-describedby={undefined}>
+        <DialogHeader>
+          <DialogTitle>{heading}</DialogTitle>
+        </DialogHeader>
+        <form className="grid gap-4" onSubmit={submit}>
+          <Field
+            label={label}
+            htmlFor={fieldId}
+            error={
+              error
+                ? (readResourceError(error).message ??
+                  "It wasn’t saved. Check your connection, then try again.")
+                : undefined
+            }
+          >
+            <Input
+              id={fieldId}
+              value={value}
+              onChange={(event) => onValueChange(event.target.value)}
+              disabled={saving}
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? `${fieldId}-note` : undefined}
+              autoComplete="off"
+              autoFocus
+            />
+          </Field>
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={onClose} disabled={saving}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={!canSave}>
+              {saving ? savingLabel : saveLabel}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }

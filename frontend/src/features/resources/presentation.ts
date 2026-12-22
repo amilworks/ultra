@@ -21,6 +21,53 @@ export const resourceDisplayName = (resource: Pick<ResourceRecord, "original_nam
   return fileId ? `Resource ${fileId.slice(0, 12)}` : "Untitled resource";
 };
 
+const NAME_TAIL_CHARS = 12;
+const NAME_TAIL_WORD = { min: 6, max: 18 };
+
+/** How much of a file name's end to keep when it is cut in the middle: its last word with the extension
+ * (`tile_0007.jpg`, `predictions.json`) when that is short enough to leave room for a beginning. */
+export const resourceNameTail = (name: string): number => {
+  const cut = Math.max(name.lastIndexOf("-"), name.lastIndexOf(" "));
+  const word = Array.from(name.slice(cut + 1)).length;
+  return cut > 0 && word >= NAME_TAIL_WORD.min && word <= NAME_TAIL_WORD.max ? word : NAME_TAIL_CHARS;
+};
+
+/** When a file was added: `Nov 28`, with the year once it is not this one, and the time where there is room. */
+export const formatResourceDay = (
+  value: string,
+  { time = false, now = new Date() }: { time?: boolean; now?: Date } = {}
+): string => {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+  return date.toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    year: date.getFullYear() === now.getFullYear() ? undefined : "numeric",
+    ...(time ? { hour: "numeric", minute: "2-digit" } : {}),
+  });
+};
+
+const TECHNICAL_ERROR_PATTERN =
+  /\bstatus \d{3}\b|[{}<>]|\bfailed to fetch\b|\bnetwork ?error\b|\bload failed\b|\b(?:type|syntax|reference)error\b|\btraceback\b/i;
+
+/** Splits an error into what a person can act on and what only helps support. The server's own sentences
+ * are the first kind; status codes, payloads and browser messages are the second and stay folded away. */
+export const readResourceError = (
+  error: string | null | undefined
+): { message: string | null; details: string | null } => {
+  const text = String(error ?? "").trim();
+  if (!text) {
+    return { message: null, details: null };
+  }
+  if (TECHNICAL_ERROR_PATTERN.test(text)) {
+    return { message: null, details: text };
+  }
+  const sentence = `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+  return { message: /[.!?…]$/.test(sentence) ? sentence : `${sentence}.`, details: null };
+};
+
 export const resourceOriginLabel = (
   resource: Pick<ResourceRecord, "source_type" | "resource_kind" | "source_uri" | "client_view_url">
 ): string => {

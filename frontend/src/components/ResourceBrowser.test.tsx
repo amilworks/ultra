@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { PhoneBarActionProvider } from "@/components/layout/ScreenHeader";
+
 import { ResourceBrowser } from "./ResourceBrowser";
 import type {
   ResourceCollectionRecord,
@@ -22,6 +24,44 @@ const imageResource: ResourceRecord = {
   image_service_url: "https://bisque.example.org/image_service/1",
   has_thumbnail: true,
   sync_status: "bisque_sync_succeeded",
+};
+
+const TILE = '[data-slot="resource-tile"]';
+
+const tiles = (): HTMLElement[] => Array.from(document.querySelectorAll<HTMLElement>(TILE));
+
+/** A long name is drawn in two parts so that its end stays in sight. The whole of it is what it says. */
+const queryResourceName = (name: string, scope: ParentNode = document): HTMLElement | null =>
+  Array.from(scope.querySelectorAll<HTMLElement>('[data-slot="resource-name"]')).find(
+    (element) => element.textContent === name
+  ) ?? null;
+
+const getResourceName = (name: string, scope: ParentNode = document): HTMLElement => {
+  const element = queryResourceName(name, scope);
+  if (!element) {
+    throw new Error(`No resource is called ${name}.`);
+  }
+  return element;
+};
+
+const getResourceRow = (name: string, scope: ParentNode = document): HTMLElement => {
+  const row = getResourceName(name, scope).closest<HTMLElement>('[data-slot="resource-row"]');
+  if (!row) {
+    throw new Error(`${name} is not in the table.`);
+  }
+  return row;
+};
+
+const setWindowWidth = (width: number): (() => void) => {
+  const before = window.innerWidth;
+  Object.defineProperty(window, "innerWidth", { value: width, writable: true, configurable: true });
+  return () => {
+    Object.defineProperty(window, "innerWidth", {
+      value: before,
+      writable: true,
+      configurable: true,
+    });
+  };
 };
 
 describe("duplicate awareness", () => {
@@ -57,15 +97,19 @@ describe("duplicate awareness", () => {
         resources={[twin("file_a", "copy-a.png"), twin("file_b", "copy-b.png"), fileResource]}
       />
     );
-    const chips = document.querySelectorAll(".resource-browser-dup-chip");
+    const chips = screen.getAllByText(/^Duplicate/);
     expect(chips).toHaveLength(2);
-    expect(chips[0].textContent).toBe("Duplicate ×2");
+    expect(chips[0]).toHaveTextContent(/^Duplicate ×2$/);
+    expect(chips[0]).toHaveAccessibleName("copy-a.png has identical copies in view");
+    expect(chips.map((chip) => chip.closest(TILE)?.getAttribute("aria-label"))).toEqual([
+      "Resource copy-a.png",
+      "Resource copy-b.png",
+    ]);
   });
 
-  it("keeps status chips out of the tile text stack when there is a thumbnail", () => {
-    // The meta box fits exactly three rows (name, type/size, date). A chip in that
-    // flow could only be paid for by crushing the type/size and date lines, so on a
-    // tile with a preview surface the chip rides the thumbnail instead.
+  it("keeps status chips out of the tile text stack", () => {
+    // Under the picture there is a name and one line. A chip among them would make that tile taller than
+    // its neighbours, so it rides the picture instead.
     const twin = (fileId: string, name: string): ResourceRecord => ({
       ...imageResource,
       file_id: fileId,
@@ -80,47 +124,23 @@ describe("duplicate awareness", () => {
         resources={[twin("file_o1", "twin-a.png"), twin("file_o2", "twin-b.png")]}
       />
     );
-    const chip = document.querySelector(".resource-browser-dup-chip");
-    expect(chip).not.toBeNull();
-    expect(chip?.closest(".resource-browser-status-overlay")).not.toBeNull();
-    expect(chip?.closest(".resource-browser-preview")).not.toBeNull();
-    expect(chip?.closest(".resource-browser-meta")).toBeNull();
+    const chip = screen.getAllByText(/^Duplicate/)[0];
+    expect(chip.closest('[data-slot="resource-tile-status"]')).not.toBeNull();
+    expect(chip.closest('[data-slot="resource-tile-preview"]')).not.toBeNull();
+    expect(chip.closest('[data-slot="resource-tile-meta"]')).toBeNull();
   });
 
-  it("reveals and focuses the search field when the nav bar asks for it", () => {
-    // The mobile Resources header is not sticky, so the app nav bar owns the
-    // persistent search action and drives it through this signal.
-    const { rerender } = render(<ResourceBrowser {...baseProps} focusSearchSignal={0} />);
-    const input = screen.getByLabelText("Search resources");
-    expect(document.activeElement).not.toBe(input);
-
-    rerender(<ResourceBrowser {...baseProps} focusSearchSignal={1} />);
-    expect(document.activeElement).toBe(input);
-  });
-
-  it("gives the search field a name of its own for the nav bar action", () => {
-    // The magnifier is aria-hidden and the nav-bar action points at this field, so
-    // it needs an accessible name that does not depend on the placeholder.
+  it("gives the search field a name of its own", () => {
+    // The magnifier is decoration and the placeholder goes away, so neither can be the name.
     render(<ResourceBrowser {...baseProps} />);
-    const byLabel = screen.getByLabelText("Search resources");
+    const byLabel = screen.getByRole("searchbox", { name: "Search resources" });
+    expect(byLabel).toHaveAttribute("aria-label", "Search resources");
     expect(byLabel).toBe(screen.getByPlaceholderText("Search resources"));
   });
 
-  it("does not replay a spent search signal when the panel remounts", () => {
-    // The signal counter lives in App and never resets, while this panel unmounts on
-    // every panel switch. Without latching the mount-time value, one tap of the nav
-    // bar action would steal focus into the field on every later return to Resources
-    // — expanding the mobile header into its search state with no user action.
-    // Tap the nav-bar action once: 0 -> 1 focuses the field.
-    const first = render(<ResourceBrowser {...baseProps} focusSearchSignal={0} />);
-    first.rerender(<ResourceBrowser {...baseProps} focusSearchSignal={1} />);
-    expect(document.activeElement).toBe(screen.getByLabelText("Search resources"));
-    first.unmount();
-
-    // Leave Resources and come back. Fresh mount, same already-spent signal value:
-    // it must NOT grab focus.
-    render(<ResourceBrowser {...baseProps} focusSearchSignal={1} />);
-    expect(document.activeElement).not.toBe(screen.getByLabelText("Search resources"));
+  it("does not take the keyboard to search when the screen opens", () => {
+    render(<ResourceBrowser {...baseProps} />);
+    expect(screen.getByRole("searchbox")).not.toHaveFocus();
   });
 
   it("shows child folders inside an open folder and only roots at the top level", () => {
@@ -169,7 +189,8 @@ describe("duplicate awareness", () => {
       sha256: "",
     });
     render(<ResourceBrowser {...baseProps} resources={[blank("file_x"), blank("file_y")]} />);
-    expect(document.querySelectorAll(".resource-browser-dup-chip")).toHaveLength(0);
+    expect(tiles()).toHaveLength(2);
+    expect(screen.queryByText(/^Duplicate/)).toBeNull();
   });
 });
 
@@ -364,7 +385,13 @@ const clearStoredResourceViewMode = (): void => {
 };
 
 const openResourceFilters = (): void => {
-  fireEvent.click(screen.getByRole("button", { name: /More filters/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^Filters/ }));
+};
+
+const showResourcesAs = (view: "Cards" | "Table"): void => {
+  openResourceFilters();
+  fireEvent.click(screen.getByRole("radio", { name: view }));
+  fireEvent.click(screen.getByRole("button", { name: "Done" }));
 };
 
 describe("ResourceBrowser", () => {
@@ -422,31 +449,38 @@ describe("ResourceBrowser", () => {
     const pythonCard = screen.getByLabelText("Resource compute_xrd.py");
     const volumeCard = screen.getByLabelText("Resource NPH_shunt_002_70yo.nii.gz");
     expect(pythonCard).toHaveAttribute("data-preview", "true");
-    expect(within(pythonCard).getByText("Upload · Python · 19.3 KB")).toBeInTheDocument();
-    expect(within(volumeCard).getByText("Upload · NIfTI · 9.3 MB")).toBeInTheDocument();
+    expect(within(pythonCard).getByText(/^Python · 19\.3 KB · /)).toBeInTheDocument();
+    expect(within(volumeCard).getByText(/^NIfTI · 9\.3 MB · /)).toBeInTheDocument();
     expect(volumeCard.querySelector('[data-meridian-icon="file"]')).toBeInTheDocument();
 
     await waitFor(() => {
-      expect(pythonCard.querySelector(".resource-thumb-snippet")?.textContent).toContain(
-        "compute_xrd"
-      );
+      expect(
+        pythonCard.querySelector('[data-slot="resource-text-preview"]')?.textContent
+      ).toContain("compute_xrd");
     });
-    expect(within(pythonCard).getByText("PY")).toBeInTheDocument();
+    // The first lines say what it is, so the type is said once, under the name.
+    expect(within(pythonCard).queryByText("Python")).toBeNull();
+    expect(pythonCard.querySelector('[data-meridian-icon="code"]')).toBeNull();
     expect(quickPeekFetch).toHaveBeenCalledWith(pythonResource.file_id, expect.any(Number));
   });
 
   it("renders calm same-surface cards without redundant badges or external links", () => {
     render(<ResourceBrowser {...baseProps} />);
 
-    expect(screen.getByText("prairie-cell-image.png")).toBeInTheDocument();
-    expect(screen.getByText("NPH_shunt_002_70yo.nii.gz")).toBeInTheDocument();
+    expect(getResourceName("prairie-cell-image.png")).toBeInTheDocument();
+    expect(getResourceName("NPH_shunt_002_70yo.nii.gz")).toBeInTheDocument();
     expect(screen.getByAltText("prairie-cell-image.png")).toHaveAttribute("src", "/thumb/file_image");
     expect(screen.getByText("NIfTI")).toBeInTheDocument();
     expect(screen.queryByText("BisQue viewer")).not.toBeInTheDocument();
     expect(screen.queryByText("Image service")).not.toBeInTheDocument();
     expect(screen.queryByText("Cataloged on BisQue")).not.toBeInTheDocument();
-    expect(document.querySelectorAll(".resource-browser-card")).toHaveLength(2);
-    expect(document.querySelectorAll(".resource-browser-badges")).toHaveLength(0);
+    expect(tiles()).toHaveLength(2);
+    for (const tile of tiles()) {
+      expect(tile.querySelector("a")).toBeNull();
+      expect(tile.querySelector('[data-slot="resource-tile-status"]')).toBeNull();
+      // Under the picture: a name and one line, nothing else.
+      expect(tile.querySelector('[data-slot="resource-tile-meta"]')?.children).toHaveLength(2);
+    }
   });
 
   it("uses compact cards for files without thumbnails", () => {
@@ -788,13 +822,9 @@ describe("ResourceBrowser", () => {
     expect(screen.queryByLabelText("Upload resource folder")).not.toBeInTheDocument();
     expect(screen.getByTestId("resource-upload-files-input")).toHaveAttribute("hidden");
     expect(screen.getByTestId("resource-upload-folder-input")).toHaveAttribute("hidden");
-    expect(
-      screen.getByPlaceholderText("Search resources").closest(".resource-browser-search-field")
-    ).not.toBeNull();
-    expect(screen.getByRole("button", { name: "More filters" })).toHaveAttribute(
-      "aria-label",
-      "More filters"
-    );
+    expect(screen.getByRole("searchbox", { name: "Search resources" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Filters" })).toHaveTextContent(/^Filters$/);
+    expect(screen.getByRole("button", { name: "Refresh resources" })).toBeInTheDocument();
 
     fireEvent.pointerDown(screen.getByRole("button", { name: "New" }), {
       button: 0,
@@ -807,22 +837,25 @@ describe("ResourceBrowser", () => {
     fireEvent.keyDown(screen.getByRole("menu", { name: "New" }), { key: "Escape" });
     expect(screen.queryByRole("menu", { name: "New" })).not.toBeInTheDocument();
 
-    expect(screen.queryByRole("radio", { name: "Table view" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: "Table" })).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Filter resources by metadata")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Filter resources by processing status")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Filter resources created after")).not.toBeInTheDocument();
 
     openResourceFilters();
 
-    expect(screen.getByRole("dialog", { name: "Resource filters and view" })).toBeInTheDocument();
-    expect(
-      screen.getByText("Choose a view, then narrow by type, source, sharing, or lifecycle.")
-    ).toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: "Table view" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Images" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Uploads" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Private" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Deleted" })).toBeInTheDocument();
+    const sheet = screen.getByRole("dialog", { name: "Filters" });
+    // The sheet says what it is; the captions say the rest.
+    expect(sheet).not.toHaveAttribute("aria-describedby");
+    const choices = (group: string): string[] =>
+      within(within(sheet).getByRole("group", { name: group }))
+        .getAllByRole("radio")
+        .map((radio) => radio.textContent ?? "");
+    expect(choices("View")).toEqual(["Cards", "Table"]);
+    expect(choices("Type")).toContain("Images");
+    expect(choices("Source")).toContain("Uploads");
+    expect(choices("Sharing")).toContain("Private");
+    expect(choices("Lifecycle")).toContain("Deleted");
     expect(screen.queryByText("Processing")).not.toBeInTheDocument();
     expect(screen.queryByText("Details")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Filter resources by metadata")).not.toBeInTheDocument();
@@ -845,18 +878,16 @@ describe("ResourceBrowser", () => {
       />
     );
 
-    expect(document.querySelectorAll(".resource-browser-card")).toHaveLength(2);
+    expect(tiles()).toHaveLength(2);
 
-    openResourceFilters();
-    fireEvent.click(screen.getByRole("radio", { name: "Table view" }));
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    showResourcesAs("Table");
 
     const table = screen.getByRole("table", { name: "Resources table" });
     expect(table).toBeInTheDocument();
-    expect(document.querySelectorAll(".resource-browser-card")).toHaveLength(0);
-    expect(within(table).getByText("prairie-cell-image.png")).toBeInTheDocument();
-    expect(within(table).getByText("NPH_shunt_002_70yo.nii.gz")).toBeInTheDocument();
-    expect(within(table).getByText("2 active grants")).toBeInTheDocument();
+    expect(tiles()).toHaveLength(0);
+    expect(getResourceName("prairie-cell-image.png", table)).toBeInTheDocument();
+    expect(getResourceName("NPH_shunt_002_70yo.nii.gz", table)).toBeInTheDocument();
+    expect(within(table).getByText("Shared with 2")).toBeInTheDocument();
     expect(within(table).queryByText("Processing")).not.toBeInTheDocument();
     expect(within(table).queryByText("Caption ready")).not.toBeInTheDocument();
     expect(within(table).queryByText("Metadata ready")).not.toBeInTheDocument();
@@ -871,23 +902,20 @@ describe("ResourceBrowser", () => {
       within(table).queryByRole("button", { name: "More actions for prairie-cell-image.png" })
     ).not.toBeInTheDocument();
 
-    const prairieRow = within(table).getByText("prairie-cell-image.png").closest("tr");
-    expect(prairieRow).toBeInstanceOf(HTMLElement);
+    const prairieRow = getResourceRow("prairie-cell-image.png", table);
 
-    fireEvent.contextMenu(prairieRow as HTMLElement);
+    fireEvent.contextMenu(prairieRow);
     fireEvent.click(screen.getByRole("menuitem", { name: "View" }));
 
-    fireEvent.contextMenu(prairieRow as HTMLElement);
+    fireEvent.contextMenu(prairieRow);
     fireEvent.click(await screen.findByRole("menuitem", { name: "Use in chat" }));
 
     expect(onOpenResource).toHaveBeenCalledWith(sharedByMeResource);
     expect(onUseInChat).toHaveBeenCalledWith(sharedByMeResource);
 
-    openResourceFilters();
-    fireEvent.click(screen.getByRole("radio", { name: "Card view" }));
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    showResourcesAs("Cards");
     expect(screen.queryByRole("table", { name: "Resources table" })).not.toBeInTheDocument();
-    expect(document.querySelectorAll(".resource-browser-card")).toHaveLength(2);
+    expect(tiles()).toHaveLength(2);
   });
 
   it("opens resources from plain dense table row clicks while preserving explicit selection controls", () => {
@@ -901,17 +929,13 @@ describe("ResourceBrowser", () => {
       />
     );
 
-    openResourceFilters();
-    fireEvent.click(screen.getByRole("radio", { name: "Table view" }));
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    showResourcesAs("Table");
 
     const table = screen.getByRole("table", { name: "Resources table" });
-    const prairieRow = within(table).getByText("prairie-cell-image.png").closest("tr");
-    const nphRow = within(table).getByText("NPH_shunt_002_70yo.nii.gz").closest("tr");
-    expect(prairieRow).toBeInstanceOf(HTMLElement);
-    expect(nphRow).toBeInstanceOf(HTMLElement);
+    const prairieRow = getResourceRow("prairie-cell-image.png", table);
+    const nphRow = getResourceRow("NPH_shunt_002_70yo.nii.gz", table);
 
-    fireEvent.click(prairieRow as HTMLElement);
+    fireEvent.click(prairieRow);
 
     expect(onOpenResource).toHaveBeenCalledWith(imageResource);
     expect(screen.queryByText("1 selected")).not.toBeInTheDocument();
@@ -922,7 +946,7 @@ describe("ResourceBrowser", () => {
     expect(screen.getByText("1 selected")).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "Select prairie-cell-image.png" })).toBeChecked();
 
-    fireEvent.click(nphRow as HTMLElement, { ctrlKey: true });
+    fireEvent.click(nphRow, { ctrlKey: true });
 
     expect(screen.getByText("2 selected")).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "Select NPH_shunt_002_70yo.nii.gz" })).toBeChecked();
@@ -942,18 +966,13 @@ describe("ResourceBrowser", () => {
       />
     );
 
-    openResourceFilters();
-    fireEvent.click(screen.getByRole("radio", { name: "Table view" }));
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    showResourcesAs("Table");
 
     const table = screen.getByRole("table", { name: "Resources table" });
-    const firstRow = within(table).getByText("prairie-cell-image.png").closest("tr");
-    const lastRow = within(table).getByText("public-supplement.nii.gz").closest("tr");
-    expect(firstRow).toBeInstanceOf(HTMLElement);
-    expect(lastRow).toBeInstanceOf(HTMLElement);
+    const lastRow = getResourceRow("public-supplement.nii.gz", table);
 
     fireEvent.click(screen.getByRole("checkbox", { name: "Select prairie-cell-image.png" }));
-    fireEvent.click(lastRow as HTMLElement, { shiftKey: true });
+    fireEvent.click(lastRow, { shiftKey: true });
 
     expect(screen.getByText("3 selected")).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "Select prairie-cell-image.png" })).toBeChecked();
@@ -989,23 +1008,16 @@ describe("ResourceBrowser", () => {
     render(<ResourceBrowser {...baseProps} />);
 
     expect(screen.getByRole("table", { name: "Resources table" })).toBeInTheDocument();
-    expect(document.querySelectorAll(".resource-browser-card")).toHaveLength(0);
+    expect(tiles()).toHaveLength(0);
 
-    openResourceFilters();
-    fireEvent.click(screen.getByRole("radio", { name: "Card view" }));
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    showResourcesAs("Cards");
 
-    expect(document.querySelectorAll(".resource-browser-card")).toHaveLength(2);
+    expect(tiles()).toHaveLength(2);
     expect(storedValues["bisque.resources.view_mode"]).toBe("cards");
   });
 
   it("keeps compact Resources in card view even when desktop table mode was stored", () => {
-    const originalInnerWidth = window.innerWidth;
-    Object.defineProperty(window, "innerWidth", {
-      value: 430,
-      writable: true,
-      configurable: true,
-    });
+    const restoreWidth = setWindowWidth(430);
     const storedValues: Record<string, string> = {
       "bisque.resources.view_mode": "table",
     };
@@ -1033,18 +1045,16 @@ describe("ResourceBrowser", () => {
       render(<ResourceBrowser {...baseProps} />);
 
       expect(screen.queryByRole("table", { name: "Resources table" })).not.toBeInTheDocument();
-      expect(document.querySelectorAll(".resource-browser-card")).toHaveLength(2);
+      expect(tiles()).toHaveLength(2);
       expect(storedValues["bisque.resources.view_mode"]).toBe("table");
 
       openResourceFilters();
-      expect(screen.getByRole("radio", { name: "Card view" })).toBeInTheDocument();
-      expect(screen.queryByRole("radio", { name: "Table view" })).not.toBeInTheDocument();
+      // A phone has one view, so there is nothing to choose.
+      expect(screen.getByRole("dialog", { name: "Filters" })).toBeInTheDocument();
+      expect(screen.queryByRole("radio", { name: "Table" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("group", { name: "View" })).not.toBeInTheDocument();
     } finally {
-      Object.defineProperty(window, "innerWidth", {
-        value: originalInnerWidth,
-        writable: true,
-        configurable: true,
-      });
+      restoreWidth();
     }
   });
 
@@ -1064,31 +1074,34 @@ describe("ResourceBrowser", () => {
       />
     );
 
-    openResourceFilters();
-    fireEvent.click(screen.getByRole("radio", { name: "Table view" }));
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    showResourcesAs("Table");
 
     const table = screen.getByRole("table", { name: "Resources table" });
-    const tableShell = document.querySelector(".resource-browser-table-shell");
-    if (!(tableShell instanceof HTMLElement)) {
-      throw new Error("Resource table shell was not rendered.");
+    // The page scrolls, not the table, so a list has one scroll bar.
+    const screenElement = document.querySelector(".resource-browser");
+    if (!(screenElement instanceof HTMLElement)) {
+      throw new Error("The Resources screen was not rendered.");
     }
-    expect(within(table).getByText("NPH_shunt_000.nii.gz")).toBeInTheDocument();
-    expect(within(table).queryByText("NPH_shunt_249.nii.gz")).not.toBeInTheDocument();
+    expect(queryResourceName("NPH_shunt_000.nii.gz", table)).toBeInTheDocument();
+    expect(queryResourceName("NPH_shunt_249.nii.gz", table)).not.toBeInTheDocument();
     expect(within(table).getAllByRole("row").length).toBeLessThan(80);
+    // Drawn or not, every row is counted, and a row says which one it is.
+    expect(table).toHaveAttribute("aria-rowcount", "251");
+    expect(getResourceRow("NPH_shunt_000.nii.gz", table)).toHaveAttribute("aria-rowindex", "2");
 
-    Object.defineProperty(tableShell, "clientHeight", {
+    Object.defineProperty(screenElement, "clientHeight", {
       value: 420,
       configurable: true,
     });
-    Object.defineProperty(tableShell, "scrollTop", {
-      value: 250 * 68,
+    Object.defineProperty(screenElement, "scrollTop", {
+      value: 250 * 44,
       configurable: true,
     });
-    fireEvent.scroll(tableShell);
+    fireEvent.scroll(screenElement);
 
-    expect(within(table).getByText("NPH_shunt_249.nii.gz")).toBeInTheDocument();
-    expect(within(table).queryByText("NPH_shunt_000.nii.gz")).not.toBeInTheDocument();
+    expect(queryResourceName("NPH_shunt_249.nii.gz", table)).toBeInTheDocument();
+    expect(queryResourceName("NPH_shunt_000.nii.gz", table)).not.toBeInTheDocument();
+    expect(getResourceRow("NPH_shunt_249.nii.gz", table)).toHaveAttribute("aria-rowindex", "251");
   });
 
   it("keeps search input responsive through the parent callback", () => {
@@ -1125,7 +1138,7 @@ describe("ResourceBrowser", () => {
       />
     );
 
-    expect(screen.getByRole("button", { name: /More filters/ })).toHaveTextContent("1");
+    expect(screen.getByRole("button", { name: "Filters, 1 on" })).toHaveTextContent("Filters1");
     const chip = screen.getByRole("button", { name: "Clear tag filter Under 70" });
     expect(chip).toHaveTextContent("Tag: Under 70");
 
@@ -1215,7 +1228,7 @@ describe("ResourceBrowser", () => {
         onClearActiveCollection={vi.fn()}
       />
     );
-    const content = container.querySelector(".resource-browser-content");
+    const content = container.querySelector('[data-slot="resource-content"]');
     expect(content).toBeInstanceOf(HTMLElement);
 
     fireEvent.dragOver(content as HTMLElement, { dataTransfer });
@@ -1313,7 +1326,7 @@ describe("ResourceBrowser", () => {
     const { container } = render(
       <ResourceBrowser {...baseProps} onUploadFiles={onUploadFiles} />
     );
-    const content = container.querySelector(".resource-browser-content");
+    const content = container.querySelector('[data-slot="resource-content"]');
     fireEvent.drop(content as HTMLElement, { dataTransfer });
 
     await waitFor(() => expect(onUploadFiles).toHaveBeenCalledTimes(1));
@@ -1340,9 +1353,10 @@ describe("ResourceBrowser", () => {
 
     expect(screen.getByText("cells.ome.tiff")).toBeInTheDocument();
     expect(screen.getByText("Uploading")).toBeInTheDocument();
-    const progress = screen.getByRole("progressbar", { name: "cells.ome.tiff upload progress" });
+    const progress = screen.getByRole("progressbar", { name: "cells.ome.tiff" });
     expect(progress).toHaveAttribute("aria-valuenow", "51");
-    expect(screen.getByText(/512 B verified/i)).toBeInTheDocument();
+    // Only what the server has checked counts as uploaded.
+    expect(screen.getByText("512 B of 1000 B")).toBeInTheDocument();
   });
 
   it("labels interrupted persisted uploads as ready to resume", () => {
@@ -1504,8 +1518,8 @@ describe("ResourceBrowser", () => {
     );
 
     expect(screen.getByText("expired-brain.nii")).toBeInTheDocument();
-    expect(screen.getByText("Upload session expired. Start this upload again.")).toBeInTheDocument();
-    expect(screen.queryByText("Request failed with status 404")).not.toBeInTheDocument();
+    expect(screen.getByText(/This upload expired\. Start it again\./)).toBeInTheDocument();
+    expect(screen.queryByText(/Request failed with status 404/)).not.toBeInTheDocument();
   });
 
   it("collapses expired upload history into one quiet recovery summary", async () => {
@@ -1534,16 +1548,23 @@ describe("ResourceBrowser", () => {
     );
 
     expect(screen.getByText("2 uploads need attention")).toBeInTheDocument();
-    expect(screen.getByText("Expired sessions can be restarted when needed.")).toBeInTheDocument();
+    expect(
+      screen.getByText("They took too long. Start them again when you need them.")
+    ).toBeInTheDocument();
     expect(screen.queryByText("expired-a.nii")).not.toBeInTheDocument();
     expect(screen.queryByText("expired-b.nii")).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Show upload recovery details" }));
+    const details = screen.getByRole("button", { name: "Show details" });
+    expect(details).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(details);
+    expect(screen.getByRole("button", { name: "Hide details" })).toHaveAttribute(
+      "aria-expanded",
+      "true"
+    );
 
     expect(await screen.findByText("expired-a.nii")).toBeInTheDocument();
     expect(screen.getByText("expired-b.nii")).toBeInTheDocument();
-    expect(screen.queryByText("Request failed with status 404")).not.toBeInTheDocument();
-    expect(screen.queryByText("Request failed with status 410")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Request failed with status/)).not.toBeInTheDocument();
   });
 
   it("offers clear retry and resume actions for unstable upload rows", () => {
@@ -1577,7 +1598,7 @@ describe("ResourceBrowser", () => {
     const fileClick = vi.spyOn(fileInput, "click").mockImplementation(() => undefined);
     const folderClick = vi.spyOn(folderInput, "click").mockImplementation(() => undefined);
 
-    fireEvent.click(screen.getByRole("button", { name: "Retry cells.ome.tiff upload" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try cells.ome.tiff upload again" }));
     fireEvent.click(screen.getByRole("button", { name: "Resume brain.nii upload" }));
 
     expect(fileClick).toHaveBeenCalledTimes(1);
@@ -1616,7 +1637,9 @@ describe("ResourceBrowser", () => {
     });
 
     expect(onUploadFiles).not.toHaveBeenCalled();
-    expect(screen.getByText(/Select brain\.nii to resume this upload/i)).toBeInTheDocument();
+    expect(
+      screen.getByText("That isn’t the same file. Choose “brain.nii” to continue this upload.")
+    ).toBeInTheDocument();
   });
 
   it("blocks a resume reselection when the selected file identity differs from the interrupted upload", () => {
@@ -1652,7 +1675,9 @@ describe("ResourceBrowser", () => {
     });
 
     expect(onUploadFiles).not.toHaveBeenCalled();
-    expect(screen.getByText(/Select brain\.nii to resume this upload/i)).toBeInTheDocument();
+    expect(
+      screen.getByText("That isn’t the same file. Choose “brain.nii” to continue this upload.")
+    ).toBeInTheDocument();
   });
 
   it("passes matching resume reselections with the original upload session context", () => {
@@ -1768,7 +1793,7 @@ describe("ResourceBrowser", () => {
       />
     );
 
-    const resourceCard = document.querySelector(".resource-browser-card");
+    const resourceCard = document.querySelector(TILE);
     expect(resourceCard).toBeInstanceOf(HTMLElement);
 
     fireEvent.contextMenu(resourceCard as HTMLElement);
@@ -1824,7 +1849,7 @@ describe("ResourceBrowser", () => {
     const onOpenResource = vi.fn();
     render(<ResourceBrowser {...baseProps} onOpenResource={onOpenResource} />);
 
-    const resourceCard = document.querySelector(".resource-browser-card");
+    const resourceCard = document.querySelector(TILE);
     expect(resourceCard).toBeInstanceOf(HTMLElement);
     expect(screen.queryByRole("menuitem", { name: "View" })).not.toBeInTheDocument();
 
@@ -1852,7 +1877,7 @@ describe("ResourceBrowser", () => {
 
     expect(screen.queryByRole("button", { name: "Download" })).not.toBeInTheDocument();
 
-    const resourceCard = document.querySelector(".resource-browser-card");
+    const resourceCard = document.querySelector(TILE);
     expect(resourceCard).toBeInstanceOf(HTMLElement);
 
     fireEvent.contextMenu(resourceCard as HTMLElement);
@@ -1866,7 +1891,7 @@ describe("ResourceBrowser", () => {
     const onRenameResource = vi.fn().mockResolvedValue(undefined);
     render(<ResourceBrowser {...baseProps} onRenameResource={onRenameResource} />);
 
-    const resourceCard = document.querySelector(".resource-browser-card");
+    const resourceCard = document.querySelector(TILE);
     expect(resourceCard).toBeInstanceOf(HTMLElement);
 
     fireEvent.contextMenu(resourceCard as HTMLElement);
@@ -1923,7 +1948,7 @@ describe("ResourceBrowser", () => {
       />
     );
 
-    const resourceCard = document.querySelector(".resource-browser-card");
+    const resourceCard = document.querySelector(TILE);
     expect(resourceCard).toBeInstanceOf(HTMLElement);
 
     fireEvent.contextMenu(resourceCard as HTMLElement);
@@ -2006,7 +2031,12 @@ describe("ResourceBrowser", () => {
         .getAllByRole("button")
         .every((button) => Boolean(button.getAttribute("aria-label")))
     ).toBe(true);
-    expect(document.querySelectorAll(".resource-browser-bulk-action-label")).toHaveLength(4);
+    // At this width every action is its icon, and its name is still said.
+    expect(
+      within(screen.getByLabelText("Bulk resource actions"))
+        .getAllByRole("button")
+        .every((button) => button.textContent === "" && button.querySelector("svg") !== null)
+    ).toBe(true);
     expect(screen.queryByRole("button", { name: "Add to chat" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Tag" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add to folder" })).not.toBeInTheDocument();
@@ -2227,12 +2257,12 @@ describe("ResourceBrowser", () => {
       />
     );
 
-    expect(screen.getByText("deleted-NPH_shunt_002_70yo.nii.gz")).toBeInTheDocument();
+    expect(getResourceName("deleted-NPH_shunt_002_70yo.nii.gz")).toBeInTheDocument();
     expect(
       screen.getByLabelText("Lifecycle status for deleted-NPH_shunt_002_70yo.nii.gz")
     ).toHaveTextContent("Deleted");
     openResourceFilters();
-    fireEvent.click(screen.getByRole("button", { name: "Active" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Active" }));
     expect(onStatusFilterChange).toHaveBeenCalledWith("active");
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
 
@@ -2439,8 +2469,7 @@ describe("ResourceBrowser", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Select NPH_shunt_002_70yo.nii.gz" }));
 
     fireEvent.click(screen.getByRole("button", { name: "Share" }));
-    const dialog = await screen.findByRole("dialog", { name: "Share 2 selected resources" });
-    expect(dialog).toHaveTextContent("2 resources");
+    const dialog = await screen.findByRole("dialog", { name: "Share 2 items" });
     expect(dialog).toHaveTextContent("Add a person or team that can read these resources.");
     expect(screen.queryByText("Grant read access to selection")).not.toBeInTheDocument();
 
@@ -2463,7 +2492,7 @@ describe("ResourceBrowser", () => {
     await waitFor(() => {
       expect(screen.queryByText("2 selected")).not.toBeInTheDocument();
     });
-    expect(screen.queryByRole("dialog", { name: "Share 2 selected resources" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Share 2 items" })).not.toBeInTheDocument();
   });
 
   it("shows sharing status chips and exposes sharing filters", () => {
@@ -2479,7 +2508,7 @@ describe("ResourceBrowser", () => {
 
     expect(
       within(screen.getByLabelText("Sharing status for prairie-cell-image.png")).getByText(
-        "2 active grants"
+        "Shared with 2"
       )
     ).toBeInTheDocument();
     expect(
@@ -2494,10 +2523,10 @@ describe("ResourceBrowser", () => {
     ).toBeInTheDocument();
 
     openResourceFilters();
-    fireEvent.click(screen.getByRole("button", { name: "Shared with me" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Shared with me" }));
     expect(onSharingFilterChange).toHaveBeenCalledWith("shared_with_me");
 
-    fireEvent.click(screen.getByRole("button", { name: "Public" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Public" }));
     expect(onSharingFilterChange).toHaveBeenCalledWith("public");
   });
 
@@ -2749,7 +2778,7 @@ describe("ResourceBrowser", () => {
 
     const deletedFolders = screen.getByLabelText("Deleted resource folders");
     expect(deletedFolders).toHaveTextContent("NPH review folder");
-    expect(deletedFolders).toHaveTextContent("7 resources");
+    expect(deletedFolders).toHaveTextContent("7 items");
     expect(
       screen.queryByRole("button", { name: "Open folder NPH review folder" })
     ).not.toBeInTheDocument();
@@ -2771,8 +2800,11 @@ describe("ResourceBrowser", () => {
     );
 
     expect(screen.getByLabelText("Active folder")).toHaveTextContent("NPH review folder");
-    expect(screen.getByLabelText("Folder path")).toHaveTextContent("Resources>NPH review folder");
-    expect(screen.getByText("2 of 2 resources in NPH review folder")).toBeInTheDocument();
+    const path = screen.getByRole("navigation", { name: "Folder path" });
+    expect(path).toHaveTextContent(/^All resourcesNPH review folder$/);
+    expect(within(path).getByText("NPH review folder").closest("[aria-current=page]")).not.toBeNull();
+    // The path already says where you are, so the count is only a count.
+    expect(screen.getByText("2 items")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Folder actions" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Snapshot folder" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Start folder Data Agent" })).not.toBeInTheDocument();
@@ -2979,8 +3011,14 @@ describe("ResourceBrowser", () => {
   it("shows fixed-card skeletons while loading", () => {
     render(<ResourceBrowser {...baseProps} resources={[]} totalCount={0} loading />);
 
-    expect(screen.getByLabelText("Loading resources")).toBeInTheDocument();
-    expect(document.querySelectorAll(".resource-browser-skeleton-card")).toHaveLength(8);
+    expect(document.querySelector('[data-slot="resource-loading"]')).toHaveAttribute(
+      "aria-busy",
+      "true"
+    );
+    expect(document.querySelectorAll('[data-slot="resource-skeleton"]')).toHaveLength(8);
+    // Nothing is known yet, so nothing is counted and nothing is called empty.
+    expect(screen.queryByText(/items?$/)).toBeNull();
+    expect(screen.queryByText("No resources yet")).toBeNull();
   });
 
   it("requests the next page when the load sentinel scrolls into view", () => {
@@ -3065,7 +3103,7 @@ describe("share target picker", () => {
         onRevokeResourceShareGrant={vi.fn()}
       />
     );
-    const card = screen.getByText("prairie-cell-image.png").closest("article");
+    const card = getResourceName("prairie-cell-image.png").closest("article");
     fireEvent.contextMenu(card as HTMLElement);
     fireEvent.click(await screen.findByText("Share"));
 
@@ -3161,14 +3199,18 @@ describe("pasted-file humanized titles", () => {
       ).toBeGreaterThan(0)
     );
     // The real filename stays reachable on hover (the name element's title).
-    expect(
-      screen.getAllByTitle("pasted-2026-08-29-004747-474.txt").length
-    ).toBeGreaterThan(0);
+    expect(screen.getByTitle("pasted-2026-08-29-004747-474.txt")).toHaveAttribute(
+      "data-slot",
+      "resource-name"
+    );
   });
 
   it("keeps the filename for ordinary uploads", () => {
     render(<ResourceBrowser {...baseProps} />);
-    expect(screen.getAllByText(imageResource.original_name).length).toBeGreaterThan(0);
+    expect(getResourceName(imageResource.original_name)).toHaveAttribute(
+      "title",
+      imageResource.original_name
+    );
   });
 });
 
@@ -3177,13 +3219,381 @@ describe("search match emphasis", () => {
     render(
       <ResourceBrowser {...baseProps} query="supplement" resources={[publicResource]} />
     );
-    const marks = document.querySelectorAll("mark.resource-name-match");
-    expect(marks.length).toBeGreaterThan(0);
+    const marks = document.querySelectorAll('mark[data-slot="name-match"]');
+    expect(marks).toHaveLength(1);
     expect(marks[0].textContent).toBe("supplement");
   });
 
   it("renders plain names when the query does not match", () => {
     render(<ResourceBrowser {...baseProps} query="zzz-no-match" />);
-    expect(document.querySelector("mark.resource-name-match")).toBeNull();
+    expect(document.querySelector("mark")).toBeNull();
+  });
+});
+
+describe("the Resources screen", () => {
+  beforeEach(() => {
+    clearStoredResourceViewMode();
+    Element.prototype.scrollIntoView = vi.fn();
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        observe = vi.fn();
+        unobserve = vi.fn();
+        disconnect = vi.fn();
+        takeRecords = vi.fn(() => []);
+      }
+    );
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn(() => ({
+        matches: false,
+        media: "",
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }))
+    );
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    clearStoredResourceViewMode();
+  });
+
+  const select = (name: string): void => {
+    fireEvent.click(screen.getByRole("checkbox", { name: `Select ${name}` }));
+  };
+
+  it("counts what the list holds, not what has been fetched, and counts it once", () => {
+    const { rerender } = render(<ResourceBrowser {...baseProps} totalCount={1_240} hasMore />);
+    expect(screen.getByText("1,240 items")).toBeInTheDocument();
+    expect(screen.queryByText(/\bof\b/)).toBeNull();
+
+    rerender(<ResourceBrowser {...baseProps} resources={[imageResource]} totalCount={1} />);
+    expect(screen.getByText("1 item")).toBeInTheDocument();
+    expect(screen.queryByText(/end of results/i)).toBeNull();
+  });
+
+  it("says a file in two lines: its name, then its type, size and day", () => {
+    const addedThisYear = new Date(new Date().getFullYear(), 5, 2, 12).toISOString();
+    render(
+      <ResourceBrowser {...baseProps} resources={[{ ...imageResource, created_at: addedThisYear }]} />
+    );
+    const meta = tiles()[0].querySelector('[data-slot="resource-tile-meta"]');
+    expect(meta?.children).toHaveLength(2);
+    expect(meta?.children[0].textContent).toBe("prairie-cell-image.png");
+    expect(meta?.children[1].textContent).toBe("Image · 152 KB · Jun 2");
+  });
+
+  it("cuts a long name in the middle and keeps the end, where files differ", () => {
+    const name = "review-import-demo-with-a-long-name-tile_0007.jpg";
+    render(
+      <ResourceBrowser
+        {...baseProps}
+        resources={[{ ...imageResource, original_name: name }]}
+        onDeleteSelectedResources={vi.fn()}
+      />
+    );
+    const parts = getResourceName(name).querySelectorAll('[data-slot="middle-truncate"] > span');
+    expect(Array.from(parts, (part) => part.textContent)).toEqual([
+      "review-import-demo-with-a-long-name-",
+      "tile_0007.jpg",
+    ]);
+    // Drawn in two, said as one.
+    expect(screen.getByRole("checkbox", { name: `Select ${name}` })).toBeInTheDocument();
+    expect(getResourceName(name)).toHaveAttribute("title", name);
+  });
+
+  it("marks what a search found across the cut", () => {
+    render(
+      <ResourceBrowser
+        {...baseProps}
+        query="0001_tile"
+        resources={[{ ...imageResource, original_name: "a-long-review-name-0001_tile_07.jpg" }]}
+      />
+    );
+    const found = Array.from(
+      document.querySelectorAll('mark[data-slot="name-match"]'),
+      (mark) => mark.textContent
+    ).join("");
+    expect(found).toBe("0001_tile");
+  });
+
+  it("names the type in the picture's place only when there is no picture", () => {
+    render(<ResourceBrowser {...baseProps} />);
+    const preview = (name: string): HTMLElement | null =>
+      screen
+        .getByLabelText(`Resource ${name}`)
+        .querySelector<HTMLElement>('[data-slot="resource-tile-preview"]');
+    expect(preview("prairie-cell-image.png")).toHaveTextContent(/^$/);
+    expect(preview("NPH_shunt_002_70yo.nii.gz")).toHaveTextContent(/^NIfTI$/);
+  });
+
+  it("shows two tags and keeps the rest one press away", async () => {
+    const onTagFilterChange = vi.fn();
+    render(
+      <ResourceBrowser
+        {...baseProps}
+        resources={[{ ...fileResource, tags: ["Dapi", "Plate 7", "Fixed", "Week 3"] }]}
+        onTagFilterChange={onTagFilterChange}
+      />
+    );
+    const tags = screen.getByRole("group", { name: "Tags for NPH_shunt_002_70yo.nii.gz" });
+    expect(within(tags).getAllByRole("button").map((button) => button.textContent)).toEqual([
+      "Dapi",
+      "Plate 7",
+      "+2",
+    ]);
+    fireEvent.pointerDown(
+      within(tags).getByRole("button", { name: "2 more tags for NPH_shunt_002_70yo.nii.gz" }),
+      { button: 0, ctrlKey: false, pointerType: "mouse" }
+    );
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Week 3" }));
+    expect(onTagFilterChange).toHaveBeenCalledWith("Week 3");
+  });
+
+  it("puts the selection's count and actions where the search was, and Escape brings it back", () => {
+    render(<ResourceBrowser {...baseProps} onDeleteSelectedResources={vi.fn()} />);
+    expect(document.querySelectorAll('[data-slot="screen-toolbar"]')).toHaveLength(1);
+
+    select("prairie-cell-image.png");
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Filters/ })).toBeNull();
+    const bar = screen.getByRole("toolbar", { name: "Bulk resource actions" });
+    expect(within(bar).getByRole("status")).toHaveTextContent(/^1 selected$/);
+    expect(document.querySelectorAll('[data-slot="screen-toolbar"]')).toHaveLength(1);
+    expect(tiles()[0]).toHaveAttribute("data-selected", "true");
+    // Every checkbox shows while something is selected.
+    expect(tiles()[1].closest('[data-slot="resource-tiles"]')).toHaveAttribute(
+      "data-selecting",
+      "true"
+    );
+
+    fireEvent.keyDown(screen.getByRole("checkbox", { name: "Select prairie-cell-image.png" }), {
+      key: "Escape",
+    });
+    expect(screen.queryByRole("toolbar", { name: "Bulk resource actions" })).toBeNull();
+    expect(screen.getByRole("searchbox", { name: "Search resources" })).toBeInTheDocument();
+    expect(tiles()[0]).not.toHaveAttribute("data-selected");
+  });
+
+  it("clears a selection from anywhere, and hands the keyboard on when the bar goes", () => {
+    render(<ResourceBrowser {...baseProps} onDeleteSelectedResources={vi.fn()} />);
+    select("prairie-cell-image.png");
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(screen.queryByText("1 selected")).toBeNull();
+
+    select("prairie-cell-image.png");
+    const clear = screen.getByRole("button", { name: "Clear" });
+    clear.focus();
+    fireEvent.keyDown(clear, { key: "Escape" });
+    expect(screen.queryByText("1 selected")).toBeNull();
+    expect(document.querySelector(".resource-browser")).toHaveFocus();
+  });
+
+  it("keeps the selection when Escape was for something in front of it", async () => {
+    render(
+      <ResourceBrowser
+        {...baseProps}
+        resourceCollections={[nphFolder]}
+        onAddSelectionToCollection={vi.fn()}
+      />
+    );
+    select("prairie-cell-image.png");
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Move to" }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    const menu = await screen.findByRole("menu");
+    fireEvent.keyDown(menu, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
+  });
+
+  it("writes the selection's actions out where there is room", () => {
+    const restoreWidth = setWindowWidth(1440);
+    try {
+      render(<ResourceBrowser {...baseProps} onDeleteSelectedResources={vi.fn()} />);
+      select("prairie-cell-image.png");
+      const bar = screen.getByRole("toolbar", { name: "Bulk resource actions" });
+      expect(within(bar).getAllByRole("button").map((button) => button.textContent)).toEqual([
+        "Move to trash",
+        "Clear",
+      ]);
+    } finally {
+      restoreWidth();
+    }
+  });
+
+  it("says what was searched and offers to clear it", () => {
+    const onQueryChange = vi.fn();
+    const onKindFilterChange = vi.fn();
+    const { rerender } = render(
+      <ResourceBrowser
+        {...baseProps}
+        resources={[]}
+        totalCount={0}
+        query="hippocampus"
+        onQueryChange={onQueryChange}
+        onKindFilterChange={onKindFilterChange}
+      />
+    );
+    expect(screen.getByText("Nothing matches “hippocampus”")).toBeInTheDocument();
+    expect(screen.queryByText(/0 items/)).toBeNull();
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Clear search" }).find((button) => button.textContent)!
+    );
+    expect(onQueryChange).toHaveBeenLastCalledWith("");
+    expect(onKindFilterChange).not.toHaveBeenCalled();
+
+    // With filters on as well, clearing the words alone could still show nothing.
+    rerender(
+      <ResourceBrowser
+        {...baseProps}
+        resources={[]}
+        totalCount={0}
+        query="hippocampus"
+        kindFilter="image"
+        onQueryChange={onQueryChange}
+        onKindFilterChange={onKindFilterChange}
+      />
+    );
+    expect(screen.getByText("1 filter on as well.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Clear search and filters" }));
+    expect(onKindFilterChange).toHaveBeenCalledWith("all");
+  });
+
+  it("offers an upload when there is nothing yet", () => {
+    render(<ResourceBrowser {...baseProps} resources={[]} totalCount={0} />);
+    expect(screen.getByText("No resources yet")).toBeInTheDocument();
+    const choose = vi
+      .spyOn(screen.getByTestId("resource-upload-files-input"), "click")
+      .mockImplementation(() => undefined);
+    fireEvent.click(screen.getByRole("button", { name: "Upload files" }));
+    expect(choose).toHaveBeenCalledOnce();
+  });
+
+  it("says plainly that the list did not load, and folds the raw reason away", () => {
+    const onRefresh = vi.fn();
+    render(
+      <ResourceBrowser
+        {...baseProps}
+        resources={[]}
+        totalCount={0}
+        error="Request failed with status 502"
+        loadFailed
+        onRefresh={onRefresh}
+      />
+    );
+    const problem = screen.getByRole("alert");
+    expect(problem).toHaveTextContent("Your resources didn’t load.");
+    expect(problem).toHaveTextContent("Check your connection, then try again.");
+    expect(screen.queryByText(/status 502/)).toBeNull();
+    // A list that did not come is not an empty one.
+    expect(screen.queryByText("No resources yet")).toBeNull();
+    expect(screen.queryByText(/items?$/)).toBeNull();
+
+    fireEvent.click(within(problem).getByRole("button", { name: "Details" }));
+    expect(screen.getByText("Request failed with status 502")).toBeInTheDocument();
+    fireEvent.click(within(problem).getByRole("button", { name: "Try again" }));
+    expect(onRefresh).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the list when only something you did went wrong", () => {
+    const onDismissError = vi.fn();
+    render(
+      <ResourceBrowser
+        {...baseProps}
+        error="that file is being used by a running job"
+        onDismissError={onDismissError}
+      />
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("That didn’t go through.");
+    expect(screen.getByRole("alert")).toHaveTextContent("That file is being used by a running job.");
+    expect(tiles()).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(onDismissError).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the last page quiet and offers the next one by name", () => {
+    const { rerender } = render(<ResourceBrowser {...baseProps} totalCount={10} hasMore />);
+    expect(screen.getByRole("button", { name: "Load more" })).toBeEnabled();
+    rerender(<ResourceBrowser {...baseProps} totalCount={10} hasMore loadingMore />);
+    expect(screen.getByRole("button", { name: "Loading…" })).toBeDisabled();
+    rerender(<ResourceBrowser {...baseProps} />);
+    expect(screen.queryByRole("button", { name: /load/i })).toBeNull();
+  });
+
+  it("offers a failed list of who has access again instead of calling it private", async () => {
+    const onLoadResourceShareGrants = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Request failed with status 500"))
+      .mockResolvedValue([]);
+    render(
+      <ResourceBrowser
+        {...baseProps}
+        onLoadResourceShareGrants={onLoadResourceShareGrants}
+        onCreateResourceShareGrant={vi.fn()}
+        onRevokeResourceShareGrant={vi.fn()}
+      />
+    );
+    fireEvent.contextMenu(screen.getByLabelText("Resource prairie-cell-image.png"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Share" }));
+    const sheet = await screen.findByRole("dialog", { name: "Share prairie-cell-image.png" });
+    expect(await within(sheet).findByText("The list of who has access didn’t load.")).toBeInTheDocument();
+    expect(within(sheet).queryByText("Only you")).toBeNull();
+    fireEvent.click(within(sheet).getByRole("button", { name: "Try again" }));
+    expect(await within(sheet).findByText("Only you")).toBeInTheDocument();
+    expect(onLoadResourceShareGrants).toHaveBeenCalledTimes(2);
+  });
+
+  describe("on a phone", () => {
+    let restoreWidth = (): void => {};
+
+    beforeEach(() => {
+      restoreWidth = setWindowWidth(390);
+    });
+
+    afterEach(() => {
+      restoreWidth();
+    });
+
+    it("gives New to the app's top bar and draws no header of its own", () => {
+      const slot = document.createElement("div");
+      document.body.append(slot);
+      try {
+        const { container } = render(
+          <PhoneBarActionProvider value={slot}>
+            <ResourceBrowser {...baseProps} />
+          </PhoneBarActionProvider>
+        );
+        expect(container.querySelector('[data-slot="screen-header"]')).toBeNull();
+        expect(within(slot).getAllByRole("button")).toHaveLength(1);
+        expect(within(slot).getByRole("button", { name: "New" })).toHaveTextContent(/^$/);
+        expect(within(container).queryByRole("button", { name: "New" })).toBeNull();
+        // The bar has the name and the picture has no count, so the count is only said.
+        expect(within(container).getByText("2 items")).toHaveClass("sr-only");
+      } finally {
+        slot.remove();
+      }
+    });
+
+    it("draws Filters as an icon, with its number while any are on", () => {
+      const { rerender } = render(<ResourceBrowser {...baseProps} />);
+      expect(screen.getByRole("button", { name: "Filters" })).toHaveTextContent(/^$/);
+      rerender(<ResourceBrowser {...baseProps} kindFilter="image" sourceFilter="upload" />);
+      expect(screen.getByRole("button", { name: "Filters, 2 on" })).toHaveTextContent(/^2$/);
+    });
+
+    it("brings the sheet up from the bottom", () => {
+      render(<ResourceBrowser {...baseProps} />);
+      openResourceFilters();
+      expect(screen.getByRole("dialog", { name: "Filters" })).toHaveAttribute("data-side", "bottom");
+    });
   });
 });

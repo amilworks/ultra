@@ -5,7 +5,9 @@ import { cn } from "@/lib/utils"
 
 /* Files differ at the end (`…0007.jpg`), so their names are cut in the middle. The whole name stays in the
    text, for screen readers, for search and for copying. A name reads in its own direction: one that starts
-   in Arabic or Hebrew starts at the right and has its end at the left, but stands where any other would. */
+   in Arabic or Hebrew starts at the right and has its end at the left, but stands where any other would.
+   Where there is no room for even the end, as with a very large letter on a phone, it stops at its own edge
+   and never runs under what stands beside it. */
 const TAIL_CHARS = 12
 
 function splitName(name: string, tail = TAIL_CHARS): [string, string] {
@@ -37,7 +39,7 @@ function MiddleTruncate({
       ref={nameRef}
       data-slot="middle-truncate"
       dir="auto"
-      className={cn("flex min-w-0 max-w-full [justify-content:left]", className)}
+      className={cn("flex min-w-0 max-w-full overflow-x-clip [justify-content:left]", className)}
       {...props}
     >
       {head ? <span className="min-w-0 truncate whitespace-pre">{renderPart(head, 0)}</span> : null}

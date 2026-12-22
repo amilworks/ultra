@@ -113,6 +113,11 @@ describe("MiddleTruncate", () => {
     expect(name?.querySelectorAll("[dir]")).toHaveLength(0);
   });
 
+  it("stops at its own edge where there is no room for even its end", () => {
+    render(<MiddleTruncate>review-tile_07.jpg</MiddleTruncate>);
+    expect(document.querySelector('[data-slot="middle-truncate"]')).toHaveClass("overflow-x-clip");
+  });
+
   it("does not split a short name, or a character outside the first plane", () => {
     expect(splitName("a.png", 12)).toEqual(["", "a.png"]);
     const [head, tail] = splitName("𝒳".repeat(20), 12);
@@ -191,6 +196,22 @@ describe("ToggleGroup", () => {
     expect(onValueChange).toHaveBeenCalledOnce();
   });
 
+  it("chooses on a tap so quick that the key is up before the focus has moved", async () => {
+    const onValueChange = vi.fn();
+    render(
+      <ToggleGroup type="single" value="a" aria-label="View" onValueChange={onValueChange}>
+        <ToggleGroupItem value="a">Cards</ToggleGroupItem>
+        <ToggleGroupItem value="b">Table</ToggleGroupItem>
+      </ToggleGroup>
+    );
+    const [cards, table] = screen.getAllByRole("radio");
+    act(() => cards.focus());
+    fireEvent.keyDown(cards, { key: "ArrowRight" });
+    fireEvent.keyUp(cards, { key: "ArrowRight" });
+    await waitFor(() => expect(table).toHaveFocus());
+    expect(onValueChange.mock.calls).toEqual([["b"]]);
+  });
+
   it("stays a group of buttons when several can be on, and the arrows only move", async () => {
     const onValueChange = vi.fn();
     render(
@@ -207,7 +228,7 @@ describe("ToggleGroup", () => {
     expect(onValueChange).not.toHaveBeenCalled();
   });
 
-  it("stays on inside a Tip, whose own open and closed would replace it", () => {
+  it("keeps its name and stays on inside a Tip, whose own would replace them", () => {
     render(
       <ToggleGroup type="single" value="grid" aria-label="View">
         <Tip label="Cards">
@@ -218,8 +239,8 @@ describe("ToggleGroup", () => {
         </Tip>
       </ToggleGroup>
     );
-    expect(screen.getByRole("radio", { name: "Cards" }).dataset.state).toBe("on");
-    expect(screen.getByRole("radio", { name: "List" }).dataset.state).toBe("off");
+    expect(screen.getByRole("radio", { name: "Cards" }).dataset).toMatchObject({ slot: "toggle-group-item", state: "on" });
+    expect(screen.getByRole("radio", { name: "List" }).dataset).toMatchObject({ slot: "toggle-group-item", state: "off" });
   });
 });
 

@@ -123,7 +123,7 @@ describe("watchNameCut", () => {
     watchNameCut(name);
     resized([{ target: name }]);
     expect(parseFloat(head.style.maxWidth)).toBeCloseTo(5 * LETTER + DOTS + HAIR);
-    expect(parseFloat(end.style.marginInlineEnd)).toBeCloseTo(1 - HAIR);
+    expect(parseFloat(end.style.marginRight)).toBeCloseTo(1 - HAIR);
   });
 
   it("measures across a marked search match", async () => {
@@ -132,7 +132,7 @@ describe("watchNameCut", () => {
     watchNameCut(name);
     resized([{ target: name }]);
     expect(parseFloat(head.style.maxWidth)).toBeCloseTo(6 * LETTER + DOTS + HAIR);
-    expect(parseFloat(end.style.marginInlineEnd)).toBeCloseTo(2 - HAIR);
+    expect(parseFloat(end.style.marginRight)).toBeCloseTo(2 - HAIR);
   });
 
   it("measures a name that starts at the right from the right", async () => {
@@ -141,7 +141,9 @@ describe("watchNameCut", () => {
     watchNameCut(name);
     resized([{ target: name }]);
     expect(parseFloat(head.style.maxWidth)).toBeCloseTo(5 * LETTER + DOTS + HAIR);
-    expect(parseFloat(end.style.marginInlineEnd)).toBeCloseTo(1 - HAIR);
+    // The end of such a name is at its left, and that is where names of every kind line up.
+    expect(parseFloat(head.style.marginRight)).toBeCloseTo(1 - HAIR);
+    expect(end.style.marginRight).toBe("");
   });
 
   it("measures the letters where they stand when a name reads both ways", async () => {
@@ -203,12 +205,14 @@ describe("watchNameCut", () => {
     const { name, head, end } = nameWith("review", 200);
     head.style.maxWidth = "10px";
     head.style.flexShrink = "0";
-    end.style.marginInlineEnd = "4px";
+    head.style.marginRight = "2px";
+    end.style.marginRight = "4px";
     watchNameCut(name);
     resized([{ target: name }]);
     expect(head.style.maxWidth).toBe("");
     expect(head.style.flexShrink).toBe("");
-    expect(end.style.marginInlineEnd).toBe("");
+    expect(head.style.marginRight).toBe("");
+    expect(end.style.marginRight).toBe("");
   });
 
   it("watches every name with one observer, until each goes", async () => {

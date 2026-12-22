@@ -1,5 +1,5 @@
 /* A browser cuts text on whole letters, so a name cut in the middle has up to a letter of nothing between
-   its “…” and its end. This moves that space behind the end, where it cannot be seen. CSS cannot: the space
+   its “…” and its end. This moves that space to the right of the name, where it cannot be seen. CSS cannot: the space
    is inside the box that is cut. One observer serves every name on the page, and each frame reads all of
    them before it writes to any. */
 
@@ -42,9 +42,8 @@ const inOnePiece = (range: Range): boolean => {
 };
 
 /** How far the letters of `head` that fit in `room` reach from the side the name starts on. */
-const reachThatFits = (head: HTMLElement, room: number): number => {
+const reachThatFits = (head: HTMLElement, room: number, startsRight: boolean): number => {
   const { left, right } = head.getBoundingClientRect();
-  const startsRight = getComputedStyle(head).direction === "rtl";
   const range = document.createRange();
   const texts = document.createTreeWalker(head, NodeFilter.SHOW_TEXT);
   let fits = 0;
@@ -93,12 +92,13 @@ const close = (names: Iterable<Element>): void => {
     if (head instanceof HTMLElement && end instanceof HTMLElement && head !== end) {
       head.style.maxWidth = "";
       head.style.flexShrink = "";
-      end.style.marginInlineEnd = "";
+      head.style.marginRight = "";
+      end.style.marginRight = "";
       cuts.push({ head, end });
     }
   }
   const all = document.createRange();
-  const spaces = cuts.map(({ head }) => {
+  const spaces = cuts.map(({ head, end }) => {
     // Not `scrollWidth`: in whole pixels, a name that misses by less than one looks as if it fits.
     all.selectNodeContents(head);
     const { width } = head.getBoundingClientRect();
@@ -106,8 +106,11 @@ const close = (names: Iterable<Element>): void => {
       return null;
     }
     const dots = ellipsisWidth(head);
-    const used = reachThatFits(head, width - dots) + dots;
-    return dots > 0 && used < width ? { used, space: width - used } : null;
+    const startsRight = getComputedStyle(head).direction === "rtl";
+    const used = reachThatFits(head, width - dots, startsRight) + dots;
+    return dots > 0 && used < width
+      ? { used, space: width - used, rightmost: startsRight ? head : end }
+      : null;
   });
   spaces.forEach((found, index) => {
     if (found) {
@@ -116,7 +119,7 @@ const close = (names: Iterable<Element>): void => {
       // the head must not: a hair is one more letter.
       cuts[index].head.style.maxWidth = `${found.used}px`;
       cuts[index].head.style.flexShrink = "0";
-      cuts[index].end.style.marginInlineEnd = `${found.space}px`;
+      found.rightmost.style.marginRight = `${found.space}px`;
     }
   });
 };

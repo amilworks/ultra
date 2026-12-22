@@ -142,6 +142,7 @@ const mainSource = read("src/main.tsx");
 const appSource = read("src/App.tsx");
 const authSource = read("src/components/auth/AuthScreen.tsx");
 const viewerPageSource = read("src/components/ScientificViewerPage.tsx");
+const screenHeaderSource = read("src/components/layout/ScreenHeader.tsx");
 const viewerWorkspaceSource = read("src/components/UploadViewerSheet.tsx");
 const wordmarkSource = read("src/components/BrandWordmark.tsx");
 const carpetSource = read("src/components/viewer/cifti/CiftiCarpet.tsx");
@@ -607,12 +608,14 @@ check(
   /app-mobile-shell-title[\s\S]*mobileShellTitle \?\? <BrandWordmark \/>/.test(appSource),
   "Mobile app chrome must use the shared BrandWordmark for the product title"
 );
-// Lens is titled by the file on screen, once. The app shell names the view in its one h1, for screen readers;
-// the shared ScreenHeader carries the file's name, cut in the middle; there is no breadcrumb and no second mark.
+// Lens is titled by the file on screen, once. The shared ScreenHeader carries the file's name, cut in the
+// middle, and that is the page's one h1. The app shell's hidden h1 is only for views that draw no name, and
+// there is no breadcrumb and no second mark.
 check(
-  /<h1 className="sr-only">\{documentHeading\}<\/h1>/.test(appSource) &&
-    /activePanel === "scientific-viewer"\s*\?\s*"Lens"\s*:\s*\(mobileShellTitle/.test(appSource),
-  "The app shell must name the scientific viewer Lens in its one h1"
+  /\{documentHeading \? <h1 className="sr-only">\{documentHeading\}<\/h1> : null\}/.test(appSource) &&
+    /const documentHeading =\s*activePanel !== "chat"/.test(appSource) &&
+    /<h1 data-slot="screen-title"/.test(screenHeaderSource),
+  "The title drawn on a screen must be its one h1, with a hidden h1 only where none is drawn"
 );
 check(
   (viewerWorkspaceSource.match(/<ScreenHeader\b/g) ?? []).length === 1 &&

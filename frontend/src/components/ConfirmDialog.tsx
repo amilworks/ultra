@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 
 import {
   AlertDialog,
@@ -29,6 +29,19 @@ type ConfirmDialogProps = {
   onClose: () => void;
 };
 
+/* The words are held while the dialog fades out. By then the caller has let go of what they were about. */
+const ConfirmWords = memo(
+  function ConfirmWords({ question, children }: Pick<ConfirmDialogProps, "open" | "question" | "children">) {
+    return (
+      <AlertDialogHeader>
+        <AlertDialogTitle>{question}</AlertDialogTitle>
+        <AlertDialogDescription className="[overflow-wrap:anywhere]">{children}</AlertDialogDescription>
+      </AlertDialogHeader>
+    );
+  },
+  (_shown, next) => !next.open
+);
+
 export function ConfirmDialog({
   open,
   question,
@@ -50,12 +63,9 @@ export function ConfirmDialog({
       }}
     >
       <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{question}</AlertDialogTitle>
-          <AlertDialogDescription className="[overflow-wrap:anywhere]">
-            {children}
-          </AlertDialogDescription>
-        </AlertDialogHeader>
+        <ConfirmWords open={open} question={question}>
+          {children}
+        </ConfirmWords>
         <AlertDialogFooter>
           <AlertDialogCancel>{cancelLabel}</AlertDialogCancel>
           <AlertDialogAction

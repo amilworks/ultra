@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 
 import {
   mobileSidebarCloseProps,
@@ -84,7 +84,7 @@ function SidebarPlaceButton({ place, compact = false }: { place: SidebarPlace; c
   );
 }
 
-export function SidebarPlaces({ places }: { places: SidebarPlace[] }) {
+export const SidebarPlaces = memo(function SidebarPlaces({ places }: { places: SidebarPlace[] }) {
   return (
     <SidebarMenu>
       {places.map((place) => (
@@ -94,7 +94,7 @@ export function SidebarPlaces({ places }: { places: SidebarPlace[] }) {
       ))}
     </SidebarMenu>
   );
-}
+});
 
 /** The same places as icons, for the collapsed rail. Each is named by its tip. */
 export function SidebarPlaceIcons({ places }: { places: SidebarPlace[] }) {

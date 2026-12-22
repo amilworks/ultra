@@ -167,7 +167,7 @@ describe("the symbol set", () => {
     // language's own iconography. Brand surfaces (sidebar, auth, favicon)
     // carry the BisQue glyph; the reticle stays defined in the set for
     // alignment/calibration surfaces that may want it later.
-    expect(appSource).toMatch(/app-sidebar-brand-mark[\s\S]{0,400}<BisqueMarkIcon/);
+    expect(appSource).toMatch(/app-sidebar-brand-button[\s\S]{0,400}<BisqueMarkIcon/);
     expect(appSource).not.toContain("<ReticleIcon");
     expect(read("src/components/auth/AuthScreen.tsx")).toContain("<BisqueMarkIcon");
     expect(read("src/components/auth/AuthShellScreens.tsx")).toContain("<BisqueMarkIcon");

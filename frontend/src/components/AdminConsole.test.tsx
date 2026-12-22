@@ -380,7 +380,7 @@ describe("AdminConsole", () => {
   it("names the screen once and keeps the period on the page it belongs to", () => {
     renderConsole();
 
-    expect(screen.getByRole("heading", { level: 2, name: "Admin" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Admin" })).toBeInTheDocument();
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
       "Platform value",
       "Operations",

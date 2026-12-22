@@ -146,7 +146,7 @@ describe("starter chips", () => {
 
   it("expands first-use starting points without an onboarding modal", () => {
     expect(starters()).toContain(
-      "firstUse={conversationsHydrated && historyItems.length === 0}"
+      'firstUse={historyListState === "ready" && historyItems.length === 0}'
     );
     expect(appSource).not.toContain("WelcomeOnboardingDialog");
   });

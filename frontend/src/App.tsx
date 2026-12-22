@@ -53,8 +53,6 @@ import {
   SidebarTrigger,
   mobileSidebarCloseProps,
 } from "@/components/ui/sidebar";
-import { Loading } from "@/components/ui/loading";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Tip } from "@/components/ui/tooltip";
 import { PHONE_MAX, useBreakpoint } from "@/hooks/use-breakpoint";
 import { cn } from "@/lib/utils";
@@ -382,19 +380,24 @@ import {
   Shield,
   SquarePen,
   Table2,
-  Trash,
+  Trash2,
 } from "lucide-react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { toNumber, toRecord } from "./lib/coerce";
 import { queueEffectUpdate } from "./lib/queueEffectUpdate";
+import {
+  hasBlockingOverlay,
+  isEditableEventTarget,
+  isTextWithItsOwnShortcuts,
+} from "./lib/shortcutScope";
 import { dismissAllToasts, dismissToast, showActionToast, showErrorToast, showSuccessToast, showUndoToast } from "./lib/toast";
 import { useThemePreference } from "./lib/useThemePreference";
 import {
-  appShellBannerVariant,
   MISSING_REQUESTED_CONVERSATION_MESSAGE,
   MISSING_REQUESTED_CONVERSATION_NEW_MESSAGE,
   selectLatestAvailableConversation,
-  shouldShowAppShellBanner,
+  usePageMessage,
+  type PageMessage,
 } from "./features/app-shell-banner";
 import { dedupeBisqueResourceRows } from "./features/chat/bisque-resource-rows";
 import { mergeQueuedNoteSearchScopeOverride } from "./features/chat/queued-followup";
@@ -403,6 +406,7 @@ import {
   type HistoryItem,
   type HistoryPeriod,
 } from "./features/chat/history";
+import { focusHistoryRow, neighbouringHistoryRow } from "./features/chat/history-focus";
 import { DeferredToaster } from "./components/DeferredToaster";
 import { PanelLoadingState } from "./components/PanelLoadingState";
 import { UploadFlightChip } from "./components/UploadFlightChip";
@@ -417,6 +421,7 @@ import {
   type ConversationScrollMemory,
 } from "./components/chat/ChatAutoScroll";
 import { CollapsedSidebarRail } from "./components/chat/CollapsedSidebarRail";
+import { HistoryListStatus, type HistoryListState } from "./components/chat/HistoryListStatus";
 import { SidebarPlaces, type SidebarPlace } from "./components/chat/SidebarNav";
 import {
   ConversationHistoryRow,
@@ -1243,31 +1248,11 @@ const shouldTypingFocusComposer = (event: KeyboardEvent): boolean => {
   return true;
 };
 
-/**
- * A dialog, sheet or popover is open, so the transcript is not what the user is
- * typing into. Radix marks its open overlays with `data-state="open"`, and locks
- * the body while a modal is up; either signal is enough to stand down.
- */
-const hasBlockingOverlay = (): boolean =>
-  Boolean(
-    document.querySelector(
-      '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [role="menu"][data-state="open"], [data-slot="popover-content"][data-state="open"]'
-    )
-  ) || document.body.hasAttribute("data-scroll-locked");
-
-const isEditableEventTarget = (target: EventTarget | null): boolean => {
-  if (!(target instanceof Element)) {
-    return false;
-  }
-  if (target instanceof HTMLElement && target.isContentEditable) {
-    return true;
-  }
-  return Boolean(
-    target.closest(
-      "input, textarea, select, [role='textbox'], [contenteditable=''], [contenteditable='true']"
-    )
-  );
-};
+const BISQUE_IMPORT_PROBLEM = {
+  kind: "problem",
+  title: "Couldn’t import from BisQue",
+  next: "Nothing was added to this chat.",
+} as const;
 
 const isScientificUpload = (name: string): boolean => {
   const lowered = name.toLowerCase();
@@ -2402,7 +2387,7 @@ const ConversationMessageRow = memo(
                 className="hover:text-destructive"
                 onClick={() => actions.onRequestDeleteUserMessage(message.id)}
               >
-                <Trash aria-hidden="true" />
+                <Trash2 aria-hidden="true" />
               </MessageAction>
               {/* The accessible name carries the confirmation too, so the state
                   change is announced and not only drawn. */}
@@ -2610,8 +2595,8 @@ const ConversationMessageRow = memo(
     previousProps.reportVersionCounts === nextProps.reportVersionCounts
 );
 
-// Best-effort first name from an identity string (usually an email). "amil@ucsb.edu"
-// -> "Amil". Returns null when nothing usable can be derived so the greeting is skipped.
+// Best-effort first name from an identity string (usually an email). "ada@example.org"
+// -> "Ada". Returns null when nothing usable can be derived so the greeting is skipped.
 function deriveFirstName(identity: string | null): string | null {
   if (!identity) return null;
   const local = identity.split("@")[0]?.trim() ?? "";
@@ -2627,6 +2612,8 @@ type ConversationTranscriptProps = {
   welcomeNonce: number;
   /** What Home shows under the question on a phone. */
   welcomeNotice: ReactNode;
+  /** Stands where the chat would, when it could not be loaded. */
+  loadProblem: ReactNode;
   messages: UiMessage[];
   streamingMessageId: string | null;
   copiedMessageId: string | null;
@@ -2649,6 +2636,7 @@ const ConversationTranscript = memo(
     welcomeName,
     welcomeNonce,
     welcomeNotice,
+    loadProblem,
     messages,
     streamingMessageId,
     copiedMessageId,
@@ -2762,7 +2750,7 @@ const ConversationTranscript = memo(
         scrollClassName="h-full min-h-0 overscroll-y-contain"
       >
         {!conversationHydrated ? (
-          <TranscriptLoading />
+          (loadProblem ?? <TranscriptLoading />)
         ) : messages.length === 0 ? (
           <WelcomeGreeting
             name={welcomeName}
@@ -2821,6 +2809,7 @@ const ConversationTranscript = memo(
     previousProps.welcomeName === nextProps.welcomeName &&
     previousProps.welcomeNonce === nextProps.welcomeNonce &&
     previousProps.welcomeNotice === nextProps.welcomeNotice &&
+    previousProps.loadProblem === nextProps.loadProblem &&
     previousProps.messages === nextProps.messages &&
     previousProps.findTarget === nextProps.findTarget &&
     previousProps.streamingMessageId === nextProps.streamingMessageId &&
@@ -5387,8 +5376,10 @@ export function App() {
   const [conversationListLoadingMore, setConversationListLoadingMore] = useState(false);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [conversationsHydrated, setConversationsHydrated] = useState(false);
-  // The first page of chats did not arrive, which is not the same as an account without chats.
-  const [conversationListFailed, setConversationListFailed] = useState(false);
+  // The server's words when the first page of chats did not arrive, which is not the same as an account
+  // without chats.
+  const [conversationListFailure, setConversationListFailure] = useState<string | null>(null);
+  const [conversationLoadFailures, setConversationLoadFailures] = useState<Record<string, string>>({});
   const [activePanel, setActivePanel] = useState<ActivePanel>("chat");
   const [activeNotesPageNoteId, setActiveNotesPageNoteId] = useState<string | null>(null);
   const [notesRefreshVersion, setNotesRefreshVersion] = useState(0);
@@ -5592,7 +5583,7 @@ export function App() {
   const [adminDeletingConversationKey, setAdminDeletingConversationKey] = useState<string | null>(
     null
   );
-  const [uiErrorBanner, setUiErrorBanner] = useState<string | null>(null);
+  const [pageMessage, setPageMessage] = usePageMessage(activePanel, activeConversationId);
   // Set by "Retry" on a stopped/failed turn: after the stale pair is removed
   // (which triggers a re-render), an effect re-sends this prompt through the
   // normal submit pipeline. A ref avoids an extra render + cascading setState.
@@ -5916,6 +5907,14 @@ export function App() {
         return;
       }
       hydratingConversationIdsRef.current.add(normalizedConversationId);
+      setConversationLoadFailures((previous) => {
+        if (!(normalizedConversationId in previous)) {
+          return previous;
+        }
+        const next = { ...previous };
+        delete next[normalizedConversationId];
+        return next;
+      });
       try {
         const record = await apiClient.getConversation(normalizedConversationId);
         const hydratedConversation = conversationFromRecord(record);
@@ -5952,19 +5951,24 @@ export function App() {
               ? fallbackConversation.id
               : null
           );
-          setUiErrorBanner(
-            existingFallbackConversation
+          setPageMessage({
+            kind: "notice",
+            text: existingFallbackConversation
               ? MISSING_REQUESTED_CONVERSATION_MESSAGE
-              : MISSING_REQUESTED_CONVERSATION_NEW_MESSAGE
-          );
+              : MISSING_REQUESTED_CONVERSATION_NEW_MESSAGE,
+          });
         } else {
-          setUiErrorBanner(`Failed to load chat: ${normalizeApiError(error)}`);
+          const details = normalizeApiError(error);
+          setConversationLoadFailures((previous) => ({
+            ...previous,
+            [normalizedConversationId]: details,
+          }));
         }
       } finally {
         hydratingConversationIdsRef.current.delete(normalizedConversationId);
       }
     },
-    [apiClient, conversations, conversationSnapshotWriter]
+    [apiClient, conversations, conversationSnapshotWriter, setPageMessage]
   );
 
   const loadMoreConversations = useCallback(async (): Promise<void> => {
@@ -5981,8 +5985,8 @@ export function App() {
       setConversations((previous) => mergeConversationPage(previous, nextConversations));
       setConversationListOffset(payload.offset + payload.count);
       setConversationListHasMore(payload.has_more);
-    } catch (error) {
-      setUiErrorBanner(`Failed to load more chats: ${normalizeApiError(error)}`);
+    } catch {
+      showErrorToast("Couldn’t load more chats. Try again.");
     } finally {
       setConversationListLoadingMore(false);
     }
@@ -6141,7 +6145,7 @@ export function App() {
     const cancelQueuedReset = queueEffectUpdate(() => {
       if (!isCancelled) {
         setConversationsHydrated(false);
-        setConversationListFailed(false);
+        setConversationListFailure(null);
       }
     });
     void (async () => {
@@ -6178,7 +6182,7 @@ export function App() {
             const resolvedTarget = conversationFromRecord(targetRecord);
             resolvedTargetConversationId = resolvedTarget.id;
             restored = prependResolvedConversation(resolvedTarget, restored);
-            setUiErrorBanner(null);
+            setPageMessage(null);
           } catch (error) {
             if (isCancelled) {
               return;
@@ -6186,7 +6190,19 @@ export function App() {
             if (error instanceof ApiError && error.status === 404) {
               missingRequestedConversationId = targetConversationId;
             } else {
-              setUiErrorBanner(`Failed to open chat from URL: ${normalizeApiError(error)}`);
+              setPageMessage({
+                kind: "problem",
+                title: "Couldn’t open the chat in this link",
+                next:
+                  restored.length > 0
+                    ? "Your latest chat is open instead."
+                    : "A new chat is open instead.",
+                details: normalizeApiError(error),
+                action: {
+                  label: "Try again",
+                  onSelect: () => window.location.assign(buildConversationUrl(targetConversationId)),
+                },
+              });
             }
           }
         }
@@ -6222,7 +6238,7 @@ export function App() {
           setActiveConversationId(seed.id);
           if (missingRequestedConversationId) {
             replaceConversationIdInLocation(null);
-            setUiErrorBanner(MISSING_REQUESTED_CONVERSATION_NEW_MESSAGE);
+            setPageMessage({ kind: "notice", text: MISSING_REQUESTED_CONVERSATION_NEW_MESSAGE });
           }
           persistedConversationHashesRef.current = {};
           setConversationsHydrated(true);
@@ -6265,7 +6281,7 @@ export function App() {
               ? missingConversationFallback.id
               : null
           );
-          setUiErrorBanner(MISSING_REQUESTED_CONVERSATION_MESSAGE);
+          setPageMessage({ kind: "notice", text: MISSING_REQUESTED_CONVERSATION_MESSAGE });
         }
         setActiveConversationId((current) => {
           if (missingConversationFallback) {
@@ -6296,8 +6312,7 @@ export function App() {
         // presented a populated account as "No chats yet" until a manual
         // reload (list hydration is per-row resilient now, so reaching this
         // means the thread list itself failed).
-        setConversationListFailed(true);
-        setUiErrorBanner(`Failed to load conversations: ${normalizeApiError(error)}`);
+        setConversationListFailure(normalizeApiError(error));
         const seed = createConversationState();
         optimisticConversationIdsRef.current.add(seed.id);
         setConversations([seed]);
@@ -6312,7 +6327,7 @@ export function App() {
       isCancelled = true;
       cancelQueuedReset();
     };
-  }, [apiClient, authStatus, conversationSnapshotWriter, hashHydratedConversations]);
+  }, [apiClient, authStatus, conversationSnapshotWriter, hashHydratedConversations, setPageMessage]);
 
   useEffect(() => {
     if (!conversationsHydrated) {
@@ -6961,6 +6976,10 @@ export function App() {
       conversations[0]
     );
   }, [activeConversationId, conversations]);
+  const activeConversationLoadFailure =
+    activeConversation && !activeConversation.hydrated
+      ? conversationLoadFailures[activeConversation.id]
+      : undefined;
   const activeConversationIdentityRef = useRef<string | null>(activeConversation?.id ?? null);
   useEffect(() => {
     activeConversationIdentityRef.current = activeConversation?.id ?? null;
@@ -6970,7 +6989,8 @@ export function App() {
     if (authStatus !== "authenticated" || !conversationsHydrated) {
       return;
     }
-    if (!activeConversation || activeConversation.hydrated) {
+    // One that failed waits to be asked for: this runs again with every change to any chat.
+    if (!activeConversation || activeConversation.hydrated || activeConversationLoadFailure) {
       return;
     }
     return queueEffectUpdate(() => {
@@ -6978,6 +6998,7 @@ export function App() {
     });
   }, [
     activeConversation,
+    activeConversationLoadFailure,
     authStatus,
     conversationsHydrated,
     ensureConversationHydrated,
@@ -7460,7 +7481,7 @@ export function App() {
         setComposerResourceQuery("");
         setDismissedSlashPrompt(null);
         setComposerWorkflowPickerOpen(false);
-        setUiErrorBanner(null);
+        setPageMessage(null);
       });
       return;
     }
@@ -7480,13 +7501,14 @@ export function App() {
       setComposerResourceQuery("");
       setDismissedSlashPrompt(null);
       setComposerWorkflowPickerOpen(false);
-      setUiErrorBanner(null);
+      setPageMessage(null);
     });
   }, [
     activeConversation?.id,
     activeConversationId,
     conversations,
     rememberActiveConversationScrollPosition,
+    setPageMessage,
   ]);
 
   const openResourcesPanel = useCallback((): void => {
@@ -7575,7 +7597,7 @@ export function App() {
       if (!shortcutAction) {
         return;
       }
-      if (isEditableEventTarget(event.target)) {
+      if (isTextWithItsOwnShortcuts(event.target) || hasBlockingOverlay()) {
         return;
       }
       event.preventDefault();
@@ -7703,9 +7725,10 @@ export function App() {
       ...previous,
       [conversationId]: true,
     }));
+    let focusNext: string | undefined = conversationId;
     try {
       await apiClient.deleteConversation(conversationId);
-      setUiErrorBanner(null);
+      focusNext = neighbouringHistoryRow(conversationId);
       clearComposerDraft(conversationId);
       setConversations((previous) => {
         const filtered = previous.filter((item) => item.id !== conversationId);
@@ -7728,27 +7751,30 @@ export function App() {
       });
       setViewerOpen(false);
       setResourceViewerContext(null);
-    } catch (error) {
-      setUiErrorBanner(`Failed to delete conversation: ${normalizeApiError(error)}`);
+    } catch {
+      showErrorToast("Couldn’t delete this chat. Try again.");
     } finally {
-      setConversationDeletingById((previous) => {
-        const next = { ...previous };
-        delete next[conversationId];
-        return next;
+      flushSync(() => {
+        setConversationDeletingById((previous) => {
+          const next = { ...previous };
+          delete next[conversationId];
+          return next;
+        });
       });
+      focusHistoryRow(focusNext);
     }
   };
 
-  const requestConversationDelete = (conversationId: string): void => {
-    const target = conversations.find((item) => item.id === conversationId);
-    if (!target) {
-      return;
-    }
-    setPendingConversationRename((current) =>
-      current?.id === conversationId ? null : current
-    );
-    setPendingConversationDelete({ id: target.id, title: target.title });
-  };
+  // A row of the sidebar is drawn again when one of its handlers changes, so this one never does.
+  const requestConversationDelete = useCallback(
+    (conversationId: string, conversationTitle: string): void => {
+      setPendingConversationRename((current) =>
+        current?.id === conversationId ? null : current
+      );
+      setPendingConversationDelete({ id: conversationId, title: conversationTitle });
+    },
+    []
+  );
 
   const startConversationRename = useCallback(
     (conversationId: string, conversationTitle: string): void => {
@@ -7764,8 +7790,9 @@ export function App() {
     [conversationDeletingById, conversationRenamingById]
   );
 
-  const cancelConversationRename = useCallback((): void => {
-    setPendingConversationRename(null);
+  const closeConversationRename = useCallback((conversationId: string): void => {
+    flushSync(() => setPendingConversationRename(null));
+    focusHistoryRow(conversationId);
   }, []);
 
   const updatePendingConversationRenameTitle = useCallback(
@@ -7784,12 +7811,11 @@ export function App() {
     const conversationId = pendingConversationRename.id;
     const nextTitle = normalizeConversationTitle(pendingConversationRename.title);
     const currentConversation = conversations.find((item) => item.id === conversationId);
-    if (!currentConversation) {
-      setPendingConversationRename(null);
-      return;
-    }
-    if (nextTitle === normalizeConversationTitle(currentConversation.title)) {
-      setPendingConversationRename(null);
+    if (
+      !currentConversation ||
+      nextTitle === normalizeConversationTitle(currentConversation.title)
+    ) {
+      closeConversationRename(conversationId);
       return;
     }
     setConversationRenamingById((previous) => ({
@@ -7819,10 +7845,9 @@ export function App() {
         ...persistedConversationHashesRef.current,
         [conversationId]: JSON.stringify(conversationToRecord(savedConversation)),
       };
-      setUiErrorBanner(null);
-      setPendingConversationRename(null);
-    } catch (error) {
-      setUiErrorBanner(`Failed to rename conversation: ${normalizeApiError(error)}`);
+      closeConversationRename(conversationId);
+    } catch {
+      showErrorToast("Couldn’t rename this chat. Try again.");
     } finally {
       setConversationRenamingById((previous) => {
         const next = { ...previous };
@@ -7830,7 +7855,7 @@ export function App() {
         return next;
       });
     }
-  }, [apiClient, conversations, pendingConversationRename]);
+  }, [apiClient, closeConversationRename, conversations, pendingConversationRename]);
 
   const authenticateBisque = async (payload: {
     username: string;
@@ -8044,6 +8069,8 @@ export function App() {
     setConversations([]);
     setActiveConversationId(null);
     setConversationsHydrated(false);
+    setConversationLoadFailures({});
+    setPageMessage(null);
     conversationSnapshotWriter.reset();
     persistedConversationHashesRef.current = {};
     setActivePanel("chat");
@@ -8065,7 +8092,7 @@ export function App() {
     setAdminRunCancellingById({});
     setAdminRunRequeueingById({});
     setAdminDeletingConversationKey(null);
-  }, [conversationSnapshotWriter]);
+  }, [conversationSnapshotWriter, setPageMessage]);
 
   const applyAuthenticatedSession = useCallback(
     (session: BisqueAuthSessionResponse): void => {
@@ -8160,14 +8187,10 @@ export function App() {
         const reconcileAndClear = discardSelectionAppendAttemptRef.current;
         if (!reconcileAndClear) return null;
         await reconcileAndClear(selectionSnapshot, true);
-      } catch (error) {
+      } catch {
         if (notesRecoveryScopeRef.current !== recoveryScope) return null;
+        // The dialog says what is left to settle, and that is all there is to say.
         setNoteSelectionDialogOpen(true);
-        showErrorToast(
-          error instanceof Error
-            ? `Couldn’t finish adding to your note: ${error.message}`
-            : "Couldn’t finish adding to your note. Stay signed in and try again."
-        );
         return null;
       }
     }
@@ -8219,13 +8242,12 @@ export function App() {
     try {
       // Waits for an in-flight review write even when discarding.
       await settleTrainingReviewBeforeDeparture(logoutScope);
-    } catch (error) {
+    } catch {
       if (notesRecoveryScopeRef.current !== logoutScope) return;
       // Never trap the account: an unconfirmed, unreadable or permanently
       // failing review copy gets an explicit discard choice of its own. A
       // discarded copy stays until the server confirms departure below.
       if (!discardReview) {
-        showErrorToast(error instanceof Error ? error.message : "Finish saving your Training review before signing out.");
         setUnsafeTrainingDeparture(departure);
         return;
       }
@@ -8345,37 +8367,33 @@ export function App() {
     setAuthError(nextMessage);
   }, [apiClient, clearAuthViewState]);
 
-  const copyTextWithUiFeedback = useCallback(async (
-    value: string,
-    label: string
-  ): Promise<void> => {
+  const copyOrSay = useCallback(async (value: string, label: string): Promise<void> => {
     const normalizedValue = value.trim();
     if (!normalizedValue) {
       return;
     }
     if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
-      setUiErrorBanner("Clipboard access is unavailable in this browser.");
+      showErrorToast(`Couldn’t copy ${label}. This browser doesn’t let Ultra use the clipboard.`);
       return;
     }
     try {
       await navigator.clipboard.writeText(normalizedValue);
-      setUiErrorBanner(null);
-    } catch (error) {
-      setUiErrorBanner(`Failed to copy ${label}: ${normalizeApiError(error)}`);
+    } catch {
+      showErrorToast(`Couldn’t copy ${label}. Try again.`);
     }
   }, []);
 
   const copyBisqueResourceUri = useCallback(async (resourceUrl: string): Promise<void> => {
-    await copyTextWithUiFeedback(resourceUrl, "BisQue link");
-  }, [copyTextWithUiFeedback]);
+    await copyOrSay(resourceUrl, "the BisQue link");
+  }, [copyOrSay]);
 
   const copyConversationLink = useCallback(async (conversationId: string): Promise<void> => {
-    await copyTextWithUiFeedback(buildConversationUrl(conversationId), "chat link");
-  }, [copyTextWithUiFeedback]);
+    await copyOrSay(buildConversationUrl(conversationId), "the chat link");
+  }, [copyOrSay]);
 
   const copyConversationId = useCallback(async (conversationId: string): Promise<void> => {
-    await copyTextWithUiFeedback(conversationId, "chat ID");
-  }, [copyTextWithUiFeedback]);
+    await copyOrSay(conversationId, "the chat ID");
+  }, [copyOrSay]);
 
   const isSuccessfulBisqueImportStatus = useCallback((
     status: "imported" | "reused" | "error" | string | null | undefined
@@ -8598,7 +8616,7 @@ export function App() {
         setActivePanel("chat");
         setResourceViewerContext(null);
         setViewerOpen(false);
-        setUiErrorBanner(null);
+        setPageMessage(null);
         return {
           uploadedFiles: orderedUploads,
           bisqueLinksByFileId: orderedLinks,
@@ -8613,7 +8631,7 @@ export function App() {
             return detail ? `${item.input_url} (${detail})` : `${item.input_url} (import failed)`;
           })
           .join("; ");
-        setUiErrorBanner(`BisQue import failed: ${details}`);
+        setPageMessage({ ...BISQUE_IMPORT_PROBLEM, details });
       }
       return { uploadedFiles: [], bisqueLinksByFileId: {} };
     } catch (error) {
@@ -8627,7 +8645,7 @@ export function App() {
       if (isBisqueAuthApiError(error)) {
         void promptBisqueAuthentication(normalizeApiError(error));
       }
-      setUiErrorBanner(`BisQue import failed: ${normalizeApiError(error)}`);
+      setPageMessage({ ...BISQUE_IMPORT_PROBLEM, details: normalizeApiError(error) });
       return { uploadedFiles: [], bisqueLinksByFileId: {} };
     }
   }, [
@@ -8635,6 +8653,7 @@ export function App() {
     apiClient,
     isSuccessfulBisqueImportStatus,
     promptBisqueAuthentication,
+    setPageMessage,
     updateConversation,
   ]);
 
@@ -9052,7 +9071,8 @@ export function App() {
   const activeSending = Boolean(
     activeConversation?.sending || activeConversation?.streamingMessageId
   );
-  const activeChatError = activeConversation?.chatError ?? null;
+  // The first line is for the person. What the server said comes after it, and is folded away.
+  const [activeChatError, ...activeChatErrorDetails] = (activeConversation?.chatError ?? "").split("\n");
   const activeStreamingMessageId = activeConversation?.streamingMessageId ?? null;
   const activeStreamingMessage = useMemo(
     () =>
@@ -10421,9 +10441,9 @@ export function App() {
     resourcesLoadingMore,
   ]);
 
-  const refreshAdminConsole = (): void => {
+  const refreshAdminConsole = useCallback((): void => {
     setAdminRefreshToken((value) => value + 1);
-  };
+  }, []);
 
   const createAdminConsoleOrganization = async (
     payload: AdminCreateOrganizationRequest
@@ -10529,7 +10549,7 @@ export function App() {
     }
   };
 
-  const openAdminPanel = (): void => {
+  const openAdminPanel = useCallback((): void => {
     if (!authIsAdmin) {
       return;
     }
@@ -10538,7 +10558,7 @@ export function App() {
     setViewerOpen(false);
     setResourceViewerContext(null);
     refreshAdminConsole();
-  };
+  }, [authIsAdmin, refreshAdminConsole, rememberActiveConversationScrollPosition]);
 
   const cancelAdminRun = async (runId: string): Promise<void> => {
     const key = String(runId || "").trim();
@@ -14591,10 +14611,7 @@ export function App() {
             ...current,
             updatedAt: Date.now(),
             messages: current.messages.filter((item) => item.steerId !== steerId),
-            chatError:
-              uploadError instanceof Error
-                ? `Attachment upload failed — ${uploadError.message}`
-                : "Attachment upload failed.",
+            chatError: `Couldn’t upload your files, so nothing was sent. Your message and files are still here.\n${normalizeApiError(uploadError)}`,
           }));
           setActivePromptValue((previous) =>
             previous.trim() ? `${previous.replace(/\s+$/, "")}\n\n${text}` : text
@@ -15098,6 +15115,27 @@ export function App() {
     ]
   );
 
+  const activeConversationLoadProblem = useMemo(
+    () =>
+      activeConversationId && activeConversationLoadFailure !== undefined ? (
+        <Problem
+          className="chat-width-frame mx-auto"
+          title="Couldn’t load this chat"
+          details={activeConversationLoadFailure}
+          actions={
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => void ensureConversationHydrated(activeConversationId)}
+            >
+              Try again
+            </Button>
+          }
+        />
+      ) : null,
+    [activeConversationId, activeConversationLoadFailure, ensureConversationHydrated]
+  );
+
   // Contextual title for the mobile top bar: the panel name, or the active
   // conversation's title once it has a real exchange (else the shared app wordmark).
   const mobileShellTitle =
@@ -15115,53 +15153,32 @@ export function App() {
                 activeConversation.messages.some((message) => message.role === "user")
               ? activeConversation.title
               : null;
-  // Every view needs exactly one document heading, and the app had none: the
-  // outline started at an H2 inside message prose, so a screen reader's
-  // heading rotor opened onto whatever the model happened to write. The
-  // visible chrome already names the view in a different place per panel (the
-  // mobile bar, a page header, or nothing at all in chat), so this H1 is
-  // screen-reader-only — it gives assistive tech a stable "where am I" anchor
-  // without adding a second visible title.
-  // Lens names its file in a heading of its own, so this one stays the view's name.
+  // Every screen has one h1. Where its name is drawn, that is it: in the ScreenHeader, or on a phone in the
+  // top bar. This one is for screen readers, where nothing on screen says the name: on Home, and over a chat
+  // on a wide screen.
   const documentHeading =
-    activePanel === "scientific-viewer"
-      ? "Lens"
-      : (mobileShellTitle ?? (activePanel === "chat" ? "New chat" : "Ultra"));
-  const showAppShellBanner = shouldShowAppShellBanner(activePanel, uiErrorBanner);
+    activePanel !== "chat" || (isPhoneView && mobileShellTitle)
+      ? null
+      : (mobileShellTitle ??
+        (activeConversation?.hydrated === false ? activeConversation.title : "New chat"));
+  const MobileShellTitle = isPhoneView && mobileShellTitle ? "h1" : "div";
+  const historyListState: HistoryListState =
+    conversationListFailure !== null ? "failed" : conversationsHydrated ? "ready" : "loading";
+  // The open sidebar says this itself, beside the chats that are missing.
+  const listProblem: PageMessage | null =
+    conversationListFailure !== null && newChatLandingActive && (isPhoneView || !sidebarOpen)
+      ? {
+          kind: "problem",
+          title: "Couldn’t load your chats",
+          details: conversationListFailure,
+          action: { label: "Reload", onSelect: () => window.location.reload() },
+        }
+      : null;
+  const shownPageMessage = pageMessage ?? listProblem;
 
-  if (authStatus !== "authenticated") {
-    if (authStatus === "checking" || authProvider === "workos") {
-      return (
-        <WorkOSRedirectScreen
-          checking={authStatus === "checking"}
-          loading={authSubmitting || authStatus === "checking"}
-          errorMessage={authStatus === "checking" ? null : authError}
-          statusMessage={authStatus === "checking" ? null : authNotice}
-          onRetry={retryHostedAuth}
-        />
-      );
-    }
-
-    return (
-      <Suspense fallback={<AuthScreenLoadingFallback />}>
-        <LazyAuthScreen
-          authProvider={authProvider}
-          bisqueRoot={bisqueRootForAuth}
-          bisqueHomeUrl={bisqueNavLinks?.home ?? undefined}
-          allowGuest={authGuestEnabled}
-          loading={authSubmitting}
-          errorMessage={authError}
-          statusMessage={authNotice}
-          onAuthenticate={authenticateBisque}
-          onStartHostedAuth={startHostedAuth}
-          onRequestAccount={requestAccount}
-        />
-      </Suspense>
-    );
-  }
-
-  // The sidebar and the collapsed rail both draw these, in this order.
-  const sidebarPlaces: SidebarPlace[] = [
+  // The sidebar and the collapsed rail both draw these, in this order. All of it is kept between keys, so that
+  // typing in the composer draws neither.
+  const sidebarPlaces = useMemo((): SidebarPlace[] => [
     {
       id: "new-chat",
       label: "New chat",
@@ -15211,8 +15228,17 @@ export function App() {
       active: activePanel === "scientific-viewer",
       onSelect: openScientificViewerPanel,
     },
-  ];
-  const bisquePlaces: SidebarPlace[] = bisqueNavLinks
+  ], [
+    activePanel,
+    authIsAdmin,
+    createNewConversation,
+    openAdminPanel,
+    openNotesPanel,
+    openResourcesPanel,
+    openScientificViewerPanel,
+    openTrainingPanel,
+  ]);
+  const bisquePlaces = useMemo((): SidebarPlace[] => bisqueNavLinks
     ? [
         {
           id: "bisque",
@@ -15258,8 +15284,8 @@ export function App() {
           icon: <ImageIcon aria-hidden />,
           disabled: true,
         },
-      ];
-  const accountMenuProps = {
+      ], [bisqueCredentialsLinked, bisqueNavLinks, bisqueResourceCounts, openSettings]);
+  const accountMenuProps = useMemo(() => ({
     authUser,
     authMode,
     authIsAdmin,
@@ -15268,7 +15294,42 @@ export function App() {
     onOpenUsage: () => openSettings("usage"),
     onOpenSettings: () => openSettings("general"),
     onLogout: logoutBisque,
-  };
+  }), [authIsAdmin, authMode, authUser, logoutBisque, openSettings, setThemePreference, themePreference]);
+  const compactAccountButton = useMemo(
+    () => <SidebarAccountSettingsButton {...accountMenuProps} compact />,
+    [accountMenuProps]
+  );
+
+  if (authStatus !== "authenticated") {
+    if (authStatus === "checking" || authProvider === "workos") {
+      return (
+        <WorkOSRedirectScreen
+          checking={authStatus === "checking"}
+          loading={authSubmitting || authStatus === "checking"}
+          errorMessage={authStatus === "checking" ? null : authError}
+          statusMessage={authStatus === "checking" ? null : authNotice}
+          onRetry={retryHostedAuth}
+        />
+      );
+    }
+
+    return (
+      <Suspense fallback={<AuthScreenLoadingFallback />}>
+        <LazyAuthScreen
+          authProvider={authProvider}
+          bisqueRoot={bisqueRootForAuth}
+          bisqueHomeUrl={bisqueNavLinks?.home ?? undefined}
+          allowGuest={authGuestEnabled}
+          loading={authSubmitting}
+          errorMessage={authError}
+          statusMessage={authNotice}
+          onAuthenticate={authenticateBisque}
+          onStartHostedAuth={startHostedAuth}
+          onRequestAccount={requestAccount}
+        />
+      </Suspense>
+    );
+  }
 
   return (
     <SidebarProvider
@@ -15301,14 +15362,17 @@ export function App() {
         collapsible="icon"
         className="app-sidebar"
       >
-        <CollapsedSidebarRail
-          places={sidebarPlaces}
-          bisquePlaces={bisquePlaces}
-          recentItems={collapsedRecentItems}
-          activeConversationId={activePanel === "chat" ? (activeConversation?.id ?? null) : null}
-          onOpenRecent={openHistoryItem}
-          account={<SidebarAccountSettingsButton {...accountMenuProps} compact />}
-        />
+        {isPhoneView ? null : (
+          <CollapsedSidebarRail
+            places={sidebarPlaces}
+            bisquePlaces={bisquePlaces}
+            recentItems={collapsedRecentItems}
+            recentsState={historyListState}
+            activeConversationId={activePanel === "chat" ? (activeConversation?.id ?? null) : null}
+            onOpenRecent={openHistoryItem}
+            account={compactAccountButton}
+          />
+        )}
         <SidebarHeader className="app-sidebar-header box-content h-(--frame-header) shrink-0 flex-row items-center justify-between pt-[env(safe-area-inset-top,0px)] pr-2 pb-0 pl-4">
           <Button
             type="button"
@@ -15318,16 +15382,20 @@ export function App() {
             aria-label="Start a new chat"
             {...mobileSidebarCloseProps}
           >
-            <span className="app-sidebar-brand-mark flex size-8 shrink-0 items-center justify-center rounded-row bg-(--fill-1) text-primary">
+            <span className="flex size-8 shrink-0 items-center justify-center rounded-row bg-(--fill-1) text-primary">
               <BisqueMarkIcon className="size-4" />
             </span>
             <BrandWordmark className="app-shell-brand truncate" />
           </Button>
           <Tip label="Collapse sidebar" shortcut="⌘B" side="right">
-            <SidebarTrigger aria-label="Collapse sidebar" />
+            <SidebarTrigger when="expanded" aria-label="Collapse sidebar" />
           </Tip>
         </SidebarHeader>
-        <SidebarContent className="app-sidebar-content gap-0 overflow-x-hidden overscroll-contain max-md:pt-1 max-md:pb-2">
+        <SidebarContent
+          role="navigation"
+          aria-label="Places and chats"
+          className="app-sidebar-content gap-0 overflow-x-hidden overscroll-contain max-md:pt-1 max-md:pb-2"
+        >
           <div className="app-sidebar-static shrink-0">
             <SidebarGroup>
               <SidebarPlaces places={sidebarPlaces} />
@@ -15341,72 +15409,51 @@ export function App() {
           {/* On a desktop the places stay put and only the chats scroll, until a low window would leave
               them no room. On a phone the whole list scrolls under the account row. */}
           <div className="app-sidebar-history-scroll min-h-48 flex-1 overflow-y-auto overscroll-contain pb-2 max-md:min-h-0 max-md:flex-none max-md:overflow-visible">
-            {historyGroups.length === 0 ? (
-              <SidebarGroup className="app-history-group mt-5">
-                <SidebarGroupLabel>Recents</SidebarGroupLabel>
-                {conversationListFailed ? (
-                  <div className="flex items-center justify-between pl-3 text-body text-muted-foreground">
-                    <p role="status">Couldn’t load your chats</p>
-                    <Button type="button" variant="ghost" onClick={() => window.location.reload()}>
-                      Reload
-                    </Button>
-                  </div>
-                ) : conversationsHydrated ? (
-                  <p className="flex h-(--control) items-center px-3 text-body text-muted-foreground">
-                    No chats yet
-                  </p>
-                ) : (
-                  // The list is still on its way. Saying "No chats yet" here would read as an empty account.
-                  <Loading label="Loading chats…" className="gap-0 px-3">
-                    {["w-4/5", "w-3/5", "w-2/3", "w-1/2"].map((width) => (
-                      <div key={width} className="flex h-(--control) items-center">
-                        <Skeleton className={cn("h-3.5", width)} />
-                      </div>
-                    ))}
-                  </Loading>
-                )}
-              </SidebarGroup>
-            ) : (
-              historyGroups.map((group) => (
-                <SidebarGroup key={group.period} className="app-history-group mt-5">
-                  <SidebarGroupLabel>
-                    {group.period === "Today" ? "Recents" : group.period}
-                  </SidebarGroupLabel>
-                  <SidebarMenu>
-                    {group.conversations.map((conversation) =>
-                      pendingConversationRename?.id === conversation.id ? (
-                        <SidebarMenuItem key={conversation.id}>
-                          <ConversationRenameEditor
-                            conversation={conversation}
-                            value={pendingConversationRename.title}
-                            disabled={Boolean(conversationRenamingById[conversation.id])}
-                            onTitleChange={updatePendingConversationRenameTitle}
-                            onSubmit={submitConversationRename}
-                            onCancel={cancelConversationRename}
-                          />
-                        </SidebarMenuItem>
-                      ) : (
-                        <ConversationHistoryRow
-                          key={conversation.id}
+            {historyGroups.map((group) => (
+              <SidebarGroup key={group.period} className="app-history-group mt-5">
+                <SidebarGroupLabel>
+                  {group.period === "Today" ? "Recents" : group.period}
+                </SidebarGroupLabel>
+                <SidebarMenu>
+                  {group.conversations.map((conversation) =>
+                    pendingConversationRename?.id === conversation.id ? (
+                      <SidebarMenuItem key={conversation.id}>
+                        <ConversationRenameEditor
                           conversation={conversation}
-                          active={
-                            activePanel === "chat" &&
-                            conversation.id === activeConversation?.id
-                          }
-                          deleting={Boolean(conversationDeletingById[conversation.id])}
-                          renaming={Boolean(conversationRenamingById[conversation.id])}
-                          onOpen={openHistoryItem}
-                          onCopyLink={copyConversationLink}
-                          onCopyId={copyConversationId}
-                          onRename={startConversationRename}
-                          onDelete={requestConversationDelete}
+                          value={pendingConversationRename.title}
+                          disabled={Boolean(conversationRenamingById[conversation.id])}
+                          onTitleChange={updatePendingConversationRenameTitle}
+                          onSubmit={submitConversationRename}
+                          onCancel={closeConversationRename}
                         />
-                      )
-                    )}
-                  </SidebarMenu>
-                </SidebarGroup>
-              ))
-            )}
+                      </SidebarMenuItem>
+                    ) : (
+                      <ConversationHistoryRow
+                        key={conversation.id}
+                        conversation={conversation}
+                        active={
+                          activePanel === "chat" &&
+                          conversation.id === activeConversation?.id
+                        }
+                        deleting={Boolean(conversationDeletingById[conversation.id])}
+                        renaming={Boolean(conversationRenamingById[conversation.id])}
+                        onOpen={openHistoryItem}
+                        onCopyLink={copyConversationLink}
+                        onCopyId={copyConversationId}
+                        onRename={startConversationRename}
+                        onDelete={requestConversationDelete}
+                      />
+                    )
+                  )}
+                </SidebarMenu>
+              </SidebarGroup>
+            ))}
+            {historyGroups.length === 0 || historyListState === "failed" ? (
+              <SidebarGroup className="app-history-group mt-5">
+                {historyGroups.length === 0 ? <SidebarGroupLabel>Recents</SidebarGroupLabel> : null}
+                <HistoryListStatus state={historyListState} />
+              </SidebarGroup>
+            ) : null}
             {conversationListHasMore ? (
               <SidebarGroup>
                 <Button
@@ -15482,20 +15529,20 @@ export function App() {
               : undefined
           }
         >
-          <h1 className="sr-only">{documentHeading}</h1>
+          {documentHeading ? <h1 className="sr-only">{documentHeading}</h1> : null}
           <div className="app-mobile-shell-bar md:hidden">
             {/* A screen that has gone one level in portals its way back in here, in place of the sidebar
                 button. */}
             <div ref={setPhoneBarLeadingSlot} className="app-mobile-shell-leading">
               <SidebarTrigger className="app-mobile-sidebar-trigger" aria-label="Open navigation" />
             </div>
-            <div className="app-mobile-shell-title">
+            <MobileShellTitle className="app-mobile-shell-title">
               {activePanel === "scientific-viewer" && lensFileName ? (
                 <MiddleTruncate className="justify-center">{lensFileName}</MiddleTruncate>
               ) : (
                 mobileShellTitle ?? <BrandWordmark />
               )}
-            </div>
+            </MobileShellTitle>
             {/* One action. Home and Chat put theirs here; every other screen portals its own into this
                 slot from its ScreenHeader, where the action's state lives. */}
             <div ref={setPhoneBarActionSlot} className="app-mobile-shell-action">
@@ -15513,11 +15560,32 @@ export function App() {
             </div>
           </div>
 
-          {showAppShellBanner ? (
+          {shownPageMessage ? (
             <div className="z-(--layer-sticky) shrink-0 bg-background px-(--gutter) pt-3">
-              <SystemMessage variant={appShellBannerVariant(uiErrorBanner)}>
-                {uiErrorBanner}
-              </SystemMessage>
+              {/* On the chat's own column, since it is about the chat. */}
+              <div className="chat-width-frame mx-auto">
+                {shownPageMessage.kind === "notice" ? (
+                  <SystemMessage>{shownPageMessage.text}</SystemMessage>
+                ) : (
+                  <Problem
+                    title={shownPageMessage.title}
+                    details={shownPageMessage.details}
+                    actions={
+                      shownPageMessage.action ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={shownPageMessage.action.onSelect}
+                        >
+                          {shownPageMessage.action.label}
+                        </Button>
+                      ) : null
+                    }
+                  >
+                    {shownPageMessage.next}
+                  </Problem>
+                )}
+              </div>
             </div>
           ) : null}
 
@@ -15535,13 +15603,9 @@ export function App() {
                       variant="ghost"
                       onClick={() => {
                         void discardSelectionAppendAttempt(activeNoteSelectionCapture, true).catch(
-                          (error: unknown) => {
+                          () => {
                             setNoteSelectionDialogOpen(true);
-                            showErrorToast(
-                              error instanceof Error
-                                ? `Couldn’t discard this: ${error.message}`
-                                : "Couldn’t discard this. It is still here."
-                            );
+                            showErrorToast("Couldn’t discard this. It is still here.");
                           }
                         );
                       }}
@@ -15836,6 +15900,7 @@ export function App() {
                   welcomeName={deriveFirstName(authUser)}
                   welcomeNonce={welcomeNonce}
                   welcomeNotice={proNotice}
+                  loadProblem={activeConversationLoadProblem}
                   messages={activeMessages}
                   streamingMessageId={activeStreamingMessageId}
                   copiedMessageId={copiedMessageId}
@@ -15879,7 +15944,11 @@ export function App() {
           >
             <div className="chat-width-frame mx-auto">
               {activeChatError ? (
-                <Problem title={activeChatError} className="mb-3 px-4" />
+                <Problem
+                  title={activeChatError}
+                  details={activeChatErrorDetails.join("\n")}
+                  className="mb-3 px-4"
+                />
               ) : null}
               <FileUpload
                 onFilesAdded={attachFilesToActiveConversation}
@@ -16125,7 +16194,7 @@ export function App() {
             <WelcomeStarters
               notice={proNotice}
               primaryAction={welcomePrimaryAction}
-              firstUse={conversationsHydrated && historyItems.length === 0}
+              firstUse={historyListState === "ready" && historyItems.length === 0}
               onOpenConversation={openConversationById}
               onDraftDashboard={startDashboardDraft}
               onOpenLens={openScientificViewerPanel}
@@ -16396,7 +16465,7 @@ export function App() {
             void deleteConversationFromHistory(targetId);
           }}
         >
-          {`“${pendingConversationDelete?.title ?? "This conversation"}”, its messages, results and files are erased. This can’t be undone.`}
+          {`“${pendingConversationDelete?.title ?? "This conversation"}”, its messages, results and the files Ultra made in it are erased. Files you added stay in Resources. This can’t be undone.`}
         </ConfirmDialog>
         <ConfirmDialog
           open={Boolean(pendingResourceDelete)}
@@ -16415,7 +16484,7 @@ export function App() {
             void deleteResource(target);
           }}
         >
-          {`“${pendingResourceDelete?.original_name ?? "This file"}” stays in the trash until you restore it.`}
+          {`You can restore “${pendingResourceDelete?.original_name ?? "this file"}” from the trash for 30 days. After that it is erased.`}
         </ConfirmDialog>
         <ConfirmDialog
           open={pendingBulkResourceDelete.length > 0}
@@ -16439,8 +16508,8 @@ export function App() {
           }}
         >
           {pendingBulkResourceDelete.length === 1
-            ? "It stays in the trash until you restore it."
-            : "They stay in the trash until you restore them."}
+            ? "You can restore it from the trash for 30 days. After that it is erased."
+            : "You can restore them from the trash for 30 days. After that they are erased."}
         </ConfirmDialog>
       </SidebarInset>
       </PhoneBarLeadingProvider>

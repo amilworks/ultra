@@ -242,7 +242,7 @@ describe("steer attachments", () => {
     const failure = blockFrom("// Never send a partial steer", "return;");
     expect(failure).toContain("current.messages.filter((item) => item.steerId !== steerId)");
     expect(failure).toContain("setActivePromptValue");
-    expect(failure).toContain("Attachment upload failed");
+    expect(failure).toContain("Couldn’t upload your files, so nothing was sent.");
   });
 
   it("shows the attached file names on the optimistic steering message", () => {

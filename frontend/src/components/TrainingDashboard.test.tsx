@@ -172,7 +172,7 @@ describe("training dashboard", () => {
   it("mounts Training & versions on first visit and keeps it across tab switches", () => {
     renderDashboard();
     // The document's one h1 belongs to the app; a screen's name is an h2 in the title style.
-    expect(screen.getByRole("heading", { level: 2, name: "Training" })).toHaveClass("text-title");
+    expect(screen.getByRole("heading", { level: 1, name: "Training" })).toHaveClass("text-title");
     expect(screen.getByText("RareSpot · prairie dogs & burrows")).toBeInTheDocument();
     expect(operations.mounts).toBe(0);
     selectTab("Training & versions");

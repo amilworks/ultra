@@ -44,7 +44,7 @@ const ultraLibSource = readFileSync(
 
 describe("navigation", () => {
   it("sits directly below Resources in the sidebar with its own shortcut", () => {
-    const places = appSource.match(/const sidebarPlaces: SidebarPlace\[\] = \[([\s\S]*?)\n {2}\];/)?.[1] ?? "";
+    const places = appSource.match(/const sidebarPlaces = useMemo\(\(\): SidebarPlace\[\] => \[([\s\S]*?)\n {2}\], \[/)?.[1] ?? "";
     expect([...places.matchAll(/\bid: "([\w-]+)"/g)].map(([, id]) => id)).toEqual([
       "new-chat",
       "resources",

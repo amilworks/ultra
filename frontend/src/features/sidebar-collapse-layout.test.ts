@@ -46,6 +46,24 @@ describe("sidebar collapse layout", () => {
     expect(appSource.match(/setConversationListFailed\(false\)/g)).toHaveLength(1);
   });
 
+  it("draws the rail only where it can be seen, and nothing of the sidebar on a key", () => {
+    expect(appSource).toMatch(/\{isPhoneView \? null : \(\s*<CollapsedSidebarRail/);
+    // One handler that changes with every key undoes the memo of every row.
+    for (const [name, end] of [
+      ["requestConversationDelete", "\\[\\]\\s*\\)"],
+      ["startConversationRename", "\\[conversationDeletingById, conversationRenamingById\\]\\s*\\)"],
+      ["copyConversationLink", "\\[copyOrSay\\]\\)"],
+      ["copyConversationId", "\\[copyOrSay\\]\\)"],
+      ["openHistoryItem", "\\[openConversationById\\]\\s*\\)"],
+    ]) {
+      expect(appSource).toMatch(new RegExp(`const ${name} = useCallback\\([\\s\\S]{0,700}?${end};`));
+    }
+    expect(appSource).toMatch(/const sidebarPlaces = useMemo\(/);
+    expect(appSource).toMatch(/const bisquePlaces = useMemo\(/);
+    expect(appSource).toMatch(/const accountMenuProps = useMemo\(/);
+    expect(appSource).toContain("account={compactAccountButton}");
+  });
+
   it("keeps the reference rail motion and task-first blank chat", () => {
     expect(tokenValue("light", "--motion-sidebar")).toBe("280ms");
     // The words fold away and nothing else moves: the frame takes the sidebar's own time, and the rail and

@@ -4,6 +4,7 @@ import { PanelLeftIcon } from "lucide-react"
 import { Slot } from "radix-ui"
 
 import { PHONE_MAX, useBreakpoint } from "@/hooks/use-breakpoint"
+import { hasBlockingOverlay, hasOverlayOverSidebar, isTextWithItsOwnShortcuts } from "@/lib/shortcutScope"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import {
@@ -59,6 +60,10 @@ function SidebarProvider({
 }) {
   const isMobileView = useBreakpoint(PHONE_MAX)
   const [openMobile, setOpenMobile] = React.useState(false)
+  // A wide window has no drawer. One left open here would come back by itself as the window narrows again.
+  if (openMobile && !isMobileView) {
+    setOpenMobile(false)
+  }
 
   // This is the internal state of the sidebar.
   // We use openProp and setOpenProp for control from outside the component.
@@ -89,18 +94,22 @@ function SidebarProvider({
   // Adds a keyboard shortcut to toggle the sidebar.
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key === SIDEBAR_KEYBOARD_SHORTCUT &&
-        (event.metaKey || event.ctrlKey)
-      ) {
-        event.preventDefault()
-        toggleSidebar()
+      if (event.key !== SIDEBAR_KEYBOARD_SHORTCUT || !(event.metaKey || event.ctrlKey)) {
+        return
       }
+      // In a note the same keys make a word bold. A one-line field has no use for them.
+      const writes =
+        isTextWithItsOwnShortcuts(event.target) && !(event.target instanceof HTMLInputElement)
+      if (writes || (openMobile ? hasOverlayOverSidebar() : hasBlockingOverlay())) {
+        return
+      }
+      event.preventDefault()
+      toggleSidebar()
     }
 
     window.addEventListener("keydown", handleKeyDown)
     return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [toggleSidebar])
+  }, [openMobile, toggleSidebar])
 
   // We add a state so that we can do data-state="expanded" or "collapsed".
   // This makes it easier to style the sidebar with Tailwind classes.
@@ -185,6 +194,21 @@ function Sidebar({
     [closeMobileSidebarAfterClick]
   )
 
+  // Folding hides whatever in the sidebar had the focus, so the keyboard goes on from the button that undoes it.
+  const desktopRef = React.useRef<HTMLDivElement>(null)
+  const drawnState = React.useRef(state)
+  React.useLayoutEffect(() => {
+    if (drawnState.current === state) {
+      return
+    }
+    drawnState.current = state
+    if (desktopRef.current?.contains(document.activeElement)) {
+      desktopRef.current
+        .querySelector<HTMLElement>(`[data-sidebar="trigger"][data-when="${state}"]`)
+        ?.focus({ preventScroll: true })
+    }
+  }, [state])
+
   if (collapsible === "none") {
     return (
       <div
@@ -242,6 +266,7 @@ function Sidebar({
 
   return (
     <div
+      ref={desktopRef}
       className="group peer text-sidebar-foreground hidden md:block"
       data-state={state}
       data-collapsible={state === "collapsed" ? collapsible : ""}
@@ -291,14 +316,19 @@ function Sidebar({
 function SidebarTrigger({
   className,
   onClick,
+  when,
   ...props
-}: React.ComponentProps<typeof Button>) {
+}: React.ComponentProps<typeof Button> & {
+  /** The form of the sidebar this button is part of, when each form has its own. */
+  when?: "expanded" | "collapsed"
+}) {
   const { toggleSidebar } = useSidebar()
 
   return (
     <Button
       data-sidebar="trigger"
       data-slot="sidebar-trigger"
+      data-when={when}
       variant="ghost"
       size="icon"
       className={className}

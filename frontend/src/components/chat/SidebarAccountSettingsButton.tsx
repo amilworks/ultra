@@ -22,7 +22,7 @@ import {
   type AuthMode,
 } from "@/features/auth/accountIdentity";
 import { Activity, LogOut, Settings } from "lucide-react";
-import { useRef } from "react";
+import { memo, useRef } from "react";
 
 type ThemePreference = "system" | "light" | "dark";
 
@@ -45,7 +45,7 @@ type SidebarAccountSettingsButtonProps = {
   compact?: boolean;
 };
 
-export function SidebarAccountSettingsButton({
+export const SidebarAccountSettingsButton = memo(function SidebarAccountSettingsButton({
   authUser,
   authMode,
   authIsAdmin,
@@ -157,4 +157,4 @@ export function SidebarAccountSettingsButton({
       </DropdownMenu>
     </div>
   );
-}
+});

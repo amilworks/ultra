@@ -382,11 +382,16 @@ import {
   Shield,
   SquarePen,
   Table2,
-  Trash,
+  Trash2,
 } from "lucide-react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { toNumber, toRecord } from "./lib/coerce";
 import { queueEffectUpdate } from "./lib/queueEffectUpdate";
+import {
+  hasBlockingOverlay,
+  isEditableEventTarget,
+  isTextWithItsOwnShortcuts,
+} from "./lib/shortcutScope";
 import { dismissAllToasts, dismissToast, showActionToast, showErrorToast, showSuccessToast, showUndoToast } from "./lib/toast";
 import { useThemePreference } from "./lib/useThemePreference";
 import {
@@ -403,6 +408,7 @@ import {
   type HistoryItem,
   type HistoryPeriod,
 } from "./features/chat/history";
+import { focusHistoryRow, neighbouringHistoryRow } from "./features/chat/history-focus";
 import { DeferredToaster } from "./components/DeferredToaster";
 import { PanelLoadingState } from "./components/PanelLoadingState";
 import { UploadFlightChip } from "./components/UploadFlightChip";
@@ -1241,32 +1247,6 @@ const shouldTypingFocusComposer = (event: KeyboardEvent): boolean => {
     return false;
   }
   return true;
-};
-
-/**
- * A dialog, sheet or popover is open, so the transcript is not what the user is
- * typing into. Radix marks its open overlays with `data-state="open"`, and locks
- * the body while a modal is up; either signal is enough to stand down.
- */
-const hasBlockingOverlay = (): boolean =>
-  Boolean(
-    document.querySelector(
-      '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [role="menu"][data-state="open"], [data-slot="popover-content"][data-state="open"]'
-    )
-  ) || document.body.hasAttribute("data-scroll-locked");
-
-const isEditableEventTarget = (target: EventTarget | null): boolean => {
-  if (!(target instanceof Element)) {
-    return false;
-  }
-  if (target instanceof HTMLElement && target.isContentEditable) {
-    return true;
-  }
-  return Boolean(
-    target.closest(
-      "input, textarea, select, [role='textbox'], [contenteditable=''], [contenteditable='true']"
-    )
-  );
 };
 
 const isScientificUpload = (name: string): boolean => {
@@ -2402,7 +2382,7 @@ const ConversationMessageRow = memo(
                 className="hover:text-destructive"
                 onClick={() => actions.onRequestDeleteUserMessage(message.id)}
               >
-                <Trash aria-hidden="true" />
+                <Trash2 aria-hidden="true" />
               </MessageAction>
               {/* The accessible name carries the confirmation too, so the state
                   change is announced and not only drawn. */}
@@ -7575,7 +7555,7 @@ export function App() {
       if (!shortcutAction) {
         return;
       }
-      if (isEditableEventTarget(event.target)) {
+      if (isTextWithItsOwnShortcuts(event.target) || hasBlockingOverlay()) {
         return;
       }
       event.preventDefault();
@@ -7703,9 +7683,10 @@ export function App() {
       ...previous,
       [conversationId]: true,
     }));
+    let focusNext: string | undefined = conversationId;
     try {
       await apiClient.deleteConversation(conversationId);
-      setUiErrorBanner(null);
+      focusNext = neighbouringHistoryRow(conversationId);
       clearComposerDraft(conversationId);
       setConversations((previous) => {
         const filtered = previous.filter((item) => item.id !== conversationId);
@@ -7728,27 +7709,30 @@ export function App() {
       });
       setViewerOpen(false);
       setResourceViewerContext(null);
-    } catch (error) {
-      setUiErrorBanner(`Failed to delete conversation: ${normalizeApiError(error)}`);
+    } catch {
+      showErrorToast("Couldn’t delete this chat. Try again.");
     } finally {
-      setConversationDeletingById((previous) => {
-        const next = { ...previous };
-        delete next[conversationId];
-        return next;
+      flushSync(() => {
+        setConversationDeletingById((previous) => {
+          const next = { ...previous };
+          delete next[conversationId];
+          return next;
+        });
       });
+      focusHistoryRow(focusNext);
     }
   };
 
-  const requestConversationDelete = (conversationId: string): void => {
-    const target = conversations.find((item) => item.id === conversationId);
-    if (!target) {
-      return;
-    }
-    setPendingConversationRename((current) =>
-      current?.id === conversationId ? null : current
-    );
-    setPendingConversationDelete({ id: target.id, title: target.title });
-  };
+  // A row of the sidebar is drawn again when one of its handlers changes, so this one never does.
+  const requestConversationDelete = useCallback(
+    (conversationId: string, conversationTitle: string): void => {
+      setPendingConversationRename((current) =>
+        current?.id === conversationId ? null : current
+      );
+      setPendingConversationDelete({ id: conversationId, title: conversationTitle });
+    },
+    []
+  );
 
   const startConversationRename = useCallback(
     (conversationId: string, conversationTitle: string): void => {
@@ -7764,8 +7748,9 @@ export function App() {
     [conversationDeletingById, conversationRenamingById]
   );
 
-  const cancelConversationRename = useCallback((): void => {
-    setPendingConversationRename(null);
+  const closeConversationRename = useCallback((conversationId: string): void => {
+    flushSync(() => setPendingConversationRename(null));
+    focusHistoryRow(conversationId);
   }, []);
 
   const updatePendingConversationRenameTitle = useCallback(
@@ -7784,12 +7769,11 @@ export function App() {
     const conversationId = pendingConversationRename.id;
     const nextTitle = normalizeConversationTitle(pendingConversationRename.title);
     const currentConversation = conversations.find((item) => item.id === conversationId);
-    if (!currentConversation) {
-      setPendingConversationRename(null);
-      return;
-    }
-    if (nextTitle === normalizeConversationTitle(currentConversation.title)) {
-      setPendingConversationRename(null);
+    if (
+      !currentConversation ||
+      nextTitle === normalizeConversationTitle(currentConversation.title)
+    ) {
+      closeConversationRename(conversationId);
       return;
     }
     setConversationRenamingById((previous) => ({
@@ -7819,10 +7803,9 @@ export function App() {
         ...persistedConversationHashesRef.current,
         [conversationId]: JSON.stringify(conversationToRecord(savedConversation)),
       };
-      setUiErrorBanner(null);
-      setPendingConversationRename(null);
-    } catch (error) {
-      setUiErrorBanner(`Failed to rename conversation: ${normalizeApiError(error)}`);
+      closeConversationRename(conversationId);
+    } catch {
+      showErrorToast("Couldn’t rename this chat. Try again.");
     } finally {
       setConversationRenamingById((previous) => {
         const next = { ...previous };
@@ -7830,7 +7813,7 @@ export function App() {
         return next;
       });
     }
-  }, [apiClient, conversations, pendingConversationRename]);
+  }, [apiClient, closeConversationRename, conversations, pendingConversationRename]);
 
   const authenticateBisque = async (payload: {
     username: string;
@@ -8340,37 +8323,33 @@ export function App() {
     setAuthError(nextMessage);
   }, [apiClient, clearAuthViewState]);
 
-  const copyTextWithUiFeedback = useCallback(async (
-    value: string,
-    label: string
-  ): Promise<void> => {
+  const copyOrSay = useCallback(async (value: string, label: string): Promise<void> => {
     const normalizedValue = value.trim();
     if (!normalizedValue) {
       return;
     }
     if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
-      setUiErrorBanner("Clipboard access is unavailable in this browser.");
+      showErrorToast(`Couldn’t copy ${label}. This browser doesn’t let Ultra use the clipboard.`);
       return;
     }
     try {
       await navigator.clipboard.writeText(normalizedValue);
-      setUiErrorBanner(null);
-    } catch (error) {
-      setUiErrorBanner(`Failed to copy ${label}: ${normalizeApiError(error)}`);
+    } catch {
+      showErrorToast(`Couldn’t copy ${label}. Try again.`);
     }
   }, []);
 
   const copyBisqueResourceUri = useCallback(async (resourceUrl: string): Promise<void> => {
-    await copyTextWithUiFeedback(resourceUrl, "BisQue link");
-  }, [copyTextWithUiFeedback]);
+    await copyOrSay(resourceUrl, "the BisQue link");
+  }, [copyOrSay]);
 
   const copyConversationLink = useCallback(async (conversationId: string): Promise<void> => {
-    await copyTextWithUiFeedback(buildConversationUrl(conversationId), "chat link");
-  }, [copyTextWithUiFeedback]);
+    await copyOrSay(buildConversationUrl(conversationId), "the chat link");
+  }, [copyOrSay]);
 
   const copyConversationId = useCallback(async (conversationId: string): Promise<void> => {
-    await copyTextWithUiFeedback(conversationId, "chat ID");
-  }, [copyTextWithUiFeedback]);
+    await copyOrSay(conversationId, "the chat ID");
+  }, [copyOrSay]);
 
   const isSuccessfulBisqueImportStatus = useCallback((
     status: "imported" | "reused" | "error" | string | null | undefined
@@ -10416,9 +10395,9 @@ export function App() {
     resourcesLoadingMore,
   ]);
 
-  const refreshAdminConsole = (): void => {
+  const refreshAdminConsole = useCallback((): void => {
     setAdminRefreshToken((value) => value + 1);
-  };
+  }, []);
 
   const createAdminConsoleOrganization = async (
     payload: AdminCreateOrganizationRequest
@@ -10524,7 +10503,7 @@ export function App() {
     }
   };
 
-  const openAdminPanel = (): void => {
+  const openAdminPanel = useCallback((): void => {
     if (!authIsAdmin) {
       return;
     }
@@ -10533,7 +10512,7 @@ export function App() {
     setViewerOpen(false);
     setResourceViewerContext(null);
     refreshAdminConsole();
-  };
+  }, [authIsAdmin, refreshAdminConsole, rememberActiveConversationScrollPosition]);
 
   const cancelAdminRun = async (runId: string): Promise<void> => {
     const key = String(runId || "").trim();
@@ -15124,39 +15103,9 @@ export function App() {
       : (mobileShellTitle ?? (activePanel === "chat" ? "New chat" : "Ultra"));
   const showAppShellBanner = shouldShowAppShellBanner(activePanel, uiErrorBanner);
 
-  if (authStatus !== "authenticated") {
-    if (authStatus === "checking" || authProvider === "workos") {
-      return (
-        <WorkOSRedirectScreen
-          checking={authStatus === "checking"}
-          loading={authSubmitting || authStatus === "checking"}
-          errorMessage={authStatus === "checking" ? null : authError}
-          statusMessage={authStatus === "checking" ? null : authNotice}
-          onRetry={retryHostedAuth}
-        />
-      );
-    }
-
-    return (
-      <Suspense fallback={<AuthScreenLoadingFallback />}>
-        <LazyAuthScreen
-          authProvider={authProvider}
-          bisqueRoot={bisqueRootForAuth}
-          bisqueHomeUrl={bisqueNavLinks?.home ?? undefined}
-          allowGuest={authGuestEnabled}
-          loading={authSubmitting}
-          errorMessage={authError}
-          statusMessage={authNotice}
-          onAuthenticate={authenticateBisque}
-          onStartHostedAuth={startHostedAuth}
-          onRequestAccount={requestAccount}
-        />
-      </Suspense>
-    );
-  }
-
-  // The sidebar and the collapsed rail both draw these, in this order.
-  const sidebarPlaces: SidebarPlace[] = [
+  // The sidebar and the collapsed rail both draw these, in this order. All of it is kept between keys, so that
+  // typing in the composer draws neither.
+  const sidebarPlaces = useMemo((): SidebarPlace[] => [
     {
       id: "new-chat",
       label: "New chat",
@@ -15206,8 +15155,17 @@ export function App() {
       active: activePanel === "scientific-viewer",
       onSelect: openScientificViewerPanel,
     },
-  ];
-  const bisquePlaces: SidebarPlace[] = bisqueNavLinks
+  ], [
+    activePanel,
+    authIsAdmin,
+    createNewConversation,
+    openAdminPanel,
+    openNotesPanel,
+    openResourcesPanel,
+    openScientificViewerPanel,
+    openTrainingPanel,
+  ]);
+  const bisquePlaces = useMemo((): SidebarPlace[] => bisqueNavLinks
     ? [
         {
           id: "bisque",
@@ -15253,8 +15211,8 @@ export function App() {
           icon: <ImageIcon aria-hidden />,
           disabled: true,
         },
-      ];
-  const accountMenuProps = {
+      ], [bisqueCredentialsLinked, bisqueNavLinks, bisqueResourceCounts, openSettings]);
+  const accountMenuProps = useMemo(() => ({
     authUser,
     authMode,
     authIsAdmin,
@@ -15263,7 +15221,42 @@ export function App() {
     onOpenUsage: () => openSettings("usage"),
     onOpenSettings: () => openSettings("general"),
     onLogout: logoutBisque,
-  };
+  }), [authIsAdmin, authMode, authUser, logoutBisque, openSettings, setThemePreference, themePreference]);
+  const compactAccountButton = useMemo(
+    () => <SidebarAccountSettingsButton {...accountMenuProps} compact />,
+    [accountMenuProps]
+  );
+
+  if (authStatus !== "authenticated") {
+    if (authStatus === "checking" || authProvider === "workos") {
+      return (
+        <WorkOSRedirectScreen
+          checking={authStatus === "checking"}
+          loading={authSubmitting || authStatus === "checking"}
+          errorMessage={authStatus === "checking" ? null : authError}
+          statusMessage={authStatus === "checking" ? null : authNotice}
+          onRetry={retryHostedAuth}
+        />
+      );
+    }
+
+    return (
+      <Suspense fallback={<AuthScreenLoadingFallback />}>
+        <LazyAuthScreen
+          authProvider={authProvider}
+          bisqueRoot={bisqueRootForAuth}
+          bisqueHomeUrl={bisqueNavLinks?.home ?? undefined}
+          allowGuest={authGuestEnabled}
+          loading={authSubmitting}
+          errorMessage={authError}
+          statusMessage={authNotice}
+          onAuthenticate={authenticateBisque}
+          onStartHostedAuth={startHostedAuth}
+          onRequestAccount={requestAccount}
+        />
+      </Suspense>
+    );
+  }
 
   return (
     <SidebarProvider
@@ -15296,14 +15289,16 @@ export function App() {
         collapsible="icon"
         className="app-sidebar"
       >
-        <CollapsedSidebarRail
-          places={sidebarPlaces}
-          bisquePlaces={bisquePlaces}
-          recentItems={collapsedRecentItems}
-          activeConversationId={activePanel === "chat" ? (activeConversation?.id ?? null) : null}
-          onOpenRecent={openHistoryItem}
-          account={<SidebarAccountSettingsButton {...accountMenuProps} compact />}
-        />
+        {isPhoneView ? null : (
+          <CollapsedSidebarRail
+            places={sidebarPlaces}
+            bisquePlaces={bisquePlaces}
+            recentItems={collapsedRecentItems}
+            activeConversationId={activePanel === "chat" ? (activeConversation?.id ?? null) : null}
+            onOpenRecent={openHistoryItem}
+            account={compactAccountButton}
+          />
+        )}
         <SidebarHeader className="app-sidebar-header box-content h-(--frame-header) shrink-0 flex-row items-center justify-between pt-[env(safe-area-inset-top,0px)] pr-2 pb-0 pl-4">
           <Button
             type="button"
@@ -15313,16 +15308,20 @@ export function App() {
             aria-label="Start a new chat"
             {...mobileSidebarCloseProps}
           >
-            <span className="app-sidebar-brand-mark flex size-8 shrink-0 items-center justify-center rounded-row bg-(--fill-1) text-primary">
+            <span className="flex size-8 shrink-0 items-center justify-center rounded-row bg-(--fill-1) text-primary">
               <BisqueMarkIcon className="size-4" />
             </span>
             <BrandWordmark className="app-shell-brand truncate" />
           </Button>
           <Tip label="Collapse sidebar" shortcut="⌘B" side="right">
-            <SidebarTrigger aria-label="Collapse sidebar" />
+            <SidebarTrigger when="expanded" aria-label="Collapse sidebar" />
           </Tip>
         </SidebarHeader>
-        <SidebarContent className="app-sidebar-content gap-0 overflow-x-hidden overscroll-contain max-md:pt-1 max-md:pb-2">
+        <SidebarContent
+          role="navigation"
+          aria-label="Places and chats"
+          className="app-sidebar-content gap-0 overflow-x-hidden overscroll-contain max-md:pt-1 max-md:pb-2"
+        >
           <div className="app-sidebar-static shrink-0">
             <SidebarGroup>
               <SidebarPlaces places={sidebarPlaces} />
@@ -15377,7 +15376,7 @@ export function App() {
                             disabled={Boolean(conversationRenamingById[conversation.id])}
                             onTitleChange={updatePendingConversationRenameTitle}
                             onSubmit={submitConversationRename}
-                            onCancel={cancelConversationRename}
+                            onCancel={closeConversationRename}
                           />
                         </SidebarMenuItem>
                       ) : (

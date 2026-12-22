@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils"
    text, for screen readers, for search and for copying. */
 const TAIL_CHARS = 12
 
-function splitName(name: string, tail: number): [string, string] {
+function splitName(name: string, tail = TAIL_CHARS): [string, string] {
   const chars = Array.from(name)
   if (chars.length <= tail + 4) return ["", name]
   return [chars.slice(0, -tail).join(""), chars.slice(-tail).join("")]

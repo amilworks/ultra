@@ -5,6 +5,10 @@ import { describe, expect, it } from "vitest";
 
 const appSource = readFileSync(path.join(process.cwd(), "src/App.tsx"), "utf8");
 const stylesSource = readFileSync(path.join(process.cwd(), "src/styles.css"), "utf8");
+const welcomeSource = readFileSync(
+  path.join(process.cwd(), "src/components/chat/Welcome.tsx"),
+  "utf8"
+);
 
 describe("post-authentication landing", () => {
   it("opens a clean New Chat when the URL does not name a conversation", () => {
@@ -51,9 +55,12 @@ describe("post-authentication landing", () => {
     // Below the docked composer, like the desktop stage's starter row.
     expect(start).toBeGreaterThan(appSource.indexOf('className="app-composer-shell '));
     expect(chip).toContain('className="welcome-resume-mobile"');
-    expect(chip).toContain("openConversationById(welcomePrimaryAction.conversationId)");
-    expect(stylesSource).toMatch(
-      /\.welcome-resume-mobile \.welcome-starter-chip\s*\{[^}]*min-height:\s*2\.75rem;/
+    // The desktop's own button, which the form tokens make 44px on a phone.
+    expect(chip).toMatch(
+      /<WelcomeResumeButton\s+action=\{welcomePrimaryAction\}\s+onOpenConversation=\{openConversationById\}\s*\/>/
+    );
+    expect(welcomeSource).toMatch(
+      /export function WelcomeResumeButton[\s\S]*?<Button\s+type="button"\s+variant="outline"\s+className="max-w-75"/
     );
   });
 

@@ -3,7 +3,7 @@ import type { ComponentProps } from "react";
 import { DropdownMenuContent } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 
-/** Shared placement and surface for Attach, Workflow, and Intelligence. */
+/** Attach, Workflow and Intelligence open upward from the bar, like the other menus of the composer. */
 export function ComposerMenuContent({
   className,
   ...props

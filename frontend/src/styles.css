@@ -11,14 +11,12 @@
 /* Every value of the design system comes from design-system/tokens.mjs, which writes tokens.css. What is
    declared here is only an alias: the names shadcn and older rules read, pointed at the tokens, so
    nothing can drift. design-system-sync.test.ts holds both halves. */
-
 :root {
   /* Compact UI uses Ultra Sans's measured 430 grade. Reading steps down to Regular 400 at 16px to reduce
      dark texture and Night-mode bloom. */
   --font-weight-body: 430;
   --font-weight-reading-body: 400;
   --font-weight-desktop-invitation: 300;
-  --font-weight-invitation: 300;
   --font-weight-strong: 600;
   --font-weight-reading-heading: 600;
   /* 600, matching the headings above it: at 700 a bolded phrase out-shouted the section it sat under. */
@@ -52,11 +50,6 @@
   --brand: var(--text-main);
   --brand-strong: var(--solid-over);
   --selection-fg: var(--text-main);
-  /* Launch-only signal. The brighter source blue remains available for dots and hairlines; text-bearing
-     launch bubbles use the darker surface so their white labels clear AA. Product chrome stays monochrome. */
-  --ultra-launch-signal: #1994ff;
-  --ultra-launch-surface: #006fd6;
-  --ultra-launch-foreground: #ffffff;
   --account-avatar-fill: var(--text-main);
   --account-avatar-foreground: var(--on-ink);
 
@@ -130,7 +123,6 @@ body {
 
 /* Touch devices: comfortable hit targets + no accidental text selection on
    the chrome controls. Scoped to coarse pointers so desktop is untouched. */
-
 @media (pointer: coarse) {
   .app-mobile-shell-bar button {
     min-height: var(--control-lg);
@@ -159,7 +151,6 @@ body {
 }
 
 /* A dark picture in both themes, so its words are always the light ones. The veil deepens towards them. */
-
 .auth-screen-hero {
   background:
     linear-gradient(to bottom, var(--scrim), var(--glass)),
@@ -191,7 +182,6 @@ body {
 /* The open sidebar and the collapsed rail sit on top of each other and trade
    places. The icons stand at the same height and the same distance from the edge
    in both, so folding the sidebar takes the words away and nothing else moves. */
-
 .app-collapsed-sidebar-rail {
   display: none;
 }
@@ -260,7 +250,6 @@ body {
 
 /* Settings opens over the screen it was called from, so it is centred on that and not on the window: half
    the sidebar to the right, for as long as it still fits. */
-
 .app-settings-dialog[data-slot="dialog-content"] {
   --settings-dialog-main-offset: calc(var(--sidebar-width) / 2);
   --settings-dialog-width: min(55rem, calc(100vw - 2rem));
@@ -291,7 +280,6 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 /* Sidebar navigation carries its meaning in the drawing, not in extra colour.
    Resources exchanges a closed and open silhouette; Notes writes one short
    normalized stroke. The shared easing keeps both marks in the same family. */
-
 .meridian-nav-icon {
   overflow: visible;
 }
@@ -408,7 +396,6 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 /* Skip link. Off the screen until the keyboard reaches it: it only ever appears for the person who
    needs it. Not `display: none` and not `visibility: hidden`, which would take it out of the tab
    order, the one thing it must stay in. */
-
 .app-skip-link {
   position: fixed;
   top: var(--space-8);
@@ -421,7 +408,6 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 
 /* `:focus`, not `:focus-visible`: no pointer can reach it, so any focus is the keyboard's, and a missed
    heuristic would leave it invisible. */
-
 .app-skip-link:focus {
   transform: translateY(0);
   opacity: 1;
@@ -462,8 +448,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 
 :is(
     [data-field-shell],
-    .chat-find-bar,
-    .composer-note-picker [data-slot="command-input-wrapper"]
+    .chat-find-bar
   )
   :is(input, textarea):focus-visible {
   outline: none;
@@ -473,8 +458,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 :root:not([data-focus-source="pointer"])
   :is(
     [data-field-shell],
-    .chat-find-bar,
-    .composer-note-picker [data-slot="command-input-wrapper"]
+    .chat-find-bar
   ):has(:is(input, textarea):focus) {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
@@ -487,7 +471,6 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 /* Regions a person scrolls or pans from the keyboard (a viewer's canvas, a
    table's scroller) fill their panel: they ring inside themselves, where the
    panel cannot clip the ring. */
-
 .viewer-canvas-root:focus-visible,
 .text-viewer :is(.text-viewer-surface, .text-viewer-table-scroll, .text-viewer-markdown):focus-visible,
 .viewer-panes:focus-visible,
@@ -510,7 +493,6 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 
 /* The phone's top bar: the way back to the sidebar, the name of the screen, one action. The name lives here
    and nowhere else, so a screen's own header is gone at this width (layout/ScreenHeader.tsx). */
-
 .app-mobile-shell-bar {
   position: relative;
   z-index: var(--layer-nav);
@@ -550,7 +532,6 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 }
 
 /* One control at each end: a way back takes the place of the sidebar button. */
-
 .app-mobile-shell-leading > .app-mobile-sidebar-trigger:not(:only-child) {
   display: none;
 }
@@ -562,7 +543,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 }
 
 .app-composer-shell {
-  padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
+  padding-bottom: calc(var(--space-12) + env(safe-area-inset-bottom, 0px));
 }
 
 .app-composer-shell[data-composer-menu-open="true"] {
@@ -614,23 +595,15 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
   color: color-mix(in oklab, var(--text-main) 68%, transparent);
 }
 
-.blank-chat-usage-state {
-  width: 100%;
-  padding: clamp(0.75rem, 4vh, 2rem) 0 1.4rem;
-  display: flex;
-  justify-content: center;
-}
-
 /* ============================ WELCOME STAGE ============================
    An empty, hydrated desktop chat composes as ONE centered cluster:
-   eyebrow -> hero -> composer -> starter chips. The stage stops growing and
+   question -> composer -> what else you can do. The stage stops growing and
    the shell centers the group, so the primary action sits where the eye
    already is instead of docked a viewport away. The first send renders the
    optimistic message, the flag drops, the stage grows back and the composer
    re-docks — one composer instance, no remount, the draft survives. `safe`
    keeps short viewports top-anchored instead of clipping both ends; the
    :not() guard leaves the split report-canvas grid alone. */
-
 .app-main-shell[data-welcome-stage="true"]:not([data-report-canvas]) {
   justify-content: safe center;
 }
@@ -640,98 +613,45 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
   min-height: 0;
 }
 
-.app-main-shell[data-welcome-stage="true"] .blank-chat-usage-state {
-  padding-bottom: 0.5rem;
-}
-
-/* The welcome block's own 80vh min-height was the OLD centering mechanism —
-   inside the centered cluster it would just re-inflate the void the cluster
-   exists to remove. The shell centers now; the block is content-sized. */
-
-.app-main-shell[data-welcome-stage="true"] .blank-chat-welcome {
-  min-height: 0;
-  gap: 1.4rem;
-}
-
 .app-main-shell[data-welcome-stage="true"] .app-composer-shell {
   padding-bottom: 0;
 }
 
 /* ============================================================================
-   Soft well — the composer design system.
+   Soft well — the composer.
 
-   A stable, softly inset writing surface with ordinary text controls and
-   unboxed attachments. Portaled menus inherit the same tokens explicitly.
+   A stable, softly inset writing surface with ordinary buttons on it. Buttons,
+   menus, tips and progress are the shared parts; what stands here is the well,
+   the text in it, and the lists that open from the text.
    See components/composer/README.md for anatomy, states, and extension rules.
    ========================================================================== */
 
-:is(.composer, .composer-popover, .composer-control-menu, .composer-note-picker,
-    .app-composer-tooltip, .app-composer-submit-tooltip) {
-  --composer-surface: color-mix(in oklab, var(--bg-main) 95%, var(--text-main) 5%);
-  --composer-raised: var(--bg-raised);
-  --composer-ink: var(--text-main);
-  --composer-muted: var(--text-muted);
-  --composer-focus: var(--text-muted);
-  --composer-well-focus: var(--line);
-  --composer-hover: color-mix(in oklab, var(--text-main) 6%, transparent);
-  --composer-token-bg: color-mix(in oklab, var(--text-main) 4%, transparent);
-  --composer-token-bg-strong: var(--composer-hover);
-  --composer-faint: var(--composer-muted);
-  --composer-radius: calc(var(--radius) + 6px);
-  --composer-menu-radius: var(--radius);
-  --composer-item-radius: calc(var(--radius) - 6px);
-  --composer-control: 2.25rem;
-  --composer-row: 2.5rem;
-  --composer-remove: 1.5rem;
-  --composer-font-control: 0.8125rem;
-  --composer-font-detail: 0.75rem;
-  --composer-duration: 160ms;
-}
-
-/* Muted ink needs one step more contrast on the softly lifted Night well. */
-
-.dark .composer,
-.dark .composer-popover,
-.dark .composer-control-menu,
-.dark .composer-note-picker {
-  --composer-muted: color-mix(in oklab, var(--text-muted) 80%, var(--text-secondary) 20%);
-  --composer-token-bg: color-mix(in oklab, var(--text-main) 7%, transparent);
-  --composer-hover: color-mix(in oklab, var(--text-main) 10%, transparent);
-}
-
 .composer {
-  --composer-bar: 2.75rem;
-  --composer-tag: var(--composer-control);
-  --composer-line-height: 1.55;
   position: relative;
   width: 100%;
   margin: 0;
 }
 
 /* A menu above the bar must clear the transcript's own controls. */
-
 .composer[data-menu-open="true"] {
   z-index: var(--layer-nav);
 }
 
 /* The well keeps its shape, fill, and inset in every writing state. */
-
 .composer-card {
   position: relative;
-  padding: 1rem 1rem 0.5rem;
+  padding: var(--space-16) var(--space-16) var(--space-8);
   border: 1px solid transparent;
-  border-radius: var(--composer-radius);
-  background: var(--composer-surface);
-  box-shadow: none;
+  border-radius: var(--radius-panel);
+  background: var(--bg-sunk);
   cursor: text;
-  transition: border-color var(--composer-duration) var(--motion-ease);
+  transition: border-color var(--motion-color) var(--motion-ease);
 }
 
 /* The fill and caret identify the writing surface. Its large focus perimeter
    stays faint; compact controls retain their stronger keyboard indicators. */
-
 .composer-card:has(.composer-editor:focus-visible) {
-  border-color: var(--composer-well-focus);
+  border-color: var(--line-strong);
 }
 
 @media (forced-colors: active) {
@@ -740,31 +660,28 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
   }
 }
 
-/* A drag over the dock: one step louder than focus, still inside the card. */
-
+/* A drag over the dock: the same dashed zone as the one over the whole chat. */
 .pk-file-upload-drag .composer-card {
-  border-color: var(--composer-ink);
+  border-color: var(--line-strong);
+  border-style: dashed;
+  background: var(--fill-1);
 }
 
 /* The mounted editor grows with the draft, with no focus-driven expansion. */
-
 .composer-text {
   position: relative;
   max-height: 240px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 0 0.125rem 0.5rem;
-  font-size: var(--font-size-reading);
-  font-weight: var(--font-weight-reading-body);
-  line-height: var(--composer-line-height);
+  padding: 0 var(--space-2) var(--space-8);
+  font: var(--type-reading);
   letter-spacing: 0;
-  color: var(--composer-ink);
+  color: var(--text-main);
 }
 
 .composer[data-read-mode="true"] .composer-text {
   max-height: 0;
-  padding-top: 0;
-  padding-bottom: 0;
+  padding-block: 0;
   opacity: 0;
   overflow: hidden;
   pointer-events: none;
@@ -772,7 +689,6 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 
 /* The editor: ProseMirror's contenteditable, or the fallback textarea. Both
    inherit the block's type; neither draws a box of its own. */
-
 .composer-editor-mount {
   display: block;
   min-width: 0;
@@ -781,7 +697,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 .composer-editor {
   display: block;
   width: 100%;
-  min-height: calc(2em * var(--composer-line-height));
+  min-height: calc(2em * var(--line-height-reading));
   margin: 0;
   padding: 0;
   border: 0;
@@ -805,7 +721,6 @@ textarea.composer-editor {
 }
 
 /* The layout draws the one placeholder; the fallback's own stays out of sight. */
-
 textarea.composer-editor::placeholder {
   color: transparent;
 }
@@ -817,16 +732,13 @@ textarea.composer-editor::placeholder {
 
 /* The placeholder adds no line box. Two lines of breathing room remain
    available in both the real editor and its loading fallback. */
-
 .composer-placeholder {
   position: absolute;
   top: 0;
-  left: 0.125rem;
-  right: 0.125rem;
+  inset-inline: var(--space-2);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  line-height: var(--composer-line-height);
   color: var(--placeholder);
   pointer-events: none;
   user-select: none;
@@ -834,39 +746,33 @@ textarea.composer-editor::placeholder {
 
 /* A file reference with a remove action revealed on interaction. It is a
    real node the caret steps over and Backspace removes whole. */
-
 .composer-token {
   display: inline-flex;
   align-items: center;
   gap: 0.15em;
   max-width: 100%;
-  height: 1.45em;
+  height: 1.5em;
   padding: 0 0.1em 0 0.25em;
-  border-radius: 0.25em;
-  background: transparent;
-  color: var(--composer-ink);
-  font-size: 1em;
-  line-height: 1;
-  vertical-align: -0.28em;
+  border-radius: var(--radius-inset);
   white-space: nowrap;
   cursor: default;
-  transition: background-color 160ms var(--motion-ease);
+  transition: background-color var(--motion-color) var(--motion-ease);
 }
 
 .composer-token:hover,
 .composer-token-selected {
-  background: var(--composer-token-bg-strong);
+  background: var(--fill-2);
 }
 
 .composer-token-kind {
   display: none;
 }
 
+/* Cut in the middle, like every file name: the end is what tells two apart. */
 .composer-token-name {
+  display: inline-flex;
   min-width: 0;
   max-width: 28ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .composer-token-name::before {
@@ -874,36 +780,50 @@ textarea.composer-editor::placeholder {
   color: var(--text-muted);
 }
 
+.composer-token-head {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.composer-token-tail {
+  flex: none;
+}
+
 .composer-token-remove {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: var(--composer-remove);
-  height: var(--composer-remove);
+  width: 1.5rem;
+  height: 1.5rem;
   margin-left: -0.05em;
   padding: 0;
   border: 0;
-  border-radius: var(--composer-item-radius);
+  border-radius: var(--radius-inset);
   background: transparent;
-  color: var(--composer-muted);
+  color: var(--text-secondary);
   opacity: 0;
   cursor: pointer;
 }
 
 .composer-token:hover .composer-token-remove,
 .composer-token-selected .composer-token-remove,
-.composer-token:focus-within .composer-token-remove,
-.composer-token-remove:hover {
+.composer-token-gone .composer-token-remove,
+.composer-token:focus-within .composer-token-remove {
   opacity: 1;
 }
 
 .composer-token-remove:hover {
-  background: var(--composer-hover);
-  color: var(--composer-ink);
+  background: var(--fill-1);
+  color: var(--text-main);
+}
+
+.composer-token-remove:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 
 /* Deleted from the library since it was written: dashed, struck, muted. */
-
 .composer-token-gone {
   background: transparent;
   outline: 1px dashed var(--line-strong);
@@ -915,149 +835,23 @@ textarea.composer-editor::placeholder {
   text-decoration: line-through;
 }
 
-/* THE BAR. Attach, the tags, the status, then the send or the run cluster —
-   all centred on one axis, inset so a control's edge sits the same distance
-   from the card's edge as the text does. Identical in every state. */
-
+/* THE BAR. Attach, the tags, then the send or the run cluster — all centred
+   on one axis. Identical in every state. Attach hangs into the margin so its
+   icon stands under the first letter of the text. */
 .composer-bar {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
-  height: var(--composer-bar);
-  padding: 0;
-}
-
-.composer-control {
-  flex: 0 0 auto;
-  width: var(--composer-control);
-  height: var(--composer-control);
-  border-radius: var(--radius-pill);
-  transition:
-    background-color var(--composer-duration) var(--motion-ease),
-    border-color var(--composer-duration) var(--motion-ease),
-    color var(--composer-duration) var(--motion-ease),
-    box-shadow var(--composer-duration) var(--motion-ease);
-}
-
-.composer-attach {
-  width: auto;
-  min-width: var(--composer-control);
-  padding: 0 0.5rem;
-  gap: 0.375rem;
-  border-radius: var(--composer-item-radius);
-  background: transparent;
-  color: var(--composer-muted);
-  font-size: var(--composer-font-control);
-  font-weight: var(--font-weight-body);
-}
-
-.composer-attach:hover,
-.composer-attach[aria-expanded="true"] {
-  background: var(--composer-hover);
-  color: var(--composer-ink);
+  gap: var(--space-4);
+  height: var(--control-lg);
+  margin-left: calc(-1 * var(--space-4));
 }
 
 .composer-end {
   display: flex;
   align-items: center;
-  gap: 0.3rem;
+  gap: var(--space-4);
   flex: 0 0 auto;
   margin-left: auto;
-}
-
-/* The primary action, through the ladder: ink fill, ground type. */
-
-.composer-send {
-  border: 0;
-  background: var(--primary);
-  color: var(--primary-foreground);
-  box-shadow: none;
-}
-
-.composer-send:not(:disabled):hover {
-  background: var(--brand-strong);
-}
-
-.composer-send:disabled {
-  background: var(--composer-hover);
-  color: var(--composer-muted);
-  opacity: 0.55;
-  box-shadow: none;
-}
-
-.composer-steer,
-.composer-queue {
-  background: transparent;
-  color: var(--composer-muted);
-}
-
-.composer-steer:hover,
-.composer-queue:hover {
-  background: var(--composer-hover);
-  color: var(--composer-ink);
-}
-
-/* Stop carries its word, with the same quiet treatment as other run actions. */
-
-.composer-stop {
-  background: transparent;
-  color: var(--composer-muted);
-  width: auto;
-  padding: 0 0.85rem 0 0.7rem;
-  gap: 0.4rem;
-  font-size: 0.875rem;
-  font-weight: var(--font-weight-action);
-}
-
-/* Workflow and Intelligence are ordinary text controls. */
-
-.composer-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35em;
-  flex: 0 0 auto;
-  height: var(--composer-tag);
-  padding: 0 0.5rem;
-  border: 0;
-  border-radius: var(--composer-item-radius);
-  background: transparent;
-  color: var(--composer-muted);
-  font-family: inherit;
-  font-size: var(--composer-font-control);
-  font-weight: var(--font-weight-body);
-  letter-spacing: 0;
-  text-transform: none;
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color var(--composer-duration) var(--motion-ease), color var(--composer-duration) var(--motion-ease);
-}
-
-.composer-tag:hover,
-.composer-tag[aria-expanded="true"] {
-  background: var(--composer-token-bg-strong);
-  color: var(--composer-ink);
-}
-
-.composer-tag:focus-visible {
-  outline: 2px solid var(--composer-focus);
-  outline-offset: 2px;
-}
-
-.composer-tag:disabled {
-  cursor: default;
-  opacity: 0.6;
-}
-
-.composer-tag svg {
-  width: 0.95em;
-  height: 0.95em;
-  flex: 0 0 auto;
-}
-
-.composer-tag .composer-tag-chevron {
-  width: 0.75rem;
-  height: 0.75rem;
 }
 
 .composer-tag-workflow {
@@ -1066,77 +860,35 @@ textarea.composer-editor::placeholder {
   max-width: 45%;
 }
 
-.composer-tag-workflow span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
+/* A run can neither change its workflow nor its intelligence. */
 .composer[data-stage="running"] .composer-tag {
   display: none;
 }
 
-.composer-control:focus-visible,
-.composer-token-remove:focus-visible {
-  outline: 2px solid var(--composer-focus);
-  outline-offset: 2px;
-  box-shadow: none;
-}
-
 /* Repair messages and live status have a readable row above the draft. */
-
 .composer-status {
-  flex: 1 1 auto;
   min-width: 0;
-  padding: 0 0.125rem 0.75rem;
-  white-space: normal;
+  padding: 0 var(--space-2) var(--space-8);
   overflow-wrap: anywhere;
-  font-size: var(--composer-font-detail);
-  line-height: 1.5;
-  color: var(--composer-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-/* A gone file or a file-first workflow with nothing attached: the status is
-   the notice and offers the one action that repairs it. */
-
-.composer-status-notice {
-  color: var(--composer-ink);
-}
-
-.composer-status-notice button {
-  border: 0;
-  padding: 0;
-  background: transparent;
-  color: var(--composer-ink);
-  font: inherit;
-  text-decoration: underline;
-  text-underline-offset: 0.15em;
-  cursor: pointer;
 }
 
 /* The running eyebrow: the status line behind a live turn. Muted, small, and
    in tabular figures — the elapsed seconds and the token total tick while it
    runs, and proportional digits would reflow the line on every update. */
-
 .composer-eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--composer-muted);
+  width: fit-content;
+  max-width: 100%;
+  font: var(--type-caption);
+  color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
 
-.composer-status-text {
-  min-width: 0;
-}
-
 /* READ MODE — scrolled away from the end of a long answer, at every width.
-   The card closes to the bare bar and the status becomes the instruction;
+   The card closes to the bare bar and the hint becomes the instruction;
    attach, the tags and the send leave the tree (visibility, not opacity: a
    0-opacity control is still tabbable and still announced). It comes back
    the moment the composer is focused, the bottom is reached, or a run starts.
    The bar itself never changes height: there is no 30px strip to misjudge. */
-
 .composer[data-read-mode="true"] .composer-attach,
 .composer[data-read-mode="true"] .composer-tag,
 .composer[data-read-mode="true"] .composer-end {
@@ -1144,48 +896,37 @@ textarea.composer-editor::placeholder {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transition:
-    opacity var(--composer-duration) var(--motion-ease),
-    visibility 0s linear 160ms;
-}
-
-.composer[data-read-mode="true"] .composer-status {
-  padding: 0 0.25rem;
-  font-size: 12px;
-  color: var(--composer-muted);
 }
 
 /* All pickers open above the editor. The shared portal bounds their height
    to the viewport; only results scroll, so actions remain reachable. */
-
 .composer-popover {
   display: flex;
   flex-direction: column;
   min-height: 0;
   width: min(32rem, var(--radix-popover-trigger-width));
-  max-height: min(30rem, var(--radix-popover-content-available-height));
-  background: var(--composer-raised);
-  border-radius: var(--composer-menu-radius);
+  max-height: min(28rem, var(--radix-popover-content-available-height));
   outline: none;
   z-index: var(--layer-menu);
 }
 
 .composer-popover[data-kind="mention"] {
-  width: min(380px, var(--radix-popover-trigger-width));
+  width: min(27.5rem, var(--radix-popover-trigger-width));
 }
 
+/* The shared menu's look, for lists whose keys stay in the text. */
 .composer-menu {
   display: flex;
   flex-direction: column;
   min-height: 0;
   max-height: inherit;
   width: 100%;
-  padding: 6px;
-  border: 1px solid var(--line);
-  border-radius: var(--composer-menu-radius);
-  background: var(--composer-raised);
+  border: 1px solid var(--raised-edge);
+  border-radius: var(--radius-card);
+  background: var(--bg-raised);
+  background-clip: padding-box;
   box-shadow: var(--shadow);
-  color: var(--composer-ink);
+  color: var(--text-main);
   overflow: hidden;
 }
 
@@ -1196,177 +937,102 @@ textarea.composer-editor::placeholder {
 }
 
 .composer-menu-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
   flex: 1 1 auto;
   min-height: 0;
-  max-height: 328px;
+  padding: var(--space-4);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 
-.composer-menu-group {
-  display: flex;
-  flex-direction: column;
-  flex-shrink: 0;
-  gap: 1px;
-}
-
-.composer-menu-group + .composer-menu-group {
-  margin-top: 2px;
+.composer-menu-list[data-more-below] {
+  mask-image: linear-gradient(black calc(100% - 2.5rem), transparent);
 }
 
 /* Categories orient the list without competing with its choices. */
-
 .composer-menu-eyebrow {
-  padding: 8px 10px 3px;
-  font-family: var(--font-sans);
-  font-size: var(--composer-font-detail);
-  font-weight: var(--font-weight-action);
-  letter-spacing: 0;
-  text-transform: none;
-  color: var(--composer-faint);
+  padding: var(--space-8) var(--space-12) var(--space-4);
+  font: var(--type-caption);
+  font-weight: 500;
+  color: var(--text-muted);
 }
 
 .composer-menu-row {
   display: flex;
-  flex-shrink: 0;
   align-items: center;
-  gap: 10px;
-  min-height: var(--composer-row);
-  padding: 7px 10px;
-  border-radius: var(--composer-item-radius);
+  gap: var(--space-8);
+  min-height: var(--control);
+  padding: var(--space-4) var(--space-12);
+  border-radius: var(--radius-row);
+  font: var(--type-body);
   cursor: pointer;
-  color: var(--composer-ink);
 }
 
-.composer-slash-menu .composer-menu-row {
-  min-height: var(--composer-row);
-}
-
-/* The keyboard position takes the composer's row highlight, the same step
-   as the Attach menu's rows: at the token fill (4%) it measured 1.05:1 and
-   could not be found. A chosen row keeps the quieter fill, and its check. */
-
+/* One row is lit, and it is the row Enter takes. The pointer lights a row by
+   arming it; only beside a draft, where it must not arm one, does hover light
+   a row, and then only until an arrow key has armed another. */
 .composer-menu-row-active,
-.composer-menu-row:hover {
-  background: var(--composer-hover);
-}
-
-.composer-menu-row-selected {
-  background: var(--composer-token-bg);
+.composer-menu-list:not(:has(.composer-menu-row-active)) .composer-menu-row:hover {
+  --text-muted: var(--text-secondary);
+  background: var(--fill-2);
 }
 
 .composer-menu-row-disabled {
   cursor: default;
-  opacity: 0.55;
+  opacity: var(--disabled);
 }
 
 .composer-menu-icon {
-  width: 16px;
-  height: 16px;
+  width: 1rem;
+  height: 1rem;
   flex: 0 0 auto;
-  color: var(--composer-muted);
+  color: var(--text-muted);
 }
 
-.composer-menu-row-active .composer-menu-icon {
-  color: var(--composer-ink);
-}
-
-.composer-menu-spin {
-  animation: composer-menu-spin 0.9s linear infinite;
-}
-
-@keyframes composer-menu-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-/* The library picker's check: a quiet box that fills with ink when chosen. */
-
-.composer-menu-check {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-  width: 18px;
-  height: 18px;
-  border: 1px solid var(--line-strong);
-  border-radius: 5px;
-  background: var(--composer-raised);
-  color: transparent;
-  transition:
-    background-color 120ms var(--motion-ease),
-    border-color 120ms var(--motion-ease),
-    color 120ms var(--motion-ease);
-}
-
-.composer-menu-check svg {
-  width: 12px;
-  height: 12px;
-}
-
-.composer-menu-check-on {
-  border-color: var(--primary);
-  background: var(--primary);
-  color: var(--primary-foreground);
-}
-
+/* A file on one line: its name, then what tells it from its namesake. */
 .composer-menu-body {
   display: flex;
-  flex-direction: column;
+  align-items: baseline;
+  gap: var(--space-12);
   min-width: 0;
   flex: 1 1 auto;
 }
 
 .composer-menu-title {
   min-width: 0;
+  flex: 1 1 auto;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-size: var(--composer-font-control);
-  font-weight: var(--font-weight-body);
-  line-height: 1.5;
 }
 
 .composer-menu-detail {
-  min-width: 0;
+  flex: none;
+  max-width: 55%;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-size: var(--composer-font-detail);
-  line-height: 1.5;
-  color: var(--composer-muted);
+  font: var(--type-caption);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
 }
 
-/* The margin: a slug, a count, a size — mono, faint, tabular. */
-
+/* The margin: the slug you could have typed. */
 .composer-menu-aside {
   flex: 0 0 auto;
-  font-family: var(--font-mono);
-  font-size: 0.6875rem;
-  color: var(--composer-faint);
-  font-variant-numeric: tabular-nums;
+  font: var(--type-code);
+  font-size: var(--font-size-caption);
+  color: var(--text-muted);
   white-space: nowrap;
 }
 
 .composer-mention-match {
-  font-weight: var(--font-weight-strong);
+  font-weight: 600;
 }
 
 .composer-menu-empty {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0.85rem 10px;
-  font-size: 0.8125rem;
-  color: var(--composer-muted);
-}
-
-.composer-menu-error {
-  color: var(--destructive, var(--composer-ink));
+  padding: var(--space-12);
+  font: var(--type-body);
+  color: var(--text-muted);
 }
 
 .composer-menu-footer {
@@ -1374,145 +1040,100 @@ textarea.composer-editor::placeholder {
   flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  min-height: 30px;
-  margin-top: 4px;
-  padding: 0 10px;
-  border-top: 1px solid color-mix(in oklab, var(--line) 66%, transparent);
-  font-size: var(--composer-font-detail);
-  color: var(--composer-faint);
-  font-variant-numeric: tabular-nums;
+  gap: var(--space-12);
+  padding: var(--space-8) var(--space-8) var(--space-8) var(--space-16);
+  border-top: 1px solid var(--line);
+  font: var(--type-small);
+  color: var(--text-secondary);
 }
 
 .composer-menu-workflow-footer {
   flex-direction: column;
   align-items: flex-start;
-  gap: 6px;
-  padding-top: 9px;
-  padding-bottom: 5px;
+  gap: var(--space-4);
+  padding: var(--space-12) var(--space-16);
 }
 
 /* The armed row's description. The popover grows upward from the composer,
    so a footer that changed height with the description would move every row
    under a pointer that has not moved; it always holds exactly two lines. */
-
 .composer-menu-context {
-  margin: 0;
-  line-height: 1.45;
+  min-height: calc(2em * var(--line-height-small));
   overflow-wrap: anywhere;
-  min-height: calc(2em * 1.45);
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow: hidden;
 }
 
-.composer-menu-foot-action {
-  border: 0;
-  padding: 0;
-  background: transparent;
-  color: var(--composer-muted);
-  font: inherit;
-  cursor: pointer;
-}
-
-.composer-menu-foot-action:hover {
-  color: var(--composer-ink);
-  text-decoration: underline;
-  text-underline-offset: 0.15em;
+.composer-menu-hint {
+  font: var(--type-caption);
+  color: var(--text-muted);
 }
 
 .composer-menu-header {
   display: flex;
-  flex-wrap: wrap;
   flex-shrink: 0;
   align-items: baseline;
-  gap: 12px;
-  padding: 6px 10px 8px;
+  gap: var(--space-12);
+  padding: var(--space-12) var(--space-16);
 }
 
-/* The library picker's search: a sunk well, like every search in the product. */
-
+/* The search is a whole row of the menu, so its caret says where you are. */
 .composer-menu-search {
-  flex-shrink: 0;
   width: 100%;
-  height: var(--composer-control);
-  margin: 0 0 6px;
-  padding: 0 12px;
-  border: 1px solid transparent;
-  border-radius: var(--composer-item-radius);
-  background: var(--composer-surface);
-  font: inherit;
-  font-size: var(--composer-font-control);
-  color: var(--composer-ink);
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  font: var(--type-body);
+  font-size: var(--entry-size);
+  color: var(--text-main);
   outline: none;
-  transition: border-color var(--composer-duration) var(--motion-ease);
 }
 
-/* A field like any other: keyboard focus rings it, a click stays calm. */
-
-:root:not([data-focus-source="pointer"]) .composer-menu-search:focus-visible {
-  outline: 2px solid var(--composer-focus);
-  outline-offset: 2px;
+.composer-menu-search::placeholder {
+  color: var(--placeholder);
 }
 
 .composer-menu-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-8);
+  margin-left: auto;
 }
 
-/* Portals share the same surface, type, rows, and focus as the well. */
-
-.composer-control-menu[data-slot="dropdown-menu-content"] {
-  min-width: 11rem;
-  max-width: min(20rem, calc(100vw - 24px));
-  padding: 6px;
-  border: 1px solid var(--line);
-  border-radius: var(--composer-menu-radius);
-  background: var(--composer-raised);
-  color: var(--composer-ink);
-  box-shadow: var(--shadow);
+/* These answer a key or a press in the bar, so they are there at once. */
+.composer-control-menu {
   animation: none;
 }
 
-.composer-control-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-radio-item"]) {
-  min-height: var(--composer-row);
-  padding: 7px 10px;
-  gap: 10px;
-  border-radius: var(--composer-item-radius);
-  font-size: var(--composer-font-control);
-  font-weight: var(--font-weight-body);
-  color: var(--composer-ink);
-}
-
-.composer-control-menu [data-slot="dropdown-menu-radio-item"] {
-  justify-content: space-between;
-}
-
-.composer-control-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-radio-item"]):focus,
-.composer-control-menu [data-highlighted] {
-  background: var(--composer-hover);
-  color: var(--composer-ink);
-}
-
-.composer-control-menu [data-slot="dropdown-menu-label"] {
-  padding: 7px 10px;
-  font-size: var(--composer-font-detail);
-  font-weight: var(--font-weight-body);
-  color: var(--composer-muted);
-}
-
-.app-composer-attach-menu-item {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.app-composer-attach-menu-detail {
-  font-size: var(--composer-font-detail);
-  line-height: 1.4;
-  color: var(--composer-muted);
+@media (max-width: 719.98px) {
+  .composer-card {
+    padding: var(--space-16) var(--space-12) var(--space-8);
+  }
+  .composer-menu-hint {
+    display: none;
+  }
+  .composer-menu-footer:not(.composer-menu-workflow-footer) {
+    padding-left: var(--space-4);
+  }
+  .composer-tag-workflow {
+    max-width: none;
+  }
+  /* A finger's row has room for two lines, and the name needs all of the first. */
+  .composer-menu-body {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+  }
+  .composer-menu-detail {
+    max-width: none;
+  }
+  /* Inline targets stay within the prose line; the caret also removes atoms. */
+  .composer-token-remove {
+    opacity: 1;
+  }
 }
 
 .composer-extras {
@@ -1521,129 +1142,11 @@ textarea.composer-editor::placeholder {
   overscroll-behavior: contain;
 }
 
-.composer-attachment-group {
-  padding: 0 0.125rem 0.625rem;
-}
-
-.composer-attachment-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  color: var(--composer-muted);
-  font-size: var(--composer-font-detail);
-}
-
-.composer-attachment-list {
+.composer-attachments {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 14px;
-}
-
-.composer-attachment {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  max-width: 100%;
-  background: transparent;
-  color: var(--composer-muted);
-  font-size: var(--composer-font-detail);
-  line-height: 1.5;
-}
-
-.composer-attachment-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 18px;
-  width: 18px;
-  height: 18px;
-}
-
-.composer-attachment-icon svg {
-  width: 14px;
-  height: 14px;
-}
-
-.composer-attachment-icon img {
-  width: 18px;
-  height: 18px;
-  border-radius: 3px;
-  object-fit: cover;
-}
-
-.composer-attachment-name {
-  min-width: 0;
-  max-width: 32ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.composer-attachment-detail {
-  flex: 0 0 auto;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.composer-attachment-remove {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-  width: var(--composer-remove);
-  height: var(--composer-remove);
-  border: 0;
-  border-radius: var(--composer-item-radius);
-  background: transparent;
-  color: var(--composer-muted);
-  cursor: pointer;
-}
-
-.composer-attachment-remove svg {
-  width: 12px;
-  height: 12px;
-}
-
-.composer-text-action {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: var(--composer-control);
-  padding: 0 6px;
-  border: 0;
-  border-radius: var(--composer-item-radius);
-  background: transparent;
-  color: var(--composer-muted);
-  font: inherit;
-  font-size: var(--composer-font-detail);
-  cursor: pointer;
-}
-
-.composer-text-action:hover,
-.composer-attachment-remove:hover,
-.composer-stop:hover {
-  background: var(--composer-hover);
-  color: var(--composer-ink);
-}
-
-.composer-text-action:focus-visible,
-.composer-attachment-remove:focus-visible,
-.composer-status button:focus-visible,
-.composer-menu-foot-action:focus-visible,
-.composer-menu-actions [data-slot="button"]:focus-visible {
-  outline: 2px solid var(--composer-focus);
-  outline-offset: 2px;
-  box-shadow: none;
-}
-
-.composer-menu-actions [data-slot="button"] {
-  min-height: var(--composer-control);
-  border-radius: var(--composer-item-radius);
-  font-size: var(--composer-font-control);
-  box-shadow: none;
+  gap: var(--space-8);
+  padding: 0 var(--space-2) var(--space-12);
 }
 
 .composer[data-read-mode="true"] .composer-card {
@@ -1654,382 +1157,81 @@ textarea.composer-editor::placeholder {
   display: none;
 }
 
-/* Notes retains its dialog and consent copy, with the same menu vocabulary. */
-
-.composer-note-picker[data-slot="dialog-content"] {
-  border: 1px solid var(--line);
-  border-radius: var(--composer-menu-radius);
-  background: var(--composer-raised);
-  color: var(--composer-ink);
-  box-shadow: var(--shadow);
+.composer-read-hint {
+  padding-inline: var(--space-4);
+  font: var(--type-small);
+  color: var(--text-muted);
 }
 
-.composer-note-picker [data-slot="dialog-description"] {
-  color: var(--composer-muted);
-  font-size: var(--composer-font-control);
-  line-height: 1.5;
-}
-
-.composer-note-picker [data-slot="command"] {
-  background: transparent;
-  border: 0;
-}
-
-.composer-note-picker [data-slot="command-input-wrapper"] {
-  margin: 0 14px 6px;
-  padding-inline: 10px;
-  border: 1px solid transparent;
-  border-radius: var(--composer-item-radius);
-  background: var(--composer-surface);
-}
-
-.composer-note-picker [data-slot="command-input"] {
-  height: var(--composer-control);
-  color: var(--composer-ink);
-  font-size: var(--composer-font-control);
-}
-
-.composer-note-picker [data-slot="command-item"] {
-  min-height: var(--composer-row);
-  align-items: center;
-  gap: 10px;
-  border-radius: var(--composer-item-radius);
-  color: var(--composer-ink);
-  font-size: var(--composer-font-control);
-}
-
-.composer-note-picker [data-slot="command-item"][data-selected="true"] {
-  background: var(--composer-hover);
-}
-
-.composer-note-picker [data-slot="command-item"] .text-muted-foreground {
-  color: var(--composer-muted);
-}
-
-.composer-note-picker [cmdk-group-heading] {
-  color: var(--composer-muted);
-  font-size: var(--composer-font-detail);
-  font-weight: var(--font-weight-body);
-  letter-spacing: 0;
-}
-
-.composer-note-picker [data-slot="dialog-close"] {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  top: 8px;
-  right: 8px;
-  width: var(--composer-control);
-  height: var(--composer-control);
-  border-radius: var(--composer-item-radius);
-}
-
-/* Phones retain 44px actions and 16px editable text. */
-
-@media (max-width: 640px) {
-  .composer {
-    --composer-bar: 3rem;
-    --composer-tag: var(--composer-control);
-  }
-  .composer,
-  .composer-popover,
-  .composer-control-menu,
-  .composer-note-picker {
-    --composer-control: 2.75rem;
-    --composer-row: 2.75rem;
-    --composer-remove: 2.75rem;
-  }
-  .composer-card {
-    padding: 0.875rem 0.625rem 0.375rem;
-  }
-  .composer-attach {
-    width: var(--composer-control);
-    padding: 0;
-  }
-  .composer-attach-label,
-  .composer-menu-hint {
-    display: none;
-  }
-  .composer-tag-workflow {
-    max-width: none;
-  }
-  .composer-menu-search,
-  .composer-note-picker [data-slot="command-input"] {
-    font-size: 1rem;
-  }
-  .composer-menu-foot-action {
-    min-height: var(--composer-control);
-  }
-  .composer-menu-footer {
-    flex-wrap: wrap;
-    gap: 6px;
-    padding-inline: 6px;
-  }
-  .composer-menu-actions {
-    margin-left: auto;
-    flex-wrap: wrap;
-  }
-  /* Inline targets stay within the prose line; the caret also removes atoms. */
-  .composer-token-remove {
-    width: 24px;
-    height: 24px;
-    opacity: 0.65;
-  }
-}
-
+/* What goes with the message stands above the text. The dock grows upward, so
+   attaching a file moves neither the text nor the bar. */
 @media (prefers-reduced-motion: reduce) {
   .composer *,
   .composer-popover *,
-  .composer-control-menu,
-  .composer-note-picker,
-  .composer-note-picker * {
+  .composer-control-menu {
     animation: none;
     transition: none;
   }
 }
 
+/* What else you can do on Home: one centred stack under the composer. */
 .welcome-starters {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 0.55rem;
-  padding: 0.9rem 1.5rem 1.9rem;
+  gap: var(--space-8);
+  padding: var(--space-12) var(--space-24) var(--space-32);
 }
 
 .welcome-resume-mobile {
   display: flex;
   flex-shrink: 0;
   justify-content: center;
-  padding: 0 0.75rem 0.75rem;
+  padding: 0 var(--space-12) var(--space-12);
 }
 
 /* Hidden while the draft has text, but its box stays: unmounting it would
-   drop the docked composer above it by the chip's height. App.tsx also makes
-   the hidden chip inert. */
-
+   drop the docked composer above it by the button's height. App.tsx also
+   makes the hidden button inert. */
 .welcome-resume-mobile[data-hidden="true"] {
   visibility: hidden;
 }
 
-/* Quiet ghost pills: hairline border, label at full ink, icon one voice
-   quieter — suggestions, not commands. Hover is a background whisper, the
-   same affordance model as the sidebar rows. */
-
-.welcome-starter-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  min-height: 2.1rem;
-  padding: 0.3rem 0.9rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
-  background: transparent;
-  font-family: var(--font-sans);
-  font-size: 0.82rem;
-  color: var(--text-main);
-  cursor: pointer;
-  transition: background-color 160ms var(--motion-ease), border-color 160ms var(--motion-ease);
-}
-
-.welcome-resume-mobile .welcome-starter-chip {
-  min-height: 2.75rem;
-  max-width: 100%;
-}
-
-.welcome-starter-chip svg {
-  width: 0.85rem;
-  height: 0.85rem;
-  color: var(--text-muted);
-  flex: none;
-}
-
-.welcome-starter-chip:hover {
-  background: color-mix(in oklab, var(--accent) 80%, transparent);
-}
-
-.welcome-starter-chip[data-kind="resume"] {
-  border-color: transparent;
-  background: var(--bg-sunk);
-}
-
-.welcome-starter-chip[data-kind="resume"]:hover {
-  background: color-mix(in oklab, var(--bg-sunk) 90%, var(--text-main) 10%);
-}
-
-.welcome-starter-chip:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-}
-
-.welcome-starter-label {
-  max-width: 26ch;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.welcome-starter-meta {
-  border-left: 1px solid var(--line);
-  padding-left: 0.55rem;
-  color: var(--text-muted);
-  font-size: 0.68rem;
-  line-height: 1;
-  white-space: nowrap;
-}
-
-/* Generic launch paths stay available without forming a second CTA row. At
-   rest this is one quiet label; opening it reveals text actions whose chrome
-   never competes with the composer. */
-
-.welcome-starting-points {
+/* The question Home asks. The shell centres it with the composer. */
+.welcome-greeting {
   display: flex;
   flex-direction: column;
   align-items: center;
-  border-top: 0;
-  padding-top: 0;
-}
-
-.welcome-starting-points-summary {
-  display: inline-flex;
-  min-height: 1.9rem;
-  align-items: center;
-  gap: 0.3rem;
-  border-radius: var(--radius-pill);
-  padding: 0.25rem 0.65rem;
-  color: var(--text-muted);
-  font-size: 0.78rem;
-  font-weight: 400;
-  line-height: 1.3;
-  list-style: none;
-  cursor: pointer;
-  user-select: none;
-  -webkit-tap-highlight-color: transparent;
-  transition: background-color 160ms var(--motion-ease), color 160ms var(--motion-ease);
-}
-
-.welcome-starting-points-summary::-webkit-details-marker {
-  display: none;
-}
-
-.welcome-starting-points-summary:hover,
-.welcome-starting-points[open] .welcome-starting-points-summary {
-  background: color-mix(in oklab, var(--text-main) 5%, transparent);
-  color: var(--text-main);
-}
-
-.welcome-starting-points-summary:focus-visible,
-.welcome-starting-point:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-}
-
-.welcome-starting-points-chevron {
-  width: 0.78rem;
-  height: 0.78rem;
-  transition: transform 160ms var(--motion-ease);
-}
-
-.welcome-starting-points[open] .welcome-starting-points-chevron {
-  transform: rotate(180deg);
-}
-
-.welcome-starting-points-body {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 0.25rem;
-  margin-top: 0.35rem;
-}
-
-.welcome-starting-point {
-  display: inline-flex;
-  min-height: 1.9rem;
-  align-items: center;
-  gap: 0.38rem;
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: transparent;
-  padding: 0.25rem 0.65rem;
-  color: var(--text-muted);
-  font-family: var(--font-sans);
-  font-size: 0.78rem;
-  line-height: 1.3;
-  cursor: pointer;
-  transition: background-color 160ms var(--motion-ease), color 160ms var(--motion-ease);
-}
-
-.welcome-starting-point svg {
-  width: 0.78rem;
-  height: 0.78rem;
-  flex: none;
-}
-
-.welcome-starting-point:hover {
-  background: color-mix(in oklab, var(--text-main) 5%, transparent);
-  color: var(--text-main);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .welcome-starting-points-chevron {
-    transition: none;
-  }
-}
-
-/* Mobile composer-forward empty-chat hero: a calm greeting fills the space
-   above the docked composer. Phone-only (rendered only when isPhoneView). */
-
-.mobile-chat-hero {
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
+  gap: var(--space-24);
+  padding: min(5.4vh, var(--space-48)) var(--space-16) var(--space-8);
   text-align: center;
-  gap: 0.5rem;
-  min-height: min(46vh, 22rem);
-  justify-content: center;
-  padding: 0.5rem 0.25rem 0;
 }
 
-.mobile-chat-hero-title {
+/* The one line set in `display`: light and large, an invitation rather than
+   a heading. Its optical size is pinned, which keeps the letters round. */
+.welcome-question {
   margin: 0;
-  font-size: 1.6rem;
-  font-weight: var(--font-weight-invitation);
-  /* Same light invitation geometry as the desktop welcome question. */
+  font: var(--type-display);
   font-optical-sizing: none;
   font-variation-settings: "opsz" var(--display-optical-size);
-  letter-spacing: var(--tracking-display-regular);
+  letter-spacing: var(--tracking-display);
   color: var(--text-main);
 }
 
-.mobile-chat-hero-subtitle {
-  margin: 0;
-  max-width: 21rem;
-  font-size: 0.95rem;
-  line-height: 1.5;
-  color: var(--text-muted);
-}
-
-/* Desktop empty/new-chat welcome: a quiet personal eyebrow over a rotating,
-   composer-forward invitation, centered in the canvas above the composer.
-   Rendered only when !isPhoneView. */
-
-.blank-chat-welcome {
-  width: 100%;
-  min-height: min(80vh, 52rem);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  gap: 1.9rem;
-  padding: 1rem 1rem 0;
+/* The composer is docked on a phone, so the question takes the upper half. */
+@media (max-width: 719.98px) {
+  .welcome-greeting {
+    justify-content: center;
+    gap: var(--space-32);
+    min-height: min(54vh, 26rem);
+    padding: var(--space-32) var(--space-4) var(--space-24);
+  }
 }
 
 /* The field above the prompt — the only surface where the language's one
    impossibility lives (MeridianField.tsx draws it from the live tokens).
    Height is deliberately modest: the welcome stage's calm is its emptiness,
    and the measurement must never crowd the greeting on a phone. */
-
 .meridian-field {
   /* Fluid, not fixed: the registration map takes a wide share of the column
      and settles between phone and cinema widths. Its curve PRECISION scales
@@ -2044,38 +1246,8 @@ textarea.composer-editor::placeholder {
   pointer-events: none;
 }
 
-.blank-chat-welcome-greeting {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.6rem;
-}
-
-.blank-chat-welcome-eyebrow {
-  margin: 0;
-  font-size: 0.9rem;
-  letter-spacing: 0.01em;
-  color: var(--text-muted);
-}
-
-.blank-chat-welcome-hero {
-  margin: 0;
-  max-width: 24rem;
-  font-size: 1.625rem;
-  /* A quiet invitation rather than a document heading. The desktop welcome
-     stage uses its own 26px/300 role; the shared 350 invitation token remains
-     on the smaller mobile hero, where the extra weight protects legibility. */
-  font-weight: var(--font-weight-desktop-invitation);
-  font-optical-sizing: none;
-  font-variation-settings: "opsz" var(--display-optical-size);
-  line-height: 1.2;
-  letter-spacing: var(--tracking-display-regular);
-  color: var(--text-main);
-}
-
 /* The figures of a run, over the conversation: a line of controls, the figure on the same ground and under
    the same glass as in Lens, and a strip of all of them. */
-
 .figure-lightbox {
   position: fixed;
   inset: 0;
@@ -2186,7 +1358,6 @@ textarea.composer-editor::placeholder {
 }
 
 /* The figure in view has the edge in ink; the one beside it has a quiet one. */
-
 .figure-lightbox-thumb {
   flex: 0 0 auto;
   width: 4.5rem;
@@ -2235,7 +1406,6 @@ textarea.composer-editor::placeholder {
 }
 
 /* Chat figure thumbnails are buttons that open the lightbox. */
-
 .chat-tool-figure-imagebtn {
   display: block;
   width: 100%;
@@ -2281,7 +1451,6 @@ textarea.composer-editor::placeholder {
 
 /* ==highlight== renders as <mark> everywhere house markdown renders — the
    notes editor and chat answers share one voice. */
-
 .pk-message-content mark {
   background: var(--highlight-wash);
   color: inherit;
@@ -2299,7 +1468,6 @@ textarea.composer-editor::placeholder {
 }
 
 /* The list keeps its width while its column closes, and leaves by the left edge: nothing in it reflows. */
-
 .notes-list {
   display: flex;
   flex-direction: column;
@@ -2341,7 +1509,6 @@ textarea.composer-editor::placeholder {
 }
 
 /* The text and everything said about it share one column, --frame-reading wide inside its gutters. */
-
 .notes-column {
   box-sizing: border-box;
   width: 100%;
@@ -2351,7 +1518,6 @@ textarea.composer-editor::placeholder {
 }
 
 /* The note's name, body and source carry no focus ring: the caret says where writing goes. */
-
 .notes-title-input {
   display: block;
   width: 100%;
@@ -2371,7 +1537,6 @@ textarea.composer-editor::placeholder {
    plaintext you can dump into" the way a code editor does. Ligatures off on
    purpose: raw text must never render != as a single glyph. It grows with
    what is in it, so the page scrolls and not a box inside the page. */
-
 .notes-body-input {
   flex: 1 0 auto;
   width: 100%;
@@ -2400,7 +1565,6 @@ textarea.composer-editor::placeholder {
 }
 
 /* Milkdown's own wrappers, so that the writing surface reaches the foot of the pane. */
-
 .notes-md-shell > div,
 .notes-md-shell .milkdown {
   display: flex;
@@ -2420,7 +1584,6 @@ textarea.composer-editor::placeholder {
 
 /* The editable ProseMirror root. pk-message-content supplies the reading
    voice; these lines supply only what an EDITOR needs on top. */
-
 .notes-md-prose {
   flex: 1;
   width: 100%;
@@ -2435,11 +1598,9 @@ textarea.composer-editor::placeholder {
 .notes-md-prose.ProseMirror-hideselection *::selection { background: transparent; }
 
 /* Milkdown wraps every list item's text in a <p>; keep lists tight. */
-
 .notes-md-prose li > p { margin: 0; }
 
 /* What chat gets from its components, on the raw elements the editor emits. */
-
 .notes-md-prose a {
   color: var(--brand-strong);
   text-decoration: underline;
@@ -2461,7 +1622,6 @@ textarea.composer-editor::placeholder {
 
 /* The editor's bare inline <code> wears the same violet chip as chat's
    pk-inline-code — one register, both surfaces. */
-
 .notes-md-prose :not(pre) > code {
   font-family: var(--font-mono);
   font-weight: var(--font-weight-mono);
@@ -2476,7 +1636,6 @@ textarea.composer-editor::placeholder {
    checkbox crisply (borders, not glyphs: sharp at every DPR) and let a
    click on the box toggle it (taskTogglePlugin). The box is the shared one:
    --tick big, in the middle of the first line. */
-
 .notes-md-prose ul:has(> li[data-item-type="task"]) {
   padding-left: calc(var(--tick) + var(--space-8));
 }
@@ -2509,7 +1668,6 @@ textarea.composer-editor::placeholder {
 }
 
 /* The tick: two borders turned — crisper than any glyph. */
-
 .notes-md-prose li[data-item-type="task"][data-checked="true"]::after {
   content: "";
   position: absolute;
@@ -2531,7 +1689,6 @@ textarea.composer-editor::placeholder {
 
 /* Gap cursor (plugin-cursor): the blinking landing strip beside block
    atoms — how you arrow past a table, formula, or media block. */
-
 .notes-md-prose .ProseMirror-gapcursor {
   display: none;
   pointer-events: none;
@@ -2555,7 +1712,6 @@ textarea.composer-editor::placeholder {
 .notes-md-prose.ProseMirror-focused .ProseMirror-gapcursor { display: block; }
 
 /* The shared Table's look on the raw elements ProseMirror emits. */
-
 .notes-md-prose table {
   width: 100%;
   border-collapse: collapse;
@@ -2582,7 +1738,6 @@ textarea.composer-editor::placeholder {
 .notes-md-prose tr:last-child td { border-bottom: 0; }
 
 /* A cell's text is a paragraph; it speaks in the table's size, not the page's. */
-
 .notes-md-prose :is(td, th) p {
   margin: 0;
   line-height: inherit;
@@ -2590,7 +1745,6 @@ textarea.composer-editor::placeholder {
 
 /* Code blocks: the house code stage (chat gets it from CodeBlock components;
    ProseMirror emits a bare pre>code). Editable, so no copy chrome. */
-
 .notes-md-prose pre {
   padding: var(--space-16);
   overflow-x: auto;
@@ -2603,7 +1757,6 @@ textarea.composer-editor::placeholder {
 .notes-md-prose pre code { font: inherit; }
 
 /* prosemirror-tables affordances. */
-
 .notes-md-prose .selectedCell::after {
   content: "";
   position: absolute;
@@ -2629,7 +1782,6 @@ textarea.composer-editor::placeholder {
 /* LaTeX atoms: KaTeX renders the formula; click flips to a raw-TeX editor
    in place. The affordance is a quiet hover fill — math is content, and its
    chrome stays out of the way. */
-
 .notes-math-inline {
   display: inline-block;
   padding: 0 0.15em;
@@ -2652,11 +1804,9 @@ textarea.composer-editor::placeholder {
 }
 
 /* Its room is the block's own padding, without KaTeX's margin on top. */
-
 .notes-math-block .katex-display { margin: 0; }
 
 /* While it is being written, the field is the block. */
-
 .notes-math-block:has(> .notes-math-editor) {
   padding: 0;
   background: none;
@@ -2686,7 +1836,6 @@ textarea.composer-editor::placeholder {
 
 /* Media blocks: the column, not the file, bounds them. A video keeps a dark
    stage in both themes so letterboxing reads as intentional. */
-
 .notes-media-img {
   display: block;
   max-width: 100%;
@@ -2714,7 +1863,6 @@ textarea.composer-editor::placeholder {
 }
 
 /* A formula or a picture the caret has landed on. */
-
 .notes-md-prose :is(.notes-math-inline, .notes-math-block, .notes-md-media).is-selected {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
@@ -2722,7 +1870,6 @@ textarea.composer-editor::placeholder {
 }
 
 /* One pane at a time: the list, or the note over it. */
-
 @media (max-width: 1079.98px) {
   .notes-page { display: flex; }
   .notes-list { display: none; }
@@ -3497,7 +2644,6 @@ textarea.composer-editor::placeholder {
 }
 
 /* The edge carries hover; the card stays where it sits. */
-
 .chat-artifact-card:hover {
   border-color: var(--line-strong);
 }
@@ -3526,7 +2672,6 @@ textarea.composer-editor::placeholder {
 }
 
 /* Academic-style figure caption beneath a run-output figure: calm, muted, paper-like. */
-
 .chat-figure-caption {
   margin: 0.45rem 0.15rem 0;
   font-size: 0.76rem;
@@ -3670,7 +2815,6 @@ textarea.composer-editor::placeholder {
 /* The chip is its open action: focus on it rings the whole chip. The
    download segment is a second control and rings itself, inset on the
    chip's right corners. */
-
 .chat-document-chip:has(.chat-document-chip-open:focus-visible) {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
@@ -3853,7 +2997,6 @@ textarea.composer-editor::placeholder {
 }
 
 /* Mid-gesture the grid must track the pointer, not the 220ms curve. */
-
 .app-main-shell[data-canvas-resizing="true"] {
   transition: none;
   user-select: none;
@@ -3893,7 +3036,6 @@ textarea.composer-editor::placeholder {
 /* The inner frame holds the SAME width the column variable carries, so the
    report never reflows mid-open/close — the column reveals it like a
    curtain — and dragging the divider moves both in lockstep. */
-
 .report-canvas[data-mode="split"] .report-canvas-frame {
   width: calc(var(--report-canvas-col, 40.5rem) - 0.75rem);
   margin-left: auto;
@@ -3902,7 +3044,6 @@ textarea.composer-editor::placeholder {
 /* The reader's handle on the panel edge: an invisible 12px hit area whose
    hairline appears on hover/focus. Ink-quiet until touched, per the calm
    law — the affordance is the cursor, not chrome. */
-
 .report-canvas-resize {
   position: absolute;
   left: -0.25rem;
@@ -4114,7 +3255,6 @@ textarea.composer-editor::placeholder {
 }
 
 /* HTML reports and PDFs fill the body; each frame is the document. */
-
 .report-canvas-html-frame,
 .report-canvas-pdf-frame {
   display: block;
@@ -4126,7 +3266,6 @@ textarea.composer-editor::placeholder {
 
 /* Code, structured data, and plain-text outputs reuse the platform's bounded
    source renderer, but the canvas itself owns scrolling and chrome. */
-
 .report-canvas-source {
   min-height: 100%;
   background: var(--bg-raised);
@@ -4146,7 +3285,6 @@ textarea.composer-editor::placeholder {
 }
 
 /* Markdown reports read like the transcript: same measure, same rhythm. */
-
 .report-canvas-article {
   max-width: var(--frame-reading);
   margin: 0 auto;
@@ -4204,19 +3342,16 @@ textarea.composer-editor::placeholder {
   position: relative;
 }
 
-/* Chat drop overlay ("dump files anywhere"): viewport scrim + one quiet card.
-   The overlay itself is the drop target; the card ignores pointer events so
-   the drop always lands on the full surface. */
-
+/* Drop files anywhere on the chat: the page gives way to one dashed zone that
+   says what a drop does. The whole overlay is the target; the zone ignores
+   the pointer so the drop always lands on the full surface. */
 .app-chat-drop-overlay {
   position: fixed;
   inset: 0;
   z-index: var(--layer-toast);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: color-mix(in oklab, var(--bg-main) 62%, transparent);
-  animation: app-chat-drop-overlay-in 160ms ease;
+  padding: var(--space-16);
+  background: var(--bg-main);
+  animation: app-chat-drop-overlay-in var(--motion-color) var(--motion-ease);
 }
 
 @keyframes app-chat-drop-overlay-in {
@@ -4234,34 +3369,21 @@ textarea.composer-editor::placeholder {
   }
 }
 
-.app-chat-drop-overlay-card {
+.app-chat-drop-overlay-zone {
   display: flex;
+  height: 100%;
   flex-direction: column;
   align-items: center;
-  gap: 0.35rem;
-  padding: 1.6rem 2.4rem;
-  border: 1.5px dashed color-mix(in oklab, var(--text-main) 38%, transparent);
+  justify-content: center;
+  gap: var(--space-4);
+  border: 1px dashed var(--line-strong);
   border-radius: var(--radius-panel);
-  background: var(--bg-raised);
-  box-shadow: var(--shadow);
+  background: var(--fill-1);
+  text-align: center;
   pointer-events: none;
 }
 
-.app-chat-drop-overlay-title {
-  margin: 0;
-  font-size: 1.05rem;
-  font-weight: 600;
-  color: var(--text-main);
-}
-
-.app-chat-drop-overlay-hint {
-  margin: 0;
-  font-size: 0.85rem;
-  color: var(--text-muted);
-}
-
 /* Resources drag hint: a quiet pill that never intercepts the drop. */
-
 .app-resources-drop-hint {
   position: fixed;
   bottom: 1.5rem;
@@ -4285,178 +3407,12 @@ textarea.composer-editor::placeholder {
   }
 }
 
-/* Keyed on aria-expanded, NOT data-state: this button is now both a tooltip
-   trigger and a menu trigger, and Radix writes `data-state` from BOTH — the
-   tooltip's value ("closed" while you are not hovering) wins the merge, so a
-   [data-state="open"] selector silently stops matching while the menu is open.
-   aria-expanded is set only by the menu trigger, so it is uncontested. */
-
-/* Release notices are the reusable product-launch exception to Ultra's
-   monochrome chrome. They attach to the control that changed and persist a
-   versioned receipt so returning users are not repeatedly interrupted. */
-
-.one-time-notice-anchor {
-  display: inline-flex;
-  min-width: 0;
-}
-
-.one-time-notice {
-  z-index: var(--layer-menu);
-  width: min(21.5rem, calc(100vw - 1.5rem));
-  border: 0;
-  border-radius: 1.15rem;
-  background: var(--ultra-launch-surface);
-  color: var(--ultra-launch-foreground);
-  padding: 1rem 1.05rem 1.08rem;
-  box-shadow:
-    0 18px 48px color-mix(in oklab, var(--text-main) 15%, transparent),
-    0 5px 18px color-mix(in oklab, var(--ultra-launch-surface) 18%, transparent);
-  outline: none;
-  transform-origin: var(--radix-popover-content-transform-origin);
-}
-
-.one-time-notice-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 0.85rem;
-}
-
-.one-time-notice-title {
-  margin: 0;
-  max-width: 17rem;
-  font-size: 0.98rem;
-  font-weight: 500;
-  line-height: 1.34;
-  letter-spacing: -0.01em;
-}
-
-.one-time-notice-description {
-  margin: 0.62rem 0 0;
-  max-width: 19rem;
-  font-size: 0.875rem;
-  font-weight: 400;
-  line-height: 1.52;
-  letter-spacing: 0;
-  text-wrap: pretty;
-}
-
-.one-time-notice-dismiss,
-.one-time-notice-action {
-  border: 0;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-  font-family: var(--font-sans);
-  transition: background-color 160ms var(--motion-ease), color 160ms var(--motion-ease);
-}
-
-.one-time-notice-dismiss {
-  display: inline-flex;
-  width: 1.8rem;
-  height: 1.8rem;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-  margin: -0.35rem -0.38rem 0 0;
-  border-radius: var(--radius-pill);
-}
-
-.one-time-notice-dismiss svg {
-  width: 0.86rem;
-  height: 0.86rem;
-  stroke-width: 1.7;
-}
-
-.one-time-notice-action {
-  min-height: 2rem;
-  margin-top: 0.82rem;
-  border-radius: var(--radius-pill);
-  background: color-mix(in oklab, var(--ultra-launch-foreground) 14%, transparent);
-  padding: 0.35rem 0.75rem;
-  font-size: 0.78rem;
-  font-weight: 500;
-  line-height: 1.2;
-  white-space: nowrap;
-}
-
-.one-time-notice-dismiss:hover,
-.one-time-notice-action:hover {
-  background: color-mix(in oklab, var(--ultra-launch-foreground) 14%, transparent);
-}
-
-.one-time-notice-dismiss:focus-visible,
-.one-time-notice-action:focus-visible {
-  outline: 2px solid var(--ultra-launch-foreground);
-  outline-offset: 2px;
-}
-
-.one-time-notice-arrow {
-  fill: var(--ultra-launch-surface);
-}
-
-.one-time-notice[data-state="open"] {
-  animation: one-time-notice-enter 220ms var(--motion-ease);
-}
-
-@keyframes one-time-notice-enter {
-  from {
-    opacity: 0;
-    transform: translateY(-0.2rem) scale(0.985);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .one-time-notice[data-state="open"] {
-    animation: none;
-  }
-}
-
-.app-composer-submit-tooltip {
-  border-radius: var(--composer-item-radius);
-  padding: 0.5rem 0.625rem;
-  box-shadow: var(--shadow);
-  font-size: var(--composer-font-detail);
-  line-height: 1rem;
-  font-weight: var(--font-weight-body);
-  white-space: nowrap;
-}
-
-/* Control tips use the same metrics as Send. Their colors come from the
-   house tooltip primitive; their shape and type come from Soft well. */
-
-.app-composer-tooltip {
-  border-radius: var(--composer-item-radius);
-  padding: 0.5rem 0.625rem;
-  box-shadow: var(--shadow);
-  font-size: var(--composer-font-detail);
-  line-height: 1rem;
-  font-weight: var(--font-weight-body);
-  white-space: nowrap;
-}
-
-.app-composer-submit-tooltip-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.625rem;
-}
-
-.app-composer-submit-tooltip-key {
-  color: currentColor;
-  opacity: 0.6;
-}
-
 /* The point of light. Brass themes itself through --accent-live, so the old
    per-theme ink overrides are gone; the halo token is transparent in Day, so
    the glow declaration below is a no-op on paper and real at night — glow on
    a dark ground is the one bloom Meridian permits, because it is the signal,
    not a surface. Supersedes the CircularLoader spinner (and the rejected
    "beacon"): a running instrument is marked by light, not by motion. */
-
 .running-status-pill {
   --running-status-ink: var(--accent-live);
   display: inline-flex;
@@ -4492,7 +3448,6 @@ textarea.composer-editor::placeholder {
 }
 
 /* The dot of ui/status.tsx while something runs. */
-
 .status-breathe {
   animation: running-point-breathe 2.8s ease-in-out infinite;
 }
@@ -4506,7 +3461,6 @@ textarea.composer-editor::placeholder {
    beat, and starts a new line; it never loops, because a reasoning trace is a
    record, not a spinner passing time. pathLength=1 on the SVG normalises the
    dash math. Brass: thinking is the instrument running. */
-
 .thinking-bar-trace {
   width: 1.6rem;
   height: 0.6rem;
@@ -4608,7 +3562,6 @@ details {
 }
 
 /* In a sheet, which has its own title, the controls take a line of their own. */
-
 .viewer-workspace-headless {
   grid-template-areas:
     "note"
@@ -4619,7 +3572,6 @@ details {
 }
 
 /* In the sheet the content stands under the sheet's own title. */
-
 @media (min-width: 720px) {
   .viewer-workspace-headless {
     --gutter: var(--space-20);
@@ -4648,7 +3600,6 @@ details {
 }
 
 /* The first of the controls that stand apart from the views, when the line is wider than they are. */
-
 .viewer-toolbar-end {
   margin-left: auto;
 }
@@ -4686,7 +3637,6 @@ details {
 }
 
 /* Under 1080 the panel goes below the picture, and the two scroll together. */
-
 .viewer-panes[data-viewer-panel="true"] {
   grid-template-rows: max(16rem, 60%) auto;
   align-content: start;
@@ -4703,7 +3653,6 @@ details {
 }
 
 /* The ground the picture floats on. It follows the theme, and the canvases clear to the same colour. */
-
 .viewer-stage {
   position: relative;
   min-width: 0;
@@ -4714,7 +3663,6 @@ details {
 }
 
 /* A volume is light in the dark, in both themes. */
-
 .viewer-stage-volume {
   background: #08090b;
 }
@@ -4745,7 +3693,6 @@ details {
 }
 
 /* Full screen: the same line of controls, and the picture up to the edges. */
-
 .viewer-shell:fullscreen,
 .viewer-shell-css-fullscreen {
   display: grid;
@@ -4759,7 +3706,6 @@ details {
 }
 
 /* Where the browser has no full screen of its own, the viewer covers the app. */
-
 .viewer-shell-css-fullscreen {
   position: fixed;
   inset: 0;
@@ -4791,7 +3737,6 @@ details {
 }
 
 /* The panel beside the picture. The padding is room for the focus ring, which the scroller would cut. */
-
 .viewer-panel {
   display: grid;
   align-content: start;
@@ -4824,7 +3769,6 @@ details {
 }
 
 /* Where the threshold falls. */
-
 .viewer-histogram > i {
   position: absolute;
   inset-block: 0;
@@ -4841,7 +3785,6 @@ details {
 }
 
 /* The three planes of a volume: one under the other, then the first with the others beside it, then a row. */
-
 .viewer-mpr {
   container-type: inline-size;
   min-width: 0;
@@ -5003,7 +3946,6 @@ details {
 
 /* A document, a table or data in words. The text sits on the sunk ground code has everywhere; a table is on
    the page itself. */
-
 .text-viewer {
   display: flex;
   flex-direction: column;
@@ -5075,7 +4017,6 @@ details {
 }
 
 /* Quiet syntax colours, tuned per theme so they hold AA on the sunk ground. */
-
 .tv-s {
   color: var(--tv-string);
 }
@@ -5130,7 +4071,6 @@ details {
 }
 
 /* The windowing counts on this height: see CSV_ROW_HEIGHT. */
-
 .text-viewer-data-row td {
   max-width: 28rem;
   height: var(--text-viewer-row);
@@ -5233,7 +4173,6 @@ details {
 }
 
 /* The picture would cover the ring of the element it lies in, so the ring is drawn over the picture. */
-
 .viewer-canvas-root:focus-visible::after {
   position: absolute;
   inset: 0;
@@ -5285,7 +4224,6 @@ details {
 
 /* What is written over a picture is on the one dark glass, in both themes: the picture under it can be any
    colour. The zoom is at the top right, the scale at the bottom left. */
-
 .viewer-zoom-toolbar,
 .viewer-stage-flag,
 .viewer-stage-label,
@@ -5332,7 +4270,6 @@ details {
 
 /* In full screen the picture is alone after a moment without the pointer; a move or the keyboard brings the
    controls back. */
-
 .viewer-shell[data-viewer-fullscreen="true"] .viewer-zoom-toolbar {
   transition: opacity var(--motion-color) var(--motion-ease);
 }
@@ -5420,7 +4357,6 @@ details {
 }
 
 /* How much of the plane has arrived. While that is not known the line stays empty and the words say it. */
-
 .viewer-progress {
   width: 7.5rem;
   height: 4px;
@@ -5439,7 +4375,6 @@ details {
 
 /* The still picture that stands in when the canvas cannot draw. Its words and its button are in the middle,
    clear of the readings around the edge. */
-
 .viewer-canvas-root[data-viewer-renderer^="fallback"] {
   display: grid;
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
@@ -5490,7 +4425,6 @@ details {
 
 /* What a volume says about itself: which way it lies, how large it is, where the slices and the cut are.
    The three axes keep one colour each, here and on the planes drawn in the volume. */
-
 .viewer-stage-volume {
   container: viewer-volume / inline-size;
   --viewer-axis-x: #f47f72;
@@ -5515,7 +4449,6 @@ details {
 }
 
 /* Under the line with the size: 12, a line of 32, 8. */
-
 .viewer-volume-orientation-triad {
   top: 3.25rem;
   left: var(--space-12);
@@ -5570,7 +4503,6 @@ details {
 }
 
 /* The line is the width of the volume, and the bracket is the part of it that the label measures. */
-
 .viewer-volume-scale-bar {
   bottom: var(--space-12);
   left: var(--space-12);
@@ -5611,7 +4543,6 @@ details {
 }
 
 /* Too narrow for two readings on one line: the slices go above the scale, and the cut under the size. */
-
 @container viewer-volume (max-width: 44rem) {
   .viewer-volume-slice-cue {
     right: auto;
@@ -5673,7 +4604,6 @@ details {
 
 /* The catalog keeps only the rows in view, so its height is set in the component. The margin is room for
    the focus ring and lets the fills reach the dialog's text. */
-
 .viewer-channel-catalog {
   margin-inline: calc(-1 * var(--space-8));
   overflow-y: auto;
@@ -5681,7 +4611,6 @@ details {
 }
 
 /* The browser's own colour well, as a square of the colour. */
-
 .viewer-channel-color {
   width: var(--control);
   height: var(--control);
@@ -5766,7 +4695,6 @@ details {
    Tailwind's own cubic-bezier(0.4, 0, 0.2, 1), the single off-brand curve in
    this row, which brand-motion.test.ts structurally cannot see because it only
    parses `transition:` shorthands in this file. */
-
 .chat-message-actions {
   display: flex;
   align-items: center;
@@ -5784,7 +4712,6 @@ details {
    inset that flushes the first icon with the text column above it. The
    attribute selector (0,2,0) is what outranks the unlayered
    `.pk-message-actions { justify-content: flex-end }` (0,1,0) above. */
-
 .chat-message-actions[data-role="assistant"] {
   justify-content: flex-start;
   margin-inline-start: -8px;
@@ -5796,7 +4723,6 @@ details {
    Tailwind class on a component this file does not own — if that markup ever
    changes, the keyboard reveal must not go with it. Tabbing into a button that
    stays at opacity 0 is the accessibility half of the touch bug. */
-
 .chat-message-actions:focus-within,
 .group:hover > .chat-message-actions,
 .group:focus-within > .chat-message-actions,
@@ -5821,7 +4747,6 @@ details {
    The BORDER and the hover fill carry the hover signal; press deepens the fill.
    Nothing lifts: rows and controls change fill only, the rule every card and
    control follows. */
-
 .chat-message-action {
   display: inline-flex;
   align-items: center;
@@ -5850,7 +4775,6 @@ details {
 
 /* Focus locates, hover invites: the ring and full ink, never the hover's
    edge as well, which would draw a second ring inside the first. */
-
 .chat-message-action:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
@@ -5864,7 +4788,6 @@ details {
 
 /* Copied: one ink step, never a colour. The palette has no success token and
    its own note downstream says never emerald. */
-
 .chat-message-action[data-state="copied"] {
   color: var(--text-main);
   border-color: var(--line);
@@ -5875,7 +4798,6 @@ details {
    hover and focus. No red icon, no red at rest, no shouting. One rule for both
    themes: Night's danger is solved for its own grounds (4.76:1 on this tint
    over the transcript; Day 4.79:1). */
-
 .chat-message-action[data-tone="destructive"]:hover:not(:disabled) {
   color: var(--danger);
   border-color: color-mix(in oklab, var(--danger) 26%, transparent);
@@ -5889,7 +4811,6 @@ details {
 /* Selection actions float above transcript text. Quiet by design — muted ink
    on the raised surface, the one float shadow, no colour. They are an offer,
    not an announcement; hover moves nothing (each button takes the hover fill). */
-
 .chat-selection-ask {
   position: fixed;
   /* Below every Radix overlay (dialogs, sheets, menus are z-50): the chip only
@@ -5974,7 +4895,6 @@ details {
    and a DOM selection captures BOTH, so quoting a selected formula garbled it
    doubled (review finding). Selection sticks to the visible layer only; screen
    readers still see the MathML, which does not depend on selectability. */
-
 .katex-mathml {
   user-select: none;
 }
@@ -5993,7 +4913,6 @@ details {
    overflow-y stays hidden because a horizontal scrollport would otherwise report
    a fractional vertical overflow from KaTeX's negative struts and show a useless
    vertical scrollbar on tall math. Height is content-driven, so nothing clips. */
-
 /* KaTeX's stock 1.21em factor lifts a low-x-height serif math face up to the
    x-height of a typical text face. Ultra Sans is a high-x-height grotesk, so
    the same factor overshoots on the extenders instead: caps, parentheses and
@@ -6003,7 +4922,6 @@ details {
    heights even out) while math lowercase stays optically near the prose.
    KaTeX's own stylesheet loads lazily after this one but loses on
    specificity, deliberately. */
-
 .pk-markdown .katex,
 .pk-message-content-plain .katex {
   font-size: 1.13em;
@@ -6028,7 +4946,6 @@ details {
    formula scrolls under it. Ghost ink treatment: invisible until the block is
    hovered or the button holds keyboard focus; pointers that cannot hover get
    a quiet constant presence instead of an unreachable affordance. */
-
 .pk-math-display-shell {
   position: relative;
   display: block;
@@ -6045,7 +4962,6 @@ details {
    the button instead of underneath it. Padding on a horizontal scrollport is
    part of the scrollable extent, so the glyphs cannot reach the gutter at
    either end of the scroll. */
-
 .pk-markdown .pk-math-display-shell .katex-display,
 .pk-message-content-plain .pk-math-display-shell .katex-display {
   padding-inline: 2.1rem;
@@ -6073,7 +4989,6 @@ details {
 /* A 27px visual box is right for a ghost affordance and wrong for a finger.
    The pseudo-element grows the HIT area to ~44px (the house touch minimum)
    without growing the ink. */
-
 .pk-math-copy::after {
   content: "";
   position: absolute;
@@ -6110,7 +5025,6 @@ details {
 /* Queued follow-up ("send when this run finishes"): a user-bubble-shaped card
    at reduced presence — real ink, but visibly not yet part of the record. The
    eyebrow states the contract; the × un-queues back to the composer. */
-
 .chat-queued-followup {
   display: flex;
   justify-content: flex-end;
@@ -6171,7 +5085,6 @@ details {
    bubble. Same voice as the queued-followup eyebrow — a label may never be
    louder than its content — with color reserved for the one state that needs
    attention (missed). */
-
 .chat-steering-eyebrow {
   font-size: 0.72rem;
   letter-spacing: 0.01em;
@@ -6195,7 +5108,6 @@ details {
    grammar as the idle composer, so it reads as part of the family rather than
    an afterthought pinned to a corner. Anchored to the non-scrolling chat
    wrapper (the scroll container would carry it away with the content). */
-
 .chat-find-bar {
   position: absolute;
   top: 14px;
@@ -6223,7 +5135,6 @@ details {
    around the input. The border takes the ring ink, so focused-vs-not reads at
    better than 3:1 on its own (a mid-grey shift measured 1.46:1, too subtle to
    locate the keyboard); the shadow stays the one float shadow. */
-
 .chat-find-bar:focus-within {
   border-color: var(--ring);
 }
@@ -6247,7 +5158,6 @@ details {
 /* Kill every focus treatment the browser or a global reset might paint on the
    inner input — the review screenshot showed a stray blue UA ring here. The
    pill's :focus-within border above is the one and only focus signal. */
-
 .chat-find-bar input:focus,
 .chat-find-bar input:focus-visible {
   outline: none;
@@ -6256,7 +5166,6 @@ details {
 
 /* Ticks while navigating — tabular figures keep the pill from reflowing. A
    hairline separates data from controls. */
-
 .chat-find-count {
   margin-left: 6px;
   padding: 0 10px;
@@ -6278,7 +5187,6 @@ details {
    mutation, so streaming re-renders can never orphan a wrapper span. The tint
    reuses the code-selection precedent (color-mix over --brand): a find match
    IS data meaning, which is what the colour budget is reserved for. */
-
 ::highlight(ultra-find-match) {
   background-color: color-mix(in oklab, var(--brand) 20%, transparent);
 }
@@ -6292,7 +5200,6 @@ details {
    so at 45% over the dark panel the current match's own text fell to ~4.3:1 —
    under WCAG AA. 32% measures ~6:1. (The current range is also excluded from
    the match set in code, so the two tints can never stack.) */
-
 .dark ::highlight(ultra-find-current) {
   background-color: color-mix(in oklab, var(--brand) 32%, transparent);
 }
@@ -6300,7 +5207,6 @@ details {
 /* The live prose tail resolves like a measurement reaching focus. Only one
    word is wrapped at a time, and the two identical names alternate so a new
    word restarts the transition without reanimating the settled paragraph. */
-
 .pk-stream-tail {
   animation-duration: 180ms;
   animation-timing-function: cubic-bezier(0.22, 0.61, 0.36, 1);
@@ -6523,7 +5429,6 @@ details {
    `overflow-wrap: break-word` on the rule above still catches tokens too long to
    fit, so nothing overflows. Scope is prose only — table cells already opt out
    through .pk-table-cell's `hyphens: none`, so they are untouched here. */
-
 .pk-markdown :where(p, li, blockquote) {
   hyphens: manual;
 }
@@ -6535,7 +5440,6 @@ details {
    prose measure starts wrapping cells that were readable at full width, which
    trades one legibility problem for a worse one.
    The left edges stay aligned, so wide blocks simply reach further right. */
-
 .pk-markdown > p,
 .pk-markdown > ul,
 .pk-markdown > ol,
@@ -6599,7 +5503,6 @@ details {
 }
 
 /* Agent-emitted ```chart figure (declarative spec -> recharts). */
-
 .pk-chart {
   margin: 0.5rem 0 0.6rem;
   padding: 0.9rem 1rem 0.6rem;
@@ -6635,7 +5538,6 @@ details {
    hog a row: `.pk-table-cell-long` caps their intrinsic contribution at 72ch.
    A table whose unbreakable content (numbers, identifiers) exceeds the wrap
    width scrolls horizontally inside it rather than squeezing values apart. */
-
 .pk-table {
   width: 100%;
   min-width: 33rem;
@@ -6660,7 +5562,6 @@ details {
    never scrolls vertically so sticky never engaged, and the tinted band was a
    second device doing the rule's job. No uppercase — headers are often literal
    identifiers, and recasing mutates data. */
-
 .pk-table-head-cell {
   color: var(--text-muted);
   font-size: 0.74rem;
@@ -6677,7 +5578,6 @@ details {
    chat table rows are inert, and in this app hover marks actionable surfaces
    (nav items, chips, buttons) — data at rest stays at rest. If rows ever gain
    an action, add hover back per the motion spec behind @media (hover: hover). */
-
 .pk-table-body .pk-table-row:nth-child(even) .pk-table-cell {
   background: color-mix(in oklab, var(--bg-main) 60%, transparent);
 }
@@ -6696,7 +5596,6 @@ details {
    `:where(a, strong, em)` arm must sit AFTER the `.pk-markdown :where(...)`
    prose rule (equal specificity) to win back inline elements it re-targets
    inside cells. */
-
 .pk-table-head-cell,
 .pk-table-cell {
   word-break: normal;
@@ -6714,7 +5613,6 @@ details {
    .pk-inline-code anywhere-break; cells flagged .pk-table-cell-long (56+ char
    tokens, e.g. hashes) are exempt so they can still break within their 72ch
    measure. */
-
 .pk-table-cell:not(.pk-table-cell-long) .pk-inline-code,
 .pk-table-head-cell:not(.pk-table-cell-long) .pk-inline-code {
   white-space: nowrap;
@@ -6815,7 +5713,6 @@ details {
    33rem table floor so simple tables fit the viewport, and tighten type +
    padding so more fits before any in-box horizontal scroll is needed. Code
    keeps min-width:max-content so it scrolls instead of wrapping. */
-
 @media (max-width: 640px) {
   .pk-table {
     min-width: auto;
@@ -6852,7 +5749,6 @@ details {
    was growing an invisible Delete to a comfortable 44px. The reveal is now
    owned by .chat-message-actions above, which makes the row genuinely always
    visible under (pointer: coarse) — so the description is finally true. */
-
 @media (pointer: coarse) {
   .pk-message-actions button,
   .chat-message-action {
@@ -6881,7 +5777,6 @@ details {
 /* The live-thinking activity pulse: a canvas constellation drawing in
    currentColor only. The theme token makes it ladder-quiet on paper and
    luminous on Night; reduced motion holds a static frame in-component. */
-
 .thinking-constellation {
   display: block;
   color: var(--thinking-ink);
@@ -6890,15 +5785,9 @@ details {
 @media (max-width: 640px) {
 
   .app-composer-shell {
-    padding-left: max(0.75rem, env(safe-area-inset-left, 0px));
-    padding-right: max(0.75rem, env(safe-area-inset-right, 0px));
-    padding-bottom: calc(0.95rem + env(safe-area-inset-bottom, 0px));
-    background:
-      linear-gradient(
-        180deg,
-        color-mix(in oklab, var(--background) 12%, transparent) 0%,
-        color-mix(in oklab, var(--background) 94%, transparent) 24%
-      );
+    padding-left: max(var(--space-12), env(safe-area-inset-left, 0px));
+    padding-right: max(var(--space-12), env(safe-area-inset-right, 0px));
+    padding-bottom: calc(var(--space-16) + env(safe-area-inset-bottom, 0px));
   }
 
   .hero-state {
@@ -6912,10 +5801,6 @@ details {
   .hero-subtitle {
     margin-top: 0.55rem;
     font-size: 0.88rem;
-  }
-
-  .blank-chat-usage-state {
-    padding: clamp(1rem, 5vh, 2rem) 0 1.5rem;
   }
 
   .chat-run-steps-content {
@@ -7018,7 +5903,6 @@ details {
 }
 
 /* Role corners keep their own names as utilities. `reference` emits no variable: tokens.css owns them. */
-
 @theme reference {
   --radius-mark: 4px;
   --radius-inset: 6px;
@@ -7032,7 +5916,6 @@ details {
 
 /* `md:` and `max-md:` switch where the form tokens do, at 720. `lg:` is 1080, where a screen may add a
    second pane. For anything finer use a container query. */
-
 @theme {
   --breakpoint-md: 45rem;
   --breakpoint-lg: 67.5rem;
@@ -7216,7 +6099,6 @@ details {
 
 /* The live plan checklist inside the "Planning the work" step (ChatRunSteps expansion) —
    the latest write_todos list, one row per item. Mirrors the reasoning indent. */
-
 .chat-run-step-plan {
   margin-top: 0.25rem;
   margin-left: 1.375rem;
@@ -7228,7 +6110,6 @@ details {
 }
 
 /* The reasoning chain-of-thought inside the live "Thinking" step (ChatRunSteps expansion). */
-
 .chat-run-step-reasoning {
   margin-top: 0.25rem;
   margin-left: 1.375rem;
@@ -7243,7 +6124,6 @@ details {
 
 /* The persisted, collapsed-by-default "Thought process" disclosure under a completed answer. Mirrors
    the live-reasoning affordance; the body scrolls so a long trace stays bounded. */
-
 .reasoning-trace {
   margin-top: 0.375rem;
 }
@@ -7480,7 +6360,6 @@ details {
    shadcn button fleet included). Fill and edge hovers read as immediate at
    60ms (nothing lifts any more; see the chrome grammar below); menus stay
    intentionally instant (their items carry no transitions at all). */
-
 button:hover,
 [role="button"]:hover,
 a:hover,
@@ -7507,7 +6386,6 @@ button:active,
    and as a layer it yields to every unlayered rule in this file, at any
    specificity. A component's own decision (the composer's menus are instant)
    always wins over the grammar, whatever the source order. */
-
 @layer meridian {
   /* ELEVATION. Surfaces SIT (cards, tiles: a value step, an edge where the step
      is small), SINK (inputs, wells, tracks) or FLOAT (menus, popovers, selects,
@@ -7525,9 +6403,8 @@ button:active,
       [cmdk-item]
     ):is([data-highlighted], [data-selected="true"], [aria-selected="true"]) {
     --text-muted: var(--text-secondary);
-    /* Aliases computed at :root or the composer scope re-resolve here. */
+    /* An alias computed at :root re-resolves here. */
     --muted-foreground: var(--text-muted);
-    --composer-muted: var(--text-muted);
   }
 
   /* MOTION. Floats SETTLE: they fade in over --motion-float on the house curve

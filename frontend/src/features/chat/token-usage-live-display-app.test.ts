@@ -59,8 +59,10 @@ describe("assistant token usage live display wiring", () => {
       path.join(process.cwd(), "src/components/composer/Composer.tsx"),
       "utf8"
     );
-    expect(composerSource).toMatch(/statusClass \+= " composer-eyebrow";/);
-    expect(composerSource).toMatch(/title=\{running \? runningTitle : undefined\}/);
+    expect(composerSource).toMatch(
+      /<div className="composer-status composer-eyebrow">\{runningLabel\}<\/div>/
+    );
+    expect(composerSource).toMatch(/<Tip label=\{runningTitle\} align="start">/);
 
     const labelStart = appSource.indexOf("const composerRunningLabel = useMemo");
     expect(labelStart).toBeGreaterThan(-1);
@@ -102,30 +104,12 @@ describe("composer running line stays quiet", () => {
 
     // This line sits behind a running turn; it must never be the loudest thing
     // on screen. Full-brightness body text here is the bug this guards.
-    expect(rule).toContain("color: var(--composer-muted)");
+    expect(rule).toContain("color: var(--text-muted)");
+    expect(rule).toContain("font: var(--type-caption)");
     expect(rule).not.toMatch(/color:\s*var\(--(text-primary|foreground|sidebar-foreground)\)/);
-    // The composer's muted ink is the house muted ink, and Night strengthens it
-    // only slightly for contrast. The definitions are pinned, so changing one
-    // is a deliberate design decision. Any allowed mix stays at least half
-    // --text-muted against another muted or secondary token, never brighter ink.
-    const allowedMutedDefinitions = [
-      "var(--text-muted)",
-      "color-mix(in oklab, var(--text-muted) 80%, var(--text-secondary) 20%)",
-    ];
-    for (const definition of allowedMutedDefinitions) {
-      const mix =
-        /^color-mix\(in oklab, var\(--text-muted\) (\d+)%, var\(--text-(?:muted|secondary)\) (\d+)%\)$/.exec(
-          definition
-        );
-      const mutedEnough =
-        definition === "var(--text-muted)" ||
-        (mix !== null && Number(mix[1]) >= 50 && Number(mix[1]) + Number(mix[2]) === 100);
-      expect(mutedEnough, definition).toBe(true);
-    }
-    const mutedDefinitions = [...styles.matchAll(/--composer-muted:\s*([^;]+);/g)].map((m) =>
-      m[1].trim()
-    );
-    expect(new Set(mutedDefinitions)).toEqual(new Set(allowedMutedDefinitions));
+    // The house's muted ink and nothing else: no surface may define a brighter
+    // muted of its own, so the eyebrow cannot be raised by redefining it.
+    expect(styles).not.toMatch(/--composer-muted/);
     // Both the elapsed seconds and the token total tick while running, so
     // proportional digits would reflow the line on every update.
     expect(rule).toContain("font-variant-numeric: tabular-nums");

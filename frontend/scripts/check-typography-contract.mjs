@@ -550,7 +550,6 @@ for (const [token, weight] of [
   ["body", "430"],
   ["reading-body", "400"],
   ["desktop-invitation", "300"],
-  ["invitation", "300"],
   ["action", "500"],
   ["data", "500"],
   ["label", "600"],
@@ -584,8 +583,8 @@ for (const [pattern, message] of [
   // Below 16px a phone's browser zooms in when a field is focused.
   [/@media \(max-width: 719\.98px\)\s*\{\s*:root\s*\{[^}]*--entry-size:\s*var\(--font-size-reading\);/s, "Text in a field must be 16px on a phone"],
   [/\.composer-editor\s*\{[^}]*font:\s*inherit;/s, "Composer must inherit the 16px phone font"],
-  [/\.blank-chat-welcome-hero\s*\{[^}]*font-size:\s*1\.625rem;[^}]*font-weight:\s*var\(--font-weight-desktop-invitation\);/s, "Desktop welcome must use the 26px/300 invitation role"],
-  [/\.mobile-chat-hero-title\s*\{[^}]*font-weight:\s*var\(--font-weight-invitation\);/s, "Mobile welcome must use the invitation role"],
+  [/--type-display:\s*300 1\.625rem\/2rem/, "The invitation on Home must remain 26px/300 on 32px"],
+  [/\.welcome-question\s*\{[^}]*font:\s*var\(--type-display\);/s, "The question on Home must use the invitation role"],
   // Mono surfaces must pin their weight so code and data never inherit the
   // proportional reading grade.
   [/\.pk-inline-code\s*\{[^}]*font-weight:\s*var\(--font-weight-mono\);/s, "Inline code must pin var(--font-weight-mono)"],
@@ -612,9 +611,8 @@ check(
   "Composer must use Ultra Sans native tracking at its rendered size"
 );
 check(
-  /\.blank-chat-welcome-hero\s*\{[^}]*font-size:\s*1\.625rem;[^}]*font-weight:\s*var\(--font-weight-desktop-invitation\);/s.test(stylesCss) &&
-    /\.mobile-chat-hero-title\s*\{[^}]*font-weight:\s*var\(--font-weight-invitation\);/s.test(stylesCss),
-  "Desktop and mobile New Chat invitations must consume their light invitation roles"
+  (stylesCss.match(/\.welcome-question\b/g) ?? []).length === 1,
+  "Desktop and phone must ask the one question on Home in the one role"
 );
 
 check(appSource.includes("<BrandWordmark"), "Sidebar must use the shared BrandWordmark");

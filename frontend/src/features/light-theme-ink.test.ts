@@ -273,20 +273,17 @@ describe("response reading typography", () => {
   });
 
   it("keeps the New Chat invitation lighter than the reading voice", () => {
-    const desktopInvitation = tokenValue("light", "--font-weight-desktop-invitation");
-    const invitation = tokenValue("light", "--font-weight-invitation");
+    const invitation = tokenValue("light", "--font-weight-desktop-invitation");
     const reading = tokenValue("light", "--font-weight-reading-body");
-    expect(desktopInvitation).toBe("300");
-    // One question, one weight, on a desktop and a phone.
     expect(invitation).toBe("300");
+    expect(tokenValue("light", "--type-display")).toMatch(/^300 1\.625rem\/2rem /);
     expect(reading).toBe("400");
     expect(Number(invitation)).toBeLessThan(Number(reading));
-    expect(stylesSource).toMatch(
-      /\.blank-chat-welcome-hero\s*\{[^}]*font-size:\s*1\.625rem;[^}]*font-weight:\s*var\(--font-weight-desktop-invitation\);/s
-    );
-    expect(stylesSource).toMatch(
-      /\.mobile-chat-hero-title\s*\{[^}]*font-weight:\s*var\(--font-weight-invitation\);/s
-    );
+    // One question, one size and one weight, on a desktop and a phone.
+    const questions = [...stylesSource.matchAll(/\.welcome-question\s*\{([^}]*)\}/g)];
+    expect(questions).toHaveLength(1);
+    expect(questions[0][1]).toMatch(/font:\s*var\(--type-display\);/);
+    expect(questions[0][1]).not.toMatch(/font-(size|weight):/);
   });
 
   it("never lets inline emphasis outweigh a heading", () => {

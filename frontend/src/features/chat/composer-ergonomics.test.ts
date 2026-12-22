@@ -161,9 +161,10 @@ describe("the toolbar workflow picker leaves the draft its keys", () => {
 describe("the workflow menu footer holds its height", () => {
   it("reserves and clamps two lines, so the rows above it never move under the pointer", () => {
     const rule = styles.match(/\.composer-menu-context\s*\{([^}]*)\}/)?.[1] ?? "";
-    expect(rule).toMatch(/min-height:\s*calc\(2em \* 1\.45\)/);
-    // The reserved height is two lines only at this line-height.
-    expect(rule).toMatch(/line-height:\s*1\.45;/);
+    expect(rule).toMatch(/min-height:\s*calc\(2em \* var\(--line-height-small\)\);/);
+    // The reserved height is two lines only while the footer is set in small.
+    expect(rule).not.toMatch(/font|line-height:/);
+    expect(styles).toMatch(/\.composer-menu-footer\s*\{[^}]*font:\s*var\(--type-small\);/s);
     // The clamp only applies inside a vertical -webkit-box.
     expect(rule).toMatch(/display:\s*-webkit-box;/);
     expect(rule).toMatch(/-webkit-box-orient:\s*vertical;/);

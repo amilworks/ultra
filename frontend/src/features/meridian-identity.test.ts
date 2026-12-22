@@ -139,12 +139,13 @@ describe("the palette holds — no off-ladder colour returns", () => {
   });
 
   it("sends the primary composer action through the ladder, not clipped black", () => {
-    expect(stylesSource).toMatch(
-      /\.composer-send\s*\{[^}]*background:\s*var\(--primary\);[^}]*color:\s*var\(--primary-foreground\);/s
-    );
-    expect(stylesSource).toMatch(
-      /\.composer-send:not\(:disabled\):hover\s*\{[^}]*background:\s*var\(--brand-strong\);/s
-    );
+    // Send is the shared default button. Its fill and its hover are the ladder's.
+    const button = read("src/components/ui/button.tsx");
+    expect(button).toMatch(/default:\s*"[^"]*bg-primary[^"]*text-primary-foreground[^"]*hover:bg-\(--solid-over\)/);
+    const composerSource = read("src/components/composer/Composer.tsx");
+    const send = composerSource.slice(0, composerSource.indexOf('className="composer-send '));
+    expect(send.slice(send.lastIndexOf("<Button"))).not.toContain("variant=");
+    expect(stylesSource).not.toMatch(/\.composer-send\b/);
   });
 
   it("marks viewer progress with the live accent — loading IS the instrument running", () => {
@@ -314,7 +315,7 @@ describe("de-boxed chrome — depth by value, edges only where real", () => {
 describe("the composer — a calm writing surface", () => {
   it("keeps the read-mode instruction legible at every breakpoint", () => {
     expect(stylesSource).toMatch(
-      /\.composer\[data-read-mode="true"\] \.composer-status\s*\{[^}]*color:\s*var\(--composer-muted\);/s
+      /\.composer-read-hint\s*\{[^}]*color:\s*var\(--text-muted\);/s
     );
   });
 
@@ -322,7 +323,7 @@ describe("the composer — a calm writing surface", () => {
     // Contenteditable focus-visible can also match pointer focus. Keep its
     // treatment quiet in either case; actual keyboard visibility is browser QA.
     expect(stylesSource).toMatch(
-      /\.composer-card:has\(\.composer-editor:focus-visible\)\s*\{[^}]*border-color:\s*var\(--composer-well-focus\);/s
+      /\.composer-card:has\(\.composer-editor:focus-visible\)\s*\{[^}]*border-color:\s*var\(--line-strong\);/s
     );
   });
 
@@ -337,7 +338,7 @@ describe("the composer — a calm writing surface", () => {
 describe("the field — one impossibility, welcome stage only", () => {
   it("mounts MeridianField on the blank welcome and nowhere else", () => {
     expect(appSource).toMatch(
-      /blank-chat-welcome">[\s\S]{0,240}<LazyMeridianField phaseKey=\{welcomeNonce\} \/>/
+      /<WelcomeGreeting[\s\S]{0,120}isPhoneView \? null : \([\s\S]{0,160}<LazyMeridianField phaseKey=\{welcomeNonce\} \/>/
     );
     expect(appSource.match(/<LazyMeridianField/g)).toHaveLength(1);
     expect(appSource).toContain('import("./components/chat/MeridianField")');

@@ -2,6 +2,7 @@ import {
   Suspense,
   memo,
   type CSSProperties,
+  type ReactNode,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -32,6 +33,7 @@ import {
   type ComposerWorkflowChip,
 } from "./components/composer/Composer";
 import { ComposerAttachment, ComposerAttachmentGroup } from "./components/composer/ComposerAttachment";
+import { useComposerUploads } from "./components/composer/useComposerUploads";
 import type {
   ComposerFileToken,
   ComposerHandle,
@@ -117,6 +119,13 @@ import { scheduleStorageWrite } from "./lib/scheduleStorageWrite";
 import { FigureLightboxRoot } from "./components/FigureLightboxRoot";
 import { AnimatedTokenCount } from "./components/chat/AnimatedTokenCount";
 import { FigureCaption } from "./components/chat/FigureCaption";
+import {
+  ProNotice,
+  WelcomeGreeting,
+  WelcomeResumeButton,
+  WelcomeStarters,
+  type WelcomePrimaryAction,
+} from "./components/chat/Welcome";
 import { openFigureLightbox, type LightboxFigure } from "./lib/figureLightbox";
 import { bundleRootForRelativePath, groupPendingUploads } from "./lib/pendingBundles";
 import { filesFromClipboard } from "./lib/clipboardFiles";
@@ -354,13 +363,10 @@ import type {
 } from "./components/ResourceBrowser";
 import {
   Check,
-  ChevronDown,
   Copy,
   Database,
-  History,
   ImageIcon,
   Images,
-  Layers,
   Link2,
   NotebookPen,
   Pencil,
@@ -2675,25 +2681,6 @@ const ConversationMessageRow = memo(
     previousProps.reportVersionCounts === nextProps.reportVersionCounts
 );
 
-// Rotating, composer-forward invitations shown on the empty/new-chat screen. Kept
-// in our calm voice: sentence case, warm, no exclamation. Advanced sequentially by a
-// nonce that bumps on every "New chat" action, so each new chat shows the next one
-// (no consecutive repeats). Nonce starts at 0 on load, so the first thing a fresh
-// session sees is WELCOME_PROMPTS[0].
-const WELCOME_PROMPTS = [
-  "What are we working on?",
-  "Where should we start?",
-  "What are you exploring today?",
-  "What can I help you investigate?",
-  "What should we look at first?",
-  "What's the question?",
-] as const;
-
-function welcomePromptForNonce(nonce: number): string {
-  const len = WELCOME_PROMPTS.length;
-  return WELCOME_PROMPTS[((nonce % len) + len) % len];
-}
-
 // Best-effort first name from an identity string (usually an email). "amil@ucsb.edu"
 // -> "Amil". Returns null when nothing usable can be derived so the greeting is skipped.
 function deriveFirstName(identity: string | null): string | null {
@@ -2709,6 +2696,8 @@ type ConversationTranscriptProps = {
   isPhoneView: boolean;
   welcomeName: string | null;
   welcomeNonce: number;
+  /** What Home shows under the question on a phone. */
+  welcomeNotice: ReactNode;
   messages: UiMessage[];
   streamingMessageId: string | null;
   copiedMessageId: string | null;
@@ -2730,6 +2719,7 @@ const ConversationTranscript = memo(
     isPhoneView,
     welcomeName,
     welcomeNonce,
+    welcomeNotice,
     messages,
     streamingMessageId,
     copiedMessageId,
@@ -2837,7 +2827,6 @@ const ConversationTranscript = memo(
         uploadedFiles,
       ]
     );
-    const welcomePrompt = welcomePromptForNonce(welcomeNonce);
     return (
       <ChatContainerContent
         className="space-y-0 px-4 py-8 sm:px-6 sm:py-14"
@@ -2851,32 +2840,17 @@ const ConversationTranscript = memo(
             </p>
           </div>
         ) : messages.length === 0 ? (
-          <div className="blank-chat-usage-state">
-            {isPhoneView ? (
-              <div className="mobile-chat-hero">
-                <h2 className="mobile-chat-hero-title">What can I help with?</h2>
-                <p className="mobile-chat-hero-subtitle">
-                  Ask anything below — add an image or a resource whenever you like.
-                </p>
-              </div>
-            ) : (
-              <div className="blank-chat-welcome">
-                <Suspense
-                  fallback={<div className="meridian-field" aria-hidden="true" />}
-                >
+          <WelcomeGreeting
+            name={welcomeName}
+            drawing={
+              isPhoneView ? null : (
+                <Suspense fallback={<div className="meridian-field" aria-hidden="true" />}>
                   <LazyMeridianField phaseKey={welcomeNonce} />
                 </Suspense>
-                <div className="blank-chat-welcome-greeting">
-                  {welcomeName ? (
-                    <p className="blank-chat-welcome-eyebrow">
-                      Welcome back, {welcomeName}
-                    </p>
-                  ) : null}
-                  <h2 className="blank-chat-welcome-hero">{welcomePrompt}</h2>
-                </div>
-              </div>
-            )}
-          </div>
+              )
+            }
+            notice={isPhoneView ? welcomeNotice : null}
+          />
         ) : shouldVirtualizeMessages && virtualizedScrollParent ? (
           // Only mount Virtuoso once the StickToBottom scroll element is captured — otherwise
           // customScrollParent is undefined and Virtuoso would spin up its OWN nested scroller
@@ -2921,6 +2895,7 @@ const ConversationTranscript = memo(
     previousProps.isPhoneView === nextProps.isPhoneView &&
     previousProps.welcomeName === nextProps.welcomeName &&
     previousProps.welcomeNonce === nextProps.welcomeNonce &&
+    previousProps.welcomeNotice === nextProps.welcomeNotice &&
     previousProps.messages === nextProps.messages &&
     previousProps.findTarget === nextProps.findTarget &&
     previousProps.streamingMessageId === nextProps.streamingMessageId &&
@@ -7566,8 +7541,7 @@ export function App() {
 
   const [welcomeNonce, setWelcomeNonce] = useState(0);
   const createNewConversation = useCallback((): void => {
-    // Advance the rotating welcome prompt on every new-chat action, even when a blank
-    // draft is reused (so the prompt still changes when the user clicks New chat).
+    // Home draws its grid once for every New chat, also when a blank draft is reused.
     setWelcomeNonce((value) => value + 1);
     const reusableBlankDraft = findReusableBlankDraftConversation(
       conversations,
@@ -11528,6 +11502,8 @@ export function App() {
     setPendingBulkResourceDelete(resourcesToDelete);
   };
 
+  const { uploads: composerUploads, trackUpload: trackComposerUpload } = useComposerUploads();
+  const activeUploadPercent = activeConversation ? composerUploads[activeConversation.id] : undefined;
   const uploadPendingFiles = useCallback(async (
     conversationId: string,
     pendingFilesSnapshot: File[],
@@ -11554,12 +11530,17 @@ export function App() {
       (file) => !bundleRootForRelativePath(file.webkitRelativePath ?? "")
     );
     let uploadedRecords: UploadedFileRecord[];
-    if (bundleFiles.length > 0 && plainFiles.length > 0) {
-      const bundleResponse = await apiClient.uploadFiles(bundleFiles);
-      const plainResponse = await apiClient.uploadFiles(plainFiles);
-      uploadedRecords = [...bundleResponse.uploaded, ...plainResponse.uploaded];
-    } else {
-      uploadedRecords = (await apiClient.uploadFiles(pendingFilesSnapshot)).uploaded;
+    const { onProgress, finish } = trackComposerUpload(conversationId, pendingFilesSnapshot);
+    try {
+      if (bundleFiles.length > 0 && plainFiles.length > 0) {
+        const bundleResponse = await apiClient.uploadFiles(bundleFiles, { onProgress });
+        const plainResponse = await apiClient.uploadFiles(plainFiles, { onProgress });
+        uploadedRecords = [...bundleResponse.uploaded, ...plainResponse.uploaded];
+      } else {
+        uploadedRecords = (await apiClient.uploadFiles(pendingFilesSnapshot, { onProgress })).uploaded;
+      }
+    } finally {
+      finish();
     }
     const response = { uploaded: uploadedRecords };
     const merged = uniqueByFileId([...existingUploadedFiles, ...response.uploaded]);
@@ -11594,7 +11575,7 @@ export function App() {
       allUploadedFiles: merged,
       newlyUploadedFiles: response.uploaded,
     };
-  }, [apiClient, updateConversation]);
+  }, [apiClient, trackComposerUpload, updateConversation]);
 
   const handleCopy = useCallback(async (value: string, feedbackKey?: string): Promise<void> => {
     if (!navigator.clipboard) {
@@ -13462,12 +13443,16 @@ export function App() {
   })();
   const composerNotice: ComposerNotice | null =
     briefGoneFileIds.length > 0
-      ? { text: briefGoneNotice, action: { label: "choose another", onClick: replaceFirstGoneBriefToken } }
+      ? {
+          text: briefGoneNotice,
+          problem: true,
+          action: { label: "Choose another", onClick: replaceFirstGoneBriefToken },
+        }
       : briefWorkflowNeedsFiles && briefWorkflowLabel
         ? {
-            text: `${briefWorkflowLabel} needs a file — @ to bring one in, or`,
+            text: `${briefWorkflowLabel} needs a file. Type @ to bring one in.`,
             action: {
-              label: "choose from your library",
+              label: "Choose from library",
               onClick: () => openComposerResourcePicker({ clearSelection: false }),
             },
           }
@@ -15037,7 +15022,7 @@ export function App() {
       ),
     [activeConversationId, composerDraftsByConversationId, conversations]
   );
-  const welcomePrimaryAction = useMemo(() => {
+  const welcomePrimaryAction = useMemo<WelcomePrimaryAction | null>(() => {
     if (welcomeResumeTarget) {
       const conversation = conversations.find(
         (item) => item.id === welcomeResumeTarget.conversationId
@@ -15047,7 +15032,7 @@ export function App() {
         !title || title === "New conversation" || title === "Unsent draft";
       return {
         conversationId: welcomeResumeTarget.conversationId,
-        kind: "resume" as const,
+        kind: "resume",
         label:
           welcomeResumeTarget.kind === "active-run"
             ? title && title !== "New conversation"
@@ -15062,19 +15047,12 @@ export function App() {
     return welcomeStarterConversation
       ? {
           conversationId: welcomeStarterConversation.id,
-          kind: "continue" as const,
+          kind: "continue",
           label: `Continue “${welcomeStarterConversation.title}”`,
           meta: null,
         }
       : null;
   }, [conversations, welcomeResumeTarget, welcomeStarterConversation]);
-  const [welcomeStartingPointsOpen, setWelcomeStartingPointsOpen] = useState(false);
-  useEffect(() => {
-    if (!welcomeStageActive) {
-      return;
-    }
-    setWelcomeStartingPointsOpen(historyItems.length === 0);
-  }, [activeConversationId, historyItems.length, welcomeStageActive]);
   const startDashboardDraft = useCallback((): void => {
     setActivePromptValue("Build an interactive dashboard from my data: ");
     focusComposerTextarea();
@@ -15087,6 +15065,31 @@ export function App() {
       focusComposerTextarea();
     }
   }, [welcomeStageActive, activeConversationId, focusComposerTextarea]);
+  /* One element for both forms of Home. It keeps its identity while someone types, so the transcript
+     that shows it on a phone does not draw again with every key. */
+  const proNoticeActive = proModeIntroEligible && newChatLandingActive;
+  const proNotice = useMemo(
+    () =>
+      proNoticeActive ? (
+        <ProNotice
+          audienceId={proModeIntroIdentity}
+          onTryPro={() => handleSelectComposerIntelligenceMode("pro")}
+          onDismissed={() => {
+            // A phone would answer this with its keyboard.
+            if (!isPhoneView) {
+              focusComposerTextarea();
+            }
+          }}
+        />
+      ) : null,
+    [
+      focusComposerTextarea,
+      handleSelectComposerIntelligenceMode,
+      isPhoneView,
+      proModeIntroIdentity,
+      proNoticeActive,
+    ]
+  );
 
   // Contextual title for the mobile top bar: the panel name, or the active
   // conversation's title once it has a real exchange (else the shared app wordmark).
@@ -15824,6 +15827,7 @@ export function App() {
                   isPhoneView={isPhoneView}
                   welcomeName={deriveFirstName(authUser)}
                   welcomeNonce={welcomeNonce}
+                  welcomeNotice={proNotice}
                   messages={activeMessages}
                   streamingMessageId={activeStreamingMessageId}
                   copiedMessageId={copiedMessageId}
@@ -15970,14 +15974,6 @@ export function App() {
                   onRemoveWorkflow={removeBriefWorkflow}
                   mode={activeComposerIntelligenceMode}
                   onChangeMode={handleSelectComposerIntelligenceMode}
-                  proIntro={{
-                    noticeId: "pro-mode-launch-2026-08-20",
-                    audienceId: proModeIntroIdentity,
-                    enabled: proModeIntroEligible && newChatLandingActive,
-                    title: "Pro mode is now available",
-                    description:
-                      "Choose Pro when a scientific question benefits from more deliberate reasoning, longer tool use, and added verification.",
-                  }}
                   notice={composerNotice}
                   mention={composerMentionState}
                   onMentionChange={setBriefMention}
@@ -16009,6 +16005,7 @@ export function App() {
                       resourcesError={composerResourcesError}
                       activeResourceId={resolvedActiveComposerResourceId}
                       selectedResourceIds={selectedComposerResourceIds}
+                      onHighlightResource={setActiveComposerResourceId}
                       onResourceInputKeyDown={handleComposerResourceInputKeyDown}
                       onToggleResource={toggleComposerResourceSelection}
                       onConfirmResources={confirmComposerResourceSelection}
@@ -16035,15 +16032,16 @@ export function App() {
                               onRemove={removeActiveNoteSearchScope}
                             />
                           ) : modelNotesReadEnabled && activeNoteSearchScope.recoverableFromReferenceText ? (
-                            <button
+                            <Button
                               type="button"
-                              className="composer-text-action"
+                              variant="outline"
+                              size="sm"
                               aria-label="Allow Ultra to search Notes for this pasted request"
                               onClick={() => setActiveNoteSearchScopeOverride(true)}
                             >
-                              <Search className="size-3.5" aria-hidden="true" />
-                              Search Notes <span>· this message</span>
-                            </button>
+                              <Search aria-hidden="true" />
+                              Search Notes for this message
+                            </Button>
                           ) : null}
                           {activeConversation?.selectedNotes.map((note) => (
                             <ComposerAttachment
@@ -16059,13 +16057,16 @@ export function App() {
                       {pendingPreviewFiles.length > 0 ? (
                         <ComposerAttachmentGroup
                           label="Ready to upload"
-                          action={{
+                          labelShown
+                          uploadPercent={activeUploadPercent}
+                          // One file already has its cross.
+                          action={pendingPreviewFiles.length > 1 && activeUploadPercent === undefined ? {
                             label: "Clear",
                             onClick: () => updateActiveConversation((conversation) => ({
                               ...conversation,
                               pendingFiles: [],
                             })),
-                          }}
+                          } : undefined}
                         >
                           {pendingPreviewFiles.map((file) => (
                             <ComposerAttachment
@@ -16073,7 +16074,7 @@ export function App() {
                               name={file.name}
                               detail={file.sizeLabel}
                               image={file.objectUrl ? { src: file.objectUrl } : undefined}
-                              onRemove={() => {
+                              onRemove={activeUploadPercent === undefined ? () => {
                                 const removeIndices = new Set(file.indices);
                                 updateActiveConversation((conversation) => ({
                                   ...conversation,
@@ -16081,7 +16082,7 @@ export function App() {
                                     (_, itemIndex) => !removeIndices.has(itemIndex)
                                   ),
                                 }));
-                              }}
+                              } : undefined}
                             />
                           ))}
                         </ComposerAttachmentGroup>
@@ -16090,6 +16091,7 @@ export function App() {
                         <ComposerAttachmentGroup
                           label={activeSelectionContextFileIds.length > 0
                             ? "Active analysis context" : "Uploaded context"}
+                          labelShown
                           action={{
                             label: "View",
                             onClick: () => {
@@ -16166,76 +16168,22 @@ export function App() {
               data-hidden={activePrompt.trim() ? "true" : undefined}
               inert={activePrompt.trim().length > 0}
             >
-              <button
-                type="button"
-                className="welcome-starter-chip"
-                data-kind="resume"
-                onClick={() => openConversationById(welcomePrimaryAction.conversationId)}
-              >
-                <History aria-hidden="true" />
-                <span className="welcome-starter-label">{welcomePrimaryAction.label}</span>
-              </button>
+              <WelcomeResumeButton
+                action={welcomePrimaryAction}
+                onOpenConversation={openConversationById}
+              />
             </div>
           ) : null}
           {welcomeStageActive ? (
-            <div className="welcome-starters">
-              {welcomePrimaryAction ? (
-                <button
-                  type="button"
-                  className="welcome-starter-chip"
-                  data-kind={welcomePrimaryAction.kind}
-                  onClick={() => openConversationById(welcomePrimaryAction.conversationId)}
-                >
-                  <History aria-hidden="true" />
-                  <span className="welcome-starter-label">
-                    {welcomePrimaryAction.label}
-                  </span>
-                  {welcomePrimaryAction.meta ? (
-                    <span className="welcome-starter-meta">{welcomePrimaryAction.meta}</span>
-                  ) : null}
-                </button>
-              ) : null}
-              <details
-                className="welcome-starting-points"
-                open={welcomeStartingPointsOpen}
-                onToggle={(event) => {
-                  setWelcomeStartingPointsOpen(event.currentTarget.open);
-                }}
-              >
-                <summary className="welcome-starting-points-summary">
-                  Starting points
-                  <ChevronDown className="welcome-starting-points-chevron" aria-hidden />
-                </summary>
-                <div className="welcome-starting-points-body">
-                  <button
-                    type="button"
-                    className="welcome-starting-point"
-                    onClick={startDashboardDraft}
-                  >
-                    <Table2 aria-hidden="true" />
-                    <span>Draft a dashboard from my data</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="welcome-starting-point"
-                    onClick={openScientificViewerPanel}
-                  >
-                    <Layers aria-hidden="true" />
-                    <span>Inspect an image in Lens</span>
-                  </button>
-                  {!bisqueCredentialsLinked ? (
-                    <button
-                      type="button"
-                      className="welcome-starting-point"
-                      onClick={() => openSettings("bisque")}
-                    >
-                      <Link2 aria-hidden="true" />
-                      <span>Connect my BisQue library</span>
-                    </button>
-                  ) : null}
-                </div>
-              </details>
-            </div>
+            <WelcomeStarters
+              notice={proNotice}
+              primaryAction={welcomePrimaryAction}
+              firstUse={conversationsHydrated && historyItems.length === 0}
+              onOpenConversation={openConversationById}
+              onDraftDashboard={startDashboardDraft}
+              onOpenLens={openScientificViewerPanel}
+              onConnectBisque={bisqueCredentialsLinked ? undefined : () => openSettings("bisque")}
+            />
           ) : null}
           {reportCanvasVisible && activeReportCanvasVersions ? (
             <Suspense fallback={null}>
@@ -16285,11 +16233,9 @@ export function App() {
               });
             }}
           >
-            <div className="app-chat-drop-overlay-card">
-              <p className="app-chat-drop-overlay-title">Drop to attach</p>
-              <p className="app-chat-drop-overlay-hint">
-                Files and folders upload when you send
-              </p>
+            <div className="app-chat-drop-overlay-zone">
+              <p className="text-heading text-foreground">Drop to attach</p>
+              <p className="text-body text-ink-secondary">Files and folders upload when you send.</p>
             </div>
           </div>
         ) : null}

@@ -11,7 +11,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { ArrowUp, Check, ChevronDown, Square, Zap } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, CircleAlert, Square, Zap } from "lucide-react";
 import { Popover as PopoverPrimitive } from "radix-ui";
 
 import { ResourceMentionPicker } from "@/components/chat/ResourceMentionPicker";
@@ -26,16 +26,14 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { OneTimeNotice } from "@/components/ui/one-time-notice";
-import { TooltipProvider } from "@/components/ui/tooltip";
+import { Notice } from "@/components/ui/notice";
+import { Tip, TooltipProvider } from "@/components/ui/tooltip";
 import { resourceMentionOptionId } from "@/features/chat/resource-mention";
-import { cn } from "@/lib/utils";
 import type { ResourceRecord } from "@/types";
 
 import { ComposerAttachMenu } from "./ComposerAttachMenu";
 import { ComposerFallbackEditor } from "./ComposerFallbackEditor";
 import { ComposerMenuContent } from "./ComposerMenuContent";
-import { ComposerTooltip } from "./ComposerTooltip";
 import type {
   ComposerEditorProps,
   ComposerFileToken,
@@ -79,15 +77,9 @@ export type ComposerMentionState = {
 
 export type ComposerNotice = {
   text: string;
+  /** Something is wrong and holds the message back, so the line opens with the problem icon. */
+  problem?: boolean;
   action?: { label: string; onClick: () => void };
-};
-
-export type ComposerProIntro = {
-  noticeId: string;
-  audienceId: string;
-  enabled: boolean;
-  title: string;
-  description: string;
 };
 
 export type ComposerProps = {
@@ -116,7 +108,6 @@ export type ComposerProps = {
   onRemoveWorkflow: () => void;
   mode: ComposerMode;
   onChangeMode: (mode: ComposerMode) => void;
-  proIntro?: ComposerProIntro;
 
   notice?: ComposerNotice | null;
 
@@ -127,7 +118,7 @@ export type ComposerProps = {
 
   /** Slash workflows and the library picker, positioned above the writing surface. */
   menus?: ReactNode;
-  /** Notes chips and pending-upload previews, rendered between the text and the bar. */
+  /** Notes, files and their upload, above the text: attaching one moves neither the text nor the bar. */
   extras?: ReactNode;
 
   runningLabel?: ReactNode;
@@ -196,7 +187,6 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 
   const [focused, setFocused] = useState(false);
   const focusedRef = useRef(false);
-  const [editorReady, setEditorReady] = useState(false);
   const [dismissedQuery, setDismissedQuery] = useState<string | null>(null);
   const [mentionAnchor, setMentionAnchor] = useState<number | null>(null);
   const [controlMenuOpen, setControlMenuOpen] = useState(false);
@@ -249,7 +239,6 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   });
   const collapsed = readMode && !running && !focused && !notice && !menuOpen && !mentionOpen && !controlMenuOpen;
   const placeholder = composerPlaceholder({
-    hydrated,
     welcomeStage,
     readMode: collapsed,
     running,
@@ -293,7 +282,6 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   }, []);
 
   const handleEditorReady = useCallback(() => {
-    setEditorReady(true);
     // The fallback had the caret when the real editor arrived: keep typing.
     if (focusedRef.current) {
       editorRef.current?.focus({ caret: "end", preventScroll: true });
@@ -428,28 +416,39 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   /* Only useful state earns another line. Workflow, mode and files are already
      visible; the composer does not repeat them in a passive summary. */
   let status: ReactNode = null;
-  let statusClass = "composer-status";
   if (hydrated && notice) {
-    statusClass += " composer-status-notice";
     status = (
-      <>
-        {notice.text}
-        {notice.action ? (
-          <>
-            {" "}
-            <button type="button" className="composer-text-action" onClick={notice.action.onClick}>
+      <Notice
+        className="composer-status"
+        action={
+          notice.action ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="text-foreground"
+              onClick={notice.action.onClick}
+            >
               {notice.action.label}
-            </button>
-          </>
+            </Button>
+          ) : undefined
+        }
+      >
+        {notice.problem ? (
+          <CircleAlert className="mr-2 inline size-4 align-[-0.1875rem] text-destructive" aria-hidden="true" />
         ) : null}
-      </>
+        {notice.text}
+      </Notice>
     );
   } else if (running) {
-    statusClass += " composer-eyebrow";
-    status = (
-      <>
-        <span className="composer-status-text">{runningLabel}</span>
-      </>
+    const line = <div className="composer-status composer-eyebrow">{runningLabel}</div>;
+    // The split behind the total, for whoever wonders how a number got that large.
+    status = runningTitle ? (
+      <Tip label={runningTitle} align="start">
+        {line}
+      </Tip>
+    ) : (
+      line
     );
   }
 
@@ -457,21 +456,21 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const modeTag = (
     <DropdownMenu onOpenChange={setControlMenuOpen}>
       <DropdownMenuTrigger asChild>
-        <button
+        <Button
           type="button"
-          className={cn("composer-tag composer-tag-mode", mode === "pro" && "composer-tag-strong")}
+          variant="ghost"
+          className="composer-tag gap-1 text-muted-foreground aria-expanded:text-foreground"
           aria-label={`Intelligence: ${modeLabel}`}
           data-testid="composer-mode-tag"
           disabled={!hydrated}
           onMouseDown={(event) => event.preventDefault()}
         >
-          <span>{modeLabel}</span>
-          <ChevronDown className="composer-tag-chevron" aria-hidden="true" />
-        </button>
+          {modeLabel}
+          <ChevronDown aria-hidden="true" />
+        </Button>
       </DropdownMenuTrigger>
       <ComposerMenuContent
         align="end"
-        className="app-composer-intelligence-menu"
         onCloseAutoFocus={(event) => {
           event.preventDefault();
           current()?.focus();
@@ -491,9 +490,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             value="high"
             data-active={mode === "high" ? "true" : undefined}
           >
-            <span>High</span>
+            High
             <DropdownMenuItemIndicator asChild>
-              <Check data-icon="inline-end" aria-hidden="true" />
+              <Check className="ml-auto text-foreground" aria-hidden="true" />
             </DropdownMenuItemIndicator>
           </DropdownMenuRadioItem>
           <DropdownMenuRadioItem
@@ -501,9 +500,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             data-intelligence-mode="pro"
             data-active={mode === "pro" ? "true" : undefined}
           >
-            <span>Pro</span>
+            Pro
             <DropdownMenuItemIndicator asChild>
-              <Check data-icon="inline-end" aria-hidden="true" />
+              <Check className="ml-auto text-foreground" aria-hidden="true" />
             </DropdownMenuItemIndicator>
           </DropdownMenuRadioItem>
         </DropdownMenuRadioGroup>
@@ -548,7 +547,6 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           data-layout={phone ? "phone" : "desktop"}
           data-read-mode={collapsed ? "true" : undefined}
           data-menu-open={menuOpen || mentionOpen || controlMenuOpen ? "true" : undefined}
-          data-editor={editorReady ? "prosemirror" : "fallback"}
           data-welcome-stage={welcomeStage ? "true" : undefined}
           onSubmit={(event) => {
             event.preventDefault();
@@ -560,11 +558,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         >
           <PopoverPrimitive.Anchor asChild>
             <div ref={cardRef} className="composer-card" onMouseDown={handleCardMouseDown}>
-              {!collapsed && status ? (
-                <div className={statusClass} title={running ? runningTitle : undefined}>
-                  {status}
-                </div>
-              ) : null}
+              {collapsed ? null : status}
+              <div className="composer-extras">{extras}</div>
               <div className="composer-text">
                 {value.length === 0 ? (
                   <span className="composer-placeholder" aria-hidden="true">
@@ -575,7 +570,6 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                   <LazyComposerEditor ref={editorRef} {...editorProps} />
                 </Suspense>
               </div>
-              <div className="composer-extras">{extras}</div>
               <div className="composer-bar">
                 <ComposerAttachMenu
                   disabled={!hydrated}
@@ -596,16 +590,17 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                     }}
                   >
                     <DropdownMenuTrigger asChild>
-                      <button
+                      <Button
                         type="button"
-                        className="composer-tag composer-tag-workflow"
+                        variant="ghost"
+                        className="composer-tag composer-tag-workflow gap-1 text-muted-foreground aria-expanded:text-foreground"
                         aria-label={`Workflow: ${workflow.label}`}
                         data-testid="composer-workflow-tag"
                         onMouseDown={(event) => event.preventDefault()}
                       >
-                        <span>{workflow.label}</span>
-                        <ChevronDown className="composer-tag-chevron" aria-hidden="true" />
-                      </button>
+                        <span className="min-w-0 truncate">{workflow.label}</span>
+                        <ChevronDown aria-hidden="true" />
+                      </Button>
                     </DropdownMenuTrigger>
                     <ComposerMenuContent
                       align="start"
@@ -632,95 +627,63 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                     </ComposerMenuContent>
                   </DropdownMenu>
                 ) : null}
-                {collapsed ? <div className="composer-status">{placeholder}</div> : null}
+                {collapsed ? <div className="composer-read-hint">{placeholder}</div> : null}
                 <div className="composer-end">
-                  {props.proIntro ? (
-                    <OneTimeNotice
-                      noticeId={props.proIntro.noticeId}
-                      audienceId={props.proIntro.audienceId}
-                      enabled={props.proIntro.enabled}
-                      title={props.proIntro.title}
-                      description={props.proIntro.description}
-                      side="top"
-                      align="end"
-                      sideOffset={10}
-                    >
-                      {modeTag}
-                    </OneTimeNotice>
-                  ) : (
-                    modeTag
-                  )}
+                  {modeTag}
                   {running ? (
                     <>
                       {/* Steer, then Queue, then Stop; Stop never moves. Steer reaches
                           the RUNNING agent at its next step; Queue waits the run out. */}
                       {canSteer ? (
                         <>
-                          <ComposerTooltip label="Steer this run now — ⌘↵">
+                          <Tip label="Steer this run" shortcut="⌘↵">
                             <Button
-                              size="icon"
                               type="button"
                               variant="ghost"
-                              onClick={props.onSteer}
+                              size="icon"
                               aria-label="Steer this run"
-                              className="composer-control composer-steer"
+                              onClick={props.onSteer}
                             >
-                              <Zap size={18} />
+                              <Zap aria-hidden="true" />
                             </Button>
-                          </ComposerTooltip>
-                          <ComposerTooltip label="Queue for after this run">
+                          </Tip>
+                          <Tip label="Queue for after this run" shortcut="↵">
                             <Button
-                              size="icon"
                               type="button"
                               variant="ghost"
-                              onClick={props.onQueue}
+                              size="icon"
                               aria-label="Queue follow-up"
-                              className="composer-control composer-queue"
+                              onClick={props.onQueue}
                             >
-                              <ArrowUp size={18} />
+                              <ArrowUp aria-hidden="true" />
                             </Button>
-                          </ComposerTooltip>
+                          </Tip>
                         </>
                       ) : null}
                       <Button
-                        size="icon"
                         type="button"
                         variant="ghost"
-                        onClick={props.onStop}
+                        className="text-ink-secondary"
                         aria-label="Stop response"
-                        title="Stop response"
-                        className="composer-control composer-stop"
+                        onClick={props.onStop}
                       >
-                        <Square className="size-3.5 fill-current" />
-                        <span>Stop</span>
+                        <Square className="fill-current" aria-hidden="true" />
+                        Stop
                       </Button>
                     </>
                   ) : (
-                    <ComposerTooltip
-                      disabled={submitDisabled}
-                      className="app-composer-submit-tooltip"
-                      label={
-                        <span className="app-composer-submit-tooltip-row">
-                          <span>Send prompt</span>
-                          <span className="app-composer-submit-tooltip-key" aria-hidden="true">
-                            ↵
-                          </span>
-                          <span className="sr-only">
-                            Press Enter to send. Shift+Enter starts a new line.
-                          </span>
-                        </span>
-                      }
-                    >
+                    <Tip label="Send" shortcut="↵">
                       <Button
-                        size="icon"
                         type="submit"
+                        size="icon"
                         disabled={submitDisabled}
                         aria-label="Send prompt"
-                        className="composer-control composer-send"
+                        aria-keyshortcuts="Enter"
+                        className="composer-send rounded-pill disabled:bg-(--fill-2) disabled:text-foreground"
                       >
-                        <ArrowUp size={18} />
+                        <ArrowUp aria-hidden="true" />
                       </Button>
-                    </ComposerTooltip>
+                    </Tip>
                   )}
                 </div>
               </div>

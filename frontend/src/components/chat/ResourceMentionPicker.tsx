@@ -1,11 +1,16 @@
-import { type CSSProperties, type MouseEvent, type ReactNode } from "react";
-import { File } from "lucide-react";
+import { type CSSProperties, type MouseEvent } from "react";
 
-import { resourceMentionKindLabel, resourceMentionOptionId } from "@/features/chat/resource-mention";
-import { findQueryMatches, resourceDisplayName } from "@/features/resources/presentation";
-import { formatBytes } from "@/lib/format";
+import { Button } from "@/components/ui/button";
+import { resourceMentionOptionId } from "@/features/chat/resource-mention";
 import { cn } from "@/lib/utils";
 import type { ResourceRecord } from "@/types";
+
+import {
+  ComposerFile,
+  ComposerMenuList,
+  ComposerMenuLoading,
+  ComposerMenuProblem,
+} from "./ComposerMenuParts";
 
 /**
  * The @ picker: the user's library, opened at the caret.
@@ -33,42 +38,6 @@ export type ResourceMentionPickerProps = {
   onUploadInstead?: () => void;
 };
 
-const formatMentionDate = (value: string): string => {
-  try {
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) {
-      return "";
-    }
-    return date.toLocaleDateString([], { month: "short", day: "numeric" });
-  } catch {
-    return "";
-  }
-};
-
-const emphasize = (text: string, query: string): ReactNode => {
-  const ranges = findQueryMatches(text, query);
-  if (ranges.length === 0) {
-    return text;
-  }
-  const parts: ReactNode[] = [];
-  let cursor = 0;
-  ranges.forEach((range, index) => {
-    if (range.start > cursor) {
-      parts.push(text.slice(cursor, range.start));
-    }
-    parts.push(
-      <strong key={index} className="composer-mention-match">
-        {text.slice(range.start, range.end)}
-      </strong>
-    );
-    cursor = range.end;
-  });
-  if (cursor < text.length) {
-    parts.push(text.slice(cursor));
-  }
-  return parts;
-};
-
 export function ResourceMentionPicker({
   variant,
   anchor,
@@ -94,18 +63,9 @@ export function ResourceMentionPicker({
       data-testid="composer-mention-picker"
       onMouseDown={preventBlur}
     >
-      <div
-        id={listboxId}
-        role="listbox"
-        aria-label="Files in your library"
-        className="composer-menu-list"
-      >
+      <ComposerMenuList id={listboxId} aria-label="Files in your library" count={results.length}>
         {results.map((resource) => {
           const active = resource.file_id === activeFileId;
-          const name = resourceDisplayName(resource);
-          const meta = [formatBytes(resource.size_bytes), formatMentionDate(resource.created_at)]
-            .filter((part) => part && part.length > 0)
-            .join(" · ");
           return (
             <div
               key={resource.file_id}
@@ -113,44 +73,48 @@ export function ResourceMentionPicker({
               role="option"
               aria-selected={active}
               className={cn("composer-menu-row", active && "composer-menu-row-active")}
-              onMouseEnter={() => onActivate(resource.file_id)}
+              // Only a moving pointer arms a row: mouseenter also fires when
+              // the list changes under a pointer that has not moved.
+              onMouseMove={() => {
+                if (!active) {
+                  onActivate(resource.file_id);
+                }
+              }}
               onClick={() => onPick(resource)}
             >
-              <File className="composer-menu-icon" aria-hidden="true" />
-              <span className="composer-menu-body">
-                <span className="composer-menu-title">{emphasize(name, trimmedQuery)}</span>
-                <span className="composer-menu-detail">
-                  {[resourceMentionKindLabel(resource), meta].filter(Boolean).join(" · ")}
-                </span>
-              </span>
+              <ComposerFile resource={resource} query={trimmedQuery} />
             </div>
           );
         })}
-        {results.length === 0 ? (
+        {results.length > 0 ? null : error ? (
+          <ComposerMenuProblem>Keep typing to try again.</ComposerMenuProblem>
+        ) : loading ? (
+          <ComposerMenuLoading label="Searching your library…" />
+        ) : (
           <div className="composer-menu-empty" role="presentation">
-            {error
-              ? "Your library could not be searched right now."
-              : loading
-                ? "Searching your library…"
-                : trimmedQuery
-                  ? `Nothing in your library matches “${trimmedQuery}”.`
-                  : "Your library is empty."}
+            {trimmedQuery
+              ? `Nothing in your library matches “${trimmedQuery}”.`
+              : "Your library is empty."}
           </div>
-        ) : null}
-      </div>
+        )}
+      </ComposerMenuList>
       <div className="composer-menu-footer">
-        <span className="composer-menu-hint" aria-hidden="true">
-          ↵ bring in · ↑↓ move · esc
-        </span>
+        {results.length > 0 ? (
+          <span className="composer-menu-hint" aria-hidden="true">
+            ↵ bring in · ↑↓ move · esc
+          </span>
+        ) : null}
         {onUploadInstead ? (
-          <button
+          <Button
             type="button"
-            className="composer-menu-foot-action"
+            variant="ghost"
+            size="sm"
+            className="md:ml-auto"
             onClick={onUploadInstead}
             tabIndex={-1}
           >
             Upload instead…
-          </button>
+          </Button>
         ) : null}
       </div>
     </div>

@@ -77,6 +77,6 @@ export type ComposerEditorProps = {
   /** Return true when the paste was consumed (files, data-shaped text). */
   onPaste?: (event: ClipboardEvent) => boolean;
   onTokenRemoveClick?: (fileId: string) => void;
-  /** The editor is mounted and can take focus. */
+  /** The real editor is mounted and can take focus. The fallback never says so. */
   onReady?: () => void;
 };

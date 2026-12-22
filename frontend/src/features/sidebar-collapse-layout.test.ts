@@ -64,10 +64,10 @@ describe("sidebar collapse layout", () => {
     expect(
       readFileSync(path.join(process.cwd(), "src/components/composer/composerModel.ts"), "utf8")
     ).toContain('return "Ask Ultra…";');
-    expect(appSource.includes('className="welcome-starting-points"')).toBe(true);
+    expect(appSource).toMatch(/\{welcomeStageActive \? \(\s*<WelcomeStarters/);
     expect(appSource.includes('const welcomeHeadline = "What are you working on?";')).toBe(false);
     expect(appSource.includes("Santa Barbara weather")).toBe(false);
-    expect(stylesSource).toMatch(/\.blank-chat-usage-state\s*\{/);
+    expect(stylesSource).toMatch(/\.welcome-greeting\s*\{/);
     expect(stylesSource).toMatch(/\.app-shell-brand\s*\{[^}]*font-weight:\s*400;/s);
   });
 

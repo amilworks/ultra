@@ -8160,14 +8160,10 @@ export function App() {
         const reconcileAndClear = discardSelectionAppendAttemptRef.current;
         if (!reconcileAndClear) return null;
         await reconcileAndClear(selectionSnapshot, true);
-      } catch (error) {
+      } catch {
         if (notesRecoveryScopeRef.current !== recoveryScope) return null;
+        // The dialog says what is left to settle, and that is all there is to say.
         setNoteSelectionDialogOpen(true);
-        showErrorToast(
-          error instanceof Error
-            ? `Couldn’t finish adding to your note: ${error.message}`
-            : "Couldn’t finish adding to your note. Stay signed in and try again."
-        );
         return null;
       }
     }
@@ -8219,13 +8215,12 @@ export function App() {
     try {
       // Waits for an in-flight review write even when discarding.
       await settleTrainingReviewBeforeDeparture(logoutScope);
-    } catch (error) {
+    } catch {
       if (notesRecoveryScopeRef.current !== logoutScope) return;
       // Never trap the account: an unconfirmed, unreadable or permanently
       // failing review copy gets an explicit discard choice of its own. A
       // discarded copy stays until the server confirms departure below.
       if (!discardReview) {
-        showErrorToast(error instanceof Error ? error.message : "Finish saving your Training review before signing out.");
         setUnsafeTrainingDeparture(departure);
         return;
       }
@@ -15535,13 +15530,9 @@ export function App() {
                       variant="ghost"
                       onClick={() => {
                         void discardSelectionAppendAttempt(activeNoteSelectionCapture, true).catch(
-                          (error: unknown) => {
+                          () => {
                             setNoteSelectionDialogOpen(true);
-                            showErrorToast(
-                              error instanceof Error
-                                ? `Couldn’t discard this: ${error.message}`
-                                : "Couldn’t discard this. It is still here."
-                            );
+                            showErrorToast("Couldn’t discard this. It is still here.");
                           }
                         );
                       }}

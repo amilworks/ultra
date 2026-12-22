@@ -1,11 +1,18 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ComponentProps } from "react";
 import { describe, expect, it, vi } from "vitest";
 
 import { AdminConsole } from "./AdminConsole";
-import type { AdminOverviewResponse, AdminRunRecord, RunEvent } from "../types";
+import type {
+  AdminOrganization,
+  AdminOverviewResponse,
+  AdminRunRecord,
+  AdminUserSummary,
+  RunEvent,
+} from "../types";
 
 class ResizeObserverMock {
   observe() {}
@@ -40,6 +47,13 @@ if (!HTMLElement.prototype.scrollIntoView) {
   Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
     configurable: true,
     value: () => undefined,
+  });
+}
+
+if (!window.matchMedia) {
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    value: () => ({ matches: false, addEventListener: () => undefined, removeEventListener: () => undefined }),
   });
 }
 
@@ -140,11 +154,11 @@ const emptyOverview: AdminOverviewResponse = {
 };
 
 const openUsersManagement = (): void => {
-  fireEvent.click(screen.getByRole("tab", { name: /Users/i }));
+  fireEvent.mouseDown(screen.getByRole("tab", { name: /Users/i }));
 };
 
 const openOperations = (): void => {
-  fireEvent.click(screen.getByRole("tab", { name: /Operations/i }));
+  fireEvent.mouseDown(screen.getByRole("tab", { name: /Operations/i }));
 };
 
 const chooseSelectOption = async (name: string, optionName: string): Promise<void> => {
@@ -157,447 +171,497 @@ const chooseSelectOption = async (name: string, optionName: string): Promise<voi
   fireEvent.click(await screen.findByRole("option", { name: optionName }));
 };
 
-describe("AdminConsole", () => {
-  it("uses shadcn selects instead of native browser dropdowns", () => {
-    const source = readFileSync(resolve(process.cwd(), "src/components/AdminConsole.tsx"), "utf8");
+const staleRun: AdminRunRecord = {
+  run_id: "run_stale",
+  user_id: "local-user",
+  conversation_id: "thread_stale",
+  goal: "Train a UNet model and return weights",
+  status: "running",
+  created_at: "2026-06-01T00:00:00Z",
+  updated_at: "2026-06-01T00:10:00Z",
+  duration_seconds: null,
+  tool_names: ["execute"],
+  last_event_kind: "run.heartbeat",
+  last_event_at: "2026-06-01T00:10:00Z",
+  last_event_sequence: 42,
+  last_activity_age_seconds: 1210,
+  event_count: 42,
+  message_delta_count: 1,
+  tool_call_count: 1,
+  artifact_count: 1,
+  heartbeat_count: 1,
+  last_tool_name: "execute",
+  last_tool_at: "2026-06-01T00:09:30Z",
+  first_delta_latency_seconds: 15,
+  first_tool_latency_seconds: 9,
+  first_artifact_latency_seconds: 22,
+  lease_worker_id: "ultra-deepagents-worker",
+  lease_expires_at: "2026-06-01T00:05:00Z",
+  lease_active: false,
+  lease_expired: true,
+  lease_seconds_remaining: 0,
+  lease_last_renewed_at: "2026-06-01T00:00:00Z",
+  lease_last_renewed_age_seconds: 1800,
+  stale: true,
+  stale_reason: "No worker event for 20.2m; latest event was run.heartbeat.",
+};
+const staleRunEvents: RunEvent[] = [
+  {
+    event_type: "tool_call.started",
+    ts: "2026-06-01T00:09:30Z",
+    payload: {
+      sequence: 41,
+      tool_name: "execute",
+      message: "Execute training script",
+    },
+  },
+  {
+    event_type: "run.heartbeat",
+    ts: "2026-06-01T00:10:00Z",
+    payload: {
+      sequence: 42,
+      stage: "silent_compute",
+    },
+  },
+];
 
-    expect(source).not.toMatch(/<select\b/);
-    expect(source).toMatch(/<SelectTrigger/);
+const activity: AdminOverviewResponse["activity"] = [
+  {
+    label: "Daily",
+    window: "24h",
+    messages: 12,
+    user_messages: 7,
+    assistant_messages: 5,
+    tool_calls: 9,
+    active_users: 3,
+    runs: 4,
+    failed_runs: 1,
+    artifacts: 2,
+  },
+  {
+    label: "Weekly",
+    window: "7d",
+    messages: 40,
+    user_messages: 21,
+    assistant_messages: 19,
+    tool_calls: 33,
+    active_users: 8,
+    runs: 12,
+    failed_runs: 2,
+    artifacts: 7,
+  },
+  {
+    label: "Monthly",
+    window: "30d",
+    messages: 120,
+    user_messages: 64,
+    assistant_messages: 56,
+    tool_calls: 95,
+    active_users: 19,
+    runs: 44,
+    failed_runs: 5,
+    artifacts: 31,
+  },
+  {
+    label: "Total",
+    window: "all",
+    messages: 180,
+    user_messages: 96,
+    assistant_messages: 84,
+    tool_calls: 140,
+    active_users: 24,
+    runs: 70,
+    failed_runs: 9,
+    artifacts: 48,
+  },
+];
+
+const workers: AdminOverviewResponse["workers"] = [
+  {
+    worker_id: "worker-card-only",
+    worker_kind: "deepagents",
+    status: "busy",
+    current_run_id: "run_active",
+    hostname: "host",
+    version: "0.1.0",
+    started_at: "2026-06-01T00:00:00Z",
+    last_heartbeat_at: "2026-06-01T00:02:00Z",
+    updated_at: "2026-06-01T00:02:00Z",
+    heartbeat_age_seconds: 12,
+    active: true,
+    stale: false,
+    metadata: { active_tasks: 1 },
+  },
+];
+
+const makeUser = (overrides: Partial<AdminUserSummary> = {}): AdminUserSummary => ({
+  user_id: "user_existing",
+  email: "existing@example.org",
+  display_name: "Existing Researcher",
+  role: "researcher",
+  status: "active",
+  org_id: "local-org",
+  conversations: 2,
+  messages: 12,
+  runs_total: 3,
+  runs_running: 0,
+  runs_failed: 1,
+  runs_succeeded: 2,
+  uploads: 1,
+  storage_bytes: 2048,
+  last_activity_at: "2026-06-01T00:00:00Z",
+  ...overrides,
+});
+
+const makeOrganization = (org_id: string, name: string): AdminOrganization => ({
+  org_id,
+  name,
+  status: "active",
+  created_at: "2026-06-01T00:00:00Z",
+  updated_at: "2026-06-01T00:00:00Z",
+  metadata: {},
+});
+
+type ConsoleProps = ComponentProps<typeof AdminConsole>;
+
+const baseProps = (): ConsoleProps => ({
+  overview: emptyOverview,
+  metrics: null,
+  loadingMetrics: false,
+  metricsRangeDays: 90,
+  onMetricsRangeDaysChange: vi.fn(),
+  organizations: [],
+  users: [],
+  runs: [],
+  issues: [],
+  loadingOverview: false,
+  loadingOrganizations: false,
+  loadingUsers: false,
+  loadingRuns: false,
+  loadingIssues: false,
+  loadErrors: {},
+  actionError: null,
+  runCancellingById: {},
+  deletingConversationKey: null,
+  activeRunEventRunId: null,
+  runEventsById: {},
+  runEventsLoadingById: {},
+  runStatusFilter: "running",
+  runQuery: "",
+  userQuery: "",
+  onRunStatusFilterChange: vi.fn(),
+  onRunQueryChange: vi.fn(),
+  onUserQueryChange: vi.fn(),
+  onRefreshAll: vi.fn(),
+  onCreateOrganization: vi.fn(),
+  onCreateUser: vi.fn(),
+  onDeleteUser: vi.fn(),
+  onCancelRun: vi.fn(),
+  onDeleteConversation: vi.fn(),
+  onInspectRunEvents: vi.fn(),
+});
+
+const renderConsole = (overrides: Partial<ConsoleProps> = {}) =>
+  render(<AdminConsole {...baseProps()} {...overrides} />);
+
+const cardNamed = (name: string): HTMLElement => {
+  const card = screen.getByRole("heading", { name }).closest<HTMLElement>("[data-slot='card']");
+  if (!card) {
+    throw new Error(`No card named ${name}`);
+  }
+  return card;
+};
+
+/** The value under a small fact's name. */
+const fact = (within_: HTMLElement, label: string): string | null | undefined =>
+  within(within_).getByText(label).nextElementSibling?.textContent;
+
+describe("AdminConsole", () => {
+  it("names the screen once and keeps the period on the page it belongs to", () => {
+    renderConsole();
+
+    expect(screen.getByRole("heading", { level: 2, name: "Admin" })).toBeInTheDocument();
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+      "Platform value",
+      "Operations",
+      "Users",
+    ]);
+    expect(screen.getByRole("combobox", { name: "Period" })).toHaveTextContent("Last 90 days");
+    openOperations();
+    expect(screen.queryByRole("combobox", { name: "Period" })).not.toBeInTheDocument();
+  });
+
+  it("has one refresh for the whole console, which holds still while it works", () => {
+    const onRefreshAll = vi.fn();
+    const { rerender } = renderConsole({ onRefreshAll });
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(onRefreshAll).toHaveBeenCalledTimes(1);
+    openUsersManagement();
+    expect(screen.getAllByRole("button", { name: /refresh/i })).toHaveLength(1);
+
+    rerender(<AdminConsole {...baseProps()} onRefreshAll={onRefreshAll} loadingUsers />);
+    const refresh = screen.getByRole("button", { name: "Refresh" });
+    expect(refresh).toHaveAttribute("aria-disabled", "true");
+    expect(refresh).not.toBeDisabled();
+    fireEvent.click(refresh);
+    expect(onRefreshAll).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses shadcn selects instead of native browser dropdowns", () => {
+    for (const file of ["AdminConsole.tsx", "AdminOperations.tsx", "AdminUsers.tsx"]) {
+      const source = readFileSync(resolve(process.cwd(), "src/components", file), "utf8");
+
+      expect(source, file).not.toMatch(/<select\b/);
+      expect(source, file).toMatch(/<SelectTrigger/);
+    }
   });
 
   it("surfaces stale worker-event diagnostics for long autonomous runs", () => {
-    const staleRun: AdminRunRecord = {
-      run_id: "run_stale",
-      user_id: "local-user",
-      conversation_id: "thread_stale",
-      goal: "Train a UNet model and return weights",
-      status: "running",
-      created_at: "2026-06-01T00:00:00Z",
-      updated_at: "2026-06-01T00:10:00Z",
-      duration_seconds: null,
-      tool_names: ["execute"],
-      last_event_kind: "run.heartbeat",
-      last_event_at: "2026-06-01T00:10:00Z",
-      last_event_sequence: 42,
-      last_activity_age_seconds: 1210,
-      event_count: 42,
-      message_delta_count: 1,
-      tool_call_count: 1,
-      artifact_count: 1,
-      heartbeat_count: 1,
-      last_tool_name: "execute",
-      last_tool_at: "2026-06-01T00:09:30Z",
-      first_delta_latency_seconds: 15,
-      first_tool_latency_seconds: 9,
-      first_artifact_latency_seconds: 22,
-      lease_worker_id: "ultra-deepagents-worker",
-      lease_expires_at: "2026-06-01T00:05:00Z",
-      lease_active: false,
-      lease_expired: true,
-      lease_seconds_remaining: 0,
-      lease_last_renewed_at: "2026-06-01T00:00:00Z",
-      lease_last_renewed_age_seconds: 1800,
-      stale: true,
-      stale_reason: "No worker event for 20.2m; latest event was run.heartbeat.",
-    };
-    const events: RunEvent[] = [
-      {
-        event_type: "tool_call.started",
-        ts: "2026-06-01T00:09:30Z",
-        payload: {
-          sequence: 41,
-          tool_name: "execute",
-          message: "Execute training script",
-        },
-      },
-      {
-        event_type: "run.heartbeat",
-        ts: "2026-06-01T00:10:00Z",
-        payload: {
-          sequence: 42,
-          stage: "silent_compute",
-        },
-      },
-    ];
     const onInspectRunEvents = vi.fn();
     const onRequeueRun = vi.fn();
+    const onCancelRun = vi.fn();
 
-    render(
-      <AdminConsole
-        overview={emptyOverview}
-        metrics={null}
-        loadingMetrics={false}
-        metricsRangeDays={90}
-        onMetricsRangeDaysChange={vi.fn()}
-        organizations={[]}
-        users={[]}
-        runs={[staleRun]}
-        issues={[]}
-        loadingOverview={false}
-        loadingOrganizations={false}
-        loadingUsers={false}
-        loadingRuns={false}
-        loadingIssues={false}
-        error={null}
-        runCancellingById={{}}
-        runRequeueingById={{}}
-        deletingConversationKey={null}
-        runStatusFilter="running"
-        runQuery=""
-        userQuery=""
-        activeRunEventRunId="run_stale"
-        runEventsById={{ run_stale: events }}
-        runEventsLoadingById={{}}
-        onRunStatusFilterChange={vi.fn()}
-        onRunQueryChange={vi.fn()}
-        onUserQueryChange={vi.fn()}
-        onRefreshAll={vi.fn()}
-        onRefreshOrganizations={vi.fn()}
-        onRefreshUsers={vi.fn()}
-        onRefreshRuns={vi.fn()}
-        onRefreshIssues={vi.fn()}
-        onCreateOrganization={vi.fn()}
-        onCreateUser={vi.fn()}
-        onDeleteUser={vi.fn()}
-        onCancelRun={vi.fn()}
-        onRequeueRun={onRequeueRun}
-        onDeleteConversation={vi.fn()}
-        onInspectRunEvents={onInspectRunEvents}
-      />
-    );
-
+    renderConsole({
+      runs: [staleRun],
+      activeRunEventRunId: "run_stale",
+      runEventsById: { run_stale: staleRunEvents },
+      onInspectRunEvents,
+      onRequeueRun,
+      onCancelRun,
+    });
     openOperations();
 
-    const staleRunsCard = screen.getByText("Stale runs").closest("[data-slot='card']");
-    expect(staleRunsCard).not.toBeNull();
-    expect(within(staleRunsCard as HTMLElement).getByText("1")).toBeInTheDocument();
-    expect(screen.getByText("Runtime")).toBeInTheDocument();
-    expect(screen.getByText("Recovery")).toBeInTheDocument();
-    expect(screen.getByText("auto every 30s")).toBeInTheDocument();
-    expect(screen.getByText("NATS JetStream")).toBeInTheDocument();
-    expect(screen.getByText("ultra.runs.jobs")).toBeInTheDocument();
-    expect(screen.getByText("external workers")).toBeInTheDocument();
-    expect(screen.getByText("Activity")).toBeInTheDocument();
-    expect(screen.getByText("Tool calls")).toBeInTheDocument();
-    expect(screen.getByText("Queue Health")).toBeInTheDocument();
-    expect(screen.getByText("ULTRA_RUNS")).toBeInTheDocument();
-    expect(screen.getByText("ultra-deepagents-worker")).toBeInTheDocument();
-    expect(screen.getByText("3 pending • 1 in-flight • 2 redelivered")).toBeInTheDocument();
-    expect(screen.getByText("Stale")).toBeInTheDocument();
-    expect(screen.getByText("No worker event for 20.2m; latest event was run.heartbeat.")).toBeInTheDocument();
-    expect(screen.getAllByText("run.heartbeat #42").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText("20.2m silent")).toBeInTheDocument();
-    expect(screen.getByText("1 delta • 1 tool • 1 artifact • 1 heartbeat")).toBeInTheDocument();
-    expect(screen.getByText("Lease expired: ultra-deepagents-worker")).toBeInTheDocument();
-    expect(screen.getByText("Last tool: execute")).toBeInTheDocument();
-    const timeline = screen.getByText("Run Event Timeline").closest(".admin-run-events-panel");
-    expect(timeline).not.toBeNull();
-    expect(within(timeline as HTMLElement).getByText("tool_call.started #41")).toBeInTheDocument();
-    expect(within(timeline as HTMLElement).getByText("run.heartbeat #42")).toBeInTheDocument();
-    expect(within(timeline as HTMLElement).getByText("Execute training script")).toBeInTheDocument();
+    const staleRuns = screen.getByText("Stale runs").closest<HTMLElement>("[data-slot='stat']");
+    expect(within(staleRuns as HTMLElement).getByText("1")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Events" }));
+    const runtime = cardNamed("Runtime");
+    expect(within(runtime).getByText("NATS JetStream")).toBeInTheDocument();
+    expect(fact(runtime, "Recovery")).toBe("Every 30 s");
+    expect(fact(runtime, "Jobs")).toBe("ultra.runs.jobs");
+    expect(fact(runtime, "Workers")).toBe("External workers");
+
+    const queue = cardNamed("Queue");
+    expect(fact(queue, "Stream")).toBe("ULTRA_RUNS");
+    const consumer = within(queue).getByRole("row", { name: /ultra-deepagents-worker/ });
+    const cells = within(consumer).getAllByRole("cell").map((cell) => cell.textContent);
+    expect(cells.slice(1)).toEqual(["3", "1", "2", "Active"]);
+    expect(cells[0]).toContain("3 pending, 1 in flight, 2 redelivered");
+
+    const runs = cardNamed("Runs");
+    expect(within(runs).getByText("Running, stale")).toHaveAttribute("data-tone", "warn");
+    expect(
+      within(runs).getByText("No worker event for 20.2m; latest event was run.heartbeat.")
+    ).toBeInTheDocument();
+    expect(fact(runs, "Last event")).toBe("run.heartbeat #42");
+    expect(fact(runs, "Silent for")).toBe("20.2 min");
+    expect(fact(runs, "Events so far")).toBe("1 delta · 1 tool · 1 artifact · 1 heartbeat");
+    expect(fact(runs, "Lease")).toBe("Expired · ultra-deepagents-worker");
+    expect(fact(runs, "Last tool")).toBe("execute");
+
+    const timeline = within(runs).getByRole("list");
+    expect(within(timeline).getByText("tool_call.started #41")).toBeInTheDocument();
+    expect(within(timeline).getByText("run.heartbeat #42")).toBeInTheDocument();
+    expect(within(timeline).getByText("Execute training script")).toBeInTheDocument();
+
+    const opener = within(runs).getByRole("button", { name: /Train a UNet model/ });
+    expect(opener).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(opener);
+    expect(onInspectRunEvents).toHaveBeenCalledTimes(1);
     expect(onInspectRunEvents).toHaveBeenCalledWith("run_stale");
-    fireEvent.click(screen.getByRole("button", { name: /Requeue/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Requeue run" }));
     expect(onRequeueRun).toHaveBeenCalledWith("run_stale");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel run" }));
+    expect(onCancelRun).toHaveBeenCalledWith("run_stale");
+  });
+
+  it("offers a run only what can be done to it", () => {
+    renderConsole({
+      runs: [{ ...staleRun, status: "succeeded", stale: false, stale_reason: null }],
+      activeRunEventRunId: "run_stale",
+      onRequeueRun: vi.fn(),
+    });
+    openOperations();
+
+    expect(screen.queryByRole("button", { name: "Requeue run" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel run" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete chat" })).toBeInTheDocument();
+    expect(screen.getByText("Succeeded")).toHaveAttribute("data-tone", "quiet");
+  });
+
+  it("asks before it deletes someone's chat, and says that it stays deleted", async () => {
+    const onDeleteConversation = vi.fn();
+    renderConsole({ runs: [staleRun], activeRunEventRunId: "run_stale", onDeleteConversation });
+    openOperations();
+
+    const opener = screen.getByRole("button", { name: "Delete chat" });
+    fireEvent.click(opener);
+    const question = screen.getByRole("alertdialog", { name: "Delete this chat?" });
+    expect(question).toHaveTextContent("You can’t undo this.");
+    expect(onDeleteConversation).not.toHaveBeenCalled();
+
+    fireEvent.click(within(question).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(opener).toHaveFocus());
+    expect(onDeleteConversation).not.toHaveBeenCalled();
+
+    fireEvent.click(opener);
+    fireEvent.click(
+      within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete chat" })
+    );
+    expect(onDeleteConversation).toHaveBeenCalledWith("thread_stale", "local-user");
   });
 
   it("replaces the worker liveness card with periodized activity metrics", () => {
-    render(
-      <AdminConsole
-        overview={{
-          ...emptyOverview,
-          activity: [
-            {
-              label: "Daily",
-              window: "24h",
-              messages: 12,
-              user_messages: 7,
-              assistant_messages: 5,
-              tool_calls: 9,
-              active_users: 3,
-              runs: 4,
-              failed_runs: 1,
-              artifacts: 2,
-            },
-            {
-              label: "Weekly",
-              window: "7d",
-              messages: 40,
-              user_messages: 21,
-              assistant_messages: 19,
-              tool_calls: 33,
-              active_users: 8,
-              runs: 12,
-              failed_runs: 2,
-              artifacts: 7,
-            },
-            {
-              label: "Monthly",
-              window: "30d",
-              messages: 120,
-              user_messages: 64,
-              assistant_messages: 56,
-              tool_calls: 95,
-              active_users: 19,
-              runs: 44,
-              failed_runs: 5,
-              artifacts: 31,
-            },
-            {
-              label: "Total",
-              window: "all",
-              messages: 180,
-              user_messages: 96,
-              assistant_messages: 84,
-              tool_calls: 140,
-              active_users: 24,
-              runs: 70,
-              failed_runs: 9,
-              artifacts: 48,
-            },
-          ],
-          workers: [
-            {
-              worker_id: "worker-card-only",
-              worker_kind: "deepagents",
-              status: "busy",
-              current_run_id: "run_active",
-              hostname: "host",
-              version: "0.1.0",
-              started_at: "2026-06-01T00:00:00Z",
-              last_heartbeat_at: "2026-06-01T00:02:00Z",
-              updated_at: "2026-06-01T00:02:00Z",
-              heartbeat_age_seconds: 12,
-              active: true,
-              stale: false,
-              metadata: { active_tasks: 1 },
-            },
-          ],
-        }}
-        metrics={null}
-        loadingMetrics={false}
-        metricsRangeDays={90}
-        onMetricsRangeDaysChange={vi.fn()}
-        organizations={[]}
-        users={[]}
-        runs={[]}
-        issues={[]}
-        loadingOverview={false}
-        loadingOrganizations={false}
-        loadingUsers={false}
-        loadingRuns={false}
-        loadingIssues={false}
-        error={null}
-        runCancellingById={{}}
-        deletingConversationKey={null}
-        runStatusFilter="running"
-        runQuery=""
-        userQuery=""
-        activeRunEventRunId={null}
-        runEventsById={{}}
-        runEventsLoadingById={{}}
-        onRunStatusFilterChange={vi.fn()}
-        onRunQueryChange={vi.fn()}
-        onUserQueryChange={vi.fn()}
-        onRefreshAll={vi.fn()}
-        onRefreshOrganizations={vi.fn()}
-        onRefreshUsers={vi.fn()}
-        onRefreshRuns={vi.fn()}
-        onRefreshIssues={vi.fn()}
-        onCreateOrganization={vi.fn()}
-        onCreateUser={vi.fn()}
-        onDeleteUser={vi.fn()}
-        onCancelRun={vi.fn()}
-        onDeleteConversation={vi.fn()}
-        onInspectRunEvents={vi.fn()}
-      />
-    );
-
+    renderConsole({ overview: { ...emptyOverview, activity, workers } });
     openOperations();
 
-    const activityCard = screen.getByText("Activity").closest("[data-slot='card']");
-    expect(activityCard).not.toBeNull();
-    expect(within(activityCard as HTMLElement).getByText("Daily")).toBeInTheDocument();
-    expect(within(activityCard as HTMLElement).getByText("Weekly")).toBeInTheDocument();
-    expect(within(activityCard as HTMLElement).getByText("Monthly")).toBeInTheDocument();
-    expect(within(activityCard as HTMLElement).getByText("Total")).toBeInTheDocument();
-    expect(within(activityCard as HTMLElement).getByText("Messages")).toBeInTheDocument();
-    expect(within(activityCard as HTMLElement).getByText("Tool calls")).toBeInTheDocument();
-    expect(within(activityCard as HTMLElement).getByText("Active users")).toBeInTheDocument();
-    expect(within(activityCard as HTMLElement).getByText("Artifacts")).toBeInTheDocument();
-    expect(within(activityCard as HTMLElement).getByText("120")).toBeInTheDocument();
-    expect(within(activityCard as HTMLElement).getByText("95")).toBeInTheDocument();
-    expect(within(activityCard as HTMLElement).getByText("31")).toBeInTheDocument();
-    expect(screen.queryByText("Workers")).not.toBeInTheDocument();
-    expect(screen.queryByText("Durable Deep Agents and tool-worker liveness heartbeats.")).not.toBeInTheDocument();
+    const card = cardNamed("Activity");
+    expect(
+      within(card)
+        .getAllByRole("columnheader")
+        .map((head) => head.textContent)
+    ).toEqual(["Counted", "24 h", "7 days", "30 days", "All time"]);
+    const row = (name: string): Array<string | null> =>
+      within(within(card).getByRole("rowheader", { name }).closest("tr") as HTMLElement)
+        .getAllByRole("cell")
+        .map((cell) => cell.textContent);
+    expect(row("Messages")).toEqual(["12", "40", "120", "180"]);
+    expect(row("Tool calls")).toEqual(["9", "33", "95", "140"]);
+    expect(row("Active users")).toEqual(["3", "8", "19", "24"]);
+    expect(row("Artifacts")).toEqual(["2", "7", "31", "48"]);
     expect(screen.queryByText("worker-card-only")).not.toBeInTheDocument();
   });
 
-  it("separates WorkOS user management into its own admin page", () => {
-    render(
-      <AdminConsole
-        overview={emptyOverview}
-        metrics={null}
-        loadingMetrics={false}
-        metricsRangeDays={90}
-        onMetricsRangeDaysChange={vi.fn()}
-        organizations={[
-          {
-            org_id: "local-org",
-            name: "Local Organization",
-            status: "active",
-            created_at: "2026-06-01T00:00:00Z",
-            updated_at: "2026-06-01T00:00:00Z",
-            metadata: {},
-          },
-        ]}
-        users={[
-          {
-            user_id: "user_existing",
-            email: "existing@example.org",
-            display_name: "Existing Researcher",
-            role: "researcher",
-            status: "active",
-            org_id: "local-org",
-            conversations: 2,
-            messages: 12,
-            runs_total: 3,
-            runs_running: 0,
-            runs_failed: 1,
-            runs_succeeded: 2,
-            uploads: 1,
-            storage_bytes: 2048,
-            last_activity_at: "2026-06-01T00:00:00Z",
-          },
-        ]}
-        runs={[]}
-        issues={[]}
-        loadingOverview={false}
-        loadingOrganizations={false}
-        loadingUsers={false}
-        loadingRuns={false}
-        loadingIssues={false}
-        error={null}
-        runCancellingById={{}}
-        deletingConversationKey={null}
-        runStatusFilter="running"
-        runQuery=""
-        userQuery=""
-        activeRunEventRunId={null}
-        runEventsById={{}}
-        runEventsLoadingById={{}}
-        onRunStatusFilterChange={vi.fn()}
-        onRunQueryChange={vi.fn()}
-        onUserQueryChange={vi.fn()}
-        onRefreshAll={vi.fn()}
-        onRefreshOrganizations={vi.fn()}
-        onRefreshUsers={vi.fn()}
-        onRefreshRuns={vi.fn()}
-        onRefreshIssues={vi.fn()}
-        onCreateOrganization={vi.fn()}
-        onCreateUser={vi.fn()}
-        onDeleteUser={vi.fn()}
-        onCancelRun={vi.fn()}
-        onDeleteConversation={vi.fn()}
-        onInspectRunEvents={vi.fn()}
-      />
-    );
+  it("folds idle consumers away but never one that needs a look", () => {
+    const [consumer] = emptyOverview.queue.consumers ?? [];
+    const idle = Array.from({ length: 10 }, (_, index) => ({
+      ...consumer,
+      name: `idle-${index}`,
+      pending_messages: 0,
+      in_flight_messages: 0,
+      redelivered_messages: 0,
+    }));
+    const missing = { ...consumer, name: "gone", active: false, error: "nats: consumer not found" };
+    renderConsole({
+      overview: { ...emptyOverview, queue: { ...emptyOverview.queue, consumers: [...idle, missing] } },
+    });
+    openOperations();
 
-    expect(screen.getByRole("tab", { name: /Platform value/i })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /Operations/i })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /Users/i })).toBeInTheDocument();
-    expect(screen.queryByLabelText("New user email")).not.toBeInTheDocument();
+    const queue = cardNamed("Queue");
+    expect(within(queue).getByText("gone")).toBeInTheDocument();
+    expect(within(queue).getByText("Missing")).toHaveAttribute("data-tone", "warn");
+    expect(within(queue).queryByText("idle-9")).not.toBeInTheDocument();
+    fireEvent.click(within(queue).getByRole("button", { name: "Show 4 idle consumers" }));
+    expect(within(queue).getByText("idle-9")).toBeInTheDocument();
+  });
+
+  it("says so in the chart's place when nothing ran", () => {
+    renderConsole();
+    openOperations();
+
+    expect(screen.getByText("No runs or uploads in the last 24 hours")).toBeInTheDocument();
+    expect(screen.getByText("No tools used in the last 7 days")).toBeInTheDocument();
+    expect(screen.getByText("No running runs")).toBeInTheDocument();
+    expect(document.querySelector("[data-slot='chart']")).toBeNull();
+  });
+
+  it("puts a failed part's problem in that part and leaves the others alone", () => {
+    const onRefreshAll = vi.fn();
+    renderConsole({ loadErrors: { runs: "connection refused" }, onRefreshAll });
+    openOperations();
+
+    const runs = cardNamed("Runs");
+    expect(within(runs).getByText("Ultra couldn’t load the runs")).toBeInTheDocument();
+    expect(within(cardNamed("Recent issues")).getByText("No issues")).toBeInTheDocument();
+    fireEvent.click(within(runs).getByRole("button", { name: "Try again" }));
+    expect(onRefreshAll).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows one problem, not one for each card, when nothing arrived", () => {
+    const refused = "connection refused";
+    renderConsole({
+      overview: null,
+      loadErrors: {
+        overview: refused,
+        issues: refused,
+        runs: refused,
+        users: refused,
+        organizations: refused,
+      },
+    });
+
+    openOperations();
+    expect(screen.getByText("Ultra couldn’t load Operations")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Try again" })).toHaveLength(1);
+    openUsersManagement();
+    expect(screen.getByText("Ultra couldn’t load Users")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Try again" })).toHaveLength(1);
+  });
+
+  it("shows shapes on the first load and keeps what it has on the next one", () => {
+    const { rerender } = renderConsole({ overview: null, loadingOverview: true, loadingRuns: true });
+    openOperations();
+    expect(screen.getByText("Loading operations")).toBeInTheDocument();
+    expect(screen.queryByText("Stale runs")).not.toBeInTheDocument();
+
+    rerender(<AdminConsole {...baseProps()} runs={[staleRun]} loadingOverview loadingRuns />);
+    expect(screen.queryByText("Loading operations")).not.toBeInTheDocument();
+    expect(screen.getByText("Stale runs")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Train a UNet model/ })).toBeInTheDocument();
+  });
+
+  it("separates user management into its own admin page", () => {
+    renderConsole({
+      organizations: [makeOrganization("local-org", "Local Organization")],
+      users: [makeUser()],
+    });
+    expect(screen.queryByText("existing@example.org")).not.toBeInTheDocument();
 
     openUsersManagement();
 
-    expect(screen.getByRole("heading", { name: "Users Management" })).toBeInTheDocument();
-    expect(screen.getByText(/WorkOS AuthKit signs users in/i)).toBeInTheDocument();
+    const users = cardNamed("Users");
+    expect(within(users).getByText(/WorkOS signs people in/)).toBeInTheDocument();
+    expect(within(users).getByText("existing@example.org")).toBeInTheDocument();
+    expect(within(users).getByText("Local Organization")).toBeInTheDocument();
+    expect(screen.queryByLabelText("New user email")).not.toBeInTheDocument();
+    fireEvent.click(within(users).getByRole("button", { name: "Add user" }));
     expect(screen.getByLabelText("New user email")).toBeInTheDocument();
-    expect(screen.getByText("existing@example.org")).toBeInTheDocument();
-    expect(screen.getByText("Local Organization")).toBeInTheDocument();
+  });
+
+  it("keeps the figures about everyone while a search narrows the table", () => {
+    const everyone = [makeUser(), makeUser({ user_id: "user_admin", role: "admin" })];
+    const { rerender } = renderConsole({ users: everyone });
+    openUsersManagement();
+    const figure = (label: string): string | null | undefined =>
+      screen
+        .getByText(label, { selector: "[data-slot='stat'] dt" })
+        .nextElementSibling?.textContent;
+    expect(figure("Users")).toBe("2");
+
+    rerender(<AdminConsole {...baseProps()} users={[]} userQuery="nobody" />);
+    expect(screen.getByText("No users match this search")).toBeInTheDocument();
+    expect(figure("Users")).toBe("2");
+    expect(figure("Admins")).toBe("1");
   });
 
   it("submits admin-created user accounts", async () => {
     const onCreateUser = vi.fn().mockResolvedValue(undefined);
-
-    render(
-      <AdminConsole
-        overview={emptyOverview}
-        metrics={null}
-        loadingMetrics={false}
-        metricsRangeDays={90}
-        onMetricsRangeDaysChange={vi.fn()}
-        organizations={[
-          {
-            org_id: "local-org",
-            name: "Local Organization",
-            status: "active",
-            created_at: "2026-06-01T00:00:00Z",
-            updated_at: "2026-06-01T00:00:00Z",
-            metadata: {},
-          },
-          {
-            org_id: "smithsonian",
-            name: "Smithsonian",
-            status: "active",
-            created_at: "2026-06-01T00:00:00Z",
-            updated_at: "2026-06-01T00:00:00Z",
-            metadata: {},
-          },
-        ]}
-        users={[
-          {
-            user_id: "user_existing",
-            email: "existing@example.org",
-            display_name: "Existing Researcher",
-            role: "researcher",
-            status: "active",
-            org_id: "local-org",
-            conversations: 0,
-            messages: 0,
-            runs_total: 0,
-            runs_running: 0,
-            runs_failed: 0,
-            runs_succeeded: 0,
-            uploads: 0,
-            storage_bytes: 0,
-          },
-        ]}
-        runs={[]}
-        issues={[]}
-        loadingOverview={false}
-        loadingOrganizations={false}
-        loadingUsers={false}
-        loadingRuns={false}
-        loadingIssues={false}
-        error={null}
-        runCancellingById={{}}
-        deletingConversationKey={null}
-        runStatusFilter="running"
-        runQuery=""
-        userQuery=""
-        activeRunEventRunId={null}
-        runEventsById={{}}
-        runEventsLoadingById={{}}
-        onRunStatusFilterChange={vi.fn()}
-        onRunQueryChange={vi.fn()}
-        onUserQueryChange={vi.fn()}
-        onRefreshAll={vi.fn()}
-        onRefreshOrganizations={vi.fn()}
-        onRefreshUsers={vi.fn()}
-        onRefreshRuns={vi.fn()}
-        onRefreshIssues={vi.fn()}
-        onCreateOrganization={vi.fn()}
-        onCreateUser={onCreateUser}
-        onDeleteUser={vi.fn()}
-        onCancelRun={vi.fn()}
-        onDeleteConversation={vi.fn()}
-        onInspectRunEvents={vi.fn()}
-      />
-    );
-
+    renderConsole({
+      organizations: [
+        makeOrganization("local-org", "Local Organization"),
+        makeOrganization("smithsonian", "Smithsonian"),
+      ],
+      users: [makeUser()],
+      onCreateUser,
+    });
     openUsersManagement();
+    fireEvent.click(screen.getByRole("button", { name: "Add user" }));
+    const dialog = screen.getByRole("dialog", { name: "Add a user" });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add user" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Enter an email address");
+    expect(screen.getByLabelText("New user email")).toHaveFocus();
+    expect(onCreateUser).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText("New user email"), {
       target: { value: "grace@example.org" },
@@ -606,8 +670,8 @@ describe("AdminConsole", () => {
       target: { value: "Grace Hopper" },
     });
     await chooseSelectOption("New user role", "Admin");
-    await chooseSelectOption("New user org", "Smithsonian (smithsonian)");
-    fireEvent.click(screen.getByRole("button", { name: "Create user" }));
+    await chooseSelectOption("New user org", "Smithsonian");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add user" }));
 
     expect(onCreateUser).toHaveBeenCalledWith({
       email: "grace@example.org",
@@ -615,207 +679,126 @@ describe("AdminConsole", () => {
       role: "admin",
       org_id: "smithsonian",
     });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 
-  it("soft-removes admin-managed user accounts", () => {
-    const onDeleteUser = vi.fn();
-
-    render(
-      <AdminConsole
-        overview={emptyOverview}
-        metrics={null}
-        loadingMetrics={false}
-        metricsRangeDays={90}
-        onMetricsRangeDaysChange={vi.fn()}
-        organizations={[]}
-        users={[
-          {
-            user_id: "user_existing",
-            email: "existing@example.org",
-            display_name: "Existing Researcher",
-            role: "researcher",
-            status: "active",
-            org_id: "local-org",
-            conversations: 0,
-            messages: 0,
-            runs_total: 1,
-            runs_running: 0,
-            runs_failed: 0,
-            runs_succeeded: 1,
-            uploads: 0,
-            storage_bytes: 0,
-          },
-        ]}
-        runs={[]}
-        issues={[]}
-        loadingOverview={false}
-        loadingOrganizations={false}
-        loadingUsers={false}
-        loadingRuns={false}
-        loadingIssues={false}
-        error={null}
-        runCancellingById={{}}
-        deletingConversationKey={null}
-        userDeletingById={{}}
-        runStatusFilter="running"
-        runQuery=""
-        userQuery=""
-        activeRunEventRunId={null}
-        runEventsById={{}}
-        runEventsLoadingById={{}}
-        onRunStatusFilterChange={vi.fn()}
-        onRunQueryChange={vi.fn()}
-        onUserQueryChange={vi.fn()}
-        onRefreshAll={vi.fn()}
-        onRefreshOrganizations={vi.fn()}
-        onRefreshUsers={vi.fn()}
-        onRefreshRuns={vi.fn()}
-        onRefreshIssues={vi.fn()}
-        onCreateOrganization={vi.fn()}
-        onCreateUser={vi.fn()}
-        onDeleteUser={onDeleteUser}
-        onCancelRun={vi.fn()}
-        onDeleteConversation={vi.fn()}
-        onInspectRunEvents={vi.fn()}
-      />
-    );
-
+  it("keeps the form and what was typed when the server refuses", async () => {
+    const onCreateUser = vi.fn().mockRejectedValue(new Error("email already exists"));
+    renderConsole({ users: [makeUser()], onCreateUser });
     openUsersManagement();
+    fireEvent.click(screen.getByRole("button", { name: "Add user" }));
+    const dialog = screen.getByRole("dialog", { name: "Add a user" });
+    fireEvent.change(screen.getByLabelText("New user email"), {
+      target: { value: "grace@example.org" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add user" }));
 
-    fireEvent.click(screen.getByRole("button", { name: "Deactivate user user_existing" }));
+    expect(await within(dialog).findByText("Ultra couldn’t add this user")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Details" }));
+    expect(within(dialog).getByText("email already exists")).toBeInTheDocument();
+    expect(screen.getByLabelText("New user email")).toHaveValue("grace@example.org");
+  });
 
+  it("tells organizations with one name apart by their ids", async () => {
+    renderConsole({
+      organizations: [makeOrganization("lab-east", "Vision Lab"), makeOrganization("lab-west", "Vision Lab")],
+      users: [makeUser()],
+    });
+    openUsersManagement();
+    fireEvent.click(screen.getByRole("button", { name: "Add user" }));
+    await chooseSelectOption("New user org", "Vision Lab, lab-west");
+    expect(screen.getByRole("combobox", { name: "New user org" })).toHaveTextContent("lab-west");
+  });
+
+  it("asks before it deactivates an account", async () => {
+    const onDeleteUser = vi.fn();
+    renderConsole({ users: [makeUser()], onDeleteUser });
+    openUsersManagement();
+    expect(screen.queryByRole("button", { name: /Deactivate user/ })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Existing Researcher/ }));
+    const opener = screen.getByRole("button", { name: "Deactivate user user_existing" });
+    fireEvent.click(opener);
+    const question = screen.getByRole("alertdialog", { name: "Deactivate Existing Researcher?" });
+    expect(question).toHaveTextContent("until you re-enable the account");
+    fireEvent.click(within(question).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(opener).toHaveFocus());
+    expect(onDeleteUser).not.toHaveBeenCalled();
+
+    fireEvent.click(opener);
+    fireEvent.click(
+      within(screen.getByRole("alertdialog")).getByRole("button", { name: "Deactivate" })
+    );
     expect(onDeleteUser).toHaveBeenCalledWith("user_existing");
   });
 
-  it("approves and rejects pending WorkOS account requests", () => {
+  it("re-enables a deactivated account without a question", () => {
     const onUpdateUserStatus = vi.fn();
+    renderConsole({ users: [makeUser({ status: "disabled" })], onUpdateUserStatus });
+    openUsersManagement();
+    expect(screen.getByText("Deactivated")).toHaveAttribute("data-tone", "quiet");
+    fireEvent.click(screen.getByRole("button", { name: /Existing Researcher/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Re-enable user user_existing" }));
+    expect(onUpdateUserStatus).toHaveBeenCalledWith("user_existing", "active");
+  });
 
-    render(
-      <AdminConsole
-        overview={emptyOverview}
-        metrics={null}
-        loadingMetrics={false}
-        metricsRangeDays={90}
-        onMetricsRangeDaysChange={vi.fn()}
-        organizations={[]}
-        users={[
-          {
-            user_id: "workos:user_pending",
-            email: "pending@example.org",
-            display_name: "Pending Scientist",
-            role: "researcher",
-            status: "pending",
-            org_id: "local-org",
-            conversations: 0,
-            messages: 0,
-            runs_total: 0,
-            runs_running: 0,
-            runs_failed: 0,
-            runs_succeeded: 0,
-            uploads: 0,
-            storage_bytes: 0,
-          },
-        ]}
-        runs={[]}
-        issues={[]}
-        loadingOverview={false}
-        loadingOrganizations={false}
-        loadingUsers={false}
-        loadingRuns={false}
-        loadingIssues={false}
-        error={null}
-        runCancellingById={{}}
-        deletingConversationKey={null}
-        userUpdatingById={{}}
-        runStatusFilter="running"
-        runQuery=""
-        userQuery=""
-        activeRunEventRunId={null}
-        runEventsById={{}}
-        runEventsLoadingById={{}}
-        onRunStatusFilterChange={vi.fn()}
-        onRunQueryChange={vi.fn()}
-        onUserQueryChange={vi.fn()}
-        onRefreshAll={vi.fn()}
-        onRefreshOrganizations={vi.fn()}
-        onRefreshUsers={vi.fn()}
-        onRefreshRuns={vi.fn()}
-        onRefreshIssues={vi.fn()}
-        onCreateOrganization={vi.fn()}
-        onCreateUser={vi.fn()}
-        onDeleteUser={vi.fn()}
-        onUpdateUserStatus={onUpdateUserStatus}
-        onCancelRun={vi.fn()}
-        onDeleteConversation={vi.fn()}
-        onInspectRunEvents={vi.fn()}
-      />
-    );
-
+  it("puts whoever is waiting first, with both answers in the row", () => {
+    const onUpdateUserStatus = vi.fn();
+    renderConsole({
+      users: [
+        makeUser(),
+        makeUser({
+          user_id: "workos:user_pending",
+          email: "pending@example.org",
+          display_name: "Pending Scientist",
+          status: "pending",
+        }),
+      ],
+      onUpdateUserStatus,
+    });
     openUsersManagement();
 
-    expect(screen.getByText("Pending review")).toBeInTheDocument();
+    expect(screen.getByText("Waiting for review")).toBeInTheDocument();
+    const [, first] = within(cardNamed("Users")).getAllByRole("row");
+    expect(within(first).getByText("Pending Scientist")).toBeInTheDocument();
+    expect(within(first).getByText("Waiting")).toHaveAttribute("data-tone", "warn");
     fireEvent.click(screen.getByRole("button", { name: "Approve user workos:user_pending" }));
     fireEvent.click(screen.getByRole("button", { name: "Reject user workos:user_pending" }));
 
-    expect(onUpdateUserStatus).toHaveBeenCalledWith("workos:user_pending", "active");
-    expect(onUpdateUserStatus).toHaveBeenCalledWith("workos:user_pending", "rejected");
+    expect(onUpdateUserStatus.mock.calls).toEqual([
+      ["workos:user_pending", "active"],
+      ["workos:user_pending", "rejected"],
+    ]);
+    // Answering is not opening.
+    expect(within(first).getByRole("button", { name: /Pending Scientist/ })).toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
+  });
+
+  it("says what couldn't be done beside the account it was about", () => {
+    renderConsole({
+      users: [makeUser(), makeUser({ user_id: "user_other", display_name: "Someone Else" })],
+      actionError: {
+        subject: "user_other",
+        title: "Ultra couldn’t deactivate this account",
+        detail: "conflict",
+      },
+    });
+    openUsersManagement();
+    const row = screen.getByText("Ultra couldn’t deactivate this account").closest("tr");
+    expect(within(row as HTMLElement).getByText("Someone Else")).toBeInTheDocument();
   });
 
   it("submits admin-created organizations", async () => {
     const onCreateOrganization = vi.fn().mockResolvedValue(undefined);
-
-    render(
-      <AdminConsole
-        overview={emptyOverview}
-        metrics={null}
-        loadingMetrics={false}
-        metricsRangeDays={90}
-        onMetricsRangeDaysChange={vi.fn()}
-        organizations={[
-          {
-            org_id: "local-org",
-            name: "Local Organization",
-            status: "active",
-            created_at: "2026-06-01T00:00:00Z",
-            updated_at: "2026-06-01T00:00:00Z",
-            metadata: {},
-          },
-        ]}
-        users={[]}
-        runs={[]}
-        issues={[]}
-        loadingOverview={false}
-        loadingOrganizations={false}
-        loadingUsers={false}
-        loadingRuns={false}
-        loadingIssues={false}
-        error={null}
-        runCancellingById={{}}
-        deletingConversationKey={null}
-        runStatusFilter="running"
-        runQuery=""
-        userQuery=""
-        activeRunEventRunId={null}
-        runEventsById={{}}
-        runEventsLoadingById={{}}
-        onRunStatusFilterChange={vi.fn()}
-        onRunQueryChange={vi.fn()}
-        onUserQueryChange={vi.fn()}
-        onRefreshAll={vi.fn()}
-        onRefreshOrganizations={vi.fn()}
-        onRefreshUsers={vi.fn()}
-        onRefreshRuns={vi.fn()}
-        onRefreshIssues={vi.fn()}
-        onCreateOrganization={onCreateOrganization}
-        onCreateUser={vi.fn()}
-        onDeleteUser={vi.fn()}
-        onCancelRun={vi.fn()}
-        onDeleteConversation={vi.fn()}
-        onInspectRunEvents={vi.fn()}
-      />
-    );
-
+    renderConsole({
+      organizations: [makeOrganization("local-org", "Local Organization")],
+      onCreateOrganization,
+    });
     openUsersManagement();
+    fireEvent.click(screen.getByRole("button", { name: "Add organization" }));
+    const dialog = screen.getByRole("dialog", { name: "Add an organization" });
 
     fireEvent.change(screen.getByLabelText("New org id"), {
       target: { value: "allen-institute" },
@@ -823,12 +806,13 @@ describe("AdminConsole", () => {
     fireEvent.change(screen.getByLabelText("New org name"), {
       target: { value: "Allen Institute" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Create org" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add organization" }));
 
     expect(onCreateOrganization).toHaveBeenCalledWith({
       org_id: "allen-institute",
       name: "Allen Institute",
       status: "active",
     });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 });

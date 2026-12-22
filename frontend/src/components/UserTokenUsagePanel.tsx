@@ -1,10 +1,12 @@
-import { Separator } from "@/components/ui/separator";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Loading } from "@/components/ui/loading";
+import { Problem } from "@/components/ui/problem";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Stat, Stats } from "@/components/ui/stats";
 import { formatDurationSeconds, formatTokens } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { TokenUsageResponse } from "@/types";
 import { TokenActivityHeatmap } from "./TokenActivityHeatmap";
-import { SystemMessage } from "./prompt-kit/system-message";
 
 type UsagePanelDensity = "default" | "compact";
 
@@ -13,15 +15,19 @@ export type UserTokenUsagePanelProps = {
   loading?: boolean;
   error?: string | null;
   className?: string;
+  /** `compact` for a dialog, where the parts stand closer. */
   density?: UsagePanelDensity;
 };
 
-function UsageStat({ label, value }: { label: string; value: string }) {
+const formatDays = (days: number): string => `${days} day${days === 1 ? "" : "s"}`;
+
+/** The two parts of the panel in shapes, at the size they arrive in. */
+function UsageLoading() {
   return (
-    <div className="user-token-usage-stat">
-      <div className="user-token-usage-stat-value">{value}</div>
-      <div className="user-token-usage-stat-label">{label}</div>
-    </div>
+    <Loading label="Loading your usage" className="gap-6">
+      <Skeleton className="h-44 w-full rounded-card @lg:h-24" />
+      <Skeleton className="h-40 w-full rounded-card @lg:h-60" />
+    </Loading>
   );
 }
 
@@ -32,58 +38,38 @@ export function UserTokenUsagePanel({
   className,
   density = "default",
 }: UserTokenUsagePanelProps) {
-  const usageSummary = tokenUsage?.summary;
+  const summary = tokenUsage?.summary;
   return (
-    <section className={cn("user-token-usage-panel", className)} data-density={density}>
-      <div className="user-token-usage-heading">
-        <h2>Usage</h2>
-        <p>Token activity across all of your runs.</p>
-      </div>
-      <Separator />
-      {loading ? (
-        <div className="user-token-usage-loading">
-          <Skeleton className="h-24 w-full" />
-          <Skeleton className="h-44 w-full" />
-        </div>
+    <section
+      className={cn("@container grid min-w-0", density === "compact" ? "gap-5" : "gap-6", className)}
+    >
+      {/* On a phone the open tab already says it. */}
+      <h2 className="border-b border-line pb-5 text-heading max-md:sr-only">Usage</h2>
+      {loading && !tokenUsage ? (
+        <UsageLoading />
       ) : error ? (
-        <SystemMessage variant="error" fill>
-          {error}
-        </SystemMessage>
-      ) : usageSummary ? (
+        <Problem title="Ultra couldn’t load your usage" details={error} />
+      ) : tokenUsage && summary && summary.lifetime_total_tokens > 0 ? (
         <>
-          <div className="user-token-usage-stats">
-            <UsageStat
-              label="Lifetime tokens"
-              value={formatTokens(usageSummary.lifetime_total_tokens)}
-            />
-            <UsageStat
-              label="Peak day"
-              value={formatTokens(usageSummary.peak_daily_total)}
-            />
-            <UsageStat
-              label="Longest task"
-              value={formatDurationSeconds(usageSummary.longest_task_seconds)}
-            />
-            <UsageStat
-              label="Current streak"
-              value={`${usageSummary.current_streak_days} day${
-                usageSummary.current_streak_days === 1 ? "" : "s"
-              }`}
-            />
-            <UsageStat
-              label="Longest streak"
-              value={`${usageSummary.longest_streak_days} day${
-                usageSummary.longest_streak_days === 1 ? "" : "s"
-              }`}
-            />
-          </div>
-          <Separator />
+          {/* It stands on a dialog, which in Night has the card's own ground, so its edge is a hairline. */}
+          <Stats className="grid-cols-2 border-line @lg:grid-cols-4">
+            <Stat label="Lifetime tokens" value={formatTokens(summary.lifetime_total_tokens)}>
+              Across all runs
+            </Stat>
+            <Stat label="Peak day" value={formatTokens(summary.peak_daily_total)}>
+              Tokens in one day
+            </Stat>
+            <Stat label="Longest task" value={formatDurationSeconds(summary.longest_task_seconds)}>
+              From start to answer
+            </Stat>
+            <Stat label="Current streak" value={formatDays(summary.current_streak_days)}>
+              {`Longest ${formatDays(summary.longest_streak_days)}`}
+            </Stat>
+          </Stats>
           <TokenActivityHeatmap daily={tokenUsage.daily} />
         </>
       ) : (
-        <div className="user-token-usage-empty">
-          No token usage recorded yet. Run a task to start tracking.
-        </div>
+        <EmptyState title="No tokens used yet">Each run you start is counted here.</EmptyState>
       )}
     </section>
   );

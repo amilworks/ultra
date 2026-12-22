@@ -5,21 +5,30 @@ import { ContextMenu as ContextMenuPrimitive } from "radix-ui"
 import { rememberContextMenuOpener } from "@/hooks/use-return-focus"
 import { cn } from "@/lib/utils"
 
+const TriggerRef = React.createContext<React.RefObject<HTMLSpanElement | null> | null>(null)
+
 function ContextMenu({
   ...props
 }: React.ComponentProps<typeof ContextMenuPrimitive.Root>) {
-  return <ContextMenuPrimitive.Root data-slot="context-menu" {...props} />
+  const triggerRef = React.useRef<HTMLSpanElement>(null)
+  return (
+    <TriggerRef.Provider value={triggerRef}>
+      <ContextMenuPrimitive.Root data-slot="context-menu" {...props} />
+    </TriggerRef.Provider>
+  )
 }
 
 function ContextMenuTrigger({
   disabled,
   onKeyDown,
   ...props
-}: React.ComponentProps<typeof ContextMenuPrimitive.Trigger>) {
+}: Omit<React.ComponentProps<typeof ContextMenuPrimitive.Trigger>, "ref">) {
+  const triggerRef = React.useContext(TriggerRef)
   return (
     <ContextMenuPrimitive.Trigger
       data-slot="context-menu-trigger"
       {...props}
+      ref={triggerRef}
       disabled={disabled}
       onKeyDown={(event) => {
         onKeyDown?.(event)
@@ -54,8 +63,10 @@ function ContextMenuPortal({
   return <ContextMenuPrimitive.Portal data-slot="context-menu-portal" {...props} />
 }
 
+/** Mounted with the menu, so a dialog that one of its items opens can give focus back to the trigger. */
 function RememberOpener() {
-  React.useEffect(rememberContextMenuOpener, [])
+  const triggerRef = React.useContext(TriggerRef)
+  React.useEffect(() => rememberContextMenuOpener(triggerRef?.current ?? null), [triggerRef])
   return null
 }
 

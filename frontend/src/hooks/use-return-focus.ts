@@ -5,10 +5,8 @@ const FOCUSABLE = 'button, a[href], input, select, textarea, [tabindex]:not([tab
 let contextMenuOpener: HTMLElement | null = null;
 
 /** A context menu names nothing it hangs from, so it says so here when it opens. */
-export function rememberContextMenuOpener(): void {
-  contextMenuOpener = document.querySelector<HTMLElement>(
-    '[data-slot="context-menu-trigger"][data-state="open"]'
-  );
+export function rememberContextMenuOpener(opener: HTMLElement | null): void {
+  contextMenuOpener = opener;
 }
 
 /** What a menu hangs from, for a dialog that one of its items opened: the item itself is about to go. */

@@ -35,7 +35,7 @@ function Tile({ onCloseAutoFocus }: { onCloseAutoFocus?: (event: Event) => void 
     <>
       <ContextMenu>
         <ContextMenuTrigger asChild>
-          <div role="group" tabIndex={0} aria-label="slide.tif" />
+          <div data-slot="resource-tile" role="group" tabIndex={0} aria-label="slide.tif" />
         </ContextMenuTrigger>
         <ContextMenuContent>
           <ContextMenuItem onSelect={() => setOpen(true)}>Rename</ContextMenuItem>

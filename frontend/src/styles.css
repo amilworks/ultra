@@ -571,7 +571,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 .composer-card {
   position: relative;
   padding: var(--space-16) var(--space-16) var(--space-8);
-  border: 1px solid transparent;
+  border: 1px solid var(--field-edge);
   border-radius: var(--radius-panel);
   background: var(--bg-sunk);
   cursor: text;

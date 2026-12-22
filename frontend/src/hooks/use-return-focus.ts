@@ -28,23 +28,24 @@ type AutoFocusHandlers = {
 /**
  * Radix gives focus back to a dialog's trigger. A dialog opened from state has none, so closing it would drop
  * the keyboard at the top of the page. Dialog, AlertDialog and Sheet use this, so focus goes back to where it
- * was, unless something else has taken it by then. A screen that knows a better place, because what opened
- * the dialog is gone, prevents the close event and focuses that.
+ * was, unless something else has taken it by then. When what opened it is gone, the screen it was on takes the
+ * focus. A screen that knows a better place prevents the close event and focuses that.
  */
 export function useReturnFocus({
   onOpenAutoFocus,
   onCloseAutoFocus,
 }: AutoFocusHandlers = {}): Required<AutoFocusHandlers> {
-  const opener = React.useRef<HTMLElement | null>(null);
+  const places = React.useRef<Array<HTMLElement | null | undefined>>([]);
   return {
     onOpenAutoFocus: (event) => {
-      opener.current = openerOf(document.activeElement);
+      const opener = openerOf(document.activeElement);
+      places.current = [opener, opener?.parentElement?.closest<HTMLElement>('[tabindex="-1"]')];
       onOpenAutoFocus?.(event);
     },
     onCloseAutoFocus: (event) => {
       onCloseAutoFocus?.(event);
-      const target = opener.current;
-      opener.current = null;
+      const target = places.current.find((place) => place?.isConnected);
+      places.current = [];
       if (event.defaultPrevented) {
         return;
       }
@@ -52,7 +53,7 @@ export function useReturnFocus({
         document.activeElement === null || document.activeElement === document.body;
       if (!focusIsFree) {
         event.preventDefault();
-      } else if (target?.isConnected) {
+      } else if (target) {
         event.preventDefault();
         target.focus({ preventScroll: true });
       }

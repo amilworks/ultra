@@ -86,6 +86,35 @@ describe("where focus goes when a dialog closes", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Elsewhere" })).toHaveFocus());
   });
 
+  it("stays on the screen when what opened the dialog went with the answer", async () => {
+    function Screen() {
+      const [open, setOpen] = useState(false);
+      const [kept, setKept] = useState(true);
+      return (
+        <section tabIndex={-1} aria-label="Resources">
+          {kept ? <Button onClick={() => setOpen(true)}>Move to trash</Button> : null}
+          <Dialog
+            open={open}
+            onOpenChange={(next) => {
+              setKept(next);
+              setOpen(next);
+            }}
+          >
+            <DialogContent aria-describedby={undefined}>
+              <DialogTitle>Move this file to trash?</DialogTitle>
+            </DialogContent>
+          </Dialog>
+        </section>
+      );
+    }
+    render(<Screen />);
+    screen.getByRole("button", { name: "Move to trash" }).focus();
+    fireEvent.click(document.activeElement!);
+    await screen.findByRole("dialog");
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await waitFor(() => expect(screen.getByRole("region", { name: "Resources" })).toHaveFocus());
+  });
+
   it("returns to the button of a menu whose item opened a sheet", async () => {
     function Screen() {
       const [open, setOpen] = useState(false);

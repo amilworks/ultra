@@ -442,7 +442,7 @@ function SidebarMenuItem({ className, ...props }: React.ComponentProps<"li">) {
 
 const sidebarMenuButtonVariants = cva(
   [
-    "peer/menu-button flex w-full items-center gap-2 overflow-hidden rounded-row px-3 text-left text-action text-foreground outline-hidden transition-[background-color,color] hover:bg-(--fill-1) active:bg-(--fill-2) disabled:pointer-events-none disabled:opacity-(--disabled) aria-disabled:pointer-events-none aria-disabled:opacity-(--disabled) data-[active=true]:bg-(--fill-2) [&[aria-haspopup][aria-expanded=true]]:bg-(--fill-2) [&>span:last-child]:truncate [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-ink-secondary focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2",
+    "peer/menu-button flex w-full items-center gap-2 overflow-hidden rounded-row px-3 text-left text-action text-foreground outline-none transition-[background-color,color] hover:bg-(--fill-1) active:bg-(--fill-2) disabled:pointer-events-none disabled:opacity-(--disabled) aria-disabled:pointer-events-none aria-disabled:opacity-(--disabled) data-[active=true]:bg-(--fill-2) [&[aria-haspopup][aria-expanded=true]]:bg-(--fill-2) [&>span:last-child]:truncate [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-ink-secondary focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2",
     // Room for a SidebarMenuAction at the row's end. One that shows itself on hover takes the room only then.
     "group-has-data-[sidebar=menu-action]/menu-item:pr-9 max-md:group-has-data-[sidebar=menu-action]/menu-item:pr-11",
     "md:pointer-fine:group-has-data-[reveal=hover]/menu-item:pr-3",
@@ -509,7 +509,7 @@ function SidebarMenuAction({
       data-sidebar="menu-action"
       data-reveal={showOnHover ? "hover" : undefined}
       className={cn(
-        "absolute top-1/2 right-1 flex size-(--control-in) -translate-y-1/2 items-center justify-center rounded-(--corner-in) p-0 text-ink-secondary outline-hidden transition-[background-color,color,opacity] hover:bg-(--fill-1) hover:text-foreground active:bg-(--fill-2) aria-expanded:bg-(--fill-2) aria-expanded:text-foreground [&>svg]:size-4 [&>svg]:shrink-0 focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2",
+        "absolute top-1/2 right-1 flex size-(--control-in) -translate-y-1/2 items-center justify-center rounded-(--corner-in) p-0 text-ink-secondary outline-none transition-[background-color,color,opacity] hover:bg-(--fill-1) hover:text-foreground active:bg-(--fill-2) aria-expanded:bg-(--fill-2) aria-expanded:text-foreground [&>svg]:size-4 [&>svg]:shrink-0 focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2",
         // A finger gets 4 more all round, so 36 answers as 44.
         "pointer-coarse:after:absolute pointer-coarse:after:-inset-1",
         // A mouse and a keyboard bring it up; a finger cannot hover, so there it is always shown.

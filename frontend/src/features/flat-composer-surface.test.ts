@@ -19,7 +19,7 @@ const rule = (selector: string): string => {
 describe("the composer bar", () => {
   it("keeps one softly inset surface through rest, composition, and running", () => {
     const card = rule(".composer-card");
-    expect(card).toMatch(/border:\s*1px solid transparent;/);
+    expect(card).toMatch(/border:\s*1px solid var\(--field-edge\);/);
     expect(card).toMatch(/border-radius:\s*var\(--radius-panel\);/);
     expect(card).toMatch(/background:\s*var\(--bg-sunk\);/);
     expect(card).not.toMatch(/box-shadow/);

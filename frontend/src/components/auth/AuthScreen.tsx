@@ -51,6 +51,8 @@ export function AuthScreen({
 }: AuthScreenProps) {
   const panelId = useId();
   const [mode, setMode] = useState<AuthMode>("login");
+  // What the service was last asked, so its answer stays with the form that asked.
+  const [askedMode, setAskedMode] = useState<AuthMode>("login");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [guestName, setGuestName] = useState("");
@@ -91,6 +93,7 @@ export function AuthScreen({
         return;
       }
       setLocalError(null);
+      setAskedMode("guest");
       try {
         await onRequestAccount({
           name: nextName,
@@ -110,6 +113,7 @@ export function AuthScreen({
       return;
     }
     setLocalError(null);
+    setAskedMode("login");
     try {
       await onAuthenticate({ username: nextUsername, password: nextPassword });
     } catch {
@@ -121,7 +125,7 @@ export function AuthScreen({
   let outcome: ReactNode = null;
   if (visibleLocalError) {
     outcome = <Problem title={visibleLocalError} />;
-  } else if (errorMessage) {
+  } else if (errorMessage && askedMode === effectiveMode) {
     outcome = (
       <Problem title={requestingAccount ? "Couldn’t send your request" : "Couldn’t sign in"}>
         {errorMessage}

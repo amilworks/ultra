@@ -197,3 +197,18 @@ describe("folding the sidebar", () => {
     expect(state()).toBe("expanded");
   });
 });
+
+describe("what a row holds", () => {
+  it("is asked of the row's neighbour, never of the item around both", () => {
+    // With one `group-has-…` rule in the sheet Chrome styles the whole page again whenever a menu, a tooltip or
+    // a dialog enters or leaves the body: 1500 elements on a desktop.
+    const sources = import.meta.glob<string>("/src/**/*.{ts,tsx}", {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    });
+    const asking = Object.entries(sources).filter(([, source]) => /(?:group|peer)-has-(?:\[|[a-z])/.test(source));
+    expect(Object.keys(sources).length).toBeGreaterThan(200);
+    expect(asking.map(([file]) => file)).toEqual([]);
+  });
+});

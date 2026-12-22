@@ -59,23 +59,20 @@ describe("the point of light — brass is reserved", () => {
     expect(stylesSource).toMatch(
       /\.thinking-constellation\s*\{[^}]*color:\s*var\(--thinking-ink\);/s
     );
-    // The compact trace remains the high-salience live accent in both themes.
-    expect(stylesSource).toMatch(
-      /\.thinking-bar-trace\s*\{[^}]*color:\s*var\(--accent-live\);/s
-    );
+    // The line beside it is words in ink. Nothing else in a running answer is brass or moves.
+    const thinking = stylesSource.match(/\n\.chat-thinking \{[^}]*\}/)?.[0] ?? "";
+    expect(thinking).toContain("color: var(--text-secondary);");
+    expect(thinking).not.toMatch(/animation|--accent-live/);
   });
 
   it("breathes instead of spinning, and holds still under reduced motion", () => {
     // Light, not motion: the point dims and returns, never disappears, never
-    // rotates. The trace accumulates and holds — a record, not a loop.
+    // rotates. It and the constellation are the only two things that move on their own.
     expect(stylesSource).toMatch(/@keyframes running-point-breathe/);
     expect(stylesSource).not.toMatch(/running-point[^}]*rotate/s);
-    expect(stylesSource).toMatch(/@keyframes trace-write/);
+    expect(stylesSource).not.toMatch(/thinking-bar-trace|trace-write|text-shimmer|pk-loader/);
     expect(stylesSource).toMatch(
       /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.running-status-point,\s*\.status-breathe\s*\{\s*animation:\s*none;/s
-    );
-    expect(stylesSource).toMatch(
-      /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.thinking-bar-trace path\s*\{\s*animation:\s*none;\s*stroke-dashoffset:\s*0;/s
     );
   });
 });
@@ -159,11 +156,14 @@ describe("the symbol set", () => {
     expect(read("src/components/icons/MeridianIcons.tsx")).toContain("export function ReticleIcon");
   });
 
-  it("normalises the trace's dash math with pathLength", () => {
+  it("normalises the note mark's dash math with pathLength", () => {
     // pathLength=1 lets the CSS write-on animation use dasharray 1 with no
     // geometry-dependent magic numbers.
-    expect(read("src/components/icons/MeridianIcons.tsx")).toMatch(/pathLength=\{1\}/);
-    expect(stylesSource).toMatch(/\.thinking-bar-trace path\s*\{[^}]*stroke-dasharray:\s*1;/s);
+    expect(read("src/components/icons/MeridianIcons.tsx")).toMatch(
+      /className="meridian-notes-ink"\s*pathLength=\{1\}/
+    );
+    // The recorder trace went with the bar it drew.
+    expect(read("src/components/icons/MeridianIcons.tsx")).not.toContain("TraceIcon");
   });
 
   it("keeps conversation-menu icons in the calm small-control register", () => {

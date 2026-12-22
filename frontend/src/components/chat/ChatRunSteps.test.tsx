@@ -9,12 +9,12 @@ const reasoning = (text: string, status: string, sequence: number): RunEvent => 
   payload: { event_kind: "trace.reasoning.delta", text, status, sequence },
 });
 
-const toolCall = (tool: string, sequence: number): RunEvent => ({
+const toolCall = (tool: string, sequence: number, status = "started"): RunEvent => ({
   event_type: "tool_call.started",
   payload: {
     event_kind: "tool_call.started",
     message: `${tool} started`,
-    status: "started",
+    status,
     tool_name: tool,
     tool_call_id: `call-${tool}-${sequence}`,
     sequence,
@@ -64,6 +64,41 @@ describe("ChatRunSteps", () => {
     expect(
       screen.getByText("Weighing the variance. Settled on an approach.")
     ).toBeInTheDocument();
+  });
+
+  it("states every step's state in a word, and offers no second Stop", () => {
+    render(
+      <ChatRunSteps
+        runEvents={[
+          toolCall("ls", 1, "completed"),
+          toolCall("read_file", 2, "failed"),
+          toolCall("execute", 3),
+        ]}
+        progressEvents={[]}
+        isStreaming
+        statusText={null}
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Running code" }));
+    const steps = screen.getAllByRole("listitem");
+    expect(steps.map((step) => step.getAttribute("data-status"))).toEqual([
+      "completed",
+      "failed",
+      "running",
+    ]);
+    // Never by colour alone.
+    expect(steps[0]).toHaveTextContent("Done");
+    expect(steps[1]).toHaveTextContent("Failed");
+    expect(steps[2]).toHaveTextContent("Running");
+    // Stopping is the composer's, in one place.
+    expect(screen.queryByRole("button", { name: /stop/i })).toBeNull();
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+  });
+
+  it("is a line with nothing to open before the first step", () => {
+    render(<ChatRunSteps runEvents={[]} progressEvents={[]} isStreaming statusText="Working" />);
+    expect(screen.getByText("Working")).toBeInTheDocument();
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("collapses repeated identical tool steps into one calm line", () => {

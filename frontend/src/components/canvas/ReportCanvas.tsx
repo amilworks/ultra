@@ -6,15 +6,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import {
-  AlertCircle,
-  ArrowLeft,
-  Check,
-  ChevronDown,
-  Download,
-  Loader2,
-  X,
-} from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, Download, X } from "lucide-react";
 import { Markdown } from "@/components/prompt-kit/markdown";
 import { formatBytes } from "@/lib/format";
 import {
@@ -25,12 +17,17 @@ import {
   type RunDocumentKind,
 } from "@/features/chat/run-artifact-hydration";
 import { CodeBlockCode } from "@/components/prompt-kit/code-block";
+import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Loading } from "@/components/ui/loading";
+import { Problem } from "@/components/ui/problem";
+import { Tip } from "@/components/ui/tooltip";
 
 // One registration of the report: the document as it exists on a specific
 // run, plus that run's image artifacts so the report's own figure references
@@ -257,51 +254,41 @@ function CanvasStatus({
 }) {
   const noun = kindLabel.toLowerCase();
   if (status === "loading") {
-    return (
-      <div className="report-canvas-status" role="status">
-        <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-        <span>Loading {noun}…</span>
-      </div>
-    );
+    return <Loading className="report-canvas-article" label={`Loading ${noun}…`} />;
   }
-  if (status === "oversize") {
-    /* Not an error — a deliberate boundary, stated in the muted voice. */
+  const download = (
+    <Button asChild variant="secondary">
+      <a href={downloadUrl} download>
+        Download
+      </a>
+    </Button>
+  );
+  // Neither is an error: one is a limit, the other a format with no reader here.
+  if (status === "oversize" || status === "unsupported") {
     return (
-      <div className="report-canvas-status">
-        <span>
-          This {noun} is {formatBytes(sizeBytes ?? 0)} — too large to render inline.{" "}
-          <a href={downloadUrl} download className="report-canvas-inline-link">
-            Download it
-          </a>{" "}
-          to read locally.
-        </span>
-      </div>
-    );
-  }
-  if (status === "unsupported") {
-    return (
-      <div className="report-canvas-status">
-        <span>
-          Preview is not available for this {noun} format yet —{" "}
-          <a href={downloadUrl} download className="report-canvas-inline-link">
-            download it
-          </a>{" "}
-          to inspect locally.
-        </span>
-      </div>
+      <EmptyState
+        title={
+          status === "oversize"
+            ? `This ${noun} is too large to show here`
+            : `Ultra can’t show this ${noun} here`
+        }
+        action={download}
+      >
+        {status === "oversize"
+          ? `It is ${formatBytes(sizeBytes ?? 0)}. Download it to read it.`
+          : "Download it to open it in another app."}
+      </EmptyState>
     );
   }
   return (
-    <div className="report-canvas-status report-canvas-status-error">
-      <AlertCircle className="size-4" aria-hidden="true" />
-      <span>
-        {error} —{" "}
-        <a href={downloadUrl} download className="report-canvas-inline-link">
-          download instead
-        </a>
-        .
-      </span>
-    </div>
+    <Problem
+      className="report-canvas-article"
+      title={`Ultra couldn’t open this ${noun}`}
+      actions={download}
+      details={error}
+    >
+      Download it, or close this and open it again.
+    </Problem>
   );
 }
 
@@ -413,7 +400,7 @@ export function ReportCanvas({
   useEffect(() => {
     imageArtifactsRef.current = activeImageArtifacts ?? [];
   }, [activeImageArtifacts]);
-  const contentKey = `${activeDownloadUrl} ${format ?? "unsupported"} ${imageArtifactsFingerprint}`;
+  const contentKey = `${activeDownloadUrl}\0${format ?? "unsupported"}\0${imageArtifactsFingerprint}`;
   const textByteLimit = activeKind === "report"
     ? MAX_INLINE_REPORT_BYTES
     : MAX_INLINE_SOURCE_BYTES;
@@ -506,11 +493,11 @@ export function ReportCanvas({
   }
 
   const versionNumber = activeIndex + 1;
+  // The menu beside the title says which version this is; the line says only when it is not the latest.
   const provenance = [
     kindLabel,
-    active.runId ? active.runId : null,
-    versions.length > 1 || versionNumber > 1 ? `v${versionNumber}` : null,
-    activeIndex !== latestIndex ? "superseded" : null,
+    activeIndex !== latestIndex ? "older version" : null,
+    active.runId,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -598,86 +585,75 @@ export function ReportCanvas({
       <div className="report-canvas-frame">
         <header className="report-canvas-head">
           {mode === "sheet" ? (
-            <button
-              type="button"
-              className="report-canvas-button report-canvas-back"
-              onClick={onClose}
-              aria-label="Back to chat"
-            >
-              <ArrowLeft className="size-4" aria-hidden="true" />
-            </button>
+            <Tip label="Back to chat" side="bottom">
+              <Button type="button" variant="ghost" size="icon" onClick={onClose} aria-label="Back to chat">
+                <ArrowLeft aria-hidden="true" />
+              </Button>
+            </Tip>
           ) : null}
-          <div className="report-canvas-heading">
-            <span className="report-canvas-title" title={displayTitle}>
-              {displayTitle}
-            </span>
-            <span className="report-canvas-meta">{provenance}</span>
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-action">{displayTitle}</p>
+            <p className="truncate text-caption text-muted-foreground tabular-nums">{provenance}</p>
           </div>
-          <div className="report-canvas-actions">
-            {versions.length > 1 ? (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button
-                    type="button"
-                    className="report-canvas-version-chip"
-                    aria-label={`Version ${versionNumber} of ${versions.length}`}
-                  >
-                    v{versionNumber}
-                    <ChevronDown className="size-3" aria-hidden="true" />
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="report-canvas-version-menu">
-                  {versions
-                    .map((version, index) => ({ version, index }))
-                    .reverse()
-                    .map(({ version, index }) => (
-                      <DropdownMenuItem
-                        key={`${version.messageId}-${index}`}
-                        onSelect={() =>
-                          setPinnedVersionIndex(index === latestIndex ? null : index)
-                        }
-                      >
-                        <span className="report-canvas-version-row">
-                          <span>
-                            v{index + 1}
-                            {index === latestIndex ? " · latest" : ""}
-                          </span>
-                          {version.runId ? (
-                            <span className="report-canvas-version-run">{version.runId}</span>
-                          ) : null}
-                        </span>
-                        {index === activeIndex ? (
-                          <Check className="size-3.5" aria-hidden="true" />
-                        ) : null}
-                      </DropdownMenuItem>
-                    ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            ) : null}
-            <a
-              className="report-canvas-button"
-              href={active.document.downloadUrl}
-              download
-              aria-label={`Download ${displayTitle}`}
-              title="Download"
-            >
-              <Download className="size-4" aria-hidden="true" />
-            </a>
-            {mode !== "sheet" ? (
-              <>
-                <span className="report-canvas-separator" aria-hidden="true" />
-                <button
+          {versions.length > 1 ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
                   type="button"
-                  className="report-canvas-button"
-                  onClick={onClose}
-                  aria-label="Close artifact preview"
-                  title="Close"
+                  variant="ghost"
+                  className="tabular-nums"
+                  aria-label={`Version ${versionNumber} of ${versions.length}`}
                 >
-                  <X className="size-4" aria-hidden="true" />
-                </button>
-              </>
-            ) : null}
-          </div>
+                  v{versionNumber}
+                  <ChevronDown aria-hidden="true" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {versions
+                  .map((version, index) => ({ version, index }))
+                  .reverse()
+                  .map(({ version, index }) => (
+                    <DropdownMenuItem
+                      key={`${version.messageId}-${index}`}
+                      onSelect={() => setPinnedVersionIndex(index === latestIndex ? null : index)}
+                    >
+                      <span className="min-w-0 flex-1 tabular-nums">
+                        <span className="block">
+                          v{index + 1}
+                          {index === latestIndex ? " · latest" : ""}
+                        </span>
+                        {version.runId ? (
+                          <span className="block truncate text-caption text-muted-foreground">
+                            {version.runId}
+                          </span>
+                        ) : null}
+                      </span>
+                      {index === activeIndex ? <Check aria-hidden="true" /> : null}
+                    </DropdownMenuItem>
+                  ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : null}
+          <Tip label="Download" side="bottom">
+            <Button asChild variant="ghost" size="icon">
+              <a href={active.document.downloadUrl} download aria-label={`Download ${displayTitle}`}>
+                <Download aria-hidden="true" />
+              </a>
+            </Button>
+          </Tip>
+          {mode !== "sheet" ? (
+            <Tip label="Close" side="bottom">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                onClick={onClose}
+                aria-label="Close artifact preview"
+              >
+                <X aria-hidden="true" />
+              </Button>
+            </Tip>
+          ) : null}
         </header>
         <div className="report-canvas-body">
           {status !== "ready" ? (
@@ -711,12 +687,11 @@ export function ReportCanvas({
                 showToolbar={false}
                 showLanguage={false}
                 showCopyButton={false}
-                className="report-canvas-source-code"
               />
             </div>
           ) : (
             <article className="report-canvas-article">
-              <Markdown className="report-canvas-markdown">{renderedMarkdown}</Markdown>
+              <Markdown>{renderedMarkdown}</Markdown>
             </article>
           )}
         </div>

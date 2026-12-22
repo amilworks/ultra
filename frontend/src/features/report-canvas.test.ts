@@ -39,17 +39,27 @@ describe("report canvas source contract", () => {
     // The calm law: chrome is neutral, color enters only as data inside the
     // report. Any hex in this block would be a theme-drift seed.
     expect(canvasStyles).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
-    expect(canvasStyles).toMatch(/\.chat-report-card\s*\{[^}]*var\(--bg-raised\)/);
-    expect(canvasStyles).toMatch(/\.report-canvas-frame\s*\{[^}]*var\(--line\)/);
+    expect(canvasStyles).toMatch(/\.report-canvas-frame\s*\{[^}]*background: var\(--bg-raised\)/);
+    // Beside the chat it is a pane with a hairline, not a card floating over the page.
+    expect(canvasStyles).toMatch(
+      /\.report-canvas\[data-mode="split"\] \.report-canvas-frame\s*\{[^}]*border-left: 1px solid var\(--line\)/
+    );
+    expect(canvasStyles).not.toMatch(/box-shadow|border-radius/);
+    // Its buttons and its version menu are the shared ones.
+    expect(canvasSource).not.toMatch(/<button/);
+    expect(canvasSource).toMatch(/<DropdownMenuTrigger asChild>\s*<Button/);
   });
 
-  it("honors prefers-reduced-motion for the split, the frame, and the chevron", () => {
+  it("honors prefers-reduced-motion for the split and the frame", () => {
     const reduced = canvasStyles.slice(
       canvasStyles.indexOf("@media (prefers-reduced-motion: reduce)")
     );
     expect(reduced).toContain(".app-main-shell[data-report-canvas]");
     expect(reduced).toContain(".report-canvas-frame");
-    expect(reduced).toContain(".chat-report-card-chevron");
+    expect(reduced).toMatch(/transition: none;/);
+    // Nothing else in the block moves, so nothing else needs the opt-out.
+    expect(canvasStyles.match(/transition: (?!none)[^;]*(transform|opacity|grid)[^;]*;/g)).toHaveLength(2);
+    expect(canvasStyles).not.toMatch(/animation/);
   });
 
   it("keeps the sandbox an opaque origin: allow-scripts only, never allow-same-origin", () => {
@@ -130,7 +140,7 @@ describe("report canvas regimes and resize", () => {
       /grid-template-columns:\s*minmax\(0, 1fr\) var\(--report-canvas-col/
     );
     expect(canvasStyles).toMatch(
-      /width:\s*calc\(var\(--report-canvas-col[^)]*\) - 0\.75rem\)/
+      /\.report-canvas-frame \{\s*width: var\(--report-canvas-col, 40\.5rem\);/
     );
     expect(canvasStyles).not.toMatch(/46vw/);
     /* Mid-gesture the grid tracks the pointer, not the 220ms curve. */

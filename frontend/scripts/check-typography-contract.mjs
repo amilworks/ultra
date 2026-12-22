@@ -427,9 +427,8 @@ for (const face of coverageFaces) {
   );
 }
 check(
-  /--font-sans:\s*"BisQue Ultra Sans",\s*"BisQue Inter Coverage",/.test(typographyCss) &&
-    /--font-reading:\s*"BisQue Ultra Sans",\s*"BisQue Inter Coverage",/.test(typographyCss),
-  "UI and reading stacks must lead with Ultra Sans and fall back to the Inter coverage face before system-ui"
+  /--font-sans:\s*"BisQue Ultra Sans",\s*"BisQue Inter Coverage",/.test(typographyCss),
+  "The product stack must lead with Ultra Sans and fall back to the Inter coverage face before system-ui"
 );
 check(
   /--font-brand:\s*"BisQue Inter Variable",/.test(typographyCss),
@@ -586,6 +585,13 @@ for (const [pattern, message] of [
   [/\.composer-editor\s*\{[^}]*font:\s*inherit;/s, "Composer must inherit the 16px phone font"],
   [/\.blank-chat-welcome-hero\s*\{[^}]*font-size:\s*1\.625rem;[^}]*font-weight:\s*var\(--font-weight-desktop-invitation\);/s, "Desktop welcome must use the 26px/300 invitation role"],
   [/\.mobile-chat-hero-title\s*\{[^}]*font-weight:\s*var\(--font-weight-invitation\);/s, "Mobile welcome must use the invitation role"],
+  // The headings of an answer are the product's own steps: 26, 20, then 16, all at 600.
+  [/--type-figure:\s*500 1\.625rem\/2rem/, "The largest step must remain 26px on 32px"],
+  [/--type-title:\s*600 1\.25rem\/1\.75rem/, "Titles must remain 20px on 28px"],
+  [/--type-heading:\s*600 1rem\/1\.5rem/, "Headings must remain 16px on 24px"],
+  [/\.pk-markdown > :where\(h1\)\s*\{[^}]*font:\s*var\(--type-figure\);\s*font-weight:\s*var\(--font-weight-reading-heading\);/s, "An answer's h1 must use the 26px step at the heading weight"],
+  [/\.pk-markdown > :where\(h2\)\s*\{[^}]*font:\s*var\(--type-title\);/s, "An answer's h2 must use the title step"],
+  [/\.pk-markdown > :where\(h3, h4, h5, h6\)\s*\{[^}]*font:\s*var\(--type-heading\);/s, "An answer's h3 to h6 must use the heading step"],
   // Mono surfaces must pin their weight so code and data never inherit the
   // proportional reading grade.
   [/\.pk-inline-code\s*\{[^}]*font-weight:\s*var\(--font-weight-mono\);/s, "Inline code must pin var(--font-weight-mono)"],
@@ -596,11 +602,6 @@ for (const [pattern, message] of [
 
 for (const [token, value] of [
   ["display-regular", "-0.01em"],
-  ["display-strong", "-0.018em"],
-  ["reading-h1", "-0.016em"],
-  ["reading-h2", "-0.011em"],
-  ["reading-h3", "-0.007em"],
-  ["reading-small", "-0.003em"],
 ]) {
   check(
     new RegExp(`--tracking-${token}:\\s*${value.replace(".", "\\.")};`).test(stylesCss),

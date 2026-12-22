@@ -1,5 +1,5 @@
 import { marked } from "marked";
-import { Check, Copy, ExternalLink, Layers3 } from "lucide-react";
+import { Check, Copy } from "lucide-react";
 import {
   type HTMLAttributes,
   lazy,
@@ -34,6 +34,7 @@ import {
 import { DEFAULT_BISQUE_BROWSER_URL } from "@/lib/config";
 import { getLensOpener } from "@/lib/lensNavigation";
 import { resolveLensLink } from "@/lib/navUrl";
+import { Tip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { reportClientError } from "@/lib/client-diagnostics";
 import { CodeBlock, CodeBlockCode } from "./code-block";
@@ -721,7 +722,6 @@ function BisqueMarkdownLink({
             target="_blank"
             rel="noreferrer"
           >
-            <ExternalLink data-icon="inline-start" />
             Open viewer
           </a>
         </span>
@@ -740,28 +740,24 @@ function BisqueMarkdownLink({
             onError={() => setFailedPreviewUrl(previewUrl)}
           />
         ) : (
-          <div className="bisque-link-preview-fallback">
+          <>
             <img
               src={BISQUE_LINK_FALLBACK_IMAGE_URL}
               alt=""
               loading="lazy"
-              className="bisque-link-preview-image bisque-link-preview-image-fallback"
+              className="bisque-link-preview-image"
             />
             <div className="bisque-link-preview-copy">
-              <strong>Open this resource in BisQue</strong>
-              <p>
-                Launch the BisQue viewer for the full interactive view, tools,
-                and permissions-aware access.
-              </p>
-              {bisqueMeta.resourceId ? <span>{bisqueMeta.resourceId}</span> : null}
+              <strong>This resource is in BisQue</strong>
+              <p>The viewer there has the full image, its tools and who may see it.</p>
+              {bisqueMeta.resourceId ? <code>{bisqueMeta.resourceId}</code> : null}
+              <Button asChild variant="secondary" className="mt-2 self-start">
+                <a href={bisqueMeta.clientViewUrl} target="_blank" rel="noreferrer">
+                  Open viewer
+                </a>
+              </Button>
             </div>
-            <Button asChild variant="outline" size="sm" className="bisque-link-preview-action">
-              <a href={bisqueMeta.clientViewUrl} target="_blank" rel="noreferrer">
-                <ExternalLink data-icon="inline-start" />
-                Open viewer
-              </a>
-            </Button>
-          </div>
+          </>
         )}
       </HoverCardContent>
     </HoverCard>
@@ -797,7 +793,6 @@ function LensMarkdownLink({
         {children}
       </a>
       <a href={href} className="ultra-link-open" onClick={handleClick}>
-        <Layers3 data-icon="inline-start" />
         Open in Lens
       </a>
     </span>
@@ -855,15 +850,18 @@ function MathDisplayBlock({
       <span className={className} {...props}>
         {children}
       </span>
-      <button
-        type="button"
-        className="pk-math-copy"
-        aria-label={copied ? "Copied LaTeX source" : "Copy LaTeX source"}
-        title="Copy LaTeX source"
-        onClick={copySource}
-      >
-        {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-      </button>
+      <Tip label={copied ? "Copied" : "Copy LaTeX"}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="pk-math-copy size-(--control-sm) pointer-coarse:after:-inset-2"
+          aria-label={copied ? "Copied LaTeX source" : "Copy LaTeX source"}
+          onClick={copySource}
+        >
+          {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+        </Button>
+      </Tip>
     </span>
   );
 }

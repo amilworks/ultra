@@ -32,22 +32,26 @@ describe("app shell banner visibility", () => {
     const recovered = render(
       createElement(
         SystemMessage,
-        { variant: appShellBannerVariant(missingChatMessage), fill: true },
-        missingChatMessage
+        { variant: appShellBannerVariant(missingChatMessage), children: missingChatMessage }
       )
     );
-    expect(recovered.container.firstElementChild).toHaveClass("bg-zinc-100");
-    expect(recovered.container.firstElementChild).not.toHaveClass("bg-red-100");
+    // One grey line, announced politely, with no mark of trouble and no filled box.
+    expect(recovered.getByRole("status")).toHaveTextContent(missingChatMessage);
+    expect(recovered.getByRole("status")).toHaveClass("text-ink-secondary");
+    expect(recovered.queryByRole("alert")).toBeNull();
+    expect(recovered.container.querySelector("svg")).toBeNull();
+    expect(recovered.container.innerHTML).not.toMatch(/\bbg-/);
     recovered.unmount();
 
     const failed = render(
       createElement(
         SystemMessage,
-        { variant: appShellBannerVariant("Failed to load chat"), fill: true },
-        "Failed to load chat"
+        { variant: appShellBannerVariant("Failed to load chat"), children: "Failed to load chat" }
       )
     );
-    expect(failed.container.firstElementChild).toHaveClass("bg-red-100");
+    expect(failed.getByRole("alert")).toHaveTextContent("Failed to load chat");
+    expect(failed.container.querySelector("svg")).toHaveClass("text-destructive");
+    expect(failed.container.innerHTML).not.toMatch(/\bbg-/);
   });
 
   it("selects the latest durable fallback independent of array order", () => {

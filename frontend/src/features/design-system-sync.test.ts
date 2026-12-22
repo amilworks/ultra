@@ -202,7 +202,11 @@ describe("the chrome grammar", () => {
     expect(stylesNoComments).not.toMatch(
       /:focus-visible[^{]*\{[^}]*outline:\s*2px solid color-mix\(in oklab, var\(--(foreground|text-main|brand|ring)\) \d+%, transparent\)/
     );
-    expect(rule(".chat-find-bar:focus-within")).toContain("border-color: var(--ring)");
+    expect(stylesNoComments).toMatch(
+      /\.chat-find-bar,[\s\S]{0,120}?\):has\(:is\(input, textarea\):focus\) \{\s*outline: 2px solid var\(--ring\);/
+    );
+    // The find bar takes that ring from the field-shell rule and draws none of its own.
+    expect(rule(".chat-find-bar")).not.toMatch(/outline|--ring/);
   });
 });
 

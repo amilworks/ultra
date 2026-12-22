@@ -255,8 +255,15 @@ describe("ask-about-selection", () => {
       styles.indexOf(".chat-selection-ask {"),
       styles.indexOf("@media (prefers-reduced-motion: reduce) {", styles.indexOf(".chat-selection-ask {"))
     );
-    expect(rule).toMatch(/color: var\(--text-muted\)/);
-    expect(rule).toMatch(/var\(--motion-ease\)/);
+    // The shared ghost Buttons bring the ink and the hover; the float brings only the surface.
+    const chip = appSource.slice(
+      appSource.indexOf('className="chat-selection-ask"'),
+      appSource.indexOf("</div>", appSource.indexOf('className="chat-selection-ask"'))
+    );
+    expect(chip).toMatch(/<Button[\s\S]*?variant="ghost"[\s\S]*?Ask about this/);
+    expect(chip).not.toMatch(/<button/);
+    expect(rule).toMatch(/background: var\(--bg-raised\)/);
+    expect(rule).toMatch(/animation: transcript-fade-in var\(--motion-float\) var\(--motion-ease\)/);
     expect(rule).toMatch(/border-radius: var\(--radius-control\)/);
     // A float: the one shadow, defined per theme at the token, so no rule here
     // needs a .dark twin; hover changes ink and edge, never the elevation.

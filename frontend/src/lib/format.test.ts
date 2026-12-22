@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatDurationSeconds, formatTokens } from "./format";
+import { formatDurationSeconds, formatElapsed, formatTokens } from "./format";
 
 describe("formatTokens", () => {
   it("renders small counts verbatim", () => {
@@ -20,6 +20,27 @@ describe("formatTokens", () => {
   it("guards against invalid input", () => {
     expect(formatTokens(-50)).toBe("0");
     expect(formatTokens(Number.NaN)).toBe("0");
+  });
+});
+
+describe("formatElapsed", () => {
+  it("writes a wait the way people say it, two units at most", () => {
+    expect(formatElapsed(0.3)).toBe("1 s");
+    expect(formatElapsed(8)).toBe("8 s");
+    expect(formatElapsed(60)).toBe("1 min");
+    expect(formatElapsed(72)).toBe("1 min 12 s");
+    expect(formatElapsed(3600)).toBe("1 h");
+    expect(formatElapsed(7_380)).toBe("2 h 3 min");
+  });
+
+  it("carries a rounded-up hour instead of writing 60 min", () => {
+    expect(formatElapsed(7_199)).toBe("2 h");
+  });
+
+  it("is null when there is nothing to say", () => {
+    for (const value of [0, -5, Number.NaN, null, undefined]) {
+      expect(formatElapsed(value)).toBeNull();
+    }
   });
 });
 

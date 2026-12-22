@@ -112,11 +112,10 @@
 }
 
 :root {
-  /* Ultra Sans leads both product stacks. Inter Coverage is metric-adjusted to
+  /* Ultra Sans leads the product stack. Inter Coverage is metric-adjusted to
      catch the long tail of glyphs the DM Sans derivative does not carry, then
      system-ui and Segoe cover the pre-swap frame on every platform. */
   --font-sans: "BisQue Ultra Sans", "BisQue Inter Coverage", system-ui, "Segoe UI", sans-serif;
-  --font-reading: "BisQue Ultra Sans", "BisQue Inter Coverage", system-ui, "Segoe UI", sans-serif;
   /* The wordmark alone stays Inter, at Inter's own scale — no size-adjust, so
      "BisQue Ultra" is drawn exactly as it has always been drawn. */
   --font-brand: "BisQue Inter Variable", system-ui, "Segoe UI", sans-serif;

@@ -41,11 +41,6 @@
   /* Sizes the older rules still read. They go as each screen moves to the type tokens. */
   --font-size-nav: 0.875rem;
   --tracking-display-regular: -0.01em;
-  --tracking-display-strong: -0.018em;
-  --tracking-reading-h1: -0.016em;
-  --tracking-reading-h2: -0.011em;
-  --tracking-reading-h3: -0.007em;
-  --tracking-reading-small: -0.003em;
 
   /* A panel you can almost see through, over the page. */
   --bg-panel: color-mix(in srgb, var(--bg-raised) 90%, transparent);
@@ -2169,45 +2164,6 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 .chat-width-frame {
   width: 100%;
   max-width: var(--frame-chat);
-}
-
-.hero-state {
-  width: 100%;
-  padding: clamp(3.2rem, 11vh, 7.25rem) 1rem 2.2rem;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-}
-
-.hero-title {
-  margin: 0;
-  font-size: clamp(1.65rem, 3.2vw, 2.35rem);
-  font-weight: var(--font-weight-strong);
-  /* 26.4–37.6px. Pinning preserves the reference grotesques' rounder display
-     proportions; the strong tracking token pairs that geometry with the
-     re-derived w690 display weight. Both optical declarations are required —
-     automatic sizing would otherwise override the explicit axis value. */
-  font-optical-sizing: none;
-  font-variation-settings: "opsz" var(--display-optical-size);
-  letter-spacing: var(--tracking-display-strong);
-  color: var(--text-main);
-}
-
-.dark .hero-title {
-  color: var(--text-main);
-}
-
-.hero-subtitle {
-  margin: 0.65rem 0 0;
-  max-width: 42rem;
-  font-size: 0.92rem;
-  line-height: 1.48;
-  color: var(--text-muted);
-}
-
-.dark .hero-subtitle {
-  color: color-mix(in oklab, var(--text-main) 68%, transparent);
 }
 
 .blank-chat-usage-state {
@@ -5332,27 +5288,6 @@ textarea.composer-editor::placeholder {
   }
 }
 
-/* Chat figure thumbnails are buttons that open the lightbox. */
-.chat-tool-figure-imagebtn {
-  display: block;
-  width: 100%;
-  padding: 0;
-  margin: 0;
-  border: 0;
-  background: none;
-  cursor: zoom-in;
-  border-radius: inherit;
-}
-
-.chat-tool-figure-imagebtn img {
-  display: block;
-  width: 100%;
-}
-
-.chat-tool-carousel-image--zoomable {
-  cursor: zoom-in;
-}
-
 .resource-browser-card[data-preview="false"] .resource-browser-preview {
   align-self: center;
   width: 3.8rem;
@@ -5693,27 +5628,13 @@ textarea.composer-editor::placeholder {
    remembered per Note. Structure carries state (pin glyph, save whisper) — the one
    pigment in the room is the highlighter wash, and it is content. */
 
-/* Inline code wears a quiet violet chip (user-chosen, GitHub-merged
-   reference): code is the one content register that reads better set apart
-   from prose ink, and one desaturated tone in both themes keeps it calm.
-   RE-REVIEWED 2026-08-09 against neutral (GitHub-style, ink = body) and a
-   half-saturation slate, live in both themes: KEEP. The violet became
-   load-bearing when the mono register was pinned to 400 — at 0.88em and
-   regular grade, hue is what keeps run IDs, paths, and identifiers spottable
-   at a glance; neutral sank chips into tinted body text, and slate read as
-   neutral with the point removed. It is the only purple in the stylesheet by
-   design: a content register, deliberately outside the chrome accent system
-   (--accent-live stays the sole chrome accent), same layer as the syntax
-   palette inside blocks — whose github themes carry violet tokens it rhymes
-   with. Contrast on the chip tint: 6.7:1 dark, 5.1:1 light — both AA-clear
-   at chip size. */
 /* ==highlight== renders as <mark> everywhere house markdown renders — the
    notes editor and chat answers share one voice. */
 .pk-message-content mark {
   background: var(--highlight-wash);
   color: inherit;
-  border-radius: 3px;
-  padding: 0 0.15em;
+  border-radius: var(--radius-mark);
+  padding-inline: 2px;
 }
 .notes-page {
   display: grid;
@@ -8466,1087 +8387,150 @@ textarea.composer-editor::placeholder {
   }
 }
 
-.chat-tool-cards {
-  margin-top: 0.95rem;
-  display: grid;
-  gap: 0.85rem;
-}
-
-.chat-tool-card {
-  border-color: var(--line);
-  background: var(--bg-panel);
-  border-radius: var(--radius-panel);
-}
-
-.chat-tool-card--prairie {
-  background:
-    radial-gradient(circle at top right, color-mix(in oklab, var(--bg-sunk) 24%, transparent), transparent 34%),
-    linear-gradient(
-      180deg,
-      color-mix(in oklab, var(--bg-panel) 88%, var(--bg-sunk) 12%),
-      color-mix(in oklab, var(--bg-panel) 94%, var(--bg-sunk) 6%)
-    );
-}
-
-.chat-tool-card--scientific {
-  background: color-mix(in oklab, var(--bg-panel) 98%, var(--bg-main) 2%);
-  border-color: color-mix(in oklab, var(--line) 88%, var(--text-muted) 12%);
-}
-
-.chat-research-digest {
-  margin-top: 0.85rem;
-  border: 1px solid var(--line);
-  border-radius: calc(var(--radius-panel) - 0.15rem);
-  background: color-mix(in oklab, var(--bg-panel) 97%, var(--bg-main) 3%);
-  padding: 0.95rem 1rem 1rem;
-}
-
-.chat-research-digest-header {
-  display: grid;
-  gap: 0.18rem;
-  margin-bottom: 0.75rem;
-}
-
-.chat-research-digest-label {
-  margin: 0;
-  font-size: 0.72rem;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: color-mix(in oklab, var(--text-muted) 88%, var(--text-main) 12%);
-}
-
-.chat-research-digest-meta {
-  margin: 0;
-  font-size: 0.78rem;
-  line-height: 1.45;
-  color: var(--text-muted);
-}
-
-.chat-research-digest-note {
-  margin: 0 0 0.8rem;
-  font-size: 0.81rem;
-  line-height: 1.5;
-  color: color-mix(in oklab, var(--text-main) 84%, var(--text-muted) 16%);
-}
-
-.chat-research-digest-body {
-  display: grid;
-  gap: 0.75rem;
-}
-
-.chat-tool-card-header {
-  padding-bottom: 0.75rem;
-}
-
-.chat-tool-card-eyebrow {
-  margin: 0 0 0.18rem;
-  font-size: 0.68rem;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: color-mix(in oklab, var(--text-muted) 86%, var(--brand) 14%);
-}
-
-.chat-tool-card-title {
-  font-size: 1rem;
-  line-height: 1.25;
-  letter-spacing: var(--tracking-reading-small);
-}
-
-.chat-tool-card-subtitle {
-  margin-top: 0.2rem;
-  font-size: 0.75rem;
-  color: var(--text-muted);
-}
-
-.chat-tool-card-summary {
-  margin-top: 0.45rem;
-  max-width: 64ch;
-  font-size: 0.8rem;
-  line-height: 1.5;
-  color: color-mix(in oklab, var(--text-main) 84%, var(--text-muted) 16%);
-}
-
-.chat-tool-card-content {
-  display: grid;
-  gap: 0.75rem;
-  padding-top: 0;
-  min-width: 0;
-}
-
-.chat-research-digest-grid {
-  display: grid;
-  gap: 0.75rem;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-}
-
-.chat-research-digest-section {
-  display: grid;
-  gap: 0.45rem;
-}
-
-.chat-research-digest-section-header {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.5rem;
-}
-
-.chat-research-list {
-  margin: 0;
-  padding-left: 1rem;
-  display: grid;
-  gap: 0.35rem;
-  color: color-mix(in oklab, var(--text-main) 86%, var(--text-muted) 14%);
-  font-size: 0.83rem;
-  line-height: 1.5;
-}
-
-.chat-research-list--ordered {
-  list-style: decimal;
-}
-
-.chat-tool-insight-body {
-  margin: 0;
-  max-width: 68ch;
-  font-size: 0.84rem;
-  line-height: 1.58;
-  color: color-mix(in oklab, var(--text-main) 88%, var(--text-muted) 12%);
-}
-
-.chat-tool-metrics {
-  margin-top: 0.45rem;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.35rem;
-}
-
-.chat-tool-classes {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.35rem;
-}
-
-.chat-tool-resource-table-wrap {
-  border: 1px solid var(--line);
-  border-radius: var(--radius-card);
-  overflow: auto;
-  background: var(--bg-raised);
-}
-
-.chat-scientific-result-shell {
-  display: grid;
-  gap: 0.95rem;
-}
-
-.chat-scientific-hero,
-.chat-scientific-secondary-figure {
-  margin: 0;
-  display: grid;
-  gap: 0.55rem;
-}
-
-.chat-scientific-hero-media,
-.chat-scientific-secondary-media {
-  overflow: hidden;
-  border: 1px solid color-mix(in oklab, var(--line) 86%, var(--text-muted) 14%);
-  border-radius: calc(var(--radius-card) + 2px);
-  background: #020202;
-}
-
-.chat-scientific-hero-image,
-.chat-scientific-secondary-image {
-  display: block;
-  width: 100%;
-  height: auto;
-}
-
-.chat-scientific-caption,
-.chat-scientific-secondary-caption {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 0.6rem 1rem;
-}
-
-.chat-scientific-caption-copy {
-  display: grid;
-  gap: 0.18rem;
-}
-
-.chat-scientific-caption-actions,
-.chat-scientific-downloads {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.45rem;
-}
-
-.chat-scientific-takeaway {
-  display: grid;
-  gap: 0.25rem;
-}
-
-.chat-scientific-section-label {
-  margin: 0;
-  font-size: 0.7rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: color-mix(in oklab, var(--text-muted) 82%, var(--text-main) 18%);
-}
-
-.chat-scientific-secondary {
-  display: grid;
-  gap: 0.65rem;
-}
-
-.chat-scientific-tabs-list {
-  width: fit-content;
-  max-width: 100%;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem;
-}
-
-.chat-scientific-tab-panel {
-  margin-top: 0;
-}
-
-.chat-scientific-appendix {
-  border-top: 1px solid var(--line);
-  padding-top: 0.7rem;
-}
-
-.chat-scientific-appendix summary {
-  cursor: pointer;
-  color: var(--text-muted);
-  font-size: 0.78rem;
-  font-weight: 600;
-  list-style: none;
-}
-
-.chat-scientific-appendix summary::-webkit-details-marker {
-  display: none;
-}
-
-.chat-scientific-appendix-body {
-  display: grid;
-  gap: 0.65rem;
-  padding-top: 0.65rem;
-}
-
-.chat-tool-megaseg-table-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 0.5rem 1rem;
-  padding: 0.85rem 0.95rem 0.1rem;
-}
-
-.chat-tool-megaseg-meta {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 0.35rem 0.55rem;
-  font-size: 0.72rem;
-  color: var(--text-muted);
-}
-
-.chat-tool-resource-table {
-  width: 100%;
-  min-width: 36rem;
-  border-collapse: collapse;
-  table-layout: fixed;
-  font-size: 0.76rem;
-}
-
-.chat-tool-resource-table th,
-.chat-tool-resource-table td {
-  padding: 0.72rem 0.85rem;
-  border-top: 1px solid var(--line);
-  color: var(--text-muted);
-  text-align: left;
-  vertical-align: top;
-  white-space: normal;
-}
-
-.chat-tool-resource-table th {
-  color: var(--text-main);
-  font-weight: 600;
-  border-top: none;
-  background: color-mix(in oklab, var(--bg-panel) 88%, transparent);
-  letter-spacing: 0.01em;
-}
-
-.chat-tool-resource-table td:first-child,
-.chat-tool-resource-table th:first-child {
-  width: auto;
-}
-
-.chat-tool-resource-table td:nth-child(2),
-.chat-tool-resource-table th:nth-child(2) {
-  width: 10rem;
-}
-
-.chat-tool-resource-table td:last-child,
-.chat-tool-resource-table th:last-child {
-  width: 10.75rem;
-}
-
-.chat-tool-resource-name-cell {
-  min-width: 0;
-}
-
-.chat-tool-resource-name {
-  color: var(--text-main);
-  font-weight: 500;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-}
-
-.chat-tool-resource-date {
-  display: inline-block;
-  white-space: nowrap;
-  color: var(--text-main);
-  font-variant-numeric: tabular-nums;
-}
-
-.chat-tool-resource-actions-cell {
-  white-space: normal;
-}
-
-.chat-tool-resource-actions {
+/* What comes with an answer: a tool's results, pictures, files, a note to add to. Each stands 24 from the
+   words above it. */
+.chat-answer-extra {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 0.45rem;
+  min-width: 0;
 }
 
-.chat-tool-resource-actions > :last-child:not(.chat-tool-resource-link) {
-  color: var(--text-muted);
-  font-size: 0.72rem;
+.pk-message-content ~ .chat-answer-extra,
+.chat-answer-extra ~ .chat-answer-extra {
+  margin-top: var(--space-16);
 }
 
-.chat-tool-resource-link {
-  display: inline-flex;
-  align-items: center;
+/* A picture you can open. The fill comes over it, because a picture has no surface of its own to change. */
+.chat-figure-button {
+  position: relative;
+  display: flex;
   justify-content: center;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
-  padding: 0.28rem 0.65rem;
-  background: color-mix(in oklab, var(--bg-main) 78%, var(--bg-raised) 22%);
-  color: var(--text-main);
-  text-decoration: none;
-  font-weight: 600;
-  line-height: 1.2;
-  white-space: nowrap;
-  font: inherit;
-  cursor: pointer;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-card);
+  overflow: hidden;
+  background: var(--bg-sunk);
+  cursor: zoom-in;
 }
 
-.chat-tool-resource-link:hover {
-  border-color: color-mix(in oklab, var(--brand) 18%, var(--line));
-  background: color-mix(in oklab, var(--bg-main) 64%, var(--bg-raised) 36%);
+.chat-figure-button::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: transparent;
+  transition: background var(--motion-color) var(--motion-ease);
 }
 
-.chat-tool-resource-link:focus-visible {
+.chat-figure-button:hover::after {
+  background: var(--fill-1);
+}
+
+.chat-figure-button:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
 
-.chat-tool-image-placeholder {
+/* Pictures a run saved. One keeps its own proportions; several share a grid. */
+.chat-figures {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: var(--space-24) var(--space-16);
+}
+
+.chat-figures > figure {
   display: flex;
-  align-items: center;
-  justify-content: center;
   flex-direction: column;
-  gap: 0.35rem;
-  font-size: 0.72rem;
-  color: var(--text-muted);
-  background: color-mix(in oklab, var(--foreground) 6%, transparent);
-  text-align: center;
-  padding: 0.55rem;
+  gap: var(--space-8);
+  min-width: 0;
 }
 
-.chat-tool-figure-stack {
-  display: grid;
-  gap: 1rem;
-}
-
-.chat-tool-figure-stack--prairie {
-  gap: 1rem;
-}
-
-.chat-tool-figure-card {
-  margin: 0;
-  display: grid;
-  gap: 0.65rem;
-}
-
-.chat-tool-figure-media-wrap {
-  overflow: hidden;
-  border-radius: var(--radius-panel);
-  border: 1px solid color-mix(in oklab, var(--line) 84%, var(--text-muted) 16%);
-  background: color-mix(in oklab, var(--bg-main) 92%, var(--bg-raised) 8%);
-}
-
-.chat-tool-figure-card--prairie .chat-tool-figure-media-wrap {
-  border-color: color-mix(in oklab, var(--line) 74%, var(--text-muted) 26%);
-  background: color-mix(in oklab, var(--bg-main) 90%, var(--bg-sunk) 10%);
-}
-
-.chat-tool-figure-image {
-  display: block;
+.chat-figures img {
   width: 100%;
-  max-height: min(72vh, 42rem);
+  max-height: 70vh;
   object-fit: contain;
-  background: color-mix(in oklab, var(--bg-main) 90%, var(--bg-raised) 10%);
 }
 
-.chat-tool-figure-placeholder {
-  min-height: 14rem;
+.chat-figures > figure:not(:only-child) img {
+  aspect-ratio: 4 / 3;
 }
 
-.chat-tool-figure-caption {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 0.5rem 0.9rem;
-  padding: 0 0.15rem;
-}
-
-.chat-tool-figure-meta {
-  display: grid;
-  gap: 0.18rem;
-  min-width: 0;
-  flex: 1 1 16rem;
-}
-
-.chat-tool-figure-title {
-  margin: 0;
-  font-size: 0.82rem;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  color: var(--text-main);
+.chat-figures figcaption {
+  font: var(--type-small);
   overflow-wrap: anywhere;
 }
 
-.chat-tool-figure-subtitle {
-  margin: 0;
-  font-size: 0.72rem;
-  color: var(--text-muted);
-}
-
-.chat-tool-figure-summary {
-  margin: 0;
-  font-size: 0.75rem;
-  line-height: 1.45;
-  color: color-mix(in oklab, var(--text-main) 78%, var(--text-muted) 22%);
-}
-
-.chat-tool-figure-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.35rem;
-}
-
-.chat-tool-figure-unavailable {
-  margin: 0;
-  padding: 0.8rem 0.9rem;
-  border-radius: 14px;
-  border: 1px solid color-mix(in oklab, var(--line) 84%, var(--text-muted) 16%);
-  background: color-mix(in oklab, var(--bg-raised) 95%, var(--bg-sunk) 5%);
-  font-size: 0.76rem;
-  line-height: 1.5;
-  color: color-mix(in oklab, var(--text-main) 82%, var(--text-muted) 18%);
-}
-
-.chat-tool-figure-unavailable--prairie {
-  border-color: color-mix(in oklab, var(--line) 78%, var(--text-muted) 22%);
-  background: color-mix(in oklab, var(--bg-raised) 95%, var(--bg-sunk) 5%);
-}
-
-.chat-tool-carousel {
-  display: grid;
-  gap: 0.55rem;
-}
-
-.chat-tool-carousel-stage {
-  position: relative;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-row);
-  overflow: hidden;
-  background: var(--bg-raised);
-}
-
-.chat-tool-carousel-stage--prairie {
-  border-color: color-mix(in oklab, var(--line) 68%, var(--text-muted) 32%);
-  background:
-    linear-gradient(
-      180deg,
-      color-mix(in oklab, var(--bg-raised) 90%, var(--bg-sunk) 10%),
-      color-mix(in oklab, var(--bg-raised) 94%, var(--bg-sunk) 6%)
-    );
-}
-
-.chat-tool-carousel-image {
-  display: block;
-  width: 100%;
-  aspect-ratio: 1.8 / 1;
-  object-fit: cover;
-}
-
-.chat-tool-carousel-media {
-  position: relative;
-  width: 100%;
-}
-
-.chat-tool-carousel-media--detection {
-  width: fit-content;
-  max-width: 100%;
-  margin-inline: auto;
-}
-
-.chat-tool-carousel-image--detection {
-  aspect-ratio: auto;
-  width: auto;
-  max-width: 100%;
-  height: auto;
-  max-height: min(52vh, 480px);
-  margin-inline: auto;
-  background: color-mix(in oklab, var(--bg-main) 92%, transparent);
-}
-
-.chat-tool-carousel-detection-layer {
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  transform: translateY(2px);
-  transition: opacity 130ms var(--motion-ease), transform 130ms var(--motion-ease);
-  pointer-events: none;
-}
-
-.chat-tool-carousel-stage:hover .chat-tool-carousel-detection-layer,
-.chat-tool-carousel-stage:focus-within .chat-tool-carousel-detection-layer,
-.chat-tool-carousel-detection-layer.is-visible {
-  opacity: 1;
-  transform: translateY(0);
-}
-
-.chat-tool-detection-box {
-  position: absolute;
-  border: 2px solid transparent;
-  border-radius: 7px;
-  background: color-mix(in oklab, black 6%, transparent);
-}
-
-.chat-tool-detection-label {
-  position: absolute;
-  left: -1px;
-  top: -1.35rem;
-  display: inline-block;
-  border-radius: 6px;
-  padding: 0.1rem 0.34rem;
-  font-size: 0.62rem;
-  font-weight: 600;
-  line-height: 1.2;
-  letter-spacing: 0.01em;
-  color: white;
-  white-space: nowrap;
-  background: color-mix(in oklab, var(--bg-raised) 22%, black 78%);
-  border: 1px solid color-mix(in oklab, var(--bg-raised) 22%, transparent);
-  max-width: min(180px, 100%);
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.chat-tool-carousel-hover {
-  position: absolute;
-  left: 0.5rem;
-  bottom: 0.5rem;
-  background: color-mix(in oklab, var(--bg-raised) 86%, black 14%);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  padding: 0.32rem 0.46rem;
-  font-size: 0.68rem;
-  line-height: 1.3;
-  color: var(--text-muted);
-  opacity: 0;
-  transform: translateY(4px);
-  transition: opacity 130ms var(--motion-ease), transform 130ms var(--motion-ease);
-  pointer-events: none;
-  max-width: min(88%, 320px);
-}
-
-.chat-tool-carousel-stage:hover .chat-tool-carousel-hover {
-  opacity: 1;
-  transform: translateY(0);
-}
-
-.chat-tool-carousel-hover.is-persistent {
-  opacity: 1;
-  transform: translateY(0);
-}
-
-.chat-tool-carousel-hover p {
-  margin: 0;
-}
-
-.chat-tool-carousel-menu-hint {
-  margin: 0;
-  font-size: 0.72rem;
-  color: var(--text-muted);
-}
-
-.chat-tool-carousel-controls {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-}
-
-.chat-tool-carousel-nav {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.2rem;
-}
-
-.chat-tool-carousel-index {
-  min-width: 3.2rem;
-  text-align: center;
-  font-size: 0.72rem;
-  color: var(--text-muted);
-}
-
-.chat-tool-prairie-shell {
-  display: grid;
-  gap: 0.75rem;
-}
-
-.chat-tool-prairie-stats {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
-  gap: 0.45rem;
-}
-
-.chat-tool-prairie-stat {
-  display: grid;
-  gap: 0.18rem;
-  padding: 0.58rem 0.68rem;
-  border: 1px solid color-mix(in oklab, var(--line) 82%, var(--text-muted) 18%);
-  border-radius: 14px;
-  background: color-mix(in oklab, var(--bg-raised) 94%, var(--bg-sunk) 6%);
-}
-
-.chat-tool-prairie-stat-label {
-  font-size: 0.66rem;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: color-mix(in oklab, var(--text-muted) 80%, var(--text-main) 20%);
-}
-
-.chat-tool-prairie-stat-value {
-  font-size: 0.96rem;
-  line-height: 1.2;
-  color: var(--text-main);
-}
-
-.chat-tool-carousel-thumbs {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(58px, 1fr));
-  gap: 0.35rem;
-}
-
-.chat-tool-carousel-thumb {
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  overflow: hidden;
-  background: var(--bg-raised);
-  height: 48px;
-  padding: 0;
-  cursor: pointer;
-}
-
-.chat-tool-carousel-thumb.is-active {
-  border-color: color-mix(in oklab, var(--brand) 45%, var(--line));
-}
-
-.chat-tool-carousel-thumb img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-
-.chat-tool-carousel-tip {
-  margin: 0;
-  font-size: 0.7rem;
-  color: var(--text-muted);
-}
-
-.chat-artifact-grid {
-  margin-top: 0.65rem;
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: 0.6rem;
-}
-
-.chat-artifact-card {
-  display: block;
-  width: 100%;
-  padding: 0;
-  margin: 0;
-  text-align: left;
-  font: inherit;
-  cursor: zoom-in;
-  appearance: none;
-  -webkit-appearance: none;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-card);
-  background: var(--bg-panel);
-  overflow: hidden;
-  text-decoration: none;
-  color: inherit;
-  transition: border-color var(--motion-color) var(--motion-ease);
-}
-
-.chat-artifact-card:disabled {
-  cursor: default;
-}
-
-/* The edge carries hover; the card stays where it sits. */
-.chat-artifact-card:hover {
-  border-color: var(--line-strong);
-}
-
-.chat-artifact-image {
-  display: block;
-  width: 100%;
-  aspect-ratio: 1.6 / 1;
-  object-fit: cover;
-  background: color-mix(in oklab, var(--foreground) 8%, transparent);
-}
-
-.chat-artifact-title {
-  display: block;
-  padding: 0.45rem 0.55rem;
-  font-size: 0.75rem;
-  color: var(--text-muted);
-  overflow-wrap: anywhere;
-  word-break: break-word;
-}
-
-.chat-artifact-cell {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-/* Academic-style figure caption beneath a run-output figure: calm, muted, paper-like. */
 .chat-figure-caption {
-  margin: 0.45rem 0.15rem 0;
-  font-size: 0.76rem;
-  line-height: 1.55;
-  color: var(--text-muted);
-  overflow-wrap: anywhere;
-}
-
-.chat-figure-caption-empty {
   margin: 0;
-  min-height: 0;
+  color: var(--text-muted);
 }
 
 .chat-figure-caption-label {
   font-weight: 500;
-  color: color-mix(in oklab, var(--text-muted) 72%, transparent);
 }
 
-.chat-document-list {
-  margin-top: 0.65rem;
+/* The documents a run wrote: one surface, a row each. */
+.chat-documents {
   display: flex;
   flex-direction: column;
-  gap: 0.6rem;
-}
-
-.chat-document-report {
-  border: 1px solid var(--line);
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--raised-edge);
   border-radius: var(--radius-card);
-  background: var(--bg-panel);
+  background: var(--bg-raised);
+  background-clip: padding-box;
+  list-style: none;
   overflow: hidden;
 }
 
-.chat-document-report-header {
+.chat-documents > li {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.5rem 0.65rem;
-  border-bottom: 1px solid var(--line);
+  gap: var(--space-4);
+  padding: var(--space-4);
 }
 
-.chat-document-report-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
+.chat-documents > li + li {
+  border-top: 1px solid var(--line);
+}
+
+.chat-document-open {
+  display: flex;
   flex: 1;
+  align-items: center;
+  gap: var(--space-12);
   min-width: 0;
-  padding: 0;
-  background: none;
-  border: none;
-  color: inherit;
-  font: inherit;
-  font-weight: 500;
-  text-align: left;
-  cursor: pointer;
-}
-
-.chat-document-report-title {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.chat-document-report-meta {
-  flex-shrink: 0;
-  font-size: 0.75rem;
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
-.chat-document-report-download {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  flex-shrink: 0;
-  padding: 0.25rem 0.55rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-card);
-  font-size: 0.78rem;
-  color: var(--text-muted);
-  text-decoration: none;
-  transition: border-color 140ms var(--motion-ease), color 140ms var(--motion-ease);
-}
-
-.chat-document-report-download:hover {
-  border-color: var(--line-strong);
-  color: var(--foreground);
-}
-
-.chat-document-report-body {
-  max-height: 640px;
-  overflow: auto;
-  padding: 0.35rem 1rem 1rem;
-}
-
-.chat-document-report-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  padding: 0.85rem 0;
-  font-size: 0.85rem;
-  color: var(--text-muted);
-}
-
-.chat-document-report-error {
-  color: color-mix(in oklab, var(--danger) 70%, var(--foreground));
-}
-
-.chat-document-report-inline-link {
-  color: inherit;
-  text-decoration: underline;
-}
-
-.chat-document-files {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
-
-.chat-document-chip {
-  display: inline-flex;
-  align-items: center;
-  max-width: 100%;
-  padding: 0;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-card);
-  background: var(--bg-panel);
-  color: inherit;
-  text-decoration: none;
-  overflow: hidden;
-  transition: border-color var(--motion-color) var(--motion-ease);
-}
-
-.chat-document-chip:hover {
-  border-color: var(--line-strong);
-}
-
-.chat-document-chip[data-open="true"] {
-  border-color: color-mix(in oklab, var(--text-main) 26%, transparent);
-}
-
-/* The chip is its open action: focus on it rings the whole chip. The
-   download segment is a second control and rings itself, inset on the
-   chip's right corners. */
-.chat-document-chip:has(.chat-document-chip-open:focus-visible) {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-}
-
-.chat-document-chip-fallback,
-.chat-document-chip-open {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  min-width: 0;
-  padding: 0.4rem 0.6rem;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  text-decoration: none;
-}
-
-.chat-document-chip-open {
+  min-height: var(--control-lg);
+  padding: var(--space-4) var(--space-12);
   border: 0;
+  border-radius: var(--radius-row);
   background: transparent;
+  color: var(--text-main);
+  text-align: left;
+  text-decoration: none;
   cursor: pointer;
+  transition: background var(--motion-color) var(--motion-ease);
 }
 
-.chat-document-chip-open:focus-visible {
-  outline: none;
+.chat-document-open:hover {
+  background: var(--fill-1);
 }
 
-.chat-document-chip-download:focus-visible {
+.chat-document-open:active,
+.chat-document-open[data-open="true"] {
+  background: var(--fill-2);
+}
+
+.chat-document-open:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: -2px;
-  border-radius: 0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px) 0;
-}
-
-.chat-document-chip-icon {
-  color: var(--text-muted);
-}
-
-.chat-document-chip-text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.chat-document-chip-title {
-  overflow: hidden;
-  max-width: 240px;
-  font-size: 0.82rem;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.chat-document-chip-meta {
-  font-size: 0.7rem;
-  color: var(--text-muted);
-}
-
-.chat-document-chip-download {
-  align-self: stretch;
-  display: grid;
-  place-items: center;
-  width: 2rem;
-  flex: none;
-  border-left: 1px solid var(--line);
-  background: transparent;
-  color: var(--text-muted);
-  text-decoration: none;
-  transition: background 140ms var(--motion-ease), color 140ms var(--motion-ease);
-}
-
-.chat-document-chip-download:hover {
-  background: var(--bg-main);
-  color: var(--text-main);
 }
 
 /* ============================= REPORT CANVAS =============================
-   The reading surface for run-generated reports. Two pieces:
-   1) .chat-report-card — the report's identity in the transcript. One object
-      across versions; state lives in geometry (border weight, chevron turn),
-      never in color, and "updated" is a meta-line change, not a badge.
-   2) .report-canvas — the panel. When the stage affords both minimums it is
-      a real, reader-resizable grid column (main[data-report-canvas] below);
-      otherwise it is a full-screen sheet. No floating middle state.
-   Chrome is all-neutral by the calm law: color enters only inside the report,
-   carried by its own data. Every surface here is a theme token, so dark
-   arrives with zero additional rules. */
-
-.chat-report-card {
-  display: flex;
-  align-items: center;
-  gap: 0.8rem;
-  width: 100%;
-  padding: 0.8rem 1rem;
-  background: var(--bg-raised);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-card);
-  color: var(--text-main);
-  font: inherit;
-  text-align: left;
-  text-decoration: none;
-  cursor: pointer;
-  transition: border-color 160ms var(--motion-ease), background 160ms var(--motion-ease);
-}
-.chat-report-card:hover {
-  border-color: color-mix(in oklab, var(--text-main) 16%, transparent);
-  transition-duration: 60ms;
-}
-.chat-report-card[data-open="true"] {
-  border-color: color-mix(in oklab, var(--text-main) 26%, transparent);
-}
-
-.chat-report-card-tile {
-  display: grid;
-  place-items: center;
-  width: 2.25rem;
-  height: 2.25rem;
-  flex: none;
-  border-radius: var(--radius-row);
-  border: 1px solid var(--line);
-  background: var(--bg-main);
-  color: var(--text-main);
-}
-
-.chat-report-card-body {
-  flex: 1;
-  min-width: 0;
-  display: grid;
-  gap: 0.1rem;
-}
-
-.chat-report-card-title {
-  font-size: 0.9rem;
-  font-weight: var(--font-weight-panel-heading);
-  line-height: 1.35;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.chat-report-card-meta {
-  font-size: 0.78rem;
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.chat-report-card-chevron {
-  color: var(--text-muted);
-  transition: transform 220ms var(--motion-ease);
-}
-.chat-report-card[data-open="true"] .chat-report-card-chevron {
-  transform: rotate(90deg);
-}
+   Where a document a run wrote is read. When the stage has room for both, it
+   is a second column the reader can size (main[data-report-canvas] below);
+   otherwise it covers the screen. There is no floating state between. Colour
+   comes only from the document. */
 
 /* --- the split column: main flips from flex column to a named-area grid.
    The transcript keeps minmax(0,1fr); the canvas column rides the attribute
@@ -9562,12 +8546,11 @@ textarea.composer-editor::placeholder {
   transition: grid-template-columns var(--motion-geometry) var(--motion-ease);
 }
 .app-main-shell[data-report-canvas="open"] {
-  /* The column is the reader's: the divider drags it between the host's
-     bounds, and the variable is the single width authority (the frame below
-     derives from it, so panel and column can never disagree). */
+  /* The divider drags the column between the host's bounds. The variable is the only place the width
+     lives: the frame below reads it too, so the two never disagree. */
   grid-template-columns: minmax(0, 1fr) var(--report-canvas-col, 40.5rem);
 }
-/* Mid-gesture the grid must track the pointer, not the 220ms curve. */
+/* During a drag the grid follows the pointer. */
 .app-main-shell[data-canvas-resizing="true"] {
   transition: none;
   user-select: none;
@@ -9595,38 +8578,31 @@ textarea.composer-editor::placeholder {
 }
 .report-canvas[data-mode="split"] {
   position: relative;
-  padding: 0.75rem 0.75rem 0.75rem 0;
 }
-/* The inner frame holds the SAME width the column variable carries, so the
-   report never reflows mid-open/close — the column reveals it like a
-   curtain — and dragging the divider moves both in lockstep. */
+/* The frame holds the same width as the column, so the document never reflows while the column opens. */
 .report-canvas[data-mode="split"] .report-canvas-frame {
-  width: calc(var(--report-canvas-col, 40.5rem) - 0.75rem);
+  width: var(--report-canvas-col, 40.5rem);
   margin-left: auto;
+  border-left: 1px solid var(--line);
 }
-/* The reader's handle on the panel edge: an invisible 12px hit area whose
-   hairline appears on hover/focus. Ink-quiet until touched, per the calm
-   law — the affordance is the cursor, not chrome. */
+/* The edge of the panel, 12 wide to take hold of. The line darkens under the pointer. */
 .report-canvas-resize {
   position: absolute;
-  left: -0.25rem;
-  top: 0.75rem;
-  bottom: 0.75rem;
-  width: 0.75rem;
+  inset-block: 0;
+  left: -6px;
+  width: 12px;
   cursor: col-resize;
   touch-action: none;
-  z-index: 5;
+  z-index: var(--layer-sticky);
 }
 .report-canvas-resize::before {
   content: "";
   position: absolute;
-  left: 0.3125rem;
-  top: 0;
-  bottom: 0;
+  inset-block: 0;
+  left: 5px;
   width: 2px;
-  border-radius: var(--radius-pill);
   background: transparent;
-  transition: background 160ms var(--motion-ease);
+  transition: background var(--motion-color) var(--motion-ease);
 }
 .report-canvas-resize:hover::before,
 .report-canvas-resize:active::before {
@@ -9636,7 +8612,7 @@ textarea.composer-editor::placeholder {
   outline: none;
 }
 .report-canvas-resize:focus-visible::before {
-  background: color-mix(in oklab, var(--accent) 62%, var(--line) 38%);
+  background: var(--ring);
 }
 .report-canvas[data-mode="sheet"] {
   position: fixed;
@@ -9652,152 +8628,24 @@ textarea.composer-editor::placeholder {
   flex-direction: column;
   min-height: 0;
   background: var(--bg-raised);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-panel);
-  box-shadow: var(--shadow);
   overflow: hidden;
-  animation: report-canvas-in 220ms var(--motion-ease);
-}
-.report-canvas[data-mode="sheet"] .report-canvas-frame {
-  border: none;
-  border-radius: 0;
-  box-shadow: none;
-  animation: none;
 }
 .report-canvas[data-closing="true"] .report-canvas-frame {
   opacity: 0;
-  transition: opacity 160ms var(--motion-ease);
-}
-
-@keyframes report-canvas-in {
-  from {
-    opacity: 0;
-    transform: translateX(0.5rem);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
+  transition: opacity var(--motion-exit) var(--motion-ease);
 }
 
 .report-canvas-head {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  min-height: 3.25rem;
-  padding: 0.5rem 0.6rem 0.5rem 1rem;
+  gap: var(--space-4);
+  padding: var(--space-8) var(--space-12) var(--space-8) var(--space-24);
   border-bottom: 1px solid var(--line);
 }
 .report-canvas[data-mode="sheet"] .report-canvas-head {
-  padding-left: 0.5rem;
-  padding-top: calc(0.5rem + env(safe-area-inset-top, 0px));
-}
-
-.report-canvas-heading {
-  flex: 1;
-  min-width: 0;
-  display: grid;
-  gap: 0.06rem;
-}
-
-.report-canvas-title {
-  font-size: 0.86rem;
-  font-weight: var(--font-weight-panel-heading);
-  color: var(--text-main);
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.report-canvas-meta {
-  font-size: 0.72rem;
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.report-canvas-actions {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 0.15rem;
-}
-
-.report-canvas-button {
-  display: grid;
-  place-items: center;
-  width: 1.9rem;
-  height: 1.9rem;
-  padding: 0;
-  border: none;
-  border-radius: var(--radius-row);
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  transition: background 160ms var(--motion-ease), color 160ms var(--motion-ease);
-}
-.report-canvas-button:hover {
-  background: var(--bg-main);
-  color: var(--text-main);
-  transition-duration: 60ms;
-}
-
-.report-canvas-back {
-  margin-right: 0.15rem;
-}
-
-.report-canvas-separator {
-  width: 1px;
-  height: 1.1rem;
-  background: var(--line);
-  margin: 0 0.25rem;
-}
-
-.report-canvas-version-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-  padding: 0.18rem 0.5rem;
-  margin-right: 0.25rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-row);
-  background: transparent;
-  color: var(--text-main);
-  font: inherit;
-  font-size: 0.75rem;
-  font-weight: var(--font-weight-action);
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-  transition: border-color 160ms var(--motion-ease);
-}
-.report-canvas-version-chip:hover {
-  border-color: color-mix(in oklab, var(--text-main) 16%, transparent);
-  transition-duration: 60ms;
-}
-
-.report-canvas-version-menu {
-  min-width: 11rem;
-}
-
-.report-canvas-version-row {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.9rem;
-  flex: 1;
-  min-width: 0;
-  font-variant-numeric: tabular-nums;
-}
-
-.report-canvas-version-run {
-  font-size: 0.72rem;
-  color: var(--text-muted);
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  padding-inline: var(--space-8);
+  padding-top: calc(var(--space-8) + env(safe-area-inset-top, 0px));
 }
 
 .report-canvas-body {
@@ -9819,60 +8667,29 @@ textarea.composer-editor::placeholder {
 
 /* Code, structured data, and plain-text outputs reuse the platform's bounded
    source renderer, but the canvas itself owns scrolling and chrome. */
-.report-canvas-source {
-  min-height: 100%;
-  background: var(--bg-raised);
-}
-
 .report-canvas-source .pk-code-render {
-  min-height: 100%;
   max-height: none;
-  background: transparent;
-  font-size: 0.78rem;
-  line-height: 1.5;
+}
+.report-canvas-source .pk-code-render :where(pre) {
+  padding: var(--space-16) var(--space-24);
+}
+.report-canvas[data-mode="sheet"] .report-canvas-source .pk-code-render :where(pre) {
+  padding-inline: var(--gutter);
 }
 
-.report-canvas-source .pk-code-render :where(code) {
-  font-size: 0.78rem;
-  line-height: 1.5;
-}
-
-/* Markdown reports read like the transcript: same measure, same rhythm. */
+/* A markdown report reads like an answer: the same measure, the same rhythm. */
 .report-canvas-article {
-  max-width: var(--frame-reading);
+  max-width: calc(var(--frame-reading) + 2 * var(--space-24));
   margin: 0 auto;
-  padding: 2.2rem 2.4rem 4rem;
-  font-size: var(--font-size-reading);
-  line-height: var(--line-height-reading);
+  padding: var(--space-24) var(--space-24) var(--space-48);
 }
 .report-canvas[data-mode="sheet"] .report-canvas-article {
-  padding: 1.4rem 1.25rem 3rem;
-}
-
-.report-canvas-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  padding: 1.1rem 1.25rem;
-  font-size: 0.82rem;
-  color: var(--text-muted);
-}
-.report-canvas-status-error {
-  color: var(--danger);
-}
-.report-canvas-inline-link {
-  color: inherit;
-  text-decoration: underline;
+  padding-inline: var(--gutter);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .app-main-shell[data-report-canvas] {
-    transition: none;
-  }
-  .report-canvas-frame {
-    animation: none;
-  }
-  .chat-report-card-chevron {
+  .app-main-shell[data-report-canvas],
+  .report-canvas[data-closing="true"] .report-canvas-frame {
     transition: none;
   }
 }
@@ -9892,18 +8709,16 @@ textarea.composer-editor::placeholder {
   position: relative;
 }
 
-/* Chat drop overlay ("dump files anywhere"): viewport scrim + one quiet card.
-   The overlay itself is the drop target; the card ignores pointer events so
-   the drop always lands on the full surface. */
+/* Files held over the window: the whole screen takes them, and one card says so. The card lets the drop
+   through to the screen behind it. */
 .app-chat-drop-overlay {
   position: fixed;
   inset: 0;
   z-index: var(--layer-toast);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: color-mix(in oklab, var(--bg-main) 62%, transparent);
-  animation: app-chat-drop-overlay-in 160ms ease;
+  display: grid;
+  place-items: center;
+  background: var(--scrim);
+  animation: app-chat-drop-overlay-in var(--motion-float) var(--motion-ease);
 }
 
 @keyframes app-chat-drop-overlay-in {
@@ -9919,32 +8734,6 @@ textarea.composer-editor::placeholder {
   .app-chat-drop-overlay {
     animation: none;
   }
-}
-
-.app-chat-drop-overlay-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.35rem;
-  padding: 1.6rem 2.4rem;
-  border: 1.5px dashed color-mix(in oklab, var(--text-main) 38%, transparent);
-  border-radius: var(--radius-panel);
-  background: var(--bg-raised);
-  box-shadow: var(--shadow);
-  pointer-events: none;
-}
-
-.app-chat-drop-overlay-title {
-  margin: 0;
-  font-size: 1.05rem;
-  font-weight: 600;
-  color: var(--text-main);
-}
-
-.app-chat-drop-overlay-hint {
-  margin: 0;
-  font-size: 0.85rem;
-  color: var(--text-muted);
 }
 
 /* Resources drag hint: a quiet pill that never intercepts the drop. */
@@ -10154,13 +8943,6 @@ textarea.composer-editor::placeholder {
   height: 1.35rem;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .thinking-bar-trace path {
-    animation: none;
-    stroke-dashoffset: 0;
-  }
-}
-
 .running-status-point {
   width: 0.5rem;
   height: 0.5rem;
@@ -10182,41 +8964,6 @@ textarea.composer-editor::placeholder {
 .running-status-pill[data-size="compact"] .running-status-point {
   width: 0.4rem;
   height: 0.4rem;
-}
-
-/* The trace — a record being written. It accumulates left to right, holds a
-   beat, and starts a new line; it never loops, because a reasoning trace is a
-   record, not a spinner passing time. pathLength=1 on the SVG normalises the
-   dash math. Brass: thinking is the instrument running. */
-.thinking-bar-trace {
-  width: 1.6rem;
-  height: 0.6rem;
-  flex: 0 0 auto;
-  color: var(--accent-live);
-  overflow: visible;
-}
-
-.thinking-bar-trace path {
-  stroke-dasharray: 1;
-  stroke-dashoffset: 1;
-  animation: trace-write 3.4s ease-in-out infinite;
-}
-
-@keyframes trace-write {
-  0% {
-    stroke-dashoffset: 1;
-  }
-  72%,
-  100% {
-    stroke-dashoffset: 0;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .thinking-bar-trace path {
-    animation: none;
-    stroke-dashoffset: 0;
-  }
 }
 
 @keyframes running-point-breathe {
@@ -10253,20 +9000,6 @@ details {
   border-top: 1px solid rgba(19, 32, 59, 0.08);
   padding-top: 7px;
 }
-
-/* Background telemetry, not an announcement. This line previously inherited the
-   composer's full-brightness foreground at body size, which made a raw token
-   count the loudest thing on screen while a turn was running — louder than the
-   placeholder and competing with the stop button.
-
-   Colour is set on the WRAPPER, not on .pk-loader-text: the loader's dots are
-   `background: currentColor`, so quieting the wrapper quiets the dots and the
-   text together and they can never drift apart. (Setting it deeper would also
-   lose to the .pk-loader-* rules ~4000 lines below at equal specificity —
-   inheritance sidesteps that entirely.)
-
-   tabular-nums matters here: the elapsed seconds and token total both tick
-   while running, and proportional digits reflow the line on every update. */
 
 .viewer-sheet,
 .viewer-workspace {
@@ -13837,7 +12570,7 @@ details {
 }
 
 .pk-message-enter {
-  animation: rise-in 180ms ease-out;
+  animation: rise-in var(--motion-float) var(--motion-ease);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -13849,83 +12582,49 @@ details {
 .pk-message-content {
   display: flex;
   flex-direction: column;
-  gap: 10px;
   min-width: 0;
 }
 
 .pk-message-content-plain {
-  font-family: var(--font-reading);
-  font-size: var(--font-size-reading);
-  line-height: var(--line-height-reading);
+  font: var(--type-reading);
   font-weight: var(--font-weight-reading-body);
-  font-optical-sizing: auto;
-  font-kerning: normal;
   white-space: pre-wrap;
   overflow-wrap: break-word;
-  word-break: normal;
-  hyphens: auto;
 }
 
-.pk-message-actions {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 8px;
-}
+/* What you can do with a message, in one row under it. The row keeps its height when it is out of sight:
+   it is the space between two turns.
 
-/* Per-message actions (copy / edit / delete).
-   =========================================================================
-   These were the one control family that never got the design-language pass,
-   and the gap produced a real defect rather than a merely ugly one.
-
-   Tailwind compiles `group-hover:opacity-100` inside `@media (hover:hover)`, so
-   on a touch device the row NEVER became visible — while the coarse-pointer
-   block further down this file simultaneously grew it to a 44px target. Every
-   user message on a phone carried an invisible, unlabelled, unconfirmed Delete
-   that also removes the assistant's reply. Hence the explicit
-   `@media (pointer: coarse)` reveal below: on touch there is no hover to wait
-   for, so the row is simply always visible.
-
-   `:focus-within` is the keyboard half of the same bug — tabbing into a button
-   at opacity 0 previously opened a tooltip anchored to nothing.
-
-   Kept as plain CSS rather than Tailwind utilities so the states are legible in
-   one place and the motion stays on the brand curve; the utilities were using
-   Tailwind's own cubic-bezier(0.4, 0, 0.2, 1), the single off-brand curve in
-   this row, which brand-motion.test.ts structurally cannot see because it only
-   parses `transition:` shorthands in this file. */
+   Seen on hover, on focus anywhere in the turn, always on the last turn, and always on touch, where no
+   hover will ever come. That last one is not a nicety: a row a phone cannot see is still one it can
+   press, and one of its buttons deletes. */
 .chat-message-actions {
   display: flex;
   align-items: center;
-  gap: 2px;
-  margin-top: 8px;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
   opacity: 0;
-  transition: opacity 160ms var(--motion-ease);
+  transition: opacity var(--motion-color) var(--motion-ease);
 }
 
 .chat-message-actions[data-role="user"] {
   justify-content: flex-end;
 }
 
-/* -8px, not -10px: the button is 32px around a 16px glyph, so 8px is the exact
-   inset that flushes the first icon with the text column above it. The
-   attribute selector (0,2,0) is what outranks the unlayered
-   `.pk-message-actions { justify-content: flex-end }` (0,1,0) above. */
+/* The first icon stands on the text's own edge, whatever the button around it measures. */
 .chat-message-actions[data-role="assistant"] {
-  justify-content: flex-start;
-  margin-inline-start: -8px;
+  margin-inline-start: calc((var(--control) - var(--space-16)) / -2);
 }
 
-/* `.chat-message-actions:focus-within` is deliberately listed FIRST and stands
-   on its own: it needs no cooperation from an ancestor. The parent-scoped
-   variants below depend on the row's parent carrying `.group`, which is a
-   Tailwind class on a component this file does not own — if that markup ever
-   changes, the keyboard reveal must not go with it. Tabbing into a button that
-   stays at opacity 0 is the accessibility half of the touch bug. */
+/* `:focus-within` on the row itself comes first: it needs no `.group` around it. */
 .chat-message-actions:focus-within,
 .group:hover > .chat-message-actions,
 .group:focus-within > .chat-message-actions,
 .chat-message-actions[data-pinned="true"] {
   opacity: 1;
+}
+.chat-message-actions[data-waiting="true"] {
+  visibility: hidden;
 }
 
 @media (pointer: coarse) {
@@ -13934,160 +12633,42 @@ details {
   }
 }
 
+@media (max-width: 719.98px) {
+  .chat-message-actions {
+    margin-top: var(--space-8);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .chat-message-actions {
     transition: none;
   }
 }
 
-/* Rest is genuinely quiet: no border, no fill. The previous ghost wash measured
-   ~1.1:1 against the chat surface, which is not a hover state, it is a rumour.
-   The BORDER and the hover fill carry the hover signal; press deepens the fill.
-   Nothing lifts: rows and controls change fill only, the rule every card and
-   control follows. */
-.chat-message-action {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-control);
-  background: transparent;
-  color: var(--text-muted);
-  transition:
-    color var(--motion-color) var(--motion-ease),
-    border-color var(--motion-color) var(--motion-ease),
-    background-color var(--motion-color) var(--motion-ease);
-}
-
-.chat-message-action:hover:not(:disabled) {
-  color: var(--text-main);
-  border-color: var(--line);
-  background: var(--fill-1);
-}
-
-.chat-message-action:active:not(:disabled) {
-  background: var(--fill-2);
-}
-
-/* Focus locates, hover invites: the ring and full ink, never the hover's
-   edge as well, which would draw a second ring inside the first. */
-.chat-message-action:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-  color: var(--text-main);
-}
-
-.chat-message-action:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-/* Copied: one ink step, never a colour. The palette has no success token and
-   its own note downstream says never emerald. */
-.chat-message-action[data-state="copied"] {
-  color: var(--text-main);
-  border-color: var(--line);
-  background: color-mix(in oklab, var(--text-main) 8%, transparent);
-}
-
-/* Destructive lives on INTENT only — identical chrome at rest, danger ink on
-   hover and focus. No red icon, no red at rest, no shouting. One rule for both
-   themes: Night's danger is solved for its own grounds (4.76:1 on this tint
-   over the transcript; Day 4.79:1). */
-.chat-message-action[data-tone="destructive"]:hover:not(:disabled) {
-  color: var(--danger);
-  border-color: color-mix(in oklab, var(--danger) 26%, transparent);
-  background: color-mix(in oklab, var(--danger) 8%, transparent);
-}
-
-.chat-message-action[data-tone="destructive"]:focus-visible {
-  color: var(--danger);
-}
-
-
-/* Selection actions float above transcript text. Quiet by design — muted ink
-   on the raised surface, the one float shadow, no colour. They are an offer,
-   not an announcement; hover moves nothing (each button takes the hover fill). */
+/* What you can do with the words you just selected: a float over the text they are in. */
 .chat-selection-ask {
   position: fixed;
-  /* Below every Radix overlay (dialogs, sheets, menus are z-50): the chip only
-     needs to clear in-transcript stacking, and must never float over a modal. */
+  /* Below every dialog and menu: an offer about the transcript must never sit on a modal. */
   z-index: var(--layer-nav);
-  transform: translate(-50%, calc(-100% - 8px));
+  transform: translate(-50%, calc(-100% - var(--space-8)));
   display: inline-flex;
-  align-items: center;
-  gap: 0;
-  min-height: 30px;
-  padding: 3px;
-  border: 1px solid var(--line);
+  padding: var(--space-4);
+  border: 1px solid var(--raised-edge);
   border-radius: var(--radius-control);
   background: var(--bg-raised);
-  white-space: nowrap;
   box-shadow: var(--shadow);
-  animation: chat-selection-ask-in var(--motion-float) var(--motion-ease);
-  transition:
-    color var(--motion-color) var(--motion-ease),
-    border-color var(--motion-color) var(--motion-ease);
+  animation: transcript-fade-in var(--motion-float) var(--motion-ease);
 }
 
-.chat-selection-ask > button {
-  display: inline-flex;
-  height: 30px;
-  align-items: center;
-  gap: 6px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 0.78rem;
-  font-weight: 500;
-  letter-spacing: 0.01em;
-  cursor: pointer;
-}
-
-.chat-selection-ask > span {
-  width: 1px;
-  height: 16px;
-  background: var(--line);
-}
-
-.chat-selection-ask:hover {
-  color: var(--text-main);
-  border-color: color-mix(in oklab, var(--text-main) 18%, var(--line));
-}
-
-.chat-selection-ask > button:hover {
-  background: color-mix(in oklab, var(--sidebar-accent) 70%, transparent);
-  color: var(--text-main);
-}
-
-.chat-selection-ask > button:active {
-  background: color-mix(in oklab, var(--sidebar-accent) 88%, transparent);
-}
-
-.chat-selection-ask > button:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-  color: var(--text-main);
-}
-
-
-@keyframes chat-selection-ask-in {
+@keyframes transcript-fade-in {
   from {
     opacity: 0;
-  }
-  to {
-    opacity: 1;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .chat-selection-ask {
     animation: none;
-    transition: none;
   }
 }
 
@@ -14164,35 +12745,15 @@ details {
    either end of the scroll. */
 .pk-markdown .pk-math-display-shell .katex-display,
 .pk-message-content-plain .pk-math-display-shell .katex-display {
-  padding-inline: 2.1rem;
+  padding-inline: calc(var(--control-sm) + var(--space-4));
 }
 
+/* Shown when the block is pointed at or the button has the keyboard; always on touch. */
 .pk-math-copy {
   position: absolute;
-  top: 0.1rem;
-  right: 0.1rem;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 1.7rem;
-  height: 1.7rem;
-  padding: 0;
-  border: 0;
-  border-radius: 0.45rem;
-  background: transparent;
-  color: var(--text-muted);
+  top: 0;
+  right: 0;
   opacity: 0;
-  cursor: pointer;
-  transition: opacity 160ms var(--motion-ease), background-color 160ms var(--motion-ease);
-}
-
-/* A 27px visual box is right for a ghost affordance and wrong for a finger.
-   The pseudo-element grows the HIT area to ~44px (the house touch minimum)
-   without growing the ink. */
-.pk-math-copy::after {
-  content: "";
-  position: absolute;
-  inset: -0.53rem;
 }
 
 .pk-math-display-shell:hover .pk-math-copy,
@@ -14200,186 +12761,91 @@ details {
   opacity: 1;
 }
 
-.pk-math-copy:hover {
-  background: color-mix(in oklab, var(--foreground) 7%, transparent);
-  color: var(--text-main);
-}
-
-.pk-math-copy svg {
-  width: 0.95rem;
-  height: 0.95rem;
-}
-
 @media (hover: none) {
   .pk-math-copy {
-    opacity: 0.55;
+    opacity: 1;
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .pk-math-copy {
-    transition: none;
-  }
-}
-
-/* Queued follow-up ("send when this run finishes"): a user-bubble-shaped card
-   at reduced presence — real ink, but visibly not yet part of the record. The
-   eyebrow states the contract; the × un-queues back to the composer. */
+/* The next question while an answer is still coming: the question's own bubble in outline, so sending it
+   fills in the same object. */
 .chat-queued-followup {
   display: flex;
-  justify-content: flex-end;
-  margin-top: 10px;
-}
-
-.chat-queued-followup-bubble {
-  max-width: 88%;
-  border: 1px solid var(--line);
-  /* The user bubble's radius, so dispatch reads as the SAME object being
-     promoted into the record rather than morphing into a different one. */
-  border-radius: 1.5rem;
-  /* A visible SURFACE, not a wash: panel-strong is white in light theme, where
-     a transparent mix rendered the bubble nearly invisible (caught in a live
-     screenshot). The reduced presence lives in the TEXT opacity instead. */
-  background: color-mix(in oklab, var(--bg-raised) 92%, var(--text-main) 8%);
-  padding: 8px 12px 12px 16px;
-  animation: chat-selection-ask-in 160ms var(--motion-ease);
-}
-
-.dark .chat-queued-followup-bubble {
-  background: color-mix(in oklab, var(--bg-raised) 86%, var(--text-main) 14%);
-}
-
-.chat-queued-followup-eyebrow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 2px;
-  font-size: 0.72rem;
-  letter-spacing: 0.01em;
-  /* Deepened past --text-muted: on this ink-mixed surface plain muted measured
-     3.94:1 in light theme — under WCAG AA for text this small. This mix lands
-     ~5.1:1 light and only improves dark. */
-  color: color-mix(in oklab, var(--text-muted) 72%, var(--text-main) 28%);
-}
-
-.chat-queued-followup-eyebrow .chat-message-action {
-  width: 26px;
-  height: 26px;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-8);
+  padding-block: var(--space-8) var(--space-32);
 }
 
 .chat-queued-followup-text {
+  max-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  padding: var(--space-8) var(--space-16);
+  font: var(--type-reading);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  color: var(--text-main);
-  opacity: 0.82;
+  color: var(--text-secondary);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .chat-queued-followup-bubble {
-    animation: none;
-  }
-}
-
-/* Mid-run steering (Phase 1): the lifecycle eyebrow above a steered user
-   bubble. Same voice as the queued-followup eyebrow — a label may never be
-   louder than its content — with color reserved for the one state that needs
-   attention (missed). */
+/* Where a message written into a running answer has got to. */
 .chat-steering-eyebrow {
-  font-size: 0.72rem;
-  letter-spacing: 0.01em;
-  padding-inline: 6px;
-  color: color-mix(in oklab, var(--text-muted) 72%, var(--text-main) 28%);
-  transition: color 200ms var(--motion-ease);
+  font: var(--type-small);
+  text-align: end;
+  color: var(--text-muted);
 }
 
+/* The one state to act on: the run ended before it read this. */
 .chat-steering-eyebrow[data-steering="missed"] {
-  color: color-mix(in oklab, var(--status-warn) 70%, var(--text-main) 30%);
+  color: var(--status-warn);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .chat-steering-eyebrow {
-    transition: none;
-  }
-}
-
-/* ⌘F find bar: the slim composer's sibling. A centered stadium pill floating
-   at the top of the transcript — same surface, same hairline, same radius
-   grammar as the idle composer, so it reads as part of the family rather than
-   an afterthought pinned to a corner. Anchored to the non-scrolling chat
-   wrapper (the scroll container would carry it away with the content). */
+/* ⌘F: a float at the top of the transcript, held by the wrapper that does not scroll. */
 .chat-find-bar {
   position: absolute;
-  top: 14px;
+  top: var(--space-12);
   left: 50%;
   transform: translateX(-50%);
-  /* The pill yields to the pane, not the reverse — measured 428px wide with a
-     three-digit count, which clipped a 375px viewport. */
-  max-width: calc(100% - 24px);
+  /* It yields to the pane: with a three-digit count it is wider than a phone. */
+  max-width: calc(100% - var(--space-24));
   z-index: var(--layer-nav);
   display: flex;
   align-items: center;
-  gap: 2px;
-  height: 44px;
-  padding: 0 6px 0 16px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
+  gap: var(--space-2);
+  padding: var(--space-4);
+  padding-inline-start: var(--space-12);
+  border: 1px solid var(--raised-edge);
+  border-radius: var(--radius-panel);
   background: var(--bg-raised);
-  /* A float: the one shadow, in both themes. */
   box-shadow: var(--shadow);
-  animation: chat-selection-ask-in 160ms var(--motion-ease);
-  transition: border-color var(--motion-color) var(--motion-ease);
-}
-
-/* Focus lives on the pill's border — the composer's grammar — never on a ring
-   around the input. The border takes the ring ink, so focused-vs-not reads at
-   better than 3:1 on its own (a mid-grey shift measured 1.46:1, too subtle to
-   locate the keyboard); the shadow stays the one float shadow. */
-.chat-find-bar:focus-within {
-  border-color: var(--ring);
-}
-
-.chat-find-icon {
-  flex: none;
-  color: var(--text-muted);
+  color: var(--text-main);
+  animation: transcript-fade-in var(--motion-float) var(--motion-ease);
 }
 
 .chat-find-bar input {
-  flex: 1 1 220px;
-  min-width: 72px;
-  width: auto;
+  flex: 1 1 14rem;
+  min-width: 4.5rem;
+  height: var(--control);
+  padding-inline: var(--space-8);
   border: none;
   background: transparent;
-  padding: 0 10px 0 8px;
-  font-size: 0.85rem;
-  color: var(--text-main);
+  font: var(--type-body);
+  font-size: var(--entry-size);
+  color: inherit;
 }
 
-/* Kill every focus treatment the browser or a global reset might paint on the
-   inner input — the review screenshot showed a stray blue UA ring here. The
-   pill's :focus-within border above is the one and only focus signal. */
-.chat-find-bar input:focus,
-.chat-find-bar input:focus-visible {
-  outline: none;
-  box-shadow: none;
-}
-
-/* Ticks while navigating — tabular figures keep the pill from reflowing. A
-   hairline separates data from controls. */
+/* Tabular, so the bar does not breathe while you step through matches. */
 .chat-find-count {
-  margin-left: 6px;
-  padding: 0 10px;
-  border-left: 1px solid var(--line);
-  font-size: 0.78rem;
-  color: var(--text-muted);
+  padding-inline: var(--space-8);
+  font: var(--type-small);
   font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
   white-space: nowrap;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .chat-find-bar {
     animation: none;
-    transition: none;
   }
 }
 
@@ -14408,8 +12874,8 @@ details {
    word is wrapped at a time, and the two identical names alternate so a new
    word restarts the transition without reanimating the settled paragraph. */
 .pk-stream-tail {
-  animation-duration: 180ms;
-  animation-timing-function: cubic-bezier(0.22, 0.61, 0.36, 1);
+  animation-duration: var(--motion-color);
+  animation-timing-function: var(--motion-ease);
   animation-fill-mode: both;
   will-change: filter, opacity;
 }
@@ -14455,66 +12921,71 @@ details {
   }
 }
 
+/* An answer. Blocks stand 16 apart; a heading takes more above it than below, so it belongs to what
+   follows. */
 .pk-markdown {
   display: flex;
   flex-direction: column;
-  gap: 1rem;
+  gap: var(--space-16);
   min-width: 0;
-  font-family: var(--font-reading);
-  font-size: var(--font-size-reading);
-  line-height: var(--line-height-reading);
+  font: var(--type-reading);
   font-weight: var(--font-weight-reading-body);
-  font-optical-sizing: auto;
-  font-kerning: normal;
-}
-
-.pk-markdown .group\/codeblock {
-  margin: 0.2rem 0;
 }
 
 .pk-link {
-  color: var(--brand-strong);
+  color: inherit;
   text-decoration: underline;
-  text-underline-offset: 2px;
+  text-decoration-color: var(--mark);
+  text-underline-offset: 3px;
+  transition: text-decoration-color var(--motion-color) var(--motion-ease);
 }
 
 .pk-link:hover {
-  opacity: 0.86;
+  text-decoration-color: currentColor;
 }
 
 .bisque-link-wrap,
 .ultra-link-wrap {
   position: relative;
   display: inline-flex;
-  align-items: center;
-  gap: 6px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  column-gap: var(--space-8);
   max-width: 100%;
 }
 
+/* The way into the viewer, beside the link it belongs to. It is a control in a line of text, so it is
+   no taller than the line. */
 .bisque-link-open,
 .ultra-link-open {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
-  padding: 1px 8px;
-  font-size: 0.7rem;
-  text-decoration: none;
-  color: var(--text-muted);
-  background: var(--bg-raised);
+  position: relative;
+  border-radius: var(--radius-inset);
+  padding-inline: var(--space-8);
+  background: var(--fill-1);
+  font: var(--type-small);
+  font-weight: 500;
+  color: var(--text-secondary);
   white-space: nowrap;
+  transition: background-color var(--motion-color) var(--motion-ease);
 }
 
 .bisque-link-open:hover,
 .ultra-link-open:hover {
-  color: var(--text-main);
+  background: var(--fill-2);
 }
 
-.bisque-link-open svg[data-icon],
-.ultra-link-open svg[data-icon] {
-  width: 0.75rem;
-  height: 0.75rem;
+.bisque-link-open:active,
+.ultra-link-open:active {
+  background: var(--fill-3);
+}
+
+@media (pointer: coarse) {
+  .bisque-link-open::after,
+  .ultra-link-open::after {
+    content: "";
+    position: absolute;
+    inset: calc((100% - 44px) / 2) 0;
+  }
 }
 
 .bisque-link-preview-card {
@@ -14530,47 +13001,23 @@ details {
   object-fit: cover;
 }
 
-.bisque-link-preview-image-fallback {
-  object-position: center;
-}
-
-.bisque-link-preview-fallback {
-  display: flex;
-  flex-direction: column;
-  gap: 0.85rem;
-  padding-bottom: 0.9rem;
-}
-
 .bisque-link-preview-copy {
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
-  padding: 0 0.9rem;
+  gap: var(--space-4);
+  padding: var(--space-16);
+  color: var(--text-muted);
+  font: var(--type-small);
 }
 
 .bisque-link-preview-copy strong {
   color: var(--text-main);
-  font-size: 0.9rem;
-  line-height: 1.25;
+  font: var(--type-action);
 }
 
-.bisque-link-preview-copy p {
-  margin: 0;
-  color: var(--text-muted);
-  font-size: 0.78rem;
-  line-height: 1.45;
-}
-
-.bisque-link-preview-copy span {
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
+.bisque-link-preview-copy code {
+  font: var(--type-code);
   overflow-wrap: anywhere;
-}
-
-.bisque-link-preview-action {
-  align-self: flex-start;
-  margin: 0 0.9rem;
 }
 
 .pk-markdown > :where(p, ul, ol, blockquote, pre, table) {
@@ -14579,36 +13026,42 @@ details {
 
 .pk-markdown > :where(h1, h2, h3, h4, h5, h6) {
   margin: 0;
-  font-family: var(--font-reading);
-  font-weight: var(--font-weight-reading-heading);
-  line-height: 1.24;
-  /* Ultra Sans geometry solve for h4–h6; h1–h3 use their measured size-specific
-     tokens below instead of inheriting one correction across six levels. */
-  letter-spacing: var(--tracking-reading-small);
   text-wrap: balance;
 }
 
-.pk-markdown > :where(h1, h2, h3, h4, h5, h6):not(:first-child) {
-  margin-top: 0.35rem;
-}
-
 .pk-markdown > :where(h1) {
-  font-size: 1.45rem;
-  letter-spacing: var(--tracking-reading-h1);
+  font: var(--type-figure);
+  font-weight: var(--font-weight-reading-heading);
+  letter-spacing: var(--tracking-figure);
 }
 
 .pk-markdown > :where(h2) {
-  font-size: 1.28rem;
-  letter-spacing: var(--tracking-reading-h2);
+  font: var(--type-title);
+  letter-spacing: var(--tracking-title);
 }
 
-.pk-markdown > :where(h3) {
-  font-size: 1.12rem;
-  letter-spacing: var(--tracking-reading-h3);
+.pk-markdown > :where(h3, h4, h5, h6) {
+  font: var(--type-heading);
+  letter-spacing: var(--tracking-heading);
+}
+
+.pk-markdown > :where(h4, h5, h6) {
+  color: var(--text-secondary);
+}
+
+.pk-markdown > :where(h1, h2):not(:first-child) {
+  margin-top: var(--space-16);
+}
+
+.pk-markdown > :where(h3, h4, h5, h6):not(:first-child) {
+  margin-top: var(--space-8);
+}
+
+.pk-markdown > :where(h1, h2, h3, h4, h5, h6):not(:last-child) {
+  margin-bottom: calc(-1 * var(--space-8));
 }
 
 .pk-markdown p {
-  line-height: var(--line-height-reading);
   text-wrap: pretty;
 }
 
@@ -14629,7 +13082,7 @@ details {
    `overflow-wrap: break-word` on the rule above still catches tokens too long to
    fit, so nothing overflows. Scope is prose only — table cells already opt out
    through .pk-table-cell's `hyphens: none`, so they are untouched here. */
-.pk-markdown :where(p, li, blockquote) {
+.pk-markdown :where(p, li, blockquote, a, strong, em) {
   hyphens: manual;
 }
 
@@ -14664,9 +13117,30 @@ details {
   word-break: normal;
 }
 
+.pk-markdown > blockquote {
+  border-left: 2px solid var(--line-strong);
+  padding-left: var(--space-16);
+  color: var(--text-secondary);
+}
+
+.pk-markdown blockquote > * + *,
+.pk-markdown li > * + p {
+  margin-top: var(--space-8);
+}
+
+.pk-markdown > hr {
+  width: 100%;
+  margin-block: var(--space-8);
+  border-color: var(--line);
+}
+
+.pk-markdown img {
+  border-radius: var(--radius-card);
+}
+
 .pk-markdown ul,
 .pk-markdown ol {
-  padding-left: 1.35rem;
+  padding-left: var(--space-24);
   list-style-position: outside;
 }
 
@@ -14698,38 +13172,41 @@ details {
   color: var(--text-muted);
 }
 
-.pk-markdown li + li {
-  margin-top: 0.42rem;
+.pk-markdown li + li,
+.pk-markdown li > :is(ul, ol) {
+  margin-top: var(--space-4);
 }
 
-/* Agent-emitted ```chart figure (declarative spec -> recharts). */
+/* A task list: the box is the marker. */
+.pk-markdown .contains-task-list {
+  padding-left: 0;
+  list-style: none;
+}
+
+.pk-markdown .task-list-item > input[type="checkbox"] {
+  margin: 0 var(--space-8) 0 0;
+  accent-color: var(--text-main);
+  vertical-align: -0.1em;
+}
+
+/* A ```chart block, drawn on the page's own ground: it is part of the answer. */
 .pk-chart {
-  margin: 0.5rem 0 0.6rem;
-  padding: 0.9rem 1rem 0.6rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-card);
-  background: color-mix(in oklab, var(--bg-raised) 90%, var(--bg-main) 10%);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  margin-block: var(--space-8);
 }
 
 .pk-chart-title {
-  margin: 0 0 0.55rem;
-  font-size: 0.86rem;
-  font-weight: 600;
+  font: var(--type-action);
   color: var(--text-main);
-  /* 13.8px is inside Ultra Sans's text optical range; native spacing wins. */
-  letter-spacing: 0;
 }
 
+/* A table stands on the page and scrolls inside itself. */
 .pk-table-wrap {
-  margin: 0.28rem 0 0.34rem;
   width: 100%;
   overflow-x: auto;
   overflow-y: hidden;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-card);
-  background: color-mix(in oklab, var(--bg-raised) 90%, var(--bg-main) 10%);
-  box-shadow: none;
-  scrollbar-gutter: stable;
 }
 
 /* Auto table layout (not `fixed`): columns size to content, so numeric columns
@@ -14741,45 +13218,38 @@ details {
 .pk-table {
   width: 100%;
   min-width: 33rem;
-  border-collapse: separate;
-  border-spacing: 0;
+  border-collapse: collapse;
   font-variant-numeric: tabular-nums;
 }
 
 .pk-table-head-cell,
 .pk-table-cell {
-  padding: 0.78rem 1rem;
+  padding: var(--space-12);
   border-bottom: 1px solid var(--line);
-  font-size: 0.87rem;
-  line-height: 1.5;
+  font: var(--type-small);
   vertical-align: top;
 }
 
-/* Header = the app's label register (mirrors .admin-table th): smaller, muted,
-   lightly tracked — labels are chrome, data carries the ink. The boundary is a
-   single rule under the header, deliberately the strongest line in the table
-   (row/column hairlines are var(--line)). No fill and no sticky: the wrap
-   never scrolls vertically so sticky never engaged, and the tinted band was a
-   second device doing the rule's job. No uppercase — headers are often literal
-   identifiers, and recasing mutates data. */
-.pk-table-head-cell {
-  color: var(--text-muted);
-  font-size: 0.74rem;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  padding: 0.62rem 1rem 0.55rem;
-  border-bottom: 1px solid color-mix(in oklab, var(--text-main) 20%, transparent);
-  /* Override the UA's centered th default; column alignment (numeric columns,
-     explicit GFM markers) arrives as an inline style and still wins. */
-  text-align: left;
+/* The words line up with the text above the table. */
+.pk-table-row > :first-child {
+  padding-left: 0;
 }
 
-/* Zebra is the sole row-tracking aid, and deliberately the only row state:
-   chat table rows are inert, and in this app hover marks actionable surfaces
-   (nav items, chips, buttons) — data at rest stays at rest. If rows ever gain
-   an action, add hover back per the motion spec behind @media (hover: hover). */
-.pk-table-body .pk-table-row:nth-child(even) .pk-table-cell {
-  background: color-mix(in oklab, var(--bg-main) 60%, transparent);
+.pk-table-row > :last-child {
+  padding-right: 0;
+}
+
+/* Labels are captions; the data carries the ink. No capitals: a header is often a literal identifier, and
+   recasing it changes the data. */
+.pk-table-head-cell {
+  padding-block: var(--space-8);
+  font: var(--type-caption);
+  font-weight: 500;
+  color: var(--text-muted);
+  /* The browser centres a th; column alignment (numeric columns, explicit GFM markers) arrives as an
+     inline style and still wins. */
+  text-align: left;
+  vertical-align: bottom;
 }
 
 .pk-table-body .pk-table-row:last-child .pk-table-cell {
@@ -14820,11 +13290,6 @@ details {
   word-break: normal;
 }
 
-.pk-table-head-cell + .pk-table-head-cell,
-.pk-table-cell + .pk-table-cell {
-  border-left: 1px solid color-mix(in oklab, var(--line) 76%, transparent);
-}
-
 .pk-table-cell-content {
   display: block;
   min-width: 0;
@@ -14849,14 +13314,16 @@ details {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 0.34rem;
+  gap: var(--space-4);
 }
 
+/* The one purple in the product, chosen on purpose: at this size and weight the hue is what lets a run ID,
+   a path or a name stand out of a paragraph. Sized against the text around it, so it also fits a heading. */
 .pk-inline-code {
   background: var(--inline-code-bg);
   color: var(--inline-code-ink);
-  border-radius: 0.375rem;
-  padding: 0.05rem 0.32rem;
+  border-radius: var(--radius-inset);
+  padding: 1px 5px;
   font-family: var(--font-mono);
   font-weight: var(--font-weight-mono);
   font-size: 0.88em;
@@ -14869,24 +13336,25 @@ details {
   max-height: min(28rem, 70vh);
   overflow: auto;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable both-edges;
-  background:
-    linear-gradient(
-      180deg,
-      color-mix(in oklab, var(--bg-main) 70%, transparent) 0%,
-      color-mix(in oklab, var(--bg-raised) 94%, transparent) 100%
-    );
 }
 
 .pk-code-render :where(pre) {
   margin: 0;
   min-width: 100%;
-  padding: 1.1rem 1.5rem 1.2rem;
+  width: max-content;
+  padding: var(--space-4) var(--space-16) var(--space-16);
   background: transparent !important;
 }
 
+/* The highlighter lets the keyboard into its pre so long lines can be scrolled. */
+.pk-code-render pre:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+  border-radius: var(--radius-card);
+}
+
 .pk-code-render :where(pre, code) {
-  font-family: var(--font-mono);
+  font: var(--type-code);
   font-weight: var(--font-weight-mono);
 }
 
@@ -14903,55 +13371,16 @@ details {
   min-width: max-content;
 }
 
-.pk-code-render .line {
-  display: block;
-  min-height: 1.2em;
-}
-
-/* Mobile chat reading: tables and code already scroll inside their own
-   overflow boxes, but desktop sizing makes them cramped on a phone. Drop the
-   33rem table floor so simple tables fit the viewport, and tighten type +
-   padding so more fits before any in-box horizontal scroll is needed. Code
-   keeps min-width:max-content so it scrolls instead of wrapping. */
-@media (max-width: 640px) {
+/* On a phone a table is as narrow as its longest words allow, and scrolls only past that. */
+@media (max-width: 719.98px) {
   .pk-table {
     min-width: auto;
   }
-  .pk-table-head-cell,
-  .pk-table-cell {
-    padding: 0.5rem 0.62rem;
-    font-size: 0.78rem;
-  }
-  /* Keep the header's label register (smaller than body) at phone sizes too —
-     this shared rule above would otherwise snap it back to body size. */
-  .pk-table-head-cell {
-    padding: 0.45rem 0.62rem 0.4rem;
-    font-size: 0.7rem;
-  }
-  .pk-code-render :where(pre) {
-    padding: 0.85rem 1rem 0.95rem;
-  }
-  .pk-code-render :where(pre, code) {
-    font-size: 0.78rem;
-  }
 }
 
-/* Touch: enlarge the chat-reading controls that fall below the 44px target on
-   coarse pointers — the per-message action buttons (copy / edit / delete, in an
-   unclamped flex row) and the settings dialog close button. min-* keeps the
-   glyph compact while the tappable area grows; fine-pointer desktops keep their
-   density. Scoped deliberately: a blanket icon-button rule would also hit the
-   fixed-height scroll-to-bottom shell and dense viewer toolbars.
-
-   This rule used to describe these controls as "always-visible" on touch. They
-   were not: their reveal was a Tailwind group-hover utility, which compiles
-   inside @media (hover:hover) and therefore never fires on a phone. This block
-   was growing an invisible Delete to a comfortable 44px. The reveal is now
-   owned by .chat-message-actions above, which makes the row genuinely always
-   visible under (pointer: coarse) — so the description is finally true. */
+/* Touch: a message's actions and the settings close button answer over 44, whatever they draw. */
 @media (pointer: coarse) {
-  .pk-message-actions button,
-  .chat-message-action,
+  .chat-message-actions button,
   .app-settings-close-button {
     min-height: 44px;
     min-width: 44px;
@@ -14971,8 +13400,61 @@ details {
   display: none;
 }
 
-.chat-run-step-item {
-  min-width: 0;
+/* A run while it runs: the constellation stands where the answer will be, with one line beside it. */
+.chat-thinking {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-height: var(--control);
+  font: var(--type-action);
+  color: var(--text-secondary);
+}
+
+/* The steps behind that line, under its words: what, then how it is going. */
+.chat-run-steps {
+  display: grid;
+  grid-template-columns: fit-content(70%) minmax(0, 1fr);
+  gap: var(--space-4) var(--space-24);
+  padding: var(--space-4) 0 var(--space-8) var(--control-lg);
+  font: var(--type-small);
+  color: var(--text-muted);
+}
+
+.chat-run-steps > li {
+  grid-column: 1 / -1;
+}
+
+.chat-run-steps > li[data-status] {
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: center;
+  min-height: var(--space-24);
+}
+
+.chat-run-steps > li[data-status="running"] {
+  color: var(--text-main);
+}
+
+.chat-run-step-plan {
+  display: grid;
+  gap: var(--space-4);
+  max-height: 16rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.chat-run-step-plan > li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-8);
+}
+
+.chat-run-step-plan > li[data-status="in_progress"] {
+  color: var(--text-main);
+}
+
+.chat-run-step-plan > li[data-status="pending"] > :first-child {
+  color: var(--mark);
 }
 
 /* The live-thinking activity pulse: a canvas constellation drawing in
@@ -15062,19 +13544,6 @@ details {
       );
   }
 
-  .hero-state {
-    padding: clamp(2rem, 9vh, 3.75rem) 0.25rem 1.5rem;
-  }
-
-  .hero-title {
-    font-size: clamp(1.45rem, 6.2vw, 1.9rem);
-  }
-
-  .hero-subtitle {
-    margin-top: 0.55rem;
-    font-size: 0.88rem;
-  }
-
   .blank-chat-usage-state {
     padding: clamp(1rem, 5vh, 2rem) 0 1.5rem;
   }
@@ -15125,103 +13594,6 @@ details {
     padding-top: 0.2rem;
   }
 
-  .chat-run-steps-content {
-    margin-top: 0.75rem;
-  }
-
-  .chat-run-step-item {
-    font-size: 0.8125rem;
-    line-height: 1.35;
-  }
-}
-
-.pk-file-upload-trigger {
-  border: 1px solid var(--line);
-  background: var(--bg-raised);
-  color: var(--text-main);
-  border-radius: var(--radius-row);
-  padding: 6px 10px;
-  font-size: 0.8rem;
-  cursor: pointer;
-}
-
-.pk-loader {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.pk-loader-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-pill);
-  background: currentColor;
-  animation: pk-loader-pulse 1s infinite ease-in-out;
-}
-
-.pk-loader-dot:nth-child(2) {
-  animation-delay: 0.15s;
-}
-
-.pk-loader-dot:nth-child(3) {
-  animation-delay: 0.3s;
-}
-
-.pk-loader-text {
-  margin-left: 4px;
-}
-
-.pk-circular-loader {
-  display: inline-flex;
-  flex: none;
-  width: 1.1rem;
-  height: 1.1rem;
-  border: 2px solid currentColor;
-  border-right-color: color-mix(in oklab, currentColor 48%, transparent);
-  border-bottom-color: color-mix(in oklab, currentColor 22%, transparent);
-  border-left-color: color-mix(in oklab, currentColor 22%, transparent);
-  border-radius: var(--radius-pill);
-  animation: pk-circular-loader-spin 0.82s linear infinite;
-}
-
-.pk-circular-loader-sm {
-  width: 0.92rem;
-  height: 0.92rem;
-  border-width: 1.5px;
-}
-
-.pk-circular-loader-lg {
-  width: 1.35rem;
-  height: 1.35rem;
-  border-width: 2.25px;
-}
-
-@keyframes pk-loader-pulse {
-  0%,
-  80%,
-  100% {
-    opacity: 0.35;
-    transform: translateY(0);
-  }
-  40% {
-    opacity: 1;
-    transform: translateY(-2px);
-  }
-}
-
-@keyframes pk-circular-loader-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@keyframes shimmer {
-  0% {
-    background-position: 200% 0;
-  }
-  100% {
-    background-position: -200% 0;
-  }
 }
 
 /* Role corners keep their own names as utilities. `reference` emits no variable: tokens.css owns them. */
@@ -15375,143 +13747,93 @@ details {
   }
 }
 
-.live-reasoning {
-  margin-top: 0.125rem;
+/* One quiet line that opens. It states its own weight, edge and padding because the bare `summary` and
+   `details` rules above draw all three. */
+.chat-fold {
+  min-width: 0;
+  padding: 0;
+  border: 0;
 }
 
-.live-reasoning > summary {
-  display: inline-flex;
+.chat-fold > summary,
+.chat-run-line {
+  display: flex;
   align-items: center;
-  gap: 0.375rem;
+  gap: var(--space-4);
   width: fit-content;
-  cursor: pointer;
-  list-style: none;
-  padding: 0.25rem 0;
-  font-size: 0.8125rem;
+  max-width: 100%;
+  min-height: var(--control-sm);
+  font: var(--type-small);
+  font-weight: 500;
   color: var(--text-muted);
-  user-select: none;
-  transition: color 140ms var(--motion-ease);
 }
 
-.live-reasoning > summary::-webkit-details-marker {
+.chat-fold > summary {
+  position: relative;
+  /* The chevron hangs 4 out, so the words begin 16 in from the text. */
+  margin-inline-start: calc(-1 * var(--space-8));
+  padding-inline: var(--space-4) var(--space-8);
+  border-radius: var(--radius-inset);
+  list-style: none;
+  cursor: default;
+  user-select: none;
+  transition: background-color var(--motion-color) var(--motion-ease);
+}
+
+.chat-fold > summary::-webkit-details-marker {
   display: none;
 }
 
-.live-reasoning > summary:hover,
-.live-reasoning[open] > summary {
-  color: var(--text-main);
+.chat-fold > summary:hover {
+  background: var(--fill-1);
 }
 
-.live-reasoning-chevron {
-  opacity: 0.7;
-  transform: rotate(-90deg);
-  transition: transform 140ms var(--motion-ease);
+.chat-fold > summary:active {
+  background: var(--fill-2);
 }
 
-.live-reasoning[open] .live-reasoning-chevron {
-  transform: rotate(0deg);
+.chat-fold > summary > svg {
+  transition: transform var(--motion-geometry) var(--motion-ease);
 }
 
-.live-reasoning-body {
-  margin-top: 0.375rem;
-  padding-left: 0.75rem;
-  border-left: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+.chat-fold[open] > summary > svg {
+  transform: rotate(90deg);
 }
 
-/* The live plan checklist inside the "Planning the work" step (ChatRunSteps expansion) —
-   the latest write_todos list, one row per item. Mirrors the reasoning indent. */
-.chat-run-step-plan {
-  margin-top: 0.25rem;
-  margin-left: 1.375rem;
+@media (pointer: coarse) {
+  .chat-fold > summary::after {
+    content: "";
+    position: absolute;
+    inset: calc(-1 * var(--space-8)) 0;
+  }
+}
+
+.chat-fold-body {
   display: flex;
   flex-direction: column;
-  gap: 0.25rem;
-  max-height: 12rem;
-  overflow-y: auto;
+  gap: var(--space-8);
+  padding: var(--space-4) 0 var(--space-8) var(--space-16);
 }
 
-/* The reasoning chain-of-thought inside the live "Thinking" step (ChatRunSteps expansion). */
-.chat-run-step-reasoning {
-  margin-top: 0.25rem;
-  margin-left: 1.375rem;
-  max-height: 16rem;
-  overflow-y: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-size: 0.8125rem;
-  line-height: 1.55;
-  color: var(--text-muted);
-}
-
-/* The persisted, collapsed-by-default "Thought process" disclosure under a completed answer. Mirrors
-   the live-reasoning affordance; the body scrolls so a long trace stays bounded. */
-.reasoning-trace {
-  margin-top: 0.375rem;
-}
-
-.reasoning-trace > summary {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  width: fit-content;
-  cursor: pointer;
-  list-style: none;
-  padding: 0.25rem 0;
-  font-size: 0.8125rem;
-  color: var(--text-muted);
-  user-select: none;
-  transition: color 140ms var(--motion-ease);
-}
-
-.reasoning-trace > summary::-webkit-details-marker {
-  display: none;
-}
-
-.reasoning-trace > summary:hover,
-.reasoning-trace[open] > summary {
-  color: var(--text-main);
-}
-
-.reasoning-trace-chevron {
-  opacity: 0.7;
-  transform: rotate(-90deg);
-  transition: transform 140ms var(--motion-ease);
-}
-
-.reasoning-trace[open] .reasoning-trace-chevron {
-  transform: rotate(0deg);
-}
-
+/* A trace can hold thousands of lines (19,029px of them, measured, in a 352px window) in the middle of the
+   reading path. Containment keeps a gesture that starts over it from handing its momentum to the
+   transcript halfway through. */
 .reasoning-trace-body {
-  margin-top: 0.375rem;
-  padding-left: 0.75rem;
-  border-left: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
   max-height: 22rem;
   overflow-y: auto;
-  /* A reasoning trace can hold thousands of lines (measured 19,029px of
-     content in a 352px window) sitting directly in the transcript's reading
-     path. Without containment, a wheel or trackpad gesture that happens to
-     start over one is swallowed by it, and then — once it bottoms out —
-     chains back to the transcript mid-gesture. The reader experiences it as
-     the page randomly refusing to scroll and then lurching. Containment keeps
-     the gesture wherever it started: the trace scrolls only while it has
-     somewhere to go, and never hands the momentum onward. */
   overscroll-behavior: contain;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-size: 0.8125rem;
-  line-height: 1.6;
+  font: var(--type-body);
   color: var(--text-muted);
 }
 
+/* A developer's trace of a run, never shown to a reader. */
 .pro-mode-dev-trace {
-  margin-top: 0.75rem;
-  border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
-  border-radius: var(--radius-panel);
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.03), rgba(255, 255, 255, 0.015)),
-    color-mix(in srgb, var(--bg-raised) 88%, transparent);
-  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.18);
+  margin-top: var(--space-12);
+  border: 1px solid var(--raised-edge);
+  border-radius: var(--radius-card);
+  background: var(--bg-raised);
   overflow: hidden;
 }
 
@@ -15519,14 +13841,13 @@ details {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
-  cursor: pointer;
-  list-style: none;
-  padding: 0.9rem 1rem;
-  font-size: 0.82rem;
-  font-weight: 600;
+  gap: var(--space-12);
+  min-height: var(--control);
+  padding: var(--space-8) var(--space-16);
+  font: var(--type-small);
   color: var(--text-muted);
-  transition: background-color 140ms var(--motion-ease), color 140ms var(--motion-ease);
+  list-style: none;
+  cursor: pointer;
 }
 
 .pro-mode-dev-trace > summary::-webkit-details-marker {
@@ -15536,32 +13857,26 @@ details {
 .pro-mode-dev-trace > summary:hover,
 .pro-mode-dev-trace[open] > summary {
   color: var(--text-main);
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--fill-1);
 }
 
 .pro-mode-dev-copy-button {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
-  border: 1px solid color-mix(in srgb, var(--line) 78%, transparent);
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--bg-raised) 90%, transparent);
+  gap: var(--space-4);
+  height: var(--control-in);
+  padding-inline: var(--space-8);
+  border: 0;
+  border-radius: var(--corner-in);
+  background: transparent;
+  font: var(--type-small);
   color: var(--text-muted);
-  padding: 0.38rem 0.7rem;
-  font-size: 0.74rem;
-  font-weight: 600;
-  line-height: 1;
-  transition:
-    color 140ms var(--motion-ease),
-    background-color 140ms var(--motion-ease),
-    border-color 140ms var(--motion-ease),
-    transform 140ms var(--motion-ease);
 }
 
-.pro-mode-dev-copy-button:hover {
+.pro-mode-dev-copy-button:hover,
+.pro-mode-dev-copy-button--copied {
   color: var(--text-main);
-  border-color: color-mix(in srgb, var(--line) 60%, transparent);
-  background: color-mix(in srgb, var(--bg-panel) 76%, transparent);
+  background: var(--fill-1);
 }
 
 .pro-mode-dev-copy-button:focus-visible {
@@ -15569,108 +13884,79 @@ details {
   outline-offset: 2px;
 }
 
-.pro-mode-dev-copy-button--copied {
-  color: rgb(16 185 129);
-  border-color: color-mix(in srgb, rgb(16 185 129) 42%, var(--line) 58%);
-  background: color-mix(in srgb, rgb(16 185 129) 12%, var(--bg-raised) 88%);
-}
-
 .pro-mode-dev-trace-content {
-  border-top: 1px solid color-mix(in srgb, var(--line) 78%, transparent);
-  padding: 0.9rem 1rem 1rem;
-  background: rgba(0, 0, 0, 0.06);
+  padding: var(--space-16);
+  border-top: 1px solid var(--line);
 }
 
 .pro-mode-dev-round {
   display: grid;
-  gap: 0.75rem;
+  gap: var(--space-12);
 }
 
 .pro-mode-dev-round + .pro-mode-dev-round {
-  margin-top: 1rem;
-  padding-top: 1rem;
-  border-top: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+  margin-top: var(--space-16);
+  padding-top: var(--space-16);
+  border-top: 1px solid var(--line);
 }
 
-.pro-mode-dev-round-header {
+.pro-mode-dev-round-header,
+.pro-mode-dev-message-header {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
-  gap: 0.75rem;
+  gap: var(--space-12);
 }
 
 .pro-mode-dev-round-header h4 {
   margin: 0;
-  font-size: 0.88rem;
-  font-weight: 600;
+  font: var(--type-action);
   color: var(--text-main);
 }
 
-.pro-mode-dev-round-status {
-  font-size: 0.75rem;
+.pro-mode-dev-round-status,
+.pro-mode-dev-message-header,
+.pro-mode-dev-message-meta,
+.pro-mode-dev-message-list > span {
+  margin: 0;
+  font: var(--type-caption);
   color: var(--text-muted);
 }
 
 .pro-mode-dev-message {
   display: grid;
-  gap: 0.45rem;
-  padding: 0.85rem 0.9rem;
-  border-radius: 0.9rem;
-  border: 1px solid color-mix(in srgb, var(--line) 74%, transparent);
-  background: color-mix(in srgb, var(--bg-raised) 78%, transparent);
-}
-
-.pro-mode-dev-message-header {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.75rem;
-  font-size: 0.78rem;
-  color: var(--text-muted);
+  gap: var(--space-8);
+  padding: var(--space-12);
+  border-radius: var(--radius-row);
+  background: var(--bg-sunk);
 }
 
 .pro-mode-dev-message-header strong {
   color: var(--text-main);
-  font-size: 0.82rem;
-}
-
-.pro-mode-dev-message-meta {
-  margin: 0;
-  font-size: 0.74rem;
-  color: var(--text-muted);
 }
 
 .pro-mode-dev-message-body {
   margin: 0;
-  font-size: 0.86rem;
-  line-height: 1.55;
+  font: var(--type-body);
   color: var(--text-main);
 }
 
 .pro-mode-dev-message-list {
   display: grid;
-  gap: 0.3rem;
-}
-
-.pro-mode-dev-message-list > span {
-  font-size: 0.72rem;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
-  color: var(--text-muted);
+  gap: var(--space-4);
 }
 
 .pro-mode-dev-message-list ul {
-  margin: 0;
-  padding-left: 1rem;
   display: grid;
-  gap: 0.25rem;
-  font-size: 0.82rem;
+  gap: var(--space-4);
+  margin: 0;
+  padding-left: var(--space-16);
+  font: var(--type-small);
   color: var(--text-main);
 }
 
 .pro-mode-dev-evidence {
-  background: color-mix(in srgb, var(--bg-raised) 70%, rgba(120, 180, 255, 0.08));
+  background: var(--bg-main);
 }
 
 /* Persistent cross-page upload-in-flight chip (fixed bottom-left; clears the
@@ -16236,9 +14522,6 @@ button:hover,
 a:hover,
 summary:hover,
 .resource-browser-card:hover,
-.chat-artifact-card:hover,
-.chat-document-chip:hover,
-.chat-document-report-download:hover,
 .upload-flight-chip:hover,
 .token-heatmap-cell:hover,
 .token-heatmap-mode:hover,

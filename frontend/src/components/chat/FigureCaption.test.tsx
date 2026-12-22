@@ -39,7 +39,7 @@ describe("FigureCaption", () => {
     await waitFor(() => expect(getRunArtifactCaption).toHaveBeenCalled());
     expect(container.querySelector(".chat-figure-caption-label")).toBeNull();
     // The empty sentinel stays (for the observer) but carries no text.
-    expect(container.querySelector(".chat-figure-caption-empty")).not.toBeNull();
+    expect(container.querySelector(".chat-figure-caption")).toBeEmptyDOMElement();
   });
 
   it("does not fetch without a runId", () => {

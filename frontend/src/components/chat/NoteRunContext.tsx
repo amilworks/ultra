@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertCircle, Check, ChevronDown, ChevronRight, Loader2, NotebookPen, RotateCcw } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Loading } from "@/components/ui/loading";
+import { Notice } from "@/components/ui/notice";
+import { Problem } from "@/components/ui/problem";
 import { Textarea } from "@/components/ui/textarea";
 import {
   ApiError,
@@ -10,6 +13,8 @@ import {
   type NoteAppendProposal,
 } from "@/lib/api";
 import type { RunEvent } from "@/types";
+
+import { FoldButton } from "./Fold";
 
 /* eslint react-hooks/set-state-in-effect: "off" -- persisted proposal IDs intentionally hydrate browser-authorized state on mount. */
 
@@ -47,28 +52,48 @@ export const noteRunMetadataFromEvents = (events: readonly RunEvent[]): NoteRunM
   return { readNotes: Array.from(reads.values()), proposalIds: Array.from(proposals) };
 };
 
-const errorCopy = (error: unknown, operation: "load" | "commit" | "undo"): string => {
+type NoteProblem = { title: string; body?: string; details?: string };
+
+const problemFor = (error: unknown, operation: "load" | "commit" | "undo"): NoteProblem => {
   if (error instanceof ApiError) {
     const detail =
       error.detail && typeof error.detail === "object"
         ? (error.detail as Record<string, unknown>)
         : null;
-    const code = String(detail?.code ?? "");
     if (error.status === 404 || error.status === 410) {
-      return operation === "load"
-        ? "This note update is no longer available."
-        : "This note update expired before it could be applied.";
+      return {
+        title:
+          operation === "load"
+            ? "This note update is no longer available"
+            : "This note update expired before it could be applied",
+      };
     }
     if (error.status === 409) {
-      if (code === "note_proposal_expired") {
-        return "This note update expired before it could be applied. Your proposed text remains available to copy.";
+      if (String(detail?.code ?? "") === "note_proposal_expired") {
+        return {
+          title: "This note update expired before it could be applied",
+          body: "The text is still here to copy.",
+        };
       }
       return operation === "undo"
-        ? "The note changed again, so Ultra won’t undo over newer writing."
-        : "The note changed since this update was prepared. Open the note to review it; your proposed text remains available to copy.";
+        ? {
+            title: "The note changed again, so Ultra won’t undo over newer writing",
+            body: "Open the note to change it there.",
+          }
+        : {
+            title: "The note changed since this update was prepared",
+            body: "Open the note to read the newer writing. The text is still here to copy.",
+          };
     }
   }
-  return error instanceof Error ? error.message : "Ultra couldn’t update this note.";
+  const message = error instanceof Error ? error.message : undefined;
+  // A write that failed may still have gone through, so its message is shown rather than folded.
+  return operation === "load"
+    ? { title: "Ultra couldn’t load this note update", details: message }
+    : {
+        title: operation === "undo" ? "Ultra couldn’t undo this" : "Ultra couldn’t add this to the note",
+        body: message,
+      };
 };
 
 function NoteAppendProposalCard({
@@ -89,7 +114,7 @@ function NoteAppendProposalCard({
   const [busy, setBusy] = useState<"commit" | "undo" | null>(null);
   const [commitBlocked, setCommitBlocked] = useState(false);
   const [undoBlocked, setUndoBlocked] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<NoteProblem | null>(null);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -103,7 +128,7 @@ function NoteAppendProposalCard({
         setCommitBlocked(false);
         setUndoBlocked(false);
       })
-      .catch((requestError: unknown) => setError(errorCopy(requestError, "load")))
+      .catch((requestError: unknown) => setError(problemFor(requestError, "load")))
       .finally(() => setLoading(false));
   }, [apiClient, proposalId]);
 
@@ -123,7 +148,7 @@ function NoteAppendProposalCard({
       if (requestError instanceof ApiError && requestError.status === 409) {
         setCommitBlocked(true);
       }
-      setError(errorCopy(requestError, "commit"));
+      setError(problemFor(requestError, "commit"));
     } finally {
       setBusy(null);
     }
@@ -145,30 +170,28 @@ function NoteAppendProposalCard({
         // a frustrating loop. Keep Open note as the recovery path.
         setUndoBlocked(true);
       }
-      setError(errorCopy(requestError, "undo"));
+      setError(problemFor(requestError, "undo"));
     } finally {
       setBusy(null);
     }
   };
 
   if (loading) {
-    return (
-      <div className="border-border bg-muted/25 flex items-center gap-2 rounded-xl border px-4 py-3 text-sm" role="status">
-        <Loader2 className="text-muted-foreground size-4 animate-spin" aria-hidden="true" />
-        Loading proposed note update…
-      </div>
-    );
+    return <Loading label="Loading the note update…" />;
   }
 
   if (!proposal) {
     return (
-      <div className="border-border bg-muted/25 rounded-xl border px-4 py-3 text-sm" role="status">
-        <div className="flex items-start gap-2">
-          <AlertCircle className="text-muted-foreground mt-0.5 size-4" aria-hidden="true" />
-          <span className="flex-1">{error ?? "This note update is unavailable."}</span>
-          <Button type="button" variant="ghost" size="xs" onClick={load}>Retry</Button>
-        </div>
-      </div>
+      <Problem
+        role="status"
+        title={error?.title ?? "This note update is no longer available"}
+        details={error?.details}
+        actions={
+          <Button type="button" variant="secondary" onClick={load}>
+            Try again
+          </Button>
+        }
+      />
     );
   }
 
@@ -176,36 +199,34 @@ function NoteAppendProposalCard({
     const undone = Boolean(receipt?.undone_at);
     const operationId = receipt?.operation_id ?? proposal.operation_id;
     return (
-      <section className="border-border bg-muted/25 rounded-xl border px-4 py-3" aria-label="Note update">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="bg-background flex size-7 items-center justify-center rounded-full border" aria-hidden="true">
-            {undone ? <RotateCcw className="size-3.5" /> : <Check className="size-3.5" />}
-          </span>
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-medium">
-              {undone ? "Update undone" : `Added to ${receipt?.note_title || proposal.note_title || "note"}`}
-            </p>
-            <p className="text-muted-foreground text-xs">
-              {undone ? "The exact addition was removed." : "Saved to Notes."}
-            </p>
-          </div>
-          <Button type="button" variant="outline" size="xs" onClick={() => onOpenNote(receipt?.note_id ?? proposal.note_id)}>
-            Open note
-          </Button>
-          {!undone && operationId ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              disabled={busy !== null || undoBlocked}
-              onClick={() => void undo()}
-            >
-              {busy === "undo" ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}
-              Undo
-            </Button>
-          ) : null}
-        </div>
-        {error ? <p className="text-destructive mt-2 text-xs" role="alert">{error}</p> : null}
+      <section aria-label="Note update">
+        <Notice
+          className="flex-wrap"
+          action={
+            <>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => onOpenNote(receipt?.note_id ?? proposal.note_id)}
+              >
+                Open note
+              </Button>
+              {!undone && operationId ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={busy !== null || undoBlocked}
+                  onClick={() => void undo()}
+                >
+                  {busy === "undo" ? "Undoing…" : "Undo"}
+                </Button>
+              ) : null}
+            </>
+          }
+        >
+          {undone ? "Update undone" : `Added to ${receipt?.note_title || proposal.note_title || "note"}`}
+        </Notice>
+        {error ? <Problem title={error.title}>{error.body}</Problem> : null}
       </section>
     );
   }
@@ -215,64 +236,60 @@ function NoteAppendProposalCard({
   // target and a direct path to the Note instead.
   if (proposal.status === "expired") {
     return (
-      <section className="border-border bg-muted/25 rounded-xl border px-4 py-3" aria-label="Expired note update">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="bg-background flex size-7 items-center justify-center rounded-full border" aria-hidden="true">
-            <AlertCircle className="text-muted-foreground size-3.5" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-medium">Update to {proposal.note_title || "note"} expired</p>
-            <p className="text-muted-foreground text-xs">This proposal is no longer available.</p>
-          </div>
-          <Button type="button" variant="outline" size="xs" onClick={() => onOpenNote(proposal.note_id)}>
-            Open note
-          </Button>
-        </div>
+      <section aria-label="Expired note update">
+        <Notice
+          title={`Update to ${proposal.note_title || "note"} expired`}
+          className="flex-wrap"
+          action={
+            <Button type="button" variant="ghost" onClick={() => onOpenNote(proposal.note_id)}>
+              Open note
+            </Button>
+          }
+        >
+          This proposal is no longer available.
+        </Notice>
       </section>
     );
   }
 
   return (
-    <section className="border-border bg-muted/25 rounded-xl border p-4" aria-label="Proposed note update">
-      <div className="flex items-start gap-3">
-        <span className="bg-background flex size-8 shrink-0 items-center justify-center rounded-full border" aria-hidden="true">
-          <NotebookPen className="size-4" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <p className="text-sm font-medium">Add to {proposal.note_title || "note"}</p>
-          <p className="text-muted-foreground text-xs">Review the exact text before it is saved.</p>
-        </div>
-        <Button type="button" variant="ghost" size="xs" onClick={() => onOpenNote(proposal.note_id)}>
-          Open
-        </Button>
-      </div>
-      <label className="mt-3 block">
-        <span className="sr-only">Text to add</span>
-        <Textarea
-          value={reviewedBody}
-          onChange={(event) => setReviewedBody(event.target.value)}
-          disabled={busy !== null}
-          className="bg-background min-h-24 max-h-64 resize-y font-mono text-xs leading-relaxed"
-          aria-label="Text to add to note"
-        />
-      </label>
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-        <p className="text-muted-foreground min-w-0 flex-1 text-xs" role={error ? "alert" : undefined}>
-          {error ??
-            (commitBlocked
-                ? "Open the note to review newer writing. You can still copy this text."
-                : "You can edit this text before adding it.")}
-        </p>
-        <Button
-          type="button"
-          size="sm"
-          disabled={commitBlocked || busy !== null || !reviewedBody.trim()}
-          onClick={() => void commit()}
-        >
-          {busy === "commit" ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}
-          Add to note
-        </Button>
-      </div>
+    <section aria-label="Proposed note update">
+      <Card>
+        <CardContent className="flex flex-col gap-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h3 className="text-heading [overflow-wrap:anywhere]">Add to {proposal.note_title || "note"}</h3>
+              {commitBlocked ? null : (
+                <p className="text-small text-muted-foreground">Change the text if you want to, then add it.</p>
+              )}
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              className="-mt-1.5 -mr-3"
+              onClick={() => onOpenNote(proposal.note_id)}
+            >
+              Open note
+            </Button>
+          </div>
+          <Textarea
+            value={reviewedBody}
+            onChange={(event) => setReviewedBody(event.target.value)}
+            disabled={busy !== null}
+            className="max-h-64 min-h-24 font-mono text-code"
+            aria-label="Text to add to note"
+          />
+          {error ? <Problem title={error.title}>{error.body}</Problem> : null}
+          <Button
+            type="button"
+            className="self-start"
+            disabled={commitBlocked || busy !== null || !reviewedBody.trim()}
+            onClick={() => void commit()}
+          >
+            {busy === "commit" ? "Adding…" : "Add to note"}
+          </Button>
+        </CardContent>
+      </Card>
     </section>
   );
 }
@@ -312,29 +329,26 @@ function NotesUsedFooter({
 
   if (noteIds.length === 0) return null;
   return (
-    <div className="pt-1 text-xs">
-      <button
-        type="button"
-        className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1 rounded-md py-1 transition-colors focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2"
-        aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
-      >
-        {open ? <ChevronDown className="size-3.5" aria-hidden="true" /> : <ChevronRight className="size-3.5" aria-hidden="true" />}
+    <div className="flex flex-col">
+      <FoldButton open={open} onClick={() => setOpen((value) => !value)}>
         Notes used · {noteIds.length}
-      </button>
+      </FoldButton>
       {open ? (
-        <div className="mt-1 flex flex-wrap gap-1.5">
+        <ul className="flex flex-wrap gap-1 pl-4">
           {noteIds.map((noteId) => (
-            <button
-              key={noteId}
-              type="button"
-              className="border-border bg-background hover:bg-accent max-w-full truncate rounded-full border px-2.5 py-1"
-              onClick={() => onOpenNote(noteId)}
-            >
-              {titles[noteId] ?? "Loading note…"}
-            </button>
+            <li key={noteId} className="min-w-0">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="max-w-full"
+                onClick={() => onOpenNote(noteId)}
+              >
+                <span className="truncate">{titles[noteId] ?? "Loading note…"}</span>
+              </Button>
+            </li>
           ))}
-        </div>
+        </ul>
       ) : null}
     </div>
   );
@@ -354,7 +368,7 @@ export function NoteRunContext({
   const metadata = useMemo(() => noteRunMetadataFromEvents(runEvents), [runEvents]);
   if (metadata.readNotes.length === 0 && metadata.proposalIds.length === 0) return null;
   return (
-    <div className="flex flex-col gap-2">
+    <div className="chat-answer-extra gap-4">
       {metadata.proposalIds.map((proposalId) => (
         <NoteAppendProposalCard
           key={proposalId}

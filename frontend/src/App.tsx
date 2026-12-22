@@ -21,9 +21,10 @@ import {
   MessageContent,
   ScrollButton,
   SystemMessage,
-  ThinkingBar,
 } from "./components/prompt-kit";
 import { Button } from "@/components/ui/button";
+import { Notice } from "@/components/ui/notice";
+import { Problem } from "@/components/ui/problem";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -171,7 +172,7 @@ import {
   withNoteAccess,
   withoutNoteAccess,
 } from "./lib/notesAccess";
-import { formatBytes, formatTokens } from "./lib/format";
+import { formatBytes, formatElapsed, formatTokens } from "./lib/format";
 import {
   thumbnailScrubConfig,
   thumbnailScrubSliceRequest,
@@ -319,7 +320,9 @@ import {
 } from "./components/icons/MeridianIcons";
 import { LensSidebarIcon } from "./components/icons/LensSidebarIcon";
 import { LiveStreamRegion } from "./components/chat/LiveStreamRegion";
-import { ReasoningTrace } from "./components/chat/ReasoningTrace";
+import { QueuedFollowup } from "./components/chat/QueuedFollowup";
+import { RunLine } from "./components/chat/RunLine";
+import { TranscriptLoading } from "./components/chat/TranscriptLoading";
 import {
   composerWorkflowPresetAfterSubmit,
   composerWorkflowTurnContract,
@@ -371,9 +374,7 @@ import {
   Shield,
   SquarePen,
   Table2,
-  TextQuote,
   Trash,
-  X,
 } from "lucide-react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { toNumber, toRecord } from "./lib/coerce";
@@ -2192,7 +2193,6 @@ const hasNoteRunContextEvents = (events: readonly RunEvent[]): boolean =>
   });
 
 type ConversationTranscriptActions = {
-  onStopConversation: () => void;
   onStreamingRenderComplete: (messageId: string) => void;
   onCopy: (value: string, feedbackKey?: string) => Promise<void>;
   onOpenConversationFilesInViewer: (fileIds: string[]) => void;
@@ -2304,14 +2304,6 @@ const ConversationMessageRow = memo(
       leadingToolResultCards.length > 0 && (!isStreamingAssistant || !message.liveStream);
     const showTrailingToolResultCards =
       trailingToolResultCards.length > 0 && (!isStreamingAssistant || !message.liveStream);
-    const thinkingBarText = useMemo(
-      () => thinkingBarTextForRunEvents(runEvents, isStreamingAssistant),
-      [isStreamingAssistant, runEvents]
-    );
-    const elapsedLabel = useMemo(
-      () => formatElapsedDuration(message.durationSeconds),
-      [message.durationSeconds]
-    );
     const tokenUsage = useMemo(() => extractRunTokenUsage(message), [message]);
     // A multi-step agentic run (it ran tools / executed code) shows the calm step timeline as the
     // primary surface and folds its running first-person narration into an opt-in "live reasoning"
@@ -2331,7 +2323,8 @@ const ConversationMessageRow = memo(
       () => hasNoteRunContextEvents(runEvents),
       [runEvents]
     );
-    const showAssistantMetadataLine = Boolean(elapsedLabel) || Boolean(tokenUsage);
+    const unfinished = message.status === "stopped" || message.status === "failed";
+    const hasAnswer = displayContent.trim().length > 0;
     if (!isAssistant) {
       return (
         <Message
@@ -2346,7 +2339,7 @@ const ConversationMessageRow = memo(
           role="article"
           aria-label="You said"
           className={cn(
-            "chat-width-frame mx-auto w-full justify-end px-4 sm:px-6",
+            "chat-width-frame mx-auto justify-end",
             isLastMessage && "pk-message-enter"
           )}
         >
@@ -2368,68 +2361,43 @@ const ConversationMessageRow = memo(
                       : "Steered mid-run"}
               </span>
             ) : null}
-            <MessageContent className="max-w-full bg-muted text-primary rounded-3xl px-5 py-2.5">
+            <MessageContent className="max-w-full rounded-panel bg-sunk px-4 py-2">
               {message.content}
             </MessageContent>
             {message.uploadedFileNames?.length ? (
-              <p className="panel-caption">
+              <p className="max-w-full text-small text-muted-foreground [overflow-wrap:anywhere]">
                 Attached: {message.uploadedFileNames.join(", ")}
               </p>
             ) : null}
             {message.noteReferences?.length ? (
-              <p className="panel-caption">
+              <p className="max-w-full text-small text-muted-foreground [overflow-wrap:anywhere]">
                 Notes: {message.noteReferences.map((note) => note.title).join(", ")}
               </p>
             ) : null}
-            {/* data-pinned keeps the last turn's actions visible without a hover:
-                it is the one row a user reaches for repeatedly. Everything else
-                about the reveal — touch, keyboard, motion — is owned by
-                .chat-message-actions in styles.css. */}
-            <MessageActions
-              className="chat-message-actions"
-              data-role="user"
-              data-pinned={isLastMessage || undefined}
-            >
-              <MessageAction tooltip="Edit">
-                <button
-                  type="button"
-                  className="chat-message-action"
-                  aria-label="Edit message"
-                  onClick={() => actions.onEditUserMessage(message.id, message.content)}
-                >
-                  <Pencil className="size-4" aria-hidden="true" />
-                </button>
+            <MessageActions from="user" pinned={isLastMessage}>
+              <MessageAction
+                label="Edit message"
+                tip="Edit"
+                onClick={() => actions.onEditUserMessage(message.id, message.content)}
+              >
+                <Pencil aria-hidden="true" />
               </MessageAction>
-              <MessageAction tooltip="Delete">
-                <button
-                  type="button"
-                  className="chat-message-action"
-                  data-tone="destructive"
-                  aria-label="Delete message"
-                  onClick={() => actions.onRequestDeleteUserMessage(message.id)}
-                >
-                  <Trash className="size-4" aria-hidden="true" />
-                </button>
+              <MessageAction
+                label="Delete message"
+                tip="Delete"
+                className="hover:text-destructive"
+                onClick={() => actions.onRequestDeleteUserMessage(message.id)}
+              >
+                <Trash aria-hidden="true" />
               </MessageAction>
               {/* The accessible name carries the confirmation too, so the state
                   change is announced and not only drawn. */}
-              <MessageAction tooltip={isCopied ? "Copied!" : "Copy"}>
-                <button
-                  type="button"
-                  className="chat-message-action"
-                  data-state={isCopied ? "copied" : undefined}
-                  aria-label={isCopied ? "Message copied" : "Copy message"}
-                  onClick={() => void actions.onCopy(message.content, message.id)}
-                >
-                  {isCopied ? (
-                    <Check
-                      className="size-4 animate-in zoom-in-50 fade-in-0 duration-200"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <Copy className="size-4" aria-hidden="true" />
-                  )}
-                </button>
+              <MessageAction
+                label={isCopied ? "Message copied" : "Copy message"}
+                tip={isCopied ? "Copied" : "Copy"}
+                onClick={() => void actions.onCopy(message.content, message.id)}
+              >
+                {isCopied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
               </MessageAction>
             </MessageActions>
           </div>
@@ -2443,65 +2411,42 @@ const ConversationMessageRow = memo(
         role="article"
         aria-label="Ultra said"
         className={cn(
-          "chat-width-frame mx-auto w-full justify-start px-4 sm:px-6",
+          "chat-width-frame mx-auto justify-start",
           isLastMessage && "pk-message-enter"
         )}
       >
         <div className="group flex w-full flex-1 flex-col gap-2">
-          {showAssistantMetadataLine ? (
-            <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs leading-5">
-              {tokenUsage || elapsedLabel ? (
-                <span
-                  className="proportional-nums"
-                  title={
-                    tokenUsage
-                      ? `${tokenUsage.input_tokens.toLocaleString()} input · ${tokenUsage.output_tokens.toLocaleString()} output${
-                          tokenUsage.model ? ` · ${tokenUsage.model}` : ""
-                        }`
-                      : undefined
-                  }
-                >
-                  {tokenUsage ? (
-                    isStreamingAssistant ? (
-                      <AnimatedTokenCount value={tokenUsage.total_tokens} />
-                    ) : (
-                      `${formatTokens(tokenUsage.total_tokens)} tokens`
-                    )
-                  ) : null}
-                  {tokenUsage && elapsedLabel ? " · " : null}
-                  {elapsedLabel}
-                </span>
-              ) : null}
-            </div>
-          ) : null}
           {isStreamingAssistant ? (
-            <div className="mb-1">
-              <Suspense
-                fallback={
-                  <ThinkingBar
-                    text={thinkingBarText ?? undefined}
-                    onStop={actions.onStopConversation}
-                    stopLabel="Stop"
-                  />
+            <Suspense
+              fallback={
+                // The same line without its constellation, so nothing jumps when it arrives.
+                <p className="chat-thinking">
+                  <span className="size-9 shrink-0" aria-hidden="true" />
+                  {DEFAULT_THINKING_TEXT}
+                </p>
+              }
+            >
+              <LazyChatRunSteps
+                runEvents={runEvents}
+                progressEvents={progressEvents}
+                isStreaming={isStreamingAssistant}
+                statusText={DEFAULT_THINKING_TEXT}
+                meta={
+                  tokenUsage ? (
+                    <span className="shrink-0 text-small text-muted-foreground proportional-nums">
+                      <AnimatedTokenCount value={tokenUsage.total_tokens} />
+                    </span>
+                  ) : null
                 }
-              >
-                <LazyChatRunSteps
-                  runEvents={runEvents}
-                  progressEvents={progressEvents}
-                  isStreaming={isStreamingAssistant}
-                  statusText={thinkingBarText}
-                  onStop={actions.onStopConversation}
-                  stopLabel="Stop"
-                />
-              </Suspense>
-            </div>
-          ) : persistedReasoning ? (
-            // Turn complete: the live step timeline is gone, so offer the persisted reasoning as a
-            // collapsed-by-default disclosure the reader can open.
-            <div className="mb-1">
-              <ReasoningTrace text={persistedReasoning} />
-            </div>
-          ) : null}
+              />
+            </Suspense>
+          ) : (
+            <RunLine
+              reasoning={persistedReasoning}
+              durationSeconds={message.durationSeconds}
+              tokenUsage={tokenUsage}
+            />
+          )}
           {showLeadingToolResultCards ? (
             <Suspense fallback={null}>
               <LazyToolResultCardSection
@@ -2521,15 +2466,11 @@ const ConversationMessageRow = memo(
               foldIntoReasoning={isAgenticRun}
               onComplete={() => actions.onStreamingRenderComplete(message.id)}
             />
-          ) : (
-            <MessageContent
-              className="w-full bg-transparent p-0 text-foreground"
-              id={message.id}
-              markdown
-            >
+          ) : hasAnswer || !unfinished ? (
+            <MessageContent className="w-full" id={message.id} markdown>
               {displayContent}
             </MessageContent>
-          )}
+          ) : null}
           {!isStreamingAssistant && showNoteRunContext ? (
             <Suspense fallback={null}>
               <LazyNoteRunContext
@@ -2566,40 +2507,37 @@ const ConversationMessageRow = memo(
             </Suspense>
           ) : null}
           {runArtifacts.length > 0 && toolResultCards.length === 0 ? (
-            <div className="chat-artifact-grid">
+            <div className="chat-answer-extra chat-figures">
               {runArtifacts.map((artifact) => (
-                <div key={artifact.path} className="chat-artifact-cell">
-                  <button
-                    type="button"
-                    className="chat-artifact-card"
-                    onClick={() => {
-                      const figures = runArtifactsToFigures(runArtifacts);
-                      openFigureLightbox(
-                        figures,
-                        figures.findIndex((figure) => figure.url === artifact.url)
-                      );
-                    }}
-                    disabled={!artifact.previewable}
-                  >
-                    {artifact.previewable ? (
-                      <img
-                        src={artifact.url}
-                        alt={artifact.title}
-                        loading="lazy"
-                        className="chat-artifact-image"
-                      />
-                    ) : (
-                      <div className="chat-artifact-image chat-tool-image-placeholder">
-                        <ImageIcon className="size-5" />
-                        <span>Preview unavailable</span>
-                      </div>
-                    )}
-                    <span className="chat-artifact-title">{artifact.title}</span>
-                  </button>
-                  {artifact.previewable && message.runId ? (
-                    <FigureCaption runId={message.runId} path={artifact.path} apiClient={apiClient} />
-                  ) : null}
-                </div>
+                <figure key={artifact.path}>
+                  {artifact.previewable ? (
+                    <button
+                      type="button"
+                      className="chat-figure-button"
+                      aria-label={`View ${artifact.title}`}
+                      onClick={() => {
+                        const figures = runArtifactsToFigures(runArtifacts);
+                        openFigureLightbox(
+                          figures,
+                          figures.findIndex((figure) => figure.url === artifact.url)
+                        );
+                      }}
+                    >
+                      <img src={artifact.url} alt={artifact.title} loading="lazy" />
+                    </button>
+                  ) : (
+                    <div className="flex h-40 flex-col items-center justify-center gap-2 rounded-card bg-sunk text-caption text-muted-foreground">
+                      <ImageIcon className="size-5" aria-hidden="true" />
+                      No preview
+                    </div>
+                  )}
+                  <figcaption>
+                    {artifact.title}
+                    {artifact.previewable && message.runId ? (
+                      <FigureCaption runId={message.runId} path={artifact.path} apiClient={apiClient} />
+                    ) : null}
+                  </figcaption>
+                </figure>
               ))}
             </div>
           ) : null}
@@ -2616,44 +2554,26 @@ const ConversationMessageRow = memo(
           {message.status === "stopped" || message.status === "failed" ? (
             <AssistantTurnRecovery
               status={message.status}
+              hasAnswer={hasAnswer}
               errorReason={message.errorReason}
               onRetry={() => actions.onRetryAssistant(message.id, { edit: false })}
               onEdit={() => actions.onRetryAssistant(message.id, { edit: true })}
             />
           ) : null}
-          {/* Upvote/Downvote used to sit here. They were pure decoration — no
-              onClick, no state, no endpoint behind them at any layer. Once the
-              row became visible on touch (see .chat-message-actions) they would
-              have been two permanently-visible controls that do nothing on every
-              phone, and a control that hovers and tooltips but never responds
-              costs more trust than an absent one. They come back with the
-              feedback slice: keyed on run_id, not message.id, because the
-              live-turn id here is a client UUID the server replaces on persist. */}
-          <MessageActions
-            className="chat-message-actions"
-            data-role="assistant"
-            data-pinned={isLastMessage || undefined}
-          >
-            <MessageAction tooltip={isCopied ? "Copied!" : "Copy"}>
-              <button
-                type="button"
-                className="chat-message-action"
-                data-state={isCopied ? "copied" : undefined}
-                aria-label={isCopied ? "Response copied" : "Copy response"}
+          {/* An answer that never came has nothing to copy. Votes come back here with something behind
+              them, keyed on run_id: this message's id is a client id the server replaces. */}
+          {hasAnswer || !unfinished ? (
+            <MessageActions from="assistant" pinned={isLastMessage} waiting={isStreamingAssistant}>
+              <MessageAction
+                label={isCopied ? "Response copied" : "Copy response"}
+                tip={isCopied ? "Copied" : "Copy"}
                 disabled={isStreamingAssistant}
                 onClick={() => void actions.onCopy(message.content, message.id)}
               >
-                {isCopied ? (
-                  <Check
-                    className="size-4 animate-in zoom-in-50 fade-in-0 duration-200"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <Copy className="size-4" aria-hidden="true" />
-                )}
-              </button>
-            </MessageAction>
-          </MessageActions>
+                {isCopied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+              </MessageAction>
+            </MessageActions>
+          ) : null}
         </div>
       </Message>
     );
@@ -2841,16 +2761,11 @@ const ConversationTranscript = memo(
     const welcomePrompt = welcomePromptForNonce(welcomeNonce);
     return (
       <ChatContainerContent
-        className="space-y-0 px-4 py-8 sm:px-6 sm:py-14"
+        className="px-4 py-8 md:px-5 md:py-14"
         scrollClassName="h-full min-h-0 overscroll-y-contain"
       >
         {!conversationHydrated ? (
-          <div className="hero-state">
-            <h2 className="hero-title">Loading chat…</h2>
-            <p className="hero-subtitle">
-              Restoring the full conversation only when you open it to keep memory usage low.
-            </p>
-          </div>
+          <TranscriptLoading />
         ) : messages.length === 0 ? (
           <div className="blank-chat-usage-state">
             {isPhoneView ? (
@@ -2901,13 +2816,14 @@ const ConversationTranscript = memo(
         ) : (
           <>
             {hiddenMessageCount > 0 ? (
-              <button
+              <Button
                 type="button"
+                variant="secondary"
+                className="mb-8 self-center"
                 onClick={() => setMessageWindow((size) => size + MESSAGE_WINDOW_SIZE)}
-                className="mx-auto mb-2 flex items-center justify-center rounded-full border border-[var(--line)] bg-[var(--bg-panel)] px-4 py-1.5 text-[12px] font-medium text-[var(--text-muted)] transition-colors hover:text-[var(--text-main)]"
               >
                 {`Show earlier messages (${hiddenMessageCount.toLocaleString()})`}
-              </button>
+              </Button>
             ) : null}
             {visibleMessages.map((message, index) => (
               renderMessageRow(message, index, visibleMessages.length)
@@ -4913,37 +4829,6 @@ const inferBisqueReferenceSelection = (
     selectedRows,
     intent: wantsPreview ? "preview" : "selection",
   };
-};
-
-const thinkingBarTextForRunEvents = (
-  runEvents: RunEvent[],
-  isStreaming: boolean
-): string | null => {
-  // The per-phase copy branches this used to key on (memory/knowledge/learning/
-  // tool_event/pro_mode/graph_event) matched event kinds no deployed backend has
-  // ever emitted; ChatRunSteps owns the real per-step copy.
-  void runEvents;
-  return isStreaming ? DEFAULT_THINKING_TEXT : null;
-};
-
-// Compact elapsed-time label for the assistant metadata line, e.g. "8s",
-// "1m 12s", "2h 3m". Returns null when there is no positive duration.
-const formatElapsedDuration = (seconds: number | null | undefined): string | null => {
-  const value = Number(seconds ?? 0);
-  if (!Number.isFinite(value) || value <= 0) {
-    return null;
-  }
-  if (value < 60) {
-    return `${Math.max(1, Math.round(value))}s`;
-  }
-  if (value < 3600) {
-    const minutes = Math.floor(value / 60);
-    const secs = Math.round(value % 60);
-    return secs > 0 ? `${minutes}m ${secs}s` : `${minutes}m`;
-  }
-  const hours = Math.floor(value / 3600);
-  const minutes = Math.round((value % 3600) / 60);
-  return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
 };
 
 const toolCardImagesFromBisqueResourceRows = (
@@ -9105,7 +8990,7 @@ export function App() {
   // vanish the moment the first usage event landed.
   const composerRunningLabel = useMemo(() => {
     const parts = ["BisQue Ultra is processing"];
-    const elapsed = formatElapsedDuration(activeElapsedSeconds);
+    const elapsed = formatElapsed(activeElapsedSeconds);
     if (elapsed) {
       parts.push(elapsed);
     }
@@ -12480,7 +12365,7 @@ export function App() {
         // Clamped so the chip never slides off-viewport on selections that
         // start at the edge; it renders translate(-50%, -100%) from this point.
         x: Math.min(Math.max(rect.left + rect.width / 2, 120), window.innerWidth - 120),
-        y: Math.max(rect.top, 44),
+        y: Math.max(rect.top, 56),
       };
     };
     // Shown on mouseup/keyup rather than selectionchange, so the chip does not
@@ -13147,7 +13032,6 @@ export function App() {
   // each render (e.g. the draft string) would re-render every message row.
   const transcriptActions = useMemo<ConversationTranscriptActions>(
     () => ({
-      onStopConversation: stopActiveConversation,
       onStreamingRenderComplete: handleStreamingRenderComplete,
       onCopy: handleCopy,
       onOpenConversationFilesInViewer: openConversationFilesInViewer,
@@ -13171,7 +13055,6 @@ export function App() {
       openSpecificNote,
       handleNoteChanged,
       retryAssistantResponse,
-      stopActiveConversation,
       toggleReportDocument,
     ]
   );
@@ -15610,45 +15493,45 @@ export function App() {
           </div>
 
           {showAppShellBanner ? (
-            <div className="bg-background z-10 shrink-0 px-4 pt-3">
-              <SystemMessage variant={appShellBannerVariant(uiErrorBanner)} fill>
+            <div className="z-(--layer-sticky) shrink-0 bg-background px-(--gutter) pt-3">
+              <SystemMessage variant={appShellBannerVariant(uiErrorBanner)}>
                 {uiErrorBanner}
               </SystemMessage>
             </div>
           ) : null}
 
           {activeNoteSelectionCapture?.attempt && !noteSelectionDialogOpen ? (
-            <div className="bg-background z-10 shrink-0 px-4 pt-3">
-              <SystemMessage variant="action" fill>
-                <div className="flex w-full flex-wrap items-center gap-2">
-                  <NotebookPen className="size-4 shrink-0" aria-hidden="true" />
-                  <span className="min-w-0 flex-1 truncate">
-                    Add to “{activeNoteSelectionCapture.attempt.note_title}” is paused. Your exact selection is protected.
-                  </span>
-                  <Button type="button" variant="outline" size="sm" onClick={() => setNoteSelectionDialogOpen(true)}>
-                    Resume
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      void discardSelectionAppendAttempt(activeNoteSelectionCapture, true).catch(
-                        (error: unknown) => {
-                          setNoteSelectionDialogOpen(true);
-                          showErrorToast(
-                            error instanceof Error
-                              ? `Couldn’t safely discard this add — ${error.message}`
-                              : "Couldn’t safely discard this add. The exact attempt is still here."
-                          );
-                        }
-                      );
-                    }}
-                  >
-                    Discard
-                  </Button>
-                </div>
-              </SystemMessage>
+            <div className="z-(--layer-sticky) shrink-0 bg-background px-(--gutter) pt-3">
+              <Notice
+                className="flex-wrap"
+                action={
+                  <>
+                    <Button type="button" variant="secondary" className="ml-2" onClick={() => setNoteSelectionDialogOpen(true)}>
+                      Resume
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      onClick={() => {
+                        void discardSelectionAppendAttempt(activeNoteSelectionCapture, true).catch(
+                          (error: unknown) => {
+                            setNoteSelectionDialogOpen(true);
+                            showErrorToast(
+                              error instanceof Error
+                                ? `Couldn’t safely discard this add — ${error.message}`
+                                : "Couldn’t safely discard this add. The exact attempt is still here."
+                            );
+                          }
+                        );
+                      }}
+                    >
+                      Discard
+                    </Button>
+                  </>
+                }
+              >
+                Adding to “{activeNoteSelectionCapture.attempt.note_title}” is paused. Your selection is kept.
+              </Notice>
             </div>
           ) : null}
 
@@ -15943,82 +15826,23 @@ export function App() {
                     memo comparator is deliberately narrow, and this is
                     conversation-level state, not a message. */}
                 {activeConversationHydrated && activeConversation?.queuedFollowup ? (
-                  <div className="chat-queued-followup chat-width-frame mx-auto w-full px-4 sm:px-6">
-                    <div className="chat-queued-followup-bubble">
-                      <div className="chat-queued-followup-eyebrow">
-                        <span>Queued — sends when this run finishes</span>
-                        <button
-                          type="button"
-                          className="chat-message-action"
-                          aria-label="Cancel queued follow-up"
-                          onClick={cancelQueuedFollowup}
-                        >
-                          <X className="size-3.5" aria-hidden="true" />
-                        </button>
-                      </div>
-                      <div className="chat-queued-followup-text">
-                        {activeConversation.queuedFollowup}
-                      </div>
-                      {activeConversation.queuedFollowupNotes.length > 0 ||
-                      (modelNotesReadEnabled && activeQueuedNoteSearchScope) ? (
-                        <div
-                          className="mt-2 flex flex-wrap gap-1.5"
-                          aria-label="Notes for queued message"
-                        >
-                          {modelNotesReadEnabled && activeQueuedNoteSearchScope ? (
-                            <span className="border-border bg-background/70 inline-flex min-h-11 max-w-full items-center gap-1 rounded-full border py-0.5 pr-1 pl-2 text-xs sm:min-h-8">
-                              <Search
-                                className="text-muted-foreground size-3 shrink-0"
-                                aria-hidden="true"
-                              />
-                              <span>
-                                Search Notes{" "}
-                                <span className="text-muted-foreground">· this message</span>
-                              </span>
-                              <button
-                                type="button"
-                                className="hover:bg-(--fill-1) inline-flex size-11 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 sm:size-6"
-                                aria-label="Don’t search Notes for queued message"
-                                onClick={removeQueuedNoteSearchScope}
-                              >
-                                <X className="size-3" aria-hidden="true" />
-                              </button>
-                            </span>
-                          ) : null}
-                          {activeConversation.queuedFollowupNotes.map((note) => (
-                            <span
-                              key={note.note_id}
-                              className="border-border bg-background/70 inline-flex min-h-11 max-w-full items-center gap-1 rounded-full border py-0.5 pr-1 pl-2 text-xs sm:min-h-8"
-                            >
-                              <NotebookPen
-                                className="text-muted-foreground size-3 shrink-0"
-                                aria-hidden="true"
-                              />
-                              <span className="max-w-44 truncate">{note.title}</span>
-                              <button
-                                type="button"
-                                className="hover:bg-(--fill-1) inline-flex size-11 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 sm:size-6"
-                                aria-label={`Remove Note ${note.title} from queued message`}
-                                onClick={() => removeNoteFromQueuedFollowup(note.note_id)}
-                              >
-                                <X className="size-3" aria-hidden="true" />
-                              </button>
-                            </span>
-                          ))}
-                        </div>
-                      ) : null}
+                  <div className="px-4 md:px-5">
+                    <div className="chat-width-frame mx-auto">
+                      <QueuedFollowup
+                        text={activeConversation.queuedFollowup}
+                        notes={activeConversation.queuedFollowupNotes}
+                        searchesNotes={modelNotesReadEnabled && activeQueuedNoteSearchScope}
+                        onCancel={cancelQueuedFollowup}
+                        onRemoveNote={removeNoteFromQueuedFollowup}
+                        onRemoveNoteSearch={removeQueuedNoteSearchScope}
+                      />
                     </div>
                   </div>
                 ) : null}
                 <ChatContainerScrollAnchor />
-                <div className="app-scroll-button-shell absolute bottom-4 left-1/2 z-10 flex w-full -translate-x-1/2 justify-end px-3 sm:px-5">
-                  <div className="chat-width-frame flex justify-end">
-                    <ScrollButton
-                      aria-label="Jump to latest"
-                      className="shadow-(--shadow)"
-                      size="icon-sm"
-                      variant="outline"
-                    />
+                <div className="pointer-events-none absolute inset-x-0 bottom-4 z-(--layer-sticky) px-3 md:px-5">
+                  <div className="chat-width-frame mx-auto flex justify-end">
+                    <ScrollButton aria-label="Jump to latest" className="pointer-events-auto" />
                   </div>
                 </div>
               </ChatContainerRoot>
@@ -16029,9 +15853,7 @@ export function App() {
           >
             <div className="chat-width-frame mx-auto">
               {activeChatError ? (
-                <SystemMessage variant="error" fill className="mb-3">
-                  {activeChatError}
-                </SystemMessage>
+                <Problem title={activeChatError} className="mb-3 px-4" />
               ) : null}
               <FileUpload
                 onFilesAdded={attachFilesToActiveConversation}
@@ -16388,11 +16210,9 @@ export function App() {
               });
             }}
           >
-            <div className="app-chat-drop-overlay-card">
-              <p className="app-chat-drop-overlay-title">Drop to attach</p>
-              <p className="app-chat-drop-overlay-hint">
-                Files and folders upload when you send
-              </p>
+            <div className="pointer-events-none rounded-panel border border-raised-edge bg-raised px-8 py-6 text-center shadow-(--shadow)">
+              <p className="text-heading">Drop to attach</p>
+              <p className="text-body text-muted-foreground">Files and folders upload when you send</p>
             </div>
           </div>
         ) : null}
@@ -16436,15 +16256,12 @@ export function App() {
                   event.preventDefault();
                 }}
               >
-                <button type="button" onClick={askAboutSelection}>
-                  <TextQuote className="size-3.5" aria-hidden="true" />
+                <Button type="button" variant="ghost" size="sm" onClick={askAboutSelection}>
                   Ask about this
-                </button>
-                <span aria-hidden="true" />
-                <button type="button" onClick={addSelectionToNote}>
-                  <NotebookPen className="size-3.5" aria-hidden="true" />
+                </Button>
+                <Button type="button" variant="ghost" size="sm" onClick={addSelectionToNote}>
                   Add to note
-                </button>
+                </Button>
               </div>,
               document.body
             )
@@ -16604,9 +16421,6 @@ export function App() {
         >
           <AlertDialogContent size="default">
             <AlertDialogHeader>
-              <AlertDialogMedia className="bg-destructive/12 text-destructive">
-                <Trash className="size-7" />
-              </AlertDialogMedia>
               <AlertDialogTitle>Delete this message?</AlertDialogTitle>
               <AlertDialogDescription>
                 {pendingMessageDeletion && pendingMessageDeletion.repliesRemoved > 0

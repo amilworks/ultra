@@ -16,6 +16,10 @@ import { mergeQueuedNoteSearchScopeOverride } from "./queued-followup";
 
 const appSource = readFileSync(path.join(process.cwd(), "src/App.tsx"), "utf8");
 const styles = readFileSync(path.join(process.cwd(), "src/styles.css"), "utf8");
+const queuedSource = readFileSync(
+  path.join(process.cwd(), "src/components/chat/QueuedFollowup.tsx"),
+  "utf8"
+);
 const composerSource = readFileSync(
   path.join(process.cwd(), "src/components/composer/Composer.tsx"),
   "utf8"
@@ -237,36 +241,46 @@ describe("the queued thought is never destroyed", () => {
 
 describe("the queued bubble", () => {
   it("states the contract and offers a labelled cancel", () => {
-    expect(appSource).toContain("Queued — sends when this run finishes");
-    expect(appSource).toContain('aria-label="Cancel queued follow-up"');
-    expect(appSource).toContain('aria-label="Notes for queued message"');
+    expect(queuedSource).toContain("Queued — sends when this run finishes");
+    expect(queuedSource).toContain('aria-label="Cancel queued follow-up"');
+    expect(queuedSource).toContain('aria-label="Notes for queued message"');
+    expect(appSource).toContain("onCancel={cancelQueuedFollowup}");
   });
 
   it("shows sealed Notes search as a calm removable queued-message chip", () => {
     expect(appSource).toContain("const activeQueuedNoteSearchScope");
     expect(appSource).toContain("activeConversation.queuedFollowupExcludedNoteIntentText");
     expect(appSource).toContain("activeConversation.queuedFollowupNoteSearchScopeOverride");
-    expect(appSource).toContain("Search Notes");
-    expect(appSource).toContain("· this message");
-    expect(appSource).toContain('aria-label="Don’t search Notes for queued message"');
+    expect(appSource).toContain(
+      "searchesNotes={modelNotesReadEnabled && activeQueuedNoteSearchScope}"
+    );
+    expect(appSource).toContain("onRemoveNoteSearch={removeQueuedNoteSearchScope}");
+    expect(queuedSource).toContain('name="Search Notes"');
+    expect(queuedSource).toContain('removeLabel="Don’t search Notes for queued message"');
     const remove = blockFrom(
       "const removeQueuedNoteSearchScope = useCallback",
       "}, [activeConversation, updateConversation]);"
     );
     expect(remove).toContain("queuedFollowupNoteSearchScopeOverride: false");
-    expect(appSource).toContain("inline-flex min-h-11 max-w-full");
-    expect(appSource).toContain("inline-flex size-11 items-center justify-center");
+    // The icon Button is 36, and 44 on a phone: the control tokens decide, not this file.
+    expect(queuedSource).toMatch(
+      /<Button type="button" variant="ghost" size="icon" aria-label=\{removeLabel\}/
+    );
   });
 
   it("renders outside ConversationTranscript's narrow memo", () => {
-    const wrapper = appSource.indexOf('className="chat-queued-followup chat-width-frame');
+    const queued = appSource.indexOf("<QueuedFollowup");
     const transcript = appSource.indexOf("<ConversationTranscript");
     const anchor = appSource.indexOf("<ChatContainerScrollAnchor />");
-    expect(wrapper).toBeGreaterThan(transcript);
-    expect(wrapper).toBeLessThan(anchor);
+    expect(queued).toBeGreaterThan(transcript);
+    expect(queued).toBeLessThan(anchor);
+    // In the same column as the turns above it.
+    expect(appSource).toMatch(
+      /<div className="px-4 md:px-5">\s*<div className="chat-width-frame mx-auto">\s*<QueuedFollowup/
+    );
   });
 
-  it("uses the non-submit tooltip class and a WCAG-passing eyebrow", () => {
+  it("keeps the send tooltip for sending, and its line in muted ink", () => {
     const running = blockFromComposer("{running ? (", 'aria-label="Stop response"');
     // Steer and Queue take the plain composer tooltip (ComposerTooltip's
     // default), never the send button's own class.
@@ -276,18 +290,19 @@ describe("the queued bubble", () => {
       "utf8"
     );
     expect(tooltipSource).toMatch(/className = "app-composer-tooltip"/);
-    expect(styles).toMatch(/\.chat-queued-followup-eyebrow \{[^}]*color: color-mix\(in oklab, var\(--text-muted\) 72%, var\(--text-main\) 28%\)/s);
+    expect(queuedSource).toMatch(
+      /text-small text-muted-foreground">\s*Queued — sends when this run finishes/
+    );
   });
 
-  it("dresses at reduced presence with the brand motion and its opt-out", () => {
-    const bubble = styles.slice(
-      styles.indexOf(".chat-queued-followup-bubble {"),
-      styles.indexOf("}", styles.indexOf(".chat-queued-followup-bubble {"))
-    );
-    expect(bubble).toMatch(/var\(--motion-ease\)/);
+  it("is the question's bubble in outline, and holds still", () => {
+    const start = styles.indexOf(".chat-queued-followup-text {");
+    expect(start).toBeGreaterThan(-1);
+    const bubble = styles.slice(start, styles.indexOf("}", start));
     expect(bubble).toMatch(/border: 1px solid var\(--line\)/);
-    expect(styles).toMatch(/\.chat-queued-followup-text \{[^}]*white-space: pre-wrap/s);
-    const reduced = styles.indexOf(".chat-queued-followup-bubble {", styles.indexOf("@media (prefers-reduced-motion: reduce)"));
-    expect(reduced).toBeGreaterThan(-1);
+    expect(bubble).toMatch(/border-radius: var\(--radius-panel\)/);
+    expect(bubble).toMatch(/font: var\(--type-reading\)/);
+    expect(bubble).toMatch(/white-space: pre-wrap/);
+    expect(bubble).not.toMatch(/background|animation|transition|box-shadow/);
   });
 });

@@ -35,6 +35,7 @@ describe("NoteContextPicker", () => {
         selectedNoteIds={[]}
         onOpenChange={vi.fn()}
         onSelect={onSelect}
+        onReturnFocus={vi.fn()}
       />
     );
 
@@ -61,6 +62,7 @@ describe("NoteContextPicker", () => {
         selectedNoteIds={Array.from({ length: 8 }, (_, index) => `note_${index + 2}`)}
         onOpenChange={vi.fn()}
         onSelect={vi.fn()}
+        onReturnFocus={vi.fn()}
       />
     );
 
@@ -79,6 +81,7 @@ describe("NoteContextPicker", () => {
         selectedNoteIds={[]}
         onOpenChange={vi.fn()}
         onSelect={vi.fn()}
+        onReturnFocus={vi.fn()}
       />
     );
     expect(await screen.findByText("You have no Notes yet.")).toBeInTheDocument();
@@ -102,6 +105,7 @@ describe("NoteContextPicker", () => {
         selectedNoteIds={["note_1"]}
         onOpenChange={vi.fn()}
         onSelect={vi.fn()}
+        onReturnFocus={vi.fn()}
       />
     );
     expect(await screen.findByText("Transects - Flag GSD < 1.2 cm at p > 0.05")).toBeInTheDocument();
@@ -122,6 +126,7 @@ describe("NoteContextPicker", () => {
         selectedNoteIds={[]}
         onOpenChange={vi.fn()}
         onSelect={vi.fn()}
+        onReturnFocus={vi.fn()}
       />
     );
 
@@ -174,6 +179,7 @@ describe("AddSelectionToNoteDialog", () => {
         onDiscardAttempt={vi.fn()}
         onAdded={vi.fn()}
         onNewNote={vi.fn()}
+        onReturnFocus={vi.fn()}
       />
     );
 
@@ -205,6 +211,7 @@ describe("AddSelectionToNoteDialog", () => {
         onDiscardAttempt={vi.fn()}
         onAdded={vi.fn()}
         onNewNote={onNewNote}
+        onReturnFocus={vi.fn()}
       />
     );
 
@@ -220,6 +227,35 @@ describe("AddSelectionToNoteDialog", () => {
     );
     fireEvent.click(screen.getByText("New note"));
     expect(onNewNote).toHaveBeenCalledWith("Exact selected text");
+  });
+
+  it("says what to do when the browser cannot keep the selection, and offers nothing to discard", async () => {
+    const appendToNote = vi.fn();
+    const apiClient = {
+      listNotes: vi.fn().mockResolvedValue({ notes: [noteItem], total_count: 1 }),
+      appendToNote,
+    } as unknown as ApiClient;
+    render(
+      <AddSelectionToNoteDialog
+        apiClient={apiClient}
+        open
+        capture={{ text: "Exact selected text", idempotencyKey: "capture_1" }}
+        onOpenChange={vi.fn()}
+        onAttemptChange={() => false}
+        onDiscardAttempt={vi.fn()}
+        onAdded={vi.fn()}
+        onNewNote={vi.fn()}
+        onReturnFocus={vi.fn()}
+      />
+    );
+    fireEvent.click(await screen.findByText("Calibration log"));
+
+    const problem = await screen.findByRole("alert");
+    expect(problem).toHaveTextContent("This browser can’t keep your selection if the page reloads");
+    expect(problem).toHaveTextContent("Keep it as a new note instead.");
+    expect(screen.getByText("New note")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Discard" })).not.toBeInTheDocument();
+    expect(appendToNote).not.toHaveBeenCalled();
   });
 
   it("removes stale targets while a new search is pending and after it fails", async () => {
@@ -244,6 +280,7 @@ describe("AddSelectionToNoteDialog", () => {
         onDiscardAttempt={vi.fn()}
         onAdded={vi.fn()}
         onNewNote={vi.fn()}
+        onReturnFocus={vi.fn()}
       />
     );
 
@@ -297,6 +334,7 @@ describe("AddSelectionToNoteDialog", () => {
         onDiscardAttempt={vi.fn()}
         onAdded={vi.fn()}
         onNewNote={vi.fn()}
+        onReturnFocus={vi.fn()}
       />
     );
     const view = render(dialog());
@@ -331,6 +369,7 @@ describe("AddSelectionToNoteDialog", () => {
         onDiscardAttempt={vi.fn()}
         onAdded={vi.fn()}
         onNewNote={vi.fn()}
+        onReturnFocus={vi.fn()}
       />
     );
 
@@ -378,6 +417,7 @@ describe("AddSelectionToNoteDialog", () => {
         onDiscardAttempt={vi.fn()}
         onAdded={vi.fn()}
         onNewNote={vi.fn()}
+        onReturnFocus={vi.fn()}
       />
     );
 
@@ -421,6 +461,7 @@ describe("AddSelectionToNoteDialog", () => {
         onDiscardAttempt={vi.fn()}
         onAdded={onAdded}
         onNewNote={vi.fn()}
+        onReturnFocus={vi.fn()}
       />
     );
     const view = render(dialog(true));
@@ -435,7 +476,7 @@ describe("AddSelectionToNoteDialog", () => {
     view.rerender(dialog(false));
     view.rerender(dialog(true));
     expect(
-      await screen.findByText(/may already have completed/i)
+      await screen.findByText("Your selection may already be in “Calibration log”")
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() =>
@@ -483,6 +524,7 @@ describe("AddSelectionToNoteDialog", () => {
         onDiscardAttempt={vi.fn()}
         onAdded={vi.fn()}
         onNewNote={vi.fn()}
+        onReturnFocus={vi.fn()}
       />
     );
     const view = render(dialog());
@@ -542,6 +584,7 @@ describe("AddSelectionToNoteDialog", () => {
         }}
         onAdded={vi.fn()}
         onNewNote={vi.fn()}
+        onReturnFocus={vi.fn()}
       />
     );
     const view = render(dialog());
@@ -597,6 +640,7 @@ describe("AddSelectionToNoteDialog", () => {
         }}
         onAdded={vi.fn()}
         onNewNote={vi.fn()}
+        onReturnFocus={vi.fn()}
       />
     );
     const view = render(dialog());
@@ -647,14 +691,66 @@ describe("AddSelectionToNoteDialog", () => {
         }
         onAdded={vi.fn()}
         onNewNote={vi.fn()}
+        onReturnFocus={vi.fn()}
       />
     );
 
     fireEvent.click(await screen.findByRole("button", { name: "Discard" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t safely discard this add");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Couldn’t discard this"
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Your selection is still here. Discard it again, or try again to add it."
+    );
     expect(capture.attempt).toBeDefined();
     expect(undoDirectNoteAppendOperation).not.toHaveBeenCalled();
     expect(screen.queryByText("New note")).not.toBeInTheDocument();
     expect(screen.queryByPlaceholderText("Search Notes")).not.toBeInTheDocument();
+  });
+});
+
+describe("where focus goes when a Notes dialog closes", () => {
+  const apiClient = {
+    listNotes: vi.fn().mockResolvedValue({ notes: [noteItem], total_count: 1 }),
+  } as unknown as ApiClient;
+
+  // What opened them is gone by then: a closed menu, and the button over the selection.
+  it("asks for it once Use a note is closed", async () => {
+    const onReturnFocus = vi.fn();
+    const picker = (open: boolean) => (
+      <NoteContextPicker
+        apiClient={apiClient}
+        open={open}
+        selectedNoteIds={[]}
+        onOpenChange={vi.fn()}
+        onSelect={vi.fn()}
+        onReturnFocus={onReturnFocus}
+      />
+    );
+    const view = render(picker(true));
+    await screen.findByText("Calibration log");
+    expect(onReturnFocus).not.toHaveBeenCalled();
+    view.rerender(picker(false));
+    await waitFor(() => expect(onReturnFocus).toHaveBeenCalledOnce());
+  });
+
+  it("asks for it once Add to note is closed, or gone with a saved selection", async () => {
+    const onReturnFocus = vi.fn();
+    const view = render(
+      <AddSelectionToNoteDialog
+        apiClient={apiClient}
+        open
+        capture={{ text: "Exact selected text", idempotencyKey: "capture_1" }}
+        onOpenChange={vi.fn()}
+        onAttemptChange={vi.fn()}
+        onDiscardAttempt={vi.fn()}
+        onAdded={vi.fn()}
+        onNewNote={vi.fn()}
+        onReturnFocus={onReturnFocus}
+      />
+    );
+    await screen.findByText("Calibration log");
+    view.unmount();
+    await waitFor(() => expect(onReturnFocus).toHaveBeenCalledOnce());
   });
 });

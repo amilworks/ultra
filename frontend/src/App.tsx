@@ -34,6 +34,7 @@ import {
   type ComposerWorkflowChip,
 } from "./components/composer/Composer";
 import { ComposerAttachment, ComposerAttachmentGroup } from "./components/composer/ComposerAttachment";
+import { textTakesFocusBack } from "./components/composer/composerModel";
 import { useComposerUploads } from "./components/composer/useComposerUploads";
 import type {
   ComposerFileToken,
@@ -7068,6 +7069,13 @@ export function App() {
     [activeConversation?.id, setPastedComposerTextForConversation]
   );
 
+  // For what closes or goes away once it is used. The caret stays where the person left it.
+  const returnFocusToComposer = useCallback((): void => {
+    if (textTakesFocusBack(isPhoneView)) {
+      window.requestAnimationFrame(() => composerRef.current?.focus());
+    }
+  }, [isPhoneView]);
+
   const attachNoteToActiveConversation = useCallback(
     (note: SelectedNoteChip): void => {
       if (!activeConversation) return;
@@ -7164,9 +7172,9 @@ export function App() {
       setActivePanel("chat");
       setViewerOpen(false);
       setResourceViewerContext(null);
-      window.requestAnimationFrame(() => composerRef.current?.focus());
+      returnFocusToComposer();
     },
-    [activeConversation, updateConversation]
+    [activeConversation, returnFocusToComposer, updateConversation]
   );
 
   const removeNoteFromActiveConversation = useCallback(
@@ -8958,9 +8966,9 @@ export function App() {
         updatedAt: Date.now(),
         noteSearchScopeOverride: value,
       }));
-      window.requestAnimationFrame(() => composerRef.current?.focus());
+      returnFocusToComposer();
     },
-    [updateActiveConversation]
+    [returnFocusToComposer, updateActiveConversation]
   );
   const removeActiveNoteSearchScope = useCallback((): void => {
     const previousOverride = activeConversation?.noteSearchScopeOverride ?? null;
@@ -11133,7 +11141,7 @@ export function App() {
     setComposerResourceQuery("");
     setComposerResourcePickerOpen(false);
     setDismissedSlashPrompt(null);
-    focusComposerTextarea();
+    returnFocusToComposer();
   };
 
   const cancelComposerResourcePicker = (): void => {
@@ -11144,7 +11152,7 @@ export function App() {
     setComposerResourcePickerSelection({});
     setComposerResourceQuery("");
     setComposerResourcePickerOpen(false);
-    focusComposerTextarea();
+    returnFocusToComposer();
   };
 
   const handleSelectComposerWorkflow = (workflow: ComposerWorkflowDefinition): void => {
@@ -16248,6 +16256,7 @@ export function App() {
               ).map((note) => note.note_id)}
               onOpenChange={setComposerNotePickerOpen}
               onSelect={attachNoteToActiveConversation}
+              onReturnFocus={returnFocusToComposer}
             />
           </Suspense>
         ) : null}
@@ -16305,6 +16314,7 @@ export function App() {
                 )
               }
               onNewNote={startNoteFromSelection}
+              onReturnFocus={returnFocusToComposer}
             />
           </Suspense>
         ) : null}

@@ -34,22 +34,14 @@ CLASS_NAMES = ["prairie_dog", "burrow"]
 ProgressCallback = Callable[[dict[str, Any]], None]
 
 
-def run_rarespot_inference(
+def predict_sources(
     *,
     image_paths: list[Path],
-    run_id: str,
-    thread_id: str,
     output_dir: Path,
     config: RareSpotConfig,
     progress_callback: ProgressCallback | None = None,
-) -> dict[str, Any]:
-    if not image_paths:
-        raise ValueError("RareSpot inference requires at least one image.")
-    # Serving-resolver seam (§8.1, env-gated OFF by default): swap in the
-    # resolved active/canary weights before the existence check validates them.
-    weights_path, serving_resolution = resolve_serving_weights(config, run_id)
-    if weights_path != config.weights_path:
-        config = replace(config, weights_path=weights_path)
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """Detect and measure consistency on the caller's resolved weights."""
     if not config.weights_path.exists():
         raise FileNotFoundError(f"RareSpot weights not found: {config.weights_path}")
     if not (config.yolov5_path / "detect.py").exists():
@@ -97,6 +89,31 @@ def run_rarespot_inference(
             detection_tile_stems=detection_tile_stems,
         )
         emit(progress_callback, {"event": "stability_completed", **((stability_summary or {}).get("label_counts") or {})})
+    return predictions, stability_summary
+
+
+def run_rarespot_inference(
+    *,
+    image_paths: list[Path],
+    run_id: str,
+    thread_id: str,
+    output_dir: Path,
+    config: RareSpotConfig,
+    progress_callback: ProgressCallback | None = None,
+) -> dict[str, Any]:
+    if not image_paths:
+        raise ValueError("RareSpot inference requires at least one image.")
+    # Serving-resolver seam (§8.1, env-gated OFF by default): swap in the
+    # resolved active/canary weights before the existence check validates them.
+    weights_path, serving_resolution = resolve_serving_weights(config, run_id)
+    if weights_path != config.weights_path:
+        config = replace(config, weights_path=weights_path)
+    predictions, stability_summary = predict_sources(
+        image_paths=image_paths,
+        output_dir=output_dir,
+        config=config,
+        progress_callback=progress_callback,
+    )
     geospatial_summary = build_geospatial_summary(predictions=predictions, output_dir=output_dir)
     counts_by_class: dict[str, int] = {}
     for prediction in predictions:

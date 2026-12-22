@@ -199,6 +199,11 @@ services:
       # ULTRA_AUTH_PROVIDER=workos (plus the WorkOS vars below) to run prod's real
       # auth path before a rollout.
       ULTRA_CONTROL_ALLOW_DEV_AUTH_IN_PRODUCTION: ${ULTRA_ALLOW_DEV_AUTH:-true}
+      ULTRA_TRAINING_EXCLUSION_INVENTORY_URI: ${ULTRA_TRAINING_EXCLUSION_INVENTORY_URI:-}
+      ULTRA_TRAINING_EXCLUSION_INVENTORY_SHA256: ${ULTRA_TRAINING_EXCLUSION_INVENTORY_SHA256:-}
+      ULTRA_TRAINING_GOLD_FRAME_SOURCE_DIR: ${ULTRA_TRAINING_GOLD_FRAME_SOURCE_DIR:-}
+      ULTRA_TRAINING_SLICE_ASSIGNMENTS_URI: ${ULTRA_TRAINING_SLICE_ASSIGNMENTS_URI:-}
+      ULTRA_TRAINING_COMPUTE_CONFIGURED: "${ULTRA_COMPUTE_SERVICE_URL:+${ULTRA_COMPUTE_SERVICE_TOKEN:+true}}"
       ULTRA_CONTROL_HTTP_ADDR: 0.0.0.0:8000
       # Defaults to the stack's own Postgres. Override to reuse an existing,
       # already-migrated database (e.g. the native dev stack's Postgres on the
@@ -363,6 +368,62 @@ services:
         condition: service_healthy
       control-plane:
         condition: service_started
+
+  # RareSpot review jobs (suggestions, checks, candidate assembly) run on the
+  # leased training worker, a CPU PyTorch image kept apart from chat workers.
+  # Review snapshots: the control plane copies completed frames into
+  # ULTRA_CONTROL_UPLOAD_ROOT/training-review-* (mode 0700) and sends that
+  # absolute path, so this service must mount the SAME uploads volume at the
+  # SAME path (/data/uploads) and run as the same UID as the control plane
+  # (both run as root here). ULTRA_DATA_DIR holds job workdirs; candidate
+  # weights stay in its goldgate-assemble-* directories.
+  training-worker:
+    build:
+      context: backend/deepagents_runtime
+      dockerfile: Dockerfile.training
+    image: ultra-training:local
+    command: ["python", "-m", "ultra_deepagents.training.worker"]
+    # SIGTERM drains: the worker stops fetching and lets running jobs finish.
+    # Ten minutes covers a review score or check; Docker's default 10 s would
+    # kill them.
+    stop_grace_period: 10m
+    environment:
+      # No model credentials: this worker never calls an LLM.
+      ULTRA_CONTROL_BASE_URL: http://control-plane:8000
+      ULTRA_CONTROL_WORKER_TOKEN: ${ULTRA_WORKER_TOKEN:-local-dev-worker-token}
+      ULTRA_TRAINING_NATS_URL: nats://${ULTRA_NATS_TOKEN:-local-dev-nats-token}@nats:4222
+      # Two slots, so suggestions and checks still run while a fine-tune waits on
+      # the GPU service. An existing durable keeps its old max_ack_pending until
+      # it is recreated.
+      ULTRA_TRAINING_WORKER_MAX_CONCURRENCY: ${ULTRA_TRAINING_WORKER_MAX_CONCURRENCY:-2}
+      # A killed worker's lease holds its job until this TTL lapses, and each
+      # redelivery before then is a lease conflict retried one ack wait (300 s)
+      # later. At 10 minutes the job resumes within about 15 minutes, on its
+      # second or third redelivery of max_deliver 20. The keepalive renews the
+      # lease every 100 s (ack wait / 3).
+      ULTRA_TRAINING_CONTROL_LEASE_TTL_SECONDS: ${ULTRA_TRAINING_CONTROL_LEASE_TTL_SECONDS:-600}
+      ULTRA_TRAINING_FRAME_SOURCE: ${ULTRA_TRAINING_FRAME_SOURCE:-}
+      ULTRA_TRAINING_FRAME_SOURCE_DIR: ${ULTRA_TRAINING_FRAME_SOURCE_DIR:-}
+      ULTRA_TRAINING_EXCLUSION_INVENTORY_URI: ${ULTRA_TRAINING_EXCLUSION_INVENTORY_URI:-}
+      ULTRA_TRAINING_EXCLUSION_INVENTORY_SHA256: ${ULTRA_TRAINING_EXCLUSION_INVENTORY_SHA256:-}
+      ULTRA_TRAINING_GOLD_FRAME_SOURCE_DIR: ${ULTRA_TRAINING_GOLD_FRAME_SOURCE_DIR:-}
+      ULTRA_TRAINING_SLICE_ASSIGNMENTS_URI: ${ULTRA_TRAINING_SLICE_ASSIGNMENTS_URI:-}
+      ULTRA_TRAINING_WORKDIR_ROOT: ${ULTRA_DATA_DIR:-/tmp/ultra-data}/training
+      ULTRA_UPLOAD_ROOTS: /data/uploads
+      ULTRA_COMPUTE_SERVICE_URL: ${ULTRA_COMPUTE_SERVICE_URL:-}
+      ULTRA_COMPUTE_SERVICE_TOKEN: ${ULTRA_COMPUTE_SERVICE_TOKEN:-}
+    volumes:
+      - ./data/models/yolo:/opt/ultra/data/models/yolo:ro
+      - ./third_party/yolov5:/opt/ultra/third_party/yolov5:ro
+      - ultra-uploads:/data/uploads
+      - ${ULTRA_DATA_DIR:-/tmp/ultra-data}:${ULTRA_DATA_DIR:-/tmp/ultra-data}
+    extra_hosts:
+      - "host.docker.internal:host-gateway" # reach a HOST compute service on Linux
+    depends_on:
+      nats:
+        condition: service_healthy
+      control-plane:
+        condition: service_healthy
 
   frontend:
     build:

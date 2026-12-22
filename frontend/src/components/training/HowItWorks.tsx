@@ -1,10 +1,10 @@
 // The "How this works" disclosure (§14.6-G): the six-sentence loop description
 // plus the glossary - the durable home of the in-place glosses.
 
-export function HowItWorks() {
+export function HowItWorks({ reviewPool = false }: { reviewPool?: boolean }) {
   return (
     <div className="training-gloss" style={{ display: "grid", gap: "0.5rem" }}>
-      <p>Reviewed annotations sync automatically from BisQue into this model's training pool.</p>
+      <p>{reviewPool ? "Complete each image and check your reviews. Only confirmed boxes and verified empty images are included." : "Sync your reviewed annotations from BisQue before training."}</p>
       <p>When enough new reviewed data accumulates, a retrain can be requested — it never starts on its own.</p>
       <p>Every new candidate takes the same frozen exam: the gold set.</p>
       <p>

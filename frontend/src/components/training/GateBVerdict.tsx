@@ -44,8 +44,8 @@ export function GateBVerdict({
         <span className="training-status-dot" data-tone={failed ? "danger" : undefined} aria-hidden="true" />
         <span>{verdictSentence(versionId, gate, goldVersionLabel)}</span>
       </p>
-      {failed ? <p className="training-gloss">The candidate was not promoted — your current model is unchanged.</p> : null}
-      <p className="training-gloss">A candidate is a newly trained version that has not yet earned its way into production.</p>
+      {failed ? <p className="training-gloss">Your current model stays in use.</p> : null}
+      {!failed && <p className="training-gloss">You can try the new version on a small share of live requests before switching everyone.</p>}
 
       <div className="training-verdict-groups">
         {groups.map((group) => (
@@ -72,7 +72,7 @@ export function GateBVerdict({
 
       {gate.degraded ? (
         <p className="training-provenance">
-          Full clause detail unavailable — benchmark on the current backend to see the numbers.
+          Run the comparison again for detailed results.
         </p>
       ) : (
         <details className="training-disclosure" open={failed}>
@@ -158,23 +158,23 @@ export function GateBVerdict({
       ) : null}
 
       {state.canarySuppressesPromote ? (
-        <p className="training-gloss">A canary is already soaking — resolve it before promoting another candidate.</p>
+        <p className="training-gloss">Finish the current live trial before starting another one.</p>
       ) : null}
 
       <div className="training-actions">
         <span>
           {state.primary === "promote-canary" ? (
             <Button className="training-primary-action" onClick={onPromote}>
-              Promote to canary
+              Start live trial
             </Button>
           ) : failed ? (
             <button type="button" className="training-ghost-action" onClick={onRerunBenchmark}>
-              Re-run benchmark
+              Compare again
             </button>
           ) : null}
         </span>
         <button type="button" className="training-ghost-action" onClick={onDismiss}>
-          Dismiss candidate
+          Set this version aside
         </button>
       </div>
     </div>

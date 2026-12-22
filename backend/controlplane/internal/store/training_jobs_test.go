@@ -168,19 +168,20 @@ func TestTrainingJobStatusTransitionsStampTimestamps(t *testing.T) {
 		if result.Error != "boom" || result.OutputSummary["exit"] != terminal {
 			t.Fatalf("%s must persist error/output summary: %+v", terminal, result)
 		}
-		// Requeue clears completed_at (non-terminal) but keeps started_at.
-		requeued, err := memory.UpdateTrainingJobStatus(ctx, domain.UpdateTrainingJobStatusInput{
-			JobID:  job.JobID,
-			Status: "queued",
-		})
-		if err != nil {
-			t.Fatalf("requeue after %s: %v", terminal, err)
+		// A retry after a terminal receipt must use a separate job.
+		if _, err = memory.UpdateTrainingJobStatus(ctx, domain.UpdateTrainingJobStatusInput{JobID: job.JobID, Status: "queued"}); !errors.Is(err, ErrConflict) {
+			t.Fatalf("terminal job reopened: %v", err)
 		}
-		if !requeued.CompletedAt.IsZero() {
-			t.Fatalf("requeue must clear completed_at: %+v", requeued)
-		}
-		if requeued.OutputSummary["exit"] != terminal {
-			t.Fatalf("nil output summary must keep the existing one: %+v", requeued)
+		if terminal != "canceled" {
+			job, err = memory.CreateTrainingJob(ctx, domain.CreateTrainingJobInput{ModelKey: TrainingSeedModelKey, JobType: "training.benchmark"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			running, err = memory.UpdateTrainingJobStatus(ctx, domain.UpdateTrainingJobStatusInput{JobID: job.JobID, Status: "running"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			startedAt = running.StartedAt
 		}
 	}
 }

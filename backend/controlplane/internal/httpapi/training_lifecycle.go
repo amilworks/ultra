@@ -5,6 +5,8 @@ import (
 	"errors"
 	"hash/fnv"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -34,6 +36,7 @@ var capabilityAllowedPhases = map[string][]string{
 }
 
 type trainingWriteStore interface {
+	ListTrainingGoldItems(context.Context, string, int, int) ([]domain.TrainingGoldItemRecord, error)
 	trainingStore
 	CreateTrainingJob(ctx context.Context, input domain.CreateTrainingJobInput) (domain.TrainingJobRecord, error)
 	GetTrainingJob(ctx context.Context, jobID string) (domain.TrainingJobRecord, error)
@@ -94,7 +97,17 @@ func modelAllowsPhase(model domain.TrainingModelRecord, phase string) bool {
 // row, publishes the envelope, and 202s. Unknown model_key -> 404; phase
 // outside the manifest's capabilities -> 409 unsupported_capability (BEFORE
 // publish); no publisher configured -> 503.
-func (deps ServerDeps) dispatchTrainingJob(w http.ResponseWriter, r *http.Request, modelKey string, phase string, params domain.JSONMap) (domain.TrainingJobRecord, bool) {
+func (deps ServerDeps) dispatchTrainingJob(w http.ResponseWriter, r *http.Request, modelKey string, phase string, params domain.JSONMap) (_ domain.TrainingJobRecord, dispatched bool) {
+	// A review snapshot belongs to its job. A dispatch that certainly did not
+	// publish (validation, store failure, no publisher, or a publish error
+	// followed by a durable failed status) removes the copy. An uncertain
+	// publish keeps it for the job's terminal receipt to remove.
+	keepSnapshot := false
+	defer func() {
+		if !dispatched && !keepSnapshot && params["review_pool_digest"] != nil {
+			deps.removeReviewSnapshot(jsonMapString(params, "frame_source_dir"))
+		}
+	}()
 	training, ok := deps.trainingWriteStore()
 	if !ok {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "training writes are not configured"})
@@ -122,7 +135,13 @@ func (deps ServerDeps) dispatchTrainingJob(w http.ResponseWriter, r *http.Reques
 	}
 	principal := deps.principalFromRequest(r, "")
 	gpuPool, _ := model.Executor["gpu_pool"].(string)
+	metadata := domain.JSONMap{}
+	if inventory, ok := params["_review_inventory"]; ok {
+		metadata["review_inventory"] = inventory
+		delete(params, "_review_inventory")
+	}
 	job, err := training.CreateTrainingJob(r.Context(), domain.CreateTrainingJobInput{
+		Metadata:        metadata,
 		ModelKey:        model.ModelKey,
 		JobType:         phase,
 		GPUPool:         gpuPool,
@@ -144,13 +163,42 @@ func (deps ServerDeps) dispatchTrainingJob(w http.ResponseWriter, r *http.Reques
 		OwnerOrgID:  job.OwnerOrgID,
 		Params:      job.Params,
 	}); err != nil {
-		_, _ = training.UpdateTrainingJobStatus(r.Context(), domain.UpdateTrainingJobStatusInput{
+		// A publish error does not prove the message was not stored: the
+		// PubAck can be lost, or the request canceled, after JetStream stored
+		// it, and a worker may already hold the job. Fail the job on a context
+		// the request cannot cancel. Only a durable failed status (a worker
+		// can no longer lease the job) makes the snapshot safe to remove.
+		failCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+		defer cancel()
+		if _, failErr := training.UpdateTrainingJobStatus(failCtx, domain.UpdateTrainingJobStatusInput{
 			JobID: job.JobID, Status: "failed", Error: "publish failed: " + err.Error(),
-		})
+		}); failErr != nil {
+			keepSnapshot = true
+		}
 		writeError(w, http.StatusServiceUnavailable, err)
 		return domain.TrainingJobRecord{}, false
 	}
 	return job, true
+}
+
+func trainingJobTerminal(status string) bool {
+	return status == "succeeded" || status == "failed" || status == "canceled"
+}
+
+// removeReviewSnapshot deletes a job-owned review copy: on a dispatch that
+// certainly did not publish, and once the job's terminal receipt is durable.
+// Only a direct training-review-* child of the upload root qualifies, so a
+// corrupted params value can never remove anything else.
+func (deps ServerDeps) removeReviewSnapshot(dir string) {
+	root, err := deps.resolvedUploadRoot()
+	if err != nil || dir == "" || !filepath.IsAbs(dir) {
+		return
+	}
+	clean := filepath.Clean(dir)
+	if filepath.Dir(clean) != filepath.Clean(root) || !strings.HasPrefix(filepath.Base(clean), reviewSnapshotPrefix) {
+		return
+	}
+	_ = os.RemoveAll(clean)
 }
 
 func trainingDispatchResponse(w http.ResponseWriter, job domain.TrainingJobRecord) {
@@ -164,7 +212,44 @@ func trainingDispatchResponse(w http.ResponseWriter, job domain.TrainingJobRecor
 
 func (deps ServerDeps) handleDispatchTrainingSync(w http.ResponseWriter, r *http.Request) {
 	modelKey := strings.TrimSpace(chi.URLParam(r, "model_key"))
-	job, ok := deps.dispatchTrainingJob(w, r, modelKey, "training.sync", domain.JSONMap{"purpose": "sync"})
+	var request struct {
+		ReviewPool bool `json:"review_pool"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if !decodeJSON(w, r, &request) {
+			return
+		}
+	}
+	params := domain.JSONMap{"purpose": "sync"}
+	if request.ReviewPool {
+		if deps.workerRequestAuth(r) != workerAuthAbsent {
+			writeError(w, http.StatusUnauthorized, errors.New("review pool dispatch requires a user session"))
+			return
+		}
+		// Copying a snapshot reads every completed source twice and can write
+		// up to 2 GB, so refuse a busy pool before preparing one. The store's
+		// per-owner check stays the authority for races.
+		if reviews, ok := deps.Store.(trainingReviewStore); ok {
+			activity, err := reviews.ReviewActivity(r.Context(), modelKey, deps.principalFromRequest(r, "").UserID)
+			if err != nil {
+				writeReviewError(w, err)
+				return
+			}
+			if activity.Latest.Status == "queued" || activity.Latest.Status == "running" {
+				writeError(w, http.StatusConflict, errors.New("a review job is already running; wait for it to finish"))
+				return
+			}
+		}
+		snapshot, err := deps.prepareTrainingReviewSnapshot(r, modelKey, false)
+		if err != nil {
+			writeReviewError(w, err)
+			return
+		}
+		for key, value := range snapshot {
+			params[key] = value
+		}
+	}
+	job, ok := deps.dispatchTrainingJob(w, r, modelKey, "training.sync", params)
 	if !ok {
 		return
 	}
@@ -213,6 +298,10 @@ func (deps ServerDeps) handleFreezeTrainingGoldSet(w http.ResponseWriter, r *htt
 	}
 	if goldSet.ModelKey != modelKey {
 		writeError(w, http.StatusBadRequest, errors.New("gold set does not belong to this model"))
+		return
+	}
+	if modelKey == store.TrainingSeedModelKey && deps.WorkerToken != "" && !goldSourceConfigured() {
+		writeError(w, http.StatusConflict, errors.New("Connect an independent test survey and a verified training inventory first."))
 		return
 	}
 	if goldSet.Status != "draft" && goldSet.Status != "failed" {
@@ -321,20 +410,34 @@ func (deps ServerDeps) handleDispatchTrainingRetrain(w http.ResponseWriter, r *h
 		writeStoreError(w, err)
 		return
 	}
+	var request struct {
+		Note       string `json:"note"`
+		ReviewPool bool   `json:"review_pool"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if !decodeJSON(w, r, &request) {
+			return
+		}
+	}
+	if request.ReviewPool {
+		if deps.workerRequestAuth(r) != workerAuthAbsent {
+			writeStoreError(w, store.ErrNotFound)
+			return
+		}
+		if _, err = deps.projectReviewStatus(r, &status); err != nil {
+			writeReviewError(w, err)
+			return
+		}
+	} else if status.RetrainGateCounts["review_pool_digest"] != nil {
+		status.RetrainGate = false
+		status.RetrainGateReasons = []string{"Check the selected data source first."}
+	}
 	if !status.RetrainGate {
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"error":   "gate_blocked",
 			"reasons": status.RetrainGateReasons,
 		})
 		return
-	}
-	var request struct {
-		Note string `json:"note"`
-	}
-	if r.Body != nil && r.ContentLength != 0 {
-		if !decodeJSON(w, r, &request) {
-			return
-		}
 	}
 	// Warm-start provenance rides the envelope (same worker-contract rule as
 	// the benchmark dispatch): finetune NEVER trains from scratch, and the
@@ -350,6 +453,26 @@ func (deps ServerDeps) handleDispatchTrainingRetrain(w http.ResponseWriter, r *h
 			params["warm_start_version_id"] = activeID
 		}
 	}
+	// Checked before a review snapshot exists, so this refusal leaves no copy.
+	if params["weights_uri"] == nil {
+		writeError(w, http.StatusConflict, errors.New("the active model has no registered weights to warm-start from"))
+		return
+	}
+	if request.ReviewPool {
+		snapshot, snapshotErr := deps.prepareTrainingReviewSnapshot(r, modelKey, false)
+		if snapshotErr != nil {
+			writeReviewError(w, snapshotErr)
+			return
+		}
+		if status.RetrainGateCounts["review_pool_digest"] != snapshot["review_pool_digest"] || status.ActiveModelVersion != snapshot["review_active_version"] || status.RetrainGateCounts["gold_content_hash"] != snapshot["gold_content_hash"] {
+			deps.removeReviewSnapshot(jsonMapString(snapshot, "frame_source_dir"))
+			writeError(w, http.StatusConflict, errors.New("sync this completed review pool before requesting training"))
+			return
+		}
+		for key, value := range snapshot {
+			params[key] = value
+		}
+	}
 	job, ok := deps.dispatchTrainingJob(w, r, modelKey, "training.assemble", params)
 	if !ok {
 		return
@@ -360,7 +483,7 @@ func (deps ServerDeps) handleDispatchTrainingRetrain(w http.ResponseWriter, r *h
 		TrainingJobID:     job.JobID,
 		Note:              strings.TrimSpace(request.Note),
 		RequestedByUserID: principal.UserID,
-		GatingSummary:     domain.JSONMap{"counts": status.RetrainGateCounts, "thresholds": status.RetrainGateThresholds},
+		GatingSummary:     domain.JSONMap{"source": map[bool]string{true: "review", false: "bisque"}[request.ReviewPool], "counts": status.RetrainGateCounts, "thresholds": status.RetrainGateThresholds},
 	}); err != nil {
 		writeStoreError(w, err)
 		return
@@ -887,17 +1010,24 @@ func (deps ServerDeps) handleUpdateTrainingJobStatusHTTP(w http.ResponseWriter, 
 		return
 	}
 	job, err := training.UpdateTrainingJobStatus(r.Context(), domain.UpdateTrainingJobStatusInput{
-		JobID: jobID, Status: strings.TrimSpace(request.Status),
+		JobID: jobID, Status: strings.TrimSpace(request.Status), LeaseToken: r.Header.Get("X-Ultra-Training-Lease"),
 		Error: request.Error, OutputSummary: request.OutputSummary,
 	})
 	if err != nil {
-		writeStoreError(w, err)
+		// A malformed worker receipt is a deterministic 400, not a 500.
+		writeReviewError(w, err)
 		return
+	}
+	// The review snapshot is only the job's input: once its terminal receipt
+	// is durable, remove the copied images (they would otherwise outlive the
+	// user's resources on the shared uploads volume).
+	if trainingJobTerminal(job.Status) && job.Params["review_pool_digest"] != nil {
+		deps.removeReviewSnapshot(jsonMapString(job.Params, "frame_source_dir"))
 	}
 	// A retrain request tracks ITS job: without this, the request row stays
 	// 'queued' forever and the UI reports "retraining in progress" long after
 	// the candidate landed (found live in the first full UI walk).
-	if job.Status == "succeeded" || job.Status == "failed" || job.Status == "canceled" {
+	if trainingJobTerminal(job.Status) {
 		if job.JobType == "training.assemble" || job.JobType == "training.finetune" {
 			requestStatus := "completed"
 			if job.Status != "succeeded" {
@@ -1112,12 +1242,16 @@ func (deps ServerDeps) handleTrainingGoldResult(w http.ResponseWriter, r *http.R
 		// a store lookup 404 with no hint of the cause).
 		request.GoldSetID = jsonMapString(job.Params, "gold_set_id")
 	}
+	if job.JobType != "training.gold_freeze" || request.GoldSetID != jsonMapString(job.Params, "gold_set_id") || trainingJobTerminal(job.Status) {
+		writeError(w, http.StatusConflict, errors.New("gold results are accepted only from the running freeze job for this gold set"))
+		return
+	}
 	if request.Status != "frozen" && request.Status != "failed" {
 		writeError(w, http.StatusBadRequest, errors.New("gold result status must be frozen or failed"))
 		return
 	}
 	itemCount := 0
-	if len(request.Items) > 0 {
+	if request.Status == "frozen" && len(request.Items) > 0 {
 		inputs := make([]domain.TrainingGoldItemInput, 0, len(request.Items))
 		for _, item := range request.Items {
 			inputs = append(inputs, item.toInput())
@@ -1188,6 +1322,12 @@ func (deps ServerDeps) handleTrainingStatusResult(w http.ResponseWriter, r *http
 	if !decodeJSON(w, r, &request) {
 		return
 	}
+	// A private review check reports through its leased status receipt; only
+	// a BisQue sync may write the shared model status.
+	if job.Params["review_pool_digest"] != nil || job.JobType != "training.sync" {
+		writeError(w, http.StatusConflict, errors.New("status results are accepted only from a BisQue sync job"))
+		return
+	}
 	previous, _ := training.GetTrainingModelStatus(r.Context(), job.ModelKey)
 	record := previous
 	record.ModelKey = job.ModelKey
@@ -1210,6 +1350,7 @@ func (deps ServerDeps) handleTrainingStatusResult(w http.ResponseWriter, r *http
 		"total_objects":   request.RetrainGateCounts.TotalObjects,
 		"per_class":       request.RetrainGateCounts.PerClass,
 	}
+
 	daysSinceLastTrain := float64(-1)
 	if previous.LastRetrainAt != nil {
 		daysSinceLastTrain = now.Sub(*previous.LastRetrainAt).Hours() / 24

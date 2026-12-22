@@ -28,6 +28,7 @@ import json
 import logging
 import math
 import os
+import re
 import shlex
 import shutil
 import ssl
@@ -37,6 +38,7 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Protocol
 from urllib import error as urllib_error
@@ -85,6 +87,8 @@ OP_MATCH_IOU = 0.5
 
 HELD_OUT_PHASH_HAMMING = 6
 DEFAULT_GEO_RADIUS_M = 200.0
+# Fine-tune validation holds at least this share of labeled tiles when it can.
+VALIDATION_SHARE = 0.1
 
 HYP_PATH = Path(__file__).with_name("hyp.rarespot.finetune.yaml")
 IGNORE_SIDECAR_NAME = "ignore_boxes.json"
@@ -185,10 +189,14 @@ class BisqueFrameSource:
                 "BisQue frame source needs credentials: pass username=/password= or set "
                 "ULTRA_TRAINING_BISQUE_USERNAME/PASSWORD (or ULTRA_CONTROL_BISQUE_USERNAME/PASSWORD)"
             )
-        self._dataset = _config_value(dataset, "ULTRA_TRAINING_BISQUE_DATASET") or self.DEFAULT_DATASET
+        self._dataset = (
+            _config_value(dataset, "ULTRA_TRAINING_BISQUE_DATASET") or self.DEFAULT_DATASET
+        )
         self._tag_query = _config_value(tag_query, "ULTRA_TRAINING_BISQUE_TAG_QUERY")
         cache = _config_value(cache_dir, "ULTRA_TRAINING_BISQUE_CACHE_DIR")
-        self._cache_dir = Path(cache) if cache else Path(tempfile.mkdtemp(prefix="goldgate-bisque-"))
+        self._cache_dir = (
+            Path(cache) if cache else Path(tempfile.mkdtemp(prefix="goldgate-bisque-"))
+        )
         self._cache_dir.mkdir(parents=True, exist_ok=True)
         token = base64.b64encode(f"{username}:{password}".encode()).decode("ascii")
         self._headers = {"Accept": "text/xml", "Authorization": f"Basic {token}"}
@@ -287,7 +295,9 @@ class BisqueFrameSource:
             return uris
         dataset_element = self._fetch_deep(self._dataset_uri())
         dataset = (
-            dataset_element if dataset_element.tag == "dataset" else dataset_element.find(".//dataset")
+            dataset_element
+            if dataset_element.tag == "dataset"
+            else dataset_element.find(".//dataset")
         )
         if dataset is None:
             raise RuntimeError(
@@ -334,9 +344,7 @@ class BisqueFrameSource:
             page.append(("limit", str(self.PAGE_LIMIT)))
             if offset:
                 page.append(("offset", str(offset)))
-            url = (
-                f"{self._root_url}/data_service/{resource_type}/?{urllib_parse.urlencode(page)}"
-            )
+            url = f"{self._root_url}/data_service/{resource_type}/?{urllib_parse.urlencode(page)}"
             root = ET.fromstring(self._get(url))
             elements = [root] if root.tag == resource_type else root.findall(resource_type)
             yield from elements
@@ -351,7 +359,9 @@ class BisqueFrameSource:
 
     def _fetch_deep(self, resource_uri: str) -> ET.Element:
         parsed = urllib_parse.urlsplit(resource_uri)
-        query = [(key, value) for key, value in urllib_parse.parse_qsl(parsed.query) if key != "view"]
+        query = [
+            (key, value) for key, value in urllib_parse.parse_qsl(parsed.query) if key != "view"
+        ]
         query.append(("view", "deep"))
         deep_url = urllib_parse.urlunsplit(
             (parsed.scheme, parsed.netloc, parsed.path, urllib_parse.urlencode(query), "")
@@ -539,23 +549,231 @@ def _compute_service_client() -> Any | None:
     return ComputeServiceClient(config) if config is not None else None
 
 
+def _review_manifest(params: dict[str, Any]) -> dict[str, Any]:
+    """Verify a control-plane review snapshot and return its rows by frame id.
+
+    Every failure is a ValueError with a message the reviewer can act on. A
+    missing or unreadable snapshot (for example after it was cleaned up) never
+    surfaces as a raw OSError, KeyError or JSON error.
+    """
+    try:
+        directory = Path(params["frame_source_dir"])
+        # Parse the same bytes whose digest was checked.
+        raw = (directory / "review-manifest.json").read_bytes()
+        if hashlib.sha256(raw).hexdigest() != params["review_pool_digest"]:
+            raise ValueError("Review snapshot changed. Check the reviews again.")
+        frames = json.loads(raw)["frames"]
+        result: dict[str, Any] = {}
+        for row in frames:
+            stem = row["frame_id"]
+            if not re.fullmatch(r"[a-zA-Z0-9_-]+", stem) or stem in result:
+                raise ValueError("Invalid review source identity")
+            if _sha256_file(directory / f"{stem}.JPG") != row["source_sha256"]:
+                raise ValueError("Review image changed. Check the reviews again.")
+            if (
+                row.get("label_sha256")
+                and _sha256_file(directory / f"{stem}.JPG.xml") != row["label_sha256"]
+            ):
+                raise ValueError("Review labels changed. Check the reviews again.")
+            result[stem] = row
+    except (OSError, KeyError, TypeError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ValueError(
+            "The review snapshot is unreadable or no longer available. Check the reviews again."
+        ) from exc
+    return result
+
+
+def _flight(name: str) -> str:
+    match = re.fullmatch(r"(.+)__\d+", _frame_stem(Path(name).name))
+    return match.group(1).casefold() if match else ""
+
+
+def _related(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    if a.get("content_sha256") and a["content_sha256"] == b.get("content_sha256"):
+        return True
+    if a.get("flight") and a["flight"] == (b.get("flight") or _flight(b.get("frame_stem") or "")):
+        return True
+    if (
+        a.get("phash")
+        and b.get("phash")
+        and hamming(a["phash"], b["phash"]) < HELD_OUT_PHASH_HAMMING
+    ):
+        return True
+    x, y = _item_center(a), _item_center(b)
+    return bool(x and y and haversine_m(*x, *y) <= DEFAULT_GEO_RADIUS_M)
+
+
+def _source_groups(sources: list[dict[str, Any]]) -> dict[str, str]:
+    # Connected components keep transitive chains of nearby pictures together.
+    parents = list(range(len(sources)))
+
+    def find(i: int) -> int:
+        while i != parents[i]:
+            parents[i] = parents[parents[i]]
+            i = parents[i]
+        return i
+
+    for i, a in enumerate(sources):
+        for j in range(i):
+            if find(i) != find(j) and _related(a, sources[j]):
+                parents[find(i)] = find(j)
+    keys: dict[int, str] = {}
+    for i, a in enumerate(sources):
+        key = a["content_sha256"]
+        keys[find(i)] = min(keys.get(find(i), key), key)
+    return {a["item_id"]: keys[find(i)] for i, a in enumerate(sources)}
+
+
+def _validation_units(labeled_tiles: dict[str, int], share: float = VALIDATION_SHARE) -> set[str]:
+    """Choose validation units by labeled-tile share, not by unit count.
+
+    Smallest units first (ties by key, so a retry picks the same split) until
+    at least ``share`` of labeled tiles validate; at least one unit trains. A
+    large flight is therefore never the validation set while a small one
+    trains, and the shares recorded in manifest.json show the outcome.
+    """
+    total = sum(labeled_tiles.values())
+    validation: set[str] = set()
+    held = 0
+    for key in sorted(labeled_tiles, key=lambda k: (labeled_tiles[k], k)):
+        if held >= share * total or len(validation) == len(labeled_tiles) - 1:
+            break
+        validation.add(key)
+        held += labeled_tiles[key]
+    return validation
+
+
+def _split_summary(record: dict[str, Any]) -> dict[str, Any]:
+    """The split a fine-tune used, read from its dataset manifest: the unit,
+    the share of labeled tiles that validate and the warnings. A manifest
+    without ``split_unit`` or ``warnings`` (the older layout) reports None
+    and no warnings."""
+    labeled = [row["split"] for row in record["rows"] if row["label_sha256"]]
+    return {
+        "split_unit": record.get("split_unit"),
+        "validation_share": round(labeled.count("val") / len(labeled), 4) if labeled else 0.0,
+        "warnings": list(record.get("warnings") or []),
+    }
+
+
 class RareSpotAdapter(ModelAdapter):
     model_key = MODEL_KEY
     implemented_leakage_checks = ("aerial_geospatial_overlap",)
 
     # -------------------------------------------------------- materialization
 
+    def score_reviews(self, ctx: MaterializeContext) -> dict[str, Any]:
+        from ultra_deepagents.rarespot.inference import predict_sources
+
+        params = dict(ctx.params)
+        rows = _review_manifest(params)
+        if not 1 <= len(rows) <= 16:
+            raise ValueError("Invalid suggestion batch size")
+        weights = Path(_resolve_weights_uri(params["weights_uri"]))
+        if not weights.is_file():
+            raise ValueError(
+                "RareSpot weights not found. "
+                "Place the checkpoint at data/models/yolo/RareSpotWeights.pt."
+            )
+        digest = _sha256_file(weights)
+        config = replace(RareSpotConfig.from_env(), weights_path=weights, conf=OP_CONF, iou=OP_IOU)
+        paths = [Path(params["frame_source_dir"]) / f"{stem}.JPG" for stem in rows]
+        with tempfile.TemporaryDirectory(dir=ctx.workdir) as directory:
+            predictions, _ = predict_sources(
+                image_paths=paths, output_dir=Path(directory), config=config
+            )
+        if digest != _sha256_file(weights):
+            raise ValueError("The model changed while suggestions were being prepared.")
+        results = []
+        count = 0
+        for prediction in predictions:
+            path = Path(prediction["input_path"])
+            frame = rows[path.stem]
+            proposals: list[dict[str, Any]] = []
+            for box in prediction["boxes"]:
+                x, y, right, bottom = box["xyxy"]
+                if min(right - x, bottom - y) < 2:
+                    continue
+                if box.get("class_name") not in CLASS_NAMES:
+                    raise ValueError(
+                        f"Unsupported RareSpot class {box.get('class_name')!r}. "
+                        "The active model must detect prairie_dog and burrow."
+                    )
+                proposals.append(
+                    {
+                        "id": f"model_{frame['revision']}_{len(proposals)}",
+                        "class_name": box["class_name"],
+                        "box": {"x": x, "y": y, "width": right - x, "height": bottom - y},
+                        "confidence": box["confidence"],
+                        "stability": box.get("stability"),
+                    }
+                )
+            count += len(proposals)
+            if count > 10000:
+                raise ValueError("Too many suggestions in one batch. Use smaller images.")
+            results.append(
+                {
+                    "frame_id": path.stem,
+                    "source_sha256": frame["source_sha256"],
+                    "revision": frame["revision"],
+                    "phash": phash64_file(path),
+                    "proposals": proposals,
+                }
+            )
+        # The same weights give different suggestions under other tiling or
+        # stability settings, so the receipt carries the settings too.
+        return {
+            "weights_sha256": digest,
+            "configuration": {
+                "conf": config.conf,
+                "iou": config.iou,
+                "tile_size": config.tile_size,
+                "tile_overlap": config.tile_overlap,
+                "stability": config.stability,
+                "stability_match_iou": config.stability_match_iou,
+            },
+            "suggestions": results,
+        }
+
     def materialize_dataset(self, ctx: MaterializeContext) -> dict[str, Any]:
         source = self._resolve_frame_source(ctx)
         params = dict(ctx.params or {})
         frames = [str(stem) for stem in (params.get("frame_stems") or source.list_frames())]
         workdir = Path(ctx.workdir)
+        groups: dict[str, str] = {}
+        review = _review_manifest(params) if params.get("review_pool_digest") else {}
+        if review and set(frames) != set(review):
+            raise ValueError("Review source list changed.")
+        if ctx.purpose == "finetune_mix" or review:
+            identities = []
+            for stem in sorted(frames):
+                image, xml = source.fetch(stem)
+                name = ET.parse(xml).getroot().get("name") or stem
+                identity = {
+                    "item_id": stem,
+                    "flight": _flight(name) or _flight(stem),
+                    "content_sha256": _sha256_file(image),
+                    "phash": phash64_file(image),
+                    "footprint_geom": extract_frame_exif(image)[1],
+                }
+                if any(_related(identity, held) for held in params.get("held_out_sources", [])):
+                    raise ValueError(
+                        f"{name} overlaps the independent test set. Reopen it and exclude it from training."
+                    )
+                identities.append(identity)
+            groups = _source_groups(identities)
         items: list[dict[str, Any]] = []
         unsupported: dict[str, dict[str, Any]] = {}
         for stem in frames:
             item, frame_unsupported = self._materialize_frame(
                 source=source, stem=stem, workdir=workdir, site_id=str(params.get("site_id") or "")
             )
+            if review and item["label_stats"]["skipped_box_count"]:
+                raise ValueError(
+                    f"Some labels on {stem} are too small to train. Resize them and try again."
+                )
+            if groups:
+                item["metadata"]["source_group"] = groups[stem]
             items.append(item)
             for name, row in frame_unsupported.items():
                 bucket = unsupported.setdefault(
@@ -565,6 +783,13 @@ class RareSpotAdapter(ModelAdapter):
         return {
             "model_key": self.model_key,
             "purpose": ctx.purpose,
+            "independent_groups": len(
+                {
+                    groups[item["item_id"]]
+                    for item in items
+                    if groups and item["label_stats"]["labeled_tile_count"]
+                }
+            ),
             "tile_spec": {
                 "tile_size": TILE_SIZE,
                 "overlap": TILE_OVERLAP,
@@ -586,9 +811,11 @@ class RareSpotAdapter(ModelAdapter):
         # source), so where frames come from is a per-worker install fact,
         # exactly like the fleet BisQue credentials will be.
         params = dict(ctx.params or {})
-        kind = str(
-            params.get("frame_source") or os.getenv("ULTRA_TRAINING_FRAME_SOURCE") or ""
-        ).strip().lower()
+        kind = (
+            str(params.get("frame_source") or os.getenv("ULTRA_TRAINING_FRAME_SOURCE") or "")
+            .strip()
+            .lower()
+        )
         root = str(
             params.get("frame_source_dir") or os.getenv("ULTRA_TRAINING_FRAME_SOURCE_DIR") or ""
         ).strip()
@@ -653,6 +880,8 @@ class RareSpotAdapter(ModelAdapter):
         labels_dir.mkdir(parents=True, exist_ok=True)
 
         label_texts: list[tuple[str, str]] = []
+        represented: set[int] = set()
+        blocked_background: list[str] = []
         with Image.open(image_path) as image:
             width, height = image.size
             rgb = image.convert("RGB")
@@ -664,7 +893,11 @@ class RareSpotAdapter(ModelAdapter):
                 _gray_fill_ignore_regions(crop, tile, ignore_boxes)
                 tile_name = f"{stem}_{tile.grid_y}_{tile.grid_x}"
                 crop.save(frames_dir / f"{tile_name}.jpg", format="JPEG", quality=JPEG_QUALITY)
-                rows = _tile_label_rows(tile, mapped_boxes)
+                rows = _tile_label_rows(tile, mapped_boxes, represented)
+                # An overlapping crop may contain part of a target whose centre
+                # is elsewhere. Never teach the network that this is empty.
+                if not rows and any(_intersects_tile(tile, b) for b in mapped_boxes):
+                    blocked_background.append(tile_name)
                 if rows:
                     text = "\n".join(rows) + "\n"
                     (labels_dir / f"{tile_name}.txt").write_text(text, encoding="utf-8")
@@ -683,9 +916,9 @@ class RareSpotAdapter(ModelAdapter):
         gt_label_sha256 = hashlib.sha256(label_bytes + b"\0" + ignore_json).hexdigest()
 
         per_class_count = {name: 0 for name in CLASS_NAMES}
-        for box in mapped_boxes:
-            per_class_count[box["class"]] += 1
-        box_count = len(mapped_boxes)
+        for index in represented:
+            per_class_count[mapped_boxes[index]["class"]] += 1
+        box_count = len(represented)
 
         item = {
             "item_id": stem,
@@ -708,6 +941,8 @@ class RareSpotAdapter(ModelAdapter):
                 "tile_count": len(grid.tiles),
                 "labeled_tile_count": len(label_texts),
                 "box_count": box_count,
+                "skipped_box_count": len(mapped_boxes) - box_count,
+                "blocked_background_count": len(blocked_background),
                 "per_class_box_count": per_class_count,
             },
             "strata_tags": {
@@ -717,6 +952,7 @@ class RareSpotAdapter(ModelAdapter):
             },
             "metadata": {
                 "gt_layer": layer_name,
+                "blocked_background": blocked_background,
                 "ignore_boxes": ignore_boxes,
                 "unsupported_class_counts": unsupported,
                 "frames_uri": str(frames_dir),
@@ -854,7 +1090,9 @@ class RareSpotAdapter(ModelAdapter):
         )
         detection = result.get("detection")
         if not isinstance(detection, dict) or not detection:
-            raise RuntimeError(f"compute service returned no detection blob for evaluate: {result!r}")
+            raise RuntimeError(
+                f"compute service returned no detection blob for evaluate: {result!r}"
+            )
         return detection
 
     def evaluate_local(
@@ -1120,8 +1358,9 @@ class RareSpotAdapter(ModelAdapter):
 
         data_yaml = str(params.get("data_yaml") or "").strip()
         manifest_sha = str(params.get("data_manifest_sha256") or "").strip()
+        split: dict[str, Any] | None = None  # unknown for a dataset given in params
         if not data_yaml:
-            data_yaml, manifest_sha, tile_count = self._assemble_finetune_dataset(ctx)
+            data_yaml, manifest_sha, tile_count, split = self._assemble_finetune_dataset(ctx)
             params["data_yaml"] = data_yaml
             params["new_tile_count"] = tile_count
 
@@ -1170,6 +1409,7 @@ class RareSpotAdapter(ModelAdapter):
             "hyp_sha256": _sha256_file(hyp_path),
             "data_manifest_sha256": manifest_sha,
             "new_tile_count": int(params.get("new_tile_count") or 0),
+            "split": split,
             "gpu_host": executor_ref,
         }
 
@@ -1224,12 +1464,15 @@ class RareSpotAdapter(ModelAdapter):
             raise RuntimeError(f"compute service finetune returned unusable weights: {result!r}")
         return best
 
-    def _assemble_finetune_dataset(self, ctx: TrainContext) -> tuple[str, str, int]:
+    def _assemble_finetune_dataset(self, ctx: TrainContext) -> tuple[str, str, int, dict[str, Any]]:
         """Materialize the reviewed pool and lay it out as a YOLO dataset
         (images/labels x train/val) under ``workdir/dataset``. Gold exclusion
         (defense #4: reviewed_pool MINUS active-gold ids/hashes) applies at the
         FRAME level via params.gold_exclusion_{item_ids,content_hashes}. The
-        content-hashed ``manifest.json`` is the frozen-snapshot identity."""
+        content-hashed ``manifest.json`` is the frozen-snapshot identity.
+
+        Returns the data.yaml path, the manifest SHA-256, the tile count and
+        the split summary (``_split_summary``) of the dataset the job uses."""
         params = dict(ctx.params or {})
         materialize = MaterializeContext(
             purpose="finetune_mix",
@@ -1241,71 +1484,151 @@ class RareSpotAdapter(ModelAdapter):
         excluded_ids = {str(v) for v in (params.get("gold_exclusion_item_ids") or [])}
         excluded_hashes = {str(v) for v in (params.get("gold_exclusion_content_hashes") or [])}
 
-        labeled: list[tuple[Path, Path]] = []
-        background: list[Path] = []
+        # (source group, frame, tile image, tile labels or None for background)
+        labeled: list[tuple[str, str, Path, Path | None]] = []
+        background: list[tuple[str, str, Path, Path | None]] = []
         excluded_frames = 0
         for item in manifest.get("items") or []:
-            if (
-                str(item.get("item_id")) in excluded_ids
-                or str(item.get("content_sha256")) in excluded_hashes
-            ):
+            if item["item_id"] in excluded_ids or item["content_sha256"] in excluded_hashes:
                 excluded_frames += 1
                 continue
-            frames_dir = Path(str((item.get("metadata") or {}).get("frames_uri") or ""))
-            labels_dir = Path(str(item.get("label_uri") or ""))
+            group = item["metadata"]["source_group"]
+            blocked = set(item["metadata"]["blocked_background"])
+            frames_dir = Path(item["metadata"]["frames_uri"])
+            labels_dir = Path(item["label_uri"])
             for jpg in sorted(frames_dir.glob("*.jpg")):
-                txt = labels_dir / f"{jpg.stem}.txt"
-                if txt.is_file():
-                    labeled.append((jpg, txt))
-                else:
-                    background.append(jpg)
+                label = labels_dir / f"{jpg.stem}.txt"
+                if label.is_file():
+                    labeled.append((group, item["item_id"], jpg, label))
+                elif jpg.stem not in blocked:
+                    background.append((group, item["item_id"], jpg, None))
         if not labeled:
             raise RuntimeError(
                 "finetune assembly produced zero labeled tiles "
-                f"({excluded_frames} frame(s) gold-excluded) - nothing to train on"
+                f"({excluded_frames} frame(s) gold-excluded)"
+            )
+        # Validation holds whole independent groups (flight, identical or
+        # near-identical pixels, or GPS within 200 m), so overlapping tiles and
+        # neighbouring frames never straddle the split.
+        split_unit = "source_group"
+        warnings: list[str] = []
+        if len({group for group, _, _, _ in labeled}) < 2:
+            if params.get("review_pool_digest"):
+                raise RuntimeError(
+                    "Review labeled images from at least two independent flights before training."
+                )
+            # A BisQue pool may cover a single colony. Keep training it, but
+            # validate on whole frames and say that the score is optimistic.
+            split_unit = "frame"
+            warnings.append(
+                "single_source_group: validation holds whole frames from the same survey, "
+                "so it overstates performance on a new site"
             )
 
-        # Background tiles teach the empty-frame FP guard; cap at 20% of the
-        # labeled count so tiny pools aren't drowned in grass.
-        background = background[: max(1, len(labeled) // 5)]
+        def unit(row: tuple[str, str, Path, Path | None]) -> str:
+            return row[0] if split_unit == "source_group" else row[1]
+
+        labeled_tiles: dict[str, int] = {}
+        for row in labeled:
+            labeled_tiles[unit(row)] = labeled_tiles.get(unit(row), 0) + 1
+        if len(labeled_tiles) < 2:
+            raise RuntimeError("Label at least two images before training.")
+        validation = _validation_units(labeled_tiles)
+        held = sum(labeled_tiles[key] for key in validation)
+        if held < VALIDATION_SHARE * len(labeled):
+            # One unit always trains, so a large flight beside a small one
+            # leaves only the small one to choose best.pt on.
+            warnings.append(f"low_validation_share: {held} of {len(labeled)} labeled tiles")
+
+        # A retry must produce exactly the same split and background sample.
+        background.sort(key=lambda row: hashlib.sha256(row[2].name.encode()).digest())
+        plan: list[tuple[str, Path, Path | None]] = []
+        rows: list[dict[str, Any]] = []
+        splits = {name: {"tiles": 0, "labeled_tiles": 0, "labels": 0} for name in ("train", "val")}
+        for row in labeled + background[: max(1, len(labeled) // 5)]:
+            group, _, tile, tile_label = row
+            split = "val" if unit(row) in validation else "train"
+            plan.append((split, tile, tile_label))
+            splits[split]["tiles"] += 1
+            label_sha = ""
+            if tile_label is not None:
+                label_sha = _sha256_file(tile_label)
+                splits[split]["labeled_tiles"] += 1
+                splits[split]["labels"] += sum(
+                    1
+                    for line in tile_label.read_text(encoding="utf-8").splitlines()
+                    if line.strip()
+                )
+            rows.append(
+                {
+                    "tile": tile.name,
+                    "source_group": group,
+                    "split": split,
+                    "label_sha256": label_sha,
+                }
+            )
+        record = {
+            "rows": sorted(rows, key=lambda row: row["tile"]),
+            "excluded_frames": excluded_frames,
+            "phash_kernel": PHASH_KERNEL,
+            "split_unit": split_unit,
+            "splits": splits,
+            "warnings": warnings,
+        }
+        document = json.dumps(record, sort_keys=True, indent=1).encode("utf-8")
 
         dataset_dir = ctx.workdir / "dataset"
-        rows: list[dict[str, Any]] = []
-        for index, (jpg, txt) in enumerate(sorted(labeled) + [(j, None) for j in background]):
-            # Deterministic ~10% val split, never empty on either side.
-            split = "val" if index % 10 == 9 or (index == 0 and len(labeled) < 10) else "train"
-            image_dest = dataset_dir / "images" / split / jpg.name
-            image_dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(jpg, image_dest)
-            label_sha = ""
-            if txt is not None:
-                label_dest = dataset_dir / "labels" / split / txt.name
-                label_dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(txt, label_dest)
-                label_sha = _sha256_file(txt)
-            rows.append({"tile": jpg.name, "split": split, "label_sha256": label_sha})
-
-        (dataset_dir / "data.yaml").write_text(
-            f"path: {dataset_dir}\n"
-            "train: images/train\n"
-            "val: images/val\n"
-            "names:\n  0: prairie_dog\n  1: burrow\nnc: 2\n",
-            encoding="utf-8",
-        )
         manifest_path = dataset_dir / "manifest.json"
-        manifest_path.write_text(
-            json.dumps(
-                {
-                    "rows": sorted(rows, key=lambda row: row["tile"]),
-                    "excluded_frames": excluded_frames,
-                    "phash_kernel": PHASH_KERNEL,
-                },
-                sort_keys=True,
-                indent=1,
-            ),
-            encoding="utf-8",
-        )
-        return str(dataset_dir / "data.yaml"), _sha256_file(manifest_path), len(rows)
+        data_yaml = dataset_dir / "data.yaml"
+        if manifest_path.is_file() and data_yaml.is_file():
+            # A complete dataset is this job's frozen input. A redelivered job
+            # resumes its compute-service fine-tune, which reopens these files
+            # every epoch and was submitted with this tile count, so it is
+            # reused even when its inputs changed since.
+            frozen = manifest_path.read_bytes()
+            if frozen != document:
+                logger.warning(
+                    "Training job %s keeps its first dataset; its inputs changed since.",
+                    ctx.job_id,
+                )
+            kept = json.loads(frozen)
+            return (
+                str(data_yaml),
+                hashlib.sha256(frozen).hexdigest(),
+                len(kept["rows"]),
+                _split_summary(kept),
+            )
+        # Otherwise this is the first build. It is written beside dataset/ and
+        # renamed into place, so dataset/ is either complete or absent. An
+        # incomplete tree left by an interrupted build is replaced: it never
+        # had a reader, because the fine-tune is submitted after assembly.
+        staging = Path(tempfile.mkdtemp(prefix="dataset.tmp-", dir=ctx.workdir))
+        os.chmod(staging, 0o755)  # mkdtemp creates 0700; the compute service reads it
+        try:
+            for split, tile, tile_label in plan:
+                image_dest = staging / "images" / split / tile.name
+                image_dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(tile, image_dest)
+                if tile_label is not None:
+                    label_dest = staging / "labels" / split / tile_label.name
+                    label_dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(tile_label, label_dest)
+            (staging / "data.yaml").write_text(
+                f"path: {dataset_dir}\n"
+                "train: images/train\n"
+                "val: images/val\n"
+                "names:\n  0: prairie_dog\n  1: burrow\nnc: 2\n",
+                encoding="utf-8",
+            )
+            (staging / "manifest.json").write_bytes(document)
+            retired = staging.with_name(staging.name.replace("dataset.tmp-", "dataset.old-"))
+            if dataset_dir.exists():
+                os.replace(dataset_dir, retired)
+            os.replace(staging, dataset_dir)
+            shutil.rmtree(retired, ignore_errors=True)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+        return str(data_yaml), _sha256_file(manifest_path), len(rows), _split_summary(record)
 
     def _run_remote_finetune(
         self,
@@ -1394,7 +1717,7 @@ class RareSpotAdapter(ModelAdapter):
             "pyyaml requests psutil gitpython thop 'pillow<10'"
         )
         font_setup = (
-            "mkdir -p /root/.config/Ultralytics && python -c \""
+            'mkdir -p /root/.config/Ultralytics && python -c "'
             "import matplotlib, pathlib, shutil; "
             "shutil.copy(pathlib.Path(matplotlib.__file__).parent/'mpl-data'/'fonts'/'ttf'/'DejaVuSans.ttf', "
             "'/root/.config/Ultralytics/Arial.ttf')\""
@@ -1416,7 +1739,10 @@ class RareSpotAdapter(ModelAdapter):
         )
 
         log_path = workdir / "train.remote.log"
-        self._run_logged(["ssh", "-o", "BatchMode=yes", gpu_host, f"mkdir -p {shlex.quote(remote_dir)}"], log_path)
+        self._run_logged(
+            ["ssh", "-o", "BatchMode=yes", gpu_host, f"mkdir -p {shlex.quote(remote_dir)}"],
+            log_path,
+        )
         self._run_logged(
             ["rsync", "-a", "--delete", f"{workdir}/", f"{gpu_host}:{remote_dir}/"], log_path
         )
@@ -1441,7 +1767,9 @@ class RareSpotAdapter(ModelAdapter):
     def _run_logged(command: list[str], log_path: Path) -> None:
         result = subprocess.run(command, text=True, capture_output=True, check=False)
         with log_path.open("a", encoding="utf-8") as handle:
-            handle.write(f"$ {' '.join(command[:6])}...\n{result.stdout or ''}{result.stderr or ''}\n")
+            handle.write(
+                f"$ {' '.join(command[:6])}...\n{result.stdout or ''}{result.stderr or ''}\n"
+            )
         if result.returncode != 0:
             tail = (result.stderr or result.stdout or "").strip()[-2000:]
             raise RuntimeError(f"remote finetune step failed ({command[0]}): {tail}")
@@ -1466,12 +1794,23 @@ def _gray_fill_ignore_regions(
         crop.paste(GRAY_FILL_RGB, (x0 - tile.x0, y0 - tile.y0, x1 - tile.x0, y1 - tile.y0))
 
 
-def _tile_label_rows(tile: Tile, mapped_boxes: list[dict[str, Any]]) -> list[str]:
+def _intersects_tile(tile: Tile, box: dict[str, Any]) -> bool:
+    return bool(
+        box["cx"] + box["w"] / 2 > tile.x0
+        and box["cx"] - box["w"] / 2 < tile.x1
+        and box["cy"] + box["h"] / 2 > tile.y0
+        and box["cy"] - box["h"] / 2 < tile.y1
+    )
+
+
+def _tile_label_rows(
+    tile: Tile, mapped_boxes: list[dict[str, Any]], represented: set[int] | None = None
+) -> list[str]:
     """YOLO-txt rows for boxes whose CENTER falls inside the tile, clipped to
     the tile and normalized. A center in the overlap band labels both tiles —
     every tile is independently labeled, exactly what the trainer sees."""
     rows: list[str] = []
-    for box in mapped_boxes:
+    for index, box in enumerate(mapped_boxes):
         cx, cy = float(box["cx"]), float(box["cy"])
         if not (tile.x0 <= cx < tile.x1 and tile.y0 <= cy < tile.y1):
             continue
@@ -1479,8 +1818,10 @@ def _tile_label_rows(tile: Tile, mapped_boxes: list[dict[str, Any]]) -> list[str
         by0 = max(cy - float(box["h"]) / 2.0, float(tile.y0))
         bx1 = min(cx + float(box["w"]) / 2.0, float(tile.x1))
         by1 = min(cy + float(box["h"]) / 2.0, float(tile.y1))
-        if (bx1 - bx0) < 2.0 or (by1 - by0) < 2.0:
+        if (bx1 - bx0) < 2.0 - 1e-9 or (by1 - by0) < 2.0 - 1e-9:
             continue
+        if represented is not None:
+            represented.add(index)
         tw, th = float(tile.width), float(tile.height)
         norm_cx = ((bx0 + bx1) / 2.0 - tile.x0) / tw
         norm_cy = ((by0 + by1) / 2.0 - tile.y0) / th

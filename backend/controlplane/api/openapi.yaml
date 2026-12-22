@@ -4841,6 +4841,7 @@ paths:
     get:
       operationId: getV2TrainingModelStatus
       parameters:
+        - { name: review_pool, in: query, schema: { type: boolean, default: false } }
         - name: model_key
           in: path
           required: true
@@ -4869,9 +4870,138 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2PrairieRetrainListResponse"
+  /v2/training/models/{model_key}/review/suggest:
+    post:
+      operationId: suggestV2TrainingReviewFrames
+      parameters:
+        - $ref: "#/components/parameters/ReviewModelKey"
+      responses:
+        "202":
+          description: Active detector queued for the next untouched batch
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2TrainingJobDispatchResponse" }
+        "409": { description: No available source images }
+  /v2/training/models/{model_key}/review/frames:
+    parameters:
+      - $ref: "#/components/parameters/ReviewModelKey"
+    get:
+      operationId: listV2TrainingReviewFrames
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 100 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        "200":
+          description: Owner-scoped source frames, excluding gold-set source hashes
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [owner_id, frames, has_more, offset]
+                properties:
+                  owner_id: { type: string }
+                  active_version: { type: string }
+                  scoring_job: { $ref: "#/components/schemas/V2ReviewProgress" }
+                  frames: { type: array, items: { $ref: "#/components/schemas/V2TrainingReviewFrame" } }
+                  has_more: { type: boolean }
+                  offset: { type: integer }
+    post:
+      operationId: createV2TrainingReviewFrame
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [resource_id]
+              properties:
+                resource_id: { type: string, description: Owned original JPEG resource }
+                auto_suggest: { type: boolean, description: Score untouched drafts with the active detector }
+                predictions_json: { type: object, additionalProperties: true, description: Local RareSpot file up to 8 MB }
+                proposals: { type: array, maxItems: 10000, items: { $ref: "#/components/schemas/V2TrainingReviewProposal" } }
+                predictions_resource_id:
+                  type: string
+                  description: Owned RareSpot JSON resource. Mutually exclusive with proposals. Matches a source_resource_id or exact stored image filename, validates source pixels, and records the artifact digest.
+      responses:
+        "201":
+          description: Created frame, or existing review for the same source bytes
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [frame]
+                properties:
+                  frame: { $ref: "#/components/schemas/V2TrainingReviewFrame" }
+        "400": { description: Unsupported source, ambiguous predictions, or invalid boxes }
+        "404": { description: Source image or prediction artifact not owned by this account }
+        "409": { description: Image or prediction artifact changed, or image belongs to gold }
+  /v2/training/models/{model_key}/review/frames/{frame_id}:
+    parameters:
+      - $ref: "#/components/parameters/ReviewModelKey"
+      - $ref: "#/components/parameters/ReviewFrameID"
+    patch:
+      operationId: updateV2TrainingReviewFrame
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/V2TrainingReviewUpdate" }
+      responses:
+        "200":
+          description: Durable receipt; replaying the exact mutation returns its original receipt
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [mutation_id, frame]
+                properties:
+                  mutation_id: { type: string }
+                  frame: { $ref: "#/components/schemas/V2TrainingReviewFrame" }
+        "400": { description: Invalid annotation or incomplete frame review }
+        "404": { description: Frame not accessible to this account }
+        "409": { description: Revision or mutation identity conflict; this request applied nothing (a replay whose receipt is older than the newest 8 also gets 409) }
+  /v2/training/models/{model_key}/review/frames/{frame_id}/image:
+    parameters:
+      - $ref: "#/components/parameters/ReviewModelKey"
+      - $ref: "#/components/parameters/ReviewFrameID"
+    get:
+      operationId: getV2TrainingReviewImage
+      parameters:
+        - { name: If-None-Match, in: header, required: false, schema: { type: string } }
+      responses:
+        "200":
+          description: Source-raster display derivative with EXIF rotation removed
+          headers:
+            ETag:
+              description: Strong validator derived from the frame's source SHA-256
+              schema: { type: string }
+          content:
+            image/jpeg:
+              schema: { type: string, format: binary }
+        "304": { description: The cached derivative is current (If-None-Match matched) }
+        "404": { description: Frame not accessible }
+        "409": { description: Source bytes changed }
+  /v2/training/models/{model_key}/review/frames/{frame_id}/labels:
+    parameters:
+      - $ref: "#/components/parameters/ReviewModelKey"
+      - $ref: "#/components/parameters/ReviewFrameID"
+    get:
+      operationId: getV2TrainingReviewLabels
+      responses:
+        "200":
+          description: Completed frame labels in the trainer's gt2 GObject format
+          content:
+            application/xml:
+              schema: { type: string }
+        "409": { description: Frame review is not complete }
   /v2/training/models/{model_key}/sync:
     post:
       operationId: dispatchV2TrainingSync
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/V2TrainingReviewPoolDispatch" }
       parameters:
         - name: model_key
           in: path
@@ -4936,6 +5066,11 @@ paths:
   /v2/training/models/{model_key}/retrain-request:
     post:
       operationId: dispatchV2TrainingRetrain
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/V2TrainingReviewPoolDispatch" }
       parameters:
         - name: model_key
           in: path
@@ -5100,18 +5235,80 @@ paths:
   /v2/training/jobs/{job_id}:
     get:
       operationId: getV2TrainingJob
+      summary: Read the authenticated owner's training job progress
       parameters:
         - name: job_id
           in: path
           required: true
           schema: { type: string }
       responses:
-        "501":
-          description: Training jobs are not configured
+        "200":
+          description: Job identity, status and optional failure detail; no worker inputs or lease authority
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
+                $ref: "#/components/schemas/V2TrainingJobDispatchResponse"
+        "404":
+          description: Job not found or owned by another user
+  /v2/training/jobs/{job_id}/status:
+    patch:
+      operationId: updateV2TrainingWorkerStatus
+      summary: Commit a leased worker result, including any review suggestions or candidate
+      description: >-
+        Training-worker only. Send the configured worker token as
+        X-Ultra-Worker-Token or as Authorization: Bearer <token>; when a worker
+        token is configured, every other caller gets 401. A terminal status is
+        immutable: repeating it returns the stored job, any other change is a
+        409. A succeeded review_score job applies its suggestions, and a
+        succeeded review training job registers a candidate version, in the
+        same transaction as this receipt.
+      security:
+        - UltraWorkerToken: []
+      parameters:
+        - { name: job_id, in: path, required: true, schema: { type: string } }
+        - name: X-Ultra-Training-Lease
+          in: header
+          required: false
+          description: >-
+            The lease token returned by POST /v2/training/jobs/{job_id}/lease.
+            Required for review-pool jobs. Optional for other jobs, but when sent
+            it must equal the current lease token. A queued job may be failed
+            without it (a publish or adapter failure before any lease exists).
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [running, succeeded, failed, canceled] }
+                error: { type: string }
+                output_summary:
+                  type: object
+                  additionalProperties: true
+                  properties:
+                    weights_sha256: { type: string }
+                    review_pool_digest: { type: string }
+                    suggestions:
+                      type: array
+                      maxItems: 16
+                      items:
+                        type: object
+                        required: [frame_id, revision, source_sha256, phash, proposals]
+                        properties:
+                          frame_id: { type: string }
+                          revision: { type: integer, format: int64 }
+                          source_sha256: { type: string }
+                          phash: { type: string }
+                          proposals: { type: array, items: { $ref: "#/components/schemas/V2TrainingReviewProposal" } }
+      responses:
+        "200": { description: Persisted job receipt }
+        "400": { description: Invalid status or a malformed review receipt (for example a non-hex digest or an out-of-bounds box) }
+        "401": { description: Worker credentials required }
+        "404": { description: Job not found }
+        "409": { description: Stale lease, changed active model or snapshot, or a conflicting terminal status }
   /v2/training/jobs/{job_id}/control:
     post:
       operationId: controlV2TrainingJob
@@ -5429,6 +5626,16 @@ paths:
                 $ref: "#/components/schemas/V2NotConfiguredResponse"
 components:
   parameters:
+    ReviewModelKey:
+      name: model_key
+      in: path
+      required: true
+      schema: { type: string }
+    ReviewFrameID:
+      name: frame_id
+      in: path
+      required: true
+      schema: { type: string }
     ThreadID:
       name: thread_id
       in: path
@@ -5516,6 +5723,94 @@ components:
       name: ultra_workos_session
       description: Sealed approved WorkOS session cookie used by interactive production callers.
   schemas:
+    V2ReviewProgress:
+      type: object
+      nullable: true
+      required: [job_id, job_type, model_key, status]
+      properties:
+        job_id: { type: string }
+        model_key: { type: string }
+        job_type: { type: string }
+        status: { type: string }
+        error: { type: string }
+    V2TrainingReviewBox:
+      type: object
+      description: Original unrotated source-raster coordinates in pixels
+      required: [x, y, width, height]
+      properties:
+        x: { type: number, minimum: 0 }
+        y: { type: number, minimum: 0 }
+        width: { type: number, minimum: 2 }
+        height: { type: number, minimum: 2 }
+    V2TrainingReviewProposal:
+      type: object
+      required: [id, class_name, box]
+      properties:
+        id: { type: string, maxLength: 128, pattern: "^[a-zA-Z0-9_-]+$" }
+        class_name: { type: string, enum: [prairie_dog, burrow] }
+        box: { $ref: "#/components/schemas/V2TrainingReviewBox" }
+        confidence: { type: number, minimum: 0, maximum: 1 }
+        stability: { type: number, minimum: 0, maximum: 1 }
+    V2TrainingReviewAnnotation:
+      allOf:
+        - $ref: "#/components/schemas/V2TrainingReviewProposal"
+        - type: object
+          required: [decision]
+          properties:
+            decision: { type: string, enum: [accepted, rejected, deferred] }
+    V2TrainingReviewPredictionSource:
+      type: object
+      description: Identity of the exact prediction artifact used when the review was created
+      required: [resource_id, sha256, original_name]
+      properties:
+        resource_id: { type: string }
+        sha256: { type: string, pattern: "^[a-fA-F0-9]{64}$" }
+        original_name: { type: string }
+    V2TrainingReviewFrame:
+      type: object
+      required: [frame_id, model_key, resource_id, source_name, source_sha256, width, height, provenance, proposals, annotations, status, revision, created_at, updated_at]
+      properties:
+        frame_id: { type: string }
+        model_key: { type: string }
+        resource_id: { type: string }
+        source_name: { type: string }
+        source_sha256: { type: string }
+        width: { type: integer }
+        height: { type: integer }
+        provenance: { type: string }
+        suggestion:
+          type: object
+          required: [version_id, job_id, revision, weights_sha256, phash]
+          properties:
+            version_id: { type: string }
+            job_id: { type: string }
+            revision: { type: integer, format: int64 }
+            weights_sha256: { type: string }
+            phash: { type: string }
+        prediction_source: { $ref: "#/components/schemas/V2TrainingReviewPredictionSource" }
+        proposals: { type: array, items: { $ref: "#/components/schemas/V2TrainingReviewProposal" } }
+        annotations: { type: array, items: { $ref: "#/components/schemas/V2TrainingReviewAnnotation" } }
+        status: { type: string, enum: [draft, complete] }
+        revision: { type: integer, format: int64, minimum: 1 }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    V2TrainingReviewUpdate:
+      type: object
+      required: [mutation_id, expected_revision, annotations, status, full_frame_reviewed]
+      properties:
+        mutation_id: { type: string, maxLength: 128, pattern: "^[a-zA-Z0-9_-]+$" }
+        expected_revision: { type: integer, format: int64, minimum: 1 }
+        annotations: { type: array, maxItems: 10000, items: { $ref: "#/components/schemas/V2TrainingReviewAnnotation" } }
+        status: { type: string, enum: [draft, complete] }
+        full_frame_reviewed: { type: boolean, description: Required to complete a frame; pending and deferred proposals must be resolved }
+    V2TrainingReviewPoolDispatch:
+      type: object
+      properties:
+        note: { type: string }
+        review_pool:
+          type: boolean
+          default: false
+          description: Capture this account's completed review frames as an immutable training source. Retraining requires a passing sync of exactly this snapshot.
     JsonObject:
       type: object
       additionalProperties: true
@@ -6036,6 +6331,7 @@ components:
         job_type: { type: string }
         model_key: { type: string }
         status: { type: string }
+        error: { type: string }
     V2TrainingServingResolution:
       type: object
       description: The shared serving-weights resolver's answer (plan section 8.1) - the lineage active pointer, or the newest canary for the deterministic fnv1a-32(run_id) 10% split.
@@ -6073,6 +6369,7 @@ components:
       required: [model_key, dataset_name, model_health, reviewed_images, unreviewed_images, retrain_gate, retrain_gate_reasons]
       additionalProperties: true
       properties:
+        review_job: { $ref: "#/components/schemas/V2ReviewProgress" }
         model_key: { type: string }
         dataset_name: { type: string }
         dataset_id: { type: string, nullable: true }

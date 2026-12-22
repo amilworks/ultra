@@ -107,6 +107,7 @@ import {
   resolveBrowserLocalStorage,
 } from "./lib/noteDraftRecovery";
 import { noteRecoveryScopeFromSession } from "./lib/noteRecoveryScope";
+import { clearTrainingReviewRecovery, settleTrainingReviewBeforeDeparture } from "./features/training/reviewRecovery";
 import {
   clearNoteSelectionCaptureRecovery,
   clearNoteSelectionCaptureRecoveryIfMatches,
@@ -5355,7 +5356,16 @@ export function App() {
   const [authError, setAuthError] = useState<string | null>(() => readAuthErrorFromLocation());
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [authSubmitting, setAuthSubmitting] = useState(false);
-  const [unsafeNotesDeparturePending, setUnsafeNotesDeparturePending] = useState<
+  // discardReview: the departure already chose to discard an unconfirmed
+  // Training review save, so continuing past Notes must not ask about it again.
+  const [unsafeNotesDeparturePending, setUnsafeNotesDeparturePending] = useState<{
+    departure: "logout" | "unlink";
+    discardReview: boolean;
+  } | null>(null);
+  // An account departure held by a Training review save that is unconfirmed,
+  // or whose device recovery copy can't be read. Separate from the Notes
+  // dialog: discarding the review copy must not also skip the Notes flush.
+  const [unsafeTrainingDeparture, setUnsafeTrainingDeparture] = useState<
     "logout" | "unlink" | null
   >(null);
   const [authGuestEnabled, setAuthGuestEnabled] = useState(true);
@@ -7931,6 +7941,7 @@ export function App() {
     setAuthError(null);
     setAuthNotice(null);
     setUnsafeNotesDeparturePending(null);
+    setUnsafeTrainingDeparture(null);
     try {
       const session = await apiClient.loginBisque(payload);
       if (!session.authenticated) {
@@ -8126,6 +8137,7 @@ export function App() {
     setAuthError(null);
     setAuthNotice(null);
     setUnsafeNotesDeparturePending(null);
+    setUnsafeTrainingDeparture(null);
     setBisqueResourceCountsState({ requestKey: "", counts: null });
     setComposerDraftsByConversationId({});
     setComposerDraftExcludedNoteIntentTextByConversationId({});
@@ -8226,9 +8238,23 @@ export function App() {
 
   const leaveAuthenticatedAccount = useCallback(async (
     departure: "logout" | "unlink",
-    discardUnconfirmed = false
+    discardUnconfirmed = false,
+    discardReview = false
   ): Promise<void> => {
     const logoutScope = notesRecoveryScope;
+    try {
+      // Waits for an in-flight review write even when discarding.
+      await settleTrainingReviewBeforeDeparture(logoutScope);
+    } catch (error) {
+      // Never trap the account: an unconfirmed, unreadable or permanently
+      // failing review copy gets an explicit discard choice of its own. A
+      // discarded copy stays until the server confirms departure below.
+      if (!discardReview) {
+        showErrorToast(error instanceof Error ? error.message : "Finish the pending Training review save before signing out.");
+        setUnsafeTrainingDeparture(departure);
+        return;
+      }
+    }
     const selectionSnapshot = activeNoteSelectionCapture;
     if (selectionSnapshot?.attempt) {
       try {
@@ -8267,7 +8293,7 @@ export function App() {
       purgeAndDisableNoteDraftRecovery(resolveBrowserLocalStorage(), logoutScope);
     }
     if (!noteDraftsConfirmed) {
-      setUnsafeNotesDeparturePending(departure);
+      setUnsafeNotesDeparturePending({ departure, discardReview });
       return;
     }
 
@@ -8288,6 +8314,7 @@ export function App() {
       );
       return;
     }
+    clearTrainingReviewRecovery(logoutScope);
     clearAuthViewState();
     if (logoutUrl && typeof window !== "undefined") {
       window.location.assign(logoutUrl);
@@ -15851,6 +15878,8 @@ export function App() {
               }
             >
               <LazyTrainingDashboard
+                key={notesRecoveryScope}
+                ownerScope={notesRecoveryScope}
                 apiClient={apiClient}
                 resources={resources}
                 resourcesLoading={resourcesLoading}
@@ -16529,12 +16558,50 @@ export function App() {
               <AlertDialogAction
                 variant="destructive"
                 onClick={() => {
-                  const departure = unsafeNotesDeparturePending;
+                  const held = unsafeNotesDeparturePending;
                   setUnsafeNotesDeparturePending(null);
-                  if (departure) void leaveAuthenticatedAccount(departure, true);
+                  if (held) void leaveAuthenticatedAccount(held.departure, true, held.discardReview);
                 }}
               >
                 Discard unsaved changes &amp; continue
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+        <AlertDialog
+          open={unsafeTrainingDeparture !== null}
+          onOpenChange={(open) => {
+            if (!open) setUnsafeTrainingDeparture(null);
+          }}
+        >
+          <AlertDialogContent size="default">
+            <AlertDialogHeader>
+              <AlertDialogMedia className="bg-amber-500/12 text-amber-700 dark:text-amber-300">
+                <Database className="size-7" />
+              </AlertDialogMedia>
+              <AlertDialogTitle>A Training review save isn’t confirmed</AlertDialogTitle>
+              <AlertDialogDescription>
+                Ultra couldn’t confirm a Training review decision before{" "}
+                {unsafeTrainingDeparture === "unlink" ? "unlinking" : "sign-out"}. Stay signed in
+                to retry it from Training, or discard the decision saved on this device and
+                continue. If your session has expired, reload this page and sign in again — your
+                decision stays on this device.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Stay signed in</AlertDialogCancel>
+              <AlertDialogAction
+                variant="destructive"
+                onClick={() => {
+                  const departure = unsafeTrainingDeparture;
+                  setUnsafeTrainingDeparture(null);
+                  // Skip only the review hold: Notes still flush and can still
+                  // hold departure, and the review copy is removed only after
+                  // the server confirms it.
+                  if (departure) void leaveAuthenticatedAccount(departure, false, true);
+                }}
+              >
+                Discard review decision &amp; continue
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>

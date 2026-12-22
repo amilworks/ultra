@@ -143,6 +143,25 @@ func (deps ServerDeps) writeTrainingModelStatus(w http.ResponseWriter, r *http.R
 		writeStoreError(w, err)
 		return
 	}
+	var reviewJob any
+	if r.URL.Query().Get("review_pool") == "true" {
+		a, e := deps.projectReviewStatus(r, &status)
+		if e != nil {
+			writeReviewError(w, e)
+			return
+		}
+		reviewJob = reviewJobEcho(a.Latest)
+	} else if status.RetrainGateCounts["review_pool_digest"] != nil {
+		status.DatasetName = "BisQue"
+		status.ReviewedImages = 0
+		status.UnreviewedImages = 0
+		status.ClassCounts = domain.JSONMap{}
+		status.PerClassNewObjects = domain.JSONMap{}
+		status.RetrainGate = false
+		status.LastSyncAt = nil
+		status.RetrainGateCounts = domain.JSONMap{}
+		status.RetrainGateReasons = []string{"Check the BisQue dataset first."}
+	}
 	activeMetrics := domain.JSONMap{}
 	activeGuardrails := domain.JSONMap{}
 	var activatedAt any
@@ -177,6 +196,7 @@ func (deps ServerDeps) writeTrainingModelStatus(w http.ResponseWriter, r *http.R
 	goldEcho, canaryEcho, runningBenchmark, runningFinetune := deps.trainingStatusEchoes(r, status)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"gold":                        goldEcho,
+		"review_job":                  reviewJob,
 		"canary":                      canaryEcho,
 		"running_benchmark":           runningBenchmark,
 		"running_finetune":            runningFinetune,
@@ -265,7 +285,15 @@ func (deps ServerDeps) handleTrainingRetrainRequests(w http.ResponseWriter, r *h
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"count": len(requests), "requests": requests})
+	user := deps.principalFromRequest(r, "").UserID
+	visible := requests[:0]
+	for _, request := range requests {
+		if request.GatingSummary["source"] == "review" && request.RequestedByUserID != user {
+			continue
+		}
+		visible = append(visible, request)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(visible), "requests": visible})
 }
 
 func nullableString(value string) any {
@@ -316,11 +344,17 @@ func (deps ServerDeps) trainingStatusEchoes(
 			}
 			echo["freeze_failure_reasons"] = reasons
 		}
+		if reason := jsonMapString(newest.Provenance, "worker_failure"); state == "failed" && reason != "" {
+			echo["freeze_failure_reasons"] = []string{reason}
+		}
+		if (state == "ready" || state == "failed") && !goldSourceConfigured() {
+			echo["freeze_state"] = "blocked"
+		}
 		goldEcho = echo
 	} else if err == nil {
-		// No gold set rows yet: data present means a draft can be cut.
+		// Only independent survey configuration can enable a first freeze.
 		state := "blocked"
-		if status.ReviewedImages > 0 {
+		if goldSourceConfigured() {
 			state = "ready"
 		}
 		goldEcho = map[string]any{"freeze_state": state}
@@ -348,7 +382,7 @@ func (deps ServerDeps) trainingStatusEchoes(
 					"version_id": versionID,
 					"started_at": startedAt.UTC().Format(time.RFC3339),
 				}
-			case job.JobType == "training.finetune" && runningFinetune == nil:
+			case (job.JobType == "training.finetune" || job.JobType == "training.assemble") && runningFinetune == nil && (job.Params["review_pool_digest"] == nil || job.OwnerUserID == deps.principalFromRequest(r, "").UserID):
 				runningFinetune = deps.runningFinetuneEcho(ctx, training, job, startedAt)
 			}
 		}

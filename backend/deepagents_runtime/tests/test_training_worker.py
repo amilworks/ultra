@@ -9,6 +9,7 @@ and the generic fail-closed freeze defenses.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 
 import pytest
@@ -35,6 +36,7 @@ from ultra_deepagents.training.keepalive import (
 from ultra_deepagents.training.manifests import RARESPOT_MANIFEST
 from ultra_deepagents.training.worker import (
     NATSTrainingWorker,
+    TrainingJobProcessor,
     TrainingWorkerSettings,
     compute_gold_content_hash,
     run_generic_leakage_defenses,
@@ -473,6 +475,35 @@ def test_finetune_not_implemented_fails_cleanly_with_reason(monkeypatch) -> None
     assert message.acked == 1
 
 
+class SplitTrainer(FakeGoldAdapter):
+    split = {
+        "split_unit": "frame",
+        "validation_share": 0.05,
+        "warnings": ["single_source_group: ...", "low_validation_share: 1 of 20 labeled tiles"],
+    }
+
+    def train(self, ctx: TrainContext) -> dict:
+        return {
+            "weights_uri": "/runs/best.pt",
+            "hyp_sha256": "a" * 64,
+            "data_manifest_sha256": "b" * 64,
+            "split": self.split,
+        }
+
+
+def test_candidate_provenance_records_the_fine_tune_split(monkeypatch, tmp_path) -> None:
+    get_adapter("yolov5_rarespot")
+    monkeypatch.setitem(ADAPTERS, "yolov5_rarespot", SplitTrainer(items=[]))
+    client = FakeControlClient()
+    worker = _worker(client, workdir_root=str(tmp_path))
+    asyncio.run(worker._process_message(FakeAck(_job_payload(job_type="training.assemble"))))
+    assert client.statuses[-1] == ("succeeded", "")
+    [(model_key, payload)] = client.registered_versions
+    assert model_key == "yolov5_rarespot"
+    assert payload["provenance"]["data_manifest_sha256"] == "b" * 64
+    assert payload["provenance"]["split"] == SplitTrainer.split
+
+
 def test_gold_freeze_happy_path_finalizes_frozen(monkeypatch) -> None:
     get_adapter("yolov5_rarespot")
     adapter = FakeGoldAdapter(items=_gold_items())
@@ -677,3 +708,119 @@ def test_control_client_lease_urls_and_conflict(monkeypatch) -> None:
     assert calls[-1][1].endswith("/v2/training/jobs/j1/status-result")
     client.register_model_version("yolov5_rarespot", {})
     assert calls[-1][1].endswith("/v2/training/models/yolov5_rarespot/versions")
+
+
+# --------------------------------------------------------------- RareSpot review
+
+
+def test_lease_header_is_per_client(monkeypatch) -> None:
+    a = TrainingControlClient(_runtime_settings(), worker_id="w")
+    b = TrainingControlClient(_runtime_settings(), worker_id="w")
+    monkeypatch.setattr(a, "_lease_request", lambda *_: {"lease_token": "tok-a"})
+    a.acquire_lease("job", ttl_seconds=30.0)
+    assert a._headers()["X-Ultra-Training-Lease"] == "tok-a"
+    assert "X-Ultra-Training-Lease" not in b._headers()
+
+
+def test_terminal_status_receipts_get_the_result_writer_timeout(monkeypatch) -> None:
+    timeouts: list[tuple[str, float | None]] = []
+
+    def fake_request(self, url, method, payload, *, timeout=None):
+        timeouts.append((payload["status"], timeout))
+        return {}
+
+    monkeypatch.setattr(TrainingControlClient, "_request", fake_request)
+    client = TrainingControlClient(
+        _runtime_settings(control_status_timeout_seconds=2.0), worker_id="w"
+    )
+    for status in ("running", "succeeded", "failed", "canceled"):
+        client.update_job_status("j1", status=status)
+    assert timeouts[0] == ("running", None)
+    assert all(timeout is not None and timeout >= 30.0 for _, timeout in timeouts[1:])
+
+
+class FakeReviewTrainer(FakeGoldAdapter):
+    def __init__(self, weights: str) -> None:
+        super().__init__(items=[])
+        self.weights = weights
+        self.smoke_samples: list[dict] = []
+
+    def train(self, ctx: TrainContext) -> dict:
+        return {
+            "weights_uri": self.weights,
+            "hyp_sha256": "a" * 64,
+            "data_manifest_sha256": "b" * 64,
+            "split": {"split_unit": "source_group", "validation_share": 0.25, "warnings": []},
+        }
+
+    def smoke_test(self, weights_uri, gold_sample) -> None:
+        self.smoke_samples.append(gold_sample)
+
+
+def test_review_training_receipt_names_the_weights_by_digest(tmp_path) -> None:
+    weights = tmp_path / "best.pt"
+    weights.write_bytes(b"candidate-weights")
+    client = FakeControlClient()
+    processor = TrainingJobProcessor(_worker_settings(workdir_root=str(tmp_path / "work")), client)
+    job = TrainingJobEnvelope.from_dict(
+        _job_payload(job_type="training.assemble", params={"review_pool_digest": "d" * 64})
+    )
+    adapter = FakeReviewTrainer(str(weights))
+    receipt = asyncio.run(processor._train_phase(job, adapter))
+    assert receipt == {
+        "weights_uri": str(weights),
+        "weights_sha256": hashlib.sha256(b"candidate-weights").hexdigest(),
+        "review_pool_digest": "d" * 64,
+        "hyp_sha256": "a" * 64,
+        "data_manifest_sha256": "b" * 64,
+        "split": {"split_unit": "source_group", "validation_share": 0.25, "warnings": []},
+    }
+    # The control plane registers the candidate with this receipt, never the worker.
+    assert client.registered_versions == []
+    assert adapter.smoke_samples[0]["tiles_dir"].endswith("dataset/images/val")
+
+
+class RecordingGoldAdapter(FakeGoldAdapter):
+    def materialize_dataset(self, ctx: MaterializeContext) -> dict:
+        self.materialized_params = dict(ctx.params)
+        return super().materialize_dataset(ctx)
+
+
+def test_gold_freeze_reads_the_configured_independent_survey(monkeypatch, tmp_path) -> None:
+    assignments = tmp_path / "slices.json"
+    assignments.write_text(json.dumps({"frame-1": "prior_train", "frame-2": "held_out_test"}))
+    monkeypatch.setenv("ULTRA_TRAINING_GOLD_FRAME_SOURCE_DIR", str(tmp_path / "survey"))
+    monkeypatch.setenv("ULTRA_TRAINING_SLICE_ASSIGNMENTS_URI", str(assignments))
+    get_adapter("yolov5_rarespot")
+    params = {
+        "exclusion_inventory_uri": "/srv/training-store/inventory.json",
+        "inventory_sha256": "e" * 64,
+        "split_manifest_uri": "store:/gold/yolov5_rarespot/gs-1/manifest.json",
+    }
+
+    def freeze() -> tuple[FakeControlClient, RecordingGoldAdapter]:
+        adapter = RecordingGoldAdapter(items=_gold_items())
+        monkeypatch.setitem(ADAPTERS, "yolov5_rarespot", adapter)
+        client = FakeControlClient()
+        message = FakeAck(_job_payload(job_type="training.gold_freeze", params=dict(params)))
+        asyncio.run(_worker(client)._process_message(message))
+        return client, adapter
+
+    client, adapter = freeze()
+    assert adapter.materialized_params["frame_source"] == "local_directory"
+    assert adapter.materialized_params["frame_source_dir"] == str(tmp_path / "survey")
+    (payload,) = client.gold_payloads
+    assert {item["item_id"]: item["slice"] for item in payload["items"]} == {
+        "frame-1": "prior_train",
+        "frame-2": "held_out_test",
+    }
+    # Every frame needs an assignment, and the survey must hold out a slice.
+    for broken in (
+        {"frame-1": "prior_train"},
+        {"frame-1": "prior_train", "frame-2": "prior_train"},
+    ):
+        assignments.write_text(json.dumps(broken))
+        client, _ = freeze()
+        assert client.gold_payloads == []
+        assert client.statuses[-1][0] == "failed"
+        assert "split assignment" in client.statuses[-1][1]

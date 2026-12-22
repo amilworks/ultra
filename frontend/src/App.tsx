@@ -126,6 +126,7 @@ import {
   WelcomeGreeting,
   WelcomeResumeButton,
   WelcomeStarters,
+  resumeWords,
   type WelcomePrimaryAction,
 } from "./components/chat/Welcome";
 import { openFigureLightbox, type LightboxFigure } from "./lib/figureLightbox";
@@ -15092,21 +15093,10 @@ export function App() {
       const conversation = conversations.find(
         (item) => item.id === welcomeResumeTarget.conversationId
       );
-      const title = conversation?.title?.trim() ?? "";
-      const isGenericDraftTitle =
-        !title || title === "New conversation" || title === "Unsent draft";
       return {
         conversationId: welcomeResumeTarget.conversationId,
         kind: "resume",
-        label:
-          welcomeResumeTarget.kind === "active-run"
-            ? title && title !== "New conversation"
-              ? `Resume “${title}”`
-              : "Resume active run"
-            : isGenericDraftTitle
-              ? "Resume unsent draft"
-              : `Resume draft in “${title}”`,
-        meta: welcomeResumeTarget.kind === "active-run" ? "Run in progress" : "Unsent",
+        ...resumeWords(welcomeResumeTarget.kind, conversation?.title?.trim() ?? ""),
       };
     }
     return welcomeStarterConversation

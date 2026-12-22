@@ -673,4 +673,59 @@ describe("Hdf5DatasetPreview first paint", () => {
     );
     overlayContainer.remove();
   });
+
+  it("asks for the histogram again when it did not come", async () => {
+    const { apiClient, getHdf5DatasetHistogram } = buildApiClient();
+    getHdf5DatasetHistogram.mockRejectedValueOnce(new Error("chunk 14 is unreadable"));
+    render(<Hdf5DatasetPreview apiClient={apiClient} summary={volumeSummary} />);
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Distribution" }), { button: 0, ctrlKey: false });
+
+    expect(await screen.findByText("The histogram couldn't be loaded")).toBeInTheDocument();
+    expect(getHdf5DatasetHistogram).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    expect(await screen.findByText("No histogram data available for this dataset.")).toBeInTheDocument();
+    expect(getHdf5DatasetHistogram).toHaveBeenCalledTimes(2);
+    expect(getHdf5DatasetHistogram.mock.calls[1]).toEqual(getHdf5DatasetHistogram.mock.calls[0]);
+  });
+
+  it("asks for the rows again when they did not come, and names both axes of a scatter", async () => {
+    const getHdf5DatasetTablePreview = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("chunk 14 is unreadable"))
+      .mockResolvedValue({
+        file_id: volumeSummary.file_id,
+        dataset_path: "/Data/Grains",
+        offset: 0,
+        limit: 12,
+        total_rows: 2,
+        columns: [{ key: "Diameter", label: "Diameter", dtype: "float32", numeric: true }],
+        rows: [{ row_index: 0, Diameter: 1.5 }],
+        charts: [
+          {
+            kind: "scatter",
+            title: "Diameter vs Volume",
+            x_key: "Diameter",
+            y_key: "value",
+            data: [{ Diameter: 1.5, value: 4 }],
+          },
+        ],
+      });
+    render(
+      <Hdf5DatasetPreview
+        apiClient={{ getHdf5DatasetTablePreview } as unknown as ApiClient}
+        summary={{ ...volumeSummary, dataset_path: "/Data/Grains", preview_kind: "table", capabilities: ["table"] }}
+      />
+    );
+
+    expect(await screen.findByText("The table couldn't be loaded")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    expect(await screen.findByText("Diameter vs Volume")).toBeInTheDocument();
+    expect(screen.getByText("Diameter")).toBeInTheDocument();
+    expect(screen.getByText("Volume")).toBeInTheDocument();
+    expect(screen.queryByText("value")).not.toBeInTheDocument();
+    expect(getHdf5DatasetTablePreview).toHaveBeenCalledTimes(2);
+    expect(getHdf5DatasetTablePreview.mock.calls[1]).toEqual(getHdf5DatasetTablePreview.mock.calls[0]);
+  });
 });

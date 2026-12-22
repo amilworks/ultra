@@ -30,6 +30,7 @@ type Hdf5InspectorProps = {
   hdf5: NonNullable<UploadViewerInfo["hdf5"]>;
   loading: boolean;
   error: string | null;
+  onRetry: () => void;
 };
 
 const COPIED_FOR_MS = 1_600;
@@ -228,6 +229,7 @@ export function Hdf5Inspector({
   hdf5,
   loading,
   error,
+  onRetry,
 }: Hdf5InspectorProps) {
   const pathSegments = activeDatasetPath?.split("/") ?? [];
   const datasetName = summary?.dataset_name ?? pathSegments[pathSegments.length - 1];
@@ -254,8 +256,16 @@ export function Hdf5Inspector({
       <section className="viewer-hdf-main" data-hdf5-inspector="true">
         <div className="viewer-hdf-bar">{heading}</div>
         {error ? (
-          <Problem title="This dataset couldn't be read" details={error}>
-            Choose another dataset from the list.
+          <Problem
+            title="This dataset couldn't be read"
+            details={error}
+            actions={
+              <Button type="button" variant="outline" onClick={onRetry}>
+                Try again
+              </Button>
+            }
+          >
+            Try again, or choose another dataset from the list.
           </Problem>
         ) : (
           <Loading label="Loading the dataset" />

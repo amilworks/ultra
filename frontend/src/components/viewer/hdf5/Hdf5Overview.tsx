@@ -75,6 +75,7 @@ function Hdf5ExplorerPanel({
   selectedDatasetSummary,
   loadingPath,
   loadError,
+  onRetry,
 }: {
   apiClient: ApiClient;
   hdf5: NonNullable<UploadViewerInfo["hdf5"]>;
@@ -83,6 +84,7 @@ function Hdf5ExplorerPanel({
   selectedDatasetSummary: Hdf5DatasetSummary | null;
   loadingPath: string | null;
   loadError: string | null;
+  onRetry: () => void;
 }) {
   return (
     <div className="viewer-hdf-split" data-hdf5-workspace="true">
@@ -93,6 +95,7 @@ function Hdf5ExplorerPanel({
         hdf5={hdf5}
         loading={loadingPath === activeDatasetPath}
         error={loadError}
+        onRetry={onRetry}
       />
 
       <Hdf5Navigator
@@ -280,6 +283,7 @@ export function Hdf5ViewerShell({
   const loadingPath =
     datasetLoadKey && datasetLoadState.key !== datasetLoadKey ? activeDatasetPath : null;
   const loadError = datasetLoadState.key === datasetLoadKey ? datasetLoadState.error : null;
+  const retryDataset = () => setDatasetLoadState({ key: "", error: null });
 
   const materialsDashboardKey = hasMaterialsDashboard ? viewerInfo.file_id : "";
   const currentMaterialsDashboardState =
@@ -463,6 +467,8 @@ export function Hdf5ViewerShell({
         onSelectedDatasetPathChange={onSelectedDatasetPathChange}
         onOpenDatasetInExplorer={openDatasetInExplorer}
         selectedDatasetSummary={selectedDatasetSummary}
+        selectedDatasetError={loadError}
+        onRetrySelectedDataset={retryDataset}
         onUseDatasetInChat={onUseDatasetInChat}
       />
     );
@@ -477,6 +483,7 @@ export function Hdf5ViewerShell({
       selectedDatasetSummary={selectedDatasetSummary}
       loadingPath={loadingPath}
       loadError={loadError}
+      onRetry={retryDataset}
     />
   );
   const fullscreenLabel = isFullscreen ? "Exit full screen" : "Full screen";

@@ -10,12 +10,12 @@ import { cn } from "@/lib/utils"
 const buttonVariants = cva(
   [
     "relative inline-flex shrink-0 items-center justify-center gap-2 text-action whitespace-nowrap transition-[color,background-color,border-color,opacity]",
-    "disabled:pointer-events-none disabled:opacity-(--disabled) aria-disabled:opacity-(--disabled)",
+    // `aria-disabled` keeps the keyboard's place while a button waits. It is off to the pointer all the same.
+    "disabled:pointer-events-none disabled:opacity-(--disabled) aria-disabled:pointer-events-none aria-disabled:opacity-(--disabled)",
     "[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
     "focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2",
-    "aria-invalid:border-destructive aria-invalid:focus-visible:outline-destructive",
-    // A finger gets 4 more above and below, so 36 answers as 44.
-    "pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-1",
+    // A finger hits 44 by 44, whatever the button draws.
+    "pointer-coarse:after:absolute pointer-coarse:after:inset-(--touch-inset)",
   ],
   {
     variants: {

@@ -36,6 +36,15 @@ describe("buttonVariants", () => {
     expect(buttonVariants({ variant: "default" })).toContain("active:bg-(--solid-down)");
   });
 
+  it("answers nothing while it is off, whichever way it was turned off", () => {
+    // `aria-disabled` keeps a button in the tab order, so `disabled:` alone would leave its hover fill on.
+    const classes = buttonVariants();
+    for (const off of ["disabled", "aria-disabled"]) {
+      expect(classes, off).toContain(`${off}:pointer-events-none`);
+      expect(classes, off).toContain(`${off}:opacity-(--disabled)`);
+    }
+  });
+
   it("sets destructive labels in the theme's ground ink, which clears AA on danger in both themes", () => {
     const classes = buttonVariants({ variant: "destructive" });
     expect(classes).toContain("text-primary-foreground");

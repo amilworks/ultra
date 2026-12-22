@@ -135,9 +135,7 @@ describe("tokens.css follows design-system/tokens.mjs", () => {
 describe("the chrome grammar", () => {
   const FLOATS = [
     "dropdown-menu-content",
-    "dropdown-menu-sub-content",
     "context-menu-content",
-    "context-menu-sub-content",
     "hover-card-content",
     "select-content",
     "popover-content",
@@ -158,8 +156,7 @@ describe("the chrome grammar", () => {
   it("gives every float the one shadow, and nothing else a shadow of its own", () => {
     // components/ui draws every float: raised ground, one edge, one shadow, one layer.
     const source = primitives.map(([, text]) => text).join("\n");
-    // Sub-menus are named in the motion grammar for the day one is needed; none is drawn yet.
-    for (const slot of FLOATS.filter((name) => !name.includes("-sub-"))) {
+    for (const slot of FLOATS) {
       const from = source.indexOf(`data-slot="${slot}"`);
       expect(from, slot).toBeGreaterThan(-1);
       const surface = source.slice(from, from + 900);
@@ -206,20 +203,114 @@ describe("the chrome grammar", () => {
     expect(styles).toMatch(
       /:is\(\[data-slot="sheet-content"\], \[data-slot="sidebar"\]\[data-mobile="true"\]\)\[data-side="left"\]\[data-state="open"\]/
     );
-    const reduced = styles.slice(styles.indexOf("/* Floats appear in place; leaving is instant. */"));
-    for (const slot of [...FLOATS, "tooltip-content", "dialog-content", "sheet-content"]) {
-      expect(reduced.slice(0, reduced.indexOf("animation: none")), slot).toContain(`[data-slot="${slot}"]`);
-    }
   });
 
-  it("promotes muted ink on a highlighted row so detail text keeps AA", () => {
+  it("lets nothing move for someone who asked for less motion", () => {
+    // The stop has to win the cascade, not only be written: a sheet's slide named its side as well, and won.
+    const layer = stylesNoComments.slice(stylesNoComments.indexOf("@layer meridian {"));
+    const reducedAt = layer.indexOf("@media (prefers-reduced-motion: reduce)");
+    const rules = [...layer.matchAll(/([^{};]+)\{([^{}]*animation:[^{}]*)\}/g)].map(([, selector, body], order) => ({
+      selectors: selector.trim().split(/,(?![^()]*\))/),
+      animation: body.match(/animation:\s*([^;]+);/)?.[1],
+      order,
+    }));
+    expect(reducedAt).toBeGreaterThan(-1);
+    /** Every selector here is attributes, alone or inside one `:is(...)`, which counts as its heaviest part. */
+    const weight = (selector: string): number => {
+      const attributes = (text: string) => text.match(/\[/g)?.length ?? 0;
+      const lists = [...selector.matchAll(/:is\(([^()]*)\)/g)].map(([, list]) => list);
+      return (
+        attributes(selector.replace(/:is\([^()]*\)/g, "")) +
+        lists.reduce((sum, list) => sum + Math.max(...list.split(",").map(attributes)), 0)
+      );
+    };
+    const animationOf = (element: Element): string | undefined =>
+      rules
+        .flatMap(({ selectors, animation, order }) =>
+          selectors.filter((one) => element.matches(one)).map((one) => ({ animation, order, weight: weight(one) }))
+        )
+        .sort((a, b) => b.weight - a.weight || b.order - a.order)[0]?.animation;
+    const moving = [
+      ...FLOATS,
+      ...["tooltip-content", "dialog-overlay", "alert-dialog-overlay", "sheet-overlay"],
+      ...["dialog-content", "alert-dialog-content", "sheet-content", "sidebar"],
+    ];
+    for (const slot of moving) {
+      for (const side of ["top", "right", "bottom", "left"]) {
+        for (const state of ["open", "closed", "delayed-open", "instant-open"]) {
+          const element = document.createElement("div");
+          Object.assign(element.dataset, { slot, side, state });
+          if (slot === "sidebar") element.dataset.mobile = "true";
+          expect(animationOf(element) ?? "none", `${slot} ${side} ${state}`).toBe("none");
+        }
+      }
+    }
+    expect(stylesNoComments).toMatch(
+      /@media \(prefers-reduced-motion: reduce\) \{\s*\.chat-fold > summary > svg \{\s*transition: none;/
+    );
+  });
+
+  it("promotes muted ink on a highlighted row and on any filled control, so detail text keeps AA", () => {
     // The composer's lists keep focus in the text, so their lit row is a class.
     expect(styles).toMatch(
       /\.composer-menu-row-active,\s*[^{]*\{\s*--text-muted: var\(--text-secondary\);\s*background: var\(--fill-2\);/
     );
-    expect(styles).toMatch(
-      /\[cmdk-item\]\s*\):is\(\[data-highlighted\], \[data-selected="true"\], \[aria-selected="true"\]\) \{\s*--text-muted: var\(--text-secondary\);[^}]*--muted-foreground: var\(--text-muted\);/
-    );
+    const [, promoted = ""] =
+      stylesNoComments.match(
+        /([^{}]*)\{\s*--text-muted: var\(--text-secondary\);\s*--muted-foreground: var\(--text-muted\);/
+      ) ?? [];
+    const matches = (html: string): boolean => {
+      const host = document.createElement("table");
+      host.innerHTML = html;
+      return host.querySelector("*")!.matches(promoted.replace(/:hover|:active/g, ".pointed"));
+    };
+    for (const html of [
+      '<button class="pointed"></button>',
+      '<summary class="pointed"></summary>',
+      '<button aria-haspopup="menu" aria-expanded="true"></button>',
+      '<button aria-pressed="true"></button>',
+      '<button aria-current="true"></button>',
+      '<a data-slot="sidebar-menu-button" aria-current="page"></a>',
+      '<div role="menuitem" data-highlighted></div>',
+      '<div role="option" data-selected="true"></div>',
+    ]) {
+      expect(matches(html), html).toBe(true);
+    }
+    for (const html of [
+      "<button></button>",
+      '<button aria-pressed="false" aria-current="false"></button>',
+      // A disclosure that is unfolded is not filled.
+      '<button aria-expanded="true"></button>',
+      '<a class="pointed" href="#"></a>',
+    ]) {
+      expect(matches(html), html).toBe(false);
+    }
+    // One rule, so no part or screen steps its own words up.
+    for (const [name, source] of primitives) {
+      expect(source, name).not.toMatch(/group-(hover|active|aria-)[^\s"]*:text-ink-secondary/);
+    }
+  });
+
+  it("marks what is chosen, on or current with the system's colours when it has taken ours away", () => {
+    const forced = styles.match(/\n {2}@media \(forced-colors: active\) \{[\s\S]*?\n {2}\}/)?.[0] ?? "";
+    for (const chosen of [
+      '[data-slot="tabs-trigger"][data-state="active"]',
+      '[data-slot="toggle-group-item"][data-state="on"]',
+      '[data-slot="dropdown-menu-segment-item"][data-state="checked"]',
+      '[data-slot="switch"][data-state="checked"]',
+      '[aria-pressed="true"]',
+      '[aria-current]:not([aria-current="false"])',
+      '[data-active="true"]',
+      "[data-highlighted]",
+    ]) {
+      expect(forced, chosen).toContain(chosen);
+    }
+    expect(forced).toMatch(/background-color: Highlight;[\s\S]*color: HighlightText;/);
+    expect(forced).toMatch(/\[data-slot="slider-track"\], \[role="progressbar"\]/);
+    // `outline-hidden` turns into a real outline there, on every row of a menu.
+    for (const name of ["dropdown-menu.tsx", "context-menu.tsx", "select.tsx", "popover.tsx", "hover-card.tsx"]) {
+      expect(primitives.find(([file]) => file === name)?.[1], name).not.toContain("outline-hidden");
+    }
   });
 
   it("routes radii through the role tokens", () => {
@@ -314,6 +405,9 @@ describe("the focus grammar", () => {
       expect(inner, shell).toContain(shell);
       expect(ring, shell).toContain(shell);
     }
+    // A picker's search runs to the picker's own edge, so its ring lies inside.
+    expect(stylesNoComments).toMatch(/\[data-field-shell="inset"\]:has\(:is\(input, textarea\):focus\) \{\s*outline-offset: -2px;/);
+    expect(primitives.find(([file]) => file === "command.tsx")?.[1]).toContain('data-field-shell="inset"');
     expect(read("src/main.tsx")).toMatch(/installFocusSource\(\);/);
   });
 
@@ -353,7 +447,7 @@ describe("the primitives speak the grammar", () => {
     // caret and, for the keyboard, the ring say where typing goes.
     for (const name of ["input.tsx", "textarea.tsx"]) {
       const source = primitives.find(([file]) => file === name)?.[1] ?? "";
-      expect(source, name).toContain("border-transparent bg-sunk");
+      expect(source, name).toContain("border-(--field-edge) bg-sunk");
       expect(source, name).not.toMatch(/focus(-visible)?:bg-/);
       expect(source, name).toContain("focus-visible:outline-solid focus-visible:outline-offset-2");
     }

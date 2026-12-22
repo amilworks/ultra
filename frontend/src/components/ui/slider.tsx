@@ -3,6 +3,7 @@ import { Slider as SliderPrimitive } from "radix-ui"
 
 import { cn } from "@/lib/utils"
 
+/* A line to drag along. It lies level: nothing in Ultra needs one that stands. */
 function Slider({
   className,
   defaultValue,
@@ -14,7 +15,7 @@ function Slider({
   "aria-label": label,
   "aria-labelledby": labelledBy,
   ...props
-}: React.ComponentProps<typeof SliderPrimitive.Root> & {
+}: Omit<React.ComponentProps<typeof SliderPrimitive.Root>, "orientation"> & {
   /** One name for each handle. A slider with one handle takes the name of the slider. */
   thumbLabels?: string[]
   /** What is read out for a handle when its bare number is not what the screen shows. */
@@ -38,22 +39,21 @@ function Slider({
       min={min}
       max={max}
       className={cn(
-        "relative flex w-full touch-none items-center select-none data-[disabled]:opacity-(--disabled) data-[orientation=horizontal]:h-(--control-in) data-[orientation=vertical]:h-full data-[orientation=vertical]:min-h-44 data-[orientation=vertical]:w-auto data-[orientation=vertical]:flex-col",
+        // A finger that moves up or down is scrolling the panel, not the slider.
+        "relative flex h-(--control-in) w-full touch-pan-y items-center select-none data-[disabled]:opacity-(--disabled)",
+        // `before`, so it lies under the handles, which a finger must still be able to take hold of.
+        "pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:inset-y-(--touch-inset)",
         className
       )}
       {...props}
     >
       <SliderPrimitive.Track
         data-slot="slider-track"
-        className={cn(
-          "relative grow overflow-hidden rounded-pill bg-(--fill-3) data-[orientation=horizontal]:h-1 data-[orientation=horizontal]:w-full data-[orientation=vertical]:h-full data-[orientation=vertical]:w-1"
-        )}
+        className="relative h-1 grow overflow-hidden rounded-pill bg-(--fill-3)"
       >
         <SliderPrimitive.Range
           data-slot="slider-range"
-          className={cn(
-            "bg-primary absolute data-[orientation=horizontal]:h-full data-[orientation=vertical]:w-full"
-          )}
+          className="absolute h-full bg-primary"
         />
       </SliderPrimitive.Track>
       {Array.from({ length: _values.length }, (_, index) => (

@@ -23,8 +23,8 @@ const SearchField = React.forwardRef<
       data-slot="search-field"
       data-field-shell=""
       className={cn(
-        "flex h-(--control) min-w-0 items-center gap-2 rounded-(--corner) bg-sunk pl-3 text-ink-secondary",
-        clearable ? "pr-1" : "pr-3",
+        "flex h-(--control) min-w-0 items-center gap-2 rounded-(--corner) border border-(--field-edge) bg-sunk pl-[calc(--spacing(3)-1px)] text-ink-secondary",
+        clearable ? "pr-[calc(--spacing(1)-1px)]" : "pr-[calc(--spacing(3)-1px)]",
         className
       )}
     >

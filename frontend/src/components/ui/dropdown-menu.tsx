@@ -66,7 +66,7 @@ function DropdownMenuItem({
       data-inset={inset}
       data-variant={variant}
       className={cn(
-        "relative flex min-h-(--control) cursor-default items-center gap-2 rounded-row px-3 py-1 text-body outline-hidden select-none focus:bg-(--fill-2) data-[disabled]:pointer-events-none data-[disabled]:opacity-(--disabled) [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-ink-secondary data-[inset]:pl-9 data-[variant=destructive]:text-destructive data-[variant=destructive]:*:[svg]:text-destructive!",
+        "relative flex min-h-(--control) cursor-default items-center gap-2 rounded-row px-3 py-1 text-body outline-none select-none focus:bg-(--fill-2) data-[disabled]:pointer-events-none data-[disabled]:opacity-(--disabled) [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-ink-secondary data-[inset]:pl-9 data-[variant=destructive]:text-destructive data-[variant=destructive]:*:[svg]:text-destructive!",
         className
       )}
       {...props}
@@ -82,7 +82,7 @@ function DropdownMenuRadioItem({
     <DropdownMenuPrimitive.RadioItem
       data-slot="dropdown-menu-radio-item"
       className={cn(
-        "relative flex min-h-(--control) cursor-default items-center gap-2 rounded-row px-3 py-1 text-body outline-hidden select-none focus:bg-(--fill-2) data-[disabled]:pointer-events-none data-[disabled]:opacity-(--disabled) [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-ink-secondary",
+        "relative flex min-h-(--control) cursor-default items-center gap-2 rounded-row px-3 py-1 text-body outline-none select-none focus:bg-(--fill-2) data-[disabled]:pointer-events-none data-[disabled]:opacity-(--disabled) [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-ink-secondary",
         className
       )}
       {...props}
@@ -127,7 +127,7 @@ function DropdownMenuSegmentItem({
     <DropdownMenuPrimitive.RadioItem
       data-slot="dropdown-menu-segment-item"
       className={cn(
-        "relative flex h-(--control-in) min-w-0 flex-1 cursor-default items-center justify-center rounded-(--corner-in) border border-transparent bg-clip-padding px-2 text-small font-medium outline-hidden select-none focus:bg-(--fill-2) data-[state=checked]:border-raised-edge data-[state=checked]:bg-segment-on focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-1",
+        "relative flex h-(--control-in) min-w-0 flex-1 cursor-default items-center justify-center rounded-(--corner-in) border border-transparent bg-clip-padding px-2 text-small font-medium outline-none select-none focus:bg-(--fill-2) data-[state=checked]:border-raised-edge data-[state=checked]:bg-segment-on focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 pointer-coarse:min-w-10.5 pointer-coarse:after:absolute pointer-coarse:after:inset-(--touch-inset)",
         className
       )}
       onSelect={(event) => {

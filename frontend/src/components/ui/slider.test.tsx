@@ -32,6 +32,13 @@ describe("Slider", () => {
     expect(screen.getByRole("slider", { name: "Clip X end" })).not.toHaveAttribute("aria-valuetext");
   });
 
+  it("lets a finger that moves up or down scroll the panel it lies in", () => {
+    render(<Slider aria-label="Density" value={[50]} />);
+    const classes = screen.getByRole("slider").closest('[data-slot="slider"]')?.className.split(/\s+/);
+    expect(classes).toContain("touch-pan-y");
+    expect(classes).not.toContain("touch-none");
+  });
+
   it("can be named by words that are already on the screen", () => {
     render(
       <>

@@ -199,7 +199,7 @@ describe("Lens deep-link opener", () => {
     expect(openChat).toContain("setResourceViewerContext(null);");
     expect(viewerSource).toContain('title: "This resource isn’t available"');
     expect(viewerSource).toContain('body: "It may have been removed, or it isn’t shared with you."');
-    expect(viewerSource).toContain('title: "This resource couldn\'t be loaded"');
+    expect(viewerSource).toContain('title: "This resource couldn’t be loaded"');
     expect(viewerSource).toContain('body: "Check your connection and try again."');
     expect(viewerSource).toContain("window.history.length > 1");
   });

@@ -39,8 +39,13 @@ describe("Resources app folder search wiring", () => {
   it("uses recoverable trash language for resource lifecycle confirmations", () => {
     expect(appSource).toContain('question="Move this file to trash?"');
     expect(appSource).toContain("items to trash?`");
-    expect(appSource).toContain("stays in the trash until you restore it.");
-    expect(appSource).toContain("They stay in the trash until you restore them.");
+    // As long as the server keeps it: defaultResourceRetention in the control plane's store.
+    expect(appSource).toContain(
+      'You can restore “${pendingResourceDelete?.original_name ?? "this file"}” from the trash for 30 days. After that it is erased.'
+    );
+    expect(appSource).toContain("You can restore it from the trash for 30 days. After that it is erased.");
+    expect(appSource).toContain("You can restore them from the trash for 30 days. After that they are erased.");
+    expect(appSource).not.toMatch(/until you restore/);
     // Nothing is lost, so neither button is the red one.
     const trash = appSource.slice(
       appSource.indexOf('question="Move this file to trash?"'),

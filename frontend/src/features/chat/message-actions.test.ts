@@ -139,7 +139,9 @@ describe("message actions are labelled and honest", () => {
     // this pair must move together. If deletion ever softens back to a status
     // flip, this assertion is the thing that should fail.
     expect(appCode).not.toContain("remove its messages from storage");
-    expect(appCode).toContain("its messages, results and files are erased. This can’t be undone.");
+    expect(appCode).toContain(
+      "its messages, results and the files Ultra made in it are erased. Files you added stay in Resources. This can’t be undone."
+    );
   });
 
   it("has no unwired decoration left in the row", () => {

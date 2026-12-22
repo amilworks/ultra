@@ -2610,8 +2610,8 @@ const ConversationMessageRow = memo(
     previousProps.reportVersionCounts === nextProps.reportVersionCounts
 );
 
-// Best-effort first name from an identity string (usually an email). "amil@ucsb.edu"
-// -> "Amil". Returns null when nothing usable can be derived so the greeting is skipped.
+// Best-effort first name from an identity string (usually an email). "ada@example.org"
+// -> "Ada". Returns null when nothing usable can be derived so the greeting is skipped.
 function deriveFirstName(identity: string | null): string | null {
   if (!identity) return null;
   const local = identity.split("@")[0]?.trim() ?? "";
@@ -16396,7 +16396,7 @@ export function App() {
             void deleteConversationFromHistory(targetId);
           }}
         >
-          {`“${pendingConversationDelete?.title ?? "This conversation"}”, its messages, results and files are erased. This can’t be undone.`}
+          {`“${pendingConversationDelete?.title ?? "This conversation"}”, its messages, results and the files Ultra made in it are erased. Files you added stay in Resources. This can’t be undone.`}
         </ConfirmDialog>
         <ConfirmDialog
           open={Boolean(pendingResourceDelete)}
@@ -16415,7 +16415,7 @@ export function App() {
             void deleteResource(target);
           }}
         >
-          {`“${pendingResourceDelete?.original_name ?? "This file"}” stays in the trash until you restore it.`}
+          {`You can restore “${pendingResourceDelete?.original_name ?? "this file"}” from the trash for 30 days. After that it is erased.`}
         </ConfirmDialog>
         <ConfirmDialog
           open={pendingBulkResourceDelete.length > 0}
@@ -16439,8 +16439,8 @@ export function App() {
           }}
         >
           {pendingBulkResourceDelete.length === 1
-            ? "It stays in the trash until you restore it."
-            : "They stay in the trash until you restore them."}
+            ? "You can restore it from the trash for 30 days. After that it is erased."
+            : "You can restore them from the trash for 30 days. After that they are erased."}
         </ConfirmDialog>
       </SidebarInset>
       </PhoneBarLeadingProvider>

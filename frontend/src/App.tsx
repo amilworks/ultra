@@ -140,6 +140,8 @@ import {
   applyTranscriptFindHighlights,
   clearTranscriptFindHighlights,
   computeTranscriptFindMatches,
+  locateFindMatch,
+  revealFindMatch,
 } from "./lib/transcript-find";
 import { textFromSelection } from "./lib/selection-capture";
 import { TranscriptFindBar } from "./components/chat/TranscriptFindBar";
@@ -2637,10 +2639,16 @@ type ConversationTranscriptProps = {
   actions: ConversationTranscriptActions;
   openReportPathKey: string | null;
   reportVersionCounts: Record<string, number>;
-  /* ⌘F navigation: which message to bring into view. The nonce forces a
+  /* ⌘F navigation: which match to bring into view. The nonce forces a
      re-scroll when the user re-navigates to the same match after scrolling
      away — identity alone would look unchanged. */
-  findTarget: { messageId: string; messageIndex: number; nonce: number } | null;
+  findTarget: {
+    messageId: string;
+    messageIndex: number;
+    query: string;
+    occurrence: number;
+    nonce: number;
+  } | null;
 };
 
 const ConversationTranscript = memo(
@@ -2688,11 +2696,12 @@ const ConversationTranscript = memo(
       messageWindow
     );
     const virtuosoRef = useRef<VirtuosoHandle | null>(null);
-    /* ⌘F: bring the current match's message into view. Both transcript modes
+    /* ⌘F: bring the current match into view. An answer can be many screens
+       long, so its message is only the way there. Both transcript modes
        hide messages from the DOM — Virtuoso virtualizes long chats, and the
        windowed path hides the head behind "Show earlier messages" — so each
-       needs its own route there. Highlighting is NOT done here: App retries
-       paint until this scroll has actually mounted the row. */
+       needs its own route to the message. Highlighting is NOT done here: App
+       retries paint until this scroll has actually mounted the row. */
     useEffect(() => {
       if (!findTarget) {
         return;
@@ -2704,21 +2713,41 @@ const ConversationTranscript = memo(
       if (index < 0) {
         return;
       }
+      let timer = 0;
+      /* Again until it holds still: a row that mounts, or takes its real
+         height, moves everything below it. */
+      const reveal = (attemptsLeft: number): boolean => {
+        const transcript = scrollRef.current;
+        const match = transcript ? locateFindMatch(findTarget) : null;
+        const bar = document.querySelector(".chat-find-bar");
+        const settled =
+          transcript !== null &&
+          match !== null &&
+          !revealFindMatch(match, transcript, bar?.getBoundingClientRect().bottom ?? 0);
+        if (!settled && attemptsLeft > 0) {
+          timer = window.setTimeout(() => reveal(attemptsLeft - 1), 90);
+        }
+        return match !== null;
+      };
+      if (reveal(12)) {
+        return () => window.clearTimeout(timer);
+      }
       if (shouldVirtualizeMessages) {
         virtuosoRef.current?.scrollToIndex({ index, align: "center" });
-        return;
+      } else {
+        const hiddenCount = Math.max(messages.length - messageWindow, 0);
+        if (index < hiddenCount) {
+          // The match is behind the "Show earlier messages" fold — widen the
+          // window exactly far enough to include it.
+          setMessageWindow(messages.length - index);
+        }
+        window.requestAnimationFrame(() => {
+          document
+            .querySelector(`[data-message-id="${CSS.escape(findTarget.messageId)}"]`)
+            ?.scrollIntoView({ block: "center" });
+        });
       }
-      const hiddenCount = Math.max(messages.length - messageWindow, 0);
-      if (index < hiddenCount) {
-        // The match is behind the "Show earlier messages" fold — widen the
-        // window exactly far enough to include it.
-        setMessageWindow(messages.length - index);
-      }
-      window.requestAnimationFrame(() => {
-        document
-          .querySelector(`[data-message-id="${CSS.escape(findTarget.messageId)}"]`)
-          ?.scrollIntoView({ block: "center" });
-      });
+      return () => window.clearTimeout(timer);
       // Deliberately narrow: re-running on every messages identity change would
       // yank the scroll position on each streaming delta while find is open.
       // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2759,7 +2788,7 @@ const ConversationTranscript = memo(
     );
     return (
       <ChatContainerContent
-        className="px-4 py-8 md:px-5 md:py-14"
+        className="chat-transcript px-4 py-8 md:px-5 md:py-14"
         scrollClassName="h-full min-h-0 overscroll-y-contain"
       >
         {!conversationHydrated ? (
@@ -12677,14 +12706,18 @@ export function App() {
                data (React key warnings prove it), and an id-only findIndex
                would always land on the first duplicate. */
             messageIndex: currentFindMessageIndex,
+            query: transcriptFindQuery,
+            occurrence: currentFindOccurrence,
             nonce: transcriptFindNonce,
           }
         : null,
     [
       currentFindMessageId,
       currentFindMessageIndex,
+      currentFindOccurrence,
       transcriptFindNonce,
       transcriptFindActive,
+      transcriptFindQuery,
     ]
   );
 

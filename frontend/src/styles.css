@@ -3584,6 +3584,13 @@ textarea.composer-editor::placeholder {
   animation: transcript-fade-in var(--motion-float) var(--motion-ease);
 }
 
+/* On a phone the bar is taller than the room above the first message. */
+@media (max-width: 719.98px) {
+  .chat-find-bar + [role="log"] .chat-transcript {
+    padding-top: calc(var(--space-12) + var(--control) + var(--space-32));
+  }
+}
+
 .chat-find-bar input {
   flex: 1 1 14rem;
   min-width: 4.5rem;

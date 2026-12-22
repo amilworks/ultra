@@ -271,7 +271,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       return;
     }
     focusedButtonRef.current = null;
-    if (document.activeElement === document.body && textTakesFocusBack(phone)) {
+    if (document.activeElement === document.body && textTakesFocusBack()) {
       current()?.focus({ preventScroll: true });
     }
   });

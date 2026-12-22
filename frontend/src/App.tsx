@@ -7147,10 +7147,10 @@ export function App() {
 
   // For what closes or goes away once it is used. The caret stays where the person left it.
   const returnFocusToComposer = useCallback((): void => {
-    if (textTakesFocusBack(isPhoneView)) {
+    if (textTakesFocusBack()) {
       window.requestAnimationFrame(() => composerRef.current?.focus());
     }
-  }, [isPhoneView]);
+  }, []);
 
   const attachNoteToActiveConversation = useCallback(
     (note: SelectedNoteChip): void => {

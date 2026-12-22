@@ -32,21 +32,25 @@ const expectedFonts = [
 // Inter across the full two-axis design space, plus a dormant slashed-zero
 // feature — built by the dedicated ultra-sans repository. That build is
 // byte-reproducible, so pinning its digest here also pins tnum, the 104 grafted
-// codepoints, the C/O/G/Q/Oslash, s, ?/¿ redraws, and the zero feature.
-const ultraSansRevision = "3078939c29c3298954718a941e3d8dc9e0458525";
+// codepoints, the C/O/G/Q/Oslash, s, ?/¿ redraws, and the zero feature. Version
+// 0.102 adds a/e/g/R/S refinements, optical capital fitting, and a footed tnum 1.
+// 0.103 adopts circular O/o and Q/Ø/ø bowls, including italic and accents;
+// C/G, other approved letters, upright figures and reading weight stay put, and
+// italic advances now match DM Sans Italic outside the redrawn letters.
+const ultraSansRevision = "179eec3baf00a6d4e3e7c0bb42368a93bb754f23";
 const expectedUiFonts = [
   {
     file: "UltraSans-Variable.woff2",
     style: "normal",
-    bytes: 127_248,
-    sha256: "b7fff4a81ec342f76d4a88625a450699112a94a2e3280e8d4ad366adbe01221c",
+    bytes: 127_956,
+    sha256: "dfbb838d92514a9fcdb793c47c9786b8e7959924ab80ae059baf1cc9875b87bc",
     upstreamSha256: "8cd08d97e89c24d0aa92edd2f0f4c8ee6195eee9b7c9f154865a58b02f0c1c0d",
   },
   {
     file: "UltraSans-Italic-Variable.woff2",
     style: "italic",
-    bytes: 155_152,
-    sha256: "f136650cad07ed6c74ef2bdaf580cba947f14ef4d4978d27d2063ab72d1783d4",
+    bytes: 156_160,
+    sha256: "2a93fa88a2804a1e1d0def9ea3bf11a0367a4ee1dc3893d297e90170ab6a2608",
     upstreamSha256: "22259c0cc8237221b80f44c76ba8d36e6bce3cda72779f5b2773643d499720ae",
   },
 ];

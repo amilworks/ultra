@@ -12,11 +12,13 @@ const setWidth = (width: number) => {
 
 const raise = async (words: string, options?: Parameters<typeof toast>[1]) => {
   render(<DeferredToaster theme="light" />);
-  await vi.waitFor(() => expect(document.querySelector("section[aria-live]")).not.toBeNull(), 5_000);
-  act(() => {
-    toast(words, options);
-  });
-  await screen.findByText(words);
+  // The toaster listens a moment after it is drawn, and a toast raised before that is lost. One id, one toast.
+  await vi.waitFor(() => {
+    act(() => {
+      toast(words, { id: "only", ...options });
+    });
+    expect(screen.getByText(words)).toBeInTheDocument();
+  }, 4_000);
   return document.querySelector<HTMLElement>("[data-sonner-toaster]")!;
 };
 

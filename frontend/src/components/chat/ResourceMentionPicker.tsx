@@ -1,4 +1,5 @@
 import { type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import { File } from "lucide-react";
 
 import { resourceMentionKindLabel, resourceMentionOptionId } from "@/features/chat/resource-mention";
 import { findQueryMatches, resourceDisplayName } from "@/features/resources/presentation";
@@ -115,11 +116,13 @@ export function ResourceMentionPicker({
               onMouseEnter={() => onActivate(resource.file_id)}
               onClick={() => onPick(resource)}
             >
-              <span className="composer-menu-kind">{resourceMentionKindLabel(resource)}</span>
+              <File className="composer-menu-icon" aria-hidden="true" />
               <span className="composer-menu-body">
                 <span className="composer-menu-title">{emphasize(name, trimmedQuery)}</span>
+                <span className="composer-menu-detail">
+                  {[resourceMentionKindLabel(resource), meta].filter(Boolean).join(" · ")}
+                </span>
               </span>
-              {meta ? <span className="composer-menu-aside">{meta}</span> : null}
             </div>
           );
         })}

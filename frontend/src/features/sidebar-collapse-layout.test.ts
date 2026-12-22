@@ -40,9 +40,10 @@ describe("sidebar collapse layout", () => {
     ).toBe(true);
     expect(appSource.includes("<UserTokenUsagePanel")).toBe(false);
     expect(appSource.includes('onOpenUsage={() => openSettings("usage")}')).toBe(true);
+    // Soft well keeps one invitation everywhere, the welcome stage included.
     expect(
       readFileSync(path.join(process.cwd(), "src/components/composer/composerModel.ts"), "utf8")
-    ).toContain("Describe a question, dataset, or experiment…");
+    ).toContain('return "Ask Ultra…";');
     expect(appSource.includes('className="welcome-starting-points"')).toBe(true);
     expect(appSource.includes('const welcomeHeadline = "What are you working on?";')).toBe(false);
     expect(appSource.includes("Santa Barbara weather")).toBe(false);

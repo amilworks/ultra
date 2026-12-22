@@ -106,6 +106,72 @@ describe("ArrowUp recalls the last prompt", () => {
   });
 });
 
+describe("the toolbar workflow picker leaves the draft its keys", () => {
+  // Opened from the toolbar, the picker sits beside a draft the user keeps
+  // writing. A new line or an Enter nobody aimed at a row must not apply a
+  // workflow.
+  const handler = () =>
+    blockFrom("const handleComposerKeyDown = (event: KeyboardEvent): boolean => {", "// ArrowUp in an EMPTY composer");
+  const toolbarEnter = () =>
+    stripComments(
+      blockFrom('if (event.key === "Enter" && composerWorkflowPickerOpen) {', "return true;")
+    );
+
+  it("keeps Shift+Enter a new line", () => {
+    expect(toolbarEnter()).toMatch(/if \(event\.shiftKey\) \{\s*return false;/);
+  });
+
+  it("applies only an armed row, never the first one by default", () => {
+    expect(toolbarEnter()).toMatch(/workflow\.id === resolvedActiveSlashWorkflowId/);
+    expect(toolbarEnter()).not.toMatch(/filteredSlashWorkflows\[0\]/);
+    const body = handler();
+    expect(body.indexOf('if (event.key === "Enter" && composerWorkflowPickerOpen) {')).toBeLessThan(
+      body.indexOf('if (event.key === "Enter") {')
+    );
+    const resolved = blockFrom("const resolvedActiveSlashWorkflowId = useMemo(() => {", "}, [");
+    expect(resolved).toMatch(/if \(composerWorkflowPickerOpen\) \{\s*return null;\s*\}\s*return filteredSlashWorkflows\[0\]/);
+  });
+
+  it("lets only an arrow key arm a row, never the pointer", () => {
+    // A pointer crossing the list on its way back to the draft is not a
+    // choice. Only the typed-slash menu arms the row the pointer moves over.
+    const menus = appSource.match(/<LazyComposerSlashMenu\s+mode="workflow"[\s\S]*?\/>/g) ?? [];
+    expect(menus).toHaveLength(1);
+    expect(menus[0]).toMatch(
+      /onHighlightWorkflow=\{composerWorkflowPickerOpen \? undefined : setActiveSlashWorkflowId\}/
+    );
+  });
+
+  it("opens with no highlight left over from an earlier slash session", () => {
+    const start = blockFrom("const startBriefWorkflow = useCallback((): void => {", "}, [");
+    expect(start).toMatch(/setComposerWorkflowPickerOpen\(true\);/);
+    expect(start).toMatch(/setActiveSlashWorkflowId\(null\);/);
+  });
+
+  it("leaves no chosen row armed for the next typed slash", () => {
+    // Cleared before the resource-picker branch, so it holds on both paths.
+    const select = blockFrom(
+      "const handleSelectComposerWorkflow = (workflow: ComposerWorkflowDefinition): void => {",
+      "const needsResourcePicker ="
+    );
+    expect(select).toMatch(/setActiveSlashWorkflowId\(null\);/);
+  });
+});
+
+describe("the workflow menu footer holds its height", () => {
+  it("reserves and clamps two lines, so the rows above it never move under the pointer", () => {
+    const rule = styles.match(/\.composer-menu-context\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(rule).toMatch(/min-height:\s*calc\(2em \* 1\.45\)/);
+    // The reserved height is two lines only at this line-height.
+    expect(rule).toMatch(/line-height:\s*1\.45;/);
+    // The clamp only applies inside a vertical -webkit-box.
+    expect(rule).toMatch(/display:\s*-webkit-box;/);
+    expect(rule).toMatch(/-webkit-box-orient:\s*vertical;/);
+    expect(rule).toMatch(/-webkit-line-clamp:\s*2;/);
+    expect(rule).toMatch(/overflow:\s*hidden;/);
+  });
+});
+
 describe("ask-about-selection", () => {
   it("captures the text at show time, before the click can collapse it", () => {
     const effect = blockFrom("/* Ask-about-selection: highlight transcript text", "useEffect(() => {");

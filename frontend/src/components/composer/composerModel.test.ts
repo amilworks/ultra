@@ -41,18 +41,17 @@ describe("composerKeysHint", () => {
 
 describe("composerPlaceholder", () => {
   const base = { hydrated: true, welcomeStage: false, readMode: false, running: false, hasTokens: false, hasFiles: false, phone: false };
-  it("teaches the grammar once working, and keeps the welcome invitation on the welcome stage", () => {
-    expect(composerPlaceholder(base)).toBe("Ask Ultra — @ to bring in a file, / for a workflow");
-    // Phones drop the cues: the bar's status box cannot hold them untruncated.
-    expect(composerPlaceholder({ ...base, phone: true })).toBe("Ask Ultra");
-    expect(composerPlaceholder({ ...base, welcomeStage: true })).toBe("Describe a question, dataset, or experiment…");
+  it("keeps the same simple invitation on desktop, phone, and the welcome stage", () => {
+    expect(composerPlaceholder(base)).toBe("Ask Ultra…");
+    expect(composerPlaceholder({ ...base, phone: true })).toBe("Ask Ultra…");
+    expect(composerPlaceholder({ ...base, welcomeStage: true })).toBe("Ask Ultra…");
   });
   it("names what still works while collapsed, and what a run accepts", () => {
     expect(composerPlaceholder({ ...base, readMode: true })).toBe("Just start typing");
     expect(composerPlaceholder({ ...base, running: true, readMode: true })).toBe("Steer this run, or queue for after");
   });
-  it("goes quiet once a file is in the brief, and says so before hydration", () => {
-    expect(composerPlaceholder({ ...base, hasTokens: true })).toBe("Ask Ultra");
+  it("keeps the invitation with files, and identifies the loading state", () => {
+    expect(composerPlaceholder({ ...base, hasTokens: true })).toBe("Ask Ultra…");
     expect(composerPlaceholder({ ...base, hydrated: false })).toBe("Loading chat…");
   });
 });

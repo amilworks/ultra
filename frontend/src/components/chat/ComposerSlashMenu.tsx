@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from "react";
-import { Check, Loader2 } from "lucide-react";
+import { Check, File, Loader2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { resourceMentionKindLabel } from "@/features/chat/resource-mention";
@@ -14,7 +14,7 @@ import type {
   ComposerWorkflowPresetState,
 } from "./composer-workflows";
 
-/* The / menu and the library picker, inside the composer's card, in the one
+/* The / menu and the library picker, portaled above the composer, in the one
    popover language the @ picker also speaks (see the composer's menu rules in
    styles.css). Deliberately dumb: the app owns the query, the active row and
    every keystroke; this component draws them and reports pointer intent. */
@@ -28,6 +28,7 @@ type ComposerSlashMenuProps = {
   mode: "workflow" | "resource_picker";
   workflowGroups?: ComposerWorkflowGroup[];
   activeWorkflowId?: ComposerWorkflowId | null;
+  onHighlightWorkflow?: (id: ComposerWorkflowId) => void;
   onSelectWorkflow?: (workflow: ComposerWorkflowDefinition) => void;
   preset?: ComposerWorkflowPresetState | null;
   resourceQuery?: string;
@@ -106,6 +107,7 @@ export function ComposerSlashMenu({
   mode,
   workflowGroups = [],
   activeWorkflowId = null,
+  onHighlightWorkflow,
   onSelectWorkflow,
   preset = null,
   resourceQuery = "",
@@ -122,6 +124,10 @@ export function ComposerSlashMenu({
 }: ComposerSlashMenuProps) {
   const workflowListRef = useRef<HTMLDivElement | null>(null);
   const resourceListRef = useRef<HTMLDivElement | null>(null);
+  // The row the pointer armed. The pointer is already over it, so scrolling it
+  // into view would move the rows under a pointer that has not moved; only
+  // keyboard arming scrolls the list.
+  const pointerArmedIdRef = useRef<ComposerWorkflowId | null>(null);
 
   const orderedWorkflows = useMemo(
     () => workflowGroups.flatMap((group) => group.items),
@@ -133,7 +139,11 @@ export function ComposerSlashMenu({
     if (mode !== "workflow" || !activeWorkflowId) {
       return;
     }
-    scrollActiveRowIntoView(workflowListRef.current);
+    const armedByPointer = pointerArmedIdRef.current === activeWorkflowId;
+    pointerArmedIdRef.current = null;
+    if (!armedByPointer) {
+      scrollActiveRowIntoView(workflowListRef.current);
+    }
   }, [mode, activeWorkflowId, orderedWorkflows]);
 
   useEffect(() => {
@@ -145,6 +155,13 @@ export function ComposerSlashMenu({
 
   if (mode === "workflow") {
     const count = orderedWorkflows.length;
+    // The footer describes only the row Enter would apply. With none armed,
+    // it names no default.
+    const activeWorkflow = orderedWorkflows.find((workflow) => workflow.id === activeWorkflowId);
+    const context =
+      count === 0
+        ? "Try a workflow name or category."
+        : (activeWorkflow?.description ?? "Choose a workflow, or keep writing.");
     return (
       <div className="composer-menu composer-slash-menu" data-testid="composer-slash-menu">
         <div
@@ -181,6 +198,8 @@ export function ComposerSlashMenu({
                   <div
                     key={workflow.id}
                     role="option"
+                    aria-label={workflow.label}
+                    aria-description={workflow.description}
                     aria-selected={active}
                     aria-disabled={comingSoon || undefined}
                     data-testid={`composer-workflow-${workflow.id}`}
@@ -190,6 +209,15 @@ export function ComposerSlashMenu({
                       active && "composer-menu-row-active",
                       comingSoon && "composer-menu-row-disabled"
                     )}
+                    // Only a moving pointer arms a row: mouseenter and
+                    // mouseover also fire when the list opens or scrolls
+                    // under a pointer that has not moved.
+                    onMouseMove={() => {
+                      if (onHighlightWorkflow && workflow.id !== activeWorkflowId) {
+                        pointerArmedIdRef.current = workflow.id;
+                        onHighlightWorkflow(workflow.id);
+                      }
+                    }}
                     onMouseDown={(event) => {
                       // Select on mousedown, before the click can blur the editor.
                       event.preventDefault();
@@ -200,7 +228,6 @@ export function ComposerSlashMenu({
                     <Icon className="composer-menu-icon" aria-hidden="true" />
                     <div className="composer-menu-body">
                       <span className="composer-menu-title">{workflow.label}</span>
-                      <span className="composer-menu-detail">{workflow.description}</span>
                     </div>
                     <span className="composer-menu-aside">
                       {comingSoon ? "soon" : slugs.get(workflow.id)}
@@ -211,11 +238,13 @@ export function ComposerSlashMenu({
             </div>
           ))}
         </div>
-        <div className="composer-menu-footer">
+        <div className="composer-menu-footer composer-menu-workflow-footer">
+          <span className="composer-menu-context" aria-hidden="true">
+            {context}
+          </span>
           <span className="composer-menu-hint" aria-hidden="true">
             ↵ choose · ↑↓ move · esc
           </span>
-          <span>{`${count} workflow${count === 1 ? "" : "s"}`}</span>
         </div>
       </div>
     );
@@ -225,11 +254,9 @@ export function ComposerSlashMenu({
   const finding = preset?.id === "find_resource";
   const resourceTitle = finding
     ? "Find resources"
-    : `Choose resources for ${preset?.label ?? "this workflow"}`;
-  const resourceDescription = finding
-    ? "Search your library and stage files into this chat."
-    : "Stage one or more files before sending the workflow-backed prompt.";
-
+    : preset
+      ? `Choose resources for ${preset.label}`
+      : "Add resources";
   return (
     <div
       className="composer-menu composer-resource-picker"
@@ -238,7 +265,6 @@ export function ComposerSlashMenu({
       <div className="composer-menu-header">
         <div className="composer-menu-body">
           <span className="composer-menu-title">{resourceTitle}</span>
-          <span className="composer-menu-detail">{resourceDescription}</span>
         </div>
         {selectedCount > 0 ? (
           <span className="composer-menu-aside">{`${selectedCount} selected`}</span>
@@ -308,14 +334,16 @@ export function ComposerSlashMenu({
                   >
                     <Check />
                   </span>
-                  <span className="composer-menu-kind">{resourceMentionKindLabel(resource)}</span>
+                  <File className="composer-menu-icon" aria-hidden="true" />
                   <div className="composer-menu-body">
                     <span className="composer-menu-title">{resourceDisplayName(resource)}</span>
+                    <span className="composer-menu-detail">
+                      {[resourceMentionKindLabel(resource), meta].filter(Boolean).join(" · ")}
+                    </span>
                     {resource.source_uri ? (
                       <span className="composer-menu-detail">{resource.source_uri}</span>
                     ) : null}
                   </div>
-                  {meta ? <span className="composer-menu-aside">{meta}</span> : null}
                 </div>
               );
             })
@@ -335,7 +363,7 @@ export function ComposerSlashMenu({
             disabled={selectedCount === 0}
             onClick={onConfirmResources}
           >
-            {countLabel(finding ? "Add" : "Use", selectedCount)}
+            {countLabel(finding || !preset ? "Add" : "Use", selectedCount)}
           </Button>
         </span>
       </div>

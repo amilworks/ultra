@@ -145,7 +145,7 @@ export function NoteContextPicker({
         if (!nextOpen) setQuery("");
       }}
     >
-      <DialogContent className="gap-3 overflow-hidden p-0 sm:max-w-md">
+      <DialogContent className="composer-note-picker gap-3 overflow-hidden p-0 sm:max-w-md">
         <DialogHeader className="px-5 pt-5 text-left">
           <DialogTitle className="text-base">Use a note</DialogTitle>
           <DialogDescription>

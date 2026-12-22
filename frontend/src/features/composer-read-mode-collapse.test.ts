@@ -33,7 +33,7 @@ describe("composer read-mode collapse", () => {
   it("drives off scrolled-AWAY, not actively-scrolling, through one explicit prop", () => {
     expect(appSource).toMatch(/onScrolledAwayChange=\{setComposerScrolledAway\}/);
     expect(appSource).toMatch(/readMode=\{composerScrolledAway\}/);
-    expect(composerSource).toMatch(/const collapsed = readMode && !running && !focused;/);
+    expect(composerSource).toMatch(/const collapsed = readMode && !running && !focused\b/);
     expect(composerSource).toMatch(/data-read-mode=\{collapsed \? "true" : undefined\}/);
   });
 
@@ -45,14 +45,16 @@ describe("composer read-mode collapse", () => {
     }
     expect(block).toMatch(/visibility:\s*hidden;/);
     expect(block).toMatch(/pointer-events:\s*none;/);
+    // Long hidden workflow labels must not consume the hint's phone width.
+    expect(block).toMatch(/position:\s*absolute;/);
   });
 
   it("closes the text block and keeps the bar at its one height", () => {
-    const closed = rule('.composer[data-stage="rest"] .composer-text,\n.composer[data-read-mode="true"] .composer-text');
+    const closed = rule('.composer[data-read-mode="true"] .composer-text');
     expect(closed).toMatch(/max-height:\s*0;/);
     // No strip: nothing in the composer's own section restates the bar's height.
     const section = stylesSource.slice(
-      stylesSource.indexOf("The composer: one bar."),
+      stylesSource.indexOf(".composer {"),
       stylesSource.indexOf(".welcome-starters {")
     );
     expect(section).not.toMatch(/min-height:\s*(1\.8|2\.55)rem/);
@@ -61,12 +63,14 @@ describe("composer read-mode collapse", () => {
   });
 
   it("restores the full composer on focus and during a run", () => {
-    expect(composerSource).toMatch(/const collapsed = readMode && !running && !focused;/);
+    expect(composerSource).toMatch(/const collapsed = readMode && !running && !focused\b/);
     expect(modelSource).toMatch(/if \(inputs\.readMode && !inputs\.running\) \{\s*return "Just start typing";/);
   });
 
   it("swaps the status to the instruction and keeps it legible", () => {
-    expect(composerSource).toMatch(/\} else if \(collapsed\) \{\s*status = placeholder;/);
-    expect(rule('.composer[data-read-mode="true"] .composer-status')).toMatch(/color:\s*var\(--text-muted\);/);
+    expect(composerSource).toMatch(
+      /\{collapsed \? <div className="composer-status">\{placeholder\}<\/div> : null\}/
+    );
+    expect(rule('.composer[data-read-mode="true"] .composer-status')).toMatch(/color:\s*var\(--composer-muted\);/);
   });
 });

@@ -1,15 +1,16 @@
 import { FileUp, FolderUp, Library, NotebookPen, Plus, Slash } from "lucide-react";
+import { useRef } from "react";
 
 import { useFileUploadContext } from "@/components/prompt-kit/file-upload";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
 import { ComposerTooltip } from "./ComposerTooltip";
+import { ComposerMenuContent } from "./ComposerMenuContent";
 
 /* ONE attach affordance. The browser forces two hidden inputs (webkitdirectory
    is exclusive), but the user sees a single +: format intelligence (zarr
@@ -18,21 +19,24 @@ import { ComposerTooltip } from "./ComposerTooltip";
    two things the + used to hide. */
 export function ComposerAttachMenu({
   disabled,
+  onOpenChange,
   onCloseAutoFocus,
   onOpenNotes,
   onOpenResources,
   onStartWorkflow,
 }: {
   disabled: boolean;
+  onOpenChange?: (open: boolean) => void;
   onCloseAutoFocus?: (event: Event) => void;
   onOpenNotes?: () => void;
   onOpenResources: () => void;
   onStartWorkflow: () => void;
 }) {
   const { openFilePicker, openFolderPicker, allowDirectories } = useFileUploadContext();
-  const addLabel = onOpenNotes ? "Add files, folders, or a Note" : "Add files or a folder";
+  const nextSurfaceRef = useRef<(() => void) | null>(null);
+  const addLabel = onOpenNotes ? "Attach files, folders, or a Note" : "Attach files or a folder";
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={onOpenChange}>
       <ComposerTooltip label={addLabel} disabled={disabled}>
         <DropdownMenuTrigger asChild>
           <Button
@@ -46,23 +50,39 @@ export function ComposerAttachMenu({
             onMouseDown={(event) => event.preventDefault()}
           >
             <Plus size={18} />
+            <span className="composer-attach-label">Attach</span>
           </Button>
         </DropdownMenuTrigger>
       </ComposerTooltip>
-      <DropdownMenuContent
+      <ComposerMenuContent
         align="start"
-        sideOffset={8}
         className="app-composer-attach-menu"
-        onCloseAutoFocus={onCloseAutoFocus}
+        onCloseAutoFocus={(event) => {
+          const nextSurface = nextSurfaceRef.current;
+          nextSurfaceRef.current = null;
+          if (nextSurface) {
+            // Let the menu release its focus scope before opening a picker.
+            event.preventDefault();
+            window.requestAnimationFrame(nextSurface);
+          } else {
+            onCloseAutoFocus?.(event);
+          }
+        }}
       >
-        <DropdownMenuItem onSelect={onOpenResources} data-testid="composer-attach-resources">
+        <DropdownMenuItem
+          onSelect={() => { nextSurfaceRef.current = onOpenResources; }}
+          data-testid="composer-attach-resources"
+        >
           <Library data-icon="inline-start" aria-hidden="true" />
           <div className="app-composer-attach-menu-item">
             <span>From your Resources</span>
             <span className="app-composer-attach-menu-detail">Files already in your library</span>
           </div>
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={onStartWorkflow} data-testid="composer-attach-workflow">
+        <DropdownMenuItem
+          onSelect={() => { nextSurfaceRef.current = onStartWorkflow; }}
+          data-testid="composer-attach-workflow"
+        >
           <Slash data-icon="inline-start" aria-hidden="true" />
           <div className="app-composer-attach-menu-item">
             <span>Start from a workflow</span>
@@ -86,7 +106,7 @@ export function ComposerAttachMenu({
           </DropdownMenuItem>
         ) : null}
         {onOpenNotes ? (
-          <DropdownMenuItem onSelect={onOpenNotes}>
+          <DropdownMenuItem onSelect={() => { nextSurfaceRef.current = onOpenNotes; }}>
             <NotebookPen data-icon="inline-start" aria-hidden="true" />
             <div className="app-composer-attach-menu-item">
               <span>Use a note</span>
@@ -94,7 +114,7 @@ export function ComposerAttachMenu({
             </div>
           </DropdownMenuItem>
         ) : null}
-      </DropdownMenuContent>
+      </ComposerMenuContent>
     </DropdownMenu>
   );
 }

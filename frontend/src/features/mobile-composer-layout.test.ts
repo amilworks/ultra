@@ -19,34 +19,33 @@ describe("mobile composer layout", () => {
   });
 
   it("gives phones a taller bar with 44px controls", () => {
-    const phone = stylesSource.slice(stylesSource.indexOf("/* Phones: a taller bar"));
-    expect(phone).toMatch(/@media \(max-width:\s*640px\)\s*\{[\s\S]*--composer-bar:\s*3\.25rem;/);
-    expect(phone).toMatch(/--composer-control:\s*2\.75rem;/);
+    const phone = stylesSource.match(
+      /@media \(max-width:\s*640px\)\s*\{\s*\.composer\s*\{([^}]*)\}/
+    )?.[1];
+    expect(phone).toBeDefined();
+    expect(phone).toMatch(/--composer-bar:\s*3rem;/);
+    expect(stylesSource).toMatch(/\.composer-note-picker\s*\{\s*--composer-control:\s*2\.75rem;\s*--composer-row:\s*2\.75rem;/);
     expect(composerSource).toMatch(/data-layout=\{phone \? "phone" : "desktop"\}/);
   });
 
   it("raises the composer above transcript controls while a menu or the picker is open", () => {
-    expect(composerSource).toMatch(/data-menu-open=\{menuOpen \|\| mentionOpen \? "true" : undefined\}/);
+    expect(composerSource).toMatch(/data-menu-open=\{menuOpen \|\| mentionOpen \|\| controlMenuOpen \? "true" : undefined\}/);
     expect(appSource).toMatch(/menuOpen=\{slashMenuOpen \|\| composerResourcePickerOpen\}/);
     expect(stylesSource).toMatch(/\.composer\[data-menu-open="true"\]\s*\{\s*z-index:\s*40;/);
   });
 
-  it("lays the @ picker inside the card as a sheet on phones", () => {
+  it("keeps the touch picker in the shared collision-aware menu surface", () => {
     expect(composerSource).toMatch(/variant=\{phone \? "sheet" : "popover"\}/);
-    expect(composerSource).toMatch(/\{phone \? picker : null\}\s*<div className="composer-bar">/);
-    expect(stylesSource).toMatch(/\.composer-mention-picker-sheet\s*\{\s*position:\s*relative;/);
-  });
-
-  it("keeps the in-card menu slot in normal flow — one rule, no zero height", () => {
-    // A stale `height: 0` on the slot once let a 376px menu overflow the card
-    // and run off the bottom of the viewport in a docked conversation.
-    const section = stylesSource.slice(
-      stylesSource.indexOf("The composer: one bar."),
-      stylesSource.indexOf(".welcome-starters {")
+    expect(composerSource).toContain("<PopoverPrimitive.Portal>");
+    expect(composerSource).toMatch(/collisionPadding=\{12\}/);
+    expect(composerSource).toMatch(/\{menuOpen \? menus : picker\}/);
+    expect(stylesSource).not.toMatch(/\.composer-menus\s*\{[^}]*\bheight:\s*0;/s);
+    expect(stylesSource).toMatch(
+      /\.composer-popover\s*\{[^}]*max-height:[^;}]*var\(--radix-popover-content-available-height\)/s
     );
-    const slotRules = section.match(/\n\.composer-menus\s*\{[^}]*\}/g) ?? [];
-    expect(slotRules).toHaveLength(1);
-    expect(slotRules[0]).not.toMatch(/height:\s*0|position:\s*absolute/);
-    expect(section).toMatch(/\.composer-menu-list\s*\{[^}]*max-height:\s*min\(328px, 40dvh\);/s);
+    expect(stylesSource).toMatch(/\.composer-menu\s*\{[^}]*background:\s*var\(--composer-raised\);/s);
+    expect(stylesSource).toMatch(
+      /\.composer-menu-list\s*\{[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto;/s
+    );
   });
 });

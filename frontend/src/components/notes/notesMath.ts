@@ -12,9 +12,10 @@
  *
  * Editing model (Google-Docs-simple): formulas render as KaTeX atoms; click
  * one (or type `$…$` and land on it) and it flips to a small raw-TeX editor
- * in place — Enter/blur commits and re-renders, Escape cancels, and an
+ * in place. What is typed there is in the note at once, like any other text;
+ * Enter/blur ends it and re-renders, Escape puts back what was there, and an
  * emptied formula deletes itself. Display math edits in a textarea (Enter
- * makes newlines for aligned environments; ⌘Enter or blur commits).
+ * makes newlines for aligned environments; ⌘Enter or blur ends it).
  */
 
 import katex from "katex";
@@ -126,13 +127,12 @@ const renderKatex = (target: HTMLElement, value: string, displayMode: boolean): 
     katex.render(value.length > 0 ? value : "\\;", target, {
       throwOnError: false,
       displayMode,
+      errorColor: "var(--danger)",
     });
   } catch {
     target.textContent = value;
   }
 };
-
-type MathEditorField = HTMLInputElement | HTMLTextAreaElement;
 
 /* Shared click-to-edit machinery for both math atoms. */
 const createMathView = (displayMode: boolean): NodeViewConstructor => {
@@ -149,29 +149,26 @@ const createMathView = (displayMode: boolean): NodeViewConstructor => {
       }
     };
 
-    const commit = (field: MathEditorField, cancel: boolean) => {
+    const write = (value: string) => {
+      const pos = getPos();
+      if (pos != null && value !== String(current.attrs.value)) {
+        view.dispatch(view.state.tr.setNodeMarkup(pos, undefined, { value }));
+      }
+    };
+
+    const finish = (value: string) => {
       if (!editing) {
         return;
       }
       editing = false;
       const pos = getPos();
-      if (cancel || pos == null) {
-        render();
-        return;
-      }
-      const value = field.value.trim();
-      const tr = view.state.tr;
-      if (value.length === 0) {
+      if (value.length === 0 && pos != null) {
         // An emptied formula deletes itself — no invisible husk left behind.
-        view.dispatch(tr.delete(pos, pos + current.nodeSize));
-        view.focus();
+        view.dispatch(view.state.tr.delete(pos, pos + current.nodeSize));
         return;
       }
-      if (value !== String(current.attrs.value)) {
-        view.dispatch(tr.setNodeMarkup(pos, undefined, { value }));
-      }
+      write(value);
       render();
-      view.focus();
     };
 
     const startEditing = () => {
@@ -180,11 +177,12 @@ const createMathView = (displayMode: boolean): NodeViewConstructor => {
       }
       editing = true;
       dom.textContent = "";
-      const field: MathEditorField = displayMode
+      const before = String(current.attrs.value);
+      const field: HTMLInputElement | HTMLTextAreaElement = displayMode
         ? document.createElement("textarea")
         : document.createElement("input");
       field.className = displayMode ? "notes-math-editor notes-math-editor-block" : "notes-math-editor";
-      field.value = String(current.attrs.value);
+      field.value = before;
       if (displayMode) {
         (field as HTMLTextAreaElement).rows = Math.max(2, field.value.split("\n").length + 1);
       }
@@ -193,21 +191,26 @@ const createMathView = (displayMode: boolean): NodeViewConstructor => {
       dom.appendChild(field);
       field.focus();
       field.select();
-      field.addEventListener("keydown", (event) => {
-        const keyEvent = event as KeyboardEvent;
-        keyEvent.stopPropagation();
-        const commitKey = displayMode
-          ? keyEvent.key === "Enter" && (keyEvent.metaKey || keyEvent.ctrlKey)
-          : keyEvent.key === "Enter";
-        if (commitKey) {
-          keyEvent.preventDefault();
-          commit(field, false);
-        } else if (keyEvent.key === "Escape") {
-          keyEvent.preventDefault();
-          commit(field, true);
-        }
+      field.addEventListener("input", () => {
+        // Emptied, it keeps its last value until it is left: the next key may be the first of a new one.
+        const value = field.value.trim();
+        if (value.length > 0) write(value);
       });
-      field.addEventListener("blur", () => commit(field, false));
+      field.addEventListener("keydown", (event) => {
+        const { key, metaKey, ctrlKey } = event as KeyboardEvent;
+        const held = metaKey || ctrlKey;
+        const done = key === "Enter" && (held || !displayMode);
+        // ⌘S and ⌘N are the page's, here as anywhere in the note.
+        if (!held || !/^[sn]$/i.test(key)) event.stopPropagation();
+        if (!done && key !== "Escape") return;
+        event.preventDefault();
+        finish(done ? field.value.trim() : before);
+        view.focus();
+      });
+      field.addEventListener("blur", () => {
+        // The window can lose the focus while the field keeps it.
+        if (document.activeElement !== field) finish(field.value.trim());
+      });
     };
 
     dom.addEventListener("mousedown", (event) => {

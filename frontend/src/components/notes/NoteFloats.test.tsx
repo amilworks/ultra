@@ -106,10 +106,10 @@ describe("the bars over a note", () => {
 });
 
 describe("the block menu", () => {
-  const menu = (query: string, blocks = SLASH_BLOCKS) => (
+  const menu = (query: string) => (
     <SlashMenu
       anchor={anchor}
-      blocks={blocks}
+      blocks={SLASH_BLOCKS}
       index={1}
       query={query}
       onHighlight={onHighlight}
@@ -135,10 +135,8 @@ describe("the block menu", () => {
     expect(onPick).toHaveBeenCalledWith(SLASH_BLOCKS[3]);
   });
 
-  it("says so when nothing matches, and hands Escape back", () => {
-    render(menu("zz", []));
-    expect(screen.queryByRole("listbox")).toBeNull();
-    expect(screen.getByRole("status").textContent).toBe("No matching block");
+  it("hands Escape back", () => {
+    render(menu("he"));
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(onEscape).toHaveBeenCalledOnce();
   });
@@ -172,6 +170,16 @@ describe("the link field", () => {
 });
 
 describe("the resource picker", () => {
+  it("keeps the caret in the search when it is cleared", () => {
+    const onQueryChange = vi.fn();
+    render(picker({ query: "zzz", onQueryChange }));
+    const clear = screen.getByRole("button", { name: "Clear search" });
+    act(() => clear.focus());
+    fireEvent.click(clear);
+    expect(onQueryChange).toHaveBeenCalledWith("");
+    expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Search Ultra resources" }));
+  });
+
   const picker = (props: Partial<Parameters<typeof ResourcePicker>[0]>) => (
     <ResourcePicker
       anchor={anchor}

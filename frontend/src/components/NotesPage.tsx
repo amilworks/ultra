@@ -138,6 +138,8 @@ type DeviceRecoveryState = "available" | Exclude<NoteDraftRecoveryWriteResult, "
 /** What went wrong, what to do about it, and the server's own words, folded. */
 type NoteProblem = { title: string; help?: string; details?: string | null };
 
+const NOTE_GONE: NoteProblem = { title: "This note isn’t in your account any more." };
+
 /* Media references are stored as portable ultra:// URIs (shared helpers in
    lib/ultraResource): notes stay exportable, environments stay swappable,
    and both editing surfaces resolve the same scheme at render time. */
@@ -286,7 +288,7 @@ export function NotesPage({
   const [saveState, setSaveState] = useState<SaveState>("idle");
   // Kept from the first failed save until one succeeds, so it stands still while the writer types on.
   const [saveProblem, setSaveProblem] = useState<
-    { kind: "offline" } | { kind: "failed"; details: string } | null
+    { kind: "offline"; leaving?: boolean } | { kind: "failed"; details: string } | null
   >(null);
   const [conflictError, setConflictError] = useState<string | null>(null);
   const [recoveredChanges, setRecoveredChanges] = useState(false);
@@ -307,13 +309,14 @@ export function NotesPage({
   const [linkAnchor, setLinkAnchor] = useState<NotesEditorAnchor | null>(null);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
-  // Opened at a place in the text, or (no anchor) from the paperclip. `mention` is a typed "@" the
-  // editor held back, to be given back if the picker is left with Escape.
+  // Opened at a place in the text, or (no anchor) from the paperclip. `mention` is a typed "@": it and
+  // the search after it stand in the note too, until a choice takes their place.
   const [resourcePicker, setResourcePicker] = useState<{
     anchor: NotesEditorAnchor | null;
     mention: boolean;
   } | null>(null);
   const resourcePickerOpen = resourcePicker !== null;
+  const mentioning = Boolean(resourcePicker?.mention);
   const [resourceQuery, setResourceQuery] = useState("");
   const [resourceItems, setResourceItems] = useState<ResourceRecord[]>([]);
   const [resourceLoading, setResourceLoading] = useState(false);
@@ -342,6 +345,10 @@ export function NotesPage({
   const saveQueuedRef = useRef(false);
   const recoveryTimerRef = useRef<number | null>(null);
   const pendingRecoveryRef = useRef<NoteDraft | null>(null);
+  // Every tab keeps its copy of a note in the same place. These say which one there is ours, by the time it
+  // was stored, and what another tab had there before.
+  const ownRecoveryRef = useRef(new Map<string, number>());
+  const othersRecoveryRef = useRef(new Map<string, NoteDraftRecoveryRecord>());
   // State drives the banner; this synchronous guard drives the write channel.
   // It prevents blur/unmount flushes from retrying a known-stale revision
   // before the writer has explicitly chosen which version to keep.
@@ -367,7 +374,8 @@ export function NotesPage({
   const editorApiRef = useRef<NotesEditorHandle | null>(null);
   const editorSessionRef = useRef(0);
   const editorActiveRef = useRef<NotesActiveStates>(EDITOR_IDLE);
-  const pendingBodyFocusRef = useRef(false);
+  /** Whether the editor takes the focus once it is there. A number is the place its caret goes back to. */
+  const pendingBodyFocusRef = useRef<boolean | number>(false);
   const pendingFormattedFocusRef = useRef<{
     generation: number;
     origin: Element | null;
@@ -425,6 +433,7 @@ export function NotesPage({
       }
       const result = readNoteDraftRecovery(storage, recoveryScope, noteId);
       if (result.status === "unavailable") setDeviceRecoveryState("unavailable");
+      if (result.record) ownRecoveryRef.current.set(noteId, result.record.stored_at);
       return result.record;
     },
     [recoveryScope]
@@ -438,15 +447,23 @@ export function NotesPage({
     }
     const result = readLatestNoteDraftRecovery(storage, recoveryScope);
     if (result.status === "unavailable") setDeviceRecoveryState("unavailable");
+    if (result.record) ownRecoveryRef.current.set(result.record.note_id, result.record.stored_at);
     return result.record;
   }, [recoveryScope]);
 
+  /* Clears what was kept from here. Words another tab has not saved yet stay, or go back where they were,
+     unless the note itself is deleted. */
   const clearRecovery = useCallback(
-    (noteId: string): void => {
+    (noteId: string, deleted = false): void => {
       cancelPendingRecovery(noteId);
       const storage = resolveBrowserLocalStorage();
       if (!storage) return;
-      clearNoteDraftRecovery(storage, recoveryScope, noteId);
+      const { record } = readNoteDraftRecovery(storage, recoveryScope, noteId);
+      const other = othersRecoveryRef.current.get(noteId);
+      othersRecoveryRef.current.delete(noteId);
+      if (!deleted && record?.stored_at !== ownRecoveryRef.current.get(noteId)) return;
+      if (other && !deleted) writeNoteDraftRecovery(storage, recoveryScope, other, other.stored_at);
+      else clearNoteDraftRecovery(storage, recoveryScope, noteId);
     },
     [cancelPendingRecovery, recoveryScope]
   );
@@ -470,6 +487,8 @@ export function NotesPage({
         setDeviceRecoveryState("unavailable");
         return;
       }
+      const { record: found } = readNoteDraftRecovery(storage, recoveryScope, draft.noteId);
+      const storedAt = Date.now();
       const result = writeNoteDraftRecovery(storage, recoveryScope, {
         note_id: draft.noteId,
         title: draft.title,
@@ -488,9 +507,14 @@ export function NotesPage({
               },
             }
           : {}),
-      });
-      if (result === "stored") setDeviceRecoveryState("available");
-      else if (result !== "scope_disabled") setDeviceRecoveryState(result);
+      }, storedAt);
+      if (result === "stored") {
+        if (found && found.stored_at !== ownRecoveryRef.current.get(draft.noteId)) {
+          othersRecoveryRef.current.set(draft.noteId, found);
+        }
+        ownRecoveryRef.current.set(draft.noteId, storedAt);
+        setDeviceRecoveryState("available");
+      } else if (result !== "scope_disabled") setDeviceRecoveryState(result);
     },
     [cancelPendingRecovery, clearRecovery, recoveryScope]
   );
@@ -512,17 +536,19 @@ export function NotesPage({
     [persistRecovery]
   );
 
+  /* Whatever is not saved yet, written before or not: another tab may have taken its place since. */
   const flushRecoveryNow = useCallback((): void => {
-    settledDraft();
-    const pending = pendingRecoveryRef.current;
-    if (!pending) return;
-    pendingRecoveryRef.current = null;
-    if (recoveryTimerRef.current !== null) {
-      window.clearTimeout(recoveryTimerRef.current);
-      recoveryTimerRef.current = null;
-    }
-    persistRecovery(pending);
+    const draft = settledDraft();
+    if (draft && !draftMatchesSaved(draft, savedRef.current)) persistRecovery(draft);
   }, [persistRecovery, settledDraft]);
+
+  /** A note that is gone leaves the list, and the count if it was in it. */
+  const dropFromList = useCallback((noteId: string): void => {
+    if (!itemsRef.current.some((item) => item.note_id === noteId)) return;
+    setItems((current) => current.filter((item) => item.note_id !== noteId));
+    setTotalCount((current) => Math.max(0, current - 1));
+    setListNextOffset((current) => Math.max(0, current - 1));
+  }, []);
 
   const refreshList = useCallback(
     async (query: string, offset = 0, quiet = false) => {
@@ -619,7 +645,7 @@ export function NotesPage({
           page.querySelector<HTMLElement>('.notes-list input[type="search"]')?.focus();
         }
       }
-    } else if (!pendingBodyFocusRef.current && focused?.closest(".notes-list")) {
+    } else if (pendingBodyFocusRef.current === false && focused?.closest(".notes-list")) {
       document.querySelector<HTMLElement>("[data-notes-back]")?.focus();
     }
   }, [compact, mobileListOpen]);
@@ -629,6 +655,18 @@ export function NotesPage({
       titleRef.current?.focus();
     }
   }, [titleEditing]);
+
+  const closeResourcePicker = useCallback((returnToText: boolean) => {
+    setResourcePicker(null);
+    setResourceQuery("");
+    if (returnToText) (editorApiRef.current ?? bodyRef.current)?.focus();
+  }, []);
+
+  const closeSlashMenu = useCallback(() => {
+    setSlashOpen(false);
+    setSlashQuery("");
+    setSlashAnchor(null);
+  }, []);
 
   useEffect(() => {
     if (!resourcePickerOpen) {
@@ -646,6 +684,10 @@ export function NotesPage({
           }
           setResourceItems(page.resources);
           setResourceLoading(false);
+          // "@maria, please check": no resource, so words like any others.
+          if (mentioning && resourceQuery.trim() && page.resources.length === 0) {
+            closeResourcePicker(true);
+          }
         })
         .catch((error: unknown) => {
           if (generation !== resourceGenerationRef.current) {
@@ -656,7 +698,14 @@ export function NotesPage({
         });
     }, 160);
     return () => window.clearTimeout(handle);
-  }, [apiClient, resourcePickerOpen, resourceQuery, resourceRefreshKey]);
+  }, [
+    apiClient,
+    closeResourcePicker,
+    mentioning,
+    resourcePickerOpen,
+    resourceQuery,
+    resourceRefreshKey,
+  ]);
 
   const flushSave = useCallback(async (
     options: { reconcileCreate?: boolean } = {}
@@ -931,16 +980,7 @@ export function NotesPage({
                     }
                   : current
               );
-              const removedLoadedNote = itemsRef.current.some(
-                (item) => item.note_id === snapshot.noteId
-              );
-              setItems((current) =>
-                current.filter((item) => item.note_id !== snapshot.noteId)
-              );
-              if (removedLoadedNote) {
-                setTotalCount((current) => Math.max(0, current - 1));
-                setListNextOffset((current) => Math.max(0, current - 1));
-              }
+              dropFromList(snapshot.noteId);
               setRecoveredChanges(true);
               setRecoveredMissingOriginal(true);
               saveQueuedRef.current = true;
@@ -1029,7 +1069,15 @@ export function NotesPage({
         saveInFlightRef.current = null;
       }
     }
-  }, [apiClient, clearRecovery, onActiveNoteChange, persistRecovery, refreshList, settledDraft]);
+  }, [
+    apiClient,
+    clearRecovery,
+    dropFromList,
+    onActiveNoteChange,
+    persistRecovery,
+    refreshList,
+    settledDraft,
+  ]);
 
   useEffect(() => {
     if (!onLogoutFlushReady) return;
@@ -1083,6 +1131,17 @@ export function NotesPage({
     return () => window.removeEventListener("online", handleOnline);
   }, [flushSave, heldOffline]);
 
+  /* A note is not left before it is saved. A failed save is on the page by then. Offline is calmer than
+     that, so there the page also says why nothing opened. */
+  const stayWithNote = useCallback((): void => {
+    setSaveProblem((problem) =>
+      problem?.kind === "offline" ? { kind: "offline", leaving: true } : problem
+    );
+    // Back and Forward change the address first.
+    const noteId = draftRef.current?.noteId ?? null;
+    onActiveNoteChange?.(noteId === LOCAL_DRAFT_ID ? null : noteId);
+  }, [onActiveNoteChange]);
+
   const openNote = useCallback(
     async (noteId: string) => {
       if (settledDraft()?.noteId === noteId) {
@@ -1093,6 +1152,7 @@ export function NotesPage({
         const localBlank =
           draftRef.current.noteId === LOCAL_DRAFT_ID && !meaningfulDraft(draftRef.current);
         if (!localBlank && !(await flushSave())) {
+          stayWithNote();
           return;
         }
       }
@@ -1219,9 +1279,7 @@ export function NotesPage({
             pinned: recoveredDraft.pinned,
             editor_mode: recoveredDraft.editorMode,
           });
-          setItems((current) => current.filter((item) => item.note_id !== noteId));
-          setTotalCount((current) => Math.max(0, current - 1));
-          setListNextOffset((current) => Math.max(0, current - 1));
+          dropFromList(noteId);
           startEditorSession();
           setRecoveredChanges(true);
           setRecoveredMissingOriginal(true);
@@ -1230,7 +1288,12 @@ export function NotesPage({
           scheduleSave();
           return;
         }
-        setEditorError({ title: "Ultra couldn’t open this note", details: errorDetails(error) });
+        if (error instanceof ApiError && error.status === 404) {
+          dropFromList(noteId);
+          setEditorError(NOTE_GONE);
+        } else {
+          setEditorError({ title: "Ultra couldn’t open this note", details: errorDetails(error) });
+        }
         setActiveNote(null);
       } finally {
         if (generation === noteGenerationRef.current) {
@@ -1241,6 +1304,7 @@ export function NotesPage({
     [
       apiClient,
       clearRecovery,
+      dropFromList,
       flushSave,
       onActiveNoteChange,
       persistRecovery,
@@ -1248,6 +1312,7 @@ export function NotesPage({
       scheduleSave,
       settledDraft,
       startEditorSession,
+      stayWithNote,
     ]
   );
 
@@ -1259,6 +1324,7 @@ export function NotesPage({
     const disposableBlank =
       current?.noteId === LOCAL_DRAFT_ID && !meaningfulDraft(current);
     if (current && !disposableBlank && !(await flushSave())) {
+      stayWithNote();
       return false;
     }
     ++noteGenerationRef.current;
@@ -1323,7 +1389,15 @@ export function NotesPage({
       scheduleSave();
     }
     return true;
-  }, [flushSave, onActiveNoteChange, persistRecovery, scheduleSave, settledDraft, startEditorSession]);
+  }, [
+    flushSave,
+    onActiveNoteChange,
+    persistRecovery,
+    scheduleSave,
+    settledDraft,
+    startEditorSession,
+    stayWithNote,
+  ]);
 
   const consumedInitialDraftKeyRef = useRef<string | null>(null);
   const installingInitialDraftKeyRef = useRef<string | null>(null);
@@ -1572,7 +1646,7 @@ export function NotesPage({
     }
     deleteReconciliationNoteIdRef.current = null;
     try {
-      clearRecovery(noteId);
+      clearRecovery(noteId, true);
       createReconciliationRequiredRef.current = false;
       createRetryBlockedUntilEditRef.current = false;
       draftRef.current = null;
@@ -1707,7 +1781,9 @@ export function NotesPage({
   }, [apiClient]);
 
   const sendActiveNoteToChat = useCallback(async () => {
-    if (!onUseInChat || !(await flushSave())) {
+    if (!onUseInChat) return;
+    if (!(await flushSave())) {
+      stayWithNote();
       return;
     }
     const draft = draftRef.current;
@@ -1719,7 +1795,7 @@ export function NotesPage({
       title: draft.title.trim() || titleFromBody(draft.body) || "Untitled",
       revision: draft.revision,
     });
-  }, [flushSave, onUseInChat]);
+  }, [flushSave, onUseInChat, stayWithNote]);
 
   // A committed proposal or Undo may update the Note while this page remains
   // mounted. Refresh only a clean editor; a local draft must never disappear
@@ -1748,7 +1824,10 @@ export function NotesPage({
       .then((record) => {
         // Asked again, because somebody may have written on while the answer was on its way.
         if (!cancelled && cleanNoteId() === record.note_id) {
+          // The editor is built anew around that text. Somebody who has the caret in it keeps it.
+          const caret = editorApiRef.current?.caret() ?? false;
           adoptNoteRecord(record);
+          pendingBodyFocusRef.current = caret;
         }
       })
       .catch(() => {
@@ -1768,8 +1847,8 @@ export function NotesPage({
         return;
       }
       if (block.id === "media" || block.id === "resource") {
-        // Remove the "/" that opened the menu, then hand off to the picker;
-        // the upload path inserts the reference at this caret.
+        // Remove what opened the menu, then hand off to the picker; the
+        // upload path inserts the reference at this caret.
         if (textarea && draft.editorMode === "plaintext") {
           const caret = textarea.selectionStart;
           const value =
@@ -1778,10 +1857,10 @@ export function NotesPage({
           textarea.setSelectionRange(Math.max(0, caret - 1), Math.max(0, caret - 1));
           updateDraft({ body: value });
           setActiveNote((current) => (current ? { ...current, body_markdown: value } : current));
+        } else {
+          editorApiRef.current?.replaceMenuText("");
         }
-        setSlashOpen(false);
-        setSlashQuery("");
-        setSlashAnchor(null);
+        closeSlashMenu();
         if (block.id === "resource") {
           setResourceQuery("");
           setResourcePicker({ anchor: slashAnchor, mention: false });
@@ -1791,10 +1870,10 @@ export function NotesPage({
         return;
       }
       if (draft.editorMode === "markdown") {
-        editorApiRef.current?.insertMarkdown(block.insert);
-        setSlashOpen(false);
-        setSlashQuery("");
-        setSlashAnchor(null);
+        editorApiRef.current?.replaceMenuText("");
+        if (block.action) editorApiRef.current?.exec(block.action);
+        else editorApiRef.current?.insertMarkdown(block.insert);
+        closeSlashMenu();
         return;
       }
       if (!textarea) {
@@ -1810,52 +1889,10 @@ export function NotesPage({
       textarea.setSelectionRange(caret, caret);
       updateDraft({ body: nextValue });
       setActiveNote((current) => (current ? { ...current, body_markdown: nextValue } : current));
-      setSlashOpen(false);
-      setSlashQuery("");
-      setSlashAnchor(null);
+      closeSlashMenu();
       textarea.focus();
     },
-    [slashAnchor, updateDraft]
-  );
-
-  const handleRichMenuKeyDown = useCallback(
-    (event: KeyboardEvent): boolean => {
-      if (!slashOpen) {
-        return false;
-      }
-      const matches = matchingSlashBlocks(slashQuery);
-      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        if (matches.length > 0) {
-          const delta = event.key === "ArrowDown" ? 1 : -1;
-          setSlashIndex((current) => (current + delta + matches.length) % matches.length);
-        }
-        return true;
-      }
-      if (event.key === "Enter" || event.key === "Tab") {
-        const block = matches[slashIndex];
-        if (block) {
-          insertSlashBlock(block);
-        }
-        return true;
-      }
-      if (event.key === "Backspace") {
-        if (slashQuery.length === 0) {
-          setSlashOpen(false);
-          setSlashAnchor(null);
-        } else {
-          setSlashQuery((current) => current.slice(0, -1));
-          setSlashIndex(0);
-        }
-        return true;
-      }
-      if (!event.metaKey && !event.ctrlKey && !event.altKey && event.key.length === 1) {
-        setSlashQuery((current) => current + event.key);
-        setSlashIndex(0);
-        return true;
-      }
-      return false;
-    },
-    [insertSlashBlock, slashIndex, slashOpen, slashQuery]
+    [closeSlashMenu, slashAnchor, updateDraft]
   );
 
   const [uploadingCount, setUploadingCount] = useState(0);
@@ -1899,11 +1936,11 @@ export function NotesPage({
 
   const insertResource = useCallback(
     (resource: ResourceRecord) => {
+      if (mentioning) editorApiRef.current?.replaceMenuText("");
       insertAtCaret(`\n${markdownForUpload(resource)}\n`);
-      setResourcePicker(null);
-      setResourceQuery("");
+      closeResourcePicker(true);
     },
-    [insertAtCaret]
+    [closeResourcePicker, insertAtCaret, mentioning]
   );
 
   /* Dropped/pasted/picked files ride the SAME upload pipeline as chat
@@ -1973,9 +2010,10 @@ export function NotesPage({
         api.focus();
       }
     }
-    if (api && pendingBodyFocusRef.current) {
+    if (api && pendingBodyFocusRef.current !== false) {
+      const caret = pendingBodyFocusRef.current;
       pendingBodyFocusRef.current = false;
-      api.focus();
+      api.focus(caret === true ? undefined : caret);
     }
   }, []);
 
@@ -1986,11 +2024,8 @@ export function NotesPage({
 
   const handleSelectionAnchor = useCallback((anchor: NotesEditorAnchor | null) => {
     setSelectionAnchor(anchor);
-    if (anchor) {
-      setSlashOpen(false);
-      setSlashAnchor(null);
-    }
-  }, []);
+    if (anchor) closeSlashMenu();
+  }, [closeSlashMenu]);
 
   const handleCaretAnchor = useCallback(
     (anchor: NotesEditorAnchor | null, table: NotesEditorAnchor | null) => {
@@ -2007,8 +2042,7 @@ export function NotesPage({
     setLinkOpen(false);
     setLinkAnchor(null);
     if (request.kind === "resources") {
-      setSlashOpen(false);
-      setSlashAnchor(null);
+      closeSlashMenu();
       setResourceQuery("");
       setResourcePicker({ anchor: request.anchor, mention: true });
     } else {
@@ -2018,7 +2052,7 @@ export function NotesPage({
       setSlashQuery("");
       setSlashOpen(true);
     }
-  }, []);
+  }, [closeSlashMenu]);
 
   const handleMarkdownChange = useCallback(
     (markdown: string) => {
@@ -2201,6 +2235,7 @@ export function NotesPage({
       setSaveProblem(null);
       setRecoveredChanges(false);
     } else if (draft && !(await flushSave())) {
+      stayWithNote();
       return;
     }
     setSlashOpen(false);
@@ -2213,7 +2248,7 @@ export function NotesPage({
     setResourcePicker(null);
     setMobileListOpen(true);
     onActiveNoteChange?.(null);
-  }, [clearRecovery, flushSave, onActiveNoteChange, settledDraft]);
+  }, [clearRecovery, flushSave, onActiveNoteChange, settledDraft, stayWithNote]);
 
   // App-level Back/Forward owns the URL, while this component owns the mobile
   // split-pane state. A monotonic request bridges “?view=notes” back to the
@@ -2228,33 +2263,56 @@ export function NotesPage({
     }
   }, [compact, listRequestVersion, returnToList]);
 
-  const closeResourcePicker = useCallback(
-    (restoreMention: boolean) => {
-      const mention = restoreMention && Boolean(resourcePicker?.mention);
-      setResourcePicker(null);
-      setResourceQuery("");
-      if (mention) {
-        editorApiRef.current?.insertMarkdown("@");
+  /* Escape leaves focus mode, or a new note nothing was written in. */
+  const leaveOnEscape = useCallback((): boolean => {
+    if (focusMode) {
+      setFocusMode(false);
+      return true;
+    }
+    const draft = settledDraft();
+    if (draft?.noteId !== LOCAL_DRAFT_ID || meaningfulDraft(draft)) return false;
+    void returnToList();
+    return true;
+  }, [focusMode, returnToList, settledDraft]);
+
+  const handleRichMenuKeyDown = useCallback(
+    (event: KeyboardEvent): boolean => {
+      if (!slashOpen) {
+        return event.key === "Escape" && leaveOnEscape();
       }
-      editorApiRef.current?.focus();
+      const matches = matchingSlashBlocks(slashQuery);
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        const delta = event.key === "ArrowDown" ? 1 : -1;
+        setSlashIndex((current) => (current + delta + matches.length) % matches.length);
+        return true;
+      }
+      if (event.key === "Enter" || event.key === "Tab") {
+        insertSlashBlock(matches[slashIndex]);
+        return true;
+      }
+      return false;
     },
-    [resourcePicker]
+    [insertSlashBlock, leaveOnEscape, slashIndex, slashOpen, slashQuery]
   );
 
-  const closeSlashMenu = useCallback(() => {
-    setSlashOpen(false);
-    setSlashQuery("");
-    setSlashAnchor(null);
-  }, []);
-
-  /* Escape gives back what was typed. The formatted editor held the "/" and the query; the source has
-     them in its text already. */
-  const escapeSlashMenu = useCallback(() => {
-    closeSlashMenu();
-    if (draftRef.current?.editorMode === "plaintext") return;
-    editorApiRef.current?.insertMarkdown(`/${slashQuery}`);
-    editorApiRef.current?.focus();
-  }, [closeSlashMenu, slashQuery]);
+  /* The menus read what they look for from the text. Text no block answers to is not a question. */
+  const handleMenuTextChange = useCallback(
+    (text: string | null) => {
+      if (slashOpen) {
+        const query = text?.slice(1) ?? null;
+        if (query === null || matchingSlashBlocks(query).length === 0) {
+          closeSlashMenu();
+        } else {
+          setSlashQuery(query);
+          setSlashIndex(0);
+        }
+      } else if (mentioning) {
+        if (text === null) closeResourcePicker(false);
+        else setResourceQuery(text.slice(1));
+      }
+    },
+    [closeResourcePicker, closeSlashMenu, mentioning, slashOpen]
+  );
 
   const closeLink = useCallback((returnToText: boolean) => {
     setLinkOpen(false);
@@ -2263,18 +2321,17 @@ export function NotesPage({
   }, []);
 
   const dismissFloatingTools = useCallback(() => {
-    if (selectionToolbarRef.current?.contains(document.activeElement)) {
-      editorApiRef.current?.focus();
+    // Whoever was typing in one of them types on in the text.
+    if (document.activeElement?.closest('[data-slot="popover-content"]')) {
+      (editorApiRef.current ?? bodyRef.current)?.focus();
     }
     setSelectionAnchor(null);
     setCaretAnchor(null);
-    setSlashOpen(false);
-    setSlashQuery("");
-    setSlashAnchor(null);
+    closeSlashMenu();
     setLinkOpen(false);
     setLinkAnchor(null);
-    setResourcePicker(null);
-  }, []);
+    closeResourcePicker(false);
+  }, [closeResourcePicker, closeSlashMenu]);
 
   useEffect(() => {
     window.addEventListener("resize", dismissFloatingTools);
@@ -2304,21 +2361,12 @@ export function NotesPage({
         void flushSave();
         return;
       }
-      if (event.key === "Escape") {
-        // An open menu has already taken its own Escape (NoteFloats).
-        if (focusMode) {
-          setFocusMode(false);
-          return;
-        }
-        const draft = settledDraft();
-        if (draft?.noteId === LOCAL_DRAFT_ID && !meaningfulDraft(draft)) {
-          void returnToList();
-        }
-      }
+      // An open menu has already taken its own Escape (NoteFloats).
+      if (event.key === "Escape") leaveOnEscape();
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [flushRecoveryNow, flushSave, focusMode, returnToList, settledDraft, startNewNote]);
+  }, [flushRecoveryNow, flushSave, leaveOnEscape, startNewNote]);
 
   const richSlashBlocks = useMemo(() => matchingSlashBlocks(slashQuery), [slashQuery]);
   const isPlaintext = activeNote?.editor_mode === "plaintext";
@@ -2334,17 +2382,18 @@ export function NotesPage({
   const focused = focusMode && !compact && Boolean(activeNote);
   const keptOnDevice = deviceRecoveryState === "available" && Boolean(recoveryScope);
 
+  // A save that failed is said here until one succeeds, whatever else the page has to say.
   const syncStatus: { tone: "quiet" | "live" | "warn"; words: string } | null =
-    uploadingCount > 0
-      ? {
-          tone: "live",
-          words: `Uploading ${uploadingCount} file${uploadingCount === 1 ? "" : "s"} to Resources…`,
-        }
-      : !activeNote || saveState === "conflict"
-        ? null
-        : heldOffline
-          ? { tone: "warn", words: keptOnDevice ? "Offline, kept on this device" : "Offline, not saved yet" }
-          : saveState === "error" || (isLocalDraft && !draftHasContent)
+    activeNote && heldOffline
+      ? { tone: "warn", words: keptOnDevice ? "Offline, kept on this device" : "Offline, not saved yet" }
+      : activeNote && saveProblem
+        ? { tone: "warn", words: keptOnDevice ? "Not saved yet, kept on this device" : "Not saved yet" }
+        : uploadingCount > 0
+          ? {
+              tone: "live",
+              words: `Uploading ${uploadingCount} file${uploadingCount === 1 ? "" : "s"} to Resources…`,
+            }
+          : !activeNote || saveState === "conflict" || (isLocalDraft && !draftHasContent)
             ? null
             : saveState === "saved" || saveState === "idle"
               ? { tone: "quiet", words: "Saved" }
@@ -2388,6 +2437,10 @@ export function NotesPage({
         ? "Your edits are safe in this editor. Use the latest saved note, or save your version over it."
         : "Your edits are safe in this editor. Load the latest saved note, then choose which one to keep."}
     </Problem>
+  ) : saveProblem?.kind === "offline" && saveProblem.leaving ? (
+    <Notice title="This note stays open until it is saved.">
+      You are offline. Ultra saves it when you are back online, and then you can leave it.
+    </Notice>
   ) : editorError ? (
     <Problem
       title={editorError.title}
@@ -2512,7 +2565,7 @@ export function NotesPage({
                       aria-expanded={resourcePicker !== null && resourcePicker.anchor === null}
                       onClick={() => {
                         if (resourcePickerOpen) {
-                          closeResourcePicker(false);
+                          closeResourcePicker(true);
                         } else {
                           setResourceQuery("");
                           setResourcePicker({ anchor: null, mention: false });
@@ -2694,6 +2747,7 @@ export function NotesPage({
                         onSelectionAnchorChange={handleSelectionAnchor}
                         onCaretAnchorChange={handleCaretAnchor}
                         onMenuRequest={handleEditorMenuRequest}
+                        onMenuTextChange={handleMenuTextChange}
                         onMenuKeyDown={handleRichMenuKeyDown}
                         bindApi={bindEditorApi}
                       />
@@ -2710,17 +2764,21 @@ export function NotesPage({
             </div>
           ) : openFailed && activeNoteId ? (
             <div className="notes-column pt-3 md:pt-6">
-              <Problem
-                title={editorError?.title}
-                details={editorError?.details}
-                actions={
-                  <Button type="button" variant="outline" onClick={() => void openNote(activeNoteId)}>
-                    Try again
-                  </Button>
-                }
-              >
-                The note itself is not affected. Check your connection, then try again.
-              </Problem>
+              {editorError === NOTE_GONE ? (
+                <Problem title={NOTE_GONE.title} />
+              ) : (
+                <Problem
+                  title={editorError?.title}
+                  details={editorError?.details}
+                  actions={
+                    <Button type="button" variant="outline" onClick={() => void openNote(activeNoteId)}>
+                      Try again
+                    </Button>
+                  }
+                >
+                  The note itself is not affected. Check your connection, then try again.
+                </Problem>
+              )}
             </div>
           ) : compact ? null : hasNotes === false ? (
             <NoNotesYet
@@ -2778,7 +2836,7 @@ export function NotesPage({
           query={slashQuery}
           onHighlight={setSlashIndex}
           onPick={insertSlashBlock}
-          onEscape={escapeSlashMenu}
+          onEscape={closeSlashMenu}
           onLeave={closeSlashMenu}
         />
       ) : null}
@@ -2790,19 +2848,19 @@ export function NotesPage({
           resources={resourceItems}
           loading={resourceLoading}
           error={resourceError}
-          onQueryChange={setResourceQuery}
+          onQueryChange={(query) => {
+            setResourceQuery(query);
+            if (mentioning) editorApiRef.current?.replaceMenuText(`@${query}`);
+          }}
           onRetry={() => setResourceRefreshKey((value) => value + 1)}
           onPick={insertResource}
           onUpload={() => {
-            setResourcePicker(null);
-            setResourceQuery("");
+            if (mentioning) editorApiRef.current?.replaceMenuText("");
+            closeResourcePicker(false);
             filePickerRef.current?.();
           }}
           onEscape={() => closeResourcePicker(true)}
-          onLeave={() => {
-            setResourcePicker(null);
-            setResourceQuery("");
-          }}
+          onLeave={() => closeResourcePicker(false)}
         />
       ) : null}
 

@@ -35,6 +35,22 @@ describe("a note in the list", () => {
     expect(listSnippet({ title: "Survey", snippet })).toBe("Results Plot GSD 3 1.1 cm x = 1");
   });
 
+  it("knows the table the editor writes, with one dash in its rule", () => {
+    const snippet = "start\n\n| a | b |\n| :- | :- |\n| 1 | 2 |\n\n<br />\n\nthe&#x20; end";
+    expect(listSnippet({ title: "Survey", snippet })).toBe("start a b 1 2 the end");
+  });
+
+  it.each([
+    ["survey_2026.csv holds run_7_raw", "survey_2026.csv holds run_7_raw"],
+    ["GSD > 1.2 cm, ~5 plots, 3 * 4 tiles, p<0.05", "GSD > 1.2 cm, ~5 plots, 3 * 4 tiles, p<0.05"],
+    ["> quoted > words\n> > and deeper", "quoted > words and deeper"],
+    ["**bold _both_** *it* __strong__ ~~gone~~ `code`, ***all***", "bold both it strong gone code, all"],
+    ["\\_private \\*starred\\* 1\\. and \\[ ]", "_private *starred* 1. and [ ]"],
+  ])("takes the marks and leaves the words: %s", (snippet, words) => {
+    expect(listSnippet({ title: "Survey", snippet })).toBe(words);
+    if (!snippet.includes("\n")) expect(listTitle({ title: "", snippet })).toBe(words);
+  });
+
   it("leaves dashes inside a sentence alone", () => {
     expect(listSnippet({ title: "Survey", snippet: "Run with --dry-run -- then again" })).toBe(
       "Run with --dry-run -- then again"

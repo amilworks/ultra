@@ -51,6 +51,12 @@ const mockApi = (frame: ReviewFrame) => ({
 // A file name is cut in the middle, so it is two pieces of text inside one element.
 const fileName = (name: string) => (_: string, element: Element | null) =>
   element?.getAttribute("data-slot") === "middle-truncate" && element.textContent === name;
+/** A browser takes the focus from a button that goes off. jsdom leaves it there, so this does it. */
+const loseFocus = () => {
+  const elsewhere = document.body.appendChild(document.createElement("button"));
+  elsewhere.focus();
+  elsewhere.remove();
+};
 const ready = async (container: HTMLElement) => {
   await screen.findByText("Is this a prairie dog?");
   fireEvent.load(container.querySelector("svg image")!);
@@ -110,6 +116,122 @@ describe("review workspace", () => {
     expect(api.updateTrainingReviewFrame.mock.calls[1][2]).toEqual(request);
     await waitFor(() => expect(readPendingReview("owner-a")).toBeNull());
     expect(await screen.findByText("Check the full source frame")).toBeInTheDocument();
+  });
+  it("comes back to the box an unconfirmed decision left open", async () => {
+    const frame = fixture();
+    frame.proposals.push({ ...frame.proposals[0], id: "burrow", class_name: "burrow" });
+    const annotations = [{ ...frame.proposals[0], decision: "accepted" as const }];
+    retainPendingReview("owner-a", {
+      ownerId: "owner-a",
+      frame,
+      request: {
+        mutation_id: "unsent",
+        expected_revision: 1,
+        annotations,
+        status: "draft",
+        full_frame_reviewed: false,
+      },
+    });
+    const { container } = mount(mockApi(frame));
+    expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(screen.getByText("Is this a prairie dog?")).toBeInTheDocument();
+    expect(screen.queryByText("Check the full source frame")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Discard this decision" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Discard decision" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(screen.getByText("Is this a prairie dog?")).toBeInTheDocument();
+    await waitFor(() => expect(container.querySelector(".training-review")).toHaveFocus());
+  });
+  it("gives the focus back after a refused decision, and lets the refusal be put away", async () => {
+    const api = mockApi(fixture());
+    let refuse!: (cause: Error) => void;
+    api.updateTrainingReviewFrame.mockImplementation(
+      () => new Promise((_resolve, reject) => (refuse = reject)),
+    );
+    const { container } = mount(api);
+    await ready(container);
+    const yes = screen.getByRole("button", { name: "Yes, correct" });
+    yes.focus();
+    fireEvent.click(yes);
+    loseFocus();
+    await act(async () => refuse(new ApiError("Box is outside the image", 422, {})));
+    expect(screen.getByRole("alert")).toHaveTextContent("Ultra couldn’t save this decision");
+    expect(yes).toHaveFocus();
+
+    const dismiss = screen.getByRole("button", { name: "Dismiss" });
+    dismiss.focus();
+    fireEvent.click(dismiss);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(container.querySelector(".training-review")).toHaveFocus();
+  });
+  it("puts the focus on Try again when a decision isn't confirmed", async () => {
+    const api = mockApi(fixture());
+    let refuse!: (cause: Error) => void;
+    api.updateTrainingReviewFrame.mockImplementation(
+      () => new Promise((_resolve, reject) => (refuse = reject)),
+    );
+    const { container } = mount(api);
+    await ready(container);
+    const yes = screen.getByRole("button", { name: "Yes, correct" });
+    yes.focus();
+    fireEvent.click(yes);
+    loseFocus();
+    await act(async () => refuse(new TypeError("Network interrupted")));
+    const again = screen.getByRole("button", { name: "Try again" });
+    expect(again).toHaveFocus();
+    // It leaves while it runs, and a new one comes with the next problem.
+    fireEvent.click(again);
+    expect(again).not.toBeInTheDocument();
+    await act(async () => refuse(new TypeError("Network interrupted")));
+    expect(screen.getByRole("button", { name: "Try again" })).toHaveFocus();
+  });
+  it("keeps the focus on Refresh while the images load again", async () => {
+    const api = mockApi(fixture());
+    const { container } = mount(api);
+    await ready(container);
+    const page = await api.listTrainingReviewFrames();
+    let answer!: (value: typeof page) => void;
+    api.listTrainingReviewFrames.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    const refresh = screen.getByRole("button", { name: "Refresh review pool" });
+    refresh.focus();
+    fireEvent.click(refresh);
+    expect(refresh).toBeDisabled();
+    loseFocus();
+    await act(async () => answer(page));
+    expect(refresh).toHaveFocus();
+  });
+  it("groups the thousands, and goes on from the first image that Show more brought", async () => {
+    const many = Array.from({ length: 1000 }, (_, i) => ({
+      ...fixture(),
+      frame_id: `frame-${i}`,
+      source_name: `survey-${i}.JPG`,
+    }));
+    const api = mockApi(fixture());
+    api.listTrainingReviewFrames.mockResolvedValue({
+      owner_id: "owner-a",
+      frames: many.slice(0, 30),
+      has_more: false,
+      offset: 0,
+    });
+    const first = mount(api);
+    await ready(first.container);
+    fireEvent.click(screen.getByRole("radio", { name: "All frames" }));
+    const more = screen.getByRole("button", { name: "Show more frames" });
+    more.focus();
+    fireEvent.click(more);
+    expect(more).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "survey-24.JPG, 0 of 1 checked" })).toHaveFocus();
+    first.unmount();
+
+    api.listTrainingReviewFrames.mockResolvedValue({
+      owner_id: "owner-a",
+      frames: many,
+      has_more: false,
+      offset: 0,
+    });
+    mount(api);
+    expect(await screen.findByText("Is this a prairie dog?")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar").parentElement).toHaveTextContent("0 of 1,000");
   });
   it("does not enable image decisions when the source image fails", async () => {
     const api = mockApi(fixture()),
@@ -329,6 +451,12 @@ describe("review workspace", () => {
     fireEvent.keyDown(x, { key: "Escape" });
     expect(screen.queryByRole("button", { name: /Save correction/ })).not.toBeInTheDocument();
     expect(screen.getByText("Is this a prairie dog?")).toBeInTheDocument();
+    // Cancel leaves the shortcuts working too.
+    fireEvent.keyDown(document.body, { key: "b" });
+    const cancel = screen.getByRole("button", { name: /Cancel/ });
+    cancel.focus();
+    fireEvent.click(cancel);
+    expect(view.container.querySelector(".training-review")).toHaveFocus();
   });
   it("opens the full collection from the segment, and says how far each image is", async () => {
     const done = {
@@ -351,8 +479,12 @@ describe("review workspace", () => {
     fireEvent.click(screen.getByRole("radio", { name: "All frames" }));
     expect(screen.getByRole("radio", { name: "All frames" })).toHaveAttribute("data-state", "on");
     expect(screen.getByRole("button", { name: "survey.JPG, 0 of 1 checked" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "finished.JPG, complete" }));
+    const tile = screen.getByRole("button", { name: "finished.JPG, complete" });
+    tile.focus();
+    fireEvent.click(tile);
     expect(screen.getByRole("heading", { name: "Frame reviewed" })).toBeInTheDocument();
+    // The tile has left, and the shortcuts work from here.
+    expect(view.container.querySelector(".training-review")).toHaveFocus();
   });
   it("starts an empty collection with one button, and gives it the focus back", async () => {
     const api = mockApi(fixture());

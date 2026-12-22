@@ -745,6 +745,8 @@ type UiMessage = {
   errorReason?: string;
   // The turn failed on its files, before Ultra was asked anything.
   uploadFailed?: boolean;
+  // They were only on this page, and it has been loaded again since.
+  filesGone?: boolean;
   runId?: string;
   durationSeconds?: number;
   progressEvents?: ProgressEvent[];
@@ -1797,6 +1799,7 @@ const toUiMessages = (value: unknown, fallbackTime: number): UiMessage[] => {
             ? row.errorReason
             : undefined,
         uploadFailed: row.uploadFailed === true ? true : undefined,
+        filesGone: row.uploadFailed === true ? true : undefined,
         runId: row.runId ? String(row.runId) : undefined,
         steering:
           row.steering === "pending" ||
@@ -2560,6 +2563,7 @@ const ConversationMessageRow = memo(
               hasAnswer={hasAnswer}
               errorReason={message.errorReason}
               uploadFailed={message.uploadFailed}
+              filesGone={message.filesGone}
               onRetry={() => actions.onRetryAssistant(message.id, { edit: false })}
               onEdit={() => actions.onRetryAssistant(message.id, { edit: true })}
             />
@@ -13049,7 +13053,7 @@ export function App() {
       noteTurnResealInFlightRef.current.add(resealKey);
       const previousMessages = conversation.messages;
       const previousDeletedRunIds = conversation.deletedRunIds ?? [];
-      const previousDraft = conversation.prompt;
+      let previousDraft = "";
       const previousSelectedNotes = conversation.selectedNotes;
       const previousNoteSearchScopeOverride = conversation.noteSearchScopeOverride;
       const previousSelectionContext = conversation.activeSelectionContext;
@@ -13086,7 +13090,10 @@ export function App() {
         } else {
           setPastedComposerTextForConversation(conversationId, []);
         }
-        setActivePromptValue(content);
+        setActivePromptValue((draft) => {
+          previousDraft = draft;
+          return content;
+        });
         focusComposerTextarea();
         showUndoToast("Message moved back to the composer", () => {
           updateConversation(conversationId, (current) => ({
@@ -13121,7 +13128,8 @@ export function App() {
   // Retry / Edit a stopped or failed assistant turn. Both remove the stale
   // user+assistant pair so the retry is a clean re-ask rather than a duplicate;
   // "Retry" re-sends immediately (via pendingRetryPrompt), "Edit" loads the
-  // prompt back into the composer for the user to adjust first.
+  // prompt back into the composer for the user to adjust first. Neither takes
+  // what was typed there since: the question goes out past it, or below it.
   const retryAssistantResponse = useCallback(
     (assistantMessageId: string, options: { edit: boolean }): void => {
       const conversation = activeConversation;
@@ -13174,9 +13182,6 @@ export function App() {
           : null;
       const conversationId = conversation.id;
       const previousMessages = conversation.messages;
-      const previousSelectedNotes = conversation.selectedNotes;
-      const previousNoteSearchScopeOverride = conversation.noteSearchScopeOverride;
-      const previousSelectionContext = conversation.activeSelectionContext;
       const resealKey = `retry:${conversationId}:${assistantMessageId}`;
       if (noteTurnResealInFlightRef.current.has(resealKey)) return;
       noteTurnResealInFlightRef.current.add(resealKey);
@@ -13184,33 +13189,43 @@ export function App() {
         const noteReferences = await resealTurnNotes(conversationId, historicalReferences);
         if (!noteReferences || activeConversationIdentityRef.current !== conversationId) return;
         stopRequestedConversationIdsRef.current.delete(conversationId);
-        updateConversation(conversationId, (current) => ({
-          ...current,
-          updatedAt: Date.now(),
-          messages: removeMessageWithPairedResponse(current.messages, originatingUserMessageId),
-          chatError: null,
-          sending: false,
-          streamingMessageId: null,
-          selectedNotes: noteReferences,
-          noteSearchScopeOverride: historicalNoteSearchScopeOverride,
-          activeSelectionContext: noteSelectionContextForChips(
-            current.activeSelectionContext,
-            noteReferences
-          ),
-        }));
-        if (options.edit) {
-          if (historicalExcludedNoteIntentText.length > 0) {
-            setPastedComposerTextForConversation(
-              conversationId,
-              historicalExcludedNoteIntentText
-            );
-          } else {
-            setPastedComposerTextForConversation(conversationId, []);
+        updateConversation(conversationId, (current) => {
+          const asked = {
+            ...current,
+            updatedAt: Date.now(),
+            messages: removeMessageWithPairedResponse(current.messages, originatingUserMessageId),
+            chatError: null,
+            sending: false,
+            streamingMessageId: null,
+          };
+          if (!options.edit) {
+            return asked;
           }
-          setActivePromptValue(prompt);
+          const selectedNotes = mergeSelectedNoteChips(current.selectedNotes, noteReferences);
+          return {
+            ...asked,
+            selectedNotes,
+            noteSearchScopeOverride:
+              current.noteSearchScopeOverride ?? historicalNoteSearchScopeOverride,
+            activeSelectionContext: noteSelectionContextForChips(
+              current.activeSelectionContext,
+              selectedNotes
+            ),
+          };
+        });
+        if (options.edit) {
+          setPastedComposerTextForConversation(
+            conversationId,
+            boundedNoteIntentExclusions([
+              ...(pastedComposerTextByConversationRef.current.get(conversationId) ?? []),
+              ...historicalExcludedNoteIntentText,
+            ])
+          );
+          setActivePromptValue((draft) =>
+            draft.trim() ? `${draft.replace(/\s+$/, "")}\n\n${prompt}` : prompt
+          );
           focusComposerTextarea();
         } else {
-          setPastedComposerTextForConversation(conversationId, []);
           pendingRetryRef.current = {
             conversationId,
             prompt,
@@ -13222,9 +13237,6 @@ export function App() {
                 ...current,
                 updatedAt: Date.now(),
                 messages: previousMessages,
-                selectedNotes: previousSelectedNotes,
-                noteSearchScopeOverride: previousNoteSearchScopeOverride,
-                activeSelectionContext: previousSelectionContext,
               }));
             },
           };
@@ -13590,20 +13602,20 @@ export function App() {
     if (!conversation) {
       return;
     }
-    if (briefGoneFileIds.length > 0) {
+    // A retry and a queued message bring their own text. What is typed or open in the composer meanwhile
+    // has no say in them: they have left their place already, and would be lost if refused here.
+    const fromComposer = typeof overridePrompt !== "string";
+    if (fromComposer && briefGoneFileIds.length > 0) {
       showErrorToast("A file in this brief is no longer in your library. Remove it or choose another.");
       return;
     }
 
     const composerWorkflowPreset = conversation.composerWorkflowPreset;
-    // A retry passes the originating prompt explicitly; normal sends read the composer.
-    const text = (typeof overridePrompt === "string" ? overridePrompt : activePrompt).trim();
+    const text = (fromComposer ? activePrompt : overridePrompt).trim();
     if (
       !text ||
       conversation.sending ||
-      slashMenuOpen ||
-      composerResourcePickerOpen ||
-      composerNotePickerOpen
+      (fromComposer && (slashMenuOpen || composerResourcePickerOpen || composerNotePickerOpen))
     ) {
       return;
     }
@@ -14340,12 +14352,7 @@ export function App() {
           sending: false,
           chatError: null,
           streamingMessageId: null,
-          stagedUploadFileIds:
-            consumedUploadFileIds.size > 0
-              ? current.stagedUploadFileIds.filter(
-                  (fileId) => !consumedUploadFileIds.has(fileId)
-                )
-              : current.stagedUploadFileIds,
+          // Its files stay in the composer, as after Stop: Try again sends what is there.
           messages: current.messages.map((item) =>
             item.id === assistantMessageId
                 ? {
@@ -14438,7 +14445,7 @@ export function App() {
     if (!activeConversation || activeConversation.id !== pending.conversationId) {
       return;
     }
-    if (activeConversation.sending) {
+    if (activeConversation.sending || activeConversation.selectionImportPending) {
       return;
     }
     pendingRetryRef.current = null;
@@ -14446,6 +14453,7 @@ export function App() {
       selectedNotes: pending.selectedNotes,
       excludedNoteIntentText: pending.excludedNoteIntentText,
       noteSearchScopeOverride: pending.noteSearchScopeOverride,
+      preserveComposerScope: true,
       onNoteScopeFailure: pending.onNoteScopeFailure,
     });
   }, [activeConversation]);

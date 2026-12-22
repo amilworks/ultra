@@ -62,7 +62,9 @@ describe("composer contract", () => {
       /activeConversationHydrated\s*\?\s*activeBriefRegistry\s*\.filter\(\(token\) => !briefAvailableFileIds\.has\(token\.fileId\)\)/
     );
     expect(appSource).toMatch(/slashMenuOpen \|\|\s*briefGoneFileIds\.length > 0;/);
-    expect(appSource).toMatch(/if \(briefGoneFileIds\.length > 0\) \{\s*showErrorToast\(/);
+    expect(appSource).toMatch(
+      /if \(fromComposer && briefGoneFileIds\.length > 0\) \{\s*showErrorToast\(/
+    );
     expect(appSource).toMatch(
       /problem: true,\s*action: \{ label: "Choose another", onClick: replaceFirstGoneBriefToken \}/
     );

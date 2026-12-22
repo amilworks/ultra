@@ -54,6 +54,22 @@ describe("AssistantTurnRecovery", () => {
     expect(onRetry).toHaveBeenCalledOnce();
   });
 
+  it("does not promise files that a reload has taken", () => {
+    render(
+      <AssistantTurnRecovery
+        status="failed"
+        hasAnswer={false}
+        uploadFailed
+        filesGone
+        onRetry={vi.fn()}
+        onEdit={vi.fn()}
+      />
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Your message was kept, but not the files. Attach them again, then try again."
+    );
+  });
+
   it("keeps the server's own words folded until someone asks", () => {
     render(
       <AssistantTurnRecovery

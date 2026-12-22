@@ -312,9 +312,9 @@ export type NormalizedGate = {
 export const comparatorPhrase = (comparator: GateClauseWire["comparator"], value: number): string => {
   switch (comparator) {
     case "max_drop_vs_active":
-      return `≤ ${value} drop vs active`;
+      return `≤ ${value} drop vs current`;
     case "max_rise_vs_active":
-      return `≤ ${value} rise vs active`;
+      return `≤ ${value} rise vs current`;
     case "abs_floor":
       return `≥ ${value}`;
     case "abs_ceiling":
@@ -326,14 +326,14 @@ export const comparatorPhrase = (comparator: GateClauseWire["comparator"], value
 const RARESPOT_CLAUSE_LABELS: Record<string, string> = {
   agg_map50: "mAP50 (all)",
   agg_map50_95: "mAP50-95 (all)",
-  class_recall_delta: "per-class recall vs active",
+  class_recall_delta: "per-class recall vs current",
   class_recall_abs: "per-class recall floor",
-  slice_prior_map50: "prior-data mAP50",
-  slice_held_map50: "held-out mAP50",
-  class_ap50_collapse: "per-class AP50 vs active",
+  slice_prior_map50: "Prior-data mAP50",
+  slice_held_map50: "Held-out mAP50",
+  class_ap50_collapse: "per-class AP50 vs current",
   class_ap50_abs: "per-class AP50 floor",
-  fp_empty_ceiling: "FP per empty frame",
-  precision_delta: "precision vs active",
+  fp_empty_ceiling: "False alarms per empty frame",
+  precision_delta: "Precision vs current",
 };
 
 const clauseLabel = (wire: GateClauseWire): string => {
@@ -341,7 +341,9 @@ const clauseLabel = (wire: GateClauseWire): string => {
   // Per-class wildcard expansions carry the class name in the metric path
   // (per_class.<name>.<metric>) - surface it so rows are distinguishable.
   const match = /^per_class\.([^.*]+)\./.exec(wire.metric_path);
-  return match ? `${match[1]} ${base.replace(/^per-class /, "")}` : base;
+  if (!match) return base;
+  const name = match[1].replaceAll("_", " ");
+  return `${name.charAt(0).toUpperCase()}${name.slice(1)} ${base.replace(/^per-class /, "")}`;
 };
 
 export const normalizeGateClauses = (guardrails: GateGuardrailsWire | null): NormalizedGate => {
@@ -402,11 +404,11 @@ export type VerdictGroup = {
 };
 
 const RARESPOT_VERDICT_GROUPS: Array<{ label: string; keys: string[] }> = [
-  { label: "Finds prairie dogs at least as well as the current model", keys: ["class_recall_delta", "class_recall_abs"] },
+  { label: "Finds prairie dogs at least as well as the current version", keys: ["class_recall_delta", "class_recall_abs"] },
   { label: "No extra false alarms on empty frames", keys: ["fp_empty_ceiling", "precision_delta"] },
-  { label: "Has not forgotten older survey data", keys: ["slice_prior_map50"] },
-  { label: "Performs on unseen geography", keys: ["slice_held_map50"] },
-  { label: "Overall accuracy has not regressed", keys: ["agg_map50", "agg_map50_95", "class_ap50_collapse", "class_ap50_abs"] },
+  { label: "Still works on older surveys", keys: ["slice_prior_map50"] },
+  { label: "Works on a survey it hasn’t seen", keys: ["slice_held_map50"] },
+  { label: "Overall accuracy hasn’t dropped", keys: ["agg_map50", "agg_map50_95", "class_ap50_collapse", "class_ap50_abs"] },
 ];
 
 export const groupVerdict = (gate: NormalizedGate): VerdictGroup[] => {
@@ -451,16 +453,17 @@ export const groupVerdict = (gate: NormalizedGate): VerdictGroup[] => {
 export const verdictSentence = (
   versionId: string,
   gate: NormalizedGate,
-  goldLabel: string = "the gold set"
+  goldLabel: string = "the test images"
 ): string => {
+  const all = (count: number) => (count === 1 ? "the one check" : `all ${count} checks`);
   if (gate.failed > 0) {
-    return `Candidate ${versionId} failed ${gate.failed} of ${gate.evaluated} evaluated checks — it will not be promoted.`;
+    return `${versionId} failed ${gate.failed} of the ${gate.evaluated} ${gate.evaluated === 1 ? "check" : "checks"} that could run.`;
   }
   if (gate.excluded > 0) {
-    const waiting = gate.excluded === 1 ? "One check is" : `${gate.excluded} checks are`;
-    return `Candidate ${versionId} passed every check that can run — ${gate.passed} of ${gate.evaluated}. ${waiting} waiting on new survey data.`;
+    const waiting = gate.excluded === 1 ? "One more is" : `${gate.excluded} more are`;
+    return `${versionId} passed ${all(gate.passed)} that could run. ${waiting} waiting for new survey data.`;
   }
-  return `Candidate ${versionId} passed all ${gate.evaluated} checks against ${goldLabel}.`;
+  return `${versionId} passed ${all(gate.evaluated)} on ${goldLabel}.`;
 };
 
 // --- The one binding number for the rest line (section 14.4-F) --------------

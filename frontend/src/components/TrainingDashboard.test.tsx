@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useEffect } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApiClient } from "@/lib/api";
 import { TrainingDashboard } from "./TrainingDashboard";
 
@@ -21,10 +21,23 @@ vi.mock("./training/TrainingOperations", () => ({
   },
 }));
 
+// jsdom has no matchMedia; this is a window as wide as a desktop.
+beforeEach(() => {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: false,
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }));
+});
+
 const selectTab = (name: string) => fireEvent.mouseDown(screen.getByRole("tab", { name }), { button: 0 });
 
 describe("training dashboard", () => {
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
   it("mounts Training & versions on first visit and keeps it across tab switches", () => {
     render(
       <TrainingDashboard
@@ -36,7 +49,9 @@ describe("training dashboard", () => {
         ownerScope="v1:account:a"
       />,
     );
-    expect(screen.getByRole("heading", { level: 1, name: "Training" })).toBeInTheDocument();
+    // The document's one h1 belongs to the app; a screen's name is an h2 in the title style.
+    expect(screen.getByRole("heading", { level: 2, name: "Training" })).toHaveClass("text-title");
+    expect(screen.getByText("RareSpot · prairie dogs & burrows")).toBeInTheDocument();
     expect(operations.mounts).toBe(0);
     selectTab("Training & versions");
     expect(screen.getByText("Training operations")).toBeVisible();

@@ -1,5 +1,4 @@
-// The model-agnostic seam (§14.4-H): a quiet Select over the registry, shown
-// even with one model. A benchmark-only model reads "— benchmark only".
+// Which model this tab is about, shown even when there is only one.
 
 import {
   Select,
@@ -24,14 +23,14 @@ export function ModelSwitcher({
   }
   return (
     <Select value={selected} onValueChange={onSelect}>
-      <SelectTrigger size="sm" aria-label="Model">
-        <SelectValue placeholder="Select model" />
+      <SelectTrigger aria-label="Model" className="max-w-full min-w-0 *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate">
+        <SelectValue placeholder="Choose a model" />
       </SelectTrigger>
       <SelectContent>
         {models.map((model) => (
           <SelectItem key={model.key} value={model.key}>
             {model.name}
-            {!model.supports_training ? " — benchmark only" : ""}
+            {!model.supports_training ? " · comparisons only" : ""}
           </SelectItem>
         ))}
       </SelectContent>

@@ -48,6 +48,9 @@ const mockApi = (frame: ReviewFrame) => ({
   trainingReviewLabelsUrl: () => "/labels.xml",
   updateTrainingReviewFrame: vi.fn(),
 });
+// A file name is cut in the middle, so it is two pieces of text inside one element.
+const fileName = (name: string) => (_: string, element: Element | null) =>
+  element?.getAttribute("data-slot") === "middle-truncate" && element.textContent === name;
 const ready = async (container: HTMLElement) => {
   await screen.findByText("Is this a prairie dog?");
   fireEvent.load(container.querySelector("svg image")!);
@@ -92,7 +95,7 @@ describe("review workspace", () => {
     const view = mount(api);
     await ready(view.container);
     fireEvent.click(screen.getByRole("button", { name: /Yes, correct/ }));
-    await screen.findByRole("button", { name: "Retry save" });
+    await screen.findByRole("button", { name: "Try again" });
     const request = api.updateTrainingReviewFrame.mock.calls[0][2] as ReviewUpdate;
     view.unmount();
     api.updateTrainingReviewFrame.mockImplementation(
@@ -102,7 +105,7 @@ describe("review workspace", () => {
       }),
     );
     mount(api);
-    fireEvent.click(await screen.findByRole("button", { name: "Retry save" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
     await waitFor(() => expect(api.updateTrainingReviewFrame).toHaveBeenCalledTimes(2));
     expect(api.updateTrainingReviewFrame.mock.calls[1][2]).toEqual(request);
     await waitFor(() => expect(readPendingReview("owner-a")).toBeNull());
@@ -140,14 +143,14 @@ describe("review workspace", () => {
       offset: 0,
     });
     mount(other, "owner-b");
-    await screen.findByText("another-account.JPG");
+    await screen.findByText(fileName("another-account.JPG"));
     await act(async () =>
       resolve({
         mutation_id: request.mutation_id,
         frame: { ...frame, annotations: request.annotations, revision: 2 },
       }),
     );
-    expect(screen.getByText("another-account.JPG")).toBeInTheDocument();
+    expect(screen.getByText(fileName("another-account.JPG"))).toBeInTheDocument();
     expect(screen.getByText("Is this a prairie dog?")).toBeInTheDocument();
     expect(readPendingReview("owner-b")).toBeNull();
     expect(other.updateTrainingReviewFrame).not.toHaveBeenCalled();
@@ -188,7 +191,11 @@ describe("review workspace", () => {
     const view = mount(mockApi(f));
     await screen.findByText("Check the full source frame");
     expect(view.container.querySelectorAll("svg rect.training-review-box")).toHaveLength(1);
-    expect(screen.getByRole("button", { name: "Full frame" })).toHaveAttribute("aria-pressed", "true");
+    const fullFrame = screen.getByRole("radio", { name: "Full frame" });
+    expect(fullFrame).toBeChecked();
+    // Pressing the choice that is already made keeps it.
+    fireEvent.click(fullFrame);
+    expect(fullFrame).toBeChecked();
   });
   it("keeps a decision refused with 401 for a retry after signing in again", async () => {
     const frame = fixture(),
@@ -198,7 +205,7 @@ describe("review workspace", () => {
     await ready(view.container);
     fireEvent.click(screen.getByRole("button", { name: /Yes, correct/ }));
     expect(await screen.findByText(/Reload this page and sign in again/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Retry save" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
     const request = api.updateTrainingReviewFrame.mock.calls[0][2] as ReviewUpdate;
     expect(readPendingReview("owner-a")?.request).toEqual(request);
   });
@@ -209,7 +216,7 @@ describe("review workspace", () => {
     const view = mount(api);
     await ready(view.container);
     fireEvent.click(screen.getByRole("button", { name: /Yes, correct/ }));
-    await screen.findByRole("button", { name: "Retry save" });
+    await screen.findByRole("button", { name: "Try again" });
     const unload = () => {
       const event = new Event("beforeunload", { cancelable: true });
       window.dispatchEvent(event);
@@ -234,7 +241,7 @@ describe("review workspace", () => {
     fireEvent.click(screen.getByRole("button", { name: "Discard decision" }));
     await waitFor(() => expect(readPendingReview("owner-a")).toBeNull());
     await waitFor(() => expect(api.listTrainingReviewFrames).toHaveBeenCalledTimes(2));
-    expect(screen.queryByRole("button", { name: "Retry save" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
     expect(await screen.findByText("Is this a prairie dog?")).toBeInTheDocument();
   });
   it("lets the reviewer discard an unreadable recovery copy instead of failing every load", async () => {
@@ -272,7 +279,7 @@ describe("review workspace", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Discard decision" }));
     await waitFor(() => expect(api.listTrainingReviewFrames).toHaveBeenCalledTimes(2));
     expect(readPendingReview("owner-a")?.request.mutation_id).toBe("other-tab");
-    expect(await screen.findByRole("button", { name: "Retry save" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
     expect(screen.queryByText(/can’t be read/)).not.toBeInTheDocument();
   });
   it("keeps a refused decision downloadable when no draft remains to compare", async () => {
@@ -315,11 +322,106 @@ describe("review workspace", () => {
     await ready(view.container);
     expect(screen.getByRole("button", { name: "Yes, correct" })).toHaveAttribute("aria-keyshortcuts", "Y");
     fireEvent.keyDown(document.body, { key: "b" });
+    fireEvent.click(screen.getByRole("button", { name: "Edit box coordinates" }));
     const x = screen.getByLabelText(/^X/);
     expect(x).toHaveAttribute("step", "any");
     x.focus();
     fireEvent.keyDown(x, { key: "Escape" });
     expect(screen.queryByRole("button", { name: /Save correction/ })).not.toBeInTheDocument();
     expect(screen.getByText("Is this a prairie dog?")).toBeInTheDocument();
+  });
+  it("opens the full collection from the segment, and says how far each image is", async () => {
+    const done = {
+      ...fixture(),
+      frame_id: "frame-b",
+      source_name: "finished.JPG",
+      status: "complete" as const,
+      annotations: [{ ...fixture().proposals[0], decision: "accepted" as const }],
+    };
+    const api = mockApi(fixture());
+    api.listTrainingReviewFrames.mockResolvedValue({
+      owner_id: "owner-a",
+      frames: [fixture(), done],
+      has_more: false,
+      offset: 0,
+    });
+    const view = mount(api);
+    await ready(view.container);
+    expect(screen.getByRole("progressbar", { name: "1 of 2 complete" })).toHaveAttribute("aria-valuenow", "1");
+    fireEvent.click(screen.getByRole("radio", { name: "All frames" }));
+    expect(screen.getByRole("radio", { name: "All frames" })).toHaveAttribute("data-state", "on");
+    expect(screen.getByRole("button", { name: "survey.JPG, 0 of 1 checked" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "finished.JPG, complete" }));
+    expect(screen.getByRole("heading", { name: "Frame reviewed" })).toBeInTheDocument();
+  });
+  it("starts an empty collection with one button, and gives it the focus back", async () => {
+    const api = mockApi(fixture());
+    api.listTrainingReviewFrames.mockResolvedValue({
+      owner_id: "owner-a",
+      frames: [],
+      has_more: false,
+      offset: 0,
+    });
+    mount(api);
+    expect(await screen.findByRole("heading", { name: "Start with a survey image" })).toBeInTheDocument();
+    const add = screen.getByRole("button", { name: "Add frames" });
+    add.focus();
+    fireEvent.click(add);
+    expect(await screen.findByRole("dialog", { name: "Add survey frames" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(add).toHaveFocus());
+  });
+  it("says a failed load in its own words, folds the raw message and tries again", async () => {
+    const api = mockApi(fixture());
+    api.listTrainingReviewFrames.mockRejectedValueOnce(new Error("502 upstream closed"));
+    mount(api);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Ultra couldn’t load your images");
+    expect(screen.queryByText("502 upstream closed")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(screen.getByText("502 upstream closed")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Is this a prairie dog?")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+  it("doesn’t say suggestions are on their way once finding them has failed", async () => {
+    const waiting: ReviewFrame = {
+      ...fixture(),
+      proposals: [],
+      suggestion: {
+        version_id: "older",
+        weights_sha256: "b".repeat(64),
+        phash: "0".repeat(16),
+        revision: 1,
+        job_id: "",
+      },
+    };
+    const api = {
+      ...mockApi(waiting),
+      suggestTrainingReviews: vi.fn().mockRejectedValue(new Error("down")),
+    };
+    api.listTrainingReviewFrames.mockResolvedValue({
+      owner_id: "owner-a",
+      frames: [waiting],
+      has_more: false,
+      offset: 0,
+      active_version: "current",
+    });
+    mount(api);
+    await screen.findByText(/Finding suggestions for 1 image/);
+    expect(await screen.findByRole("alert")).toHaveTextContent("RareSpot couldn’t finish");
+    expect(screen.queryByText(/Finding suggestions/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  });
+  it("keeps a picture that didn’t load away from a decision", async () => {
+    const view = mount(mockApi(fixture()));
+    await screen.findByText("Is this a prairie dog?");
+    fireEvent.error(view.container.querySelector("svg image")!);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Ultra couldn’t load this image");
+    expect(screen.getByRole("button", { name: "Yes, correct" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Zoom in" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    fireEvent.load(view.container.querySelector("svg image")!);
+    expect(screen.getByRole("button", { name: "Yes, correct" })).toBeEnabled();
   });
 });

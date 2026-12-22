@@ -1,34 +1,42 @@
-// The verdict experience (§14.4-F): three layers - exclusion-honest sentence,
-// plain-language grouped checked-list, and the See-the-numbers clause table
-// (defaults OPEN on fail, with the mandatory trust-restoring sentence). The
-// table renders the pinned guardrails.clauses[] shape data-driven; when the
-// shape is absent the page degrades to reasons-only and omits the table.
-
-import { Fragment } from "react";
+// The result of a comparison, in three layers: the conclusion, what was checked in plain words, and the
+// numbers. The numbers start open when it failed, because that is when someone asks why.
 
 import { Button } from "@/components/ui/button";
-import type { GateGuardrailsWire } from "../../types";
+import { Status } from "@/components/ui/status";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
   groupVerdict,
   normalizeGateClauses,
   verdictSentence,
+  type GateClause,
   type TrainingPhaseState,
-} from "../../features/training/state";
-import { formatMetric, formatTimestamp, shortHash } from "./format";
+} from "@/features/training/state";
+import type { GateGuardrailsWire } from "@/types";
+import { Fold } from "./Fold";
+import { formatMetric, plainText, sentence } from "./format";
+import { Provenance } from "./Provenance";
+import { Caveat, Step } from "./Step";
+
+function Outcome({ outcome }: { outcome: GateClause["outcome"] }) {
+  if (outcome === "failed") return <Status tone="bad">Failed</Status>;
+  return <Status>{outcome === "passed" ? "Passed" : "Not checked"}</Status>;
+}
 
 export function GateBVerdict({
   state,
   guardrails,
-  goldVersionLabel,
+  testSet,
   heldOutPending,
+  busy,
   onPromote,
   onDismiss,
   onRerunBenchmark,
 }: {
   state: TrainingPhaseState;
   guardrails: GateGuardrailsWire;
-  goldVersionLabel: string;
+  testSet: string;
   heldOutPending: boolean;
+  busy: boolean;
   onPromote: () => void;
   onDismiss: () => void;
   onRerunBenchmark: () => void;
@@ -36,147 +44,108 @@ export function GateBVerdict({
   const gate = normalizeGateClauses(guardrails);
   const groups = groupVerdict(gate);
   const failed = state.phase === "candidate-failed";
-  const versionId = state.candidate?.version_id ?? "";
 
   return (
-    <div>
-      <p className="training-focal-lead">
-        <span className="training-status-dot" data-tone={failed ? "danger" : undefined} aria-hidden="true" />
-        <span>{verdictSentence(versionId, gate, goldVersionLabel)}</span>
-      </p>
-      {failed ? <p className="training-gloss">Your current model stays in use.</p> : null}
-      {!failed && <p className="training-gloss">You can try the new version on a small share of live requests before switching everyone.</p>}
-
-      <div className="training-verdict-groups">
-        {groups.map((group) => (
-          <div key={group.label} data-outcome={group.outcome}>
-            <span className={group.outcome === "excluded" ? "training-stat-tile-label" : undefined}>
-              {group.label}
-              {group.outcome === "excluded" ? " — excluded, waiting on new survey data" : ""}
-            </span>
-            <span aria-hidden="true" className={group.outcome === "failed" ? "training-clause-fail" : undefined}>
-              {group.outcome === "passed" ? "✓" : group.outcome === "failed" ? "×" : "—"}
-            </span>
-            <span className="sr-only">{group.outcome}</span>
-          </div>
-        ))}
-      </div>
-      {groups
-        .filter((group) => group.outcome === "failed")
-        .flatMap((group) => group.reasons)
-        .map((reason) => (
-          <p key={reason} className="training-verdict-reason training-gloss">
-            {reason}
-          </p>
-        ))}
-
-      {gate.degraded ? (
-        <p className="training-provenance">
-          Run the comparison again for detailed results.
+    <div className="grid gap-4" data-phase={state.phase}>
+      <Step
+        title={failed ? "The new version didn’t pass" : "The new version passed"}
+        actions={
+          <>
+            <Button variant="ghost" disabled={busy} onClick={onDismiss}>
+              Set this version aside
+            </Button>
+            {state.primary === "promote-canary" ? (
+              <Button disabled={busy} onClick={onPromote}>
+                Start live trial
+              </Button>
+            ) : failed ? (
+              <Button variant="outline" disabled={busy} onClick={onRerunBenchmark}>
+                Compare again
+              </Button>
+            ) : null}
+          </>
+        }
+      >
+        <p className="[overflow-wrap:anywhere]">
+          {verdictSentence(state.candidate?.version_id ?? "The new version", gate, testSet)}
         </p>
-      ) : (
-        <details className="training-disclosure" open={failed}>
-          <summary>
-            <span className="training-disclosure-chevron" aria-hidden="true">
-              ›
+        <p>
+          {failed
+            ? "Your current version stays in use."
+            : state.canarySuppressesPromote
+              ? "Finish the live trial that is running before starting another."
+              : "Try it on a small share of live requests before switching everyone."}
+        </p>
+      </Step>
+
+      <ul className="grid max-w-(--frame-reading)">
+        {groups.map((group) => (
+          <li
+            key={group.label}
+            data-outcome={group.outcome}
+            className="flex min-h-(--control-lg) items-baseline justify-between gap-4 border-b border-line py-3 text-body last:border-0"
+          >
+            <span className="grid gap-1">
+              {plainText(group.label)}
+              {group.outcome === "failed"
+                ? group.reasons.filter((reason) => reason !== group.label).map((reason) => (
+                    <span key={reason} className="text-small text-ink-secondary">
+                      {sentence(reason)}
+                    </span>
+                  ))
+                : null}
             </span>
-            See the numbers
-          </summary>
-          <div className="training-disclosure-body">
-            <table className="training-clause-table">
-              <thead>
-                <tr>
-                  <th scope="col">Check</th>
-                  <th scope="col" data-numeric="true">
-                    Candidate
-                  </th>
-                  <th scope="col" data-numeric="true">
-                    Active
-                  </th>
-                  <th scope="col" data-numeric="true">
-                    Tolerance
-                  </th>
-                  <th scope="col" data-numeric="true">
-                    Result
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {gate.clauses.map((clause) => (
-                  <Fragment key={clause.key + clause.metricPath}>
-                    <tr>
-                      <td>{clause.label}</td>
-                      <td data-numeric="true">{formatMetric(clause.candidate)}</td>
-                      <td data-numeric="true">{formatMetric(clause.active)}</td>
-                      <td data-numeric="true">{clause.tolerance}</td>
-                      <td data-numeric="true">
-                        {clause.outcome === "passed" ? (
-                          <span aria-hidden="true">✓</span>
-                        ) : clause.outcome === "failed" ? (
-                          <span aria-hidden="true" className="training-clause-fail">
-                            ×
-                          </span>
-                        ) : (
-                          <span>— excluded</span>
-                        )}
-                        <span className="sr-only">{clause.outcome}</span>
-                      </td>
-                    </tr>
-                    {clause.reason ? (
-                      <tr className="training-clause-note">
-                        <td colSpan={5}>{clause.reason}</td>
-                      </tr>
-                    ) : null}
-                  </Fragment>
-                ))}
-              </tbody>
-            </table>
-            <p className="training-provenance">
-              Benchmarked {formatTimestamp(guardrails.benchmarked_at)} against {goldVersionLabel}
-              {guardrails.gold_set_content_hash ? ` (${shortHash(guardrails.gold_set_content_hash)})` : ""}
-              {guardrails.report_uri ? (
-                <>
-                  {" · "}
-                  <a href={guardrails.report_uri} target="_blank" rel="noreferrer">
-                    View full report
-                  </a>
-                </>
-              ) : null}
-            </p>
-          </div>
-        </details>
-      )}
+            <Outcome outcome={group.outcome} />
+          </li>
+        ))}
+      </ul>
 
       {!failed && heldOutPending ? (
-        <div className="training-caveat-row">
-          <span className="training-held-out-flag">Generalization unchecked</span>
-          <p>
-            No held-out survey data yet — the gate currently measures forgetting and the production operating point
-            only. It joins automatically when a post-checkpoint survey is added.
-          </p>
-        </div>
+        <Caveat title="Not checked on a new survey">
+          There are no labeled images yet from a survey this model hasn’t seen. This check starts on its own once
+          there are.
+        </Caveat>
       ) : null}
 
-      {state.canarySuppressesPromote ? (
-        <p className="training-gloss">Finish the current live trial before starting another one.</p>
-      ) : null}
-
-      <div className="training-actions">
-        <span>
-          {state.primary === "promote-canary" ? (
-            <Button className="training-primary-action" onClick={onPromote}>
-              Start live trial
-            </Button>
-          ) : failed ? (
-            <button type="button" className="training-ghost-action" onClick={onRerunBenchmark}>
-              Compare again
-            </button>
-          ) : null}
-        </span>
-        <button type="button" className="training-ghost-action" onClick={onDismiss}>
-          Set this version aside
-        </button>
-      </div>
+      {gate.degraded ? (
+        <p className="text-small text-muted-foreground">Compare again to see the numbers.</p>
+      ) : (
+        <Fold title="See the numbers" defaultOpen={failed}>
+          <Table containerClassName="max-w-(--frame-reading)">
+            <TableHeader>
+              <TableRow>
+                <TableHead>Check</TableHead>
+                <TableHead numeric>New</TableHead>
+                <TableHead numeric>Current</TableHead>
+                <TableHead numeric>Allowed</TableHead>
+                <TableHead className="w-28">Result</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {gate.clauses.map((clause) => (
+                <TableRow key={clause.key + clause.metricPath}>
+                  <TableCell className="min-w-48 py-2">
+                    {plainText(clause.label)}
+                    {/* A failed check already says why, in the list above. */}
+                    {clause.reason && clause.outcome !== "failed" ? (
+                      <span className="block text-caption text-muted-foreground">{sentence(clause.reason)}</span>
+                    ) : null}
+                  </TableCell>
+                  <TableCell numeric>{formatMetric(clause.candidate)}</TableCell>
+                  <TableCell numeric>{formatMetric(clause.active)}</TableCell>
+                  <TableCell numeric className="whitespace-nowrap">
+                    {clause.tolerance}
+                  </TableCell>
+                  <TableCell>
+                    <Outcome outcome={clause.outcome} />
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          <Provenance guardrails={guardrails} testSet={testSet} />
+        </Fold>
+      )}
     </div>
   );
 }

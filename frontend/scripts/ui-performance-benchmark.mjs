@@ -32,7 +32,7 @@ const cases = [
   {
     name: "training-route",
     buttonSelector: '.app-sidebar-static button[title^="Training dashboard"]',
-    readySelector: ".training-panel",
+    readySelector: ".training-workspace",
   },
   {
     name: "scientific-viewer-route",

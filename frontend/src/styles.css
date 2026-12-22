@@ -3891,7 +3891,7 @@ textarea.composer-editor::placeholder {
   word-break: normal;
 }
 
-.pk-markdown > blockquote {
+.pk-markdown blockquote {
   border-left: 2px solid var(--line-strong);
   padding-left: var(--space-16);
   color: var(--text-secondary);
@@ -4120,8 +4120,13 @@ textarea.composer-editor::placeholder {
   background: transparent !important;
 }
 
-/* The highlighter lets the keyboard into its pre so long lines can be scrolled. */
+/* The highlighter lets the keyboard into its pre so long lines can be scrolled. The pre is as wide as those
+   lines, so the box that can be seen carries the ring. */
 .pk-code-render pre:focus-visible {
+  outline: none;
+}
+
+.pk-code-render:has(pre:focus-visible) {
   outline: 2px solid var(--ring);
   outline-offset: -2px;
   border-radius: var(--radius-card);

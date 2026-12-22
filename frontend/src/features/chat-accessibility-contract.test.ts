@@ -79,6 +79,25 @@ describe("skip link", () => {
   });
 });
 
+describe("code keyboard focus", () => {
+  it("draws the ring on the box that can be seen, not on lines wider than it", () => {
+    // The pre is as wide as its longest line, so its own ring showed only a top and a bottom edge.
+    expect(stylesSource).toMatch(/\.pk-code-render pre:focus-visible\s*\{\s*outline:\s*none;\s*\}/);
+    expect(stylesSource).toMatch(
+      /\.pk-code-render:has\(pre:focus-visible\)\s*\{[^}]*outline:\s*2px solid var\(--ring\);\s*outline-offset:\s*-2px;/s
+    );
+    expect(stylesSource).toMatch(/\.pk-code-render\s*\{[^}]*overflow:\s*auto;/s);
+  });
+});
+
+describe("quotes in an answer", () => {
+  it("marks a quote wherever it stands, inside a list item too", () => {
+    expect(stylesSource).toMatch(
+      /\.pk-markdown blockquote\s*\{\s*border-left:\s*2px solid var\(--line-strong\);[^}]*color:\s*var\(--text-secondary\);/s
+    );
+  });
+});
+
 describe("sidebar keyboard focus", () => {
   it("restores a visible focus ring on the flat sidebar controls", () => {
     // These controls ship Tailwind's `outline-hidden` + `focus-visible:ring-2`,

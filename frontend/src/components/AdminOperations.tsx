@@ -33,6 +33,7 @@ import {
 } from "@/components/ui/table";
 import { useActionFocus } from "@/hooks/use-action-focus";
 import { formatBytes } from "@/lib/format";
+import { plural, sentenceCase } from "@/lib/words";
 import type {
   AdminActivityPeriod,
   AdminDatabaseQueryStats,
@@ -65,7 +66,6 @@ import {
   formatCount,
   formatDuration,
   formatShare,
-  sentenceCase,
 } from "./admin-format";
 
 export type AdminOperationsProps = {
@@ -152,11 +152,6 @@ const formatMilliseconds = (value: number | null | undefined): string => {
     return "0 ms";
   }
   return numeric >= 1000 ? `${(numeric / 1000).toFixed(2)} s` : `${numeric.toFixed(numeric >= 10 ? 0 : 1)} ms`;
-};
-
-const plural = (count: number | null | undefined, singular: string): string => {
-  const safe = Math.max(0, Number(count ?? 0) || 0);
-  return `${formatCount(safe)} ${singular}${safe === 1 ? "" : "s"}`;
 };
 
 const isRecoverableRunStatus = (status: string): boolean =>

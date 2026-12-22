@@ -1,5 +1,7 @@
 // Shared formatting for the Training screen. A missing value is a dash, or words the caller chooses.
 
+import { capitalize } from "@/lib/words";
+
 /** A date says its year only when it isn't this one. */
 const yearOf = (date: Date) =>
   date.getFullYear() === new Date().getFullYear() ? undefined : ("numeric" as const);
@@ -49,7 +51,4 @@ export const formatMetric = (value: number | null): string =>
 export const plainText = (value: string): string =>
   value.replaceAll("prairie_dog", "prairie dog").replaceAll(" - ", ", ").replaceAll(" — ", ", ");
 
-export const sentence = (value: string): string => {
-  const text = plainText(value.trim());
-  return text.charAt(0).toUpperCase() + text.slice(1);
-};
+export const sentence = (value: string): string => capitalize(plainText(value.trim()));

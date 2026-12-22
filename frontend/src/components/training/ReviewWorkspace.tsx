@@ -61,6 +61,7 @@ import { Fold } from "./Fold";
 import { formatCount } from "./format";
 import { ReviewImage, type ReviewEdit } from "./ReviewImage";
 import { ShortcutKey } from "./ShortcutKey";
+import type { Trouble } from "./trouble";
 
 const MODEL = "yolov5_rarespot";
 type Selection = { frameId: string; proposalId: string | null };
@@ -71,8 +72,6 @@ const reviewId = () =>
   typeof crypto.randomUUID === "function"
     ? crypto.randomUUID()
     : Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
-/** What went wrong, what to do about it, and the raw message for whoever wants it. */
-type Trouble = { title: string; help?: string; details?: string; reload?: boolean };
 const rawMessage = (cause: unknown) => (cause instanceof Error ? cause.message : undefined);
 /** A failure this workspace can explain in its own words. */
 class ReviewTrouble extends Error {}

@@ -69,6 +69,7 @@ import { ApiError } from "@/lib/api";
 import { focusCameFromKeyboard } from "@/lib/focusSource";
 import { cn } from "@/lib/utils";
 import { formatBytes } from "@/lib/format";
+import { plural } from "@/lib/words";
 import { VideoThumbnail } from "./viewer/VideoThumbnail";
 import { ZScrubThumbnail } from "./viewer/ZScrubThumbnail";
 import { ResourceQuickPeek } from "./ResourceQuickPeek";
@@ -639,9 +640,6 @@ const fileMatchesUploadProgress = (file: File, item: ResourceUploadProgress): bo
   return selectedPath === expectedPath;
 };
 
-const pluralSummary = (count: number, singular: string, plural = `${singular}s`): string =>
-  `${count.toLocaleString()} ${count === 1 ? singular : plural}`;
-
 /** Who else can read a file, in a few words. Null while it is private. */
 const resourceSharingLabel = (resource: ResourceRecord): string | null => {
   const summary = resource.share_summary;
@@ -1108,7 +1106,7 @@ export function ResourceBrowser({
     Number(activeTagFilter.length > 0);
   // Nothing is said while there is nothing to count: the screen itself says why.
   const itemCount = loading ? 0 : Math.max(safeTotalCount, visibleCount);
-  const countLabel = itemCount > 0 ? pluralSummary(itemCount, "item") : undefined;
+  const countLabel = itemCount > 0 ? plural(itemCount, "item") : undefined;
   const visibleUploadProgress = uploadProgress.filter(
     (item) => item.status !== "completed" && item.status !== "canceled"
   );
@@ -1749,7 +1747,7 @@ export function ResourceBrowser({
       "text/plain",
       selectedDragResourceIds.length === 1
         ? resourceDisplayName(resource)
-        : pluralSummary(selectedDragResourceIds.length, "resource")
+        : plural(selectedDragResourceIds.length, "resource")
     );
     setDraggedResourceId(resource.file_id);
   };
@@ -2604,7 +2602,7 @@ export function ResourceBrowser({
                 variant="ghost"
                 size="xs"
                 className="text-ink-secondary max-md:min-w-11"
-                aria-label={`${pluralSummary(more.length, "more tag")} for ${displayName}`}
+                aria-label={`${plural(more.length, "more tag")} for ${displayName}`}
               >
                 +{more.length}
               </Button>
@@ -2921,7 +2919,7 @@ export function ResourceBrowser({
         title: `Nothing matches “${trimmedQuery}”`,
         ...(activeFilterCount > 0
           ? {
-              words: `${pluralSummary(activeFilterCount, "filter")} on as well.`,
+              words: `${plural(activeFilterCount, "filter")} on as well.`,
               step: { label: "Clear search and filters", does: "clear" },
             }
           : {
@@ -3474,7 +3472,7 @@ export function ResourceBrowser({
             closeBulkShareSheet();
           }
         }}
-        subject={pluralSummary(selectedResourceCount, "item")}
+        subject={plural(selectedResourceCount, "item")}
         description={`Add a person or team that can read ${
           selectedResourceCount === 1 ? "this resource" : "these resources"
         }.`}
@@ -3648,7 +3646,7 @@ export function ResourceBrowser({
 }
 
 const collectionCountLabel = (collection: ResourceCollectionRecord): string =>
-  pluralSummary(Math.max(0, Number(collection.resource_count) || 0), "item");
+  plural(collection.resource_count, "item");
 
 function FolderWords({ collection }: { collection: ResourceCollectionRecord }) {
   return (

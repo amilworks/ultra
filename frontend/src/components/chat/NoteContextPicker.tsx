@@ -23,6 +23,7 @@ import {
   type NoteDirectAppendReceipt,
   type NoteListItem,
 } from "@/lib/api";
+import { errorText } from "@/lib/words";
 import { Button } from "@/components/ui/button";
 import { Loading } from "@/components/ui/loading";
 import { Problem } from "@/components/ui/problem";
@@ -53,9 +54,6 @@ const noteBeginning = (snippet: string): string =>
     .replace(/\*\*|==|~~|`/g, "")
     .replace(/\s+/g, " ")
     .trim();
-
-const messageOf = (error: unknown): string | null =>
-  error instanceof Error ? error.message : null;
 
 const appendUniqueNotes = (
   current: readonly NoteListItem[],
@@ -445,7 +443,7 @@ export function AddSelectionToNoteDialog({
           setNotes([]);
           setNextOffset(0);
           setHasMore(false);
-          setProblem({ title: "Your Notes did not load.", details: messageOf(requestError) });
+          setProblem({ title: "Your Notes did not load.", details: errorText(requestError) });
           setLoading(false);
         });
     }, query ? 180 : 0);
@@ -531,7 +529,7 @@ export function AddSelectionToNoteDialog({
           status: definitelyRejected ? "rejected" : "uncertain",
         });
         setFailedTarget(target);
-        const details = messageOf(requestError);
+        const details = errorText(requestError);
         setProblem(
           definitelyRejected
             ? { title: `The selection was not added to “${noteLabel(target)}”.`, details }
@@ -566,7 +564,7 @@ export function AddSelectionToNoteDialog({
       setProblem({
         title: "Couldn’t discard this",
         next: "Your selection is still here. Discard it again, or try again to add it.",
-        details: messageOf(requestError),
+        details: errorText(requestError),
       });
     } finally {
       writeInFlightRef.current = false;
@@ -592,7 +590,7 @@ export function AddSelectionToNoteDialog({
         setHasMore(page.notes.length > 0 && consumed < page.total_count);
       }
     } catch (requestError) {
-      setProblem({ title: "The next Notes did not load.", details: messageOf(requestError) });
+      setProblem({ title: "The next Notes did not load.", details: errorText(requestError) });
     } finally {
       setLoadingMore(false);
     }

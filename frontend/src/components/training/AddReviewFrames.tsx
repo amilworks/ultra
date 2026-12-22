@@ -21,10 +21,9 @@ import type { ReviewFrame } from "@/features/training/review";
 import { trackReviewWrite } from "@/features/training/reviewRecovery";
 import type { ApiClient } from "@/lib/api";
 import type { ResourceRecord } from "@/types";
+import type { Trouble } from "./trouble";
 
 type ImportResult = { id: string; name: string; error?: string };
-/** What went wrong, what to do about it, and the raw message for whoever wants it. */
-type Trouble = { title: string; help: string; details?: string };
 /** A file this dialog can say something about before it sends anything. */
 class PredictionsProblem extends Error {}
 const MAX_BATCH = 50;

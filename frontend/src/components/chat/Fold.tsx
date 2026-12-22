@@ -4,7 +4,7 @@ import { ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
-type FoldProps = {
+type MountedFoldProps = {
   /** The one line you see. */
   summary: ReactNode;
   children: ReactNode;
@@ -13,7 +13,7 @@ type FoldProps = {
 
 /* One quiet line that opens. The body stays mounted while it is shut: the live stream has a single
    consumer inside one, and the browser can still find text in it. */
-export function Fold({ summary, children, className }: FoldProps) {
+export function MountedFold({ summary, children, className }: MountedFoldProps) {
   return (
     <details className={cn("chat-fold", className)}>
       <summary>

@@ -112,7 +112,9 @@ const isolationRules = [
     why: "the app shell must not pull the editor runtime; the composer loads it lazily",
   },
   {
-    from: /^SliceStackVolumeCanvas-.*\.js$/,
+    // Two viewers share the volume canvas, and Rolldown names a shared chunk after any module in it. So
+    // this one is found by a class name only that canvas writes.
+    holds: "viewer-volume-orientation-triad",
     mustNotImport: "vendor-spark",
     why: "the volume viewer must not pull the Gaussian-splat runtime",
   },
@@ -124,12 +126,13 @@ const isolationRules = [
 ];
 
 for (const rule of isolationRules) {
-  const match = assets.find((asset) => rule.from.test(asset.file));
+  const read = (file) => fs.readFileSync(path.join(distAssetsDir, file), "utf8");
+  const match = assets.find(({ file }) => (rule.holds ? read(file).includes(rule.holds) : rule.from.test(file)));
   if (!match) {
-    failures.push(`Missing expected bundle chunk for isolation rule. Pattern: ${rule.from}`);
+    failures.push(`Missing expected bundle chunk for isolation rule: ${rule.holds ?? rule.from}`);
     continue;
   }
-  const source = fs.readFileSync(path.join(distAssetsDir, match.file), "utf8");
+  const source = read(match.file);
   // A STATIC import is the violation. Vite also lists a lazy chunk's own
   // dependencies as preload strings in whoever imports it dynamically — that
   // string names the chunk without loading it, and is not a dependency edge.

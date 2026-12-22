@@ -32,7 +32,7 @@ describe("ScreenHeader", () => {
   it("puts the name, what it holds and the actions on one line", () => {
     setWidth(1280);
     render(header);
-    expect(screen.getByRole("heading", { level: 2, name: "Notes" })).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "Notes" })).toBeTruthy();
     expect(screen.getByText("3 notes")).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "New note" })).toHaveLength(1);
   });

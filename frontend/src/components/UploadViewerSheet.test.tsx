@@ -135,7 +135,7 @@ describe("UploadViewerWorkspace PDF uploads", () => {
     const { getUploadViewer } = renderWorkspace(pdfUpload);
 
     expect(await screen.findByRole("region", { name: "PDF reader" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 2, name: "bright-4b.pdf" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "bright-4b.pdf" })).toBeInTheDocument();
     expect(screen.getByText("Document · PDF · 4.3 MB")).toBeInTheDocument();
     expect(screen.getByTitle("PDF viewer for bright-4b.pdf")).toHaveAttribute(
       "src",
@@ -195,7 +195,7 @@ describe("UploadViewerWorkspace unsupported Office documents", () => {
     expect(
       await screen.findByRole("region", { name: "Office document download" })
     ).toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 2, name: originalName })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: originalName })).toBeInTheDocument();
     expect(
       screen.getByRole("heading", { level: 3, name: "Document preview unavailable" })
     ).toBeInTheDocument();
@@ -261,7 +261,7 @@ describe("UploadViewerWorkspace open files", () => {
         onFileChange={onFileChange}
       />
     );
-    expect(screen.getByRole("heading", { level: 2, name: "Lens" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Lens" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 3, name: "Open a file from Resources" })).toBeInTheDocument();
     expect(screen.queryByRole("tablist", { name: "Open files" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Open Resources" }));
@@ -297,7 +297,7 @@ describe("UploadViewerWorkspace open files", () => {
 
     fireEvent.mouseDown(files.getByRole("tab", { name: "supplement.pdf" }));
     expect(files.getByRole("tab", { name: "supplement.pdf" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("heading", { level: 2, name: "supplement.pdf" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "supplement.pdf" })).toBeInTheDocument();
     expect(screen.getByTitle("PDF viewer for supplement.pdf")).toBeInTheDocument();
     expect(onFileChange).toHaveBeenLastCalledWith("supplement.pdf");
   });
@@ -452,7 +452,7 @@ describe("UploadViewerWorkspace volume defaults", () => {
     );
 
     const shell = await screen.findByTestId("image-viewer-shell");
-    expect(screen.getByRole("heading", { level: 2, name: "ct-head.nii.gz" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "ct-head.nii.gz" })).toBeInTheDocument();
     expect(screen.getByText("Volume · 512 × 512 × 32 vox")).toBeInTheDocument();
     // Brain CT with only a heuristic backend window opens on the brain window.
     expect(shell).toHaveAttribute("data-enhancement", "hounsfield:40.000:80.000");

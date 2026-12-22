@@ -15153,18 +15153,15 @@ export function App() {
                 activeConversation.messages.some((message) => message.role === "user")
               ? activeConversation.title
               : null;
-  // Every view needs exactly one document heading, and the app had none: the
-  // outline started at an H2 inside message prose, so a screen reader's
-  // heading rotor opened onto whatever the model happened to write. The
-  // visible chrome already names the view in a different place per panel (the
-  // mobile bar, a page header, or nothing at all in chat), so this H1 is
-  // screen-reader-only — it gives assistive tech a stable "where am I" anchor
-  // without adding a second visible title.
-  // Lens names its file in a heading of its own, so this one stays the view's name.
+  // Every screen has one h1. Where its name is drawn, that is it: in the ScreenHeader, or on a phone in the
+  // top bar. This one is for screen readers, where nothing on screen says the name: on Home, and over a chat
+  // on a wide screen.
   const documentHeading =
-    activePanel === "scientific-viewer"
-      ? "Lens"
-      : (mobileShellTitle ?? (activePanel === "chat" ? "New chat" : "Ultra"));
+    activePanel !== "chat" || (isPhoneView && mobileShellTitle)
+      ? null
+      : (mobileShellTitle ??
+        (activeConversation?.hydrated === false ? activeConversation.title : "New chat"));
+  const MobileShellTitle = isPhoneView && mobileShellTitle ? "h1" : "div";
   const historyListState: HistoryListState =
     conversationListFailure !== null ? "failed" : conversationsHydrated ? "ready" : "loading";
   // The open sidebar says this itself, beside the chats that are missing.
@@ -15532,20 +15529,20 @@ export function App() {
               : undefined
           }
         >
-          <h1 className="sr-only">{documentHeading}</h1>
+          {documentHeading ? <h1 className="sr-only">{documentHeading}</h1> : null}
           <div className="app-mobile-shell-bar md:hidden">
             {/* A screen that has gone one level in portals its way back in here, in place of the sidebar
                 button. */}
             <div ref={setPhoneBarLeadingSlot} className="app-mobile-shell-leading">
               <SidebarTrigger className="app-mobile-sidebar-trigger" aria-label="Open navigation" />
             </div>
-            <div className="app-mobile-shell-title">
+            <MobileShellTitle className="app-mobile-shell-title">
               {activePanel === "scientific-viewer" && lensFileName ? (
                 <MiddleTruncate className="justify-center">{lensFileName}</MiddleTruncate>
               ) : (
                 mobileShellTitle ?? <BrandWordmark />
               )}
-            </div>
+            </MobileShellTitle>
             {/* One action. Home and Chat put theirs here; every other screen portals its own into this
                 slot from its ScreenHeader, where the action's state lives. */}
             <div ref={setPhoneBarActionSlot} className="app-mobile-shell-action">

@@ -73,7 +73,7 @@ describe("ScientificViewerPage", () => {
 
   it("titles the screen Lens when nothing it was asked for opened", () => {
     renderPage({ unavailableFileIds: ["missing-1"] });
-    expect(screen.getByRole("heading", { level: 2, name: "Lens" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Lens" })).toBeInTheDocument();
   });
 
   describe("empty-state notice", () => {

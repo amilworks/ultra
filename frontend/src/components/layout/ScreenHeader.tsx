@@ -33,8 +33,9 @@ export function usePhoneForm(): boolean {
 
 /**
  * The same line at the top of every screen: the name on the gutter, what it holds beside it, and what you
- * can do at the right. On a phone the app's top bar already carries the name, so only `phoneAction` is
- * left, and it moves up there, with `phoneLeading` at the other end while there is somewhere to go back to.
+ * can do at the right. The name is the page's one h1. On a phone the app's top bar already carries it, so
+ * only `phoneAction` is left, and it moves up there, with `phoneLeading` at the other end while there is
+ * somewhere to go back to.
  */
 export function ScreenHeader({
   title,
@@ -42,8 +43,6 @@ export function ScreenHeader({
   actions,
   phoneAction,
   phoneLeading,
-  headingLevel: Heading = "h2",
-  headingId,
   className,
 }: {
   title: ReactNode;
@@ -54,8 +53,6 @@ export function ScreenHeader({
   phoneAction?: ReactNode;
   /** The way back, one icon button, 44 by 44. It takes the place of the sidebar button. */
   phoneLeading?: ReactNode;
-  headingLevel?: "h1" | "h2";
-  headingId?: string;
   className?: string;
 }) {
   const isPhone = usePhoneForm();
@@ -72,9 +69,9 @@ export function ScreenHeader({
       data-slot="screen-header"
       className={cn("flex h-(--head) min-w-0 shrink-0 items-center gap-3", className)}
     >
-      <Heading id={headingId} data-slot="screen-title" className="min-w-0 truncate text-title text-foreground">
+      <h1 data-slot="screen-title" className="min-w-0 truncate text-title text-foreground">
         {title}
-      </Heading>
+      </h1>
       {context ? (
         // Four down, so 14 on 20 stands on the same line as 20 on 28. The name is the last thing to give way:
         // where they do not both fit, the context is left out whole (it drops to a second line, which is cut)

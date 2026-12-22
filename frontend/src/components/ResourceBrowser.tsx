@@ -294,7 +294,8 @@ const statusFilters: Array<{ value: ResourceStatusFilter; label: string }> = [
 ];
 
 const RESOURCE_SKELETON_COUNT = 8;
-const RESOURCE_TAGS_SHOWN = 2;
+/** On a tile of a narrow phone two tags leave the first no room for a letter. */
+const RESOURCE_TAGS_SHOWN = { desktop: 2, phone: 1 };
 
 /** Tiles and folders share one grid, so they line up. Never fewer than two across: one tile the width of
  * the screen is a poster, not a list. */
@@ -447,7 +448,9 @@ function ResourceName({
   return (
     <span data-slot="resource-name" title={realName} className={cn("block min-w-0 overflow-hidden", className)}>
       {derivedTitle ? (
-        <span className="block truncate">{markMatches(name, matches)}</span>
+        <span dir="auto" className="block truncate text-left">
+          {markMatches(name, matches)}
+        </span>
       ) : (
         <MiddleTruncate
           tail={resourceNameTail(name)}
@@ -2391,7 +2394,9 @@ export function ResourceBrowser({
                   disabled={!canMoveSelectionToFolder}
                 >
                   <Folder data-icon="inline-start" />
-                  <span className="min-w-0 flex-1 truncate">{collection.name}</span>
+                  <span dir="auto" className="min-w-0 flex-1 truncate text-left">
+                    {collection.name}
+                  </span>
                   <span className="text-caption text-muted-foreground">
                     {collectionCountLabel(collection)}
                   </span>
@@ -2476,19 +2481,20 @@ export function ResourceBrowser({
     };
   };
 
-  // Two tags and a count, on one line, so every tile in a row is as tall as its neighbours.
+  // A tag or two and a count, on one line, so every tile in a row is as tall as its neighbours.
   const renderTags = (tags: string[], displayName: string, className?: string): ReactNode => {
     if (tags.length === 0) {
       return null;
     }
-    const more = tags.slice(RESOURCE_TAGS_SHOWN);
+    const shown = isPhone ? RESOURCE_TAGS_SHOWN.phone : RESOURCE_TAGS_SHOWN.desktop;
+    const more = tags.slice(shown);
     return (
       <div
         className={cn("flex min-w-0 gap-1", className)}
         role="group"
         aria-label={`Tags for ${displayName}`}
       >
-        {tags.slice(0, RESOURCE_TAGS_SHOWN).map((tag) => (
+        {tags.slice(0, shown).map((tag) => (
           <Button
             key={tag}
             type="button"
@@ -2499,7 +2505,9 @@ export function ResourceBrowser({
             disabled={!onTagFilterChange}
             aria-label={`Filter by tag ${tag}`}
           >
-            <span className="truncate">{tag}</span>
+            <span dir="auto" className="truncate">
+              {tag}
+            </span>
           </Button>
         ))}
         {more.length > 0 ? (
@@ -2522,7 +2530,9 @@ export function ResourceBrowser({
                   disabled={!onTagFilterChange}
                   onSelect={() => applyTagFilter(tag)}
                 >
-                  <span className="truncate">{tag}</span>
+                  <span dir="auto" className="truncate">
+                    {tag}
+                  </span>
                 </DropdownMenuItem>
               ))}
             </DropdownMenuContent>
@@ -2659,7 +2669,7 @@ export function ResourceBrowser({
                 fetchHead={quickPeekFetch}
                 className="text-small font-medium"
               />
-              <p className="truncate text-caption text-muted-foreground">
+              <p className="truncate text-caption text-muted-foreground group-hover/tile:text-ink-secondary group-active/tile:text-ink-secondary">
                 {[typeLabel, formatBytes(resource.size_bytes), formatResourceDay(resource.created_at)]
                   .filter(Boolean)
                   .join(" · ")}
@@ -2964,7 +2974,8 @@ export function ResourceBrowser({
         data-file-drop-active={fileDropTargetId === "resources" ? "true" : undefined}
         className="mx-1 mb-1 flex shrink-0 grow flex-col gap-5 rounded-panel px-[calc(var(--gutter)-var(--space-4))] pt-3 pb-8 -outline-offset-1 outline-(--line-strong) max-md:pb-6 data-[file-drop-active=true]:bg-(--fill-1) data-[file-drop-active=true]:outline-1 data-[file-drop-active=true]:outline-dashed"
         onDragLeave={(event) => {
-          if (event.currentTarget === event.target && fileDropTargetId === "resources") {
+          // Every file crossed on the way says it was left.
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
             setFileDropTargetId("");
           }
         }}
@@ -3003,7 +3014,12 @@ export function ResourceBrowser({
                 className="-mx-2 flex min-h-(--control) items-center rounded-row focus-visible:outline-2 focus-visible:outline-solid"
                 onKeyDown={(event) => handleCollectionKeyDown(event, activeResourceCollection)}
               >
-                <nav aria-label="Folder path" className="flex min-w-0 items-center gap-0.5">
+                {/* A grid, because a row takes from every name alike and leaves a short one unreadable. Here
+                    only a name that is longer than its share gives way. */}
+                <nav
+                  aria-label="Folder path"
+                  className="grid min-w-0 auto-cols-[minmax(0,max-content)] grid-flow-col grid-cols-[max-content] items-center gap-0.5"
+                >
                   {onClearActiveCollection ? (
                     <Button
                       type="button"
@@ -3039,7 +3055,7 @@ export function ResourceBrowser({
                         aria-label={`Go up to folder ${activeParentCollectionName || "Parent folder"}`}
                         onClick={navigateFromActiveFolder}
                       >
-                        <span className="truncate">
+                        <span dir="auto" className="truncate">
                           {activeParentCollectionName || "Parent folder"}
                         </span>
                       </Button>
@@ -3056,10 +3072,16 @@ export function ResourceBrowser({
                       aria-label={activeFolderNavigationLabel}
                       onClick={navigateFromActiveFolder}
                     >
-                      <span className="truncate">{activeFolderName}</span>
+                      <span dir="auto" className="truncate">
+                        {activeFolderName}
+                      </span>
                     </Button>
                   ) : (
-                    <span aria-current="page" className="min-w-0 truncate px-2 text-action">
+                    <span
+                      dir="auto"
+                      aria-current="page"
+                      className="min-w-0 truncate px-2 text-action"
+                    >
                       {activeFolderName}
                     </span>
                   )}
@@ -3089,7 +3111,7 @@ export function ResourceBrowser({
                     variant="outline"
                     className={cn(
                       FOLDER_ROW,
-                      "border border-transparent data-[drop-active=true]:border-dashed data-[drop-active=true]:border-line-strong"
+                      "group/folder border border-transparent data-[drop-active=true]:border-dashed data-[drop-active=true]:border-line-strong"
                     )}
                     aria-label={`Open folder ${collection.name}`}
                     data-drop-active={
@@ -3097,8 +3119,11 @@ export function ResourceBrowser({
                         ? "true"
                         : undefined
                     }
-                    onDragLeave={() => {
-                      if (fileDropTargetId === collection.collection_id) {
+                    onDragLeave={(event) => {
+                      if (
+                        fileDropTargetId === collection.collection_id &&
+                        !event.currentTarget.contains(event.relatedTarget as Node | null)
+                      ) {
                         setFileDropTargetId("");
                       }
                     }}
@@ -3501,8 +3526,10 @@ function FolderWords({ collection }: { collection: ResourceCollectionRecord }) {
     <>
       <Folder aria-hidden="true" className="size-4 shrink-0 text-ink-secondary" />
       <span className="grid min-w-0 flex-1 gap-0.5">
-        <span className="truncate text-small font-medium">{collection.name}</span>
-        <span className="text-caption text-muted-foreground">
+        <span dir="auto" className="truncate text-left text-small font-medium">
+          {collection.name}
+        </span>
+        <span className="text-caption text-muted-foreground group-hover/folder:text-ink-secondary group-active/folder:text-ink-secondary">
           {collectionCountLabel(collection)}
         </span>
       </span>
@@ -3573,7 +3600,12 @@ function UploadRow({
           yours
           className="grid-cols-1"
           value={percent}
-          label={item.fileName}
+          label={
+            // Drawn in two, said as one.
+            <MiddleTruncate aria-label={item.fileName} tail={resourceNameTail(item.fileName)}>
+              {item.fileName}
+            </MiddleTruncate>
+          }
           detail={
             totalBytes > 0 ? `${formatBytes(bytesVerified)} of ${formatBytes(totalBytes)}` : undefined
           }

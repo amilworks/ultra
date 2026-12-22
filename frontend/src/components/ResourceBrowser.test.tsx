@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PhoneBarActionProvider } from "@/components/layout/ScreenHeader";
@@ -1780,7 +1780,7 @@ describe("ResourceBrowser", () => {
       />
     );
 
-    expect(screen.getByText("paused-brain.nii")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar", { name: "paused-brain.nii" })).toBeInTheDocument();
     expect(screen.getByText("Paused")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Resume paused-brain.nii upload" })).toBeInTheDocument();
   });
@@ -1900,7 +1900,7 @@ describe("ResourceBrowser", () => {
       />
     );
 
-    expect(screen.getByText("expired-brain.nii")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar", { name: "expired-brain.nii" })).toBeInTheDocument();
     expect(screen.getByText(/This upload expired\. Start it again\./)).toBeInTheDocument();
     expect(screen.queryByText(/Request failed with status 404/)).not.toBeInTheDocument();
   });
@@ -3883,6 +3883,84 @@ describe("the Resources screen", () => {
     expect(document.querySelector(".resource-browser")).toHaveFocus();
   });
 
+  it("lets go of the drop highlight when files are dragged out, and only then", () => {
+    render(
+      <ResourceBrowser {...baseProps} resourceCollections={[nphFolder]} onOpenCollection={vi.fn()} />
+    );
+    const dataTransfer = createFileDropDataTransfer([new File(["x"], "a.png", { type: "image/png" })]);
+    const leave = (from: Element, to: Element | null): void => {
+      // jsdom has no drag events, so no `relatedTarget` on one either.
+      const event = createEvent.dragLeave(from, { dataTransfer });
+      Object.defineProperty(event, "relatedTarget", { value: to });
+      fireEvent(from, event);
+    };
+    const area = document.querySelector<HTMLElement>('[data-slot="resource-content"]')!;
+    const [first, second] = tiles();
+    fireEvent.dragOver(first, { dataTransfer });
+    expect(area).toHaveAttribute("data-file-drop-active", "true");
+    leave(first, second);
+    expect(area).toHaveAttribute("data-file-drop-active", "true");
+    leave(second, null);
+    expect(area).not.toHaveAttribute("data-file-drop-active");
+
+    const folder = screen.getByRole("button", { name: "Open folder NPH review folder" });
+    fireEvent.dragOver(folder, { dataTransfer });
+    leave(folder, folder.firstElementChild);
+    expect(folder).toHaveAttribute("data-drop-active", "true");
+    leave(folder, null);
+    expect(folder).not.toHaveAttribute("data-drop-active");
+  });
+
+  it("shows the end of a name in the upload list, where files differ", () => {
+    render(
+      <ResourceBrowser
+        {...baseProps}
+        uploadProgress={[
+          {
+            id: "upload-1",
+            fileName: "flight-over-the-field-station-0007.csv",
+            status: "uploading",
+            totalBytes: 10,
+            bytesVerified: 1,
+          },
+        ]}
+      />
+    );
+    const uploads = screen.getByRole("region", { name: "Resource upload progress" });
+    expect(
+      Array.from(uploads.querySelectorAll('[data-slot="middle-truncate"] > span'), (part) => part.textContent)
+    ).toEqual(["flight-over-the-field-station-", "0007.csv"]);
+  });
+
+  it("gives way in the folder path only where a name is too long", () => {
+    render(
+      <ResourceBrowser
+        {...baseProps}
+        activeResourceCollection={nphFolder}
+        onClearActiveCollection={vi.fn()}
+      />
+    );
+    // A row of flex items takes from every name alike; tracks as wide as their names do not.
+    const path = screen.getByRole("navigation", { name: "Folder path" });
+    expect(path).toHaveClass("grid-flow-col", "auto-cols-[minmax(0,max-content)]");
+  });
+
+  it("keeps a tile's second line readable on the fill it gets under the pointer", () => {
+    render(
+      <ResourceBrowser {...baseProps} resourceCollections={[nphFolder]} onOpenCollection={vi.fn()} />
+    );
+    for (const [line, group] of [
+      [tiles()[0].querySelector('[data-slot="resource-tile-meta"] p'), "tile"],
+      [screen.getByText(/^\d+ items?$/, { selector: '[data-slot="resource-folder"] span' }), "folder"],
+    ] as const) {
+      expect(line).toHaveClass(
+        `group-hover/${group}:text-ink-secondary`,
+        `group-active/${group}:text-ink-secondary`
+      );
+      expect(line?.closest(`[class~="group/${group}"]`)).not.toBeNull();
+    }
+  });
+
   it("keeps the selection when Escape was for something in front of it", async () => {
     render(
       <ResourceBrowser
@@ -4076,6 +4154,21 @@ describe("the Resources screen", () => {
       expect(screen.getByRole("button", { name: "Filters" })).toHaveTextContent(/^$/);
       rerender(<ResourceBrowser {...baseProps} kindFilter="image" sourceFilter="upload" />);
       expect(screen.getByRole("button", { name: "Filters, 2 on" })).toHaveTextContent(/^2$/);
+    });
+
+    it("shows one tag, so there is room to read it", () => {
+      render(
+        <ResourceBrowser
+          {...baseProps}
+          resources={[{ ...fileResource, tags: ["RareSpot detection", "2026", "Fixed"] }]}
+          onTagFilterChange={vi.fn()}
+        />
+      );
+      const tags = screen.getByRole("group", { name: "Tags for NPH_shunt_002_70yo.nii.gz" });
+      expect(within(tags).getAllByRole("button").map((button) => button.textContent)).toEqual([
+        "RareSpot detection",
+        "+2",
+      ]);
     });
 
     it("brings the sheet up from the bottom", () => {

@@ -73,24 +73,23 @@ describe("message actions reveal", () => {
 });
 
 describe("message actions interaction", () => {
-  it("uses the house raised-hover pattern rather than a wash nobody can see", () => {
+  it("answers hover with the house fill and an edge, never a lift", () => {
     const hover = ruleFor(".chat-message-action:hover:not(:disabled) {");
-    expect(hover).toMatch(/transform: translateY\(-1px\)/);
-    expect(hover).toMatch(/box-shadow: 0 6px 16px/);
-    // The border is what actually carries the signal; a 5% wash alone measures
+    expect(hover).toMatch(/background: var\(--hover-fill\)/);
+    // The border is what actually carries the signal; a 6% fill alone measures
     // barely above the surface it sits on.
     expect(hover).toMatch(/border-color: var\(--line\)/);
+    expect(hover).not.toMatch(/transform|box-shadow/);
   });
 
-  it("settles the lift on press — the lift is the invitation, not the receipt", () => {
+  it("presses into the active fill", () => {
     const active = ruleFor(".chat-message-action:active:not(:disabled) {");
-    expect(active).toMatch(/transform: translateY\(0\)/);
-    expect(active).toMatch(/box-shadow: none/);
+    expect(active).toMatch(/background: var\(--active-fill\)/);
+    expect(active).not.toMatch(/transform|box-shadow/);
   });
 
-  it("gives dark mode its own shadow, since the light one is invisible there", () => {
-    const dark = ruleFor(".dark .chat-message-action:hover:not(:disabled) {");
-    expect(dark).toMatch(/rgba\(0, 0, 0, 0\.45\)/);
+  it("needs no Night twin: the fills are mixed from each theme's own ink", () => {
+    expect(styles).not.toContain(".dark .chat-message-action");
   });
 
   it("locates on focus without lifting", () => {

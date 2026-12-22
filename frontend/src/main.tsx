@@ -2,10 +2,13 @@ import { Component, StrictMode, type ErrorInfo, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { installGlobalErrorReporting, reportClientError } from "./lib/client-diagnostics";
+import { installFocusSource } from "./lib/focusSource";
 import "./typography.css";
 import "./styles.css";
 
 installGlobalErrorReporting();
+// Before the first paint, so a field focused on load is already calm.
+installFocusSource();
 
 type RootElement = HTMLElement & {
   __bisqueUltraRoot?: ReturnType<typeof createRoot>;

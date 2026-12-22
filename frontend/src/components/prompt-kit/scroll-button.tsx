@@ -26,12 +26,17 @@ function ScrollButton({
       variant={variant}
       size={size}
       className={cn(
-        "h-10 w-10 rounded-full transition-all duration-150 ease-out",
-        !isAtBottom
-          ? "translate-y-0 scale-100 opacity-100"
-          : "pointer-events-none translate-y-4 scale-95 opacity-0",
+        // Settles in by opacity and distance on the house curve. Only these
+        // two transition: transitioning every property animated the focus
+        // ring in as well.
+        "h-10 w-10 rounded-full transition-[opacity,translate]",
+        !isAtBottom ? "translate-y-0 opacity-100" : "pointer-events-none translate-y-4 opacity-0",
         className
       )}
+      // Out of sight at the bottom of the transcript, and out of the tab order
+      // with it: a keyboard user must never land on an invisible control.
+      tabIndex={isAtBottom ? -1 : undefined}
+      aria-hidden={isAtBottom || undefined}
       onClick={() => scrollToBottom()}
       {...props}
     >

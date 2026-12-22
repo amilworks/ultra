@@ -315,7 +315,7 @@ function NotesUsedFooter({
     <div className="pt-1 text-xs">
       <button
         type="button"
-        className="text-muted-foreground hover:text-foreground focus-visible:ring-ring inline-flex items-center gap-1 rounded-md py-1 transition-colors focus-visible:ring-2 focus-visible:outline-none"
+        className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1 rounded-md py-1 transition-colors focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2"
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
       >

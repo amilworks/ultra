@@ -100,14 +100,15 @@ describe("Ultra monochrome identity contract", () => {
       "--activity-heatmap-4": "#424547",
       "--status-success": "#047857",
     });
+    // Night runs the charcoal ladder the same way (m4 -> m1).
     expect(Object.fromEntries(darkTokenOverrides)).toMatchObject({
-      "--account-avatar-fill": "#dce3ea",
-      "--account-avatar-foreground": "#0b0e11",
-      "--activity-heatmap-1": "#2b2e32",
-      "--activity-heatmap-2": "#505559",
-      "--activity-heatmap-3": "#777c82",
-      "--activity-heatmap-4": "#a5abb0",
-      "--status-success": "#6ee7b7",
+      "--account-avatar-fill": "#ebeced",
+      "--account-avatar-foreground": "#1c1e21",
+      "--activity-heatmap-1": "#3b3c3d",
+      "--activity-heatmap-2": "#676869",
+      "--activity-heatmap-3": "#8f9091",
+      "--activity-heatmap-4": "#b3b4b5",
+      "--status-success": "#7db78f",
     });
     expect(darkTokenOverrides.has("--ultra-launch-signal")).toBe(false);
     expect(darkTokenOverrides.has("--ultra-launch-surface")).toBe(false);
@@ -184,7 +185,7 @@ describe("Ultra monochrome identity contract", () => {
 
   it("preserves success, warning, danger, and scientific color boundaries", () => {
     expect(lightTokens.get("--status-success")).toBe("#047857");
-    expect(darkTokens.get("--status-success")).toBe("#6ee7b7");
+    expect(darkTokens.get("--status-success")).toBe("#7db78f");
     const bisqueRules = [
       ".app-settings-bisque-link-status",
       '.app-settings-bisque-link-status svg[data-icon]',
@@ -202,8 +203,11 @@ describe("Ultra monochrome identity contract", () => {
     expect(runtimeGoodRules).toContain("var(--status-success)");
 
     expect(lightTokens.get("--danger")).toBe("#c62828");
-    expect(lightTokens.get("--destructive")).toBe("oklch(0.577 0.245 27.325)");
-    expect(darkTokens.get("--destructive")).toBe("oklch(0.704 0.191 22.216)");
+    // Destructive IS danger in both themes, so a destructive control and an
+    // error line can never disagree.
+    expect(lightTokens.get("--destructive")).toBe("var(--danger)");
+    expect(darkTokens.get("--destructive")).toBe("var(--danger)");
+    expect(darkTokens.get("--danger")).toBe("#d5766f");
     const runtimeWarningRules = blockBody(stylesSource, ".admin-runtime-warn");
     expect(runtimeWarningRules).toContain("var(--chart-4)");
     expect(runtimeWarningRules).not.toContain("var(--status-success)");
@@ -245,8 +249,8 @@ describe("Ultra monochrome identity contract", () => {
     expect(Object.fromEntries(typographyLightTokens)).toMatchObject({
       "--brand-wordmark-context-light": "#424547",
       "--brand-wordmark-emphasis-light": "#171b1d",
-      "--brand-wordmark-context-dark": "#a5abb0",
-      "--brand-wordmark-emphasis-dark": "#dce3ea",
+      "--brand-wordmark-context-dark": "#b3b4b5",
+      "--brand-wordmark-emphasis-dark": "#ebeced",
       "--brand-wordmark-context": "var(--brand-wordmark-context-light)",
       "--brand-wordmark-emphasis": "var(--brand-wordmark-emphasis-light)",
     });
@@ -262,8 +266,8 @@ describe("Ultra monochrome identity contract", () => {
     for (const color of ["#424547", "#171b1d"]) {
       expect(contrastRatio(color, "#f2f3f3")).toBeGreaterThanOrEqual(4.5);
     }
-    for (const color of ["#a5abb0", "#dce3ea"]) {
-      expect(contrastRatio(color, "#0f1214")).toBeGreaterThanOrEqual(4.5);
+    for (const color of ["#b3b4b5", "#ebeced"]) {
+      expect(contrastRatio(color, "#212326")).toBeGreaterThanOrEqual(4.5);
     }
     expect(typographyLightTokens.get("--brand-wordmark-context-light")).not.toBe(
       typographyLightTokens.get("--brand-wordmark-emphasis-light")

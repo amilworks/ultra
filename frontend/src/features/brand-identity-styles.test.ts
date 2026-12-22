@@ -10,6 +10,9 @@ const readSource = (relativePath: string): string =>
 
 const stylesSource = readSource("src/styles.css");
 const typographySource = readSource("src/typography.css");
+const heatmapSource = readSource("src/components/TokenActivityHeatmap.tsx");
+/** The four steps after nothing, in order. */
+const heatmapSteps = [...heatmapSource.matchAll(/bg-\((--chart-seq-\d)\)/g)].map((match) => match[1]);
 
 const escapeRegExp = (value: string): string =>
   value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -92,10 +95,6 @@ describe("Ultra monochrome identity contract", () => {
       "--ultra-launch-foreground": "#ffffff",
       "--account-avatar-fill": "#171b1d",
       "--account-avatar-foreground": "#ffffff",
-      "--activity-heatmap-1": "#c8c9ca",
-      "--activity-heatmap-2": "#939697",
-      "--activity-heatmap-3": "#696b6d",
-      "--activity-heatmap-4": "#424547",
       "--status-success": "#047857",
     };
     expect(resolved("light", Object.keys(light))).toEqual(light);
@@ -103,10 +102,6 @@ describe("Ultra monochrome identity contract", () => {
     const night = {
       "--account-avatar-fill": "#ebeced",
       "--account-avatar-foreground": "#1c1e21",
-      "--activity-heatmap-1": "#3b3c3d",
-      "--activity-heatmap-2": "#676869",
-      "--activity-heatmap-3": "#8f9091",
-      "--activity-heatmap-4": "#b3b4b5",
       "--status-success": "#7db78f",
     };
     expect(resolved("dark", Object.keys(night))).toEqual(night);
@@ -134,13 +129,10 @@ describe("Ultra monochrome identity contract", () => {
     expect(avatarRules).toContain("background: var(--account-avatar-fill)");
     expect(avatarRules).toContain("color: var(--account-avatar-foreground)");
 
-    const heatmapRules = [1, 2, 3, 4]
-      .map((level) => blockBody(stylesSource, `.token-heatmap-cell[data-level="${level}"]`))
-      .join("\n");
-    expect(heatmapRules).not.toContain("var(--chart-2)");
-    for (const level of [1, 2, 3, 4]) {
-      expect(heatmapRules).toContain(`var(--activity-heatmap-${level})`);
-    }
+    // Token activity is an amount, so it takes the ramp for amounts and no series colour.
+    expect(heatmapSource).not.toMatch(/--chart-\d\)|\bchart-\d\b/);
+    expect(heatmapSteps).toHaveLength(4);
+    expect(stylesSource).not.toContain("--activity-heatmap-");
   });
 
   it("meets avatar contrast and strict heatmap luminance requirements", () => {
@@ -157,12 +149,8 @@ describe("Ultra monochrome identity contract", () => {
       )
     ).toBeGreaterThanOrEqual(4.5);
 
-    const lightLuminance = [1, 2, 3, 4].map((level) =>
-      relativeLuminance(tokenValue("light", `--activity-heatmap-${level}`) ?? "")
-    );
-    const darkLuminance = [1, 2, 3, 4].map((level) =>
-      relativeLuminance(tokenValue("dark", `--activity-heatmap-${level}`) ?? "")
-    );
+    const lightLuminance = heatmapSteps.map((step) => relativeLuminance(tokenValue("light", step) ?? ""));
+    const darkLuminance = heatmapSteps.map((step) => relativeLuminance(tokenValue("dark", step) ?? ""));
     expect(
       lightLuminance.every(
         (value, index) => index === 0 || value < lightLuminance[index - 1]
@@ -174,10 +162,10 @@ describe("Ultra monochrome identity contract", () => {
       )
     ).toBe(true);
     expect(
-      contrastRatio(tokenValue("light", "--activity-heatmap-4") ?? "", "#ffffff")
+      contrastRatio(tokenValue("light", heatmapSteps[3]) ?? "", "#ffffff")
     ).toBeGreaterThanOrEqual(3);
     expect(
-      contrastRatio(tokenValue("dark", "--activity-heatmap-4") ?? "", "#111113")
+      contrastRatio(tokenValue("dark", heatmapSteps[3]) ?? "", tokenValue("dark", "--bg-raised") ?? "")
     ).toBeGreaterThanOrEqual(3);
   });
 
@@ -196,19 +184,19 @@ describe("Ultra monochrome identity contract", () => {
     expect(bisqueRules).not.toContain("var(--chart-2)");
     expect(bisqueRules).toContain("var(--status-success)");
 
-    const runtimeGoodRules = blockBody(stylesSource, ".admin-runtime-good");
-    expect(runtimeGoodRules).not.toContain("var(--chart-2)");
-    expect(runtimeGoodRules).toContain("var(--status-success)");
-
     expect(tokenValue("light", "--danger")).toBe("#c62828");
     // Destructive IS danger in both themes, so a destructive control and an
     // error line can never disagree.
     expect(tokenValue("light", "--destructive")).toBe(tokenValue("light", "--danger"));
     expect(tokenValue("dark", "--destructive")).toBe(tokenValue("dark", "--danger"));
     expect(tokenValue("dark", "--danger")).toBe("#d5766f");
-    const runtimeWarningRules = blockBody(stylesSource, ".admin-runtime-warn");
-    expect(runtimeWarningRules).toContain("var(--chart-4)");
-    expect(runtimeWarningRules).not.toContain("var(--status-success)");
+    // Admin reports state with Status, so no state there borrows a series colour, and no series a state's.
+    for (const file of ["AdminConsole", "AdminOperations", "AdminPlatformValue", "AdminUsers", "AdminParts"]) {
+      const source = readSource(`src/components/${file}.tsx`);
+      expect(source, file).not.toMatch(/--(?:status-success|danger|warn|live|done)\b/);
+      expect(source, file).not.toMatch(/\b(?:bg|text|border)-(?:emerald|amber|sky|rose|red|green)-\d/);
+    }
+    expect(stylesSource).not.toMatch(/^\s*\.admin-/m);
 
     const syntax = ["--tv-string", "--tv-number", "--tv-bool", "--tv-link"];
     expect(resolved("light", syntax)).toEqual({
@@ -227,13 +215,16 @@ describe("Ultra monochrome identity contract", () => {
 
   it("preserves representative chart-2 data-series consumers", () => {
     for (const relativePath of [
-      "src/components/AdminPlatformValue.tsx",
-      "src/components/AdminConsole.tsx",
+      "src/components/AdminOperations.tsx",
       "src/components/viewer/hdf5/MaterialsHdf5Dashboard.tsx",
       "src/components/viewer/hdf5/Hdf5DatasetPreview.tsx",
     ]) {
       expect(readSource(relativePath), relativePath).toContain('color: "var(--chart-2)"');
     }
+    // One series alone is always the first colour.
+    const platformValue = readSource("src/components/AdminPlatformValue.tsx");
+    expect(platformValue).toContain('color: "var(--chart-1)"');
+    expect(platformValue).not.toContain("var(--chart-2)");
     expect(readSource("src/features/chat/chart-spec.ts")).toContain(
       "return `var(--chart-${n})`"
     );

@@ -1,41 +1,32 @@
-import { Fragment, type ReactNode, useMemo } from "react";
-import { Bar, BarChart, CartesianGrid, Cell, Line, LineChart, XAxis, YAxis } from "recharts";
-import {
-  Activity,
-  Coins,
-  Cpu,
-  Repeat,
-  Sparkles,
-  Target,
-  TrendingDown,
-  TrendingUp,
-  Users,
-} from "lucide-react";
-import { Badge } from "@/components/ui/badge";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { useMemo } from "react";
+import { Bar, BarChart, CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
+
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
-import type { AdminMetricCohort, AdminMetricsResponse } from "../types";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Loading } from "@/components/ui/loading";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Stat, Stats } from "@/components/ui/stats";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { cn } from "@/lib/utils";
+import type { AdminMetricRetention, AdminMetricsResponse } from "../types";
+import { AdminBars, AdminCard, AdminFacts, AdminLoadProblem, EndDot, NoData } from "./AdminParts";
+import { countSteps } from "./admin-format";
 
 type AdminPlatformValueProps = {
   metrics: AdminMetricsResponse | null;
   loading: boolean;
-  rangeDays: number;
-  onRangeDaysChange: (days: number) => void;
+  /** The raw message of a load that failed. */
+  loadError?: string | null;
+  onRetry?: () => void;
 };
-
-const rangeOptions = [
-  { value: "30", label: "Last 30 days" },
-  { value: "90", label: "Last 90 days" },
-  { value: "180", label: "Last 180 days" },
-  { value: "365", label: "Last 365 days" },
-];
 
 const integerFormatter = new Intl.NumberFormat("en-US");
 const compactFormatter = new Intl.NumberFormat("en-US", {
@@ -49,8 +40,8 @@ const formatInt = (value: number | null | undefined): string =>
 const formatCompact = (value: number | null | undefined): string =>
   value == null ? "—" : compactFormatter.format(value);
 
-const formatPct = (value: number | null | undefined, digits = 0): string =>
-  value == null ? "—" : `${value.toFixed(digits)}%`;
+const formatPct = (value: number | null | undefined): string =>
+  value == null ? "—" : `${Math.round(value)}%`;
 
 const formatCurrency = (value: number | null | undefined, currency: string): string => {
   if (value == null) {
@@ -64,7 +55,7 @@ const formatCurrency = (value: number | null | undefined, currency: string): str
   }).format(value);
 };
 
-const formatWeekLabel = (iso: string): string => {
+const formatDay = (iso: string): string => {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) {
     return iso;
@@ -72,88 +63,166 @@ const formatWeekLabel = (iso: string): string => {
   return date.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 };
 
-const cohortLabel = (iso: string): string => {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) {
-    return iso;
-  }
-  return date.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
-};
-
-// cohortCellStyle maps a retention percentage to a fixed blue ramp (mode-stable
-// so the heatmap reads the same in light and dark) with a legible text color.
-const cohortCellStyle = (pct: number | null): { background: string; color: string } => {
-  if (pct == null) {
-    return { background: "transparent", color: "var(--muted-foreground)" };
-  }
-  if (pct >= 90) {
-    return { background: "#0c447c", color: "#ffffff" };
-  }
-  if (pct >= 65) {
-    return { background: "#185fa5", color: "#ffffff" };
-  }
-  if (pct >= 50) {
-    return { background: "#378add", color: "#ffffff" };
-  }
-  if (pct >= 35) {
-    return { background: "#85b7eb", color: "#042c53" };
-  }
-  if (pct >= 20) {
-    return { background: "#b5d4f4", color: "#042c53" };
-  }
-  return { background: "#e6f1fb", color: "#042c53" };
-};
+/* Retention steps. The number in a cell keeps 4.5:1 on every one of them in both themes: ink on the first
+   three of the ramp, the ink's own ground on the last three. Step 4 is left out because in Night no ink
+   reads on it, and zero is the grey of an empty track, so an empty table looks empty. */
+const RETENTION_STEPS: Array<{ from: number; className: string }> = [
+  { from: 90, className: "bg-(--chart-seq-7) text-on-ink" },
+  { from: 65, className: "bg-(--chart-seq-6) text-on-ink" },
+  { from: 50, className: "bg-(--chart-seq-5) text-on-ink" },
+  { from: 35, className: "bg-(--chart-seq-3) text-foreground" },
+  { from: 20, className: "bg-(--chart-seq-2) text-foreground" },
+  { from: 1, className: "bg-(--chart-seq-1) text-foreground" },
+];
+const retentionClass = (pct: number): string =>
+  RETENTION_STEPS.find((step) => pct >= step.from)?.className ?? "bg-(--fill-1) text-ink-secondary";
 
 const northStarConfig = {
   value: { label: "Researchers", color: "var(--chart-1)" },
 };
 
 const powerCurveConfig = {
-  users: { label: "Users", color: "var(--chart-1)" },
+  users: { label: "People" },
 };
 
-const dailyCostConfig = {
-  total_tokens: { label: "Tokens", color: "var(--chart-2)" },
+const tokensConfig = {
+  total_tokens: { label: "Tokens", color: "var(--chart-1)" },
 };
 
-type DeltaBadge = { text: string; positive: boolean };
-
-// northStarDelta keeps the headline change readable for non-technical viewers:
-// percentages are noisy on tiny counts (1 → 2 reads as "+100%"), so we show the
-// absolute change until the baseline is big enough for a percentage to mean
-// something.
-function northStarDelta(current: number, previous: number, deltaPct: number | null): DeltaBadge | null {
+/* A percentage of a small number is noise (1 to 2 reads as "+100%"), so the change is a count until there
+   is enough behind it. */
+function northStarChange(current: number, previous: number, deltaPct: number | null): string | null {
   if (deltaPct == null) {
     return null;
   }
   const diff = current - previous;
   if (diff === 0) {
-    return { text: "No change vs last week", positive: true };
+    return "No change vs last week";
   }
   const sign = diff > 0 ? "+" : "−";
-  const text =
-    previous < 10
-      ? `${sign}${Math.abs(diff)} vs last week`
-      : `${sign}${Math.abs(Math.round(deltaPct))}% vs last week`;
-  return { text, positive: diff > 0 };
+  return previous < 10
+    ? `${sign}${Math.abs(diff)} vs last week`
+    : `${sign}${Math.abs(Math.round(deltaPct))}% vs last week`;
 }
 
-// pctKpi renders a percentage KPI, falling back to a calm "No data yet" instead
-// of a cryptic dash when the metric can't be computed yet.
-function pctKpi(value: number | null | undefined): { value: string; muted: boolean } {
-  return value == null ? { value: "No data yet", muted: true } : { value: `${Math.round(value)}%`, muted: false };
+/** At most five, evenly apart and counted back from this week, so the last one is always named. They fit on a phone. */
+const evenTicks = (labels: string[]): string[] => {
+  const step = Math.max(1, Math.ceil((labels.length - 1) / 4));
+  return labels.filter((_, index) => (labels.length - 1 - index) % step === 0);
+};
+
+/** A rate that can't be worked out yet says so, on the line where the number will be. */
+function RateStat({ label, pct, children }: { label: string; pct: number | null; children: string }) {
+  return (
+    <Stat
+      label={label}
+      value={
+        pct == null ? (
+          <span className="block text-body leading-8 tracking-normal text-muted-foreground">No data yet</span>
+        ) : (
+          formatPct(pct)
+        )
+      }
+    >
+      {children}
+    </Stat>
+  );
+}
+
+function RetentionTable({ retention }: { retention: AdminMetricRetention }) {
+  const periods = Array.from({ length: retention.max_periods }, (_, index) => index);
+  return (
+    <div className="-m-1 overflow-x-auto">
+      <table className="w-full table-fixed border-separate border-spacing-1 text-caption">
+        <caption className="sr-only">Weekly retention by signup cohort, in percent</caption>
+        <colgroup>
+          <col className="w-14 @lg:w-16" />
+          <col className="w-14" />
+          {/* Wide enough for "100"; past the card's edge the table scrolls by itself. */}
+          <col span={retention.max_periods} className="w-9 @lg:w-auto" />
+        </colgroup>
+        <thead className="text-muted-foreground">
+          <tr>
+            <th scope="col" className="text-left font-normal">
+              Cohort
+            </th>
+            <th scope="col" className="pr-3 text-right font-normal">
+              People
+            </th>
+            {periods.map((period) => (
+              <th key={period} scope="col" className="text-center font-normal">
+                {`W${period}`}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {retention.cohorts.map((cohort) => (
+            <tr key={cohort.cohort_start}>
+              <th scope="row" className="text-left font-normal whitespace-nowrap text-muted-foreground">
+                {formatDay(cohort.cohort_start)}
+              </th>
+              <td className="pr-3 text-right text-muted-foreground tabular-nums">{formatInt(cohort.size)}</td>
+              {periods.map((period) => {
+                const value = cohort.values_pct[period];
+                const pct = value == null ? null : Math.round(value);
+                return (
+                  <td
+                    key={period}
+                    className={cn(
+                      "h-(--control-sm) rounded-inset text-center tabular-nums",
+                      pct == null ? "text-muted-foreground" : retentionClass(pct)
+                    )}
+                  >
+                    {pct ?? "·"}
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** The page in shapes, in the places the figures will take. */
+function PlatformValueLoading() {
+  return (
+    <Loading label="Loading platform value" className="gap-4">
+      <Card>
+        <CardHeader className="gap-2">
+          <Skeleton className="h-4 w-2/5" />
+          <Skeleton className="h-3.5 w-3/5" />
+        </CardHeader>
+        <CardContent>
+          <Skeleton className="h-30 w-full" />
+        </CardContent>
+      </Card>
+      <Skeleton className="h-30 w-full rounded-card" />
+      <Card>
+        <CardHeader className="gap-2">
+          <Skeleton className="h-4 w-1/3" />
+          <Skeleton className="h-3.5 w-1/2" />
+        </CardHeader>
+        <CardContent>
+          <Skeleton className="h-24 w-full" />
+        </CardContent>
+      </Card>
+    </Loading>
+  );
 }
 
 export function AdminPlatformValue({
   metrics,
   loading,
-  rangeDays,
-  onRangeDaysChange,
+  loadError = null,
+  onRetry = () => undefined,
 }: AdminPlatformValueProps) {
   const northStarSeries = useMemo(
     () =>
       (metrics?.north_star.weekly ?? []).map((point) => ({
-        week: formatWeekLabel(point.week_start),
+        week: formatDay(point.week_start),
         value: point.value,
       })),
     [metrics]
@@ -161,404 +230,288 @@ export function AdminPlatformValue({
 
   const powerSeries = useMemo(() => {
     const curve = metrics?.power_user_curve;
-    if (!curve) {
-      return [] as Array<{ days: number; users: number; power: boolean }>;
-    }
-    return curve.buckets.map((bucket) => ({
+    return (curve?.buckets ?? []).map((bucket) => ({
       days: bucket.days_active,
       users: bucket.users,
-      power: bucket.days_active >= curve.power_user_threshold,
+      fill: bucket.days_active >= (curve?.power_user_threshold ?? 0) ? "var(--chart-1)" : "var(--chart-8)",
     }));
   }, [metrics]);
 
-  const dailyCostSeries = useMemo(
+  const tokensByDay = useMemo(
     () =>
       (metrics?.cost.daily ?? []).map((row) => ({
-        day: formatWeekLabel(row.day),
+        day: formatDay(row.day),
         total_tokens: row.total_tokens,
-        cost: row.cost,
       })),
     [metrics]
   );
 
-  const rangeSelector = (
-    <Select value={String(rangeDays)} onValueChange={(value) => onRangeDaysChange(Number(value))}>
-      <SelectTrigger className="admin-value-range" aria-label="Metrics time range">
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        {rangeOptions.map((option) => (
-          <SelectItem key={option.value} value={option.value}>
-            {option.label}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  );
-
-  if (loading && !metrics) {
-    return (
-      <div className="admin-value-surface">
-        <div className="admin-value-toolbar">
-          <p className="admin-value-caption">Loading platform value metrics…</p>
-          {rangeSelector}
-        </div>
-        <Card className="admin-value-empty-card">
-          <CardContent>
-            <p className="admin-empty">Crunching runs, cohorts, and token usage…</p>
-          </CardContent>
-        </Card>
-      </div>
-    );
-  }
-
-  if (metrics && !metrics.available) {
-    return (
-      <div className="admin-value-surface">
-        <div className="admin-value-toolbar">
-          <p className="admin-value-caption">Platform value metrics</p>
-          {rangeSelector}
-        </div>
-        <Card className="admin-value-empty-card">
-          <CardHeader>
-            <CardTitle>Value metrics need the Postgres store</CardTitle>
-            <CardDescription>
-              Retention, activation, and cohort analytics are computed from grouped Postgres
-              queries. This deployment is running an in-memory store, so only operational metrics
-              are available.
-            </CardDescription>
-          </CardHeader>
-        </Card>
-      </div>
-    );
-  }
+  const problem = loadError ? (
+    <Card>
+      <CardContent>
+        <AdminLoadProblem
+          title="Ultra couldn’t load the platform figures"
+          details={loadError}
+          onRetry={onRetry}
+        />
+      </CardContent>
+    </Card>
+  ) : null;
 
   if (!metrics) {
-    return null;
+    return problem && !loading ? problem : <PlatformValueLoading />;
   }
 
-  const { north_star: northStar, kpis, retention_cohorts: retention, power_user_curve: power, activation_funnel: funnel, cost } = metrics;
-  const delta = northStarDelta(northStar.current_week, northStar.previous_week, northStar.delta_pct);
-  const activation = pctKpi(kpis.activation_rate_pct);
-  const stickiness = pctKpi(kpis.stickiness_pct);
-  const week4 = pctKpi(kpis.week4_retention_pct);
+  if (!metrics.available) {
+    return (
+      <Card>
+        <EmptyState title="Value metrics need the Postgres store">
+          This deployment keeps its data in memory. Operations still shows what is running.
+        </EmptyState>
+      </Card>
+    );
+  }
+
+  const {
+    north_star: northStar,
+    kpis,
+    retention_cohorts: retention,
+    power_user_curve: power,
+    activation_funnel: funnel,
+    cost,
+  } = metrics;
+  const change = northStarChange(northStar.current_week, northStar.previous_week, northStar.delta_pct);
   const usefulRate = kpis.useful_run_rate_pct;
-  const periods = Array.from({ length: retention.max_periods }, (_, index) => index);
+  const weekEnds = powerSeries.map((point) => point.days).filter((days) => days % 7 === 0);
 
   return (
-    <div className="admin-value-surface">
-      <div className="admin-value-toolbar">
-        <p className="admin-value-caption">
-          How much value the platform is delivering — and whether real usage is growing.
-        </p>
-        {rangeSelector}
-      </div>
-
-      <Card className="admin-northstar-card">
-        <CardHeader>
-          <div className="admin-card-title-row">
-            <div className="flex items-center gap-2">
-              <Sparkles className="size-4" />
-              <CardTitle>North star · {northStar.label}</CardTitle>
-            </div>
-            {delta ? (
-              <Badge variant="outline" className={delta.positive ? "admin-runtime-good" : "admin-runtime-warn"}>
-                {delta.positive ? <TrendingUp className="size-3.5" /> : <TrendingDown className="size-3.5" />}
-                {delta.text}
-              </Badge>
-            ) : null}
-          </div>
-          <CardDescription>{northStar.definition}</CardDescription>
-        </CardHeader>
-        <CardContent className="admin-northstar-body">
-          <div className="admin-northstar-figure">
-            <span className="admin-northstar-value">{formatInt(northStar.current_week)}</span>
-            <span className="admin-northstar-sub">
+    <>
+      {problem}
+      <AdminCard title="Researchers with a useful run, by week" note={northStar.definition} aside={change}>
+        <div className="flex gap-6 @max-xl:flex-col @max-xl:gap-4">
+          <div className="shrink-0 @xl:w-35">
+            <p className="text-figure text-foreground">{formatInt(northStar.current_week)}</p>
+            <p className="mt-1 text-caption text-muted-foreground">
               this week · {formatInt(northStar.previous_week)} last week
-            </span>
+            </p>
           </div>
-          <ChartContainer config={northStarConfig} className="admin-northstar-chart h-[120px] w-full">
-            <LineChart data={northStarSeries} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
-              <CartesianGrid vertical={false} />
-              <XAxis dataKey="week" tickLine={false} axisLine={false} minTickGap={24} />
-              <YAxis hide allowDecimals={false} />
-              <ChartTooltip cursor={false} content={<ChartTooltipContent />} />
-              <Line
-                type="monotone"
-                dataKey="value"
-                stroke="var(--color-value)"
-                strokeWidth={2}
-                dot={false}
-                activeDot={{ r: 4 }}
-              />
-            </LineChart>
-          </ChartContainer>
-        </CardContent>
-      </Card>
-
-      <div className="admin-value-kpi-grid">
-        <ValueKpi
-          icon={<Target className="size-4" />}
-          label="Activation rate"
-          value={activation.value}
-          muted={activation.muted}
-          footnote={`New users with a useful run within ${kpis.activation_window_days} days`}
-        />
-        <ValueKpi
-          icon={<Activity className="size-4" />}
-          label="Stickiness"
-          value={stickiness.value}
-          muted={stickiness.muted}
-          footnote={`${formatInt(kpis.wau)} weekly of ${formatInt(kpis.mau)} monthly active`}
-        />
-        <ValueKpi
-          icon={<Repeat className="size-4" />}
-          label="Week-4 retention"
-          value={week4.value}
-          muted={week4.muted}
-          footnote="Still active 4 weeks after signup"
-        />
-        <ValueKpi
-          icon={<Users className="size-4" />}
-          label="New researchers"
-          value={formatInt(kpis.new_users)}
-          footnote="Signed up in this period"
-        />
-        <ValueKpi
-          icon={<Sparkles className="size-4" />}
-          label="Useful runs"
-          value={formatInt(kpis.useful_runs)}
-          footnote={`of ${formatInt(kpis.total_runs)} runs${usefulRate != null ? ` · ${Math.round(usefulRate)}% useful` : ""}`}
-        />
-        <ValueKpi
-          icon={<Cpu className="size-4" />}
-          label="Total tokens"
-          value={formatCompact(cost.total_tokens)}
-          footnote="AI tokens used across all users"
-        />
-      </div>
-
-      <Card className="admin-cohort-card">
-        <CardHeader>
-          <CardTitle>Weekly retention by signup cohort</CardTitle>
-          <CardDescription>
-            Each row is a cohort; a curve that flattens to a plateau is the strongest proof users
-            keep coming back.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          {retention.cohorts.length === 0 ? (
-            <p className="admin-empty">No cohorts in this range yet.</p>
+          {northStarSeries.some((point) => point.value > 0) ? (
+            <ChartContainer config={northStarConfig} className="aspect-auto h-30 min-w-0 @xl:flex-1">
+              <LineChart aria-label="Researchers with a useful run, by week" data={northStarSeries} margin={{ top: 8, right: 20, bottom: 0, left: 20 }}>
+                <CartesianGrid vertical={false} />
+                <XAxis
+                  dataKey="week"
+                  tickLine={false}
+                  tickMargin={8}
+                  ticks={evenTicks(northStarSeries.map((point) => point.week))}
+                  interval={0}
+                />
+                <YAxis hide allowDecimals={false} domain={[0, "dataMax"]} />
+                <ChartTooltip content={<ChartTooltipContent indicator="line" />} />
+                <Line
+                  type="monotone"
+                  dataKey="value"
+                  stroke="var(--color-value)"
+                  strokeWidth={2}
+                  dot={<EndDot last={northStarSeries.length - 1} />}
+                  isAnimationActive={false}
+                />
+              </LineChart>
+            </ChartContainer>
           ) : (
-            <div
-              className="admin-cohort-grid"
-              style={{ gridTemplateColumns: `minmax(72px, 1fr) 44px repeat(${retention.max_periods}, minmax(40px, 1fr))` }}
-              role="table"
-              aria-label="Weekly retention by signup cohort"
-            >
-              <div className="admin-cohort-head" role="columnheader">cohort</div>
-              <div className="admin-cohort-head admin-cohort-num" role="columnheader">n</div>
-              {periods.map((period) => (
-                <div key={`head-${period}`} className="admin-cohort-head admin-cohort-num" role="columnheader">
-                  {`W${period}`}
-                </div>
-              ))}
-              {retention.cohorts.map((cohort: AdminMetricCohort) => (
-                <Fragment key={cohort.cohort_start}>
-                  <div className="admin-cohort-label" role="rowheader">{cohortLabel(cohort.cohort_start)}</div>
-                  <div className="admin-cohort-num admin-cohort-size">{formatInt(cohort.size)}</div>
-                  {periods.map((period) => {
-                    const pct = cohort.values_pct[period] ?? null;
-                    const style = cohortCellStyle(pct);
-                    return (
-                      <div
-                        key={`${cohort.cohort_start}-${period}`}
-                        className="admin-cohort-cell"
-                        style={style}
-                        role="cell"
-                      >
-                        {pct == null ? "·" : Math.round(pct)}
-                      </div>
-                    );
-                  })}
-                </Fragment>
-              ))}
-            </div>
+            <NoData className="h-30 min-w-0 @xl:flex-1">
+              {kpis.total_runs > 0 ? "No useful runs in this period" : "No runs in this period"}
+            </NoData>
           )}
-        </CardContent>
-      </Card>
+        </div>
+      </AdminCard>
 
-      <div className="admin-data-grid">
-        <Card className="admin-power-card">
-          <CardHeader>
-            <div className="admin-card-title-row">
-              <CardTitle>Power-user curve</CardTitle>
-              <Badge variant="outline" className="admin-runtime-good">
-                {`${formatPct(power.power_user_share_pct)} near-daily`}
-              </Badge>
-            </div>
-            <CardDescription>
-              Days active in the last {power.window_days}; a rising right tail (≥{power.power_user_threshold}{" "}
-              days) is a committed core.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            {power.total_users === 0 ? (
-              <p className="admin-empty">No active users in this window yet.</p>
-            ) : (
-              <ChartContainer config={powerCurveConfig} className="admin-chart-canvas h-[220px] w-full">
-                <BarChart data={powerSeries}>
+      <Stats className="grid-cols-2 @md:grid-cols-3 @4xl:grid-cols-6">
+        <RateStat label="Activation rate" pct={kpis.activation_rate_pct}>
+          {`New users with a useful run within ${kpis.activation_window_days} days`}
+        </RateStat>
+        <RateStat label="Stickiness" pct={kpis.stickiness_pct}>
+          {`${formatInt(kpis.wau)} weekly of ${formatInt(kpis.mau)} monthly active`}
+        </RateStat>
+        <RateStat label="Week-4 retention" pct={kpis.week4_retention_pct}>
+          Still active 4 weeks after signup
+        </RateStat>
+        <Stat label="New researchers" value={formatInt(kpis.new_users)}>
+          Signed up in this period
+        </Stat>
+        <Stat label="Useful runs" value={formatInt(kpis.useful_runs)}>
+          {`of ${formatInt(kpis.total_runs)} runs${usefulRate != null ? ` · ${formatPct(usefulRate)} useful` : ""}`}
+        </Stat>
+        <Stat label="Total tokens" value={formatCompact(cost.total_tokens)}>
+          AI tokens used across all users
+        </Stat>
+      </Stats>
+
+      <AdminCard
+        title="Weekly retention by signup cohort"
+        note="Each row is the people who joined in one week. The cells are the percent of them who came back in each week after."
+      >
+        {retention.cohorts.length === 0 ? (
+          <NoData className="h-24">No one joined in this period</NoData>
+        ) : (
+          <RetentionTable retention={retention} />
+        )}
+      </AdminCard>
+
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,3fr)]">
+        <AdminCard
+          title="Power-user curve"
+          note={`Days active in the last ${power.window_days}. A rise at the right is a committed core.`}
+          aside={power.total_users > 0 ? `${formatPct(power.power_user_share_pct)} near-daily` : null}
+        >
+          {power.total_users === 0 ? (
+            <NoData className="h-30">{`No one was active in the last ${power.window_days} days`}</NoData>
+          ) : (
+            <>
+              <ChartContainer config={powerCurveConfig} className="aspect-auto h-55 w-full">
+                <BarChart aria-label="Power-user curve" data={powerSeries} margin={{ top: 8, right: 4, bottom: 0, left: 0 }}>
                   <CartesianGrid vertical={false} />
-                  <XAxis dataKey="days" tickLine={false} axisLine={false} minTickGap={8} />
-                  <YAxis tickLine={false} axisLine={false} allowDecimals={false} domain={[0, "dataMax"]} />
-                  <ChartTooltip cursor={false} content={<ChartTooltipContent />} />
-                  <Bar dataKey="users" radius={3}>
-                    {powerSeries.map((entry) => (
-                      <Cell key={entry.days} fill={entry.power ? "#2a78d6" : "var(--muted-foreground)"} />
-                    ))}
-                  </Bar>
+                  <XAxis
+                    dataKey="days"
+                    tickLine={false}
+                    tickMargin={8}
+                    ticks={[1, ...weekEnds]}
+                    interval={0}
+                  />
+                  <YAxis
+                    width="auto"
+                    tickLine={false}
+                    axisLine={false}
+                    allowDecimals={false}
+                    tickCount={countSteps(powerSeries.map((point) => point.users))}
+                  />
+                  <ChartTooltip
+                    content={
+                      <ChartTooltipContent
+                        labelFormatter={(_, payload) => {
+                          const days = Number(payload[0]?.payload?.days ?? 0);
+                          return `${days} ${days === 1 ? "day" : "days"} active`;
+                        }}
+                      />
+                    }
+                  />
+                  <Bar dataKey="users" maxBarSize={24} radius={[4, 4, 0, 0]} isAnimationActive={false} />
                 </BarChart>
               </ChartContainer>
-            )}
-          </CardContent>
-        </Card>
+              <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-caption text-ink-secondary">
+                <span className="inline-flex items-center gap-2">
+                  <span aria-hidden="true" className="size-2 rounded-pill bg-chart-8" />
+                  {`Under ${power.power_user_threshold} days`}
+                </span>
+                <span className="inline-flex items-center gap-2">
+                  <span aria-hidden="true" className="size-2 rounded-pill bg-chart-1" />
+                  {`${power.power_user_threshold} days or more`}
+                </span>
+              </div>
+            </>
+          )}
+        </AdminCard>
 
-        <Card className="admin-funnel-card">
-          <CardHeader>
-            <CardTitle>New-user activation funnel</CardTitle>
-            <CardDescription>Where new researchers drop off on the way to value.</CardDescription>
-          </CardHeader>
-          <CardContent className="admin-funnel-body">
-            {funnel.length === 0 ? (
-              <p className="admin-empty">No new users in this range yet.</p>
-            ) : (
-              funnel.map((stage) => {
-                const width = stage.of_top_pct ?? 0;
-                return (
-                  <div key={stage.stage} className="admin-funnel-row">
-                    <div className="admin-funnel-meta">
-                      <span className="admin-funnel-stage">{stage.stage}</span>
-                      <span className="admin-funnel-count">
-                        {formatInt(stage.users)}
-                        {stage.of_previous_pct != null ? (
-                          <span className="admin-funnel-step">{` ${stage.of_previous_pct.toFixed(0)}%`}</span>
-                        ) : null}
-                      </span>
-                    </div>
-                    <div className="admin-funnel-track">
-                      <div className="admin-funnel-fill" style={{ width: `${Math.max(2, width)}%` }} />
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </CardContent>
-        </Card>
+        <AdminCard
+          title="New-user activation funnel"
+          note="Where new researchers drop off on the way to value."
+        >
+          {funnel.length === 0 ? (
+            <NoData className="h-24">No one joined in this period</NoData>
+          ) : (
+            <AdminBars
+              bars={funnel.map((stage) => ({
+                label: stage.stage,
+                value: formatInt(stage.users),
+                detail: stage.of_previous_pct == null ? null : formatPct(stage.of_previous_pct),
+                share: stage.of_top_pct ?? 0,
+              }))}
+            />
+          )}
+        </AdminCard>
       </div>
 
-      <Card className="admin-cost-card">
-        <CardHeader>
-          <div className="admin-card-title-row">
-            <div className="flex items-center gap-2">
-              <Coins className="size-4" />
-              <CardTitle>AI usage and cost</CardTitle>
-            </div>
-            <Badge variant="outline" className={cost.priced ? "admin-runtime-good" : "admin-runtime-warn"}>
-              {cost.priced ? formatCurrency(cost.total_cost, cost.currency) : `${formatCompact(cost.total_tokens)} tokens`}
-            </Badge>
-          </div>
-          <CardDescription>
-            {cost.priced
-              ? `AI token usage over this period, priced at ${formatCurrency(cost.total_cost, cost.currency)} total.`
-              : "AI token usage over this period. Add model prices to see dollar cost."}
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="admin-cost-body">
-          <div className="admin-runtime-grid">
-            <div>
-              <span>Total tokens</span>
-              <strong>{formatCompact(cost.total_tokens)}</strong>
-            </div>
-            <div>
-              <span>Tokens / useful run</span>
-              <strong>{formatCompact(cost.tokens_per_useful_run)}</strong>
-            </div>
-            <div>
-              <span>Useful runs</span>
-              <strong>{formatInt(cost.useful_runs)}</strong>
-            </div>
-            <div>
-              <span>{cost.priced ? "Cost / useful run" : "Models"}</span>
-              <strong>
-                {cost.priced
-                  ? formatCurrency(cost.cost_per_useful_run, cost.currency)
-                  : formatInt(cost.by_model.length)}
-              </strong>
-            </div>
-          </div>
-          {dailyCostSeries.length > 0 ? (
-            <ChartContainer config={dailyCostConfig} className="admin-chart-canvas h-[160px] w-full">
-              <BarChart data={dailyCostSeries}>
+      <AdminCard
+        title="AI usage and cost"
+        note={
+          cost.priced
+            ? "Tokens by day, at the prices set for each model."
+            : "Tokens by day. Add model prices to see what they cost."
+        }
+      >
+        <div className="grid gap-4">
+          <AdminFacts
+            facts={[
+              ...(cost.tokens_per_useful_run != null
+                ? [{ label: "Tokens for each useful run", value: formatCompact(cost.tokens_per_useful_run) }]
+                : []),
+              ...(cost.priced
+                ? [
+                    { label: "Total cost", value: formatCurrency(cost.total_cost, cost.currency) },
+                    { label: "Cost for each useful run", value: formatCurrency(cost.cost_per_useful_run, cost.currency) },
+                  ]
+                : []),
+            ]}
+          />
+          {tokensByDay.some((row) => row.total_tokens > 0) ? (
+            <ChartContainer config={tokensConfig} className="aspect-auto h-40 w-full">
+              <BarChart aria-label="Tokens by day" data={tokensByDay} margin={{ top: 8, right: 0, bottom: 0, left: 0 }}>
                 <CartesianGrid vertical={false} />
-                <XAxis dataKey="day" tickLine={false} axisLine={false} minTickGap={16} />
-                <YAxis tickLine={false} axisLine={false} tickFormatter={(value) => formatCompact(Number(value))} width={44} />
-                <ChartTooltip cursor={false} content={<ChartTooltipContent />} />
-                <Bar dataKey="total_tokens" fill="var(--color-total_tokens)" radius={3} />
+                <XAxis dataKey="day" tickLine={false} tickMargin={8} minTickGap={32} interval="equidistantPreserveStart" />
+                <YAxis
+                  width="auto"
+                  tickLine={false}
+                  axisLine={false}
+                  tickFormatter={(value) => formatCompact(Number(value))}
+                />
+                <ChartTooltip content={<ChartTooltipContent />} />
+                <Bar
+                  dataKey="total_tokens"
+                  fill="var(--color-total_tokens)"
+                  maxBarSize={24}
+                  radius={[4, 4, 0, 0]}
+                  isAnimationActive={false}
+                />
               </BarChart>
             </ChartContainer>
           ) : (
-            <p className="admin-empty">No token usage recorded in this range.</p>
+            <NoData className="h-30">No tokens used in this period</NoData>
           )}
 
           {cost.by_model.length > 0 ? (
-            <div className="admin-cost-models">
-              {cost.by_model.slice(0, 6).map((model) => (
-                <div key={model.model} className="admin-cost-model-row">
-                  <span className="admin-cost-model-name">{model.model}</span>
-                  <span className="admin-cost-model-tokens">{formatCompact(model.total_tokens)} tok</span>
-                  <span className="admin-cost-model-runs">{formatInt(model.runs)} runs</span>
-                  <span className="admin-cost-model-cost">
-                    {model.priced ? formatCurrency(model.cost, cost.currency) : "—"}
-                  </span>
-                </div>
-              ))}
-            </div>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Model</TableHead>
+                  <TableHead numeric>Tokens</TableHead>
+                  <TableHead numeric>Runs</TableHead>
+                  {cost.priced ? <TableHead numeric>Cost</TableHead> : null}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {cost.by_model.slice(0, 6).map((model) => (
+                  <TableRow key={model.model}>
+                    <TableCell className="font-mono text-code [overflow-wrap:anywhere]">{model.model}</TableCell>
+                    <TableCell numeric>{formatCompact(model.total_tokens)}</TableCell>
+                    <TableCell numeric>{formatInt(model.runs)}</TableCell>
+                    {cost.priced ? (
+                      <TableCell numeric>
+                        {model.priced ? formatCurrency(model.cost, cost.currency) : "—"}
+                      </TableCell>
+                    ) : null}
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
           ) : null}
 
           {cost.unpriced_models.length > 0 ? (
-            <p className="admin-kpi-footnote">
+            <p className="text-caption text-muted-foreground [overflow-wrap:anywhere]">
               No price configured for: {cost.unpriced_models.join(", ")}.
             </p>
           ) : null}
-        </CardContent>
-      </Card>
-    </div>
-  );
-}
-
-type ValueKpiProps = {
-  icon: ReactNode;
-  label: string;
-  value: string;
-  footnote: string;
-  muted?: boolean;
-};
-
-function ValueKpi({ icon, label, value, footnote, muted = false }: ValueKpiProps) {
-  return (
-    <Card className="admin-kpi-card admin-value-kpi-card">
-      <CardHeader className="admin-value-kpi-head">
-        <CardDescription className="admin-value-kpi-label">
-          {icon}
-          {label}
-        </CardDescription>
-        <CardTitle className={muted ? "admin-kpi-value admin-kpi-value-muted" : "admin-kpi-value"}>
-          {value}
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="admin-value-kpi-foot">
-        <p className="admin-kpi-footnote">{footnote}</p>
-      </CardContent>
-    </Card>
+        </div>
+      </AdminCard>
+    </>
   );
 }

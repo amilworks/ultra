@@ -310,6 +310,11 @@ import type {
   SelectionContext,
   UploadedFileRecord,
 } from "./types";
+import type {
+  AdminActionError,
+  AdminLoadErrors,
+  AdminLoadPart,
+} from "./components/AdminParts";
 import type { SettingsTab } from "./components/AppSettingsDialog";
 import { BrandWordmark } from "./components/BrandWordmark";
 import { BisqueMarkIcon } from "./components/icons/BisqueMarkIcon";
@@ -5691,7 +5696,8 @@ export function App() {
   const [adminLoadingUsers, setAdminLoadingUsers] = useState(false);
   const [adminLoadingRuns, setAdminLoadingRuns] = useState(false);
   const [adminLoadingIssues, setAdminLoadingIssues] = useState(false);
-  const [adminError, setAdminError] = useState<string | null>(null);
+  const [adminLoadErrors, setAdminLoadErrors] = useState<AdminLoadErrors>({});
+  const [adminActionError, setAdminActionError] = useState<AdminActionError | null>(null);
   const [adminRunStatusFilter, setAdminRunStatusFilter] = useState("running");
   const [adminRunQuery, setAdminRunQuery] = useState("");
   const [adminUserQuery, setAdminUserQuery] = useState("");
@@ -6798,6 +6804,13 @@ export function App() {
     }
   }, [activePanel, authIsAdmin]);
 
+  // Each part of Admin that didn't load says so where it would have been.
+  const noteAdminLoad = useCallback((part: AdminLoadPart, error: string | null): void => {
+    setAdminLoadErrors((previous) =>
+      (previous[part] ?? null) === error ? previous : { ...previous, [part]: error }
+    );
+  }, []);
+
   useEffect(() => {
     if (authStatus !== "authenticated" || !authIsAdmin || activePanel !== "admin") {
       return queueEffectUpdate(() => {
@@ -6811,7 +6824,7 @@ export function App() {
         return;
       }
       setAdminLoadingOverview(true);
-      setAdminError(null);
+      setAdminActionError(null);
     });
     void loadAdminOverview(apiClient, { topUsers: 8, issueLimit: 12 })
       .then((payload) => {
@@ -6819,12 +6832,13 @@ export function App() {
           return;
         }
         setAdminOverview(payload);
+        noteAdminLoad("overview", null);
       })
       .catch((error) => {
         if (cancelled) {
           return;
         }
-        setAdminError(normalizeApiError(error));
+        noteAdminLoad("overview", normalizeApiError(error));
       })
       .finally(() => {
         if (cancelled) {
@@ -6836,7 +6850,7 @@ export function App() {
       cancelled = true;
       cancelQueuedReset();
     };
-  }, [activePanel, adminRefreshToken, apiClient, authIsAdmin, authStatus]);
+  }, [activePanel, adminRefreshToken, apiClient, authIsAdmin, authStatus, noteAdminLoad]);
 
   useEffect(() => {
     if (authStatus !== "authenticated" || !authIsAdmin || activePanel !== "admin") {
@@ -6858,12 +6872,13 @@ export function App() {
           return;
         }
         setAdminMetrics(payload);
+        noteAdminLoad("metrics", null);
       })
       .catch((error) => {
         if (cancelled) {
           return;
         }
-        setAdminError(normalizeApiError(error));
+        noteAdminLoad("metrics", normalizeApiError(error));
       })
       .finally(() => {
         if (cancelled) {
@@ -6875,7 +6890,7 @@ export function App() {
       cancelled = true;
       cancelQueuedReset();
     };
-  }, [activePanel, adminMetricsRangeDays, adminRefreshToken, apiClient, authIsAdmin, authStatus]);
+  }, [activePanel, adminMetricsRangeDays, adminRefreshToken, apiClient, authIsAdmin, authStatus, noteAdminLoad]);
 
   useEffect(() => {
     if (authStatus !== "authenticated" || !authIsAdmin || activePanel !== "admin") {
@@ -6897,12 +6912,13 @@ export function App() {
           return;
         }
         setAdminOrganizations(payload.organizations);
+        noteAdminLoad("organizations", null);
       })
       .catch((error) => {
         if (cancelled) {
           return;
         }
-        setAdminError(normalizeApiError(error));
+        noteAdminLoad("organizations", normalizeApiError(error));
       })
       .finally(() => {
         if (cancelled) {
@@ -6914,7 +6930,7 @@ export function App() {
       cancelled = true;
       cancelQueuedReset();
     };
-  }, [activePanel, adminRefreshToken, apiClient, authIsAdmin, authStatus]);
+  }, [activePanel, adminRefreshToken, apiClient, authIsAdmin, authStatus, noteAdminLoad]);
 
   useEffect(() => {
     if (authStatus !== "authenticated" || !authIsAdmin || activePanel !== "admin") {
@@ -6939,12 +6955,13 @@ export function App() {
           return;
         }
         setAdminUsers(payload.users);
+        noteAdminLoad("users", null);
       })
       .catch((error) => {
         if (cancelled) {
           return;
         }
-        setAdminError(normalizeApiError(error));
+        noteAdminLoad("users", normalizeApiError(error));
       })
       .finally(() => {
         if (cancelled) {
@@ -6956,7 +6973,7 @@ export function App() {
       cancelled = true;
       cancelQueuedReset();
     };
-  }, [activePanel, adminRefreshToken, adminUserQuery, apiClient, authIsAdmin, authStatus]);
+  }, [activePanel, adminRefreshToken, adminUserQuery, apiClient, authIsAdmin, authStatus, noteAdminLoad]);
 
   useEffect(() => {
     if (authStatus !== "authenticated" || !authIsAdmin || activePanel !== "admin") {
@@ -6982,6 +6999,7 @@ export function App() {
           return;
         }
         setAdminRuns(payload.runs);
+        noteAdminLoad("runs", null);
         setActiveAdminRunEventRunId((current) =>
           current && payload.runs.some((run) => run.run_id === current) ? current : null
         );
@@ -6990,7 +7008,7 @@ export function App() {
         if (cancelled) {
           return;
         }
-        setAdminError(normalizeApiError(error));
+        noteAdminLoad("runs", normalizeApiError(error));
       })
       .finally(() => {
         if (cancelled) {
@@ -7010,6 +7028,7 @@ export function App() {
     apiClient,
     authIsAdmin,
     authStatus,
+    noteAdminLoad,
   ]);
 
   useEffect(() => {
@@ -7032,12 +7051,13 @@ export function App() {
           return;
         }
         setAdminIssues(payload.issues);
+        noteAdminLoad("issues", null);
       })
       .catch((error) => {
         if (cancelled) {
           return;
         }
-        setAdminError(normalizeApiError(error));
+        noteAdminLoad("issues", normalizeApiError(error));
       })
       .finally(() => {
         if (cancelled) {
@@ -7049,7 +7069,7 @@ export function App() {
       cancelled = true;
       cancelQueuedReset();
     };
-  }, [activePanel, adminRefreshToken, apiClient, authIsAdmin, authStatus]);
+  }, [activePanel, adminRefreshToken, apiClient, authIsAdmin, authStatus, noteAdminLoad]);
 
   const activeConversation = useMemo(() => {
     if (conversations.length === 0) {
@@ -8167,7 +8187,8 @@ export function App() {
     setAdminUsers([]);
     setAdminRuns([]);
     setAdminIssues([]);
-    setAdminError(null);
+    setAdminLoadErrors({});
+    setAdminActionError(null);
     setAdminRunCancellingById({});
     setAdminRunRequeueingById({});
     setAdminDeletingConversationKey(null);
@@ -10434,24 +10455,18 @@ export function App() {
   ): Promise<void> => {
     try {
       await createAdminOrganization(apiClient, payload);
-      setAdminError(null);
       refreshAdminConsole();
     } catch (error) {
-      const message = normalizeApiError(error);
-      setAdminError(message);
-      throw Object.assign(new Error(message), { cause: error });
+      throw Object.assign(new Error(normalizeApiError(error)), { cause: error });
     }
   };
 
   const createAdminConsoleUser = async (payload: AdminCreateUserRequest): Promise<void> => {
     try {
       await createAdminUser(apiClient, payload);
-      setAdminError(null);
       refreshAdminConsole();
     } catch (error) {
-      const message = normalizeApiError(error);
-      setAdminError(message);
-      throw Object.assign(new Error(message), { cause: error });
+      throw Object.assign(new Error(normalizeApiError(error)), { cause: error });
     }
   };
 
@@ -10463,10 +10478,14 @@ export function App() {
     setAdminUserDeletingById((previous) => ({ ...previous, [key]: true }));
     try {
       await deleteAdminUser(apiClient, key);
-      setAdminError(null);
+      setAdminActionError(null);
       refreshAdminConsole();
     } catch (error) {
-      setAdminError(normalizeApiError(error));
+      setAdminActionError({
+        subject: key,
+        title: "Ultra couldn’t deactivate this account",
+        detail: normalizeApiError(error),
+      });
     } finally {
       setAdminUserDeletingById((previous) => {
         const next = { ...previous };
@@ -10487,10 +10506,14 @@ export function App() {
     setAdminUserUpdatingById((previous) => ({ ...previous, [key]: true }));
     try {
       await updateAdminUserStatus(apiClient, key, status);
-      setAdminError(null);
+      setAdminActionError(null);
       refreshAdminConsole();
     } catch (error) {
-      setAdminError(normalizeApiError(error));
+      setAdminActionError({
+        subject: key,
+        title: "Ultra couldn’t change this account",
+        detail: normalizeApiError(error),
+      });
     } finally {
       setAdminUserUpdatingById((previous) => {
         const next = { ...previous };
@@ -10505,14 +10528,23 @@ export function App() {
     if (!key) {
       return;
     }
+    // The open run folds when it is asked for again.
+    if (activeAdminRunEventRunId === key) {
+      setActiveAdminRunEventRunId(null);
+      return;
+    }
     setActiveAdminRunEventRunId(key);
     setAdminRunEventsLoadingById((previous) => ({ ...previous, [key]: true }));
     try {
       const payload = await listRunEvents(apiClient, key, 200);
       setAdminRunEventsById((previous) => ({ ...previous, [key]: payload.events }));
-      setAdminError(null);
+      setAdminActionError(null);
     } catch (error) {
-      setAdminError(normalizeApiError(error));
+      setAdminActionError({
+        subject: key,
+        title: "Ultra couldn’t load this run’s events",
+        detail: normalizeApiError(error),
+      });
     } finally {
       setAdminRunEventsLoadingById((previous) => {
         const next = { ...previous };
@@ -10541,10 +10573,14 @@ export function App() {
     setAdminRunCancellingById((previous) => ({ ...previous, [key]: true }));
     try {
       await apiClient.cancelAdminRun(key);
-      setAdminError(null);
+      setAdminActionError(null);
       refreshAdminConsole();
     } catch (error) {
-      setAdminError(normalizeApiError(error));
+      setAdminActionError({
+        subject: key,
+        title: "Ultra couldn’t cancel this run",
+        detail: normalizeApiError(error),
+      });
     } finally {
       setAdminRunCancellingById((previous) => {
         const next = { ...previous };
@@ -10562,10 +10598,14 @@ export function App() {
     setAdminRunRequeueingById((previous) => ({ ...previous, [key]: true }));
     try {
       await apiClient.requeueAdminRun(key, "admin requeue");
-      setAdminError(null);
+      setAdminActionError(null);
       refreshAdminConsole();
     } catch (error) {
-      setAdminError(normalizeApiError(error));
+      setAdminActionError({
+        subject: key,
+        title: "Ultra couldn’t requeue this run",
+        detail: normalizeApiError(error),
+      });
     } finally {
       setAdminRunRequeueingById((previous) => {
         const next = { ...previous };
@@ -10583,7 +10623,7 @@ export function App() {
     setAdminDeletingConversationKey(conversationKey);
     try {
       await apiClient.deleteAdminConversation(conversationId, userId);
-      setAdminError(null);
+      setAdminActionError(null);
       if (authUser && userId === `bisque:${authUser.toLowerCase()}`) {
         setConversations((previous) =>
           previous.filter((conversation) => conversation.id !== conversationId)
@@ -10594,7 +10634,11 @@ export function App() {
       }
       refreshAdminConsole();
     } catch (error) {
-      setAdminError(normalizeApiError(error));
+      setAdminActionError({
+        subject: conversationKey,
+        title: "Ultra couldn’t delete this chat",
+        detail: normalizeApiError(error),
+      });
     } finally {
       setAdminDeletingConversationKey(null);
     }
@@ -15673,7 +15717,8 @@ export function App() {
                 loadingUsers={adminLoadingUsers}
                 loadingRuns={adminLoadingRuns}
                 loadingIssues={adminLoadingIssues}
-                error={adminError}
+                loadErrors={adminLoadErrors}
+                actionError={adminActionError}
                 runCancellingById={adminRunCancellingById}
                 runRequeueingById={adminRunRequeueingById}
                 userDeletingById={adminUserDeletingById}
@@ -15689,10 +15734,6 @@ export function App() {
                 onRunQueryChange={setAdminRunQuery}
                 onUserQueryChange={setAdminUserQuery}
                 onRefreshAll={refreshAdminConsole}
-                onRefreshOrganizations={refreshAdminConsole}
-                onRefreshUsers={refreshAdminConsole}
-                onRefreshRuns={refreshAdminConsole}
-                onRefreshIssues={refreshAdminConsole}
                 onCreateOrganization={createAdminConsoleOrganization}
                 onCreateUser={createAdminConsoleUser}
                 onDeleteUser={(userId: string) => {

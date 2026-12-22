@@ -31,6 +31,29 @@ describe("AssistantTurnRecovery", () => {
     expect(onEdit).toHaveBeenCalledOnce();
   });
 
+  it("blames the files, not the answer, when the files did not get through", () => {
+    const onRetry = vi.fn();
+    render(
+      <AssistantTurnRecovery
+        status="failed"
+        hasAnswer={false}
+        errorReason="disk full"
+        uploadFailed
+        onRetry={onRetry}
+        onEdit={vi.fn()}
+      />
+    );
+    const problem = screen.getByRole("status");
+    expect(problem).toHaveTextContent("Couldn’t upload your files");
+    expect(problem).toHaveTextContent("Your message was kept.");
+    expect(problem).not.toHaveTextContent("answer");
+    expect(screen.queryByText("disk full")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(screen.getByText("disk full")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(onRetry).toHaveBeenCalledOnce();
+  });
+
   it("keeps the server's own words folded until someone asks", () => {
     render(
       <AssistantTurnRecovery

@@ -21,4 +21,17 @@ describe("chat submit terminal state", () => {
     expect(successHandler).toContain("current.streamingMessageId === messageId");
     expect(successHandler).toContain("? null");
   });
+
+  it("tells files that did not get through from an answer that did not finish", () => {
+    const start = appSource.indexOf("let filesUploaded = false;");
+    expect(start).toBeGreaterThan(-1);
+    const turn = appSource.slice(start, appSource.indexOf("} finally {", start));
+    // Nothing before the end of the upload counts as the answer's fault.
+    expect(turn).toMatch(/await uploadPendingFiles\([^;]*\);\s*filesUploaded = true;/);
+    expect(turn).toContain("errorReason: filesUploaded ? message : failureDetail,");
+    expect(turn).toContain("uploadFailed: !filesUploaded,");
+    // It still reads so after a reload.
+    expect(appSource).toContain("uploadFailed: message.uploadFailed,");
+    expect(appSource).toContain("uploadFailed: row.uploadFailed === true ? true : undefined,");
+  });
 });

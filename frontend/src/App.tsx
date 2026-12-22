@@ -736,6 +736,8 @@ type UiMessage = {
   steerId?: string;
   // Raw technical detail for a failed turn, shown in muted monospace.
   errorReason?: string;
+  // The turn failed on its files, before Ultra was asked anything.
+  uploadFailed?: boolean;
   runId?: string;
   durationSeconds?: number;
   progressEvents?: ProgressEvent[];
@@ -1807,6 +1809,7 @@ const toUiMessages = (value: unknown, fallbackTime: number): UiMessage[] => {
           typeof row.errorReason === "string" && row.errorReason.trim()
             ? row.errorReason
             : undefined,
+        uploadFailed: row.uploadFailed === true ? true : undefined,
         runId: row.runId ? String(row.runId) : undefined,
         steering:
           row.steering === "pending" ||
@@ -2027,6 +2030,7 @@ const conversationToRecord = (conversation: ConversationState): ConversationReco
           createdAt: message.createdAt,
           status: message.status,
           errorReason: message.errorReason,
+          uploadFailed: message.uploadFailed,
           runId: message.runId,
           steering: message.steering,
           steerId: message.steerId,
@@ -2574,6 +2578,7 @@ const ConversationMessageRow = memo(
               status={message.status}
               hasAnswer={hasAnswer}
               errorReason={message.errorReason}
+              uploadFailed={message.uploadFailed}
               onRetry={() => actions.onRetryAssistant(message.id, { edit: false })}
               onEdit={() => actions.onRetryAssistant(message.id, { edit: true })}
             />
@@ -13967,6 +13972,7 @@ export function App() {
     let chatRequestForRetry: Parameters<ApiClient["chat"]>[0] | null = null;
     let allUploadsForTurn: UploadedFileRecord[] = [];
     let activeLocalRunId: string | null = null;
+    let filesUploaded = false;
 
     try {
       const uploadResult = await uploadPendingFiles(
@@ -13974,6 +13980,7 @@ export function App() {
         conversation.pendingFiles,
         importedUploadedFiles
       );
+      filesUploaded = true;
       if (isChatStopRequested(conversationId)) {
         finalizeStoppedConversation({ conversationId, assistantMessageId, streamedText });
         return;
@@ -14339,7 +14346,9 @@ export function App() {
               content: "",
               createdAt: Date.now(),
               status: "failed" as const,
-              errorReason: message,
+              // What `message` says of a failure is about the answer.
+              errorReason: filesUploaded ? message : failureDetail,
+              uploadFailed: !filesUploaded,
             },
           ],
         };
@@ -14473,6 +14482,7 @@ export function App() {
       selectedNotes: [],
       noteSearchScopeOverride: null,
       activeSelectionContext: withoutNoteAccess(current.activeSelectionContext),
+      chatError: null,
     }));
     setPastedComposerTextForConversation(conversation.id, []);
     setActivePromptValue("");
@@ -14630,6 +14640,7 @@ export function App() {
         updatedAt: Date.now(),
         noteSearchScopeOverride: null,
         messages,
+        chatError: null,
       };
     });
     void (async () => {
@@ -14650,10 +14661,7 @@ export function App() {
             ...current,
             updatedAt: Date.now(),
             messages: current.messages.filter((item) => item.steerId !== steerId),
-            chatError:
-              uploadError instanceof Error
-                ? `Attachment upload failed — ${uploadError.message}`
-                : "Attachment upload failed.",
+            chatError: `Couldn’t upload your files: ${normalizeApiError(uploadError).replace(/\.$/, "")}. Your message is back in the composer.`,
           }));
           setActivePromptValue((previous) =>
             previous.trim() ? `${previous.replace(/\s+$/, "")}\n\n${text}` : text
@@ -14747,6 +14755,7 @@ export function App() {
             updatedAt: Date.now(),
             noteSearchScopeOverride: conversation.noteSearchScopeOverride,
             messages,
+            chatError: "Couldn’t add this to the running answer. Your message is back in the composer.",
           };
         });
         if (!isSteeringClosedError(error)) {

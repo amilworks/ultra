@@ -8,6 +8,8 @@ type AssistantTurnRecoveryProps = {
   hasAnswer: boolean;
   /** The server's own words, kept under Details. */
   errorReason?: string;
+  /** The files did not get through, so no answer was asked for. */
+  uploadFailed?: boolean;
   onRetry: () => void;
   onEdit: () => void;
 };
@@ -19,6 +21,7 @@ export function AssistantTurnRecovery({
   status,
   hasAnswer,
   errorReason,
+  uploadFailed = false,
   onRetry,
   onEdit,
 }: AssistantTurnRecoveryProps) {
@@ -47,7 +50,7 @@ export function AssistantTurnRecovery({
       role="status"
       aria-live="polite"
       className="mt-2"
-      title="Ultra couldn’t finish this answer"
+      title={uploadFailed ? "Couldn’t upload your files" : "Ultra couldn’t finish this answer"}
       details={errorReason}
       actions={
         <>
@@ -60,9 +63,11 @@ export function AssistantTurnRecovery({
         </>
       }
     >
-      {hasAnswer
-        ? "It stopped partway. Try again for a complete answer, or change the question first."
-        : "It stopped before it wrote anything. Try again, or change the question first."}
+      {uploadFailed
+        ? "Your message was kept. Try again, or change the question first."
+        : hasAnswer
+          ? "It stopped partway. Try again for a complete answer, or change the question first."
+          : "It stopped before it wrote anything. Try again, or change the question first."}
     </Problem>
   );
 }

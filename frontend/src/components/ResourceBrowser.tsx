@@ -1118,6 +1118,15 @@ export function ResourceBrowser({
     shouldCollapseExpiredUploads && !expiredUploadDetailsOpen
       ? visibleUploadProgress.filter((item) => !isExpiredUploadProgress(item))
       : visibleUploadProgress;
+  // Noted while it is open. By the time the keyboard moves back, these are gone.
+  const dialogFileId =
+    shareSheetResource?.file_id ??
+    (renameTarget?.kind === "resource" ? renameTarget.resource.file_id : "");
+  useEffect(() => {
+    if (dialogFileId) {
+      openedOnFileIdRef.current = dialogFileId;
+    }
+  }, [dialogFileId]);
   const renameTargetName =
     renameTarget?.kind === "resource"
       ? resourceDisplayName(renameTarget.resource)
@@ -1812,7 +1821,6 @@ export function ResourceBrowser({
   };
 
   const openResourceRenameDialog = (resource: ResourceRecord): void => {
-    openedOnFileIdRef.current = resource.file_id;
     setRenameTarget({ kind: "resource", resource });
     setRenameInput(resourceDisplayName(resource));
     setRenameError(null);
@@ -2122,7 +2130,6 @@ export function ResourceBrowser({
   };
 
   const openShareSheet = (resource: ResourceRecord): void => {
-    openedOnFileIdRef.current = resource.file_id;
     setShareSheetResource(resource);
     setShareGrantee(NO_GRANTEE);
     setShareGrantsError(null);

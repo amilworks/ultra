@@ -172,6 +172,16 @@ describe("the link field", () => {
 });
 
 describe("the resource picker", () => {
+  it("keeps the caret in the search when it is cleared", () => {
+    const onQueryChange = vi.fn();
+    render(picker({ query: "zzz", onQueryChange }));
+    const clear = screen.getByRole("button", { name: "Clear search" });
+    act(() => clear.focus());
+    fireEvent.click(clear);
+    expect(onQueryChange).toHaveBeenCalledWith("");
+    expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Search Ultra resources" }));
+  });
+
   const picker = (props: Partial<Parameters<typeof ResourcePicker>[0]>) => (
     <ResourcePicker
       anchor={anchor}

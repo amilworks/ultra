@@ -371,6 +371,7 @@ export function ResourcePicker({
   onEscape: () => void;
   onLeave: () => void;
 }) {
+  const searchRef = useRef<HTMLInputElement | null>(null);
   const searching = query.trim().length > 0;
   return (
     <AnchoredPopover
@@ -388,12 +389,16 @@ export function ResourcePicker({
       }}
     >
       <SearchField
+        ref={searchRef}
         className="m-1 shrink-0"
         value={query}
         placeholder="Search your resources"
         aria-label="Search Ultra resources"
         onChange={(event) => onQueryChange(event.target.value)}
-        onClear={() => onQueryChange("")}
+        onClear={() => {
+          onQueryChange("");
+          searchRef.current?.focus();
+        }}
       />
       <div className="flex min-h-0 flex-col gap-0.5 overflow-y-auto" aria-busy={loading}>
         {error ? (

@@ -93,6 +93,7 @@ describe("the notes list", () => {
       })
     );
     expect(onQueryChange).toHaveBeenCalledWith("");
+    expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Search notes" }));
   });
 
   it("keeps the notes it has when the next page fails", () => {
@@ -112,7 +113,7 @@ describe("the notes list", () => {
     const more = screen.getByRole("button", { name: "Details about where notes are kept" });
     expect(document.body.textContent).not.toContain("30 days");
     fireEvent.click(more);
-    const details = screen.getByRole("dialog").textContent;
+    const details = screen.getByRole("dialog", { name: "Where notes are kept" }).textContent;
     expect(details).toContain("stay on this device for up to 30 days");
     expect(details).toContain("cleared when you sign out");
     expect(details).toContain("Ultra reads a note only when you use it or ask it to search.");
@@ -121,7 +122,7 @@ describe("the notes list", () => {
   it("says instead that chat cannot use notes when it cannot", () => {
     render(pane({ usableInChat: false }));
     fireEvent.click(screen.getByRole("button", { name: "Details about where notes are kept" }));
-    const details = screen.getByRole("dialog").textContent;
+    const details = screen.getByRole("dialog", { name: "Where notes are kept" }).textContent;
     expect(details).toContain("Using Notes in chat is currently unavailable.");
     expect(details).not.toContain("Ultra reads a note");
   });

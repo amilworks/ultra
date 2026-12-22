@@ -2,21 +2,30 @@
 
 import type { NoteListItem } from "@/lib/api";
 
+/* The marks go and the words stay. The underscore in a file name, "3 * 4", "~5 cm" and "a > b" are words. */
+const withoutMarks = (text: string): string =>
+  text
+    .replace(/<br\s*\/?>|&#x20;/gi, " ")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/==([^=\n]+)==/g, "$1")
+    .replace(/~~|`/g, "")
+    .replace(/(?<![\p{L}\p{N}\\*])\*+(?=[^\s*])|(?<=[^\s\\*])\*+(?![\p{L}\p{N}*])/gu, "")
+    .replace(/(?<![\p{L}\p{N}\\_])(_{1,3})(?=[^\s_])(.*?[^\s\\_])\1(?![\p{L}\p{N}_])/gu, "$2")
+    .replace(/\\([!-/:-@[-`{-~])/g, "$1");
+
 export const titleFromBody = (markdown: string): string => {
   const firstLine = markdown
     .split("\n")
     .map((line) => {
-      const cleaned = line
-        .replace(/^\s*```.*$/, "")
-        .replace(/^#{1,6}\s+/, "")
-        .replace(/^>\s*/, "")
-        .replace(/^[-*+]\s+(?:\[[ xX]\]\s*)?/, "")
-        .replace(/^\d+[.)]\s+/, "")
-        .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-        .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-        .replace(/==([^=\n]+)==/g, "$1")
-        .replace(/[*_`~]/g, "")
-        .trim();
+      const cleaned = withoutMarks(
+        line
+          .replace(/^\s*```.*$/, "")
+          .replace(/^#{1,6}\s+/, "")
+          .replace(/^>\s*/, "")
+          .replace(/^[-*+]\s+(?:\[[ xX]\]\s*)?/, "")
+          .replace(/^\d+[.)]\s+/, "")
+      ).trim();
       return cleaned.replace(/^(?:Observation|Decision|Hypothesis)\s*:\s*/i, "").trim();
     })
     .find(Boolean);
@@ -58,16 +67,15 @@ export const sortBrowseNotes = (notes: readonly NoteListItem[]): NoteListItem[] 
   });
 
 const cleanSnippet = (snippet: string): string =>
-  snippet
-    // Fences, table rules and dividers are drawn in the note; in one line of text they are noise.
-    .replace(/^\s*(?:```.*|[|:\s-]*-{2,}[|:\s-]*)$/gm, "")
-    .replace(/^#+\s+/gm, "")
-    .replace(/^\s*[-*+]\s+(?:\[[ xX]\]\s*)?/gm, "")
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/==([^=\n]+)==/g, "$1")
-    .replace(/[*_`~>]/g, "")
-    .replace(/\|/g, " ")
+  withoutMarks(
+    snippet
+      // Fences, table rules and dividers are drawn in the note; in one line of text they are noise.
+      .replace(/^[ \t]*(?:```.*|\|[|: \t-]*|[|: \t-]*-{2,}[|: \t-]*)$/gm, "")
+      .replace(/^[ \t]*(?:>[ \t]?)+/gm, "")
+      .replace(/^#+\s+/gm, "")
+      .replace(/^\s*[-*+]\s+(?:\[[ xX]\]\s*)?/gm, "")
+      .replace(/(?<!\\)\|/g, " ")
+  )
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 160);

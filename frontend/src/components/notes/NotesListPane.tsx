@@ -87,6 +87,10 @@ export function NotesListPane({
 }) {
   const searchRef = useRef<HTMLInputElement | null>(null);
   const searching = query.trim().length > 0;
+  const clearSearch = () => {
+    onQueryChange("");
+    searchRef.current?.focus();
+  };
   // One New note at a time: with no notes it is in the empty state. If the list could not be read,
   // writing is still possible, so it stays here.
   const offersNew = hasNotes === true || (hasNotes === null && Boolean(error));
@@ -127,10 +131,7 @@ export function NotesListPane({
           placeholder="Search notes"
           aria-label="Search notes"
           onChange={(event) => onQueryChange(event.target.value)}
-          onClear={() => {
-            onQueryChange("");
-            searchRef.current?.focus();
-          }}
+          onClear={clearSearch}
         />
       </ScreenToolbar>
 
@@ -163,7 +164,7 @@ export function NotesListPane({
               title={`Nothing matches “${query.trim()}”`}
               className="[overflow-wrap:anywhere]"
               action={
-                <Button type="button" variant="outline" onClick={() => onQueryChange("")}>
+                <Button type="button" variant="outline" onClick={clearSearch}>
                   Clear search
                 </Button>
               }
@@ -244,7 +245,12 @@ export function NotesListPane({
               Details
             </Button>
           </PopoverTrigger>
-          <PopoverContent side="top" align="end" className="grid gap-2 text-ink-secondary">
+          <PopoverContent
+            side="top"
+            align="end"
+            aria-label="Where notes are kept"
+            className="grid gap-2 text-ink-secondary"
+          >
             <p>
               Edits that have not reached your account also stay on this device for up to 30 days. They are
               cleared when you sign out.

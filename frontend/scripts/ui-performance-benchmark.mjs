@@ -170,7 +170,7 @@ const collectBudgetFailures = (results) => {
 
 async function waitForAppReady(page) {
   await page.waitForSelector(".app-shell", { timeout: 15_000 });
-  await page.waitForSelector(".pk-prompt-input-textarea", { timeout: 15_000 });
+  await page.waitForSelector(".composer-editor", { timeout: 15_000 });
 }
 
 async function benchmarkCase(browser, baseUrl, testCase) {

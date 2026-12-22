@@ -1,5 +1,6 @@
 import { act, createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ComponentProps, ReactElement } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 import { PhoneBarActionProvider } from "@/components/layout/ScreenHeader";
 
@@ -3823,11 +3824,13 @@ describe("the Resources screen", () => {
 
   it("shows two tags and keeps the rest one press away", async () => {
     const onTagFilterChange = vi.fn();
+    const onOpenResource = vi.fn();
     render(
       <ResourceBrowser
         {...baseProps}
         resources={[{ ...fileResource, tags: ["Dapi", "Plate 7", "Fixed", "Week 3"] }]}
         onTagFilterChange={onTagFilterChange}
+        onOpenResource={onOpenResource}
       />
     );
     const tags = screen.getByRole("group", { name: "Tags for NPH_shunt_002_70yo.nii.gz" });
@@ -3842,6 +3845,8 @@ describe("the Resources screen", () => {
     );
     fireEvent.click(await screen.findByRole("menuitem", { name: "Week 3" }));
     expect(onTagFilterChange).toHaveBeenCalledWith("Week 3");
+    // The menu is drawn elsewhere on the page, and a click in it is not a click on the tile.
+    expect(onOpenResource).not.toHaveBeenCalled();
   });
 
   it("puts the selection's count and actions where the search was, and Escape brings it back", () => {
@@ -3880,7 +3885,176 @@ describe("the Resources screen", () => {
     clear.focus();
     fireEvent.keyDown(clear, { key: "Escape" });
     expect(screen.queryByText("1 selected")).toBeNull();
+    // Where Clear puts it too.
+    expect(screen.getByRole("checkbox", { name: "Select prairie-cell-image.png" })).toHaveFocus();
+  });
+
+  /** What the app does to the list for a new question: it empties, and comes back as other elements. */
+  const reload = (
+    rerender: (ui: ReactElement) => void,
+    props: ComponentProps<typeof ResourceBrowser>
+  ): void => {
+    rerender(<ResourceBrowser {...props} resources={[]} loading />);
+    rerender(<ResourceBrowser {...props} />);
+  };
+
+  const refused = (message: string): Mock => vi.fn().mockRejectedValue(new Error(message));
+
+  it("keeps the keyboard on a file while the list comes in again", () => {
+    const props = {
+      ...baseProps,
+      resources: [imageResource, { ...fileResource, tags: ["Dapi"] }],
+      onTagFilterChange: vi.fn(),
+    };
+    const { rerender } = render(<ResourceBrowser {...props} />);
+    screen.getByRole("button", { name: "Filter by tag Dapi" }).focus();
+    rerender(<ResourceBrowser {...props} resources={[]} loading tagFilter="Dapi" />);
     expect(document.querySelector(".resource-browser")).toHaveFocus();
+    rerender(<ResourceBrowser {...props} tagFilter="Dapi" />);
+    expect(screen.getByLabelText("Resource NPH_shunt_002_70yo.nii.gz")).toHaveFocus();
+
+    // The filter's own button goes, and no file has a claim to the keyboard.
+    screen.getByRole("button", { name: "Clear tag filter Dapi" }).focus();
+    reload(rerender, props);
+    expect(document.querySelector(".resource-browser")).toHaveFocus();
+  });
+
+  it("does not take the keyboard back from where it went while the list was away", () => {
+    const { rerender } = render(<ResourceBrowser {...baseProps} />);
+    screen.getByLabelText("Resource prairie-cell-image.png").focus();
+    rerender(<ResourceBrowser {...baseProps} resources={[]} loading />);
+    const search = screen.getByRole("searchbox", { name: "Search resources" });
+    search.focus();
+    rerender(<ResourceBrowser {...baseProps} />);
+    expect(search).toHaveFocus();
+  });
+
+  it("goes back to the file a menu's tag was picked on", async () => {
+    const props = {
+      ...baseProps,
+      resources: [{ ...fileResource, tags: ["Dapi", "Plate 7", "Fixed"] }],
+      onTagFilterChange: vi.fn(),
+    };
+    const { rerender } = render(<ResourceBrowser {...props} />);
+    fireEvent.pointerDown(screen.getByRole("button", { name: /^1 more tag for/ }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Fixed" }));
+    reload(rerender, props);
+    await waitFor(() =>
+      expect(screen.getByLabelText("Resource NPH_shunt_002_70yo.nii.gz")).toHaveFocus()
+    );
+  });
+
+  it("gives the keyboard back to a file after its name was changed, or was not", async () => {
+    const props = { ...baseProps, onRenameResource: vi.fn().mockResolvedValue(undefined) };
+    const { rerender } = render(<ResourceBrowser {...props} />);
+    const rename = async (): Promise<HTMLElement> => {
+      const file = screen.getByLabelText("Resource prairie-cell-image.png");
+      file.focus();
+      fireEvent.keyDown(file, { key: "F2" });
+      const dialog = await screen.findByRole("dialog", { name: "Rename resource" });
+      expect(within(dialog).getByRole("textbox", { name: "Name" })).toHaveFocus();
+      return dialog;
+    };
+    fireEvent.keyDown(await rename(), { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.getByLabelText("Resource prairie-cell-image.png")).toHaveFocus()
+    );
+
+    const dialog = await rename();
+    fireEvent.change(within(dialog).getByRole("textbox"), { target: { value: "cells.png" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Rename" }));
+    await waitFor(() => expect(props.onRenameResource).toHaveBeenCalled());
+    reload(rerender, { ...props, resources: [{ ...imageResource, original_name: "cells.png" }] });
+    await waitFor(() => expect(screen.getByLabelText("Resource cells.png")).toHaveFocus());
+  });
+
+  it("puts the keyboard back in the field when a name is refused", async () => {
+    render(
+      <ResourceBrowser
+        {...baseProps}
+        onRenameResource={refused("a file with this name already exists")}
+      />
+    );
+    const file = screen.getByLabelText("Resource prairie-cell-image.png");
+    fireEvent.keyDown(file, { key: "F2" });
+    const dialog = await screen.findByRole("dialog", { name: "Rename resource" });
+    const field = within(dialog).getByRole("textbox", { name: "Name" });
+    fireEvent.change(field, { target: { value: "taken.png" } });
+    const save = within(dialog).getByRole("button", { name: "Rename" });
+    save.focus();
+    fireEvent.click(save);
+    expect(await within(dialog).findByText("A file with this name already exists.")).toBeInTheDocument();
+    expect(field).toHaveFocus();
+  });
+
+  it("puts the keyboard on the folder that was opened from its menu", async () => {
+    const props = {
+      ...baseProps,
+      resourceCollections: [nphFolder],
+      onOpenCollection: vi.fn(),
+      onClearActiveCollection: vi.fn(),
+    };
+    const { rerender } = render(<ResourceBrowser {...props} />);
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Open folder NPH review folder" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open" }));
+    expect(props.onOpenCollection).toHaveBeenCalledWith(nphFolder);
+    rerender(<ResourceBrowser {...props} activeResourceCollection={nphFolder} loading />);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Leave folder NPH review folder" })).toHaveFocus()
+    );
+  });
+
+  it("keeps the keyboard on the screen when Try again and Dismiss go away", () => {
+    const failed = { ...baseProps, resources: [], totalCount: 0, error: "Failed to fetch", loadFailed: true };
+    const { rerender } = render(<ResourceBrowser {...failed} />);
+    screen.getByRole("button", { name: "Try again" }).focus();
+    rerender(<ResourceBrowser {...baseProps} resources={[]} loading />);
+    expect(document.querySelector(".resource-browser")).toHaveFocus();
+
+    rerender(<ResourceBrowser {...baseProps} error="that file is in use" onDismissError={vi.fn()} />);
+    screen.getByRole("button", { name: "Dismiss" }).focus();
+    rerender(<ResourceBrowser {...baseProps} />);
+    expect(document.querySelector(".resource-browser")).toHaveFocus();
+  });
+
+  it("goes to the search after Clear search, but does not open a phone's keyboard for a tap", () => {
+    const props = { ...baseProps, resources: [], totalCount: 0, query: "hippocampus" };
+    const clearSearch = (): void => {
+      const step = document.querySelector<HTMLElement>('[data-slot="empty-state"] button')!;
+      step.focus();
+      fireEvent.click(step);
+    };
+    render(<ResourceBrowser {...props} />);
+    const search = screen.getByRole("searchbox", { name: "Search resources" });
+    clearSearch();
+    expect(search).toHaveFocus();
+
+    document.documentElement.dataset.focusSource = "pointer";
+    try {
+      clearSearch();
+      expect(search).not.toHaveFocus();
+    } finally {
+      delete document.documentElement.dataset.focusSource;
+    }
+  });
+
+  it("selects up to a checkbox pressed with Shift", () => {
+    const resources = [1, 2, 3, 4].map((index) => ({
+      ...imageResource,
+      file_id: `file_${index}`,
+      original_name: `scan-${index}.png`,
+    }));
+    render(<ResourceBrowser {...baseProps} resources={resources} onDeleteSelectedResources={vi.fn()} />);
+    select("scan-1.png");
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select scan-3.png" }), { shiftKey: true });
+    expect(screen.getByText("3 selected")).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Select scan-4.png" })).not.toBeChecked();
+    select("scan-2.png");
+    expect(screen.getByText("2 selected")).toBeInTheDocument();
   });
 
   it("lets go of the drop highlight when files are dragged out, and only then", () => {
@@ -3932,6 +4106,34 @@ describe("the Resources screen", () => {
     ).toEqual(["flight-over-the-field-station-", "0007.csv"]);
   });
 
+  it("goes to a file that was shared when the bar it was shared from is gone", async () => {
+    const onCreateBulkResourceShareGrants = vi.fn().mockResolvedValue([]);
+    render(
+      <ResourceBrowser
+        {...baseProps}
+        onSearchShareTargets={vi
+          .fn()
+          .mockResolvedValue([{ kind: "user", grantee_user_id: "u1", label: "Bo", detail: "" }])}
+        onCreateBulkResourceShareGrants={onCreateBulkResourceShareGrants}
+      />
+    );
+    select("prairie-cell-image.png");
+    const share = screen.getByRole("button", { name: "Share" });
+    share.focus();
+    fireEvent.click(share);
+    const sheet = await screen.findByRole("dialog", { name: "Share 1 item" });
+    fireEvent.keyDown(sheet, { key: "Escape" });
+    await waitFor(() => expect(share).toHaveFocus());
+
+    fireEvent.click(share);
+    fireEvent.click(await screen.findByRole("option", { name: /Bo/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Share selected" }));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Resource prairie-cell-image.png")).toHaveFocus()
+    );
+    expect(screen.queryByRole("toolbar", { name: "Bulk resource actions" })).toBeNull();
+  });
+
   it("gives way in the folder path only where a name is too long", () => {
     render(
       <ResourceBrowser
@@ -3943,6 +4145,11 @@ describe("the Resources screen", () => {
     // A row of flex items takes from every name alike; tracks as wide as their names do not.
     const path = screen.getByRole("navigation", { name: "Folder path" });
     expect(path).toHaveClass("grid-flow-col", "auto-cols-[minmax(0,max-content)]");
+  });
+
+  it("leaves room for the bar and the heads above what the keyboard brings into view", () => {
+    render(<ResourceBrowser {...baseProps} />);
+    expect(document.querySelector(".resource-browser")).toHaveClass("scroll-pt-24", "scroll-pb-2");
   });
 
   it("keeps a tile's second line readable on the fill it gets under the pointer", () => {

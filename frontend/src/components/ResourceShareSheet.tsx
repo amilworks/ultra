@@ -441,6 +441,7 @@ export function ResourceShareSheet({
   canSubmit,
   onSubmit,
   error,
+  onCloseAutoFocus,
   children,
 }: {
   open: boolean;
@@ -457,6 +458,7 @@ export function ResourceShareSheet({
   canSubmit: boolean;
   onSubmit: () => void;
   error: string | null;
+  onCloseAutoFocus?: (event: Event) => void;
   children?: ReactNode;
 }) {
   const isPhone = usePhoneForm();
@@ -468,7 +470,11 @@ export function ResourceShareSheet({
   };
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side={isPhone ? "bottom" : "right"} className={RESOURCE_SHEET_FRAME}>
+      <SheetContent
+        side={isPhone ? "bottom" : "right"}
+        className={RESOURCE_SHEET_FRAME}
+        onCloseAutoFocus={onCloseAutoFocus}
+      >
         {/* With words under it, the title still sits level with the close button. */}
         <SheetHeader className="py-5 max-md:py-4">
           {/* A name cut in two is one name to a screen reader. */}

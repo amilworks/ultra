@@ -5,7 +5,6 @@ import {
   type MouseEvent,
   type ReactElement,
   type ReactNode,
-  type RefObject,
   useCallback,
   useEffect,
   useId,
@@ -66,6 +65,7 @@ import {
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tip } from "@/components/ui/tooltip";
 import { useBreakpoint } from "@/hooks/use-breakpoint";
+import { focusCameFromKeyboard } from "@/lib/focusSource";
 import { cn } from "@/lib/utils";
 import { formatBytes } from "@/lib/format";
 import { VideoThumbnail } from "./viewer/VideoThumbnail";
@@ -786,6 +786,7 @@ export function ResourceBrowser({
   const isPhone = usePhoneForm();
   // Below 1080 the sidebar can leave under 400 for the bar, too little for four actions in words.
   const compactActions = useBreakpoint(1080);
+  const screenRef = useRef<HTMLElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const filtersTriggerRef = useRef<HTMLButtonElement | null>(null);
   const newMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -812,6 +813,44 @@ export function ResourceBrowser({
     const departed = pending.departedId ? folderButtonRefs.current.get(pending.departedId) : null;
     (departed ?? activeFolderButtonRef.current ?? searchInputRef.current)?.focus();
   }, [activeFolderId]);
+  // Much of what you press here goes away for it: a tag, Try again, a file in a list that comes in anew. This
+  // is what has the keyboard, and the file it belongs to.
+  const heldRef = useRef<{ element: Element; fileId: string } | null>(null);
+  const awaitedFileIdRef = useRef("");
+  /** The file a menu, a dialog or a sheet was opened on. By the time it closes the file can be another element. */
+  const openedOnFileIdRef = useRef("");
+  const focusFile = useCallback((fileId: string): void => {
+    const file = Array.from(
+      screenRef.current?.querySelectorAll<HTMLElement>("[data-file-id][tabindex]") ?? []
+    ).find((element) => element.dataset.fileId === fileId);
+    awaitedFileIdRef.current = file ? "" : fileId;
+    // After a click the list stays where it is. The keyboard has to see where it went.
+    (file ?? screenRef.current)?.focus({ preventScroll: !focusCameFromKeyboard() });
+  }, []);
+  const returnToFile = (event: Event): void => {
+    const fileId = openedOnFileIdRef.current;
+    openedOnFileIdRef.current = "";
+    if (fileId) {
+      event.preventDefault();
+      focusFile(fileId);
+    }
+  };
+  useLayoutEffect(() => {
+    const held = heldRef.current;
+    const focused = document.activeElement;
+    if (held && !held.element.isConnected) {
+      heldRef.current = null;
+      if (focused === document.body) {
+        focusFile(held.fileId);
+      }
+    } else if (awaitedFileIdRef.current && !loading) {
+      // The list is in. It goes to the file only if nothing else was given the keyboard meanwhile.
+      if (focused === document.body || focused === screenRef.current) {
+        focusFile(awaitedFileIdRef.current);
+      }
+      awaitedFileIdRef.current = "";
+    }
+  });
   const [resourceFiltersOpen, setResourceFiltersOpen] = useState(false);
   const [expiredUploadDetailsOpen, setExpiredUploadDetailsOpen] = useState(false);
   const [resourceViewMode, setResourceViewMode] = useState<ResourceViewMode>(
@@ -895,7 +934,6 @@ export function ResourceBrowser({
   // The first row in view and how many fit, in whole rows, so scrolling renders once a row and not once
   // a pixel.
   const [tableWindow, setTableWindow] = useState({ firstRow: 0, rows: 0 });
-  const screenRef = useRef<HTMLElement | null>(null);
   const selectionBarRef = useRef<HTMLDivElement | null>(null);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
   const tableRef = useRef<HTMLDivElement | null>(null);
@@ -1334,12 +1372,27 @@ export function ResourceBrowser({
     return next;
   };
 
+  /** Shift: everything between the file picked before and this one. */
+  const selectRangeTo = (fileId: string): void => {
+    const anchorResourceId =
+      selectionAnchorResourceId &&
+      cardResources.some((candidate) => candidate.file_id === selectionAnchorResourceId)
+        ? selectionAnchorResourceId
+        : (selectedResourceIdsInOrder[0] ?? fileId);
+    setSelectionAnchorResourceId(anchorResourceId);
+    setSelectedResourceIds((current) => selectResourceRange(current, anchorResourceId, fileId));
+  };
+
   const clickStartedOnResourceControl = (
     target: EventTarget | null,
     currentTarget: HTMLElement
   ): boolean => {
     if (!(target instanceof Element)) {
       return false;
+    }
+    // A menu opened from here is drawn elsewhere on the page, and React still hands its clicks up to here.
+    if (!currentTarget.contains(target)) {
+      return true;
     }
     const control = target.closest(
       "button,a,input,label,select,textarea,[role='button'],[role='menuitem']"
@@ -1383,15 +1436,7 @@ export function ResourceBrowser({
       return;
     }
     if (event.shiftKey) {
-      const anchorResourceId =
-        selectionAnchorResourceId &&
-        cardResources.some((candidate) => candidate.file_id === selectionAnchorResourceId)
-          ? selectionAnchorResourceId
-          : selectedResourceIdsInOrder[0] ?? fileId;
-      setSelectionAnchorResourceId(anchorResourceId);
-      setSelectedResourceIds((current) =>
-        selectResourceRange(current, anchorResourceId, fileId)
-      );
+      selectRangeTo(fileId);
       return;
     }
     setSelectionAnchorResourceId(fileId);
@@ -1412,9 +1457,10 @@ export function ResourceBrowser({
   };
 
   const clearSelection = useCallback((): void => {
-    // The bar is about to leave. If the keyboard is in it, hand it back to the screen, or Tab starts over
-    // from the top of the page.
-    if (selectionBarRef.current?.contains(document.activeElement)) {
+    // The bar is about to leave. If the keyboard is in it, or was on an action there that is switched off by
+    // now, hand it back to the screen, or Tab starts over from the top of the page.
+    const focused = document.activeElement;
+    if (focused === document.body || selectionBarRef.current?.contains(focused)) {
       screenRef.current?.focus({ preventScroll: true });
     }
     setSelectedResourceIds({});
@@ -1423,6 +1469,23 @@ export function ResourceBrowser({
     setBulkShareGrantee(NO_GRANTEE);
     setBulkShareError(null);
   }, []);
+
+  // Clearing takes the bar away, so a keyboard in it goes to a file that was picked, or to the search that
+  // comes back.
+  const clearSelectionFromBar = useCallback(
+    (byPointer: boolean): void => {
+      const picked = screenRef.current?.querySelector<HTMLElement>(
+        '[role="checkbox"][aria-checked="true"]'
+      );
+      // The bar is in reach however far down you are, and a click there leaves the list where it was.
+      picked?.focus({ preventScroll: byPointer });
+      flushSync(clearSelection);
+      if (!picked) {
+        searchInputRef.current?.focus({ preventScroll: true });
+      }
+    },
+    [clearSelection]
+  );
 
   // Escape clears from anywhere on the screen. A menu, a sheet or a dialog takes its own Escape first and
   // marks it as handled.
@@ -1433,26 +1496,16 @@ export function ResourceBrowser({
     const clearOnEscape = (event: globalThis.KeyboardEvent): void => {
       if (event.key === "Escape" && !event.defaultPrevented) {
         event.preventDefault();
-        clearSelection();
+        if (selectionBarRef.current?.contains(document.activeElement)) {
+          clearSelectionFromBar(false);
+        } else {
+          clearSelection();
+        }
       }
     };
     document.addEventListener("keydown", clearOnEscape);
     return () => document.removeEventListener("keydown", clearOnEscape);
-  }, [clearSelection, selectedResourceCount]);
-
-  // Clear takes its own bar away, so the keyboard goes to a file that was picked, or to the search that
-  // comes back.
-  const clearSelectionFromBar = (event: MouseEvent<HTMLButtonElement>): void => {
-    const picked = screenRef.current?.querySelector<HTMLElement>(
-      '[role="checkbox"][aria-checked="true"]'
-    );
-    // The bar is in reach however far down you are, and a click there leaves the list where it was.
-    picked?.focus({ preventScroll: event.detail > 0 });
-    flushSync(clearSelection);
-    if (!picked) {
-      searchInputRef.current?.focus({ preventScroll: true });
-    }
-  };
+  }, [clearSelection, clearSelectionFromBar, selectedResourceCount]);
 
   // The button that was pressed is gone in the next folder. This says where the keyboard goes instead.
   const prepareFolderFocus = (
@@ -1758,6 +1811,7 @@ export function ResourceBrowser({
   };
 
   const openResourceRenameDialog = (resource: ResourceRecord): void => {
+    openedOnFileIdRef.current = resource.file_id;
     setRenameTarget({ kind: "resource", resource });
     setRenameInput(resourceDisplayName(resource));
     setRenameError(null);
@@ -2033,6 +2087,7 @@ export function ResourceBrowser({
           await onCreateResourceShareGrant(resource, request);
         }
       }
+      openedOnFileIdRef.current = targetResources[0].file_id;
       clearSelection();
     } catch (shareError) {
       setBulkShareError(
@@ -2064,6 +2119,7 @@ export function ResourceBrowser({
   };
 
   const openShareSheet = (resource: ResourceRecord): void => {
+    openedOnFileIdRef.current = resource.file_id;
     setShareSheetResourceId(resource.file_id);
     setShareGrantee(NO_GRANTEE);
     setShareGrantsError(null);
@@ -2429,7 +2485,7 @@ export function ResourceBrowser({
             variant="ghost"
             size={selectionActionSize}
             aria-label="Clear"
-            onClick={clearSelectionFromBar}
+            onClick={(event) => clearSelectionFromBar(event.detail > 0)}
             disabled={organizingSelection || deletingSelection || restoringSelection}
           >
             {selectionActionLabel(X, "Clear")}
@@ -2453,8 +2509,21 @@ export function ResourceBrowser({
       isSelected: Boolean(selectedResourceIds[resource.file_id]),
       sharingLabel: resourceSharingLabel(resource),
       tags: normalizeResourceTags(resource.tags),
+      picker: {
+        "aria-label": `Select ${displayName}`,
+        checked: Boolean(selectedResourceIds[resource.file_id]),
+        onClick: (event: MouseEvent<HTMLElement>) => {
+          if (event.shiftKey) {
+            event.preventDefault();
+            selectRangeTo(resource.file_id);
+          }
+        },
+        onCheckedChange: (checked: boolean | "indeterminate") =>
+          toggleResourceSelection(resource.file_id, checked === true),
+      },
       surface: {
         "aria-label": `Resource ${displayName}`,
+        "data-file-id": resource.file_id,
         draggable: !isDeleted && canDragResources,
         tabIndex: 0,
         onClick: (event: MouseEvent<HTMLElement>) => selectResourceFromSurfaceClick(event, resource),
@@ -2482,7 +2551,12 @@ export function ResourceBrowser({
   };
 
   // A tag or two and a count, on one line, so every tile in a row is as tall as its neighbours.
-  const renderTags = (tags: string[], displayName: string, className?: string): ReactNode => {
+  const renderTags = (
+    { file_id: fileId }: ResourceRecord,
+    tags: string[],
+    displayName: string,
+    className?: string
+  ): ReactNode => {
     if (tags.length === 0) {
       return null;
     }
@@ -2523,12 +2597,19 @@ export function ResourceBrowser({
                 +{more.length}
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="max-w-(--frame-list)">
+            <DropdownMenuContent
+              align="start"
+              className="max-w-(--frame-list)"
+              onCloseAutoFocus={returnToFile}
+            >
               {more.map((tag) => (
                 <DropdownMenuItem
                   key={tag}
                   disabled={!onTagFilterChange}
-                  onSelect={() => applyTagFilter(tag)}
+                  onSelect={() => {
+                    openedOnFileIdRef.current = fileId;
+                    applyTagFilter(tag);
+                  }}
                 >
                   <span dir="auto" className="truncate">
                     {tag}
@@ -2597,7 +2678,7 @@ export function ResourceBrowser({
   };
 
   const renderTile = (resource: ResourceRecord): ReactNode => {
-    const { displayName, isDeleted, isSelected, sharingLabel, tags, surface, menu } =
+    const { displayName, isDeleted, isSelected, sharingLabel, tags, picker, surface, menu } =
       describeResource(resource);
     const KindIcon = iconForResource(resource);
     const typeLabel = resourceTypeLabel(resource);
@@ -2625,15 +2706,11 @@ export function ResourceBrowser({
               )}
               {selectionEnabled ? (
                 <Checkbox
-                  aria-label={`Select ${displayName}`}
-                  checked={isSelected}
+                  {...picker}
                   // Not here until you point at the tile, reach it with the keyboard, or have started
                   // selecting. A finger cannot point, so on a touch screen it is simply there. The tile cuts
                   // off what reaches past its corner, so a finger's 44 grows to the right and down.
                   className="absolute top-3 left-3 pointer-coarse:after:size-11 opacity-0 group-focus-within/tile:opacity-100 group-hover/tile:opacity-100 group-data-[selecting=true]/tiles:opacity-100 pointer-coarse:opacity-100"
-                  onCheckedChange={(checked) =>
-                    toggleResourceSelection(resource.file_id, checked === true)
-                  }
                 />
               ) : null}
               {quickPeekFetch && !isPhone ? (
@@ -2677,7 +2754,7 @@ export function ResourceBrowser({
               {resource.sync_error ? (
                 <p className="truncate text-caption text-destructive">BisQue sync failed</p>
               ) : null}
-              {renderTags(tags, displayName, "mt-1.5")}
+              {renderTags(resource, tags, displayName, "mt-1.5")}
             </div>
           </article>
         </ContextMenuTrigger>
@@ -2687,7 +2764,7 @@ export function ResourceBrowser({
   };
 
   const renderRow = (resource: ResourceRecord, rowIndex: number): ReactNode => {
-    const { displayName, isDeleted, isSelected, sharingLabel, tags, surface, menu } =
+    const { displayName, isDeleted, isSelected, sharingLabel, tags, picker, surface, menu } =
       describeResource(resource);
     const KindIcon = iconForResource(resource);
     return (
@@ -2704,14 +2781,7 @@ export function ResourceBrowser({
             <TableCell className="first:pl-3">
               <div className="flex min-w-0 items-center gap-3">
                 {selectionEnabled ? (
-                  <Checkbox
-                    aria-label={`Select ${displayName}`}
-                    checked={isSelected}
-                    className="pointer-coarse:after:-inset-3.75"
-                    onCheckedChange={(checked) =>
-                      toggleResourceSelection(resource.file_id, checked === true)
-                    }
-                  />
+                  <Checkbox {...picker} className="pointer-coarse:after:-inset-3.75" />
                 ) : null}
                 <KindIcon className="size-4 shrink-0 text-ink-secondary" aria-hidden="true" />
                 <ResourceName
@@ -2720,7 +2790,7 @@ export function ResourceBrowser({
                   fetchHead={quickPeekFetch}
                   className="shrink text-action tabular-nums"
                 />
-                {renderTags(tags, displayName, "max-w-2/5 shrink-0 @max-4xl:hidden")}
+                {renderTags(resource, tags, displayName, "max-w-2/5 shrink-0 @max-4xl:hidden")}
               </div>
             </TableCell>
             <TableCell className={TABLE_COLUMN.type}>{resourceTypeLabel(resource)}</TableCell>
@@ -2882,6 +2952,10 @@ export function ResourceBrowser({
       chooseUpload("files");
       return;
     }
+    // This button goes away. The next thing to do is to search, but nobody asked a phone for its keyboard.
+    if (focusCameFromKeyboard()) {
+      searchInputRef.current?.focus();
+    }
     if (query) {
       changeQuery("");
     }
@@ -2919,9 +2993,23 @@ export function ResourceBrowser({
       ref={screenRef}
       // Focus comes here when what had it goes away. Not a stop on the way round.
       tabIndex={-1}
-      className="resource-browser relative flex min-h-0 w-full flex-1 flex-col overflow-y-auto outline-none"
+      // What the keyboard brings into view stops short of the bar and the heads that stay at the top, and
+      // leaves room for its ring at the bottom.
+      className="resource-browser relative flex min-h-0 w-full flex-1 scroll-pt-24 scroll-pb-2 flex-col overflow-y-auto outline-none"
       onScroll={tableVirtualized ? measureTableWindow : undefined}
       onKeyDown={handleResourceBrowserKeyDown}
+      // React also hands over what happens in menus and sheets opened from here.
+      onFocus={({ currentTarget, target }) => {
+        if (currentTarget.contains(target)) {
+          const file = target.closest<HTMLElement>("[data-file-id]");
+          heldRef.current = { element: target, fileId: file?.dataset.fileId ?? "" };
+        }
+      }}
+      onBlur={({ currentTarget, relatedTarget }) => {
+        if (!currentTarget.contains(relatedTarget)) {
+          heldRef.current = null;
+        }
+      }}
     >
       <input
         ref={uploadInputRef}
@@ -3153,7 +3241,16 @@ export function ResourceBrowser({
                     <FolderWords collection={collection} />
                   </Button>
                 </ContextMenuTrigger>
-                <ContextMenuContent>
+                <ContextMenuContent
+                  onCloseAutoFocus={(event) => {
+                    // Open takes the folder away with its menu, and the keyboard goes where the folder’s own
+                    // button would have put it.
+                    if (!folderButtonRefs.current.has(collection.collection_id)) {
+                      event.preventDefault();
+                      (activeFolderButtonRef.current ?? searchInputRef.current)?.focus();
+                    }
+                  }}
+                >
                   {renderCollectionContextMenuContent(collection, { includeOpen: true })}
                 </ContextMenuContent>
               </ContextMenu>
@@ -3322,7 +3419,6 @@ export function ResourceBrowser({
         }}
         saveLabel="Create"
         savingLabel="Creating…"
-        returnFocusTo={newMenuTriggerRef}
       />
       <NameDialog
         open={Boolean(renameTarget)}
@@ -3340,6 +3436,7 @@ export function ResourceBrowser({
         }}
         saveLabel="Rename"
         savingLabel="Renaming…"
+        onCloseAutoFocus={returnToFile}
       />
       <ResourceShareSheet
         open={bulkShareOpen}
@@ -3365,6 +3462,8 @@ export function ResourceBrowser({
           void createBulkShareGrants();
         }}
         error={bulkShareError}
+        // Once they are shared the bar it was opened from is gone.
+        onCloseAutoFocus={returnToFile}
       />
       {collectionShareTarget ? (
         <ResourceShareSheet
@@ -3418,6 +3517,7 @@ export function ResourceBrowser({
             void createShareGrantForSheet();
           }}
           error={shareGrantsError}
+          onCloseAutoFocus={returnToFile}
         >
           <ResourceAccessList
             grants={shareSheetGrants}
@@ -3708,7 +3808,7 @@ function NameDialog({
   onSave,
   saveLabel,
   savingLabel,
-  returnFocusTo,
+  onCloseAutoFocus,
 }: {
   open: boolean;
   onClose: () => void;
@@ -3723,9 +3823,15 @@ function NameDialog({
   onSave: () => void;
   saveLabel: string;
   savingLabel: string;
-  /** What opened it, when that was a menu row, which is gone by the time it closes. */
-  returnFocusTo?: RefObject<HTMLButtonElement | null>;
+  onCloseAutoFocus?: (event: Event) => void;
 }) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  // Nothing can be typed while it saves, so a name that is refused has to be given the keyboard again.
+  useEffect(() => {
+    if (error) {
+      inputRef.current?.focus();
+    }
+  }, [error]);
   const submit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
     if (canSave) {
@@ -3743,12 +3849,12 @@ function NameDialog({
     >
       <DialogContent
         aria-describedby={undefined}
-        onCloseAutoFocus={(event) => {
-          if (returnFocusTo) {
-            event.preventDefault();
-            returnFocusTo.current?.focus();
-          }
+        // Not `autoFocus`, which is there before the dialog has seen where the keyboard was.
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          inputRef.current?.focus();
         }}
+        onCloseAutoFocus={onCloseAutoFocus}
       >
         <DialogHeader>
           <DialogTitle>{heading}</DialogTitle>
@@ -3765,6 +3871,7 @@ function NameDialog({
             }
           >
             <Input
+              ref={inputRef}
               id={fieldId}
               value={value}
               onChange={(event) => onValueChange(event.target.value)}
@@ -3772,7 +3879,6 @@ function NameDialog({
               aria-invalid={error ? true : undefined}
               aria-describedby={error ? `${fieldId}-note` : undefined}
               autoComplete="off"
-              autoFocus
             />
           </Field>
           <DialogFooter>

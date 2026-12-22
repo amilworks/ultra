@@ -38,6 +38,7 @@ export const Screen = ({ name }) => (
   <Heading title="Versions">
     <Button title="Close" />
     <span title={name}>{name}</span>
+    <iframe title="Report preview" />
   </Heading>
 );`,
     );

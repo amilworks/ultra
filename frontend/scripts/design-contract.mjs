@@ -34,7 +34,7 @@ const styles = decls.filter((d) => !d.prop.startsWith("--")), cssRule = (test) =
 const tsxRule = (re, skip = () => false) => tsx.filter((f) => !skip(path.relative(SRC, f))).flatMap((f) => { const t = read(f); return [...t.matchAll(re)].map((m) => `${path.relative(SRC, f)}:${t.slice(0, m.index).split("\n").length}  ${m[0].trim().slice(0, 60)}`); });
 
 /* `title` is a tooltip on an element, and on a component that passes it down. A component that takes `title`
-   for itself (Problem, EmptyState, ListRow) writes it on the page, so its use is not one. */
+   for itself (Problem, EmptyState, ListRow) writes it on the page, so its use is not one. An iframe needs one: it is the frame's name. */
 const titles = [], writesTitle = new Set();
 for (const f of tsx) {
   const root = ts.createSourceFile(f, read(f), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -73,7 +73,7 @@ export const RULES = {
   "unread-token": ["tokens defined and never read", [...names].filter((n) => !vocabulary.has(n) && !/^--(tw|animate|color-)/.test(n) && !new RegExp(`var\\(\\s*${n}(?![\\w-])`).test(everything) && !new RegExp(`getPropertyValue\\(\\s*["'\`]${n}["'\`]`).test(everything)).map((n) => `${decls.find((d) => d.prop === n)?.at ?? "code"}  ${n}`)],
   "breakpoint": ["distinct widths in media queries other than 720 and 1080", [...new Set(widths.map((w) => w.px))].filter((px) => ![719, 719.98, 720, 1079, 1079.98, 1080].includes(px)).sort((a, z) => a - z).map((px) => `${widths.find((w) => w.px === px).at}  ${px}px`)],
   "layer": ["z-index values that do not read a layer token", cssRule((d) => d.prop === "z-index" && !/var\(--|^(auto|inherit|0|1|-1)$/.test(d.value))],
-  "native-title": ["title attributes doing a tooltip's job", titles.filter((t) => !writesTitle.has(t.tag)).map((t) => t.hit)],
+  "native-title": ["title attributes doing a tooltip's job", titles.filter((t) => t.tag !== "iframe" && !writesTitle.has(t.tag)).map((t) => t.hit)],
   "raw-button": ["buttons that skip the shared Button", tsxRule(/<button\b/g, (f) => f.startsWith("components/ui/"))],
 };
 

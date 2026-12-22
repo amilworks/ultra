@@ -14589,6 +14589,9 @@ export function App() {
     updateConversation,
   ]);
 
+  /* The files of a refused steer are uploaded by then, so the next steer has none left to upload. */
+  const refusedSteerFileIdsRef = useRef<Map<string, string[]>>(new Map());
+
   /* Steer the RUNNING turn (Phase 1 of double texting): the control plane
      stores the message durably and the worker folds it into the agent loop at
      its next model-call boundary — no restart, no waiting out the run. The
@@ -14683,7 +14686,9 @@ export function App() {
       };
     });
     void (async () => {
-      let fileIds: string[] = [];
+      let fileIds = (refusedSteerFileIdsRef.current.get(conversationId) ?? []).filter((fileId) =>
+        conversation.stagedUploadFileIds.includes(fileId)
+      );
       if (pendingFilesSnapshot.length > 0) {
         try {
           const uploadResult = await uploadPendingFiles(
@@ -14691,7 +14696,10 @@ export function App() {
             pendingFilesSnapshot,
             uploadedFilesSnapshot
           );
-          fileIds = uploadResult.newlyUploadedFiles.map((file) => file.file_id);
+          fileIds = uniqueFileIds([
+            ...fileIds,
+            ...uploadResult.newlyUploadedFiles.map((file) => file.file_id),
+          ]);
         } catch (uploadError) {
           // Never send a partial steer: with the upload failed, withdraw the
           // optimistic row and hand the text back to the draft. The files are
@@ -14719,6 +14727,7 @@ export function App() {
           return;
         }
       }
+      refusedSteerFileIdsRef.current.delete(conversationId);
       return apiClient
       .steerRun(runId, { steerId, text, fileIds })
       .then((record) => {
@@ -14798,6 +14807,7 @@ export function App() {
           };
         });
         if (!isSteeringClosedError(error)) {
+          refusedSteerFileIdsRef.current.set(conversationId, fileIds);
           setActivePromptValue((previous) =>
             previous.trim() ? `${previous.replace(/\s+$/, "")}\n\n${text}` : text
           );

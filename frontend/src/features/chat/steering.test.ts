@@ -263,6 +263,21 @@ describe("steer attachments", () => {
     );
   });
 
+  it("sends the files of a refused steer with the next one, once", () => {
+    const steer = blockFrom("const steerFollowup = useCallback", "uploadPendingFiles,\n  ]);");
+    // Uploaded by the first try, so the second has none left to upload. One taken out since stays out.
+    expect(steer).toMatch(
+      /let fileIds = \(refusedSteerFileIdsRef\.current\.get\(conversationId\) \?\? \[\]\)\.filter\(\(fileId\) =>\s*conversation\.stagedUploadFileIds\.includes\(fileId\)/
+    );
+    expect(steer).toMatch(/fileIds = uniqueFileIds\(\[\s*\.\.\.fileIds,\s*\.\.\.uploadResult\.newlyUploadedFiles/);
+    expect(steer).toMatch(
+      /refusedSteerFileIdsRef\.current\.delete\(conversationId\);\s*return apiClient\s*\.steerRun\(/
+    );
+    expect(steer).toMatch(
+      /if \(!isSteeringClosedError\(error\)\) \{\s*refusedSteerFileIdsRef\.current\.set\(conversationId, fileIds\);/
+    );
+  });
+
   it("shows the attached file names on the optimistic steering message", () => {
     const optimistic = blockFrom("id: `steer-local-${steerId}`", "steerId,");
     const message = blockFrom("id: `steer-local-${steerId}`", "uploadedFileNames.length > 0");

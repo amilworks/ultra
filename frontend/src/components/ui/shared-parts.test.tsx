@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Button } from "./button";
@@ -162,6 +162,44 @@ describe("ToggleGroup", () => {
   it("stays on inside a Tip, whose own open and closed would replace it", () => {
     render(
       <ToggleGroup type="single" value="grid" aria-label="View">
+  it("is a radio group when one can be chosen: the arrows choose as they go, Tab and a click do not", async () => {
+    const onValueChange = vi.fn();
+    render(
+      <ToggleGroup type="single" value="a" aria-label="View" onValueChange={onValueChange}>
+        <ToggleGroupItem value="a">Cards</ToggleGroupItem>
+        <ToggleGroupItem value="b">Table</ToggleGroupItem>
+      </ToggleGroup>
+    );
+    expect(screen.getByRole("radiogroup", { name: "View" })).toBeTruthy();
+    const [cards, table] = screen.getAllByRole("radio");
+    act(() => table.focus());
+    expect(onValueChange).not.toHaveBeenCalled();
+    act(() => cards.focus());
+    fireEvent.keyDown(cards, { key: "ArrowRight" });
+    await waitFor(() => expect(table).toHaveFocus());
+    expect(onValueChange.mock.calls).toEqual([["b"]]);
+    fireEvent.keyUp(table, { key: "ArrowRight" });
+    act(() => cards.focus());
+    act(() => table.focus());
+    expect(onValueChange).toHaveBeenCalledOnce();
+  });
+
+  it("stays a group of buttons when several can be on, and the arrows only move", async () => {
+    const onValueChange = vi.fn();
+    render(
+      <ToggleGroup type="multiple" variant="chip" value={["a"]} aria-label="Type" onValueChange={onValueChange}>
+        <ToggleGroupItem value="a">Image</ToggleGroupItem>
+        <ToggleGroupItem value="b">Table</ToggleGroupItem>
+      </ToggleGroup>
+    );
+    expect(screen.getByRole("group", { name: "Type" })).toBeTruthy();
+    const [image, table] = screen.getAllByRole("button");
+    act(() => image.focus());
+    fireEvent.keyDown(image, { key: "ArrowRight" });
+    await waitFor(() => expect(table).toHaveFocus());
+    expect(onValueChange).not.toHaveBeenCalled();
+  });
+
         <Tip label="Cards">
           <ToggleGroupItem value="grid" aria-label="Cards" />
         </Tip>

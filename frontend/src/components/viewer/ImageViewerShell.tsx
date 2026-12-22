@@ -95,6 +95,11 @@ import { SCALAR_VOLUME_COLOR_MAPS, resolveScalarVolumeColorMap } from "./volumeC
 import { VOLUME_CAMERA_MODES } from "./volumeCameraMode";
 import { computePhysicalVolumeGeometry } from "./volumeGeometry";
 import { resolveScalarVolumeLighting } from "./volumeLighting";
+import {
+  VOLUME_PROJECTION_LABELS,
+  rendersVolumePerChannel,
+  resolveDrawnVolumeProjection,
+} from "./volumeProjection";
 import { resolveScalarVolumeTransferFunction, type ScalarVolumeTransferFunction } from "./volumeTransferFunction";
 import { VOLUME_VIEW_PRESETS } from "./volumeViewPreset";
 import { isInLayerOverViewer, isTypingTarget, keyToFullscreenAction } from "./fullscreenState";
@@ -1920,6 +1925,13 @@ export function ImageViewerShell({
   })();
   const canShowVolumeGeometry =
     viewerInfo.is_volume && displayCapabilities.has("physical_scale") && physicalVolumeGeometry != null;
+  const drawnProjection = resolveDrawnVolumeProjection({
+    chosen: selectedDisplayState?.volume_projection,
+    perChannel: rendersVolumePerChannel(viewerInfo),
+    renderPolicy: viewerInfo.viewer.render_policy,
+    modality: viewerInfo.modality,
+    fusionMethod: selectedDisplayState?.fusion_method,
+  });
   const volumeSummaryRows: MetadataCard[] = (() => {
     if (!viewerInfo.is_volume || !selectedDisplayState) {
       return [];
@@ -1949,10 +1961,10 @@ export function ImageViewerShell({
       return rows;
     }
     const rows: MetadataCard[] = [
-      {
-        label: "Projection",
-        value: selectedDisplayState.fusion_method === "m" ? "Maximum intensity" : "Composite",
-      },
+      // A mask is drawn as a surface, with no projection.
+      ...(effectiveMaskMode
+        ? []
+        : [{ label: "Projection", value: VOLUME_PROJECTION_LABELS[drawnProjection] }]),
       isScalarMpr
         ? {
             label: "Window",
@@ -3167,16 +3179,12 @@ export function ImageViewerShell({
               container={shellPortalContainer}
             />
           ) : null}
-          {/* The ray projection has its own setting, apart from the 2D `fusion_method`. It starts as
-              Composite, because MIP flattens dense fluorescence into a cloud. */}
+          {/* The ray projection has its own setting, apart from the 2D `fusion_method`. */}
           {!effectiveMaskMode && isVolumeSurface ? (
             <ViewerPanelSelect
               label="Projection"
-              value={state.volume_projection ?? "composite"}
-              options={[
-                { value: "composite", label: "Composite" },
-                { value: "mip", label: "MIP" },
-              ]}
+              value={drawnProjection}
+              options={Object.entries(VOLUME_PROJECTION_LABELS).map(([value, label]) => ({ value, label }))}
               onValueChange={(value) =>
                 updateSelectedDisplay({
                   volume_projection: value as ViewerDisplayState["volume_projection"],

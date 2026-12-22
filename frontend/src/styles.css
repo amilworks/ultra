@@ -3279,6 +3279,11 @@ textarea.composer-editor::placeholder {
     left: var(--space-12);
     max-width: 60%;
   }
+
+  /* The volume is not there yet, and the middle is the one place no reading is in. */
+  .viewer-volume-load-progress {
+    top: 50%;
+  }
 }
 
 .viewer-crosshair-overlay,

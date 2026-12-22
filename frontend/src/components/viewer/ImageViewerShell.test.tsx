@@ -1120,6 +1120,10 @@ describe("ImageViewerShell", () => {
     openAdvancedControls();
     await waitFor(() => expectSlider("Mask raw threshold", "120"));
     expect(screen.queryByRole("combobox", { name: "Projection" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "About Otsu threshold" }));
+    expect(screen.getByRole("dialog", { name: "About Otsu threshold" })).toHaveTextContent("Otsu computes");
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 
     slideBy("Mask raw threshold", 10);
     expect(screen.getByTestId("slice-stack-volume-canvas")).toHaveAttribute(
@@ -3644,6 +3648,76 @@ describe("ImageViewerShell", () => {
       expectSlider("Window level", "600.0");
       expectSlider("Window width", "2800.0");
     });
+  });
+
+  it("says one projection, the one that is drawn, in the control and in the summary", async () => {
+    const info = buildMedicalScalarVolume("medical");
+    // A maximum intensity projection is what the canvas starts with for this volume.
+    renderMedicalScalarVolume({
+      ...info,
+      display_defaults: { ...info.display_defaults!, fusion_method: "m" },
+    });
+    openAdvancedControls();
+    const control = screen.getByRole("combobox", { name: "Projection" });
+    const summary = screen.getByLabelText("Volume summary");
+    expect(control).toHaveTextContent("Maximum intensity");
+    expect(within(summary).getByText("Maximum intensity")).toBeInTheDocument();
+
+    await chooseSelectOption("Projection", "Composite");
+    await waitFor(() => expect(control).toHaveTextContent("Composite"));
+    expect(within(summary).getByText("Composite")).toBeInTheDocument();
+    expect(within(summary).queryByText("Maximum intensity")).not.toBeInTheDocument();
+  });
+
+  it("says no projection for a mask, which is drawn as a surface", () => {
+    const mask = makeMaskMprViewerInfo();
+    renderPhysicalViewer(
+      {
+        ...mask,
+        data_semantics: { ...mask.data_semantics!, threshold: { ...maskMprThreshold, t: 0 } },
+        viewer: { ...mask.viewer, volume_mode: "scalar" },
+      },
+      "volume"
+    );
+    expect(screen.getByLabelText("Volume summary")).toBeInTheDocument();
+    expect(screen.queryByText("Projection")).not.toBeInTheDocument();
+  });
+
+  it("names the note about a mosaic", async () => {
+    render(
+      <ImageViewerShell
+        viewerInfo={{
+          ...viewerInfo,
+          metadata: { ...viewerInfo.metadata, mosaic: { tiles: 9, overlap: 0.1, stitched: false } },
+        }}
+        apiClient={
+          {
+            getUploadHistogram: vi.fn(async () => histogram),
+            uploadSliceUrl: vi.fn(() => "https://ultra.example.org/v2/uploads/file-123/slice"),
+            uploadPreviewUrl: vi.fn(() => "https://ultra.example.org/v2/uploads/file-123/preview"),
+            uploadDisplayUrl: vi.fn(() => "https://ultra.example.org/v2/uploads/file-123/display"),
+          } as unknown as ApiClient
+        }
+        selectedSurface="2d"
+        onSurfaceChange={() => {}}
+        selectedDisplayState={viewerInfo.display_defaults ?? null}
+        updateSelectedDisplay={() => {}}
+        clampedIndices={{ x: 0, y: 0, z: 0, t: 0 }}
+        debouncedX={0}
+        debouncedY={0}
+        debouncedZ={0}
+        debouncedT={0}
+        xAxisSize={2}
+        yAxisSize={2}
+        zAxisSize={1}
+        tAxisSize={1}
+        setSelectedIndex={() => {}}
+        selectedCaption=""
+        captionLoading={false}
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Unstitched mosaic" }));
+    expect(await screen.findByRole("dialog", { name: "Unstitched mosaic" })).toHaveTextContent("9-field mosaic");
   });
 
   it("hides CT window presets for non-medical scalar volumes but keeps the window sliders", () => {

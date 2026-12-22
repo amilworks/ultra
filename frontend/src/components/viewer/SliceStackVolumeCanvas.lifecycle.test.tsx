@@ -1056,9 +1056,36 @@ describe("SliceStackVolumeCanvas delivered GPU admission and recovery", () => {
       />
     );
     await waitFor(() => expect(screen.getByRole("button", { name: /retry volume/i })).toBeTruthy());
+    // The flat slice that stands in has no depth, so none of the readings of the volume are over it.
+    expect(screen.queryByLabelText(/^(Volume (scale|axes|orientation)|Current volume slices)/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /retry volume/i }));
     await waitFor(() => expect(textureInitialization).toHaveBeenCalledTimes(1));
     expect(getUploadScalarVolume).toHaveBeenCalledTimes(2);
+    expect(screen.getByLabelText(/^Volume axes/)).toBeTruthy();
+    expect(screen.getByLabelText(/^Current volume slices/)).toBeTruthy();
+  });
+
+  it("says that a scalar volume is on its way, and stops saying it when it is there", async () => {
+    let arrive: (value: ScalarVolumePayload) => void = () => {};
+    const apiClient = {
+      getUploadScalarVolume: vi.fn(() => new Promise<ScalarVolumePayload>((resolve) => (arrive = resolve))),
+      uploadAtlasUrl: vi.fn(() => "/atlas.png"),
+      uploadSliceUrl: vi.fn(() => "/slice.png"),
+    } as unknown as ApiClient;
+    render(
+      <SliceStackVolumeCanvas
+        apiClient={apiClient}
+        fileId="file-nifti"
+        viewerInfo={viewerInfo}
+        displayState={displayState}
+        tIndex={0}
+        resolvedScalarRendering={resolvedIntensity()}
+      />
+    );
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Loading volume…"));
+    await act(async () => arrive(payload));
+    await waitFor(() => expect(textureInitialization).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("status")).toBeNull();
   });
 
   it("uses the strict scalar selector contract in the real failed-volume fallback image", async () => {

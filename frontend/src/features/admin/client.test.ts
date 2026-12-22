@@ -10,10 +10,27 @@ import {
   loadAdminOverview,
   loadAdminRuns,
   loadAdminUsers,
+  loadAdminUsersWithEveryone,
   requeueAdminRun,
 } from "./client";
 
 describe("admin slice client", () => {
+  it("asks for everyone beside a search only when it doesn't have them yet", async () => {
+    const all = { count: 320, users: [] };
+    const some = { count: 1, users: [] };
+    const listAdminUsers = vi.fn(async (options?: { query?: string }) => (options?.query ? some : all));
+    const apiClient = { listAdminUsers } as unknown as ApiClient;
+
+    const ask = (query: string, needsEveryone: boolean) =>
+      loadAdminUsersWithEveryone(apiClient, { query, needsEveryone });
+    expect(await ask("", true)).toEqual({ found: all, everyone: all });
+    expect(listAdminUsers).toHaveBeenCalledTimes(1);
+    expect(await ask("ada", false)).toEqual({ found: some, everyone: null });
+    expect(listAdminUsers).toHaveBeenCalledTimes(2);
+    expect(await ask("ada", true)).toEqual({ found: some, everyone: all });
+    expect(listAdminUsers).toHaveBeenCalledTimes(4);
+  });
+
   it("keeps admin defaults centralized", async () => {
     const apiClient = {
       getAdminOverview: vi.fn().mockResolvedValue({}),

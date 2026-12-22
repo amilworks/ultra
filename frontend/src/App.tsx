@@ -202,7 +202,7 @@ import {
   loadAdminIssues,
   loadAdminOverview,
   loadAdminRuns,
-  loadAdminUsers,
+  loadAdminUsersWithEveryone,
   updateAdminUserStatus,
 } from "./features/admin/client";
 import {
@@ -302,8 +302,8 @@ import type {
   AdminMetricsResponse,
   AdminOverviewResponse,
   AdminRunRecord,
+  AdminUserListResponse,
   AdminUserStatus,
-  AdminUserSummary,
   ArtifactRecord,
   BisqueAuthSessionResponse,
   ChatResponse,
@@ -473,6 +473,8 @@ type BisqueResourceCountsState = {
   requestKey: string;
   counts: BisqueResourceCounts | null;
 };
+
+const NO_ADMIN_USERS: AdminUserListResponse = { count: 0, users: [] };
 
 // Viewerinfo is resolved lazily on first hover. Keep its complete display contract
 // per file so every synchronous scrub URL preserves the authoritative composite,
@@ -5583,7 +5585,10 @@ export function App() {
   const [adminLoadingMetrics, setAdminLoadingMetrics] = useState(false);
   const [adminMetricsRangeDays, setAdminMetricsRangeDays] = useState(90);
   const [adminOrganizations, setAdminOrganizations] = useState<AdminOrganization[]>([]);
-  const [adminUsers, setAdminUsers] = useState<AdminUserSummary[]>([]);
+  const [adminUsers, setAdminUsers] = useState<AdminUserListResponse>(NO_ADMIN_USERS);
+  // Kept beside what a search found, because the figures are about everyone.
+  const [adminEveryone, setAdminEveryone] = useState<AdminUserListResponse | null>(null);
+  const adminEveryoneRefreshRef = useRef<number | null>(null);
   const [adminRuns, setAdminRuns] = useState<AdminRunRecord[]>([]);
   const [adminIssues, setAdminIssues] = useState<AdminIssueRecord[]>([]);
   const [adminLoadingOverview, setAdminLoadingOverview] = useState(false);
@@ -6859,7 +6864,9 @@ export function App() {
   useEffect(() => {
     if (authStatus !== "authenticated" || !authIsAdmin || activePanel !== "admin") {
       return queueEffectUpdate(() => {
-        setAdminUsers([]);
+        setAdminUsers(NO_ADMIN_USERS);
+        setAdminEveryone(null);
+        adminEveryoneRefreshRef.current = null;
         setAdminLoadingUsers(false);
       });
     }
@@ -6870,15 +6877,19 @@ export function App() {
       }
       setAdminLoadingUsers(true);
     });
-    void loadAdminUsers(apiClient, {
-      limit: 250,
-      query: adminUserQuery.trim() || undefined,
+    void loadAdminUsersWithEveryone(apiClient, {
+      query: adminUserQuery.trim(),
+      needsEveryone: adminEveryoneRefreshRef.current !== adminRefreshToken,
     })
-      .then((payload) => {
+      .then(({ found, everyone }) => {
         if (cancelled) {
           return;
         }
-        setAdminUsers(payload.users);
+        setAdminUsers(found);
+        if (everyone) {
+          setAdminEveryone(everyone);
+          adminEveryoneRefreshRef.current = adminRefreshToken;
+        }
         noteAdminLoad("users", null);
       })
       .catch((error) => {
@@ -8122,7 +8133,8 @@ export function App() {
     setAdminOverview(null);
     setAdminMetrics(null);
     setAdminOrganizations([]);
-    setAdminUsers([]);
+    setAdminUsers(NO_ADMIN_USERS);
+    setAdminEveryone(null);
     setAdminRuns([]);
     setAdminIssues([]);
     setAdminLoadErrors({});
@@ -15688,7 +15700,9 @@ export function App() {
                 metricsRangeDays={adminMetricsRangeDays}
                 onMetricsRangeDaysChange={setAdminMetricsRangeDays}
                 organizations={adminOrganizations}
-                users={adminUsers}
+                users={adminUsers.users}
+                userCount={adminUsers.count}
+                everyone={adminEveryone}
                 runs={adminRuns}
                 issues={adminIssues}
                 loadingOverview={adminLoadingOverview}

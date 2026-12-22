@@ -5,6 +5,29 @@ export const formatCount = (value: number | null | undefined): string => {
   return countFormatter.format(Number.isFinite(numeric) ? numeric : 0);
 };
 
+/** A part of a whole, which the server sends as 0 to 1, in percent. The first tenths count, so 0.4% is not 0%. */
+export const formatShare = (share: number | null | undefined): string => {
+  const percent = Number(share ?? 0) * 100;
+  if (!Number.isFinite(percent)) {
+    return "0%";
+  }
+  return `${percent.toFixed(percent === 0 || Math.abs(percent) >= 10 ? 0 : 1)}%`;
+};
+
+/** How long something took: "—" when it isn't known, and no wait under a second becomes "0 s". */
+export const formatDuration = (seconds: number | null | undefined): string => {
+  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) {
+    return "—";
+  }
+  if (seconds > 0 && seconds < 1) {
+    return `${Math.max(1, Math.round(seconds * 1000))} ms`;
+  }
+  if (seconds < 60) {
+    return `${seconds.toFixed(0)} s`;
+  }
+  return seconds < 3600 ? `${(seconds / 60).toFixed(1)} min` : `${(seconds / 3600).toFixed(1)} h`;
+};
+
 /** "Dec 18, 2:04 PM". The year only when it isn't this one. */
 export const formatAdminDateTime = (iso: string | null | undefined): string => {
   if (!iso) {

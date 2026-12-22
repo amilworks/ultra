@@ -1,12 +1,13 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { ComponentProps } from "react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState, type ComponentProps } from "react";
 import { describe, expect, it, vi } from "vitest";
 
 import { AdminConsole } from "./AdminConsole";
 import type {
+  AdminIssueRecord,
   AdminOrganization,
   AdminOverviewResponse,
   AdminRunRecord,
@@ -332,6 +333,8 @@ const baseProps = (): ConsoleProps => ({
   onMetricsRangeDaysChange: vi.fn(),
   organizations: [],
   users: [],
+  userCount: 0,
+  everyone: null,
   runs: [],
   issues: [],
   loadingOverview: false,
@@ -361,8 +364,27 @@ const baseProps = (): ConsoleProps => ({
   onInspectRunEvents: vi.fn(),
 });
 
+/** The accounts as the server sends them when nobody is searching. */
+const everyoneIs = (users: AdminUserSummary[], count = users.length): Partial<ConsoleProps> => ({
+  users,
+  userCount: count,
+  everyone: { count, users },
+});
+
 const renderConsole = (overrides: Partial<ConsoleProps> = {}) =>
   render(<AdminConsole {...baseProps()} {...overrides} />);
+
+/** A browser takes the focus from a button that goes off. jsdom leaves it there, so this does it. */
+const loseFocusIn = (dialog: HTMLElement): void => {
+  dialog.focus();
+  expect(dialog).toHaveFocus();
+};
+const loseFocus = (): void => {
+  const elsewhere = document.body.appendChild(document.createElement("button"));
+  elsewhere.focus();
+  elsewhere.remove();
+  expect(document.body).toHaveFocus();
+};
 
 const cardNamed = (name: string): HTMLElement => {
   const card = screen.getByRole("heading", { name }).closest<HTMLElement>("[data-slot='card']");
@@ -371,6 +393,9 @@ const cardNamed = (name: string): HTMLElement => {
   }
   return card;
 };
+
+const figure = (label: string): string | null | undefined =>
+  screen.getByText(label, { selector: "[data-slot='stat'] dt" }).nextElementSibling?.textContent;
 
 /** The value under a small fact's name. */
 const fact = (within_: HTMLElement, label: string): string | null | undefined =>
@@ -386,7 +411,10 @@ describe("AdminConsole", () => {
       "Operations",
       "Users",
     ]);
-    expect(screen.getByRole("combobox", { name: "Period" })).toHaveTextContent("Last 90 days");
+    const period = screen.getByRole("combobox", { name: "Period" });
+    expect(period).toHaveTextContent("Last 90 days");
+    // The page scrolls under the header of a phone, and the focus ring needs room there.
+    expect(period.closest("section")).toHaveClass("overflow-y-auto", "scroll-py-2");
     openOperations();
     expect(screen.queryByRole("combobox", { name: "Period" })).not.toBeInTheDocument();
   });
@@ -555,14 +583,197 @@ describe("AdminConsole", () => {
     expect(within(queue).getByText("idle-9")).toBeInTheDocument();
   });
 
+  const hours = (uploads: number): AdminOverviewResponse["usage_last_24h"] =>
+    ["2026-06-01T10:00:00Z", "2026-06-01T11:00:00Z"].map((bucket_start) => ({
+      bucket_start,
+      runs_total: 0,
+      runs_succeeded: 0,
+      runs_failed: 0,
+      uploads,
+      new_users: 0,
+    }));
+
   it("says so in the chart's place when nothing ran", () => {
-    renderConsole();
+    renderConsole({ overview: { ...emptyOverview, usage_last_24h: hours(0) } });
     openOperations();
 
     expect(screen.getByText("No runs or uploads in the last 24 hours")).toBeInTheDocument();
-    expect(screen.getByText("No tools used in the last 7 days")).toBeInTheDocument();
+    expect(screen.getByText("No run has had a tool chosen for it")).toBeInTheDocument();
     expect(screen.getByText("No running runs")).toBeInTheDocument();
     expect(document.querySelector("[data-slot='chart']")).toBeNull();
+  });
+
+  it("draws a day by the hour only when the server counted the hours", () => {
+    const name = "Runs and uploads, last 24 hours";
+    const { rerender } = renderConsole({ overview: { ...emptyOverview, usage_last_24h: hours(3) } });
+    openOperations();
+    expect(within(cardNamed(name)).queryByText(/^No runs/)).not.toBeInTheDocument();
+
+    // One bucket holds every upload there is, whenever it came.
+    const whole = { ...emptyOverview, usage_last_24h: hours(1203).slice(0, 1) };
+    rerender(<AdminConsole {...baseProps()} overview={whole} />);
+    expect(screen.queryByRole("heading", { name })).not.toBeInTheDocument();
+    expect(screen.getByText("Runs in 24 hours")).toBeInTheDocument();
+  });
+
+  it("says what the tool counts are: runs, of all time", () => {
+    renderConsole({
+      overview: { ...emptyOverview, tool_usage_7d: [{ tool_name: "execute", count: 812, succeeded: 781, failed: 31 }] },
+      runs: [staleRun],
+      activeRunEventRunId: "run_stale",
+    });
+    openOperations();
+    const card = cardNamed("Tools chosen for runs");
+    expect(card).toHaveTextContent("All runs that had each tool, and how many of those runs failed.");
+    expect(card).toHaveTextContent("812 31 failed");
+    expect(card).not.toHaveTextContent(/7 days|Calls/);
+    expect(fact(cardNamed("Runs"), "Tools chosen")).toBe("execute");
+  });
+
+  it("shows the server's shares as percent, and a short wait as a wait", () => {
+    const pool = { ...emptyOverview.database.pool!, empty_acquire_wait_seconds: 0.4 };
+    renderConsole({
+      overview: {
+        ...emptyOverview,
+        kpis: { ...emptyOverview.kpis, runs_last_24h: 74, success_rate_last_24h: 0.932 },
+        database: { ...emptyOverview.database, pool },
+      },
+    });
+    openOperations();
+    expect(screen.getByText(/succeeded · 1 running/)).toHaveTextContent("93% succeeded");
+    expect(fact(cardNamed("Database"), "In use")).toBe("13%");
+    expect(fact(cardNamed("Database"), "Time waited")).toBe("400 ms");
+  });
+
+  it("says that rows are from before when the next ones didn't come", () => {
+    const onRefreshAll = vi.fn();
+    const issue: AdminIssueRecord = {
+      issue_type: "failed_run",
+      severity: "high",
+      message: "Sandbox stopped",
+      occurred_at: "2026-06-01T00:00:00Z",
+      metadata: {},
+    };
+    const refused = "connection refused";
+    renderConsole({
+      runs: [staleRun],
+      runStatusFilter: "failed",
+      issues: [issue],
+      ...everyoneIs([makeUser()]),
+      userQuery: "nobody",
+      loadErrors: { runs: refused, issues: refused, users: refused },
+      // The problem stays while Ultra tries again, so the page holds still.
+      loadingRuns: true,
+      onRefreshAll,
+    });
+    openOperations();
+    for (const [name, title, row] of [
+      ["Runs", "Ultra couldn’t load the runs", /Train a UNet model/],
+      ["Recent issues", "Ultra couldn’t load the issues", /Sandbox stopped/],
+    ] as const) {
+      const card = cardNamed(name);
+      expect(within(card).getByRole("alert")).toHaveTextContent(`${title}The list below is the last one that loaded.`);
+      expect(within(card).getByRole("row", { name: row })).toBeInTheDocument();
+    }
+    fireEvent.click(within(cardNamed("Runs")).getByRole("button", { name: "Try again" }));
+    expect(onRefreshAll).toHaveBeenCalledTimes(1);
+
+    openUsersManagement();
+    expect(within(cardNamed("Users")).getByRole("alert")).toHaveTextContent("Ultra couldn’t load the users");
+    expect(screen.getByRole("row", { name: /Existing Researcher/ })).toBeInTheDocument();
+  });
+
+  it("doesn't call a run's events none when they didn't load", () => {
+    const problem = { subject: "run_stale", title: "Ultra couldn’t load this run’s events", detail: "500" };
+    const open = { runs: [staleRun], activeRunEventRunId: "run_stale" };
+    const { rerender } = renderConsole({ ...open, actionError: problem });
+    openOperations();
+    expect(screen.getByText("Ultra couldn’t load this run’s events")).toBeInTheDocument();
+    expect(screen.queryByText("No events recorded")).not.toBeInTheDocument();
+
+    rerender(<AdminConsole {...baseProps()} {...open} runEventsById={{ run_stale: [] }} />);
+    expect(screen.getByText("No events recorded")).toBeInTheDocument();
+  });
+
+  it("gives the focus back to the button whose action failed", () => {
+    const pending = makeUser({ user_id: "user_pending", display_name: "Pending Scientist", status: "pending" });
+    const accounts = everyoneIs([makeUser(), pending]);
+    const props = { ...baseProps(), ...accounts, onUpdateUserStatus: vi.fn() };
+    const { rerender } = render(<AdminConsole {...props} />);
+    openUsersManagement();
+
+    const reject = screen.getByRole("button", { name: "Reject user user_pending" });
+    reject.focus();
+    fireEvent.click(reject);
+    rerender(<AdminConsole {...props} userUpdatingById={{ user_pending: true }} />);
+    expect(reject).toBeDisabled();
+    loseFocus();
+    rerender(<AdminConsole {...props} />);
+    expect(reject).toHaveFocus();
+  });
+
+  it("gives the focus back to the button that asked, after a refused answer", async () => {
+    let refuse = (): void => {};
+    function Console() {
+      const [deleting, setDeleting] = useState({});
+      return (
+        <AdminConsole
+          {...baseProps()}
+          {...everyoneIs([makeUser()])}
+          userDeletingById={deleting}
+          onDeleteUser={async (id) => {
+            setDeleting({ [id]: true });
+            await new Promise<void>((resolve) => (refuse = resolve));
+            setDeleting({});
+          }}
+        />
+      );
+    }
+    render(<Console />);
+    openUsersManagement();
+    fireEvent.click(screen.getByRole("button", { name: /Existing Researcher/ }));
+    const deactivate = screen.getByRole("button", { name: "Deactivate user user_existing" });
+    deactivate.focus();
+    fireEvent.click(deactivate);
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Deactivate" }));
+    await waitFor(() => expect(document.body).toHaveFocus());
+    expect(deactivate).toBeDisabled();
+    await act(async () => refuse());
+    expect(deactivate).toHaveFocus();
+  });
+
+  it("gives the focus back after a run that couldn't be cancelled or requeued", () => {
+    const props = { ...baseProps(), runs: [staleRun], activeRunEventRunId: "run_stale", onRequeueRun: vi.fn() };
+    const { rerender } = render(<AdminConsole {...props} />);
+    openOperations();
+    for (const [name, busy] of [
+      ["Cancel run", { runCancellingById: { run_stale: true } }],
+      ["Requeue run", { runRequeueingById: { run_stale: true } }],
+    ] as const) {
+      const button = screen.getByRole("button", { name });
+      button.focus();
+      fireEvent.click(button);
+      rerender(<AdminConsole {...props} {...busy} />);
+      loseFocus();
+      rerender(<AdminConsole {...props} />);
+      expect(button).toHaveFocus();
+    }
+  });
+
+  it("goes on from Refresh when Try again leaves with its problem", () => {
+    const props = { ...baseProps(), overview: null, loadErrors: { overview: "a", runs: "b", issues: "c" } };
+    const { rerender } = render(<AdminConsole {...props} />);
+    openOperations();
+    const again = screen.getByRole("button", { name: "Try again" });
+    again.focus();
+    fireEvent.click(again);
+    // The loads start a moment after the press.
+    rerender(<AdminConsole {...props} />);
+    expect(again).toHaveFocus();
+    rerender(<AdminConsole {...props} loadingOverview loadingRuns loadingIssues />);
+    expect(again).not.toBeInTheDocument();
+    rerender(<AdminConsole {...props} />);
+    expect(screen.getByRole("button", { name: "Refresh" })).toHaveFocus();
   });
 
   it("puts a failed part's problem in that part and leaves the others alone", () => {
@@ -629,19 +840,48 @@ describe("AdminConsole", () => {
   });
 
   it("keeps the figures about everyone while a search narrows the table", () => {
-    const everyone = [makeUser(), makeUser({ user_id: "user_admin", role: "admin" })];
-    const { rerender } = renderConsole({ users: everyone });
+    const everyone = everyoneIs([makeUser(), makeUser({ user_id: "user_admin", role: "admin" })]);
+    const { rerender } = renderConsole(everyone);
     openUsersManagement();
-    const figure = (label: string): string | null | undefined =>
-      screen
-        .getByText(label, { selector: "[data-slot='stat'] dt" })
-        .nextElementSibling?.textContent;
     expect(figure("Users")).toBe("2");
 
-    rerender(<AdminConsole {...baseProps()} users={[]} userQuery="nobody" />);
+    const searching = { ...baseProps(), ...everyone, users: [], userCount: 0, userQuery: "nobody" };
+    rerender(<AdminConsole {...searching} />);
     expect(screen.getByText("No users match this search")).toBeInTheDocument();
     expect(figure("Users")).toBe("2");
     expect(figure("Admins")).toBe("1");
+    expect(figure("Active")).toBe("2");
+
+    // The page is built anew on the way back from another one.
+    openOperations();
+    openUsersManagement();
+    expect(figure("Users")).toBe("2");
+    expect(figure("Admins")).toBe("1");
+  });
+
+  it("leaves the figures out while it only knows what a search found", () => {
+    renderConsole({ users: [makeUser()], userCount: 1, userQuery: "existing" });
+    openUsersManagement();
+    expect(screen.getByRole("row", { name: /Existing Researcher/ })).toBeInTheDocument();
+    expect(screen.queryByText("Waiting for review")).not.toBeInTheDocument();
+  });
+
+  it("counts everyone, and says so when only the first of them can be told apart", () => {
+    const first = [makeUser(), makeUser({ user_id: "user_admin", role: "admin" })];
+    const { rerender } = renderConsole(everyoneIs(first, 1320));
+    openUsersManagement();
+    const stat = (label: string) =>
+      screen.getByText(label, { selector: "[data-slot='stat'] dt" }).closest("[data-slot='stat']");
+    expect(figure("Users")).toBe("1,320");
+    expect(stat("Users")).toHaveTextContent(/^Users1,320$/);
+    for (const label of ["Active", "Admins", "Waiting for review"]) {
+      expect(stat(label)).toHaveTextContent("Among the first 2");
+    }
+    expect(cardNamed("Users")).toHaveTextContent("2 of 1,320 users, the ones with the most runs.");
+
+    rerender(<AdminConsole {...baseProps()} {...everyoneIs(first)} />);
+    expect(screen.queryByText(/Among the first/)).not.toBeInTheDocument();
+    expect(cardNamed("Users")).not.toHaveTextContent("with the most runs");
   });
 
   it("submits admin-created user accounts", async () => {
@@ -660,6 +900,10 @@ describe("AdminConsole", () => {
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Add user" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("Enter an email address");
+    expect(screen.getByLabelText("New user email")).toHaveFocus();
+    fireEvent.change(screen.getByLabelText("New user email"), { target: { value: "a b@" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add user" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Enter a full email address, such as name@institution.edu");
     expect(screen.getByLabelText("New user email")).toHaveFocus();
     expect(onCreateUser).not.toHaveBeenCalled();
 
@@ -697,6 +941,32 @@ describe("AdminConsole", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Details" }));
     expect(within(dialog).getByText("email already exists")).toBeInTheDocument();
     expect(screen.getByLabelText("New user email")).toHaveValue("grace@example.org");
+  });
+
+  it("can't be closed while it saves, so the refusal is seen", async () => {
+    let refuse: (cause: Error) => void = () => {};
+    const onCreateUser = vi.fn(() => new Promise<void>((_resolve, reject) => (refuse = reject)));
+    renderConsole({ onCreateUser });
+    openUsersManagement();
+    fireEvent.click(screen.getByRole("button", { name: "Add user" }));
+    const dialog = screen.getByRole("dialog", { name: "Add a user" });
+    fireEvent.change(screen.getByLabelText("New user email"), { target: { value: "grace@example.org" } });
+    const submit = within(dialog).getByRole("button", { name: "Add user" });
+    submit.focus();
+    fireEvent.click(submit);
+    await waitFor(() => expect(submit).toBeDisabled());
+
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeDisabled();
+    expect(within(dialog).queryByRole("button", { name: "Close" })).not.toBeInTheDocument();
+    expect(dialog).toBeInTheDocument();
+    loseFocusIn(dialog);
+
+    await act(async () => refuse(new Error("email already exists")));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Ultra couldn’t add this user");
+    expect(submit).toHaveFocus();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 
   it("tells organizations with one name apart by their ids", async () => {
@@ -745,7 +1015,7 @@ describe("AdminConsole", () => {
   it("puts whoever is waiting first, with both answers in the row", () => {
     const onUpdateUserStatus = vi.fn();
     renderConsole({
-      users: [
+      ...everyoneIs([
         makeUser(),
         makeUser({
           user_id: "workos:user_pending",
@@ -753,7 +1023,7 @@ describe("AdminConsole", () => {
           display_name: "Pending Scientist",
           status: "pending",
         }),
-      ],
+      ]),
       onUpdateUserStatus,
     });
     openUsersManagement();
@@ -788,6 +1058,21 @@ describe("AdminConsole", () => {
     openUsersManagement();
     const row = screen.getByText("Ultra couldn’t deactivate this account").closest("tr");
     expect(within(row as HTMLElement).getByText("Someone Else")).toBeInTheDocument();
+  });
+
+  it("says that an organization is disabled where there is no column for it", () => {
+    renderConsole({
+      organizations: [
+        makeOrganization("vision-lab", "Vision Lab"),
+        { ...makeOrganization("old-lab", "Old Lab"), status: "disabled" },
+      ],
+    });
+    openUsersManagement();
+    const under = (name: RegExp) =>
+      screen.getByRole("row", { name }).querySelector("td:first-child [data-slot='status']");
+    expect(under(/Old Lab/)).toHaveTextContent("Disabled");
+    expect(under(/Old Lab/)).toHaveClass("@2xl:hidden");
+    expect(under(/Vision Lab/)).toBeNull();
   });
 
   it("submits admin-created organizations", async () => {

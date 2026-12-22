@@ -2,7 +2,7 @@ import { Fragment, useId, useMemo, useState } from "react";
 import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
 
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import {
   ChartContainer,
   ChartLegend,
@@ -31,6 +31,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { useActionFocus } from "@/hooks/use-action-focus";
 import { formatBytes } from "@/lib/format";
 import type {
   AdminActivityPeriod,
@@ -58,7 +59,14 @@ import {
   type AdminActionError,
   type AdminLoadErrors,
 } from "./AdminParts";
-import { countSteps, formatAdminDateTime, formatCount, sentenceCase } from "./admin-format";
+import {
+  countSteps,
+  formatAdminDateTime,
+  formatCount,
+  formatDuration,
+  formatShare,
+  sentenceCase,
+} from "./admin-format";
 
 export type AdminOperationsProps = {
   overview: AdminOverviewResponse | null;
@@ -138,31 +146,12 @@ const formatHour = (iso: string): string => {
   return Number.isNaN(parsed.valueOf()) ? iso : parsed.toLocaleTimeString([], { hour: "numeric" });
 };
 
-const formatPercent = (value: number | null | undefined): string => {
-  const numeric = Number(value ?? 0);
-  if (!Number.isFinite(numeric)) {
-    return "0%";
-  }
-  return `${numeric.toFixed(numeric === 0 || Math.abs(numeric) >= 10 ? 0 : 1)}%`;
-};
-
 const formatMilliseconds = (value: number | null | undefined): string => {
   const numeric = Number(value ?? 0);
   if (!Number.isFinite(numeric) || numeric <= 0) {
     return "0 ms";
   }
   return numeric >= 1000 ? `${(numeric / 1000).toFixed(2)} s` : `${numeric.toFixed(numeric >= 10 ? 0 : 1)} ms`;
-};
-
-const formatDuration = (seconds: number | null | undefined): string => {
-  const value = Number(seconds ?? 0);
-  if (!Number.isFinite(value) || value <= 0) {
-    return "—";
-  }
-  if (value < 60) {
-    return `${value.toFixed(0)} s`;
-  }
-  return value < 3600 ? `${(value / 60).toFixed(1)} min` : `${(value / 3600).toFixed(1)} h`;
 };
 
 const plural = (count: number | null | undefined, singular: string): string => {
@@ -228,12 +217,16 @@ const eventDetail = (event: RunEvent): string | null => {
   return null;
 };
 
+/** By the hour. A server that sends the whole day as one amount has nothing to draw: the figures below say it. */
 function UsageCard({ buckets }: { buckets: AdminUsageBucket[] }) {
   const series = useMemo(
     () => buckets.map((bucket) => ({ ...bucket, hour: formatHour(bucket.bucket_start) })),
     [buckets]
   );
   const busy = series.some((row) => USAGE_SERIES.some((key) => row[key] > 0));
+  if (series.length < 2) {
+    return null;
+  }
   return (
     <AdminCard title="Runs and uploads, last 24 hours" note="Counted by the hour they started.">
       {busy ? (
@@ -271,11 +264,11 @@ function UsageCard({ buckets }: { buckets: AdminUsageBucket[] }) {
 }
 
 function OverviewStats({ kpis }: { kpis: AdminOverviewResponse["kpis"] }) {
-  const activeShare = kpis.total_users > 0 ? (kpis.active_users_24h / kpis.total_users) * 100 : 0;
+  const activeShare = kpis.total_users > 0 ? kpis.active_users_24h / kpis.total_users : 0;
   return (
     <Stats className="grid-cols-2 @md:grid-cols-3 @4xl:grid-cols-6">
       <Stat label="Users" value={formatCount(kpis.total_users)}>
-        {`${formatCount(kpis.active_users_24h)} active in 24 hours · ${formatPercent(activeShare)}`}
+        {`${formatCount(kpis.active_users_24h)} active in 24 hours · ${formatShare(activeShare)}`}
       </Stat>
       <Stat label="Conversations" value={formatCount(kpis.total_conversations)}>
         {`${formatCount(kpis.conversations_started_24h)} started in 24 hours · ${formatCount(Math.round(kpis.avg_messages_per_conversation * 10) / 10)} messages each`}
@@ -284,7 +277,7 @@ function OverviewStats({ kpis }: { kpis: AdminOverviewResponse["kpis"] }) {
         {`${formatCount(kpis.user_messages_last_24h)} asked and ${formatCount(kpis.assistant_messages_last_24h)} answered in 24 hours`}
       </Stat>
       <Stat label="Runs in 24 hours" value={formatCount(kpis.runs_last_24h)}>
-        {kpis.runs_last_24h > 0 ? `${formatPercent(kpis.success_rate_last_24h)} succeeded · ` : null}
+        {kpis.runs_last_24h > 0 ? `${formatShare(kpis.success_rate_last_24h)} succeeded · ` : null}
         {`${formatCount(kpis.running_runs)} running, ${formatCount(kpis.failed_runs_24h)} failed`}
       </Stat>
       <Stat label="Stale runs" value={formatCount(kpis.stale_running_runs)}>
@@ -310,6 +303,9 @@ function IssuesCard({
 }) {
   return (
     <AdminCard title="Recent issues" note="Runs and uploads that failed or stopped moving.">
+      {issues.length > 0 && loadError ? (
+        <AdminLoadProblem stale title="Ultra couldn’t load the issues" details={loadError} onRetry={onRetry} />
+      ) : null}
       {issues.length > 0 ? (
         <Table>
           <TableHeader>
@@ -379,7 +375,8 @@ function RunDetail({
   onDeleteConversation,
 }: {
   run: AdminRunRecord;
-  events: RunEvent[];
+  /** Undefined until they have been loaded once. */
+  events: RunEvent[] | undefined;
   eventsLoading: boolean;
   actionError: AdminActionError | null;
   cancelling: boolean;
@@ -392,6 +389,7 @@ function RunDetail({
   const conversationKey = `${run.user_id || ""}:${run.conversation_id || ""}`;
   const deleting = deletingConversationKey === conversationKey;
   const lease = describeLease(run);
+  const startedBy = useActionFocus(cancelling || requeueing);
   const problem =
     actionError && (actionError.subject === run.run_id || actionError.subject === conversationKey)
       ? actionError
@@ -420,16 +418,16 @@ function RunDetail({
           ...(lease ? [{ label: "Lease", value: lease, className: "col-span-2" }] : []),
           ...(run.last_tool_name ? [{ label: "Last tool", value: run.last_tool_name, code: true }] : []),
           ...(run.tool_names.length > 0
-            ? [{ label: "Tools used", value: run.tool_names.join(", "), code: true }]
+            ? [{ label: "Tools chosen", value: run.tool_names.join(", "), code: true }]
             : []),
         ]}
       />
 
       <section className="grid gap-2">
         <h4 className="text-action">
-          {events.length > EVENTS_SHOWN ? `Last ${EVENTS_SHOWN} of ${events.length} events` : "Events"}
+          {events && events.length > EVENTS_SHOWN ? `Last ${EVENTS_SHOWN} of ${events.length} events` : "Events"}
         </h4>
-        {events.length > 0 ? (
+        {events && events.length > 0 ? (
           <ol className="grid gap-1">
             {events.slice(-EVENTS_SHOWN).map((event, index) => (
               <li
@@ -451,7 +449,7 @@ function RunDetail({
         ) : eventsLoading ? (
           <Loading label="Loading this run’s events" />
         ) : (
-          <p className="text-body text-muted-foreground">No events recorded</p>
+          <p className="text-body text-muted-foreground">{events ? "No events recorded" : "Not loaded"}</p>
         )}
       </section>
 
@@ -459,12 +457,28 @@ function RunDetail({
 
       <div className="flex flex-wrap gap-2">
         {run.stale && recoverable && onRequeueRun ? (
-          <Button type="button" variant="outline" disabled={requeueing} onClick={() => onRequeueRun(run.run_id)}>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={requeueing}
+            onClick={() => {
+              startedBy();
+              onRequeueRun(run.run_id);
+            }}
+          >
             {requeueing ? "Requeueing…" : "Requeue run"}
           </Button>
         ) : null}
         {recoverable ? (
-          <Button type="button" variant="outline" disabled={cancelling} onClick={() => onCancelRun(run.run_id)}>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={cancelling}
+            onClick={() => {
+              startedBy();
+              onCancelRun(run.run_id);
+            }}
+          >
             {cancelling ? "Canceling…" : "Cancel run"}
           </Button>
         ) : null}
@@ -526,6 +540,14 @@ function RunsCard(props: AdminOperationsProps) {
           </SelectContent>
         </Select>
       </div>
+      {runs.length > 0 && loadErrors.runs ? (
+        <AdminLoadProblem
+          stale
+          title="Ultra couldn’t load the runs"
+          details={loadErrors.runs}
+          onRetry={props.onRefresh}
+        />
+      ) : null}
       {runs.length > 0 ? (
         <OpenTable aria-busy={loadingRuns || undefined}>
           <TableHeader>
@@ -576,7 +598,7 @@ function RunsCard(props: AdminOperationsProps) {
                       <TableCell colSpan={5} className="align-top">
                         <RunDetail
                           run={run}
-                          events={props.runEventsById[run.run_id] ?? []}
+                          events={props.runEventsById[run.run_id]}
                           eventsLoading={Boolean(props.runEventsLoadingById[run.run_id])}
                           actionError={props.actionError}
                           cancelling={Boolean(props.runCancellingById[run.run_id])}
@@ -663,7 +685,7 @@ function ActivityCard({ activity }: { activity: AdminActivityPeriod[] }) {
 function ToolsCard({ tools }: { tools: AdminOverviewResponse["tool_usage_7d"] }) {
   const most = Math.max(0, ...tools.map((tool) => tool.count));
   return (
-    <AdminCard title="Tools used, last 7 days" note="Calls to each tool, and how many of them failed.">
+    <AdminCard title="Tools chosen for runs" note="All runs that had each tool, and how many of those runs failed.">
       {most > 0 ? (
         <AdminBars
           bars={tools.map((tool) => ({
@@ -675,7 +697,7 @@ function ToolsCard({ tools }: { tools: AdminOverviewResponse["tool_usage_7d"] })
           }))}
         />
       ) : (
-        <NoData className="h-24">No tools used in the last 7 days</NoData>
+        <NoData className="h-24">No run has had a tool chosen for it</NoData>
       )}
     </AdminCard>
   );
@@ -732,8 +754,8 @@ function DatabaseCard({ database }: { database: AdminOverviewResponse["database"
         {pool ? (
           <AdminFacts
             facts={[
-              { label: "In use", value: formatPercent(pool.saturation * 100) },
-              { label: "Had to wait", value: formatPercent(pool.wait_ratio * 100) },
+              { label: "In use", value: formatShare(pool.saturation) },
+              { label: "Had to wait", value: formatShare(pool.wait_ratio) },
               { label: "Connections", value: `${formatCount(pool.acquired_conns)} of ${formatCount(pool.max_conns)}` },
               { label: "Idle", value: formatCount(pool.idle_conns) },
               { label: "Time waited", value: formatDuration(pool.empty_acquire_wait_seconds) },
@@ -904,19 +926,10 @@ function QueueCard({ queue }: { queue: AdminQueueDiagnostics }) {
   );
 }
 
-/** The top of the page in shapes: the chart, then the row of figures. */
+/** The top of the page in shapes: the row of figures. */
 function OverviewLoading() {
   return (
-    <Loading label="Loading operations" className="gap-4">
-      <Card>
-        <CardHeader className="gap-2">
-          <Skeleton className="h-4 w-2/5" />
-          <Skeleton className="h-3.5 w-1/4" />
-        </CardHeader>
-        <CardContent>
-          <Skeleton className="h-55 w-full" />
-        </CardContent>
-      </Card>
+    <Loading label="Loading operations">
       <Skeleton className="h-30 w-full rounded-card" />
     </Loading>
   );
@@ -942,7 +955,7 @@ export function AdminOperations(props: AdminOperationsProps) {
   }
   return (
     <>
-      {loadErrors.overview && !loadingOverview ? (
+      {loadErrors.overview && (overview || !loadingOverview) ? (
         <Card>
           <CardContent>
             <AdminLoadProblem

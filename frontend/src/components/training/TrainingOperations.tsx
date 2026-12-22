@@ -11,6 +11,7 @@ import { Notice } from "@/components/ui/notice";
 import { Problem } from "@/components/ui/problem";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Status } from "@/components/ui/status";
+import { useActionFocus } from "@/hooks/use-action-focus";
 import { ApiError, type ApiClient } from "@/lib/api";
 import { loadTrainingSnapshot, type TrainingModelSnapshot } from "@/features/training/client";
 import {
@@ -103,7 +104,8 @@ export function TrainingOperations({
   const [historyOpen, setHistoryOpen] = useState(false);
   const historyRef = useRef<HTMLDivElement | null>(null);
   const focalRef = useRef<HTMLDivElement | null>(null);
-  const startedBy = useRef<Element | null>(null);
+  const askedBy = useRef<Element | null>(null);
+  const startedBy = useActionFocus(!!busyMessage);
   // Read once per model at render time (pure), written back on unmount.
   const lastVisit = useMemo(
     () => window.localStorage.getItem(LAST_VISIT_STORAGE_PREFIX + modelKey),
@@ -228,12 +230,14 @@ export function TrainingOperations({
   }, [active, refresh]);
 
   const ask = (kind: Exclude<TrainingDialogKind, null>) => {
-    startedBy.current = document.activeElement;
+    askedBy.current = document.activeElement;
     setDialog(kind);
   };
   const act = useCallback(
     async (label: string, failure: string, action: () => Promise<unknown>, successNote?: string) => {
-      if (!document.activeElement?.closest('[role="alertdialog"]')) startedBy.current = document.activeElement;
+      // The question is about to close, so the focus belongs to the button that asked it.
+      const answering = document.activeElement?.closest('[role="alertdialog"]');
+      startedBy(answering ? askedBy.current : document.activeElement);
       try {
         setBusyMessage(label);
         setError(null);
@@ -250,18 +254,8 @@ export function TrainingOperations({
         setBusyMessage(null);
       }
     },
-    [],
+    [startedBy],
   );
-
-  // The button that starts an action is off until the action ends, and a browser takes the focus from a
-  // button that goes off. A failure gives it back, unless the focus is somewhere else by then.
-  useEffect(() => {
-    if (busyMessage) return;
-    const button = startedBy.current;
-    startedBy.current = null;
-    if (button instanceof HTMLElement && document.activeElement === document.body)
-      button.focus({ preventScroll: true });
-  }, [busyMessage]);
 
   const problem = error ? (
     <Problem

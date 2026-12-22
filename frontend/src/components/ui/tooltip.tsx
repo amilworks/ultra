@@ -3,16 +3,23 @@ import { Tooltip as TooltipPrimitive } from "radix-ui"
 
 import { cn } from "@/lib/utils"
 
+/** The pointer waits this long, so crossing a toolbar shows nothing. The keyboard waits for nothing. */
+const TOOLTIP_DELAY_MS = 350
+
+const HasTooltipProvider = React.createContext(false)
+
 function TooltipProvider({
-  delayDuration = 0,
+  delayDuration = TOOLTIP_DELAY_MS,
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Provider>) {
   return (
-    <TooltipPrimitive.Provider
-      data-slot="tooltip-provider"
-      delayDuration={delayDuration}
-      {...props}
-    />
+    <HasTooltipProvider.Provider value={true}>
+      <TooltipPrimitive.Provider
+        data-slot="tooltip-provider"
+        delayDuration={delayDuration}
+        {...props}
+      />
+    </HasTooltipProvider.Provider>
   )
 }
 
@@ -30,7 +37,7 @@ function TooltipTrigger({
 
 function TooltipContent({
   className,
-  sideOffset = 0,
+  sideOffset = 6,
   children,
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Content>) {
@@ -39,17 +46,46 @@ function TooltipContent({
       <TooltipPrimitive.Content
         data-slot="tooltip-content"
         sideOffset={sideOffset}
+        collisionPadding={8}
         className={cn(
-          "bg-foreground text-background z-50 w-fit origin-(--radix-tooltip-content-transform-origin) rounded-md px-3 py-1.5 text-xs text-balance",
+          "pointer-events-none z-(--layer-menu) flex w-fit max-w-64 origin-(--radix-tooltip-content-transform-origin) items-center gap-2 rounded-row border border-raised-edge bg-popover bg-clip-padding px-2 py-1 text-caption text-balance text-popover-foreground shadow-(--shadow) [&_kbd]:font-mono [&_kbd]:text-muted-foreground",
           className
         )}
         {...props}
       >
         {children}
-        <TooltipPrimitive.Arrow className="bg-foreground fill-foreground z-50 size-2.5 translate-y-[calc(-50%_-_2px)] rotate-45 rounded-[2px]" />
       </TooltipPrimitive.Content>
     </TooltipPrimitive.Portal>
   )
 }
 
-export { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider }
+/* A name for a control that has no words, in place of the browser's own `title`. The child keeps its
+   `aria-label`; the tip repeats it for the eye. Works with or without a provider above it, so a component
+   can use it alone. Not for rows in a long list: write the words there. */
+function Tip({
+  label,
+  shortcut,
+  side = "top",
+  align,
+  children,
+}: {
+  label: React.ReactNode
+  shortcut?: string
+  side?: React.ComponentProps<typeof TooltipPrimitive.Content>["side"]
+  align?: React.ComponentProps<typeof TooltipPrimitive.Content>["align"]
+  children: React.ReactElement
+}) {
+  const hasProvider = React.useContext(HasTooltipProvider)
+  const tip = (
+    <Tooltip>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipContent side={side} align={align} aria-hidden="true">
+        {label}
+        {shortcut ? <kbd>{shortcut}</kbd> : null}
+      </TooltipContent>
+    </Tooltip>
+  )
+  return hasProvider ? tip : <TooltipProvider>{tip}</TooltipProvider>
+}
+
+export { Tip, Tooltip, TooltipTrigger, TooltipContent, TooltipProvider }

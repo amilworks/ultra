@@ -42,6 +42,11 @@ const rule = (selector: string): string => {
   return styles.slice(start, styles.indexOf("}", start));
 };
 
+const uiDir = path.join(process.cwd(), "src/components/ui");
+const primitives = readdirSync(uiDir)
+  .filter((name) => name.endsWith(".tsx") && !name.includes(".test."))
+  .map((name) => [name, readFileSync(path.join(uiDir, name), "utf8")] as const);
+
 describe("tokens.css follows design-system/tokens.mjs", () => {
   it("is exactly what the build script writes", () => {
     // Stale? node design-system/build-tokens.mjs
@@ -124,15 +129,17 @@ describe("the chrome grammar", () => {
   });
 
   it("gives every float the one shadow, and nothing else a shadow of its own", () => {
-    const grammar = styles.slice(styles.indexOf("MERIDIAN · CHROME GRAMMAR"));
-    const floats = grammar.slice(0, grammar.indexOf("}"));
-    for (const slot of FLOATS) {
-      expect(floats, slot).toContain(`[data-slot="${slot}"]`);
+    // components/ui draws every float: raised ground, one edge, one shadow, one layer.
+    const source = primitives.map(([, text]) => text).join("\n");
+    // Sub-menus are named in the motion grammar for the day one is needed; none is drawn yet.
+    for (const slot of FLOATS.filter((name) => !name.includes("-sub-"))) {
+      const from = source.indexOf(`data-slot="${slot}"`);
+      expect(from, slot).toBeGreaterThan(-1);
+      const surface = source.slice(from, from + 900);
+      expect(surface, slot).toContain("shadow-(--shadow)");
+      expect(surface, slot).toContain("border-raised-edge");
+      expect(surface, slot).toMatch(/z-\(--layer-(menu|dialog)\)/);
     }
-    expect(floats).toMatch(/box-shadow: var\(--shadow\);/);
-    expect(grammar).toMatch(
-      /\[data-slot="dialog-content"\],\s*\[data-slot="alert-dialog-content"\]\s*\{[^}]*box-shadow: var\(--shadow\);/
-    );
     // Ratchet. Ad-hoc drop shadows that remain sit on imagery in the viewer,
     // in the auth hero and on the launch notice; new chrome takes --shadow.
     const drops = [...stylesNoComments.matchAll(/box-shadow:\s*([^;]+);/g)]
@@ -291,11 +298,6 @@ describe("the focus grammar", () => {
 });
 
 describe("the primitives speak the grammar", () => {
-  const uiDir = path.join(process.cwd(), "src/components/ui");
-  const primitives = readdirSync(uiDir)
-    .filter((name) => name.endsWith(".tsx") && !name.includes(".test."))
-    .map((name) => [name, readFileSync(path.join(uiDir, name), "utf8")] as const);
-
   it("carries no zoom, slide or fade utilities: the chrome grammar animates floats", () => {
     for (const [name, source] of primitives) {
       expect(source, name).not.toMatch(/\b(animate-in|animate-out|zoom-in-\d+|zoom-out-\d+|slide-in-from-|slide-out-to-|fade-in-\d+|fade-out-\d+)\b/);
@@ -322,7 +324,7 @@ describe("the primitives speak the grammar", () => {
     // caret and, for the keyboard, the ring say where typing goes.
     for (const name of ["input.tsx", "textarea.tsx"]) {
       const source = primitives.find(([file]) => file === name)?.[1] ?? "";
-      expect(source, name).toContain("border-transparent bg-muted");
+      expect(source, name).toContain("border-transparent bg-sunk");
       expect(source, name).not.toMatch(/focus(-visible)?:bg-/);
       expect(source, name).toContain("focus-visible:outline-solid focus-visible:outline-offset-2");
     }
@@ -333,6 +335,7 @@ describe("the primitives speak the grammar", () => {
       ["sidebar.tsx", 3],
       ["scroll-area.tsx", 1],
       ["tabs.tsx", 2],
+      ["list-row.tsx", 1],
     ] as const) {
       const source = primitives.find(([file]) => file === name)?.[1] ?? "";
       expect(source.match(/focus-visible:-outline-offset-2\b/g)?.length ?? 0, name).toBe(inset);

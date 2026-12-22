@@ -313,7 +313,7 @@ function Hdf5VolumePreview({
 
   const renderPreviewTabsList = () =>
     previewTabCount > 1 ? (
-      <TabsList className="viewer-hdf-preview-tabs-list">
+      <TabsList variant="segment" className="viewer-hdf-preview-tabs-list">
         {canRenderVolume ? <TabsTrigger value="volume">Volume</TabsTrigger> : null}
         <TabsTrigger value="visual">Slice</TabsTrigger>
         {summary.capabilities.includes("histogram") ? <TabsTrigger value="distribution">Distribution</TabsTrigger> : null}
@@ -786,7 +786,7 @@ function Hdf5TablePreview({ apiClient, summary }: Hdf5DatasetPreviewProps) {
         </div>
       ) : tablePreview ? (
         <Tabs key={summary.dataset_path} defaultValue={defaultTab} className="viewer-hdf-preview-tabs">
-          <TabsList className="viewer-hdf-preview-tabs-list">
+          <TabsList variant="segment" className="viewer-hdf-preview-tabs-list">
             {tablePreview.charts.length > 0 ? <TabsTrigger value="charts">Charts</TabsTrigger> : null}
             <TabsTrigger value="rows">Rows</TabsTrigger>
           </TabsList>

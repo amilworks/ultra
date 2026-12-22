@@ -78,7 +78,7 @@
 .viewer-hdf-shell[data-hdf5-fullscreen="true"] {
   position: fixed;
   inset: 0;
-  z-index: 80;
+  z-index: var(--layer-dialog);
   box-sizing: border-box;
   width: 100vw;
   height: 100vh;
@@ -214,7 +214,7 @@
 }
 
 .viewer-hdf-context-card {
-  z-index: 90;
+  z-index: var(--layer-menu);
   width: min(360px, calc(100vw - 48px));
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -825,7 +825,7 @@
 }
 
 .viewer-hdf-select-content {
-  z-index: 90;
+  z-index: var(--layer-menu);
   max-height: var(--radix-select-content-available-height);
   min-width: var(--radix-select-trigger-width);
   overflow-x: hidden;
@@ -1226,7 +1226,7 @@
 }
 
 .viewer-hdf-material-source-card {
-  z-index: 90;
+  z-index: var(--layer-menu);
   width: min(420px, calc(100vw - 48px));
   border: 1px solid var(--line);
   border-radius: 10px;

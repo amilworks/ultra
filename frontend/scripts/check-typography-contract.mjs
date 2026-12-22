@@ -549,7 +549,7 @@ for (const [token, weight] of [
   ["body", "430"],
   ["reading-body", "400"],
   ["desktop-invitation", "300"],
-  ["invitation", "350"],
+  ["invitation", "300"],
   ["nav", "500"],
   ["action", "500"],
   ["data", "500"],
@@ -557,10 +557,9 @@ for (const [token, weight] of [
   ["panel-heading", "600"],
   ["page-heading", "600"],
   ["reading-heading", "600"],
-  // Retired Inter opsz24/w670 measured lowercase stem/x-height 0.262550. Ultra
-  // Sans pinned at opsz13 reaches 0.26254 at w689.18, rounded to 690. It still
-  // outranks reading-heading while matching the intended optical mass.
-  ["strong", "690"],
+  // Weight has five values: 300, 400, 430, 500 and 600. The 690 that matched
+  // retired Inter's optical mass went when screen titles became one 20px/600.
+  ["strong", "600"],
   // Ultra Mono stays on its nominal Regular master rather than inheriting a
   // proportional text role.
   ["mono", "400"],
@@ -577,15 +576,13 @@ for (const [token, weight] of [
 }
 
 for (const [pattern, message] of [
-  [/--font-size-body:\s*0\.9375rem;/, "Desktop body must remain 15px"],
-  [/--line-height-body:\s*1\.5;/, "Desktop body line-height must remain 1.5"],
+  [/--type-body:\s*430 0\.875rem\/1\.25rem/, "Interface text must remain 14px on 20px"],
   [/:root\s*\{[^}]*--font-size-reading:\s*1rem;/s, "Desktop chat reading must remain 16px"],
-  [/--line-height-reading:\s*1\.62;/, "Desktop chat reading line-height must remain 1.62"],
+  [/--type-reading:\s*400 1rem\/1\.625rem/, "Reading must remain 16px on 26px"],
   [/--frame-chat:\s*49rem;/, "Desktop chat reading measure must remain 49rem"],
   [/:root\s*\{[^}]*--frame-reading:\s*45rem;/s, "Desktop prose measure must remain 45rem"],
-  [/@media \(max-width: 640px\)[\s\S]*--line-height-reading:\s*1\.68;/, "Phone reading line-height must remain 1.68"],
-  [/@media \(max-width: 640px\)[\s\S]*--font-size-body:\s*1rem;/, "Phone body must remain 16px"],
-  [/@media \(max-width: 640px\)[\s\S]*--font-size-reading:\s*1rem;/, "Phone reading must remain 16px"],
+  // Below 16px a phone's browser zooms in when a field is focused.
+  [/@media \(max-width: 719\.98px\)\s*\{\s*:root\s*\{[^}]*--entry-size:\s*var\(--font-size-reading\);/s, "Text in a field must be 16px on a phone"],
   [/\.composer-editor\s*\{[^}]*font:\s*inherit;/s, "Composer must inherit the 16px phone font"],
   [/\.blank-chat-welcome-hero\s*\{[^}]*font-size:\s*1\.625rem;[^}]*font-weight:\s*var\(--font-weight-desktop-invitation\);/s, "Desktop welcome must use the 26px/300 invitation role"],
   [/\.mobile-chat-hero-title\s*\{[^}]*font-weight:\s*var\(--font-weight-invitation\);/s, "Mobile welcome must use the invitation role"],
@@ -612,7 +609,7 @@ for (const [token, value] of [
 }
 check(
   /\.composer-text\s*\{[^}]*letter-spacing:\s*0;/s.test(stylesCss),
-  "Composer must use Ultra Sans native tracking at its rendered 15px size"
+  "Composer must use Ultra Sans native tracking at its rendered size"
 );
 check(
   /\.blank-chat-welcome-hero\s*\{[^}]*font-size:\s*1\.625rem;[^}]*font-weight:\s*var\(--font-weight-desktop-invitation\);/s.test(stylesCss) &&

@@ -72,7 +72,7 @@ describe("the point of light — brass is reserved", () => {
     expect(stylesSource).not.toMatch(/running-point[^}]*rotate/s);
     expect(stylesSource).toMatch(/@keyframes trace-write/);
     expect(stylesSource).toMatch(
-      /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.running-status-point\s*\{\s*animation:\s*none;/s
+      /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.running-status-point,\s*\.status-breathe\s*\{\s*animation:\s*none;/s
     );
     expect(stylesSource).toMatch(
       /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.thinking-bar-trace path\s*\{\s*animation:\s*none;\s*stroke-dashoffset:\s*0;/s
@@ -251,7 +251,7 @@ describe("de-boxed chrome — depth by value, edges only where real", () => {
     // matches :focus-visible on a click too, so the ring waits on how focus
     // arrived (lib/focusSource.ts), never on :focus-visible alone.
     expect(stylesSource).toMatch(
-      /:root:not\(\[data-focus-source="pointer"\]\)\s*:is\(\s*\.resource-browser-search-field,[^)]*\):has\(:is\(input, textarea\):focus\) \{\s*outline: 2px solid var\(--ring\);\s*outline-offset: 2px;/s
+      /:root:not\(\[data-focus-source="pointer"\]\)\s*:is\(\s*\[data-field-shell\],[^)]*\):has\(:is\(input, textarea\):focus\) \{\s*outline: 2px solid var\(--ring\);\s*outline-offset: 2px;/s
     );
     expect(stylesSource).not.toMatch(/\.resource-browser-search-field:has\(\.resource-browser-search:focus-visible\)/);
   });

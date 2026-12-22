@@ -1,0 +1,214 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { Button } from "./button";
+import { EmptyState } from "./empty-state";
+import { Field, SearchField } from "./field";
+import { ListRow } from "./list-row";
+import { Loading } from "./loading";
+import { MiddleTruncate, splitName } from "./middle-truncate";
+import { Notice } from "./notice";
+import { Problem } from "./problem";
+import { Progress } from "./progress";
+import { Stat, Stats } from "./stats";
+import { Status } from "./status";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./table";
+import { ToggleGroup, ToggleGroupItem } from "./toggle-group";
+import { Tip } from "./tooltip";
+
+beforeEach(() => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+  );
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe("Problem", () => {
+  it("says what happened and what to do, and keeps the raw message folded until asked", () => {
+    render(
+      <Problem
+        title="Ultra couldn’t finish this answer"
+        details="502 upstream closed"
+        actions={<Button variant="outline">Try again</Button>}
+      >
+        The model stopped responding.
+      </Problem>
+    );
+    expect(screen.getByRole("alert").textContent).toContain("The model stopped responding.");
+    expect(screen.queryByText("502 upstream closed")).toBeNull();
+    const details = screen.getByRole("button", { name: "Details" });
+    expect(details.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(details);
+    expect(screen.getByText("502 upstream closed").id).toBe(details.getAttribute("aria-controls"));
+  });
+
+  it("offers no Details when there is nothing to show", () => {
+    render(<Problem title="Couldn’t load your notes" details="  " />);
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+});
+
+describe("Loading", () => {
+  it("shows shapes at once, and words only once the wait is long", () => {
+    vi.useFakeTimers();
+    render(<Loading label="Opening Notes" />);
+    const words = screen.getByRole("status");
+    // A screen reader hears it immediately; the eye does not.
+    expect(words.textContent).toBe("Opening Notes");
+    expect(words.className).toContain("sr-only");
+    act(() => vi.advanceTimersByTime(2_000));
+    expect(words.className).not.toContain("sr-only");
+  });
+});
+
+describe("MiddleTruncate", () => {
+  it("keeps the end of a name, where files differ, and never loses a character", () => {
+    const name = "review-import-demo-tile_0007.jpg";
+    const [head, tail] = splitName(name, 12);
+    expect(head + tail).toBe(name);
+    expect(tail).toBe("ile_0007.jpg");
+    render(<MiddleTruncate>{name}</MiddleTruncate>);
+    expect(document.querySelector('[data-slot="middle-truncate"]')?.textContent).toBe(name);
+  });
+
+  it("does not split a short name, or a character outside the first plane", () => {
+    expect(splitName("a.png", 12)).toEqual(["", "a.png"]);
+    const [head, tail] = splitName("𝒳".repeat(20), 12);
+    expect(Array.from(head)).toHaveLength(8);
+    expect(Array.from(tail)).toHaveLength(12);
+  });
+});
+
+describe("SearchField", () => {
+  it("offers to clear only while there is something to clear", () => {
+    const onClear = vi.fn();
+    const { rerender } = render(
+      <SearchField aria-label="Search notes" value="" onChange={() => {}} onClear={onClear} />
+    );
+    expect(screen.queryByRole("button", { name: "Clear search" })).toBeNull();
+    rerender(<SearchField aria-label="Search notes" value="tile" onChange={() => {}} onClear={onClear} />);
+    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+    expect(onClear).toHaveBeenCalledOnce();
+  });
+
+  it("is one control: the shell carries the ring, not the input inside it", () => {
+    render(<SearchField aria-label="Search notes" value="" onChange={() => {}} />);
+    expect(screen.getByRole("searchbox").closest("[data-field-shell]")).toBeTruthy();
+  });
+});
+
+describe("Field", () => {
+  it("names its line so the input can point at it, and announces an error", () => {
+    render(
+      <Field label="Name" htmlFor="org" error="A name is needed">
+        <input id="org" aria-describedby="org-note" />
+      </Field>
+    );
+    expect(screen.getByLabelText("Name").getAttribute("aria-describedby")).toBe("org-note");
+    expect(screen.getByRole("alert").id).toBe("org-note");
+  });
+});
+
+describe("ToggleGroup", () => {
+  it("draws a segment lighter than its track, and a chip with a check", () => {
+    render(
+      <>
+        <ToggleGroup type="single" value="a" aria-label="View">
+          <ToggleGroupItem value="a">Cards</ToggleGroupItem>
+        </ToggleGroup>
+        <ToggleGroup type="multiple" variant="chip" value={["b"]} aria-label="Type">
+          <ToggleGroupItem value="b">Image</ToggleGroupItem>
+        </ToggleGroup>
+      </>
+    );
+    expect(screen.getByRole("radio", { name: "Cards" }).className).toContain("data-[state=on]:bg-segment-on");
+    const chip = screen.getByRole("button", { name: "Image" });
+    expect(chip.getAttribute("aria-pressed")).toBe("true");
+    expect(chip.querySelector("svg")).toBeTruthy();
+  });
+});
+
+describe("Status", () => {
+  it("gives healthy no dot, and never speaks in colour alone", () => {
+    const { container, rerender } = render(<Status>Connected</Status>);
+    expect(container.querySelector("[aria-hidden]")).toBeNull();
+    rerender(<Status tone="bad">Failed</Status>);
+    expect(container.querySelector("[aria-hidden]")).toBeTruthy();
+    expect(screen.getByText("Failed")).toBeTruthy();
+  });
+});
+
+describe("Progress", () => {
+  it("reports what it knows, and says nothing about an end it does not know", () => {
+    const { rerender } = render(<Progress label="Uploading" value={3} max={12} detail="3 of 12" />);
+    const bar = screen.getByRole("progressbar", { name: "Uploading" });
+    expect(bar.getAttribute("aria-valuenow")).toBe("3");
+    expect((bar.firstElementChild as HTMLElement).style.transform).toBe("scaleX(0.25)");
+    rerender(<Progress label="Uploading" />);
+    expect(screen.getByRole("progressbar").hasAttribute("aria-valuenow")).toBe(false);
+  });
+});
+
+describe("the smaller parts", () => {
+  it("keeps their roles: a notice, an empty state, a row, stats and a table", () => {
+    const onDismiss = vi.fn();
+    render(
+      <>
+        <Notice title="Pro mode is on." onDismiss={onDismiss}>
+          It thinks longer.
+        </Notice>
+        <EmptyState title="No notes yet" action={<Button>New note</Button>} />
+        <ListRow title="Burrows" end="Nov 13" current>
+          First line
+        </ListRow>
+        <Stats>
+          <Stat label="Useful runs" value="12">
+            of 18 runs
+          </Stat>
+        </Stats>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead numeric>Runs</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableRow>
+              <TableCell numeric>12</TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
+      </>
+    );
+    expect(screen.getByRole("status").textContent).toBe("Pro mode is on. It thinks longer.");
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(onDismiss).toHaveBeenCalledOnce();
+    expect(screen.getByRole("heading", { name: "No notes yet" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Burrows/ }).getAttribute("aria-current")).toBe("true");
+    expect(screen.getByRole("columnheader", { name: "Runs" }).className).toContain("text-right");
+    expect(screen.getByRole("cell", { name: "12" }).className).toContain("tabular-nums");
+  });
+});
+
+describe("Tip", () => {
+  it("works without a provider above it, and leaves the control's own state alone", async () => {
+    render(
+      <Tip label="Refresh" shortcut="R">
+        <Button variant="ghost" size="icon" aria-label="Refresh resources" />
+      </Tip>
+    );
+    const button = screen.getByRole("button", { name: "Refresh resources" });
+    fireEvent.focus(button);
+    expect(await screen.findAllByText("Refresh")).not.toHaveLength(0);
+  });
+});

@@ -277,7 +277,7 @@ describe("response reading typography", () => {
 
   it("keeps reading size and leading in the comfortable band", () => {
     expect(tokenValue("light", "--font-size-reading")).toBe("1rem");
-    expect(tokenValue("light", "--line-height-reading")).toBe("1.62");
+    expect(tokenValue("light", "--line-height-reading")).toBe("1.625");
     // Ultra Sans Regular at 16px keeps long-form answers lighter than the
     // custom family's compact UI design point at 430 / opsz 15.
     expect(tokenValue("light", "--font-weight-reading-body")).toBe("400");
@@ -291,9 +291,9 @@ describe("response reading typography", () => {
     const invitation = tokenValue("light", "--font-weight-invitation");
     const reading = tokenValue("light", "--font-weight-reading-body");
     expect(desktopInvitation).toBe("300");
-    expect(invitation).toBe("350");
+    // One question, one weight, on a desktop and a phone.
+    expect(invitation).toBe("300");
     expect(reading).toBe("400");
-    expect(Number(desktopInvitation)).toBeLessThan(Number(invitation));
     expect(Number(invitation)).toBeLessThan(Number(reading));
     expect(stylesSource).toMatch(
       /\.blank-chat-welcome-hero\s*\{[^}]*font-size:\s*1\.625rem;[^}]*font-weight:\s*var\(--font-weight-desktop-invitation\);/s
@@ -312,13 +312,8 @@ describe("response reading typography", () => {
     expect(heading).toBe("600");
     expect(strong).toBe("600");
     expect(Number(strong)).toBeLessThanOrEqual(Number(heading));
-    // UI chrome is 690 — a separate, sparse display job. Retired Inter at
-    // opsz24/w670 measured lowercase stem/x-height 0.262550. Ultra Sans pinned
-    // at opsz13 solves to 0.26254 at w689.18, rounded to the nearest ten.
-    expect(tokenValue("light", "--font-weight-strong")).toBe("690");
-    // Whatever the chrome weight is, it must still outrank a reading heading.
-    const chromeStrong = tokenValue("light", "--font-weight-strong");
-    expect(Number(chromeStrong)).toBeGreaterThan(Number(heading));
+    // Weight has five values, 300 to 600. Chrome names things at 600 too, and size keeps them apart.
+    expect(tokenValue("light", "--font-weight-strong")).toBe("600");
   });
 
   it("pins mono surfaces so they never inherit the proportional reading grade", () => {

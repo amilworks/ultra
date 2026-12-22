@@ -1,0 +1,81 @@
+import { createContext, useContext, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+
+import { PHONE_MAX, useBreakpoint } from "@/hooks/use-breakpoint";
+import { cn } from "@/lib/utils";
+
+/* The phone's top bar belongs to the app shell. A screen puts its one action into it from here, so the
+   action keeps the screen's state and is written once. */
+const PhoneBarActionSlot = createContext<HTMLElement | null>(null);
+
+export const PhoneBarActionProvider = PhoneBarActionSlot.Provider;
+
+export function PhoneBarAction({ children }: { children: ReactNode }) {
+  const slot = useContext(PhoneBarActionSlot);
+  return slot ? createPortal(children, slot) : null;
+}
+
+/** True below 720, where the phone form applies. The CSS tokens switch at the same width. */
+export function usePhoneForm(): boolean {
+  return useBreakpoint(PHONE_MAX);
+}
+
+/**
+ * The same line at the top of every screen: the name on the gutter, what it holds beside it, and what you
+ * can do at the right. On a phone the app's top bar already carries the name, so only `phoneAction` is
+ * left, and it moves up there.
+ */
+export function ScreenHeader({
+  title,
+  context,
+  actions,
+  phoneAction,
+  headingLevel: Heading = "h2",
+  headingId,
+  className,
+}: {
+  title: ReactNode;
+  /** A count, a kind, a size. Never a sentence. */
+  context?: ReactNode;
+  actions?: ReactNode;
+  /** One icon button, 44 by 44. */
+  phoneAction?: ReactNode;
+  headingLevel?: "h1" | "h2";
+  headingId?: string;
+  className?: string;
+}) {
+  const isPhone = usePhoneForm();
+  if (isPhone) {
+    return phoneAction ? <PhoneBarAction>{phoneAction}</PhoneBarAction> : null;
+  }
+  return (
+    <header
+      data-slot="screen-header"
+      className={cn("flex h-(--head) min-w-0 shrink-0 items-center gap-3", className)}
+    >
+      <Heading id={headingId} data-slot="screen-title" className="min-w-0 truncate text-title text-foreground">
+        {title}
+      </Heading>
+      {context ? (
+        // Four down, so 14 on 20 stands on the same line as 20 on 28.
+        <p data-slot="screen-context" className="mt-1 min-w-0 truncate text-body text-muted-foreground">
+          {context}
+        </p>
+      ) : null}
+      {actions ? (
+        <div data-slot="screen-actions" className="ml-auto flex shrink-0 items-center gap-2">
+          {actions}
+        </div>
+      ) : null}
+    </header>
+  );
+}
+
+/** The row under the header: search, filters, what the screen is showing. */
+export function ScreenToolbar({ className, children }: { className?: string; children: ReactNode }) {
+  return (
+    <div data-slot="screen-toolbar" className={cn("flex min-h-(--control) shrink-0 items-center gap-2", className)}>
+      {children}
+    </div>
+  );
+}

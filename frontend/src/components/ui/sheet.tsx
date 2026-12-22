@@ -5,6 +5,7 @@ import { XIcon } from "lucide-react"
 import { Dialog as SheetPrimitive } from "radix-ui"
 
 import { cn } from "@/lib/utils"
+import { Button } from "@/components/ui/button"
 
 function Sheet({ ...props }: React.ComponentProps<typeof SheetPrimitive.Root>) {
   return <SheetPrimitive.Root data-slot="sheet" {...props} />
@@ -24,7 +25,7 @@ function SheetOverlay({
     <SheetPrimitive.Overlay
       data-slot="sheet-overlay"
       className={cn(
-        "data-[state=closed]:hidden fixed inset-0 z-50 bg-black/50",
+        "fixed inset-0 z-(--layer-dialog) bg-scrim data-[state=closed]:hidden",
         className
       )}
       {...props}
@@ -49,22 +50,28 @@ function SheetContent({
         data-slot="sheet-content"
         data-side={side}
         className={cn(
-          "bg-background data-[state=closed]:hidden fixed z-50 flex flex-col gap-4",
-          side === "right" &&
-            "inset-y-0 right-0 h-full w-3/4 border-l sm:max-w-sm",
-          side === "left" &&
-            "inset-y-0 left-0 h-full w-3/4 border-r sm:max-w-sm",
-          side === "top" && "inset-x-0 top-0 h-auto border-b",
-          side === "bottom" && "inset-x-0 bottom-0 h-auto border-t",
+          "fixed z-(--layer-dialog) flex flex-col gap-4 border-raised-edge bg-raised bg-clip-padding text-body shadow-(--shadow) outline-none [--slider-ground:var(--bg-raised)] data-[state=closed]:hidden",
+          side === "right" && "inset-y-0 right-0 h-full w-full max-w-100 border-l",
+          side === "left" && "inset-y-0 left-0 h-full w-full max-w-100 border-r",
+          side === "top" && "inset-x-0 top-0 h-auto rounded-b-dialog border-b",
+          side === "bottom" &&
+            "inset-x-0 bottom-0 h-auto max-h-[calc(100dvh-var(--control-lg))] overflow-y-auto rounded-t-dialog border-t",
           className
         )}
         {...props}
       >
         {children}
         {showCloseButton && (
-          <SheetPrimitive.Close className="ring-offset-background focus:ring-ring data-[state=open]:bg-secondary absolute top-4 right-4 rounded-xs opacity-70 transition-opacity hover:opacity-100 focus:ring-2 focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none">
-            <XIcon className="size-4" />
-            <span className="sr-only">Close</span>
+          <SheetPrimitive.Close asChild>
+            <Button
+              data-slot="sheet-close"
+              variant="ghost"
+              size="icon"
+              className="absolute top-3.5 right-3.5 max-md:top-1.5 max-md:right-1.5"
+            >
+              <XIcon aria-hidden="true" />
+              <span className="sr-only">Close</span>
+            </Button>
           </SheetPrimitive.Close>
         )}
       </SheetPrimitive.Content>
@@ -76,7 +83,7 @@ function SheetHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="sheet-header"
-      className={cn("flex flex-col gap-1.5 p-4", className)}
+      className={cn("flex min-h-16 flex-col justify-center gap-0.5 py-3 pr-14 pl-5 max-md:min-h-14 max-md:py-2 max-md:pl-4", className)}
       {...props}
     />
   )
@@ -89,7 +96,7 @@ function SheetTitle({
   return (
     <SheetPrimitive.Title
       data-slot="sheet-title"
-      className={cn("text-foreground font-semibold", className)}
+      className={cn("text-heading text-foreground", className)}
       {...props}
     />
   )
@@ -102,7 +109,7 @@ function SheetDescription({
   return (
     <SheetPrimitive.Description
       data-slot="sheet-description"
-      className={cn("text-muted-foreground text-sm", className)}
+      className={cn("text-body text-ink-secondary", className)}
       {...props}
     />
   )

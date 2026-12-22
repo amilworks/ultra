@@ -1,47 +1,34 @@
 import * as React from "react"
 import { type VariantProps } from "class-variance-authority"
+import { CheckIcon } from "lucide-react"
 import { ToggleGroup as ToggleGroupPrimitive } from "radix-ui"
 
 import { cn } from "@/lib/utils"
 import { toggleVariants } from "@/components/ui/toggle"
 
-const ToggleGroupContext = React.createContext<
-  VariantProps<typeof toggleVariants> & {
-    spacing?: number
-  }
->({
-  size: "default",
-  variant: "default",
-  spacing: 0,
-})
+type ToggleLook = NonNullable<VariantProps<typeof toggleVariants>["variant"]>
+const ToggleGroupContext = React.createContext<ToggleLook>("segment")
 
+const GROUP_LOOK: Record<ToggleLook, string> = {
+  segment: "inline-flex h-(--control) w-fit items-center gap-0.5 rounded-(--corner) bg-(--fill-1) p-1",
+  chip: "flex flex-wrap items-center gap-2",
+}
+
+/* `segment`: one track, one choice. `chip`: filters, each of which can be on. */
 function ToggleGroup({
   className,
-  variant,
-  size,
-  spacing = 0,
+  variant = "segment",
   children,
   ...props
-}: React.ComponentProps<typeof ToggleGroupPrimitive.Root> &
-  VariantProps<typeof toggleVariants> & {
-    spacing?: number
-  }) {
+}: React.ComponentProps<typeof ToggleGroupPrimitive.Root> & { variant?: ToggleLook }) {
   return (
     <ToggleGroupPrimitive.Root
       data-slot="toggle-group"
       data-variant={variant}
-      data-size={size}
-      data-spacing={spacing}
-      style={{ "--gap": spacing } as React.CSSProperties}
-      className={cn(
-        "group/toggle-group flex w-fit items-center gap-[--spacing(var(--gap))] rounded-md",
-        className
-      )}
+      className={cn(GROUP_LOOK[variant], className)}
       {...props}
     >
-      <ToggleGroupContext.Provider value={{ variant, size, spacing }}>
-        {children}
-      </ToggleGroupContext.Provider>
+      <ToggleGroupContext.Provider value={variant}>{children}</ToggleGroupContext.Provider>
     </ToggleGroupPrimitive.Root>
   )
 }
@@ -49,32 +36,25 @@ function ToggleGroup({
 function ToggleGroupItem({
   className,
   children,
-  variant,
-  size,
   ...props
-}: React.ComponentProps<typeof ToggleGroupPrimitive.Item> &
-  VariantProps<typeof toggleVariants>) {
-  const context = React.useContext(ToggleGroupContext)
+}: React.ComponentProps<typeof ToggleGroupPrimitive.Item>) {
+  const variant = React.useContext(ToggleGroupContext)
 
   return (
     <ToggleGroupPrimitive.Item
       data-slot="toggle-group-item"
-      data-variant={context.variant || variant}
-      data-size={context.size || size}
-      data-spacing={context.spacing}
+      data-variant={variant}
       className={cn(
-        toggleVariants({
-          variant: context.variant || variant,
-          size: context.size || size,
-        }),
-        // A segment sits in a rail: its ring goes inset, like a tab's, so it
-        // never spills onto the segment beside it.
-        "w-auto min-w-0 shrink-0 px-3 focus:z-10 focus-visible:z-10 focus-visible:-outline-offset-2",
-        "data-[spacing=0]:rounded-none data-[spacing=0]:shadow-none data-[spacing=0]:first:rounded-l-md data-[spacing=0]:last:rounded-r-md data-[spacing=0]:data-[variant=outline]:border-l-0 data-[spacing=0]:data-[variant=outline]:first:border-l",
+        toggleVariants({ variant }),
+        // An icon alone makes a square segment.
+        variant === "segment" && "has-[>svg:only-child]:w-(--control-in) has-[>svg:only-child]:px-0",
         className
       )}
       {...props}
     >
+      {variant === "chip" ? (
+        <CheckIcon aria-hidden="true" className="hidden group-data-[state=on]/chip:block" />
+      ) : null}
       {children}
     </ToggleGroupPrimitive.Item>
   )

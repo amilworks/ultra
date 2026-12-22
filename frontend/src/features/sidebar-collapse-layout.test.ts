@@ -92,9 +92,10 @@ describe("sidebar collapse layout", () => {
     expect(appSource).toMatch(/className="app-mobile-shell-bar md:hidden"/);
     expect(appSource).toMatch(/className="app-mobile-sidebar-trigger"/);
     expect(appSource).toMatch(/aria-label="Open navigation"/);
-    expect(stylesSource).toMatch(/\.app-mobile-shell-bar\s*\{[^}]*min-height:/s);
+    // Menu, name, one action: the middle column gives way first, and both ends are 44.
+    expect(stylesSource).toMatch(/\.app-mobile-shell-bar\s*\{[^}]*height:\s*var\(--frame-phone-header\);/s);
     expect(stylesSource).toMatch(
-      /\.app-mobile-sidebar-trigger\[data-slot="sidebar-trigger"\]\s*\{[^}]*width:\s*2\.35rem;/s
+      /\.app-mobile-shell-bar\s*\{[^}]*grid-template-columns:\s*var\(--control-lg\) minmax\(0, 1fr\) var\(--control-lg\);/s
     );
     expect(stylesSource).toMatch(
       /\.app-sidebar\[data-mobile="true"\] \.app-sidebar-content\s*\{[^}]*overflow-y:\s*auto;/s
@@ -103,7 +104,7 @@ describe("sidebar collapse layout", () => {
       /\.app-sidebar\[data-mobile="true"\] \.app-sidebar-history-scroll\s*\{[^}]*overflow:\s*visible;/s
     );
     expect(stylesSource).toMatch(
-      /@media \(min-width:\s*768px\)\s*\{[^}]*\.app-mobile-shell-bar\s*\{[^}]*display:\s*none;/s
+      /@media \(min-width:\s*720px\)\s*\{[^}]*\.app-mobile-shell-bar\s*\{[^}]*display:\s*none;/s
     );
   });
 });

@@ -14,7 +14,7 @@ function Command({
     <CommandPrimitive
       data-slot="command"
       className={cn(
-        "bg-popover text-popover-foreground flex h-full w-full flex-col overflow-hidden rounded-md",
+        "flex h-full w-full flex-col overflow-hidden rounded-card bg-popover text-popover-foreground",
         className
       )}
       {...props}
@@ -30,13 +30,13 @@ function CommandInput({
     <div
       data-slot="command-input-wrapper"
       cmdk-input-wrapper=""
-      className="flex items-center gap-2 border-b px-3"
+      className="flex h-(--control-lg) items-center gap-2 border-b px-3"
     >
-      <Search className="size-4 shrink-0 opacity-50" />
+      <Search aria-hidden="true" className="size-4 shrink-0 text-ink-secondary" />
       <CommandPrimitive.Input
         data-slot="command-input"
         className={cn(
-          "placeholder:text-(--placeholder) flex h-10 w-full rounded-md bg-transparent py-3 text-sm outline-none disabled:cursor-not-allowed disabled:opacity-50",
+          "placeholder:text-(--placeholder) flex h-full w-full bg-transparent text-body text-(length:--entry-size) outline-none disabled:cursor-not-allowed disabled:opacity-(--disabled)",
           className
         )}
         {...props}
@@ -68,7 +68,7 @@ function CommandEmpty({
   return (
     <CommandPrimitive.Empty
       data-slot="command-empty"
-      className={cn("py-6 text-center text-sm", className)}
+      className={cn("px-3 py-6 text-center text-body text-muted-foreground", className)}
       {...props}
     />
   )
@@ -82,7 +82,7 @@ function CommandGroup({
     <CommandPrimitive.Group
       data-slot="command-group"
       className={cn(
-        "text-foreground overflow-hidden p-1 [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:tracking-wide [&_[cmdk-group-heading]]:text-muted-foreground",
+        "overflow-hidden p-1 text-foreground [&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:text-caption [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-muted-foreground",
         className
       )}
       {...props}
@@ -99,7 +99,7 @@ const CommandItem = React.forwardRef<
       ref={ref}
       data-slot="command-item"
       className={cn(
-        "relative flex cursor-default items-start gap-2 rounded-sm px-3 py-2 text-sm outline-none select-none data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground",
+        "relative flex min-h-(--control) cursor-default items-center gap-2 rounded-row px-3 py-1 text-body outline-none select-none data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-(--disabled) data-[selected=true]:bg-(--fill-2)",
         className
       )}
       {...props}

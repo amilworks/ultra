@@ -31,7 +31,7 @@ describe("mobile composer layout", () => {
   it("raises the composer above transcript controls while a menu or the picker is open", () => {
     expect(composerSource).toMatch(/data-menu-open=\{menuOpen \|\| mentionOpen \|\| controlMenuOpen \? "true" : undefined\}/);
     expect(appSource).toMatch(/menuOpen=\{slashMenuOpen \|\| composerResourcePickerOpen\}/);
-    expect(stylesSource).toMatch(/\.composer\[data-menu-open="true"\]\s*\{\s*z-index:\s*40;/);
+    expect(stylesSource).toMatch(/\.composer\[data-menu-open="true"\]\s*\{\s*z-index:\s*var\(--layer-nav\);/);
   });
 
   it("keeps the touch picker in the shared collision-aware menu surface", () => {

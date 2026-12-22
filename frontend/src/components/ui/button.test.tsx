@@ -5,12 +5,18 @@ import { buttonVariants } from "./button";
 const VARIANTS = ["default", "destructive", "outline", "secondary", "ghost", "link"] as const;
 
 describe("buttonVariants", () => {
-  it("keeps secondary outline actions quiet until hover or focus", () => {
+  it("draws outline and secondary as one tonal look, a fill you can see in both themes", () => {
     const classes = buttonVariants({ variant: "outline" });
 
-    expect(classes).toContain("border-transparent");
-    expect(classes).toContain("bg-muted/60");
-    expect(classes).not.toContain("bg-background");
+    expect(classes).toBe(buttonVariants({ variant: "secondary" }));
+    expect(classes).toContain("bg-(--fill-1)");
+    expect(classes).not.toMatch(/(^|\s)border(\s|$)/);
+  });
+
+  it("takes its height and corner from the form tokens, so a phone gets 44 by itself", () => {
+    expect(buttonVariants()).toContain("h-(--control) rounded-(--corner)");
+    expect(buttonVariants({ size: "sm" })).toContain("h-(--control-in)");
+    expect(buttonVariants({ size: "icon" })).toContain("size-(--control)");
   });
 
   it("answers hover, press and open with a fill, never a shadow or a lift", () => {
@@ -21,14 +27,16 @@ describe("buttonVariants", () => {
     }
     expect(buttonVariants({ variant: "ghost" })).toContain("hover:bg-(--fill-1)");
     expect(buttonVariants({ variant: "ghost" })).toContain("active:bg-(--fill-2)");
-    expect(buttonVariants({ variant: "ghost" })).toContain("data-[state=open]:bg-(--fill-1)");
+    // Open means it opened a menu or a dialog. A disclosure that is unfolded shows that by itself, and
+    // a tooltip's own data-state on the button must not read as open.
+    expect(buttonVariants({ variant: "ghost" })).toContain("[&[aria-haspopup][aria-expanded=true]]:bg-(--fill-2)");
     for (const variant of ["outline", "secondary"] as const) {
       const classes = buttonVariants({ variant });
       expect(classes, variant).toContain("hover:bg-(--fill-2)");
       expect(classes, variant).toContain("active:bg-(--fill-3)");
-      expect(classes, variant).toContain("data-[state=open]:bg-(--fill-2)");
+      expect(classes, variant).toContain("[&[aria-haspopup][aria-expanded=true]]:bg-(--fill-3)");
     }
-    expect(buttonVariants({ variant: "default" })).toContain("active:bg-primary/80");
+    expect(buttonVariants({ variant: "default" })).toContain("active:bg-(--solid-down)");
   });
 
   it("sets destructive labels in the theme's ground ink, which clears AA on danger in both themes", () => {

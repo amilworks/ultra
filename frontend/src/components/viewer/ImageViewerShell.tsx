@@ -3172,7 +3172,7 @@ export function ImageViewerShell({
     >
       <Tabs value={selectedSurface} onValueChange={handleSurfaceChange} className="viewer-surface-tabs">
         <div className="viewer-surface-toolbar">
-          <TabsList className="viewer-surface-list">
+          <TabsList variant="segment" className="viewer-surface-list">
             {viewerInfo.viewer.available_surfaces.map((surface) => (
               <TabsTrigger key={surface} value={surface}>
                 {formatViewerSurfaceLabel(surface)}

@@ -63,7 +63,7 @@ export function VersionHistory({
   rows.sort((a, b) => new Date(b.ts).getTime() - new Date(a.ts).getTime());
 
   if (rows.length === 0) {
-    return <p className="text-body text-ink-secondary">Nothing has run yet.</p>;
+    return <p className="text-body text-ink-secondary">No history yet.</p>;
   }
 
   return (

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LinkPopover, ResourcePicker, SelectionToolbar, SlashMenu, TableToolbar } from "./NoteFloats";
@@ -58,6 +58,32 @@ describe("the bars over a note", () => {
     expect(onAction.mock.calls).toEqual([["bold"], ["highlight"]]);
     fireEvent.click(screen.getByRole("button", { name: "Link" }));
     expect(onLink).toHaveBeenCalledOnce();
+  });
+
+  it("goes back to the text when Tab runs past either end", () => {
+    const onEscape = vi.fn();
+    render(
+      <SelectionToolbar
+        anchor={anchor}
+        active={idle}
+        onAction={() => undefined}
+        onLink={() => undefined}
+        onEscape={onEscape}
+        onLeave={() => undefined}
+      />
+    );
+    const tab = (name: string, shiftKey: boolean) => {
+      const button = screen.getByRole("button", { name });
+      act(() => button.focus());
+      return fireEvent.keyDown(button, { key: "Tab", shiftKey });
+    };
+    expect(tab("Bold", false)).toBe(true);
+    expect(tab("Link", true)).toBe(true);
+    expect(onEscape).not.toHaveBeenCalled();
+    expect(tab("Link", false)).toBe(false);
+    expect(onEscape).toHaveBeenCalledTimes(1);
+    expect(tab("Bold", true)).toBe(false);
+    expect(onEscape).toHaveBeenCalledTimes(2);
   });
 
   it("says in words what it does to a table", () => {

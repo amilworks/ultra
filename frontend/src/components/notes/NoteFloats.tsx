@@ -2,8 +2,8 @@
    and the resource picker. All of them are the shared Popover, opened at a place in the text.
 
    The writer keeps the caret. The two bars and the block menu do not take focus when they open, and a press
-   on them is caught before the editor could lose its selection. Tab walks from a selection into its bar, and
-   Escape walks back. The link field and the picker are typed into, so they take focus and the page hands it
+   on them is caught before the editor could lose its selection. Tab walks from a selection into its bar.
+   Escape, or Tab past either end, walks back. The link field and the picker are typed into, so they take focus and the page hands it
    back. */
 
 import { useEffect, useMemo, useRef, type ComponentProps, type MouseEvent, type ReactNode, type Ref } from "react";
@@ -204,8 +204,13 @@ export function SelectionToolbar({
         if (!event.currentTarget.contains(event.relatedTarget)) onLeave();
       }}
       // A button's tip takes the first Escape for itself. One press is enough to be back in the text.
+      // The popover would send Tab round from the last button to the first, with no way out.
       onKeyDown={(event) => {
-        if (event.key === "Escape") onEscape();
+        const buttons = event.currentTarget.querySelectorAll("button");
+        const end = buttons[event.shiftKey ? 0 : buttons.length - 1];
+        const pastTheEnd = event.key === "Tab" && document.activeElement === end;
+        if (pastTheEnd) event.preventDefault();
+        if (pastTheEnd || event.key === "Escape") onEscape();
       }}
     >
       {FORMATS.map(({ action, label, shortcut, icon: Icon }) => (

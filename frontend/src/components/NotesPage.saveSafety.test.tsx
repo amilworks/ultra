@@ -95,7 +95,9 @@ const originalWidth = window.innerWidth;
 const originalRects = Object.getOwnPropertyDescriptor(Range.prototype, "getClientRects");
 const originalRect = Object.getOwnPropertyDescriptor(Range.prototype, "getBoundingClientRect");
 
-beforeAll(() => {
+beforeAll(async () => {
+  // The page loads the editor when it is needed. Load it first, so no test waits for the module.
+  await import("./notes/MarkdownNoteEditor");
   Object.defineProperty(Range.prototype, "getClientRects", {
     configurable: true,
     value: () => [new DOMRect()],

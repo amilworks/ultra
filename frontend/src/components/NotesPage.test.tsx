@@ -2319,6 +2319,22 @@ describe("NotesPage form", () => {
     expect(screen.getByRole("button", { name: /^Note second/ })).toHaveFocus();
   });
 
+  it("leaves the search alone after a tap, which would raise the phone's keyboard", async () => {
+    document.documentElement.dataset.focusSource = "pointer";
+    try {
+      const { leading, done } = renderOnPhone(apiFor([note("first")]).api);
+      await advance();
+      await startDraft();
+      fireEvent.click(within(leading).getByRole("button", { name: "Back to notes" }));
+      await advance();
+      expect(screen.getByTestId("notes-page")).toHaveAttribute("data-mobile-list", "true");
+      expect(screen.getByRole("searchbox", { name: "Search notes" })).not.toHaveFocus();
+      done();
+    } finally {
+      delete document.documentElement.dataset.focusSource;
+    }
+  });
+
   it("hands the focus to and from the phone's top bar, and to the search when the draft came to nothing", async () => {
     const { leading, done } = renderOnPhone(apiFor([note("first")]).api);
     await advance();

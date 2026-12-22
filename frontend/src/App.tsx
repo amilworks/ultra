@@ -8031,6 +8031,8 @@ export function App() {
     setAuthNotice(null);
     setUnsafeNotesDepartureOpen(false);
     setUnsafeTrainingDeparture(null);
+    // Settings holds the profile it loaded. Left open, it would show it to the next account, and save it there.
+    setSettingsDialogOpen(false);
     setBisqueResourceCountsState({ requestKey: "", counts: null });
     setComposerDraftsByConversationId({});
     setComposerDraftExcludedNoteIntentTextByConversationId({});

@@ -73,6 +73,7 @@ import {
   type NoteListItem,
   type NoteRecord,
 } from "@/lib/api";
+import { focusCameFromKeyboard } from "@/lib/focusSource";
 import { lazyNamedWithRetry } from "@/lib/lazy-retry";
 import {
   clearNoteDraftRecovery,
@@ -601,7 +602,8 @@ export function NotesPage({
   }, [compact]);
 
   // With one pane, the other goes away with whatever had the focus in it. Focus goes on from the matching
-  // place: from a row to the way back, and from there to that row, or to the search if the row is not listed.
+  // place: from a row to the way back, and from there to that row. If the row is not listed it goes to the
+  // search, but only for a keyboard: after a tap that would raise a phone's keyboard over the list.
   // Before paint, because the browser lets go of a focused element as soon as it is hidden.
   useLayoutEffect(() => {
     if (listShownRef.current === mobileListOpen) return;
@@ -611,10 +613,11 @@ export function NotesPage({
     const focused = document.activeElement;
     if (mobileListOpen) {
       if (focused === document.body || focused?.closest(".notes-editor")) {
-        (
-          page.querySelector<HTMLElement>("[data-last-open]") ??
-          page.querySelector<HTMLElement>('.notes-list input[type="search"]')
-        )?.focus();
+        const row = page.querySelector<HTMLElement>("[data-last-open]");
+        if (row) row.focus();
+        else if (focusCameFromKeyboard()) {
+          page.querySelector<HTMLElement>('.notes-list input[type="search"]')?.focus();
+        }
       }
     } else if (!pendingBodyFocusRef.current && focused?.closest(".notes-list")) {
       document.querySelector<HTMLElement>("[data-notes-back]")?.focus();

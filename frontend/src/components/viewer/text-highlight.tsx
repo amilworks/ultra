@@ -5,7 +5,7 @@ import type { TextResourceKind } from "@/lib/textFormat";
 // A calm, low-saturation, per-line syntax pass. It runs only on the rows the
 // windowed surface actually renders, so cost is independent of file size and the
 // main thread never highlights a multi-megabyte string at once. Classes map to
-// muted accents defined in styles.css (.tv-k/.tv-s/.tv-n/.tv-b/.tv-p/.tv-c).
+// muted accents defined in styles.css (.tv-s/.tv-n/.tv-b/.tv-p/.tv-c).
 
 type Segment = { text: string; cls?: string };
 
@@ -20,7 +20,7 @@ function jsonSegments(line: string): Segment[] {
       segments.push({ text: line.slice(last, match.index), cls: "tv-p" });
     }
     if (match[1]) {
-      segments.push({ text: match[1], cls: "tv-k" });
+      segments.push({ text: match[1] });
     } else if (match[2]) {
       segments.push({ text: match[2], cls: "tv-s" });
     } else if (match[3]) {
@@ -62,7 +62,7 @@ function yamlSegments(line: string): Segment[] {
     const [, indent, key, colon, rest] = keyMatch;
     return [
       { text: indent, cls: "tv-p" },
-      { text: key, cls: "tv-k" },
+      { text: key },
       { text: colon, cls: "tv-p" },
       ...scalarSegments(rest),
     ];
@@ -83,7 +83,7 @@ function xmlSegments(line: string): Segment[] {
     if (match.index > last) {
       segments.push({ text: line.slice(last, match.index) });
     }
-    segments.push({ text: match[0], cls: "tv-k" });
+    segments.push({ text: match[0], cls: "tv-p" });
     last = pattern.lastIndex;
   }
   if (last < line.length) {

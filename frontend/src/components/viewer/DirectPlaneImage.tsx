@@ -275,7 +275,6 @@ export const DirectPlaneImage = forwardRef<ViewerCanvasHandle, DirectPlaneImageP
       ? nativeZoomLevel(viewport.scale, imageSize.width, pixelSize.width)
       : viewport.scale;
   const zoomReadout = formatZoomReadout(nativeZoom, isAtFitScale(viewport.scale, scaleLimits.fitScale));
-  const dimensionLabel = pixelSize ? `${pixelSize.width} x ${pixelSize.height}` : "Loading";
   const primaryImageUrl = imageUrl || placeholderUrl || "";
 
   useEffect(() => {
@@ -770,7 +769,6 @@ export const DirectPlaneImage = forwardRef<ViewerCanvasHandle, DirectPlaneImageP
         ) : null}
         <ViewerZoomToolbar
           readout={zoomReadout}
-          extraReadout={dimensionLabel}
           onZoomOut={() => zoomBy(1 / ZOOM_STEP)}
           onZoomIn={() => zoomBy(ZOOM_STEP)}
           onFit={resetViewport}
@@ -778,7 +776,7 @@ export const DirectPlaneImage = forwardRef<ViewerCanvasHandle, DirectPlaneImageP
         {loadState === "loading" ? (
           <div className="viewer-direct-image-status" aria-live="polite">
             <span>
-              {hasTexture ? "Loading next image..." : "Loading image..."}
+              {hasTexture ? "Loading next image…" : "Loading image…"}
               {loadProgress != null ? ` ${Math.round(loadProgress * 100)}%` : ""}
             </span>
             <div

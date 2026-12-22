@@ -54,8 +54,7 @@ describe("brand motion gesture", () => {
     //               echo and send cluster — same idiom, same reason: a
     //               0-opacity control is still tabbable, so visibility has to
     //               flip rather than fade).
-    //   ease-out  — one 120ms progress-bar width nudge, too brief to read.
-    expect(named.sort()).toEqual(["ease-out", "linear", "linear", "linear", "linear"]);
+    expect(named.sort()).toEqual(["linear", "linear", "linear", "linear"]);
   });
 
   it("only ever animates `visibility` with linear, never a real property", () => {

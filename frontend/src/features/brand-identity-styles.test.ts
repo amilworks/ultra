@@ -216,10 +216,17 @@ describe("Ultra monochrome identity contract", () => {
   it("preserves representative chart-2 data-series consumers", () => {
     for (const relativePath of [
       "src/components/AdminOperations.tsx",
+    ]) {
+      expect(readSource(relativePath), relativePath).toContain('color: "var(--chart-2)"');
+    }
+    // One series alone is always the first colour, and every HDF5 chart draws one.
+    for (const relativePath of [
       "src/components/viewer/hdf5/MaterialsHdf5Dashboard.tsx",
       "src/components/viewer/hdf5/Hdf5DatasetPreview.tsx",
     ]) {
-      expect(readSource(relativePath), relativePath).toContain('color: "var(--chart-2)"');
+      const charts = readSource(relativePath);
+      expect(charts, relativePath).toContain('color: "var(--chart-1)"');
+      expect(charts, relativePath).not.toMatch(/var\(--chart-[2-9]\)/);
     }
     // One series alone is always the first colour.
     const platformValue = readSource("src/components/AdminPlatformValue.tsx");

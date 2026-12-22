@@ -11,7 +11,7 @@ export type ViewerIndices = {
 
 const VIEWER_SURFACE_LABELS: Record<ViewerSurface, string> = {
   "2d": "2D",
-  mpr: "Slice Views",
+  mpr: "Slice views",
   volume: "Volume",
   metadata: "Metadata",
 };

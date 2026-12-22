@@ -76,8 +76,8 @@ export function computePhysicalVolumeGeometry({
       y: worldHeight / normalizer,
       z: worldDepth / normalizer,
     },
-    aspectLabel: [worldWidth, worldHeight, worldDepth].map(formatExtentValue).join(" x "),
-    spacingLabel: [xSpacing, ySpacing, zSpacing].map(formatSpacingValue).join(" x "),
+    aspectLabel: [worldWidth, worldHeight, worldDepth].map(formatExtentValue).join(" × "),
+    spacingLabel: [xSpacing, ySpacing, zSpacing].map(formatSpacingValue).join(" × "),
     isAnisotropic: maxSpacing / Math.max(minSpacing, 1e-9) > 1.01,
   };
 }

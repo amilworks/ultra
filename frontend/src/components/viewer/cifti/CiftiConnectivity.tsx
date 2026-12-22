@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { CiftiConnectivityResponse } from "@/types";
+
+import { CiftiHover, CiftiPanel, CiftiStage } from "./CiftiPlot";
 import { COLORMAPS, prettyStructure, sampleColor } from "./colormaps";
 import { scheduleFontsReadyRedraw } from "./fontReadyRedraw";
 
@@ -10,7 +12,7 @@ type Props = {
 
 type Hover = { i: number; j: number; v: string; li: string; lj: string; color: string; x: number; y: number };
 
-const PAD = { l: 132, r: 64, t: 14, b: 40 };
+const PAD = { l: 132, r: 72, t: 14, b: 40 };
 
 // A functional-connectivity matrix: an N×N symmetric heatmap. Correlation is
 // centred at 0 on a diverging map (blue negative, red positive). For a *conn
@@ -70,12 +72,10 @@ export function CiftiConnectivity({ conn }: Props) {
     const line = cssVar("--line") || cssVar("--border");
     const ink = cssVar("--text-main") || cssVar("--foreground");
     const muted = cssVar("--text-muted") || cssVar("--muted-foreground");
-    const panel = cssVar("--bg-panel") || cssVar("--background");
-    const bg = cssVar("--bg-main") || panel;
+    // The plot stands on the page, so it is cleared and not painted.
+    const bg = cssVar("--bg-main") || cssVar("--background");
 
     ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = panel;
-    ctx.fillRect(0, 0, w, h);
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(off, 0, 0, n, n, R.x, R.y, R.w, R.h);
     ctx.strokeStyle = line;
@@ -229,37 +229,25 @@ export function CiftiConnectivity({ conn }: Props) {
   };
 
   return (
-    <div className="cifti-view">
-      <div className="cifti-toolbar">
-        <span className="cifti-toollabel">
-          {conn.computed ? "Correlation (computed from timeseries)" : "Stored connectivity matrix"}
-        </span>
-        <span className="cifti-toollabel" style={{ marginLeft: "auto" }}>
-          {n} × {n} nodes
-        </span>
-      </div>
-      <div className="cifti-stage">
+    <>
+      <CiftiStage square>
         <canvas ref={canvasRef} className="cifti-canvas" onMouseMove={onMove} onMouseLeave={() => setHover(null)} />
         {hover ? (
-          <div className="cifti-tip" style={{ left: hover.x, top: hover.y }}>
-            <span className="cifti-tip-sw" style={{ background: hover.color }} />
-            r = {hover.v}
-            <br />
+          <CiftiHover x={hover.x} y={hover.y} color={hover.color} value={`r = ${hover.v}`}>
             {hover.li} × {hover.lj}
-          </div>
+          </CiftiHover>
         ) : null}
-      </div>
-      <div className="cifti-readout">
-        <span>
-          <span className="cifti-k">range</span>{" "}
-          <b>
-            {conn.min.toFixed(2)} … {conn.max.toFixed(2)}
-          </b>
-        </span>
-        <span style={{ marginLeft: "auto" }}>
-          <span className="cifti-k">source</span> <b>{conn.computed ? "computed" : "stored"}</b>
-        </span>
-      </div>
-    </div>
+      </CiftiStage>
+      <CiftiPanel
+        facts={[
+          {
+            label: "Values",
+            value: conn.computed ? "Correlation (computed from timeseries)" : "Stored connectivity matrix",
+          },
+          { label: "Matrix", value: `${n} × ${n} nodes` },
+          { label: "Range", value: `${conn.min.toFixed(2)} … ${conn.max.toFixed(2)}` },
+        ]}
+      />
+    </>
   );
 }

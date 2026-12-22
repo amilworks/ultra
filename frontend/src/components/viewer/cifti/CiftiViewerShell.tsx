@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Download } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { LoadingWords } from "@/components/ui/loading";
+import { Problem } from "@/components/ui/problem";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tip } from "@/components/ui/tooltip";
 import type { ApiClient } from "@/lib/api";
 import type { CiftiCarpetResponse, CiftiConnectivityResponse, UploadViewerInfo } from "@/types";
-import { Download } from "lucide-react";
 
 import { CiftiCarpet } from "./CiftiCarpet";
 import { CiftiConnectivity } from "./CiftiConnectivity";
@@ -38,7 +42,6 @@ export function CiftiViewerShell({ viewerInfo, apiClient }: Props) {
   const view = views.includes(rawView) ? rawView : views[0];
   const [carpet, setCarpet] = useState<CiftiCarpetResponse | null>(null);
   const [conn, setConn] = useState<CiftiConnectivityResponse | null>(null);
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
@@ -48,15 +51,13 @@ export function CiftiViewerShell({ viewerInfo, apiClient }: Props) {
   // mount still fetches because the cache is empty. Switching tabs reuses state.
   useEffect(() => {
     // Already cached (e.g. toggled back to this tab): don't refetch. This guard
-    // also prevents an infinite loop, since carpet/conn are effect deps. The
-    // render keys its loader on `!hasData`, so a stale `loading` flag is inert.
+    // also prevents an infinite loop, since carpet/conn are effect deps.
     const already = view === "carpet" ? carpet : conn;
     if (already) return;
     let cancelled = false;
-    // Fetch inside an async closure (not the effect body) so the loading/error
-    // setState calls aren't flagged as synchronous-in-effect.
+    // Fetch inside an async closure (not the effect body) so the error
+    // setState call isn't flagged as synchronous-in-effect.
     const run = async () => {
-      setLoading(true);
       setError(null);
       try {
         if (view === "carpet") {
@@ -67,9 +68,7 @@ export function CiftiViewerShell({ viewerInfo, apiClient }: Props) {
           if (!cancelled) setConn(r);
         }
       } catch (e: unknown) {
-        if (!cancelled) setError(e instanceof Error ? e.message : "Could not load this view.");
-      } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) setError(e instanceof Error ? e.message : "The matrix could not be read.");
       }
     };
     void run();
@@ -84,76 +83,70 @@ export function CiftiViewerShell({ viewerInfo, apiClient }: Props) {
   }, []);
 
   const downloadUrl = cifti?.service_urls?.download;
-  const hasData = view === "carpet" ? carpet : conn;
+
+  const renderView = (shown: CiftiView) => {
+    if (shown === "carpet" && carpet) {
+      return <CiftiCarpet carpet={carpet} />;
+    }
+    if (shown === "connectivity" && conn) {
+      return <CiftiConnectivity conn={conn} />;
+    }
+    if (error) {
+      return (
+        <Problem
+          className="viewer-problem"
+          title={`The ${VIEW_LABEL[shown].toLowerCase()} couldn't be loaded`}
+          details={error}
+          actions={
+            <Button type="button" variant="outline" onClick={retry}>
+              Try again
+            </Button>
+          }
+        />
+      );
+    }
+    return (
+      <div className="viewer-stage viewer-stage-message" aria-busy="true">
+        <LoadingWords>{`Loading ${VIEW_LABEL[shown].toLowerCase()}…`}</LoadingWords>
+      </div>
+    );
+  };
 
   return (
-    <div className="cifti-shell">
-      <div className="cifti-header">
-        <div className="cifti-heading">
-          <div className="cifti-title" title={viewerInfo.original_name}>
-            {viewerInfo.original_name}
-          </div>
-          <div className="cifti-meta">
-            <span className="cifti-badge">CIFTI-2</span>
-            <span>{cifti?.cifti_type ?? "connectivity"}</span>
-            {cifti?.rows && cifti?.cols ? (
-              <span className="cifti-dims">
-                {cifti.rows.toLocaleString()} × {cifti.cols.toLocaleString()}
-              </span>
-            ) : null}
-          </div>
-        </div>
-        <div className="cifti-header-actions">
+    <section className="viewer-shell" aria-label="CIFTI viewer">
+      <Tabs value={view} onValueChange={(next) => setView(next as CiftiView)} className="viewer-surface-tabs">
+        <div className="viewer-surface-toolbar">
           {views.length > 1 ? (
-            <div className="cifti-seg cifti-viewtabs" role="tablist" aria-label="CIFTI view">
-              {views.map((v) => (
-                <button
-                  key={v}
-                  type="button"
-                  role="tab"
-                  aria-selected={view === v}
-                  aria-pressed={view === v}
-                  onClick={() => setView(v)}
-                >
-                  {VIEW_LABEL[v]}
-                </button>
+            <TabsList variant="segment" aria-label="CIFTI view">
+              {views.map((option) => (
+                <TabsTrigger key={option} value={option}>
+                  {VIEW_LABEL[option]}
+                </TabsTrigger>
               ))}
-            </div>
+            </TabsList>
           ) : null}
           {downloadUrl ? (
-            <Button asChild variant="outline" size="sm">
-              <a href={downloadUrl}>
-                <Download className="mr-1.5 size-3.5" />
-                Original
-              </a>
-            </Button>
+            <Tip label="Download original" side="bottom" align="end">
+              <Button asChild variant="ghost" size="icon" className="viewer-toolbar-end">
+                <a href={downloadUrl} aria-label="Download original">
+                  <Download aria-hidden="true" />
+                </a>
+              </Button>
+            </Tip>
           ) : null}
         </div>
-      </div>
-
-      <div className="cifti-body">
-        {error ? (
-          <div className="cifti-status cifti-status-error">
-            <p>{error}</p>
-            <Button type="button" variant="outline" size="sm" onClick={retry}>
-              Retry
-            </Button>
-          </div>
-        ) : loading && !hasData ? (
-          <div className="cifti-status">Loading {VIEW_LABEL[view].toLowerCase()}…</div>
-        ) : view === "carpet" && carpet ? (
-          <CiftiCarpet carpet={carpet} />
-        ) : view === "connectivity" && conn ? (
-          <CiftiConnectivity conn={conn} />
-        ) : (
-          <div className="cifti-status">Preparing view…</div>
-        )}
-      </div>
-
-      <p className="cifti-footer">
-        Showing the CIFTI data matrix. The anatomical surface render (grayordinates on the cortical
-        surface) needs the matching meshes — open the original in Connectome Workbench for that.
-      </p>
-    </div>
+        {views.map((option) => (
+          <TabsContent
+            key={option}
+            value={option}
+            className="viewer-panes"
+            tabIndex={-1}
+            data-viewer-panel={(option === "carpet" ? carpet : conn) ? "true" : undefined}
+          >
+            {renderView(option)}
+          </TabsContent>
+        ))}
+      </Tabs>
+    </section>
   );
 }

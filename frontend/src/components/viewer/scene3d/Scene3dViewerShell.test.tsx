@@ -1,5 +1,5 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type * as ThreeTypes from "three";
 
@@ -201,6 +201,11 @@ const clientWith = (
   };
 };
 
+beforeAll(() => {
+  // Radix Select brings its chosen option into view; jsdom has no layout to scroll.
+  Element.prototype.scrollIntoView ??= vi.fn();
+});
+
 afterEach(() => {
   vi.useRealTimers();
   sparkMocks.rendererOptions.mockReset();
@@ -233,8 +238,9 @@ describe("Scene3dViewerShell", () => {
 
     render(<Scene3dViewerShell viewerInfo={VIEWER_INFO} apiClient={apiClient} />);
 
+    fireEvent.click(await screen.findByRole("button", { name: "Scene details" }));
     for (const limitation of READY_MANIFEST.limitations ?? []) {
-      await waitFor(() => expect(screen.getByText(limitation)).toBeInTheDocument());
+      expect(screen.getByText(limitation)).toBeInTheDocument();
     }
     // And the quantization block beside them.
     expect(screen.getByText("f32-exact")).toBeInTheDocument();
@@ -317,9 +323,13 @@ describe("Scene3dViewerShell", () => {
 
     render(<Scene3dViewerShell viewerInfo={VIEWER_INFO} apiClient={apiClient} />);
 
-    await screen.findByText(/could not be prepared for the viewer/i);
-    expect(screen.getByText("unsupported PLY property layout")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /original/i })).toHaveAttribute(
+    const problem = await screen.findByRole("alert");
+    expect(problem).toHaveTextContent("This scene couldn't be prepared for the viewer");
+    expect(problem).toHaveTextContent("The original file is untouched.");
+    expect(problem).not.toHaveTextContent("unsupported PLY property layout");
+    fireEvent.click(within(problem).getByRole("button", { name: "Details" }));
+    expect(problem).toHaveTextContent("unsupported PLY property layout");
+    expect(within(problem).getByRole("link", { name: "Download original" })).toHaveAttribute(
       "href",
       "/v2/resources/file-1/download"
     );
@@ -330,14 +340,63 @@ describe("Scene3dViewerShell", () => {
 
     render(<Scene3dViewerShell viewerInfo={VIEWER_INFO} apiClient={apiClient} />);
 
-    const points = await screen.findByRole("button", { name: /points/i });
-    expect(points).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText("Scene details").closest("details")).not.toHaveAttribute("open");
-
+    const points = await screen.findByRole("switch", { name: "Points 2,068,089" });
+    expect(points).toBeChecked();
     fireEvent.click(points);
-    expect(points).toHaveAttribute("aria-pressed", "false");
+    expect(points).not.toBeChecked();
+
+    expect(screen.getByRole("slider", { name: "Point size" })).toHaveAttribute("aria-valuetext", "1.6 px");
+
+    const details = screen.getByRole("button", { name: "Scene details" });
+    expect(details).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText("source frame · arbitrary")).toBeInTheDocument();
+    expect(screen.queryByText("f32-exact")).not.toBeInTheDocument();
+    fireEvent.click(details);
+    expect(details).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("f32-exact")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /reset view/i }));
+  });
+
+  it("keeps the frame and the scale opt-in, with every unit the calibration can record", async () => {
+    render(<Scene3dViewerShell viewerInfo={VIEWER_INFO} apiClient={clientWith([READY_MANIFEST])} />);
+
+    const calibration = await screen.findByRole("button", { name: "Frame & scale" });
+    expect(calibration).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(calibration);
+
+    expect(screen.getByRole("combobox", { name: "Up axis" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Handedness" })).toHaveTextContent("Right-handed");
+    expect(screen.getByRole("combobox", { name: "Unit" })).toHaveTextContent("Arbitrary");
+    expect(screen.getByRole("spinbutton", { name: "Per source unit" })).toHaveValue(1);
+    expect(screen.getByText(/COLMAP poses stay in the source frame/)).toBeInTheDocument();
+    // The calibration is keyed by the source hash, so there is nothing to save against without one.
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Unit" }), { key: "ArrowDown" });
+    expect((await screen.findAllByRole("option")).map((option) => option.textContent)).toEqual([
+      "Arbitrary",
+      "m",
+      "cm",
+      "mm",
+      "µm",
+      "nm",
+    ]);
+  });
+
+  it("says what failed and reads the manifest again on demand", async () => {
+    const apiClient = clientWith([READY_MANIFEST]);
+    apiClient.getScene3dManifest.mockRejectedValueOnce(new Error("manifest: connection reset"));
+
+    render(<Scene3dViewerShell viewerInfo={VIEWER_INFO} apiClient={apiClient} />);
+
+    const problem = await screen.findByRole("alert");
+    expect(problem).toHaveTextContent("This scene couldn't be loaded");
+    expect(problem).not.toHaveTextContent("manifest: connection reset");
+    fireEvent.click(within(problem).getByRole("button", { name: "Details" }));
+    expect(problem).toHaveTextContent("manifest: connection reset");
+    fireEvent.click(within(problem).getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("switch", { name: /Points/ })).toBeInTheDocument();
   });
 
   it("keeps reconstruction camera validation opt-in and names the exact registered image", async () => {
@@ -400,11 +459,16 @@ describe("Scene3dViewerShell", () => {
 
     render(<Scene3dViewerShell viewerInfo={VIEWER_INFO} apiClient={apiClient} />);
 
-    const summary = await screen.findByText("Camera validation");
-    expect(summary.closest("details")).not.toHaveAttribute("open");
+    const summary = await screen.findByRole("button", { name: "Camera validation" });
+    expect(summary).toHaveAttribute("aria-expanded", "false");
     expect(screen.getByText(/2 registered · 1 viewable · 0 previews/i)).toBeInTheDocument();
-    expect(await screen.findByText("images/frame-0042.jpg")).toBeInTheDocument();
-    expect(screen.queryByText("images/unsupported.jpg")).not.toBeInTheDocument();
+    fireEvent.click(summary);
+    const controls = screen.getByRole("complementary", { name: "3D scene controls" });
+    expect(controls).toHaveTextContent("images/frame-0042.jpg");
+    expect(controls).not.toHaveTextContent("images/unsupported.jpg");
+    expect(screen.getByRole("spinbutton", { name: "Registered camera number" })).toHaveValue(1);
+    expect(screen.getByRole("button", { name: "Previous registered camera" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Next registered camera" })).toBeDisabled();
     expect(screen.getByText(/No uniquely matched source image/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /view from camera/i }));
     expect(screen.getByText(/pose and intrinsic projection are applied exactly/i)).toBeInTheDocument();

@@ -142,6 +142,7 @@ const mainSource = read("src/main.tsx");
 const appSource = read("src/App.tsx");
 const authSource = read("src/components/auth/AuthScreen.tsx");
 const viewerPageSource = read("src/components/ScientificViewerPage.tsx");
+const viewerWorkspaceSource = read("src/components/UploadViewerSheet.tsx");
 const wordmarkSource = read("src/components/BrandWordmark.tsx");
 const carpetSource = read("src/components/viewer/cifti/CiftiCarpet.tsx");
 const connectivitySource = read("src/components/viewer/cifti/CiftiConnectivity.tsx");
@@ -623,13 +624,29 @@ check(
   /app-mobile-shell-title[\s\S]*mobileShellTitle \?\? <BrandWordmark \/>/.test(appSource),
   "Mobile app chrome must use the shared BrandWordmark for the product title"
 );
+// Lens is titled by the file on screen, once. The app shell names the view in its one h1, for screen readers;
+// the shared ScreenHeader carries the file's name, cut in the middle; there is no breadcrumb and no second mark.
 check(
-  viewerPageSource.includes("<BrandWordmark") &&
-    viewerPageSource.includes('aria-label="Breadcrumb"') &&
-    viewerPageSource.includes('aria-current="page"') &&
-    viewerPageSource.includes("<h1"),
-  "Scientific viewer must expose a branded breadcrumb and h1 page hierarchy"
+  /<h1 className="sr-only">\{documentHeading\}<\/h1>/.test(appSource) &&
+    /activePanel === "scientific-viewer"\s*\?\s*"Lens"\s*:\s*\(mobileShellTitle/.test(appSource),
+  "The app shell must name the scientific viewer Lens in its one h1"
 );
+check(
+  (viewerWorkspaceSource.match(/<ScreenHeader\b/g) ?? []).length === 1 &&
+    /<ScreenHeader\s+title=\{[^}]*<MiddleTruncate\b/s.test(viewerWorkspaceSource) &&
+    viewerWorkspaceSource.includes("context={fileContext}") &&
+    /const fileContext = [^;]*describeViewerFile\(/s.test(viewerWorkspaceSource),
+  "Scientific viewer must title its screen once, with the file's name and what it is"
+);
+for (const [name, source] of [
+  ["ScientificViewerPage", viewerPageSource],
+  ["UploadViewerSheet", viewerWorkspaceSource],
+]) {
+  check(
+    !/<BrandWordmark\b|Breadcrumb|<h[12]\b/.test(source),
+    `${name} must leave the heading to ScreenHeader: no breadcrumb, wordmark or heading of its own`
+  );
+}
 check(
   /\.brand-wordmark__bisque\s*\{[^}]*color:\s*var\(--brand-wordmark-context\);[^}]*font-weight:\s*400;/s.test(
     typographyCss
@@ -698,10 +715,7 @@ for (const [selector, token] of [
   [".resource-browser-title", "page-heading"],
   [".resource-browser-result-summary", "data"],
   [".resource-browser-rename-form label", "label"],
-  [".viewer-sheet-title", "panel-heading"],
-  [".viewer-volume-cutaway-depth strong", "data"],
-  [".viewer-volume-geometry-panel strong", "data"],
-  [".viewer-slider-field-head strong", "data"],
+  [".viewer-slider-value", "data"],
 ]) {
   const escapedSelector = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   check(

@@ -16,12 +16,10 @@ export function PhaseMetadataSummary({
   }
   const description = describePhaseMetadata(source, provenance);
   return (
-    <div className="viewer-hdf-context-card-section" data-hdf5-material-phases="true">
-      <strong>{description.label}</strong>
-      <p>{phaseNames.join(" • ")}</p>
-      {description.detail ? (
-        <p className="viewer-hdf-context-provenance">{description.detail}</p>
-      ) : null}
+    <div className="grid gap-1" data-hdf5-material-phases="true">
+      <p className="text-muted-foreground">{description.label}</p>
+      <p>{phaseNames.join(" · ")}</p>
+      {description.detail ? <p className="text-caption text-muted-foreground">{description.detail}</p> : null}
     </div>
   );
 }

@@ -1,6 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { ChevronLeft, ChevronRight, Download, RotateCcw } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { LoadingWords } from "@/components/ui/loading";
+import { MiddleTruncate } from "@/components/ui/middle-truncate";
+import { Notice } from "@/components/ui/notice";
+import { Problem } from "@/components/ui/problem";
+import { Progress } from "@/components/ui/progress";
+import { Readout, ReadoutButton } from "@/components/ui/readout";
+import { Switch } from "@/components/ui/switch";
+import { Tip } from "@/components/ui/tooltip";
 import type { ApiClient } from "@/lib/api";
 import type {
   Scene3dCalibration,
@@ -10,8 +20,17 @@ import type {
   Scene3dManifestResponse,
   UploadViewerInfo,
 } from "@/types";
-import { Download, RotateCcw } from "lucide-react";
 
+import { ViewerFrame } from "../ViewerFrame";
+import {
+  ViewerPanel,
+  ViewerPanelFacts,
+  ViewerPanelFold,
+  ViewerPanelGroup,
+  ViewerPanelRow,
+  ViewerPanelSelect,
+  ViewerSlider,
+} from "../ViewerPanel";
 import {
   Scene3dCanvas,
   type Scene3dCameraCatalogEntry,
@@ -50,11 +69,34 @@ const SPECIES_LABEL: Record<Scene3dSpecies, string> = {
 const SPECIES_ORDER: Scene3dSpecies[] = ["splats", "points", "cameras"];
 
 const QUANTIZATION_LABEL: Record<string, string> = {
-  center: "centre",
-  scale: "scale",
-  rotation: "rotation",
-  color: "colour",
+  center: "Centre",
+  scale: "Scale",
+  rotation: "Rotation",
+  color: "Colour",
 };
+
+const UP_AXIS_OPTIONS = [
+  { value: "+x", label: "+X" },
+  { value: "-x", label: "−X" },
+  { value: "+y", label: "+Y" },
+  { value: "-y", label: "−Y" },
+  { value: "+z", label: "+Z" },
+  { value: "-z", label: "−Z" },
+];
+
+const HANDEDNESS_OPTIONS = [
+  { value: "right", label: "Right-handed" },
+  { value: "left", label: "Left-handed" },
+];
+
+const UNIT_OPTIONS = [
+  { value: "arbitrary", label: "Arbitrary" },
+  { value: "m", label: "m" },
+  { value: "cm", label: "cm" },
+  { value: "mm", label: "mm" },
+  { value: "um", label: "µm" },
+  { value: "nm", label: "nm" },
+];
 
 // Explicit locale, like sceneBudget's counter: these numbers are provenance and must not
 // change shape with the viewer's locale.
@@ -80,10 +122,23 @@ const toNumberArray = (value: unknown): number[] =>
 const toStringArray = (value: unknown): string[] =>
   Array.isArray(value) ? value.map((entry) => String(entry)) : [];
 
-const summarizeProperties = (values: string[], limit = 8): string => {
-  if (values.length <= limit) return values.join(", ");
-  return `${values.slice(0, limit).join(", ")}, +${values.length - limit} more`;
-};
+const PROPERTIES_AT_FIRST = 8;
+
+/** A splat file can carry sixty properties: the first few, and the rest on demand. */
+function PropertyNames({ names }: { names: string[] }) {
+  const [all, setAll] = useState(false);
+  const hidden = all ? 0 : names.length - PROPERTIES_AT_FIRST;
+  return (
+    <>
+      <span>{(hidden > 0 ? names.slice(0, PROPERTIES_AT_FIRST) : names).join(", ")}</span>
+      {hidden > 0 ? (
+        <Button type="button" variant="ghost" size="sm" onClick={() => setAll(true)}>
+          Show {hidden} more
+        </Button>
+      ) : null}
+    </>
+  );
+}
 
 const toTriple = (value: unknown): [number, number, number] => {
   const parsed = toNumberArray(value);
@@ -371,7 +426,7 @@ export function Scene3dViewerShell({ viewerInfo, apiClient }: Props) {
         }
       } catch (cause: unknown) {
         if (!cancelled) {
-          setError(cause instanceof Error ? cause.message : "Could not load this scene.");
+          setError(cause instanceof Error ? cause.message : "The scene manifest could not be read.");
         }
       }
     };
@@ -440,7 +495,7 @@ export function Scene3dViewerShell({ viewerInfo, apiClient }: Props) {
           key,
           url: null,
           error:
-            previewError instanceof Error ? previewError.message : "Could not load this preview.",
+            previewError instanceof Error ? previewError.message : "The preview could not be read.",
         });
       });
     return () => {
@@ -508,452 +563,423 @@ export function Scene3dViewerShell({ viewerInfo, apiClient }: Props) {
       setResetToken((value) => value + 1);
     } catch (saveError) {
       setCalibrationError(
-        saveError instanceof Error ? saveError.message : "Could not save this calibration."
+        saveError instanceof Error ? saveError.message : "This calibration couldn't be saved."
       );
     } finally {
       setCalibrationSaving(false);
     }
   }, [apiClient, calibration, calibrationDraft, fileId, scene.manifest?.source.sha256]);
 
+  const perSourceUnitId = useId();
+  const calibrationNoteId = useId();
+  const manifest = scene.manifest;
+  const provenance = manifest?.source.property_provenance;
+
+  const resetView = () => setResetToken((value) => value + 1);
+
+  const sceneFacts = manifest
+    ? [
+        manifest.source.writer ? { label: "Writer", value: manifest.source.writer } : null,
+        manifest.source.vertex_count
+          ? { label: "Vertices", value: count(manifest.source.vertex_count) }
+          : null,
+        {
+          label: "Frame",
+          value: `${manifest.world.frame} · up ${upDirection} (${
+            calibration ? "user calibration" : manifest.world.up_axis_basis
+          })`,
+        },
+        {
+          label: "Units",
+          value: calibration
+            ? `${calibration.units_per_source_unit.toLocaleString("en-US", {
+                maximumSignificantDigits: 6,
+              })} ${calibration.units} / source unit`
+            : manifest.world.units,
+        },
+        calibration
+          ? { label: "Handedness", value: `${calibration.handedness}-handed · documented, not mirrored` }
+          : null,
+        typeof measuredSh === "number" && typeof declaredSh === "number"
+          ? {
+              label: "SH degree",
+              value: `${measuredSh} measured${declaredSh === measuredSh ? "" : ` · ${declaredSh} declared`}`,
+            }
+          : null,
+        manifest.source.stride_bytes > 0
+          ? { label: "Stride", value: `${count(manifest.source.stride_bytes)} B` }
+          : null,
+        provenance?.preserved.length
+          ? { label: "Preserved", value: <PropertyNames names={provenance.preserved} /> }
+          : null,
+        provenance?.synthesized.length
+          ? { label: "Synthesized", value: <PropertyNames names={provenance.synthesized} /> }
+          : null,
+        provenance?.omitted.length
+          ? { label: "Omitted", value: <PropertyNames names={provenance.omitted} /> }
+          : null,
+        provenance?.omitted_elements.length
+          ? {
+              label: "Omitted elements",
+              value: provenance.omitted_elements
+                .map((element) => `${element.name} (${count(element.count)})`)
+                .join(", "),
+            }
+          : null,
+      ].filter((fact) => fact !== null)
+    : [];
+
+  const layerFacts = (layer: Scene3dLayer) => [
+    { label: "Domain", value: `${layer.activation_domain} · ${layer.source_frame}` },
+    ...Object.entries(QUANTIZATION_LABEL).flatMap(([key, label]) => {
+      const value = layer.quantization[key as keyof typeof layer.quantization];
+      return typeof value === "string" && value.length > 0 ? [{ label, value }] : [];
+    }),
+    ...(typeof layer.quantization.out_of_range_color_fraction === "number"
+      ? [
+          {
+            label: "Outside gamut",
+            value: `${percent(layer.quantization.out_of_range_color_fraction)} of colours`,
+          },
+        ]
+      : []),
+  ];
+
   const downloadButton = downloadUrl ? (
-    <Button asChild variant="outline" size="sm">
+    <Button asChild variant="outline">
       <a href={downloadUrl}>
-        <Download className="mr-1.5 size-3.5" />
-        Original
+        <Download aria-hidden="true" />
+        Download original
       </a>
     </Button>
   ) : null;
 
-  return (
-    <div className="scene3d-shell">
-      <div className="scene3d-header">
-        <div className="scene3d-heading">
-          <div className="scene3d-title" title={viewerInfo.original_name}>
-            {viewerInfo.original_name}
-          </div>
-          <div className="scene3d-meta">
-            <span className="scene3d-badge">3D scene</span>
-            <span>{scene.manifest?.scene_kind ?? viewerInfo.scene3d?.scene_kind ?? "scene"}</span>
-            {scene.manifest?.source.writer ? <span>{scene.manifest.source.writer}</span> : null}
-            {scene.manifest?.source.vertex_count ? (
-              <span className="scene3d-count">
-                {count(scene.manifest.source.vertex_count)} vertices
-              </span>
-            ) : null}
-          </div>
-        </div>
-        <div className="scene3d-header-actions">{downloadButton}</div>
-      </div>
-
-      {error ? (
-        <div className="scene3d-status scene3d-status-error">
-          <p>{error}</p>
-          <Button type="button" variant="outline" size="sm" onClick={retry}>
-            Retry
-          </Button>
-        </div>
-      ) : scene.status === "failed" ? (
-        <div className="scene3d-status scene3d-status-error">
-          <p>This scene could not be prepared for the viewer.</p>
-          {scene.failure ? <small>{scene.failure}</small> : null}
-          <p className="scene3d-note">
-            {viewerInfo.scene3d?.message ??
-              "The original file is untouched. Download it to open the scene in a desktop tool."}
-          </p>
-        </div>
-      ) : scene.status === "loading" || scene.status === "deriving" ? (
-        <div className="scene3d-status">
-          <p>
-            {scene.status === "loading" ? "Reading the scene manifest…" : "Preparing this scene…"}
-          </p>
-          <div
-            className={
-              scene.progress === null
-                ? "scene3d-progress scene3d-progress-indeterminate"
-                : "scene3d-progress"
-            }
-          >
-            <div
-              className="scene3d-progress-fill"
-              style={scene.progress === null ? undefined : { width: percent(scene.progress) }}
-            />
-          </div>
-          <small>
-            Splats and point maps are chunked once, on the worker, so the viewer never
-            parses the source file. Large scenes take a few minutes; this page checks
-            again on its own.
-          </small>
-        </div>
-      ) : scene.manifest ? (
-        <div className="scene3d-body">
-          <div className="scene3d-toolbar" aria-label="3D scene controls">
-            <div className="scene3d-toolgroup">
-              <span className="scene3d-toollabel">Layers</span>
-              <div className="scene3d-layer-toggles">
-                {present.map((species) => (
-                  <button
-                    type="button"
-                    key={species}
-                    aria-pressed={visibility[species]}
-                    title={`Show or hide ${SPECIES_LABEL[species].toLowerCase()}`}
-                    onClick={() => toggle(species, !visibility[species])}
-                  >
-                    <span>{SPECIES_LABEL[species]}</span>
-                    <span className="scene3d-layer-count">{count(totals[species])}</span>
-                  </button>
-                ))}
-              </div>
+  const renderScene = () => {
+    if (error) {
+      return (
+        <Problem
+          className="viewer-problem"
+          title="This scene couldn't be loaded"
+          details={error}
+          actions={
+            <Button type="button" variant="outline" onClick={retry}>
+              Try again
+            </Button>
+          }
+        />
+      );
+    }
+    if (scene.status === "failed") {
+      return (
+        <Problem
+          className="viewer-problem"
+          title="This scene couldn't be prepared for the viewer"
+          details={scene.failure}
+          actions={downloadButton}
+        >
+          {viewerInfo.scene3d?.message ??
+            "The original file is untouched. Download it to open the scene in a desktop tool."}
+        </Problem>
+      );
+    }
+    if (!manifest) {
+      return (
+        <div className="viewer-stage viewer-stage-message" aria-busy="true">
+          {scene.status === "deriving" ? (
+            <div className="grid w-full max-w-md gap-3" role="status">
+              <Progress
+                label="Preparing this scene"
+                value={scene.progress}
+                max={1}
+                detail={scene.progress === null ? undefined : `${Math.round(scene.progress * 100)}%`}
+              />
+              <p className="text-caption text-ink-secondary">
+                Large scenes take a few minutes. This page checks again on its own.
+              </p>
             </div>
-            {present.includes("points") ? (
-              <div className="scene3d-toolgroup scene3d-point-control">
-                <label htmlFor="scene3d-point-size">
-                  Point size <span>{pointSize.toFixed(1)} px</span>
-                </label>
-                <input
-                  id="scene3d-point-size"
-                  type="range"
-                  min={0.5}
-                  max={6}
-                  step={0.1}
-                  value={pointSize}
-                  title="Adjust point size on screen"
-                  onChange={(event) => setPointSize(Number(event.target.value))}
-                />
-              </div>
-            ) : null}
-            <details className="scene3d-calibration-control">
-              <summary
-                title="Calibrate view-up and physical scale without changing source coordinates"
-              >
-                Frame &amp; scale
-              </summary>
-              <div className="scene3d-calibration-panel">
-                <div className="scene3d-calibration-grid">
-                  <label>
-                    <span>Up axis</span>
-                    <select
-                      value={calibrationDraft.signed_up_axis}
-                      onChange={(event) => setCalibrationDraft((current) => ({
-                        ...current,
-                        signed_up_axis: event.target.value as Scene3dCalibration["signed_up_axis"],
-                      }))}
-                    >
-                      <option value="+x">+X</option><option value="-x">−X</option>
-                      <option value="+y">+Y</option><option value="-y">−Y</option>
-                      <option value="+z">+Z</option><option value="-z">−Z</option>
-                    </select>
-                  </label>
-                  <label>
-                    <span>Handedness</span>
-                    <select
-                      value={calibrationDraft.handedness}
-                      title="Documents the source coordinate frame; it does not mirror geometry"
-                      onChange={(event) => setCalibrationDraft((current) => ({
-                        ...current,
-                        handedness: event.target.value as Scene3dCalibration["handedness"],
-                      }))}
-                    >
-                      <option value="right">Right-handed</option>
-                      <option value="left">Left-handed</option>
-                    </select>
-                  </label>
-                  <label>
-                    <span>Unit</span>
-                    <select
-                      value={calibrationDraft.units}
-                      onChange={(event) => setCalibrationDraft((current) => ({
-                        ...current,
-                        units: event.target.value as Scene3dCalibration["units"],
-                      }))}
-                    >
-                      <option value="arbitrary">Arbitrary</option>
-                      <option value="m">m</option><option value="cm">cm</option>
-                      <option value="mm">mm</option><option value="um">µm</option>
-                      <option value="nm">nm</option>
-                    </select>
-                  </label>
-                  <label>
-                    <span>Per source unit</span>
-                    <input
-                      type="number"
-                      min="0.000000000001"
-                      max="1000000000000"
-                      step="any"
-                      value={calibrationDraft.units_per_source_unit}
-                      onChange={(event) => setCalibrationDraft((current) => ({
-                        ...current,
-                        units_per_source_unit: Number(event.target.value),
-                      }))}
-                    />
-                  </label>
-                </div>
-                <p>
-                  View-up and the scale bar change. Geometry, splat orientation, and
-                  COLMAP poses stay in the source frame.
-                </p>
-                {calibrationError ? <small role="alert">{calibrationError}</small> : null}
-                <button
-                  type="button"
-                  className="scene3d-btn"
-                  disabled={calibrationSaving || !scene.manifest.source.sha256}
-                  onClick={() => void saveCalibration()}
-                >
-                  {calibrationSaving ? "Saving…" : calibration ? "Update" : "Save"}
-                </button>
-              </div>
-            </details>
-            <button
-              type="button"
-              className="scene3d-btn scene3d-reset"
-              title="Return to the initial scientific framing"
-              onClick={() => setResetToken((value) => value + 1)}
-            >
+          ) : (
+            <LoadingWords>Reading the scene manifest…</LoadingWords>
+          )}
+        </div>
+      );
+    }
+    return (
+      <>
+        <div className="viewer-stage viewer-stage-volume">
+          <Scene3dCanvas
+            fileId={fileId}
+            manifest={manifest}
+            apiClient={apiClient}
+            visibility={visibility}
+            pointSize={pointSize}
+            resetToken={resetToken}
+            calibration={calibration}
+            onCameraCatalog={updateCameraCatalog}
+            cameraViewRequest={cameraViewRequest}
+          />
+          <Readout className="viewer-zoom-toolbar">
+            <ReadoutButton size="sm" onClick={resetView}>
               <RotateCcw aria-hidden="true" />
               Reset view
-            </button>
-          </div>
+            </ReadoutButton>
+          </Readout>
+        </div>
 
-          {overlapWarning ? (
-            <p className="scene3d-warn">
-              Points and splats occupy the same reconstruction sites. Showing both can
-              make opaque points punch through the splat surface.
+        <ViewerPanel aria-label="3D scene controls">
+          <ViewerPanelGroup title="Layers">
+            {present.map((species) => (
+              <ViewerPanelRow
+                key={species}
+                as="label"
+                label={
+                  <>
+                    {SPECIES_LABEL[species]}{" "}
+                    <span className="text-small text-muted-foreground tabular-nums">
+                      {count(totals[species])}
+                    </span>
+                  </>
+                }
+              >
+                <Switch checked={visibility[species]} onCheckedChange={(next) => toggle(species, next)} />
+              </ViewerPanelRow>
+            ))}
+            {overlapWarning ? (
+              <Notice>
+                Points and splats occupy the same reconstruction sites. Showing both can make opaque points
+                punch through the splat surface.
+              </Notice>
+            ) : null}
+            {present.includes("points") ? (
+              <ViewerSlider
+                label="Point size"
+                value={pointSize}
+                display={`${pointSize.toFixed(1)} px`}
+                min={0.5}
+                max={6}
+                step={0.1}
+                onValueChange={setPointSize}
+              />
+            ) : null}
+          </ViewerPanelGroup>
+
+          <ViewerPanelFold title="Frame & scale">
+            <div className="grid gap-2">
+              <ViewerPanelSelect
+                label="Up axis"
+                value={calibrationDraft.signed_up_axis}
+                options={UP_AXIS_OPTIONS}
+                onValueChange={(value) =>
+                  setCalibrationDraft((current) => ({
+                    ...current,
+                    signed_up_axis: value as Scene3dCalibration["signed_up_axis"],
+                  }))
+                }
+              />
+              <ViewerPanelSelect
+                label="Handedness"
+                value={calibrationDraft.handedness}
+                options={HANDEDNESS_OPTIONS}
+                onValueChange={(value) =>
+                  setCalibrationDraft((current) => ({
+                    ...current,
+                    handedness: value as Scene3dCalibration["handedness"],
+                  }))
+                }
+              />
+              <ViewerPanelSelect
+                label="Unit"
+                value={calibrationDraft.units}
+                options={UNIT_OPTIONS}
+                onValueChange={(value) =>
+                  setCalibrationDraft((current) => ({
+                    ...current,
+                    units: value as Scene3dCalibration["units"],
+                  }))
+                }
+              />
+              <ViewerPanelRow label={<label htmlFor={perSourceUnitId}>Per source unit</label>}>
+                <Input
+                  id={perSourceUnitId}
+                  type="number"
+                  className="w-2/5 text-right tabular-nums"
+                  min="0.000000000001"
+                  max="1000000000000"
+                  step="any"
+                  aria-describedby={calibrationNoteId}
+                  value={calibrationDraft.units_per_source_unit}
+                  onChange={(event) =>
+                    setCalibrationDraft((current) => ({
+                      ...current,
+                      units_per_source_unit: Number(event.target.value),
+                    }))
+                  }
+                />
+              </ViewerPanelRow>
+            </div>
+            <p id={calibrationNoteId} className="text-caption text-muted-foreground">
+              View-up and the scale bar change. Geometry, splat orientation, and COLMAP poses stay in the
+              source frame. Handedness documents that frame; it does not mirror geometry.
             </p>
-          ) : null}
-
-          <div className="scene3d-main">
-            <Scene3dCanvas
-              fileId={fileId}
-              manifest={scene.manifest}
-              apiClient={apiClient}
-              visibility={visibility}
-              pointSize={pointSize}
-              resetToken={resetToken}
-              calibration={calibration}
-              onCameraCatalog={updateCameraCatalog}
-              cameraViewRequest={cameraViewRequest}
-            />
-          </div>
+            {calibrationError ? (
+              <p role="alert" className="text-caption text-destructive">
+                {calibrationError}
+              </p>
+            ) : null}
+            <Button
+              type="button"
+              variant="outline"
+              className="justify-self-start"
+              disabled={calibrationSaving || !manifest.source.sha256}
+              onClick={() => void saveCalibration()}
+            >
+              {calibrationSaving ? "Saving…" : calibration ? "Update" : "Save"}
+            </Button>
+          </ViewerPanelFold>
 
           {cameraCatalog.length > 0 ? (
-            <details className="scene3d-camera-validation">
-              <summary>
-                <span>Camera validation</span>
-                <span>
-                  {count(registeredCameraCount)} registered · {count(cameraCatalog.length)} viewable ·{" "}
-                  {count(previewCount)} previews
-                </span>
-              </summary>
-              <div className="scene3d-camera-panel">
-                <div className="scene3d-camera-controls">
-                  <div className="scene3d-section-title">Registered image</div>
-                  <div className="scene3d-camera-stepper">
-                    <button
-                      type="button"
-                      className="scene3d-btn"
-                      aria-label="Previous registered camera"
-                      disabled={selectedCameraIndex <= 0}
-                      onClick={() => setSelectedCameraIndex((value) => Math.max(0, value - 1))}
-                    >
-                      Previous
-                    </button>
-                    <label>
-                      <span className="sr-only">Registered camera number</span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={cameraCatalog.length}
-                        value={selectedCameraIndex + 1}
-                        onChange={(event) => {
-                          const next = Math.floor(Number(event.target.value));
-                          if (Number.isFinite(next)) {
-                            setSelectedCameraIndex(
-                              Math.min(cameraCatalog.length - 1, Math.max(0, next - 1))
-                            );
-                          }
-                        }}
-                      />
-                      <span>of {count(cameraCatalog.length)}</span>
-                    </label>
-                    <button
-                      type="button"
-                      className="scene3d-btn"
-                      aria-label="Next registered camera"
-                      disabled={selectedCameraIndex >= cameraCatalog.length - 1}
-                      onClick={() => setSelectedCameraIndex((value) =>
-                        Math.min(cameraCatalog.length - 1, value + 1)
-                      )}
-                    >
-                      Next
-                    </button>
-                  </div>
-                  <div className="scene3d-camera-name" title={selectedCamera?.name}>
-                    {selectedCamera?.name}
-                  </div>
-                  <button
-                    type="button"
-                    className="scene3d-btn"
-                    title="Place the viewer at this exact COLMAP pose and intrinsic projection"
-                    onClick={() => setCameraViewRequest((current) => ({
-                      index: selectedCameraIndex,
-                      token: (current?.token ?? 0) + 1,
-                    }))}
-                  >
-                    View from camera
-                  </button>
-                  <p className="scene3d-note">
-                    The pose and intrinsic projection are applied exactly. The source scene
-                    remains in its original coordinate frame.
-                  </p>
-                </div>
-                <div className="scene3d-camera-preview">
-                  {cameraPreviewUrl ? (
-                    <img src={cameraPreviewUrl} alt={`Source preview for ${selectedCamera?.name}`} />
-                  ) : cameraPreviewError ? (
-                    <p role="alert">{cameraPreviewError}</p>
-                  ) : selectedCamera?.sourceImage ? (
-                    <p>Loading source preview…</p>
-                  ) : (
-                    <p>No uniquely matched source image was published for this camera.</p>
-                  )}
-                  {selectedCamera?.sourceImage ? (
-                    <small>
-                      Source {count(selectedCamera.sourceImage.source_width)} ×{" "}
-                      {count(selectedCamera.sourceImage.source_height)} px · bounded preview
-                    </small>
-                  ) : null}
-                </div>
+            <ViewerPanelFold
+              title="Camera validation"
+              summary={`${count(registeredCameraCount)} registered · ${count(
+                cameraCatalog.length
+              )} viewable · ${count(previewCount)} previews`}
+            >
+              <div className="scene3d-camera-preview">
+                {cameraPreviewUrl ? (
+                  <img src={cameraPreviewUrl} alt={`Source preview for ${selectedCamera?.name}`} />
+                ) : cameraPreviewError ? (
+                  <Problem title="The preview couldn't be loaded" details={cameraPreviewError} />
+                ) : selectedCamera?.sourceImage ? (
+                  <LoadingWords>Loading source preview…</LoadingWords>
+                ) : (
+                  <p>No uniquely matched source image was published for this camera.</p>
+                )}
               </div>
-            </details>
+              <div className="grid gap-1">
+                {selectedCamera ? (
+                  <MiddleTruncate className="text-action">{selectedCamera.name}</MiddleTruncate>
+                ) : null}
+                {selectedCamera?.sourceImage ? (
+                  <p className="text-caption text-muted-foreground tabular-nums">
+                    Source {count(selectedCamera.sourceImage.source_width)} ×{" "}
+                    {count(selectedCamera.sourceImage.source_height)} px · bounded preview
+                  </p>
+                ) : null}
+              </div>
+              <div className="flex items-center gap-2" role="group" aria-label="Registered image">
+                <Tip label="Previous registered camera">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    aria-label="Previous registered camera"
+                    disabled={selectedCameraIndex <= 0}
+                    onClick={() => setSelectedCameraIndex((value) => Math.max(0, value - 1))}
+                  >
+                    <ChevronLeft aria-hidden="true" />
+                  </Button>
+                </Tip>
+                <Input
+                  type="number"
+                  aria-label="Registered camera number"
+                  className="w-20 text-right tabular-nums"
+                  min={1}
+                  max={cameraCatalog.length}
+                  value={selectedCameraIndex + 1}
+                  onChange={(event) => {
+                    const next = Math.floor(Number(event.target.value));
+                    if (Number.isFinite(next)) {
+                      setSelectedCameraIndex(Math.min(cameraCatalog.length - 1, Math.max(0, next - 1)));
+                    }
+                  }}
+                />
+                <span className="text-body text-muted-foreground tabular-nums">
+                  of {count(cameraCatalog.length)}
+                </span>
+                <Tip label="Next registered camera">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    aria-label="Next registered camera"
+                    disabled={selectedCameraIndex >= cameraCatalog.length - 1}
+                    onClick={() =>
+                      setSelectedCameraIndex((value) => Math.min(cameraCatalog.length - 1, value + 1))
+                    }
+                  >
+                    <ChevronRight aria-hidden="true" />
+                  </Button>
+                </Tip>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                className="justify-self-start"
+                onClick={() =>
+                  setCameraViewRequest((current) => ({
+                    index: selectedCameraIndex,
+                    token: (current?.token ?? 0) + 1,
+                  }))
+                }
+              >
+                View from camera
+              </Button>
+              <p className="text-caption text-muted-foreground">
+                The pose and intrinsic projection are applied exactly. The source scene remains in its original
+                coordinate frame.
+              </p>
+            </ViewerPanelFold>
           ) : null}
 
-          <details className="scene3d-details">
-            <summary>
-              <span>Scene details</span>
-              <span>
-                {scene.manifest.world.frame} frame · {scene.manifest.world.units}
-              </span>
-            </summary>
-            <div className="scene3d-details-grid">
-              <section className="scene3d-section">
-                <div className="scene3d-section-title">Provenance</div>
-                {scene.manifest.limitations.length > 0 ? (
-                  <ul className="scene3d-prov-list">
-                    {scene.manifest.limitations.map((limitation) => (
-                      <li key={limitation}>{limitation}</li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="scene3d-note">The derive reported no limitations for this scene.</p>
-                )}
-
-                <dl className="scene3d-quant">
-                  <dt>frame</dt>
-                  <dd>
-                    {scene.manifest.world.frame} · up {upDirection} (
-                    {calibration ? "user calibration" : scene.manifest.world.up_axis_basis})
-                  </dd>
-                  <dt>units</dt>
-                  <dd>
-                    {calibration
-                      ? `${calibration.units_per_source_unit.toLocaleString("en-US", {
-                        maximumSignificantDigits: 6,
-                      })} ${calibration.units} / source unit`
-                      : scene.manifest.world.units}
-                  </dd>
-                  {calibration ? (
-                    <>
-                      <dt>handedness</dt>
-                      <dd>{calibration.handedness}-handed · documented, not mirrored</dd>
-                    </>
-                  ) : null}
-                  {typeof measuredSh === "number" && typeof declaredSh === "number" ? (
-                    <>
-                      <dt>SH degree</dt>
-                      <dd>
-                        {measuredSh} measured
-                        {declaredSh === measuredSh ? "" : ` · ${declaredSh} declared`}
-                      </dd>
-                    </>
-                  ) : null}
-                  {scene.manifest.source.stride_bytes > 0 ? (
-                    <>
-                      <dt>stride</dt>
-                      <dd>{count(scene.manifest.source.stride_bytes)} B</dd>
-                    </>
-                  ) : null}
-                  {scene.manifest.source.property_provenance?.preserved.length ? (
-                    <>
-                      <dt>preserved</dt>
-                      <dd title={scene.manifest.source.property_provenance.preserved.join(", ")}>
-                        {summarizeProperties(scene.manifest.source.property_provenance.preserved)}
-                      </dd>
-                    </>
-                  ) : null}
-                  {scene.manifest.source.property_provenance?.synthesized.length ? (
-                    <>
-                      <dt>synthesized</dt>
-                      <dd title={scene.manifest.source.property_provenance.synthesized.join(", ")}>
-                        {summarizeProperties(scene.manifest.source.property_provenance.synthesized)}
-                      </dd>
-                    </>
-                  ) : null}
-                  {scene.manifest.source.property_provenance?.omitted.length ? (
-                    <>
-                      <dt>omitted</dt>
-                      <dd title={scene.manifest.source.property_provenance.omitted.join(", ")}>
-                        {summarizeProperties(scene.manifest.source.property_provenance.omitted)}
-                      </dd>
-                    </>
-                  ) : null}
-                  {scene.manifest.source.property_provenance?.omitted_elements.length ? (
-                    <>
-                      <dt>omitted elements</dt>
-                      <dd>
-                        {scene.manifest.source.property_provenance.omitted_elements
-                          .map((element) => `${element.name} (${count(element.count)})`)
-                          .join(", ")}
-                      </dd>
-                    </>
-                  ) : null}
-                </dl>
+          <ViewerPanelFold
+            title="Scene details"
+            summary={`${manifest.world.frame} frame · ${manifest.world.units}`}
+          >
+            <section className="grid gap-2">
+              <h4 className="text-action">Provenance</h4>
+              {manifest.limitations.length > 0 ? (
+                <ul className="grid list-disc gap-1 pl-4 text-body text-ink-secondary">
+                  {manifest.limitations.map((limitation) => (
+                    <li key={limitation}>{limitation}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-body text-muted-foreground">
+                  The derive reported no limitations for this scene.
+                </p>
+              )}
+              <ViewerPanelFacts rows={sceneFacts} />
+            </section>
+            {manifest.layers.map((layer) => (
+              <section key={`${layer.type}-${layer.encoding}`} className="grid gap-2">
+                <h4 className="text-action">
+                  Encoding: {layer.type} · {layer.encoding}
+                </h4>
+                <ViewerPanelFacts rows={layerFacts(layer)} />
               </section>
+            ))}
+          </ViewerPanelFold>
+        </ViewerPanel>
+      </>
+    );
+  };
 
-              <section className="scene3d-section">
-                <div className="scene3d-section-title">Encoding</div>
-                {scene.manifest.layers.map((layer) => (
-                  <div className="scene3d-encoding" key={`${layer.type}-${layer.encoding}`}>
-                    <div className="scene3d-encoding-title">
-                      {layer.type} · {layer.encoding}
-                    </div>
-                    <dl className="scene3d-quant">
-                      <dt>domain</dt>
-                      <dd>
-                        {layer.activation_domain} · {layer.source_frame}
-                      </dd>
-                      {Object.entries(QUANTIZATION_LABEL).flatMap(([key, label]) => {
-                        const value = layer.quantization[key as keyof typeof layer.quantization];
-                        return typeof value === "string" && value.length > 0
-                          ? [<dt key={`${key}-term`}>{label}</dt>, <dd key={`${key}-def`}>{value}</dd>]
-                          : [];
-                      })}
-                      {typeof layer.quantization.out_of_range_color_fraction === "number" ? (
-                        <>
-                          <dt>outside gamut</dt>
-                          <dd>
-                            {percent(layer.quantization.out_of_range_color_fraction)} of colours
-                          </dd>
-                        </>
-                      ) : null}
-                    </dl>
-                  </div>
-                ))}
-              </section>
-            </div>
-          </details>
-        </div>
-      ) : (
-        <div className="scene3d-status">Preparing view…</div>
-      )}
-    </div>
+  return (
+    <ViewerFrame
+      aria-label="3D scene viewer"
+      panel={Boolean(manifest) && !error}
+      toolbar={
+        downloadUrl ? (
+          <Tip label="Download original" side="bottom" align="end">
+            <Button asChild variant="ghost" size="icon" className="viewer-toolbar-end">
+              <a href={downloadUrl} aria-label="Download original">
+                <Download aria-hidden="true" />
+              </a>
+            </Button>
+          </Tip>
+        ) : null
+      }
+    >
+      {renderScene()}
+    </ViewerFrame>
   );
 }

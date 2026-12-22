@@ -1,11 +1,14 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { ApiClient } from "@/lib/api";
 import type { UploadedFileRecord } from "../types";
 
 vi.mock("./UploadViewerSheet", () => ({
-  UploadViewerWorkspace: () => <div data-testid="viewer-workspace" />,
+  UploadViewerWorkspace: ({ notice }: { notice?: ReactNode }) => (
+    <div data-testid="viewer-workspace">{notice}</div>
+  ),
 }));
 
 import { ScientificViewerPage } from "./ScientificViewerPage";
@@ -35,24 +38,42 @@ const renderPage = (props: Partial<React.ComponentProps<typeof ScientificViewerP
     />
   );
 
+beforeAll(() => {
+  if (!window.matchMedia) {
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      value: (query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        addListener: () => undefined,
+        removeListener: () => undefined,
+        dispatchEvent: () => false,
+      }),
+    });
+  }
+});
+
 describe("ScientificViewerPage", () => {
   afterEach(() => {
     Reflect.deleteProperty(window.history, "length");
   });
 
-  it("exposes a breadcrumb and a compact Lens page heading", () => {
+  it("leaves the heading to the workspace, with no breadcrumb and no second mark", () => {
     renderPage();
 
-    const breadcrumb = screen.getByRole("navigation", { name: "Breadcrumb" });
-    expect(within(breadcrumb).getByRole("img", { name: "BisQue Ultra" })).toBeInTheDocument();
-    expect(
-      within(breadcrumb).getByRole("heading", { level: 1, name: "Lens" })
-    ).toBeInTheDocument();
-    expect(
-      within(breadcrumb).getByRole("listitem", { current: "page" })
-    ).toBeInTheDocument();
     expect(screen.getByTestId("viewer-workspace")).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Breadcrumb" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: "BisQue Ultra" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading")).not.toBeInTheDocument();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("titles the screen Lens when nothing it was asked for opened", () => {
+    renderPage({ unavailableFileIds: ["missing-1"] });
+    expect(screen.getByRole("heading", { level: 2, name: "Lens" })).toBeInTheDocument();
   });
 
   describe("empty-state notice", () => {
@@ -63,15 +84,15 @@ describe("ScientificViewerPage", () => {
       renderPage({ unavailableFileIds: ["missing-1"], onOpenResources });
 
       expect(
-        screen.getByRole("heading", { level: 2, name: "This resource isn't available" })
+        screen.getByRole("heading", { level: 3, name: "This resource isn't available" })
       ).toBeInTheDocument();
       expect(
         screen.getByText("It may have been removed, or it isn't shared with you.")
       ).toBeInTheDocument();
       expect(screen.queryByTestId("viewer-workspace")).not.toBeInTheDocument();
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-      // Unavailable is final: a Retry would only re-ask a question already answered.
-      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      // Unavailable is final: trying again would only re-ask a question already answered.
+      expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Open chat" })).not.toBeInTheDocument();
 
       fireEvent.click(screen.getByRole("button", { name: "Open Resources" }));
@@ -81,13 +102,13 @@ describe("ScientificViewerPage", () => {
       back.mockRestore();
     });
 
-    it("renders the failed variant with a Retry that re-asks for the files", () => {
+    it("renders the failed variant with a Try again that re-asks for the files", () => {
       stubHistoryLength(2);
       const onRetry = vi.fn();
       renderPage({ failedFileIds: ["flaky-1"], onRetry });
 
       expect(
-        screen.getByRole("heading", { level: 2, name: "This resource couldn't be loaded" })
+        screen.getByRole("heading", { level: 3, name: "This resource couldn't be loaded" })
       ).toBeInTheDocument();
       expect(screen.getByText("Check your connection and try again.")).toBeInTheDocument();
       expect(screen.queryByTestId("viewer-workspace")).not.toBeInTheDocument();
@@ -95,16 +116,16 @@ describe("ScientificViewerPage", () => {
       expect(screen.getByRole("button", { name: "Open Resources" })).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Go back" })).toBeInTheDocument();
 
-      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
       expect(onRetry).toHaveBeenCalledTimes(1);
     });
 
     it("prefers the failed variant when nothing opened and both kinds of miss occurred", () => {
       renderPage({ unavailableFileIds: ["missing-1"], failedFileIds: ["flaky-1"] });
       expect(
-        screen.getByRole("heading", { level: 2, name: "This resource couldn't be loaded" })
+        screen.getByRole("heading", { level: 3, name: "This resource couldn't be loaded" })
       ).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
     });
 
     it("offers Open chat instead of Go back in a fresh tab with no history", () => {
@@ -128,7 +149,7 @@ describe("ScientificViewerPage", () => {
       ).not.toBeInTheDocument();
       const status = screen.getByRole("status");
       expect(status).toHaveTextContent("1 of 2 files isn't available");
-      expect(within(status).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      expect(within(status).queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     });
 
@@ -140,7 +161,7 @@ describe("ScientificViewerPage", () => {
       expect(screen.getByRole("status")).toHaveTextContent("2 of 3 files aren't available");
     });
 
-    it("names the failed share with a Retry that calls onRetry", () => {
+    it("names the failed share with a Try again that calls onRetry", () => {
       const onRetry = vi.fn();
       renderPage({
         uploadedFiles: [file("ok-1"), file("ok-2")],
@@ -151,7 +172,7 @@ describe("ScientificViewerPage", () => {
       expect(screen.getByTestId("viewer-workspace")).toBeInTheDocument();
       const status = screen.getByRole("status");
       expect(status).toHaveTextContent("1 of 3 files couldn't be loaded");
-      fireEvent.click(within(status).getByRole("button", { name: "Retry" }));
+      fireEvent.click(within(status).getByRole("button", { name: "Try again" }));
       expect(onRetry).toHaveBeenCalledTimes(1);
     });
 
@@ -164,7 +185,7 @@ describe("ScientificViewerPage", () => {
       const status = screen.getByRole("status");
       expect(status).toHaveTextContent("1 of 4 files isn't available");
       expect(status).toHaveTextContent("2 of 4 files couldn't be loaded");
-      expect(within(status).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+      expect(within(status).getByRole("button", { name: "Try again" })).toBeInTheDocument();
     });
   });
 

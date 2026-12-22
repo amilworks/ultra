@@ -258,6 +258,17 @@ describe("watchNameCut", () => {
     expect(head.style.flexShrink).toBe("");
   });
 
+  it("gives back the room it asked for when the name is no longer watched", async () => {
+    const { watchNameCut } = await import("./closeNameCut");
+    const { name } = nameWith("review-import-", 57);
+    const stop = watchNameCut(name);
+    resized([{ target: name }]);
+    expect(name.style.width).not.toBe("");
+    stop();
+    expect(name.style.display).toBe("");
+    expect(name.style.width).toBe("");
+  });
+
   it("watches every name with one observer, until each goes", async () => {
     const { watchNameCut } = await import("./closeNameCut");
     const first = nameWith("review-import-", 57).name;

@@ -166,7 +166,7 @@ const close = (names: Iterable<Element>): void => {
 };
 
 /** Keeps the cut of one name closed while its width, its words or its font change. */
-export const watchNameCut = (name: Element): (() => void) => {
+export const watchNameCut = (name: HTMLElement): (() => void) => {
   if (typeof ResizeObserver === "undefined") {
     return () => {};
   }
@@ -182,5 +182,8 @@ export const watchNameCut = (name: Element): (() => void) => {
   return () => {
     watched.delete(name);
     observer?.unobserve(name);
+    // The same box can hold a short name next, which has no use for the room of this one.
+    name.style.display = "";
+    name.style.width = "";
   };
 };

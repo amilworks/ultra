@@ -292,10 +292,19 @@ export function AppSettingsDialog({
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileSaveError, setProfileSaveError] = useState<string | null>(null);
   const [profileSaved, setProfileSaved] = useState(false);
+  const profileActionsRef = useRef<HTMLDivElement>(null);
+
+  // The message stands above the button and pushes it down, and it says to press that button again.
+  useEffect(() => {
+    if (profileSaveError) {
+      profileActionsRef.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [profileSaveError]);
 
   const [tokenUsage, setTokenUsage] = useState<TokenUsageResponse | null>(null);
   const [usageLoading, setUsageLoading] = useState(false);
   const [usageError, setUsageError] = useState<string | null>(null);
+  const [usageLoadAttempt, setUsageLoadAttempt] = useState(0);
 
   useEffect(() => {
     if (!open || !loadProfile) {
@@ -351,7 +360,7 @@ export function AppSettingsDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, loadTokenUsage, formatError]);
+  }, [open, loadTokenUsage, formatError, usageLoadAttempt]);
 
   const updateProfileField = (field: keyof ProfileFormState, value: string): void => {
     setProfileSaved(false);
@@ -610,7 +619,7 @@ export function AppSettingsDialog({
                         What you typed is still here. Save it again.
                       </Problem>
                     ) : null}
-                    <div className="flex justify-end">
+                    <div ref={profileActionsRef} className="flex scroll-mb-5 justify-end">
                       <Button
                         type="submit"
                         className="max-md:w-full"
@@ -633,6 +642,7 @@ export function AppSettingsDialog({
                   tokenUsage={tokenUsage}
                   loading={usageLoading}
                   error={usageError}
+                  onRetry={() => setUsageLoadAttempt((attempt) => attempt + 1)}
                   density="compact"
                 />
               </TabsContent>

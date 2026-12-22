@@ -866,7 +866,24 @@ function MathDisplayBlock({
   );
 }
 
+/** A picture the answer links to. One that does not load says so in the line, with what it was meant to show. */
+function MarkdownImage({ src, alt, title }: React.ComponentPropsWithoutRef<"img">) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  if (!src || failedSrc === src) {
+    return (
+      <span className="text-muted-foreground">
+        {alt ? `Couldn’t load this picture: ${alt}` : "Couldn’t load this picture"}
+      </span>
+    );
+  }
+  const picture = (
+    <img src={src} alt={alt} aria-description={title} onError={() => setFailedSrc(src)} />
+  );
+  return title ? <Tip label={title}>{picture}</Tip> : picture;
+}
+
 const BASE_COMPONENTS: Partial<Components> = {
+  img: MarkdownImage,
   // Display math is the only span variety that gets intercepted: rehype-katex
   // emits `<span class="katex-display">` for block math, and every other span
   // (including KaTeX's thousands of internal ones) passes straight through.

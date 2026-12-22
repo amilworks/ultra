@@ -1,12 +1,13 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createRef, useState } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ComposerSlashMenu } from "@/components/chat/ComposerSlashMenu";
 import { getComposerWorkflowById } from "@/components/chat/composer-workflows";
 import { FileUpload } from "@/components/prompt-kit/file-upload";
 import type { ResourceRecord } from "@/types";
 
+import { ComposerAttachment, ComposerAttachmentGroup } from "./ComposerAttachment";
 import { Composer, type ComposerProps } from "./Composer";
 import type { ComposerHandle, ComposerMention } from "./composerHandle";
 
@@ -372,5 +373,118 @@ describe("Composer keyboard ownership", () => {
       "Enter",
       "Tab",
     ]);
+  });
+});
+
+describe("Composer focus after a control that goes away", () => {
+  afterEach(() => {
+    delete document.documentElement.dataset.focusSource;
+  });
+
+  const mount = async (phone = false) => {
+    const editorRef = createRef<ComposerHandle>();
+    function Chat() {
+      const [running, setRunning] = useState(true);
+      const [text, setText] = useState("Count them per tile");
+      const [files, setFiles] = useState(["scan.tif", "mask.tif"]);
+      return (
+        <FileUpload onFilesAdded={vi.fn()}>
+          <Composer
+            ref={editorRef}
+            value={text}
+            onValueChange={setText}
+            tokens={[]}
+            goneFileIds={[]}
+            onTokensChange={vi.fn()}
+            tokenDetails={() => null}
+            hydrated
+            running={running}
+            readMode={false}
+            phone={phone}
+            welcomeStage={false}
+            menuOpen={false}
+            hasFiles={files.length > 0}
+            workflow={null}
+            onChangeWorkflow={vi.fn()}
+            onRemoveWorkflow={vi.fn()}
+            mode="high"
+            onChangeMode={vi.fn()}
+            mention={null}
+            onMentionChange={vi.fn()}
+            onMentionActivate={vi.fn()}
+            onMentionPick={vi.fn()}
+            extras={
+              files.length > 0 ? (
+                <ComposerAttachmentGroup
+                  label="Ready to upload"
+                  action={{ label: "Clear", onClick: () => setFiles([]) }}
+                >
+                  {files.map((name) => (
+                    <ComposerAttachment
+                      key={name}
+                      name={name}
+                      onRemove={() => setFiles((current) => current.filter((item) => item !== name))}
+                    />
+                  ))}
+                </ComposerAttachmentGroup>
+              ) : null
+            }
+            submitDisabled={false}
+            canSteer={text !== ""}
+            onSubmit={() => setRunning(true)}
+            onSteer={() => setText("")}
+            onQueue={() => setText("")}
+            onStop={() => setRunning(false)}
+            onOpenResources={vi.fn()}
+            onStartWorkflow={vi.fn()}
+          />
+        </FileUpload>
+      );
+    }
+    render(<Chat />);
+    await waitFor(() => expect(editorRef.current?.element).toHaveAttribute("contenteditable", "true"));
+    const press = (name: string) => {
+      const button = screen.getByRole("button", { name });
+      act(() => button.focus());
+      expect(button).toHaveFocus();
+      fireEvent.click(button);
+      expect(button).not.toBeInTheDocument();
+    };
+    return { editor: editorRef.current!.element!, press };
+  };
+
+  it.each([
+    [["Remove scan.tif"]],
+    [["Clear"]],
+    [["Steer this run"]],
+    [["Queue follow-up"]],
+    [["Stop response"]],
+    [["Stop response", "Send prompt"]],
+  ])("goes to the text after %s", async (names) => {
+    const { editor, press } = await mount();
+    for (const name of names) {
+      press(name);
+      expect(editor).toHaveFocus();
+    }
+  });
+
+  it("does not raise a phone's keyboard after a tap, and serves one with a keyboard", async () => {
+    const { editor, press } = await mount(true);
+    document.documentElement.dataset.focusSource = "pointer";
+    press("Remove scan.tif");
+    expect(editor).not.toHaveFocus();
+    document.documentElement.dataset.focusSource = "keyboard";
+    press("Stop response");
+    expect(editor).toHaveFocus();
+  });
+
+  it("takes nothing from someone who has moved on", async () => {
+    const { editor } = await mount();
+    const stop = screen.getByRole("button", { name: "Stop response" });
+    act(() => stop.focus());
+    act(() => stop.blur());
+    fireEvent.click(stop);
+    expect(stop).not.toBeInTheDocument();
+    expect(editor).not.toHaveFocus();
   });
 });

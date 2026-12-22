@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import {
   clampMentionAnchor,
   composerPlaceholder,
   deriveComposerStage,
+  textTakesFocusBack,
 } from "./composerModel";
 
 const quiet = {
@@ -55,5 +56,19 @@ describe("clampMentionAnchor", () => {
     expect(clampMentionAnchor(900, 1000)).toBe(560);
     expect(clampMentionAnchor(-4, 1000)).toBe(0);
     expect(clampMentionAnchor(100, 300)).toBe(0);
+  });
+});
+
+describe("textTakesFocusBack", () => {
+  afterEach(() => {
+    delete document.documentElement.dataset.focusSource;
+  });
+
+  it("leaves a phone's keyboard down after a tap, and nothing else", () => {
+    document.documentElement.dataset.focusSource = "pointer";
+    expect(textTakesFocusBack(true)).toBe(false);
+    expect(textTakesFocusBack(false)).toBe(true);
+    document.documentElement.dataset.focusSource = "keyboard";
+    expect(textTakesFocusBack(true)).toBe(true);
   });
 });

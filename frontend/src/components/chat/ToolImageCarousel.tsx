@@ -18,6 +18,7 @@ import {
 import { Tip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { openFigureLightbox } from "@/lib/figureLightbox";
+import { FigurePicture, NoPicture } from "./FigurePicture";
 
 type PrairieImageAnalysis = {
   prairieDogCount?: number | null;
@@ -195,33 +196,26 @@ export function ToolImageCarousel({
 
   const media = activeImage.previewable ? (
     <div className="relative mx-auto w-fit max-w-full">
-      <button
-        type="button"
-        className="chat-figure-button"
-        aria-label={`View ${activeImage.title}`}
-        onClick={openLightbox}
-      >
-        <img
-          src={activeImage.url}
-          alt={activeImage.title}
-          loading="lazy"
-          className="max-h-[52vh] max-w-full"
-          onLoad={(event) => {
-            const width = event.currentTarget.naturalWidth;
-            const height = event.currentTarget.naturalHeight;
-            if (!width || !height) {
-              return;
+      <FigurePicture
+        src={activeImage.url}
+        title={activeImage.title}
+        onOpen={openLightbox}
+        className="max-h-[52vh] max-w-full"
+        onLoad={(event) => {
+          const width = event.currentTarget.naturalWidth;
+          const height = event.currentTarget.naturalHeight;
+          if (!width || !height) {
+            return;
+          }
+          setNaturalSizeByPath((prev) => {
+            const existing = prev[activeImage.path];
+            if (existing && existing.width === width && existing.height === height) {
+              return prev;
             }
-            setNaturalSizeByPath((prev) => {
-              const existing = prev[activeImage.path];
-              if (existing && existing.width === width && existing.height === height) {
-                return prev;
-              }
-              return { ...prev, [activeImage.path]: { width, height } };
-            });
-          }}
-        />
-      </button>
+            return { ...prev, [activeImage.path]: { width, height } };
+          });
+        }}
+      />
       {hasDetectionOverlay ? (
         <div
           className={cn(
@@ -258,10 +252,7 @@ export function ToolImageCarousel({
       ) : null}
     </div>
   ) : (
-    <div className="flex h-40 flex-col items-center justify-center gap-2 text-caption text-muted-foreground">
-      <ImageIcon className="size-5" aria-hidden="true" />
-      No preview
-    </div>
+    <NoPicture />
   );
 
   const stage = (

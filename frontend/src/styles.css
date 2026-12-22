@@ -1156,6 +1156,11 @@ textarea.composer-editor::placeholder {
     min-height: min(54vh, 26rem);
     padding: var(--space-32) var(--space-4) var(--space-24);
   }
+
+  /* A list that opens from the text covers the question part way, so it goes. */
+  body:has(.composer-popover) .welcome-greeting {
+    visibility: hidden;
+  }
 }
 
 /* The field above the prompt — the only surface where the language's one
@@ -3579,6 +3584,13 @@ textarea.composer-editor::placeholder {
   animation: transcript-fade-in var(--motion-float) var(--motion-ease);
 }
 
+/* On a phone the bar is taller than the room above the first message. */
+@media (max-width: 719.98px) {
+  .chat-find-bar + [role="log"] .chat-transcript {
+    padding-top: calc(var(--space-12) + var(--control) + var(--space-32));
+  }
+}
+
 .chat-find-bar input {
   flex: 1 1 14rem;
   min-width: 4.5rem;
@@ -3874,7 +3886,7 @@ textarea.composer-editor::placeholder {
   word-break: normal;
 }
 
-.pk-markdown > blockquote {
+.pk-markdown blockquote {
   border-left: 2px solid var(--line-strong);
   padding-left: var(--space-16);
   color: var(--text-secondary);
@@ -4103,8 +4115,13 @@ textarea.composer-editor::placeholder {
   background: transparent !important;
 }
 
-/* The highlighter lets the keyboard into its pre so long lines can be scrolled. */
+/* The highlighter lets the keyboard into its pre so long lines can be scrolled. The pre is as wide as those
+   lines, so the box that can be seen carries the ring. */
 .pk-code-render pre:focus-visible {
+  outline: none;
+}
+
+.pk-code-render:has(pre:focus-visible) {
   outline: 2px solid var(--ring);
   outline-offset: -2px;
   border-radius: var(--radius-card);

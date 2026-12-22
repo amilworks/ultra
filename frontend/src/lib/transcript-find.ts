@@ -245,3 +245,57 @@ export const applyTranscriptFindHighlights = (input: {
   }
   return { currentLocated: Boolean(currentRange) || !input.currentMessageId };
 };
+
+/**
+ * Where the current match is drawn, by the same rules the highlight uses, or
+ * null while its row is not mounted or when only the source holds it.
+ */
+export const locateFindMatch = (input: {
+  query: string;
+  messageId: string;
+  occurrence: number;
+}): Range | null => {
+  let found: Range | null = null;
+  for (const root of document.querySelectorAll(
+    `[data-message-id="${CSS.escape(input.messageId)}"]`
+  )) {
+    try {
+      const ranges = collectFindRanges(root, input.query);
+      found = ranges[Math.min(input.occurrence, ranges.length - 1)] ?? found;
+    } catch {
+      // As in the painter: this row has nothing to go to.
+    }
+  }
+  return found;
+};
+
+/**
+ * Scroll every box that holds the match, from the innermost out to the
+ * transcript, until it can be read: a long line of code hides its end sideways.
+ * `coveredTo` is where the find bar ends. Nothing moves for a match that is
+ * already in view. Returns whether anything did.
+ */
+export const revealFindMatch = (
+  range: Range,
+  transcript: HTMLElement,
+  coveredTo: number
+): boolean => {
+  let moved = false;
+  let box = range.startContainer.parentElement;
+  while (box && transcript.contains(box)) {
+    const { overflowX, overflowY } = getComputedStyle(box);
+    const match = range.getBoundingClientRect();
+    const view = box.getBoundingClientRect();
+    const top = box === transcript ? Math.max(view.top, coveredTo) : view.top;
+    const before = [box.scrollLeft, box.scrollTop];
+    if (/auto|scroll/.test(overflowY) && (match.top < top || match.bottom > view.bottom)) {
+      box.scrollTop += (match.top + match.bottom - top - view.bottom) / 2;
+    }
+    if (/auto|scroll/.test(overflowX) && (match.left < view.left || match.right > view.right)) {
+      box.scrollLeft += (match.left + match.right - view.left - view.right) / 2;
+    }
+    moved ||= box.scrollLeft !== before[0] || box.scrollTop !== before[1];
+    box = box.parentElement;
+  }
+  return moved;
+};

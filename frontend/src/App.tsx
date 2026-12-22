@@ -34,6 +34,7 @@ import {
   type ComposerWorkflowChip,
 } from "./components/composer/Composer";
 import { ComposerAttachment, ComposerAttachmentGroup } from "./components/composer/ComposerAttachment";
+import { textTakesFocusBack } from "./components/composer/composerModel";
 import { useComposerUploads } from "./components/composer/useComposerUploads";
 import type {
   ComposerFileToken,
@@ -118,11 +119,13 @@ import { scheduleStorageWrite } from "./lib/scheduleStorageWrite";
 import { FigureLightboxRoot } from "./components/FigureLightboxRoot";
 import { AnimatedTokenCount } from "./components/chat/AnimatedTokenCount";
 import { FigureCaption } from "./components/chat/FigureCaption";
+import { FigurePicture, NoPicture } from "./components/chat/FigurePicture";
 import {
   ProNotice,
   WelcomeGreeting,
   WelcomeResumeButton,
   WelcomeStarters,
+  resumeWords,
   type WelcomePrimaryAction,
 } from "./components/chat/Welcome";
 import { openFigureLightbox, type LightboxFigure } from "./lib/figureLightbox";
@@ -137,6 +140,8 @@ import {
   applyTranscriptFindHighlights,
   clearTranscriptFindHighlights,
   computeTranscriptFindMatches,
+  locateFindMatch,
+  revealFindMatch,
 } from "./lib/transcript-find";
 import { textFromSelection } from "./lib/selection-capture";
 import { TranscriptFindBar } from "./components/chat/TranscriptFindBar";
@@ -737,6 +742,8 @@ type UiMessage = {
   steerId?: string;
   // Raw technical detail for a failed turn, shown in muted monospace.
   errorReason?: string;
+  // The turn failed on its files, before Ultra was asked anything.
+  uploadFailed?: boolean;
   runId?: string;
   durationSeconds?: number;
   progressEvents?: ProgressEvent[];
@@ -1788,6 +1795,7 @@ const toUiMessages = (value: unknown, fallbackTime: number): UiMessage[] => {
           typeof row.errorReason === "string" && row.errorReason.trim()
             ? row.errorReason
             : undefined,
+        uploadFailed: row.uploadFailed === true ? true : undefined,
         runId: row.runId ? String(row.runId) : undefined,
         steering:
           row.steering === "pending" ||
@@ -2008,6 +2016,7 @@ const conversationToRecord = (conversation: ConversationState): ConversationReco
           createdAt: message.createdAt,
           status: message.status,
           errorReason: message.errorReason,
+          uploadFailed: message.uploadFailed,
           runId: message.runId,
           steering: message.steering,
           steerId: message.steerId,
@@ -2510,25 +2519,19 @@ const ConversationMessageRow = memo(
               {runArtifacts.map((artifact) => (
                 <figure key={artifact.path}>
                   {artifact.previewable ? (
-                    <button
-                      type="button"
-                      className="chat-figure-button"
-                      aria-label={`View ${artifact.title}`}
-                      onClick={() => {
+                    <FigurePicture
+                      src={artifact.url}
+                      title={artifact.title}
+                      onOpen={() => {
                         const figures = runArtifactsToFigures(runArtifacts);
                         openFigureLightbox(
                           figures,
                           figures.findIndex((figure) => figure.url === artifact.url)
                         );
                       }}
-                    >
-                      <img src={artifact.url} alt={artifact.title} loading="lazy" />
-                    </button>
+                    />
                   ) : (
-                    <div className="flex h-40 flex-col items-center justify-center gap-2 rounded-card bg-sunk text-caption text-muted-foreground">
-                      <ImageIcon className="size-5" aria-hidden="true" />
-                      No preview
-                    </div>
+                    <NoPicture />
                   )}
                   <figcaption>
                     {artifact.title}
@@ -2555,6 +2558,7 @@ const ConversationMessageRow = memo(
               status={message.status}
               hasAnswer={hasAnswer}
               errorReason={message.errorReason}
+              uploadFailed={message.uploadFailed}
               onRetry={() => actions.onRetryAssistant(message.id, { edit: false })}
               onEdit={() => actions.onRetryAssistant(message.id, { edit: true })}
             />
@@ -2623,10 +2627,16 @@ type ConversationTranscriptProps = {
   actions: ConversationTranscriptActions;
   openReportPathKey: string | null;
   reportVersionCounts: Record<string, number>;
-  /* ⌘F navigation: which message to bring into view. The nonce forces a
+  /* ⌘F navigation: which match to bring into view. The nonce forces a
      re-scroll when the user re-navigates to the same match after scrolling
      away — identity alone would look unchanged. */
-  findTarget: { messageId: string; messageIndex: number; nonce: number } | null;
+  findTarget: {
+    messageId: string;
+    messageIndex: number;
+    query: string;
+    occurrence: number;
+    nonce: number;
+  } | null;
 };
 
 const ConversationTranscript = memo(
@@ -2675,11 +2685,12 @@ const ConversationTranscript = memo(
       messageWindow
     );
     const virtuosoRef = useRef<VirtuosoHandle | null>(null);
-    /* ⌘F: bring the current match's message into view. Both transcript modes
+    /* ⌘F: bring the current match into view. An answer can be many screens
+       long, so its message is only the way there. Both transcript modes
        hide messages from the DOM — Virtuoso virtualizes long chats, and the
        windowed path hides the head behind "Show earlier messages" — so each
-       needs its own route there. Highlighting is NOT done here: App retries
-       paint until this scroll has actually mounted the row. */
+       needs its own route to the message. Highlighting is NOT done here: App
+       retries paint until this scroll has actually mounted the row. */
     useEffect(() => {
       if (!findTarget) {
         return;
@@ -2691,21 +2702,41 @@ const ConversationTranscript = memo(
       if (index < 0) {
         return;
       }
+      let timer = 0;
+      /* Again until it holds still: a row that mounts, or takes its real
+         height, moves everything below it. */
+      const reveal = (attemptsLeft: number): boolean => {
+        const transcript = scrollRef.current;
+        const match = transcript ? locateFindMatch(findTarget) : null;
+        const bar = document.querySelector(".chat-find-bar");
+        const settled =
+          transcript !== null &&
+          match !== null &&
+          !revealFindMatch(match, transcript, bar?.getBoundingClientRect().bottom ?? 0);
+        if (!settled && attemptsLeft > 0) {
+          timer = window.setTimeout(() => reveal(attemptsLeft - 1), 90);
+        }
+        return match !== null;
+      };
+      if (reveal(12)) {
+        return () => window.clearTimeout(timer);
+      }
       if (shouldVirtualizeMessages) {
         virtuosoRef.current?.scrollToIndex({ index, align: "center" });
-        return;
+      } else {
+        const hiddenCount = Math.max(messages.length - messageWindow, 0);
+        if (index < hiddenCount) {
+          // The match is behind the "Show earlier messages" fold — widen the
+          // window exactly far enough to include it.
+          setMessageWindow(messages.length - index);
+        }
+        window.requestAnimationFrame(() => {
+          document
+            .querySelector(`[data-message-id="${CSS.escape(findTarget.messageId)}"]`)
+            ?.scrollIntoView({ block: "center" });
+        });
       }
-      const hiddenCount = Math.max(messages.length - messageWindow, 0);
-      if (index < hiddenCount) {
-        // The match is behind the "Show earlier messages" fold — widen the
-        // window exactly far enough to include it.
-        setMessageWindow(messages.length - index);
-      }
-      window.requestAnimationFrame(() => {
-        document
-          .querySelector(`[data-message-id="${CSS.escape(findTarget.messageId)}"]`)
-          ?.scrollIntoView({ block: "center" });
-      });
+      return () => window.clearTimeout(timer);
       // Deliberately narrow: re-running on every messages identity change would
       // yank the scroll position on each streaming delta while find is open.
       // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2746,7 +2777,7 @@ const ConversationTranscript = memo(
     );
     return (
       <ChatContainerContent
-        className="px-4 py-8 md:px-5 md:py-14"
+        className="chat-transcript px-4 py-8 md:px-5 md:py-14"
         scrollClassName="h-full min-h-0 overscroll-y-contain"
       >
         {!conversationHydrated ? (
@@ -7089,6 +7120,13 @@ export function App() {
     [activeConversation?.id, setPastedComposerTextForConversation]
   );
 
+  // For what closes or goes away once it is used. The caret stays where the person left it.
+  const returnFocusToComposer = useCallback((): void => {
+    if (textTakesFocusBack(isPhoneView)) {
+      window.requestAnimationFrame(() => composerRef.current?.focus());
+    }
+  }, [isPhoneView]);
+
   const attachNoteToActiveConversation = useCallback(
     (note: SelectedNoteChip): void => {
       if (!activeConversation) return;
@@ -7185,9 +7223,9 @@ export function App() {
       setActivePanel("chat");
       setViewerOpen(false);
       setResourceViewerContext(null);
-      window.requestAnimationFrame(() => composerRef.current?.focus());
+      returnFocusToComposer();
     },
-    [activeConversation, updateConversation]
+    [activeConversation, returnFocusToComposer, updateConversation]
   );
 
   const removeNoteFromActiveConversation = useCallback(
@@ -8977,9 +9015,9 @@ export function App() {
         updatedAt: Date.now(),
         noteSearchScopeOverride: value,
       }));
-      window.requestAnimationFrame(() => composerRef.current?.focus());
+      returnFocusToComposer();
     },
-    [updateActiveConversation]
+    [returnFocusToComposer, updateActiveConversation]
   );
   const removeActiveNoteSearchScope = useCallback((): void => {
     const previousOverride = activeConversation?.noteSearchScopeOverride ?? null;
@@ -9493,6 +9531,11 @@ export function App() {
     () => composerWorkflows?.filterComposerWorkflows(slashWorkflowQuery) ?? [],
     [composerWorkflows, slashWorkflowQuery]
   );
+  // The arrows, the lit row and Enter keep to these. The others are only listed.
+  const choosableSlashWorkflows = useMemo(
+    () => filteredSlashWorkflows.filter((workflow) => !workflow.comingSoon),
+    [filteredSlashWorkflows]
+  );
   const slashWorkflowGroups = useMemo<ComposerWorkflowGroup[]>(() => {
     if (!composerWorkflows) {
       return [];
@@ -9540,11 +9583,16 @@ export function App() {
     };
   }, [composerWorkflows, slashMenuOpen]);
 
+  // A row armed for one query says nothing about the next.
+  useEffect(() => {
+    setActiveSlashWorkflowId(null);
+  }, [slashWorkflowQuery]);
+
   const resolvedActiveSlashWorkflowId = useMemo(() => {
-    if (!slashMenuOpen || filteredSlashWorkflows.length === 0) {
+    if (!slashMenuOpen || !composerWorkflows) {
       return null;
     }
-    if (activeSlashWorkflowId && filteredSlashWorkflows.some((workflow) => workflow.id === activeSlashWorkflowId)) {
+    if (activeSlashWorkflowId && choosableSlashWorkflows.some((workflow) => workflow.id === activeSlashWorkflowId)) {
       return activeSlashWorkflowId;
     }
     // The toolbar picker opens beside a draft the user may keep writing. Only
@@ -9553,8 +9601,15 @@ export function App() {
     if (composerWorkflowPickerOpen) {
       return null;
     }
-    return filteredSlashWorkflows[0]?.id ?? null;
-  }, [activeSlashWorkflowId, composerWorkflowPickerOpen, filteredSlashWorkflows, slashMenuOpen]);
+    return composerWorkflows.bestComposerWorkflow(slashWorkflowQuery, choosableSlashWorkflows)?.id ?? null;
+  }, [
+    activeSlashWorkflowId,
+    choosableSlashWorkflows,
+    composerWorkflowPickerOpen,
+    composerWorkflows,
+    slashMenuOpen,
+    slashWorkflowQuery,
+  ]);
 
   const resolvedActiveComposerResourceId = useMemo(() => {
     if (!composerResourcePickerOpen || composerResources.length === 0) {
@@ -11153,7 +11208,7 @@ export function App() {
     setComposerResourceQuery("");
     setComposerResourcePickerOpen(false);
     setDismissedSlashPrompt(null);
-    focusComposerTextarea();
+    returnFocusToComposer();
   };
 
   const cancelComposerResourcePicker = (): void => {
@@ -11164,7 +11219,7 @@ export function App() {
     setComposerResourcePickerSelection({});
     setComposerResourceQuery("");
     setComposerResourcePickerOpen(false);
-    focusComposerTextarea();
+    returnFocusToComposer();
   };
 
   const handleSelectComposerWorkflow = (workflow: ComposerWorkflowDefinition): void => {
@@ -12672,14 +12727,18 @@ export function App() {
                data (React key warnings prove it), and an id-only findIndex
                would always land on the first duplicate. */
             messageIndex: currentFindMessageIndex,
+            query: transcriptFindQuery,
+            occurrence: currentFindOccurrence,
             nonce: transcriptFindNonce,
           }
         : null,
     [
       currentFindMessageId,
       currentFindMessageIndex,
+      currentFindOccurrence,
       transcriptFindNonce,
       transcriptFindActive,
+      transcriptFindQuery,
     ]
   );
 
@@ -13928,6 +13987,7 @@ export function App() {
     let chatRequestForRetry: Parameters<ApiClient["chat"]>[0] | null = null;
     let allUploadsForTurn: UploadedFileRecord[] = [];
     let activeLocalRunId: string | null = null;
+    let filesUploaded = false;
 
     try {
       const uploadResult = await uploadPendingFiles(
@@ -13935,6 +13995,7 @@ export function App() {
         conversation.pendingFiles,
         importedUploadedFiles
       );
+      filesUploaded = true;
       if (isChatStopRequested(conversationId)) {
         finalizeStoppedConversation({ conversationId, assistantMessageId, streamedText });
         return;
@@ -14300,7 +14361,9 @@ export function App() {
               content: "",
               createdAt: Date.now(),
               status: "failed" as const,
-              errorReason: message,
+              // What `message` says of a failure is about the answer.
+              errorReason: filesUploaded ? message : failureDetail,
+              uploadFailed: !filesUploaded,
             },
           ],
         };
@@ -14434,6 +14497,7 @@ export function App() {
       selectedNotes: [],
       noteSearchScopeOverride: null,
       activeSelectionContext: withoutNoteAccess(current.activeSelectionContext),
+      chatError: null,
     }));
     setPastedComposerTextForConversation(conversation.id, []);
     setActivePromptValue("");
@@ -14591,6 +14655,7 @@ export function App() {
         updatedAt: Date.now(),
         noteSearchScopeOverride: null,
         messages,
+        chatError: null,
       };
     });
     void (async () => {
@@ -14611,7 +14676,7 @@ export function App() {
             ...current,
             updatedAt: Date.now(),
             messages: current.messages.filter((item) => item.steerId !== steerId),
-            chatError: `Couldn’t upload your files, so nothing was sent. Your message and files are still here.\n${normalizeApiError(uploadError)}`,
+            chatError: `Couldn’t upload your files. Your message is back in the composer.\n${normalizeApiError(uploadError)}`,
           }));
           setActivePromptValue((previous) =>
             previous.trim() ? `${previous.replace(/\s+$/, "")}\n\n${text}` : text
@@ -14705,6 +14770,7 @@ export function App() {
             updatedAt: Date.now(),
             noteSearchScopeOverride: conversation.noteSearchScopeOverride,
             messages,
+            chatError: "Couldn’t add this to the running answer. Your message is back in the composer.",
           };
         });
         if (!isSteeringClosedError(error)) {
@@ -14752,14 +14818,14 @@ export function App() {
         return true;
       }
       if (slashMenuOpen) {
-        if ((event.key === "ArrowDown" || event.key === "ArrowUp") && filteredSlashWorkflows.length > 0) {
+        if ((event.key === "ArrowDown" || event.key === "ArrowUp") && choosableSlashWorkflows.length > 0) {
           event.preventDefault();
           const direction = event.key === "ArrowDown" ? 1 : -1;
-          const currentIndex = filteredSlashWorkflows.findIndex(
+          const currentIndex = choosableSlashWorkflows.findIndex(
             (workflow) => workflow.id === resolvedActiveSlashWorkflowId
           );
-          const nextIndex = cycleListIndex(currentIndex, direction, filteredSlashWorkflows.length);
-          setActiveSlashWorkflowId(filteredSlashWorkflows[nextIndex]?.id ?? null);
+          const nextIndex = cycleListIndex(currentIndex, direction, choosableSlashWorkflows.length);
+          setActiveSlashWorkflowId(choosableSlashWorkflows[nextIndex]?.id ?? null);
           return true;
         }
         if (event.key === "Enter" && composerWorkflowPickerOpen) {
@@ -14769,7 +14835,7 @@ export function App() {
             return false;
           }
           event.preventDefault();
-          const highlightedWorkflow = filteredSlashWorkflows.find(
+          const highlightedWorkflow = choosableSlashWorkflows.find(
             (workflow) => workflow.id === resolvedActiveSlashWorkflowId
           );
           if (highlightedWorkflow) {
@@ -14778,9 +14844,9 @@ export function App() {
           return true;
         }
         if (event.key === "Enter") {
-          const selectedWorkflow =
-            filteredSlashWorkflows.find((workflow) => workflow.id === resolvedActiveSlashWorkflowId) ??
-            filteredSlashWorkflows[0];
+          const selectedWorkflow = choosableSlashWorkflows.find(
+            (workflow) => workflow.id === resolvedActiveSlashWorkflowId
+          );
           event.preventDefault();
           if (selectedWorkflow) {
             handleSelectComposerWorkflow(selectedWorkflow);
@@ -15051,21 +15117,10 @@ export function App() {
       const conversation = conversations.find(
         (item) => item.id === welcomeResumeTarget.conversationId
       );
-      const title = conversation?.title?.trim() ?? "";
-      const isGenericDraftTitle =
-        !title || title === "New conversation" || title === "Unsent draft";
       return {
         conversationId: welcomeResumeTarget.conversationId,
         kind: "resume",
-        label:
-          welcomeResumeTarget.kind === "active-run"
-            ? title && title !== "New conversation"
-              ? `Resume “${title}”`
-              : "Resume active run"
-            : isGenericDraftTitle
-              ? "Resume unsent draft"
-              : `Resume draft in “${title}”`,
-        meta: welcomeResumeTarget.kind === "active-run" ? "Run in progress" : "Unsent",
+        ...resumeWords(welcomeResumeTarget.kind, conversation?.title?.trim() ?? ""),
       };
     }
     return welcomeStarterConversation
@@ -16317,6 +16372,7 @@ export function App() {
               ).map((note) => note.note_id)}
               onOpenChange={setComposerNotePickerOpen}
               onSelect={attachNoteToActiveConversation}
+              onReturnFocus={returnFocusToComposer}
             />
           </Suspense>
         ) : null}
@@ -16374,6 +16430,7 @@ export function App() {
                 )
               }
               onNewNote={startNoteFromSelection}
+              onReturnFocus={returnFocusToComposer}
             />
           </Suspense>
         ) : null}

@@ -229,7 +229,11 @@ export function TokenActivityHeatmap({ daily }: { daily: TokenUsageDailyPoint[] 
                   style={{ gridRow: (active % 7) + 1, gridColumn: Math.floor(active / 7) + 1 }}
                 />
               </TooltipTrigger>
-              <TooltipContent className="max-w-none whitespace-nowrap tabular-nums">
+              <TooltipContent
+                className="max-w-none whitespace-nowrap tabular-nums"
+                // The tip takes the first Escape, so it goes with it. The next one reaches the dialog.
+                onEscapeKeyDown={() => setActive(null)}
+              >
                 <span className="font-medium">{shown.tokens}</span>
                 <span className="text-ink-secondary">{shown.day}</span>
               </TooltipContent>

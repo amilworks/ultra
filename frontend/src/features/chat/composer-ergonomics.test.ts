@@ -123,13 +123,29 @@ describe("the toolbar workflow picker leaves the draft its keys", () => {
 
   it("applies only an armed row, never the first one by default", () => {
     expect(toolbarEnter()).toMatch(/workflow\.id === resolvedActiveSlashWorkflowId/);
-    expect(toolbarEnter()).not.toMatch(/filteredSlashWorkflows\[0\]/);
+    expect(toolbarEnter()).not.toMatch(/(filtered|choosable)SlashWorkflows\[0\]/);
     const body = handler();
     expect(body.indexOf('if (event.key === "Enter" && composerWorkflowPickerOpen) {')).toBeLessThan(
       body.indexOf('if (event.key === "Enter") {')
     );
     const resolved = blockFrom("const resolvedActiveSlashWorkflowId = useMemo(() => {", "}, [");
-    expect(resolved).toMatch(/if \(composerWorkflowPickerOpen\) \{\s*return null;\s*\}\s*return filteredSlashWorkflows\[0\]/);
+    expect(resolved).toMatch(/if \(composerWorkflowPickerOpen\) \{\s*return null;\s*\}\s*return composerWorkflows\.bestComposerWorkflow\(/);
+  });
+
+  it("moves over and chooses only rows that can be chosen", () => {
+    expect(appSource).toMatch(
+      /const choosableSlashWorkflows = useMemo\(\s*\(\) => filteredSlashWorkflows\.filter\(\(workflow\) => !workflow\.comingSoon\)/
+    );
+    expect(handler()).not.toContain("filteredSlashWorkflows");
+    expect(blockFrom("const resolvedActiveSlashWorkflowId = useMemo(() => {", "]);")).not.toContain(
+      "filteredSlashWorkflows"
+    );
+  });
+
+  it("lets go of an armed row when the query changes, so Enter follows what was typed", () => {
+    expect(appSource).toMatch(
+      /useEffect\(\(\) => \{\s*setActiveSlashWorkflowId\(null\);\s*\}, \[slashWorkflowQuery\]\);/
+    );
   });
 
   it("lets only an arrow key arm a row, never the pointer", () => {

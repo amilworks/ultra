@@ -9,7 +9,7 @@ function Readout({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="readout"
       className={cn(
-        "inline-flex h-(--control) items-center gap-0.5 rounded-(--corner) bg-glass p-1 text-micro text-on-glass",
+        "inline-flex h-(--control) items-center gap-0.5 rounded-(--corner) bg-glass p-1 text-micro text-on-glass pointer-coarse:gap-2",
         className
       )}
       {...props}

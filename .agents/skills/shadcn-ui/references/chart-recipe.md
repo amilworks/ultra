@@ -61,8 +61,8 @@ identity on theme toggle. Aliased to Tailwind as `--color-chart-N` in the
 
 Use slots **1–4 for the common case** (most distinct); slot 8 is the neutral
 context series. The hex comments beside each token in `styles.css` are
-authoritative. Sequential + diverging ramp tokens (`--chart-seq-*`,
-`--chart-div-*`) exist for heatmaps. Full palette + CVD validation:
+authoritative. Sequential ramp tokens (`--chart-seq-*`) exist for heatmaps.
+Full palette, with the diverging ramp, + CVD validation:
 `backend/deepagents_runtime/skills/plots-and-diagrams/references/palette.md`.
 
 ## Security caveat — the ChartStyle sink

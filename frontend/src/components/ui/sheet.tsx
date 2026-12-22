@@ -43,7 +43,7 @@ function SheetContent({
   onCloseAutoFocus,
   ...props
 }: React.ComponentProps<typeof SheetPrimitive.Content> & {
-  side?: "top" | "right" | "bottom" | "left"
+  side?: "right" | "bottom" | "left"
   showCloseButton?: boolean
 }) {
   const returnFocus = useReturnFocus({ onOpenAutoFocus, onCloseAutoFocus })
@@ -57,7 +57,6 @@ function SheetContent({
           "fixed z-(--layer-dialog) flex flex-col gap-4 border-raised-edge bg-raised bg-clip-padding text-body shadow-(--shadow) outline-none [--slider-ground:var(--bg-raised)] data-[state=closed]:hidden",
           side === "right" && "inset-y-0 right-0 h-full w-full max-w-100 border-l",
           side === "left" && "inset-y-0 left-0 h-full w-full max-w-100 border-r",
-          side === "top" && "inset-x-0 top-0 h-auto rounded-b-dialog border-b",
           side === "bottom" &&
             "inset-x-0 bottom-0 h-auto max-h-[calc(100dvh-var(--control-lg))] overflow-y-auto rounded-t-dialog border-t",
           className

@@ -1,7 +1,8 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Button } from "./button";
+import { Checkbox } from "./checkbox";
 import { EmptyState } from "./empty-state";
 import { Field, SearchField } from "./field";
 import { ListRow } from "./list-row";
@@ -12,7 +13,9 @@ import { Problem } from "./problem";
 import { Progress } from "./progress";
 import { Stat, Stats } from "./stats";
 import { Status } from "./status";
+import { Switch } from "./switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./table";
+import { Tabs, TabsList, TabsTrigger } from "./tabs";
 import { ToggleGroup, ToggleGroupItem } from "./toggle-group";
 import { Tip } from "./tooltip";
 
@@ -159,6 +162,44 @@ describe("ToggleGroup", () => {
     expect(chip.querySelector("svg")).toBeTruthy();
   });
 
+  it("is a radio group when one can be chosen: the arrows choose as they go, Tab and a click do not", async () => {
+    const onValueChange = vi.fn();
+    render(
+      <ToggleGroup type="single" value="a" aria-label="View" onValueChange={onValueChange}>
+        <ToggleGroupItem value="a">Cards</ToggleGroupItem>
+        <ToggleGroupItem value="b">Table</ToggleGroupItem>
+      </ToggleGroup>
+    );
+    expect(screen.getByRole("radiogroup", { name: "View" })).toBeTruthy();
+    const [cards, table] = screen.getAllByRole("radio");
+    act(() => table.focus());
+    expect(onValueChange).not.toHaveBeenCalled();
+    act(() => cards.focus());
+    fireEvent.keyDown(cards, { key: "ArrowRight" });
+    await waitFor(() => expect(table).toHaveFocus());
+    expect(onValueChange.mock.calls).toEqual([["b"]]);
+    fireEvent.keyUp(table, { key: "ArrowRight" });
+    act(() => cards.focus());
+    act(() => table.focus());
+    expect(onValueChange).toHaveBeenCalledOnce();
+  });
+
+  it("stays a group of buttons when several can be on, and the arrows only move", async () => {
+    const onValueChange = vi.fn();
+    render(
+      <ToggleGroup type="multiple" variant="chip" value={["a"]} aria-label="Type" onValueChange={onValueChange}>
+        <ToggleGroupItem value="a">Image</ToggleGroupItem>
+        <ToggleGroupItem value="b">Table</ToggleGroupItem>
+      </ToggleGroup>
+    );
+    expect(screen.getByRole("group", { name: "Type" })).toBeTruthy();
+    const [image, table] = screen.getAllByRole("button");
+    act(() => image.focus());
+    fireEvent.keyDown(image, { key: "ArrowRight" });
+    await waitFor(() => expect(table).toHaveFocus());
+    expect(onValueChange).not.toHaveBeenCalled();
+  });
+
   it("stays on inside a Tip, whose own open and closed would replace it", () => {
     render(
       <ToggleGroup type="single" value="grid" aria-label="View">
@@ -212,6 +253,43 @@ describe("Progress", () => {
     const bar = screen.getByRole("progressbar", { name: "1 of 6 complete" });
     // The words say it all on a phone, where there is no room for the line.
     expect(bar.className).toContain("max-md:hidden");
+  });
+});
+
+describe("touch", () => {
+  it("lets a finger hit 44 by 44 on every part that is drawn smaller", () => {
+    // The reach is worked out from the part's own size (design-system/build-tokens.mjs), not counted by hand:
+    // an edge of 1px had taken 2 off each hand-counted one.
+    render(
+      <>
+        <Checkbox aria-label="Pick" />
+        <Switch aria-label="Memory" />
+        <Button size="icon-sm" aria-label="Pin" />
+        <Tabs defaultValue="a">
+          <TabsList variant="segment">
+            <TabsTrigger value="a">Day</TabsTrigger>
+          </TabsList>
+        </Tabs>
+        <ToggleGroup type="single" value="a" aria-label="View">
+          <ToggleGroupItem value="a">Cards</ToggleGroupItem>
+        </ToggleGroup>
+      </>
+    );
+    for (const part of [
+      screen.getByRole("checkbox"),
+      screen.getByRole("switch"),
+      screen.getByRole("button", { name: "Pin" }),
+      screen.getByRole("tab"),
+      screen.getByRole("radio"),
+    ]) {
+      expect(part.className, part.outerHTML).toMatch(/(^|\s)relative(\s|$)/);
+      expect(part.className).toContain("after:inset-(--touch-inset)");
+      expect(part.className).not.toMatch(/after:-inset-/);
+    }
+    // Segments lie side by side, so a narrow one grows instead of reaching over its neighbour.
+    for (const segment of [screen.getByRole("tab"), screen.getByRole("radio")]) {
+      expect(segment.className).toContain("pointer-coarse:min-w-10.5");
+    }
   });
 });
 

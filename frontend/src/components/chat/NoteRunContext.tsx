@@ -187,7 +187,7 @@ function NoteAppendProposalCard({
         title={error?.title ?? "This note update is no longer available"}
         details={error?.details}
         actions={
-          <Button type="button" variant="secondary" onClick={load}>
+          <Button type="button" variant="outline" onClick={load}>
             Try again
           </Button>
         }
@@ -339,7 +339,7 @@ function NotesUsedFooter({
             <li key={noteId} className="min-w-0">
               <Button
                 type="button"
-                variant="secondary"
+                variant="outline"
                 size="sm"
                 className="max-w-full"
                 onClick={() => onOpenNote(noteId)}

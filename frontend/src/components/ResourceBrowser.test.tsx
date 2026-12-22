@@ -1202,7 +1202,7 @@ describe("ResourceBrowser", () => {
     // The sheet says what it is; the captions say the rest.
     expect(sheet).not.toHaveAttribute("aria-describedby");
     const choices = (group: string): string[] =>
-      within(within(sheet).getByRole("group", { name: group }))
+      within(within(sheet).getByRole("radiogroup", { name: group }))
         .getAllByRole("radio")
         .map((radio) => radio.textContent ?? "");
     expect(choices("View")).toEqual(["Cards", "Table"]);
@@ -1406,7 +1406,7 @@ describe("ResourceBrowser", () => {
       // A phone has one view, so there is nothing to choose.
       expect(screen.getByRole("dialog", { name: "Filters" })).toBeInTheDocument();
       expect(screen.queryByRole("radio", { name: "Table" })).not.toBeInTheDocument();
-      expect(screen.queryByRole("group", { name: "View" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("radiogroup", { name: "View" })).not.toBeInTheDocument();
     } finally {
       restoreWidth();
     }

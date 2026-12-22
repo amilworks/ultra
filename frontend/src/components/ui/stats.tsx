@@ -33,7 +33,7 @@ function Stat({
     <div
       data-slot="stat"
       className={cn(
-        "min-w-0 px-5 py-4 outline-1 outline-[color-mix(in_srgb,var(--text-main)_12%,var(--bg-raised))] outline-solid",
+        "min-w-0 px-5 py-4 outline-1 outline-[color-mix(in_srgb,var(--text-main)_12%,var(--bg-raised))] outline-solid contrast-more:outline-(--control-edge)",
         className
       )}
       {...props}

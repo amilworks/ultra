@@ -153,7 +153,7 @@ describe("Hdf5DatasetPreview first paint", () => {
     expect(screen.getByTestId("slice-plane-canvas")).toBeInTheDocument();
     expect(screen.queryByTestId("volume-canvas")).not.toBeInTheDocument();
     expect(getHdf5ScalarVolume).not.toHaveBeenCalled();
-    expect(screen.getByRole("group", { name: "Slice orientation" })).toBeInTheDocument();
+    expect(screen.getByRole("radiogroup", { name: "Slice orientation" })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "XY" })).toBeChecked();
     expect(screen.getByRole("slider", { name: "XY plane slice" })).toHaveAttribute(
       "aria-valuetext",

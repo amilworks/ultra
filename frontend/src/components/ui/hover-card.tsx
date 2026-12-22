@@ -32,7 +32,7 @@ function HoverCardContent({
         align={align}
         sideOffset={sideOffset}
         className={cn(
-          "z-(--layer-menu) rounded-card border border-raised-edge bg-popover bg-clip-padding text-popover-foreground shadow-(--shadow) w-64 origin-(--radix-hover-card-content-transform-origin) p-4 text-body outline-hidden",
+          "z-(--layer-menu) rounded-card border border-raised-edge bg-popover bg-clip-padding text-popover-foreground shadow-(--shadow) w-64 origin-(--radix-hover-card-content-transform-origin) p-4 text-body outline-none",
           className
         )}
         {...props}

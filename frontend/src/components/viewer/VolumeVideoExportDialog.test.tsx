@@ -54,8 +54,8 @@ describe("VolumeVideoExportDialog", () => {
     const apiClient = renderDialog();
 
     fireEvent.click(screen.getByRole("button", { name: /export video/i }));
-    const sequence = within(screen.getByRole("group", { name: "Sequence" }));
-    const range = within(screen.getByRole("group", { name: "Frame range" }));
+    const sequence = within(screen.getByRole("radiogroup", { name: "Sequence" }));
+    const range = within(screen.getByRole("radiogroup", { name: "Frame range" }));
     fireEvent.click(sequence.getByRole("radio", { name: "Time series" }));
     fireEvent.click(range.getByRole("radio", { name: /^Complete/ }));
     expect(sequence.getByRole("radio", { name: "Time series" })).toBeChecked();

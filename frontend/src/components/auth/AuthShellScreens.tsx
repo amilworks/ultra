@@ -37,7 +37,7 @@ export function WorkOSRedirectScreen({
 }: WorkOSRedirectScreenProps) {
   const retry =
     !checking && !loading ? (
-      <Button type="button" variant="secondary" onClick={() => void onRetry()}>
+      <Button type="button" variant="outline" onClick={() => void onRetry()}>
         Try again
       </Button>
     ) : null;

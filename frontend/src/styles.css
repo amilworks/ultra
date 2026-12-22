@@ -38,9 +38,8 @@
   --account-avatar-foreground: var(--on-ink);
 
   --sidebar-width: var(--frame-sidebar);
-  --radius: 0.75rem;
 
-  /* shadcn's names. */
+  /* The names of shadcn's that something here reads. */
   --background: var(--bg-main);
   --foreground: var(--text-main);
   --card: var(--bg-raised);
@@ -49,22 +48,13 @@
   --popover-foreground: var(--text-main);
   --primary: var(--text-main);
   --primary-foreground: var(--on-ink);
-  --secondary: var(--bg-sunk);
-  --secondary-foreground: var(--text-main);
   --muted: var(--bg-sunk);
   --muted-foreground: var(--text-muted);
-  --accent: var(--bg-sunk);
-  --accent-foreground: var(--text-main);
   --destructive: var(--danger);
   --border: var(--line);
-  --input: var(--line);
 
   --sidebar-foreground: var(--text-secondary);
-  --sidebar-accent: var(--fill-1);
-  --sidebar-ink-hover: var(--text-main);
-  --sidebar-accent-foreground: var(--sidebar-ink-hover);
   --sidebar-border: var(--line);
-  --sidebar-ring: var(--ring);
 }
 
 *,
@@ -436,6 +426,11 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
   ):has(:is(input, textarea):focus) {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
+}
+
+/* The search that heads a picker runs from edge to edge, so the picker would cut off a ring around it. */
+:root:not([data-focus-source="pointer"]) [data-field-shell="inset"]:has(:is(input, textarea):focus) {
+  outline-offset: -2px;
 }
 
 .chat-find-bar:focus-within .chat-find-icon {
@@ -4248,10 +4243,13 @@ textarea.composer-editor::placeholder {
 }
 
 /* `md:` and `max-md:` switch where the form tokens do, at 720. `lg:` is 1080, where a screen may add a
-   second pane. For anything finer use a container query. */
+   second pane. For anything finer use a container query. In px, as every media query is: a rem in one grows
+   with the browser's default letter, and `md:` would then hide the sidebar before the phone's bar is there.
+   Tailwind's other widths are gone, so nothing can use a third. */
 @theme {
-  --breakpoint-md: 45rem;
-  --breakpoint-lg: 67.5rem;
+  --breakpoint-*: initial;
+  --breakpoint-md: 720px;
+  --breakpoint-lg: 1080px;
 }
 
 @theme inline {
@@ -4280,10 +4278,10 @@ textarea.composer-editor::placeholder {
   --text-heading--font-weight: 600;
   --text-heading--letter-spacing: var(--tracking-heading);
   --text-reading: var(--font-size-reading);
-  --text-reading--line-height: 1.625;
+  --text-reading--line-height: var(--line-height-reading);
   --text-reading--font-weight: 400;
-  --text-body: 0.875rem;
-  --text-body--line-height: 1.4286;
+  --text-body: var(--font-size-body);
+  --text-body--line-height: var(--line-height-body);
   --text-body--font-weight: var(--font-weight-body);
   --text-action: var(--font-size-action);
   --text-action--line-height: var(--line-height-action);
@@ -4301,23 +4299,9 @@ textarea.composer-editor::placeholder {
   --text-code--line-height: var(--line-height-code);
   --text-code--font-weight: var(--font-weight-mono);
 
-  /* Corners by role: `rounded-control`, `rounded-card`. Tailwind's own scale reaches the same values
-     under older names for vendored source: sm 8, md 10, lg 12, xl 16, 2xl 20. */
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-  --radius-2xl: calc(var(--radius) + 8px);
-  --radius-3xl: calc(var(--radius) + 12px);
-  --radius-4xl: calc(var(--radius) + 16px);
-
-  /* Grounds, fills and edges by name: `bg-raised`, `bg-fill-1`, `border-line-strong`. */
-  --color-page: var(--bg-page);
+  /* Grounds and edges by name: `bg-raised`, `border-line-strong`. A fill is `bg-(--fill-1)`. */
   --color-raised: var(--bg-raised);
   --color-sunk: var(--bg-sunk);
-  --color-fill-1: var(--fill-1);
-  --color-fill-2: var(--fill-2);
-  --color-fill-3: var(--fill-3);
   --color-line: var(--line);
   --color-line-strong: var(--line-strong);
   --color-raised-edge: var(--raised-edge);
@@ -4339,15 +4323,10 @@ textarea.composer-editor::placeholder {
   --color-popover-foreground: var(--popover-foreground);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
-  --color-secondary: var(--secondary);
-  --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
-  --color-accent: var(--accent);
-  --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
   --color-border: var(--border);
-  --color-input: var(--input);
   --color-ring: var(--ring);
   --color-chart-1: var(--chart-1);
   --color-chart-2: var(--chart-2);
@@ -4359,10 +4338,7 @@ textarea.composer-editor::placeholder {
   --color-chart-8: var(--chart-8);
   --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar-accent: var(--sidebar-accent);
-  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
-  --color-sidebar-ring: var(--sidebar-ring);
 }
 
 @layer base {
@@ -4437,6 +4413,12 @@ textarea.composer-editor::placeholder {
   transform: rotate(90deg);
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .chat-fold > summary > svg {
+    transition: none;
+  }
+}
+
 @media (pointer: coarse) {
   .chat-fold > summary::after {
     content: "";
@@ -4502,16 +4484,28 @@ button:active,
      tooltips, dialogs, sheets, toasts). Only floats cast a shadow, and they share
      one: --shadow. components/ui draws all three; nothing here repeats it. */
 
-  /* A highlighted row lifts its ground by an ink step, and muted detail on it
-     would fall under 4.5:1 (3.2:1 for Night's m2 on the raised float). While a
-     row is highlighted it promotes its muted ink one rung, to m1. */
+  /* Anything that fills lifts its ground by an ink step, and muted words on it
+     would fall under 4.5:1 (3.2:1 for Night's m2 on the raised float). So while a
+     row is highlighted, or a control is under the pointer, pressed, open or on,
+     it promotes its muted ink one rung, to m1. A tonal button is filled from the
+     start. */
   :is(
       [role="menuitem"],
       [role="menuitemcheckbox"],
       [role="menuitemradio"],
       [role="option"],
       [cmdk-item]
-    ):is([data-highlighted], [data-selected="true"], [aria-selected="true"]) {
+    ):is([data-highlighted], [data-selected="true"], [aria-selected="true"]),
+  :is(button, summary, a[data-slot], tr[data-interactive]):is(
+      [data-variant="outline"],
+      :hover,
+      :active,
+      [aria-selected="true"],
+      [aria-haspopup][aria-expanded="true"],
+      [aria-pressed="true"],
+      [aria-current]:not([aria-current="false"]),
+      [data-active="true"]
+    ) {
     --text-muted: var(--text-secondary);
     /* An alias computed at :root re-resolves here. */
     --muted-foreground: var(--text-muted);
@@ -4543,9 +4537,7 @@ button:active,
     }
   }
   [data-slot="dropdown-menu-content"],
-  [data-slot="dropdown-menu-sub-content"],
   [data-slot="context-menu-content"],
-  [data-slot="context-menu-sub-content"],
   [data-slot="select-content"],
   [data-slot="popover-content"],
   [data-slot="hover-card-content"],
@@ -4553,21 +4545,21 @@ button:active,
     --float-dx: 0px;
     --float-dy: calc(-1 * var(--float-settle));
   }
-  [data-side="top"]:is([data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="popover-content"], [data-slot="hover-card-content"], [data-slot="tooltip-content"]) {
+  [data-side="top"]:is([data-slot="dropdown-menu-content"], [data-slot="context-menu-content"], [data-slot="select-content"], [data-slot="popover-content"], [data-slot="hover-card-content"], [data-slot="tooltip-content"]) {
     --float-dy: var(--float-settle);
   }
-  [data-side="left"]:is([data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="popover-content"], [data-slot="hover-card-content"], [data-slot="tooltip-content"]) {
+  [data-side="left"]:is([data-slot="dropdown-menu-content"], [data-slot="context-menu-content"], [data-slot="select-content"], [data-slot="popover-content"], [data-slot="hover-card-content"], [data-slot="tooltip-content"]) {
     --float-dx: var(--float-settle);
     --float-dy: 0px;
   }
-  [data-side="right"]:is([data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="popover-content"], [data-slot="hover-card-content"], [data-slot="tooltip-content"]) {
+  [data-side="right"]:is([data-slot="dropdown-menu-content"], [data-slot="context-menu-content"], [data-slot="select-content"], [data-slot="popover-content"], [data-slot="hover-card-content"], [data-slot="tooltip-content"]) {
     --float-dx: calc(-1 * var(--float-settle));
     --float-dy: 0px;
   }
-  [data-state="open"]:is([data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="popover-content"], [data-slot="hover-card-content"]) {
+  [data-state="open"]:is([data-slot="dropdown-menu-content"], [data-slot="context-menu-content"], [data-slot="select-content"], [data-slot="popover-content"], [data-slot="hover-card-content"]) {
     animation: ui-float-in var(--motion-float) var(--motion-ease) both;
   }
-  [data-state="closed"]:is([data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="popover-content"], [data-slot="hover-card-content"]) {
+  [data-state="closed"]:is([data-slot="dropdown-menu-content"], [data-slot="context-menu-content"], [data-slot="select-content"], [data-slot="popover-content"], [data-slot="hover-card-content"]) {
     animation: ui-float-out var(--motion-exit) var(--motion-ease) both;
   }
   /* Tooltips are lighter and quicker: the same settle over --motion-tooltip. */
@@ -4658,12 +4650,10 @@ button:active,
     }
   }
   @media (prefers-reduced-motion: reduce) {
-    /* Floats appear in place; leaving is instant. */
+    /* Floats appear in place; leaving is instant. Each line is as specific as the rules it stops, or they win. */
     :is(
         [data-slot="dropdown-menu-content"],
-        [data-slot="dropdown-menu-sub-content"],
         [data-slot="context-menu-content"],
-        [data-slot="context-menu-sub-content"],
         [data-slot="select-content"],
         [data-slot="popover-content"],
         [data-slot="hover-card-content"],
@@ -4672,10 +4662,9 @@ button:active,
         [data-slot="alert-dialog-overlay"],
         [data-slot="sheet-overlay"],
         [data-slot="dialog-content"],
-        [data-slot="alert-dialog-content"],
-        [data-slot="sheet-content"],
-        [data-slot="sidebar"][data-mobile="true"]
-      ) {
+        [data-slot="alert-dialog-content"]
+      )[data-state],
+    :is([data-slot="sheet-content"], [data-slot="sidebar"][data-mobile="true"])[data-side][data-state] {
       animation: none;
     }
   }
@@ -4687,13 +4676,44 @@ button:active,
   [data-slot="button"] > svg:not(:only-child),
   [data-slot="sidebar-menu-button"] > svg:not(:only-child),
   [data-slot="dropdown-menu-item"] > svg:not(:only-child),
-  [data-slot="dropdown-menu-checkbox-item"] > svg:not(:only-child),
   [data-slot="dropdown-menu-radio-item"] > svg:not(:only-child),
   [data-slot="context-menu-item"] > svg:not(:only-child),
   [data-slot="select-item"] > svg:not(:only-child),
   [data-slot="command-item"] > svg:not(:only-child) {
     translate: 0 0.5px;
   }
+  /* FORCED COLOURS (a contrast theme in Windows) take every ground away, and what is chosen, on or current is
+     told by its ground. There it takes the system's own pair for a chosen thing, words and icons with it. */
+  @media (forced-colors: active) {
+    :is(
+        [data-slot="tabs-trigger"][data-state="active"],
+        [data-slot="toggle-group-item"][data-state="on"],
+        [data-slot="dropdown-menu-segment-item"][data-state="checked"],
+        [data-slot="switch"][data-state="checked"],
+        :is(button, a[data-slot]):is([aria-pressed="true"], [aria-current]:not([aria-current="false"]), [data-active="true"]),
+        :is([role^="menuitem"], [role="option"], [cmdk-item]):is([data-highlighted], [data-selected="true"])
+      ) {
+      background-color: Highlight;
+      forced-color-adjust: none;
+      &,
+      & * {
+        color: HighlightText;
+      }
+    }
+    [data-slot="switch-thumb"] {
+      background-color: currentColor;
+      forced-color-adjust: none;
+    }
+    /* A line to fill needs an edge where its ground was. */
+    :is([data-slot="slider-track"], [role="progressbar"]) {
+      outline: 1px solid CanvasText;
+      & > * {
+        background-color: Highlight;
+        forced-color-adjust: none;
+      }
+    }
+  }
+
   /* SCROLLBARS are hairlines of ink, never a track: thin, rounded, and quiet
      until the pointer asks for them. A scroller that hides its bar keeps its own
      rule (it is more specific than this one). */

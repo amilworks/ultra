@@ -2800,7 +2800,7 @@ const ConversationTranscript = memo(
             {hiddenMessageCount > 0 ? (
               <Button
                 type="button"
-                variant="secondary"
+                variant="outline"
                 className="mb-8 self-center"
                 onClick={() => setMessageWindow((size) => size + MESSAGE_WINDOW_SIZE)}
               >
@@ -15527,7 +15527,7 @@ export function App() {
                 className="flex-wrap"
                 action={
                   <>
-                    <Button type="button" variant="secondary" className="ml-2" onClick={() => setNoteSelectionDialogOpen(true)}>
+                    <Button type="button" variant="outline" className="ml-2" onClick={() => setNoteSelectionDialogOpen(true)}>
                       Resume
                     </Button>
                     <Button

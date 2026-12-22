@@ -12,13 +12,11 @@ const block = (selector, lines, pad = "") => `${pad}${selector} {\n${lines.map((
 /** The declarations of one theme's palette. */
 export function paletteLines(theme) {
   const chart = T.CHART[theme.name === "Day" ? "day" : "night"];
-  const div = [1, 2, 3, "mid", 5, 6, 7];
   return [
     `color-scheme: ${theme.name === "Day" ? "light" : "dark"};`,
     ...Object.entries(T.PALETTE_VARS).map(([key, name]) => `${name}: ${theme[key]};`),
     ...chart.series.map((value, i) => `--chart-${i + 1}: ${value};`),
     ...chart.seq.map((value, i) => `--chart-seq-${i + 1}: ${value};`),
-    ...chart.div.map((value, i) => `--chart-div-${div[i]}: ${value};`),
   ];
 }
 
@@ -29,19 +27,20 @@ const typeLines = Object.entries(T.TYPE).flatMap(([name, [size, line, weight, tr
   ...(tracking ? [`--tracking-${name}: ${tracking}em;`] : []),
 ]);
 
-const formLines = (form) => Object.entries(T.FORM_VARS).map(([key, name]) => `${name}: var(${form[key]});`);
+const formLines = (form, wanted = () => true) => Object.entries(T.FORM_VARS).filter(([key]) => wanted(key)).map(([key, name]) => `${name}: var(${form[key]});`);
+const isFrame = (key) => T.FORM_FRAME.includes(key);
 
 export function buildTokensCss() {
   const scale = [
     ...typeLines,
     ...T.SPACE.map((px) => `--space-${px}: ${rem(px)};`),
     ...Object.entries(T.CONTROL).map(([name, px]) => `--control-${name}: ${rem(px)};`),
+    // How far a part smaller than a finger reaches past its own edges, as the inset of its ::after.
+    `--touch-inset: min(0px, (100% - var(--control-lg)) / 2);`,
     ...Object.entries(T.RADIUS).map(([name, px]) => `--radius-${name}: ${px}px;`),
     ...Object.entries(T.FRAME).map(([name, value]) => `--frame-${kebab(name)}: ${typeof value === "number" ? rem(value) : value};`),
     ...Object.entries(T.LAYER).map(([name, value]) => `--layer-${name}: ${value};`),
-    `--icon-size: ${rem(T.ICON.size)};`,
     `--icon-size-phone-header: ${rem(T.ICON.phoneHeader)};`,
-    `--icon-stroke: ${T.ICON.stroke};`,
     // Mixed from the theme's own ink. `.dark` also sits on <html>, so one declaration resolves per theme.
     `--fill-1: color-mix(in srgb, var(--text-main) ${T.STATE.fill1}%, transparent);`,
     `--fill-2: color-mix(in srgb, var(--text-main) ${T.STATE.fill2}%, transparent);`,
@@ -68,7 +67,11 @@ ${block(":root", scale)}
 /* The form: all that changes on a phone. Controls read these, never a size of their own. */
 ${block(":root", formLines(T.FORM.desktop))}
 @media (max-width: ${T.BREAKPOINT.phone - 0.02}px) {
-${block(":root", formLines(T.FORM.phone), "  ")}
+${block(":root", formLines(T.FORM.phone, isFrame), "  ")}
+}
+/* A finger needs the phone's controls whatever the width. */
+@media (max-width: ${T.BREAKPOINT.phone - 0.02}px), (pointer: coarse) {
+${block(":root", formLines(T.FORM.phone, (key) => !isFrame(key)), "  ")}
 }
 
 /* Day */
@@ -76,6 +79,11 @@ ${block(":root", paletteLines(T.DAY))}
 
 /* Night */
 ${block(".dark", paletteLines(T.NIGHT))}
+
+/* Someone who asks for more contrast gets edges, in both themes. */
+@media (prefers-contrast: more) {
+${block(":root, .dark", Object.entries(T.MORE_CONTRAST).map(([key, value]) => `${T.PALETTE_VARS[key]}: ${value};`), "  ")}
+}
 `;
 }
 

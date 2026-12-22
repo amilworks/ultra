@@ -72,6 +72,9 @@ describe("Settings section keyboard focus", () => {
   });
 
   it("leaves the tabs to their part: a rule in styles.css would outrank its classes", () => {
-    expect(stylesSource).not.toMatch(/tabs-(list|trigger)|\[role="tab"\]|app-settings-nav/);
+    // Under forced colours the classes' own grounds are gone, so one shared rule marks the chosen tab there.
+    const forced = stylesSource.match(/\n {2}@media \(forced-colors: active\) \{[\s\S]*?\n {2}\}/)?.[0] ?? "";
+    expect(forced).toContain('[data-slot="tabs-trigger"][data-state="active"]');
+    expect(stylesSource.replace(forced, "")).not.toMatch(/tabs-(list|trigger)|\[role="tab"\]|app-settings-nav/);
   });
 });

@@ -25,7 +25,7 @@ const LIST_LOOK: Record<TabsLook, string> = {
 const TRIGGER_LOOK: Record<TabsLook, string> = {
   line: "rounded-card px-(--tab-pad) text-action text-muted-foreground hover:text-foreground data-[state=active]:text-foreground after:absolute after:inset-x-(--tab-pad) after:bottom-0 after:h-0.5 after:bg-foreground after:opacity-0 data-[state=active]:after:opacity-100 focus-visible:-outline-offset-6",
   segment:
-    "h-(--control-in) gap-1 rounded-(--corner-in) border border-transparent bg-clip-padding px-3 text-small font-medium text-foreground data-[state=active]:border-raised-edge data-[state=active]:bg-segment-on focus-visible:-outline-offset-2 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-1",
+    "h-(--control-in) gap-1 rounded-(--corner-in) border border-transparent bg-clip-padding px-3 text-small font-medium text-foreground data-[state=active]:border-raised-edge data-[state=active]:bg-segment-on focus-visible:-outline-offset-2 pointer-coarse:min-w-10.5 pointer-coarse:after:absolute pointer-coarse:after:inset-(--touch-inset)",
   rows: "h-(--control) justify-start gap-2 rounded-row px-3 text-action text-foreground hover:bg-(--fill-1) active:bg-(--fill-2) data-[state=active]:bg-(--fill-2) [&_svg]:text-ink-secondary focus-visible:-outline-offset-2",
 };
 

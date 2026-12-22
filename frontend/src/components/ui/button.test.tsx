@@ -2,13 +2,12 @@ import { describe, expect, it } from "vitest";
 
 import { buttonVariants } from "./button";
 
-const VARIANTS = ["default", "destructive", "outline", "secondary", "ghost", "link"] as const;
+const VARIANTS = ["default", "destructive", "outline", "ghost", "link"] as const;
 
 describe("buttonVariants", () => {
-  it("draws outline and secondary as one tonal look, a fill you can see in both themes", () => {
+  it("draws outline as a tonal look, a fill you can see in both themes", () => {
     const classes = buttonVariants({ variant: "outline" });
 
-    expect(classes).toBe(buttonVariants({ variant: "secondary" }));
     expect(classes).toContain("bg-(--fill-1)");
     expect(classes).not.toMatch(/(^|\s)border(\s|$)/);
   });
@@ -30,13 +29,20 @@ describe("buttonVariants", () => {
     // Open means it opened a menu or a dialog. A disclosure that is unfolded shows that by itself, and
     // a tooltip's own data-state on the button must not read as open.
     expect(buttonVariants({ variant: "ghost" })).toContain("[&[aria-haspopup][aria-expanded=true]]:bg-(--fill-2)");
-    for (const variant of ["outline", "secondary"] as const) {
-      const classes = buttonVariants({ variant });
-      expect(classes, variant).toContain("hover:bg-(--fill-2)");
-      expect(classes, variant).toContain("active:bg-(--fill-3)");
-      expect(classes, variant).toContain("[&[aria-haspopup][aria-expanded=true]]:bg-(--fill-3)");
-    }
+    const outline = buttonVariants({ variant: "outline" });
+    expect(outline).toContain("hover:bg-(--fill-2)");
+    expect(outline).toContain("active:bg-(--fill-3)");
+    expect(outline).toContain("[&[aria-haspopup][aria-expanded=true]]:bg-(--fill-3)");
     expect(buttonVariants({ variant: "default" })).toContain("active:bg-(--solid-down)");
+  });
+
+  it("answers nothing while it is off, whichever way it was turned off", () => {
+    // `aria-disabled` keeps a button in the tab order, so `disabled:` alone would leave its hover fill on.
+    const classes = buttonVariants();
+    for (const off of ["disabled", "aria-disabled"]) {
+      expect(classes, off).toContain(`${off}:pointer-events-none`);
+      expect(classes, off).toContain(`${off}:opacity-(--disabled)`);
+    }
   });
 
   it("sets destructive labels in the theme's ground ink, which clears AA on danger in both themes", () => {

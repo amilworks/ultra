@@ -751,7 +751,7 @@ function BisqueMarkdownLink({
               <strong>This resource is in BisQue</strong>
               <p>The viewer there has the full image, its tools and who may see it.</p>
               {bisqueMeta.resourceId ? <code>{bisqueMeta.resourceId}</code> : null}
-              <Button asChild variant="secondary" className="mt-2 self-start">
+              <Button asChild variant="outline" className="mt-2 self-start">
                 <a href={bisqueMeta.clientViewUrl} target="_blank" rel="noreferrer">
                   Open viewer
                 </a>

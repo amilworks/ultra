@@ -12,6 +12,7 @@ import { Tip } from "@/components/ui/tooltip";
 import type { ApiClient } from "@/lib/api";
 import type { Hdf5DatasetSummary, Hdf5MaterialsDashboardResponse, UploadViewerInfo } from "@/types";
 
+import { isInLayerOverViewer } from "../fullscreenState";
 import { ViewerFullscreenName } from "../ViewerFrame";
 import { ViewerPanelFacts } from "../ViewerPanel";
 import { Hdf5Inspector } from "./Hdf5Inspector";
@@ -237,6 +238,9 @@ export function Hdf5ViewerShell({
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" && event.key !== "Esc") {
+        return;
+      }
+      if (isInLayerOverViewer(event.target, shellRef.current)) {
         return;
       }
       const ownsNativeFullscreen =

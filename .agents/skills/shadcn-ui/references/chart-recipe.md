@@ -43,7 +43,7 @@ tooltip, series colored via `var(--color-<dataKey>)`. For ≥2 series add
 the title names it.
 
 ## The `--chart-*` token map
-Defined once in `frontend/src/styles.css` — `:root` (light) and `.dark`. Each
+Defined once in `frontend/design-system/tokens.mjs`, for light and dark. Each
 slot keeps its **hue** across themes (only L/C shift), so a series never changes
 identity on theme toggle. Aliased to Tailwind as `--color-chart-N` in the
 `@theme inline` block (enables `bg-chart-1` etc. for legend swatches).

@@ -7,7 +7,8 @@ the current tool and design authority.
 
 - Use pnpm and the CI Node major. Run focused tests with `pnpm test:unit <paths>` from this directory; an extra `--` can change argument forwarding. Inspect scripts before inventing command names.
 - Components in `src/components/ui/` are vendored source. Preserve local adaptations. Use the installed shadcn CLI when adding a component and inspect its generated diff.
-- Use the existing Ultra font and semantic tokens. Chrome stays neutral; color conveys a defined data or product meaning. Do not infer current fonts, radii, or palette values from an old incident note.
+- The design system is [`design-system/README.md`](design-system/README.md): its rules, its tokens, and a recipe for each screen. Values come from `design-system/tokens.mjs`, so never edit `src/tokens.css` by hand. Change a control in `src/components/ui/`, not from a screen's CSS, and run `pnpm design:check`; its counts may only go down.
+- Chrome stays neutral; color conveys a defined data or product meaning. Do not infer current fonts, radii, or palette values from an old incident note.
 - For composer work, read `src/components/composer/README.md` when present. Preserve the single mounted editor, atomic inline references, draft recovery, IME/undo, and queue/steer semantics. Include portaled menus in shared token scopes.
 - Bind cached and async results to the current owner, source, selectors, and generation. Discard stale responses without erasing unresolved mutation recovery. Runtime-decode mutation receipts before reporting success.
 - Preserve account isolation across storage, toasts, delayed callbacks, and recovery. A UI timeout does not cancel an in-flight server mutation.

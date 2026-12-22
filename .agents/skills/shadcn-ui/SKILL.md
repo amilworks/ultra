@@ -22,8 +22,9 @@ guidance below.
   `style: new-york`, `baseColor: neutral`, `cssVariables: true`, `rsc: false`,
   aliases `ui → @/components/ui`, `lib → @/lib`, `hooks → @/hooks`.
 - **Tailwind v4** (`@tailwindcss/vite`) — there is **no `tailwind.config.*`**.
-  Design tokens live in `frontend/src/styles.css` (`:root`, `.dark`, and an
-  `@theme inline` block that maps them to Tailwind color utilities).
+  Design tokens are written in `frontend/design-system/tokens.mjs` and generated into
+  `frontend/src/tokens.css` by `pnpm design:tokens`. The `@theme` blocks in
+  `frontend/src/styles.css` map them to Tailwind utilities.
 - **Components are vendored into the repo** under `src/components/ui/` (and
   `src/components/prompt-kit/`). They are checked in and edited in place — they
   are **not** fetched at runtime.
@@ -47,11 +48,13 @@ cd frontend && pnpm exec shadcn add <name>
 
 ## House design defaults
 Ultra is a near-monochrome, ink-forward, editorial system. Color is reserved for
-defined meaning (find the current design comments in `src/styles.css`).
+defined meaning. The rules, the shared parts and a recipe for each screen are in
+[`frontend/design-system/README.md`](../../../frontend/design-system/README.md);
+read it before you style anything.
 - **Chrome stays neutral.** Axes, gridlines, borders, labels use `--line`,
   `--border`, `--text-muted`, `--muted-foreground` — never a chart hue.
 - **Color = data meaning only.** A series gets a `--chart-*` hue; a warning gets
-  amber `#b45309`; a failure gets `--destructive` / `--danger` `#c62828`.
+  `--status-warn`; a failure gets `--danger`, beside a word or an icon.
   "Healthy is communicated by silence" — don't paint success green.
 - **Ink is the brand.** The one filled button per view is near-black, not colored.
 - **Tokens only, zero hue literals.** No hardcoded hex in components — reference

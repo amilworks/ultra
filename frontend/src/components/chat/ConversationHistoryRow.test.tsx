@@ -166,7 +166,8 @@ describe("ConversationHistoryRow", () => {
     expect([...more.classList].filter((name) => name.includes("opacity-"))).toEqual([
       "md:pointer-fine:opacity-0",
       "md:pointer-fine:group-hover/menu-item:opacity-100",
-      "md:pointer-fine:group-has-focus-visible/menu-item:opacity-100",
+      "md:pointer-fine:peer-focus-visible/menu-button:opacity-100",
+      "md:pointer-fine:focus-visible:opacity-100",
       "md:pointer-fine:aria-expanded:opacity-100",
     ]);
     // It stays in the tab order either way.

@@ -1,7 +1,7 @@
 import { formatElapsed, formatTokens } from "@/lib/format";
 import type { RunTokenUsage } from "@/types";
 
-import { Fold } from "./Fold";
+import { MountedFold } from "./Fold";
 
 export type RunLineProps = {
   /** The turn's accumulated chain-of-thought, empty when there is none to show. */
@@ -37,7 +37,7 @@ export function RunLine({ reasoning, durationSeconds, tokenUsage }: RunLineProps
   }
 
   return (
-    <Fold summary={line}>
+    <MountedFold summary={line}>
       {text ? <div className="reasoning-trace-body">{text}</div> : null}
       {tokenUsage ? (
         <p className="text-caption text-muted-foreground">
@@ -45,6 +45,6 @@ export function RunLine({ reasoning, durationSeconds, tokenUsage }: RunLineProps
           {tokenUsage.model ? ` · ${tokenUsage.model}` : null}
         </p>
       ) : null}
-    </Fold>
+    </MountedFold>
   );
 }

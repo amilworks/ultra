@@ -444,9 +444,11 @@ const sidebarMenuButtonVariants = cva(
   [
     "peer/menu-button flex w-full items-center gap-2 overflow-hidden rounded-row px-3 text-left text-action text-foreground outline-none transition-[background-color,color] hover:bg-(--fill-1) active:bg-(--fill-2) disabled:pointer-events-none disabled:opacity-(--disabled) aria-disabled:pointer-events-none aria-disabled:opacity-(--disabled) data-[active=true]:bg-(--fill-2) [&[aria-haspopup][aria-expanded=true]]:bg-(--fill-2) [&>span:last-child]:truncate [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-ink-secondary focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2",
     // Room for a SidebarMenuAction at the row's end. One that shows itself on hover takes the room only then.
-    "group-has-data-[sidebar=menu-action]/menu-item:pr-9 max-md:group-has-data-[sidebar=menu-action]/menu-item:pr-11",
-    "md:pointer-fine:group-has-data-[reveal=hover]/menu-item:pr-3",
-    "md:pointer-fine:group-hover/menu-item:group-has-data-[reveal=hover]/menu-item:pr-9 md:pointer-fine:group-has-focus-visible/menu-item:group-has-data-[reveal=hover]/menu-item:pr-9 md:pointer-fine:group-has-[[data-reveal=hover][aria-expanded=true]]/menu-item:pr-9",
+    // The row looks at its neighbour, not at the item around both (`group-has-…`): that would have Chrome work
+    // out the style of the whole page again each time a menu, a tooltip or a dialog comes or goes.
+    "has-[~[data-sidebar=menu-action]]:pr-9 max-md:has-[~[data-sidebar=menu-action]]:pr-11",
+    "md:pointer-fine:has-[~[data-reveal=hover]]:pr-3",
+    "md:pointer-fine:group-hover/menu-item:has-[~[data-reveal=hover]]:pr-9 md:pointer-fine:focus-visible:has-[~[data-reveal=hover]]:pr-9 md:pointer-fine:has-[~[data-reveal=hover]:is(:focus-visible,[aria-expanded=true])]:pr-9",
   ],
   {
     variants: {
@@ -514,7 +516,7 @@ function SidebarMenuAction({
         "pointer-coarse:after:absolute pointer-coarse:after:-inset-1",
         // A mouse and a keyboard bring it up; a finger cannot hover, so there it is always shown.
         showOnHover &&
-          "md:pointer-fine:opacity-0 md:pointer-fine:group-hover/menu-item:opacity-100 md:pointer-fine:group-has-focus-visible/menu-item:opacity-100 md:pointer-fine:aria-expanded:opacity-100",
+          "md:pointer-fine:opacity-0 md:pointer-fine:group-hover/menu-item:opacity-100 md:pointer-fine:peer-focus-visible/menu-button:opacity-100 md:pointer-fine:focus-visible:opacity-100 md:pointer-fine:aria-expanded:opacity-100",
         className
       )}
       {...props}

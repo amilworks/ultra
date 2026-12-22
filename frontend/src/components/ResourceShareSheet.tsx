@@ -22,6 +22,7 @@ import {
   readResourceError,
   resourceNameTail,
 } from "@/features/resources/presentation";
+import { sentenceCase } from "@/lib/words";
 import type {
   ResourceCollectionRecord,
   ResourceCollectionShareGrantRecord,
@@ -359,13 +360,6 @@ export function CollectionAccessList({
   );
 }
 
-const sentence = (value: string): string =>
-  value
-    .replace(/[_-]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/^\w/, (first) => first.toUpperCase());
-
 /* Access to one file, with what was revoked, because this list is also the record of who could read it. */
 export function ResourceAccessList({
   grants,
@@ -398,7 +392,7 @@ export function ResourceAccessList({
             const revoking = Boolean(revokingById[grant.grant_id]);
             const details = [
               grant.grantee_user_id ? grant.grantee_org_id : "",
-              sentence(String(grant.role || "").trim() || "read"),
+              sentenceCase(String(grant.role || "").trim() || "read"),
               formatResourceDay(grant.updated_at || grant.created_at),
             ]
               .filter(Boolean)
@@ -408,7 +402,7 @@ export function ResourceAccessList({
                 key={grant.grant_id}
                 name={name}
                 details={details}
-                status={sentence(String(grant.status || "Unknown"))}
+                status={sentenceCase(String(grant.status || "Unknown"))}
                 action={
                   status === "active" && onRevoke ? (
                     <Button

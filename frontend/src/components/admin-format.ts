@@ -50,11 +50,5 @@ export const formatAdminDateTime = (iso: string | null | undefined): string => {
   });
 };
 
-/** A status as the server writes it (`waiting_for_input`), as a person reads it ("Waiting for input"). */
-export const sentenceCase = (value: string): string => {
-  const words = value.replace(/_/g, " ").trim();
-  return words ? words.charAt(0).toUpperCase() + words.slice(1) : words;
-};
-
 /** Steps on an axis of whole things: five, and fewer when there aren't five to count, so two runs never rise halfway up a chart of four. */
 export const countSteps = (values: number[]): number => Math.min(5, Math.max(1, ...values) + 1);

@@ -35,6 +35,7 @@ import {
 } from "@/components/ui/table";
 import { useActionFocus } from "@/hooks/use-action-focus";
 import { formatBytes } from "@/lib/format";
+import { errorText, sentenceCase } from "@/lib/words";
 import type {
   AdminCreateOrganizationRequest,
   AdminCreateUserRequest,
@@ -56,7 +57,7 @@ import {
   type AdminActionError,
   type AdminLoadErrors,
 } from "./AdminParts";
-import { formatAdminDateTime, formatCount, sentenceCase } from "./admin-format";
+import { formatAdminDateTime, formatCount } from "./admin-format";
 
 export type AdminUsersProps = {
   /** The accounts a search left, and how many there are when that is more than the server sends at once. */
@@ -125,8 +126,6 @@ const optionName = (org: AdminOrganization, all: AdminOrganization[]): string =>
   return shared || !org.name ? [org.name, org.org_id].filter(Boolean).join(", ") : org.name;
 };
 
-const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-
 /** A button that opens a short form. The form keeps what was typed until it has been saved. */
 function FormDialog({
   opener,
@@ -165,7 +164,7 @@ function FormDialog({
         setOpen(false);
       }
     } catch (error) {
-      setRefusal(messageOf(error));
+      setRefusal(errorText(error));
     } finally {
       setSaving(false);
     }

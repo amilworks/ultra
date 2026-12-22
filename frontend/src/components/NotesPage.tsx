@@ -86,6 +86,7 @@ import {
   type NoteDraftRecoveryRecord,
 } from "@/lib/noteDraftRecovery";
 import { markdownForUpload } from "@/lib/ultraResource";
+import { errorText } from "@/lib/words";
 import type { ResourceRecord } from "@/types";
 /* Types only — the editor chunk (ProseMirror + remark) must never ride the
    main bundle; the value import below is the lazy one. */
@@ -199,13 +200,10 @@ const noteRecordMatchesDraftContent = (record: NoteRecord, draft: NoteDraft): bo
   record.pinned === draft.pinned &&
   record.editor_mode === draft.editorMode;
 
-const errorDetails = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
-
 const deleteProblem = (error: unknown): NoteProblem => ({
   title: "Ultra couldn’t delete this note",
   help: "It is still here. Try again in a moment.",
-  details: errorDetails(error),
+  details: errorText(error),
 });
 
 const noteRecordForLocalDraft = (): NoteRecord => {
@@ -585,7 +583,7 @@ export function NotesPage({
         if (generation !== searchGenerationRef.current) {
           return;
         }
-        const message = errorDetails(error);
+        const message = errorText(error);
         if (offset === 0) {
           setItems([]);
           setListError(message);
@@ -693,7 +691,7 @@ export function NotesPage({
           if (generation !== resourceGenerationRef.current) {
             return;
           }
-          setResourceError(errorDetails(error));
+          setResourceError(errorText(error));
           setResourceLoading(false);
         });
     }, 160);
@@ -1048,7 +1046,7 @@ export function NotesPage({
           }
           setSaveState("error");
           setSaveProblem(
-            navigator.onLine ? { kind: "failed", details: errorDetails(error) } : { kind: "offline" }
+            navigator.onLine ? { kind: "failed", details: errorText(error) } : { kind: "offline" }
           );
           return false;
         }
@@ -1292,7 +1290,7 @@ export function NotesPage({
           dropFromList(noteId);
           setEditorError(NOTE_GONE);
         } else {
-          setEditorError({ title: "Ultra couldn’t open this note", details: errorDetails(error) });
+          setEditorError({ title: "Ultra couldn’t open this note", details: errorText(error) });
         }
         setActiveNote(null);
       } finally {
@@ -1775,7 +1773,7 @@ export function NotesPage({
       }
     } catch (error) {
       if (draftRef.current?.noteId === noteId) {
-        setConflictError(errorDetails(error));
+        setConflictError(errorText(error));
       }
     }
   }, [apiClient]);
@@ -1969,7 +1967,7 @@ export function NotesPage({
           setEditorError({
             title: files.length === 1 ? "Ultra couldn’t upload this file" : "Ultra couldn’t upload these files",
             help: "Nothing was added to the note. Try again.",
-            details: errorDetails(error),
+            details: errorText(error),
           });
         }
       } finally {

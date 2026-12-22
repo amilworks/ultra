@@ -34,6 +34,7 @@ import { TrainingStatTiles } from "./TrainingStatTiles";
 import { VersionHistory } from "./VersionHistory";
 import { VersionTable } from "./VersionTable";
 import { formatCount, formatTimestamp } from "./format";
+import type { Trouble } from "./trouble";
 
 type TrainingOperationsProps = {
   apiClient: ApiClient;
@@ -45,9 +46,6 @@ type TrainingOperationsProps = {
   toolbar?: HTMLElement | null;
   onReview?: () => void;
 };
-
-/** What went wrong, and the raw message for whoever wants it. */
-type Trouble = { title: string; help?: string; details?: string; reload?: boolean };
 
 const DEFAULT_MODEL_KEY = "yolov5_rarespot";
 const POLL_INTERVAL_MS = 5000;

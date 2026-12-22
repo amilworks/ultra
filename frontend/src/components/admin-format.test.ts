@@ -6,7 +6,6 @@ import {
   formatCount,
   formatDuration,
   formatShare,
-  sentenceCase,
 } from "./admin-format";
 
 describe("admin format", () => {
@@ -46,10 +45,8 @@ describe("admin format", () => {
     expect(formatDuration(5420)).toBe("1.5 h");
   });
 
-  it("writes counts and the server's statuses for a person", () => {
+  it("writes counts for a person", () => {
     expect(formatCount(1284)).toBe("1,284");
     expect(formatCount(undefined)).toBe("0");
-    expect(sentenceCase("waiting_for_input")).toBe("Waiting for input");
-    expect(sentenceCase("")).toBe("");
   });
 });

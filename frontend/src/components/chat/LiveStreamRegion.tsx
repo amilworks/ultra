@@ -1,6 +1,6 @@
 import { MarkdownResponseStream } from "@/components/prompt-kit/markdown-response-stream";
 
-import { Fold } from "./Fold";
+import { MountedFold } from "./Fold";
 
 export type LiveStreamRegionProps = {
   messageId: string;
@@ -43,8 +43,8 @@ export function LiveStreamRegion({
   }
 
   return (
-    <Fold summary="Live reasoning" className="live-reasoning">
+    <MountedFold summary="Live reasoning" className="live-reasoning">
       {body}
-    </Fold>
+    </MountedFold>
   );
 }

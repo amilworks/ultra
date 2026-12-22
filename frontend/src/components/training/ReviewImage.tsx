@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
-import { Maximize, Minus, Plus } from "lucide-react";
-import { Readout, ReadoutButton } from "@/components/ui/readout";
+import { Maximize, ZoomIn, ZoomOut } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Tip } from "@/components/ui/tooltip";
 import type {
   ReviewAnnotation,
@@ -244,11 +244,22 @@ export function ReviewImage({
               );
             })}
         </svg>
-        {problem ? (
+        {problem && (
           <div className="absolute inset-0 grid place-items-center bg-(--viewer-bg) p-4">{problem}</div>
-        ) : (
-          <Readout
-            className="absolute top-3 right-3"
+        )}
+      </div>
+      {/* Under the picture: nothing may cover what has to be judged. */}
+      <div className="mt-1 flex min-h-(--control) items-center justify-between gap-4 text-small text-foreground">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
+          {classes.length ? (
+            classes.map((name) => <ClassName key={name} name={name} />)
+          ) : (
+            <span className="text-muted-foreground">No boxes yet</span>
+          )}
+        </div>
+        {!problem && (
+          <div
+            className="flex h-(--control) shrink-0 items-center gap-0.5 rounded-(--corner) bg-(--fill-1) p-1"
             role="group"
             aria-label="Image navigation. Arrow keys pan the image."
             onKeyDown={(event) => {
@@ -265,44 +276,28 @@ export function ReviewImage({
               ]);
             }}
           >
-            <Tip label="Zoom out" side="bottom">
-              <ReadoutButton
-                className="max-md:w-(--control)"
-                aria-label="Zoom out"
-                disabled={locked}
-                onClick={() => zoom(1.5)}
-              >
-                <Minus aria-hidden />
-              </ReadoutButton>
-            </Tip>
-            <Tip label="Zoom in" side="bottom">
-              <ReadoutButton
-                className="max-md:w-(--control)"
-                aria-label="Zoom in"
-                disabled={locked}
-                onClick={() => zoom(1 / 1.5)}
-              >
-                <Plus aria-hidden />
-              </ReadoutButton>
-            </Tip>
-            <Tip label="Reset zoom" side="bottom">
-              <ReadoutButton
-                className="max-md:w-(--control)"
-                aria-label="Reset zoom"
-                disabled={locked}
-                onClick={() => setViewport(null)}
-              >
-                <Maximize aria-hidden />
-              </ReadoutButton>
-            </Tip>
-          </Readout>
-        )}
-      </div>
-      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-small text-foreground">
-        {classes.length ? (
-          classes.map((name) => <ClassName key={name} name={name} />)
-        ) : (
-          <span className="text-muted-foreground">No boxes yet</span>
+            {(
+              [
+                ["Zoom out", ZoomOut, () => zoom(1.5)],
+                ["Zoom in", ZoomIn, () => zoom(1 / 1.5)],
+                ["Reset zoom", Maximize, () => setViewport(null)],
+              ] as const
+            ).map(([label, Icon, onClick]) => (
+              <Tip key={label} label={label} side="bottom">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="max-md:w-(--control)"
+                  aria-label={label}
+                  disabled={locked}
+                  onClick={onClick}
+                >
+                  <Icon aria-hidden />
+                </Button>
+              </Tip>
+            ))}
+          </div>
         )}
       </div>
     </>

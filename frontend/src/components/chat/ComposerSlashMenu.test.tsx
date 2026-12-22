@@ -254,6 +254,19 @@ describe("ComposerSlashMenu", () => {
     expect(slugs.get("bisque_download_resource")).not.toBe(slugs.get("find_bisque_assets"));
   });
 
+  it("shows the same slug for a row however far the list is narrowed", () => {
+    // Without the other BisQue rows beside it, “bisque” looked like this one's own.
+    render(
+      <ComposerSlashMenu
+        mode="workflow"
+        workflowGroups={workflowGroupsForQuery("upload")}
+        activeWorkflowId={null}
+        onSelectWorkflow={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId("composer-workflow-upload_to_bisque")).toHaveTextContent(/\/upload$/);
+  });
+
   it("fades the end of the list only while there is more below it", () => {
     render(
       <ComposerSlashMenu

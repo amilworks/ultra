@@ -84,7 +84,7 @@ picker must still open in the user's gesture. When a dropdown opens another
 picker, release its focus scope before handing focus to the destination; do not
 restore focus to the editor in between. A button that goes away with its own press
 (Send, Stop, Steer, Queue, a cross, Clear) and a picker that closes give focus back to
-the text, except after a tap on a phone, where it would raise the keyboard unasked.
+the text, except after a tap on a touch screen, where it would raise the keyboard unasked.
 Escape closes a picker without sending.
 Opening or changing a workflow from the toolbar preserves the draft verbatim;
 only a typed slash command uses draft text as its search query. Flush draft text

@@ -141,8 +141,7 @@ import {
   applyTranscriptFindHighlights,
   clearTranscriptFindHighlights,
   computeTranscriptFindMatches,
-  locateFindMatch,
-  revealFindMatch,
+  holdFindMatch,
 } from "./lib/transcript-find";
 import { textFromSelection } from "./lib/selection-capture";
 import { TranscriptFindBar } from "./components/chat/TranscriptFindBar";
@@ -747,6 +746,8 @@ type UiMessage = {
   errorReason?: string;
   // The turn failed on its files, before Ultra was asked anything.
   uploadFailed?: boolean;
+  // They were only on this page, and it has been loaded again since.
+  filesGone?: boolean;
   runId?: string;
   durationSeconds?: number;
   progressEvents?: ProgressEvent[];
@@ -1799,6 +1800,7 @@ const toUiMessages = (value: unknown, fallbackTime: number): UiMessage[] => {
             ? row.errorReason
             : undefined,
         uploadFailed: row.uploadFailed === true ? true : undefined,
+        filesGone: row.uploadFailed === true ? true : undefined,
         runId: row.runId ? String(row.runId) : undefined,
         steering:
           row.steering === "pending" ||
@@ -2562,6 +2564,7 @@ const ConversationMessageRow = memo(
               hasAnswer={hasAnswer}
               errorReason={message.errorReason}
               uploadFailed={message.uploadFailed}
+              filesGone={message.filesGone}
               onRetry={() => actions.onRetryAssistant(message.id, { edit: false })}
               onEdit={() => actions.onRetryAssistant(message.id, { edit: true })}
             />
@@ -2665,7 +2668,7 @@ const ConversationTranscript = memo(
       () => collectConversationRunArtifacts(messages),
       [messages]
     );
-    const { scrollRef } = useStickToBottomContext();
+    const { scrollRef, stopScroll } = useStickToBottomContext();
     const [virtualizedScrollParent, setVirtualizedScrollParent] = useState<HTMLElement | null>(null);
     useLayoutEffect(() => {
       setVirtualizedScrollParent(scrollRef.current);
@@ -2705,28 +2708,17 @@ const ConversationTranscript = memo(
       if (index < 0) {
         return;
       }
-      let timer = 0;
-      /* Again until it holds still: a row that mounts, or takes its real
-         height, moves everything below it. */
-      const reveal = (attemptsLeft: number): boolean => {
-        const transcript = scrollRef.current;
-        const match = transcript ? locateFindMatch(findTarget) : null;
-        const bar = document.querySelector(".chat-find-bar");
-        const settled =
-          transcript !== null &&
-          match !== null &&
-          !revealFindMatch(match, transcript, bar?.getBoundingClientRect().bottom ?? 0);
-        if (!settled && attemptsLeft > 0) {
-          timer = window.setTimeout(() => reveal(attemptsLeft - 1), 90);
-        }
-        return match !== null;
-      };
-      if (reveal(12)) {
-        return () => window.clearTimeout(timer);
+      const transcript = scrollRef.current;
+      if (!transcript) {
+        return;
       }
-      if (shouldVirtualizeMessages) {
-        virtuosoRef.current?.scrollToIndex({ index, align: "center" });
-      } else {
+      // Rows take their real height on the way there, and a chat held at its bottom answers that by going back.
+      stopScroll();
+      return holdFindMatch(findTarget, transcript, () => {
+        if (shouldVirtualizeMessages) {
+          virtuosoRef.current?.scrollToIndex({ index, align: "center" });
+          return;
+        }
         const hiddenCount = Math.max(messages.length - messageWindow, 0);
         if (index < hiddenCount) {
           // The match is behind the "Show earlier messages" fold — widen the
@@ -2738,8 +2730,7 @@ const ConversationTranscript = memo(
             .querySelector(`[data-message-id="${CSS.escape(findTarget.messageId)}"]`)
             ?.scrollIntoView({ block: "center" });
         });
-      }
-      return () => window.clearTimeout(timer);
+      });
       // Deliberately narrow: re-running on every messages identity change would
       // yank the scroll position on each streaming delta while find is open.
       // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -7165,10 +7156,10 @@ export function App() {
 
   // For what closes or goes away once it is used. The caret stays where the person left it.
   const returnFocusToComposer = useCallback((): void => {
-    if (textTakesFocusBack(isPhoneView)) {
+    if (textTakesFocusBack()) {
       window.requestAnimationFrame(() => composerRef.current?.focus());
     }
-  }, [isPhoneView]);
+  }, []);
 
   const attachNoteToActiveConversation = useCallback(
     (note: SelectedNoteChip): void => {
@@ -13103,7 +13094,7 @@ export function App() {
       noteTurnResealInFlightRef.current.add(resealKey);
       const previousMessages = conversation.messages;
       const previousDeletedRunIds = conversation.deletedRunIds ?? [];
-      const previousDraft = conversation.prompt;
+      let previousDraft = "";
       const previousSelectedNotes = conversation.selectedNotes;
       const previousNoteSearchScopeOverride = conversation.noteSearchScopeOverride;
       const previousSelectionContext = conversation.activeSelectionContext;
@@ -13140,7 +13131,10 @@ export function App() {
         } else {
           setPastedComposerTextForConversation(conversationId, []);
         }
-        setActivePromptValue(content);
+        setActivePromptValue((draft) => {
+          previousDraft = draft;
+          return content;
+        });
         focusComposerTextarea();
         showUndoToast("Message moved back to the composer", () => {
           updateConversation(conversationId, (current) => ({
@@ -13175,7 +13169,8 @@ export function App() {
   // Retry / Edit a stopped or failed assistant turn. Both remove the stale
   // user+assistant pair so the retry is a clean re-ask rather than a duplicate;
   // "Retry" re-sends immediately (via pendingRetryPrompt), "Edit" loads the
-  // prompt back into the composer for the user to adjust first.
+  // prompt back into the composer for the user to adjust first. Neither takes
+  // what was typed there since: the question goes out past it, or below it.
   const retryAssistantResponse = useCallback(
     (assistantMessageId: string, options: { edit: boolean }): void => {
       const conversation = activeConversation;
@@ -13228,9 +13223,6 @@ export function App() {
           : null;
       const conversationId = conversation.id;
       const previousMessages = conversation.messages;
-      const previousSelectedNotes = conversation.selectedNotes;
-      const previousNoteSearchScopeOverride = conversation.noteSearchScopeOverride;
-      const previousSelectionContext = conversation.activeSelectionContext;
       const resealKey = `retry:${conversationId}:${assistantMessageId}`;
       if (noteTurnResealInFlightRef.current.has(resealKey)) return;
       noteTurnResealInFlightRef.current.add(resealKey);
@@ -13238,33 +13230,43 @@ export function App() {
         const noteReferences = await resealTurnNotes(conversationId, historicalReferences);
         if (!noteReferences || activeConversationIdentityRef.current !== conversationId) return;
         stopRequestedConversationIdsRef.current.delete(conversationId);
-        updateConversation(conversationId, (current) => ({
-          ...current,
-          updatedAt: Date.now(),
-          messages: removeMessageWithPairedResponse(current.messages, originatingUserMessageId),
-          chatError: null,
-          sending: false,
-          streamingMessageId: null,
-          selectedNotes: noteReferences,
-          noteSearchScopeOverride: historicalNoteSearchScopeOverride,
-          activeSelectionContext: noteSelectionContextForChips(
-            current.activeSelectionContext,
-            noteReferences
-          ),
-        }));
-        if (options.edit) {
-          if (historicalExcludedNoteIntentText.length > 0) {
-            setPastedComposerTextForConversation(
-              conversationId,
-              historicalExcludedNoteIntentText
-            );
-          } else {
-            setPastedComposerTextForConversation(conversationId, []);
+        updateConversation(conversationId, (current) => {
+          const asked = {
+            ...current,
+            updatedAt: Date.now(),
+            messages: removeMessageWithPairedResponse(current.messages, originatingUserMessageId),
+            chatError: null,
+            sending: false,
+            streamingMessageId: null,
+          };
+          if (!options.edit) {
+            return asked;
           }
-          setActivePromptValue(prompt);
+          const selectedNotes = mergeSelectedNoteChips(current.selectedNotes, noteReferences);
+          return {
+            ...asked,
+            selectedNotes,
+            noteSearchScopeOverride:
+              current.noteSearchScopeOverride ?? historicalNoteSearchScopeOverride,
+            activeSelectionContext: noteSelectionContextForChips(
+              current.activeSelectionContext,
+              selectedNotes
+            ),
+          };
+        });
+        if (options.edit) {
+          setPastedComposerTextForConversation(
+            conversationId,
+            boundedNoteIntentExclusions([
+              ...(pastedComposerTextByConversationRef.current.get(conversationId) ?? []),
+              ...historicalExcludedNoteIntentText,
+            ])
+          );
+          setActivePromptValue((draft) =>
+            draft.trim() ? `${draft.replace(/\s+$/, "")}\n\n${prompt}` : prompt
+          );
           focusComposerTextarea();
         } else {
-          setPastedComposerTextForConversation(conversationId, []);
           pendingRetryRef.current = {
             conversationId,
             prompt,
@@ -13276,9 +13278,6 @@ export function App() {
                 ...current,
                 updatedAt: Date.now(),
                 messages: previousMessages,
-                selectedNotes: previousSelectedNotes,
-                noteSearchScopeOverride: previousNoteSearchScopeOverride,
-                activeSelectionContext: previousSelectionContext,
               }));
             },
           };
@@ -13644,20 +13643,20 @@ export function App() {
     if (!conversation) {
       return;
     }
-    if (briefGoneFileIds.length > 0) {
+    // A retry and a queued message bring their own text. What is typed or open in the composer meanwhile
+    // has no say in them: they have left their place already, and would be lost if refused here.
+    const fromComposer = typeof overridePrompt !== "string";
+    if (fromComposer && briefGoneFileIds.length > 0) {
       showErrorToast("A file in this brief is no longer in your library. Remove it or choose another.");
       return;
     }
 
     const composerWorkflowPreset = conversation.composerWorkflowPreset;
-    // A retry passes the originating prompt explicitly; normal sends read the composer.
-    const text = (typeof overridePrompt === "string" ? overridePrompt : activePrompt).trim();
+    const text = (fromComposer ? activePrompt : overridePrompt).trim();
     if (
       !text ||
       conversation.sending ||
-      slashMenuOpen ||
-      composerResourcePickerOpen ||
-      composerNotePickerOpen
+      (fromComposer && (slashMenuOpen || composerResourcePickerOpen || composerNotePickerOpen))
     ) {
       return;
     }
@@ -14394,12 +14393,7 @@ export function App() {
           sending: false,
           chatError: null,
           streamingMessageId: null,
-          stagedUploadFileIds:
-            consumedUploadFileIds.size > 0
-              ? current.stagedUploadFileIds.filter(
-                  (fileId) => !consumedUploadFileIds.has(fileId)
-                )
-              : current.stagedUploadFileIds,
+          // Its files stay in the composer, as after Stop: Try again sends what is there.
           messages: current.messages.map((item) =>
             item.id === assistantMessageId
                 ? {
@@ -14492,7 +14486,7 @@ export function App() {
     if (!activeConversation || activeConversation.id !== pending.conversationId) {
       return;
     }
-    if (activeConversation.sending) {
+    if (activeConversation.sending || activeConversation.selectionImportPending) {
       return;
     }
     pendingRetryRef.current = null;
@@ -14500,6 +14494,7 @@ export function App() {
       selectedNotes: pending.selectedNotes,
       excludedNoteIntentText: pending.excludedNoteIntentText,
       noteSearchScopeOverride: pending.noteSearchScopeOverride,
+      preserveComposerScope: true,
       onNoteScopeFailure: pending.onNoteScopeFailure,
     });
   }, [activeConversation]);
@@ -14635,6 +14630,9 @@ export function App() {
     updateConversation,
   ]);
 
+  /* The files of a refused steer are uploaded by then, so the next steer has none left to upload. */
+  const refusedSteerFileIdsRef = useRef<Map<string, string[]>>(new Map());
+
   /* Steer the RUNNING turn (Phase 1 of double texting): the control plane
      stores the message durably and the worker folds it into the agent loop at
      its next model-call boundary — no restart, no waiting out the run. The
@@ -14729,7 +14727,9 @@ export function App() {
       };
     });
     void (async () => {
-      let fileIds: string[] = [];
+      let fileIds = (refusedSteerFileIdsRef.current.get(conversationId) ?? []).filter((fileId) =>
+        conversation.stagedUploadFileIds.includes(fileId)
+      );
       if (pendingFilesSnapshot.length > 0) {
         try {
           const uploadResult = await uploadPendingFiles(
@@ -14737,7 +14737,10 @@ export function App() {
             pendingFilesSnapshot,
             uploadedFilesSnapshot
           );
-          fileIds = uploadResult.newlyUploadedFiles.map((file) => file.file_id);
+          fileIds = uniqueFileIds([
+            ...fileIds,
+            ...uploadResult.newlyUploadedFiles.map((file) => file.file_id),
+          ]);
         } catch (uploadError) {
           // Never send a partial steer: with the upload failed, withdraw the
           // optimistic row and hand the text back to the draft. The files are
@@ -14765,6 +14768,7 @@ export function App() {
           return;
         }
       }
+      refusedSteerFileIdsRef.current.delete(conversationId);
       return apiClient
       .steerRun(runId, { steerId, text, fileIds })
       .then((record) => {
@@ -14844,6 +14848,7 @@ export function App() {
           };
         });
         if (!isSteeringClosedError(error)) {
+          refusedSteerFileIdsRef.current.set(conversationId, fileIds);
           setActivePromptValue((previous) =>
             previous.trim() ? `${previous.replace(/\s+$/, "")}\n\n${text}` : text
           );

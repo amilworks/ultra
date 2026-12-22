@@ -10,6 +10,8 @@ type AssistantTurnRecoveryProps = {
   errorReason?: string;
   /** The files did not get through, so no answer was asked for. */
   uploadFailed?: boolean;
+  /** They did not outlive the page they were added on. */
+  filesGone?: boolean;
   onRetry: () => void;
   onEdit: () => void;
 };
@@ -22,6 +24,7 @@ export function AssistantTurnRecovery({
   hasAnswer,
   errorReason,
   uploadFailed = false,
+  filesGone = false,
   onRetry,
   onEdit,
 }: AssistantTurnRecoveryProps) {
@@ -64,7 +67,9 @@ export function AssistantTurnRecovery({
       }
     >
       {uploadFailed
-        ? "Your message was kept. Try again, or change the question first."
+        ? filesGone
+          ? "Your message was kept, but not the files. Attach them again, then try again."
+          : "Your message was kept. Try again, or change the question first."
         : hasAnswer
           ? "It stopped partway. Try again for a complete answer, or change the question first."
           : "It stopped before it wrote anything. Try again, or change the question first."}

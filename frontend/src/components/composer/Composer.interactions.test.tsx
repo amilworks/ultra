@@ -379,9 +379,10 @@ describe("Composer keyboard ownership", () => {
 describe("Composer focus after a control that goes away", () => {
   afterEach(() => {
     delete document.documentElement.dataset.focusSource;
+    vi.unstubAllGlobals();
   });
 
-  const mount = async (phone = false) => {
+  const mount = async () => {
     const editorRef = createRef<ComposerHandle>();
     function Chat() {
       const [running, setRunning] = useState(true);
@@ -400,7 +401,7 @@ describe("Composer focus after a control that goes away", () => {
             hydrated
             running={running}
             readMode={false}
-            phone={phone}
+            phone={false}
             welcomeStage={false}
             menuOpen={false}
             hasFiles={files.length > 0}
@@ -468,8 +469,9 @@ describe("Composer focus after a control that goes away", () => {
     }
   });
 
-  it("does not raise a phone's keyboard after a tap, and serves one with a keyboard", async () => {
-    const { editor, press } = await mount(true);
+  it("does not raise a touch screen's keyboard after a tap, and serves one with a keyboard", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(pointer: coarse)" }));
+    const { editor, press } = await mount();
     document.documentElement.dataset.focusSource = "pointer";
     press("Remove scan.tif");
     expect(editor).not.toHaveFocus();

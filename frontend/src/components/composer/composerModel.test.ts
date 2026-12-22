@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   clampMentionAnchor,
@@ -62,13 +62,19 @@ describe("clampMentionAnchor", () => {
 describe("textTakesFocusBack", () => {
   afterEach(() => {
     delete document.documentElement.dataset.focusSource;
+    vi.unstubAllGlobals();
   });
 
-  it("leaves a phone's keyboard down after a tap, and nothing else", () => {
+  it("leaves the keyboard of a touch screen down after a tap, however wide the screen is", () => {
+    const pointer = (kind: "coarse" | "fine") =>
+      vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === `(pointer: ${kind})` }));
     document.documentElement.dataset.focusSource = "pointer";
-    expect(textTakesFocusBack(true)).toBe(false);
-    expect(textTakesFocusBack(false)).toBe(true);
+    pointer("coarse");
+    expect(textTakesFocusBack()).toBe(false);
+    pointer("fine");
+    expect(textTakesFocusBack()).toBe(true);
     document.documentElement.dataset.focusSource = "keyboard";
-    expect(textTakesFocusBack(true)).toBe(true);
+    pointer("coarse");
+    expect(textTakesFocusBack()).toBe(true);
   });
 });

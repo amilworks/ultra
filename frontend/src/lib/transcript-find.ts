@@ -299,3 +299,54 @@ export const revealFindMatch = (
   }
   return moved;
 };
+
+/** How long the way to a match may take before it is left where it is: tries, and the time between two. */
+const REVEAL_TRIES = 12;
+const REVEAL_PAUSE_MS = 90;
+
+/**
+ * Bring the current match into view, and keep it there while what stands above
+ * it settles: a row that mounts, takes its real height or gets its picture late
+ * moves everything below it. That ends when the transcript is scrolled by
+ * anyone else, or with the returned function. `goToMessage` is for a match that
+ * is not drawn yet.
+ */
+export const holdFindMatch = (
+  target: { query: string; messageId: string; occurrence: number },
+  transcript: HTMLElement,
+  goToMessage: () => void
+): (() => void) => {
+  let timer = 0;
+  let restedAt: number | null = null;
+  const reveal = (triesLeft: number): boolean => {
+    const match = locateFindMatch(target);
+    const coveredTo = document.querySelector(".chat-find-bar")?.getBoundingClientRect().bottom ?? 0;
+    const settled = match !== null && !revealFindMatch(match, transcript, coveredTo);
+    if (settled) {
+      restedAt = transcript.scrollTop;
+    } else if (triesLeft > 0) {
+      timer = window.setTimeout(() => reveal(triesLeft - 1), REVEAL_PAUSE_MS);
+    }
+    return match !== null;
+  };
+  const onPicture = (): void => {
+    window.clearTimeout(timer);
+    if (restedAt === null || restedAt === transcript.scrollTop) {
+      timer = window.setTimeout(() => reveal(REVEAL_TRIES), REVEAL_PAUSE_MS);
+    } else {
+      letGo();
+    }
+  };
+  const letGo = (): void => {
+    window.clearTimeout(timer);
+    transcript.removeEventListener("load", onPicture, true);
+    transcript.removeEventListener("error", onPicture, true);
+  };
+  // Neither event bubbles, but both can be caught on the way down.
+  transcript.addEventListener("load", onPicture, true);
+  transcript.addEventListener("error", onPicture, true);
+  if (!reveal(REVEAL_TRIES)) {
+    goToMessage();
+  }
+  return letGo;
+};

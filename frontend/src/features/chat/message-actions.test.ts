@@ -169,6 +169,46 @@ describe("message actions are labelled and honest", () => {
   });
 });
 
+describe("a question asked again after it failed", () => {
+  const block = (start: string, end: string): string => {
+    const from = appCode.indexOf(start);
+    expect(from, start).toBeGreaterThan(-1);
+    return appCode.slice(from, appCode.indexOf(end, from));
+  };
+  const retry = (): string => block("const retryAssistantResponse = useCallback", "\n  );\n");
+  const submit = (): string => block("const handleSubmit = async (", "const handleSubmitRef");
+
+  it("goes past what was typed since, and an edit of it goes below that", () => {
+    expect(retry()).toMatch(/if \(!options\.edit\) \{\s*return asked;/);
+    expect(retry()).toMatch(/\$\{draft\.replace\(\/\\s\+\$\/, ""\)\}\\n\\n\$\{prompt\}/);
+    expect(retry()).toMatch(/mergeSelectedNoteChips\(current\.selectedNotes, noteReferences\)/);
+    // The draft stays, so what was pasted into it still gives no leave to search notes.
+    expect(retry()).not.toMatch(/setPastedComposerTextForConversation\(conversationId, \[\]\)/);
+    expect(retry()).toMatch(/pastedComposerTextByConversationRef\.current\.get\(conversationId\)/);
+    const resend = block("const pending = pendingRetryRef.current;", "}, [activeConversation]);");
+    expect(resend).toMatch(/preserveComposerScope: true/);
+    expect(resend).toMatch(/activeConversation\.selectionImportPending\) \{\s*return;/);
+  });
+
+  it("is not refused for what is open or missing in the composer", () => {
+    expect(submit()).toMatch(/const fromComposer = typeof overridePrompt !== "string";/);
+    expect(submit()).toMatch(/if \(fromComposer && briefGoneFileIds\.length > 0\)/);
+    expect(submit()).toMatch(
+      /\(fromComposer && \(slashMenuOpen \|\| composerResourcePickerOpen \|\| composerNotePickerOpen\)\)/
+    );
+  });
+
+  it("still has its files", () => {
+    // Only an answer uses them up. Two ways lead to one: the stream, and asking again without it.
+    expect(submit().match(/stagedUploadFileIds\.filter\(\s*\(fileId\) => !consumedUploadFileIds\.has/g)).toHaveLength(2);
+    const failure = submit().slice(submit().indexOf("const partial = streamedText.trim();"));
+    expect(failure).not.toMatch(/consumedUploadFileIds/);
+    // After a reload they are gone, and the message says so.
+    expect(appCode).toMatch(/filesGone: row\.uploadFailed === true \? true : undefined/);
+    expect(appCode).toMatch(/filesGone=\{message\.filesGone\}/);
+  });
+});
+
 describe("edit means one thing", () => {
   it("truncates the turn instead of only writing the composer draft", () => {
     // It used to be wired straight to setActivePromptValue: the original stayed,
@@ -179,7 +219,7 @@ describe("edit means one thing", () => {
     expect(start).toBeGreaterThan(-1);
     const handler = appSource.slice(start, start + 5000);
     expect(handler).toMatch(/handleDeleteUserMessage\(messageId\)/);
-    expect(handler).toMatch(/setActivePromptValue\(content\)/);
+    expect(handler).toMatch(/setActivePromptValue\(\(draft\) => \{[^}]*return content;\s*\}\)/);
     // Focusing is what makes the edit visible as an edit.
     expect(handler).toMatch(/focusComposerTextarea\(\)/);
     expect(handler).toMatch(/messageToEdit\?\.noteReferences/);
@@ -200,7 +240,8 @@ describe("edit means one thing", () => {
     const handler = appSource.slice(start, start + 5000);
     expect(handler).toMatch(/showUndoToast/);
     // Editing silently clobbered whatever was already typed, then persisted it.
-    expect(handler).toMatch(/previousDraft/);
+    // It is read as it is replaced: what is typed is not in conversation.prompt.
+    expect(handler).toMatch(/setActivePromptValue\(\(draft\) => \{\s*previousDraft = draft;\s*return content;/);
     expect(handler).toMatch(/setActivePromptValue\(previousDraft\)/);
   });
 

@@ -42,6 +42,8 @@ frontend/.playwright-cli/
 .worktrees/
 .viewer-cache/
 .codex/
+# Production access stays local; portable development skills remain versionable.
+.agents/skills/deploy-ultra-prod/
 .codex-artifacts/
 *.ome.zarr/
 test-prairie/

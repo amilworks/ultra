@@ -1,21 +1,23 @@
 # Deep Agents runtime agent contract
 
-Apply these instructions to every file under `backend/deepagents_runtime/`.
+Apply these instructions to files under `backend/deepagents_runtime/`, together
+with the repository [working agreement](../../AGENTS.md).
 
 ## Load before editing
 
-- Load `$complex-software-development` for runtime, worker, planner, sandbox, artifact, trace, or multi-file changes.
-- Load `$go-nats-development` for `nats_worker.py`, `events.py`, leases, cancellation, subjects, envelopes, sequencing, retry/ACK behavior, or any Go↔Python contract.
-- Load `$ultra-contract-change` for shared payload/config/schema changes.
-- Load `$ultra-release-qualification` before selecting final gates.
+- Read the [Go/NATS skill](../../.agents/skills/go-nats-development/SKILL.md) for `nats_worker.py`, `events.py`, leases, cancellation, subjects, envelopes, sequencing, retry/ACK behavior, or any Go↔Python contract. Follow only its relevant reference routes.
+- Use the [verification guide](../../.agents/guidance/verification.md) to choose checks. A multi-file change alone does not require an extra skill, formal plan, or exhaustive suite.
+- Skills in this directory's `skills/` ship with the product. Treat them as runtime assets, not instructions for configuring Codex.
 
 ## Authority and invariants
 
 - Python executes leased work; it does not become product, run-status, scheduling, budget, or JetStream-topology authority.
 - Every run event producer must use the run’s one shared `RunEventSequencer`. `event_id` remains the end-to-end idempotency key. Do not introduce a second counter or derive ordering from arrival time.
-- Preserve delayed NAKs, bounded retry classes, reconnect supervision, lease-token fencing, checkpoint-before-ACK ordering, and cancellation settlement. A worker may inspect streams/consumers but must not create or mutate shared topology.
+- Preserve delayed NAKs, explicit retry classes, reconnect supervision, lease-token fencing, and cancellation settlement. Persist resumable work and publish terminal evidence before ACK; delete the checkpoint only after the broker confirms ACK. Retain it if ACK is uncertain.
+- Go owns stream policy and run-event ingest reconciliation. The worker currently ensures its stream and reconciles its job consumer at startup; preserve that existing ownership boundary. Do not grant agent tools or diagnostic helpers arbitrary topology mutation.
 - Keep model prose outside authority. Typed plans, tool inputs/results, artifacts, host-written receipts, policy decisions, and durable events carry authority.
 - Sandbox paths and resource locators are hostile input. Preserve no-follow traversal, run/user ownership, bounded reads/writes, immutable inputs, and cleanup after durable publication.
+- Preserve NGFF limits in [reader.py](src/ultra_deepagents/ngff/reader.py) and [render.py](src/ultra_deepagents/ngff/render.py): metadata bytes/depth, decoded chunk bytes, chunk-file counts, full-plane reads, and aggregate render memory. Small tiles can still decode whole chunks; use [guard regressions](tests/test_ngff_hardening.py) when changing these paths.
 - Never emit credentials, cookies, DSNs, provider request bodies, host paths, restricted resource metadata, or raw evidence locators into traces or model-visible payloads.
 - Token deltas are ephemeral. Durable trace events remain bounded and structural; large results become artifacts.
 
@@ -26,12 +28,13 @@ Apply these instructions to every file under `backend/deepagents_runtime/`.
 - Run event construction/shape: `src/ultra_deepagents/events.py`; Go consumers live under `backend/controlplane/internal/runcontrol` and `internal/domain`.
 - Configuration: `src/ultra_deepagents/config.py` plus matching Go/deployment environment consumers.
 - Tests: `tests/`. Locked environment: this directory’s `pyproject.toml` and `uv.lock`.
+- Regenerate `requirements.worker.lock` with root `make deepagents-worker-lock`; [the recipe](../../Makefile) uses `pyproject.toml`, `uv.lock`, `requirements.worker-build.txt`, and `requirements.worker-constraints.txt`.
 
 ## Change protocol
 
 1. Find the producer, durable consumer, frontend projection, and replay test for every shared field.
 2. State lease, retry, idempotency, sequencing, budget, and cancellation behavior before editing a worker path.
-3. Add adversarial tests for duplicates, response loss, reconnect, stale leases, shutdown, malformed payloads, oversized outputs, and cross-run isolation as applicable.
+3. Cover the failure modes the change affects: duplicates, response loss, reconnect, stale leases, shutdown, malformed payloads, oversized outputs, or cross-run isolation. Do not add the entire matrix to an unrelated local change.
 4. Keep production paths real. A stub engine, fake model, memory checkpointer, or mocked transport cannot qualify the corresponding production behavior.
 5. For scientific output, bind source identity, selectors, units, policy/runtime version, and exact output bytes; plausible prose or rendering is not verification.
 
@@ -42,11 +45,11 @@ Run root Make targets from the repository root:
 - Full runtime: `make deepagents-test`.
 - Worker transport/lease/redelivery: `make deepagents-worker-test`.
 - Agent routing/quality: `make deepagents-autonomy-test`.
-- Smoke: `make deepagents-smoke`.
+- Configured-model smoke: `make deepagents-smoke` (makes a real model request).
 - Cross-system: `make autonomy-gate`.
 
 For a focused test from this directory, use:
 
-`uv run --python 3.11 --extra dev python -m pytest <exact paths or node ids>`
+`uv run --frozen --python 3.11 --extra dev python -m pytest <exact paths or node ids>`
 
 Confirm current node IDs before invoking them. Run root Ruff/MyPy targets from the repository root; this subproject’s dev extra is not the quality-tool authority.

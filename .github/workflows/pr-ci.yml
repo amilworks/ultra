@@ -16,6 +16,18 @@ permissions:
   contents: read
 
 jobs:
+  codex-guidance:
+    name: Codex Guidance
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Validate portable instructions, skills, and the validator
+        run: make codex-verify
+
   release-codescan:
     name: Release Code Scan
     runs-on: ubuntu-latest

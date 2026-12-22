@@ -1,258 +1,273 @@
 #!/usr/bin/env python3
-"""Verify Ultra's project-scoped Codex agent configuration.
+"""Check portable Codex guidance without private settings or model calls.
 
-The contract is intentionally narrow:
-- Project config must not pin a model; agents inherit the parent model.
-- Default reasoning effort is xhigh for this critical scientific codebase.
-- Subagent nesting stays at depth 1 unless a future change updates this guard.
-- Custom agents are focused, documented, and never set their own model.
+This checks file presence, minimal skill metadata, local Markdown links and their
+heading anchors, and protection of the private deployment skill. It does not grade instruction prose
+or require a particular model, reasoning level, MCP server, or agent roster.
 """
 
 from __future__ import annotations
 
+import re
+import subprocess
 import sys
 from pathlib import Path
-from typing import Any
-
-try:
-    import tomllib
-except ModuleNotFoundError:
-    print(
-        "ERROR: Python 3.11+ is required to parse TOML. "
-        "Use the bundled Codex Python runtime or another modern Python.",
-        file=sys.stderr,
-    )
-    raise SystemExit(2)
-
+from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-CODEX_DIR = ROOT / ".codex"
-AGENTS_DIR = CODEX_DIR / "agents"
-MEMORY_DIR = CODEX_DIR / "memory"
-SKILLS_DIR = CODEX_DIR / "skills"
-CONFIG_PATH = CODEX_DIR / "config.toml"
-WORKFLOW_PATH = CODEX_DIR / "README.md"
-
-REQUIRED_AGENTS = {
-    "ultra-architect.toml": "ultra_architect",
-    "ultra-control-plane.toml": "ultra_control_plane",
-    "ultra-deepagents-runtime.toml": "ultra_deepagents_runtime",
-    "ultra-explorer.toml": "ultra_explorer",
-    "ultra-frontend-trace.toml": "ultra_frontend_trace",
-    "ultra-imaging-pipeline.toml": "ultra_imaging_pipeline",
-    "ultra-implementer.toml": "ultra_implementer",
-    "ultra-nats-expert.toml": "ultra_nats_expert",
-    "ultra-perf-engineer.toml": "ultra_perf_engineer",
-    "ultra-reviewer.toml": "ultra_reviewer",
-    "ultra-security-data.toml": "ultra_security_data",
-    "ultra-test-verifier.toml": "ultra_test_verifier",
-    "ultra-trace-debugger.toml": "ultra_trace_debugger",
-}
-
-READ_ONLY_AGENTS = {
-    "ultra_architect",
-    "ultra_control_plane",
-    "ultra_deepagents_runtime",
-    "ultra_explorer",
-    "ultra_frontend_trace",
-    "ultra_imaging_pipeline",
-    "ultra_nats_expert",
-    "ultra_perf_engineer",
-    "ultra_reviewer",
-    "ultra_security_data",
-    "ultra_trace_debugger",
-}
-
-REQUIRED_MEMORY = {
-    "ultra-imaging-pipeline.md": (
-        "convert once",
-        "derive_pyramid",
-        "viewerinfo",
-    ),
-    "ultra-nats-expert.md": (
-        "natsdocs",
-        "at-least-once",
-        "benchmark",
-    ),
-    "ultra-orchestrator.md": (
-        "fan-out",
-        "one writer",
-        "repair loops",
-    ),
-    "ultra-perf-engineer.md": (
-        "baseline",
-        "regression gate",
-        "p95",
-    ),
-    "ultra-trace-debugger.md": (
-        "run forensics query pack",
-        "blast-radius",
-        "control_run_events",
-    ),
-}
-
-REQUIRED_SKILLS = {
-    "complex-software-development",
-    "go-nats-development",
-}
-
-ALLOWED_AGENT_REASONING = {"high", "xhigh"}
+REQUIRED_DOCS = (
+    "AGENTS.md",
+    "backend/controlplane/AGENTS.md",
+    "backend/deepagents_runtime/AGENTS.md",
+    "frontend/AGENTS.md",
+    ".agents/guidance/codex.md",
+    ".agents/guidance/verification.md",
+)
+REQUIRED_SKILLS = ("go-nats-development", "shadcn-ui")
+PRIVATE_SKILLS = {"deploy-ultra-prod"}
 
 
-def load_toml(path: Path) -> dict[str, Any]:
-    try:
-        return tomllib.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        fail(f"Missing required file: {path.relative_to(ROOT)}")
-    except tomllib.TOMLDecodeError as exc:
-        fail(f"Invalid TOML in {path.relative_to(ROOT)}: {exc}")
+# As in CommonMark and on GitHub, a ``` or ~~~ fence closes only with its own character,
+# at least as long as it opened and indented at most three spaces, so a ~~~ example can
+# show a ``` block. A ``` line whose info string holds a backtick opens no fence, and a
+# fence that never closes runs to the end of the document.
+CODE_FENCE = re.compile(
+    r"(?ms)^(?P<fence>(?P<char>[`~])(?P=char){2,})(?!(?P=char))(?:(?<=~)[^\n]*|[^`\n]*)\n"
+    r".*?(?:^ {0,3}(?P=fence)(?P=char)*[ \t]*$|\Z)"
+)
+LINK = re.compile(r"\[[^\]\n]*\]\(([^)\n]+)\)")
 
 
-def fail(message: str) -> None:
-    print(f"ERROR: {message}", file=sys.stderr)
-    raise SystemExit(1)
+def outside_code_fences(text: str) -> str:
+    """Drop fenced blocks and inline code spans; examples there are not links."""
+    return re.sub(r"`[^`\n]*`", "", CODE_FENCE.sub("", text))
 
 
-def require(condition: bool, message: str) -> None:
-    if not condition:
-        fail(message)
+def heading_anchors(text: str) -> set[str]:
+    """GitHub-style heading slugs; repeated headings get -1, -2, ... suffixes.
+
+    Headings inside ``` or ~~~ fences are examples, not anchors, and a fence that
+    never closes runs to the end of the document. Known limits, each of which
+    reports a valid GitHub anchor as missing:
+    - slugs come from the raw heading source, not its rendered text, so a link,
+      _emphasis_ or an HTML entity in a heading gives a slug GitHub does not;
+    - only ATX headings (``## Title``) starting in column 0 count; setext and
+      indented headings do not;
+    - HTML ids such as ``<a id="name">`` are not recognised.
+    """
+    anchors: set[str] = set()
+    for heading in re.findall(r"(?m)^#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$", CODE_FENCE.sub("", text)):
+        slug = re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-")
+        anchor, repeat = slug, 0
+        while anchor in anchors:
+            repeat += 1
+            anchor = f"{slug}-{repeat}"
+        anchors.add(anchor)
+    return anchors
 
 
-def verify_config() -> None:
-    config = load_toml(CONFIG_PATH)
-    require("model" not in config, ".codex/config.toml must not pin model")
-    require(
-        config.get("model_reasoning_effort") == "xhigh",
-        ".codex/config.toml must set model_reasoning_effort = \"xhigh\"",
+def metadata_errors(path: Path, text: str) -> list[str]:
+    """Validate the required metadata shape, not the entire YAML specification."""
+    match = re.match(r"\A---\r?\n(.*?)\r?\n---(?:\r?\n|\Z)", text, re.DOTALL)
+    if match is None:
+        return ["missing YAML frontmatter"]
+    frontmatter = match.group(1)
+    names = re.findall(r"^name:\s*([^\n]+)", frontmatter, re.MULTILINE)
+    if len(names) != 1 or names[0].strip().strip("\"'") != path.parent.name:
+        return ["skill name must occur once and match its directory"]
+    descriptions = re.findall(
+        r"^description:[ \t]*(.*?)(?=^[A-Za-z_][\w-]*:|\Z)",
+        frontmatter,
+        re.MULTILINE | re.DOTALL,
     )
-    mcp_servers = config.get("mcp_servers")
-    require(isinstance(mcp_servers, dict), ".codex/config.toml must define [mcp_servers]")
-    nats_docs = mcp_servers.get("natsDocs")
-    require(isinstance(nats_docs, dict), ".codex/config.toml must define [mcp_servers.natsDocs]")
-    require(
-        nats_docs.get("url") == "https://docs.nats.io/~gitbook/mcp",
-        "mcp_servers.natsDocs.url must point at the official NATS docs MCP endpoint",
-    )
-    agents = config.get("agents")
-    require(isinstance(agents, dict), ".codex/config.toml must define [agents]")
-    require(agents.get("max_depth") == 1, "agents.max_depth must remain 1")
-    require(
-        int(agents.get("max_threads", 0)) == 10,
-        "agents.max_threads must be 10: 13-agent roster, review waves run up to "
-        "7 read-only reviewers in parallel, recon stays at 2-5 sharp briefs",
-    )
-    require(
-        int(agents.get("job_max_runtime_seconds", 0)) >= 7200,
-        "agents.job_max_runtime_seconds must be at least 7200",
-    )
+    if len(descriptions) != 1:
+        return ["description must occur once"]
+    description = descriptions[0].strip()
+    if description.splitlines()[0:1] in ([">"], [">-"], ["|"], ["|-"]):
+        description = "\n".join(description.splitlines()[1:]).strip()
+    if not description.strip("\"'").strip():
+        return ["description must not be empty"]
+    return []
 
 
-def verify_agents() -> None:
-    require(AGENTS_DIR.is_dir(), "Missing required directory: .codex/agents")
-    actual = {path.name for path in AGENTS_DIR.glob("*.toml")}
-    missing = sorted(set(REQUIRED_AGENTS) - actual)
-    extra = sorted(actual - set(REQUIRED_AGENTS))
-    require(not missing, f"Missing required agent files: {', '.join(missing)}")
-    require(not extra, f"Unexpected agent files: {', '.join(extra)}")
+def link_targets(text: str) -> list[str]:
+    """Inline link destinations outside code, without a title or angle brackets."""
+    return [
+        target.strip().split(' "', 1)[0].strip("<>")
+        for target in LINK.findall(outside_code_fences(text))
+    ]
 
-    for filename, expected_name in sorted(REQUIRED_AGENTS.items()):
-        path = AGENTS_DIR / filename
-        agent = load_toml(path)
-        label = path.relative_to(ROOT)
-        require(agent.get("name") == expected_name, f"{label} has wrong name")
-        require(isinstance(agent.get("description"), str) and agent["description"].strip(), f"{label} missing description")
-        instructions = agent.get("developer_instructions")
-        require(isinstance(instructions, str) and instructions.strip(), f"{label} missing developer_instructions")
-        require("model" not in agent, f"{label} must inherit the parent model")
-        effort = agent.get("model_reasoning_effort")
-        require(
-            effort is None or effort in ALLOWED_AGENT_REASONING,
-            f"{label} reasoning effort must be omitted, high, or xhigh",
+
+def local_links(path: Path, text: str) -> list[tuple[str, Path]]:
+    """Links to local paths, resolved from the linking file; #fragment-only links name none."""
+    links = []
+    for target in link_targets(text):
+        parsed = urlsplit(target)
+        if parsed.scheme or parsed.netloc or not parsed.path:
+            continue
+        links.append((target, path.parent / unquote(parsed.path)))
+    return links
+
+
+def local_link_errors(path: Path, text: str) -> list[str]:
+    """Report local links whose file, or whose heading anchor, does not exist.
+
+    A fragment-only link ([x](#section)) names a heading of this document. A
+    fragment after a query (x.md?plain=1#L1) selects a view, not a heading, so
+    only its path is checked.
+    """
+    errors = []
+    for target in link_targets(text):
+        parsed = urlsplit(target)
+        if parsed.scheme or parsed.netloc:
+            continue
+        linked = path.parent / unquote(parsed.path) if parsed.path else path
+        fragment = "" if parsed.query else unquote(parsed.fragment).lower()
+        if not linked.exists():
+            errors.append(f"missing local link: {target}")
+        elif fragment and linked.suffix == ".md" and linked.is_file():
+            anchors = heading_anchors(linked.read_text(encoding="utf-8", errors="replace"))
+            if fragment not in anchors:
+                errors.append(f"missing anchor: {target}")
+    return errors
+
+
+def ignored_link_errors(root: Path, links: list[tuple[Path, str, Path]]) -> list[str]:
+    """A link into ignored or out-of-repo files passes locally but breaks in a clean clone.
+
+    Tracked files exist in every clone, so an ignore rule that matches one is not an error.
+    """
+    if not (root / ".git").exists():
+        return []
+    errors: list[str] = []
+    inside: dict[str, list[tuple[Path, str]]] = {}
+    for label, target, linked in links:
+        try:
+            relative = linked.resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            errors.append(f"{label}: local link leaves the repository: {target}")
+            continue
+        inside.setdefault(relative, []).append((label, target))
+    if inside:
+        # -z keeps paths with spaces or non-ASCII bytes unquoted and unsplit.
+        result = subprocess.run(
+            ["git", "check-ignore", "-z", "--stdin"],
+            cwd=root,
+            input="\0".join(inside) + "\0",
+            capture_output=True,
+            text=True,
+            check=False,
         )
-        if expected_name in READ_ONLY_AGENTS:
-            require(
-                agent.get("sandbox_mode") == "read-only",
-                f"{label} must be sandbox_mode = \"read-only\"",
+        if result.returncode not in (0, 1):
+            return errors + ["cannot inspect ignore rules for local links"]
+        for relative in filter(None, result.stdout.split("\0")):
+            errors.extend(
+                f"{label}: local link targets an ignored path: {target}"
+                for label, target in inside.get(relative, ())
             )
-        if expected_name == "ultra_implementer":
-            require(
-                "sandbox_mode" not in agent,
-                f"{label} must inherit parent sandbox/write policy",
-            )
+    return errors
 
 
-def verify_workflow_doc() -> None:
-    try:
-        text = WORKFLOW_PATH.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        fail("Missing required file: .codex/README.md")
-    lowered = text.lower()
-    for phrase in (
-        "single writer",
-        "max_depth = 1",
-        "inherit the parent model",
-        "read-only",
-        "two repair",
-        "ultra_trace_debugger",
-        "ultra_nats_expert",
-        "ultra_imaging_pipeline",
-        "ultra_perf_engineer",
-        "natsdocs",
-        ".codex/memory",
-    ):
-        require(phrase in lowered, f".codex/README.md must mention {phrase!r}")
+def validate(root: Path) -> tuple[list[str], int]:
+    errors: list[str] = []
+    links: list[tuple[Path, str, Path]] = []
+    documents = {root / name for name in REQUIRED_DOCS}
+    skills = root / ".agents" / "skills"
+    for name in REQUIRED_SKILLS:
+        documents.add(skills / name / "SKILL.md")
 
+    if skills.is_dir():
+        for folder in sorted(skills.iterdir()):
+            if not folder.is_dir() or folder.name in PRIVATE_SKILLS:
+                continue
+            documents.add(folder / "SKILL.md")
+            documents.update(folder.rglob("*.md"))
 
-def verify_memory() -> None:
-    require(MEMORY_DIR.is_dir(), "Missing required directory: .codex/memory")
-    actual = {path.name for path in MEMORY_DIR.glob("*.md")}
-    missing = sorted(set(REQUIRED_MEMORY) - actual)
-    require(not missing, f"Missing required memory files: {', '.join(missing)}")
-
-    for filename, phrases in sorted(REQUIRED_MEMORY.items()):
-        path = MEMORY_DIR / filename
-        text = path.read_text(encoding="utf-8")
-        require(text.strip(), f"{path.relative_to(ROOT)} must not be empty")
-        lowered = text.lower()
-        for phrase in phrases:
-            require(
-                phrase in lowered,
-                f"{path.relative_to(ROOT)} must mention {phrase!r}",
-            )
-
-
-def verify_skills() -> None:
-    require(SKILLS_DIR.is_dir(), "Missing required directory: .codex/skills")
-    actual = {path.name for path in SKILLS_DIR.iterdir() if path.is_dir()}
-    missing = sorted(REQUIRED_SKILLS - actual)
-    require(not missing, f"Missing required skills: {', '.join(missing)}")
-
-    import re
-
-    for folder in sorted(actual):
-        skill_path = SKILLS_DIR / folder / "SKILL.md"
-        label = f".codex/skills/{folder}/SKILL.md"
-        require(skill_path.is_file(), f"Missing required file: {label}")
-        text = skill_path.read_text(encoding="utf-8")
-        frontmatter = re.match(r"\A---\n(.*?)\n---\n", text, re.DOTALL)
-        require(frontmatter is not None, f"{label} must start with YAML frontmatter")
-        name = re.search(r"^name:\s*(\S+)\s*$", frontmatter.group(1), re.MULTILINE)
-        require(
-            name is not None and name.group(1) == folder,
-            f"{label} frontmatter name must match its folder ({folder!r})",
+    for path in sorted(documents):
+        label = path.relative_to(root)
+        if not path.is_file():
+            errors.append(f"{label}: missing required guidance")
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            errors.append(f"{label}: unreadable text ({exc})")
+            continue
+        if not text.strip():
+            errors.append(f"{label}: empty guidance")
+            continue
+        if path.name == "SKILL.md":
+            errors.extend(f"{label}: {error}" for error in metadata_errors(path, text))
+        errors.extend(f"{label}: {error}" for error in local_link_errors(path, text))
+        links.extend(
+            (label, target, linked) for target, linked in local_links(path, text) if linked.exists()
         )
-        description = re.search(r"^description:", frontmatter.group(1), re.MULTILINE)
-        require(description is not None, f"{label} frontmatter must include a description")
+    errors.extend(ignored_link_errors(root, links))
+    return errors, len(documents)
 
 
-def main() -> None:
-    verify_config()
-    verify_agents()
-    verify_workflow_doc()
-    verify_memory()
-    verify_skills()
-    print("Codex agent configuration verified.")
+def private_skill_errors(root: Path) -> list[str]:
+    """Keep operational access out of version control; work in clean CI clones."""
+    if not (root / ".git").exists():
+        return []
+    errors = []
+    for name in sorted(PRIVATE_SKILLS):
+        relative = f".agents/skills/{name}/SKILL.md"
+        tracked = subprocess.run(
+            ["git", "ls-files", "--", f".agents/skills/{name}"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if tracked.returncode != 0:
+            errors.append("cannot inspect private-skill tracking")
+        elif tracked.stdout.strip():
+            errors.append(f"private skill {name} must not be tracked")
+        ignored = subprocess.run(
+            ["git", "check-ignore", "--quiet", "--", relative],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if ignored.returncode != 0:
+            errors.append(f"private skill {name} needs an explicit ignore rule")
+    return errors
+
+
+def portable_ignore_errors(root: Path) -> list[str]:
+    """Catch local excludes that would make required guidance disappear in a clone."""
+    if not (root / ".git").exists():
+        return []
+    errors = []
+    paths = list(REQUIRED_DOCS) + [f".agents/skills/{name}/SKILL.md" for name in REQUIRED_SKILLS]
+    for relative in paths:
+        result = subprocess.run(
+            ["git", "check-ignore", "--quiet", "--no-index", "--", relative],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode == 0:
+            errors.append(f"portable guidance is ignored: {relative}")
+        elif result.returncode != 1:
+            errors.append(f"cannot inspect ignore rules for {relative}")
+    return errors
+
+
+def main() -> int:
+    errors, count = validate(ROOT)
+    errors.extend(private_skill_errors(ROOT))
+    errors.extend(portable_ignore_errors(ROOT))
+    if errors:
+        for error in errors:
+            print(f"ERROR: {error}", file=sys.stderr)
+        return 1
+    print(f"Codex guidance verified: {count} portable Markdown files; private skill excluded.")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

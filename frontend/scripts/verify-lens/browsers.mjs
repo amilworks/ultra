@@ -21,6 +21,11 @@ export const GPUS = {
       "--use-webgpu-adapter=swiftshader",
       "--use-angle=swiftshader",
       "--enable-unsafe-swiftshader",
+      // Without these two a browser on Linux puts its pages together with GL, and has no kind of
+      // picture that WebGPU can draw to: the first canvas ends every device. A Mac ignores them.
+      // Only the last list of features counts, so the one of Playwright is in it, too.
+      "--use-vulkan=swiftshader",
+      "--enable-features=CDPScreenshotNewSurface,Vulkan",
     ],
     drawers: 5,
     // A program takes up to 20 seconds, and minutes if others need the processor, too.

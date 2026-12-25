@@ -1,6 +1,8 @@
 /** Which viewer opens a file, and what is there then. */
 import assert from "node:assert/strict";
 
+import { compare } from "../pictures.mjs";
+import { fromPng } from "../png.mjs";
 import { expectSoon, goTo, heldBack } from "./app.mjs";
 import { CELLS, HEAD, PHOTO, PLAIN } from "./files.mjs";
 import {
@@ -14,6 +16,9 @@ import {
 } from "./hands.mjs";
 import { expectSight, linesIn, stageOn } from "./screen.mjs";
 import { firstSight, zoomed } from "./sight.mjs";
+
+/** The browser may round the edge of a colour in another way when it draws the page again. */
+const SAME = { limit: 1, outliers: 0, mean: 1 };
 
 /** All that can be read around the picture and on it. */
 const wordsOn = (visitor) => linesIn(visitor, ".viewer-workspace");
@@ -129,11 +134,13 @@ export const OPENING = [
       const stageWith = (picture) => page.locator(`.lens-stage[data-has-picture="${picture}"]`);
       await stageWith(false).and(page.locator('[data-status="open"]')).waitFor();
       await chooseView(visitor, "Metadata");
-      const metadata = page.locator(".lens-metadata");
-      const before = await metadata.screenshot();
+      const look = async () => fromPng(await page.locator(".lens-metadata").screenshot());
+      const before = await look();
       renderer.release();
       await stageWith(true).waitFor({ state: "attached" });
-      assert.ok(before.equals(await metadata.screenshot()), "something shows through it");
+      const after = await look();
+      const scene = { stage: { size: [before.width] }, tolerance: SAME };
+      await compare(visitor, this.name, scene, after.pixels, before.pixels);
     },
   },
   {

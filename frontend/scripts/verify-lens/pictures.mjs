@@ -221,5 +221,7 @@ export const FIRST = {
   async run(visitor, scenes, scene) {
     await show(visitor, scene);
     await takePicture(visitor);
+    // An engine that has lost its GPU goes on with WebGL2, and the picture is right.
+    assert.deepEqual(await faultsOf(visitor), []);
   },
 };

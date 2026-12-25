@@ -15,9 +15,8 @@ TypeScript clients. A manifest next to them records the versions of the tools an
 everything that decides what is in them: the sources without their tests, the lock file, the
 build settings and the program that builds them. `cargo xtask verify-wasm` compares it with the
 present sources without a build. CI also builds the modules again and compares every byte. That
-works because the same sources give the same bytes: `xtask` hides the computer's folders and the
-name of its platform from the compiler. So far that is proven on one Mac, in several folders. The
-first run of CI proves it on Linux.
+works because the same sources give the same bytes on a Mac and on Linux: `xtask` hides the
+computer's folders and the name of its platform from the compiler.
 
 ## Consequences
 

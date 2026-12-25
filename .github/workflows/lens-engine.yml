@@ -224,7 +224,17 @@ jobs:
 
       # With the committed modules, and with Chromium's graphics in software.
       - name: Compare what the browser shows with the reference
-        run: pnpm --dir frontend verify:lens --gpu software --only ${{ matrix.only }}
+        env:
+          # Everything that the browsers say. On Linux the process that draws has no other place.
+          DEBUG: pw:browser
+        run: pnpm --dir frontend verify:lens --gpu software --only ${{ matrix.only }} 2> said.txt
+
+      - name: Say what the browsers have said about graphics
+        if: failure()
+        run: |
+          grep -v 'pw:browser' said.txt | tail -n 40
+          grep -oE '(ERROR|FATAL):[^]]*(gpu|viz|dawn|vulkan|angle)[^]]*\] .*' said.txt |
+            grep -v 'Performance' | cut -c1-400 | sort | uniq -c | sort -rn | head -n 40
 
       - name: Keep the pictures that differ
         if: failure()

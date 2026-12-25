@@ -1,6 +1,6 @@
 import { memo, useState, type ReactNode } from "react";
-import { MessageCircle } from "lucide-react";
 
+import { MeridianRecentsIcon } from "@/components/icons/MeridianIcons";
 import {
   Popover,
   PopoverContent,
@@ -63,7 +63,7 @@ export const CollapsedSidebarRail = memo(function CollapsedSidebarRail({
               <Tip side="right" label="Recents">
                 <PopoverTrigger asChild>
                   <SidebarMenuButton className="w-(--control) justify-center px-0" aria-label="Recents">
-                    <MessageCircle aria-hidden="true" />
+                    <MeridianRecentsIcon />
                   </SidebarMenuButton>
                 </PopoverTrigger>
               </Tip>

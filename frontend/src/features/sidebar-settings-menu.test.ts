@@ -88,7 +88,7 @@ describe("sidebar settings menu", () => {
     // The mobile sidebar chat-search was removed by request; guard against reintroduction.
     expect(app).not.toMatch(/Search chats/);
     expect(app).not.toMatch(/mobileConversationQuery/);
-    expect(accountButton).toMatch(/<Settings aria-hidden="true" \/>/);
+    expect(accountButton).toMatch(/<MeridianSettingsIcon \/>/);
     expect(settingsDialog).toMatch(/href="https:\/\/github\.com\/amilworks\/ultra"/);
   });
 

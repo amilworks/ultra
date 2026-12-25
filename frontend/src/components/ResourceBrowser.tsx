@@ -85,7 +85,7 @@ import {
 } from "./ResourceShareSheet";
 import { ResourceThumbnailPreview } from "./ResourceThumbnailPreview";
 import { classifyTextResource, fileTypeLabel, isSourceCodeName } from "@/lib/textFormat";
-import { MeridianFileIcon, MeridianSourceFileIcon } from "@/components/icons/MeridianIcons";
+import { MeridianFileIcon, MeridianSourceFileIcon } from "@/components/icons/MeridianFileIcons";
 import {
   derivePastedTitle,
   findQueryMatches,

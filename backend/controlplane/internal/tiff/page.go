@@ -49,7 +49,10 @@ func (parser *parser) pages(at int64) ([]page, error) {
 			return nil, err
 		}
 		if len(pages) == 0 && page.layout.isMask {
-			parser.file.hasNoMasks, page.layout.isMask = true, false
+			parser.file.hasNoMasks = true
+			plain := *page.layout
+			plain.isMask = false
+			page.layout = parser.shared(plain)
 		}
 		// This keeps a small file from having the same bytes read a million times.
 		if together += directory.bytes; together > parser.file.size {

@@ -333,6 +333,8 @@ is `415` with `disabled`.
   If the picture has several slices, each needs a level of its own, and one without the mark has to
   lie directly behind the next finer page of its slice. Every other page is a slice, or a picture of
   its own, whatever its size.
+- The coarser levels of a page may also lie in directories below it (tag 330). There they need no
+  mark, but one that is marked as a mask is a level only if the page is a mask as well.
 - A mask, which has bit 2 of tag 254 or a 4 in tag 262, only says which pixels of a page before it are
   to be shown. It is neither a slice nor a picture, and is left out with the note `pages:ignored`. If
   the first page has that mark as well, it means something else in this file, and no page is left out

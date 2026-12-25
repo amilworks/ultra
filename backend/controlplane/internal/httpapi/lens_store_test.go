@@ -267,7 +267,7 @@ func TestLensStoreAddressNamesTheContent(t *testing.T) {
 	}
 	for id, source := range map[string][]byte{volume: content, bundle: manifest} {
 		digest := sha256.Sum256(source)
-		address := sha256.Sum256([]byte(hex.EncodeToString(digest[:]) + ":6"))
+		address := sha256.Sum256([]byte(hex.EncodeToString(digest[:]) + ":7"))
 		if got, want := server.document(id).Store, "lens/store/"+hex.EncodeToString(address[:])[:16]+"/"; got != want {
 			t.Errorf("store = %q, want %q", got, want)
 		}

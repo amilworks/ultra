@@ -20,8 +20,8 @@ import (
 // otherwise combine chunks it kept with the new description. With 2 came the computed levels, with 3
 // more distances, by which these are made, with 4 some of the distances changed, with 5 some planes
 // became depth that had been channels, and it was left to the reader which channels are on at first, and
-// with 6 it changed which pages of a TIFF are levels, slices and pictures.
-const lensPresentation = 6
+// with 6 and 7 it changed which pages of a TIFF are levels, slices and pictures.
+const lensPresentation = 7
 
 // lensImmutable is safe because another content gets another address.
 const lensImmutable = "private, max-age=604800, immutable"

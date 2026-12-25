@@ -316,6 +316,19 @@ func TestALevelThatCannotBeReadIsLeftOut(t *testing.T) {
 	}
 }
 
+func TestALevelWithOtherChannelsIsLeftOut(t *testing.T) {
+	scan := flat(12, 4, 10).with(map[uint16]any{
+		tagWidth: uint32(4), tagSamples: uint16(3), tagPhotometric: uint16(rgb),
+	})
+	drawing := flat(2, 2, 20).reduced().with(map[uint16]any{
+		tagPhotometric: uint16(palette), tagColorMap: make([]uint16, 3*256),
+	})
+	// The palette of the first page counts for nothing, because the second has none.
+	picture := only(t, plain.file(scan.described(`{"shape": [2, 4, 4, 3]}`), scan,
+		drawing.described(`{"shape": [2, 2, 2]}`), flat(2, 2, 20).reduced()))
+	is(t, "the levels", sizes(t, picture), [][3]int64{{4, 4, 10}})
+}
+
 func TestALevelThatCannotBeReadTakesNoPageOfItsKindAway(t *testing.T) {
 	above := flat(8, 8, 1)
 	above.children = []sheet{packed(4, 4, lzwCompressed, []byte{0, 15, 2, 3}, nil)} // of before 1992
@@ -334,20 +347,22 @@ func TestALevelThatCannotBeReadTakesNoPageOfItsKindAway(t *testing.T) {
 }
 
 func TestOnlyTheFirstStripOfAKindIsLookedInto(t *testing.T) {
-	strip := packed(4, 4, lzwCompressed, make([]byte, firstBlockBytes), nil)
-	pages := []sheet{strip, strip}
-	for size := 8; size < 20; size += 4 { // each is a picture of its own
-		above := flat(size, size, 1)
-		above.children = []sheet{strip}
-		pages = append(pages, above)
-	}
-	file := plain.file(pages...)
-	source := &watched{ReaderAt: bytes.NewReader(file), end: int64(len(file))}
-	if _, err := Open(context.Background(), source, source.end); err != nil {
-		t.Fatal(err)
-	}
-	if source.bytes < firstBlockBytes || source.bytes > 2*firstBlockBytes {
-		t.Errorf("%d bytes were read, although a strip has %d", source.bytes, firstBlockBytes)
+	for _, kind := range []uint32{0, 4} { // the mark of a mask on the first page counts for nothing
+		strip := packed(4, 4, lzwCompressed, make([]byte, firstBlockBytes), nil).with(map[uint16]any{tagSubfileType: kind})
+		pages := []sheet{strip, strip}
+		for size := 8; size < 20; size += 4 { // each is a picture of its own
+			above := flat(size, size, 1)
+			above.children = []sheet{strip}
+			pages = append(pages, above)
+		}
+		file := plain.file(pages...)
+		source := &watched{ReaderAt: bytes.NewReader(file), end: int64(len(file))}
+		if _, err := Open(context.Background(), source, source.end); err != nil {
+			t.Fatal(err)
+		}
+		if source.bytes < firstBlockBytes || source.bytes > 2*firstBlockBytes {
+			t.Errorf("kind %d: %d bytes were read, although a strip has %d", kind, source.bytes, firstBlockBytes)
+		}
 	}
 }
 
@@ -395,15 +410,18 @@ func TestPagesThatAreAllMarkedAsMasksAreSlices(t *testing.T) {
 	is(t, "the size", picture.Size, [5]int64{1, 1, 3, 8, 8})
 	is(t, "the levels", sizes(t, picture), [][3]int64{{8, 8, 1}, {4, 4, 4}})
 	is(t, "the number of notes", len(picture.Notes), 0)
+}
 
-	pages = nil
+func TestTheMarkOfAMaskCountsForNothingIfTheFirstPageHasIt(t *testing.T) {
+	var pages []sheet
 	for _, kind := range []uint32{4, 0} { // the second page does not have the mark, but its level does
 		above := flat(8, 8, 1).with(map[uint16]any{tagSubfileType: kind})
 		above.children = []sheet{flat(4, 4, 2).with(map[uint16]any{tagSubfileType: uint32(4 | 1)})}
 		pages = append(pages, above)
 	}
-	picture = only(t, plain.file(pages...))
-	is(t, "the levels below them", sizes(t, picture), [][3]int64{{8, 8, 1}, {4, 4, 2}})
+	picture := only(t, plain.file(pages...))
+	is(t, "the size", picture.Size, [5]int64{1, 1, 2, 8, 8})
+	is(t, "the levels", sizes(t, picture), [][3]int64{{8, 8, 1}, {4, 4, 2}})
 	is(t, "the number of notes", len(picture.Notes), 0)
 }
 
@@ -460,6 +478,10 @@ func TestALevelBelongsToAMaskOnlyIfItIsMarkedAsOneToo(t *testing.T) {
 		},
 		"behind arrays": {
 			[]sheet{array(8, 1, 0), array(8, 2, 4), array(4, 3, 1), array(4, 4, 4|1)}, [][3]int64{{8, 8, 2}, {4, 4, 4}},
+		},
+		"a small mask behind arrays": {[]sheet{array(8, 1, 0), array(4, 3, 1), array(2, 4, 4|1)}, [][3]int64{{2, 2, 4}}},
+		"below images, without the mark": {
+			[]sheet{above(marked(4, 3, 1), first), above(marked(4, 4, 1), second)}, [][3]int64{{8, 8, 2}, {4, 4, 4}},
 		},
 	} {
 		pictures := opened(t, plain.file(test.pages...)).Pictures
@@ -522,6 +544,10 @@ func TestALabelIsNotShownInPlaceOfThePicture(t *testing.T) {
 		"the label cannot be read": {[]sheet{flat(40, 30, 1), flat(6, 5, 2).with(unknown)}, nil},
 		"the overview is as large": {[]sheet{flat(40, 30, 1), flat(30, 40, 2).with(unknown)}, nil},
 		"a page without a size":    {[]sheet{flat(6, 5, 2), flat(40, 30, 1).with(map[uint16]any{tagWidth: uint32(0)})}, nil},
+		"a mask lies in front of the picture in its image": {[]sheet{
+			flat(4, 4, 2).described(`<OME>` + imageOf(4, 0, 1) + imageOf(8, 1, 2) + `</OME>`),
+			flat(8, 8, 1).with(map[uint16]any{tagPhotometric: uint16(mask)}), flat(8, 8, 3),
+		}, ErrUnsupported},
 	} {
 		file := plain.file(test.pages...)
 		made, err := Open(context.Background(), bytes.NewReader(file), int64(len(file)))

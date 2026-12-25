@@ -6,6 +6,7 @@ import { goTo, until } from "./app.mjs";
 import { CELLS, HEAD, SCREEN } from "./files.mjs";
 import { chooseView, inPixel, openLow, pointAt, type, unfold } from "./hands.mjs";
 import { expectWords, stageOn } from "./screen.mjs";
+import { loseChannels } from "./server.mjs";
 import { firstSight, placeUnder } from "./sight.mjs";
 import { fingersOf, PHONE } from "./touch.mjs";
 
@@ -272,6 +273,34 @@ export const ROOM = [
         assert.deepEqual(faults, []);
         assert.equal(await scale.isVisible(), isBeside, `${width} × ${height}`);
       }
+    },
+  },
+  {
+    name: "beside short words the scale stays, and two long names have its place if they need it",
+    ...PHONE,
+    isOnce: true,
+    complaints: /Failed to load resource/,
+    async run(visitor) {
+      const { page } = visitor;
+      const expectScale = async (isBeside, title) => {
+        await page.locator(".lens-words", { hasText: "couldn’t be loaded" }).waitFor();
+        const scale = page.locator(".lens-words ~ .viewer-scale-bar");
+        await scale.waitFor({ state: "attached" });
+        const find = async () => [await scale.isVisible(), ...(await coveredOn(visitor))];
+        const isRight = ([isVisible, ...faults]) => isVisible === isBeside && faults.length === 0;
+        assert.deepEqual(await until(visitor, find, isRight), [isBeside], title);
+      };
+      visitor.answer = loseChannels([1], 500);
+      await goTo(visitor, CELLS);
+      await chooseView(visitor, "Slices");
+      await expectScale(true, "Actin");
+      // A small phone, between the bars of its browser.
+      await page.setViewportSize({ width: 375, height: 553 });
+      visitor.answer = loseChannels([0, 1], 500);
+      await goTo(visitor, SCREEN);
+      await chooseView(visitor, "Slices");
+      await page.getByRole("button", { name: "Full screen" }).click();
+      await expectScale(false, "two long names");
     },
   },
   {

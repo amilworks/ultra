@@ -172,8 +172,12 @@
 .lens-words {
   flex-wrap: wrap;
   row-gap: 0;
-  /* The name of a picture or a channel may be long and without a space. */
+  /* The name of a picture or a channel may be long and without a space. Safari breaks one that runs
+     from right to left only with the second line. */
   overflow-wrap: anywhere;
+  word-break: break-word;
+  /* A saved picture would not know of the hyphen at the end of a line. */
+  hyphens: none;
 }
 
 .lens-reading {
@@ -238,13 +242,20 @@
   bottom: auto;
 }
 
-/* While there are words, it waits, unless there is room for long ones below it. */
+/* While there are words, it waits, unless there is room for them below it. */
 .lens-legend[data-form="apart"] {
   container-type: size;
 }
 
-@container (height < 140px) {
+@container (height < 110px) {
   .lens-legend[data-form="apart"] > .lens-words ~ .viewer-scale-bar {
+    display: none;
+  }
+}
+
+/* Long ones have more lines, and the more, the narrower the window is. */
+@container (height < 140px) or ((width < 360px) and (height < 170px)) {
+  .lens-legend[data-form="apart"] > .lens-words[data-long] ~ .viewer-scale-bar {
     display: none;
   }
 }

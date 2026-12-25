@@ -90,6 +90,15 @@ const answerFor = async ({ file, part, request, response }, changes) => {
 
 const PARTS = /^\/v2\/uploads\/([^/]+)\/(?:(viewer|lens)|lens\/store\/[^/]+\/(.+))$/;
 
+/** An answer for one: that of a server that has this status instead of the samples of some channels. */
+export const loseChannels =
+  (channels, status) =>
+  ({ part, response, give }) => {
+    const [, samples = ""] = part.split("/c/");
+    const isLost = channels.includes(Number(samples.split("/")[1]));
+    return isLost ? response.writeHead(status).end() : give();
+  };
+
 /** A server for one check. `answer({ file, part, request, response, give })` decides what becomes
  * of a request for a file of ours. */
 export const serveApp = async (answer) => {

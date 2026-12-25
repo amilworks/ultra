@@ -12,10 +12,17 @@ import type { LensSession } from "../../session/session";
 import { useStore, useWhole } from "../../store";
 import { useLens } from "../context";
 
+/** Only words with a long name in them have more letters. They need more room. */
+const LONG = 80;
+
 /** One line on the glass, and what can be done about it. */
-function Line({ children, action }: { children: ReactNode; action?: ReactNode }) {
+function Line({ children, action, isLong = false }: {
+  children: ReactNode;
+  action?: ReactNode;
+  isLong?: boolean;
+}) {
   return (
-    <Readout data-in-picture className="lens-words h-auto">
+    <Readout data-in-picture data-long={isLong || undefined} className="lens-words h-auto">
       <ReadoutText className="whitespace-normal">{children}</ReadoutText>
       {action}
     </Readout>
@@ -43,7 +50,10 @@ export function Words({ session }: { session: LensSession }) {
   if (!notice) return null;
   const { text, action } = notice;
   return (
-    <Line action={action && <Action action={action} session={session} controller={controller} />}>
+    <Line
+      action={action && <Action action={action} session={session} controller={controller} />}
+      isLong={text.length > LONG}
+    >
       {text}
     </Line>
   );

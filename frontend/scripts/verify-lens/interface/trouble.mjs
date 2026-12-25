@@ -8,6 +8,7 @@ import { copyPicture } from "./copies.mjs";
 import { CELLS } from "./files.mjs";
 import { chooseView, open, pointAt, type } from "./hands.mjs";
 import { expectSight, linesIn, stageOn } from "./screen.mjs";
+import { loseChannels } from "./server.mjs";
 import { firstSight } from "./sight.mjs";
 
 /** What the page says when a server does not give the file, and what can be done about it. */
@@ -17,11 +18,8 @@ const REFUSALS = [
   { status: 404, says: "This file is not here, or not shared with you", offers: [] },
 ];
 
-/** Actin is the second channel. The server answers with this status instead of its samples. */
-const loseActin =
-  (status) =>
-  ({ part, response, give }) =>
-    part.split("/")[3] === "1" ? response.writeHead(status).end() : give();
+/** Actin is the second channel. */
+const loseActin = (status) => loseChannels([1], status);
 
 export const TROUBLE = [
   {

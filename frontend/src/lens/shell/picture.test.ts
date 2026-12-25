@@ -205,6 +205,26 @@ describe("a saved picture", () => {
     ]);
   });
 
+  it("measures a word in one line only twice, however long it is", async () => {
+    const boxOf = vi.spyOn(Range.prototype, "getBoundingClientRect");
+    await save(inPicture(part("span", [200, 300, 70, 20], {}, ["x".repeat(500)])));
+    expect(boxOf).toHaveBeenCalledTimes(2);
+  });
+
+  it("has a quotation mark apart from a word that runs the other way", async () => {
+    const { drawn } = await save(inPicture(part("span", [200, 300, 70, 20], {}, ["“\u05d0\u05d1”"])));
+    expect(drawn.slice(1).map((text) => text.split(" white")[0])).toEqual([
+      "““” at 200,310",
+      "“\u05d0\u05d1” at 207,310",
+      "“”” at 221,310",
+    ]);
+  });
+
+  it("keeps a digit and the mark over it together", async () => {
+    const { drawn } = await save(inPicture(part("span", [200, 300, 70, 20], {}, ["1\u0304"])));
+    expect(drawn.slice(1)).toHaveLength(1);
+  });
+
   it("has a narrow digit in the middle of its place, where all digits are as wide", async () => {
     const { drawn } = await save(inPicture(part("span", [200, 300, 14, 20], {}, ["17"])));
     expect(drawn.slice(1)).toEqual([

@@ -7,25 +7,49 @@ function Tabs({ ...props }: React.ComponentProps<typeof TabsPrimitive.Root>) {
   return <TabsPrimitive.Root data-slot="tabs" {...props} />;
 }
 
-function TabsList({ className, ...props }: React.ComponentProps<typeof TabsPrimitive.List>) {
+/* Two looks, for two jobs. `line` is for the pages inside a screen: labels on a hairline, the open one
+   underlined. `segment` is for a few views of the same thing: a track, the open one lighter than it. */
+type TabsLook = "line" | "segment";
+const TabsLookContext = React.createContext<TabsLook>("line");
+
+const LIST_LOOK: Record<TabsLook, string> = {
+  // The hairline is painted, not a border, so it never moves the labels. The first label starts on the
+  // gutter; its hit area hangs outside.
+  line: "flex h-(--tabs) w-full items-stretch justify-start overflow-x-auto bg-[linear-gradient(var(--line),var(--line))] bg-[length:100%_1px] bg-bottom bg-no-repeat [scrollbar-width:none]! [--tab-pad:--spacing(3)] max-md:[--tab-pad:--spacing(2)]",
+  segment: "inline-flex h-(--control) w-fit items-center gap-0.5 rounded-(--corner) bg-(--fill-1) p-1",
+};
+
+const TRIGGER_LOOK: Record<TabsLook, string> = {
+  line: "rounded-card px-(--tab-pad) text-action text-muted-foreground first:-ml-(--tab-pad) hover:text-foreground data-[state=active]:text-foreground after:absolute after:inset-x-(--tab-pad) after:bottom-0 after:h-0.5 after:bg-foreground after:opacity-0 data-[state=active]:after:opacity-100 focus-visible:-outline-offset-6",
+  segment:
+    "h-(--control-in) gap-1 rounded-(--corner-in) border border-transparent bg-clip-padding px-3 text-small font-medium text-foreground data-[state=active]:border-raised-edge data-[state=active]:bg-segment-on focus-visible:-outline-offset-2 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-1",
+};
+
+function TabsList({
+  className,
+  variant = "line",
+  ...props
+}: React.ComponentProps<typeof TabsPrimitive.List> & { variant?: TabsLook }) {
   return (
-    <TabsPrimitive.List
-      data-slot="tabs-list"
-      className={cn(
-        "inline-flex h-10 items-center justify-center rounded-md bg-muted p-1 text-muted-foreground",
-        className
-      )}
-      {...props}
-    />
+    <TabsLookContext.Provider value={variant}>
+      <TabsPrimitive.List
+        data-slot="tabs-list"
+        data-variant={variant}
+        className={cn(LIST_LOOK[variant], className)}
+        {...props}
+      />
+    </TabsLookContext.Provider>
   );
 }
 
 function TabsTrigger({ className, ...props }: React.ComponentProps<typeof TabsPrimitive.Trigger>) {
+  const look = React.useContext(TabsLookContext);
   return (
     <TabsPrimitive.Trigger
       data-slot="tabs-trigger"
       className={cn(
-        "inline-flex items-center justify-center whitespace-nowrap rounded-sm px-3 py-1.5 text-sm font-medium transition-[color,background-color,border-color] disabled:pointer-events-none disabled:opacity-50 hover:text-foreground data-[state=active]:bg-(--bg-raised) data-[state=active]:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2",
+        "relative inline-flex shrink-0 items-center justify-center whitespace-nowrap transition-[color,background-color,border-color] disabled:pointer-events-none disabled:opacity-(--disabled) focus-visible:outline-2 focus-visible:outline-solid [&_svg]:size-4 [&_svg]:shrink-0",
+        TRIGGER_LOOK[look],
         className
       )}
       {...props}
@@ -38,7 +62,7 @@ function TabsContent({ className, ...props }: React.ComponentProps<typeof TabsPr
     <TabsPrimitive.Content
       data-slot="tabs-content"
       className={cn(
-        "mt-2 focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2",
+        "focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2",
         className
       )}
       {...props}

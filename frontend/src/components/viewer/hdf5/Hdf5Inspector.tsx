@@ -73,7 +73,7 @@ export function Hdf5Inspector({
         ) : summary ? (
           <>
             <Tabs key={summary.dataset_path} defaultValue="preview" className="viewer-hdf-detail-tabs">
-              <TabsList className="viewer-hdf-detail-tabs-list">
+              <TabsList variant="segment" className="viewer-hdf-detail-tabs-list">
                 <TabsTrigger value="preview">Preview</TabsTrigger>
                 <TabsTrigger value="overview">Overview</TabsTrigger>
                 <TabsTrigger value="sampling">Sampling</TabsTrigger>

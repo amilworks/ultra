@@ -17,8 +17,8 @@
   --font-weight-body: 430;
   --font-weight-reading-body: 400;
   --font-weight-desktop-invitation: 300;
-  --font-weight-invitation: 350;
-  --font-weight-strong: 690;
+  --font-weight-invitation: 300;
+  --font-weight-strong: 600;
   --font-weight-reading-heading: 600;
   /* 600, matching the headings above it: at 700 a bolded phrase out-shouted the section it sat under. */
   --font-weight-reading-strong: 600;
@@ -39,9 +39,6 @@
   font-feature-settings: "liga" 1, "calt" 1;
 
   /* Sizes the older rules still read. They go as each screen moves to the type tokens. */
-  --font-size-body: 0.9375rem;
-  --line-height-body: 1.5;
-  --line-height-reading: 1.62;
   --font-size-nav: 0.875rem;
   --tracking-display-regular: -0.01em;
   --tracking-display-strong: -0.018em;
@@ -169,10 +166,9 @@ body {
 /* Touch devices: comfortable hit targets + no accidental text selection on
    the chrome controls. Scoped to coarse pointers so desktop is untouched. */
 @media (pointer: coarse) {
-  .app-mobile-sidebar-trigger,
-.app-mobile-shell-bar button {
-    min-height: 44px;
-    min-width: 44px;
+  .app-mobile-shell-bar button {
+    min-height: var(--control-lg);
+    min-width: var(--control-lg);
   }
 }
 
@@ -1842,7 +1838,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
   position: fixed;
   top: 0.6rem;
   left: 0.6rem;
-  z-index: 60;
+  z-index: var(--layer-toast);
   padding: 0.5rem 0.85rem;
   border: 1px solid var(--line);
   border-radius: var(--radius-row);
@@ -1902,6 +1898,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 }
 
 :is(
+    [data-field-shell],
     .resource-browser-search-field,
     .notes-search,
     .notes-resource-search,
@@ -1916,6 +1913,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 
 :root:not([data-focus-source="pointer"])
   :is(
+    [data-field-shell],
     .resource-browser-search-field,
     .notes-search,
     .notes-resource-search,
@@ -2045,109 +2043,46 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
   min-height: 0;
 }
 
+/* The phone's top bar: the way back to the sidebar, the name of the screen, one action. The name lives here
+   and nowhere else, so a screen's own header is gone at this width (layout/ScreenHeader.tsx). */
 .app-mobile-shell-bar {
   position: relative;
-  z-index: 30;
-  display: flex;
-  min-height: calc(3.25rem + env(safe-area-inset-top, 0px));
+  z-index: var(--layer-nav);
+  display: grid;
+  grid-template-columns: var(--control-lg) minmax(0, 1fr) var(--control-lg);
   flex: 0 0 auto;
   align-items: center;
-  gap: 0.65rem;
-  border-bottom: 1px solid color-mix(in oklab, var(--line) 76%, transparent);
-  background: color-mix(in oklab, var(--background) 96%, var(--bg-panel) 4%);
-  padding:
-    calc(0.55rem + env(safe-area-inset-top, 0px))
-    max(0.75rem, env(safe-area-inset-right, 0px))
-    0.55rem
-    max(0.75rem, env(safe-area-inset-left, 0px));
+  box-sizing: content-box;
+  height: var(--frame-phone-header);
+  padding: env(safe-area-inset-top, 0px) max(var(--space-4), env(safe-area-inset-right, 0px)) 0
+    max(var(--space-4), env(safe-area-inset-left, 0px));
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-main);
 }
 
-/* The menu trigger and the compose action flank the same nav bar, so they are
-   peers and share one treatment: transparent at rest, a quiet ink wash on
-   hover, a firmer one on press. This used to be an elevated card (border +
-   panel fill + 0 8px 24px shadow) opposite a bare compose glyph, which read as
-   two different kinds of control — and it carried no transition, so its hover
-   snapped while every other control in the app eases. Kept as its own rule
-   (not grouped with .app-mobile-shell-action): sidebar-collapse-layout.test.ts
-   matches `width: 2.35rem` inside this exact selector's block, and a comma
-   group would break that regex. */
-.app-mobile-sidebar-trigger[data-slot="sidebar-trigger"] {
-  width: 2.35rem;
-  height: 2.35rem;
-  border: 1px solid transparent;
-  border-radius: 0.85rem;
-  background: transparent;
-  color: var(--text-main);
-  box-shadow: none;
-  transition:
-    background-color 160ms var(--motion-ease),
-    color 160ms var(--motion-ease);
+.app-mobile-shell-bar svg {
+  width: var(--icon-size-phone-header);
+  height: var(--icon-size-phone-header);
 }
 
-.app-mobile-sidebar-trigger[data-slot="sidebar-trigger"]:hover,
-.app-mobile-shell-action:hover {
-  background: color-mix(in oklab, var(--text-main) 7%, transparent);
-}
-
-.app-mobile-sidebar-trigger[data-slot="sidebar-trigger"]:active {
-  background: color-mix(in oklab, var(--text-main) 12%, transparent);
-}
-
-.app-mobile-sidebar-trigger[data-slot="sidebar-trigger"] svg {
-  width: 1.05rem;
-  height: 1.05rem;
-}
-
-/* Contextual, centered nav-bar title (Apple-style): flex-1 between the
-   leading menu trigger and the trailing compose action. */
 .app-mobile-shell-title {
-  flex: 1 1 auto;
   min-width: 0;
-  text-align: center;
-  color: var(--text-main);
-  font-family: var(--font-sans);
-  font-size: 0.98rem;
-  font-weight: 500;
-  /* Inside DM Sans's text opsz range; native spacing is the calibrated state. */
-  letter-spacing: 0;
-  line-height: 1.2;
+  padding-inline: var(--space-8);
   overflow: hidden;
+  color: var(--text-main);
+  font: var(--type-heading);
+  letter-spacing: var(--tracking-heading);
+  text-align: center;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .app-mobile-shell-action {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-  width: 2.35rem;
-  height: 2.35rem;
-  border-radius: 0.85rem;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-main);
-  cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
-  /* House curve, matching the trigger opposite it (hover-enter is shortened to
-     60ms app-wide by the snappy-hover convention at the end of this file). */
-  transition:
-    background-color 160ms var(--motion-ease),
-    color 160ms var(--motion-ease);
+  display: grid;
+  place-items: center;
 }
 
-/* Press is firmer than hover, and identical on both nav-bar controls. */
-.app-mobile-shell-action:active {
-  background: color-mix(in oklab, var(--text-main) 12%, transparent);
-}
-
-.app-mobile-shell-action-spacer {
-  flex: 0 0 auto;
-  width: 2.35rem;
-  height: 2.35rem;
-}
-
-@media (min-width: 768px) {
+@media (min-width: 720px) {
   .app-mobile-shell-bar {
     display: none;
   }
@@ -2159,7 +2094,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 
 .app-composer-shell[data-composer-menu-open="true"] {
   position: relative;
-  z-index: 40;
+  z-index: var(--layer-nav);
 }
 
 .app-history-button:hover {
@@ -2368,7 +2303,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 
 /* A menu above the bar must clear the transcript's own controls. */
 .composer[data-menu-open="true"] {
-  z-index: 40;
+  z-index: var(--layer-nav);
 }
 
 /* The well keeps its shape, fill, and inset in every writing state. */
@@ -2806,7 +2741,7 @@ textarea.composer-editor::placeholder {
   background: var(--composer-raised);
   border-radius: var(--composer-menu-radius);
   outline: none;
-  z-index: 50;
+  z-index: var(--layer-menu);
 }
 
 .composer-popover[data-kind="mention"] {
@@ -5130,7 +5065,7 @@ textarea.composer-editor::placeholder {
 .figure-lightbox-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 2147483000;
+  z-index: var(--layer-dialog);
   /* A veil, not glass: under 82%+ of ink a 2px blur was invisible and cost a
      full-viewport filter pass whenever anything behind it repainted. */
   background: rgba(10, 10, 12, 0.86);
@@ -5139,7 +5074,7 @@ textarea.composer-editor::placeholder {
 .figure-lightbox {
   position: fixed;
   inset: 0;
-  z-index: 2147483001;
+  z-index: var(--layer-dialog);
   display: flex;
   flex-direction: column;
   background: #161618;
@@ -6012,7 +5947,7 @@ textarea.composer-editor::placeholder {
   position: absolute;
   top: 2.4rem;
   left: 0;
-  z-index: 10;
+  z-index: var(--layer-sticky);
   width: 240px;
   background: var(--popover);
   border: 1px solid var(--line);
@@ -6491,7 +6426,7 @@ textarea.composer-editor::placeholder {
 .notes-editor-bar {
   position: sticky;
   top: 0;
-  z-index: 20;
+  z-index: var(--layer-nav);
   min-height: 58px;
   margin: 0;
   padding: 8px 16px 8px 18px;
@@ -6799,7 +6734,7 @@ textarea.composer-editor::placeholder {
 
 .notes-selection-toolbar {
   position: fixed;
-  z-index: 60;
+  z-index: var(--layer-menu);
   display: flex;
   align-items: center;
   gap: 2px;
@@ -6836,7 +6771,7 @@ textarea.composer-editor::placeholder {
 
 .notes-table-tools {
   position: fixed;
-  z-index: 59;
+  z-index: var(--layer-menu);
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -6870,7 +6805,7 @@ textarea.composer-editor::placeholder {
 
 .notes-link-pop-contextual {
   position: fixed;
-  z-index: 65;
+  z-index: var(--layer-menu);
   margin: 0;
   transform: translateX(-50%);
 }
@@ -6878,7 +6813,7 @@ textarea.composer-editor::placeholder {
 .notes-slash-floating {
   position: fixed;
   top: auto;
-  z-index: 64;
+  z-index: var(--layer-menu);
   width: min(310px, calc(100vw - 24px));
   max-height: min(440px, calc(100vh - 24px));
   overflow-y: auto;
@@ -6903,7 +6838,7 @@ textarea.composer-editor::placeholder {
   position: absolute;
   top: 66px;
   right: 18px;
-  z-index: 62;
+  z-index: var(--layer-menu);
   width: min(350px, calc(100% - 36px));
   overflow: hidden;
   border: 1px solid var(--line);
@@ -9706,7 +9641,7 @@ textarea.composer-editor::placeholder {
 .report-canvas[data-mode="sheet"] {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: var(--layer-dialog);
   background: var(--bg-page);
   padding: 0;
 }
@@ -9963,7 +9898,7 @@ textarea.composer-editor::placeholder {
 .app-chat-drop-overlay {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: var(--layer-toast);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -10018,7 +9953,7 @@ textarea.composer-editor::placeholder {
   bottom: 1.5rem;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 60;
+  z-index: var(--layer-toast);
   pointer-events: none;
   padding: 0.55rem 1.1rem;
   border: 1px solid color-mix(in oklab, var(--text-main) 30%, transparent);
@@ -10051,7 +9986,7 @@ textarea.composer-editor::placeholder {
 }
 
 .one-time-notice {
-  z-index: 70;
+  z-index: var(--layer-menu);
   width: min(21.5rem, calc(100vw - 1.5rem));
   border: 0;
   border-radius: 1.15rem;
@@ -10239,6 +10174,11 @@ textarea.composer-editor::placeholder {
   animation: running-point-breathe 2.8s ease-in-out infinite;
 }
 
+/* The dot of ui/status.tsx while something runs. */
+.status-breathe {
+  animation: running-point-breathe 2.8s ease-in-out infinite;
+}
+
 .running-status-pill[data-size="compact"] .running-status-point {
   width: 0.4rem;
   height: 0.4rem;
@@ -10290,7 +10230,8 @@ textarea.composer-editor::placeholder {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .running-status-point {
+  .running-status-point,
+  .status-breathe {
     animation: none;
   }
 }
@@ -12716,7 +12657,7 @@ details {
 .viewer-shell-css-fullscreen {
   position: fixed;
   inset: 0;
-  z-index: 2000;
+  z-index: var(--layer-dialog);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -14073,7 +14014,7 @@ details {
   position: fixed;
   /* Below every Radix overlay (dialogs, sheets, menus are z-50): the chip only
      needs to clear in-transcript stacking, and must never float over a modal. */
-  z-index: 40;
+  z-index: var(--layer-nav);
   transform: translate(-50%, calc(-100% - 8px));
   display: inline-flex;
   align-items: center;
@@ -14375,7 +14316,7 @@ details {
   /* The pill yields to the pane, not the reverse — measured 428px wide with a
      three-digit count, which clipped a 375px viewport. */
   max-width: calc(100% - 24px);
-  z-index: 40;
+  z-index: var(--layer-nav);
   display: flex;
   align-items: center;
   gap: 2px;
@@ -15043,14 +14984,6 @@ details {
 }
 
 @media (max-width: 640px) {
-  :root {
-    --font-size-body: 1rem;
-    --font-size-reading: 1rem;
-    --font-size-nav: 0.875rem;
-    --line-height-body: 1.55;
-    --line-height-reading: 1.68;
-  }
-
   .auth-screen-form {
     align-content: start;
     padding:
@@ -15301,6 +15234,13 @@ details {
   --radius-panel: 16px;
   --radius-dialog: 20px;
   --radius-pill: 999px;
+}
+
+/* `md:` and `max-md:` switch where the form tokens do, at 720. `lg:` is 1080, where a screen may add a
+   second pane. For anything finer use a container query. */
+@theme {
+  --breakpoint-md: 45rem;
+  --breakpoint-lg: 67.5rem;
 }
 
 @theme inline {
@@ -15739,7 +15679,7 @@ details {
   position: fixed;
   left: 1rem;
   bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
-  z-index: 60;
+  z-index: var(--layer-toast);
   display: inline-flex;
   align-items: center;
   gap: 0.45rem;
@@ -16327,50 +16267,9 @@ button:active,
 @layer meridian {
   /* ELEVATION. Surfaces SIT (cards, tiles: a value step, an edge where the step
      is small), SINK (inputs, wells, tracks) or FLOAT (menus, popovers, selects,
-     hover cards, dialogs, sheets, toasts). Only floats cast a shadow, and they
-     share one: --shadow. */
-  [data-slot="dropdown-menu-content"],
-  [data-slot="dropdown-menu-sub-content"],
-  [data-slot="context-menu-content"],
-  [data-slot="context-menu-sub-content"],
-  [data-slot="hover-card-content"],
-  [data-slot="select-content"],
-  [data-slot="popover-content"] {
-    background: var(--bg-raised);
-    border-color: var(--line);
-    border-radius: var(--radius-card);
-    box-shadow: var(--shadow);
-  }
-  [data-slot="dialog-content"],
-  [data-slot="alert-dialog-content"] {
-    background: var(--bg-raised);
-    border-color: var(--line);
-    border-radius: var(--radius-dialog);
-    box-shadow: var(--shadow);
-  }
-  [data-slot="sheet-content"] {
-    background: var(--bg-raised);
-    border-color: var(--line);
-    box-shadow: var(--shadow);
-  }
-  /* The backdrop dims flat in both themes; ink would wash Night white. */
-  [data-slot="dialog-overlay"],
-  [data-slot="alert-dialog-overlay"],
-  [data-slot="sheet-overlay"] {
-    background: rgb(0 0 0 / 34%);
-  }
-  /* Menu rows are chips on the float. */
-  [data-slot="dropdown-menu-item"],
-  [data-slot="dropdown-menu-checkbox-item"],
-  [data-slot="dropdown-menu-radio-item"],
-  [data-slot="dropdown-menu-sub-trigger"],
-  [data-slot="context-menu-item"],
-  [data-slot="context-menu-checkbox-item"],
-  [data-slot="context-menu-radio-item"],
-  [data-slot="context-menu-sub-trigger"],
-  [data-slot="select-item"] {
-    border-radius: var(--radius-row);
-  }
+     tooltips, dialogs, sheets, toasts). Only floats cast a shadow, and they share
+     one: --shadow. components/ui draws all three; nothing here repeats it. */
+
   /* A highlighted row lifts its ground by an ink step, and muted detail on it
      would fall under 4.5:1 (3.2:1 for Night's m2 on the raised float). While a
      row is highlighted it promotes its muted ink one rung, to m1. */
@@ -16521,6 +16420,12 @@ button:active,
   [data-slot="sheet-content"][data-side="bottom"][data-state="open"] {
     animation: ui-sheet-in-bottom var(--motion-sheet) var(--motion-ease) both;
   }
+  /* On a phone a dialog is a sheet from the bottom, so it arrives like one. */
+  @media (max-width: 719.98px) {
+    :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"])[data-state="open"] {
+      animation: ui-sheet-in-bottom var(--motion-sheet) var(--motion-ease) both;
+    }
+  }
   @media (prefers-reduced-motion: reduce) {
     /* Floats appear in place; leaving is instant. */
     :is(
@@ -16558,18 +16463,6 @@ button:active,
   [data-slot="command-item"] > svg:not(:only-child) {
     translate: 0 0.5px;
   }
-  /* Menu glyphs weigh what their 14px/400 label weighs: 16px at stroke 1.75 is
-     a 1.17px line against the 1.19px stems of Ultra Sans 400 at 14px. */
-  [data-slot="dropdown-menu-item"] > svg,
-  [data-slot="dropdown-menu-checkbox-item"] > svg,
-  [data-slot="dropdown-menu-radio-item"] > svg,
-  [data-slot="context-menu-item"] > svg,
-  [data-slot="context-menu-checkbox-item"] > svg,
-  [data-slot="select-item"] > svg,
-  [data-slot="command-item"] > svg {
-    stroke-width: 1.75;
-  }
-
   /* SCROLLBARS are hairlines of ink, never a track: thin, rounded, and quiet
      until the pointer asks for them. A scroller that hides its bar keeps its own
      rule (it is more specific than this one). */

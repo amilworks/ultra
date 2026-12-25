@@ -123,7 +123,7 @@ describe("frictionless editing", () => {
   });
 
   it("uses calm user-facing Notes language and one durable paused-add surface", () => {
-    expect(appSource).toContain('title="Opening Notes…"');
+    expect(appSource).toContain('label="Opening Notes"');
     expect(appSource).not.toContain("stay out of the main bundle");
     expect(pageSource).toContain("Using Notes in chat is currently unavailable.");
     expect(appSource).toContain("is paused. Your exact selection is protected.");

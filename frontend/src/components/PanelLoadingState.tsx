@@ -1,14 +1,23 @@
-export function PanelLoadingState({
-  title = "Loading panel...",
-  subtitle = "Preparing this workspace only when you open it keeps the chat shell lighter.",
-}: {
-  title?: string;
-  subtitle?: string;
-}) {
+import { usePhoneForm } from "@/components/layout/ScreenHeader";
+import { Loading } from "@/components/ui/loading";
+import { Skeleton } from "@/components/ui/skeleton";
+
+/* A screen on its way: the frame every screen shares, in shapes, so nothing jumps when it arrives. */
+export function PanelLoadingState({ label }: { label: string }) {
+  const isPhone = usePhoneForm();
   return (
-    <div className="hero-state">
-      <h2 className="hero-title">{title}</h2>
-      <p className="hero-subtitle">{subtitle}</p>
-    </div>
+    <Loading label={label} className="min-h-0 flex-1 gap-0 px-(--gutter)">
+      {isPhone ? null : (
+        <div className="flex h-(--head) items-center">
+          <Skeleton className="h-5 w-32" />
+        </div>
+      )}
+      <Skeleton className="mb-(--lead) h-(--control) w-full shrink-0 rounded-(--corner) max-md:mt-3" />
+      <div className="grid gap-3 pb-4">
+        <Skeleton className="h-3.5 w-2/5" />
+        <Skeleton className="h-3.5 w-4/5" />
+        <Skeleton className="h-3.5 w-3/5" />
+      </div>
+    </Loading>
   );
 }

@@ -1,5 +1,8 @@
 import * as React from "react";
 
+/** The phone form applies below this width. Same value as BREAKPOINT.phone in design-system/tokens.mjs. */
+export const PHONE_MAX = 720;
+
 const getServerSnapshot = (): boolean => false;
 
 export function useBreakpoint(breakpoint: number) {

@@ -4,33 +4,53 @@ import { Slot } from "radix-ui"
 
 import { cn } from "@/lib/utils"
 
+/* A button is made of ink. Rest, hover and pressed are the next three steps of --fill-N (outline and
+   secondary are one tonal look), and a button that opened something stays pressed while it is open.
+   Heights and corners come from the form tokens, so a phone gets 44 without a class of its own. */
 const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-[color,background-color,border-color,opacity] disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4 shrink-0 [&_svg]:shrink-0 aria-invalid:border-destructive focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 aria-invalid:focus-visible:outline-destructive",
+  [
+    "relative inline-flex shrink-0 items-center justify-center gap-2 text-action whitespace-nowrap transition-[color,background-color,border-color,opacity]",
+    "disabled:pointer-events-none disabled:opacity-(--disabled) aria-disabled:opacity-(--disabled)",
+    "[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+    "focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2",
+    "aria-invalid:border-destructive aria-invalid:focus-visible:outline-destructive",
+    // A finger gets 4 more above and below, so 36 answers as 44.
+    "pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-1",
+  ],
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground hover:bg-primary/90 active:bg-primary/80",
+        default: "bg-primary text-primary-foreground hover:bg-(--solid-over) active:bg-(--solid-down)",
         destructive:
-          "bg-destructive text-primary-foreground hover:bg-destructive/90 active:bg-destructive/80 focus-visible:outline-destructive",
+          "bg-destructive text-primary-foreground hover:bg-(--danger-over) active:bg-(--danger-down) focus-visible:outline-destructive",
         outline:
-          "border border-transparent bg-muted/60 hover:bg-(--fill-2) hover:text-accent-foreground active:bg-(--fill-3) data-[state=open]:bg-(--fill-2)",
+          "bg-(--fill-1) text-foreground hover:bg-(--fill-2) active:bg-(--fill-3) aria-pressed:bg-(--fill-3) [&[aria-haspopup][aria-expanded=true]]:bg-(--fill-3)",
         secondary:
-          "bg-secondary text-secondary-foreground hover:bg-(--fill-2) active:bg-(--fill-3) data-[state=open]:bg-(--fill-2)",
+          "bg-(--fill-1) text-foreground hover:bg-(--fill-2) active:bg-(--fill-3) aria-pressed:bg-(--fill-3) [&[aria-haspopup][aria-expanded=true]]:bg-(--fill-3)",
         ghost:
-          "hover:bg-(--fill-1) hover:text-accent-foreground active:bg-(--fill-2) data-[state=open]:bg-(--fill-1)",
+          "hover:bg-(--fill-1) hover:text-foreground active:bg-(--fill-2) aria-pressed:bg-(--fill-2) [&[aria-haspopup][aria-expanded=true]]:bg-(--fill-2)",
         link: "text-primary underline-offset-4 hover:underline",
       },
       size: {
-        default: "h-9 px-4 py-2 has-[>svg]:px-3",
-        xs: "h-6 gap-1 rounded-md px-2 text-xs has-[>svg]:px-1.5 [&_svg:not([class*='size-'])]:size-3",
-        sm: "h-8 rounded-md gap-1.5 px-3 has-[>svg]:px-2.5",
-        lg: "h-10 rounded-md px-6 has-[>svg]:px-4",
-        icon: "size-9",
-        "icon-xs": "size-6 rounded-md [&_svg:not([class*='size-'])]:size-3",
-        "icon-sm": "size-8",
-        "icon-lg": "size-10",
+        default: "h-(--control) rounded-(--corner) px-3",
+        xs: "h-(--control-in) gap-1 rounded-(--corner-in) px-2 text-small font-medium",
+        sm: "h-(--control-in) gap-1.5 rounded-(--corner-in) px-2.5 text-small font-medium",
+        lg: "h-(--control-lg) rounded-card px-4",
+        icon: "size-(--control) rounded-(--corner)",
+        "icon-xs": "size-(--control-in) rounded-(--corner-in)",
+        "icon-sm": "size-(--control-in) rounded-(--corner-in)",
+        "icon-lg": "size-(--control-lg) rounded-card",
       },
     },
+    compoundVariants: [
+      {
+        // An icon alone is a second line until you point at it.
+        variant: "ghost",
+        size: ["icon", "icon-xs", "icon-sm", "icon-lg"],
+        className:
+          "text-ink-secondary active:text-foreground aria-pressed:text-foreground aria-expanded:text-foreground",
+      },
+    ],
     defaultVariants: {
       variant: "default",
       size: "default",

@@ -61,8 +61,9 @@ import {
   SidebarTrigger,
   mobileSidebarCloseProps,
 } from "@/components/ui/sidebar";
-import { useBreakpoint } from "@/hooks/use-breakpoint";
+import { PHONE_MAX, useBreakpoint } from "@/hooks/use-breakpoint";
 import { cn } from "@/lib/utils";
+import { PhoneBarActionProvider } from "@/components/layout/ScreenHeader";
 import {
   registerBriefToken,
   sameBriefTokens,
@@ -5385,7 +5386,7 @@ export function App() {
     },
     []
   );
-  const isPhoneView = useBreakpoint(641);
+  const isPhoneView = useBreakpoint(PHONE_MAX);
   // Phone-only: when the user scrolls up to read a long answer, collapse the
   // composer to reclaim reading space (expands on focus / at-bottom / sending).
   const [composerScrolledAway, setComposerScrolledAway] = useState(false);
@@ -5400,6 +5401,7 @@ export function App() {
   /* A STATE ref, not useRef + []-effect: the shell mounts after the auth
      gate resolves, and a mount-once effect would observe nothing forever. */
   const [mainShellElement, setMainShellElement] = useState<HTMLElement | null>(null);
+  const [phoneBarActionSlot, setPhoneBarActionSlot] = useState<HTMLElement | null>(null);
   const mainShellWidthRef = useRef<number | null>(null);
   const [mainShellWidth, setMainShellWidth] = useState<number | null>(null);
   useEffect(() => {
@@ -15101,7 +15103,6 @@ export function App() {
   return (
     <SidebarProvider
       className="app-shell h-dvh overflow-hidden"
-      style={{ "--sidebar-width": "260px" } as CSSProperties}
       open={sidebarOpen}
       onOpenChange={setSidebarOpen}
     >
@@ -15544,6 +15545,7 @@ export function App() {
         </Suspense>
       ) : null}
 
+      <PhoneBarActionProvider value={phoneBarActionSlot}>
       <SidebarInset>
         {/* SidebarInset already renders the page's <main> landmark, so this
             shell is a plain div. It used to be a second <main> nested inside
@@ -15574,39 +15576,37 @@ export function App() {
         >
           <h1 className="sr-only">{documentHeading}</h1>
           <div className="app-mobile-shell-bar md:hidden">
-            <SidebarTrigger
-              className="app-mobile-sidebar-trigger"
-              aria-label="Open navigation"
-              title="Open navigation"
-            />
+            <SidebarTrigger className="app-mobile-sidebar-trigger" aria-label="Open navigation" />
             <div className="app-mobile-shell-title">
               {mobileShellTitle ?? <BrandWordmark />}
             </div>
-            {activePanel === "chat" ? (
-              <button
-                type="button"
-                className="app-mobile-shell-action"
-                onClick={createNewConversation}
-                aria-label="New chat"
-                title="New chat"
-              >
-                <SquarePen className="size-5" aria-hidden />
-              </button>
-            ) : activePanel === "resources" ? (
-              // The Resources header scrolls away on mobile, so search lives here
-              // in the nav bar — the one row that is always on screen.
-              <button
-                type="button"
-                className="app-mobile-shell-action"
-                onClick={() => setResourceSearchFocusSignal((signal) => signal + 1)}
-                aria-label="Search resources"
-                title="Search resources"
-              >
-                <Search className="size-5" aria-hidden />
-              </button>
-            ) : (
-              <span className="app-mobile-shell-action-spacer" aria-hidden />
-            )}
+            {/* One action. Home and Chat put theirs here; every other screen portals its own into this
+                slot from its ScreenHeader, where the action's state lives. */}
+            <div ref={setPhoneBarActionSlot} className="app-mobile-shell-action">
+              {activePanel === "chat" ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-lg"
+                  onClick={createNewConversation}
+                  aria-label="New chat"
+                >
+                  <SquarePen aria-hidden />
+                </Button>
+              ) : activePanel === "resources" ? (
+                // The Resources header scrolls away on mobile, so search lives here
+                // in the nav bar — the one row that is always on screen.
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-lg"
+                  onClick={() => setResourceSearchFocusSignal((signal) => signal + 1)}
+                  aria-label="Search resources"
+                >
+                  <Search aria-hidden />
+                </Button>
+              ) : null}
+            </div>
           </div>
 
           {showAppShellBanner ? (
@@ -15655,10 +15655,7 @@ export function App() {
           {activePanel === "admin" ? (
             <Suspense
               fallback={
-                <PanelLoadingState
-                  title="Loading admin console..."
-                  subtitle="Admin analytics and charts load on demand so the main chat stays fast."
-                />
+                <PanelLoadingState label="Opening Admin" />
               }
             >
               <LazyAdminConsole
@@ -15721,10 +15718,7 @@ export function App() {
           ) : activePanel === "resources" ? (
             <Suspense
               fallback={
-                <PanelLoadingState
-                  title="Loading resource browser..."
-                  subtitle="Resource management and previews load separately from the chat shell."
-                />
+                <PanelLoadingState label="Opening Resources" />
               }
             >
               <LazyResourceBrowser
@@ -15843,9 +15837,7 @@ export function App() {
           ) : activePanel === "notes" ? (
             <Suspense
               fallback={
-                  <PanelLoadingState
-                  title="Opening Notes…"
-                />
+                  <PanelLoadingState label="Opening Notes" />
               }
             >
               <LazyNotesPage
@@ -15870,10 +15862,7 @@ export function App() {
           ) : activePanel === "training" ? (
             <Suspense
               fallback={
-                <PanelLoadingState
-                  title="Loading training dashboard..."
-                  subtitle="Model lineage and training controls are loaded only when needed."
-                />
+                <PanelLoadingState label="Opening Training" />
               }
             >
               <LazyTrainingDashboard
@@ -15889,10 +15878,7 @@ export function App() {
           ) : activePanel === "scientific-viewer" ? (
             <Suspense
               fallback={
-                <PanelLoadingState
-                  title="Loading scientific viewer..."
-                  subtitle="The imaging workspace loads on demand so the main chat stays fast."
-                />
+                <PanelLoadingState label="Opening Lens" />
               }
             >
               <LazyScientificViewerPage
@@ -16785,6 +16771,7 @@ export function App() {
           </AlertDialogContent>
         </AlertDialog>
       </SidebarInset>
+      </PhoneBarActionProvider>
       <DeferredToaster theme={resolvedTheme} />
       {activePanel !== "resources" ? (
         <UploadFlightChip inFlightCount={inFlightUploadCount} onOpen={openResourcesPanel} />

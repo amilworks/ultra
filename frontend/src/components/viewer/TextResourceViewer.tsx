@@ -11,7 +11,7 @@ import { Copy, Download, FileCode2, Info, Loader2, Table2, WrapText } from "luci
 
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { LazyMarkdown } from "@/components/prompt-kit/lazy-markdown";
-import { useBreakpoint } from "@/hooks/use-breakpoint";
+import { PHONE_MAX, useBreakpoint } from "@/hooks/use-breakpoint";
 import { looksNumeric, parseCsv, sniffDelimiter } from "@/lib/csv";
 import {
   delimiterLabel,
@@ -159,7 +159,7 @@ function defaultView(kind: TextResourceKind): TextView {
 }
 
 export function TextResourceViewer({ file, kind, apiClient }: Props) {
-  const isPhoneView = useBreakpoint(641);
+  const isPhoneView = useBreakpoint(PHONE_MAX);
   const headBytes = isPhoneView ? HEAD_BYTES_PHONE : HEAD_BYTES_DESKTOP;
   const gzip = isGzipName(file.original_name);
   const usesServerCsv = kind === "csv" && !gzip;

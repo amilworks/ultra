@@ -246,7 +246,7 @@ describe("ask-about-selection", () => {
       styles.indexOf(".chat-selection-ask {"),
       styles.indexOf("}", styles.indexOf(".chat-selection-ask {"))
     );
-    expect(chipRule).toMatch(/z-index: 40/);
+    expect(chipRule).toMatch(/z-index: var\(--layer-nav\)/);
     expect(styles).toMatch(/\.katex-mathml \{\s*user-select: none/);
   });
 

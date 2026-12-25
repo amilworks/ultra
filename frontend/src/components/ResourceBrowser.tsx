@@ -52,7 +52,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
-import { useBreakpoint } from "@/hooks/use-breakpoint";
+import { PHONE_MAX, useBreakpoint } from "@/hooks/use-breakpoint";
 import { cn } from "@/lib/utils";
 import { formatBytes } from "@/lib/format";
 import { VideoThumbnail } from "./viewer/VideoThumbnail";
@@ -956,7 +956,7 @@ export function ResourceBrowser({
   onPushResourceToBisque,
   onPushCollectionToBisque,
 }: ResourceBrowserProps) {
-  const isMobileView = useBreakpoint(721);
+  const isMobileView = useBreakpoint(PHONE_MAX);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   // Seeded with the mount-time value, so a signal that was already spent before
   // this mount is not replayed. The counter lives in App and never resets, and
@@ -3930,8 +3930,6 @@ export function ResourceBrowser({
                   setResourceViewMode(value);
                 }
               }}
-              variant="outline"
-              size="sm"
               className="resource-browser-sheet-view-toggle"
               aria-label="Resource view mode"
             >

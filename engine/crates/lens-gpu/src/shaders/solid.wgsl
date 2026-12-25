@@ -3,6 +3,9 @@
 //
 // `x` counts from the ray's origin in units of its direction. The present sample is kept as
 // whole numbers and moves by whole boxes, so rounding can neither skip one nor stop the ray.
+//
+// Every loop has a single way out. When one loop inside another had several, Mesa's driver for
+// processors drew some of the rays black that hit nothing.
 
 var<private> x: f32;
 var<private> sample: vec3i;
@@ -18,7 +21,9 @@ const MOST_TURNS: i32 = 50000;
 
 // The label of a sample of the first level, from the finest level that is there.
 fn label_at(fine: vec3i) -> u32 {
-  for (var l = 0u; l < picture.level_count; l += 1u) {
+  var label = 0u;
+  var l = 0u;
+  loop {
     let shape = volume.levels[l];
     var at = fine;
     if (l > 0u) {
@@ -28,15 +33,16 @@ fn label_at(fine: vec3i) -> u32 {
     let brick = at >> BRICK;
     let page = page_of(0u, l, brick);
     let state = state_of(page);
-    if (state != UNMAPPED) {
-      var label = Label(page.y, state == MISSING);
-      if (state == RESIDENT) {
-        label = decode_label(textureLoad(samples, at + shift_of(page, brick), 0));
-      }
-      return select(label.number, 0u, label.is_missing);
+    if (state == RESIDENT) {
+      let stored = decode_label(textureLoad(samples, at + shift_of(page, brick), 0));
+      label = select(stored.number, 0u, stored.is_missing);
+    } else if (state == CONSTANT) {
+      label = page.y;
     }
+    l += 1u;
+    if (state != UNMAPPED || l >= picture.level_count) { break; }
   }
-  return 0u;
+  return label;
 }
 
 // Whether there is a label in the cell of a texel.
@@ -107,7 +113,8 @@ fn presence(label: u32, place: vec3f) -> f32 {
   let touch = 0.5 * EDGE / dot(select(vec3f(0.0), abs(here_step), ray.main), vec3f(1.0));
   var starts_here = true;
   var label = 0u;
-  for (var turn = 0; turn < MOST_TURNS; turn += 1) {
+  var is_inside = true;
+  for (var turn = 0; turn < MOST_TURNS && is_inside && label == 0u; turn += 1) {
     if (any(sample < brick_low) || any(sample > brick_high)) {
       let brick = sample >> BRICK;
       page = page_of(0u, 0u, brick);
@@ -117,7 +124,7 @@ fn presence(label: u32, place: vec3f) -> f32 {
     }
     var low = sample;
     var high = sample;
-    label = 0u;
+    var here = 0u;
     if (state_of(page) != UNMAPPED && peak_of(page) <= 0.0) {
       low = brick_low;
       high = brick_high;
@@ -125,16 +132,17 @@ fn presence(label: u32, place: vec3f) -> f32 {
       low = max(sample & vec3i(-8), brick_low);
       high = min(sample | vec3i(7), brick_high);
     } else {
-      label = label_at(sample);
+      here = label_at(sample);
     }
     let ends = ends_of(low, high);
     if (min(min(ends.x, ends.y), min(ends.z, ray.leave)) - x > touch) {
-      if (label != 0u) { break; }
-      starts_here = false;
+      label = here;
+      starts_here = starts_here && here != 0u;
     }
-    label = 0u;
-    leave(ends, low, high);
-    if (x >= ray.leave || any(sample < first_sample) || any(sample > last_sample)) { break; }
+    if (label == 0u) {
+      leave(ends, low, high);
+      is_inside = x < ray.leave && all(sample >= first_sample) && all(sample <= last_sample);
+    }
   }
   if (label == 0u) {
     return finished(picture.background);

@@ -5,19 +5,19 @@ import { Slot } from "radix-ui"
 import { cn } from "@/lib/utils"
 
 const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-[color,background-color,border-color,box-shadow,transform,opacity] disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4 shrink-0 [&_svg]:shrink-0 outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive",
+  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-[color,background-color,border-color,opacity] disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4 shrink-0 [&_svg]:shrink-0 aria-invalid:border-destructive focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 aria-invalid:focus-visible:outline-destructive",
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground hover:bg-primary/90",
+        default: "bg-primary text-primary-foreground hover:bg-primary/90 active:bg-primary/80",
         destructive:
-          "bg-destructive text-white hover:bg-destructive/90 focus-visible:ring-destructive/20 dark:focus-visible:ring-destructive/40 dark:bg-destructive/60",
+          "bg-destructive text-primary-foreground hover:bg-destructive/90 active:bg-destructive/80 focus-visible:outline-destructive",
         outline:
-          "border border-transparent bg-muted/50 shadow-none hover:bg-accent hover:text-accent-foreground dark:bg-muted/35 dark:hover:bg-accent/70",
+          "border border-transparent bg-muted/60 hover:bg-(--tonal-hover) hover:text-accent-foreground active:bg-(--tonal-active) data-[state=open]:bg-(--tonal-hover)",
         secondary:
-          "bg-secondary text-secondary-foreground hover:bg-secondary/80",
+          "bg-secondary text-secondary-foreground hover:bg-(--tonal-hover) active:bg-(--tonal-active) data-[state=open]:bg-(--tonal-hover)",
         ghost:
-          "hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50",
+          "hover:bg-(--hover-fill) hover:text-accent-foreground active:bg-(--active-fill) data-[state=open]:bg-(--hover-fill)",
         link: "text-primary underline-offset-4 hover:underline",
       },
       size: {

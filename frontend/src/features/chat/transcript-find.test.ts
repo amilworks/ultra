@@ -138,7 +138,7 @@ describe("the bar itself", () => {
       styles.indexOf(".chat-find-bar {"),
       styles.indexOf("}", styles.indexOf(".chat-find-bar {"))
     );
-    expect(rule).toMatch(/border-radius: 999px/);
+    expect(rule).toMatch(/border-radius: var\(--radius-pill\)/);
     expect(rule).toMatch(/left: 50%/);
     expect(rule).toMatch(/translateX\(-50%\)/);
     expect(rule).toMatch(/background: var\(--bg-panel-strong\)/);
@@ -146,7 +146,7 @@ describe("the bar itself", () => {
 
   it("carries focus on the pill border and suppresses every inner ring", () => {
     // The review screenshot showed a stray blue UA focus ring on the input.
-    expect(styles).toMatch(/\.chat-find-bar:focus-within \{\s*border-color: color-mix/);
+    expect(styles).toMatch(/\.chat-find-bar:focus-within \{\s*border-color: var\(--ring\);/);
     expect(styles).toMatch(/\.chat-find-bar input:focus,\s*\.chat-find-bar input:focus-visible \{\s*outline: none;\s*box-shadow: none;/);
   });
 

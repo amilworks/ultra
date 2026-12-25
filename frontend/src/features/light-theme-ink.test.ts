@@ -44,14 +44,13 @@ describe("light theme ink", () => {
   });
 
   it("re-solves the ladder for Night rather than inverting it", () => {
-    // The ladder was first derived in LUMINANCE space, which works on a dark
-    // ground only because contrast is (L_hi + .05)/(L_lo + .05) and the .05
-    // floor dominates when L_lo is near zero. Mirrored onto a light ground it
-    // collapses — m1 lands at #acadae, 2.02:1. Contrast-space is
-    // ground-independent, so ONE step governs both blocks and each solves its
-    // own values. Same step, different hexes: that is the invariant.
-    expect(darkBlock).toMatch(/--text-main:\s*#dce3ea;/);
-    expect(darkBlock).toMatch(/--text-muted:\s*#777c82;/);
+    // Mirroring a ladder from one ground onto the other collapses it (Day's
+    // luminance ladder mirrored lands m1 at #acadae, 2.02:1), so each theme
+    // solves its own values in contrast space. Night is the charcoal ladder
+    // (design-system/tokens.mjs, NIGHT): surfaces separate by value, and m2 is
+    // solved on the lightest ground that holds text, the raised float.
+    expect(darkBlock).toMatch(/--text-main:\s*#ebeced;/);
+    expect(darkBlock).toMatch(/--text-muted:\s*#8f9091;/);
     // Neither ground clips to pure black or pure white.
     expect(lightRoot).not.toMatch(/--text-main:\s*#000000;/);
     expect(darkBlock).not.toMatch(/--text-main:\s*#(fff|ffffff);/);
@@ -79,24 +78,41 @@ describe("light theme ink", () => {
       const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
       return (hi + 0.05) / (lo + 0.05);
     };
+    // Day is a true geometric series (1.80x per step). Night's charcoal ladder
+    // keeps the shape but not the exact step: m2 is pulled up to hold AA on the
+    // raised float (#26292c), which leaves the steps between 1.5x and 2.0x on
+    // the working surface (14.12, 8.04, 5.22, 2.99, 1.51).
     const ladders = [
-      { ground: "#fafbfb", rungs: ["#171b1d", "#424547", "#696b6d", "#939697", "#c8c9ca"] },
-      { ground: "#0b0e11", rungs: ["#dce3ea", "#a5abb0", "#777c82", "#505559", "#2b2e32"] },
+      {
+        ground: "#fafbfb",
+        raised: "#ffffff",
+        rungs: ["#171b1d", "#424547", "#696b6d", "#939697", "#c8c9ca"],
+        step: [1.68, 1.95],
+      },
+      {
+        ground: "#1c1e21",
+        raised: "#26292c",
+        rungs: ["#ebeced", "#b3b4b5", "#8f9091", "#676869", "#3b3c3d"],
+        step: [1.5, 2.0],
+      },
     ];
-    for (const { ground, rungs } of ladders) {
+    for (const { ground, raised, rungs, step: [low, high] } of ladders) {
       const ratios = rungs.map((rung) => contrast(rung, ground));
       expect(ratios[0]).toBeGreaterThan(14); // m0 body ink
       expect(ratios[2]).toBeGreaterThanOrEqual(4.5); // m2 must hold AA
+      expect(contrast(rungs[2], raised), `${ground} m2 on raised`).toBeGreaterThanOrEqual(4.5);
+      expect(ratios[3], `${ground} m3 is not a text rung`).toBeLessThan(3.0);
       for (let i = 1; i < ratios.length; i++) {
         const step = ratios[i - 1] / ratios[i];
-        expect(step, `${ground} m${i - 1}->m${i}`).toBeGreaterThan(1.68);
-        expect(step, `${ground} m${i - 1}->m${i}`).toBeLessThan(1.95);
+        expect(step, `${ground} m${i - 1}->m${i}`).toBeGreaterThan(low);
+        expect(step, `${ground} m${i - 1}->m${i}`).toBeLessThan(high);
       }
     }
     // The shipped tokens must BE rungs of these ladders, so the hex pins above
     // and this derivation cannot drift apart silently.
     expect(lightRoot).toMatch(/--bg-main:\s*#fafbfb;/);
-    expect(darkBlock).toMatch(/--bg-main:\s*#0b0e11;/);
+    expect(darkBlock).toMatch(/--bg-main:\s*#1c1e21;/);
+    expect(darkBlock).toMatch(/--bg-panel-strong:\s*#26292c;/);
   });
 
   it("keeps the Day chrome achromatic — crisp, not tinted", () => {
@@ -115,11 +131,11 @@ describe("light theme ink", () => {
 
   it("gives Night its own danger instead of inheriting paper's", () => {
     // --danger was light-only for the theme's whole life: dark inherited
-    // #c62828, which measures 3.44:1 on the Night ground — sub-AA error text.
-    // #d45e5e is the first stop along #c62828 -> white clearing AA on both
-    // Night surfaces it sits on (5.13:1 ground, 4.76:1 panel).
+    // #c62828, sub-AA error text on any dark ground. Night's danger is solved
+    // on the charcoal ladder to clear AA on every ground it is set on (4.63:1
+    // on the raised float, the lightest; 5.29:1 on the working surface).
     expect(lightRoot).toMatch(/--danger:\s*#c62828;/);
-    expect(darkBlock).toMatch(/--danger:\s*#d45e5e;/);
+    expect(darkBlock).toMatch(/--danger:\s*#d5766f;/);
   });
 
   it("keeps the Night chrome from reading as a blue panel", () => {
@@ -150,7 +166,7 @@ describe("light theme ink", () => {
     // perceived step matches without the hand-tuned per-theme offsets this
     // token used to need.
     expect(lightRoot).toMatch(/--line-strong:\s*rgba\(23, 27, 29, 0\.22\);/);
-    expect(darkBlock).toMatch(/--line-strong:\s*rgba\(220, 227, 234, 0\.22\);/);
+    expect(darkBlock).toMatch(/--line-strong:\s*rgba\(235, 236, 237, 0\.22\);/);
     // And it must stay consumed — a defined-but-dead token is the opposite drift.
     expect(stylesSource).toMatch(/border-color:\s*var\(--line-strong\)/);
   });
@@ -176,7 +192,7 @@ describe("light theme ink", () => {
     // makes `color` invalid at computed-value time and the row silently
     // inherits — so a light-only definition breaks dark without erroring.
     expect(lightRoot).toMatch(/--sidebar-ink-hover:\s*#0b0e0f;/);
-    expect(darkBlock).toMatch(/--sidebar-ink-hover:\s*#eef3f8;/);
+    expect(darkBlock).toMatch(/--sidebar-ink-hover:\s*#f4f5f5;/);
     expect(lightRoot).toMatch(/--sidebar-accent-foreground:\s*var\(--sidebar-ink-hover\);/);
     expect(darkBlock).toMatch(/--sidebar-accent-foreground:\s*var\(--sidebar-ink-hover\);/);
   });
@@ -185,8 +201,8 @@ describe("light theme ink", () => {
     // Upstream moved Recents rows to full ink with pill-carried hover (the
     // macOS-sidebar model), superseding the earlier quiet-row split. Meridian
     // keeps that model and puts the QUIET tier — account copy and labels that
-    // draw --sidebar-foreground — on m1, solved against the sidebar's own
-    // ground (8.07:1 light / 8.04:1 dark).
+    // draw --sidebar-foreground — on m1, measured against the sidebar's own
+    // ground (8.69:1 light / 7.59:1 dark).
     expect(lightRoot).toMatch(/--sidebar-nav-foreground:\s*var\(--text-main\);/);
     // m1. After the one-step-lighter shift the sidebar sits on the original
     // stage rung (m2 measures a legal 4.81:1 there), but the rows keep m1 —
@@ -196,7 +212,7 @@ describe("light theme ink", () => {
     expect(lightRoot).not.toMatch(/--sidebar-foreground:\s*var\(--text-main\);/);
     // Dark shipped its Recents at full white — it never got the quiet-sidebar
     // split light had. Both grounds now carry it.
-    expect(darkBlock).toMatch(/--sidebar-foreground:\s*#a5abb0;/);
+    expect(darkBlock).toMatch(/--sidebar-foreground:\s*#b3b4b5;/);
     expect(darkBlock).not.toMatch(/--sidebar-foreground:\s*var\(--text-main\);/);
     // Structural nav draws the nav token, not the quiet one.
     expect(stylesSource).toMatch(

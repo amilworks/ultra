@@ -655,8 +655,8 @@ check(
 for (const [token, expected, background] of [
   ["context-light", "#424547", "#f2f3f3"],
   ["emphasis-light", "#171b1d", "#f2f3f3"],
-  ["context-dark", "#a5abb0", "#0f1214"],
-  ["emphasis-dark", "#dce3ea", "#0f1214"],
+  ["context-dark", "#b3b4b5", "#212326"],
+  ["emphasis-dark", "#ebeced", "#212326"],
 ]) {
   const value = typographyCss.match(
     new RegExp(`--brand-wordmark-${token}:\\s*(#[0-9a-f]{6})`, "i")

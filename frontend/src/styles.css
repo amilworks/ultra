@@ -137,9 +137,11 @@
      putting the box back. Night already has enough surface delta, so its
      theme block resolves these tokens to the native panel and no shadow. */
   --bg-raised: #ffffff;
-  --shadow-raised:
-    0 1px 2px rgba(23, 27, 29, 0.035),
-    0 8px 24px rgba(23, 27, 29, 0.025);
+  /* Raised surfaces SIT: one value step and, here where white leaves almost
+     no step (1.03x), a hairline edge. The resting card shadow is gone — the
+     one shadow in the system belongs to floats (--shadow), so a card no longer
+     reads as hovering over the page it lies on. */
+  --raised-edge: var(--line);
   --bg-main: #fafbfb;
   /* m0. 16.73:1 on --bg-main. Not #000000, for the same reason Night's ink is
      not #ffffff: pure black on a light ground reads as a display rather than
@@ -208,17 +210,15 @@
      motion carries its state while the quieter ink keeps it from outweighing
      the Task label. Night restores brass where the dark ground needs light. */
   --thinking-constellation-ink: #939697;
-  /* Halation is a dark-ground phenomenon: glow on paper reads as a smudge.
-     Day's halo is transparent, so every box-shadow drawn with it is a no-op
-     and the night-only glow needs no per-theme component rules. */
-  --accent-live-halo: transparent;
   /* The recessed surface. Inputs and wells sit one value step BELOW the
      canvas instead of declaring their boundary with a border — the de-boxing
      rule: depth by value, edges only where a real edge exists. */
   --bg-sunk: #edeeee;
   --selection-bg: #c8c9ca;
   --selection-fg: #171b1d;
-  --shadow: 0 10px 26px rgba(11, 14, 15, 0.10);
+  /* The one shadow in the system: floats only (menus, popovers, dialogs,
+     sheets, toasts). design-system/tokens.mjs, DAY.floatShadow. */
+  --shadow: 0 24px 48px -16px rgba(23, 27, 29, 0.22), 0 2px 6px -2px rgba(23, 27, 29, 0.1);
   /* HELD NEUTRAL, and held deliberately. This is the one surface the language
      does not get to touch: a surround measurably biases how a reader judges
      the value of adjacent greyscale tissue, and this is the screen people make
@@ -227,10 +227,20 @@
      reason. See the .dark block. */
   --viewer-bg: #e5e5e5;
   --viewer-panel-bg: rgba(254, 254, 254, 0.9);
+  /* Corner radii by ROLE (design-system/tokens.mjs, RADIUS): marks 4, chips and
+     rows 8, controls 10, cards and floats 12, panels 16, sheets and dialogs
+     20, pills. A literal radius in a rule is a bug: pick the role.
+     These are the hand-written scale. Tailwind's rounded-* scale is derived
+     from --radius in @theme and runs one name lower: rounded-sm 8 (row),
+     rounded-md 10 (control), rounded-lg 12 (card), rounded-xl 16 (panel),
+     rounded-2xl 20 (sheet). Same values, two vocabularies. */
+  --radius-pill: 999px;
   --radius-xl: 20px;
   --radius-lg: 16px;
   --radius-md: 12px;
+  --radius-control: 10px;
   --radius-sm: 8px;
+  --radius-xs: 4px;
   --user-chat-width: 49rem;
   --sidebar-width: 260px;
   --sidebar-section-margin-top: 1.25rem;
@@ -263,11 +273,8 @@
      theme drifts: the app draws most text through --text-main/--text-muted
      while Tailwind utilities and shadcn primitives draw through these, so an
      ink change touching only one set leaves the other behind — which is exactly
-     what happened here before they were wired together.
-     LIGHT ONLY, deliberately: the dark block still carries its own oklch values
-     because this pass is a light-theme change and re-pointing dark's tokens
-     would shift dark colours nobody asked to move. If dark is ever retuned,
-     wire it the same way rather than editing two palettes. */
+     what happened here before they were wired together. The .dark block is
+     wired the same way, so both palettes move only through the house tokens. */
   --background: var(--bg-main);
   --foreground: var(--text-main);
   --card: var(--bg-panel-strong);
@@ -276,15 +283,39 @@
   --popover-foreground: var(--text-main);
   --primary: var(--brand);
   --primary-foreground: var(--bg-main);
-  --secondary: #f2f3f3;
+  /* Wells sink: the shadcn quiet fills are the sunk value, in both themes. */
+  --secondary: var(--bg-sunk);
   --secondary-foreground: var(--text-main);
-  --muted: #f2f3f3;
+  --muted: var(--bg-sunk);
   --muted-foreground: var(--text-muted);
-  --accent: #f2f3f3;
+  --accent: var(--bg-sunk);
   --accent-foreground: var(--text-main);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: #dcdede;
-  --input: #dcdede;
+  /* The two interaction values, mixed from the theme's own ink: hover, then
+     pressed or open. Rows and controls change FILL on interaction; nothing
+     lifts, scales or casts a new shadow (design-system/tokens.mjs, STATE).
+     Declared once: `.dark` also sits on <html>, so --text-main resolves per
+     theme. */
+  --hover-fill: color-mix(in oklab, var(--text-main) 6%, transparent);
+  --active-fill: color-mix(in oklab, var(--text-main) 12%, transparent);
+  /* A tonal control (outline, secondary, select trigger) starts from the sunk
+     fill and takes the same ink steps. */
+  --tonal-hover: color-mix(in oklab, var(--muted) 90%, var(--text-main) 10%);
+  --tonal-active: color-mix(in oklab, var(--muted) 84%, var(--text-main) 16%);
+  /* The boundary of an unchecked checkbox or switch: half the ink, which
+     clears 3:1 on every ground in both themes (design-system-contrast.test). */
+  --control-edge: color-mix(in oklab, var(--text-main) 50%, transparent);
+  /* The active row of a menu, select or command list. --accent sits one
+     breath off the popover (1.10:1 Day) and vanished as a keyboard position;
+     the pressed step reads in both themes (1.28 Day / 1.34 Night) while row
+     text stays 13.47 / 10.32, and a highlighted row promotes its muted ink one
+     rung so detail text keeps AA too (see the chrome grammar). Soft well keeps
+     its own --composer-hover. */
+  --menu-highlight: var(--active-fill);
+  /* Destructive is the theme's danger ink, so a destructive control and an
+     error line can never disagree (and both clear AA). */
+  --destructive: var(--danger);
+  --border: var(--line);
+  --input: var(--line);
   /* m2, not m3. A focus ring is a UI component and owes 3:1; m3 measures
      2.87:1 and would miss it, so the ring takes the last legible rung. */
   --ring: #696b6d;
@@ -363,8 +394,7 @@
   --collapsed-sidebar-popover-fg: var(--popover-foreground);
   --collapsed-sidebar-popover-muted: var(--muted-foreground);
   --collapsed-sidebar-popover-item-bg: var(--accent);
-  --collapsed-sidebar-popover-ring: color-mix(in oklab, var(--ring) 28%, transparent);
-  --collapsed-sidebar-popover-shadow: 0 28px 70px rgba(12, 12, 12, 0.16), 0 8px 24px rgba(12, 12, 12, 0.08);
+  --collapsed-sidebar-popover-shadow: var(--shadow);
   --collapsed-sidebar-action-size: 2.25rem;
   --collapsed-sidebar-icon-size: 1.125rem;
   --collapsed-sidebar-logo-size: 1.25rem;
@@ -387,6 +417,21 @@
      Durations already sit inside the law's 160–280ms band: 160ms for
      colour/opacity, 220ms for geometry, 280ms for the sidebar. Stay in it. */
   --motion-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  /* Durations by KIND of change (design-system/tokens.mjs, MOTION). Hover
+     arrives in 60ms and leaves in 160ms; anything leaving fades in 120ms,
+     opacity only; floats settle 4px into place over 200ms (tooltips 160ms),
+     dialogs 6px; sheets slide in over 240ms. */
+  --motion-hover-in: 60ms;
+  --motion-color: 160ms;
+  --motion-exit: 120ms;
+  --motion-tooltip: 160ms;
+  --motion-float: 200ms;
+  --motion-dialog: 200ms;
+  --motion-geometry: 220ms;
+  --motion-sheet: 240ms;
+  --motion-press: 40ms;
+  --float-settle: 4px;
+  --dialog-settle: 6px;
   --sidebar-motion-duration: 280ms;
   /* Alias kept for existing sidebar consumers — there is only one curve. */
   --sidebar-motion-ease: var(--motion-ease);
@@ -405,7 +450,8 @@
      nothing about the control's name or operability depends on how faint this
      hint is drawn — it is decoration over an input that is obvious on its own. */
   --composer-placeholder: #c8c9ca;
-  --composer-submit-shadow: 0 12px 24px rgba(11, 14, 15, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  /* Controls cast no shadow; only floats do. */
+  --composer-submit-shadow: none;
   --sidebar-border: #dcdede;
   --sidebar-ring: #696b6d;
 }
@@ -495,12 +541,14 @@ body {
   border-radius: calc(var(--radius) + 0.7rem);
   border: 1px solid color-mix(in oklab, white 20%, transparent);
   padding: clamp(1.6rem, 2.8vw, 2.4rem);
-  color: #dce3ea;
+  /* Always Night, in both themes: the charcoal ladder's m0 over its main,
+     raised and sunk values. */
+  color: #ebeced;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   gap: 1rem;
-  background: linear-gradient(145deg, #171b20 0%, #232930 55%, #0b0d10 100%);
+  background: linear-gradient(145deg, #1c1e21 0%, #26292c 55%, #141618 100%);
   box-shadow:
     0 22px 56px rgba(6, 8, 10, 0.34),
     0 8px 22px rgba(6, 8, 10, 0.22),
@@ -619,7 +667,7 @@ body {
   width: 0.08em;
   height: 0.9em;
   margin-left: 0.08em;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: currentColor;
   transform: translateY(0.08em);
   animation: auth-hero-caret 920ms steps(1, end) infinite;
@@ -640,7 +688,7 @@ body {
   margin: 0;
   font-size: 0.95rem;
   line-height: 1.6;
-  color: rgba(220, 227, 234, 0.92);
+  color: rgba(235, 236, 237, 0.92);
   max-width: 34ch;
 }
 
@@ -648,7 +696,7 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  color: #dce3ea;
+  color: #ebeced;
   text-decoration: none;
   width: fit-content;
   font-weight: 500;
@@ -762,7 +810,7 @@ body {
 .auth-status-message {
   margin: 0;
   border: 1px solid color-mix(in oklab, var(--ring) 28%, var(--line));
-  border-radius: 0.75rem;
+  border-radius: var(--radius-md);
   background: color-mix(in oklab, var(--bg-soft) 78%, var(--ring) 8%);
   padding: 0.65rem 0.75rem;
   font-size: 0.82rem;
@@ -954,11 +1002,9 @@ body {
   display: flex;
   align-items: center;
   gap: 0.625rem;
-  border-radius: 0.625rem;
+  border-radius: var(--radius-control);
   padding: 0.5rem 0.625rem;
-  box-shadow:
-    0 12px 28px rgba(12, 12, 12, 0.18),
-    0 3px 8px rgba(12, 12, 12, 0.1);
+  box-shadow: var(--shadow);
   font-size: 0.75rem;
   line-height: 1rem;
   font-weight: 500;
@@ -1050,15 +1096,15 @@ body {
    collapsed rail is the same navigation, so hovering a recent has to darken
    identically rather than stopping at --accent-foreground's resting ink. */
 .app-collapsed-recent-item:hover,
-.app-collapsed-recent-item:focus-visible,
 .app-collapsed-recent-item[data-active="true"] {
   background: var(--collapsed-sidebar-popover-item-bg);
   color: var(--sidebar-ink-hover);
-  outline: none;
 }
 
+/* A row in the rail's popover list rings inset, like every row. */
 .app-collapsed-recent-item:focus-visible {
-  box-shadow: 0 0 0 2px var(--collapsed-sidebar-popover-ring);
+  outline: 2px solid var(--sidebar-ring);
+  outline-offset: -2px;
 }
 
 .app-collapsed-recents-empty {
@@ -1146,8 +1192,7 @@ body {
   box-shadow: none;
 }
 
-.app-sidebar-account-button:hover,
-.app-sidebar-account-button:focus-visible {
+.app-sidebar-account-button:hover {
   border-color: transparent;
   background: color-mix(in oklab, var(--sidebar-accent) 56%, transparent);
 }
@@ -1206,7 +1251,7 @@ body {
   background: color-mix(in oklab, var(--sidebar) 90%, var(--background) 10%);
   padding: 0.35rem;
   color: var(--sidebar-foreground);
-  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.24);
+  box-shadow: var(--shadow);
 }
 
 .app-sidebar-account-menu [data-slot="dropdown-menu-item"] {
@@ -1252,7 +1297,7 @@ body {
   border-radius: calc(var(--radius) + 0.45rem);
   background: var(--popover);
   color: var(--popover-foreground);
-  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.14);
+  box-shadow: var(--shadow);
 }
 
 body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[data-slot="dialog-content"] {
@@ -1286,8 +1331,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
   box-shadow: none;
 }
 
-.app-settings-close-button:hover,
-.app-settings-close-button:focus-visible {
+.app-settings-close-button:hover {
   background: color-mix(in oklab, var(--muted) 52%, transparent);
   color: var(--popover-foreground);
 }
@@ -1348,8 +1392,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
   transition: background-color 160ms var(--motion-ease), color 160ms var(--motion-ease);
 }
 
-.app-settings-nav-item[data-slot="tabs-trigger"]:hover,
-.app-settings-nav-item[data-slot="tabs-trigger"]:focus-visible {
+.app-settings-nav-item[data-slot="tabs-trigger"]:hover {
   background: color-mix(in oklab, var(--muted) 52%, transparent);
   color: var(--popover-foreground);
 }
@@ -1734,13 +1777,13 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
   padding: 0.15rem;
   gap: 0.1rem;
   border: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: color-mix(in oklab, var(--muted) 50%, var(--background) 50%);
 }
 
 .token-heatmap-mode {
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: transparent;
   padding: 0.22rem 0.7rem;
   color: var(--muted-foreground);
@@ -1757,7 +1800,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 .token-heatmap-mode.is-active {
   background: var(--background);
   color: var(--popover-foreground);
-  box-shadow: 0 1px 2px color-mix(in oklab, var(--foreground) 8%, transparent);
+  box-shadow: none;
 }
 
 .token-heatmap-peak {
@@ -1782,13 +1825,12 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
   height: var(--token-heatmap-cell-size);
   border-radius: max(2px, calc(var(--token-heatmap-cell-size) * 0.22));
   background: var(--muted);
-  transition: transform 0.12s var(--motion-ease), outline-color 0.12s var(--motion-ease);
+  transition: outline-color var(--motion-color) var(--motion-ease);
 }
 
 .token-heatmap-cell:not(.is-future):hover {
-  outline: 1px solid color-mix(in oklab, var(--text-main) 16%, transparent);
+  outline: 1px solid color-mix(in oklab, var(--text-main) 32%, transparent);
   outline-offset: 1px;
-  transform: scale(1.08);
 }
 
 .token-heatmap-cell.is-future {
@@ -2154,7 +2196,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
   color: var(--text-main);
   font-size: var(--font-size-nav);
   font-weight: var(--font-weight-action);
-  box-shadow: var(--shadow-raised);
+  box-shadow: var(--shadow);
   /* Not `display: none` and not `visibility: hidden` — either would take it
      out of the tab order, which is the one thing it must stay in. */
   transform: translateY(-200%);
@@ -2172,6 +2214,77 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
   pointer-events: auto;
   outline: 2px solid var(--sidebar-ring);
   outline-offset: 2px;
+}
+
+/* ══ MERIDIAN · FOCUS ═══════════════════════════════════════════════════════
+   Focus LOCATES; it never decorates. Every control states focus the same way:
+   a 2px ring of --ring (m2: 5.16:1 Day, 5.22:1 Night), 2px off the control and
+   following its radius. A row inside a scroller (the sidebar, tables, lists,
+   a tab rail) takes the ring inset by its own width, so the scroller cannot
+   clip it. No halo, no glow, no lift and no fill: hover may fill a control,
+   focus only rings it.
+
+   The ring sits on what a person perceives as ONE control. A field shell (a
+   search well with its icon, a pill around an input) rings as a whole, the
+   field inside draws nothing, and the active field steps its icon to m1.
+
+   Pointer focus is CALM. Browsers match :focus-visible on every focus of a
+   text field, a click included, so fields and shells ring only when focus
+   came from the keyboard (lib/focusSource.ts writes data-focus-source on
+   <html>; where it has not run, fields ring as the browser decides). Writing
+   surfaces (the composer, a note's title and body) carry no ring at all: the
+   caret and the surface's own composing state locate them.
+
+   Anything focusable that states nothing takes the baseline ring in
+   @layer base. design-system-sync.test.ts holds every focus rule to this. */
+
+/* A click into a text field is not a request for a ring. */
+:root[data-focus-source="pointer"]
+  :is(
+    input:not([type="button"], [type="checkbox"], [type="color"], [type="file"], [type="image"], [type="radio"], [type="range"], [type="reset"], [type="submit"]),
+    textarea
+  ):focus-visible {
+  outline: none;
+}
+
+:is(
+    .resource-browser-search-field,
+    .notes-search,
+    .notes-resource-search,
+    .notes-link-pop,
+    .chat-find-bar,
+    .composer-note-picker [data-slot="command-input-wrapper"]
+  )
+  :is(input, textarea):focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+:root:not([data-focus-source="pointer"])
+  :is(
+    .resource-browser-search-field,
+    .notes-search,
+    .notes-resource-search,
+    .notes-link-pop,
+    .chat-find-bar,
+    .composer-note-picker [data-slot="command-input-wrapper"]
+  ):has(:is(input, textarea):focus) {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+:is(.notes-search, .notes-resource-search):focus-within,
+.chat-find-bar:focus-within .chat-find-icon {
+  color: var(--text-secondary);
+}
+
+/* Regions a person scrolls or pans from the keyboard (a viewer's canvas, a
+   table's scroller) fill their panel: they ring inside themselves, where the
+   panel cannot clip the ring. */
+.viewer-canvas-root:focus-visible,
+.text-viewer-table-scroll:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 
 /* Keyboard focus in the sidebar.
@@ -2197,7 +2310,10 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 .app-sidebar-brand-button[data-slot="button"]:focus-visible,
 .app-collapsed-sidebar-toggle:focus-visible,
 .app-collapsed-sidebar-action:focus-visible,
-.app-sidebar-header-trigger[data-slot="sidebar-trigger"]:focus-visible {
+.app-sidebar-header-trigger[data-slot="sidebar-trigger"]:focus-visible,
+.app-new-chat-button:focus-visible,
+.app-resource-browser-button:focus-visible,
+.app-sidebar-account-button:focus-visible {
   outline: 2px solid var(--sidebar-ring);
   outline-offset: -2px;
 }
@@ -2315,9 +2431,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 }
 
 .app-mobile-sidebar-trigger[data-slot="sidebar-trigger"]:hover,
-.app-mobile-sidebar-trigger[data-slot="sidebar-trigger"]:focus-visible,
-.app-mobile-shell-action:hover,
-.app-mobile-shell-action:focus-visible {
+.app-mobile-shell-action:hover {
   background: color-mix(in oklab, var(--text-main) 7%, transparent);
 }
 
@@ -2439,8 +2553,9 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
   color: var(--text-main);
 }
 
+/* The field's keyboard ring, inset like the row it replaces. */
 .app-history-rename-input:focus-visible {
-  box-shadow: 0 0 0 1px color-mix(in oklab, var(--text-main) 18%, transparent);
+  outline-offset: -2px;
 }
 
 .app-history-rename-actions {
@@ -2453,7 +2568,7 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
 .app-history-rename-button {
   width: 1.9rem;
   height: 1.9rem;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   color: var(--text-muted);
 }
 
@@ -2809,7 +2924,7 @@ textarea.composer-editor::placeholder {
   flex: 0 0 auto;
   width: var(--composer-control);
   height: var(--composer-control);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   transition:
     background-color var(--composer-duration) var(--motion-ease),
     border-color var(--composer-duration) var(--motion-ease),
@@ -2830,7 +2945,6 @@ textarea.composer-editor::placeholder {
 }
 
 .composer-attach:hover,
-.composer-attach:focus-visible,
 .composer-attach[aria-expanded="true"] {
   background: var(--composer-hover);
   color: var(--composer-ink);
@@ -2852,8 +2966,7 @@ textarea.composer-editor::placeholder {
   box-shadow: none;
 }
 
-.composer-send:not(:disabled):hover,
-.composer-send:not(:disabled):focus-visible {
+.composer-send:not(:disabled):hover {
   background: var(--brand-strong);
 }
 
@@ -2871,9 +2984,7 @@ textarea.composer-editor::placeholder {
 }
 
 .composer-steer:hover,
-.composer-steer:focus-visible,
-.composer-queue:hover,
-.composer-queue:focus-visible {
+.composer-queue:hover {
   background: var(--composer-hover);
   color: var(--composer-ink);
 }
@@ -2919,7 +3030,7 @@ textarea.composer-editor::placeholder {
 }
 
 .composer-tag:focus-visible {
-  outline: 2px solid var(--composer-muted);
+  outline: 2px solid var(--composer-focus);
   outline-offset: 2px;
 }
 
@@ -2956,7 +3067,7 @@ textarea.composer-editor::placeholder {
 
 .composer-control:focus-visible,
 .composer-token-remove:focus-visible {
-  outline: 2px solid var(--composer-muted);
+  outline: 2px solid var(--composer-focus);
   outline-offset: 2px;
   box-shadow: none;
 }
@@ -3058,7 +3169,7 @@ textarea.composer-editor::placeholder {
   border: 1px solid var(--line);
   border-radius: var(--composer-menu-radius);
   background: var(--composer-raised);
-  box-shadow: var(--shadow-raised);
+  box-shadow: var(--shadow);
   color: var(--composer-ink);
   overflow: hidden;
 }
@@ -3118,9 +3229,12 @@ textarea.composer-editor::placeholder {
   min-height: var(--composer-row);
 }
 
+/* The keyboard position takes the composer's row highlight, the same step
+   as the Attach menu's rows: at the token fill (4%) it measured 1.05:1 and
+   could not be found. A chosen row keeps the quieter fill, and its check. */
 .composer-menu-row-active,
 .composer-menu-row:hover {
-  background: var(--composer-token-bg);
+  background: var(--composer-hover);
 }
 
 .composer-menu-row-selected {
@@ -3318,8 +3432,10 @@ textarea.composer-editor::placeholder {
   color: var(--composer-muted);
 }
 
-.composer-menu-search:focus-visible {
-  border-color: var(--composer-muted);
+/* A field like any other: keyboard focus rings it, a click stays calm. */
+:root:not([data-focus-source="pointer"]) .composer-menu-search:focus-visible {
+  outline: 2px solid var(--composer-focus);
+  outline-offset: 2px;
 }
 
 .composer-menu-actions {
@@ -3337,7 +3453,7 @@ textarea.composer-editor::placeholder {
   border-radius: var(--composer-menu-radius);
   background: var(--composer-raised);
   color: var(--composer-ink);
-  box-shadow: var(--shadow-raised);
+  box-shadow: var(--shadow);
   animation: none;
 }
 
@@ -3525,7 +3641,7 @@ textarea.composer-editor::placeholder {
   border-radius: var(--composer-menu-radius);
   background: var(--composer-raised);
   color: var(--composer-ink);
-  box-shadow: var(--shadow-raised);
+  box-shadow: var(--shadow);
 }
 
 .composer-note-picker [data-slot="dialog-description"] {
@@ -3545,10 +3661,6 @@ textarea.composer-editor::placeholder {
   border: 1px solid transparent;
   border-radius: var(--composer-item-radius);
   background: var(--composer-surface);
-}
-
-.composer-note-picker [data-slot="command-input-wrapper"]:focus-within {
-  border-color: var(--composer-focus);
 }
 
 .composer-note-picker [data-slot="command-input"] {
@@ -3687,7 +3799,7 @@ textarea.composer-editor::placeholder {
   min-height: 2.1rem;
   padding: 0.3rem 0.9rem;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: transparent;
   font-family: var(--font-sans);
   font-size: 0.82rem;
@@ -3722,8 +3834,8 @@ textarea.composer-editor::placeholder {
 }
 
 .welcome-starter-chip:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--ring);
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 
 .welcome-starter-label {
@@ -3758,7 +3870,7 @@ textarea.composer-editor::placeholder {
   min-height: 1.9rem;
   align-items: center;
   gap: 0.3rem;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   padding: 0.25rem 0.65rem;
   color: var(--text-muted);
   font-size: 0.78rem;
@@ -3783,8 +3895,8 @@ textarea.composer-editor::placeholder {
 
 .welcome-starting-points-summary:focus-visible,
 .welcome-starting-point:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--ring);
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 
 .welcome-starting-points-chevron {
@@ -3811,7 +3923,7 @@ textarea.composer-editor::placeholder {
   align-items: center;
   gap: 0.38rem;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: transparent;
   padding: 0.25rem 0.65rem;
   color: var(--text-muted);
@@ -4041,7 +4153,6 @@ textarea.composer-editor::placeholder {
   padding-inline: 0.78rem 0.2rem;
   transition:
     border-color 150ms var(--motion-ease),
-    box-shadow 150ms var(--motion-ease),
     background-color 150ms var(--motion-ease);
 }
 
@@ -4062,13 +4173,9 @@ textarea.composer-editor::placeholder {
   color: var(--text-secondary);
 }
 
-/* Keyboard focus keeps the full ring. WCAG 2.4.11 is about operability
-   without a pointer, and :has(:focus-visible) scopes the ring to exactly the
-   users who need it — tabbing lights the well, clicking never does. */
-.resource-browser-search-field:has(.resource-browser-search:focus-visible) {
-  border-color: color-mix(in oklab, var(--ring) 38%, var(--line) 62%);
-  box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 12%, transparent);
-}
+/* Keyboard focus rings the well as one control (MERIDIAN · FOCUS, field
+   shells). A text field matches :focus-visible on a click too, so the ring
+   waits on the focus source rather than on :focus-visible. */
 
 .resource-browser-search-field svg {
   width: 1rem;
@@ -4119,7 +4226,7 @@ textarea.composer-editor::placeholder {
   min-width: 1.15rem;
   height: 1.15rem;
   padding-inline: 0.25rem;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--foreground);
   color: var(--background);
   font-size: 0.72rem;
@@ -4141,7 +4248,7 @@ textarea.composer-editor::placeholder {
   max-width: 100%;
   padding: 0.18rem 0.62rem;
   border: 1px solid color-mix(in oklab, var(--foreground) 12%, var(--line) 88%);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: color-mix(in oklab, var(--bg-panel-strong) 76%, transparent);
   color: var(--text-main);
   font-size: 0.74rem;
@@ -4253,9 +4360,7 @@ textarea.composer-editor::placeholder {
 }
 
 .resource-browser-active-collection-root:not(span):hover,
-.resource-browser-active-collection-root:not(span):focus-visible,
-.resource-browser-active-collection-parent:hover,
-.resource-browser-active-collection-parent:focus-visible {
+.resource-browser-active-collection-parent:hover {
   background: color-mix(in oklab, var(--foreground) 5%, transparent);
   color: var(--text-main);
 }
@@ -4274,8 +4379,7 @@ textarea.composer-editor::placeholder {
   cursor: pointer;
 }
 
-.resource-browser-active-collection-current:hover,
-.resource-browser-active-collection-current:focus-visible {
+.resource-browser-active-collection-current:hover {
   background: color-mix(in oklab, var(--foreground) 5%, transparent);
 }
 
@@ -4339,12 +4443,11 @@ textarea.composer-editor::placeholder {
   min-width: 0;
   min-height: 3.25rem;
   border: 1px solid color-mix(in oklab, var(--line) 82%, transparent);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: color-mix(in oklab, var(--bg-panel) 88%, transparent);
 }
 
-.resource-browser-collection-item:hover,
-.resource-browser-collection-item:focus-within {
+.resource-browser-collection-item:hover {
   border-color: color-mix(in oklab, var(--foreground) 16%, var(--border) 84%);
   background: color-mix(in oklab, var(--muted) 48%, transparent);
 }
@@ -4359,7 +4462,7 @@ textarea.composer-editor::placeholder {
   gap: 0.65rem;
   padding: 0.62rem 0.7rem;
   border: 1px solid color-mix(in oklab, var(--line) 82%, transparent);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: color-mix(in oklab, var(--bg-panel) 88%, transparent);
   text-align: left;
 }
@@ -4487,7 +4590,7 @@ textarea.composer-editor::placeholder {
   position: relative;
   height: 0.46rem;
   overflow: hidden;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: color-mix(in oklab, var(--muted) 62%, transparent);
 }
 
@@ -4551,7 +4654,7 @@ textarea.composer-editor::placeholder {
   gap: 0.72rem;
   padding: 0.72rem;
   border: 1px solid color-mix(in oklab, var(--line) 74%, transparent);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: color-mix(in oklab, var(--bg-main) 58%, transparent);
 }
 
@@ -4752,7 +4855,7 @@ textarea.composer-editor::placeholder {
   min-height: 4rem;
   padding: 0.64rem;
   border: 1px solid color-mix(in oklab, var(--line) 76%, transparent);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: color-mix(in oklab, var(--bg-panel) 72%, transparent);
 }
 
@@ -4775,7 +4878,7 @@ textarea.composer-editor::placeholder {
   align-items: center;
   justify-content: center;
   border: 1px solid color-mix(in oklab, var(--line) 80%, transparent);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: color-mix(in oklab, var(--bg-panel-strong) 74%, transparent);
   color: var(--text-muted);
   font-size: 0.68rem;
@@ -4813,7 +4916,7 @@ textarea.composer-editor::placeholder {
   min-height: 1.32rem;
   padding: 0.12rem 0.42rem;
   border: 1px solid color-mix(in oklab, var(--foreground) 10%, var(--line) 90%);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: color-mix(in oklab, var(--bg-main) 74%, var(--bg-panel) 26%);
   color: var(--text-muted);
   font-size: 0.68rem;
@@ -4954,7 +5057,7 @@ textarea.composer-editor::placeholder {
   max-width: 100%;
   padding: 0.12rem 0.42rem;
   border: 1px solid color-mix(in oklab, var(--foreground) 10%, var(--line) 90%);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: color-mix(in oklab, var(--bg-panel-strong) 76%, transparent);
   color: var(--text-muted);
   font-size: 0.68rem;
@@ -5008,7 +5111,7 @@ textarea.composer-editor::placeholder {
 .resource-browser-table-shell {
   overflow: auto;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--bg-panel);
   scrollbar-gutter: stable;
 }
@@ -5070,8 +5173,7 @@ textarea.composer-editor::placeholder {
 }
 
 .resource-browser-table tbody tr:focus-visible {
-  background: color-mix(in oklab, var(--bg-panel-strong) 70%, transparent);
-  outline: 2px solid color-mix(in oklab, var(--foreground) 34%, transparent);
+  outline: 2px solid var(--ring);
   outline-offset: -2px;
 }
 
@@ -5165,10 +5267,9 @@ textarea.composer-editor::placeholder {
    on purpose: a selection boundary is a real ink contour. */
 .resource-browser-card {
   position: relative;
-  border: 1px solid transparent;
-  border-radius: 8px;
+  border: 1px solid var(--raised-edge);
+  border-radius: var(--radius-sm);
   background: var(--bg-raised);
-  box-shadow: var(--shadow-raised);
   overflow: hidden;
   height: 17.75rem;
   display: grid;
@@ -5182,17 +5283,20 @@ textarea.composer-editor::placeholder {
      name with no ellipsis — while cards without text previews stayed fine,
      which made the bug look intermittent. */
   grid-template-columns: minmax(0, 1fr);
-  transition: border-color 160ms var(--motion-ease), box-shadow 160ms var(--motion-ease), transform 160ms var(--motion-ease);
+  transition:
+    border-color var(--motion-color) var(--motion-ease),
+    background-color var(--motion-color) var(--motion-ease);
 }
 
-.resource-browser-card:hover,
-.resource-browser-card:focus-visible {
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.1);
-  transform: translateY(-1px);
+/* Cards SIT: hover changes the fill, never the elevation. A lift plus a new
+   shadow said "this floats" about a card that does not, and repainted a
+   blurred shadow under the pointer on every crossing of the grid. */
+.resource-browser-card:hover {
+  background: color-mix(in oklab, var(--bg-raised) 94%, var(--text-main) 6%);
 }
 
 .resource-browser-card:focus-visible {
-  outline: 2px solid color-mix(in oklab, var(--foreground) 34%, transparent);
+  outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
 
@@ -5266,7 +5370,7 @@ textarea.composer-editor::placeholder {
   color: var(--text-muted);
   background: color-mix(in oklab, var(--bg-panel-strong) 92%, transparent);
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   padding: 0.05rem 0.42rem;
 }
 
@@ -5381,8 +5485,9 @@ textarea.composer-editor::placeholder {
   position: fixed;
   inset: 0;
   z-index: 2147483000;
-  background: rgba(10, 10, 12, 0.82);
-  backdrop-filter: blur(2px);
+  /* A veil, not glass: under 82%+ of ink a 2px blur was invisible and cost a
+     full-viewport filter pass whenever anything behind it repainted. */
+  background: rgba(10, 10, 12, 0.86);
 }
 
 .figure-lightbox {
@@ -5539,7 +5644,7 @@ textarea.composer-editor::placeholder {
   font-size: 11px;
   color: #cfd2d6;
   background: rgba(0, 0, 0, 0.5);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   padding: 2px 10px;
   white-space: nowrap;
   overflow: hidden;
@@ -5844,7 +5949,7 @@ textarea.composer-editor::placeholder {
   max-width: 100%;
   padding: 0.12rem 0.42rem;
   border: 1px solid color-mix(in oklab, var(--foreground) 10%, var(--line) 90%);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: color-mix(in oklab, var(--bg-panel-strong) 74%, transparent);
   color: var(--text-muted);
   font-size: 0.68rem;
@@ -6129,7 +6234,7 @@ textarea.composer-editor::placeholder {
 
 .notes-row:hover { background: color-mix(in oklab, var(--sidebar-accent) 70%, transparent); }
 .notes-row[data-active="true"] { background: color-mix(in oklab, var(--sidebar-accent) 88%, var(--sidebar-foreground) 8%); }
-.notes-row:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--ring); }
+.notes-row:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 
 .notes-load-more {
   display: flex;
@@ -6289,8 +6394,8 @@ textarea.composer-editor::placeholder {
   width: 240px;
   background: var(--popover);
   border: 1px solid var(--line);
-  border-radius: 12px;
-  box-shadow: 0 12px 32px rgba(25, 25, 25, 0.13);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow);
   padding: 5px;
 }
 
@@ -6301,7 +6406,7 @@ textarea.composer-editor::placeholder {
   width: 100%;
   border: 0;
   background: transparent;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   padding: 7px 10px;
   font-family: var(--font-sans);
   font-size: 0.83rem;
@@ -6320,9 +6425,9 @@ textarea.composer-editor::placeholder {
   margin-top: 8px;
   padding: 6px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   background: var(--popover);
-  box-shadow: 0 12px 32px rgba(25, 25, 25, 0.13);
+  box-shadow: var(--shadow);
 }
 
 .notes-link-pop input {
@@ -6402,8 +6507,8 @@ textarea.composer-editor::placeholder {
 
 .notes-md-prose li[data-item-type="task"][role="checkbox"]:focus-visible {
   outline: 2px solid var(--ring);
-  outline-offset: 4px;
-  border-radius: 4px;
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
 }
 
 .notes-md-prose li[data-item-type="task"][data-checked="true"]::before {
@@ -6662,7 +6767,7 @@ textarea.composer-editor::placeholder {
 .notes-page {
   grid-template-columns: minmax(238px, 276px) minmax(0, 1fr);
   background: var(--background);
-  transition: grid-template-columns 180ms var(--motion-ease);
+  transition: grid-template-columns var(--motion-geometry) var(--motion-ease);
 }
 
 .notes-page[data-focus-mode="true"] {
@@ -6709,7 +6814,7 @@ textarea.composer-editor::placeholder {
   bottom: 9px;
   left: 3px;
   width: 3px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--ring);
   content: "";
 }
@@ -6769,15 +6874,16 @@ textarea.composer-editor::placeholder {
   margin: 0;
   padding: 8px 16px 8px 18px;
   border-bottom: 1px solid var(--line);
-  background: color-mix(in oklab, var(--background) 96%, transparent);
-  backdrop-filter: blur(12px);
+  /* Opaque: at 96% the blur behind this sticky bar never showed, but it was
+     re-run on every scroll frame of a long note. */
+  background: var(--background);
 }
 
 .notes-save-state {
   min-height: 34px;
   padding: 5px 7px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: transparent;
   cursor: pointer;
 }
@@ -6793,8 +6899,8 @@ textarea.composer-editor::placeholder {
 
 .notes-save-state:focus-visible,
 .notes-mobile-back:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--ring);
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 
 .notes-save-state[data-state="error"] {
@@ -6848,8 +6954,8 @@ textarea.composer-editor::placeholder {
 }
 
 .notes-icon-button:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--ring);
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 
 .notes-icon-button svg {
@@ -6869,7 +6975,7 @@ textarea.composer-editor::placeholder {
   margin: 14px auto 0;
   padding: 0.65rem 0.75rem;
   border: 1px solid color-mix(in oklab, var(--danger) 35%, var(--line));
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   color: var(--danger);
   font-size: 0.8rem;
 }
@@ -6946,21 +7052,19 @@ textarea.composer-editor::placeholder {
 .notes-list-error button:focus-visible,
 .notes-resource-state button:focus-visible,
 .notes-source-banner button:focus-visible,
-.notes-resource-row:focus-visible,
 .notes-resource-upload:focus-visible,
 .notes-resource-picker-head button:focus-visible,
 .notes-table-tools button:focus-visible,
-.notes-selection-toolbar button:focus-visible,
-.notes-slash-item:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--ring);
+.notes-selection-toolbar button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 
-.notes-search:focus-within,
-.notes-resource-search:focus-within,
-.notes-link-pop:focus-within {
-  border-color: color-mix(in oklab, var(--line) 40%, var(--text-muted) 60%);
-  box-shadow: 0 0 0 2px color-mix(in oklab, var(--ring) 72%, transparent);
+/* Rows in a list ring inset. */
+.notes-resource-row:focus-visible,
+.notes-slash-item:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 
 .notes-body-shell,
@@ -6984,7 +7088,7 @@ textarea.composer-editor::placeholder {
   margin-bottom: 0.75rem;
   padding: 0.6rem 0.7rem;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background: color-mix(in oklab, var(--sidebar-accent) 48%, transparent);
   color: var(--text-muted);
   font-size: 0.76rem;
@@ -7079,9 +7183,9 @@ textarea.composer-editor::placeholder {
   gap: 2px;
   padding: 4px;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background: var(--popover);
-  box-shadow: 0 12px 30px rgba(16, 20, 18, 0.18);
+  box-shadow: var(--shadow);
   transform: translateX(-50%);
 }
 
@@ -7119,9 +7223,9 @@ textarea.composer-editor::placeholder {
   max-width: calc(100vw - 20px);
   padding: 4px;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background: var(--popover);
-  box-shadow: 0 12px 30px rgba(16, 20, 18, 0.16);
+  box-shadow: var(--shadow);
   transform: translateX(-50%);
 }
 
@@ -7129,7 +7233,7 @@ textarea.composer-editor::placeholder {
   min-height: 30px;
   padding: 0.3rem 0.55rem;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-muted);
   font: inherit;
@@ -7181,9 +7285,9 @@ textarea.composer-editor::placeholder {
   width: min(350px, calc(100% - 36px));
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   background: var(--popover);
-  box-shadow: 0 16px 38px rgba(16, 20, 18, 0.2);
+  box-shadow: var(--shadow);
 }
 
 .notes-resource-picker[data-floating="true"] {
@@ -7235,7 +7339,7 @@ textarea.composer-editor::placeholder {
   margin: 0 8px 6px;
   padding: 0.45rem 0.55rem;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   color: var(--text-muted);
 }
 
@@ -7274,7 +7378,7 @@ textarea.composer-editor::placeholder {
   width: 100%;
   padding: 0.5rem;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-main);
   text-align: left;
@@ -7292,7 +7396,7 @@ textarea.composer-editor::placeholder {
   place-items: center;
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   color: var(--text-muted);
   font-size: 0.58rem;
   text-transform: uppercase;
@@ -7578,7 +7682,7 @@ textarea.composer-editor::placeholder {
     width: 2.75rem;
     min-width: 2.75rem;
     min-height: 2.75rem;
-    border-radius: 1rem;
+    border-radius: var(--radius-lg);
     padding-inline: 0;
   }
 
@@ -7616,7 +7720,7 @@ textarea.composer-editor::placeholder {
   .resource-browser-search-field {
     min-width: 0;
     height: 2.75rem;
-    border-radius: 1rem;
+    border-radius: var(--radius-lg);
     background: color-mix(in oklab, var(--bg-main) 86%, var(--bg-panel-strong) 14%);
     padding-inline: 0.78rem 0.15rem;
   }
@@ -8051,7 +8155,7 @@ textarea.composer-editor::placeholder {
 .admin-cohort-cell {
   text-align: center;
   padding: 7px 0;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   font-variant-numeric: tabular-nums;
 }
 
@@ -8089,14 +8193,14 @@ textarea.composer-editor::placeholder {
 
 .admin-funnel-track {
   height: 10px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: color-mix(in oklab, var(--border) 60%, var(--background) 40%);
   overflow: hidden;
 }
 
 .admin-funnel-fill {
   height: 100%;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: color-mix(in oklab, var(--chart-1) 70%, var(--background) 30%);
 }
 
@@ -8180,8 +8284,10 @@ textarea.composer-editor::placeholder {
   gap: 0.45rem;
   padding: 0.7rem;
   border: 1px solid var(--border);
-  border-radius: 8px;
-  background: color-mix(in oklab, var(--surface-subtle) 72%, var(--background) 28%);
+  border-radius: var(--radius-sm);
+  /* A query reads as a sunk well (ink 15.41 / 14.80, muted 4.75 / 4.55);
+     the undefined --surface-subtle left it transparent. */
+  background: color-mix(in oklab, var(--bg-sunk) 72%, var(--background) 28%);
 }
 
 .admin-database-query-heading {
@@ -8373,7 +8479,7 @@ textarea.composer-editor::placeholder {
 .admin-filter-input:is(select) {
   min-height: 2.25rem;
   border: 1px solid hsl(var(--input));
-  border-radius: 0.5rem;
+  border-radius: var(--radius-sm);
   background: hsl(var(--background));
   color: hsl(var(--foreground));
   padding: 0 0.65rem;
@@ -8402,7 +8508,7 @@ textarea.composer-editor::placeholder {
   gap: 0.18rem;
   min-width: 0;
   border: 1px solid var(--line);
-  border-radius: 0.75rem;
+  border-radius: var(--radius-md);
   background: color-mix(in oklab, var(--bg-panel) 78%, transparent);
   padding: 0.65rem 0.75rem;
 }
@@ -8581,7 +8687,7 @@ textarea.composer-editor::placeholder {
 .admin-issue-item {
   border: 1px solid var(--line);
   background: color-mix(in oklab, var(--bg-panel) 92%, transparent);
-  border-radius: 0.75rem;
+  border-radius: var(--radius-md);
   padding: 0.55rem 0.65rem;
   min-width: 0;
 }
@@ -9173,7 +9279,7 @@ textarea.composer-editor::placeholder {
   align-items: center;
   justify-content: center;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   padding: 0.28rem 0.65rem;
   background: color-mix(in oklab, var(--bg-main) 78%, var(--bg-panel-strong) 22%);
   color: var(--text-main);
@@ -9191,7 +9297,7 @@ textarea.composer-editor::placeholder {
 }
 
 .chat-tool-resource-link:focus-visible {
-  outline: 2px solid color-mix(in oklab, var(--brand) 35%, transparent);
+  outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
 
@@ -9408,7 +9514,7 @@ textarea.composer-editor::placeholder {
   bottom: 0.5rem;
   background: color-mix(in oklab, var(--bg-panel-strong) 86%, black 14%);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   padding: 0.32rem 0.46rem;
   font-size: 0.68rem;
   line-height: 1.3;
@@ -9550,16 +9656,16 @@ textarea.composer-editor::placeholder {
   overflow: hidden;
   text-decoration: none;
   color: inherit;
-  transition: border-color 140ms var(--motion-ease), transform 140ms var(--motion-ease);
+  transition: border-color var(--motion-color) var(--motion-ease);
 }
 
 .chat-artifact-card:disabled {
   cursor: default;
 }
 
+/* The edge carries hover; the card stays where it sits. */
 .chat-artifact-card:hover {
   border-color: var(--line-strong);
-  transform: translateY(-1px);
 }
 
 .chat-artifact-image {
@@ -9715,19 +9821,21 @@ textarea.composer-editor::placeholder {
   color: inherit;
   text-decoration: none;
   overflow: hidden;
-  transition: border-color 140ms var(--motion-ease), transform 140ms var(--motion-ease);
+  transition: border-color var(--motion-color) var(--motion-ease);
 }
 
 .chat-document-chip:hover {
   border-color: var(--line-strong);
-  transform: translateY(-1px);
 }
 
 .chat-document-chip[data-open="true"] {
   border-color: color-mix(in oklab, var(--text-main) 26%, transparent);
 }
 
-.chat-document-chip:focus-within {
+/* The chip is its open action: focus on it rings the whole chip. The
+   download segment is a second control and rings itself, inset on the
+   chip's right corners. */
+.chat-document-chip:has(.chat-document-chip-open:focus-visible) {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
@@ -9751,9 +9859,14 @@ textarea.composer-editor::placeholder {
   cursor: pointer;
 }
 
-.chat-document-chip-open:focus-visible,
-.chat-document-chip-download:focus-visible {
+.chat-document-chip-open:focus-visible {
   outline: none;
+}
+
+.chat-document-chip-download:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+  border-radius: 0 calc(var(--radius-md) - 1px) calc(var(--radius-md) - 1px) 0;
 }
 
 .chat-document-chip-icon {
@@ -9889,7 +10002,7 @@ textarea.composer-editor::placeholder {
     "bar bar"
     "stage canvas"
     "composer canvas";
-  transition: grid-template-columns 220ms var(--motion-ease);
+  transition: grid-template-columns var(--motion-geometry) var(--motion-ease);
 }
 .app-main-shell[data-report-canvas="open"] {
   /* The column is the reader's: the divider drags it between the host's
@@ -9954,7 +10067,7 @@ textarea.composer-editor::placeholder {
   top: 0;
   bottom: 0;
   width: 2px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: transparent;
   transition: background 160ms var(--motion-ease);
 }
@@ -10260,7 +10373,7 @@ textarea.composer-editor::placeholder {
   border: 1.5px dashed color-mix(in oklab, var(--text-main) 38%, transparent);
   border-radius: var(--radius-lg);
   background: var(--bg-panel-strong);
-  box-shadow: 0 18px 40px rgba(12, 12, 12, 0.12);
+  box-shadow: var(--shadow);
   pointer-events: none;
 }
 
@@ -10287,9 +10400,9 @@ textarea.composer-editor::placeholder {
   pointer-events: none;
   padding: 0.55rem 1.1rem;
   border: 1px solid color-mix(in oklab, var(--text-main) 30%, transparent);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--bg-panel-strong);
-  box-shadow: 0 10px 26px rgba(12, 12, 12, 0.14);
+  box-shadow: var(--shadow);
   font-size: 0.85rem;
   color: var(--text-main);
   animation: app-chat-drop-overlay-in 160ms ease;
@@ -10374,7 +10487,7 @@ textarea.composer-editor::placeholder {
   align-items: center;
   justify-content: center;
   margin: -0.35rem -0.38rem 0 0;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
 }
 
 .one-time-notice-dismiss svg {
@@ -10386,7 +10499,7 @@ textarea.composer-editor::placeholder {
 .one-time-notice-action {
   min-height: 2rem;
   margin-top: 0.82rem;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: color-mix(in oklab, var(--ultra-launch-foreground) 14%, transparent);
   padding: 0.35rem 0.75rem;
   font-size: 0.78rem;
@@ -10434,7 +10547,7 @@ textarea.composer-editor::placeholder {
 .app-composer-submit-tooltip {
   border-radius: var(--composer-item-radius);
   padding: 0.5rem 0.625rem;
-  box-shadow: var(--shadow-raised);
+  box-shadow: var(--shadow);
   font-size: var(--composer-font-detail);
   line-height: 1rem;
   font-weight: var(--font-weight-body);
@@ -10446,7 +10559,7 @@ textarea.composer-editor::placeholder {
 .app-composer-tooltip {
   border-radius: var(--composer-item-radius);
   padding: 0.5rem 0.625rem;
-  box-shadow: var(--shadow-raised);
+  box-shadow: var(--shadow);
   font-size: var(--composer-font-detail);
   line-height: 1rem;
   font-weight: var(--font-weight-body);
@@ -10475,7 +10588,7 @@ textarea.composer-editor::placeholder {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   color: var(--running-status-ink);
 }
 
@@ -10494,10 +10607,11 @@ textarea.composer-editor::placeholder {
 .running-status-point {
   width: 0.5rem;
   height: 0.5rem;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: currentColor;
-  box-shadow: 0 0 0.5rem var(--accent-live-halo);
-  /* A breath, not a blink: the point never disappears, it dims. ease-in-out
+  /* No halo in either theme: the point is found by its pigment and its
+     breath, and an animated glow would repaint every frame.
+     A breath, not a blink: the point never disappears, it dims. ease-in-out
      is deliberate — this is a continuous indicator (the motion law's spinner
      exemption), not a surface transition on the house curve. */
   animation: running-point-breathe 2.8s ease-in-out infinite;
@@ -10612,7 +10726,7 @@ details {
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: color-mix(in oklab, var(--bg-main) 96%, black 4%);
 }
 
@@ -10681,7 +10795,7 @@ details {
   min-width: 132px;
   min-height: 2rem;
   justify-content: flex-start;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   color: var(--text-muted);
   font-size: 0.78rem;
   font-weight: 600;
@@ -10794,7 +10908,7 @@ details {
   min-height: clamp(520px, 68vh, 920px);
   flex: 1;
   border: 1px solid color-mix(in oklab, var(--viewer-control-line) 84%, var(--text-muted) 16%);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
   background:
     linear-gradient(
@@ -10860,7 +10974,7 @@ details {
   text-transform: uppercase;
   color: var(--text-muted);
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   padding: 0.1rem 0.5rem;
   white-space: nowrap;
 }
@@ -10880,7 +10994,7 @@ details {
 .text-viewer-toggle {
   flex: 0 0 auto;
   background: color-mix(in oklab, var(--surface-panel) 86%, var(--text-main) 8%);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   padding: 0.16rem;
   gap: 0.14rem;
   box-shadow: none;
@@ -10904,7 +11018,9 @@ details {
 .text-viewer-toggle [data-slot="toggle-group-item"][data-state="on"] {
   background: var(--bg-panel-strong);
   color: var(--text-main);
-  box-shadow: 0 0 0 1px var(--line);
+  /* The raised segment's edge: a hairline in Day, where raised sits within
+     1.03x of its rail; none in Night, where the value step shows it. */
+  box-shadow: 0 0 0 1px var(--raised-edge);
 }
 
 .text-viewer-toggle [data-slot="toggle-group-item"]:disabled {
@@ -10921,7 +11037,7 @@ details {
   height: 30px;
   border: 0;
   background: transparent;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   color: var(--text-muted);
   cursor: pointer;
   transition: background-color 160ms var(--motion-ease), color 160ms var(--motion-ease);
@@ -10972,7 +11088,7 @@ details {
   min-height: clamp(360px, 58vh, 820px);
   overflow: auto;
   border: 1px solid var(--viewer-control-line);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--bg-panel-strong);
   -webkit-overflow-scrolling: touch;
 }
@@ -11172,7 +11288,7 @@ details {
   color: var(--text-muted);
   font-size: 0.85rem;
   border: 1px solid var(--viewer-control-line);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--bg-panel-strong);
 }
 
@@ -11244,11 +11360,12 @@ details {
   height: 28px;
   border: 1px solid var(--line);
   border-radius: 7px;
-  background: color-mix(in oklab, var(--bg-panel-strong) 86%, transparent);
+  /* No backdrop blur: one per tile, kept alive at opacity 0 across a whole
+     grid, for a 14% bleed nobody could see. */
+  background: color-mix(in oklab, var(--bg-panel-strong) 92%, transparent);
   color: var(--text-muted);
   cursor: pointer;
   opacity: 0;
-  backdrop-filter: blur(6px);
   transition: opacity 160ms var(--motion-ease), color 160ms var(--motion-ease), background-color 160ms var(--motion-ease);
 }
 
@@ -11308,7 +11425,7 @@ details {
   text-transform: uppercase;
   color: var(--text-muted);
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   padding: 0.05rem 0.45rem;
 }
 
@@ -11346,7 +11463,7 @@ details {
   min-height: clamp(420px, 60vh, 860px);
   flex: 1;
   border: 1px solid color-mix(in oklab, var(--viewer-control-line) 84%, var(--text-muted) 16%);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
   background: #05070a;
   display: flex;
@@ -11367,7 +11484,7 @@ details {
   flex: 1;
   min-height: 320px;
   border: 1px solid var(--viewer-control-line);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
   background: var(--viewer-bg);
   position: relative;
@@ -11567,7 +11684,7 @@ details {
   justify-content: center;
   min-width: 2.2rem;
   padding: 0.18rem 0.38rem;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: rgba(17, 20, 28, 0.72);
   border: 1px solid rgba(255, 255, 255, 0.14);
 }
@@ -11627,7 +11744,7 @@ details {
   transform: translateX(-50%);
   padding: 4px 8px;
   border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: rgba(8, 11, 17, 0.74);
   color: rgba(255, 255, 255, 0.78);
   font-size: 11px;
@@ -11644,7 +11761,7 @@ details {
   width: fit-content;
   margin-bottom: 2px;
   padding: 0.1rem 0.34rem;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: rgba(255, 255, 255, 0.1);
   color: rgba(255, 255, 255, 0.62);
   font-size: 0.55rem;
@@ -11663,7 +11780,7 @@ details {
   width: 0.42rem;
   height: 0.42rem;
   flex: 0 0 0.42rem;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--viewer-axis-color, rgba(255, 255, 255, 0.7));
   box-shadow: 0 0 0 2px color-mix(in oklab, var(--viewer-axis-color, white) 22%, transparent);
 }
@@ -11714,7 +11831,7 @@ details {
   min-height: 1.18rem;
   padding: 0.12rem 0.36rem;
   border: 1px solid color-mix(in oklab, var(--viewer-axis-color, white) 34%, rgba(255, 255, 255, 0.12));
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: color-mix(in oklab, var(--viewer-axis-color, white) 9%, rgba(255, 255, 255, 0.06));
   color: rgba(255, 255, 255, 0.78);
   white-space: nowrap;
@@ -11725,7 +11842,7 @@ details {
   width: 0.36rem;
   height: 0.36rem;
   flex: 0 0 0.36rem;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--viewer-axis-color, rgba(255, 255, 255, 0.72));
 }
 
@@ -11766,7 +11883,7 @@ details {
   align-items: center;
   gap: 0.32rem;
   min-height: 1.34rem;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   border: 1px solid rgba(255, 255, 255, 0.15);
   background: rgba(7, 10, 16, 0.72);
   padding: 0 0.44rem;
@@ -11787,7 +11904,7 @@ details {
   width: 0.36rem;
   height: 0.36rem;
   flex: 0 0 0.36rem;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--viewer-slice-color);
   content: "";
 }
@@ -11838,7 +11955,7 @@ details {
   display: inline-flex;
   align-items: center;
   min-height: 1.3rem;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   white-space: nowrap;
 }
 
@@ -11900,7 +12017,7 @@ details {
 .viewer-volume-scale-label {
   width: fit-content;
   padding: 0.1rem 0.34rem;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: rgba(255, 255, 255, 0.1);
   color: rgba(255, 255, 255, 0.82);
   white-space: nowrap;
@@ -11966,7 +12083,7 @@ details {
   max-width: calc(100% - 24px);
   padding: 0.28rem;
   border: 1px solid rgba(219, 227, 242, 0.12);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: rgba(8, 11, 17, 0.58);
   box-shadow: 0 10px 26px rgba(2, 6, 18, 0.18);
   backdrop-filter: blur(8px);
@@ -12005,7 +12122,7 @@ details {
   gap: 0.4rem;
   max-width: min(24rem, calc(100% - 24px));
   padding: 0.35rem 0.6rem;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   font-size: 0.72rem;
   line-height: 1.4;
   backdrop-filter: blur(6px);
@@ -12023,7 +12140,7 @@ details {
      literal like its siblings. The previous --accent-strong reference had no
      fallback and no definition anywhere — an invalid colour silently
      inheriting currentColor, the same failure --line-strong once shipped. */
-  color: color-mix(in oklab, #d45e5e 70%, white 30%);
+  color: color-mix(in oklab, #d5766f 70%, white 30%);
   background: rgba(28, 15, 17, 0.78);
   border: 1px solid rgba(255, 120, 120, 0.24);
 }
@@ -12035,7 +12152,7 @@ details {
   width: 120px;
   max-width: 40vw;
   height: 5px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: rgba(255, 255, 255, 0.18);
   overflow: hidden;
   flex: 0 0 auto;
@@ -12044,7 +12161,7 @@ details {
 .viewer-progress-bar {
   height: 100%;
   width: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--accent-live);
   transition: width 120ms ease-out;
 }
@@ -12130,7 +12247,7 @@ details {
   color: var(--text-muted);
   text-decoration: none;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   padding: 4px 10px;
   transition: color 120ms var(--motion-ease), border-color 120ms var(--motion-ease);
 }
@@ -12142,7 +12259,7 @@ details {
 
 .viewer-controls {
   border: 1px solid var(--viewer-control-line);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--viewer-control-bg);
   padding: 0.7rem;
   display: grid;
@@ -12152,7 +12269,7 @@ details {
 
 .viewer-display-controls {
   border: 1px solid var(--viewer-control-line);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.035), transparent 46%),
     var(--viewer-control-bg);
@@ -12197,7 +12314,7 @@ details {
 .viewer-volume-readout {
   min-width: 0;
   border: 1px solid var(--viewer-control-line);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: color-mix(in oklab, var(--viewer-control-bg) 72%, transparent);
   padding: 0.56rem;
 }
@@ -12216,7 +12333,7 @@ details {
   gap: 0.55rem;
   min-width: 0;
   border: 1px solid color-mix(in oklab, var(--viewer-control-line) 82%, transparent);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: color-mix(in oklab, var(--viewer-control-bg) 70%, transparent);
   padding: 0.42rem 0.5rem;
 }
@@ -12363,7 +12480,7 @@ details {
   padding: 0.52rem 0.62rem;
   color: var(--text-main);
   text-align: left;
-  transition: background-color 140ms var(--motion-ease), box-shadow 140ms var(--motion-ease);
+  transition: background-color 140ms var(--motion-ease);
 }
 
 .viewer-video-export-option:hover:not(:disabled) {
@@ -12371,8 +12488,8 @@ details {
 }
 
 .viewer-video-export-option:focus-visible {
-  outline: 2px solid color-mix(in oklab, var(--ring) 72%, transparent);
-  outline-offset: -1px;
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 
 .viewer-video-export-option[data-selected="true"] {
@@ -12408,7 +12525,7 @@ details {
   justify-content: space-between;
   gap: 0.9rem;
   min-height: 3rem;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: color-mix(in oklab, var(--background) 95%, var(--foreground) 5%);
   padding: 0.52rem 0.65rem;
 }
@@ -12481,7 +12598,7 @@ details {
   align-items: center;
   gap: 0.5rem;
   border: 1px solid color-mix(in oklab, var(--viewer-control-line) 78%, transparent);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   padding: 0.58rem 0.65rem;
   color: var(--text-main);
   font-size: 0.77rem;
@@ -12636,7 +12753,7 @@ details {
   align-self: stretch;
   padding: 0.52rem 0.58rem;
   border: 1px solid var(--viewer-control-line);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--viewer-control-bg-soft);
 }
 
@@ -12709,7 +12826,7 @@ details {
 .viewer-select-trigger {
   min-height: 2rem;
   width: 100%;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--viewer-control-line);
   background: color-mix(in oklab, var(--surface-panel) 91%, white 9%);
   color: var(--text-main);
@@ -12778,7 +12895,7 @@ details {
 .viewer-volume-clip-sliders input[type="range"]::-webkit-slider-runnable-track {
   height: 0.28rem;
   border: 1px solid color-mix(in oklab, var(--line) 70%, transparent);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: color-mix(in oklab, var(--surface-panel) 76%, white 24%);
 }
 
@@ -12790,7 +12907,7 @@ details {
   margin-top: -0.28rem;
   appearance: none;
   border: 1px solid rgba(255, 255, 255, 0.42);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: #f5f5f5;
   box-shadow: 0 0 0 1px rgba(18, 20, 28, 0.5), 0 1px 2px rgba(0, 0, 0, 0.3);
 }
@@ -12800,7 +12917,7 @@ details {
 .viewer-volume-clip-sliders input[type="range"]::-moz-range-track {
   height: 0.28rem;
   border: 1px solid color-mix(in oklab, var(--line) 70%, transparent);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: color-mix(in oklab, var(--surface-panel) 76%, white 24%);
 }
 
@@ -12810,7 +12927,7 @@ details {
   width: 0.86rem;
   height: 0.86rem;
   border: 1px solid rgba(255, 255, 255, 0.42);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: #f5f5f5;
   box-shadow: 0 0 0 1px rgba(18, 20, 28, 0.5), 0 1px 2px rgba(0, 0, 0, 0.3);
 }
@@ -12856,7 +12973,7 @@ details {
   align-self: stretch;
   padding: 0.5rem 0.58rem;
   border: 1px solid var(--viewer-control-line);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--viewer-control-bg-soft);
 }
 
@@ -13016,7 +13133,7 @@ details {
   display: inline-flex;
   flex-wrap: wrap;
   gap: 0.25rem;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: color-mix(in oklab, var(--surface-panel) 86%, var(--text-main) 8%);
   padding: 0.22rem;
 }
@@ -13076,7 +13193,7 @@ details {
   align-items: center;
   padding: 0.05rem 0.42rem;
   border: 1px solid color-mix(in oklab, var(--status-warn) 38%, var(--line));
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: color-mix(in oklab, var(--status-warn) 16%, transparent);
   color: color-mix(in oklab, var(--status-warn) 72%, var(--text-main));
   font-size: 11px;
@@ -13157,7 +13274,7 @@ details {
   margin-bottom: 0.65rem;
   min-width: 0;
   border: 1px solid var(--viewer-control-line);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: color-mix(in oklab, var(--viewer-control-bg) 92%, transparent);
   padding: 0.5rem 0.6rem;
 }
@@ -13207,7 +13324,7 @@ details {
   align-items: center;
   min-height: 1.55rem;
   border: 1px solid var(--viewer-control-line);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   padding-inline: 0.5rem;
   color: color-mix(in oklab, var(--text-muted) 86%, var(--text-main) 14%);
   font-family: var(--font-mono);
@@ -13228,7 +13345,7 @@ details {
   display: grid;
   gap: 0.48rem;
   border: 1px solid var(--viewer-control-line);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: color-mix(in oklab, var(--viewer-panel-bg) 94%, black 6%);
   padding: 0.5rem;
 }
@@ -13280,25 +13397,20 @@ details {
 .viewer-intensity-actions [data-slot="button"][data-variant="ghost"],
 .viewer-window-presets-row [data-slot="button"][data-variant="outline"] {
   height: 2rem;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   border: 1px solid transparent;
   background: transparent;
   color: color-mix(in oklab, var(--text-muted) 86%, var(--text-main) 14%);
   box-shadow: none;
   transition:
-    background-color 160ms var(--motion-ease),
-    border-color 160ms var(--motion-ease),
-    color 160ms var(--motion-ease),
-    transform 160ms var(--motion-ease),
-    box-shadow 160ms var(--motion-ease);
+    background-color var(--motion-color) var(--motion-ease),
+    border-color var(--motion-color) var(--motion-ease),
+    color var(--motion-color) var(--motion-ease);
 }
 
 .viewer-advanced-trigger[data-slot="button"]:hover,
-.viewer-advanced-trigger[data-slot="button"]:focus-visible,
 .viewer-volume-inspection-actions [data-slot="button"][data-variant="outline"]:hover,
-.viewer-volume-inspection-actions [data-slot="button"][data-variant="outline"]:focus-visible,
 .viewer-volume-inspection-actions [data-slot="button"][data-variant="ghost"]:hover,
-.viewer-volume-inspection-actions [data-slot="button"][data-variant="ghost"]:focus-visible,
 .viewer-mpr-actions [data-slot="button"][data-variant="outline"]:hover,
 .viewer-mpr-actions [data-slot="button"][data-variant="ghost"]:hover,
 .viewer-intensity-actions [data-slot="button"][data-variant="outline"]:hover,
@@ -13307,18 +13419,15 @@ details {
   background: var(--viewer-control-bg-soft);
   border-color: var(--viewer-control-line);
   color: var(--text-main);
-  transform: translateY(-1px);
-  box-shadow: 0 6px 16px rgba(12, 12, 12, 0.1);
 }
 
-/* Press settles back down — the lift is the invitation, not the confirmation. */
+/* Press deepens the fill: the pressed value, never a lift. */
 .viewer-advanced-trigger[data-slot="button"]:active,
 .viewer-volume-inspection-actions [data-slot="button"]:active,
 .viewer-mpr-actions [data-slot="button"]:active,
 .viewer-intensity-actions [data-slot="button"]:active,
 .viewer-window-presets-row [data-slot="button"]:active {
-  transform: translateY(0);
-  box-shadow: none;
+  background: color-mix(in oklab, var(--viewer-control-bg-soft) 70%, var(--text-main) 12%);
 }
 
 .viewer-advanced-trigger svg[data-icon="inline-end"] {
@@ -13383,7 +13492,7 @@ details {
   display: inline-flex;
   align-items: stretch;
   min-height: 1.8rem;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--viewer-control-line, var(--line));
   background: color-mix(in oklab, var(--surface-panel) 90%, transparent);
   overflow: hidden;
@@ -13465,9 +13574,9 @@ details {
 
 .viewer-channel-swatch-btn:focus-visible,
 .viewer-channel-toggle:focus-visible {
-  outline: 2px solid color-mix(in oklab, var(--text-main) 34%, transparent);
+  outline: 2px solid var(--ring);
   outline-offset: -2px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
 }
 
 .viewer-channel-color-popover {
@@ -13509,7 +13618,7 @@ details {
   min-height: 1.8rem;
   padding: 0 0.62rem;
   border: 1px solid var(--viewer-control-line, var(--line));
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: color-mix(in oklab, var(--surface-panel) 82%, white 10%);
   color: var(--text-main);
   font-size: 0.78rem;
@@ -13528,7 +13637,7 @@ details {
 }
 
 .viewer-channel-browser-trigger:focus-visible {
-  outline: 2px solid color-mix(in oklab, var(--text-main) 34%, transparent);
+  outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
 
@@ -13659,8 +13768,8 @@ details {
 }
 
 .viewer-channel-browser-viewport:focus-visible {
-  outline: 2px solid color-mix(in oklab, var(--text-main) 28%, transparent);
-  outline-offset: 1px;
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 
 .viewer-channel-browser-spacer {
@@ -13713,7 +13822,7 @@ details {
 }
 
 .viewer-channel-browser-row > button:focus-visible {
-  outline: 2px solid color-mix(in oklab, var(--text-main) 30%, transparent);
+  outline: 2px solid var(--ring);
   outline-offset: -2px;
   border-radius: 5px;
 }
@@ -13763,7 +13872,7 @@ details {
   height: 1.15rem;
   padding: 0;
   border: 1px solid color-mix(in oklab, var(--text-main) 24%, transparent);
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   background: transparent;
   cursor: pointer;
 }
@@ -13832,7 +13941,7 @@ details {
   align-content: start;
   min-width: 0;
   border: 1px solid var(--viewer-control-line);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background: color-mix(in oklab, var(--viewer-control-bg) 78%, transparent);
   padding: 0.62rem 0.78rem 0.72rem;
 }
@@ -14058,7 +14167,7 @@ details {
     overflow-y: auto;
     overflow-x: hidden;
     border: 1px solid var(--viewer-control-line);
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     background: color-mix(in oklab, var(--surface-panel) 88%, transparent);
     padding: 0.42rem;
   }
@@ -14282,9 +14391,9 @@ details {
 
 /* Rest is genuinely quiet: no border, no fill. The previous ghost wash measured
    ~1.1:1 against the chat surface, which is not a hover state, it is a rumour.
-   The BORDER carries the hover signal here, with the house raised-hover pattern
-   (translateY(-1px) + shadow) that .resource-browser-card, .chat-artifact-card,
-   .chat-document-chip and the viewer ghost buttons all use. */
+   The BORDER and the hover fill carry the hover signal; press deepens the fill.
+   Nothing lifts: rows and controls change fill only, the rule every card and
+   control follows. */
 .chat-message-action {
   display: inline-flex;
   align-items: center;
@@ -14292,37 +14401,31 @@ details {
   width: 32px;
   height: 32px;
   border: 1px solid transparent;
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background: transparent;
   color: var(--text-muted);
   transition:
-    color 160ms var(--motion-ease),
-    border-color 160ms var(--motion-ease),
-    background-color 160ms var(--motion-ease),
-    box-shadow 160ms var(--motion-ease),
-    transform 160ms var(--motion-ease);
+    color var(--motion-color) var(--motion-ease),
+    border-color var(--motion-color) var(--motion-ease),
+    background-color var(--motion-color) var(--motion-ease);
 }
 
 .chat-message-action:hover:not(:disabled) {
   color: var(--text-main);
   border-color: var(--line);
-  background: color-mix(in oklab, var(--text-main) 5%, transparent);
-  transform: translateY(-1px);
-  box-shadow: 0 6px 16px rgba(12, 12, 12, 0.1);
+  background: var(--hover-fill);
 }
 
-/* The lift is the invitation, not the confirmation — press settles it back. */
 .chat-message-action:active:not(:disabled) {
-  transform: translateY(0);
-  box-shadow: none;
+  background: var(--active-fill);
 }
 
-/* Focus locates, hover invites: no lift here, deliberately. */
+/* Focus locates, hover invites: the ring and full ink, never the hover's
+   edge as well, which would draw a second ring inside the first. */
 .chat-message-action:focus-visible {
-  outline: 2px solid color-mix(in oklab, var(--text-main) 42%, transparent);
+  outline: 2px solid var(--ring);
   outline-offset: 2px;
   color: var(--text-main);
-  border-color: var(--line);
 }
 
 .chat-message-action:disabled {
@@ -14339,56 +14442,43 @@ details {
 }
 
 /* Destructive lives on INTENT only — identical chrome at rest, danger ink on
-   hover and focus. No red icon, no red at rest, no shouting. */
-.chat-message-action[data-tone="destructive"]:hover:not(:disabled),
-.chat-message-action[data-tone="destructive"]:focus-visible {
+   hover and focus. No red icon, no red at rest, no shouting. One rule for both
+   themes: Night's danger is solved for its own grounds (4.76:1 on this tint
+   over the transcript; Day 4.79:1). */
+.chat-message-action[data-tone="destructive"]:hover:not(:disabled) {
   color: var(--danger);
   border-color: color-mix(in oklab, var(--danger) 26%, transparent);
   background: color-mix(in oklab, var(--danger) 8%, transparent);
 }
 
-.dark .chat-message-action:hover:not(:disabled) {
-  /* rgba(12,12,12,0.1) is invisible on a #151719 panel. */
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
+.chat-message-action[data-tone="destructive"]:focus-visible {
+  color: var(--danger);
 }
 
-.dark .chat-message-action[data-tone="destructive"]:hover:not(:disabled),
-.dark .chat-message-action[data-tone="destructive"]:focus-visible {
-  color: var(--destructive);
-  border-color: color-mix(in oklab, var(--destructive) 30%, transparent);
-  background: color-mix(in oklab, var(--destructive) 10%, transparent);
-}
 
 /* Selection actions float above transcript text. Quiet by design — muted ink
-   on the panel surface, the house raised-hover, no colour. They are an offer,
-   not an announcement.
-
-   The lift rides a custom property because the base transform already carries
-   the centring translate: hover raises --selection-ask-lift instead of
-   re-declaring (and breaking) translate(-50%, -100%). */
+   on the raised surface, the one float shadow, no colour. They are an offer,
+   not an announcement; hover moves nothing (each button takes the hover fill). */
 .chat-selection-ask {
-  --selection-ask-lift: 0px;
   position: fixed;
   /* Below every Radix overlay (dialogs, sheets, menus are z-50): the chip only
      needs to clear in-transcript stacking, and must never float over a modal. */
   z-index: 40;
-  transform: translate(-50%, calc(-100% - 8px - var(--selection-ask-lift)));
+  transform: translate(-50%, calc(-100% - 8px));
   display: inline-flex;
   align-items: center;
   gap: 0;
   min-height: 30px;
   padding: 3px;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background: var(--bg-panel-strong);
   white-space: nowrap;
-  box-shadow: 0 6px 16px rgba(12, 12, 12, 0.1);
-  animation: chat-selection-ask-in 160ms var(--motion-ease);
+  box-shadow: var(--shadow);
+  animation: chat-selection-ask-in var(--motion-float) var(--motion-ease);
   transition:
-    color 160ms var(--motion-ease),
-    border-color 160ms var(--motion-ease),
-    box-shadow 160ms var(--motion-ease),
-    transform 160ms var(--motion-ease);
+    color var(--motion-color) var(--motion-ease),
+    border-color var(--motion-color) var(--motion-ease);
 }
 
 .chat-selection-ask > button {
@@ -14414,14 +14504,8 @@ details {
 }
 
 .chat-selection-ask:hover {
-  --selection-ask-lift: 1px;
   color: var(--text-main);
   border-color: color-mix(in oklab, var(--text-main) 18%, var(--line));
-  box-shadow: 0 8px 20px rgba(12, 12, 12, 0.14);
-}
-
-.chat-selection-ask:active {
-  --selection-ask-lift: 0px;
 }
 
 .chat-selection-ask > button:hover {
@@ -14434,18 +14518,11 @@ details {
 }
 
 .chat-selection-ask > button:focus-visible {
-  outline: 2px solid color-mix(in oklab, var(--text-main) 42%, transparent);
+  outline: 2px solid var(--ring);
   outline-offset: 2px;
   color: var(--text-main);
 }
 
-.dark .chat-selection-ask {
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
-}
-
-.dark .chat-selection-ask:hover {
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5);
-}
 
 @keyframes chat-selection-ask-in {
   from {
@@ -14695,28 +14772,20 @@ details {
   height: 44px;
   padding: 0 6px 0 16px;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--bg-panel-strong);
-  box-shadow: 0 10px 28px rgba(12, 12, 12, 0.12);
+  /* A float: the one shadow, in both themes. */
+  box-shadow: var(--shadow);
   animation: chat-selection-ask-in 160ms var(--motion-ease);
-  transition: border-color 160ms var(--motion-ease);
+  transition: border-color var(--motion-color) var(--motion-ease);
 }
 
 /* Focus lives on the pill's border — the composer's grammar — never on a ring
-   around the input. The shadow deepens one step alongside it: the review
-   measured the border shift alone at 1.46:1 focused-vs-not, too subtle to
-   locate the keyboard. */
+   around the input. The border takes the ring ink, so focused-vs-not reads at
+   better than 3:1 on its own (a mid-grey shift measured 1.46:1, too subtle to
+   locate the keyboard); the shadow stays the one float shadow. */
 .chat-find-bar:focus-within {
-  border-color: color-mix(in oklab, var(--line) 40%, var(--text-muted) 60%);
-  box-shadow: 0 12px 32px rgba(12, 12, 12, 0.16);
-}
-
-.dark .chat-find-bar:focus-within {
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
-}
-
-.dark .chat-find-bar {
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+  border-color: var(--ring);
 }
 
 .chat-find-icon {
@@ -14881,7 +14950,7 @@ details {
   align-items: center;
   gap: 4px;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   padding: 1px 8px;
   font-size: 0.7rem;
   text-decoration: none;
@@ -15112,7 +15181,7 @@ details {
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   background: color-mix(in oklab, var(--bg-panel-strong) 90%, var(--bg-main) 10%);
-  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.03);
+  box-shadow: none;
   scrollbar-gutter: stable;
 }
 
@@ -15393,9 +15462,7 @@ details {
 
   .app-sidebar[data-mobile="true"] {
     border-right: 1px solid color-mix(in oklab, var(--line) 82%, transparent);
-    box-shadow:
-      0 18px 42px rgba(12, 12, 12, 0.14),
-      0 4px 18px rgba(12, 12, 12, 0.08);
+    box-shadow: var(--shadow);
   }
 
   .app-sidebar[data-mobile="true"] .app-sidebar-header {
@@ -15548,7 +15615,7 @@ details {
 .pk-loader-dot {
   width: 6px;
   height: 6px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: currentColor;
   animation: pk-loader-pulse 1s infinite ease-in-out;
 }
@@ -15574,7 +15641,7 @@ details {
   border-right-color: color-mix(in oklab, currentColor 48%, transparent);
   border-bottom-color: color-mix(in oklab, currentColor 22%, transparent);
   border-left-color: color-mix(in oklab, currentColor 22%, transparent);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   animation: pk-circular-loader-spin 0.82s linear infinite;
 }
 
@@ -15619,6 +15686,10 @@ details {
 }
 
 @theme inline {
+  /* Every Tailwind transition rides the house curve at the colour duration;
+     hover and press durations come from the snappy-hover convention. */
+  --default-transition-duration: var(--motion-color);
+  --default-transition-timing-function: var(--motion-ease);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -15663,98 +15734,79 @@ details {
 }
 
 .dark {
-  /* ══ MERIDIAN DRIFT · NIGHT ════════════════════════════════════════════
-     The deep field. Same language as Day, same derivation, opposite
-     direction: signal falls off toward the ground instead of toward paper.
+  /* ══ MERIDIAN · NIGHT — THE CHARCOAL LADDER ═════════════════════════════
+     Values come from design-system/tokens.mjs (NIGHT); the sync test holds
+     this block to it and the contrast test holds its floors.
 
-     THE MAGNITUDE LADDER — the SAME 1.80x contrast step as Day, re-solved
-     against this ground rather than inverted from it:
+     Charcoal, not baffle black. On the old near-black ground the page, the
+     sidebar and a raised card sat within 1.03-1.07x of each other, so every
+     surface leaned on a shadow or a border to be seen. Here surfaces separate
+     by VALUE: sunk 0.92x, page 0.95x, sidebar 1.06x, raised 1.14x around the
+     working surface — the elevation rule (sit, sink, float) needs no shadow
+     below the floats.
 
-       m0  #DCE3EA  14.95:1  body ink
-       m1  #A5ABB0   8.34:1  secondary / navigation
-       m2  #777C82   4.60:1  tertiary — the LAST legible step
-       m3  #505559   2.57:1  large text and UI edges only
-       m4  #2B2E32   1.42:1  hairlines and graticule, never text
+     THE MAGNITUDE LADDER on --bg-main:
 
-     Baffle black, not black: the ground keeps a channel spread of 6 because
-     optical flock genuinely is slightly cool, but the chrome above it is held
-     to 4–5. An earlier cut ran spread 12–16 and the sidebar read as a blue
-     PANEL rather than as black. The one thing still strongly chromatic is the
-     data palette, which is the only thing allowed to be. ════════════════ */
-  --bg-page: #090b0d;
-  --bg-panel: rgba(21, 23, 25, 0.88);
-  --bg-panel-strong: #151719;
+       m0  #EBECED  14.12:1  body ink
+       m1  #B3B4B5   8.04:1  secondary / navigation
+       m2  #8F9091   5.22:1  tertiary — the LAST legible step
+       m3  #676869   2.99:1  large text and UI edges only
+       m4  #3B3C3D   1.51:1  hairlines, never text
+
+     m2 is solved on the RAISED ground (4.57:1), the lightest that carries
+     text: menus, dialogs and cards read muted meta there, and a ladder solved
+     only on the working surface left them at 4.0:1. That puts m2 at 5.22:1
+     here, the same legibility Day's m2 has on paper (5.16:1). Re-derive with
+     design-system/ladder.mjs, never by eye. ════════════════════════════════ */
+  --bg-page: #17191b;
+  --bg-panel: rgba(38, 41, 44, 0.88);
+  --bg-panel-strong: #26292c;
   --bg-raised: var(--bg-panel-strong);
-  --shadow-raised: none;
-  --bg-main: #0b0e11;
-  /* m0. Plate silver, not #ffffff: pure white on a dark ground blooms, the
-     halation is worse on OLED, and it makes a long read tiring. 14.95:1 is
-     already more contrast than the reading surface needs. */
-  --text-main: #dce3ea;
-  /* m1, the named rung — see the light block. 8.34:1 on this ground. */
-  --text-secondary: #a5abb0;
-  /* m2 — the last rung that can legally hold text. 4.60:1. */
-  --text-muted: #777c82;
-  --line: rgba(220, 227, 234, 0.12);
-  /* Hover/active hairline step (see the light-block note). Resolves to #393d41
-     over --bg-main, one rung past m4 — the same ladder relationship Day has,
-     which is why both blocks can now carry the same alpha pair instead of the
-     hand-tuned offsets this token used to need. */
-  --line-strong: rgba(220, 227, 234, 0.22);
-  --brand: #dce3ea;
-  --brand-strong: #eef3f8;
-  --account-avatar-fill: #dce3ea;
-  --account-avatar-foreground: #0b0e11;
+  --raised-edge: transparent;
+  --bg-main: #1c1e21;
+  /* m0. Chalk, not #ffffff: pure white on a dark ground blooms and tires a
+     long read. */
+  --text-main: #ebeced;
+  /* m1, the named rung — see the light block. 8.04:1 on this ground. */
+  --text-secondary: #b3b4b5;
+  /* m2 — the last rung that can legally hold text; 4.57:1 on raised. */
+  --text-muted: #8f9091;
+  --line: rgba(235, 236, 237, 0.12);
+  /* The hover/active hairline step, the same alpha pair as Day. */
+  --line-strong: rgba(235, 236, 237, 0.22);
+  --brand: #ebeced;
+  --brand-strong: #f4f5f5;
+  --account-avatar-fill: #ebeced;
+  --account-avatar-foreground: #1c1e21;
   /* Sequential ramp, running the ladder m4 -> m1 (see the light block). */
-  --activity-heatmap-1: #2b2e32;
-  --activity-heatmap-2: #505559;
-  --activity-heatmap-3: #777c82;
-  --activity-heatmap-4: #a5abb0;
-  --status-success: #6ee7b7;
-  /* Warning at night: lifted orange, 6.50:1 on this ground — and measurably
-     DARKER than brass (luminance 0.30 vs 0.52), so a pending badge can never
-     be mistaken for a running instrument at a glance. */
-  --status-warn: #d97f3e;
-  /* Dark never defined its own danger — it inherited light's #c62828, which
-     measures 3.44:1 on this ground: sub-AA error text for the theme's whole
-     life. Lifted along the #c62828 -> white line to the first stop clearing
-     AA on BOTH surfaces it sits on: 5.13:1 on --bg-main, 4.76:1 on
-     --bg-panel-strong. */
-  --danger: #d45e5e;
-  /* The point of light, at full brass — see the light block for the
-     reservation. 10.50:1 on this ground. */
-  --accent-live: #e8b84b;
+  --activity-heatmap-1: #3b3c3d;
+  --activity-heatmap-2: #676869;
+  --activity-heatmap-3: #8f9091;
+  --activity-heatmap-4: #b3b4b5;
+  /* Sage, clay and brick: quieter than the mint and orange they replace, each
+     past AA on every ground that carries it as text (raised included). */
+  --status-success: #7db78f;
+  --status-warn: #d08b52;
+  --danger: #d5766f;
+  /* The point of light — see the light block for the reservation. 7.98:1. */
+  --accent-live: #d9ad4a;
   --thinking-constellation-ink: var(--accent-live);
-  /* Night is where halation is real: the glow around a running marker is the
-     one bloom the theme permits, because it is the signal, not a surface. */
-  --accent-live-halo: color-mix(in srgb, var(--accent-live) 45%, transparent);
-  --bg-sunk: #0d1012;
-  --selection-bg: #2b2e32;
-  --selection-fg: #dce3ea;
-  --shadow: 0 12px 28px rgba(0, 0, 0, 0.5);
-  /* NATIVE here, and this is the one place the two grounds genuinely diverge.
-     Day has to carve the viewer out and hold it neutral because a light
-     surround biases greyscale judgement; Night does not, because a dark
-     surround is the radiology and microscopy convention for exactly that
-     reason. The screen that fights the language in Day is at home in Night. */
+  --bg-sunk: #141618;
+  --selection-bg: #3b3c3d;
+  --selection-fg: #ebeced;
+  /* The one shadow: floats only. */
+  --shadow: 0 24px 48px -16px rgba(0, 0, 0, 0.55), 0 2px 6px -2px rgba(0, 0, 0, 0.3);
+  /* NATIVE here: a dark surround is the radiology and microscopy convention,
+     so Night needs no neutral carve-out for the viewer. */
   --viewer-bg: #08090b;
-  --viewer-panel-bg: rgba(21, 23, 25, 0.92);
+  --viewer-panel-bg: rgba(38, 41, 44, 0.94);
   --composer-control-hover-bg: color-mix(in oklab, var(--bg-main) 92%, var(--text-main) 8%);
   /* Fades toward the panel it sits on, NOT toward white — mixing with white on
-     a dark surface brightens a hint rather than dimming it (this token once
-     measured 8.16:1 while muted body text was 6.71:1, i.e. the placeholder was
-     the loudest muted text in the product).
-     Resolves to #59595f. Matched to light by PERCEPTUAL LIGHTNESS: L* 28.2
-     below its background against light's 27.8 — a hair more, because
-     light-on-dark strokes read thinner than dark-on-light at equal offset.
-     Matching raw contrast ratio instead would have made this look dimmer than
-     its light counterpart. */
+     a dark surface brightens a hint rather than dimming it. Matched to Day's
+     ghost weight by perceptual lightness, not by ratio. */
   --composer-placeholder: color-mix(in oklab, var(--text-muted) 50%, var(--bg-panel-strong) 50%);
-  --composer-submit-shadow: 0 12px 24px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(220, 227, 234, 0.06);
-  /* Wired to the house tokens, the way light already was. The light block's
-     note asked for exactly this if dark were ever retuned — two palettes for
-     one job is how a theme drifts, and this pass retunes dark, so the second
-     palette goes away rather than being edited alongside. */
+  --composer-submit-shadow: none;
+  /* Wired to the house tokens, the way light is. */
   --background: var(--bg-main);
   --foreground: var(--text-main);
   --card: var(--bg-panel-strong);
@@ -15763,17 +15815,17 @@ details {
   --popover-foreground: var(--text-main);
   --primary: var(--brand);
   --primary-foreground: var(--bg-main);
-  --secondary: #1a1d20;
+  --secondary: var(--bg-sunk);
   --secondary-foreground: var(--text-main);
-  --muted: #1a1d20;
+  --muted: var(--bg-sunk);
   --muted-foreground: var(--text-muted);
-  --accent: #1a1d20;
+  --accent: var(--bg-sunk);
   --accent-foreground: var(--text-main);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: #1b1e22;
-  --input: #24282b;
-  /* m2, matching Day: a focus ring owes 3:1 and m3 measures 2.57:1. */
-  --ring: #777c82;
+  --destructive: var(--danger);
+  --border: var(--line);
+  --input: var(--line);
+  /* m2, matching Day: a focus ring owes 3:1. */
+  --ring: #8f9091;
   /* Ultra brand data palette (dark) — same hue per index as light; only L/C shift. */
   --chart-1: oklch(0.660 0.161 256.5); /* blue        #4a92f2 */
   --chart-2: oklch(0.665 0.169 42.0);  /* terracotta  #e66933 */
@@ -15783,10 +15835,10 @@ details {
   --chart-6: oklch(0.585 0.169 304.6); /* violet      #935ccb */
   --chart-7: oklch(0.662 0.150 145.1); /* green       #4eaa55 */
   --chart-8: oklch(0.800 0.016 260.7); /* graphite    #b8bec8 */
-  --chart-grid: rgba(220, 227, 234, 0.10);
-  --chart-axis: rgba(220, 227, 234, 0.24);
-  --chart-label: #777c82;
-  --chart-title: #dce3ea;
+  --chart-grid: rgba(235, 236, 237, 0.10);
+  --chart-axis: rgba(235, 236, 237, 0.24);
+  --chart-label: #8f9091;
+  --chart-title: #ebeced;
   --chart-seq-1: #16223b; --chart-seq-2: #1f3a63; --chart-seq-3: #2f5991;
   --chart-seq-4: #4f7cbb; --chart-seq-5: #7ba0da; --chart-seq-6: #a8c4ec;
   --chart-seq-7: #d3e2f8;
@@ -15794,39 +15846,38 @@ details {
   --chart-div-mid: #3a3936; --chart-div-5: #7a4f3e; --chart-div-6: #b06f52;
   --chart-div-7: #d17956;
   /* Recedes from the canvas, same as Day — in Night that means one step
-     BRIGHTER than the ground, since the ground is the dark end here. */
-  --sidebar: #0f1214;
-  /* m1, re-solved against the sidebar's own ground: 8.04:1. Dark previously
-     ran its Recents at full white, i.e. it never got the quiet-sidebar split
-     that light shipped — so this both applies the ladder and closes that
-     asymmetry. m2 was rejected for the same reason as in Day: 4.46:1 on this
-     ground is a hair under AA for the 14px/500 row labels. */
-  --sidebar-foreground: #a5abb0;
-  /* m2 re-solved on the Night sidebar's own ground: plain m2 measures 4.467:1
-     there, a hair under AA for the ~11px labels, so the eyebrow takes the
-     nearest grey that clears the line (4.530:1). Same per-surface discipline
-     as Day's wordmark and focus ring. */
-  --sidebar-eyebrow-color: #787d83;
+     BRIGHTER than the working surface (1.06x). */
+  --sidebar: #212326;
+  /* m1 on the sidebar's own ground: 7.59:1. */
+  --sidebar-foreground: #b3b4b5;
+  /* m2 now clears AA on the sidebar too (4.93:1), so the eyebrow needs no
+     per-surface grey of its own. */
+  --sidebar-eyebrow-color: var(--text-muted);
   --sidebar-primary: var(--brand);
   --sidebar-primary-foreground: var(--bg-main);
-  --sidebar-accent: #1a1d20;
-  /* Dark's half of the ink-goes-crisp promise. The rules that darken a hovered
-     sidebar row in Day brighten it here, so this MUST be defined for both
-     themes — an undefined var() makes `color` invalid at computed-value time
-     and the row silently inherits instead. One step past --text-main, and not
-     #ffffff: the ink avoids pure white to stop bloom, so its hover must too. */
-  --sidebar-ink-hover: #eef3f8;
+  --sidebar-accent: var(--bg-sunk);
+  /* Dark's half of the ink-goes-crisp promise: one step past --text-main, and
+     not #ffffff, so a hovered row brightens without blooming. */
+  --sidebar-ink-hover: #f4f5f5;
   --sidebar-accent-foreground: var(--sidebar-ink-hover);
-  --sidebar-border: #1b1e22;
-  --sidebar-ring: #777c82;
+  --sidebar-border: var(--line);
+  --sidebar-ring: #8f9091;
   --collapsed-sidebar-bg: color-mix(in oklab, var(--sidebar) 94%, var(--background) 6%);
   --collapsed-sidebar-popover-bg: color-mix(in oklab, var(--popover) 92%, var(--background) 8%);
-  --collapsed-sidebar-popover-shadow: 0 28px 70px rgba(0, 0, 0, 0.42), 0 8px 24px rgba(0, 0, 0, 0.24);
+  --collapsed-sidebar-popover-shadow: var(--shadow);
 }
 
 @layer base {
   * {
     @apply border-border outline-ring/50;
+  }
+  /* The baseline ring (MERIDIAN · FOCUS): anything focusable that states no
+     focus of its own (links, summaries, native controls, scroll regions)
+     rings like the rest of the system, never with the browser's auto ring.
+     In the base layer, so any utility or rule that says otherwise wins. */
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
   }
   body {
     @apply bg-background text-foreground;
@@ -15965,7 +16016,7 @@ details {
 .pro-mode-dev-trace {
   margin-top: 0.75rem;
   border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
-  border-radius: 1rem;
+  border-radius: var(--radius-lg);
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.03), rgba(255, 255, 255, 0.015)),
     color-mix(in srgb, var(--bg-panel-strong) 88%, transparent);
@@ -16002,7 +16053,7 @@ details {
   align-items: center;
   gap: 0.35rem;
   border: 1px solid color-mix(in srgb, var(--line) 78%, transparent);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--bg-panel-strong) 90%, transparent);
   color: var(--text-muted);
   padding: 0.38rem 0.7rem;
@@ -16023,7 +16074,7 @@ details {
 }
 
 .pro-mode-dev-copy-button:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--brand) 44%, transparent);
+  outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
 
@@ -16143,26 +16194,24 @@ details {
   gap: 0.45rem;
   padding: 0.42rem 0.8rem;
   border: 1px solid color-mix(in oklab, var(--line) 78%, transparent);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--bg-panel-strong, var(--bg-panel));
   color: var(--text-main);
   font-size: 0.8rem;
   font-weight: 600;
   line-height: 1;
   letter-spacing: 0.01em;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  box-shadow: var(--shadow);
   cursor: pointer;
-  transition: transform 0.12s var(--motion-ease), box-shadow 0.12s var(--motion-ease), border-color 0.12s var(--motion-ease);
+  transition: border-color var(--motion-color) var(--motion-ease);
 }
 
 .upload-flight-chip:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24);
   border-color: color-mix(in oklab, var(--primary) 45%, var(--line) 55%);
 }
 
 .upload-flight-chip:focus-visible {
-  outline: 2px solid var(--primary);
+  outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
 
@@ -16187,9 +16236,6 @@ details {
 @media (prefers-reduced-motion: reduce) {
   .upload-flight-chip-spinner {
     animation: none;
-  }
-  .upload-flight-chip:hover {
-    transform: none;
   }
 }
 
@@ -16276,7 +16322,7 @@ details {
   display: inline-block;
   width: 7px;
   height: 7px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--text-main);
   flex: none;
   align-self: center;
@@ -16351,14 +16397,14 @@ details {
 
 .training-progress-track {
   height: 0.4rem;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: color-mix(in oklab, var(--primary) 12%, var(--background) 88%);
   overflow: hidden;
 }
 
 .training-progress-fill {
   height: 100%;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--primary);
   transition: width 0.4s var(--motion-ease);
 }
@@ -16458,7 +16504,7 @@ details {
   align-items: center;
   padding: 0.05rem 0.42rem;
   border: 1px solid color-mix(in oklab, var(--status-warn) 38%, var(--line));
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: color-mix(in oklab, var(--status-warn) 16%, transparent);
   color: color-mix(in oklab, var(--status-warn) 72%, var(--text-main));
   font-size: 11px;
@@ -16583,7 +16629,7 @@ details {
    ink fill (never emerald). */
 .training-coverage-bar {
   height: 0.46rem;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: color-mix(in oklab, var(--muted) 62%, transparent);
   overflow: hidden;
   margin-top: 0.45rem;
@@ -16591,7 +16637,7 @@ details {
 
 .training-coverage-bar > div {
   height: 100%;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: color-mix(in oklab, var(--text-main) 70%, transparent);
 }
 
@@ -16691,9 +16737,9 @@ details {
    and releases calmly. The duration declared in the :hover/:active state
    governs the ENTER transition; the base rule's 140-160ms still eases the
    exit. Unlayered, so this also outranks Tailwind duration utilities (the
-   shadcn button fleet included). Color/background/transform-lift hovers all
-   read as immediate at 60ms; menus stay intentionally instant (their items
-   carry no transitions at all). */
+   shadcn button fleet included). Fill and edge hovers read as immediate at
+   60ms (nothing lifts any more; see the chrome grammar below); menus stay
+   intentionally instant (their items carry no transitions at all). */
 button:hover,
 [role="button"]:hover,
 a:hover,
@@ -16709,10 +16755,294 @@ summary:hover,
 .viewer-channel-chip:hover,
 .resource-quick-peek-trigger:hover,
 .viewer-chrome-fade:hover {
-  transition-duration: 60ms;
+  transition-duration: var(--motion-hover-in);
 }
 
 button:active,
 [role="button"]:active {
-  transition-duration: 40ms;
+  transition-duration: var(--motion-press);
+}
+
+/* ══ MERIDIAN · CHROME GRAMMAR ══════════════════════════════════════════════
+   Every secondary surface is drawn by the same few rules, so a menu, a
+   popover, a tooltip and a dialog read as one hand. Values live in
+   design-system/tokens.mjs; design-system/README.md states the rules.
+
+   The grammar is a DEFAULT, so it lives in its own cascade layer: declared
+   after Tailwind's, it outranks the utility classes on the shadcn primitives,
+   and as a layer it yields to every unlayered rule in this file, at any
+   specificity. A component's own decision (the composer's menus are instant)
+   always wins over the grammar, whatever the source order. */
+@layer meridian {
+  /* ELEVATION. Surfaces SIT (cards, tiles: a value step, an edge where the step
+     is small), SINK (inputs, wells, tracks) or FLOAT (menus, popovers, selects,
+     hover cards, dialogs, sheets, toasts). Only floats cast a shadow, and they
+     share one: --shadow. */
+  [data-slot="dropdown-menu-content"],
+  [data-slot="dropdown-menu-sub-content"],
+  [data-slot="context-menu-content"],
+  [data-slot="context-menu-sub-content"],
+  [data-slot="hover-card-content"],
+  [data-slot="select-content"],
+  [data-slot="popover-content"] {
+    background: var(--bg-raised);
+    border-color: var(--line);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow);
+  }
+  [data-slot="dialog-content"],
+  [data-slot="alert-dialog-content"] {
+    background: var(--bg-raised);
+    border-color: var(--line);
+    border-radius: var(--radius-xl);
+    box-shadow: var(--shadow);
+  }
+  [data-slot="sheet-content"] {
+    background: var(--bg-raised);
+    border-color: var(--line);
+    box-shadow: var(--shadow);
+  }
+  /* The backdrop dims flat in both themes; ink would wash Night white. */
+  [data-slot="dialog-overlay"],
+  [data-slot="alert-dialog-overlay"],
+  [data-slot="sheet-overlay"] {
+    background: rgb(0 0 0 / 34%);
+  }
+  /* Menu rows are chips on the float. */
+  [data-slot="dropdown-menu-item"],
+  [data-slot="dropdown-menu-checkbox-item"],
+  [data-slot="dropdown-menu-radio-item"],
+  [data-slot="dropdown-menu-sub-trigger"],
+  [data-slot="context-menu-item"],
+  [data-slot="context-menu-checkbox-item"],
+  [data-slot="context-menu-radio-item"],
+  [data-slot="context-menu-sub-trigger"],
+  [data-slot="select-item"] {
+    border-radius: var(--radius-sm);
+  }
+  /* A highlighted row lifts its ground by an ink step, and muted detail on it
+     would fall under 4.5:1 (3.2:1 for Night's m2 on the raised float). While a
+     row is highlighted it promotes its muted ink one rung, to m1. */
+  :is(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"],
+      [cmdk-item]
+    ):is([data-highlighted], [data-selected="true"], [aria-selected="true"]) {
+    --text-muted: var(--text-secondary);
+    /* Aliases computed at :root or the composer scope re-resolve here. */
+    --muted-foreground: var(--text-muted);
+    --composer-muted: var(--text-muted);
+  }
+
+  /* MOTION. Floats SETTLE: they fade in over --motion-float on the house curve
+     while closing --float-settle of distance toward where they rest, and leave
+     in --motion-exit, opacity only. Nothing zooms and nothing slides across the
+     screen. The direction comes from the side the float opens on, so a menu
+     above the composer settles down onto it and a tooltip to the right settles
+     leftward. Opacity and transform only: the compositor runs these without a
+     layout or a paint. */
+  @keyframes ui-float-in {
+    from {
+      opacity: 0;
+      transform: translate(var(--float-dx, 0px), var(--float-dy, 0px));
+    }
+    to {
+      opacity: 1;
+      transform: translate(0, 0);
+    }
+  }
+  @keyframes ui-float-out {
+    from {
+      opacity: 1;
+    }
+    to {
+      opacity: 0;
+    }
+  }
+  [data-slot="dropdown-menu-content"],
+  [data-slot="dropdown-menu-sub-content"],
+  [data-slot="context-menu-content"],
+  [data-slot="context-menu-sub-content"],
+  [data-slot="select-content"],
+  [data-slot="popover-content"],
+  [data-slot="hover-card-content"],
+  [data-slot="tooltip-content"] {
+    --float-dx: 0px;
+    --float-dy: calc(-1 * var(--float-settle));
+  }
+  [data-side="top"]:is([data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="popover-content"], [data-slot="hover-card-content"], [data-slot="tooltip-content"]) {
+    --float-dy: var(--float-settle);
+  }
+  [data-side="left"]:is([data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="popover-content"], [data-slot="hover-card-content"], [data-slot="tooltip-content"]) {
+    --float-dx: var(--float-settle);
+    --float-dy: 0px;
+  }
+  [data-side="right"]:is([data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="popover-content"], [data-slot="hover-card-content"], [data-slot="tooltip-content"]) {
+    --float-dx: calc(-1 * var(--float-settle));
+    --float-dy: 0px;
+  }
+  [data-state="open"]:is([data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="popover-content"], [data-slot="hover-card-content"]) {
+    animation: ui-float-in var(--motion-float) var(--motion-ease) both;
+  }
+  [data-state="closed"]:is([data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [data-slot="select-content"], [data-slot="popover-content"], [data-slot="hover-card-content"]) {
+    animation: ui-float-out var(--motion-exit) var(--motion-ease) both;
+  }
+  /* Tooltips are lighter and quicker: the same settle over --motion-tooltip. */
+  [data-slot="tooltip-content"]:is([data-state="delayed-open"], [data-state="instant-open"]) {
+    animation: ui-float-in var(--motion-tooltip) var(--motion-ease) both;
+  }
+  [data-slot="tooltip-content"][data-state="closed"] {
+    animation: ui-float-out var(--motion-exit) var(--motion-ease) both;
+  }
+
+  /* Dialogs settle --dialog-settle into place at 99% so they arrive rather than
+     pop; sheets (and the mobile sidebar, which is one) slide 24px in from their
+     edge over --motion-sheet. Dialogs leave by opacity, in --motion-exit; a
+     closed sheet is display:none (ui/sheet.tsx), so it leaves at once. */
+  @keyframes ui-overlay-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  @keyframes ui-dialog-in {
+    from {
+      opacity: 0;
+      transform: translateY(var(--dialog-settle)) scale(0.99);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes ui-sheet-in-right {
+    from {
+      opacity: 0;
+      transform: translateX(24px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes ui-sheet-in-left {
+    from {
+      opacity: 0;
+      transform: translateX(-24px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes ui-sheet-in-bottom {
+    from {
+      opacity: 0;
+      transform: translateY(24px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  :is([data-slot="dialog-overlay"], [data-slot="alert-dialog-overlay"], [data-slot="sheet-overlay"])[data-state="open"] {
+    animation: ui-overlay-in var(--motion-float) var(--motion-ease) both;
+  }
+  :is([data-slot="dialog-overlay"], [data-slot="alert-dialog-overlay"], [data-slot="sheet-overlay"])[data-state="closed"] {
+    animation: ui-float-out var(--motion-exit) var(--motion-ease) both;
+  }
+  :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"])[data-state="open"] {
+    animation: ui-dialog-in var(--motion-dialog) var(--motion-ease) both;
+  }
+  :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"])[data-state="closed"] {
+    animation: ui-float-out var(--motion-exit) var(--motion-ease) both;
+  }
+  :is([data-slot="sheet-content"], [data-slot="sidebar"][data-mobile="true"])[data-side="right"][data-state="open"] {
+    animation: ui-sheet-in-right var(--motion-sheet) var(--motion-ease) both;
+  }
+  :is([data-slot="sheet-content"], [data-slot="sidebar"][data-mobile="true"])[data-side="left"][data-state="open"] {
+    animation: ui-sheet-in-left var(--motion-sheet) var(--motion-ease) both;
+  }
+  [data-slot="sheet-content"][data-side="bottom"][data-state="open"] {
+    animation: ui-sheet-in-bottom var(--motion-sheet) var(--motion-ease) both;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    /* Floats appear in place; leaving is instant. */
+    :is(
+        [data-slot="dropdown-menu-content"],
+        [data-slot="dropdown-menu-sub-content"],
+        [data-slot="context-menu-content"],
+        [data-slot="context-menu-sub-content"],
+        [data-slot="select-content"],
+        [data-slot="popover-content"],
+        [data-slot="hover-card-content"],
+        [data-slot="tooltip-content"],
+        [data-slot="dialog-overlay"],
+        [data-slot="alert-dialog-overlay"],
+        [data-slot="sheet-overlay"],
+        [data-slot="dialog-content"],
+        [data-slot="alert-dialog-content"],
+        [data-slot="sheet-content"],
+        [data-slot="sidebar"][data-mobile="true"]
+      ) {
+      animation: none;
+    }
+  }
+
+  /* OPTICAL ALIGNMENT, measured at 4x: an icon beside a sentence-case label
+     drops 0.5px to the label's optical centre; alone in a button it stays on the
+     geometric centre. `translate`, not `transform`, so a chevron that rotates
+     keeps its rotation. */
+  [data-slot="button"] > svg:not(:only-child),
+  [data-slot="sidebar-menu-button"] > svg:not(:only-child),
+  [data-slot="dropdown-menu-item"] > svg:not(:only-child),
+  [data-slot="dropdown-menu-checkbox-item"] > svg:not(:only-child),
+  [data-slot="dropdown-menu-radio-item"] > svg:not(:only-child),
+  [data-slot="context-menu-item"] > svg:not(:only-child),
+  [data-slot="select-item"] > svg:not(:only-child),
+  [data-slot="command-item"] > svg:not(:only-child) {
+    translate: 0 0.5px;
+  }
+  /* Menu glyphs weigh what their 14px/400 label weighs: 16px at stroke 1.75 is
+     a 1.17px line against the 1.19px stems of Ultra Sans 400 at 14px. */
+  [data-slot="dropdown-menu-item"] > svg,
+  [data-slot="dropdown-menu-checkbox-item"] > svg,
+  [data-slot="dropdown-menu-radio-item"] > svg,
+  [data-slot="context-menu-item"] > svg,
+  [data-slot="context-menu-checkbox-item"] > svg,
+  [data-slot="select-item"] > svg,
+  [data-slot="command-item"] > svg {
+    stroke-width: 1.75;
+  }
+
+  /* SCROLLBARS are hairlines of ink, never a track: thin, rounded, and quiet
+     until the pointer asks for them. A scroller that hides its bar keeps its own
+     rule (it is more specific than this one). */
+  html {
+    scrollbar-color: color-mix(in oklab, var(--text-main) 22%, transparent) transparent;
+  }
+  * {
+    scrollbar-width: thin;
+  }
+  *::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  *::-webkit-scrollbar-track,
+  *::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  *::-webkit-scrollbar-thumb {
+    border: 3px solid transparent;
+    border-radius: var(--radius-pill);
+    background-clip: padding-box;
+    background-color: color-mix(in oklab, var(--text-main) 22%, transparent);
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: color-mix(in oklab, var(--text-main) 36%, transparent);
+  }
 }

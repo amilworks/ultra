@@ -28,15 +28,20 @@ const darkBlock = (() => {
 })();
 
 describe("the point of light — brass is reserved", () => {
-  it("defines the live accent in both themes, halo dark-only", () => {
+  it("defines the live accent in both themes, with no halo in either", () => {
     expect(lightRoot).toMatch(/--accent-live:\s*#8a6a12;/);
-    expect(darkBlock).toMatch(/--accent-live:\s*#e8b84b;/);
-    // Halation is a dark-ground phenomenon: Day's halo is transparent so the
-    // shared glow declarations become no-ops on paper.
-    expect(lightRoot).toMatch(/--accent-live-halo:\s*transparent;/);
-    expect(darkBlock).toMatch(
-      /--accent-live-halo:\s*color-mix\(in srgb, var\(--accent-live\) 45%, transparent\);/
-    );
+    expect(darkBlock).toMatch(/--accent-live:\s*#d9ad4a;/);
+    // The point is found by its pigment and its breath. The Night glow was the
+    // one thing Night painted that Day did not, and a glow under an animated
+    // point repaints every frame; the breath runs on opacity alone.
+    expect(stylesSource).not.toContain("--accent-live-halo");
+    const point = stylesSource.match(/\.running-status-point\s*\{[^}]*\}/s)?.[0];
+    expect(point).toBeTruthy();
+    expect(point).not.toMatch(/box-shadow/);
+    const breath = stylesSource.match(/@keyframes running-point-breathe\s*\{[\s\S]*?\n\}/)?.[0];
+    expect(breath).toBeTruthy();
+    expect(breath).toMatch(/opacity/);
+    expect(breath).not.toMatch(/transform|box-shadow|filter/);
   });
 
   it("keeps brass unborrowable — each pigment literal appears exactly once", () => {
@@ -44,7 +49,7 @@ describe("the point of light — brass is reserved", () => {
     // Every consumer must go through var(--accent-live); the raw pigment
     // exists only at its definition.
     expect(stylesSource.match(/#8a6a12/gi)).toHaveLength(1);
-    expect(stylesSource.match(/#e8b84b/gi)).toHaveLength(1);
+    expect(stylesSource.match(/#d9ad4a/gi)).toHaveLength(1);
   });
 
   it("keeps the Day constellation quiet without weakening Night's live signal", () => {
@@ -104,6 +109,10 @@ describe("the palette holds — no off-ladder colour returns", () => {
       "#b45309", "#a16207", "#d4503b",
       // pre-shift Day surfaces, superseded by the one-step-lighter family
       "#e9ebeb", "#e4e6e6", "#e3e5e5", "#f8f9f9", "#fcfcfc",
+      // the near-black Night, superseded by the charcoal ladder (2026-10-25)
+      "#0b0e11", "#0d1012", "#0f1214", "#dce3ea", "#a5abb0", "#777c82",
+      "#505559", "#2b2e32", "#1a1d20", "#eef3f8", "#e8b84b", "#d97f3e",
+      "#d45e5e", "#6ee7b7",
     ];
     // --status-warn's own definition is the one permitted #b45309.
     const withoutWarnDefinition = stylesSource.replace("--status-warn: #b45309;", "");
@@ -114,9 +123,9 @@ describe("the palette holds — no off-ladder colour returns", () => {
 
   it("defines the warning semantic on both grounds, orange never gold", () => {
     // Brass is reserved for "running"; a yellow warning would counterfeit it.
-    // Night's warn is measurably darker than brass (lum 0.30 vs 0.52).
+    // Night's warn is measurably darker and redder than brass (lum 0.33 vs 0.45).
     expect(lightRoot).toMatch(/--status-warn:\s*#b45309;/);
-    expect(darkBlock).toMatch(/--status-warn:\s*#d97f3e;/);
+    expect(darkBlock).toMatch(/--status-warn:\s*#d08b52;/);
     // Consumers draw the token, and the dead `--warning` fallback is gone.
     expect(stylesSource).not.toMatch(/var\(--warning[,)]/);
     expect(stylesSource).toMatch(/\.viewer-caption-badge\s*\{[^}]*var\(--status-warn\)/s);
@@ -128,7 +137,7 @@ describe("the palette holds — no off-ladder colour returns", () => {
       /\.composer-send\s*\{[^}]*background:\s*var\(--primary\);[^}]*color:\s*var\(--primary-foreground\);/s
     );
     expect(stylesSource).toMatch(
-      /\.composer-send:not\(:disabled\):hover,[^{]*\{[^}]*background:\s*var\(--brand-strong\);/s
+      /\.composer-send:not\(:disabled\):hover\s*\{[^}]*background:\s*var\(--brand-strong\);/s
     );
   });
 
@@ -193,22 +202,28 @@ describe("the symbol set", () => {
 
 describe("de-boxed chrome — depth by value, edges only where real", () => {
   it("separates resource cards by a Day-raised value step, not enclosure", () => {
+    // Cards SIT. Day's raised value is within 1.03x of the page, so a resting
+    // card keeps a hairline edge; Night's raised value is a real step (1.14x)
+    // and needs none. Neither casts a shadow: only floats do.
     expect(lightRoot).toContain("--bg-raised: #ffffff;");
-    expect(lightRoot).toContain("0 8px 24px rgba(23, 27, 29, 0.025);");
-    // Night's native panel already separates from its ground. The shared
-    // surface contract must not add paper-like elevation there.
+    expect(lightRoot).toMatch(/--raised-edge:\s*var\(--line\);/);
     expect(darkBlock).toContain("--bg-raised: var(--bg-panel-strong);");
-    expect(darkBlock).toContain("--shadow-raised: none;");
-    expect(stylesSource).toMatch(
-      /\.resource-browser-card\s*\{[^}]*border:\s*1px solid transparent;[^}]*background:\s*var\(--bg-raised\);[^}]*box-shadow:\s*var\(--shadow-raised\);/s
-    );
-    // Hover is lift and shadow — a border appearing on hover would
-    // reintroduce the box the rule deletes.
-    const hover = stylesSource.match(
-      /\.resource-browser-card:hover,\s*\.resource-browser-card:focus-visible\s*\{[^}]*\}/s
-    )?.[0];
+    expect(darkBlock).toMatch(/--raised-edge:\s*transparent;/);
+    expect(stylesSource).not.toContain("--shadow-raised");
+    const card = stylesSource.match(/\n\.resource-browser-card\s*\{[^}]*\}/s)?.[0];
+    expect(card).toBeTruthy();
+    expect(card).toMatch(/border:\s*1px solid var\(--raised-edge\);/);
+    expect(card).toMatch(/background:\s*var\(--bg-raised\);/);
+    expect(card).not.toMatch(/box-shadow|transform/);
+    // Hover changes the fill, never the elevation, and never draws the box
+    // the rule deletes. Focus only rings the card (MERIDIAN · FOCUS).
+    const hover = stylesSource.match(/\.resource-browser-card:hover\s*\{[^}]*\}/s)?.[0];
     expect(hover).toBeTruthy();
-    expect(hover).not.toMatch(/border-color/);
+    expect(hover).toMatch(/background:/);
+    expect(hover).not.toMatch(/border-color|box-shadow|transform/);
+    const focus = stylesSource.match(/\.resource-browser-card:focus-visible\s*\{[^}]*\}/s)?.[0];
+    expect(focus).toMatch(/outline: 2px solid var\(--ring\);/);
+    expect(focus).not.toMatch(/background|border-color|box-shadow/);
     // Selection keeps its edge on purpose: a selection boundary is a real
     // edge, like an ink contour on a silhouette.
     expect(stylesSource).toMatch(
@@ -218,7 +233,7 @@ describe("de-boxed chrome — depth by value, edges only where real", () => {
 
   it("sinks the search well instead of bordering it", () => {
     expect(lightRoot).toMatch(/--bg-sunk:\s*#edeeee;/);
-    expect(darkBlock).toMatch(/--bg-sunk:\s*#0d1012;/);
+    expect(darkBlock).toMatch(/--bg-sunk:\s*#141618;/);
     expect(stylesSource).toMatch(
       /\.resource-browser-search-field\s*\{[^}]*border:\s*1px solid transparent;[^}]*background:\s*var\(--bg-sunk\);/s
     );
@@ -229,7 +244,7 @@ describe("de-boxed chrome — depth by value, edges only where real", () => {
     // light up, rise, or grow a ring. The type steps one magnitude brighter
     // instead — m2 -> m1 via the named --text-secondary rung.
     expect(lightRoot).toMatch(/--text-secondary:\s*#424547;/);
-    expect(darkBlock).toMatch(/--text-secondary:\s*#a5abb0;/);
+    expect(darkBlock).toMatch(/--text-secondary:\s*#b3b4b5;/);
     const pointerFocus = stylesSource.match(
       /\.resource-browser-search-field:focus-within\s*\{[^}]*\}/s
     )?.[0];
@@ -239,12 +254,13 @@ describe("de-boxed chrome — depth by value, edges only where real", () => {
     expect(stylesSource).toMatch(
       /\.resource-browser-search-field:focus-within svg\s*\{[^}]*color:\s*var\(--text-secondary\);/s
     );
-    // WCAG 2.4.11 is about operability without a pointer: keyboard focus
-    // keeps the full ring, scoped by :has(:focus-visible) to exactly the
-    // users who need it.
+    // Keyboard focus keeps the ring, on the well as one control. A text field
+    // matches :focus-visible on a click too, so the ring waits on how focus
+    // arrived (lib/focusSource.ts), never on :focus-visible alone.
     expect(stylesSource).toMatch(
-      /\.resource-browser-search-field:has\(\.resource-browser-search:focus-visible\)\s*\{[^}]*box-shadow:/s
+      /:root:not\(\[data-focus-source="pointer"\]\)\s*:is\(\s*\.resource-browser-search-field,[^)]*\):has\(:is\(input, textarea\):focus\) \{\s*outline: 2px solid var\(--ring\);\s*outline-offset: 2px;/s
     );
+    expect(stylesSource).not.toMatch(/\.resource-browser-search-field:has\(\.resource-browser-search:focus-visible\)/);
   });
 
   it("removes the back card — the browser sits on the canvas", () => {

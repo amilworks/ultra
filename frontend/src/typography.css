@@ -131,14 +131,14 @@
   --font-mono: "BisQue Ultra Mono", "BisQue Mono Coverage", ui-monospace, SFMono-Regular, Menlo, monospace;
   /* Wordmark inks ride the Meridian magnitude ladder, solved against the
      SIDEBAR ground the brand actually sits on: emphasis = m0, context = m1
-     (8.07:1 light / 8.10:1 dark). Dark emphasis is deliberately NOT brighter
+     (8.69:1 light / 7.59:1 dark). Dark emphasis is deliberately NOT brighter
      than body ink — the old #f5f5f5 out-shone every answer on the page, and
      Night's whole premise is that nothing blooms past m0. Pinned alongside
      the ladder in features/light-theme-ink.test.ts. */
   --brand-wordmark-context-light: #424547;
   --brand-wordmark-emphasis-light: #171b1d;
-  --brand-wordmark-context-dark: #a5abb0;
-  --brand-wordmark-emphasis-dark: #dce3ea;
+  --brand-wordmark-context-dark: #b3b4b5;
+  --brand-wordmark-emphasis-dark: #ebeced;
   --brand-wordmark-context: var(--brand-wordmark-context-light);
   --brand-wordmark-emphasis: var(--brand-wordmark-emphasis-light);
   font-optical-sizing: auto;

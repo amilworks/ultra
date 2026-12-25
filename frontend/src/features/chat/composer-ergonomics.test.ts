@@ -250,15 +250,19 @@ describe("ask-about-selection", () => {
     expect(styles).toMatch(/\.katex-mathml \{\s*user-select: none/);
   });
 
-  it("dresses in the house language: quiet rest, brand motion, dark shadow, reduced-motion opt-out", () => {
+  it("dresses in the house language: quiet rest, brand motion, the float shadow, reduced-motion opt-out", () => {
     const rule = styles.slice(
       styles.indexOf(".chat-selection-ask {"),
       styles.indexOf("@media (prefers-reduced-motion: reduce) {", styles.indexOf(".chat-selection-ask {"))
     );
     expect(rule).toMatch(/color: var\(--text-muted\)/);
     expect(rule).toMatch(/var\(--motion-ease\)/);
-    expect(rule).toMatch(/border-radius: 10px/);
-    expect(styles).toMatch(/\.dark \.chat-selection-ask \{\s*box-shadow: 0 6px 16px rgba\(0, 0, 0, 0\.45\)/);
+    expect(rule).toMatch(/border-radius: var\(--radius-control\)/);
+    // A float: the one shadow, defined per theme at the token, so no rule here
+    // needs a .dark twin; hover changes ink and edge, never the elevation.
+    expect(rule).toMatch(/box-shadow: var\(--shadow\)/);
+    expect(styles).not.toMatch(/\.dark \.chat-selection-ask/);
+    expect(rule).not.toMatch(/transition:[^;]*(box-shadow|transform)/);
     const reducedIndex = styles.indexOf("@media (prefers-reduced-motion: reduce) {", styles.indexOf(".chat-selection-ask {"));
     expect(styles.slice(reducedIndex, reducedIndex + 300)).toMatch(/\.chat-selection-ask \{\s*animation: none/);
   });

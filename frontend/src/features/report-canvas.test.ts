@@ -27,7 +27,7 @@ describe("report canvas source contract", () => {
     // One curve everywhere (brand-motion law): the grid column and every
     // canvas transition ride var(--motion-ease); geometry sits at 220ms.
     expect(canvasStyles).toMatch(
-      /transition:\s*grid-template-columns 220ms var\(--motion-ease\)/
+      /transition:\s*grid-template-columns var\(--motion-geometry\) var\(--motion-ease\)/
     );
     // Forbid the BARE `ease` keyword (whitespace-delimited), not the substring —
     // every var(--motion-ease) reference contains "ease" behind a hyphen.

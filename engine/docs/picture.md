@@ -160,11 +160,11 @@ not how many samples it has: a hundred cells may have as many as one speck of du
    less than half as far. The same dust may be in several slices and at every time point. So both
    are counted for each time point among the places that begin in the same slice, and the largest
    number counts.
-7. **The ends.** Nothing is too rare up to `r`, the larger one of `2 d` and `2.5 a`. A window for more
-   shows the usual things or the areas darker, so it takes more places: one at `r + k d` is too
-   rare to count if fewer than `2 k` per cent of the places at the same time point are about as far
-   on that side, which is at least four fifths. The window ends on each side at the farthest place
-   that is not too rare and touches none that is. Noise is never too rare.
+7. **The ends.** Nothing is too rare up to `r`, the larger one of `2 d` and `2.5 a`. A window for
+   more shows the usual things or the areas darker, so it takes more places: one at `r + k d` is
+   too rare to count if fewer than `2 k` per cent of the places at the same time point are about
+   as far on that side, which is at least four fifths. The window ends on each side at the
+   farthest place that is not too rare and touches none that is. Noise is never too rare.
 8. **Closer.** Averages hide what is small. So the reader then looks at level 0, in the chunk
    that holds the end that is farther from the middle, unless the overview was at level 0 already
    or that chunk is larger than 16 MiB. If the overview shows no difference at all, it looks at
@@ -174,12 +174,15 @@ not how many samples it has: a hundred cells may have as many as one speck of du
 
    A code is no measurement at level 0 only if it is far from the other codes of the overview,
    too. The averages of the overview do not say that they were made from such samples. If more
-   than 2 per cent of the places at level 0 have the code and touch no earlier one that has it,
-   it is in so many spots that it may be everywhere, like broken pixels. Then nothing of the
-   overview counts on the side of the code, and the area there ends in the middle unless the
-   overview had found the code as well. A few spots only made the end that the reader went to. If
-   that is on the same side, no place of the overview counts there that is at least four fifths
-   as far, or touches one that is.
+   than 2 per cent of the places at level 0 with a value have the code and touch no earlier one
+   that has it, it is in so many spots that it may be everywhere, like broken pixels. Then
+   nothing of the overview counts on the side of the code, and the area there ends in the middle
+   unless the overview had found the code as well. A few spots only made the end that the reader
+   went to. If that is on the same side, no place of the overview counts there that is at least
+   four fifths as far, or touches one that is. But that end may be something else in the same
+   chunk. If a place there is as far, and neither has the code nor touches one that has, only
+   what is farther than the end does not count. Other spots of that kind, whose averages are
+   paler, still count, because nobody has looked at them closer.
 9. **What many samples have** is not rare, however far it is: a cell may fill half of a picture
    and be a hundred times as far from the background as its noise. So at most a twentieth of
    the samples of the overview lie beyond an end of the window. If there are more, it moves

@@ -656,8 +656,8 @@ fn the_brightest_channel_sets_the_opacity() {
 }
 
 /// Three white channels that rise across the view by 0, 50 and 2 per sample. The light on them is
-/// 1, 1 - 0.7 · 0.998 and 1 - 0.7 / 2, so the grey level tells which of them is lit. A later one has
-/// to be clearly brighter than an earlier one.
+/// 1, 1 - 0.7 · 0.998 and 1 - 0.7 / 2, so the grey level tells which of them is lit. A later one
+/// has to be clearly brighter than an earlier one.
 #[test]
 fn rounding_does_not_choose_the_channel_that_is_lit() {
     let shown = |codes: [f64; 3]| {
@@ -1067,7 +1067,7 @@ fn flat_data_is_not_lit() {
     assert_eq!(shown(Window::new(0.0, 100.0), 100.0, 1.0), 219);
 }
 
-/// The view is turned by 30 degrees towards the gradient: `|g · v| = ½`, however thick the slice is.
+/// The view is turned by 30 degrees towards the gradient: `|g · v| = ½`, however thick a slice is.
 #[test]
 fn the_light_comes_from_the_viewer() {
     for thickness in [1.0, 3.0] {
@@ -1300,8 +1300,8 @@ fn the_finest_sample_distance_decides_how_many_rays_there_are() {
     }
 }
 
-/// A pixel is as wide as a sample of the level, which is 2 samples of level 0. So it has one ray, at
-/// 1.3 in the level. A second one would be at 1.55, where the bright sample is.
+/// A pixel is as wide as a sample of the level, which is 2 samples of level 0. So it has one ray,
+/// at 1.3 in the level. A second one would be at 1.55, where the bright sample is.
 #[test]
 fn a_coarse_level_needs_fewer_rays() {
     let data = Data::new([8, 2, 2], |at| if at.x < 2 { 50.0 } else { 200.0 }).with_averages([2; 3]);

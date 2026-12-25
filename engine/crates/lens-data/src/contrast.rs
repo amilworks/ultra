@@ -73,7 +73,8 @@ const NOISE: f64 = 1.5;
 const USUAL: f64 = 2.0;
 /// They may also be this many times as far as the areas, like the bones in a head.
 const BESIDE: f64 = 2.5;
-/// Beyond both, this share of all places must be about as far for each time that things usually are.
+/// Beyond both, this share of all places must be about as far, for each time the usual distance
+/// that is added.
 const SHARE: f64 = 0.02;
 /// Those are about as far that are at least this much of the way. The brightest place of a long
 /// vessel is alone at the top, but the others are nearly as bright.
@@ -197,21 +198,31 @@ impl Survey {
         let range = hull(overview.range, closer.range)?;
         let (mut low, mut high) = overview.common.unwrap_or((middle, middle));
         for code in &closer.unmeasured {
+            // It may be the middle itself, which is that of the overview.
+            let is_dark = closer.range.is_some_and(|(least, _)| *code <= least);
             let (side, limit) =
-                if *code < middle { (Side::Dark, &mut low) } else { (Side::Bright, &mut high) };
+                if is_dark { (Side::Dark, &mut low) } else { (Side::Bright, &mut high) };
             let has_code = closer.places.iter().map(|place| f64::from(holds(place, &[*code])));
             let spots = peaks(&closer.places, &has_code.collect::<Vec<_>>(), 0.0).count();
+            let filled = closer.places.iter().filter(|place| !place.range.0.is_nan()).count();
             let far = self.end.map_or(0.0, |end| side.distance(middle, end));
+            // That end may be something else in the same chunk, which was measured. What touches
+            // such samples is only their light.
+            let is_beside = around(&closer.places, |_, place| holds(place, &[*code]));
+            let mut apart = closer.distances(side, middle).into_iter().zip(is_beside);
+            let is_measured = apart.any(|(at, is_beside)| at >= far && !is_beside);
             // An average does not say that some of its samples were no measurements. If there are
             // many spots of them, they may be everywhere, like broken pixels. A few only made the
             // end that the closer look went to.
-            if SPREAD * spots > closer.places.len() {
+            if SPREAD * spots > filled {
                 if !overview.unmeasured.contains(code) {
                     *limit = middle;
                 }
                 overview.forget(side, |_| true);
             } else if far > 0.0 {
-                overview.forget(side, |end| side.distance(middle, end) >= ABOUT * far);
+                // What is farther than such an end was too rare before the closer look.
+                let is_so = |at: f64| if is_measured { at > far } else { at >= ABOUT * far };
+                overview.forget(side, |end| is_so(side.distance(middle, end)));
             }
         }
         overview.common = Some((low, high));
@@ -321,10 +332,10 @@ impl Seen {
     }
 
     /// How far the things beyond these areas are from the middle. A large thing fills many places.
-    /// It counts once, where it is farthest.
+    /// It counts where it is farthest: once, or more often if many of its places are equally far.
     ///
-    /// Then how many there are, and how many others stand out, in one slice at one time point: in the
-    /// one with the most, because the same dust may be in all of them.
+    /// Then how many there are, and how many others stand out. Each is counted in the slice and at
+    /// the time point with the most of them, because the same dust may be in all.
     fn things(&self, middle: f64, noise: f64, areas: [(Side, f64); 2]) -> (Vec<f64>, [usize; 2]) {
         let mut beyond = Vec::new();
         let mut counts: BTreeMap<_, [usize; 2]> = BTreeMap::new();

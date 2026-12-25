@@ -5,7 +5,7 @@ use lens_core::{LevelGeometry, glam::UVec3};
 use super::*;
 use crate::{
     Contrast, Extent,
-    look::{Look, Place, Sample},
+    look::{Look, Place, Sample, reach},
 };
 
 /// Samples and samples per chunk along t, z, y and x.
@@ -484,6 +484,14 @@ fn one_bright_thing_does_not_darken_the_others() {
         let found = window(cells().blurred(across, value), 128);
         assert_window(&name, found, [55.0, 90.0], [2500.0, 4500.0]);
     }
+    // At full resolution something uneven looks like many things. The overview has hardly any.
+    for chunk in [256, 512] {
+        let mut slice = Slice::new(1000.0, 32.0);
+        slice.paint(|x, _| x < 200, |noise| 100.0 + 10.0 * noise);
+        let is_in = |x: usize, y: usize| x.abs_diff(400).pow(2) + y.abs_diff(300).pow(2) <= 900;
+        slice.paint(is_in, |noise| 8000.0 * (1.0 + 0.05 * noise));
+        assert_window("something uneven", window(slice, chunk), [55.0, 90.0], [1050.0, 1200.0]);
+    }
     // A vessel is in many places, though only one of them is the brightest.
     let mut vessel = Slice::new(100.0, 10.0).cells(45, 700.0);
     vessel.paint(|x, _| (40..44).contains(&x), |noise| 2200.0 + 50.0 * noise);
@@ -803,6 +811,90 @@ fn a_saturated_edge_does_not_burn_the_cells() {
         let mut slice = cells();
         slice.paint(|x, y| x == SIZE - 1 && y % 2 == 0, |_| 65_535.0);
         assert_eq!(high(slice, chunk), high(cells(), chunk), "chunks of {chunk}");
+    }
+}
+
+/// A vessel may be too bright from one side of a picture to the other. If most cells lie beside it,
+/// few of them are left in the overview. That does not make them rare.
+#[test]
+fn a_saturated_vessel_does_not_burn_the_cells_beside_it() {
+    let vessel = |x: usize| 256 + x / 8;
+    let cells = |beside: usize| {
+        let mut slice = Slice::new(330.0, 18.0);
+        slice.paint(|x, _| x < 100, |noise| 100.0 + 10.0 * noise);
+        let beside = (0..beside).map(|i| {
+            let x = 112 + i * 390 / beside;
+            (x, if i % 2 == 0 { vessel(x) - 18 } else { vessel(x) + 18 })
+        });
+        for (cx, cy) in beside.chain([(180, 90)]) {
+            let is_in = |x: usize, y: usize| x.abs_diff(cx).pow(2) + y.abs_diff(cy).pow(2) <= 25;
+            slice.paint(is_in, |noise| 2600.0 * (1.0 + 0.1 * noise));
+        }
+        slice
+    };
+    let high = |slice: Slice, chunk| {
+        contrast(&mut host(&slice.in_chunks(chunk), "uint16", json!({}))).unwrap().window.high
+    };
+    for (beside, wide, chunk) in
+        [(10, 4, 512), (10, 8, 512), (20, 8, 512), (20, 8, 256), (20, 8, 128)]
+    {
+        let expected = high(cells(beside), chunk);
+        let mut slice = cells(beside);
+        slice.paint(|x, y| (2 * y).abs_diff(2 * vessel(x)) < wide, |_| 65_535.0);
+        let found = high(slice, chunk);
+        let name = format!("{beside} cells beside {wide} samples, chunks of {chunk}");
+        assert!((found / expected - 1.0).abs() < 0.1, "{name}: {found}, not {expected}");
+    }
+}
+
+/// The closer look sees small things in the tissue that averages hide. They do not make the cells
+/// rare.
+#[test]
+fn small_holes_in_tissue_do_not_burn_the_cells() {
+    let vessel = |x: usize| 256 + x / 8;
+    let cells = |holes: usize| {
+        let mut slice = Slice::new(330.0, 18.0);
+        let mut dice = Dice(5);
+        for _ in 0..holes {
+            let [cx, cy] = [(); 2].map(|()| at(dice.between(9, SIZE as u64 - 9)));
+            let is_in = |x: usize, y: usize| x.abs_diff(cx) + y.abs_diff(cy) <= 1;
+            slice.paint(is_in, |noise| 180.0 + 13.0 * noise);
+        }
+        slice.paint(|x, _| x < 100, |noise| 100.0 + 10.0 * noise);
+        let beside = (0..4).map(|i| (112 + 97 * i, vessel(112 + 97 * i) + 36 * (i % 2) - 18));
+        let others = (0..6).map(|i| (150 + 56 * i, if i % 2 == 0 { 90 } else { 440 }));
+        for (cx, cy) in beside.chain(others) {
+            let is_in = |x: usize, y: usize| x.abs_diff(cx).pow(2) + y.abs_diff(cy).pow(2) <= 25;
+            slice.paint(is_in, |noise| 2600.0 * (1.0 + 0.1 * noise));
+        }
+        slice
+    };
+    let high = |slice: Slice| {
+        contrast(&mut host(&slice.in_chunks(512), "uint16", json!({}))).unwrap().window.high
+    };
+    for holes in [20, 60] {
+        let expected = high(cells(holes));
+        let mut slice = cells(holes);
+        slice.paint(|x, y| (2 * y).abs_diff(2 * vessel(x)) < 4, |_| 65_535.0);
+        let found = high(slice);
+        assert!((found / expected - 1.0).abs() < 0.1, "{holes} holes: {found}, not {expected}");
+    }
+}
+
+/// Holes without a measurement are everywhere on the dark side. That says nothing about a tower.
+#[test]
+fn holes_do_not_make_a_tower_usual() {
+    let window = |holes: usize| {
+        let mut slice = Slice::new(600.0, 1.0);
+        for (i, sample) in slice.samples.iter_mut().enumerate() {
+            let [x, y] = [i % SIZE, i / SIZE].map(|i| num::count(i as u64));
+            *sample += 60.0 * (x / 60.0).sin() * (y / 50.0).cos();
+        }
+        slice.paint(|x, y| x.abs_diff(100) < 5 && y.abs_diff(200) < 5, |_| 1600.0);
+        contrast(&mut host(&slice.broken(holes, -9999.0).in_chunks(512), "int16", json!({})))
+    };
+    for holes in [0, 300, 600] {
+        assert_window(&format!("{holes} holes"), window(holes), [530.0, 545.0], [655.0, 670.0]);
     }
 }
 
@@ -1322,7 +1414,13 @@ fn a_look_finds_the_place_of_a_code() {
                 for place in &places {
                     let is_near = |axis| is_near(place, UVec3::new(x, y, z), axis);
                     let is_under = t == place.time && (0..3).all(is_near);
-                    assert_eq!(place.is_under([t, 0, z, y, x], &level), is_under, "{at:?}");
+                    // Also if rounding has moved the average: pixel sizes and a stage are no round
+                    // numbers.
+                    for moved in [-1e-9, 0.0, 1e-9] {
+                        let level = LevelGeometry { offset: level.offset + moved, ..level };
+                        let covers = reach([t, 0, z, y, x], &level);
+                        assert_eq!(place.is_under(t, covers), is_under, "{at:?}, {moved}");
+                    }
                 }
             }
         }

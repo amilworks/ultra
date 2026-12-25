@@ -48,15 +48,19 @@ pub(crate) struct Place {
 }
 
 impl Place {
-    /// Whether a sample of another level stands for some of its samples.
-    pub(crate) fn is_under(&self, [time, _, z, y, x]: [u32; 5], level: &LevelGeometry) -> bool {
-        // A sample reaches half of the way to its neighbours.
-        let edge = |index: DVec3| level.to_base(index - 0.5) + 0.5;
-        let at = UVec3::new(x, y, z).as_dvec3();
-        let begins_before = edge(at).cmplt(self.to.as_dvec3()).all();
-        let ends_behind = edge(at + 1.0).cmpgt(self.from.as_dvec3()).all();
-        time == self.time && begins_before && ends_behind
+    /// Whether something at this time point covers some of its samples.
+    pub(crate) fn is_under(&self, time: u32, [from, to]: [DVec3; 2]) -> bool {
+        // Without the edge, rounding would decide whether an average that only touches it has it.
+        let begins_before = (from + num::EDGE).cmplt(self.to.as_dvec3()).all();
+        time == self.time && begins_before && (to - num::EDGE).cmpgt(self.from.as_dvec3()).all()
     }
+}
+
+/// Where a sample of another level begins and ends in samples of level 0. It reaches half of the
+/// way to its neighbours.
+pub(crate) fn reach([_, _, z, y, x]: [u32; 5], level: &LevelGeometry) -> [DVec3; 2] {
+    let at = UVec3::new(x, y, z).as_dvec3();
+    [at, at + 1.0].map(|index| level.to_base(index - 0.5) + 0.5)
 }
 
 /// One of the samples that were taken.

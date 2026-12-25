@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     grid::{ChunkId, Grid, Region},
-    look::{Look, Place, Sample, several},
+    look::{Look, Place, Sample, reach, several},
 };
 
 /// How to show a channel, judged by its samples. In physical units.
@@ -210,22 +210,29 @@ impl Survey {
                 if !overview.unmeasured.contains(&code) {
                     *limit = middle;
                 }
-                overview.forget(side, |_| true);
+                overview.forget(side, |_, _| true);
                 continue;
             }
             // But in this chunk it is known which ones have such samples in them.
             let such: Vec<_> = closer.places.iter().filter(|it| holds(it, &[code])).collect();
-            let is_made = |end: Sample| such.iter().any(|place| place.is_under(end.at, geometry));
-            let distance = |end: Sample| side.distance(middle, end);
-            let ends = overview.places.iter().filter_map(|place| side.end(place));
+            let is_made = |end: &Sample| {
+                let covers = reach(end.at, geometry);
+                such.iter().any(|place| place.is_under(end.at[0], covers))
+            };
+            // Asked once for each place, because there may be two thousand in both looks.
+            let made = overview.places.iter().map(|place| side.end(place).filter(is_made));
+            let made: Vec<Option<Sample>> = made.collect();
+            let distance = |&end: &Sample| side.distance(middle, end);
             // How far the farthest of them is. NaN if there are none.
-            let made = ends.filter(|&end| is_made(end)).map(distance).fold(f64::NAN, f64::max);
+            let farthest = made.iter().flatten().map(distance).fold(f64::NAN, f64::max);
             // If it has made the end of the window, others may be like it.
-            let far = ends_before.iter().map(|&end| distance(end)).fold(0.0, f64::max);
-            let is_like_it = |end| made >= far && distance(end) >= ABOUT * made;
-            overview.forget(side, |place| {
-                let end = side.end(place);
-                holds(place, &[code]) || end.is_some_and(|end| is_made(end) || is_like_it(end))
+            let far = ends_before.iter().map(distance).fold(0.0, f64::max);
+            let is_like_it = |end: Sample| farthest >= far && distance(&end) >= ABOUT * farthest;
+            overview.is_patchy = true;
+            overview.forget(side, |at, place| {
+                made.get(at).is_some_and(Option::is_some)
+                    || holds(place, &[code])
+                    || side.end(place).is_some_and(is_like_it)
             });
         }
         overview.common = Some((low, high));
@@ -278,6 +285,8 @@ struct Seen {
     /// one of those.
     others: Option<(f64, f64)>,
     places: Vec<Place>,
+    /// Whether places were forgotten because of a few spots with such a code, and not a whole side.
+    is_patchy: bool,
 }
 
 impl Seen {
@@ -304,6 +313,7 @@ impl Seen {
             unmeasured,
             others,
             places,
+            is_patchy: false,
         }
     }
 
@@ -332,8 +342,8 @@ impl Seen {
 
     /// Forgets the ends on one side of the places of which something is so, and of those that touch
     /// them: their blurred edge.
-    fn forget(&mut self, side: Side, is_so: impl Fn(&Place) -> bool) {
-        let is_beside = around(&self.places, |_, place| is_so(place));
+    fn forget(&mut self, side: Side, is_so: impl Fn(usize, &Place) -> bool) {
+        let is_beside = around(&self.places, is_so);
         let places = self.places.iter_mut().zip(is_beside);
         for (place, _) in places.filter(|(_, is_beside)| *is_beside) {
             match side {
@@ -442,8 +452,13 @@ fn usual_distance(looks: &[&Seen], middle: f64, noise: f64) -> (f64, f64) {
     // The second look goes to where something is farthest. What it finds is usual only if there
     // is nothing in the overview.
     let mut found = looks.iter().map(|seen| seen.things(middle, noise, areas));
-    let found = found.find(|(things, _)| !things.is_empty());
-    let (mut things, [count, inside]) = found.unwrap_or_default();
+    let first = found.find(|(things, _)| !things.is_empty());
+    let (mut things, [mut count, inside]) = first.unwrap_or_default();
+    // Without some of its places the overview does not say how many there are. At full resolution
+    // more of the texture stands out as well, but that does not make the things rarer.
+    if looks.first().is_some_and(|overview| overview.is_patchy) {
+        count = found.map(|(_, [more, _])| more).fold(count, usize::max);
+    }
     let half = things.len().saturating_sub(1) / 2;
     let usually = nth(&mut things, half).map_or(area, |far| far.max(area));
     // A window for things so far away darkens the areas, unless these are only noise, and what

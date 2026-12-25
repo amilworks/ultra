@@ -234,6 +234,7 @@ export const MOTION = {
   geometry: 220,
   sheet: 240,
   sidebar: 280,
+  icon: 280,
   floatSettlePx: 4,
   dialogSettlePx: 6,
 };

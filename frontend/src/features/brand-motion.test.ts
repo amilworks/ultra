@@ -68,19 +68,22 @@ describe("brand motion gesture", () => {
     }
   });
 
-  it("keeps durations inside the 160-280ms band the design law specifies", () => {
-    const durations = [
-      ...new Set(
-        transitionDeclarations()
-          .flatMap((declaration) => declaration.match(/(\d+)ms/g) ?? [])
-          .map((value) => Number.parseInt(value, 10))
-      ),
-    ].sort((a, b) => a - b);
+  it("takes every duration from a token, and none is longer than 280ms", () => {
+    const declarations = transitionDeclarations();
+    // A number written here is one the table of times does not know. `0s` and `0ms` are no time at all.
+    expect(declarations.flatMap((declaration) => declaration.match(/\b[1-9]\d*ms|\b\d*\.\d+s/g) ?? [])).toEqual([]);
 
-    expect(durations.length).toBeGreaterThan(0);
-    // 120-140ms reads as "immediate" for colour and small nudges and is allowed
-    // below the band; anything past 280ms is slower than the law permits.
-    expect(Math.max(...durations)).toBeLessThanOrEqual(280);
-    expect(Math.min(...durations)).toBeGreaterThanOrEqual(120);
+    // Through the token to its value, or a slow one would pass by its name.
+    const times = new Map(
+      [...tokensSource.matchAll(/--motion-([\w-]+):\s*(\d+)ms;/g)].map(([, name, ms]) => [name, Number(ms)])
+    );
+    const used = new Set(
+      declarations.flatMap((declaration) => [...declaration.matchAll(/var\(--motion-([\w-]+)\)/g)].map(([, name]) => name))
+    );
+    used.delete("ease");
+    expect(used).toContain("icon");
+    for (const name of used) expect(times.has(name), name).toBe(true);
+    expect(Math.max(...times.values())).toBe(280);
+    expect(Math.min(...times.values())).toBe(times.get("press"));
   });
 });

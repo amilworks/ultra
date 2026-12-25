@@ -102,6 +102,7 @@
   --motion-geometry: 220ms;
   --motion-sheet: 240ms;
   --motion-sidebar: 280ms;
+  --motion-icon: 280ms;
   --float-settle: 4px;
   --dialog-settle: 6px;
 }

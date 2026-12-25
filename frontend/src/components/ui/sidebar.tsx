@@ -1,11 +1,11 @@
 import * as React from "react"
 import { cva, type VariantProps } from "class-variance-authority"
-import { PanelLeftIcon } from "lucide-react"
 import { Slot } from "radix-ui"
 
 import { PHONE_MAX, useBreakpoint } from "@/hooks/use-breakpoint"
 import { hasBlockingOverlay, hasOverlayOverSidebar, isTextWithItsOwnShortcuts } from "@/lib/shortcutScope"
 import { cn } from "@/lib/utils"
+import { MeridianSidebarIcon } from "@/components/icons/MeridianIcons"
 import { Button } from "@/components/ui/button"
 import {
   Sheet,
@@ -338,7 +338,7 @@ function SidebarTrigger({
       }}
       {...props}
     >
-      <PanelLeftIcon />
+      <MeridianSidebarIcon closes={when === "expanded"} />
       <span className="sr-only">Toggle sidebar</span>
     </Button>
   )

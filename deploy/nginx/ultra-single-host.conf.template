@@ -14,6 +14,12 @@ map $$http_upgrade $$connection_upgrade {
     '' close;
 }
 
+# Everything under /assets/ has a hash in its name and never changes.
+map $$uri $$ultra_cache_control {
+    default "";
+    ~^/assets/ "public, max-age=31536000, immutable";
+}
+
 server {
     listen 80;
     server_name ${ULTRA_PUBLIC_HOST};
@@ -27,9 +33,13 @@ server {
     # topology BisQue is proxied SAME-ORIGIN (/client_service/ etc.), so no
     # external host is needed. Production build has no inline <script>; runtime
     # inline <style> (shadcn ChartStyle, katex) needs style-src 'unsafe-inline';
-    # shiki uses the JS regex engine (no wasm/eval).
-    add_header Content-Security-Policy-Report-Only "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'" always;
+    # shiki uses the JS regex engine (no wasm/eval). The Lens engine is WebAssembly:
+    # 'wasm-unsafe-eval' lets the browser compile it and does not allow eval().
+    add_header Content-Security-Policy-Report-Only "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'" always;
     add_header X-Content-Type-Options "nosniff" always;
+    # Not in the location for /assets/, which would lose the headers above. Without
+    # `always`, so that nobody remembers a 404 for a year.
+    add_header Cache-Control $$ultra_cache_control;
 
     root /srv/ultra/frontend-current;
     index index.html;
@@ -153,6 +163,25 @@ server {
 
     location = /bisque/ {
         return 302 /client_service/;
+    }
+
+    # Scripts, workers, WebAssembly and images of a release. A file that is not there
+    # belongs to another release: it is a 404 and never index.html.
+    location ^~ /assets/ {
+        try_files $$uri =404;
+
+        # Browsers compile WebAssembly during the download only if its type is right, and
+        # an older nginx does not know it.
+        location ~ \.wasm$$ {
+            types {}
+            default_type application/wasm;
+            try_files $$uri =404;
+
+            # Less than half of it is sent then.
+            gzip on;
+            gzip_types application/wasm;
+            gzip_vary on;
+        }
     }
 
     location / {

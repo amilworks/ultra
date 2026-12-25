@@ -1,0 +1,323 @@
+/** Whether everything has its place: on a large screen, on a small one, and under a finger. */
+import assert from "node:assert/strict";
+
+import { expectCount } from "../browsers.mjs";
+import { goTo, until } from "./app.mjs";
+import { CELLS, HEAD, SCREEN } from "./files.mjs";
+import { chooseView, inPixel, openLow, pointAt, type, unfold } from "./hands.mjs";
+import { expectWords, stageOn } from "./screen.mjs";
+import { firstSight, placeUnder } from "./sight.mjs";
+import { fingersOf, PHONE } from "./touch.mjs";
+
+/** What is wrong with the places of the controls. A finger needs so many pixels around the middle
+ * of one. Runs in the page. */
+const controlFaults = (finger) => {
+  const { controlsIn, faultsOf, isHit, nameOf, show } = window.eyes;
+  return controlsIn(document.querySelector(".viewer-workspace")).flatMap((control) => {
+    show(control);
+    const faults = faultsOf(control);
+    if (getComputedStyle(control).pointerEvents === "none") return faults;
+    const { left, top, width, height } = control.getBoundingClientRect();
+    const reach = (right, down) => {
+      const [x, y] = [left + width / 2, top + height / 2];
+      let far = 0;
+      while (far < finger && isHit(control, x + right * (far + 1), y + down * (far + 1))) far += 1;
+      return far;
+    };
+    const room = [reach(-1, 0) + 1 + reach(1, 0), reach(0, -1) + 1 + reach(0, 1)];
+    if (Math.min(...room) >= finger) return faults;
+    return [...faults, `a finger has ${room.join(" x ")} for ${nameOf(control)}`];
+  });
+};
+
+/** What is wrong with the places of the words. Runs in the page. */
+const wordFaults = () => {
+  const { controlsIn, hasRoom, isSeen, nameOf, partsAbove, roomOf, show } = window.eyes;
+  const viewer = document.querySelector(".viewer-workspace");
+  const faults = [];
+  /** Where something is seen, as if nothing was scrolled. */
+  const placeOf = (node, box) => {
+    const room = roomOf(node);
+    const parts = partsAbove(node.parentElement);
+    const x = parts.reduce((sum, { scrollLeft }) => sum + scrollLeft, 0);
+    const y = parts.reduce((sum, { scrollTop }) => sum + scrollTop, 0);
+    return {
+      left: Math.max(box.left, room.left) + x,
+      top: Math.max(box.top, room.top) + y,
+      right: Math.min(box.right, room.right) + x,
+      bottom: Math.min(box.bottom, room.bottom) + y,
+    };
+  };
+  const controls = controlsIn(viewer)
+    .filter(({ role }) => role !== "application")
+    .map((node) => {
+      show(node);
+      const at = placeOf(node, node.getBoundingClientRect());
+      return { node, name: nameOf(node), at };
+    });
+  const texts = document.createTreeWalker(viewer, NodeFilter.SHOW_TEXT);
+  const words = [];
+  while (texts.nextNode()) {
+    const node = texts.currentNode;
+    const element = node.parentElement;
+    if (!node.data.trim() || !isSeen(element)) continue;
+    show(element);
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const box = range.getBoundingClientRect();
+    // Some names are longer than their place, and end with three dots.
+    const isShortened = partsAbove(element)
+      .slice(0, 3)
+      .some((part) => getComputedStyle(part).textOverflow === "ellipsis");
+    if (!isShortened && !hasRoom(node, box)) faults.push(`"${node.data}" is cut off`);
+    words.push({ node, name: node.data, at: placeOf(node, box) });
+  }
+  for (const [number, one] of words.entries()) {
+    for (const other of [...words.slice(number + 1), ...controls]) {
+      if (other.node.contains(one.node)) continue;
+      const width = Math.min(one.at.right, other.at.right) - Math.max(one.at.left, other.at.left);
+      const height = Math.min(one.at.bottom, other.at.bottom) - Math.max(one.at.top, other.at.top);
+      if (width > 2 && height > 4) faults.push(`"${one.name}" lies on "${other.name}"`);
+    }
+  }
+  return faults;
+};
+
+/** Which pieces of the glass over the picture lie on each other, or in the middle of a slice, where
+ * all of a flat one is. Runs in the page. */
+const glassFaults = () => {
+  const { isSeen } = window.eyes;
+  const nameOf = ({ classList }) => [...classList].find((name) => /^(lens|viewer)-/.test(name));
+  const pieces = [...document.querySelectorAll(".lens-over *")].filter(
+    (part) => getComputedStyle(part).backgroundColor !== "rgba(0, 0, 0, 0)" && isSeen(part),
+  );
+  const onOthers = pieces.flatMap((one, number) =>
+    pieces.slice(number + 1).flatMap((other) => {
+      const [a, b] = [one, other].map((piece) => piece.getBoundingClientRect());
+      const width = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+      const height = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+      if (one.contains(other) || width < 1 || height < 1) return [];
+      const size = `${Math.round(width)} x ${Math.round(height)} px`;
+      return [`${nameOf(one)} lies on ${nameOf(other)}, ${size}`];
+    }),
+  );
+  const middles = [...document.querySelectorAll("[data-tile]")].map((tile) => {
+    const { left, right, top, bottom } = tile.getBoundingClientRect();
+    return { left, right, y: (top + bottom) / 2 };
+  });
+  const isInMiddle = (piece) => {
+    const { left, right, top, bottom } = piece.getBoundingClientRect();
+    return middles.some((at) => left < at.right && right > at.left && top < at.y && bottom > at.y);
+  };
+  // The letters of a patient are small, and belong there.
+  const words = pieces.filter((piece) => !piece.matches(".viewer-orientation-label"));
+  const inMiddle = words.filter(isInMiddle).map((piece) => `${nameOf(piece)} is in the middle`);
+  return [...onOthers, ...inMiddle];
+};
+
+/** Whether an element is all in sight. Runs in the page. */
+const isInSight = (element) => window.eyes.hasRoom(element, element.getBoundingClientRect());
+
+/** What is wrong with a layer that has opened over the page, and with the choices in it. Runs in the
+ * page. */
+const layerFaults = (layer) => {
+  const { controlsIn, faultsOf, show } = window.eyes;
+  const choices = layer.querySelectorAll('[role="option"]:not([aria-disabled="true"])');
+  return [...controlsIn(layer), ...choices].flatMap((control) => {
+    show(control);
+    return faultsOf(control);
+  });
+};
+
+/** What can be scrolled sideways. Runs in the page. */
+const sidewaysFaults = () => {
+  const viewer = document.querySelector(".viewer-workspace");
+  return [document.documentElement, viewer, ...viewer.querySelectorAll("*")]
+    .filter((part) => {
+      const { overflowX } = getComputedStyle(part);
+      const scrolls = part === document.documentElement || ["auto", "scroll"].includes(overflowX);
+      return scrolls && part.clientWidth > 1 && part.scrollWidth > part.clientWidth + 1;
+    })
+    .map((part) => `${part.className || part.tagName} scrolls sideways to ${part.scrollWidth} px`);
+};
+
+/** The views, and what comes last in each. */
+const VIEWS = {
+  "2D": ".viewer-scale-bar",
+  Slices: ".lens-label >> nth=2",
+  Volume: ".lens-axes",
+  Metadata: ".lens-metadata",
+};
+
+/** Looks at everything in all views of files with long names and many numbers. */
+const expectRoom = async (visitor, finger = 0) => {
+  const { page } = visitor;
+  // In full screen the zoom would go away after a while, and with it what is wrong there.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const find = async () => [
+    ...(await page.evaluate(controlFaults, finger)),
+    ...(await page.evaluate(wordFaults)),
+    ...(await page.evaluate(glassFaults)),
+    ...(await page.evaluate(sidewaysFaults)),
+  ];
+  const expectNoFaults = async (where) =>
+    assert.deepEqual(await until(visitor, find, (all) => all.length === 0), [], where);
+  for (const files of [[SCREEN, CELLS], [HEAD]]) {
+    await goTo(visitor, ...files);
+    // The last numbers are the longest ones.
+    const [{ size, times }] = files;
+    await type(visitor, "Slice", size[2]);
+    if (times > 1) await type(visitor, "Time", times);
+    for (const [view, last] of Object.entries(VIEWS)) {
+      await chooseView(visitor, view);
+      await page.locator(last).waitFor();
+      await unfold(visitor);
+      await expectNoFaults(`${files[0].name}, ${view}`);
+    }
+    for (const view of ["Slices", "2D"]) {
+      await chooseView(visitor, view);
+      if (view === "Slices") await page.getByRole("button", { name: "Full screen" }).click();
+      await page.locator('.lens-shell[data-viewer-fullscreen="true"]').waitFor();
+      await page.locator(VIEWS[view]).waitFor();
+      await expectNoFaults(`${files[0].name}, ${view} in full screen`);
+    }
+    // The zoom has more digits then.
+    const closer = page.getByRole("button", { name: "Zoom in" });
+    for (let step = 0; step < 3; step += 1) await closer.click();
+    await expectNoFaults(`${files[0].name}, larger in full screen`);
+  }
+};
+
+/** Which pieces of the glass lie on each other. A small tile has nothing free in its middle. */
+const coveredOn = async ({ page }) =>
+  (await page.evaluate(glassFaults)).filter((fault) => fault.includes(" lies on "));
+
+/** All that is written on the picture can be read, and what is under the pointer is among it. */
+const expectAllRead = async (visitor, title, sight) => {
+  await expectWords(visitor, title, sight);
+  const find = async () => {
+    const isRead = await visitor.page.locator(".lens-reading").evaluate(isInSight);
+    return [...(await coveredOn(visitor)), ...(isRead ? [] : ["the reading waits"])];
+  };
+  assert.deepEqual(await until(visitor, find, (all) => all.length === 0), [], title);
+};
+
+export const ROOM = [
+  {
+    name: "on a large screen nothing is covered, cut off or wider than the window",
+    isOnce: true,
+    screen: [1440, 900],
+    run: (visitor) => expectRoom(visitor),
+  },
+  {
+    name: "on a small screen nothing is covered, cut off or wider than the window",
+    isOnce: true,
+    screen: [1024, 768],
+    async run(visitor) {
+      await visitor.page.emulateMedia({ colorScheme: "dark" });
+      await expectRoom(visitor);
+    },
+  },
+  {
+    name: "on a phone nothing is covered or cut off, and a finger finds every control",
+    isOnce: true,
+    ...PHONE,
+    run: (visitor) => expectRoom(visitor, 44),
+  },
+  {
+    name: "above a narrow row of slices the zoom leaves every name in sight",
+    isOnce: true,
+    screen: [720, 480],
+    async run(visitor) {
+      const { page } = visitor;
+      await goTo(visitor, HEAD);
+      await chooseView(visitor, "Slices");
+      await expectCount(visitor, "slices", 3, () => page.locator("[data-tile]").count());
+      const find = () => coveredOn(visitor);
+      assert.deepEqual(await until(visitor, find, (all) => all.length === 0), []);
+    },
+  },
+  {
+    name: "a page that is enlarged to 400 % still has a picture, and a way to the panel",
+    isOnce: true,
+    screen: [320, 200],
+    async run(visitor) {
+      await goTo(visitor, CELLS);
+      const sight = firstSight(CELLS);
+      await expectWords(visitor, this.name, sight);
+      // It fills what the name of the file and the views leave.
+      const { x, y, width, height } = await visitor.page.locator(".lens-stage").boundingBox();
+      assert.deepEqual([x, width, y + height], [0, 320, 200]);
+      await type(visitor, "Slice", 3);
+      await expectWords(visitor, this.name, { ...sight, point: sight.point.with(2, 2) });
+      // Metadata takes the place of both and begins at its top, wherever somebody was.
+      await chooseView(visitor, "Metadata");
+      const name = visitor.page.locator(".lens-metadata").getByText("Name", { exact: true });
+      assert.ok(await name.evaluate(isInSight), "Metadata does not begin with the name");
+    },
+  },
+  {
+    name: "on a page that is enlarged to 400 % all that is written on the picture can be read",
+    isOnce: true,
+    screen: [320, 200],
+    async run(visitor) {
+      const { page } = visitor;
+      // Beside the zoom, where the slice begins.
+      const places = [[CELLS, [2, 13, 5]], [HEAD, [17, 19, 6]]];
+      for (const [width, height] of [[320, 200], [360, 225], [480, 300]]) {
+        await page.setViewportSize({ width, height });
+        for (const [file, place] of places) {
+          const sight = await pointAt(visitor, await openLow(visitor, file), 2, place);
+          await expectAllRead(visitor, `${file.name}, ${width} x ${height}`, sight);
+        }
+      }
+    },
+  },
+  {
+    name: "so it can on a small phone that is held sideways",
+    isOnce: true,
+    isTouch: true,
+    screen: [740, 280],
+    async run(visitor) {
+      const fingers = await fingersOf(visitor);
+      for (const file of [CELLS, HEAD]) {
+        const sight = await openLow(visitor, file);
+        const stage = await stageOn(visitor);
+        const [{ x, y, width, height }] = stage.tiles;
+        const at = inPixel([x + 0.4 * width, y + 0.7 * height]);
+        await fingers.down(at);
+        await fingers.up();
+        const point = placeUnder(sight, stage, at);
+        await expectAllRead(visitor, file.name, { ...sight, point, isPointSet: true });
+      }
+    },
+  },
+  {
+    name: "what opens from the panel fits into a low window, and its search stays in its place",
+    isOnce: true,
+    screen: [740, 280],
+    async run(visitor) {
+      const { page } = visitor;
+      // It does not settle into its place then.
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await goTo(visitor, SCREEN);
+      const expectFits = async (name) => {
+        const layer = page.getByRole("dialog", { name });
+        await layer.waitFor();
+        const find = () => layer.evaluate(layerFaults);
+        assert.deepEqual(await until(visitor, find, (all) => all.length === 0), [], name);
+      };
+      const color = `Color of ${SCREEN.channels[0].name}`;
+      await page.getByRole("button", { name: color }).click();
+      await expectFits(color);
+      await page.keyboard.press("Escape");
+      await page.getByRole("button", { name: "Choose channels" }).click();
+      await expectFits("Choose channels");
+      const field = page.getByPlaceholder("Find a channel");
+      const place = await field.boundingBox();
+      await field.pressSequentially("11B-12");
+      await expectCount(visitor, "channels", 1, () => page.getByRole("option").count());
+      assert.deepEqual(await field.boundingBox(), place);
+    },
+  },
+];

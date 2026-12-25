@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -516,3 +517,120 @@ def test_default_deepagents_sandbox_includes_medical_and_bioimaging_stack() -> N
     for package in required_python_packages:
         assert package in dockerfile
     assert "--no-deps rt-utils" in dockerfile
+
+
+CADDY = "deploy/caddy/Caddyfile.single-host.template"
+NGINX = [
+    "deploy/nginx/ultra.conf.template",
+    "deploy/nginx/ultra-single-host.conf.template",
+    # The image brings its own configuration for nginx.
+    "frontend/Dockerfile",
+]
+
+
+def config_block(text: str, head: str) -> str:
+    """What is between the braces after a line such as `location / {`."""
+    assert text.count(head) == 1, head
+    start = text.index(head) + len(head)
+    depth = 1
+    for position in range(start, len(text)):
+        depth += {"{": 1, "}": -1}.get(text[position], 0)
+        if depth == 0:
+            return text[start:position]
+    raise AssertionError(f"{head} has no end")
+
+
+def hashed_files_block(relative_path: str) -> str:
+    head = "handle /assets/* {" if relative_path == CADDY else "location ^~ /assets/ {"
+    return config_block(read_repo_file(relative_path), head)
+
+
+def test_every_content_policy_allows_webassembly_and_workers_but_not_eval() -> None:
+    for path in [CADDY, *NGINX]:
+        policies = re.findall(
+            r'Content-Security-Policy(?:-Report-Only)? "([^"]+)"', read_repo_file(path)
+        )
+        assert len(policies) == 1, path
+        rules = {rule.split()[0]: rule.split()[1:] for rule in policies[0].split(";")}
+        assert rules["script-src"] == ["'self'", "'wasm-unsafe-eval'"], path
+        assert "'self'" in rules["worker-src"], path
+
+
+def test_webassembly_is_served_with_its_type() -> None:
+    # Caddy knows it.
+    for path in NGINX:
+        block = hashed_files_block(path).replace("$$", "$")
+        assert "default_type application/wasm;" in config_block(block, r"location ~ \.wasm$ {")
+
+
+def test_files_with_a_hash_in_their_name_are_kept_for_ever_but_not_errors() -> None:
+    forever = '"public, max-age=31536000, immutable"'
+
+    caddy = hashed_files_block(CADDY)
+    assert "@present file\n" in caddy
+    assert f"header @present Cache-Control {forever}" in caddy
+
+    # Without `always`, nginx adds a header only to answers that are no errors.
+    assert f"add_header Cache-Control {forever};" in hashed_files_block("frontend/Dockerfile")
+    for path in NGINX[:2]:
+        template = read_repo_file(path)
+        # The header is for the whole server, so everything else, such as the page and the
+        # answers of the API, has to get none.
+        rules = config_block(template, "map $$uri $$ultra_cache_control {").splitlines()
+        assert [rule.strip() for rule in rules if rule] == [
+            'default "";',
+            f"~^/assets/ {forever};",
+        ]
+        assert "\n    add_header Cache-Control $$ultra_cache_control;" in template
+        # One in the location would replace the policy and the other headers of the server.
+        assert "add_header" not in hashed_files_block(path)
+
+
+def test_a_missing_script_or_module_is_never_answered_with_the_page() -> None:
+    for path in [CADDY, *NGINX]:
+        assert "index.html" not in hashed_files_block(path), path
+    assert "try_files" not in hashed_files_block(CADDY)
+    for path in NGINX:
+        block = hashed_files_block(path).replace("$$", "$")
+        assert set(re.findall(r"try_files .*", block)) == {"try_files $uri =404;"}
+
+
+def test_webassembly_is_compressed() -> None:
+    build = read_repo_file("frontend/Dockerfile").split("FROM nginx", 1)[0]
+    compressed = build[build.index("find dist ") :]
+    for name in ("*.js", "*.wasm"):
+        assert f"-name '{name}'" in compressed
+    for tool in ("brotli", "zstd", "gzip"):
+        assert f"-exec {tool} " in compressed
+    assert "precompressed br zstd gzip" in hashed_files_block(CADDY)
+    # These serve the files as they were built.
+    for path in NGINX[:2]:
+        block = hashed_files_block(path).replace("$$", "$")
+        modules = config_block(block, r"location ~ \.wasm$ {")
+        assert "gzip on;" in modules
+        assert "gzip_types application/wasm;" in modules
+
+
+def test_the_lens_workflow_starts_for_every_file_that_its_jobs_read() -> None:
+    workflow = read_repo_file(".github/workflows/lens-engine.yml")
+    lists = re.findall(r"    paths:\n((?:      [-#] .+\n)+)", workflow)
+    push, pull_request = [re.findall(r'- "(.+)"', text) for text in lists]
+
+    assert push == pull_request
+    for path in push:
+        assert any(ROOT.glob(path)), f"{path} is no longer there"
+    # What `pnpm verify:lens` drives and how it is built, what could hide sources, and the numbers
+    # that a test of the engine compares with those of the server.
+    assert {
+        "backend/controlplane/internal/coarse/testdata/**",
+        "frontend/scripts/verify-lens.mjs",
+        "frontend/lens-harness.html",
+        "frontend/src/dev/lensHarness.ts",
+        "frontend/vite.harness.config.ts",
+        "frontend/package.json",
+        "frontend/src/components/ErrorBoundary.tsx",
+        "frontend/src/components/ScientificViewerPage.tsx",
+        "frontend/src/components/UploadViewerSheet.tsx",
+        "frontend/src/components/layout/**",
+        ".gitignore",
+    } <= set(push)

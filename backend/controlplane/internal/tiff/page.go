@@ -52,6 +52,7 @@ func (parser *parser) pages(at int64) ([]page, error) {
 			parser.file.hasNoMasks = true
 			plain := *page.layout
 			plain.isMask = false
+			clear(parser.layouts) // No page is of the kind with the mark.
 			page.layout = parser.shared(plain)
 		}
 		// This keeps a small file from having the same bytes read a million times.

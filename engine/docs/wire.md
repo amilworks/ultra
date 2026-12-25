@@ -258,8 +258,8 @@ so they may be averages, and an average of labels is the label of something else
 for any file without levels, the server computes them when a part of them is asked for, and
 writes nothing down. If a file with levels is too large for that, labels get the levels of the
 file, with the note `levels:unknown`. A level that cannot be read, for example because it is packed
-in another way than the picture, is left out, with the note `pages:ignored`. If it was the only one,
-the file counts as one without levels.
+in another way than the picture, or that has other channels, is left out, with the note
+`pages:ignored`. If it was the only one, the file counts as one without levels.
 
 - Each level is computed from level 0, by the rule in `picture.md`, "Coarser levels that we
   write". The axes shrink by 2 until the longest has at most 128 samples, or 512 if there is
@@ -333,13 +333,13 @@ is `415` with `disabled`.
   If the picture has several slices, each needs a level of its own, and one without the mark has to
   lie directly behind the next finer page of its slice. Every other page is a slice, or a picture of
   its own, whatever its size.
-- The coarser levels of a page may also lie in directories below it (tag 330). There they need no
-  mark, but one that is marked as a mask is a level only if the page is a mask as well.
 - A mask, which has bit 2 of tag 254 or a 4 in tag 262, only says which pixels of a page before it are
   to be shown. It is neither a slice nor a picture, and is left out with the note `pages:ignored`. If
   the first page has that mark as well, it means something else in this file, and no page is left out
-  for it. Nor is one that a description of the file names as part of a picture. A page is a level of
-  such a mask only if it has the mark as well.
+  for it. Nor is one that a description of the file names as part of a picture. A page behind such a
+  mask is a level of it only if it has the mark as well.
+- The coarser levels of a page may also lie in directories below it (tag 330). There they need no
+  mark, but one that is marked as a mask is a level only if the page is a mask as well.
 - If one image in a description in OME-XML contradicts the pages, all of the description is left out,
   with the note `metadata:ignored`. Somebody may have taken pages out of the file, and then nobody
   knows which image the others belong to.

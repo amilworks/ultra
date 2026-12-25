@@ -56,8 +56,10 @@ func (parser *parser) picture(stack *stack, pages []page) (*Picture, error) {
 	picture.addLevel(layout, levelPages{pages: list(pages, stack.pages), behind: stack.behind})
 	for _, coarser := range stack.coarser {
 		level := list(pages, coarser)
-		if slices.ContainsFunc(level, func(page *page) bool { return page.layout.trouble.kind != nil }) ||
-			level[0].layout.shape().kind != layout.shape().kind { // Its palettes were ignored.
+		if slices.ContainsFunc(level, func(page *page) bool {
+			// If palettes were ignored, a page may have other channels than the picture.
+			return page.layout.trouble.kind != nil || page.layout.shape().kind != layout.shape().kind
+		}) {
 			picture.note(NotePages)
 			continue
 		}

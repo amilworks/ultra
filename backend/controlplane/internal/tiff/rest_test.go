@@ -234,6 +234,16 @@ func TestFarTooManyPicturesAreRefused(t *testing.T) {
 			t.Errorf("%s: %v", word, err)
 		}
 	}
+	// The mark of the first page counts for nothing, and so not as a kind of its own either.
+	kinds := many(maxPictures, func(i int) map[uint16]any {
+		if i == 0 {
+			return map[uint16]any{tagSubfileType: uint32(4)}
+		}
+		return map[uint16]any{tagWidth: uint32(i + 1)}
+	})
+	if _, err := Open(context.Background(), bytes.NewReader(kinds), int64(len(kinds))); err != nil {
+		t.Errorf("as many kinds as may be: %v", err)
+	}
 	// If each page is an array, the pictures are counted while they are put together. So most of
 	// the pages are read only once.
 	arrays := many(3*maxPictures, func(int) map[uint16]any {
@@ -316,17 +326,32 @@ func TestALevelThatCannotBeReadIsLeftOut(t *testing.T) {
 	}
 }
 
+// The palette of a page counts for nothing if the page beside it has none.
 func TestALevelWithOtherChannelsIsLeftOut(t *testing.T) {
-	scan := flat(12, 4, 10).with(map[uint16]any{
-		tagWidth: uint32(4), tagSamples: uint16(3), tagPhotometric: uint16(rgb),
-	})
-	drawing := flat(2, 2, 20).reduced().with(map[uint16]any{
-		tagPhotometric: uint16(palette), tagColorMap: make([]uint16, 3*256),
-	})
-	// The palette of the first page counts for nothing, because the second has none.
-	picture := only(t, plain.file(scan.described(`{"shape": [2, 4, 4, 3]}`), scan,
-		drawing.described(`{"shape": [2, 2, 2]}`), flat(2, 2, 20).reduced()))
-	is(t, "the levels", sizes(t, picture), [][3]int64{{4, 4, 10}})
+	inRGB := func(size int, sample byte) sheet {
+		return flat(3*size, size, sample).with(map[uint16]any{
+			tagWidth: uint32(size), tagSamples: uint16(3), tagPhotometric: uint16(rgb),
+		})
+	}
+	withPalette := func(size int, sample byte) sheet {
+		return flat(size, size, sample).with(map[uint16]any{
+			tagPhotometric: uint16(palette), tagColorMap: make([]uint16, 3*256),
+		})
+	}
+	for name, pages := range map[string][]sheet{
+		"on all of its pages": {
+			inRGB(4, 10).described(`{"shape": [2, 4, 4, 3]}`), inRGB(4, 11),
+			withPalette(2, 20).reduced().described(`{"shape": [2, 2, 2]}`), flat(2, 2, 21).reduced(),
+		},
+		"on its second page": {
+			withPalette(4, 10).described(`{"shape": [2, 4, 4]}`), flat(4, 4, 11),
+			withPalette(2, 20).reduced(), inRGB(2, 21).reduced(),
+		},
+	} {
+		picture := only(t, plain.file(pages...))
+		is(t, name+": the levels", sizes(t, picture), [][3]int64{{4, 4, 10}})
+		is(t, name+": the notes", picture.Notes, []string{"photometric:palette-ignored", "pages:ignored"})
+	}
 }
 
 func TestALevelThatCannotBeReadTakesNoPageOfItsKindAway(t *testing.T) {
@@ -348,7 +373,8 @@ func TestALevelThatCannotBeReadTakesNoPageOfItsKindAway(t *testing.T) {
 
 func TestOnlyTheFirstStripOfAKindIsLookedInto(t *testing.T) {
 	for _, kind := range []uint32{0, 4} { // the mark of a mask on the first page counts for nothing
-		strip := packed(4, 4, lzwCompressed, make([]byte, firstBlockBytes), nil).with(map[uint16]any{tagSubfileType: kind})
+		strip := packed(4, 4, lzwCompressed, make([]byte, firstBlockBytes), nil)
+		strip = strip.with(map[uint16]any{tagSubfileType: kind})
 		pages := []sheet{strip, strip}
 		for size := 8; size < 20; size += 4 { // each is a picture of its own
 			above := flat(size, size, 1)
@@ -361,7 +387,7 @@ func TestOnlyTheFirstStripOfAKindIsLookedInto(t *testing.T) {
 			t.Fatal(err)
 		}
 		if source.bytes < firstBlockBytes || source.bytes > 2*firstBlockBytes {
-			t.Errorf("kind %d: %d bytes were read, although a strip has %d", kind, source.bytes, firstBlockBytes)
+			t.Errorf("kind %d: %d bytes were read of strips with %d", kind, source.bytes, firstBlockBytes)
 		}
 	}
 }
@@ -456,7 +482,7 @@ func TestAPageThatIsDescribedIsNoMask(t *testing.T) {
 }
 
 // A level of the mask may be as large as one of the picture.
-func TestALevelBelongsToAMaskOnlyIfItIsMarkedAsOneToo(t *testing.T) {
+func TestAPictureAndItsMaskKeepTheirOwnLevels(t *testing.T) {
 	marked := func(size int, sample byte, kind uint32) sheet {
 		return flat(size, size, sample).with(map[uint16]any{tagSubfileType: kind})
 	}
@@ -481,7 +507,8 @@ func TestALevelBelongsToAMaskOnlyIfItIsMarkedAsOneToo(t *testing.T) {
 		},
 		"a small mask behind arrays": {[]sheet{array(8, 1, 0), array(4, 3, 1), array(2, 4, 4|1)}, [][3]int64{{2, 2, 4}}},
 		"below images, without the mark": {
-			[]sheet{above(marked(4, 3, 1), first), above(marked(4, 4, 1), second)}, [][3]int64{{8, 8, 2}, {4, 4, 4}},
+			[]sheet{above(marked(4, 3, 1), first), above(marked(4, 4, 1), second)},
+			[][3]int64{{8, 8, 2}, {4, 4, 4}},
 		},
 	} {
 		pictures := opened(t, plain.file(test.pages...)).Pictures
@@ -494,7 +521,8 @@ func TestALevelBelongsToAMaskOnlyIfItIsMarkedAsOneToo(t *testing.T) {
 // Without it nothing of the picture is missing, however large it is.
 func TestADescribedMaskThatCannotBeReadIsLeftOut(t *testing.T) {
 	large := flat(8, 8, 2).with(map[uint16]any{tagSubfileType: uint32(4), tagPhotometric: uint16(mask)})
-	picture := only(t, plain.file(flat(4, 4, 1).described(`<OME>`+imageOf(4, 0, 1)+imageOf(8, 1, 1)+`</OME>`), large))
+	first := flat(4, 4, 1).described(`<OME>` + imageOf(4, 0, 1) + imageOf(8, 1, 2) + `</OME>`)
+	picture := only(t, plain.file(first, large, large))
 	is(t, "the levels", sizes(t, picture), [][3]int64{{4, 4, 1}})
 	is(t, "the notes", picture.Notes, []string{"pages:ignored"})
 }

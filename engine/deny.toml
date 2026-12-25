@@ -1,0 +1,30 @@
+# What the engine may depend on. CI runs this, and so can you:
+#
+#     cargo install --locked cargo-deny --version 0.22.3
+#     cargo deny check
+
+[graph]
+# WebGL2 is behind a feature. Every platform counts, because tests and tools run on them.
+all-features = true
+
+[licenses]
+# Licences that ask for little more than their notice fit a project under the MIT licence.
+allow = [
+    "Apache-2.0",  # codespan-reporting, spirv, and what wgpu needs for OpenGL on Windows
+    "ISC",         # libloading
+    "MIT",
+    "Unicode-3.0", # unicode-ident
+    "Zlib",        # foldhash, slotmap
+]
+
+[advisories]
+# Also for crates that we do not name ourselves.
+unmaintained = "all"
+unsound = "all"
+
+[sources]
+unknown-git = "deny"
+unknown-registry = "deny"
+
+[bans]
+multiple-versions = "warn"

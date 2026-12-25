@@ -1,0 +1,191 @@
+//! Looks at one channel in several places.
+
+use std::collections::BTreeSet;
+
+use lens_core::{Axis, glam::UVec3, num};
+
+use crate::{
+    chunk::Samples,
+    grid::{ChunkId, Grid, Region},
+    probe::Number,
+};
+
+/// How many chunks to look at: `wanted`, but at most `most`.
+///
+/// It takes at least nine to know what is in a level: all eight of a cube at one time point,
+/// or three at each of three. Each of a few large chunks is a large part of the picture, and
+/// what is only in the others would be missed. But nobody waits for more than 64 MiB of plain
+/// data, and if one chunk is larger than that, there is nothing to look at.
+pub(crate) fn several(grid: &Grid, wanted: u64, most: u64) -> u64 {
+    let affordable = (64 << 20) / grid.chunk_bytes.max(1);
+    wanted.max(9).min(most).min(affordable)
+}
+
+/// About how many places a look is divided into.
+const PLACES: usize = 1024;
+/// Smaller ones would hold hardly more than the samples that are left out.
+const SMALLEST: usize = 64;
+
+/// What there is in a small box of samples.
+#[derive(Debug)]
+pub(crate) struct Place {
+    pub(crate) time: u32,
+    /// The smallest and the largest code. NaN if no sample has a value.
+    pub(crate) range: (f64, f64),
+    /// The darkest and the brightest sample, once a hundredth was left out at each end, and at
+    /// least one: a pixel may be broken. `None` if nothing is left, or if they do not count.
+    pub(crate) dark: Option<Sample>,
+    pub(crate) bright: Option<Sample>,
+    /// The numbers of the places in the same chunk that touch this one, and its own.
+    pub(crate) near: Vec<usize>,
+}
+
+/// One of the samples that were taken.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Sample {
+    pub(crate) code: f64,
+    /// Time point, channel, z, y and x.
+    pub(crate) at: [u32; 5],
+}
+
+/// Every n-th sample of one channel in some chunks.
+#[derive(Debug, Default)]
+pub(crate) struct Look {
+    /// Every how many-th sample is taken.
+    step: usize,
+    /// In the order in which they were asked for, whichever chunk arrives first.
+    parts: Vec<Part>,
+}
+
+/// What there is of the channel in one chunk at one time point.
+#[derive(Debug)]
+struct Part {
+    chunk: ChunkId,
+    region: Region,
+    /// In the order of z, y and x. NaN stands for a sample without a value.
+    codes: Vec<f64>,
+}
+
+impl Look {
+    /// Takes about `samples` samples from all places together: chunks, each at one time
+    /// point. Returns the chunks that are needed.
+    pub(crate) fn new(
+        grid: &Grid,
+        channel: u32,
+        places: impl IntoIterator<Item = (ChunkId, u32)>,
+        samples: u64,
+    ) -> (BTreeSet<ChunkId>, Self) {
+        let part = |(chunk, time)| Part {
+            chunk,
+            region: grid.all(time, channel).intersect(&grid.extent(chunk)),
+            codes: Vec::new(),
+        };
+        let parts: Vec<_> = places.into_iter().map(part).collect();
+        let chunks = parts.iter().map(|part| part.chunk).collect();
+        let there: u64 = parts.iter().map(|part| part.region.samples()).sum();
+        // An odd step does not come by the same columns again in every row.
+        let step = there.div_ceil(samples.max(1)) | 1;
+        let step = usize::try_from(step).unwrap_or(usize::MAX);
+        (chunks, Self { step, parts })
+    }
+
+    pub(crate) fn add(&mut self, chunk: &Samples<'_>) {
+        for part in self.parts.iter_mut().filter(|part| part.chunk == chunk.chunk) {
+            let [nx, ny, nz] = Axis::ALL.map(|axis| part.region.along(axis).len());
+            let place = chunk.place(&part.region, Axis::ALL);
+            let [dx, dy, dz] = place.steps;
+            let code = |i: usize| {
+                let (x, y, z) = (i % nx, i / nx % ny, i / (nx * ny));
+                let number = Number::read(chunk, place.first + z * dz + y * dy + x * dx)?;
+                number.value(chunk.info)
+            };
+            let taken = (0..nx * ny * nz).step_by(self.step);
+            part.codes = taken.map(|i| code(i).unwrap_or(f64::NAN)).collect();
+        }
+    }
+
+    /// The codes that were found in each place. NaN stands for samples without a value.
+    pub(crate) fn codes(&self) -> impl Iterator<Item = &[f64]> + Clone {
+        self.parts.iter().map(|part| part.codes.as_slice())
+    }
+
+    /// The level it looks at.
+    pub(crate) fn level(&self) -> usize {
+        self.parts.first().map_or(0, |part| part.chunk.level as usize)
+    }
+
+    /// Divides each chunk into places of the same size.
+    pub(crate) fn places(&self) -> Vec<Place> {
+        let all: usize = self.codes().map(<[f64]>::len).sum();
+        let samples = (all / PLACES).max(SMALLEST).saturating_mul(self.step);
+        let mut places = Vec::new();
+        for part in &self.parts {
+            part.divide(samples as u64, self.step, &mut places);
+        }
+        places
+    }
+}
+
+impl Part {
+    /// Adds places of up to so many samples, of which every n-th was taken.
+    fn divide(&self, samples: u64, step: usize, places: &mut Vec<Place>) {
+        let [time, channel, z, y, x] = &self.region.0;
+        let first = UVec3::new(x.start, y.start, z.start);
+        let size = UVec3::new(x.end, y.end, z.end) - first;
+        let mut edge = size.max(UVec3::ONE);
+        while num::volume(edge) > samples {
+            let longest = edge.max_position();
+            edge[longest] = edge[longest].div_ceil(2);
+        }
+        // What is left over at the far ends belongs to the last places there.
+        let count = (size / edge).max(UVec3::ONE);
+        let mut boxes = vec![Vec::new(); index(count - 1, count) + 1];
+        for (i, &code) in self.codes.iter().enumerate().filter(|(_, code)| !code.is_nan()) {
+            let place = (position(i * step, size) / edge).min(count - 1);
+            if let Some(samples) = boxes.get_mut(index(place, count)) {
+                samples.push((code, i * step));
+            }
+        }
+        let before = places.len();
+        for (i, mut samples) in boxes.into_iter().enumerate() {
+            samples.sort_unstable_by(|(a, _), (b, _)| a.total_cmp(b));
+            let code = |sample: Option<&(f64, usize)>| sample.map_or(f64::NAN, |(code, _)| *code);
+            let sample = |&(code, i): &(f64, usize)| {
+                let at = first + position(i, size);
+                Sample { code, at: [time.start, channel.start, at.z, at.y, at.x] }
+            };
+            let outliers = (samples.len() / 100).max(1);
+            let rest = outliers..samples.len().saturating_sub(outliers).max(outliers);
+            let rest = samples.get(rest).unwrap_or_default();
+            let place = position(i, count);
+            let [low, high] = [place.saturating_sub(UVec3::ONE), (place + 1).min(count - 1)];
+            let mut near = Vec::new();
+            for z in low.z..=high.z {
+                for y in low.y..=high.y {
+                    near.extend(
+                        (low.x..=high.x).map(|x| before + index(UVec3::new(x, y, z), count)),
+                    );
+                }
+            }
+            places.push(Place {
+                time: time.start,
+                range: (code(samples.first()), code(samples.last())),
+                dark: rest.first().map(sample),
+                bright: rest.last().map(sample),
+                near,
+            });
+        }
+    }
+}
+
+/// Where something is in a box of so many, if they are counted along x first and z last.
+fn position(index: usize, size: UVec3) -> UVec3 {
+    let (nx, ny) = (size.x as usize, size.y as usize);
+    let at = [index % nx, index / nx % ny, index / (nx * ny)];
+    at.map(|i| u32::try_from(i).unwrap_or(u32::MAX)).into()
+}
+
+/// The other way round.
+const fn index(at: UVec3, size: UVec3) -> usize {
+    (at.z as usize * size.y as usize + at.y as usize) * size.x as usize + at.x as usize
+}

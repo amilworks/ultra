@@ -1,0 +1,125 @@
+# The Lens engine: Ultra's renderer for multidimensional scientific images.
+# Read ARCHITECTURE.md first. `cargo xtask` lists the developer commands.
+
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+default-members = ["crates/*", "xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+license = "MIT"
+
+[workspace.dependencies]
+# Our crates, lowest layer first. `cargo xtask check-layers` enforces the order.
+lens-core = { path = "crates/lens-core" }
+lens-data = { path = "crates/lens-data" }
+lens-cpu = { path = "crates/lens-cpu" }
+lens-plan = { path = "crates/lens-plan" }
+lens-engine = { path = "crates/lens-engine" }
+lens-gpu = { path = "crates/lens-gpu" }
+lens-testkit = { path = "crates/lens-testkit" }
+lens-web-data = { path = "crates/lens-web-data" }
+
+# Shipped to the browser. Each one costs download size, so each one needs a reason.
+# zstd, inflate and LZ4 without `unsafe` or dependencies. New, therefore pinned; why it was
+# chosen, how it was checked and what replaces it is in docs/adr/0011-decoders.md.
+blosc-decode = "=0.3.1"
+bytemuck = { version = "1.25.2", features = ["derive"] }
+crc32fast = { version = "1.5.6", default-features = false }
+glam = { version = "0.34.3", features = ["serde", "bytemuck"] }
+js-sys = "0.3.107"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["float_roundtrip"] } # a code is compared exactly
+thiserror = "2.0.21"
+wasm-bindgen = "=0.2.130" # the CLI must match exactly; xtask checks it
+wasm-bindgen-futures = "0.4"
+web-sys = "0.3.107"
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl"] }
+
+# Native only: tests, benchmarks, tools.
+anyhow = "1.0"
+# Without colours and guesses at what was meant, which would bring more crates along.
+clap = { version = "4.6", default-features = false, features = ["error-context", "help", "std", "usage"] }
+criterion = { version = "0.8.2", default-features = false }
+naga = { version = "31.0.1", features = ["wgsl-in"] } # same version as wgpu
+png = "0.18.1"
+pollster = "1.0"
+proptest = "1.12"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unused_lifetimes = "warn"
+unused_qualifications = "warn"
+elided_lifetimes_in_paths = "warn"
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "deny"
+
+[workspace.lints.clippy]
+# A panic ends the WASM instance, so library code returns errors.
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+dbg_macro = "warn"
+todo = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+undocumented_unsafe_blocks = "deny"
+# An exception names its reason and reports itself when it is no longer needed.
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+# Numeric and layout hazards.
+float_cmp = "warn"
+lossy_float_literal = "warn"
+ref_as_ptr = "warn"
+ptr_as_ptr = "warn"
+large_stack_arrays = "warn"
+iter_over_hash_type = "warn" # hash order would make frames differ between runs
+# Clarity.
+use_self = "warn"
+manual_let_else = "warn"
+semicolon_if_nothing_returned = "warn"
+too_many_arguments = "allow"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.test]
+opt-level = 1 # reference renders and decoders are too slow at 0
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"
+
+# What the browser downloads. `cargo xtask build-wasm` uses it. Small by default: most of
+# the code runs a few times per frame at most.
+[profile.web-release]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = false
+strip = "debuginfo"
+
+# These run once per sample.
+[profile.web-release.package.lens-data]
+opt-level = 3
+[profile.web-release.package.lens-core]
+opt-level = 3
+[profile.web-release.package.blosc-decode]
+opt-level = 3
+[profile.web-release.package.crc32fast]
+opt-level = 3

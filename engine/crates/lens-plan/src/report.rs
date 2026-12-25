@@ -1,0 +1,286 @@
+//! What the interface is told about the picture.
+
+use std::iter;
+
+use lens_core::{
+    Anatomy, Direction, Failure, Reduction, SourceInfo,
+    camera::{PlaneCamera, PlaneFrame, Viewpoint},
+    glam::UVec2,
+    scale_bar::ScaleBar,
+    view::{Camera, Ignored},
+};
+use serde::Serialize;
+
+use crate::{
+    atlas::Atlas,
+    blocks::Blocks,
+    cameras::{Eye, scale_of},
+    loading::Loader,
+    moments::Moment,
+    scene::Scene,
+    sight::{InSight, Sight},
+};
+
+/// What is on screen. The interface shows it next to the picture.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    /// One entry for every viewport that has pixels. They tell about what the view asks for,
+    /// which may not have arrived.
+    pub viewports: Vec<ViewportReport>,
+    /// The time point and the slices on screen. While others load these are the previous
+    /// ones.
+    pub shown: Moment,
+    /// The channels that are drawn, in all viewports or in some of them. Others are missing until
+    /// they can be shown without holes.
+    pub channels: Vec<u32>,
+    /// What the view asks for and the source does not have.
+    pub ignored: Vec<Ignored>,
+    /// Requests in progress.
+    pub loading: usize,
+    /// The most serious reason why something in sight does not arrive.
+    pub problem: Option<Failure>,
+}
+
+/// How far the picture in a viewport is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    /// Some of it has nothing to show yet, or nothing has been drawn.
+    Loading,
+    /// Coarser data stands in for some of it.
+    Preview,
+    /// Everything has arrived.
+    Complete,
+    /// Nothing more will arrive, although something is missing.
+    Incomplete,
+}
+
+/// What one viewport shows.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportReport {
+    /// The viewport.
+    pub id: u32,
+    /// How far it is.
+    pub state: State,
+    /// Whether the picture that `docs/picture.md` defines is on screen. Before that it is
+    /// a preview, drawn faster. Whoever draws fills this in.
+    pub exact: bool,
+    /// Its camera.
+    pub camera: Camera,
+    /// Whether the camera still shows everything, and follows the size of the viewport.
+    pub fitted: bool,
+    /// Only for a volume: the standard viewpoint that it is seen from, until somebody turns it.
+    pub from: Option<Viewpoint>,
+    /// Device pixels per level-0 sample, along the axis with the finest samples.
+    pub zoom: f64,
+    /// A length to draw next to the picture. A perspective view has none, because there a
+    /// length is right at one depth only.
+    pub scale_bar: Option<ScaleBar>,
+    /// The resolution.
+    pub detail: DetailReport,
+    /// Only for slices.
+    pub plane: Option<PlaneReport>,
+    /// One entry for every channel of the view.
+    pub channels: Vec<ChannelReport>,
+}
+
+/// The resolution of a picture.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetailReport {
+    /// The level that is shown once everything has arrived.
+    pub level: u32,
+    /// The coarsest level that is visible now.
+    pub visible: u32,
+    /// Level-0 samples per sample of `level`, along x, y and z.
+    pub factor: [f64; 3],
+    /// How the samples of `level` were made.
+    pub reduction: Reduction,
+    /// Whether a finer level would suit the pixels but does not fit into memory.
+    pub limited: bool,
+}
+
+/// Where a slice lies.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaneReport {
+    /// The level-0 position under every logical pixel of the canvas, counted from the corner
+    /// of the canvas.
+    pub frame: PlaneFrame,
+    /// The level-0 slices that the picture stands for: the first one and their number.
+    pub slices: [u32; 2],
+    /// The name of the slice in a patient.
+    pub anatomy: Option<Anatomy>,
+    /// What lies at the left, right, top and bottom edge in a patient.
+    pub edges: Option<[Direction; 4]>,
+}
+
+/// The bricks of one channel in sight, at the wanted level.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelReport {
+    /// The channel.
+    pub channel: u32,
+    /// All of them.
+    pub wanted: u32,
+    /// Those that will still arrive.
+    pub pending: u32,
+    /// Those that could not be loaded.
+    pub failed: u32,
+    /// Those that do not fit into memory.
+    pub left_out: u32,
+    /// Those for which the file has no data in some places. Its fill value stands there.
+    pub absent: u32,
+    /// Whether some samples in those that have arrived have no value.
+    pub gaps: bool,
+    /// Whether there is something of it to show everywhere, be it coarser than wanted.
+    pub covered: bool,
+    /// The smallest and the largest physical value in those that have arrived, and in the
+    /// coarser ones that stand in for the others. They reach a little beyond the picture.
+    pub range: Option<[f64; 2]>,
+}
+
+/// The longest scale bar, in logical pixels, and as a part of the viewport.
+const SCALE_BAR: (f64, f64) = (160.0, 0.2);
+
+/// Describes a viewport after the plan has claimed its bricks.
+pub(crate) fn describe(
+    scene: &Scene<'_>,
+    eye: Eye,
+    atlas: &Atlas,
+    loader: &Loader,
+    blocks: Blocks<'_>,
+) -> ViewportReport {
+    let info = scene.subject.info;
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let left_out = u32::try_from(scene.choice.left_out).unwrap_or(u32::MAX);
+    let wanted = scene.choice.levels.first();
+    // There is something to see, but not even a part of it can be shown.
+    let is_too_large = wanted.is_none() && scene.choice.limited;
+
+    let perspective = match &eye.camera {
+        Camera::Plane(_) => None,
+        Camera::Volume(camera) => camera.perspective(),
+    };
+
+    let mut channels = Vec::new();
+    // The coarsest of the finest complete levels. `None` once a channel has a hole.
+    let mut visible = Some(wanted.map_or(0, |seen| seen.level));
+    let mut waiting = false;
+    for channel in &scene.subject.view.channels {
+        let mut report = ChannelReport { channel: channel.channel, ..ChannelReport::default() };
+        let complete = scene.complete_level(channel.channel, |id| atlas.get(id).is_some());
+        if let Some(seen) = wanted {
+            report.wanted = count(seen.bricks.len()).saturating_add(left_out);
+            report.left_out = left_out;
+            for id in scene.ids(seen, channel.channel) {
+                if let Some(brick) = atlas.get(&id) {
+                    report.absent += u32::from(brick.stats.absent);
+                    report.gaps |= brick.stats.has_missing;
+                } else if loader.has_given_up(&blocks.block_of(id)) {
+                    report.failed += 1;
+                } else if atlas.awaits(&id) {
+                    report.pending += 1;
+                } else {
+                    report.left_out += 1;
+                }
+            }
+            // If no level is complete, all that is there stands in for the rest.
+            let stands_in = |other: &&InSight| {
+                other.level != seen.level && complete.is_none_or(|level| level.level == other.level)
+            };
+            let codes = iter::once(seen)
+                .chain(scene.choice.levels.iter().filter(stands_in))
+                .flat_map(|seen| scene.ids(seen, channel.channel))
+                .filter_map(|id| atlas.get(&id)?.stats.range)
+                .reduce(|(low, high), (l, h)| (low.min(l), high.max(h)));
+            report.range = codes.and_then(|codes| physical(info, channel.channel, codes));
+        }
+        report.covered = complete.is_some() || (wanted.is_none() && !is_too_large);
+        visible = match (visible, complete) {
+            (Some(visible), Some(seen)) => Some(visible.max(seen.level)),
+            _ if wanted.is_none() => visible,
+            _ => None,
+        };
+        waiting |= scene.choice.levels.iter().any(|seen| {
+            scene
+                .ids(seen, channel.channel)
+                .any(|id| atlas.awaits(&id) && !loader.has_given_up(&blocks.block_of(id)))
+        });
+        channels.push(report);
+    }
+    let mut missing =
+        is_too_large || channels.iter().any(|c| c.pending + c.failed + c.left_out > 0);
+    if scene.subject.view.channels.iter().any(|channel| channel.window.is_none()) {
+        // It is not drawn before its window is known.
+        (missing, waiting, visible) = (true, true, None);
+    }
+    let state = match (missing, waiting, visible) {
+        (false, ..) => State::Complete,
+        (true, false, _) => State::Incomplete,
+        (true, true, Some(_)) => State::Preview,
+        (true, true, None) => State::Loading,
+    };
+
+    let level = wanted.map_or(0, |seen| seen.level);
+    let coarsest = scene.choice.levels.last().map_or(level, |seen| seen.level);
+    let geometry = scene.geometry(level);
+    let scale = scale_of(&eye.camera);
+    let ratio = scene.subject.stage.pixel_ratio;
+    let native = scene.normal().map_or(info.space.finest_spacing() * ratio, |normal| {
+        PlaneCamera::native_scale(normal, &info.space, ratio)
+    });
+    let longest = SCALE_BAR.0.min(scene.viewport.width * SCALE_BAR.1);
+    ViewportReport {
+        id: scene.viewport.id,
+        state,
+        exact: false,
+        camera: eye.camera,
+        fitted: eye.fitted,
+        from: match &eye.camera {
+            Camera::Volume(camera) => camera.viewpoint(info.space.frame),
+            Camera::Plane(_) => None,
+        },
+        zoom: native / scale,
+        scale_bar: match perspective {
+            None => ScaleBar::new(scale, info.length_unit(), longest),
+            Some(_) => None,
+        },
+        detail: DetailReport {
+            level,
+            visible: visible.unwrap_or(coarsest),
+            factor: geometry.scale.to_array(),
+            reduction: info.levels.get(level as usize).map_or(Reduction::Unknown, |l| l.reduction),
+            limited: scene.choice.limited || channels.iter().any(|c| c.left_out > 0),
+        },
+        plane: match &*scene.sight {
+            Sight::Plane(sight) => Some(PlaneReport {
+                frame: on_canvas(&sight.frame, scene.rect.min, ratio),
+                slices: sight.base_slices(&geometry).unwrap_or_default(),
+                anatomy: info.space.anatomy(sight.layout.normal),
+                edges: info.space.edges(sight.layout),
+            }),
+            Sight::Volume(_) => None,
+        },
+        channels,
+    }
+}
+
+/// A frame that counts device pixels from the corner of a viewport, for logical pixels of the
+/// canvas. `corner` is where the viewport begins, in device pixels.
+fn on_canvas(frame: &PlaneFrame, corner: UVec2, pixel_ratio: f64) -> PlaneFrame {
+    PlaneFrame {
+        origin: frame.at(-corner.as_dvec2()),
+        du: frame.du * pixel_ratio,
+        dv: frame.dv * pixel_ratio,
+    }
+}
+
+/// Two codes of a channel as physical values, the smaller one first.
+fn physical(info: &SourceInfo, channel: u32, (low, high): (f64, f64)) -> Option<[f64; 2]> {
+    let scale = info.channels.get(channel as usize)?.scale;
+    let (a, b) = (scale.physical(low)?, scale.physical(high)?);
+    Some([a.min(b), a.max(b)])
+}

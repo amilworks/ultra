@@ -22,11 +22,17 @@
 "area: viewer":
   - changed-files:
       - any-glob-to-any-file:
+          - "engine/**"
+          - "frontend/src/lens/**"
+          - "frontend/scripts/verify-lens*"
+          - "frontend/scripts/verify-lens/**"
           - "frontend/src/components/viewer/**"
           - "frontend/src/components/**Viewer**"
           - "backend/controlplane/internal/httpapi/*cifti*"
           - "backend/controlplane/internal/httpapi/*nifti*"
           - "backend/controlplane/internal/httpapi/imageservice*"
+          - "backend/controlplane/internal/httpapi/lens_*"
+          - "backend/controlplane/internal/{bytecache,chroma,coarse,raster,samples,tiff}/**"
           - "backend/deepagents_runtime/src/ultra_deepagents/imaging/**"
 
 "area: data":

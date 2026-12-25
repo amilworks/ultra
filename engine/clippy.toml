@@ -1,0 +1,12 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-print-in-tests = true
+
+disallowed-methods = [
+  { path = "std::time::Instant::now", reason = "not available on wasm32: pass the time in" },
+  { path = "std::time::SystemTime::now", reason = "not available on wasm32: pass the time in" },
+  { path = "std::thread::spawn", reason = "panics on wasm32-unknown-unknown" },
+  { path = "glam::Vec3::normalize", reason = "NaN for a zero vector: use try_normalize" },
+  { path = "glam::DVec3::normalize", reason = "NaN for a zero vector: use try_normalize" },
+]

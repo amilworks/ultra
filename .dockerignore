@@ -28,6 +28,9 @@
 .coverage
 htmlcov
 
+# Rust build results (several GB)
+**/target
+
 # Node / frontend artifacts (frontend is never a root-context build input)
 **/node_modules
 frontend/dist

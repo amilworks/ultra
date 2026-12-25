@@ -1,0 +1,499 @@
+# What the server sends
+
+The server sends the numbers in a file and says what they mean. It renders nothing.
+Every file reaches the browser in one form: **OME-Zarr over HTTP**, plus a small `ultra`
+block for facts OME-Zarr has no place for. A file that is not OME-Zarr is presented as
+one.
+
+This has three consequences:
+
+- One reader, in Rust, understands every source.
+- An OME-Zarr store is served as it was uploaded. Of any other file, level 0 has exactly the
+  numbers that are in it.
+- Windows, colours, slices and projections are never part of a request, so changing them
+  costs no request, and a chunk never has to be fetched twice.
+
+## 1. The document
+
+```
+GET /v2/uploads/{id}/lens
+GET /v2/uploads/{id}/lens?image=1&semantics=labels
+```
+
+Both parameters may be left out. `image` opens another picture of a file that holds several.
+`semantics` says what the numbers are, if the user knows better than the file. It decides how
+coarser levels are made (section 3) and comes back in the document. Another value than those
+below is `400`.
+
+```jsonc
+{
+  "format": "ultra-lens",
+  "version": 1,
+  // Relative to this document's URL. Holds the content version, see section 2.
+  "store": "lens/store/3f9c2a7be1d04c55/",
+  // Path of the picture inside the store, without slashes at the ends. "" is the root.
+  "image": "",
+  // Every metadata file the picture needs, by path in the store. Of an OME-Zarr store it is
+  // the text of each file, unchanged. Writers put a bare NaN into JSON, which only the reader
+  // can deal with.
+  "metadata": {
+    "zarr.json": "{\"zarr_format\": 3, \"node_type\": \"group\", \"attributes\": {\"ome\": {}}}",
+    "0/zarr.json": "{\"zarr_format\": 3, \"node_type\": \"array\"}"
+  },
+  // Optional facts. Each one that is present wins over the OME-Zarr metadata.
+  "ultra": {
+    "name": "brain.nii",
+    "semantics": "intensity",
+    "space": {
+      "index_to_world": [2, 0, 0, -90, 0, 2, 0, -126, 0, 0, 2, -72],
+      "unit": "millimeter",
+      "frame": "patient"
+    },
+    "channels": [
+      {
+        "name": "CT", "color": "#ffffff",
+        // Only if the file itself says which channels are on at first.
+        "active": true,
+        "window": [-160, 240],
+        "slope": 1, "intercept": -1024, "unit": "HU"
+      }
+    ],
+    "time": { "step": 0.8, "unit": "second" },
+    "no_data": -9999,
+    "initial": { "time": 0, "index": [45, 54, 45] },
+    "images": [{ "path": "0", "name": "Overview" }],
+    "notes": ["space:sform"]
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `metadata` | For Zarr v3 the `zarr.json` of the picture's group and of each array in its `multiscales`. For Zarr v2 the `.zgroup`, `.zattrs` and `.zarray` files. The server finds the arrays through `multiscales[0].datasets[].path` and reads nothing else into the document. If `?semantics=` leads to other levels, the `zarr.json` of the group names those, and is then not the text that lies in the store |
+| `name` | The name of the picture in the file, else the name of the upload. Left out for an OME-Zarr store: the reader finds the name in the metadata |
+| `semantics` | `intensity`, `labels` or `rgb`. Without it the reader decides from the metadata, and never from the pixels |
+| `index_to_world` | Three rows of four numbers, row by row. Carries the index `(x, y, z, 1)` of a **sample centre** of level 0 to world coordinates |
+| `frame` | `patient`: +x right, +y front, +z head (RAS+). `image`: +x right, +y down, +z away |
+| `unit` | A unit name as OME-Zarr spells it. Left out when the file gives none; never guessed |
+| `channels` | One entry per channel in storage order, or left out. The server sends `window`, `slope`, `intercept` and `unit`. For now it puts the names and colours into `omero.channels` in the metadata |
+| `window` | In physical units, `[dark, bright]` |
+| `slope`, `intercept` | `physical = slope · code + intercept` |
+| `no_data` | A stored code, not a physical value. The server sends the one that GDAL writes into a TIFF |
+| `initial` | Where the viewer starts. The server does not send it yet |
+| `images` | The pictures in a file that holds several. `GET …/lens?image={path}` opens another one |
+| `notes` | Facts the interface discloses, as stable codes. The list is in section 4 |
+
+A reader ignores a fact that it does not know. One that changes what the numbers mean needs a new
+`version`.
+
+`Cache-Control: no-store`, so that a revoked share or a new file version shows at once.
+
+| Status | Meaning |
+|---|---|
+| `200` | The document |
+| `202` | `{"status": "preparing", "progress": 0.42}` with `Retry-After`. A derivative is being written. `progress` runs from 0 to 1 and is left out while it is unknown |
+| `400` | `semantics` has another value than the three |
+| `401` | Not signed in |
+| `404` | Unknown file, or not the caller's. Nothing tells the two apart. Also an unknown `image` |
+| `415` | `{"error": "lens_unsupported", "reason": "…"}`. The interface uses the previous viewer |
+| `422` | `{"error": "lens_unreadable", "reason": "…"}`. The file is broken, or preparing it failed |
+| `500` | The stored file could not be read. The log says why |
+| `503` | Too much is in memory at the moment. `Retry-After` says when to ask again |
+
+If the picture is one of several in a file, the interface goes back to the one from before after a
+`404`, a `415` and a `422`.
+
+| Reason with `415` | |
+|---|---|
+| `disabled` | This format, the engine as a whole, or the cache a `.nii.gz` needs is switched off on this server |
+| `format` | This kind of file is not presented yet. Also a store from the time before uploads had a digest, a NIfTI header whose samples are in a second file, a TIFF with a compression that the server does not read, an LSM file, a file that has the name of a TIFF, PNG or JPEG and begins like none of them, and a picture with more than 4096 channels or more than 16,777,216 samples along an axis |
+| `data_type` | Samples such as complex numbers, or numbers of 12 bits in a TIFF |
+| `no_coarse_level` | The file has no level that is small enough to begin with, and is too large for one to be computed, or for its decoder. The limits are in section 3 |
+
+| Reason with `422` | |
+|---|---|
+| `header` | The header of a NIfTI file is not valid |
+| `truncated` | A NIfTI file ends before its samples do |
+| `damaged` | The content is not valid, for example packed data that cannot be unpacked. Also a stored file that no longer has the size of the upload. A TIFF is not read as a whole: if only a strip or tile of it is damaged or cut off, the document is `200` and that part `422` |
+| `metadata` | Metadata of a store is missing, or is not what OME-Zarr asks for |
+| `too_large` | A metadata file or the document is over its limit |
+| `preparing` | Writing the uncompressed copy failed |
+
+**Limits.** 16 levels, 1 MiB for each metadata file, 4 MiB for the document. Of a longer
+list only the first 16 levels are used, with the note `level:ignored:16`. A larger file is
+`422`.
+
+**Several pictures.** Some stores hold more than one: the series that bioformats2raw writes, or
+the groups `0`, `1` and so on. The server puts them into `images`. If a TIFF has several, they are
+in such groups too, with a `zarr.json` above them as bioformats2raw writes it. A plate lists its
+wells, and only these list pictures. It is not presented yet: `415` with `format`.
+
+## 2. The store
+
+```
+GET /v2/uploads/{id}/lens/store/{content}/{path}
+```
+
+`{content}` is the first 16 hex digits of the SHA-256 of `{source}:{presentation}`.
+`{source}` is the digest the catalogue holds: of the file, or of the tree manifest for a
+store of many files. For a file that is shown through a converted copy it is the digest of
+the copy. `{presentation}` is a number in the server's code. It grows whenever
+the server presents the same file in another way, such as with other chunks, because a
+browser would otherwise combine old chunks with the new description. A request with
+another `{content}` than the present one gets `404` with `X-Ultra-Lens: superseded`. So does
+one for a file that is not shown any more, because somebody has switched its format off or its
+copy is gone.
+
+Since the content of a URL never changes, a response carries
+`Cache-Control: private, max-age=604800, immutable`.
+
+| Case | Response |
+|---|---|
+| The object exists | `200`, or `206` for a `Range` request, `application/octet-stream`, `X-Content-Type-Options: nosniff` |
+| The store was uploaded without this chunk, or a TIFF without any plane of it | `404` with `X-Ultra-Lens: absent`, to be kept as long as a chunk. The chunk consists of the fill value |
+| The file, or this part of it, cannot be decoded | `422`. If it is a part, the rest may be all right |
+| Another `{content}`, or a file that is not shown any more | `404` with `X-Ultra-Lens: superseded`. The document has to be loaded again |
+| The file was deleted, or is not shared with the caller any more | `404` with the reason in JSON |
+| Not now | `503` with `Retry-After`: more than 256 MiB are in memory for chunks that are computed or sent, or the uncompressed copy of the file is being written again |
+| Anything else | `401`, `416`, `429`, `5xx`. An error. It never turns into black pixels |
+
+A server that says nothing for 30 seconds, before or in the middle of an answer, counts as a
+problem of the server, and so does an answer that breaks off. A page (`text/html`) in place of
+a chunk or a document comes from something on the way, such as a page to sign in. With any
+status other than `401`, `403` and `404` it is a problem of the server and not of the file.
+
+`502`, `504`, and `503` without `Retry-After` come from a proxy that does not reach the server, with
+or without such a page. For the reader the connection is lost then: it asks again until the server is
+back.
+
+What arrives damaged, and a page with status `200`, is asked for once more with `cache: "reload"`,
+because a browser keeps an answer whatever is in it.
+
+A `404` without JSON comes from a server that does not know these addresses, such as an older
+version that has been put back. For the reader that is the same as `superseded`, and if the document
+gets such an answer, the interface opens the previous viewer.
+
+The server ends an answer of which nobody takes 64 KiB within 30 seconds. A chunk on which it
+has worked for more than 5 seconds it finishes even if nobody waits any more, two at a time and
+each for up to two minutes, so that the next request finds it.
+
+The difference between `absent` and an error matters: without it a missing permission or a
+damaged upload would look like empty tissue. The server therefore answers
+`absent` only if the list of files written at upload does not name the path. If the list
+names it and the file is gone, or has another size than in the list, the answer is `500`. So it
+is if a single file no longer has the size of the upload. One that is gone is `404`, as for every
+other request about it. If other bytes stand in a file of the same size, the server does not notice.
+
+`Range` accepts one range, `bytes=a-b` or `bytes=-n`. Everything else is `416`, such as
+`bytes=a-` or several ranges, because no reader needs it. So is a range that begins beyond the
+object. The answer has a text and `Content-Range: bytes */{size}`. A range that only ends beyond
+the object is cut: this is how the reader asks for the first bytes of an object whose size it
+does not know.
+
+The reader uses ranges for the parts of a shard and for pieces of large Blosc chunks
+([decision 16](adr/0016-pieces-of-chunks.md)). Parts of one object have addresses of their own:
+the reader adds the range as a query, such as `0/c/0/0/0?bytes=a-b`, and the server ignores it.
+Chromium lets only one request at a time use the cache entry of an address, so parts with a
+common one would arrive one after the other. Answers that are not packed carry an `ETag`, because a
+browser keeps a part only with one. It is the same for all objects, since an address never stands
+for other content.
+
+The server has no headers for other origins. If the interface comes from another one than the API,
+whatever stands in front of the server has to add those that browsers ask for, with `X-Ultra-Lens`
+and `Retry-After` in `Access-Control-Expose-Headers`: without the first, empty tissue looks like an
+error. It should add `Timing-Allow-Origin` as well. Without that the browser does not say which
+answers it had kept, all of them count as sent, and the line looks faster than it is.
+
+A TIFF may announce planes that it does not contain, for example because they are in another
+file. In a chunk that has other planes their samples are 0.
+
+A stored file is sent as it is. The chunks of a presented file are raw samples, so they
+travel with `Content-Encoding: gzip` if the request accepts it and they get smaller. That
+makes scans about half as large and masks 30 to 70 times smaller, at about 7 ms of the
+server's time per MiB. The browser unpacks them itself. A request with `Range` gets the
+samples as they are.
+
+Every request is authorised against the caller, then the path is checked, then the file
+is opened without following links. The same holds for paths that come from a file's
+metadata and for `?image=`. A path that leaves the store is `404`, as is the list of files
+the platform keeps in it (`.ultra/tree-manifest.json`).
+
+## 3. How other files are presented
+
+| File | Presented as |
+|---|---|
+| OME-Zarr | Itself |
+| NIfTI | Zarr v3 with the dimensions `t c z y x`. Level 0 consists of byte ranges of the file, or of an uncompressed copy in the derivative cache if it is packed with gzip |
+| TIFF, OME-TIFF | The same, unpacked from strips and tiles, with the levels that the file has |
+| PNG, JPEG | The same. The file is decoded as a whole |
+| Files that the platform converted: vendor formats, every TIFF, PNG or JPEG that the server refuses, and photos of more than 192 MiB | The copy, which is a TIFF. What is known about the original goes before what the copy says |
+| Everything else | `415` for now |
+
+Chunks are not compressed: they have the codec `bytes` and nothing else. The three channels of
+a colour picture share a chunk. A chunk at the end of an axis may reach beyond it; the server
+fills it up with zero bytes, and the reader ignores them.
+
+OME-Zarr asks for a `window` for each channel in `omero`. The server leaves it out: nobody
+knows a good one without reading all samples, and the browser finds one in the first level that
+it loads. If the file has one, it is in `ultra.channels`. Nor does the server say which channels are
+`active` at first: no such file says it, and the reader has a rule for that.
+
+### Chunks of level 0
+
+A chunk has at most 1 MiB, and holds samples of one volume, or of the three of a colour picture:
+
+- If a plane has at most 1 MiB: whole planes. One, or as many as fit into 256 KiB, but not
+  more than the volume has. The first picture needs one plane and should not wait for others.
+- Otherwise, NIfTI: one plane is cut into parts of whole rows, `parts = ceil(plane / 1 MiB)`,
+  and each part has `min(ceil(rows / parts), floor(1 MiB / row))` rows. If even a row has more
+  than 1 MiB, which NIfTI-2 allows, the row is cut.
+- Otherwise, all others: tiles of at most 512 × 512, and smaller ones if those have more than
+  1 MiB. They are made of whole tiles or strips of the file, unless these are larger and have
+  to be cut.
+
+### Coarser levels
+
+A file with levels of its own keeps them, except for labels. It does not say how they were made,
+so they may be averages, and an average of labels is the label of something else. For labels, and
+for any file without levels, the server computes them when a part of them is asked for, and
+writes nothing down. If a file with levels is too large for that, labels get the levels of the
+file, with the note `levels:unknown`. A level that cannot be read, for example because it is packed
+in another way than the picture, is left out, with the note `pages:ignored`. If it was the only one,
+the file counts as one without levels.
+
+- Each level is computed from level 0, by the rule in `picture.md`, "Coarser levels that we
+  write". The axes shrink by 2 until the longest has at most 128 samples, or 512 if there is
+  only one plane. A file that is as small as that has no other levels. An axis whose samples lie
+  further apart waits until the others have caught up, whatever units the file uses for each.
+- There are two sets. `mean/1`, `mean/2` … are averages, `mode/1`, `mode/2` … have the most
+  frequent value. The document names the second set for labels, and the first for everything
+  else. `multiscales[].type` says which it is. The store holds both.
+- A chunk is a box of about 128 × 128 × 32 samples, half as deep for 4 bytes and a quarter for
+  8, or 512 × 512 if there is only one plane. It has at most 1 MiB. Each axis is cut into as few
+  parts as that allows, and these are as equal as they can be; only the last one may be shorter.
+  The samples are little-endian.
+- Each computed level states its scale and its translation, `spacing · (factor − 1) / 2`. For the
+  levels of a TIFF the server has only their sizes. It takes the whole number of samples that a
+  sample most likely covers, and leaves the translation out.
+- Samples with the no-data code, NaN and infinite numbers do not count. A block with values in
+  less than half of its samples has none either.
+- Whole numbers of 64 bits are averaged as floating-point numbers of 64 bits, so above 2^53 an
+  average is right in its first 15 digits only. Level 0 and the levels for labels have the
+  numbers of the file.
+- The levels end earlier if a chunk would need more than 128 MiB to be computed. That happens
+  only with labels, in volumes of about 1 GiB or more that are over 20 times as long as wide.
+
+What is above one of these limits is `415` with `no_coarse_level`, unless there is a copy:
+
+| What | At most |
+|---|---|
+| A volume, which is one channel at one time point, for its levels to be computed | 4 GiB, and 1 GiB for a packed TIFF. A `.nii.gz` is unpacked into the derivative cache, once, and may have 4 GiB |
+| The smallest level in a file | 512 MiB |
+| A strip or tile that can only be unpacked as a whole | 128 MiB |
+| All strips and tiles together from which a few rows of a computed level are made. For a stack with one strip per page those are several whole pages | 128 MiB, because they would be unpacked again for the next rows |
+| A PNG or JPEG when it is decoded | 320 MiB, and 448 MiB for all that its decoder needs. So a grey one with 8 bits may have 335 million pixels. A JPEG in colour may have 104 million if four of them share a colour, and 78 million if none do. If it is progressive, it may have 44 and 26 million. A PNG in colour may have 67 million, and 33 million with 16 bits |
+
+If a TIFF holds several pictures and the first or the largest one is above a limit, the whole file
+is refused. A label or an overview is never shown in place of the slide.
+
+### NIfTI facts
+
+- Byte order goes into the configuration of the `bytes` codec.
+- Real number types of 8 to 64 bits are presented. Others are `415` with `data_type`.
+- Dimension 5 is the channel axis, dimension 4 the time axis. More dimensions, if they are
+  longer than 1, are `415` with `format`.
+- A slope of 0 or a value that is not a number means that there is no scaling.
+- Intent code 1002 means `labels`.
+- `cal_min` and `cal_max` are the display window if `cal_max` is the larger one.
+- The affine comes from the sform, else the qform, else the voxel sizes, with the note.
+- The size computed from the header must fit into the file. Products are computed with an
+  overflow check. A file that is too short is `422`.
+
+### NIfTI and gzip
+
+Compression is recognised by the first two bytes, not by the name. The header says how
+many bytes there must be, and no more are written down. gzip compares its checksum only at the
+end of its data, so what follows the last sample is unpacked too and thrown away, up to 1 GiB.
+With more than that the file counts as damaged. After the end there may be anything.
+
+One file is unpacked once at a time, and at most two files at the same time. The document waits
+up to two seconds for the copy and then answers `202`. The previous viewer uses the same
+copy. If the cache is switched off (`ULTRA_CONTROL_NIFTI_DECOMPRESS_CACHE=0`), a `.nii.gz`
+is `415` with `disabled`.
+
+### TIFF, PNG and JPEG facts
+
+- Which of the three a file is, its first bytes decide, because names are often wrong. One that
+  begins like none of them is treated like any other kind of file that the server does not know.
+- A page of a TIFF is a coarser level of a picture before it if it is marked as one, by bit 0 of tag
+  254 or a 2 in tag 255, and if a sample of it covers a whole number of samples of the picture. Some
+  scanners for slides leave the mark out. So a page without it is a level too if a sample covers two
+  to four of the next finer level along each side, if both are in tiles, and if the page does not
+  say that it is one of its own: by bit 1 of tag 254, a 3 in tag 255 or a page number in tag 297.
+  If the picture has several slices, each needs a level of its own, and one without the mark has to
+  lie directly behind the next finer page of its slice. Every other page is a slice, or a picture of
+  its own, whatever its size.
+- A mask, which has bit 2 of tag 254 or a 4 in tag 262, only says which pixels of a page before it are
+  to be shown. It is neither a slice nor a picture, and is left out with the note `pages:ignored`. If
+  the first page has that mark as well, it means something else in this file, and no page is left out
+  for it. Nor is one that a description of the file names as part of a picture.
+- If one image in a description in OME-XML contradicts the pages, all of the description is left out,
+  with the note `metadata:ignored`. Somebody may have taken pages out of the file, and then nobody
+  knows which image the others belong to.
+- Some programs write the whole path of a file where a picture or a channel has its name. Only
+  the last part of it is sent, not the folders of the computer on which the file was made.
+- An axis that nobody has named is `z`. Of two such axes the first is `c`.
+- What ImageJ writes counts as well: the range in which a channel is shown is its `window`, and
+  distances in pixels give the proportions of a stack, without a unit. ImageJ says nothing about
+  planes that are exactly one unit apart, so where it says nothing they are. Within a plane it gives
+  the resolution of the page. If that is for an inch and the text says centimetres, or the other way
+  round, the resolution is right: a program that saves the file again leaves the text. ImageJ takes
+  the inch from any picture with dots per inch, so what is in inches counts only if the pixels are
+  finer than 10 µm, as in the next point. Otherwise it is left out, with a note. This includes the
+  distance of the slices, which is in inches for the same reason. It takes the centimetre in the same
+  way, but there people measure as well. So what is in centimetres is left out only if it is a number
+  of dots that is common in an inch, such as 72, 96 or 300. Beside any other unit, a
+  resolution that a print may have, which is one from 72 to 2540 dots in an inch, is left out with
+  the same note. So are distances on a map, or in a unit that nobody knows.
+- The resolution of a page is mostly about paper, and often made up. Where no description gives a
+  distance, it counts if it is finer than 10 µm, because nothing is printed like that. Otherwise it
+  is left out, without a note. It does not count either if a description is for a page of another
+  size, or gives a unit that nobody knows: programs that make a picture smaller mostly leave both as
+  they were.
+- The Python library tifffile calls the planes of an array channels if it writes them for ImageJ and
+  is not told what they are. They become `z`, with a note, if there are more than the seven that
+  ImageJ can merge into one picture, if the file says how far they lie apart, if it counts no slices
+  or time points beside them, and if nobody has shown them in colours, or given one of them a name,
+  a palette or a range of its own.
+- The scanners of Aperio write the distance into their description, as `MPP`. It is that of the slide.
+  So it does not count for an overview, or if the page has another size than the description says.
+- FluoView, a program for microscopes of Olympus, lists the axes in a tag of its own, 34361: first
+  the two of a page, then the one that grows with every page, and so on, each with a distance and
+  its unit. If the list does not fit the pages, or has an axis that is none of `z`, `c` and `t`,
+  such as places of the stage, the pages follow each other as `z`, with the note `metadata:ignored`.
+- A plane that a TIFF names but does not hold is 0.
+- In some scans 0 is white. Their samples stay as they are, and their channels are marked with
+  `"inverted": true` in `omero`.
+- A straight line in the calibration of ImageJ becomes `slope`, `intercept` and `unit`. ImageJ
+  uses one for 16-bit samples with a sign too, which it stores without the sign. The line that GDAL,
+  a library for maps, writes into a file becomes the same, if the file has one page and the line is
+  that of all channels. Anything else only gets a note, such as the square roots that scanners for
+  gels store.
+- A palette is replaced by its colours, on each page by those of its own. In a TIFF there are two
+  exceptions, because numbers are worth more than the colours they were last shown in. A palette
+  that goes from black to one colour in even steps, as ImageJ writes it, only gives the channel
+  this colour; if it goes the other way, the channel is marked as inverted too. And with several
+  channels, or if such palettes differ from plane to plane, they are left out, with a note. So is
+  every palette if a description puts pages with and without one together. Bio-Formats writes such
+  files.
+- Where a PNG is transparent, it is laid over white. In a TIFF the opacity is left out, with a
+  note. A fourth sample beside three colours counts as that if the file says so, or says nothing
+  about it. One beside a grey counts only if the file says so. Otherwise it is a channel.
+- Floating-point numbers of 16 bits in a TIFF are sent as ones of 32 bits, which hold each of them
+  exactly. The limits above count the size that is sent.
+- Pixels of a JPEG that share their colours get them mixed from the nearest two, across and down,
+  as in libjpeg. It makes no difference whether the JPEG is a file or a tile in a TIFF.
+- A photo is turned the way its Exif data says.
+
+### Converted copies
+
+The platform writes a manifest next to each copy, with the digests of both files, the shape,
+the number type, the names of the channels and the distances. A copy is used only if both
+digests are right and it has the shape and the number type of the original. The files of `.czi`,
+`.nd2`, `.lif`, `.dv` and `.r3d` also have to be converted by the reader made for them.
+
+The copy is also shown in place of a TIFF, PNG or JPEG that is refused. If there is none, or it is
+refused too, the answer says why the file is. If the file is damaged, the copy has the note
+`file:damaged`, because the program that writes it may have filled up what is missing.
+
+A PNG or JPEG of more than 192 MiB, when it is decoded, is shown through its copy as well if it has
+one with the same shape and number type. Of two such photos only one fits into the cache, so the
+copy, which has tiles, is faster as soon as two people look. The photo is not decoded then, so
+nobody learns whether it is damaged. The addresses of the photo stay valid for those who opened it
+before its copy was ready. The photo itself is shown if nobody knows whether its copy has the same
+samples: it is turned by its Exif data, or has a palette, numbers of fewer than 8 bits or pixels that
+are not opaque.
+
+Most TIFFs that are refused are only cut or packed in a way that the server does not read. It still
+knows what they say about themselves, and all facts come from there: what the samples stand for, the
+distances, the names and the notes. Such a copy also needs the shape, the number type and the colour
+of 0 that the server has found in the file itself. Where the server shows channels as depth, they
+may still be channels in the copy, and are shown as depth all the same, unless there are more than
+4,096. Formats such as `.svs` are
+TIFFs inside. Their facts come from the file as well, if the server finds a picture like the copy in it.
+
+The facts are those of the manifest if the server cannot tell what is in a file, or if the file has
+several pictures that are like the copy. The platform takes the resolution of a print for a distance,
+so of a TIFF, PNG or JPEG only what is finer than 10 µm counts there too.
+
+The program that writes a copy gives the channels colours that the original does not have, so
+these are left out until the manifest has the right ones. The levels of a copy are averages, so
+`multiscales[].type` says that, and each level has its translation.
+
+## 4. Notes
+
+| Code | Meaning for the interface |
+|---|---|
+| `space:sform`, `space:qform`, `space:pixdim` | Where a NIfTI affine came from. The last one has no orientation |
+| `space:none` | No physical size. Lengths are shown in samples |
+| `space:ignored` | A file gives distances in a way that is not read, such as those on a map, in a unit that nobody knows, or by a resolution that may be that of a print |
+| `levels:assumed` | The file does not say where coarser levels lie |
+| `levels:unknown` | The coarser levels of these labels are those of the file, and nobody knows how they were made. They may have labels that the file does not have |
+| `values:converted` | Samples were converted to 32-bit float with a loss |
+| `values:calibration-ignored` | A TIFF says what its samples stand for in a way that is not read, such as a curve or square roots, or something else for each channel. They are shown as they are stored |
+| `transform:ignored:{type}` | A coordinate transform the reader does not apply |
+| `axis:as-channels` | An axis of unknown meaning is shown as channels |
+| `axis:as-depth` | What a TIFF calls channels is shown as depth |
+| `level:ignored:{n}` | Level `n` is missing or does not match level 0. Loading is slower without it |
+| `levels:averages` | The coarser levels are averages. Averages of labels are no labels, so only level 0 is used |
+| `space:assumed:{axis}` | The file gives no unit for the distance along `z`, `y` or `x`. If that distance is 1, the samples are drawn as close as along the finest other axis. Any other number is taken in the unit of the others. The interface reads and measures no length along this axis |
+| `metadata:ignored` | The description in a TIFF contradicts its pages, or has an axis that is not read. It was left out, as a whole or in part |
+| `planes:elsewhere` | Some planes of a TIFF are in other files. They are shown as 0 |
+| `planes:missing` | The description in a TIFF does not say where some planes are. They are shown as 0 |
+| `pages:ignored` | Some pages of a TIFF cannot be read, are too large, or only say where others are transparent, and were left out |
+| `photometric:palette-ignored` | The numbers in a TIFF are shown, and not the colours that its palettes have for them |
+| `channel:alpha-ignored` | How opaque the pixels of a TIFF are was left out |
+| `orientation:ignored` | A TIFF is meant to be turned or mirrored, and is shown as it is stored |
+| `alpha:over-white` | Where a PNG is transparent, white is shown |
+| `file:converted` | The platform's copy is shown, not the file itself. The stored numbers are the same |
+| `file:damaged` | The file itself is damaged. Parts of it may be missing in the copy that is shown |
+| `scene:{n}/{count}` | The file holds several pictures, of which the copy has number `n` |
+
+The reader adds the ones it finds itself. An unknown code is shown as it is.
+
+## 5. Which viewer opens a file
+
+`GET /v2/uploads/{id}/viewer`, which the interface asks first, carries
+
+```jsonc
+"lens": { "supported": true, "format": "ome-zarr" }
+"lens": { "supported": false, "reason": "format" }
+```
+
+with `disabled` or `format`, the reasons of the `415` answer that the name and the type of the
+file, its first bytes and a copy tell. So the document can still refuse a file for which `/viewer`
+said yes. `format` is `ome-zarr`, `nifti`, `tiff`, `png`, `jpeg` or `converted`. A name does not tell
+it, because it can be wrong or changed. A store has no single file that could be downloaded, so the
+interface offers that only for the others. Without the field, with `false`, or after such a refusal
+the interface opens the previous viewer.
+
+If the engine opens files of this kind and the previous viewer fails, `/viewer` answers `200` with
+that viewer's "unsupported" description plus this field, instead of an error. The `message` in it
+is shown if the engine refuses the file as well. It says what is wrong with the file, or only that
+the server could not open it if a service failed.
+
+Two settings of the control plane decide:
+
+| Setting | Meaning | Default |
+|---|---|---|
+| `ULTRA_CONTROL_LENS_ENGINE_ENABLED` | The engine as a whole | `false` |
+| `ULTRA_CONTROL_LENS_ENGINE_FORMATS` | Formats it opens, separated by commas | `ome-zarr,nifti,tiff,png,jpeg,converted` |
+
+Taking a format out of the list is the way back if something is wrong with it. Pages that show
+such a file at that time learn it with the next chunk that they ask for (`superseded`), and the
+document then leads them to the previous viewer. `converted` stands for all copies: of files that
+the server does not read itself, and of those in the other formats that it refuses. A name in the
+list that stands for nothing is named in the log at the start.
+
+If the server does not know the format of a file, it reads the file and its copy once, at the
+first request, to compare their digests.

@@ -1,0 +1,746 @@
+//! How the planner uses a line with latency and limited bandwidth.
+//!
+//! The numbers are the ones that matter to people: when something appears, when it is
+//! sharp, and how many steps somebody sees who scrubs faster than data arrives.
+
+#![expect(clippy::unwrap_used, clippy::panic, reason = "this is test code")]
+
+use std::{
+    array,
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
+
+use lens_core::{
+    BlockKey, BlockRequest, BrickShape, BrickStats, ChannelInfo, Level, LevelGeometry, Reduction,
+    Semantics, SourceInfo, Space, VoxelType, Window,
+    color::Rgb,
+    glam::{DVec3, UVec2, UVec3},
+    source::{ChunkShape, Registration},
+    view::{Look, Stage, View, Viewport},
+};
+use lens_plan::{Job, Limits, LoadLimits, Plan, Planner, State};
+
+/// Milliseconds between two refreshes of the screen.
+const FRAME: f64 = 16.0;
+
+#[derive(Clone, Copy)]
+struct Line {
+    latency_ms: f64,
+    mbit: f64,
+}
+
+impl Line {
+    fn bytes_per_ms(self) -> f64 {
+        self.mbit * 1e6 / 8.0 / 1000.0
+    }
+}
+
+const HOME: Line = Line { latency_ms: 50.0, mbit: 50.0 };
+const CAMPUS: Line = Line { latency_ms: 40.0, mbit: 200.0 };
+const GIGABIT: Line = Line { latency_ms: 6.0, mbit: 900.0 };
+
+/// A chunk of the file: its level, and its number along x, y, z, the channels and time.
+type Chunk = (u32, [u32; 5]);
+
+struct Transfer {
+    chunks: Vec<Chunk>,
+    samples: u64,
+    /// Until the answer begins, in all
+    latency_ms: f64,
+    /// and from now on.
+    wait_ms: f64,
+    bytes: f64,
+}
+
+/// A browser with a planner, and a server that sends everything at the same time. What has
+/// arrived once stays in the browser's cache.
+struct Browser {
+    planner: Planner,
+    line: Line,
+    now: f64,
+    /// Requested blocks with the chunks that are missing.
+    jobs: Vec<(Job, HashSet<Chunk>)>,
+    transfers: Vec<Transfer>,
+    cache: HashSet<Chunk>,
+    /// Containers with the time at which it is known where their chunks are.
+    tables: HashMap<Chunk, f64>,
+    /// What the browser has kept from an earlier visit.
+    is_kept: fn(&Chunk) -> bool,
+    /// Whether some answers take longer than others.
+    is_uneven: bool,
+    /// The samples that the server has sent since the last block, and the shortest time until an
+    /// answer began.
+    sent: (u64, Option<f64>),
+    plan: Plan,
+    /// Blocks that were requested before, to notice repetitions.
+    seen: HashSet<(BrickShape, BlockKey)>,
+    repeated: usize,
+}
+
+fn source(
+    size: UVec3,
+    voxel: VoxelType,
+    factors: &[UVec3],
+    chunk: impl Fn(UVec3) -> UVec3,
+) -> SourceInfo {
+    let levels = factors
+        .iter()
+        .map(|&factor| {
+            let geometry = LevelGeometry::averaged(size, factor);
+            let UVec3 { x, y, z } = chunk(geometry.size);
+            Level {
+                geometry,
+                chunk: ChunkShape { x, y, z, c: 1, t: 1 },
+                container: None,
+                reduction: Reduction::Mean,
+            }
+        })
+        .collect();
+    SourceInfo {
+        voxel,
+        exact: true,
+        semantics: Semantics::Intensity,
+        levels,
+        registration: Registration::Declared,
+        channels: vec![ChannelInfo::default()],
+        times: 1,
+        time_axis: None,
+        space: Space::from_spacing(DVec3::ONE, None),
+        no_data: None,
+        initial_time: 0,
+        initial_index: size / 2,
+    }
+}
+
+fn halved(levels: u32, axes: UVec3) -> Vec<UVec3> {
+    (0..levels).map(|level| UVec3::ONE + axes * ((1 << level) - 1)).collect()
+}
+
+fn edges(ChunkShape { x, y, z, c, t }: ChunkShape) -> [u32; 5] {
+    [x, y, z, c, t]
+}
+
+/// The chunks that hold some of these samples.
+fn touched(level: u32, shape: ChunkShape, samples: &[Range<u32>; 5]) -> Vec<Chunk> {
+    let mut chunks = vec![(level, [0; 5])];
+    for (axis, edge) in edges(shape).into_iter().enumerate() {
+        let numbers = samples[axis].start / edge..=(samples[axis].end - 1) / edge;
+        let along = |(level, index): Chunk| {
+            numbers.clone().map(move |number| {
+                let mut index = index;
+                index[axis] = number;
+                (level, index)
+            })
+        };
+        chunks = chunks.into_iter().flat_map(along).collect();
+    }
+    chunks
+}
+
+impl Browser {
+    /// Opens a source on a laptop: 1440 × 900 at two device pixels each.
+    fn new(info: SourceInfo, looks: &[Look], channels: usize, line: Line) -> Self {
+        let mut planner = Planner::new(Limits {
+            gpu_bytes: 512 << 20,
+            texture_edge: 2048,
+            cube_edge: 64,
+            block_bytes: 4 << 20,
+            loading: LoadLimits { jobs: 24, bytes: 128 << 20 },
+        });
+        let mut view = View::first(&info);
+        view.channels.truncate(channels);
+        for channel in &mut view.channels {
+            channel.window = Some(Window::new(0.0, 100.0));
+        }
+        planner.open(info).unwrap();
+        planner.set_view(&view);
+        let columns = if looks.len() > 1 { 2.0 } else { 1.0 };
+        let (width, height) = (1440.0 / columns, 900.0 / columns);
+        planner.set_stage(Stage {
+            size: UVec2::new(2880, 1800),
+            pixel_ratio: 2.0,
+            viewports: looks
+                .iter()
+                .zip(0_u32..)
+                .map(|(&look, id)| Viewport {
+                    id,
+                    look,
+                    x: f64::from(id % 2) * width,
+                    y: f64::from(id / 2) * height,
+                    width,
+                    height,
+                    background: Rgb::BLACK,
+                })
+                .collect(),
+            ..Stage::default()
+        });
+        Self {
+            planner,
+            line,
+            now: 0.0,
+            jobs: Vec::new(),
+            transfers: Vec::new(),
+            cache: HashSet::new(),
+            tables: HashMap::new(),
+            is_kept: |_| false,
+            is_uneven: false,
+            sent: (0, None),
+            plan: Plan::default(),
+            seen: HashSet::new(),
+            repeated: 0,
+        }
+    }
+
+    /// The samples of a level along x, y, z, the channels and time.
+    fn size(&self, level: u32) -> [u32; 5] {
+        let source = self.planner.source().unwrap();
+        let UVec3 { x, y, z } = source.levels[level as usize].geometry.size;
+        [x, y, z, u32::try_from(source.channels.len()).unwrap(), source.times]
+    }
+
+    /// The samples of a block.
+    fn block(&self, BlockRequest { brick, shape, key }: BlockRequest) -> [Range<u32>; 5] {
+        let UVec3 { x, y, z } = shape.bricks * brick.size();
+        let [i, j, k] = key.coord;
+        let block =
+            [(i, x), (j, y), (k, z), (key.channel, shape.channels), (key.time, shape.times)];
+        let size = self.size(key.level);
+        array::from_fn(|axis| {
+            let (index, length) = block[axis];
+            index * length..((index + 1) * length).min(size[axis])
+        })
+    }
+
+    /// The samples of a chunk that belong to the picture. What a chunk at the edge has beyond it
+    /// hardly takes any room on the line.
+    fn extent(&self, shape: ChunkShape, (level, index): Chunk) -> [Range<u32>; 5] {
+        let (edges, size) = (edges(shape), self.size(level));
+        array::from_fn(|axis| {
+            let first = index[axis] * edges[axis];
+            first..(first + edges[axis]).min(size[axis])
+        })
+    }
+
+    /// What has to be sent for a block, answer by answer.
+    fn answers(&mut self, request: BlockRequest) -> Vec<(Vec<Chunk>, f64)> {
+        let level = request.key.level;
+        let Level { chunk, container, .. } = self.planner.source().unwrap().levels[level as usize];
+        let latency_ms = self.line.latency_ms;
+        let region = self.block(request);
+        let is_missing = |chunk: &Chunk| !self.cache.contains(chunk);
+        let Some(shape) = container else {
+            let chunks = touched(level, chunk, &region).into_iter().filter(is_missing);
+            return chunks.map(|chunk| (vec![chunk], latency_ms)).collect();
+        };
+        let mut answers = Vec::new();
+        for whole in touched(level, shape, &region) {
+            let extent = self.extent(shape, whole);
+            let all = touched(level, chunk, &extent);
+            let part = array::from_fn(|axis| {
+                region[axis].start.max(extent[axis].start)..region[axis].end.min(extent[axis].end)
+            });
+            let needed: Vec<_> =
+                touched(level, chunk, &part).into_iter().filter(is_missing).collect();
+            if needed.is_empty() {
+            } else if needed.len() * 2 >= all.len() {
+                answers.push((all, latency_ms));
+            } else {
+                // First where its chunks are, and then the chunks.
+                let known = *self.tables.entry(whole).or_insert(self.now + latency_ms);
+                let wait_ms = latency_ms + (known - self.now).max(0.0);
+                answers.extend(needed.into_iter().map(|chunk| (vec![chunk], wait_ms)));
+            }
+        }
+        answers
+    }
+
+    fn plan(&mut self) {
+        let plan = self.planner.plan(self.now);
+        self.jobs.retain(|(job, _)| !plan.cancel.contains(&job.id));
+        for job in &plan.start {
+            if !self.seen.insert((job.request.brick, job.request.key)) {
+                self.repeated += 1;
+            }
+            let source = self.planner.source().unwrap();
+            let size = source.voxel.size() as f64;
+            let shape = source.levels[job.request.key.level as usize].chunk;
+            let mut missing = touched(job.request.key.level, shape, &self.block(job.request));
+            missing.retain(|chunk| !self.cache.contains(chunk));
+            self.jobs.push((*job, missing.into_iter().collect()));
+            for (chunks, wait_ms) in self.answers(job.request) {
+                let is_coming = |chunk| self.transfers.iter().any(|t| t.chunks.contains(chunk));
+                if chunks.iter().all(is_coming) {
+                    continue;
+                }
+                let samples = chunks.iter().map(|&chunk| {
+                    let extent = self.extent(shape, chunk);
+                    extent.iter().map(|range| u64::from(range.end - range.start)).product::<u64>()
+                });
+                let samples: u64 = samples.sum();
+                let transfer = if chunks.iter().all(self.is_kept) {
+                    // Reading and decoding it.
+                    Transfer { chunks, samples: 0, latency_ms: 0.0, wait_ms: 8.0, bytes: 0.0 }
+                } else {
+                    let (_, [_, _, z, _, t]) = chunks[0];
+                    let slow = if self.is_uneven && (z + t) % 5 == 0 { 3.0 } else { 1.0 };
+                    Transfer {
+                        chunks,
+                        samples,
+                        latency_ms: self.line.latency_ms * slow,
+                        wait_ms: wait_ms * slow,
+                        bytes: samples as f64 * size,
+                    }
+                };
+                self.transfers.push(transfer);
+            }
+        }
+        if !plan.cancel.is_empty() {
+            let jobs = &self.jobs;
+            self.transfers
+                .retain(|t| jobs.iter().any(|(_, need)| t.chunks.iter().any(|c| need.contains(c))));
+        }
+        self.plan = plan;
+    }
+
+    /// Lets time pass until something arrives, but not beyond `end`. The line is shared by
+    /// everything that is being sent.
+    fn wait(&mut self, end: f64) -> bool {
+        while self.now < end {
+            let sending = self.transfers.iter().filter(|t| t.wait_ms <= 0.0).count().max(1);
+            let share = self.line.bytes_per_ms() / sending as f64;
+            let next = |t: &Transfer| if t.wait_ms > 0.0 { t.wait_ms } else { t.bytes / share };
+            let ms = self.transfers.iter().map(next).fold(end - self.now, f64::min).max(1e-3);
+            self.now += ms;
+            for transfer in &mut self.transfers {
+                if transfer.wait_ms > 0.0 {
+                    transfer.wait_ms -= ms;
+                } else {
+                    transfer.bytes -= share * ms;
+                }
+            }
+            let done: Vec<_> = self.transfers.extract_if(.., |t| t.bytes <= 0.5).collect();
+            for transfer in &done {
+                self.cache.extend(&transfer.chunks);
+                if transfer.samples > 0 {
+                    let (samples, after_ms) = &mut self.sent;
+                    *samples += transfer.samples;
+                    *after_ms = Some(after_ms.unwrap_or(f64::INFINITY).min(transfer.latency_ms));
+                }
+                for (_, missing) in &mut self.jobs {
+                    missing.retain(|chunk| !transfer.chunks.contains(chunk));
+                }
+            }
+            if self.deliver() {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Hands over the blocks whose chunks are all there.
+    fn deliver(&mut self) -> bool {
+        let varied = BrickStats { range: Some((0.0, 90.0)), has_missing: false, absent: false };
+        let done: Vec<_> = self.jobs.extract_if(.., |(_, missing)| missing.is_empty()).collect();
+        for (job, _) in &done {
+            let source = self.planner.source().unwrap();
+            let request = job.request;
+            let grid = request.brick.grid(source.levels[request.key.level as usize].geometry.size);
+            let channels = u32::try_from(source.channels.len()).unwrap();
+            let bricks: Vec<_> = request
+                .shape
+                .bricks_of(request.key, grid, channels, source.times)
+                .map(|key| (key, varied))
+                .collect();
+            let (samples, after_ms) = std::mem::take(&mut self.sent);
+            self.planner.sent(job.id, samples, after_ms);
+            self.planner.arrived(job, &bricks, self.now);
+        }
+        !done.is_empty()
+    }
+
+    /// Runs until a moment, with a plan for every refresh of the screen.
+    fn run(&mut self, end: f64) {
+        while self.now < end {
+            self.plan();
+            self.deliver();
+            let next = (self.now + FRAME).min(end);
+            while self.wait(next) {}
+        }
+    }
+
+    /// The time from now until something is true.
+    fn until(&mut self, is_true: impl Fn(&Plan) -> bool) -> f64 {
+        let start = self.now;
+        while self.now < start + 60_000.0 {
+            self.plan();
+            if is_true(&self.plan) {
+                return self.now - start;
+            }
+            // Planning for every single block would take the test long and change nothing.
+            let next = self.now + FRAME;
+            if self.deliver() || self.wait(self.plan.wake.unwrap_or(f64::INFINITY)) {
+                while self.wait(next) {}
+            }
+        }
+        panic!("not after a minute: {:?}", self.plan.report);
+    }
+
+    fn set(&mut self, change: impl FnOnce(&mut View)) {
+        let mut view = self.planner.view().unwrap().clone();
+        change(&mut view);
+        self.planner.set_view(&view);
+    }
+}
+
+/// Whether every viewport shows something everywhere.
+fn covered(plan: &Plan) -> bool {
+    let viewports = &plan.report.viewports;
+    !viewports.is_empty() && viewports.iter().all(|v| v.state != State::Loading)
+}
+
+/// Whether every viewport shows what was asked for.
+fn complete(plan: &Plan) -> bool {
+    plan.report.viewports.iter().all(|viewport| viewport.state == State::Complete)
+}
+
+/// What somebody sees who takes one step after the other.
+#[derive(Debug)]
+struct Scrub {
+    /// Different moments that were on screen.
+    seen: usize,
+    /// The longest time in which the picture did not change, in milliseconds.
+    freeze: f64,
+    /// Share of the frames in which the newest moment was on screen,
+    up_to_date: f64,
+    /// and in full detail.
+    sharp: f64,
+}
+
+/// Ten steps a second.
+fn scrub(browser: &mut Browser, steps: u32, step: impl Fn(&mut View, u32)) -> Scrub {
+    scrub_every(browser, 100.0, steps, step)
+}
+
+fn scrub_every(browser: &mut Browser, ms: f64, steps: u32, step: impl Fn(&mut View, u32)) -> Scrub {
+    let (mut shown, mut seen) = (browser.plan.report.shown, 0);
+    let (mut changed_at, mut freeze) = (browser.now, 0.0_f64);
+    let (mut frames, mut up_to_date, mut sharp) = (0, 0, 0);
+    for number in 1..=steps {
+        browser.set(|view| step(view, number));
+        let end = browser.now + ms;
+        while browser.now < end {
+            browser.run((browser.now + FRAME).min(end));
+            frames += 1;
+            let view = browser.planner.view().unwrap();
+            let moment = browser.plan.report.shown;
+            let focus = view.focus.round().as_ivec3();
+            let is_newest = moment.time == view.time && moment.slices == focus;
+            up_to_date += usize::from(is_newest);
+            sharp += usize::from(is_newest && complete(&browser.plan));
+            if moment != shown {
+                (shown, seen) = (moment, seen + 1);
+                changed_at = browser.now;
+            }
+            freeze = freeze.max(browser.now - changed_at);
+        }
+    }
+    let share = |count: usize| count as f64 / f64::from(frames);
+    Scrub { seen, freeze, up_to_date: share(up_to_date), sharp: share(sharp) }
+}
+
+/// An uncompressed fMRI file: 1200 volumes with chunks of one plane, without coarser levels.
+fn functional() -> SourceInfo {
+    let size = UVec3::new(91, 109, 91);
+    let mut info = source(size, VoxelType::F32, &[UVec3::ONE], |s| UVec3::new(s.x, s.y, 1));
+    info.times = 1200;
+    info
+}
+
+/// A scan with each slice in a chunk of its own, and coarse levels in thick ones, as often in
+/// files.
+fn scan() -> SourceInfo {
+    source(UVec3::new(512, 512, 200), VoxelType::I16, &halved(3, UVec3::ONE), |s| {
+        if s.x == 512 { UVec3::new(512, 512, 1) } else { UVec3::new(128, 128, 32) }
+    })
+}
+
+const FOUR_UP: [Look; 4] = [Look::Z, Look::Y, Look::X, Look::Volume];
+
+#[test]
+fn something_large_appears_at_once_and_then_gets_sharp() {
+    let cube =
+        source(UVec3::splat(2048), VoxelType::U16, &halved(5, UVec3::ONE), |_| UVec3::splat(64));
+    let mut slide = source(
+        UVec3::new(95_174, 91_416, 1),
+        VoxelType::U8,
+        &halved(8, UVec3::new(1, 1, 0)),
+        |_| UVec3::new(1024, 1024, 1),
+    );
+    slide.channels = vec![ChannelInfo::default(); 3];
+    for (info, look, channels) in [(cube, Look::Volume, 1_u8), (slide, Look::Z, 3)] {
+        let coarsest = info.levels.last().unwrap().geometry.size.as_dvec3().element_product();
+        let bytes = coarsest * info.voxel.size() as f64 * f64::from(channels);
+        let alone = HOME.latency_ms + bytes / HOME.bytes_per_ms();
+
+        let mut browser = Browser::new(info.clone(), &[look], channels.into(), HOME);
+        let first = browser.until(covered);
+        assert!(first < alone * 1.2, "{look:?}: {first} ms instead of {alone} ms");
+
+        let mut browser = Browser::new(info, &[look], channels.into(), GIGABIT);
+        let first = browser.until(covered);
+        let complete = browser.until(complete);
+        assert!(first < 60.0 && complete < 2600.0, "{look:?}: {first} ms, {complete} ms");
+    }
+}
+
+#[test]
+fn slices_do_not_wait_for_the_volume_beside_them() {
+    let info = source(UVec3::new(512, 512, 300), VoxelType::I16, &halved(3, UVec3::ONE), |s| {
+        UVec3::new(s.x, s.y, 1)
+    });
+    let mut browser = Browser::new(info, &FOUR_UP, 1, HOME);
+    // The other viewports need every slice of the file, this one needs a single one.
+    let axial = browser
+        .until(|plan| plan.report.viewports.first().is_some_and(|v| v.state == State::Complete));
+    assert!(axial < 900.0, "{axial} ms");
+    browser.until(complete);
+}
+
+/// The size of what one slice needs of a level of the file.
+fn bytes_of_a_slice(info: &SourceInfo, level: usize) -> f64 {
+    let Level { geometry, chunk, .. } = &info.levels[level];
+    let depth = chunk.z.min(geometry.size.z);
+    let samples = geometry.size.x * geometry.size.y * depth;
+    f64::from(samples) * info.voxel.size() as f64 * info.channels.len() as f64
+}
+
+/// Neighbouring slices and time points are loaded ahead. While nobody has moved, that is a
+/// guess, and the picture that somebody waits for comes before it.
+#[test]
+fn guesses_wait_for_the_picture() {
+    let size = UVec3::new(768, 512, 80);
+    let tiles = |_| UVec3::new(256, 256, 1);
+    let mut info = source(size, VoxelType::U16, &halved(2, UVec3::new(1, 1, 0)), tiles);
+    info.channels = vec![ChannelInfo::default(); 4];
+    info.times = 6;
+    let bytes = bytes_of_a_slice(&info, 0) + bytes_of_a_slice(&info, 1);
+    for line in [CAMPUS, HOME] {
+        let mut browser = Browser::new(info.clone(), &[Look::Z], 4, line);
+        let ms = browser.until(complete);
+        let alone = bytes / line.bytes_per_ms() + 2.0 * line.latency_ms;
+        assert!(ms < alone * 1.1, "{ms} ms instead of {alone} ms");
+
+        let steps: [fn(&mut View); 3] =
+            [|view| view.focus.z += 1.0, |view| view.focus.z -= 1.0, |view| view.time += 1];
+        for step in steps {
+            let mut browser = Browser::new(info.clone(), &[Look::Z], 4, line);
+            browser.until(complete);
+            browser.run(browser.now + 4000.0);
+            browser.set(step);
+            assert_eq!(browser.until(complete), 0.0, "loaded ahead");
+        }
+    }
+}
+
+#[test]
+fn a_slice_does_not_wait_for_a_stand_in_that_costs_more() {
+    let info = scan();
+    let (slice, coarse) = (bytes_of_a_slice(&info, 0), bytes_of_a_slice(&info, 2));
+    assert!(slice < coarse);
+    let mut browser = Browser::new(info, &[Look::Z], 1, HOME);
+    let first = browser.until(covered);
+    let alone = HOME.latency_ms + slice / HOME.bytes_per_ms();
+    assert!(first < alone * 1.2 && complete(&browser.plan), "{first} ms instead of {alone} ms");
+}
+
+/// Nothing can be seen without all of the channels, so one way to the server has to do.
+/// Two stores as people really have them: 64 slices in one chunk, and time points that share one.
+/// The rest of a chunk must neither hold up the slice, nor cost a volume more than it did.
+#[test]
+fn a_slice_does_not_wait_for_the_rest_of_its_chunk() {
+    let size = UVec3::new(512, 512, 134);
+    let stack = source(size, VoxelType::U8, &[UVec3::ONE], |_| UVec3::new(512, 512, 64));
+    let size = UVec3::new(1848, 1248, 1);
+    let mut series = source(size, VoxelType::U16, &halved(5, UVec3::new(1, 1, 0)), |size| size);
+    series.times = 61;
+    for (level, times) in series.levels.iter_mut().zip([3, 14, 58, 61, 61]) {
+        level.chunk.t = times;
+    }
+    let in_pieces = |whole: &SourceInfo| {
+        let mut info = whole.clone();
+        for level in &mut info.levels {
+            level.container = Some(level.chunk);
+            level.chunk = ChunkShape { z: 1, t: 1, ..level.chunk };
+        }
+        info
+    };
+    let time = |info: SourceInfo, look| Browser::new(info, &[look], 1, HOME).until(complete);
+    for whole in [stack.clone(), series] {
+        let [cut, whole] = [in_pieces(&whole), whole].map(|info| time(info, Look::Z));
+        assert!(cut < whole / 4.0, "{cut} ms instead of {whole}");
+    }
+    let [cut, whole] = [in_pieces(&stack), stack].map(|info| time(info, Look::Volume));
+    assert!(cut < whole * 1.1, "{cut} ms instead of {whole} for the volume");
+}
+
+#[test]
+fn channels_from_a_distant_server_arrive_together() {
+    let size = UVec3::new(800, 640, 24);
+    let tiles = |s: UVec3| UVec3::new(s.x.min(256), s.y.min(256), 16);
+    let mut info = source(size, VoxelType::U16, &halved(3, UVec3::new(1, 1, 0)), tiles);
+    info.channels = vec![ChannelInfo::default(); 3];
+    let line = Line { latency_ms: 200.0, mbit: 200.0 };
+    let alone = line.latency_ms + bytes_of_a_slice(&info, 2) / line.bytes_per_ms();
+    let first = Browser::new(info, &[Look::Z], 3, line).until(covered);
+    assert!(first < alone * 1.1, "{first} ms instead of {alone} ms");
+}
+
+/// A tile fills the window of requests alone. Between two of them, the line must not be idle for
+/// as long as a request takes to the server and back.
+#[test]
+fn large_tiles_follow_each_other_without_a_gap() {
+    let size = UVec3::new(2048, 2048, 30);
+    let tiles = |s: UVec3| UVec3::new(s.x.min(1024), s.y.min(1024), 1);
+    let mut info = source(size, VoxelType::U16, &halved(3, UVec3::new(1, 1, 0)), tiles);
+    info.channels = vec![ChannelInfo::default(); 2];
+    let bytes = bytes_of_a_slice(&info, 0) + bytes_of_a_slice(&info, 2);
+    for line in [HOME, Line { latency_ms: 200.0, mbit: 200.0 }] {
+        let ms = Browser::new(info.clone(), &[Look::Z], 2, line).until(complete);
+        let idle = ms - bytes / line.bytes_per_ms();
+        assert!(idle < 5.0 * line.latency_ms, "{idle} of {ms} ms for eight tiles");
+    }
+}
+
+/// The browser has kept the first time point. That says nothing about the line for the others.
+#[test]
+fn a_file_that_is_opened_again_is_there_at_once() {
+    let size = UVec3::new(800, 640, 24);
+    let tiles = |s: UVec3| UVec3::new(s.x.min(256), s.y.min(256), 16);
+    let mut info = source(size, VoxelType::U16, &halved(3, UVec3::new(1, 1, 0)), tiles);
+    info.channels = vec![ChannelInfo::default(); 3];
+    info.times = 80;
+    let mut browser = Browser::new(info, &[Look::Z], 3, HOME);
+    browser.is_kept = |(_, [.., time])| *time == 0;
+    let ms = browser.until(complete);
+    assert!(ms < 200.0, "{ms} ms for 36 tiles");
+    let mut most = 0.0_f64;
+    for _ in 0..120 {
+        browser.run(browser.now + FRAME);
+        most = most.max(browser.transfers.iter().map(|transfer| transfer.bytes).sum());
+    }
+    assert!(most < 3e6, "{most} bytes on their way on a slow line");
+}
+
+#[test]
+fn time_series_play_on_a_line_that_is_too_slow_for_them() {
+    let mut browser = Browser::new(functional(), &FOUR_UP, 1, CAMPUS);
+    browser.until(covered);
+    let scrub = scrub(&mut browser, 100, |view, step| view.time = step);
+    // A volume has 3.6 MB, and the line carries 2.5 MB between two steps.
+    assert!(scrub.seen >= 50 && scrub.freeze < 500.0, "{scrub:?}");
+}
+
+#[test]
+fn stacks_scrub_without_freezing() {
+    let size = UVec3::new(924, 624, 80);
+    let tiles = |_| UVec3::new(256, 256, 1);
+    let mut info = source(size, VoxelType::U16, &halved(3, UVec3::new(1, 1, 0)), tiles);
+    info.channels = vec![ChannelInfo::default(); 4];
+    for line in [CAMPUS, HOME] {
+        let mut browser = Browser::new(info.clone(), &[Look::Z], 4, line);
+        browser.set(|view| view.focus.z = 0.0);
+        browser.until(complete);
+        // Nobody reacts faster than that.
+        browser.run(browser.now + 300.0);
+        let scrub = scrub(&mut browser, 60, |view, step| view.focus.z = f64::from(step));
+        // After 250 ms the planner would give up the old slice, and show a coarse new one.
+        assert!(scrub.seen >= 57 && scrub.freeze < 250.0, "{scrub:?}");
+        assert!(scrub.up_to_date > 0.9, "{scrub:?}");
+        assert_eq!(browser.repeated, 0, "blocks were loaded twice");
+    }
+}
+
+/// 64 slices share their chunks. Those that begin the next ones are asked for before somebody who
+/// drags gets there.
+#[test]
+fn a_drag_goes_on_where_other_chunks_begin() {
+    let cubes = |_| UVec3::splat(64);
+    let info = source(UVec3::splat(512), VoxelType::U16, &[UVec3::ONE], cubes);
+    let mut browser = Browser::new(info.clone(), &[Look::Z], 1, GIGABIT);
+    browser.set(|view| view.focus.z = 0.0);
+    browser.until(complete);
+    let drag = scrub_every(&mut browser, FRAME, 250, |view, step| view.focus.z = f64::from(step));
+    // The line needs 290 ms for each layer of chunks, and there is one in 1024 ms.
+    assert!(drag.freeze < 100.0 && drag.sharp > 0.9, "{drag:?}");
+
+    // Four slices with every refresh, and all chunks are in the browser.
+    let mut browser = Browser::new(info, &FOUR_UP, 1, HOME);
+    browser.set(|view| view.focus.z = 0.0);
+    browser.until(complete);
+    let step = |view: &mut View, step: u32| view.focus.z = f64::from(4 * step);
+    let drag = scrub_every(&mut browser, FRAME, 120, step);
+    assert!(drag.freeze < 3.0 * FRAME && drag.sharp > 0.9, "{drag:?}");
+}
+
+/// The volume needs far more than the slices do. What it has on its way must stay little, or the
+/// next slice shares the line with all of that.
+#[test]
+fn slices_scrub_beside_a_volume_that_is_still_loading() {
+    for (mbit, latency_ms) in [(20.0, 30.0), (35.0, 30.0), (50.0, 50.0)] {
+        let mut browser = Browser::new(scan(), &FOUR_UP, 1, Line { latency_ms, mbit });
+        browser.set(|view| view.focus.z = 0.0);
+        browser.until(covered);
+        let scrub = scrub(&mut browser, 60, |view, step| view.focus.z = f64::from(step));
+        assert!(scrub.freeze < 300.0 && scrub.seen >= 57, "{mbit} Mbit/s: {scrub:?}");
+    }
+}
+
+/// On a line that needs longer for a volume than somebody for a step, the next one that is seen
+/// has the line for itself. Several of them would share it, and all come late.
+#[test]
+fn a_slow_line_carries_one_moment_after_the_other() {
+    for (mbit, latency_ms) in [(20.0, 30.0), (35.0, 30.0), (50.0, 50.0)] {
+        for wait_ms in [0.0, 300.0, 1000.0] {
+            let line = Line { latency_ms, mbit };
+            let mut browser = Browser::new(functional(), &FOUR_UP, 1, line);
+            browser.until(covered);
+            browser.run(browser.now + wait_ms);
+            let scrub = scrub(&mut browser, 60, |view, step| view.time = step);
+            let volume = 91.0 * 109.0 * 91.0 * 4.0 / line.bytes_per_ms() + latency_ms;
+            assert!(scrub.freeze < volume + 3.0 * FRAME, "{mbit} Mbit/s, {wait_ms} ms: {scrub:?}");
+        }
+    }
+}
+
+/// What nobody wants any more is cancelled after a while. On a line that needs longer than that
+/// for what is on its way, every moment lost its last few parts, and nothing was ever seen.
+#[test]
+fn a_time_series_does_not_stand_still_because_answers_are_uneven() {
+    for mbit in [100.0, 130.0, 160.0] {
+        for latency_ms in [25.0, 55.0] {
+            let line = Line { latency_ms, mbit };
+            let mut browser = Browser::new(functional(), &FOUR_UP, 1, line);
+            browser.is_uneven = true;
+            browser.until(covered);
+            let scrub = scrub(&mut browser, 60, |view, step| view.time = step);
+            assert!(scrub.freeze < 1500.0, "{mbit} Mbit/s, {latency_ms} ms: {scrub:?}");
+        }
+    }
+}
+
+#[test]
+fn a_fast_line_to_a_distant_server_is_used() {
+    let size = UVec3::new(512, 512, 128);
+    let info = source(size, VoxelType::U16, &[UVec3::ONE], |_| UVec3::splat(64));
+    let bytes = size.as_dvec3().element_product() * 2.0;
+    for latency_ms in [50.0, 150.0, 300.0] {
+        let line = Line { latency_ms, mbit: 1000.0 };
+        let mut browser = Browser::new(info.clone(), &[Look::Volume], 1, line);
+        let ms = browser.until(complete);
+        // One way for each time that what is on its way is doubled, and a few more because there
+        // are never more than 24 requests.
+        let most = bytes / line.bytes_per_ms() + 10.0 * latency_ms;
+        assert!(ms < most, "{latency_ms} ms away: {ms} ms, not {most}");
+    }
+}

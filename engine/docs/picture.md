@@ -1,0 +1,399 @@
+# What a pixel shows
+
+This is the definition of a correct picture. `lens-cpu` implements it directly, in
+`f64`, without shortcuts. `lens-gpu` implements it fast. The two are written
+separately from this text and compared pixel by pixel, so a change here is a change
+to both and to the tests.
+
+A picture is either **exact** or a **preview**. Everything below describes exact
+pictures. A preview may use fewer pixels, larger steps, only some of the slices of a slab,
+and the GPU's own filter. It is only shown while something moves or loads. Exact says how a
+picture was made from the samples of the level it names. It does not say that this level is
+the finest one, or that all of its data has arrived: the engine reports both separately.
+
+## Shared rules
+
+**Positions.** An index coordinate `i` is the centre of sample `i`, which covers
+`[i - ½, i + ½)`. The *base* grid is level 0. Level `L` places its samples at
+`base = scale · index + offset`. Pixel `x` covers `[x, x + 1)`; it is evaluated at its
+centre, `x + ½`.
+
+**Size.** With a pixel ratio of `r`, a viewport that begins at `x` and is `width` wide
+reaches from device pixel `round(x · r)` to `round((x + width) · r)`, and the same down. So
+viewports that touch have no gap between them.
+
+**Edges.** At whole zooms and in straight views, whole rows of pixels lie exactly on the
+edge between two samples. Rounding must not decide there. So `ε = 0.0019` of a sample is
+added to a position before it is compared with an edge. A position on an edge belongs to
+the upper sample. The *nearest sample* of `q` is `floor(q + ½ + ε)`. `ε` is not a fraction
+of a power of two on purpose: positions often are, and must not end up on the moved edge.
+
+- `ε` counts in samples of the grid in whose coordinates the position is given.
+- A ray is moved by `ε` on the two axes across its main axis, and not along it, when it is
+  compared with the sides of the visible box or with the walls between labels. Values are
+  read at the position that was not moved.
+- Something takes part only if its overlap is longer than `ε`: a slice in a slab, a sample
+  in the box, a plane of a ray. Overlaps are measured in samples of the level that is read.
+  Weights and lengths are the exact ones.
+- The same number, as a part of the way from black to white, keeps rounding from deciding
+  between brightnesses: at the threshold of a surface, for the channel that is lit, for the
+  matter whose light goes on, and in the output.
+
+**Codes.** Interpolation and projection act on stored codes. The display window comes
+after them.
+
+**Missing samples.** A sample is missing if it is not a finite number, if its size is
+3.4e38 or more (rounded to 32 bits), or if it equals the source's no-data code. For floats
+that code is first rounded to the type of the file. A code that a whole-number type cannot
+hold exactly is the code of no sample. Whole numbers of 64 bits are compared with it as `f64`.
+Samples outside the grid do not exist. When samples are averaged with weights:
+
+1. samples that do not exist are left out;
+2. if less than half of the remaining weight is on samples with a value, the result is
+   missing. "Half" is 0.499 here, so that rounding does not decide the frequent case of
+   exactly one half;
+3. otherwise the result is the weighted average of the samples with a value.
+
+**Tone.** `n = clamp((code - zero) / (one - zero), 0, 1)`, then `n^(1/gamma)`, then
+`1 - n` if inverted. `zero` and `one` are the window's ends converted to codes, so a
+negative slope needs no special case. Both are limited to ±4·10³⁷, so that `1 / (one - zero)` is
+a normal 32-bit number. A window whose low end is above its high end is put
+in order first, and the channel counts as inverted (or, if it was inverted, no longer). So
+gamma always acts from the low end of the window. A window without width is a threshold:
+`n = 1` for the values above it and 0 for all others. See `lens_core::tone`.
+
+**Colour.** A channel with a colour of its own shows `n` times that colour, which is not
+rounded. A channel with a colour map looks `n` up in the map's table of 256 entries, linear
+between them. Colours are sRGB code values.
+
+**Mixing.** *Add*: the sum over channels, each component limited to 1. *Maximum*: the
+largest of each component. Missing channels take no part. If every channel is missing, a slice
+shows the `pending` colour, so that nobody takes the place for a dark sample or for the end of
+the data, and a volume shows the background.
+
+**Output.** `floor(255 · v + ½ + ε)` for each component, written as exactly `k / 255`.
+
+**Extremes.** The largest or smallest value of a projection is the largest or smallest
+**physical** value. If the channel's slope is negative, that is the smallest or largest
+code.
+
+**Labels.** A label image is always read at the nearest sample, and never from a level that holds
+averages, because the average of labels 2 and 4 is not label 3. Only its first visible channel is
+shown. Label 0 is black, and a missing one is like a missing channel. Label `l` has
+the colour number `(l - 1) mod 255 + 1` of a table of 255
+(`lens_core::color::label_color`). They were chosen so that each can be seen on black and
+told from those near it in the table. A negative label counts as the number that has the same
+32 bits. Of a label with 64 bits, the upper and the lower half are combined by exclusive or: one
+below 2^32 stays as it is, and what would become 0 counts as label 1. Whether a label is missing is
+decided before that, by the number in the file. Window, gamma, colour maps, mixing and slabs do not
+apply.
+
+**RGB.** The three channels of an RGB source belong together. It is drawn as three
+channels in pure red, green and blue, mixed with *Add*, and a fourth channel is ignored. For a
+*photograph*, which has 8 bits, one slice and one time point, the window is the full range. For
+all others it can be chosen, because stacks, series and cameras with more bits hold
+measurements, and these seldom fill the range: the three share the smallest window that holds
+those given for them, since with one for each, grey would not stay grey. If no channel is
+given, it is the full range of the type (0 to 1 for floats). No other setting for channels
+applies.
+
+Slabs of it offer only *Mean*, and volumes *Mean* and *Composite*, in which matter has the colour
+of the sample itself. The largest red, green and blue along a ray come from different places and
+together are not the colour of anything, and a surface has the pure colour of one channel. So
+any other mode is drawn as *Mean*. What is bright is dense, and so is a white background: of a
+stack of stained sections *Composite* shows the outside, and *Mean* also what is within.
+
+**Channels without a window.** A channel whose window is not known yet is loaded and takes no
+part in the picture.
+
+**Interpolation** is a setting of the slices and another one of the volume.
+
+**Settings.** A setting outside its range is limited to it, and one that is not a number
+is the lower end: density 0 to 1000, floor 0 to 0.999, surface, lighting and the ends of the
+clip box 0 to 1. Gamma goes from 0.05 to 8, and is 1 if it is not a number. The time and the
+focus are limited to the data. A camera whose place, direction or scale is not a finite
+number, or whose scale is not above 0, sees nothing: the picture is the background.
+
+**Automatic window.** A channel whose file states no window gets one from its samples, once,
+for all its slices, time points and zooms. What decides is in how many places something is, and
+not how many samples it has: a hundred cells may have as many as one speck of dust.
+
+1. **Overview.** The reader looks at the coarsest level that has at least 65,536 samples at one
+   time point, or at level 0 if none has: at 16 MiB of plain data or nine chunks, whichever is
+   more, but at most 64 MiB and 24 chunks. They come from three time points at equal distances,
+   the first and the last among them, or from more if so many can be seen as a whole. They are
+   spread evenly, are other ones at every time point, and one of them is the chunk in the
+   middle. If these are all chunks of the level, it looks at 24 time points in them, or at all
+   if there are fewer. Of more than 524,288 samples, every n-th is taken, and n is odd.
+2. **Places.** Each chunk is halved along its longest side until a part has no more than a
+   1,024th of all samples that were taken, or 64 if that is more. Such a place is as dark and as
+   bright as its samples once a hundredth of them was left out at each end, and at least one,
+   because a pixel may be broken.
+3. **No measurements.** The smallest and the largest code of all may stand for a margin that
+   somebody filled, or for what was too bright for the camera. One of them does if at least a
+   thousandth of the samples have it, if no more others have a code nearby, and if it is far from
+   everything else. "Everything else" is the window of the places that neither have such a code
+   nor touch one that has, without a 64th of them at each end. It also holds the codes of all other
+   samples, without a twentieth of them at each end: of a mask only those places show a difference
+   where two things touch, and nothing may vanish in its background. "Far" is more than twice the
+   width of that window, and "nearby" is at most half of that distance. Samples with such a code do
+   not count, nor do the places that have one. If fewer than a 32nd of the places are left for the
+   window, they are too few to say that a code which more than a twentieth of the samples have is no
+   measurement.
+4. **The middle** is the median of the other samples. If more than half of them share one code,
+   that is a mask or an empty background, and the rest decide.
+5. **Things.** Let `w` be how far the darkest and the brightest sample of a place are apart in
+   the quietest tenth of the places, at most. What is no more than `1.5 w` from the middle is
+   noise. There is a thing where a place is farther away than that, and none that touches it is
+   farther. `d` is the median distance of all things, dark or bright.
+6. **The ends.** A place at `k d` is too rare to count if fewer than `2 (k - 2.5)` per cent of the
+   places at the same time point are about as far on that side: at least four fifths. The window
+   ends on each side at the farthest place that is not too rare and touches none that is.
+7. **Closer.** Averages hide what is small. So the reader then looks at level 0, in the chunk
+   that holds the end that is farther from the middle, unless the overview was at level 0 already
+   or that chunk is larger than 16 MiB. If the overview shows no difference at all, it looks at
+   two chunks. The middle stays that of the overview, noise is what it is at level 0, and the
+   things of both looks make `d`. A code is no measurement there only if it is far from the other
+   codes of the overview, too. Then the overview does not count on that side. The window holds the
+   middle and the ends of both looks.
+8. **What many samples have** is not rare, however far it is: a cell may fill half of a picture
+   and be a hundred times as far from the background as its noise. So at most a twentieth of
+   the samples of the overview lie beyond an end of the window. If there are more, it moves
+   out until there are not. Samples that are no measurements do not count here either.
+
+**At a glance.** Nothing can be shown without a window, and on a slow line all of this takes a
+second or more. So the reader also answers sooner: it takes the same steps with three chunks in
+the overview, and does not look closer at a chunk above 2 MiB. Such a window is shown until the
+full look is over, which begins when the slices on screen have arrived. If a full look would
+need no more chunks, the glance is one, and nothing changes afterwards. That is so for most
+files.
+
+Samples without a value do not count. If both ends are the same, the range of all codes takes
+their place. In an RGB source the window begins at 0, even if nothing is that dark. There is no
+window for labels, for photographs and for data without any difference. A colour that is not black
+everywhere has one all the same: it ends at its largest value.
+
+**Histogram.** It counts the samples of the full overview, in equal bins of physical values. A
+value on the edge between two bins belongs to the upper one, and the largest to the last.
+
+**Data that is not there.** Where a brick of the level has not arrived, or cannot, the
+next coarser level that is there takes its place. Where there is none, a slice shows the
+`pending` colour and a ray passes through as if every sample were missing. The colours of an
+RGB source are there or missing together: sharp red over coarse green and blue would be colours
+that the file does not have.
+
+In a slice, and in a volume drawn as matter or as a surface, a hole in one channel hides the others.
+So there a channel takes part from the moment in which it can be drawn without one, not counting
+bricks that are themselves broken. Then it stays, even if a movement uncovers a hole, until nothing
+of it in sight is there at any level. Each viewport goes by what it has itself, and does not wait for a
+channel that it has nothing of once something has failed. The channel keeps its share of the memory, so
+that the level of the others does not change when it comes and goes. If no channel takes part, all of
+them are drawn with their holes, and that stays so once there is a place where none of them has one. In
+a maximum or a mean every channel is looked at by itself. A hole hides nothing there, so all of them
+take part from their first brick on. A picture that lacks any of this is never reported as complete.
+
+## A slice
+
+Let `p` be the base position under the pixel centre. The two in-plane axes are treated
+separately and in the same way; the third is the *normal*. Where a pixel is a whole number of
+samples wide, or a sample a whole number of pixels, the picture is moved by at most half a
+pixel, or half a sample, so that their edges meet (`PlaneCamera::frame`). At 100 % every
+pixel then shows exactly one sample.
+
+1. **Outside.** If `p + ε` is outside `[-½, N - ½)` on an in-plane axis, the pixel is the
+   background. `N` is the size of level 0.
+
+2. **Slices.** The *focus slice* is the base slice nearest to the view's focus. How many slices
+   are shown as one is a setting for each of the three directions.
+   - One slice: the sample of level `L` that covers the centre of the focus slice. The outer
+     edge of the last sample belongs to it.
+   - A slab of `s > 1` slices starts at `first = focus - floor((s - 1) / 2)` and covers
+     the base interval `[first - ½, first + s - ½)`, cut to the grid. It consists of every
+     sample of level `L` whose own interval overlaps this one by more than `ε`.
+
+3. **In-plane filter.** Let `q` be `p` in level `L` coordinates, limited to the extent
+   `[-½, N_L - ½]` of that level's samples, and `w` the width of a pixel in samples of
+   level `L`, for one axis.
+   - *Nearest* interpolation and `w ≤ 1 + ε`, and labels at any `w`: the nearest sample of
+     `q`, limited to the grid.
+   - Otherwise: the average over the box `[q - W/2, q + W/2)` with `W = max(w, 1)`. The
+     weight of a sample is the length of its interval inside the box.
+
+   With `W = 1` this is linear interpolation. With `W > 1` it is the exact area average.
+   The two meet at 100 % without a jump. The weight of a sample in the plane is the
+   product of its weights on the two axes.
+
+4. **Projection.** Step 3 gives one value per slice of the slab. *Maximum* and *Minimum*
+   take the extreme, *Mean* averages with the overlap lengths from step 2 as weights.
+   Slices without a value are left out; if none has one, the result is missing.
+
+5. Tone, colour, mixing, output.
+
+Values are never interpolated between slices. A slice view shows slices that exist.
+
+**Level.** A level is fine enough if on both in-plane axes its samples are at most one device
+pixel wide, or as fine as those of level 0. The engine shows the coarsest one of these that
+keeps every slice, as long as a pixel is at most four of its samples wide on both axes.
+Otherwise it shows the coarsest one that is fine enough. A level that has no sample at the
+focus slice, or at one of the slices of a slab, as in a cropped pyramid, is not used for it.
+Lengths that differ by up to 1 % count as equal here, because factors of levels are often not
+exact.
+
+## A volume
+
+Let `q(t) = o + t · d` be a ray in coordinates of level `L`, `A` the matrix that carries
+index differences of level `L` to world coordinates, and `Δs₀` the finest sample distance
+of level 0 in world units.
+
+1. **Box.** The clip box from `c₀` to `c₁` is rounded to whole base slices, at least one per
+   axis: from `first = min(floor(c₀ N + ½), N - 1)` to `last = max(floor(c₁ N + ½) - 1,
+   first)`, which is the interval `[first - ½, last + ½)`. The *samples in the box* are, on
+   each axis, those of level `L` whose interval overlaps it by more than `ε`, and at least the
+   nearest one. **No other sample is ever read.** An index beyond them is replaced by the
+   nearest one in the box. So nothing that was cut away shines through, and the outermost
+   samples go on to the edge of the data.
+
+2. **Segment.** The visible part of the ray is inside the box and, in a perspective view,
+   in front of the eye (`t ≥ 0`). It enters the box through the side that it crosses last. If
+   it crosses two at once, x comes before y and y before z. A ray whose eye is inside the box
+   enters through none.
+
+3. **Planes.** The *main axis* `a` is x; y takes its place if `|d_y| > 1.001 · |d_x|`, and
+   then z takes the place of that one if `|d_z|` is more than 1.001 times as large. The ray
+   is evaluated where it crosses the planes `q_a = k · h` for integers `k`, with `h = ½`,
+   and `h = 1` for *Mean*. That is every layer of samples, and the middle between layers.
+
+   A plane stands for the cell `[k·h - h/2, k·h + h/2]` along `a`. It counts if this cell
+   overlaps the visible segment by more than `ε`. Its *length* `ℓ` is that overlap in world
+   units, `overlap · |A d| / |d_a|`. The position on the plane is used even if it lies just
+   outside the segment. A ray on which no plane counts is background, also at a cut.
+
+   The positions belong to the data. They do not depend on where the ray enters, on bricks
+   or on what was skipped. The lengths add up to the length of the segment, so uniform
+   matter has the same opacity at every level and step.
+
+4. **Value.** *Linear*: the trilinear average of the 8 samples around the position.
+   *Nearest*: the nearest sample. On axis `a` the coordinate is exactly `k · h`.
+
+5. **Mode.** `n_c` is the brightness of channel `c` (tone applied to the value).
+   The *slice colour* of a position is what a slice view shows there: tone, colour and
+   mixing of all visible channels.
+
+   - **Maximum.** Per channel the largest value on the rays of the pixel, then tone, colour
+     and mixing. An inverted projection is therefore the inverted picture of the same maximum.
+     Unlit.
+
+   - **Mean.** Per channel the average code on the rays of the pixel, weighted with `ℓ`, then
+     tone, colour and mixing. Positions without a value are left out. Unlit. Looking straight
+     along an axis it is the exact average of the samples.
+
+   - **Composite.** From front to back. At each position let `n` be the largest `n_c`. A
+     position where every channel is missing is transparent.
+     The extinction is `τ = density · clamp((n - floor) / (1 - floor), 0, 1)` and the
+     opacity `α = 1 - exp(-τ · ℓ / Δs₀)`. The colour is the slice colour times the light.
+     It is added as `C += (1 - A) α · colour`, `A += (1 - A) α`. The ray ends when
+     `A > 0.995`. The result is `C + (1 - A) · background`.
+
+   - **Surface.** The first plane at which any `n_c` reaches the threshold, which is when
+     `n_c ≥ threshold - ε`.
+     - If that is the first plane of the ray, the ray starts inside the object, at a
+       cut or at the edge of the data. The result is the slice colour, unlit.
+     - Otherwise the crossing is refined by five bisections between it and the plane
+       before; it is the end that reaches the threshold. The result is `table_c(1)` times
+       the light of that channel. If several channels cross in the same step, the nearest
+       refined crossing wins, then the first channel in the list.
+     - A ray without a crossing is background.
+
+6. **Cut faces.** If `cut_faces` is on, the mode is Composite and the ray enters the
+   visible box through a clip plane that lies inside the data, the result is the slice
+   colour of the entry point, unlit and opaque. The entry point is first moved along the
+   clip axis to the centre of a sample, so that the face shows a slice that exists: of the
+   samples in the box, the one nearest to the first base slice inside the cut. If no channel
+   has a value there, the ray goes on as if there were no face.
+
+7. **Light.** `1 - 0.7 · s · w · (1 - |g · v|)`, with `s` the lighting strength, `v` the
+   direction of the ray and `g` the direction of the gradient, both of length 1 in world
+   space.
+
+   - The gradient is that of the channel with the largest `n_c`. A later channel in the list
+     has to be brighter by more than `ε` to take the place of an earlier one.
+   - It uses central differences: half the difference of the values, as in step 4, one sample
+     of level `L` to each side of the position on each axis. The step is not shortened at the
+     edge of the data, where the outermost samples go on. A neighbour without a value counts as
+     the code of brightness 0, as if nothing were there. The inverse transpose of `A` carries
+     the gradient to world space.
+   - `w = m² / (m² + 0.01²)`, with `m` the length of the world gradient times the window's
+     gain times `Δs₀`: the change of brightness over the finest sample distance. Where the
+     data is flat the light is therefore 1, instead of the direction of its noise.
+   - Light changes no faster than the samples do, and it takes more time than everything else.
+     So in Composite, a plane in the middle between two layers has the light of the plane
+     before it, if that one counts and is clearly above the floor (`n > floor + ε`). Otherwise
+     it has its own.
+
+   It applies to Composite and Surface only.
+
+8. **Several rays.** With one ray per pixel, objects between two rays disappear. Let `w` be
+   the width of a pixel (in a perspective view: at the centre of the view), divided by the
+   finest sample distance of level `L`. A pixel has `n × n` rays, `n` the smallest whole
+   number not below `w - ε`, from 1 to 8. They start at `((i + ½)/n, (j + ½)/n)` in the
+   pixel. *Maximum* takes the largest value over all of them, *Mean* the average over all
+   their planes, and only then come tone and colour. So a bright speck keeps its brightness
+   however small the picture is. For Composite and Surface the pixel is the average of the
+   rays' results, background included.
+
+**Labels in a volume.** A label volume is made of solid boxes. One ray per pixel, through its
+centre. The pixel shows the first sample with a non-zero label whose box the ray passes
+through inside the visible box, found by walking from box to box, so that nothing is
+stepped over. A box counts if the ray, moved as described under *Edges*, stays in it for
+more than `ε/2` along the main axis. It has the label's own colour. If the ray starts in that box, the pixel is
+unlit. A ray starts in the first box that counts. Otherwise the pixel has the light of the
+trilinearly interpolated indicator "has this label", with a gain of 1, at the point where the
+ray enters the box. The outermost samples in the visible box stand for everything beyond
+them. The volume mode, window and density do not apply.
+
+**Level.** One level per picture: the coarsest that is fine enough on all three axes, in the
+sense of a slice, or with *full detail* the finest; and in both cases the finest that fits
+into memory if that one does not. A coarser level holds averages in most files, and the largest average
+is smaller than the largest sample. So the engine reports the level, how it was made and
+whether memory was the limit, and the interface says so next to the picture.
+
+## Around the pictures
+
+A viewport has its own background, which also fills it while there is no picture. Between
+viewports the stage has another one. Lines lie over the pictures and never change them: in a
+slice where the other slices on the stage are, with a gap around the point that they share,
+and in a volume the outline of each slice. A scale bar has a round length and takes at most
+160 logical pixels and a fifth of the viewport. In a perspective view there is none, because no
+length is right.
+
+## Coarser levels that we write
+
+Levels in a file are used as they are. When the server computes levels ([`wire.md`](wire.md),
+section 3):
+
+- From one level to the next, an axis is halved if its sample distance is at most 1.5 times
+  the finest one of the level. Thick-slice CT thus keeps all its slices until x and y have
+  caught up. A size is halved upwards, so 5 samples become 3.
+- Every sample is computed from **level 0**, over the block of base samples it covers, with
+  the rule for missing samples above. A block at the end of an axis averages the samples it
+  has. Integers are rounded once, `floor(x + ½)`. Those of 64 bits are averaged as
+  floating-point numbers of 64 bits, so above 2^53 an average is right in its first 15 digits
+  only.
+- A label is the most frequent one in the block, the smallest of them on a tie. Missing ones
+  do not count, and if less than half of the block has a label, the result is missing.
+
+## Tolerances
+
+| Comparison | Allowed difference |
+|---|---|
+| Label slices, and nearest sampling in a window 255 codes wide | none |
+| Slices, any other setting | 1 of 255 |
+| Volume, Maximum and Mean | 1 of 255 for 99.9 % of the pixels |
+| Volume, Composite, Surface and labels | 2 of 255 for 99.9 % of the pixels |
+
+The mean difference over the whole picture stays below 0.05 of 255 in every row.
+
+The remaining 0.1 % are rays that graze an edge of the data, a cell or a surface within
+rounding error, where one side samples once more than the other. A share of pixels cannot
+tell such a ray from a mistake. So the tests of `lens-gpu` allow a larger difference only
+where the reference itself makes it when its camera moves by 1/1024 of a sample.

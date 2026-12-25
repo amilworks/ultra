@@ -1,0 +1,614 @@
+//! Turns a view into requests and a picture.
+
+use std::{collections::BTreeMap, mem};
+
+use lens_core::{
+    BrickKey, BrickShape, BrickStats, Failure, SourceError, SourceInfo,
+    glam::UVec3,
+    num,
+    view::{Gesture, Ignored, Stage, View, Viewport},
+};
+
+use crate::{
+    atlas::{Arrival, Atlas, BrickId, Claim},
+    blocks::{Blocks, Cuts, Wishes},
+    cameras::{Cameras, Subject},
+    frame::{AtlasSpec, Frame, Ground},
+    loading::{Job, JobId, LoadLimits, Loader, Sent, Urgency},
+    lost::{Lost, lost, without},
+    moments::{Course, Heading, Moment, Progress, Timeline},
+    on_screen::OnScreen,
+    report::{Report, describe},
+    scene::{Scene, device_rect, is_there},
+    sight::{InSight, Purpose},
+};
+
+/// What the device allows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// GPU memory for bricks, in bytes.
+    pub gpu_bytes: u64,
+    /// The longest edge of a 3D texture.
+    pub texture_edge: u32,
+    /// The longest edge of a volume brick, a power of two.
+    pub cube_edge: u32,
+    /// Decoded size of one block, in bytes.
+    pub block_bytes: u64,
+    /// Requests in progress.
+    pub loading: LoadLimits,
+}
+
+/// What to do now.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Plan {
+    /// Memory to create before anything is copied into it.
+    pub atlas: Option<AtlasSpec>,
+    /// Requests to start, the most urgent first.
+    pub start: Vec<Job>,
+    /// Requests to cancel.
+    pub cancel: Vec<JobId>,
+    /// The picture. Without a source it has only the empty viewports.
+    pub frame: Frame,
+    /// What to tell the interface.
+    pub report: Report,
+    /// When to plan again although nothing has happened.
+    pub wake: Option<f64>,
+}
+
+/// Steps loaded ahead in the direction of the last one, and in the other direction.
+const AHEAD: i32 = 6;
+const BEHIND: i32 = 2;
+/// Somebody who scrubs takes more than that in the time in which data arrives. For them it is as
+/// many as they take in a quarter of a second, up to so many.
+const FARTHEST: i32 = 32;
+/// The same while nothing has moved yet, in both directions together.
+const AROUND: usize = 3;
+
+/// What a brick is wanted for, in the order in which memory is given out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Class {
+    /// Something to see in every slice,
+    FirstSlice,
+    /// and in the volume.
+    FirstVolume,
+    /// The same for the moment that is being loaded, if the view has gone on since.
+    Begun,
+    /// What is on screen until then. This keeps bricks, and loads none.
+    Held,
+    SlicePreview,
+    Slice,
+    VolumePreview,
+    Volume,
+    /// Something to see after the next steps,
+    FirstAhead,
+    /// and the next steps in full.
+    Ahead,
+}
+
+impl Class {
+    /// The order in which bricks are loaded: 0 comes first.
+    fn turn(self, has_moved: bool) -> u8 {
+        match self {
+            Self::Begun => 0,
+            Self::FirstSlice => 1,
+            Self::FirstVolume => 2,
+            // Coarse pictures of the next steps are small. They are worth more to somebody
+            // who scrubs than the details of a slice that is gone in a moment.
+            Self::FirstAhead if has_moved => 3,
+            Self::SlicePreview => 4,
+            Self::Slice => 5,
+            Self::VolumePreview => 6,
+            Self::Volume => 7,
+            Self::FirstAhead => 8,
+            Self::Ahead => 9,
+            Self::Held => 10,
+        }
+    }
+
+    /// `is_next` tells whether earlier moments are on their way.
+    fn urgency(self, has_moved: bool, is_scrubbing: bool, is_next: bool) -> Urgency {
+        match self {
+            Self::Ahead | Self::FirstAhead if !has_moved => Urgency::Guess,
+            Self::FirstSlice | Self::FirstVolume if is_next => Urgency::Next,
+            Self::Begun | Self::FirstSlice | Self::FirstVolume => Urgency::First,
+            Self::Ahead | Self::FirstAhead | Self::Held => Urgency::Ahead,
+            _ if is_scrubbing => Urgency::Passing,
+            _ => Urgency::Wanted,
+        }
+    }
+}
+
+/// Bricks that are wanted for the same reason: one level of one viewport.
+#[derive(Debug)]
+struct Want<'s, 'a> {
+    class: Class,
+    /// Steps away from the present slice or time point.
+    steps: i32,
+    purpose: Purpose,
+    scene: &'s Scene<'a>,
+    seen: &'s InSight,
+    /// Those that have to be loaded, and for which there is room.
+    missing: Vec<BrickId>,
+}
+
+impl<'s, 'a> Want<'s, 'a> {
+    /// What a scene needs, level by level: first something to see.
+    fn all(
+        scene: &'s Scene<'a>,
+        steps: i32,
+        class: impl Fn(Purpose) -> Class,
+    ) -> impl Iterator<Item = Self> {
+        scene.choice.loaded().map(move |(purpose, seen)| {
+            let class = class(purpose);
+            Self { class, steps, purpose, scene, seen, missing: Vec::new() }
+        })
+    }
+
+    /// Among those of a class, the next step comes first, and then one viewport after the other.
+    fn rank(&self) -> (i32, Purpose, usize) {
+        (self.steps, self.purpose, self.scene.turn)
+    }
+
+    /// Asks for memory for each of them. Returns whether there was room for all.
+    fn claim(&mut self, atlas: &mut Atlas) -> bool {
+        for id in self.scene.every_id(self.seen) {
+            if self.class == Class::Held && atlas.get(&id).is_none() {
+                continue;
+            }
+            match atlas.claim(id) {
+                Claim::Missing { first: true } => self.missing.push(id),
+                Claim::Missing { first: false } | Claim::There => {}
+                Claim::NoRoom => return false,
+            }
+        }
+        true
+    }
+}
+
+/// A source with the view of it.
+#[derive(Debug)]
+struct Open {
+    info: SourceInfo,
+    cuts: Cuts,
+    /// As it is drawn.
+    view: View,
+    ignored: Vec<Ignored>,
+}
+
+/// The planner. See the [crate] documentation.
+#[derive(Debug)]
+pub struct Planner {
+    limits: Limits,
+    open: Option<Open>,
+    stage: Stage,
+    cameras: Cameras,
+    timeline: Timeline,
+    /// The channels that cannot be loaded, as far as is known.
+    lost: Vec<Lost>,
+    on_screen: Vec<OnScreen>,
+    atlas: Option<Atlas>,
+    loader: Loader,
+}
+
+impl Planner {
+    /// A planner with nothing to show.
+    #[must_use]
+    pub fn new(limits: Limits) -> Self {
+        Self {
+            limits,
+            open: None,
+            stage: Stage::default(),
+            cameras: Cameras::default(),
+            timeline: Timeline::default(),
+            lost: Vec::new(),
+            on_screen: Vec::new(),
+            atlas: None,
+            loader: Loader::new(limits.loading),
+        }
+    }
+
+    /// Forgets the source, its view and its cameras. Only the empty viewports are left.
+    /// Returns the requests to cancel.
+    pub fn close(&mut self) -> Vec<JobId> {
+        self.open = None;
+        self.cameras = Cameras::default();
+        self.timeline = Timeline::default();
+        self.lost = Vec::new();
+        self.on_screen = Vec::new();
+        self.atlas = None;
+        self.loader.clear()
+    }
+
+    /// Shows another source with its first view and forgets everything about the previous
+    /// one. Returns the requests to cancel.
+    ///
+    /// # Errors
+    /// When the description contradicts itself. The planner then has nothing to show.
+    pub fn open(&mut self, info: SourceInfo) -> Result<Vec<JobId>, SourceError> {
+        let cancelled = self.close();
+        info.validate()?;
+        let (view, ignored) = View::first(&info).for_source(&info);
+        let cuts = Cuts::new(&info, &self.limits);
+        self.open = Some(Open { info, cuts, view, ignored });
+        Ok(cancelled)
+    }
+
+    /// The source.
+    #[must_use]
+    pub fn source(&self) -> Option<&SourceInfo> {
+        self.open.as_ref().map(|open| &open.info)
+    }
+
+    /// The view as it is drawn.
+    #[must_use]
+    pub fn view(&self) -> Option<&View> {
+        self.open.as_ref().map(|open| &open.view)
+    }
+
+    /// Changes what is shown. Without a source this has no effect.
+    pub fn set_view(&mut self, view: &View) {
+        if let Some(open) = &mut self.open {
+            (open.view, open.ignored) = view.for_source(&open.info);
+        }
+    }
+
+    /// Changes where it is drawn. Viewports with a new number, or that look at something
+    /// else, get a new camera.
+    pub fn set_stage(&mut self, stage: Stage) {
+        self.stage = stage;
+    }
+
+    /// Where it is drawn.
+    #[must_use]
+    pub fn stage(&self) -> &Stage {
+        &self.stage
+    }
+
+    /// Moves the camera of a viewport.
+    pub fn gesture(&mut self, viewport: u32, gesture: Gesture) {
+        if let Some(Open { info, view, .. }) = &self.open {
+            let subject = Subject { info, view, stage: &self.stage };
+            self.cameras.gesture(subject, viewport, gesture);
+        }
+    }
+
+    /// Tries everything again that failed.
+    pub fn retry(&mut self) {
+        self.loader.retry();
+    }
+
+    /// What the server has sent for a request: chunks with so many samples, and nothing for those
+    /// that were in a cache. The quickest of its answers began after this time. Both together
+    /// tell how much has to be on its way for a line that is never idle.
+    ///
+    /// To be told before the block has [`arrived`](Self::arrived). Without it, every block counts
+    /// as sent, by a server next door.
+    pub fn sent(&mut self, job: JobId, samples: u64, after_ms: Option<f64>) {
+        let size = self.open.as_ref().map_or(1, |open| open.info.voxel.size() as u64);
+        self.loader.sent(job, Sent { bytes: samples.saturating_mul(size), after_ms });
+    }
+
+    /// A block is about to be copied. Returns, for each of its bricks, where to, or `None` for
+    /// a brick that needs no memory. [`plan`](Self::plan) again before drawing.
+    pub fn arrived(
+        &mut self,
+        job: &Job,
+        bricks: &[(BrickKey, BrickStats)],
+        now: f64,
+    ) -> Vec<Option<UVec3>> {
+        self.loader.finished(job.id, now);
+        let mut place = |(key, stats): &(BrickKey, BrickStats)| match self
+            .atlas
+            .as_mut()?
+            .arrive((job.request.brick, *key), *stats)
+        {
+            Arrival::Upload(origin) => Some(origin),
+            Arrival::Noted | Arrival::NoRoom => None,
+        };
+        bricks.iter().map(&mut place).collect()
+    }
+
+    /// A request has failed.
+    pub fn failed(&mut self, id: JobId, failure: Failure, now: f64) {
+        self.loader.failed(id, failure, now);
+    }
+
+    /// The stage before there is anything on it.
+    fn empty_frame(&self) -> Frame {
+        let Stage { size, pixel_ratio, background, viewports, .. } = &self.stage;
+        let ground = |viewport: &Viewport| Ground {
+            rect: device_rect(viewport, *pixel_ratio, *size),
+            color: viewport.background,
+        };
+        Frame {
+            size: *size,
+            background: *background,
+            grounds: viewports.iter().take(Stage::MAX_VIEWPORTS).map(ground).collect(),
+            passes: Vec::new(),
+            lines: Vec::new(),
+        }
+    }
+
+    /// Decides what to load and what to draw.
+    pub fn plan(&mut self, now: f64) -> Plan {
+        let mut frame = self.empty_frame();
+        let Some(Open { info, cuts, view, ignored }) = &self.open else {
+            return Plan { frame, ..Plan::default() };
+        };
+        let mut plan = Plan::default();
+        let subject = Subject { info, view, stage: &self.stage };
+        let blocks = Blocks { info, limits: &self.limits };
+        self.cameras.meet(subject);
+        let atlas = self.atlas.get_or_insert_with(|| {
+            let spec = cuts.atlas(info, &self.limits);
+            plan.atlas = Some(spec);
+            Atlas::new(spec)
+        });
+
+        let asked = Moment::of(info, view);
+        self.timeline.ask(asked, now);
+        let scrubs_until = self.timeline.scrubs_until();
+        let scenes = look(subject, cuts, &self.cameras, atlas.spec(), asked);
+
+        let is_there = |id: &BrickId| is_there(subject, atlas, id);
+        // A brick that will never arrive is not worth waiting for.
+        let is_over =
+            |id: &BrickId| is_there(id) || self.loader.has_given_up(&blocks.block_of(*id));
+        let known = view.channels.iter().filter(|channel| channel.window.is_some());
+        let known: Vec<u32> = known.map(|channel| channel.channel).collect();
+        self.lost = lost(&known, &self.lost, &scenes, is_there, (&self.loader, blocks));
+        let expected: Vec<Vec<u32>> =
+            scenes.iter().map(|scene| without(&known, &self.lost, scene)).collect();
+        let showing = self.timeline.show(now, |moment| {
+            scenes.iter().zip(&expected).all(|(scene, channels)| {
+                let scene = scene.at(moment);
+                channels.iter().all(|channel| scene.covers(*channel, is_over))
+            })
+        });
+        let held: Vec<_> = if showing.moment == asked {
+            Vec::new()
+        } else {
+            scenes.iter().map(|scene| scene.at(showing.moment)).collect()
+        };
+        // Nothing arrives after a refusal either, but that is no reason to uncover holes.
+        let is_settled =
+            |id: &BrickId| is_there(id) || self.loader.is_broken(&blocks.block_of(*id));
+        let before = mem::take(&mut self.on_screen);
+        let pictures = if held.is_empty() { &scenes } else { &held };
+        for (scene, expected) in pictures.iter().zip(&expected) {
+            scene.lines(showing.moment, &mut frame.lines);
+            // What is lost at the newest moment may be there at the one that is held.
+            let channels = if held.is_empty() { expected } else { &known };
+            let picture = OnScreen::new(scene, channels, &before, is_there, is_settled);
+            frame.passes.push(scene.pass(atlas, &picture.channels));
+            self.on_screen.push(picture);
+        }
+        plan.frame = frame;
+
+        // How many of the first bricks of these channels are there or on their way.
+        let progress = |moment| {
+            let requested =
+                |id: &BrickId| is_there(id) || self.loader.is_loading(&blocks.block_of(*id));
+            let (mut some, mut all) = (false, true);
+            for (scene, channels) in scenes.iter().zip(&expected) {
+                let scene = scene.at(moment);
+                for id in scene.first_ids().filter(|(_, key)| channels.contains(&key.channel)) {
+                    let requested = requested(&id);
+                    some |= requested;
+                    all &= requested;
+                }
+            }
+            match (some, all) {
+                (_, true) => Progress::All,
+                (true, false) => Progress::Some,
+                (false, false) => Progress::Nothing,
+            }
+        };
+        let target = self.timeline.pursue(now, progress);
+        let begun: Vec<_> = if target == asked {
+            Vec::new()
+        } else {
+            scenes.iter().map(|scene| scene.at(target)).collect()
+        };
+        let heading = self.timeline.heading(now);
+        let next = ahead(&scenes, asked, heading);
+        let has_moved = heading != Heading::default();
+        let mut wants = wants(&scenes, &next, has_moved);
+        wants.extend(begun.iter().filter_map(|scene| Want::all(scene, 0, |_| Class::Begun).next()));
+        wants.extend(held.iter().flat_map(|scene| Want::all(scene, 0, |_| Class::Held)));
+        wants.sort_by_key(|want| (want.class, want.rank()));
+        atlas.begin();
+        // Sizes of bricks for which there is no room left. What comes later gets none either.
+        let mut full = Vec::new();
+        for want in &mut wants {
+            let size = want.scene.brick.stored_size();
+            if !full.contains(&size) && !want.claim(atlas) {
+                full.push(size);
+            }
+        }
+        wants.sort_by_key(|want| (want.class.turn(has_moved), want.rank()));
+        let mut wishes = Wishes::new(blocks);
+        let coming = self.timeline.coming();
+        for scene in coming.iter().flat_map(|moment| scenes.iter().map(|scene| scene.at(*moment))) {
+            for id in scene.first_ids().filter(|id| atlas.get(id).is_none()) {
+                wishes.add(id, Urgency::First);
+            }
+        }
+        for want in &wants {
+            let urgency = want.class.urgency(has_moved, now < scrubs_until, !coming.is_empty());
+            want.missing.iter().for_each(|id| wishes.add(*id, urgency));
+        }
+        let changes = self.loader.update(&wishes.list, now);
+
+        let is_drawn =
+            |channel: &u32| self.on_screen.iter().any(|picture| picture.channels.contains(channel));
+        plan.start = changes.start;
+        plan.cancel = changes.cancel;
+        let rest = (now < scrubs_until && !wishes.list.is_empty()).then_some(scrubs_until);
+        plan.wake = [showing.wake, changes.wake, rest].into_iter().flatten().reduce(f64::min);
+        plan.report = Report {
+            viewports: scenes
+                .iter()
+                .filter_map(|scene| {
+                    let eye = self.cameras.eye(scene.viewport.look)?;
+                    Some(describe(scene, eye, atlas, &self.loader, blocks))
+                })
+                .collect(),
+            shown: showing.moment,
+            channels: known.into_iter().filter(is_drawn).collect(),
+            ignored: ignored.clone(),
+            loading: self.loader.active(),
+            problem: self.loader.problem(&wishes.list),
+        };
+        plan
+    }
+}
+
+/// Looks through every viewport.
+///
+/// They share the memory. If there is enough for what all of them need, and for one more
+/// slice, everybody gets that. Otherwise slices get up to half of it, but rarely need that
+/// much. A volume uses everything they leave, apart from some room for the next slices.
+fn look<'a>(
+    subject: Subject<'a>,
+    cuts: &Cuts,
+    cameras: &Cameras,
+    spec: &AtlasSpec,
+    moment: Moment,
+) -> Vec<Scene<'a>> {
+    let channels = subject.view.channels.len().max(1) as u64;
+    let pages = u64::from(spec.page_count());
+    let look_through =
+        |viewports: &[(usize, &'a Viewport)], share: u64| -> Vec<(usize, Scene<'a>)> {
+            let count = viewports.len() as u64;
+            viewports
+                .iter()
+                .filter_map(|&(place, viewport)| {
+                    let brick = cuts.brick(viewport.look);
+                    let slots = num::volume(AtlasSpec::slots(brick));
+                    let room = if share >= count {
+                        // Whole pages, so that nobody needs a part of one more.
+                        share / count * slots
+                    } else {
+                        share * slots / count
+                    };
+                    let camera = cameras.eye(viewport.look)?.camera;
+                    let scene =
+                        Scene::new(subject, viewport, camera, moment, (brick, room / channels))?;
+                    Some((place, scene))
+                })
+                .collect()
+        };
+
+    let viewports: Vec<_> =
+        subject.stage.viewports.iter().take(Stage::MAX_VIEWPORTS).enumerate().collect();
+    let mut scenes = look_through(&viewports, pages * viewports.len() as u64);
+    if pages_for(&scenes, channels, 2) > pages {
+        let (volumes, slices): (Vec<_>, Vec<_>) =
+            viewports.into_iter().partition(|(_, viewport)| viewport.look.normal().is_none());
+        let share = if volumes.is_empty() { pages } else { pages.div_ceil(2) };
+        scenes = look_through(&slices, share);
+        let steps = u64::from(num::to_u32(1 + AHEAD + BEHIND));
+        let taken = pages_for(&scenes, channels, steps).min(pages / 4);
+        let taken = taken.max(pages_for(&scenes, channels, 1));
+        scenes.extend(look_through(&volumes, pages.saturating_sub(taken)));
+    }
+    // An axial slice may need one chunk of the file and the others all of them.
+    scenes.sort_unstable_by_key(|(place, scene)| (scene.cost(), *place));
+    for (turn, (_, scene)) in scenes.iter_mut().enumerate() {
+        scene.turn = turn;
+    }
+    scenes.sort_unstable_by_key(|(place, _)| *place);
+    scenes.into_iter().map(|(_, scene)| scene).collect()
+}
+
+/// Pages for what viewports need, with so many steps of those that show slices.
+fn pages_for(scenes: &[(usize, Scene<'_>)], channels: u64, steps: u64) -> u64 {
+    // Viewports that look at the same cubes share them, and no level has more than all of its
+    // bricks.
+    let mut bricks: BTreeMap<(BrickShape, u32), u64> = BTreeMap::new();
+    for (_, scene) in scenes {
+        let steps = if scene.normal().is_some() { steps } else { 1 };
+        for (_, seen) in scene.choice.loaded() {
+            let all = num::volume(scene.brick.grid(scene.geometry(seen.level).size));
+            let count = bricks.entry((scene.brick, seen.level)).or_default();
+            *count += seen.bricks.len() as u64 * steps;
+            *count = (*count).min(all * u64::from(scene.subject.info.times));
+        }
+    }
+    // Bricks with the same size share pages.
+    let mut sizes: BTreeMap<[u32; 3], u64> = BTreeMap::new();
+    for ((brick, _), count) in bricks {
+        *sizes.entry(brick.stored_size().to_array()).or_default() += count * channels;
+    }
+    let slots = |size: [u32; 3]| num::volume(AtlasSpec::PAGE / UVec3::from(size));
+    sizes.into_iter().map(|(size, count)| count.div_ceil(slots(size))).sum()
+}
+
+/// What the view and the next steps need, in no particular order. Until somebody has moved, all
+/// that matters is the picture that was asked for.
+fn wants<'s, 'a>(
+    scenes: &'s [Scene<'a>],
+    next: &'s [(i32, Scene<'a>)],
+    has_moved: bool,
+) -> Vec<Want<'s, 'a>> {
+    let now = scenes.iter().flat_map(move |scene| {
+        let is_slice = scene.normal().is_some();
+        let is_sharp_first = is_slice && !has_moved && scene.is_cheaper_than_coarse();
+        Want::all(scene, 0, move |purpose| match (purpose, is_slice) {
+            (Purpose::First, true) if is_sharp_first => Class::SlicePreview,
+            (Purpose::Wanted, true) if is_sharp_first => Class::FirstSlice,
+            (Purpose::First, true) => Class::FirstSlice,
+            (Purpose::First, false) => Class::FirstVolume,
+            (Purpose::Preview, true) => Class::SlicePreview,
+            (Purpose::Preview, false) => Class::VolumePreview,
+            (Purpose::Wanted, true) => Class::Slice,
+            (Purpose::Wanted, false) => Class::Volume,
+        })
+    });
+    let next = next.iter().flat_map(|(steps, scene)| {
+        Want::all(scene, *steps, |purpose| match purpose {
+            Purpose::First => Class::FirstAhead,
+            Purpose::Preview | Purpose::Wanted => Class::Ahead,
+        })
+    });
+    now.chain(next).collect()
+}
+
+/// The viewports that the next steps would change, as they would then look. The number
+/// says how unlikely the step is.
+fn ahead<'a>(scenes: &[Scene<'a>], now: Moment, heading: Heading) -> Vec<(i32, Scene<'a>)> {
+    let places = |Course { direction, pace }: Course, at: i32, count: u32| -> Vec<(i32, i32)> {
+        let exists = |(_, place): &(i32, i32)| (0..num::to_i32(count)).contains(place);
+        if direction == 0 {
+            let both = (1..=AHEAD).flat_map(|step| [(step, at + step), (step, at - step)]);
+            return both.filter(exists).take(AROUND).collect();
+        }
+        let steps = num::floor_i32(pace).clamp(AHEAD, FARTHEST);
+        let on = (1..=steps).map(|step| (step, at + step * direction));
+        let back = (1..=BEHIND).map(|step| (step * 3, at - step * direction));
+        on.chain(back).filter(exists).collect()
+    };
+    let mut next = Vec::new();
+    for scene in scenes {
+        let info = scene.subject.info;
+        if let Some(normal) = scene.normal() {
+            let i = normal.index();
+            for (cost, slice) in places(heading.slices[i], now.slices[i], info.size()[i]) {
+                let mut slices = now.slices;
+                slices[i] = slice;
+                next.push((cost, scene.at(Moment { slices, ..now })));
+            }
+        }
+        // A volume is large. It is loaded ahead only for somebody who moves through time.
+        if scene.normal().is_some() || heading.time.direction != 0 {
+            for (cost, time) in places(heading.time, num::to_i32(now.time), info.times) {
+                next.push((cost, scene.at(Moment { time: num::to_u32(time), ..now })));
+            }
+        }
+    }
+    next
+}
+
+#[cfg(test)]
+mod tests;

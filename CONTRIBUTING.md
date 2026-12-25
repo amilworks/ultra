@@ -32,6 +32,13 @@ Issue forms apply the right `type:` label for you (bug → `type: fix`, feature 
   - `pnpm --dir frontend typecheck`
   - `pnpm --dir frontend lint`
 - **Python worker:** see `backend/deepagents_runtime/` (`uv` / `pyproject.toml`).
+- **Lens engine (Rust):** `make engine-check`  ·  see [how we work on it](engine/docs/working.md).
 
 Please keep changes focused, add tests where it makes sense, and never commit secrets or
 generated build artifacts.
+
+One exception: the WebAssembly modules in `frontend/src/lens/engine/wasm/` are built from
+`engine/` and committed, so that the frontend and its image can be built without Rust
+([why](engine/docs/adr/0009-generated-wasm-is-committed.md)). After a change to the engine,
+`make engine-wasm` (`cargo xtask build-wasm` in `engine/`) builds them again. Commit them with
+the change; CI builds them too and compares every byte.

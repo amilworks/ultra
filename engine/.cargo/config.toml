@@ -1,0 +1,10 @@
+[alias]
+xtask = "run --quiet --package xtask --"
+
+# New versions wait a week before the resolver may pick them. A freshly
+# hijacked release is usually found and pulled within days.
+[registry]
+global-min-publish-age = "7 days"
+
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128"]

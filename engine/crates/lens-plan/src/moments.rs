@@ -1,0 +1,347 @@
+//! Which time point and which slices are on screen while others load.
+//!
+//! Somebody who scrubs asks for more than can arrive. The picture then moves on to the
+//! newest moment that has arrived, instead of waiting for the last one or showing holes.
+
+use std::collections::VecDeque;
+
+use lens_core::{SourceInfo, glam::IVec3, num, view::View};
+use serde::Serialize;
+
+/// A time point and the slices through the focus.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Moment {
+    /// The time point.
+    pub time: u32,
+    /// The slice across each axis, in level-0 samples.
+    pub slices: IVec3,
+}
+
+impl Moment {
+    /// What a view asks for.
+    pub(crate) fn of(info: &SourceInfo, view: &View) -> Self {
+        let last = num::to_ivec3(info.size()) - 1;
+        Self {
+            time: view.time.min(info.times.saturating_sub(1)),
+            slices: num::nearest_samples(view.focus).clamp(IVec3::ZERO, last),
+        }
+    }
+}
+
+/// How long the previous moment may stay on screen. Longer, and the picture would seem
+/// stuck. Somebody who takes the next step within this time is scrubbing.
+const HOLD_MS: f64 = 250.0;
+/// Moments that are remembered. With more, the picture is far behind anyway.
+const MEMORY: usize = 32;
+
+/// Where somebody goes in time and along each axis.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Heading {
+    pub(crate) time: Course,
+    pub(crate) slices: [Course; 3],
+}
+
+/// Where somebody goes along one axis.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Course {
+    /// Direction of the last step. 0 before the first one.
+    pub(crate) direction: i32,
+    /// About how many steps they took in the last [`HOLD_MS`]. If they go on like this, there
+    /// will be as many in the next.
+    pub(crate) pace: f64,
+}
+
+impl Course {
+    fn go(&mut self, steps: i32, after_ms: f64) {
+        let direction = if steps == 0 { self.direction } else { steps.signum() };
+        // Somebody who has turned round starts again.
+        let before = if direction == self.direction { self.pace } else { 0.0 };
+        let pace = before * HOLD_MS / (HOLD_MS + after_ms) + f64::from(steps.unsigned_abs());
+        *self = Self { direction, pace };
+    }
+}
+
+/// What to draw.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Showing {
+    pub(crate) moment: Moment,
+    /// When to look again, even if nothing arrives until then.
+    pub(crate) wake: Option<f64>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Timeline {
+    shown: Option<Moment>,
+    /// What was asked for since then, the newest last.
+    asked: VecDeque<Moment>,
+    /// The last change, and the end of scrubbing unless it goes on.
+    changed_at: f64,
+    scrubs_until: f64,
+    heading: Heading,
+    /// The moment that is loaded first,
+    pursued: Option<Moment>,
+    /// and those before it that are on their way completely.
+    coming: Vec<Moment>,
+}
+
+/// How much of what a moment needs is there or on its way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Progress {
+    Nothing,
+    Some,
+    All,
+}
+
+impl Default for Timeline {
+    fn default() -> Self {
+        Self {
+            shown: None,
+            asked: VecDeque::new(),
+            changed_at: f64::NEG_INFINITY,
+            scrubs_until: f64::NEG_INFINITY,
+            heading: Heading::default(),
+            pursued: None,
+            coming: Vec::new(),
+        }
+    }
+}
+
+impl Timeline {
+    /// Who has stopped keeps the direction, but no pace.
+    pub(crate) fn heading(&self, now: f64) -> Heading {
+        let mut heading = self.heading;
+        if now >= self.scrubs_until {
+            heading.time.pace = 0.0;
+            heading.slices.iter_mut().for_each(|course| course.pace = 0.0);
+        }
+        heading
+    }
+
+    /// Notes what is asked for now.
+    pub(crate) fn ask(&mut self, moment: Moment, now: f64) {
+        let before = self.asked.back().copied();
+        if before == Some(moment) {
+            return;
+        }
+        if let Some(before) = before {
+            let after_ms = now - self.changed_at;
+            let time = |moment: Moment| num::to_i32(moment.time);
+            self.heading.time.go(time(moment) - time(before), after_ms);
+            let steps = (moment.slices - before.slices).to_array();
+            for (course, steps) in self.heading.slices.iter_mut().zip(steps) {
+                course.go(steps, after_ms);
+            }
+        }
+        // Somebody who goes back and forth does not want to see the detour.
+        self.asked.retain(|other| *other != moment);
+        if self.asked.len() >= MEMORY {
+            // What is on its way will be shown, however fast somebody goes on.
+            let is_loading = |m: &Moment| self.pursued == Some(*m) || self.coming.contains(m);
+            let oldest = self.asked.iter().position(|moment| !is_loading(moment));
+            self.asked.remove(oldest.unwrap_or(0));
+        }
+        self.asked.push_back(moment);
+        if now < self.changed_at + HOLD_MS {
+            self.scrubs_until = now + HOLD_MS;
+        }
+        self.changed_at = now;
+    }
+
+    /// The moment to load first. `progress` tells how much of a moment has been requested.
+    ///
+    /// During scrubbing, a moment that has been begun is finished before the next one starts.
+    /// Somebody who scrubs faster than data arrives would otherwise never see a complete
+    /// picture.
+    pub(crate) fn pursue(&mut self, now: f64, progress: impl Fn(Moment) -> Progress) -> Moment {
+        let newest = self.asked.back().copied().unwrap_or_default();
+        let is_scrubbing = now < self.scrubs_until;
+        let is_passing = |m: &Moment| is_scrubbing && *m != newest && Some(*m) != self.shown;
+        let pursued = self.pursued.filter(is_passing);
+        if let Some(moment) = pursued.filter(|moment| progress(*moment) == Progress::Some) {
+            return moment;
+        }
+        // One that has lost a part, for example for lack of memory, is not worth waiting for.
+        // The others are shown when they arrive, unless a newer one is there by then.
+        let asked = &self.asked;
+        self.coming.extend(pursued);
+        self.coming.retain(|moment| {
+            is_passing(moment) && asked.contains(moment) && progress(*moment) == Progress::All
+        });
+        *self.pursued.insert(newest)
+    }
+
+    /// Moments that the view has left behind, but that will be shown. All they need is on its
+    /// way.
+    pub(crate) fn coming(&self) -> &[Moment] {
+        &self.coming
+    }
+
+    /// When scrubbing ends, unless it goes on.
+    pub(crate) fn scrubs_until(&self) -> f64 {
+        self.scrubs_until
+    }
+
+    /// Decides what to draw: the newest moment that `is_whole`. While there is none, what is on
+    /// screen stays for a while. After that holes are better than an old picture.
+    pub(crate) fn show(&mut self, now: f64, is_whole: impl Fn(Moment) -> bool) -> Showing {
+        let newest = self.asked.back().copied().unwrap_or_default();
+        let shown = self.shown;
+        // The one that is held is no progress.
+        let arrived = self
+            .asked
+            .iter()
+            .rposition(|&moment| (Some(moment) != shown || moment == newest) && is_whole(moment));
+
+        let mut wake = None;
+        if let Some(place) = arrived {
+            self.shown = self.asked.get(place).copied();
+            // Whatever was asked for before is history.
+            self.asked.drain(..place);
+        } else if shown.is_some_and(|held| held != newest) && now < self.changed_at + HOLD_MS {
+            wake = Some(self.changed_at + HOLD_MS);
+        } else if shown != Some(newest) {
+            self.shown = Some(newest);
+            self.asked.retain(|moment| *moment == newest);
+        }
+        Showing { moment: self.shown.unwrap_or(newest), wake }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slice(z: i32) -> Moment {
+        Moment { time: 0, slices: IVec3::new(0, 0, z) }
+    }
+
+    /// Shows with these slices in memory.
+    fn show(line: &mut Timeline, now: f64, slices: &[i32]) -> (i32, Option<f64>) {
+        let Showing { moment, wake } = line.show(now, |moment| slices.contains(&moment.slices.z));
+        (moment.slices.z, wake)
+    }
+
+    #[test]
+    fn the_newest_moment_that_has_arrived_is_shown() {
+        let mut line = Timeline::default();
+        line.ask(slice(1), 0.0);
+        assert_eq!(show(&mut line, 0.0, &[]), (1, None), "holes are better than nothing");
+        assert_eq!(show(&mut line, 10.0, &[1]), (1, None));
+        for z in 2..10 {
+            line.ask(slice(z), f64::from(z) * 20.0);
+        }
+        assert_eq!(show(&mut line, 190.0, &[1]), (1, Some(430.0)), "for a moment it stays");
+        assert_eq!(show(&mut line, 200.0, &[1, 4, 6]).0, 6);
+        assert_eq!(show(&mut line, 210.0, &[1, 5, 6]).0, 6, "never back to an older one");
+        assert_eq!(show(&mut line, 430.0, &[1, 5, 6]), (9, None), "not for longer");
+    }
+
+    #[test]
+    fn a_moment_that_has_been_begun_is_finished_first() {
+        let mut line = Timeline::default();
+        line.ask(slice(0), 0.0);
+        let some = |_| Progress::Some;
+        line.pursue(0.0, some);
+        line.ask(slice(1), 1000.0);
+        assert_eq!(line.pursue(1000.0, some), slice(1), "a single step is not scrubbing");
+        line.ask(slice(2), 1100.0);
+        assert_eq!(line.pursue(1100.0, some), slice(1));
+        line.ask(slice(3), 1200.0);
+        assert_eq!(line.pursue(1449.0, some), slice(1));
+        assert_eq!(line.pursue(1450.0, some), slice(3), "this is what they stopped at");
+        line.ask(slice(4), 1460.0);
+        assert_eq!(line.pursue(1460.0, |_| Progress::Nothing), slice(4), "nothing was requested");
+    }
+
+    /// Nothing would ever be seen otherwise on a line that needs a second for a moment: what is
+    /// not wanted any more is cancelled.
+    #[test]
+    fn a_moment_on_its_way_stays_wanted_until_it_is_shown_or_passed_by() {
+        let mut line = Timeline::default();
+        let step = |line: &mut Timeline, z: i32, progress: fn(Moment) -> Progress| {
+            let now = f64::from(z) * 100.0;
+            line.ask(slice(z), now);
+            line.pursue(now, progress);
+            line.coming().iter().map(|moment| moment.slices.z).collect::<Vec<_>>()
+        };
+        let all = |_| Progress::All;
+        assert_eq!(step(&mut line, 0, all), [0; 0], "this is what is asked for");
+        assert_eq!(step(&mut line, 1, all), [0]);
+        assert_eq!(step(&mut line, 2, all), [0, 1]);
+        assert_eq!(step(&mut line, 3, all), [0, 1, 2]);
+        assert_eq!(show(&mut line, 310.0, &[1]).0, 1);
+        assert_eq!(step(&mut line, 4, all), [2, 3], "1 is on screen, and 0 is history");
+        let lost: fn(Moment) -> Progress =
+            |moment| if moment.slices.z == 2 { Progress::Some } else { Progress::All };
+        assert_eq!(step(&mut line, 5, lost), [3, 4], "2 will never be complete");
+        line.pursue(750.0, all);
+        assert_eq!(line.coming(), [], "nobody scrubs any more");
+    }
+
+    #[test]
+    fn what_is_on_its_way_is_shown_however_fast_somebody_goes_on() {
+        let mut line = Timeline::default();
+        for z in 0..200 {
+            let now = f64::from(z) * 8.0;
+            line.ask(slice(z), now);
+            // Everything for 5 is on its way, and some of 6.
+            line.pursue(now, |moment| match moment.slices.z {
+                0..=5 => Progress::All,
+                6 => Progress::Some,
+                _ => Progress::Nothing,
+            });
+        }
+        assert_eq!(show(&mut line, 1600.0, &[5]).0, 5);
+        assert_eq!(show(&mut line, 1700.0, &[5, 6]).0, 6);
+    }
+
+    #[test]
+    fn a_step_back_does_not_repeat_the_detour() {
+        let mut line = Timeline::default();
+        for (z, now) in [(5, 0.0), (6, 10.0), (7, 20.0), (5, 30.0)] {
+            line.ask(slice(z), now);
+            show(&mut line, now, &[5]);
+        }
+        assert_eq!(show(&mut line, 40.0, &[5, 6, 7]).0, 5);
+    }
+
+    #[test]
+    fn the_heading_remembers_every_axis() {
+        let mut line = Timeline::default();
+        assert_eq!(line.heading(0.0), Heading::default());
+        let mut ask = |time, z| line.ask(Moment { time, slices: IVec3::new(3, 3, z) }, 0.0);
+        ask(5, 5);
+        ask(6, 5);
+        ask(6, 4);
+        let Heading { time, slices } = line.heading(0.0);
+        assert_eq!((time.direction, slices.map(|course| course.direction)), (1, [0, 0, -1]));
+    }
+
+    #[test]
+    fn the_pace_is_what_somebody_took_in_the_last_quarter_of_a_second() {
+        let at = |step: i32| Moment { time: num::to_u32(1000 + step), ..slice(1000 + step) };
+        let pace = |line: &Timeline, now: f64| {
+            let Heading { time, slices } = line.heading(now);
+            assert_eq!(time, slices[2]);
+            time
+        };
+        for (steps, ms) in [(1, 8.0), (1, 16.0), (-4, 16.0), (1, 100.0)] {
+            let mut line = Timeline::default();
+            for i in 0..200 {
+                line.ask(at(i * steps), f64::from(i) * ms);
+            }
+            let (now, taken) = (199.0 * ms, f64::from(steps.abs()) * 250.0 / ms);
+            let Course { direction, pace: before } = pace(&line, now);
+            assert_eq!(direction, steps.signum());
+            assert!((taken..taken * 1.5).contains(&before), "{before} steps, not {taken}");
+            assert_eq!(pace(&line, now + 250.0), Course { direction, pace: 0.0 }, "stopped");
+            line.ask(at(198 * steps), now + ms);
+            let steps = f64::from(steps.abs());
+            assert_eq!(pace(&line, now + ms), Course { direction: -direction, pace: steps });
+        }
+        let mut line = Timeline::default();
+        line.ask(at(0), 0.0);
+        line.ask(at(300), 1000.0);
+        assert_eq!(pace(&line, 1000.0), Course { direction: 1, pace: 0.0 }, "a jump has none");
+    }
+}

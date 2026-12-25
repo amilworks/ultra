@@ -118,4 +118,26 @@ describe("SidebarAccountSettingsButton", () => {
     expect(onOpenUsage).not.toHaveBeenCalled();
     expect(onOpenSettings).not.toHaveBeenCalled();
   });
+
+  it("exposes the current theme as a checked radio menu item", async () => {
+    const onThemePreferenceChange = vi.fn();
+    render(
+      <SidebarProvider>
+        <SidebarAccountSettingsButton {...props} onThemePreferenceChange={onThemePreferenceChange} />
+      </SidebarProvider>
+    );
+    openMenu();
+
+    const system = await screen.findByRole("menuitemradio", { name: "System" });
+    const light = screen.getByRole("menuitemradio", { name: "Light" });
+    const dark = screen.getByRole("menuitemradio", { name: "Dark" });
+
+    expect(system).toHaveAttribute("aria-checked", "true");
+    expect(light).toHaveAttribute("aria-checked", "false");
+    expect(dark).toHaveAttribute("aria-checked", "false");
+
+    fireEvent.click(dark);
+    expect(onThemePreferenceChange).toHaveBeenCalledOnce();
+    expect(onThemePreferenceChange).toHaveBeenCalledWith("dark");
+  });
 });

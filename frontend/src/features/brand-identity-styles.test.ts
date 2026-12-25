@@ -1,8 +1,11 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { createElement } from "react";
 
-import { describe, expect, it } from "vitest";
+import { render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { AppSettingsDialog } from "@/components/AppSettingsDialog";
 import { tokenValue } from "@/test/cssTokens";
 
 const readSource = (relativePath: string): string =>
@@ -274,5 +277,53 @@ describe("Ultra monochrome identity contract", () => {
       "--brand-wordmark-emphasis: var(--brand-wordmark-emphasis-dark)"
     );
     expect(typographySource).not.toContain("--brand-wordmark-accent");
+  });
+});
+
+describe("Settings responsive layout contract", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("wraps the linked BisQue row before it can overflow a narrow dialog", () => {
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn(() => ({ addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+    );
+    const authUser = "a.very.long.account.name.without.a.space@imaging.example.edu";
+    render(
+      createElement(AppSettingsDialog, {
+        open: true,
+        onOpenChange: vi.fn(),
+        initialTab: "bisque",
+        authUser,
+        authMode: "workos",
+        authIsAdmin: false,
+        bisqueCredentialsLinked: true,
+        themePreference: "system",
+        bisqueNavLinks: null,
+        onThemePreferenceChange: vi.fn(),
+        onOpenAdmin: vi.fn(),
+        onLogout: vi.fn(),
+        onUnlinkBisqueAccount: vi.fn(),
+        onLinkBisqueAccount: vi.fn(),
+        formatError: String,
+      })
+    );
+    const row = screen
+      .getByText("BisQue account linked")
+      .closest<HTMLElement>('[data-slot="setting-row"]') as HTMLElement;
+
+    // On a phone the buttons take a line of their own.
+    expect(row).toHaveClass("flex", "max-md:flex-col", "max-md:items-stretch");
+
+    // Beside them the words give way, and break anywhere: an account name has no spaces.
+    const copy = within(row).getByText(new RegExp(authUser)).parentElement;
+    expect(copy).toHaveClass("min-w-0", "[overflow-wrap:anywhere]");
+    expect(copy?.parentElement).toHaveClass("min-w-0");
+
+    const actions = within(row).getByRole("button", { name: "Unlink account" }).parentElement;
+    expect(actions).toHaveClass("shrink-0");
+    expect(within(row).getByRole("link", { name: "Open BisQue" }).parentElement).toBe(actions);
   });
 });

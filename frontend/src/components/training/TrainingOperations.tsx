@@ -103,6 +103,7 @@ export function TrainingOperations({
   const [historyOpen, setHistoryOpen] = useState(false);
   const historyRef = useRef<HTMLDivElement | null>(null);
   const focalRef = useRef<HTMLDivElement | null>(null);
+  const startedBy = useRef<Element | null>(null);
   // Read once per model at render time (pure), written back on unmount.
   const lastVisit = useMemo(
     () => window.localStorage.getItem(LAST_VISIT_STORAGE_PREFIX + modelKey),
@@ -226,8 +227,13 @@ export function TrainingOperations({
     return () => document.removeEventListener("visibilitychange", onVisible);
   }, [active, refresh]);
 
+  const ask = (kind: Exclude<TrainingDialogKind, null>) => {
+    startedBy.current = document.activeElement;
+    setDialog(kind);
+  };
   const act = useCallback(
     async (label: string, failure: string, action: () => Promise<unknown>, successNote?: string) => {
+      if (!document.activeElement?.closest('[role="alertdialog"]')) startedBy.current = document.activeElement;
       try {
         setBusyMessage(label);
         setError(null);
@@ -246,6 +252,16 @@ export function TrainingOperations({
     },
     [],
   );
+
+  // The button that starts an action is off until the action ends, and a browser takes the focus from a
+  // button that goes off. A failure gives it back, unless the focus is somewhere else by then.
+  useEffect(() => {
+    if (busyMessage) return;
+    const button = startedBy.current;
+    startedBy.current = null;
+    if (button instanceof HTMLElement && document.activeElement === document.body)
+      button.focus({ preventScroll: true });
+  }, [busyMessage]);
 
   const problem = error ? (
     <Problem
@@ -381,7 +397,7 @@ export function TrainingOperations({
             state={state}
             status={status}
             busy={busy}
-            onFreezeGold={() => setDialog("freeze")}
+            onFreezeGold={() => ask("freeze")}
             onRunBaseline={() =>
               void act("Starting the test", "Ultra couldn’t test the current version", () =>
                 apiClient.runTrainingBenchmark(modelKey, { mode: "canonical_only" }),
@@ -416,8 +432,8 @@ export function TrainingOperations({
                   )
                 : undefined
             }
-            onOverridePromote={() => setDialog("override")}
-            onDismissCandidate={() => setDialog("dismiss")}
+            onOverridePromote={() => ask("override")}
+            onDismissCandidate={() => ask("dismiss")}
           />
         )}
         {personal && (
@@ -433,7 +449,7 @@ export function TrainingOperations({
                 setSyncJob(await apiClient.syncTrainingModel(modelKey, true)),
               )
             }
-            onFreeze={() => setDialog("freeze")}
+            onFreeze={() => ask("freeze")}
             onBaseline={() =>
               void act("Starting the test", "Ultra couldn’t test the current version", () =>
                 apiClient.runTrainingBenchmark(modelKey, { mode: "canonical_only" }),
@@ -468,7 +484,7 @@ export function TrainingOperations({
         <div className="flex min-h-(--control) items-center justify-between gap-3">
           <h3 className="text-heading text-foreground">Versions</h3>
           {retiredVersion ? (
-            <Button variant="ghost" className="-mr-3" disabled={busy} onClick={() => setDialog("rollback")}>
+            <Button variant="ghost" className="-mr-3" disabled={busy} onClick={() => ask("rollback")}>
               Roll back
             </Button>
           ) : null}

@@ -5,13 +5,16 @@ import {
   type MouseEvent,
   type ReactElement,
   type ReactNode,
+  type RefObject,
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import {
   collectDroppedFiles,
   isOsFileDrag,
@@ -780,6 +783,32 @@ export function ResourceBrowser({
   const isPhone = usePhoneForm();
   // Below 1080 the sidebar can leave under 400 for the bar, too little for four actions in words.
   const compactActions = useBreakpoint(1080);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const filtersTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const newMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const activeFolderButtonRef = useRef<HTMLButtonElement | null>(null);
+  const folderButtonRefs = useRef(new Map<string, HTMLButtonElement>());
+  const pendingFolderFocusRef = useRef<{
+    destinationId: string;
+    departedId?: string;
+    source: HTMLButtonElement;
+  } | null>(null);
+  const activeFolderId = activeResourceCollection?.collection_id ?? "";
+  useLayoutEffect(() => {
+    const pending = pendingFolderFocusRef.current;
+    pendingFolderFocusRef.current = null;
+    if (!pending || pending.destinationId !== activeFolderId) {
+      return;
+    }
+    // Only for focus that this step lost. A folder that opens by itself, or a list that comes in later,
+    // leaves the keyboard where it is.
+    const focused = document.activeElement;
+    if (focused !== pending.source && focused !== document.body) {
+      return;
+    }
+    const departed = pending.departedId ? folderButtonRefs.current.get(pending.departedId) : null;
+    (departed ?? activeFolderButtonRef.current ?? searchInputRef.current)?.focus();
+  }, [activeFolderId]);
   const [resourceFiltersOpen, setResourceFiltersOpen] = useState(false);
   const [expiredUploadDetailsOpen, setExpiredUploadDetailsOpen] = useState(false);
   const [resourceViewMode, setResourceViewMode] = useState<ResourceViewMode>(
@@ -1408,12 +1437,42 @@ export function ResourceBrowser({
     return () => document.removeEventListener("keydown", clearOnEscape);
   }, [clearSelection, selectedResourceCount]);
 
-  const navigateToAllResources = (): void => {
+  // Clear takes its own bar away, so the keyboard goes to a file that was picked, or to the search that
+  // comes back.
+  const clearSelectionFromBar = (event: MouseEvent<HTMLButtonElement>): void => {
+    const picked = screenRef.current?.querySelector<HTMLElement>(
+      '[role="checkbox"][aria-checked="true"]'
+    );
+    // The bar is in reach however far down you are, and a click there leaves the list where it was.
+    picked?.focus({ preventScroll: event.detail > 0 });
+    flushSync(clearSelection);
+    if (!picked) {
+      searchInputRef.current?.focus({ preventScroll: true });
+    }
+  };
+
+  // The button that was pressed is gone in the next folder. This says where the keyboard goes instead.
+  const prepareFolderFocus = (
+    source: HTMLButtonElement,
+    destinationId: string,
+    departedId?: string
+  ): void => {
+    pendingFolderFocusRef.current =
+      document.activeElement === source ? { destinationId, departedId, source } : null;
+  };
+
+  const navigateToAllResources = (event: MouseEvent<HTMLButtonElement>): void => {
+    prepareFolderFocus(event.currentTarget, "", activeFolderId);
     clearSelection();
     onClearActiveCollection?.();
   };
 
-  const navigateFromActiveFolder = (): void => {
+  const navigateFromActiveFolder = (event: MouseEvent<HTMLButtonElement>): void => {
+    prepareFolderFocus(
+      event.currentTarget,
+      activeParentCollection && onOpenCollection ? activeParentCollection.collection_id : "",
+      activeFolderId
+    );
     clearSelection();
     if (activeParentCollection && onOpenCollection) {
       onOpenCollection(activeParentCollection);
@@ -2141,6 +2200,7 @@ export function ResourceBrowser({
       <DropdownMenuTrigger asChild>
         {isPhone ? (
           <Button
+            ref={newMenuTriggerRef}
             type="button"
             variant="ghost"
             size="icon-lg"
@@ -2150,7 +2210,12 @@ export function ResourceBrowser({
             <Plus aria-hidden="true" />
           </Button>
         ) : (
-          <Button type="button" variant="outline" disabled={uploading || newFolderSaving}>
+          <Button
+            ref={newMenuTriggerRef}
+            type="button"
+            variant="outline"
+            disabled={uploading || newFolderSaving}
+          >
             <Plus aria-hidden="true" />
             {uploading ? "Uploading…" : "New"}
             <ChevronDown aria-hidden="true" />
@@ -2201,6 +2266,7 @@ export function ResourceBrowser({
   const searchToolbar = (
     <ScreenToolbar>
       <SearchField
+        ref={searchInputRef}
         value={query}
         onChange={(event) => changeQuery(event.target.value)}
         onClear={() => changeQuery("")}
@@ -2209,6 +2275,7 @@ export function ResourceBrowser({
         className="flex-1"
       />
       <Button
+        ref={filtersTriggerRef}
         type="button"
         variant="outline"
         size={isPhone && activeFilterCount === 0 ? "icon" : "default"}
@@ -2232,10 +2299,14 @@ export function ResourceBrowser({
           size="icon"
           aria-label="Refresh resources"
           onClick={() => {
+            if (loading || loadingMore) {
+              return;
+            }
             clearSelection();
             onRefresh();
           }}
-          disabled={loading || loadingMore}
+          // Not `disabled`, which would drop the keyboard while the list comes in.
+          aria-disabled={loading || loadingMore}
         >
           <RefreshCw aria-hidden="true" />
         </Button>
@@ -2353,7 +2424,7 @@ export function ResourceBrowser({
             variant="ghost"
             size={selectionActionSize}
             aria-label="Clear"
-            onClick={clearSelection}
+            onClick={clearSelectionFromBar}
             disabled={organizingSelection || deletingSelection || restoringSelection}
           >
             {selectionActionLabel(X, "Clear")}
@@ -2977,6 +3048,7 @@ export function ResourceBrowser({
                   <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
                   {canNavigateFromActiveFolder ? (
                     <Button
+                      ref={activeFolderButtonRef}
                       type="button"
                       variant="ghost"
                       className="min-w-0 shrink px-2"
@@ -3005,6 +3077,13 @@ export function ResourceBrowser({
               <ContextMenu key={collection.collection_id}>
                 <ContextMenuTrigger asChild>
                   <Button
+                    ref={(element) => {
+                      if (element) {
+                        folderButtonRefs.current.set(collection.collection_id, element);
+                      } else {
+                        folderButtonRefs.current.delete(collection.collection_id);
+                      }
+                    }}
                     type="button"
                     data-slot="resource-folder"
                     variant="outline"
@@ -3040,7 +3119,8 @@ export function ResourceBrowser({
                       void handleFolderDrop(event, collection);
                     }}
                     onKeyDown={(event) => handleCollectionKeyDown(event, collection)}
-                    onClick={() => {
+                    onClick={(event) => {
+                      prepareFolderFocus(event.currentTarget, collection.collection_id);
                       clearSelection();
                       onOpenCollection(collection);
                     }}
@@ -3132,24 +3212,28 @@ export function ResourceBrowser({
         ) : loadFailed && problemBlock ? (
           problemBlock
         ) : cardResources.length === 0 ? (
-          <EmptyState
-            title={emptyState.title}
-            className="py-24 max-md:py-16"
-            action={
-              emptyState.step ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={uploading && emptyState.step.does === "upload"}
-                  onClick={takeEmptyStep}
-                >
-                  {emptyState.step.label}
-                </Button>
-              ) : null
-            }
-          >
-            {emptyState.words}
-          </EmptyState>
+          // Folders that did not come leave this just as bare, so while something went wrong it is not
+          // called empty.
+          error ? null : (
+            <EmptyState
+              title={emptyState.title}
+              className="py-24 max-md:py-16"
+              action={
+                emptyState.step ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={uploading && emptyState.step.does === "upload"}
+                    onClick={takeEmptyStep}
+                  >
+                    {emptyState.step.label}
+                  </Button>
+                ) : null
+              }
+            >
+              {emptyState.words}
+            </EmptyState>
+          )
         ) : (
           <>
             {effectiveResourceViewMode === "table" ? (
@@ -3213,6 +3297,7 @@ export function ResourceBrowser({
         }}
         saveLabel="Create"
         savingLabel="Creating…"
+        returnFocusTo={newMenuTriggerRef}
       />
       <NameDialog
         open={Boolean(renameTarget)}
@@ -3332,6 +3417,10 @@ export function ResourceBrowser({
           side={isPhone ? "bottom" : "right"}
           aria-describedby={undefined}
           className={RESOURCE_SHEET_FRAME}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            filtersTriggerRef.current?.focus();
+          }}
         >
           <SheetHeader>
             <SheetTitle>Filters</SheetTitle>
@@ -3587,6 +3676,7 @@ function NameDialog({
   onSave,
   saveLabel,
   savingLabel,
+  returnFocusTo,
 }: {
   open: boolean;
   onClose: () => void;
@@ -3601,6 +3691,8 @@ function NameDialog({
   onSave: () => void;
   saveLabel: string;
   savingLabel: string;
+  /** What opened it, when that was a menu row, which is gone by the time it closes. */
+  returnFocusTo?: RefObject<HTMLButtonElement | null>;
 }) {
   const submit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
@@ -3617,7 +3709,15 @@ function NameDialog({
         }
       }}
     >
-      <DialogContent aria-describedby={undefined}>
+      <DialogContent
+        aria-describedby={undefined}
+        onCloseAutoFocus={(event) => {
+          if (returnFocusTo) {
+            event.preventDefault();
+            returnFocusTo.current?.focus();
+          }
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{heading}</DialogTitle>
         </DialogHeader>

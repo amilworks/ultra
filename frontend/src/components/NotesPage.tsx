@@ -330,6 +330,7 @@ export function NotesPage({
   const bodyRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const resourceButtonRef = useRef<HTMLButtonElement | null>(null);
+  const selectionToolbarRef = useRef<HTMLDivElement | null>(null);
   const plaintextTabExitArmedRef = useRef(false);
   const itemsRef = useRef(items);
   useLayoutEffect(() => {
@@ -363,10 +364,43 @@ export function NotesPage({
   const resourceGenerationRef = useRef(0);
   const initialOpenHandledRef = useRef(false);
   const editorApiRef = useRef<NotesEditorHandle | null>(null);
+  const editorSessionRef = useRef(0);
   const editorActiveRef = useRef<NotesActiveStates>(EDITOR_IDLE);
   const pendingBodyFocusRef = useRef(false);
+  const pendingFormattedFocusRef = useRef<{
+    generation: number;
+    origin: Element | null;
+  } | null>(null);
+
+  // The editor arrives a moment later. Focus that has moved on by then stays where it is.
+  useLayoutEffect(() => {
+    const cancelMovedFocus = (event: FocusEvent) => {
+      pendingBodyFocusRef.current = false;
+      if (event.target !== pendingFormattedFocusRef.current?.origin) {
+        pendingFormattedFocusRef.current = null;
+      }
+    };
+    document.addEventListener("focusin", cancelMovedFocus);
+    return () => {
+      document.removeEventListener("focusin", cancelMovedFocus);
+      pendingFormattedFocusRef.current = null;
+    };
+  }, [editorSessionKey, recoveryScope]);
   const refreshVersionRef = useRef(refreshVersion);
   const listRequestVersionRef = useRef(listRequestVersion);
+
+  /* The editor reports a pause in the typing, not each key. Whoever saves the draft, or lets go of it, asks
+     for the rest first. */
+  const settledDraft = useCallback((): NoteDraft | null => {
+    editorApiRef.current?.settle();
+    return draftRef.current;
+  }, []);
+
+  /* A new text for the editor. What the one before it still has to say belongs to the text before. */
+  const startEditorSession = useCallback(() => {
+    editorSessionRef.current += 1;
+    setEditorSessionKey(editorSessionRef.current);
+  }, []);
 
   useEffect(() => {
     enableNoteDraftRecoveryScope(recoveryScope);
@@ -478,6 +512,7 @@ export function NotesPage({
   );
 
   const flushRecoveryNow = useCallback((): void => {
+    settledDraft();
     const pending = pendingRecoveryRef.current;
     if (!pending) return;
     pendingRecoveryRef.current = null;
@@ -486,7 +521,7 @@ export function NotesPage({
       recoveryTimerRef.current = null;
     }
     persistRecovery(pending);
-  }, [persistRecovery]);
+  }, [persistRecovery, settledDraft]);
 
   const refreshList = useCallback(
     async (query: string, offset = 0, quiet = false) => {
@@ -558,22 +593,30 @@ export function NotesPage({
 
   useEffect(() => {
     if (!compact) setMobileListOpen(false);
-    else if (!draftRef.current) setMobileListOpen(true);
+    else if (!draftRef.current) {
+      // The window got narrower with no note open, so there is no focus to hand on.
+      listShownRef.current = true;
+      setMobileListOpen(true);
+    }
   }, [compact]);
 
   // With one pane, the other goes away with whatever had the focus in it. Focus goes on from the matching
-  // place: from a row to the way back, and from there to that row.
-  useEffect(() => {
+  // place: from a row to the way back, and from there to that row, or to the search if the row is not listed.
+  // Before paint, because the browser lets go of a focused element as soon as it is hidden.
+  useLayoutEffect(() => {
     if (listShownRef.current === mobileListOpen) return;
     listShownRef.current = mobileListOpen;
     const page = pageRef.current;
-    if (!compact || !page || pendingBodyFocusRef.current) return;
+    if (!compact || !page) return;
     const focused = document.activeElement;
     if (mobileListOpen) {
       if (focused === document.body || focused?.closest(".notes-editor")) {
-        page.querySelector<HTMLElement>("[data-last-open]")?.focus();
+        (
+          page.querySelector<HTMLElement>("[data-last-open]") ??
+          page.querySelector<HTMLElement>('.notes-list input[type="search"]')
+        )?.focus();
       }
-    } else if (focused?.closest(".notes-list")) {
+    } else if (!pendingBodyFocusRef.current && focused?.closest(".notes-list")) {
       document.querySelector<HTMLElement>("[data-notes-back]")?.focus();
     }
   }, [compact, mobileListOpen]);
@@ -615,6 +658,7 @@ export function NotesPage({
   const flushSave = useCallback(async (
     options: { reconcileCreate?: boolean } = {}
   ): Promise<boolean> => {
+    settledDraft();
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -692,7 +736,7 @@ export function NotesPage({
               pinned: createAttempt.pinned,
               editor_mode: createAttempt.editorMode,
             }, createKey);
-            const latest = draftRef.current;
+            const latest = settledDraft();
             if (!latest || latest.noteId !== LOCAL_DRAFT_ID) {
               return true;
             }
@@ -762,7 +806,7 @@ export function NotesPage({
               editor_mode: snapshot.editorMode,
               expected_revision: snapshot.revision,
             });
-            const latest = draftRef.current;
+            const latest = settledDraft();
             if (latest && latest.noteId === record.note_id) {
               const revisedLatest = { ...latest, revision: record.revision };
               draftRef.current = revisedLatest;
@@ -982,7 +1026,7 @@ export function NotesPage({
         saveInFlightRef.current = null;
       }
     }
-  }, [apiClient, clearRecovery, onActiveNoteChange, persistRecovery, refreshList]);
+  }, [apiClient, clearRecovery, onActiveNoteChange, persistRecovery, refreshList, settledDraft]);
 
   useEffect(() => {
     if (!onLogoutFlushReady) return;
@@ -1038,7 +1082,7 @@ export function NotesPage({
 
   const openNote = useCallback(
     async (noteId: string) => {
-      if (draftRef.current?.noteId === noteId) {
+      if (settledDraft()?.noteId === noteId) {
         setMobileListOpen(false);
         return;
       }
@@ -1127,7 +1171,7 @@ export function NotesPage({
             : record
         );
         setTitleEditing(false);
-        setEditorSessionKey((current) => current + 1);
+        startEditorSession();
         setRecoveredChanges(hasRecoveredChanges);
         if (hasRecoveredChanges && recoveredDraft?.revision !== record.revision) {
           saveBlockedByConflictRef.current = true;
@@ -1175,7 +1219,7 @@ export function NotesPage({
           setItems((current) => current.filter((item) => item.note_id !== noteId));
           setTotalCount((current) => Math.max(0, current - 1));
           setListNextOffset((current) => Math.max(0, current - 1));
-          setEditorSessionKey((current) => current + 1);
+          startEditorSession();
           setRecoveredChanges(true);
           setRecoveredMissingOriginal(true);
           setSaveState("draft");
@@ -1191,14 +1235,24 @@ export function NotesPage({
         }
       }
     },
-    [apiClient, clearRecovery, flushSave, onActiveNoteChange, persistRecovery, readRecovery, scheduleSave]
+    [
+      apiClient,
+      clearRecovery,
+      flushSave,
+      onActiveNoteChange,
+      persistRecovery,
+      readRecovery,
+      scheduleSave,
+      settledDraft,
+      startEditorSession,
+    ]
   );
 
   const startNewNote = useCallback(async (
     initialBody = "",
     recovery: NoteDraftRecoveryRecord | null = null
   ): Promise<boolean> => {
-    const current = draftRef.current;
+    const current = settledDraft();
     const disposableBlank =
       current?.noteId === LOCAL_DRAFT_ID && !meaningfulDraft(current);
     if (current && !disposableBlank && !(await flushSave())) {
@@ -1242,7 +1296,7 @@ export function NotesPage({
     onActiveNoteChange?.(null);
     setActiveNote(record);
     setTitleEditing(false);
-    setEditorSessionKey((value) => value + 1);
+    startEditorSession();
     setNoteLoading(false);
     setSaveState("draft");
     setSaveProblem(null);
@@ -1265,9 +1319,8 @@ export function NotesPage({
     if (meaningfulDraft(nextDraft) || nextDraft.createAttempt) {
       scheduleSave();
     }
-    window.requestAnimationFrame(() => editorApiRef.current?.focus());
     return true;
-  }, [flushSave, onActiveNoteChange, persistRecovery, scheduleSave]);
+  }, [flushSave, onActiveNoteChange, persistRecovery, scheduleSave, settledDraft, startEditorSession]);
 
   const consumedInitialDraftKeyRef = useRef<string | null>(null);
   const installingInitialDraftKeyRef = useRef<string | null>(null);
@@ -1393,8 +1446,8 @@ export function NotesPage({
   /* The mode is a deliberate, sticky choice — flip the surface immediately
      and persist without waiting for the debounce. */
   const switchEditorMode = useCallback(
-    (nextMode: NoteEditorMode) => {
-      const draft = draftRef.current;
+    (nextMode: NoteEditorMode, restoreBodyFocus = false) => {
+      const draft = settledDraft();
       if (!draft || draft.editorMode === nextMode) {
         return;
       }
@@ -1410,8 +1463,14 @@ export function NotesPage({
       setSlashOpen(false);
       setSlashQuery("");
       void flushSave();
+      // Only the button over the source goes away with its own press. The actions menu keeps its trigger,
+      // and focus returns there.
+      pendingFormattedFocusRef.current =
+        restoreBodyFocus && nextMode === "markdown"
+          ? { generation: noteGenerationRef.current, origin: document.activeElement }
+          : null;
     },
-    [flushSave, persistRecovery]
+    [flushSave, persistRecovery, settledDraft]
   );
 
   const togglePinned = useCallback(async () => {
@@ -1593,13 +1652,13 @@ export function NotesPage({
       );
       return searchQueryRef.current ? next : sortBrowseNotes(next);
     });
-    setEditorSessionKey((current) => current + 1);
+    startEditorSession();
     saveBlockedByConflictRef.current = false;
     setConflictRecord(null);
     setSaveProblem(null);
     setRecoveredChanges(false);
     setSaveState("saved");
-  }, [clearRecovery]);
+  }, [clearRecovery, startEditorSession]);
 
   const useLatestConflictVersion = useCallback(() => {
     const record = conflictRecord;
@@ -1667,11 +1726,14 @@ export function NotesPage({
       return;
     }
     refreshVersionRef.current = refreshVersion;
-    const draft = draftRef.current;
+    const cleanNoteId = () => {
+      const draft = settledDraft();
+      return draft && draftMatchesSaved(draft, savedRef.current) ? draft.noteId : null;
+    };
+    const noteId = cleanNoteId();
     if (
-      !draft ||
-      draft.noteId === LOCAL_DRAFT_ID ||
-      !draftMatchesSaved(draft, savedRef.current) ||
+      !noteId ||
+      noteId === LOCAL_DRAFT_ID ||
       saveBlockedByConflictRef.current ||
       conflictRecord
     ) {
@@ -1679,9 +1741,10 @@ export function NotesPage({
     }
     let cancelled = false;
     void apiClient
-      .getNote(draft.noteId)
+      .getNote(noteId)
       .then((record) => {
-        if (!cancelled && draftRef.current?.noteId === record.note_id) {
+        // Asked again, because somebody may have written on while the answer was on its way.
+        if (!cancelled && cleanNoteId() === record.note_id) {
           adoptNoteRecord(record);
         }
       })
@@ -1692,7 +1755,7 @@ export function NotesPage({
     return () => {
       cancelled = true;
     };
-  }, [adoptNoteRecord, apiClient, conflictRecord, refreshVersion]);
+  }, [adoptNoteRecord, apiClient, conflictRecord, refreshVersion, settledDraft]);
 
   const insertSlashBlock = useCallback(
     (block: SlashBlock) => {
@@ -1896,9 +1959,20 @@ export function NotesPage({
 
   const bindEditorApi = useCallback((api: NotesEditorHandle | null) => {
     editorApiRef.current = api;
+    if (api && pendingFormattedFocusRef.current) {
+      const intent = pendingFormattedFocusRef.current;
+      pendingFormattedFocusRef.current = null;
+      if (
+        intent.generation === noteGenerationRef.current &&
+        draftRef.current?.editorMode === "markdown" &&
+        (document.activeElement === document.body || document.activeElement === intent.origin)
+      ) {
+        api.focus();
+      }
+    }
     if (api && pendingBodyFocusRef.current) {
       pendingBodyFocusRef.current = false;
-      window.requestAnimationFrame(() => api.focus());
+      api.focus();
     }
   }, []);
 
@@ -1945,6 +2019,7 @@ export function NotesPage({
 
   const handleMarkdownChange = useCallback(
     (markdown: string) => {
+      if (editorSessionKey !== editorSessionRef.current) return;
       // The serializer always appends one newline; trimming it here is what
       // makes open → edit → open round-trips byte-stable (fidelity suite).
       const body = markdown.replace(/\n$/, "");
@@ -1953,10 +2028,17 @@ export function NotesPage({
       );
       updateDraft({ body });
     },
-    [updateDraft]
+    [editorSessionKey, updateDraft]
   );
 
-  const handleEditorBlur = useCallback(() => {
+  const handleEditorBlur = useCallback((event: FocusEvent) => {
+    // The bar over a selection stays while the keyboard is on its way into it.
+    if (
+      !(event.relatedTarget instanceof Node) ||
+      !selectionToolbarRef.current?.contains(event.relatedTarget)
+    ) {
+      setSelectionAnchor(null);
+    }
     flushRecoveryNow();
     void flushSave();
   }, [flushRecoveryNow, flushSave]);
@@ -1980,6 +2062,7 @@ export function NotesPage({
     setLinkValue(editorActiveRef.current.linkHref ?? "");
     // Scrolling lets go of both anchors; the caret itself is still where it was.
     setLinkAnchor(selectionAnchor ?? caretAnchor ?? domCaretAnchor(scrollerRef.current));
+    setSelectionAnchor(null);
     setLinkOpen(true);
   }, [caretAnchor, selectionAnchor]);
 
@@ -2003,6 +2086,16 @@ export function NotesPage({
     },
     [openLink]
   );
+
+  /* The bar over a selection is at the end of the page, so Tab from the text is walked there by hand. Where
+     the editor has its own use for Tab, in a list or a table, it has taken it already. */
+  const handleMarkdownShellTab = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Tab" || event.shiftKey || event.defaultPrevented) return;
+    const firstTool = selectionToolbarRef.current?.querySelector("button");
+    if (!firstTool) return;
+    event.preventDefault();
+    firstTool.focus();
+  }, []);
 
   const execEditorAction = useCallback((action: NotesEditorAction) => {
     editorApiRef.current?.exec(action);
@@ -2094,7 +2187,7 @@ export function NotesPage({
   );
 
   const returnToList = useCallback(async () => {
-    const draft = draftRef.current;
+    const draft = settledDraft();
     if (draft?.noteId === LOCAL_DRAFT_ID && !meaningfulDraft(draft)) {
       clearRecovery(draft.noteId);
       draftRef.current = null;
@@ -2117,7 +2210,7 @@ export function NotesPage({
     setResourcePicker(null);
     setMobileListOpen(true);
     onActiveNoteChange?.(null);
-  }, [clearRecovery, flushSave, onActiveNoteChange]);
+  }, [clearRecovery, flushSave, onActiveNoteChange, settledDraft]);
 
   // App-level Back/Forward owns the URL, while this component owns the mobile
   // split-pane state. A monotonic request bridges “?view=notes” back to the
@@ -2167,6 +2260,9 @@ export function NotesPage({
   }, []);
 
   const dismissFloatingTools = useCallback(() => {
+    if (selectionToolbarRef.current?.contains(document.activeElement)) {
+      editorApiRef.current?.focus();
+    }
     setSelectionAnchor(null);
     setCaretAnchor(null);
     setSlashOpen(false);
@@ -2211,7 +2307,7 @@ export function NotesPage({
           setFocusMode(false);
           return;
         }
-        const draft = draftRef.current;
+        const draft = settledDraft();
         if (draft?.noteId === LOCAL_DRAFT_ID && !meaningfulDraft(draft)) {
           void returnToList();
         }
@@ -2219,7 +2315,7 @@ export function NotesPage({
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [flushRecoveryNow, flushSave, focusMode, returnToList, startNewNote]);
+  }, [flushRecoveryNow, flushSave, focusMode, returnToList, settledDraft, startNewNote]);
 
   const richSlashBlocks = useMemo(() => matchingSlashBlocks(slashQuery), [slashQuery]);
   const isPlaintext = activeNote?.editor_mode === "plaintext";
@@ -2360,7 +2456,7 @@ export function NotesPage({
         onLoadMore={() => void refreshList(searchQuery.trim(), listNextOffset)}
       />
 
-      <section className="notes-editor" aria-label="Note">
+      <section className="notes-editor" aria-label="Note" aria-busy={noteLoading}>
         <FileUpload
           onFilesAdded={(files) => void handleNoteFilesAdded(files)}
           multiple
@@ -2543,7 +2639,7 @@ export function NotesPage({
                       variant="ghost"
                       size="xs"
                       className="-mr-2 ml-auto text-ink-secondary"
-                      onClick={() => switchEditorMode("markdown")}
+                      onClick={() => switchEditorMode("markdown", true)}
                     >
                       Return to formatted editor
                     </Button>
@@ -2576,6 +2672,7 @@ export function NotesPage({
                     className="notes-md-shell"
                     onPasteCapture={handleMarkdownShellPaste}
                     onKeyDownCapture={handleMarkdownShellKeyDown}
+                    onKeyDown={handleMarkdownShellTab}
                     onPointerDownCapture={dismissFloatingTools}
                   >
                     {activeNote.body_markdown.trim() === "" ? (
@@ -2638,10 +2735,15 @@ export function NotesPage({
 
       {activeNote && !isPlaintext && selectionAnchor && !linkOpen ? (
         <SelectionToolbar
+          ref={selectionToolbarRef}
           anchor={selectionAnchor}
           active={editorActive}
           onAction={execEditorAction}
           onLink={openLink}
+          onEscape={() => {
+            editorApiRef.current?.focus();
+            setSelectionAnchor(null);
+          }}
           onLeave={() => setSelectionAnchor(null)}
         />
       ) : activeNote && !isPlaintext && editorActive.inTable && caretAnchor && tableAnchor && !linkOpen ? (

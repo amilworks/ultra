@@ -37,6 +37,7 @@ describe("the bars over a note", () => {
         active={{ ...idle, bold: true }}
         onAction={onAction}
         onLink={onLink}
+        onEscape={() => undefined}
         onLeave={() => undefined}
       />
     );

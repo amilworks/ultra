@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { AuthScreen } from "./AuthScreen";
@@ -129,6 +129,54 @@ describe("AuthScreen", () => {
     expect(screen.getByRole("button", { name: "Request an account" })).toBeInTheDocument();
     expect(screen.getByText(/administrator can review access/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/affiliation/i)).toBeInTheDocument();
+  });
+
+  it("exposes authentication modes as keyboard-navigable tabs", async () => {
+    render(
+      <AuthScreen
+        bisqueRoot="https://bisque.example.org"
+        loading={false}
+        onAuthenticate={vi.fn()}
+        onRequestAccount={vi.fn()}
+      />
+    );
+
+    const tablist = screen.getByRole("tablist", { name: "Authentication mode" });
+    const signInTab = within(tablist).getByRole("tab", { name: "Sign in" });
+    const requestAccountTab = within(tablist).getByRole("tab", { name: "Request an account" });
+
+    expect(signInTab).toHaveAttribute("aria-selected", "true");
+    expect(requestAccountTab).toHaveAttribute("aria-selected", "false");
+    const authPanel = screen.getByRole("tabpanel", { name: "Sign in" });
+    expect(signInTab).toHaveAttribute("aria-controls", authPanel.id);
+    expect(requestAccountTab).toHaveAttribute("aria-controls", authPanel.id);
+
+    // One stop in the Tab order. It hands the focus to the choice that is on.
+    expect(tablist).toHaveAttribute("tabindex", "0");
+    act(() => tablist.focus());
+    expect(signInTab).toHaveFocus();
+    expect(signInTab).toHaveAttribute("tabindex", "0");
+    expect(requestAccountTab).toHaveAttribute("tabindex", "-1");
+
+    fireEvent.keyDown(signInTab, { key: "ArrowRight" });
+
+    await waitFor(() => expect(requestAccountTab).toHaveFocus());
+    expect(requestAccountTab).toHaveAttribute("aria-selected", "true");
+    expect(requestAccountTab).toHaveAttribute("tabindex", "0");
+    expect(signInTab).toHaveAttribute("tabindex", "-1");
+    expect(screen.getByRole("tabpanel", { name: "Request an account" })).toBe(authPanel);
+    expect(requestAccountTab).toHaveAttribute("aria-controls", authPanel.id);
+    expect(screen.getByLabelText("Affiliation")).toBeInTheDocument();
+
+    fireEvent.keyDown(requestAccountTab, { key: "Home" });
+
+    await waitFor(() => expect(signInTab).toHaveFocus());
+    expect(signInTab).toHaveAttribute("aria-selected", "true");
+
+    fireEvent.keyDown(signInTab, { key: "End" });
+
+    await waitFor(() => expect(requestAccountTab).toHaveFocus());
+    expect(requestAccountTab).toHaveAttribute("aria-selected", "true");
   });
 
   it("submits account requests instead of creating a guest session", () => {

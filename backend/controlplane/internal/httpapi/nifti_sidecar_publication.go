@@ -20,7 +20,17 @@ type niftiSidecarStage struct {
 	outputGeneration derivativeSourceStat
 }
 
-type niftiSidecarCopyFunc func(io.Writer, io.Reader) (int64, error)
+// niftiSidecarCopyFunc writes the uncompressed content of a gzip file.
+type niftiSidecarCopyFunc func(sidecar io.Writer, packed io.Reader) (int64, error)
+
+func copyGunzipped(sidecar io.Writer, packed io.Reader) (int64, error) {
+	unpacked, err := gzip.NewReader(packed)
+	if err != nil {
+		return 0, err
+	}
+	defer unpacked.Close()
+	return io.Copy(sidecar, unpacked)
+}
 
 func sameFileGenerationAcrossOwnedRename(
 	before derivativeSourceStat,
@@ -78,7 +88,7 @@ func buildDecompressedNiftiStage(
 		return niftiSidecarStage{}, errors.New("invalid NIfTI sidecar destination")
 	}
 	if copyFn == nil {
-		copyFn = io.Copy
+		copyFn = copyGunzipped
 	}
 	if err := validateManagedSourcePath(uploadRoot, sourceRelative, false); err != nil {
 		return niftiSidecarStage{}, err
@@ -145,15 +155,7 @@ func buildDecompressedNiftiStage(
 	}()
 	hasher := sha256.New()
 	hashingSource := io.TeeReader(in, hasher)
-	zr, err := gzip.NewReader(hashingSource)
-	if err != nil {
-		return niftiSidecarStage{}, err
-	}
-	if _, err := copyFn(out, zr); err != nil {
-		_ = zr.Close()
-		return niftiSidecarStage{}, err
-	}
-	if err := zr.Close(); err != nil {
+	if _, err := copyFn(out, hashingSource); err != nil {
 		return niftiSidecarStage{}, err
 	}
 	if _, err := io.Copy(io.Discard, hashingSource); err != nil {
@@ -210,7 +212,7 @@ func buildAndPublishDecompressedNiftiSidecar(
 	dst string,
 ) error {
 	return buildAndPublishDecompressedNiftiSidecarWithCopy(
-		ctx, root, resourceID, sourceSHA256, srcPath, dst, io.Copy,
+		ctx, root, resourceID, sourceSHA256, srcPath, dst, copyGunzipped,
 	)
 }
 

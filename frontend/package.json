@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vite",
     "build": "pnpm run typography:check && tsc -b && vite build && pnpm run typography:check:dist",
-    "lint": "eslint --no-error-on-unmatched-pattern src --ext .ts,.tsx scripts/*.mjs design-system/*.mjs vite.config.ts vitest.config.ts eslint.config.js",
+    "lint": "eslint --no-error-on-unmatched-pattern src --ext .ts,.tsx scripts design-system/*.mjs vite.config.ts vitest.config.ts eslint.config.js",
     "bench:ui": "node scripts/ui-performance-benchmark.mjs",
     "bench:ui:prod": "pnpm run build && BENCH_MODE=preview node scripts/ui-performance-benchmark.mjs",
     "bench:ui:prod:strict": "pnpm run build && BENCH_MODE=preview BENCH_ENFORCE=1 node scripts/ui-performance-benchmark.mjs",
@@ -21,7 +21,8 @@
     "test:unit": "vitest run",
     "test:smoke": "pnpm run test:smoke-safety && node scripts/run-mobile-smoke.mjs",
     "mobile:smoke": "pnpm run test:smoke",
-    "test:smoke-safety": "node --test scripts/smoke-safety.test.mjs"
+    "test:smoke-safety": "node --test scripts/smoke-safety.test.mjs",
+    "verify:lens": "node scripts/verify-lens.mjs"
   },
   "dependencies": {
     "@milkdown/kit": "^7.22.0",

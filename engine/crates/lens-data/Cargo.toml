@@ -1,0 +1,32 @@
+[package]
+name = "lens-data"
+description = "Reads OME-Zarr: metadata, shards and codecs, without doing any I/O"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+blosc-decode.workspace = true
+crc32fast.workspace = true
+lens-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+lens-testkit.workspace = true
+proptest.workspace = true
+
+[[bench]]
+name = "codecs"
+harness = false
+
+[[bench]]
+name = "reader"
+harness = false
+
+[lints]
+workspace = true

@@ -12,6 +12,8 @@
 // synchronously via drawImage (so the unpreserved buffer is read in the same tick)
 // and only the offscreen 2D canvas is encoded asynchronously.
 
+import { writeClipboardText } from "@/lib/clipboard";
+
 export type ViewerCanvasHandle = {
   /** Reset the view to fit the image (same as the Fit button / double-click). */
   fitView: () => void;
@@ -232,13 +234,32 @@ export const canCopyImageToClipboard = (): boolean =>
   typeof ClipboardItem !== "undefined";
 
 // Copy a PNG blob to the clipboard. Returns false (rather than throwing) when
-// unsupported or denied, so callers can fall back to a download.
-export const copyBlobToClipboard = async (blob: Blob): Promise<boolean> => {
+// unsupported or denied, so callers can fall back to a download. Of a blob that is
+// still being made, hand over the promise: Safari only copies what is given to it
+// within the click.
+export const copyBlobToClipboard = async (
+  blob: Blob | Promise<Blob>,
+  type = blob instanceof Blob && blob.type ? blob.type : "image/png",
+): Promise<boolean> => {
   if (!canCopyImageToClipboard()) {
     return false;
   }
   try {
-    await navigator.clipboard.write([new ClipboardItem({ [blob.type || "image/png"]: blob })]);
+    await navigator.clipboard.write([new ClipboardItem({ [type]: blob })]);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+// The same for words that are still being looked up.
+export const copyTextToClipboard = async (text: Promise<string>): Promise<boolean> => {
+  if (canCopyImageToClipboard()) {
+    const plain = "text/plain";
+    return copyBlobToClipboard(text.then((words) => new Blob([words], { type: plain })), plain);
+  }
+  try {
+    await writeClipboardText(await text);
     return true;
   } catch {
     return false;

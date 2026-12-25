@@ -309,6 +309,8 @@ func New(cfg config.Config) (*App, error) {
 		WorkerToken:         cfg.WorkerToken,
 		PublicURL:           explicitPublicURL(cfg),
 		DatabaseDiagnostics: databaseDiagnostics,
+		LensEngineEnabled:   cfg.LensEngineEnabled,
+		LensEngineFormats:   cfg.LensEngineFormats,
 	})
 	return &App{
 		Handler:            handler,

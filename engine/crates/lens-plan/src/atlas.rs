@@ -1,0 +1,496 @@
+//! Which bricks are in GPU memory, where, and which one goes when a new one comes.
+//!
+//! Every plan [claims](Atlas::claim) the bricks it needs, the most important first. Claims
+//! are counted in pages and never exceed the memory, so whatever was claimed finds a place
+//! when it arrives. Usually only what nobody has claimed gives way. But bricks of another size
+//! may be spread over more pages than they need, and then some of them are loaded again.
+
+use lens_core::{BrickKey, BrickShape, BrickStats, glam::UVec3};
+
+use crate::{
+    frame::AtlasSpec,
+    quick::{QuickMap, QuickSet},
+};
+
+/// Names a brick among all ways to cut the source.
+pub(crate) type BrickId = (BrickShape, BrickKey);
+
+/// Where the samples of a loaded brick are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Place {
+    /// In the atlas, starting at this sample.
+    Atlas(UVec3),
+    /// Nowhere: they all have this code.
+    Constant(f64),
+    /// Nowhere: they are all missing.
+    Missing,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Resident {
+    pub(crate) place: Place,
+    pub(crate) stats: BrickStats,
+    /// Page and slot, for one that takes memory.
+    address: Option<(usize, usize)>,
+    /// The plan that used it last.
+    used: u64,
+}
+
+/// What a plan finds when it claims a brick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Claim {
+    /// It is in memory.
+    There,
+    /// It has to be loaded, and there is room for it.
+    Missing {
+        /// Whether this is the first claim of the present plan.
+        first: bool,
+    },
+    /// The memory is needed for what was claimed before.
+    NoRoom,
+}
+
+/// What became of a brick that arrived.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Arrival {
+    /// Copy its samples to this place.
+    Upload(UVec3),
+    /// Known, and nothing to copy.
+    Noted,
+    /// All memory is in use for something more important.
+    NoRoom,
+}
+
+/// A part of the atlas that holds bricks of one size.
+#[derive(Clone, Debug, Default)]
+struct Page {
+    /// Size of its bricks in memory. Zero before the first one.
+    size: UVec3,
+    /// For each slot the plan that used it last, 0 for a vacant one. Kept apart from the
+    /// names because finding the oldest of 16,000 has to be quick.
+    used: Vec<u64>,
+    bricks: Vec<Option<BrickId>>,
+}
+
+impl Page {
+    fn new(size: UVec3) -> Self {
+        let slots = slots_per_page(size);
+        Self { size, used: vec![0; slots], bricks: vec![None; slots] }
+    }
+
+    fn put(&mut self, slot: usize, brick: Option<BrickId>, used: u64) -> Option<BrickId> {
+        if let Some(entry) = self.used.get_mut(slot) {
+            *entry = used;
+        }
+        self.bricks.get_mut(slot).and_then(|entry| std::mem::replace(entry, brick))
+    }
+
+    fn newest(&self) -> u64 {
+        self.used.iter().copied().max().unwrap_or(0)
+    }
+
+    /// Slots that the present plan does not need.
+    fn idle(&self, now: u64) -> usize {
+        self.used.iter().filter(|used| **used < now).count()
+    }
+}
+
+fn slots_per_page(size: UVec3) -> usize {
+    (AtlasSpec::PAGE / size.max(UVec3::ONE)).element_product() as usize
+}
+
+/// The bricks in GPU memory.
+#[derive(Debug)]
+pub(crate) struct Atlas {
+    spec: AtlasSpec,
+    bricks: QuickMap<BrickId, Resident>,
+    pages: Vec<Page>,
+    /// Counts plans. A brick that the present plan has claimed is evicted only to rearrange
+    /// pages. The first plan is number 2, because 0 marks vacant slots and what nobody has
+    /// claimed counts as used by the plan before.
+    now: u64,
+    /// Claimed bricks that are not in memory.
+    awaited: QuickSet<BrickId>,
+    /// Claimed bricks that take memory or will, by their size.
+    claimed: Vec<(UVec3, usize)>,
+}
+
+/// Bricks without memory of their own are small. This many are remembered before those out
+/// of sight are forgotten.
+const MAX_SLOTLESS: usize = 1 << 16;
+
+impl Atlas {
+    pub(crate) fn new(spec: AtlasSpec) -> Self {
+        Self {
+            spec,
+            bricks: QuickMap::default(),
+            pages: (0..spec.page_count()).map(|_| Page::default()).collect(),
+            now: 2,
+            awaited: QuickSet::default(),
+            claimed: Vec::new(),
+        }
+    }
+
+    pub(crate) fn spec(&self) -> &AtlasSpec {
+        &self.spec
+    }
+
+    pub(crate) fn get(&self, id: &BrickId) -> Option<&Resident> {
+        self.bricks.get(id)
+    }
+
+    /// Starts a new plan. The claims of the previous one no longer count.
+    pub(crate) fn begin(&mut self) {
+        self.now += 1;
+        self.awaited.clear();
+        self.claimed.clear();
+    }
+
+    /// Claims a brick for the present plan.
+    pub(crate) fn claim(&mut self, id: BrickId) -> Claim {
+        let Some(brick) = self.bricks.get_mut(&id) else {
+            if self.awaited.contains(&id) {
+                return Claim::Missing { first: false };
+            }
+            if !reserve(&mut self.claimed, self.pages.len(), id.0) {
+                return Claim::NoRoom;
+            }
+            self.awaited.insert(id);
+            return Claim::Missing { first: true };
+        };
+        if brick.used < self.now {
+            if let Some((page, slot)) = brick.address {
+                if !reserve(&mut self.claimed, self.pages.len(), id.0) {
+                    return Claim::NoRoom;
+                }
+                if let Some(used) = self.pages.get_mut(page).and_then(|p| p.used.get_mut(slot)) {
+                    *used = self.now;
+                }
+            }
+            brick.used = self.now;
+        }
+        Claim::There
+    }
+
+    /// Whether the present plan has claimed a brick that is not there yet.
+    pub(crate) fn awaits(&self, id: &BrickId) -> bool {
+        self.awaited.contains(id)
+    }
+
+    /// Takes a brick in. One that the present plan has not claimed finds a place only
+    /// where nothing recent is.
+    pub(crate) fn arrive(&mut self, id: BrickId, stats: BrickStats) -> Arrival {
+        if self.bricks.contains_key(&id) {
+            // Loaded twice, for example after a cancelled request. The samples are the same.
+            return Arrival::Noted;
+        }
+        let awaited = self.awaited.remove(&id);
+        let used = if awaited { self.now } else { self.now - 1 };
+        let mut address = None;
+        let place = if stats.range.is_none() {
+            Place::Missing
+        } else if let Some(code) = stats.constant() {
+            Place::Constant(code)
+        } else {
+            let Some((page, slot)) = self.make_room(id.0.stored_size(), used, awaited) else {
+                return Arrival::NoRoom;
+            };
+            if let Some(page) = self.pages.get_mut(page) {
+                page.put(slot, Some(id), used);
+            }
+            address = Some((page, slot));
+            let number = |n: usize| u32::try_from(n).unwrap_or(0);
+            Place::Atlas(self.spec.origin(number(page), number(slot), id.0))
+        };
+        if self.bricks.len() >= MAX_SLOTLESS {
+            let now = self.now;
+            self.bricks.retain(|_, brick| brick.address.is_some() || brick.used == now);
+        }
+        self.bricks.insert(id, Resident { place, stats, address, used });
+        match place {
+            Place::Atlas(origin) => Arrival::Upload(origin),
+            Place::Constant(_) | Place::Missing => Arrival::Noted,
+        }
+    }
+
+    /// Finds a vacant slot for a brick of this size, or makes one. Whatever was used by
+    /// plan number `limit` or later stays where it is, unless `insist` is set and pages
+    /// have to be rearranged.
+    fn make_room(&mut self, size: UVec3, limit: u64, insist: bool) -> Option<(usize, usize)> {
+        if let Some(found) = self.vacant(size) {
+            return Some(found);
+        }
+        // The oldest brick of this size, or a page of others that are all older.
+        let brick = self.oldest_brick(size, limit);
+        let page = self.oldest_page(limit);
+        match (brick, page) {
+            (Some((used, at)), page) if page.is_none_or(|(newest, _)| used <= newest) => {
+                self.evict(at);
+                return Some(at);
+            }
+            (_, Some((_, page))) => self.empty(page),
+            (_, None) if insist => {
+                let page = self.sparsest_page(size)?;
+                self.empty(page);
+            }
+            (_, None) => return None,
+        }
+        self.vacant(size)
+    }
+
+    /// A vacant slot in a page of this size, or in an empty page.
+    fn vacant(&mut self, size: UVec3) -> Option<(usize, usize)> {
+        for (index, page) in self.pages.iter().enumerate().filter(|(_, p)| p.size == size) {
+            if let Some(slot) = page.used.iter().position(|used| *used == 0) {
+                return Some((index, slot));
+            }
+        }
+        let index = self.pages.iter().position(|page| page.newest() == 0)?;
+        *self.pages.get_mut(index)? = Page::new(size);
+        Some((index, 0))
+    }
+
+    /// The brick of this size that has not been used for the longest time.
+    fn oldest_brick(&self, size: UVec3, limit: u64) -> Option<(u64, (usize, usize))> {
+        self.pages
+            .iter()
+            .enumerate()
+            .filter(|(_, page)| page.size == size)
+            .flat_map(|(index, page)| {
+                page.used.iter().enumerate().map(move |(slot, used)| (*used, (index, slot)))
+            })
+            .filter(|(used, _)| *used < limit)
+            .min()
+    }
+
+    /// The page whose newest brick is the oldest.
+    fn oldest_page(&self, limit: u64) -> Option<(u64, usize)> {
+        self.pages
+            .iter()
+            .enumerate()
+            .map(|(index, page)| (page.newest(), index))
+            .filter(|(newest, _)| *newest < limit)
+            .min()
+    }
+
+    /// When everything is in use, another size may still have its bricks spread over more
+    /// pages than they need. This is the page with the least in use. Its bricks are loaded
+    /// again and fill the gaps in the other pages.
+    fn sparsest_page(&self, except: UVec3) -> Option<usize> {
+        let idle = |size: UVec3| -> usize {
+            self.pages.iter().filter(|p| p.size == size).map(|p| p.idle(self.now)).sum()
+        };
+        self.pages
+            .iter()
+            .enumerate()
+            .filter(|(_, page)| page.size != except && idle(page.size) >= page.used.len())
+            .min_by_key(|(_, page)| {
+                (page.used.len() - page.idle(self.now)) * page.size.element_product() as usize
+            })
+            .map(|(index, _)| index)
+    }
+
+    fn evict(&mut self, (page, slot): (usize, usize)) {
+        if let Some(id) = self.pages.get_mut(page).and_then(|page| page.put(slot, None, 0)) {
+            self.bricks.remove(&id);
+        }
+    }
+
+    fn empty(&mut self, index: usize) {
+        if let Some(page) = self.pages.get_mut(index) {
+            for id in std::mem::take(page).bricks.into_iter().flatten() {
+                self.bricks.remove(&id);
+            }
+        }
+    }
+}
+
+/// Counts one more brick among the claims, if all of them still fit into the pages.
+fn reserve(claimed: &mut Vec<(UVec3, usize)>, pages: usize, brick: BrickShape) -> bool {
+    let size = brick.stored_size();
+    let place = claimed.iter().position(|(s, _)| *s == size).unwrap_or_else(|| {
+        claimed.push((size, 0));
+        claimed.len() - 1
+    });
+    let needed: usize = claimed
+        .iter()
+        .enumerate()
+        .map(|(i, (size, count))| (count + usize::from(i == place)).div_ceil(slots_per_page(*size)))
+        .sum();
+    if needed > pages {
+        return false;
+    }
+    if let Some((_, count)) = claimed.get_mut(place) {
+        *count += 1;
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lens_core::{Axis, VoxelType};
+    use proptest::prelude::*;
+    use std::collections::BTreeSet;
+
+    const CUBE: BrickShape = BrickShape::CUBE;
+    const PLANAR: BrickShape = BrickShape::planar(Axis::Z);
+    const VARIED: BrickStats =
+        BrickStats { range: Some((0.0, 9.0)), has_missing: false, absent: false };
+
+    fn atlas(pages: u32) -> Atlas {
+        Atlas::new(AtlasSpec { pages: UVec3::new(1, 1, pages), voxel: VoxelType::U8 })
+    }
+
+    fn id(shape: BrickShape, x: u32) -> BrickId {
+        (shape, BrickKey { time: 0, channel: 0, level: 0, coord: [x, 0, 0] })
+    }
+
+    /// Claims bricks and lets the missing ones arrive.
+    fn load(atlas: &mut Atlas, shape: BrickShape, bricks: impl Iterator<Item = u32>) {
+        for x in bricks {
+            match atlas.claim(id(shape, x)) {
+                Claim::Missing { .. } => {
+                    let arrival = atlas.arrive(id(shape, x), VARIED);
+                    assert!(matches!(arrival, Arrival::Upload(_)), "{x}: {arrival:?}");
+                }
+                claim => assert_eq!(claim, Claim::There, "{x}"),
+            }
+        }
+    }
+
+    fn has(atlas: &Atlas, shape: BrickShape, x: u32) -> bool {
+        atlas.get(&id(shape, x)).is_some()
+    }
+
+    #[test]
+    fn the_brick_unused_for_longest_gives_way() {
+        let mut atlas = atlas(1);
+        load(&mut atlas, CUBE, 0..16);
+        assert_eq!(atlas.claim(id(CUBE, 16)), Claim::NoRoom);
+        atlas.begin();
+        load(&mut atlas, CUBE, (0..16).filter(|x| *x != 5));
+        load(&mut atlas, CUBE, 16..17);
+        assert!(!has(&atlas, CUBE, 5));
+        assert_eq!(atlas.claim(id(CUBE, 7)), Claim::There, "claimed twice");
+    }
+
+    #[test]
+    fn slices_and_cubes_take_pages_from_each_other() {
+        let mut atlas = atlas(2);
+        load(&mut atlas, PLANAR, 0..128);
+        assert_eq!(atlas.claim(id(CUBE, 0)), Claim::NoRoom);
+        atlas.begin();
+        load(&mut atlas, PLANAR, 0..64);
+        load(&mut atlas, CUBE, 0..16);
+        assert!(has(&atlas, PLANAR, 0) && !has(&atlas, PLANAR, 100), "its page holds cubes now");
+        // Slices across other axes have the same form in memory and share pages.
+        atlas.begin();
+        load(&mut atlas, CUBE, 0..16);
+        load(&mut atlas, BrickShape::planar(Axis::X), 0..64);
+        assert!(has(&atlas, CUBE, 3) && !has(&atlas, PLANAR, 0));
+    }
+
+    #[test]
+    fn a_late_brick_pushes_out_nothing_recent() {
+        let mut atlas = atlas(1);
+        load(&mut atlas, CUBE, 0..16);
+        atlas.begin();
+        assert_eq!(atlas.arrive(id(CUBE, 20), VARIED), Arrival::NoRoom);
+        atlas.begin();
+        assert!(matches!(atlas.arrive(id(CUBE, 20), VARIED), Arrival::Upload(_)));
+    }
+
+    #[test]
+    fn half_used_pages_are_given_up_when_another_size_needs_one() {
+        let mut atlas = atlas(2);
+        load(&mut atlas, CUBE, 0..32);
+        atlas.begin();
+        // Eight cubes in each page are still in use. All of them would fit into one.
+        load(&mut atlas, CUBE, (0..32).filter(|x| x % 2 == 0));
+        load(&mut atlas, PLANAR, 0..1);
+        let left: Vec<_> = (0..32).filter(|x| x % 2 == 0 && has(&atlas, CUBE, *x)).collect();
+        assert_eq!(left.len(), 8);
+        // Those that had to go come back, and everything has room.
+        atlas.begin();
+        load(&mut atlas, PLANAR, 0..64);
+        load(&mut atlas, CUBE, (0..32).filter(|x| x % 2 == 0));
+    }
+
+    #[test]
+    fn constant_and_missing_bricks_take_no_memory() {
+        let mut atlas = atlas(1);
+        let one_value = BrickStats { range: Some((4.0, 4.0)), ..VARIED };
+        let nothing = BrickStats { range: None, has_missing: true, absent: true };
+        let holes = BrickStats { has_missing: true, ..one_value };
+        assert_eq!(atlas.arrive(id(CUBE, 1), one_value), Arrival::Noted);
+        assert_eq!(atlas.arrive(id(CUBE, 2), nothing), Arrival::Noted);
+        assert_eq!(atlas.get(&id(CUBE, 1)).unwrap().place, Place::Constant(4.0));
+        assert_eq!(atlas.get(&id(CUBE, 2)).unwrap().place, Place::Missing);
+        assert_eq!(atlas.claim(id(CUBE, 2)), Claim::There);
+        assert!(matches!(atlas.arrive(id(CUBE, 3), holes), Arrival::Upload(_)));
+        load(&mut atlas, CUBE, 10..26);
+        assert!(has(&atlas, CUBE, 1));
+    }
+
+    #[test]
+    fn claims_end_where_the_memory_ends() {
+        let mut atlas = atlas(2);
+        let mut count = |shape| {
+            (0..1000)
+                .take_while(|&x| atlas.claim(id(shape, x)) == Claim::Missing { first: true })
+                .count()
+        };
+        assert_eq!(count(BrickShape::planar(Axis::Y)), 128);
+        assert_eq!(count(CUBE), 0);
+        atlas.begin();
+        atlas.claim(id(PLANAR, 0));
+        let mut count = |shape| {
+            (0..1000)
+                .take_while(|&x| atlas.claim(id(shape, x)) == Claim::Missing { first: true })
+                .count()
+        };
+        assert_eq!(count(CUBE), 16, "the other page is for slices");
+        assert_eq!(count(BrickShape::planar(Axis::Y)), 63);
+    }
+
+    proptest! {
+        /// Whatever happens, no two bricks share memory, every brick knows its place, and
+        /// what was claimed finds room.
+        #[test]
+        fn bricks_and_pages_always_agree(
+            steps in prop::collection::vec((0_u32..40, 0_u8..8, 0_usize..3), 1..400),
+        ) {
+            let shapes = [CUBE, BrickShape::from_log2(6, 6, 5).unwrap(), PLANAR];
+            let mut atlas = atlas(3);
+            for (x, action, shape) in steps {
+                let id = id(shapes[shape], x);
+                match action {
+                    0 => atlas.begin(),
+                    1 => {
+                        atlas.arrive(id, VARIED);
+                    }
+                    _ => {
+                        if matches!(atlas.claim(id), Claim::Missing { .. }) {
+                            let arrival = atlas.arrive(id, VARIED);
+                            prop_assert!(matches!(arrival, Arrival::Upload(_)), "{:?}", arrival);
+                        }
+                    }
+                }
+                let mut taken = BTreeSet::new();
+                for (p, page) in atlas.pages.iter().enumerate() {
+                    for (s, (id, used)) in page.bricks.iter().zip(&page.used).enumerate() {
+                        prop_assert_eq!(id.is_none(), *used == 0);
+                        let Some(id) = id else { continue };
+                        prop_assert_eq!(id.0.stored_size(), page.size);
+                        let brick = atlas.get(id).unwrap();
+                        prop_assert_eq!(brick.address, Some((p, s)));
+                        prop_assert_eq!(brick.used, *used);
+                        prop_assert!(taken.insert(*id));
+                    }
+                }
+                prop_assert_eq!(taken.len(), atlas.bricks.len());
+            }
+        }
+    }
+}

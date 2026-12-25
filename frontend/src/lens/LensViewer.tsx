@@ -1,0 +1,221 @@
+/** Shows a file with the Lens engine. The workspace mounts it and gives it one file after the
+ * other. */
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { Tabs, TabsContent } from "@/components/ui/tabs";
+import { focusCameFromKeyboard } from "@/lib/focusSource";
+import type { ApiClient } from "@/lib/api";
+import { cn } from "@/lib/utils";
+import { axesOf, hasPanel } from "./model/source";
+import { chooseView, type LensState, type LensView } from "./model/state";
+import { LensController, type Status } from "./session/controller";
+import type { Memory } from "./session/memory";
+import { LensProvider } from "./shell/context";
+import { focusStage, isFocusFree, isFocusNowhere, openList, presentOf } from "./shell/focus";
+import { useFading, useFullscreen, useIsPhone } from "./shell/fullscreen";
+import { useKeys } from "./shell/keys";
+import { KeysDialog } from "./shell/KeysDialog";
+import { Menu } from "./shell/Menu";
+import { Metadata } from "./shell/Metadata";
+import { Panel } from "./shell/panel/Panel";
+import { createSpeech, Spoken } from "./shell/Spoken";
+import { Stage } from "./shell/stage/Stage";
+import { StageProblem } from "./shell/StageProblem";
+import { Toolbar } from "./shell/Toolbar";
+import { createStore, useStore, useWhole, type Store } from "./store";
+import "./lens.css";
+
+export interface LensViewerProps {
+  /** `null` for as long as nothing is known about the next file. */
+  fileId: string | null;
+  name: string;
+  /** A store is a folder and not one file, whatever its name. */
+  isFolder: boolean;
+  /** What kind of file it is, and how large. */
+  context: string | null;
+  apiClient: ApiClient;
+  /** What was set for each file. It outlives the viewer. */
+  memory: Memory;
+  /** A file is open. `samples` says how many it has along each of its axes. */
+  onOpened: (fileId: string, samples: number[]) => void;
+  /** This viewer cannot show the file, perhaps because its content is broken. */
+  onRefused: (fileId: string, isDamaged: boolean) => void;
+  /** It cannot show any file in this browser. */
+  onNoGpu: () => void;
+  /** `null` if there is no other viewer for the file. */
+  onUsePrevious: (() => void) | null;
+}
+
+const NOTHING: Store<LensState | null> = createStore<LensState | null>(null);
+
+/** What a tab of the toolbar stands for. */
+const tabOf = (state: LensState | null): LensView | "metadata" | "" => {
+  if (!state) return "";
+  return state.showsMetadata ? "metadata" : state.view;
+};
+
+export function LensViewer(props: LensViewerProps) {
+  const { fileId, name, isFolder, context, apiClient, memory } = props;
+  const { onOpened, onRefused, onNoGpu, onUsePrevious } = props;
+  const [controller] = useState(() => new LensController(memory));
+  const [speech] = useState(createSpeech);
+  const [shell, setShell] = useState<HTMLElement | null>(null);
+  const [panes, setPanes] = useState<HTMLElement | null>(null);
+  const host = useRef<HTMLDivElement>(null);
+  const status = useWhole(controller.status);
+  const fullscreen = useFullscreen(shell);
+  useFading(shell, panes, fullscreen.isOn);
+  const isPhone = useIsPhone();
+  const [isPanelHidden, setPanelHidden] = useState(false);
+  const [showsKeys, setShowsKeys] = useState(false);
+
+  // The next file often is there at once. Until then the controls of the one before stay in
+  // their places, so that nothing flickers.
+  const [last, setLast] = useState<Extract<Status, { kind: "open" }> | null>(null);
+  if (status.kind === "open" && status !== last) setLast(status);
+  if ((status.kind === "problem" || status.kind === "refused") && last) {
+    setLast(null);
+    // It would open again by itself with the next file.
+    setShowsKeys(false);
+  }
+  const session = last?.session ?? null;
+  const isWaiting = status.kind === "opening";
+  // On a phone the picture is alone in full screen.
+  const isAlone = fullscreen.isOn && (isPhone || isPanelHidden);
+  const tab = useStore(session?.state ?? NOTHING, tabOf);
+
+  /** What had the focus before the controls were switched off, which takes it away. */
+  const focused = useRef<HTMLElement | null>(null);
+  const onStatus = useEffectEvent(() => {
+    const present = controller.status.get();
+    const { activeElement } = document;
+    if (present.kind === "opening" && activeElement instanceof HTMLElement) {
+      if (shell?.contains(activeElement) && !isFocusFree(shell)) {
+        focused.current = openList(shell) ?? activeElement;
+      }
+    }
+    if (fileId === null) return;
+    if (present.kind === "refused") {
+      if (controller.hasNoGpu) onNoGpu();
+      else onRefused(fileId, present.isDamaged);
+    }
+    if (present.kind === "open") {
+      const { file } = present.session;
+      // React does the same in a moment. But the engine is told now how large the stage is.
+      if (hasPanel(file) && !isAlone) panes?.setAttribute("data-viewer-panel", "true");
+      else panes?.removeAttribute("data-viewer-panel");
+      onOpened(fileId, axesOf(file).map((axis) => file.size[axis]));
+    }
+  });
+  // All of this happens before the browser paints: the picture of the file before must not be
+  // seen under the name of the next.
+  useLayoutEffect(() => controller.status.subscribe(() => onStatus()), [controller]);
+  useLayoutEffect(() => {
+    if (!host.current) return;
+    controller.attach(host.current);
+    return () => controller.detach();
+  }, [controller]);
+  useLayoutEffect(() => {
+    if (fileId === null) controller.close();
+    else controller.open({ key: fileId, ...apiClient.lensDocument(fileId) });
+  }, [controller, apiClient, fileId]);
+
+  useEffect(() => {
+    if (!shell || !session) return;
+    const before = focused.current;
+    focused.current = null;
+    if (!isFocusFree(shell)) return;
+    presentOf(shell, before)?.focus({ preventScroll: true });
+    if (isFocusFree(shell)) focusStage(shell, session);
+  }, [shell, session]);
+
+  // Full screen hides everything else, and takes buttons away when it ends.
+  const keepFocus = useEffectEvent(() => {
+    if (shell && session && !shell.contains(document.activeElement)) focusStage(shell, session);
+  });
+  useEffect(() => {
+    if (!fullscreen.isOn) return;
+    keepFocus();
+    return () => keepFocus();
+  }, [fullscreen.isOn]);
+
+  const showKeys = () => setShowsKeys(true);
+  const open = isWaiting ? null : session;
+  const { say } = speech;
+  const onKeyDown = useKeys({ viewer: shell, session: open, fullscreen, onHelp: showKeys, say });
+
+  /** A click beside the controls gives the focus to nothing. The keys go on from the picture. */
+  const onClick = () => {
+    if (shell && session && isFocusNowhere(shell)) focusStage(shell, session);
+  };
+
+  const onTab = (value: string) => session?.apply(chooseView(value as LensView | "metadata"));
+  /** After a view was chosen with the pointer, the keys belong to the picture. */
+  const onTabPressed = () => {
+    if (shell && session && !focusCameFromKeyboard()) focusStage(shell, session);
+  };
+
+  const showsPanel = session !== null && hasPanel(session.file) && !isAlone;
+  // Nearly every file has one. Its place is kept, so that the words do not move when it comes.
+  const keepsPlace = session === null && isWaiting && !isAlone;
+  const downloadUrl = fileId === null || isFolder ? null : apiClient.resourceDownloadUrl(fileId);
+  return (
+    <LensProvider value={last && { ...last, controller, portal: shell, say }}>
+      <section
+        ref={setShell}
+        aria-label="Image viewer"
+        className={cn("viewer-shell lens-shell", fullscreen.isOn && "viewer-shell-css-fullscreen")}
+        data-viewer-fullscreen={fullscreen.isOn ? "true" : undefined}
+        onKeyDown={onKeyDown}
+        onClick={onClick}
+      >
+        <Tabs value={tab} onValueChange={onTab} className="viewer-surface-tabs">
+          <Toolbar
+            file={session?.file ?? null}
+            isWaiting={isWaiting}
+            name={name}
+            context={context}
+            fullscreen={fullscreen}
+            isPhone={isPhone}
+            isPanelCovered={tab === "metadata"}
+            isPanelHidden={isPanelHidden}
+            onPanelHidden={setPanelHidden}
+            onTabPressed={onTabPressed}
+          />
+          <TabsContent
+            ref={setPanes}
+            value={tab}
+            forceMount
+            tabIndex={-1}
+            className="viewer-panes lens-panes"
+            data-viewer-panel={showsPanel || keepsPlace ? "true" : undefined}
+            data-view={tab || undefined}
+            aria-busy={isWaiting}
+          >
+            <Menu
+              session={open}
+              name={name}
+              downloadUrl={downloadUrl}
+              fullscreen={fullscreen}
+              onKeys={showKeys}
+              onUsePrevious={onUsePrevious}
+              onClosed={() => shell && session && focusStage(shell, session)}
+            >
+              <Stage host={host} status={status} session={session} showsPanel={showsPanel} />
+            </Menu>
+            {showsPanel ? <Panel isWaiting={isWaiting} /> : null}
+            {tab === "metadata" && open ? <Metadata name={name} /> : null}
+            {status.kind === "problem" ? (
+              <StageProblem
+                problem={status.problem}
+                onRetry={() => controller.reopen()}
+                onUsePrevious={onUsePrevious}
+              />
+            ) : null}
+          </TabsContent>
+        </Tabs>
+        {last ? <KeysDialog open={showsKeys} onOpenChange={setShowsKeys} /> : null}
+        <Spoken words={speech.words} />
+      </section>
+    </LensProvider>
+  );
+}

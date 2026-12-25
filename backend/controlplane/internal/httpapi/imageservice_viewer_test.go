@@ -2977,7 +2977,7 @@ func TestRenderNiftiThumbnailBoundsPlaneAndOutput(t *testing.T) {
 	if err := os.WriteFile(path, testNifti1Uint16Bytes(t, width, height, 1, values), 0o600); err != nil {
 		t.Fatalf("write NIfTI thumbnail fixture: %v", err)
 	}
-	body, err := renderNiftiThumbnailPNG(path, httptest.NewRequest(http.MethodGet, "/thumbnail", nil), newByteAdmissionBudget(defaultThumbnailInFlightBytes))
+	body, err := renderNiftiThumbnailPNG(path, httptest.NewRequest(http.MethodGet, "/thumbnail", nil), newByteAdmissionBudget(defaultThumbnailInFlightBytes), false)
 	if err != nil {
 		t.Fatalf("render NIfTI thumbnail: %v", err)
 	}
@@ -3030,7 +3030,7 @@ func TestRenderNiftiThumbnailSupportsBoundedGzipAndRejectsDeclaredWork(t *testin
 	if err := os.WriteFile(validPath, validCompressed.Bytes(), 0o600); err != nil {
 		t.Fatalf("write valid gzip NIfTI: %v", err)
 	}
-	if _, err := renderNiftiThumbnailPNG(validPath, httptest.NewRequest(http.MethodGet, "/thumbnail", nil), newByteAdmissionBudget(defaultThumbnailInFlightBytes)); err != nil {
+	if _, err := renderNiftiThumbnailPNG(validPath, httptest.NewRequest(http.MethodGet, "/thumbnail", nil), newByteAdmissionBudget(defaultThumbnailInFlightBytes), false); err != nil {
 		t.Fatalf("bounded gzip NIfTI thumbnail failed: %v", err)
 	}
 
@@ -3093,7 +3093,7 @@ func TestNiftiThumbnailIgnoresLegacyDecompressedSidecar(t *testing.T) {
 	if plan.path != path || !plan.gzipped {
 		t.Fatalf("thumbnail plan selected path=%q gzipped=%v, want authenticated gzip source", plan.path, plan.gzipped)
 	}
-	if _, err := renderNiftiThumbnailPNG(path, httptest.NewRequest(http.MethodGet, "/thumbnail", nil), newByteAdmissionBudget(defaultThumbnailInFlightBytes)); err != nil {
+	if _, err := renderNiftiThumbnailPNG(path, httptest.NewRequest(http.MethodGet, "/thumbnail", nil), newByteAdmissionBudget(defaultThumbnailInFlightBytes), false); err != nil {
 		t.Fatalf("render authenticated gzip source with stale sidecar present: %v", err)
 	}
 }
@@ -3127,7 +3127,7 @@ func TestNiftiThumbnailGzipAdmissionIncludesDeepDecompressionWork(t *testing.T) 
 		t.Fatal("occupy gzip decompression portion of thumbnail budget")
 	}
 	defer budget.release(plan.decompressionWork)
-	if _, err := renderNiftiThumbnailPNG(path, httptest.NewRequest(http.MethodGet, "/thumbnail", nil), budget); !errors.Is(err, errThumbnailAdmission) {
+	if _, err := renderNiftiThumbnailPNG(path, httptest.NewRequest(http.MethodGet, "/thumbnail", nil), budget, false); !errors.Is(err, errThumbnailAdmission) {
 		t.Fatalf("deep gzip thumbnail error = %v, want admission rejection before truncated plane work", err)
 	}
 }
@@ -3142,7 +3142,7 @@ func TestRenderNiftiThumbnailAppliesPhysicalWindow(t *testing.T) {
 		t.Fatalf("write CT NIfTI: %v", err)
 	}
 	request := httptest.NewRequest(http.MethodGet, "/thumbnail?enhancement=hounsfield:40:80", nil)
-	body, err := renderNiftiThumbnailPNG(path, request, newByteAdmissionBudget(defaultThumbnailInFlightBytes))
+	body, err := renderNiftiThumbnailPNG(path, request, newByteAdmissionBudget(defaultThumbnailInFlightBytes), false)
 	if err != nil {
 		t.Fatalf("render CT NIfTI thumbnail: %v", err)
 	}
@@ -3170,7 +3170,7 @@ func TestRenderNiftiThumbnailAppliesPhysicalWindow(t *testing.T) {
 	if err := os.WriteFile(bigEndianPath, bigEndian, 0o600); err != nil {
 		t.Fatalf("write big-endian NIfTI: %v", err)
 	}
-	bigEndianBody, err := renderNiftiThumbnailPNG(bigEndianPath, httptest.NewRequest(http.MethodGet, "/thumbnail", nil), newByteAdmissionBudget(defaultThumbnailInFlightBytes))
+	bigEndianBody, err := renderNiftiThumbnailPNG(bigEndianPath, httptest.NewRequest(http.MethodGet, "/thumbnail", nil), newByteAdmissionBudget(defaultThumbnailInFlightBytes), false)
 	if err != nil {
 		t.Fatalf("render big-endian NIfTI thumbnail: %v", err)
 	}
@@ -3192,7 +3192,7 @@ func TestRenderNiftiThumbnailPreservesNegativeSlopeContrast(t *testing.T) {
 	if err := os.WriteFile(path, payload, 0o600); err != nil {
 		t.Fatalf("write negative-slope NIfTI: %v", err)
 	}
-	body, err := renderNiftiThumbnailPNG(path, httptest.NewRequest(http.MethodGet, "/thumbnail", nil), newByteAdmissionBudget(defaultThumbnailInFlightBytes))
+	body, err := renderNiftiThumbnailPNG(path, httptest.NewRequest(http.MethodGet, "/thumbnail", nil), newByteAdmissionBudget(defaultThumbnailInFlightBytes), false)
 	if err != nil {
 		t.Fatalf("render negative-slope NIfTI thumbnail: %v", err)
 	}
@@ -3221,11 +3221,11 @@ func TestThumbnailAdmissionRejectsConcurrentDecodedBytes(t *testing.T) {
 	if !budget.tryAcquire(plan.reservation) {
 		t.Fatal("reserve simulated concurrent thumbnail")
 	}
-	if _, err := renderNiftiThumbnailPNG(path, httptest.NewRequest(http.MethodGet, "/thumbnail", nil), budget); !errors.Is(err, errThumbnailAdmission) {
+	if _, err := renderNiftiThumbnailPNG(path, httptest.NewRequest(http.MethodGet, "/thumbnail", nil), budget, false); !errors.Is(err, errThumbnailAdmission) {
 		t.Fatalf("concurrent thumbnail error = %v, want admission rejection", err)
 	}
 	budget.release(plan.reservation)
-	if _, err := renderNiftiThumbnailPNG(path, httptest.NewRequest(http.MethodGet, "/thumbnail", nil), budget); err != nil {
+	if _, err := renderNiftiThumbnailPNG(path, httptest.NewRequest(http.MethodGet, "/thumbnail", nil), budget, false); err != nil {
 		t.Fatalf("thumbnail did not recover after reservation release: %v", err)
 	}
 

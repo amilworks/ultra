@@ -468,6 +468,9 @@ export function Scene3dViewerShell({ viewerInfo, apiClient }: Props) {
   );
   const registeredCameraCount =
     scene.manifest?.reconstruction?.registered_images ?? cameraCatalog.length;
+  const cameraCounts = `${count(registeredCameraCount)} registered · ${count(
+    cameraCatalog.length
+  )} viewable · ${count(previewCount)} previews`;
   const cameraPreviewKey = selectedCamera?.sourceImage
     ? `${selectedCamera.index}:${selectedCamera.sourceImage.artifact_index}`
     : "";
@@ -837,12 +840,8 @@ export function Scene3dViewerShell({ viewerInfo, apiClient }: Props) {
           </ViewerPanelFold>
 
           {cameraCatalog.length > 0 ? (
-            <ViewerPanelFold
-              title="Camera validation"
-              summary={`${count(registeredCameraCount)} registered · ${count(
-                cameraCatalog.length
-              )} viewable · ${count(previewCount)} previews`}
-            >
+            <ViewerPanelFold title="Camera validation" summary={cameraCounts}>
+              <p className="text-caption text-muted-foreground tabular-nums">{cameraCounts}</p>
               <div className="scene3d-camera-preview">
                 {cameraPreviewUrl ? (
                   <img src={cameraPreviewUrl} alt={`Source preview for ${selectedCamera?.name}`} />

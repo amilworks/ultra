@@ -5,20 +5,21 @@ export const PHONE_MAX = 720;
 
 const getServerSnapshot = (): boolean => false;
 
-export function useBreakpoint(breakpoint: number) {
+/** Whether a media query holds. `holds` may answer in its place; then the query only says when to
+ * ask again. */
+export function useMedia(query: string, holds = () => window.matchMedia(query).matches) {
   const subscribe = React.useCallback(
     (onStoreChange: () => void) => {
-      const mql = window.matchMedia(`(max-width: ${breakpoint - 1}px)`);
-      mql.addEventListener("change", onStoreChange);
-      return () => mql.removeEventListener("change", onStoreChange);
+      const media = window.matchMedia(query);
+      media.addEventListener("change", onStoreChange);
+      return () => media.removeEventListener("change", onStoreChange);
     },
-    [breakpoint]
+    [query]
   );
 
-  const getSnapshot = React.useCallback(
-    () => window.innerWidth < breakpoint,
-    [breakpoint]
-  );
+  return React.useSyncExternalStore(subscribe, holds, getServerSnapshot);
+}
 
-  return React.useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+export function useBreakpoint(breakpoint: number) {
+  return useMedia(`(max-width: ${breakpoint - 1}px)`, () => window.innerWidth < breakpoint);
 }

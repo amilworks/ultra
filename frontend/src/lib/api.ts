@@ -5870,8 +5870,17 @@ export class ApiClient {
     }
   }
 
+  /** Where the Lens engine finds the description of a file, and what its requests carry. */
+  lensDocument(fileId: string): { url: string; headers: Record<string, string> } {
+    const url = buildUrl(this.baseUrl, `/v2/uploads/${encodeURIComponent(fileId)}/lens`);
+    return { url, headers: this.headers() };
+  }
+
   async getUploadViewer(fileId: string): Promise<UploadViewerInfo> {
     const safeFileId = encodeURIComponent(fileId);
+    // Every answer needs it. It is on its way while the server works.
+    const manifest = loadViewerManifestModule();
+    manifest.catch(() => undefined);
     const response = await this.fetchWithTimeout(
       buildUrl(this.baseUrl, `/v2/uploads/${safeFileId}/viewer`),
       { method: "GET", headers: this.headers(), credentials: "include" },
@@ -5885,7 +5894,7 @@ export class ApiClient {
     if (!response.ok) {
       return parseError(response);
     }
-    const { normalizeUploadViewerInfo } = await loadViewerManifestModule();
+    const { normalizeUploadViewerInfo } = await manifest;
     return normalizeUploadViewerInfo(await response.json());
   }
 

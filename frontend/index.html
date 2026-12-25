@@ -14,6 +14,15 @@
          preference overrides the OS scheme. -->
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#fafbfb" />
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1c1e21" />
+    <!-- The ground until useThemePreference has set the theme. Without it a dark
+         room flashes: the tokens are those of Day until then. -->
+    <style>
+      @media (prefers-color-scheme: dark) {
+        html:not([data-theme]) body {
+          background: #17191b;
+        }
+      }
+    </style>
 
     <!-- Open Graph — Slack, LinkedIn, Facebook, iMessage, Discord, ... -->
     <meta property="og:type" content="website" />

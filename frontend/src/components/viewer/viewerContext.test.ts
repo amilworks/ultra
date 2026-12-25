@@ -43,6 +43,15 @@ describe("describeViewerFile", () => {
     expect(describeViewerFile(file("cell.tiff", 0))).not.toMatch(/KB/);
   });
 
+  it("counts the samples that a viewer has found itself, and gives no size before that", () => {
+    const unknown = info({ axis_sizes: { T: 1, C: 1, Z: 1, Y: 1, X: 1 } });
+    const says = (samples: number[] | null) =>
+      describeViewerFile(file("cell.tiff"), { info: unknown, samples });
+    expect(says(null)).toBe(describeViewerFile(file("cell.tiff")));
+    expect(says([1600, 900])).toBe("Image · 1,600 × 900 px");
+    expect(says([512, 512, 40])).toBe("Volume · 512 × 512 × 40 vox");
+  });
+
   it("names the documents and the data files", () => {
     expect(describeViewerFile(file("paper.pdf", 4_250_000), { document: "pdf" })).toBe("Document · PDF · 4.1 MB");
     expect(describeViewerFile(file("fly.mp4"), { document: "video" })).toBe("Video · 2.0 KB");

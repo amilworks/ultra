@@ -54,6 +54,8 @@ export const DAY = {
   syntaxNumber: "#185fa5",
   syntaxBool: "#993c1d",
   viewer: "#e5e5e5",
+  // Where a picture has nothing to show: told from the ground around it and from the black in it.
+  viewerPending: "#c3c5c7",
   // The one shadow in the system: floats (menus, popovers, dialogs, sheets, toasts).
   floatShadow: "0 24px 48px -16px rgba(23, 27, 29, 0.22), 0 2px 6px -2px rgba(23, 27, 29, 0.1)",
   // Raised is within 1.03x of the page here, so what sits keeps a hairline; Night's step needs none.
@@ -94,6 +96,7 @@ export const NIGHT = {
   syntaxNumber: "#85b7eb",
   syntaxBool: "#f0997b",
   viewer: "#08090b",
+  viewerPending: "#303338",
   floatShadow: "0 24px 48px -16px rgba(0, 0, 0, 0.55), 0 2px 6px -2px rgba(0, 0, 0, 0.3)",
   raisedEdge: "transparent",
   fieldEdge: "transparent",
@@ -130,6 +133,7 @@ export const PALETTE_VARS = {
   syntaxNumber: "--tv-number",
   syntaxBool: "--tv-bool",
   viewer: "--viewer-bg",
+  viewerPending: "--viewer-pending",
   floatShadow: "--shadow",
   raisedEdge: "--raised-edge",
   fieldEdge: "--field-edge",

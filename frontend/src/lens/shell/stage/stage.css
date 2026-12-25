@@ -1,0 +1,309 @@
+/* What lies on the pictures. All of it is written on the dark glass, as over every picture
+   (`styles.css`). Lines have a dark edge instead, which keeps them in sight on a bright picture. */
+
+.lens-over,
+.lens-pictures {
+  position: absolute;
+  inset: 0;
+}
+
+/* A hand moves the pictures here, and not the page. */
+.lens-over {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* The next file often is there at once. What was written over the one before waits a little for it,
+   so that nothing flickers. What was marked in it is gone. */
+.lens-stage[data-status="opening"] .lens-over > :not(.lens-opening) {
+  visibility: hidden;
+  transition: visibility 0s 300ms;
+}
+
+.lens-stage[data-status="opening"] :is(.lens-mark, .lens-length) {
+  visibility: hidden;
+}
+
+.lens-tile {
+  container-type: inline-size;
+  position: absolute;
+  overflow: hidden;
+  border-radius: var(--radius-card);
+  outline: none;
+}
+
+/* A press focuses the tile from script, which a browser may take for the keyboard
+   (`.viewer-canvas-root`). */
+:root:not([data-focus-source="pointer"]) .lens-tile:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+/* The canvas is one rectangle. These pieces cover the corners of its tiles. */
+.lens-corners {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  fill: var(--slider-ground, var(--bg-main));
+  pointer-events: none;
+}
+
+/* In a small tile the time stands below the slice. */
+.lens-label {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+
+/* The place of the zoom stays free, which with four digits is 195 px wide for a finger. */
+.lens-tile:only-of-type > .lens-label {
+  max-width: calc(100% - 227px);
+}
+
+/* The last of the slices in a row has the zoom, too. If its name has no room beside that, it stands
+   below. In full screen the name has a number. */
+@container (width < 230px) {
+  .lens-pictures:has(~ .viewer-zoom-toolbar) > .lens-tile:last-of-type > .lens-label {
+    top: 60px;
+  }
+}
+
+@container (width < 280px) {
+  [data-viewer-fullscreen="true"]
+    .lens-pictures:has(~ .viewer-zoom-toolbar)
+    > .lens-tile:last-of-type
+    > .lens-label {
+    top: 60px;
+  }
+}
+
+/* In a low tile its letters stand below the zoom, as far as they can. */
+.lens-tile:last-of-type .viewer-orientation-label-right {
+  top: max(50%, min(72px, 100% - 14px));
+}
+
+.lens-tile:last-of-type .viewer-orientation-label-bottom {
+  bottom: clamp(2px, 100% - 82px, var(--space-12));
+}
+
+.lens-mark {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: var(--viewer-crosshair);
+  stroke-width: 1px;
+  pointer-events: none;
+}
+
+.lens-mark[data-kind="focus"] {
+  stroke: var(--on-glass);
+}
+
+.lens-mark[data-kind="measure"] {
+  stroke: var(--viewer-measure);
+  stroke-width: 2px;
+}
+
+.lens-mark-edge {
+  stroke: var(--glass);
+  stroke-width: 3px;
+}
+
+.lens-mark[data-kind="measure"] .lens-mark-edge {
+  stroke-width: 4px;
+}
+
+.lens-length {
+  white-space: nowrap;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.lens-axes {
+  position: absolute;
+  right: var(--space-12);
+  bottom: var(--space-12);
+  width: 64px;
+  height: 64px;
+  border-radius: var(--corner);
+  pointer-events: none;
+}
+
+.lens-axes svg {
+  width: 100%;
+  height: 100%;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-width: 2px;
+}
+
+.lens-axes span {
+  position: absolute;
+  transform: translate(-50%, -50%);
+}
+
+/* What stands in the lower left corner of the stage, one above the other. Nothing is wider than a
+   tile, and what stands at its right edge stays free. The corner is kept for the scale, which is
+   38 px high, so that nothing moves when it comes. Many words may lie on the name of a tile. */
+.lens-legend {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  justify-content: end;
+  gap: var(--space-4);
+  padding: var(--space-12) var(--space-12) 54px;
+  pointer-events: none;
+}
+
+.lens-legend :is(button, a) {
+  pointer-events: auto;
+}
+
+.lens-words,
+.lens-reading {
+  min-width: min-content;
+  max-width: calc(var(--lens-tile, 100%) - var(--space-24) - var(--lens-edge, 0px));
+}
+
+.lens-words {
+  flex-wrap: wrap;
+  row-gap: 0;
+  /* The name of a picture or a channel may be long and without a space. Safari breaks one that runs
+     from right to left only with the second line. */
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  /* A saved picture would not know of the hyphen at the end of a line. */
+  hyphens: none;
+}
+
+.lens-reading {
+  flex-wrap: wrap;
+  gap: 0 var(--space-8);
+  padding: var(--space-4) var(--space-8) var(--space-4) var(--space-12);
+  font-variant-numeric: tabular-nums;
+}
+
+.lens-value {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.lens-value i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  forced-color-adjust: none;
+}
+
+/* The widest words of a place lie in it unseen, under those that stand there now. */
+.lens-steady {
+  display: inline-grid;
+  white-space: nowrap;
+}
+
+.lens-steady > * {
+  grid-area: 1 / 1;
+}
+
+.lens-steady > [aria-hidden] {
+  visibility: hidden;
+}
+
+/* If there is no room for the reading between the name of the tile and what stands below it, it
+   waits in a second column, out of sight. */
+.lens-legend:not([data-form="beside"]) {
+  top: calc(100% - var(--lens-height) + 38px);
+  flex-wrap: wrap;
+  align-content: start;
+  column-gap: calc(100% + var(--space-12));
+  padding-top: 0;
+  overflow-x: clip;
+}
+
+/* The only tile has the zoom, which is 44 px high for a finger. */
+.lens-pictures:has(> .lens-tile:only-of-type)
+  ~ .lens-legend:not([data-form="beside"], [data-form="single-half"]) {
+  top: calc(100% - var(--lens-height) + 60px);
+}
+
+/* The scale stands below the name of the tile. A flat slice, which lies in the middle, is free
+   between it and the others, and they stand above the letter at the lower edge. */
+.lens-legend[data-form="apart"] {
+  padding-block: 44px calc(var(--space-12) + var(--lens-foot));
+}
+
+.lens-legend[data-form="apart"] > .viewer-scale-bar {
+  top: 2px;
+  bottom: auto;
+}
+
+/* While there are words, it waits, unless there is room for them below it. */
+.lens-legend[data-form="apart"] {
+  container-type: size;
+}
+
+@container (height < 110px) {
+  .lens-legend[data-form="apart"] > .lens-words ~ .viewer-scale-bar {
+    display: none;
+  }
+}
+
+/* Long ones have more lines, and the more, the narrower the window is. */
+@container (height < 140px) or ((width < 360px) and (height < 170px)) {
+  .lens-legend[data-form="apart"] > .lens-words[data-long] ~ .viewer-scale-bar {
+    display: none;
+  }
+}
+
+/* A small tile has room for one of them, above that letter: the words, else the reading, else the
+   scale. */
+.lens-legend[data-form^="single"] {
+  row-gap: 0;
+  padding-bottom: calc(var(--space-12) + var(--lens-foot));
+}
+
+.lens-legend[data-form^="single"] > :not(:first-child) {
+  display: none;
+}
+
+/* The reading and the scale wait if there is no room, but not the words. A first column needs
+   something in it. */
+.lens-legend[data-form^="single"]:not(:has(> .lens-words))::before {
+  content: "";
+}
+
+.lens-legend[data-form^="single"] > .viewer-scale-bar {
+  position: static;
+}
+
+/* In a wide tile that one stands beside the letter, and beside the zoom if there is no name above
+   it. */
+.lens-legend[data-form="single-half"] {
+  padding-bottom: var(--space-12);
+}
+
+.lens-legend[data-form="single-half"] > :is(.lens-words, .lens-reading) {
+  max-width: calc(var(--lens-tile) / 2 - 36px);
+}
+
+.lens-pictures:not(:has(.lens-label)) ~ .lens-legend[data-form="single-half"] {
+  top: calc(100% - var(--lens-height) + var(--space-12));
+}
+
+/* In a wide tile the reading stands in the slice that it belongs to, and the words have the other
+   half. */
+.lens-legend[data-form="beside"] > :is(.lens-words, .lens-reading) {
+  max-width: calc(var(--lens-tile) / 2 - 28px);
+}
+
+.lens-legend[data-form="beside"] > .lens-reading {
+  position: absolute;
+  right: calc(100% - var(--lens-right) + var(--space-12));
+  bottom: calc(100% - var(--lens-bottom) + var(--space-12));
+}

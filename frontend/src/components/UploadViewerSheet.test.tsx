@@ -1,9 +1,11 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import type { ApiClient } from "@/lib/api";
+import { ApiError, type ApiClient } from "@/lib/api";
 import type { UploadedFileRecord, UploadViewerInfo } from "@/types";
 
+import type { LensViewerProps } from "../lens/LensViewer";
+import { preferences, setPreferences } from "../lens/preferences";
 import {
   mergeViewerCalibrations,
   normalizeSurface,
@@ -26,6 +28,28 @@ vi.mock("./viewer/ImageViewerShell", () => ({
       data-camera-mode={selectedDisplayState?.volume_camera_mode}
     />
   ),
+}));
+
+/** What Lens throws when it is next on the page. */
+let lensError: Error | null = null;
+
+vi.mock("../lens/LensViewer", () => ({
+  LensViewer: ({ fileId, isFolder, context, ...on }: LensViewerProps) => {
+    const { onOpened, onRefused, onNoGpu, onUsePrevious } = on;
+    if (lensError) throw lensError;
+    return (
+      <section aria-label="Image viewer" aria-busy={fileId === null}>
+        {fileId}
+        <p>{context}</p>
+        <p>{isFolder ? "A folder" : "One file"}</p>
+        <button onClick={() => fileId && onOpened(fileId, [512, 512, 40])}>Finish opening</button>
+        <button onClick={() => fileId && onRefused(fileId, false)}>Refuse</button>
+        <button onClick={() => fileId && onRefused(fileId, true)}>Refuse as damaged</button>
+        <button onClick={onNoGpu}>Give up</button>
+        {onUsePrevious ? <button onClick={onUsePrevious}>Use the previous viewer</button> : null}
+      </section>
+    );
+  },
 }));
 
 beforeAll(() => {
@@ -241,9 +265,11 @@ describe("UploadViewerWorkspace unsupported Office documents", () => {
 });
 
 describe("UploadViewerWorkspace open files", () => {
+  const refusal = (status: number, error: string) =>
+    new ApiError(`Request failed with status ${status}`, status, { error });
   const apiClient = {
     getUploadViewer: vi.fn(async () => {
-      throw new Error("engine: no reader for this file");
+      throw refusal(415, "engine: no reader for this file");
     }),
     uploadDisplayUrl: (fileId: string) => `/v2/uploads/${fileId}/display`,
     resourceDownloadUrl: (fileId: string) => `/v2/resources/${fileId}/download`,
@@ -324,13 +350,19 @@ describe("UploadViewerWorkspace open files", () => {
     fireEvent.click(within(problem).getByRole("button", { name: "Details" }));
     expect(problem).toHaveTextContent("engine: no reader for this file");
 
-    const asked = vi.mocked(apiClient.getUploadViewer).mock.calls.length;
+    const ask = vi.mocked(apiClient.getUploadViewer);
+    const asked = ask.mock.calls.length;
+    ask.mockRejectedValueOnce(refusal(500, "open /srv/uploads/scan.tif: input/output error"));
     fireEvent.click(within(problem).getByRole("button", { name: "Try again" }));
-    await waitFor(() => expect(vi.mocked(apiClient.getUploadViewer).mock.calls.length).toBe(asked + 1));
+    await waitFor(() => expect(ask.mock.calls.length).toBe(asked + 1));
 
-    fireEvent.click(
-      within(await screen.findByRole("alert")).getByRole("button", { name: "Open in the BisQue viewer" })
-    );
+    // Where the server keeps its files is not for people.
+    const second = await screen.findByRole("alert");
+    fireEvent.click(within(second).getByRole("button", { name: "Details" }));
+    expect(second).toHaveTextContent("Request failed with status 500");
+    expect(second).not.toHaveTextContent("/srv");
+
+    fireEvent.click(within(second).getByRole("button", { name: "Open in the BisQue viewer" }));
     expect(screen.getByRole("region", { name: "BisQue viewer" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Open in BisQue tab" })).toHaveAttribute(
       "href",
@@ -379,6 +411,10 @@ describe("UploadViewerWorkspace open files", () => {
     const wait = container.querySelector(".viewer-panes[aria-busy='true']");
     expect(wait?.previousElementSibling).toHaveClass("viewer-surface-toolbar");
     expect(wait?.previousElementSibling?.firstElementChild).toHaveClass("h-(--control)");
+    // It leaves room for the panel, as the viewer does that goes on with the wait. For a file without
+    // one the picture will be wider, so the ground comes only with the words.
+    expect(wait).toHaveAttribute("data-viewer-panel", "true");
+    expect(wait?.firstElementChild).toHaveClass("viewer-stage-wait");
   });
 
   it("says in the sheet's title line what the page says in its header: the name and the size", () => {
@@ -394,6 +430,269 @@ describe("UploadViewerWorkspace open files", () => {
     const sheet = screen.getByRole("dialog", { name: "bright-4b.pdf" });
     const title = within(sheet).getByRole("heading", { name: "bright-4b.pdf" });
     expect(title.parentElement).toHaveTextContent("bright-4b.pdfDocument · PDF · 4.1 MB");
+    // Not the button that closes it: from here a viewer takes the focus, whose keys act on the
+    // file.
+    expect(sheet).toHaveFocus();
+  });
+
+  it("lets the focus arrive, also if something disappears while it is on its way", async () => {
+    render(
+      <UploadViewerSheet
+        open
+        onOpenChange={() => {}}
+        uploadedFiles={[pdfUpload]}
+        bisqueLinksByFileId={{}}
+        apiClient={apiClient}
+      />
+    );
+    const sheet = screen.getByRole("dialog");
+    const close = within(sheet).getByRole("button", { name: "Close" });
+    const next = within(sheet).getByRole("link");
+    const marks = [1, 2].map(() => sheet.appendChild(document.createElement("i")));
+    // Nothing has the focus while a browser moves it.
+    act(() => sheet.blur());
+    await act(async () => {
+      fireEvent.focusOut(close, { relatedTarget: next });
+      marks.forEach((mark) => mark.remove());
+    });
+    expect(next).toHaveFocus();
+    act(() => sheet.focus());
+    expect(sheet).toHaveFocus();
+  });
+
+  it("does not send the focus out of the sheet, from where it would come back for ever", async () => {
+    render(
+      <UploadViewerSheet
+        open
+        onOpenChange={() => {}}
+        uploadedFiles={[pdfUpload]}
+        bisqueLinksByFileId={{}}
+        apiClient={apiClient}
+      />
+    );
+    const sheet = screen.getByRole("dialog");
+    const outside = document.createElement("button");
+    outside.focus = vi.fn();
+    act(() => sheet.blur());
+    await act(async () => void fireEvent.focusOut(sheet, { relatedTarget: outside }));
+    expect(sheet).toHaveFocus();
+    expect(outside.focus).not.toHaveBeenCalled();
+  });
+});
+
+describe("UploadViewerWorkspace with Lens", () => {
+  const scan: UploadedFileRecord = {
+    ...pdfUpload,
+    file_id: "file_scan",
+    original_name: "scan.tif",
+    content_type: "image/tiff",
+  };
+  const cells: UploadedFileRecord = { ...scan, file_id: "file_cells", original_name: "cells.tif" };
+  /** What the image service answers when it does not know the size of a file. */
+  const infoAbout = (file: UploadedFileRecord, more: Partial<UploadViewerInfo> = {}) =>
+    ({
+      kind: "image",
+      file_id: file.file_id,
+      original_name: file.original_name,
+      axis_sizes: { T: 1, C: 1, Z: 1, Y: 1, X: 1 },
+      selected_indices: { T: 0, C: 0, Z: 0 },
+      is_volume: false,
+      viewer: { available_surfaces: ["2d"], default_surface: "2d" },
+      lens: { supported: true },
+      ...more,
+    }) as unknown as UploadViewerInfo;
+  const workspace = (
+    files: UploadedFileRecord[],
+    getUploadViewer: (id: string) => Promise<UploadViewerInfo>
+  ) => {
+    const onFileChange = vi.fn();
+    const url = (fileId: string) => `/files/${fileId}`;
+    const client = { getUploadViewer, resourceDownloadUrl: url, uploadDisplayUrl: url };
+    render(
+      <UploadViewerWorkspace
+        uploadedFiles={files}
+        bisqueLinksByFileId={{}}
+        apiClient={client as unknown as ApiClient}
+        onFileChange={onFileChange}
+      />
+    );
+    return { onFileChange };
+  };
+  const open = (more?: Partial<UploadViewerInfo>) =>
+    workspace([scan], async () => infoAbout(scan, more));
+  const lens = () => screen.findByRole("region", { name: "Image viewer" });
+  const previousViewer = () => screen.findByTestId("image-viewer-shell");
+  const wayBack = () => screen.queryByRole("button", { name: "Use the new viewer" });
+  const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+
+  afterEach(() => {
+    setPreferences({ usesPrevious: false });
+    lensError = null;
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("opens there what its engine can read", async () => {
+    open();
+    expect(await lens()).toHaveTextContent("file_scan");
+    expect(wayBack()).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["one file", { supported: true, format: "nifti" }, "scan.nii", "One file"],
+    ["a store by its name", { supported: true }, "cells.ome.zarr", "A folder"],
+    ["a store with another name", { supported: true, format: "ome-zarr" }, "cells", "A folder"],
+  ])("knows %s", async (_what, support, name, said) => {
+    const file = { ...scan, original_name: name };
+    workspace([file], async () => infoAbout(file, { lens: support }));
+    expect(await lens()).toHaveTextContent(said);
+  });
+
+  it.each([
+    ["cannot read", { supported: false, reason: "too many dimensions" }],
+    ["is not asked about, because the server has it switched off", undefined],
+  ])("opens in the previous viewer what the engine %s", async (_why, support) => {
+    open({ lens: support });
+    expect(await previousViewer()).toBeInTheDocument();
+    expect(wayBack()).not.toBeInTheDocument();
+  });
+
+  it("opens in the previous viewer, without a word, a file that is too much for it", async () => {
+    open();
+    await lens();
+    press("Refuse");
+    expect(await previousViewer()).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(wayBack()).not.toBeInTheDocument();
+  });
+
+  it("tries the next file there after it has refused one", async () => {
+    workspace([scan, cells], async (id) => infoAbout(id === "file_cells" ? cells : scan));
+    await lens();
+    press("Refuse");
+    await previousViewer();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "cells.tif" }));
+    expect(await lens()).toHaveTextContent("file_cells");
+  });
+
+  it("says of a damaged file that the previous viewer may not show it correctly", async () => {
+    const words = "This file is damaged and may not be shown correctly.";
+    const show = (name: string) => fireEvent.mouseDown(screen.getByRole("tab", { name }));
+    workspace([scan, cells], async (id) => infoAbout(id === "file_cells" ? cells : scan));
+    await lens();
+    press("Refuse as damaged");
+    await previousViewer();
+    expect(screen.getByRole("status")).toHaveTextContent(words);
+    show("cells.tif");
+    await lens();
+    expect(screen.queryByText(words)).not.toBeInTheDocument();
+    press("Refuse");
+    await previousViewer();
+    expect(screen.queryByText(words)).not.toBeInTheDocument();
+    show("scan.tif");
+    expect(await previousViewer()).toBeInTheDocument();
+    expect(screen.getByText(words)).toBeInTheDocument();
+  });
+
+  it("does not try again with every file whether there is a GPU", async () => {
+    workspace([scan, cells], async (id) => infoAbout(id === "file_cells" ? cells : scan));
+    await lens();
+    press("Give up");
+    await previousViewer();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "cells.tif" }));
+    expect(await previousViewer()).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Image viewer" })).not.toBeInTheDocument();
+    expect(wayBack()).not.toBeInTheDocument();
+  });
+
+  it("says in place of the picture that it could not be loaded, and loads the page again", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const reload = vi.fn();
+    vi.stubGlobal("location", { ...window.location, reload });
+    lensError = new Error("Failed to fetch dynamically imported module: /lens.js");
+    open();
+    expect(await screen.findByRole("alert")).toHaveTextContent("The viewer couldn’t be loaded");
+    expect(screen.getByRole("heading", { name: "scan.tif" })).toBeInTheDocument();
+    press("Try again");
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it("can be started again if it breaks, and takes nothing else with it", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    lensError = new Error("undefined is not a function");
+    workspace([scan, cells], async (id) => infoAbout(id === "file_cells" ? cells : scan));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The picture stopped working");
+    lensError = null;
+    press("Try again");
+    expect(await lens()).toHaveTextContent("file_scan");
+  });
+
+  it("leaves the way to the next file and to the previous viewer when it breaks", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    lensError = new Error("undefined is not a function");
+    workspace([scan, cells], async (id) => infoAbout(id === "file_cells" ? cells : scan));
+    await screen.findByRole("alert");
+    press("Use the previous viewer");
+    expect(await previousViewer()).toBeInTheDocument();
+    press("Use the new viewer");
+    await screen.findByRole("alert");
+    lensError = null;
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "cells.tif" }));
+    expect(await lens()).toHaveTextContent("file_cells");
+  });
+
+  it("remembers who prefers the previous viewer, and offers the way back", async () => {
+    open();
+    await lens();
+    press("Use the previous viewer");
+    expect(await previousViewer()).toBeInTheDocument();
+    expect(preferences.get().usesPrevious).toBe(true);
+    expect(wayBack()).toHaveFocus();
+
+    press("Use the new viewer");
+    expect(await lens()).toBeInTheDocument();
+    expect(preferences.get().usesPrevious).toBe(false);
+  });
+
+  it("opens there what nothing else can show, whoever prefers what", async () => {
+    setPreferences({ usesPrevious: true });
+    open({ kind: "unsupported", decodable: false });
+    expect(await lens()).toBeInTheDocument();
+    const leave = screen.queryByRole("button", { name: "Use the previous viewer" });
+    expect(leave).not.toBeInTheDocument();
+    press("Refuse");
+    expect(await screen.findByRole("link", { name: "Download original" })).toBeInTheDocument();
+  });
+
+  it("says how large a file is once that is known, and nothing wrong before", async () => {
+    const { onFileChange } = open();
+    expect(await lens()).toHaveTextContent("TIF · 4.1 MB");
+    expect(onFileChange).toHaveBeenLastCalledWith("scan.tif", "TIF · 4.1 MB");
+    press("Finish opening");
+    expect(await lens()).toHaveTextContent("Volume · 512 × 512 × 40 vox");
+    expect(onFileChange).toHaveBeenLastCalledWith("scan.tif", "Volume · 512 × 512 × 40 vox");
+    expect(onFileChange.mock.calls.flat()).not.toContainEqual(expect.stringContaining("1 × 1"));
+  });
+
+  it("stays on the page between two files, so that nothing jumps", async () => {
+    let answer: (info: UploadViewerInfo) => void = () => {};
+    const aboutCells = new Promise<UploadViewerInfo>((resolve) => (answer = resolve));
+    workspace([scan, cells], async (id) => (id === "file_cells" ? aboutCells : infoAbout(scan)));
+    const viewer = await lens();
+    expect(viewer).toHaveTextContent("file_scan");
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "cells.tif" }));
+    expect(viewer).toHaveAttribute("aria-busy", "true");
+    expect(viewer).not.toHaveTextContent("file_scan");
+    answer(infoAbout(cells));
+    await waitFor(() => expect(viewer).toHaveTextContent("file_cells"));
+    expect(viewer).toBeInTheDocument();
+  });
+
+  it("gives way at once to a file of another kind", async () => {
+    workspace([scan, pdfUpload], async () => infoAbout(scan));
+    await lens();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "bright-4b.pdf" }));
+    expect(screen.queryByRole("region", { name: "Image viewer" })).not.toBeInTheDocument();
   });
 });
 

@@ -1,6 +1,12 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { canCopyImageToClipboard, composeViewBlob, exportFileStem } from "./captureView";
+import {
+  canCopyImageToClipboard,
+  composeViewBlob,
+  copyBlobToClipboard,
+  copyTextToClipboard,
+  exportFileStem,
+} from "./captureView";
 
 describe("captureView helpers", () => {
   it("derives a safe export filename stem from a resource name", () => {
@@ -16,6 +22,58 @@ describe("captureView helpers", () => {
   it("reports clipboard-image support without throwing", () => {
     // jsdom has no ClipboardItem, so support is false here; the call must be safe.
     expect(typeof canCopyImageToClipboard()).toBe("boolean");
+  });
+});
+
+describe("copying", () => {
+  /** What a browser can copy that takes more than text. */
+  class Item {
+    constructor(readonly parts: Record<string, Blob | Promise<Blob>>) {}
+  }
+  const browserWith = (clipboard: object, item?: typeof Item) => {
+    vi.stubGlobal("navigator", { clipboard });
+    vi.stubGlobal("ClipboardItem", item);
+  };
+  const png = new Blob(["png"], { type: "image/png" });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("begins within the click, with a picture that is still being made", async () => {
+    const write = vi.fn(async ([item]: Item[]) => void (await item.parts["image/png"]));
+    browserWith({ write }, Item);
+    let finish: (picture: Blob) => void = () => {};
+    const picture = new Promise<Blob>((resolve) => (finish = resolve));
+    const copying = copyBlobToClipboard(picture);
+    expect(write.mock.calls[0]?.[0][0].parts["image/png"]).toBe(picture);
+    finish(png);
+    await expect(copying).resolves.toBe(true);
+  });
+
+  it("begins within the click with words that are still being looked up, too", async () => {
+    const write = vi.fn<(items: Item[]) => Promise<void>>().mockResolvedValue();
+    browserWith({ write }, Item);
+    await expect(copyTextToClipboard(Promise.resolve("37 HU"))).resolves.toBe(true);
+    const blob = await write.mock.calls[0][0][0].parts["text/plain"];
+    expect(blob.type).toBe("text/plain");
+    await expect(blob.text()).resolves.toBe("37 HU");
+  });
+
+  it("copies words also where the browser can copy nothing else", async () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue();
+    browserWith({ writeText });
+    await expect(copyTextToClipboard(Promise.resolve("37 HU"))).resolves.toBe(true);
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("37 HU");
+    await expect(copyBlobToClipboard(png)).resolves.toBe(false);
+  });
+
+  it("says so when it has not worked", async () => {
+    const refuse = async () => Promise.reject(new DOMException("no", "NotAllowedError"));
+    browserWith({ write: refuse }, Item);
+    await expect(copyBlobToClipboard(png)).resolves.toBe(false);
+    await expect(copyTextToClipboard(Promise.resolve("37 HU"))).resolves.toBe(false);
+    browserWith({ writeText: refuse });
+    await expect(copyTextToClipboard(Promise.resolve("37 HU"))).resolves.toBe(false);
+    await expect(copyTextToClipboard(Promise.reject(new Error("gone")))).resolves.toBe(false);
   });
 });
 

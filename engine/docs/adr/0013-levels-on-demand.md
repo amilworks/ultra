@@ -1,0 +1,70 @@
+# 13. The server computes what a file lacks when it is asked for
+
+Accepted, 2026-12-22
+
+## Context
+
+Decision 6 presents every file as OME-Zarr. Three things were still missing.
+
+- A NIfTI volume has one level. A CT of 512 × 512 × 600 has 300 MB. All of it had to travel
+  before a volume could be drawn, and a phone, which has room for 160 MiB, left half out.
+- Most files from microscopes are TIFF, and most others are PNG or JPEG. A chunk of a TIFF
+  is not always a range of the file: strips are thin, LZW and Deflate are packed in ways of
+  their own, and every page has its own list of offsets.
+- Files of microscope vendors need a library that only the image service has.
+
+The usual answer is a derivative: convert the file once, store it, and wait for it. The
+platform has that already, with a queue, locks, manifests and a cleaner. Most uploads are small
+enough that the conversion costs more than all requests that are ever made.
+
+## Decision
+
+The control plane reads NIfTI, TIFF, PNG and JPEG itself, in pure Go, and computes when asked:
+
+- **Level 0 has the numbers of the file.** Nothing is scaled or rounded. Only a palette becomes
+  its colours, and a transparent PNG is laid over white.
+- **Coarser levels are computed from level 0**, chunk by chunk, by the rule of
+  `docs/picture.md`: the average of all samples that a sample covers. They are the same
+  numbers that the engine's own writer would store, bit by bit, which a test checks.
+- **Labels are never averaged.** There is a second set of levels with the most frequent label.
+  A file rarely says whether its numbers are labels, so the request says it:
+  `?semantics=labels`. Then the levels that a file has itself are not used either, because nobody
+  knows whether they are averages. Only if the file is too large for others to be computed are they
+  used after all, and a note says so.
+- **No level is written to the disk.** Decoded and computed parts stay in a cache in memory of
+  fixed size. The addresses never change their content, so the browser keeps what it got. Only a
+  `.nii.gz` is unpacked into the derivative cache, as the previous viewer does it.
+- **What takes too long is refused**, and the previous viewer opens it: volumes of more than
+  4 GiB, or 1 GiB if they are in a packed TIFF, and stacks whose strips would have to be unpacked
+  again and again. `docs/wire.md` has all the limits.
+- **A converted copy is used where one exists** and the server does not read the file itself,
+  refuses it, or would have to decode a photo of more than 192 MiB. The platform makes them of
+  vendor formats, of every TIFF and of large images. The copy holds the original numbers. We
+  compared all 2,097,152 samples of a Leica file and found no difference.
+
+## Consequences
+
+- An upload can be opened the moment it is there. There is no queue to wait for, nothing to
+  clean up, and nothing to repair after an error.
+- The server needs processor time for each first look at a file. A chunk of the smallest level
+  costs as much as reading the volume once. At most as many requests as there are processors
+  work at the same time; the others wait, except for parts that lie ready.
+- It also needs memory: 384 MiB for parts that it keeps, 256 MiB to compute and to send,
+  512 MiB for the decoders of PNG and JPEG, and up to 300 MiB for where the samples of TIFF files
+  lie. Clients that read slowly hold only what is sent to them, and those that read nothing for no
+  more than 30 seconds.
+- The code that reads files is code that reads hostile input. It is written in Go, without C
+  libraries, checks every size against the length of the file and a limit before it reserves
+  memory, and is tested with broken files.
+- Each format can be switched off on its own.
+
+## Alternatives
+
+*Derivatives for all files.* Fast afterwards, slow at first, and the platform would keep every
+upload twice.
+
+*Averages in the browser.* The data would have to travel first, which is what the levels are to
+avoid.
+
+*Byte ranges only.* `docs/wire.md` had it that way. It keeps the server simplest and is still
+what happens for level 0 of a NIfTI file, but it cannot serve LZW, thin strips or a phone.

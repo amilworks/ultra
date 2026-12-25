@@ -44,7 +44,7 @@ func TestWriteUnsupportedFormatViewer(t *testing.T) {
 	(ServerDeps{}).writeUnsupportedFormatViewer(rec, resourceRecord{
 		FileID:       "abc123",
 		OriginalName: "Training_20240812-czQC.lif",
-	})
+	}, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (structured, not a transport error)", rec.Code)
 	}

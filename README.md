@@ -339,6 +339,7 @@ The absence of those assets does not stop the web stack from booting. It only na
 
 - `backend/controlplane/`: Go API, auth/session handling, run control, durable store, and OpenAPI contract
 - `backend/deepagents_runtime/`: Python Deep Agents worker runtime, tools, live trace checks, and RareSpot bridge
+- `engine/`: Lens, the renderer for images and volumes, in Rust. It runs in the browser as WebAssembly, and natively
 - `frontend/`: React and Vite client
 - `scripts/`: startup and smoke-check helpers
 

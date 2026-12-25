@@ -7750,6 +7750,18 @@ describe("ApiClient upload histogram identity", () => {
   });
 });
 
+describe("ApiClient.lensDocument", () => {
+  it("says where the Lens engine finds a file, and what lets it in", () => {
+    const baseUrl = "https://ultra.example.org";
+    const url = `${baseUrl}/v2/uploads/file%2Fx/lens`;
+    expect(new ApiClient({ baseUrl }).lensDocument("file/x")).toEqual({ url, headers: {} });
+    expect(new ApiClient({ baseUrl, apiKey: "test-key" }).lensDocument("file/x")).toEqual({
+      url,
+      headers: { "X-API-Key": "test-key" },
+    });
+  });
+});
+
 describe("ApiClient viewer request timeouts", () => {
   afterEach(() => {
     vi.useRealTimers();

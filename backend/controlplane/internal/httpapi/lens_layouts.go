@@ -1,0 +1,107 @@
+package httpapi
+
+import (
+	"context"
+	"sync"
+
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/tiff"
+	"golang.org/x/sync/semaphore"
+	"golang.org/x/sync/singleflight"
+)
+
+const (
+	// lensLayoutPlanes is of how many planes the places are kept, in all files together. Each
+	// takes up to 300 bytes. A file counts as lensFilePlanes more, for what else is known of it.
+	// The one used last always stays; it can have a million planes.
+	lensLayoutPlanes = 1 << 20
+	lensFilePlanes   = 256
+	// lensLayoutsAtOnce is how many files are gone through at the same time. Together they can
+	// need so many times what one of a million planes does.
+	lensLayoutsAtOnce = 4
+)
+
+// lensLayouts has what was found out about the TIFF files that were read last.
+type lensLayouts struct {
+	mu   sync.Mutex
+	kept []lensLayout // The one used last is the first.
+	// reading are the files that somebody goes through at the moment.
+	reading singleflight.Group
+	slots   *semaphore.Weighted
+}
+
+type lensLayout struct {
+	version string
+	content *tiff.File
+	planes  int64
+}
+
+func newLensLayouts() lensLayouts {
+	return lensLayouts{slots: semaphore.NewWeighted(lensLayoutsAtOnce)}
+}
+
+// find returns what is known about a file, or reads it. To go through thousands of planes takes a
+// while, and every chunk needs what is found there. So one does it for all who ask at the same
+// time, and ends it even if nobody waits any more: the next request needs it again.
+func (layouts *lensLayouts) find(
+	ctx context.Context, version string, read func(context.Context) (*tiff.File, error),
+) (*tiff.File, error) {
+	if content := layouts.get(version); content != nil {
+		return content, nil
+	}
+	found, err, _ := layouts.reading.Do(version, func() (any, error) {
+		if content := layouts.get(version); content != nil {
+			return content, nil // Somebody has finished in between.
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lensLongestWork)
+		defer cancel()
+		if err := layouts.slots.Acquire(ctx, 1); err != nil {
+			return nil, err
+		}
+		defer layouts.slots.Release(1)
+		content, err := read(ctx)
+		if err == nil {
+			layouts.put(version, content)
+		}
+		return content, err
+	})
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return found.(*tiff.File), nil
+}
+
+func (layouts *lensLayouts) get(version string) *tiff.File {
+	layouts.mu.Lock()
+	defer layouts.mu.Unlock()
+	for i, layout := range layouts.kept {
+		if layout.version == version {
+			copy(layouts.kept[1:], layouts.kept[:i])
+			layouts.kept[0] = layout
+			return layout.content
+		}
+	}
+	return nil
+}
+
+func (layouts *lensLayouts) put(version string, content *tiff.File) {
+	planes := int64(lensFilePlanes)
+	for _, picture := range content.Pictures {
+		planes += picture.Size[0] * picture.Size[1] * picture.Size[2] * int64(len(picture.Levels))
+	}
+	layouts.mu.Lock()
+	defer layouts.mu.Unlock()
+	kept := []lensLayout{{version, content, planes}}
+	for _, layout := range layouts.kept {
+		if layout.version == version {
+			continue
+		}
+		if planes += layout.planes; planes > lensLayoutPlanes {
+			break
+		}
+		kept = append(kept, layout)
+	}
+	layouts.kept = kept
+}

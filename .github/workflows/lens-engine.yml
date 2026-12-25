@@ -1,0 +1,267 @@
+name: Lens Engine
+
+# The renderer in engine/ and its part of the frontend. Every step is a command that also runs
+# on your computer; engine/docs/working.md has the ones that you need.
+
+on:
+  push:
+    branches:
+      - "codex/**"
+      - "feature/**"
+    paths:
+      - "engine/**"
+      - "frontend/src/lens/**"
+      # What the server and the engine have to agree on.
+      - "backend/controlplane/internal/coarse/testdata/**"
+      # What the browser job runs, and the page with the engine alone.
+      - "frontend/scripts/verify-lens.mjs"
+      - "frontend/scripts/verify-lens/**"
+      - "frontend/scripts/mock-api.mjs"
+      - "frontend/lens-harness.html"
+      - "frontend/src/dev/lensHarness.ts"
+      - "frontend/vite.harness.config.ts"
+      - "frontend/package.json"
+      - "frontend/pnpm-lock.yaml"
+      # The way to the interface, and what it is made of.
+      - "frontend/index.html"
+      - "frontend/vite.config.ts"
+      - "frontend/design-system/**"
+      - "frontend/src/*"
+      - "frontend/src/components/ErrorBoundary.tsx"
+      - "frontend/src/components/ScientificViewerPage.tsx"
+      - "frontend/src/components/UploadViewerSheet.tsx"
+      - "frontend/src/components/layout/**"
+      - "frontend/src/components/ui/**"
+      - "frontend/src/components/viewer/**"
+      - "frontend/src/hooks/**"
+      - "frontend/src/lib/**"
+      # A rule in it can hide sources of the engine.
+      - ".gitignore"
+      - ".github/workflows/lens-engine.yml"
+  pull_request:
+    paths:
+      - "engine/**"
+      - "frontend/src/lens/**"
+      # What the server and the engine have to agree on.
+      - "backend/controlplane/internal/coarse/testdata/**"
+      # What the browser job runs, and the page with the engine alone.
+      - "frontend/scripts/verify-lens.mjs"
+      - "frontend/scripts/verify-lens/**"
+      - "frontend/scripts/mock-api.mjs"
+      - "frontend/lens-harness.html"
+      - "frontend/src/dev/lensHarness.ts"
+      - "frontend/vite.harness.config.ts"
+      - "frontend/package.json"
+      - "frontend/pnpm-lock.yaml"
+      # The way to the interface, and what it is made of.
+      - "frontend/index.html"
+      - "frontend/vite.config.ts"
+      - "frontend/design-system/**"
+      - "frontend/src/*"
+      - "frontend/src/components/ErrorBoundary.tsx"
+      - "frontend/src/components/ScientificViewerPage.tsx"
+      - "frontend/src/components/UploadViewerSheet.tsx"
+      - "frontend/src/components/layout/**"
+      - "frontend/src/components/ui/**"
+      - "frontend/src/components/viewer/**"
+      - "frontend/src/hooks/**"
+      - "frontend/src/lib/**"
+      # A rule in it can hide sources of the engine.
+      - ".gitignore"
+      - ".github/workflows/lens-engine.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: lens-engine-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: engine
+
+jobs:
+  static:
+    name: Lints and Rules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the toolchain of rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            engine/target
+          key: lens-static-${{ runner.os }}-${{ hashFiles('engine/Cargo.lock', 'engine/rust-toolchain.toml') }}
+
+      # Also whether the committed modules belong to the sources, and their sizes.
+      - name: Check everything that needs no tests
+        run: cargo xtask check --no-tests
+
+  test:
+    name: Tests
+    runs-on: ubuntu-24.04
+    # The processor compiles and runs every shader, as in the browser below.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the toolchain of rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
+
+      # The runner has no graphics card. Lavapipe is a Vulkan driver that draws on the
+      # processor. The name of its file differs between versions.
+      - name: Install a graphics driver in software
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libvulkan1 mesa-vulkan-drivers
+          driver=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json)
+          echo "VK_DRIVER_FILES=$driver" >> "$GITHUB_ENV"
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            engine/target
+          key: lens-test-${{ runner.os }}-${{ hashFiles('engine/Cargo.lock', 'engine/rust-toolchain.toml') }}
+
+      - name: Run all tests
+        env:
+          # New memory is full of garbage, as on a real graphics card.
+          LVP_POISON_MEMORY: "true"
+          # Its short cut for textures of 8 bits rounds what it has filtered to 8 bits. Graphics
+          # cards do not, and samples of 16 bits, which are kept in two halves, need more.
+          GALLIVM_PERF: no_aos_sampling
+        run: cargo test --locked --no-fail-fast
+
+      - name: Keep the pictures that differ
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lens-pictures
+          path: engine/target/pictures
+          if-no-files-found: ignore
+
+  wasm:
+    name: Committed Modules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the toolchain of rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
+
+      # Without a cache: nothing that an earlier run has left behind may get into them.
+      - name: Build the modules from their sources
+        run: cargo xtask build-wasm --to target/rebuilt
+
+      - name: Compare them with the committed ones, byte by byte
+        run: diff -rq target/rebuilt ../frontend/src/lens/engine/wasm
+
+      - name: Keep the new modules, to look at the difference
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lens-modules
+          path: engine/target/rebuilt
+          if-no-files-found: ignore
+
+  browser:
+    name: Browser (${{ matrix.part }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      # The processor draws here, too. Both parts one after the other take about twenty minutes.
+      fail-fast: false
+      matrix:
+        include:
+          - part: pictures
+            only: pictures,life
+          - part: interface
+            only: interface
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the toolchain of rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
+        working-directory: engine
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            engine/target
+          key: lens-${{ matrix.part }}-${{ runner.os }}-${{ hashFiles('engine/Cargo.lock', 'engine/rust-toolchain.toml') }}
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.5.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        run: pnpm --dir frontend install --frozen-lockfile
+
+      - name: Install Playwright Chromium
+        run: pnpm --dir frontend exec playwright install --with-deps chromium
+
+      # With the committed modules, and with Chromium's graphics in software.
+      - name: Compare what the browser shows with the reference
+        env:
+          # Everything that the browsers say. On Linux the process that draws has no other place.
+          DEBUG: pw:browser
+        run: pnpm --dir frontend verify:lens --gpu software --only ${{ matrix.only }} 2> said.txt
+
+      - name: Say what the browsers have said about graphics
+        if: failure()
+        run: |
+          grep -v 'pw:browser' said.txt | tail -n 40
+          grep -oE '(ERROR|FATAL):[^]]*(gpu|viz|dawn|vulkan|angle)[^]]*\] .*' said.txt |
+            grep -v 'Performance' | cut -c1-400 | sort | uniq -c | sort -rn | head -n 40
+
+      - name: Keep the pictures that differ
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lens-browser-${{ matrix.part }}
+          path: .tmp/lens/wrong
+          include-hidden-files: true
+          if-no-files-found: ignore
+
+  deny:
+    name: Dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the toolchain of rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: cargo-deny-0.22.3-${{ runner.os }}
+
+      - name: Install cargo-deny
+        run: command -v cargo-deny || cargo install --locked cargo-deny --version 0.22.3
+
+      - name: Check licences, known faults and sources of all crates
+        run: cargo deny --locked check

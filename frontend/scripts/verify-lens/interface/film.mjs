@@ -1,0 +1,288 @@
+/** What is seen for a moment only. */
+import assert from "node:assert/strict";
+
+import { renderer } from "../browsers.mjs";
+import { compare, difference } from "../pictures.mjs";
+import { fromPng } from "../png.mjs";
+import { heldBack, until } from "./app.mjs";
+import { CELLS, PHOTO, YEAST } from "./files.mjs";
+import { chooseFile, open } from "./hands.mjs";
+import { correct, expectSight, stageOn } from "./screen.mjs";
+import { firstSight, pointOf } from "./sight.mjs";
+
+/** Does something, and returns every picture that the screen has shown meanwhile. A page that is
+ * `slowed` leaves more of them between two steps of its work. */
+const film = async ({ context, page }, action, slowed = 1) => {
+  const session = await context.newCDPSession(page);
+  await session.send("Emulation.setCPUThrottlingRate", { rate: slowed });
+  const frames = [];
+  session.on("Page.screencastFrame", ({ data, sessionId }) => {
+    frames.push(Buffer.from(data, "base64"));
+    session.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
+  });
+  await session.send("Page.startScreencast", { format: "png", everyNthFrame: 1 });
+  await action();
+  await session.detach();
+  assert.ok(frames.length > 0, "there is no film");
+  return frames.map(fromPng);
+};
+
+/** Which file is in the picture: only `YEAST` has as much red as green everywhere. Everything
+ * around the files is gray, and what fades in over them mixes with it. */
+const pictureOn = ({ pixels, width }, box) => {
+  let file = null;
+  for (let y = Math.ceil(box.y); y < box.y + box.height; y += 3) {
+    for (let x = Math.ceil(box.x); x < box.x + box.width; x += 3) {
+      const at = 4 * (y * width + x);
+      const [red, green, blue] = [pixels[at], pixels[at + 1], pixels[at + 2]];
+      if (Math.abs(red - green) > 24) return CELLS;
+      if (red - blue > 24) file = YEAST;
+    }
+  }
+  return file;
+};
+
+/** The left and the right edge of a part of a picture, and how many lines it has. */
+const partOf = ({ x, width, height }) => [x, x + width].map(Math.round).concat(Math.floor(height));
+
+/** All pixels in a part of a picture. */
+const pixelsIn = ({ pixels, width }, box) => {
+  const [left, right, count] = partOf(box);
+  const lines = Array.from({ length: count }, (_, i) => {
+    const line = (Math.round(box.y) + i) * width;
+    return pixels.subarray(4 * (line + left), 4 * (line + right));
+  });
+  return Buffer.concat(lines);
+};
+
+/** Fails, and leaves pictures to look at, if a part of a picture is not as it should be. */
+const compareIn = (box, visitor, title, tolerance, actual, expected) => {
+  const [left, right, count] = partOf(box);
+  const scene = { stage: { size: [right - left, count] }, tolerance };
+  return compare(visitor, title, scene, actual, expected);
+};
+
+/** The part of a stage with the slice in it. Below it "Loading" may stand for a moment. */
+const sliceBox = (sight, stage) => {
+  const [tile] = stage.tiles;
+  const [axis] = sight.file.slices[tile.across].down;
+  const [top, bottom] = [-0.5, sight.file.size[axis] - 0.5].map(
+    (edge) => pointOf(sight, stage, tile.across, sight.point.with(axis, edge))[1],
+  );
+  return { ...tile, y: top, height: bottom - top };
+};
+
+/** The renderer has something else to do for a moment, such as a program. */
+const occupyRenderer = (visitor) =>
+  renderer(visitor).evaluate(() => {
+    setTimeout(() => {
+      const end = performance.now() + 500;
+      while (performance.now() < end);
+    });
+  });
+
+/** Waits until the renderer has done everything that it was told. */
+const untilFree = (visitor) =>
+  renderer(visitor).evaluate(() => new Promise((resolve) => setTimeout(resolve)));
+
+/** The sizes of the stage that the renderer is told while something is done. */
+const sizesTold = async (visitor, action) => {
+  const worker = renderer(visitor);
+  await worker.evaluate(() => {
+    if (!self.sizes) {
+      self.addEventListener("message", ({ data }) => {
+        if (data.kind === "stage") self.sizes.push(data.stage.size);
+      });
+    }
+    self.sizes = [];
+  });
+  await action();
+  return worker.evaluate(() => self.sizes);
+};
+
+/** For a name on the screen and the same one in a film. Another name is off by far more. */
+const SAME_NAME = { limit: 24, outliers: 0, mean: 24 };
+
+/** Opens two files. `learnName` keeps what the screen shows of a name, and `expectOwnNames` fails
+ * if a film shows a file under another one. */
+const openTwo = async (visitor, title) => {
+  const { page } = visitor;
+  await open(visitor, title, CELLS, YEAST);
+  const { tiles } = await stageOn(visitor);
+  const box = await page.getByRole("heading", { level: 1 }).boundingBox();
+  const names = new Map();
+  const learnName = async (file) =>
+    names.set(file, pixelsIn(fromPng(await page.screenshot()), box));
+  await learnName(CELLS);
+  const expectOwnNames = async (frames) => {
+    const seen = new Set();
+    for (const [number, frame] of frames.entries()) {
+      const file = pictureOn(frame, tiles[0]);
+      if (!file) continue;
+      seen.add(file);
+      const place = `picture ${number} of ${frames.length}`;
+      const name = pixelsIn(frame, box);
+      for (const [other, its] of names) {
+        const isOther = other !== file && difference(its, name, SAME_NAME).isRight;
+        assert.ok(!isOther, `${file.name} is seen under the name of ${other.name} in ${place}`);
+      }
+      const words = `${file.name} under its name, ${place}`;
+      await compareIn(box, visitor, words, SAME_NAME, name, names.get(file));
+    }
+    assert.equal(seen.size, 2, "the film shows only one file");
+  };
+  return { learnName, expectOwnNames };
+};
+
+const EXACT = { limit: 1, outliers: 0, mean: 1 };
+/** For a picture in its place that was drawn in a hurry. On a slow computer that is with a fifth of
+ * the pixels along each side, and off by 2. A picture of another size is off by 25. */
+const HURRIED = { limit: 1, outliers: 1, mean: 6 };
+
+/** How much two rows of numbers go up and down together, at most 1. If one goes up where the other
+ * goes down, it is negative. */
+const likeness = (one, other) => {
+  const swings = (row) => {
+    const mean = row.reduce((sum, value) => sum + value, 0) / row.length;
+    return row.map((value) => value - mean);
+  };
+  const product = (x, y) => x.reduce((sum, value, i) => sum + value * y[i], 0);
+  const [x, y] = [swings(one), swings(other)];
+  return product(x, y) / Math.sqrt(product(x, x) * product(y, y));
+};
+
+/** Whether `YEAST` is seen in whatever colours: one of the three goes up and down as the red of the
+ * right picture does, or against it, or most of its place is black. That is also the ground of a
+ * volume, which is not quite 0. Samples that have not arrived are gray. */
+const isDrawn = (actual, expected) => {
+  const places = [];
+  for (let at = 0; at < expected.length; at += 4 * 7) {
+    if (expected[at] - expected[at + 2] > 8) places.push(at);
+  }
+  const isBlack = (at) => Math.max(...actual.subarray(at, at + 3)) < 16;
+  const right = places.map((at) => expected[at]);
+  const isLike = (color) => {
+    const seen = places.map((at) => actual[at + color]);
+    return Math.abs(likeness(seen, right)) > 0.5;
+  };
+  return places.filter(isBlack).length > places.length / 2 || [0, 1, 2].some(isLike);
+};
+
+/** Fails if a film shows `YEAST` in another way than it stays, or never. */
+const expectOneSight = async (visitor, title, frames, tolerance) => {
+  const sight = firstSight(YEAST);
+  const stage = await stageOn(visitor);
+  const box = sliceBox(sight, stage);
+  let seen = 0;
+  for (const frame of frames) {
+    const right = { ...frame, pixels: correct(sight, stage, frame).expected };
+    const [actual, expected] = [frame, right].map((one) => pixelsIn(one, box));
+    if (pictureOn(frame, box) !== YEAST && !isDrawn(actual, expected)) continue;
+    seen += 1;
+    await compareIn(box, visitor, title, tolerance, actual, expected);
+  }
+  assert.ok(seen > 0, `the film never shows ${YEAST.name}`);
+};
+
+export const FILM = [
+  {
+    name: "the first picture that is seen is the right one",
+    async run(visitor) {
+      const { page } = visitor;
+      for (let round = 1; round <= 4; round += 1) {
+        await page.goto("about:blank");
+        const frames = await film(visitor, () => open(visitor, this.name, YEAST), 4);
+        await expectOneSight(visitor, this.name, frames, EXACT);
+      }
+    },
+  },
+  {
+    name: "a file with a panel is seen beside it from the beginning, also after one without",
+    async run(visitor) {
+      await open(visitor, this.name, PHOTO, YEAST);
+      const next = async () => {
+        await chooseFile(visitor, YEAST);
+        await expectSight(visitor, this.name, firstSight(YEAST));
+      };
+      for (let round = 1; round <= 4; round += 1) {
+        await expectOneSight(visitor, this.name, await film(visitor, next, 4), HURRIED);
+        await chooseFile(visitor, PHOTO);
+        await expectSight(visitor, this.name, firstSight(PHOTO));
+      }
+    },
+  },
+  {
+    name: "the next file is drawn for the stage that it stays on, with a panel and without",
+    isOnce: true,
+    async run(visitor) {
+      const { page } = visitor;
+      await open(visitor, this.name, PHOTO, YEAST);
+      // Beside the picture is a column for the panel, or in a low and narrow window its place.
+      for (const [width, height] of [[1440, 900], [667, 375]]) {
+        await page.setViewportSize({ width, height });
+        await expectSight(visitor, this.name, firstSight(PHOTO));
+        for (const file of [YEAST, PHOTO]) {
+          const sizes = await sizesTold(visitor, async () => {
+            await chooseFile(visitor, file);
+            await expectSight(visitor, this.name, firstSight(file));
+          });
+          const stage = await page.locator(".lens-stage").boundingBox();
+          const title = `${file.name}, ${width} x ${height}`;
+          assert.deepEqual(sizes, [[stage.width, stage.height]], title);
+        }
+      }
+    },
+  },
+  {
+    name: "until the next file is open, nothing is seen under its name",
+    isOnce: true,
+    async run(visitor) {
+      const { page } = visitor;
+      const { learnName, expectOwnNames } = await openTwo(visitor, this.name);
+      const steps = { lens: heldBack(), store: heldBack() };
+      visitor.answer = async ({ file, part, give }) => {
+        const step = part === "lens" ? steps.lens : steps.store;
+        if (file === YEAST && part !== "viewer") {
+          step.isAsked = true;
+          await step.wait;
+        }
+        return give();
+      };
+      const frames = await film(visitor, async () => {
+        await occupyRenderer(visitor);
+        await chooseFile(visitor, YEAST);
+        for (const step of [steps.lens, steps.store]) {
+          assert.ok(await until(visitor, () => step.isAsked, Boolean), "nothing was asked for");
+          // The film has what a picture of the screen shows.
+          await page.screenshot();
+          await untilFree(visitor);
+          await page.screenshot();
+          step.release();
+        }
+        await expectSight(visitor, this.name, firstSight(YEAST));
+        await learnName(YEAST);
+      });
+      await expectOwnNames(frames);
+    },
+  },
+  {
+    name: "a picture goes with its name, also while the renderer is busy",
+    isOnce: true,
+    async run(visitor) {
+      const { learnName, expectOwnNames } = await openTwo(visitor, this.name);
+      for (const file of [YEAST, CELLS]) {
+        await chooseFile(visitor, file);
+        await expectSight(visitor, this.name, firstSight(file));
+        await learnName(file);
+      }
+      const frames = await film(visitor, async () => {
+        for (const file of [YEAST, CELLS]) {
+          await occupyRenderer(visitor);
+          await chooseFile(visitor, file);
+          await expectSight(visitor, this.name, firstSight(file));
+        }
+      });
+      await expectOwnNames(frames);
+    },
+  },
+];

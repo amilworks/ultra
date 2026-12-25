@@ -26,6 +26,8 @@ const apiProxy = {
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  // The Lens engine's workers load their WebAssembly bindings with import().
+  worker: { format: "es" },
   build: {
     manifest: true,
     modulePreload: {

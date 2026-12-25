@@ -1,0 +1,17 @@
+[package]
+name = "lens-cpu"
+description = "The reference renderer: docs/picture.md written down in f64, without shortcuts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+lens-core.workspace = true
+
+[dev-dependencies]
+lens-testkit.workspace = true
+
+[lints]
+workspace = true

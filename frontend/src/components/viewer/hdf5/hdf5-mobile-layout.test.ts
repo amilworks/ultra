@@ -80,7 +80,10 @@ describe("hdf5 viewer layout regimes", () => {
 
   it("lets a crowded control line wrap, and shares a narrow line out between the views", () => {
     expect(baseRules).toMatch(/\.viewer-hdf-bar\s*\{[^}]*flex-wrap:\s*wrap;/);
-    expect(stackedBlock).toMatch(/\.viewer-hdf-segments\s*\{[^}]*width:\s*100%;/);
+    /* One line that scrolls. The shared part would break it. */
+    expect(stackedBlock).toMatch(
+      /\.viewer-hdf-segments\s*\{[^}]*flex-wrap:\s*nowrap;[^}]*width:\s*100%;[^}]*overflow-x:\s*auto;/
+    );
     expect(stackedBlock).toMatch(
       /\.viewer-hdf-segments > \[data-slot="tabs-trigger"\]\s*\{[^}]*flex:\s*1 0 auto;/
     );

@@ -73,6 +73,11 @@ type Config struct {
 	RetentionGCBatch          int
 	RunEventDeltaRetention    time.Duration
 	WorkerToken               string
+	// LensEngineEnabled switches the Lens engine on as a whole.
+	LensEngineEnabled bool
+	// LensEngineFormats lists the formats the Lens engine opens. Files of the others
+	// stay with the previous viewer.
+	LensEngineFormats []string
 }
 
 func Load() Config {
@@ -155,6 +160,9 @@ func Load() Config {
 		// forever / disabled). The durable answer is in control_thread_messages, so this is lossless.
 		RunEventDeltaRetention: envDurationSeconds("ULTRA_CONTROL_RUN_EVENT_DELTA_TTL_SECONDS", 0),
 		WorkerToken:            envString("ULTRA_CONTROL_WORKER_TOKEN", ""),
+		LensEngineEnabled:      envBool("ULTRA_CONTROL_LENS_ENGINE_ENABLED", false),
+		LensEngineFormats: envStringListOr("ULTRA_CONTROL_LENS_ENGINE_FORMATS",
+			"ome-zarr", "nifti", "tiff", "png", "jpeg", "converted"),
 	}
 }
 
@@ -218,6 +226,15 @@ func envStringList(key string) []string {
 		}
 	}
 	return values
+}
+
+// envStringListOr is envStringList with a fallback for a variable that is not set. A list
+// without entries stays empty: whoever takes the last one out wants none.
+func envStringListOr(key string, fallback ...string) []string {
+	if _, ok := os.LookupEnv(key); !ok {
+		return fallback
+	}
+	return envStringList(key)
 }
 
 func envDurationSeconds(key string, fallback int) time.Duration {

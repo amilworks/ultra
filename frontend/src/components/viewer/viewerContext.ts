@@ -14,11 +14,16 @@ const size = (file: UploadedFileRecord): string | null =>
   Number.isFinite(file.size_bytes) && file.size_bytes > 0 ? formatBytes(file.size_bytes) : null;
 
 /** "Image · 512 × 512 px": what the engine found, with the grid it is measured on. */
+const gridContext = (kind: "Image" | "Stack" | "Volume", samples: readonly number[]): string => {
+  const grid = samples.map((value) => value.toLocaleString()).join(" × ");
+  return joined([kind, `${grid} ${samples.length > 2 ? "vox" : "px"}`]);
+};
+
 const imageContext = (info: UploadViewerInfo): string => {
   const { X, Y, Z } = info.axis_sizes;
   const deep = info.is_volume || Z > 1;
-  const grid = (deep ? [X, Y, Z] : [X, Y]).map((value) => value.toLocaleString()).join(" × ");
-  return joined([info.is_volume ? "Volume" : deep ? "Stack" : "Image", `${grid} ${deep ? "vox" : "px"}`]);
+  const kind = info.is_volume ? "Volume" : deep ? "Stack" : "Image";
+  return gridContext(kind, deep ? [X, Y, Z] : [X, Y]);
 };
 
 /** The short line beside a file's name: what kind of thing it is, and how big. Never a sentence. */
@@ -26,10 +31,14 @@ export const describeViewerFile = (
   file: UploadedFileRecord,
   {
     info = null,
+    samples,
     textKind = null,
     document = null,
   }: {
     info?: UploadViewerInfo | null;
+    /** From a viewer that reads the file itself: how many samples it has along each axis, or null
+     *  until that is known. What the server says about the size does not count then. */
+    samples?: readonly number[] | null;
     textKind?: TextResourceKind | null;
     document?: "pdf" | "office" | "video" | null;
   } = {}
@@ -47,7 +56,10 @@ export const describeViewerFile = (
       size(file),
     ]);
   }
-  if (!info || info.decodable === false) {
+  if (samples) {
+    return gridContext(samples.length > 2 ? "Volume" : "Image", samples);
+  }
+  if (!info || info.decodable === false || samples === null) {
     return joined([fileTypeLabel(file.original_name), size(file)]);
   }
   if (info.kind === "hdf5") {

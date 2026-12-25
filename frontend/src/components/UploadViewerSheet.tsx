@@ -1,10 +1,13 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Download, ExternalLink } from "lucide-react";
+import { flushSync } from "react-dom";
 
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { ScreenHeader, ScreenToolbar } from "@/components/layout/ScreenHeader";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { MiddleTruncate } from "@/components/ui/middle-truncate";
+import { Notice } from "@/components/ui/notice";
 import { Problem } from "@/components/ui/problem";
 import {
   Sheet,
@@ -14,9 +17,19 @@ import {
 } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { keepFocusNear } from "@/hooks/use-return-focus";
+import { isChunkLoadError } from "@/lib/client-diagnostics";
+import { retryDynamicImport } from "@/lib/lazy-retry";
+import { promptPart } from "@/lib/promptPart";
 import { cn } from "@/lib/utils";
+import { isDirectoryBundleName } from "@/lib/specialFormats";
 import { classifyTextResource } from "@/lib/textFormat";
 import { ApiError, type ApiClient } from "../lib/api";
+import { prepareModules } from "../lens/engine/modules";
+import { preferences, setPreferences } from "../lens/preferences";
+import { presentMemory } from "../lens/session/memory";
+import { StageProblem } from "../lens/shell/StageProblem";
+import { useStore } from "../lens/store";
 import type { Hdf5DatasetSummary, UploadViewerInfo, UploadedFileRecord } from "../types";
 
 import { ViewerFrame, ViewerWait } from "./viewer/ViewerFrame";
@@ -27,6 +40,13 @@ import {
   type ViewerSurface,
 } from "./viewer/shared";
 import { describeViewerFile } from "./viewer/viewerContext";
+
+const LensViewer = promptPart(async () => {
+  // Its engine does not have to wait until the viewer itself has arrived.
+  prepareModules();
+  const load = () => import("../lens/LensViewer");
+  return (await retryDynamicImport(load, { label: "LensViewer" })).LensViewer;
+}, <ViewerWait />);
 
 const LazyImageViewerShell = lazy(() =>
   import("./viewer/ImageViewerShell").then((module) => ({
@@ -544,6 +564,46 @@ export function UploadViewerWorkspace({
   const isHdf5Viewer = selectedViewerInfo?.kind === "hdf5";
   const isCiftiViewer = selectedViewerInfo?.kind === "cifti";
   const isScene3dViewer = selectedViewerInfo?.kind === "scene3d";
+  // The new viewer opens what its engine can read, unless somebody prefers the previous one. A file
+  // that it cannot show after all opens there as well, and so does every file without a GPU.
+  const [refusedByLens, setRefusedByLens] = useState<ReadonlyMap<string, { isDamaged: boolean }>>(
+    () => new Map()
+  );
+  const refusal = selectedFileId ? refusedByLens.get(selectedFileId) : undefined;
+  const [hasGpu, setHasGpu] = useState(true);
+  const [samplesById, setSamplesById] = useState<Record<string, number[]>>({});
+  const usesPreviousViewer = useStore(preferences, ({ usesPrevious }) => usesPrevious);
+  const canUseLens = Boolean(
+    selectedFileId &&
+      selectedViewerInfo?.lens?.supported &&
+      hasGpu &&
+      !refusal &&
+      !(isHdf5Viewer || isCiftiViewer || isScene3dViewer)
+  );
+  // The image engine recognized the file but cannot decode it (kind:"unsupported" /
+  // decodable:false — e.g. a Leica .lif), so the previous viewer has no picture to wait for.
+  const canUsePrevious = selectedViewerInfo?.decodable !== false;
+  const usesLens = canUseLens && !(usesPreviousViewer && canUsePrevious);
+  const returnToLensRef = useRef<HTMLButtonElement>(null);
+  const leaveLens = (): void => {
+    flushSync(() => setPreferences({ usesPrevious: true }));
+    // What was pressed is gone, and the way back is here.
+    returnToLensRef.current?.focus({ preventScroll: true });
+  };
+  // While nothing is known about the next picture, Lens stays as it is, so that nothing jumps.
+  const isPictureAwaited =
+    selectedFile !== null &&
+    !selectedFileIsPdf &&
+    !selectedFileIsOfficeDocument &&
+    !selectedFileIsVideo &&
+    !selectedFileIsText &&
+    !selectedViewerInfo &&
+    !selectedViewerError;
+  const [hadLens, setHadLens] = useState(false);
+  const showsLens = usesLens || (hadLens && isPictureAwaited);
+  if (hadLens !== showsLens) {
+    setHadLens(showsLens);
+  }
   const selectedDatasetPath = selectedFileId ? viewerHdf5SelectedDatasetById[selectedFileId] ?? null : null;
   const selectedDatasetSummaryKey =
     selectedFileId && selectedDatasetPath ? `${selectedFileId}:${selectedDatasetPath}` : null;
@@ -554,6 +614,7 @@ export function UploadViewerWorkspace({
   const fileContext = selectedFile
     ? describeViewerFile(selectedFile, {
         info: selectedViewerInfo,
+        samples: usesLens ? samplesById[selectedFile.file_id] ?? null : undefined,
         textKind: selectedTextKind,
         document: selectedFileIsPdf
           ? "pdf"
@@ -700,9 +761,48 @@ export function UploadViewerWorkspace({
         </ViewerFrame>
       );
     }
-    // The image engine recognized the file but cannot decode it (kind:"unsupported" /
-    // decodable:false — e.g. a Leica .lif), so there is no picture to wait for.
-    if (selectedViewerInfo?.decodable === false) {
+    if (showsLens) {
+      const onUsePrevious = canUsePrevious ? leaveLens : null;
+      return (
+        <ErrorBoundary
+          resetKeys={[selectedFileId]}
+          fallback={({ error, reset }) => {
+            const isMissing = isChunkLoadError(error);
+            return (
+              <div className="viewer-panes">
+                <StageProblem
+                  problem={isMissing ? "download" : "unstable"}
+                  // A browser does not ask again for code that it could not load.
+                  onRetry={isMissing ? () => window.location.reload() : reset}
+                  onUsePrevious={onUsePrevious}
+                />
+              </div>
+            );
+          }}
+        >
+          <LensViewer
+            fileId={usesLens ? selectedFileId : null}
+            name={selectedFile.original_name}
+            isFolder={
+              selectedViewerInfo?.lens?.format === "ome-zarr" ||
+              isDirectoryBundleName(selectedFile.original_name)
+            }
+            context={fileContext}
+            apiClient={apiClient}
+            memory={presentMemory()}
+            onOpened={(fileId, samples) =>
+              setSamplesById((previous) => ({ ...previous, [fileId]: samples }))
+            }
+            onRefused={(fileId, isDamaged) =>
+              setRefusedByLens((previous) => new Map(previous).set(fileId, { isDamaged }))
+            }
+            onNoGpu={() => setHasGpu(false)}
+            onUsePrevious={onUsePrevious}
+          />
+        </ErrorBoundary>
+      );
+    }
+    if (selectedViewerInfo && !canUsePrevious) {
       return (
         <DownloadOnlyPanel
           aria-label="File download"
@@ -826,6 +926,9 @@ export function UploadViewerWorkspace({
   const canSwitchViewer = Boolean(
     selectedBisqueLink?.clientViewUrl && (showBisqueFrame || selectedViewerInfo)
   );
+  const canReturnToLens = canUseLens && !usesLens && !showBisqueFrame;
+  // The previous viewer shows what it can, and nobody could tell that something is missing.
+  const showsDamage = refusal?.isDamaged === true && !showBisqueFrame;
 
   return (
     <section
@@ -838,9 +941,24 @@ export function UploadViewerWorkspace({
           context={fileContext}
         />
       ) : null}
-      {notice || canSwitchViewer ? (
+      {notice || showsDamage || canSwitchViewer || canReturnToLens ? (
         <div className="viewer-workspace-note">
           {notice}
+          {showsDamage ? <Notice>This file is damaged and may not be shown correctly.</Notice> : null}
+          {canReturnToLens ? (
+            <Button
+              ref={returnToLensRef}
+              type="button"
+              variant="ghost"
+              className="first:-ml-3"
+              onClick={(event) => {
+                keepFocusNear(event.currentTarget);
+                setPreferences({ usesPrevious: false });
+              }}
+            >
+              Use the new viewer
+            </Button>
+          ) : null}
           {canSwitchViewer ? (
             <ScreenToolbar>
               <ToggleGroup

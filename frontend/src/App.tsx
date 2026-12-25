@@ -400,6 +400,7 @@ import {
 } from "./lib/shortcutScope";
 import { dismissAllToasts, dismissToast, showActionToast, showErrorToast, showSuccessToast, showUndoToast } from "./lib/toast";
 import { useThemePreference } from "./lib/useThemePreference";
+import { forgetFiles } from "./lens/session/memory";
 import {
   MISSING_REQUESTED_CONVERSATION_MESSAGE,
   MISSING_REQUESTED_CONVERSATION_NEW_MESSAGE,
@@ -8180,6 +8181,7 @@ export function App() {
     setActivePanel("chat");
     setViewerOpen(false);
     setResourceViewerContext(null);
+    forgetFiles();
     setResources([]);
     setResourcesLoading(false);
     setResourcesError(null);

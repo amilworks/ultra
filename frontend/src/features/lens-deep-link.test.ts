@@ -308,6 +308,12 @@ describe("Lens deep-link cold load", () => {
     expect(rebuild).toContain("unavailableFileIds: [],");
     expect(rebuild).toContain("failedFileIds: [],");
   });
+
+  it("forgets what one account has set in Lens before the next one comes", () => {
+    const clear = sliceBetween(appSource, "const clearAuthViewState = useCallback(", "}, [");
+    expect(clear).toContain("forgetFiles();");
+  });
+
   it("treats a fulfilled lookup without a usable record as a load failure, never a throw", () => {
     // Found in the mock harness: a 2xx without the { resource } envelope made
     // openResourceInViewer's helpers throw inside the opener — an unhandled

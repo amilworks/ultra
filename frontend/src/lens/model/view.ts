@@ -1,0 +1,48 @@
+/** What the engine is asked to show. */
+import type { Vec2, Vec3, View } from "../engine/protocol";
+import { AXES, type LensFile } from "./source";
+import { thresholdIn } from "./contrast";
+import type { LensState } from "./state";
+
+export type Convention = NonNullable<View["convention"]>;
+
+/** How many slices across x, y and z are shown as one. The length is the same in all
+ * directions, and there is always at least one slice. A half goes up, whatever rounding makes
+ * of it: 0.7 / 0.2 is 3.4999999999999996. */
+export const slicesIn = ({ size, spacing }: LensFile, thickness: number): Vec3 =>
+  AXES.map((axis) =>
+    Math.min(Math.max(Math.round(thickness / spacing[axis] + 1e-6), 1), size[axis]),
+  ) as Vec3;
+
+export const toView = (file: LensFile, state: LensState, convention: Convention): View => {
+  const { size, isRgb, opened } = file;
+  const { channels, shown, volume } = state;
+  return {
+    time: state.time,
+    focus: state.point,
+    channels: isRgb
+      ? opened.view.channels.map((color) => ({ ...color, window: channels[color.channel].window }))
+      : shown.map((channel) => {
+          const { window, gamma, invert, color } = channels[channel];
+          return { channel, window, gamma, invert, color };
+        }),
+    mixing: state.mixing,
+    interpolation: state.isSmooth ? "linear" : "nearest",
+    convention,
+    slab: { slices: slicesIn(file, state.thickness), projection: state.projection },
+    volume: {
+      mode: volume.mode,
+      density: volume.density,
+      floor: thresholdIn(state, "composite"),
+      surface: thresholdIn(state, "surface"),
+      lighting: volume.light,
+      clip: volume.cut.map(
+        ([first, last], axis): Vec2 => [first / size[axis], (last + 1) / size[axis]],
+      ) as [Vec2, Vec2, Vec2],
+      cutFaces: true,
+      detail: volume.isFullDetail ? "full" : "screen",
+      interpolation: "linear",
+    },
+    crosshair: state.view === "slices" && state.hasCrosshair,
+  };
+};

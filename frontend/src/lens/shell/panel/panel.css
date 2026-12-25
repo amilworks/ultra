@@ -1,0 +1,44 @@
+/* The panel of Lens. */
+
+/* A name in the panel that can be pressed is filled under the pointer, 8px past its words, and the focus is
+   drawn 4px around that. The scroller must not cut it. On a phone and in full screen there is that much
+   room. */
+.lens-panel {
+  scroll-padding-block: var(--space-8);
+}
+
+@media (min-width: 720px) {
+  .lens-shell:not([data-viewer-fullscreen]) .lens-panel {
+    margin: calc(-1 * var(--space-4)) calc(-1 * var(--space-12));
+    padding: var(--space-4) var(--space-12);
+  }
+}
+
+/* A group without a heading is a single line, as high as a control. It has room of its own around its
+   words. */
+.lens-panel > :not(section, :first-child) {
+  margin-top: calc(-1 * var(--space-8));
+}
+
+.lens-panel > :not(section, :last-child, [data-state="open"]) {
+  margin-bottom: calc(-1 * var(--space-8));
+}
+
+/* The browser's own field for any colour, drawn like the other colours of a channel. */
+.lens-color-field {
+  width: var(--control-in);
+  height: var(--control-in);
+  padding: calc((var(--control-in) - var(--space-12)) / 2);
+  border: 0;
+  border-radius: var(--corner-in);
+  background: transparent;
+}
+
+.lens-color-field::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.lens-color-field::-webkit-color-swatch {
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-mark);
+}

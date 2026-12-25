@@ -1,0 +1,201 @@
+/* Lens. The frame is the one every viewer has: the file's name, its views, the stage and the panel.
+   What differs in this one is here. What stage and panel need of their own is beside them. */
+
+/* Under 1080 the panel scrolls by itself under the picture, which stays in sight while something is
+   set. */
+.viewer-panes.lens-panes[data-viewer-panel="true"] {
+  grid-template-rows: 60% minmax(0, 1fr);
+  overflow: visible;
+}
+
+.lens-panes .viewer-panel {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* The next file has none. React takes this one away in a moment, but the stage is measured before
+   that. */
+.lens-panes:not([data-viewer-panel]) > .viewer-panel {
+  display: none;
+}
+
+@media (min-width: 1080px) {
+  .viewer-panes.lens-panes[data-viewer-panel="true"] {
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  /* Its content is as wide in full screen as on the page, so that nothing in it moves. */
+  .viewer-shell[data-viewer-fullscreen="true"] .lens-panes[data-viewer-panel="true"] {
+    grid-template-columns: minmax(0, 1fr) calc(var(--frame-list) + var(--space-32));
+  }
+}
+
+/* A low window, such as a phone held sideways, has room for the panel only beside the picture. The panel
+   is as wide as on the narrowest phone held upright. */
+@media (max-height: 479.98px) and (min-aspect-ratio: 3/2) and (max-width: 1079.98px) {
+  .viewer-panes.lens-panes[data-viewer-panel="true"] {
+    grid-template-rows: minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) calc(var(--frame-list) - var(--space-32));
+    column-gap: var(--space-16);
+  }
+}
+
+/* Here its margins are a part of it. Where less than 128px would be left for the picture, as on a page
+   that is enlarged to 300 or 400 %, each of the two fills what can be seen, and one scrolls from the
+   picture to the panel. */
+@media (max-height: 479.98px) and (min-aspect-ratio: 3/2) and (max-width: 719.98px) {
+  .viewer-panes.lens-panes[data-viewer-panel="true"] {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 0;
+    overflow: hidden auto;
+  }
+
+  .viewer-panes.lens-panes:has(> .lens-metadata) {
+    overflow: clip;
+  }
+
+  .lens-panes > .viewer-stage {
+    flex: 1 0 8rem;
+    height: 100%;
+  }
+
+  .lens-panes > .viewer-panel,
+  .lens-panes::after {
+    flex: 0 0 var(--frame-list);
+    height: 100%;
+  }
+
+  /* The place of the next file's panel is kept until it is there. */
+  .lens-panes[data-viewer-panel="true"]:not(:has(> .viewer-panel))::after {
+    content: "";
+  }
+}
+
+.viewer-shell[data-viewer-fullscreen="true"] .lens-panes .viewer-panel {
+  margin: 0;
+}
+
+/* The edge of a sheet around the viewer is covered, too. */
+.viewer-workspace-headless .lens-shell[data-viewer-fullscreen="true"] {
+  left: -1px;
+}
+
+/* Where the name does not stand before them, the views and this button part. */
+.lens-shell[data-viewer-fullscreen="true"] .viewer-fullscreen-toggle {
+  margin-left: auto;
+}
+
+@media (max-width: 719.98px) {
+  .viewer-panes.lens-panes {
+    gap: var(--space-8);
+  }
+}
+
+.lens-host,
+.lens-box,
+.lens-canvas {
+  position: absolute;
+  inset: 0;
+}
+
+.lens-canvas {
+  width: 100%;
+  height: 100%;
+}
+
+/* Between two files the picture cannot be seen: neither the last one under the name of the next,
+   nor the next one before its controls are there. While the engine is busy, the last one stays on
+   its canvas for a while after the next file is open. The engine draws the grounds of the pictures
+   itself. These stand in for them, so that nothing flashes. */
+.lens-stage[data-has-picture="false"] .lens-host {
+  visibility: hidden;
+}
+
+.lens-panes[data-view="volume"] .lens-stage {
+  background: var(--viewer-volume);
+}
+
+.lens-panes[data-view="slices"] .lens-stage[data-has-picture="false"] {
+  background: var(--slider-ground, var(--bg-main));
+}
+
+.lens-stage[data-has-picture="false"] .lens-tile::before {
+  position: absolute;
+  inset: 0;
+  background: var(--viewer-bg);
+  content: "";
+}
+
+/* If that takes long, everything else on the stage goes away (`stage.css`). */
+.lens-stage[data-status="opening"] .lens-tile::before {
+  visibility: visible;
+}
+
+.lens-stage[data-has-picture="false"] .lens-tile[data-tile="3"]::before {
+  background: var(--viewer-volume);
+}
+
+/* The words about a problem stand in its place. */
+.lens-stage[data-status="problem"] {
+  display: none;
+}
+
+/* Between two files the controls cannot be used. That shows only if it takes long. */
+.lens-shell [inert] {
+  opacity: var(--disabled);
+  transition: opacity var(--motion-color) var(--motion-ease) 300ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lens-shell [inert] {
+    transition-duration: 0ms;
+  }
+}
+
+/* What the panel says is about the file before. */
+.lens-shell .lens-panel[inert] {
+  opacity: 1;
+  visibility: hidden;
+  transition: visibility 0s 300ms;
+}
+
+/* What the file says about itself covers the picture and the panel, which stay as they are. */
+.lens-panes {
+  position: relative;
+}
+
+.lens-panes:has(> .lens-metadata) > :not(.lens-metadata) {
+  visibility: hidden;
+}
+
+.lens-metadata {
+  position: absolute;
+  inset: 0;
+}
+
+.lens-metadata:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+/* Its words stand on the edge of the page's column. The focus ring stands beside them. */
+@media (min-width: 720px) {
+  .lens-shell:not([data-viewer-fullscreen]) .lens-metadata {
+    inset-inline: calc(-1 * var(--space-4));
+    padding-inline: var(--space-4);
+  }
+}
+
+.lens-notes {
+  display: grid;
+  gap: var(--space-8);
+  padding-block: var(--space-8);
+  font: var(--type-body);
+}
+
+/* The list of keys is longer than a low window. */
+.lens-keys {
+  max-height: calc(100dvh - var(--space-48));
+  overflow-y: auto;
+}

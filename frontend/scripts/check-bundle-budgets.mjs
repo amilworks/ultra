@@ -10,7 +10,11 @@ const budgets = [
   // first-paint UI and lives in the shell; the @ picker is its own chunk below.
   // Shell measured 475.1 KiB before it and 488.4 KiB after (+13.3 KiB):
   // budget 490_000 → 505_000, keeping the same ~5 KiB of headroom.
-  { label: "app-shell", pattern: /^index-.*\.js$/, maxBytes: 505_000 },
+  // 2026-12-24: menus that stay inside a small window, one loading line for a file and its viewer,
+  // and a sidebar that starts folded in a low window live in the shell. It measured
+  // 490.6 KiB before them and 491.9 KiB after, and 493.8 KiB with the sidebar's new icons, which
+  // come at the same time: budget 505_000 → 508_000, for ~2 KiB of headroom.
+  { label: "app-shell", pattern: /^index-.*\.js$/, maxBytes: 508_000 },
   // The composer's editor is its own chunk; ProseMirror core is shared with Notes.
   { label: "composer-editor", pattern: /^ComposerEditor-.*\.js$/, maxBytes: 30_000 },
   { label: "vendor-prosemirror", pattern: /^vendor-prosemirror-.*\.js$/, maxBytes: 420_000 },
@@ -47,6 +51,17 @@ const budgets = [
   // The Gaussian-splat runtime. Big, but lazy: only the scene3d viewer imports it,
   // it is excluded from modulePreload, and it never enters the app shell.
   { label: "vendor-spark", pattern: /^vendor-spark-.*\.js$/, maxBytes: 5_600_000 },
+  // The Lens viewer, and its engine: the WebAssembly, the workers that run it, and the bindings
+  // between them. `cargo xtask verify-wasm` limits what is downloaded of the modules, after
+  // compression. Here are about the same limits before it.
+  { label: "lens-viewer", pattern: /^LensViewer-.*\.js$/, maxBytes: 118_000 },
+  { label: "lens-data", pattern: /^data_bg-.*\.wasm$/, maxBytes: 950_000 },
+  { label: "lens-render-webgpu", pattern: /^render_webgpu_bg-.*\.wasm$/, maxBytes: 900_000 },
+  { label: "lens-render-webgl", pattern: /^render_webgl_bg-.*\.wasm$/, maxBytes: 3_100_000 },
+  { label: "lens-data-worker", pattern: /^data\.worker-.*\.js$/, maxBytes: 15_000 },
+  { label: "lens-render-worker", pattern: /^render\.worker-.*\.js$/, maxBytes: 5_000 },
+  { label: "lens-webgpu-bindings", pattern: /^render_webgpu-.*\.js$/, maxBytes: 45_000 },
+  { label: "lens-webgl-bindings", pattern: /^render_webgl-.*\.js$/, maxBytes: 45_000 },
 ];
 
 const formatBytes = (value) => `${(value / 1024).toFixed(1)} KiB`;
@@ -57,7 +72,7 @@ if (!fs.existsSync(distAssetsDir)) {
 
 const assets = fs
   .readdirSync(distAssetsDir)
-  .filter((entry) => entry.endsWith(".js"))
+  .filter((entry) => entry.endsWith(".js") || entry.endsWith(".wasm"))
   .map((entry) => {
     const fullPath = path.join(distAssetsDir, entry);
     return {
@@ -142,6 +157,17 @@ for (const rule of isolationRules) {
       `${match.file} must not import ${rule.mustNotImport}: ${rule.why}. ` +
         `Check the advancedChunks group priorities in vite.config.ts.`
     );
+  }
+}
+
+// What the page loads before it shows anything: its own chunk and those that this one imports
+// statically. The chunk that starts the engine is the one that names the WebAssembly files.
+const firstChunks = new Set(Object.keys(manifest).filter((key) => manifest[key].isEntry));
+for (const key of firstChunks) {
+  const { file, imports = [], assets: named = [] } = manifest[key] ?? {};
+  imports.forEach((name) => firstChunks.add(name));
+  if (named.some((name) => name.endsWith(".wasm"))) {
+    failures.push(`${file} must not contain the Lens engine: load it with import() when a page needs it`);
   }
 }
 

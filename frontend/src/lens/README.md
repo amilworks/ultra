@@ -171,10 +171,10 @@ A channel that is switched on for the first time becomes the one; if the one is 
 off, the first in the picture takes its place.
 
 - **The line.** The histogram of the samples in which the window was found, with the
-  window as two handles on it. It does not change with the slice or the time. The line
-  shows the window and half its width on either side, as far as there are samples, so both
-  handles can always be taken hold of; it takes its new scale when a handle is let go. The
-  bars are logarithms of the counts, and an empty bin has none.
+  window as two handles on it. It changes only with the window, not with the slice or the
+  time. The line shows the window and half its width on either side, as far as there are
+  samples, so both handles can always be taken hold of; it takes its new scale when a handle
+  is let go. The bars are logarithms of the counts, and an empty bin has none.
 - **Two fields** under it, each with its name beside it: Darkest and Brightest. If one is
   moved past the other, the other goes along. Where the windows of CT are offered they are
   Level and Width instead. They share a line only if the longest number of the channel can be
@@ -225,7 +225,7 @@ Everything written over a picture stands on the dark glass and in one place:
 | Place | What |
 |---|---|
 | Top right | Zoom: `Fit` or `73%`, out, in, fit. The number needs a tile of 300 by 112. Turning a volume does not end `Fit`. Out and in keep the point where it is, else the middle. Not in Slices on a phone: two fingers zoom there |
-| Bottom left | The scale. If the slices stand two by two and are narrower than 300, it is below the name of its tile, because a flat slice lies in the middle and has to stay free |
+| Bottom left | The scale. If the slices stand two by two and are narrower than 300, it is below the name of its tile, because a flat slice lies in the middle and has to stay free. There it waits while there are words, which may reach up to it |
 | Bottom left, above the scale | What is missing (section 6) |
 | Bottom right of the slice under the pointer | The reading: position and values there |
 | Top left of a tile | Which slice it is: `Axial`, `XY`. Where the panel is hidden, with its number and in 2D too: `Axial 43/96`. There the first tile also says the time, in every view: `Time 4/20 · 2.4 s` |
@@ -382,11 +382,12 @@ they come once and stay (`hooks/use-long-wait`).
 | A largest or smallest value is taken from averages | Small spots may be missing · Full detail |
 | The file has no data for anything in sight | The file has no data here. Of coarser data: The file has no data at this detail · Full detail |
 | Some samples in a slice have no value, such as NaN, in none of the channels. It is flat grey there (section 2) | Flat gray areas have no data. Of coarser data: Flat gray areas have no data at this detail |
-| Everything in sight has arrived and has one value | Every sample here is 0. If samples that differ a little can look the same with the 32 bits of the picture: Every sample here is about 100000.5. Of coarser data: Everything at this detail is 0 · Full detail. Nothing of a label that the engine may hold under another number: one below 0, or one of 64 bits |
+| Everything in sight has arrived and has one value | Every sample here is 0. If samples that differ a little can look the same with the 32 bits of the picture: Every sample here is about 100000.5. Of coarser data: Everything at this detail is 0 · Full detail. Nothing is said of a label that the engine may hold under another number: one of 32 bits below 0, or one of 64 bits other than 0 |
 
 That a session has ended, or that the file has changed or is no longer shared, is also said if only
 a value, the histogram or Auto needs the server, while everything in sight has arrived. What was
-loaded before can still be read, so the line stays until another try has read what could not be.
+loaded before can still be read, so the line stays until another try of the same ends in any other
+way.
 
 The two lines about the connection come once a second try has failed, about a second after the
 first, and only while something in sight is missing. The engine asks again by itself, at the latest
@@ -458,7 +459,8 @@ Notes about a file, such as an assumed position of coarser levels, are in Metada
    the window is the one from the glance, or the range in sight.
    The look can miss every cell of a large mask. If it has found no difference, the window is the
    whole range of the type, and from the first difference in sight on the range that was seen so
-   far. It grows with every brighter or darker slice, until somebody sets a window.
+   far. It grows with everything brighter or darker that comes into sight, until somebody sets a
+   window.
 5. **Smooth:** on for patients. Off otherwise: a sample becomes a square when it is larger
    than a pixel, and smaller ones are averaged. A volume is always smooth, except labels.
 6. **Volume:** Solid for patients and colour pictures, Maximum otherwise.

@@ -69,14 +69,16 @@ interface Shown {
 const factsOf = ({ text }: LensDocument): Facts => JSON.parse(text) as Facts;
 
 /** Whether this page would come if it were loaded again. A network alone does not say so: while the
- * server is being updated, there would be an error page of the browser in place of the app. */
+ * server is being updated, there would be an error page of the browser in place of the app. A
+ * redirect leads to a page as well, such as one to sign in. HEAD would be enough, but not every
+ * server knows it. */
 const isPageThere = (): Promise<boolean> =>
   fetch(window.location.href, {
-    method: "HEAD",
     cache: "no-store",
+    redirect: "manual",
     signal: AbortSignal.timeout(3000),
   }).then(
-    ({ ok }) => ok,
+    ({ ok, type }) => ok || type === "opaqueredirect",
     () => false,
   );
 

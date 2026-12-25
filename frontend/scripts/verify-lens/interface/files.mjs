@@ -18,19 +18,20 @@ const ARRAYS = { uint8: Uint8Array, uint16: Uint16Array, float32: Float32Array }
 
 /** `offset` is where the first sample lies, and `steps` how far the next one along each axis is.
  * Without a `unit` the file says nothing about sizes. `codeAt` says what is stored at a place, for
- * a channel and a time. */
+ * a channel and a time. If the file holds several `images`, it is the first of them. */
 const fileOf = ({ id, name, size, steps, channels, codeAt, times = 1, ...more }) => {
   const { offset = [0, 0, 0], unit = "micrometer", frame = "image", step } = more;
   // Where nobody counts requests, several slices are in one chunk.
-  const { depth = 1, positionText, valueText = String, semantics, type = "uint16" } = more;
+  const { depth = 1, positionText, valueText = String, semantics, type = "uint16", images } = more;
   const [width, height] = size;
   const row = (axis) => [...[0, 1, 2].map((one) => (one === axis ? steps[axis] : 0)), offset[axis]];
   const ultra = {
     space: unit ? { unit, frame, index_to_world: [0, 1, 2].flatMap(row) } : undefined,
     channels,
     time: step && { step, unit: "second" },
+    images,
   };
-  const grid = { size, chunk: [width, height, depth], type, times };
+  const grid = { size, chunk: [width, height, depth], type, times, image: images?.[0].path };
   return {
     slices: IMAGE,
     /** What a picture is dark and bright with at first. */
@@ -55,7 +56,7 @@ const fileOf = ({ id, name, size, steps, channels, codeAt, times = 1, ...more })
       return documentOf({ ...grid, channels: channels.length, ultra: meant });
     },
     chunk: (inStore) => {
-      const [, , time, channel, part] = inStore.split("/").map(Number);
+      const [time, channel, part] = inStore.split("/c/")[1].split("/").map(Number);
       const codes = ARRAYS[type].from({ length: width * height * depth }, (_, i) => {
         const line = Math.floor(i / width);
         const z = part * depth + Math.floor(line / height);
@@ -201,7 +202,8 @@ export const HEIGHTS = fileOf({
   codeAt: ([x, y, z]) => (z < 9 && x + y < 12 ? NaN : (20 + ((3 * x + 5 * y + 11 * z) % 200)) / 4),
 });
 
-/** Everything about it is long: its name, the names of its channels, and its numbers. */
+/** Everything about it is long: its name, the names of its channels, and its numbers. The name of
+ * the other picture in it has no space. */
 export const SCREEN = fileOf({
   id: "lens_screen",
   name: "2026-12-02_HeLa_FUCCI_plate-03_well-B07_site-12_deconvolved_registered.ome.tif",
@@ -215,6 +217,13 @@ export const SCREEN = fileOf({
     name: `Anti-acetylated tubulin, clone 6-11B-${channel + 1}, Alexa Fluor 488`,
     window: WINDOW,
   })),
+  images: [
+    { path: "0", name: "Overview" },
+    {
+      path: "1",
+      name: "HeLa_FUCCI_plate03_wellB07_site12_DAPI_FITC_TRITC_Cy5_deconvolved_registered_merged",
+    },
+  ],
   codeAt: ([x, y, z], channel, time) => STEP * (20 + ((3 * x + 5 * y + z + time + channel) % 220)),
 });
 

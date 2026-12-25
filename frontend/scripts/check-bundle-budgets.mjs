@@ -54,6 +54,10 @@ const budgets = [
   // The Lens viewer, and its engine: the WebAssembly, the workers that run it, and the bindings
   // between them. `cargo xtask verify-wasm` limits what is downloaded of the modules, after
   // compression. Here are about the same limits before it.
+  // 2026-12-25: when another picture of a file cannot be opened, the viewer goes back to the one
+  // before it and says why. It also says that a session has ended when the picture is complete,
+  // and what coarser data may miss. It measured 109.1 KiB before that and 111.9 KiB after:
+  // budget 115_000 → 118_000, for ~3 KiB of headroom.
   { label: "lens-viewer", pattern: /^LensViewer-.*\.js$/, maxBytes: 118_000 },
   { label: "lens-data", pattern: /^data_bg-.*\.wasm$/, maxBytes: 950_000 },
   { label: "lens-render-webgpu", pattern: /^render_webgpu_bg-.*\.wasm$/, maxBytes: 900_000 },

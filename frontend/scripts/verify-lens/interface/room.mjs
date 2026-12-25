@@ -238,6 +238,36 @@ export const ROOM = [
     },
   },
   {
+    name: "in a narrow slice a long name without a space is not cut off, and the scale waits",
+    isOnce: true,
+    isTouch: true,
+    // The slices of a larger phone have room for both.
+    screen: [375, 740],
+    complaints: /Failed to load resource/,
+    async run(visitor) {
+      const { page } = visitor;
+      const [, { path, name }] = SCREEN.images;
+      visitor.answer = ({ request, response, give }) => {
+        if (!request.url.endsWith(`?image=${path}`)) return give();
+        const body = JSON.stringify({ error: "lens_unreadable", reason: "damaged" });
+        return response.writeHead(422, { "Content-Type": "application/json" }).end(body);
+      };
+      await goTo(visitor, SCREEN);
+      await chooseView(visitor, "Slices");
+      await page.getByRole("combobox", { name: "Picture" }).click();
+      await page.getByRole("option", { name }).click();
+      const words = page.locator(".lens-words", { hasText: name });
+      await words.waitFor();
+      const find = async () => [
+        ...(await coveredOn(visitor)),
+        ...((await words.evaluate(isInSight)) ? [] : ["the words are cut off"]),
+      ];
+      // They are gone after 8 s.
+      const faults = await until({ patienceMs: 4000 }, find, (all) => all.length === 0);
+      assert.deepEqual(faults, []);
+    },
+  },
+  {
     name: "a page that is enlarged to 400 % still has a picture, and a way to the panel",
     isOnce: true,
     screen: [320, 200],

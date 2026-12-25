@@ -403,6 +403,16 @@ describe("a channel without a window in the file", () => {
       loaded(session, [0, 1]);
       expect(windowOf(session)).toMatchObject(final(0, 65_535));
     });
+
+    it("keeps it also if it is Full, which is the range in sight at that moment", async () => {
+      const { session } = await openMask();
+      loaded(session, [0, 2]);
+      const { seen } = session.windows.findings.get()[0];
+      session.apply(setWindow(0, seen as DisplayWindow));
+      loaded(session, [0, 9]);
+      expect(windowOf(session)).toMatchObject(final(0, 2));
+      expect(autoOf(session)).toEqual({ low: 0, high: 9 });
+    });
   });
 
   it("gets the range in sight if only the look has found no difference", async () => {

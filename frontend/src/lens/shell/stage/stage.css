@@ -238,6 +238,11 @@
   bottom: auto;
 }
 
+/* It waits while there are words. They may be long, and grow up to it. */
+.lens-legend[data-form="apart"]:has(> .lens-words) > .viewer-scale-bar {
+  display: none;
+}
+
 /* A small tile has room for one of them, above that letter: the words, else the reading, else the
    scale. */
 .lens-legend[data-form^="single"] {

@@ -739,12 +739,42 @@ describe("the engine", () => {
       await tryAgain(controller, 502);
       expect(StandInEngine.all).toHaveLength(3);
       missing(controller);
-      // There is no answer at all.
-      vi.stubGlobal("fetch", () => Promise.reject(new TypeError("Failed to fetch")));
+      // There is no answer at all. A page that the browser has kept would be none either.
+      const fetching = vi.fn(() => Promise.reject(new TypeError("Failed to fetch")));
+      vi.stubGlobal("fetch", fetching);
       void controller.reopen();
       await settled();
+      expect(fetching).toHaveBeenCalledWith(
+        window.location.href,
+        expect.objectContaining({ cache: "no-store" }),
+      );
       expect(StandInEngine.all).toHaveLength(4);
       expect(reload).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, (url: string, how: RequestInit) => Promise<Partial<Response>>]>([
+      [
+        "it leads to another host, where one signs in",
+        // A browser follows only to hosts that allow it, and else says that there was no answer.
+        async (_, { redirect }) => {
+          if (redirect !== "manual") throw new TypeError("Failed to fetch");
+          return { ok: false, type: "opaqueredirect" };
+        },
+      ],
+      [
+        "the server knows no HEAD",
+        async (_, { method = "GET" }) => ({ ok: method === "GET", type: "basic" }),
+      ],
+    ])("loads the page again also if %s", async (_, fetching) => {
+      const controller = mounted();
+      controller.open(requestFor("a"));
+      missing(controller);
+      void controller.reopen();
+      missing(controller);
+      vi.stubGlobal("fetch", fetching);
+      void controller.reopen();
+      await settled();
+      expect(reload).toHaveBeenCalledOnce();
     });
 
     it("does not take it away from somebody who has chosen another file meanwhile", async () => {

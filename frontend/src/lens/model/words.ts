@@ -130,7 +130,8 @@ const onlyValue = (file: LensFile, parts: ChannelReport[]): string | null => {
   const [value = null] = range ?? [];
   const isOne = parts.every((part) => part.range?.[0] === value && part.range?.[1] === value);
   if (value === null || !isOne) return null;
-  // Labels below 0 have another number in the engine, and those of 64 bits may have one.
+  // A label of 32 bits below 0 is one from 2³¹ up in the engine, and one of 64 bits may have
+  // another number.
   const isOwn = !file.isLabels || value === 0 || (file.opened.info.exact && value < 2 ** 31);
   if (!isOwn) return null;
   const isExact = file.opened.info.exact || (isWhole(file, channel) && Math.abs(value) < 2 ** 24);

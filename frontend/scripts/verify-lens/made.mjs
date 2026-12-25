@@ -3,8 +3,10 @@ import { forget } from "./browsers.mjs";
 import { expectPicture } from "./pictures.mjs";
 
 /** The document of a file. Each level has half the samples of the one before on every axis. `ultra`
- * says what OME-Zarr has no place for. */
-export const documentOf = ({ size, chunk, type, times = 1, channels = 1, levels = 1, ultra }) => {
+ * says what OME-Zarr has no place for. If the file holds several pictures, `image` is the folder of
+ * this one. */
+export const documentOf = ({ size, chunk, type, times = 1, channels = 1, levels = 1, ...more }) => {
+  const { image = "", ultra } = more;
   const names = ["t", "c", "z", "y", "x"];
   const kinds = { t: "time", c: "channel" };
   const steps = Array.from({ length: levels }, (_, level) => 2 ** level);
@@ -20,11 +22,11 @@ export const documentOf = ({ size, chunk, type, times = 1, channels = 1, levels 
   });
   const axes = names.map((name) => ({ name, type: kinds[name] ?? "space" }));
   const ome = { version: "0.5", multiscales: [{ axes, datasets }] };
-  const metadata = {
-    "zarr.json": JSON.stringify({ zarr_format: 3, node_type: "group", attributes: { ome } }),
-  };
+  const group = { zarr_format: 3, node_type: "group", attributes: { ome } };
+  const folder = image && `${image}/`;
+  const metadata = { [`${folder}zarr.json`]: JSON.stringify(group) };
   for (const [level, step] of steps.entries()) {
-    metadata[`${level}/zarr.json`] = JSON.stringify({
+    metadata[`${folder}${level}/zarr.json`] = JSON.stringify({
       zarr_format: 3,
       node_type: "array",
       shape: [times, channels, ...size.map((edge) => edge / step).reverse()],
@@ -39,7 +41,8 @@ export const documentOf = ({ size, chunk, type, times = 1, channels = 1, levels 
       dimension_names: names,
     });
   }
-  const document = { format: "ultra-lens", version: 1, store: "lens/store/made/", metadata, ultra };
+  const store = "lens/store/made/";
+  const document = { format: "ultra-lens", version: 1, store, image, metadata, ultra };
   return Buffer.from(JSON.stringify(document));
 };
 

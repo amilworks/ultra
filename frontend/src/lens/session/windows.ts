@@ -211,8 +211,7 @@ export class Windows {
     this.refreshLine();
   }
 
-  /** Fits the line to the window of the active channel. Another slice or time point does not
-   * change it. */
+  /** Fits the line to the window of the active channel. Nothing but another window changes it. */
   refreshLine(): void {
     if (this.end.signal.aborted || this.isHeld || !this.isLineWanted || !this.hasPicture) return;
     const { active } = this.state.get();
@@ -277,10 +276,11 @@ export class Windows {
     this.findings.set(this.findings.get().map((other, n) => (n === channel ? next : other)));
   }
 
-  /** From the smallest to the largest value seen, if there is a difference. */
+  /** From the smallest to the largest value seen, if there is a difference. It is not `seen`
+   * itself: that is the window of "Full", and `followSight` would take it for Auto. */
   private inSight(channel: number): DisplayWindow | null {
     const seen = this.findings.get()[channel]?.seen;
-    return seen && seen.high > seen.low ? seen : null;
+    return seen && seen.high > seen.low ? { ...seen } : null;
   }
 
   /** Whether a channel opens with the window for the brain, if this one was found. Who has asked

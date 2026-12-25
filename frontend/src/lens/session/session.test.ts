@@ -442,6 +442,33 @@ describe("if nothing can be read, although the picture is complete,", () => {
     expect(said()).toBeNull();
   });
 
+  it.each<Failure>(["damaged", "server", "offline"])(
+    "another try ends that also if it fails for another reason, until it is said again: %s",
+    async (failure) => {
+      const { session, said, answer } = setUp();
+      session.setPointer(HERE);
+      await answer("signed-out");
+      session.setPointer(null);
+      session.retry();
+      await answer(failure);
+      expect(said()).toBeNull();
+      session.setPointer(THERE);
+      await answer("signed-out");
+      expect(said()).toBe("Your session has ended");
+    },
+  );
+
+  it("another try ends with the file", async () => {
+    const { session, engine, answer } = setUp();
+    session.setPointer(HERE);
+    await answer("signed-out");
+    session.setPointer(null);
+    session.retry();
+    session.close();
+    const [, again] = engine.probes;
+    expect(again.signal?.aborted).toBe(true);
+  });
+
   it("it is said why to somebody who asks for Auto", async () => {
     const { session, engine, said } = setUp();
     void session.windows.setAuto(0);

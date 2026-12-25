@@ -93,8 +93,8 @@ export class LensSession {
   private readonly gestures: { viewport: number; gesture: Gesture }[] = [];
   private frame = 0;
 
-  /** Set while nothing more can be read. What was loaded before still can, so only an answer to the
-   * same question tells that this is over. */
+  /** Set while nothing more can be read. What was loaded before still can, so only the same
+   * question tells whether this is over. */
   private loss: Loss | null = null;
 
   constructor(
@@ -204,7 +204,11 @@ export class LensSession {
     this.engine.retry();
     this.readAtPlace(true);
     this.windows.retry();
-    if (this.loss) this.hear(this.loss.ask, this.end.signal).then(() => this.setLoss(null), () => {});
+    if (!this.loss) return;
+    const over = () => this.setLoss(null);
+    // A failure of another kind ends it as well. Somebody who is told of a damaged part has been
+    // let in again, and after a moment of trouble the next question tells.
+    this.hear(this.loss.ask, this.end.signal).then(over, ({ failure }) => isEnd(failure) || over());
   }
 
   // --- What is where on the stage ---

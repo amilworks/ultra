@@ -49,6 +49,9 @@ type File struct {
 	// hidesFloats means that samples of 32 bits are floating point numbers if a page does not say
 	// what they are. By the standard they would be whole numbers.
 	hidesFloats bool
+	// hasNoMasks means that the mark of a mask stands for something else in this file. Its first page is
+	// marked as one too, and there is none before it of which it could be the mask.
+	hasNoMasks bool
 	// isOnlyDescribed means that nobody looks at how the samples are packed, or reads them.
 	isOnlyDescribed bool
 	// zstd has decoders that are not in use. Each holds on to the strip or tile that it has unpacked

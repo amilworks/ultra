@@ -137,7 +137,7 @@ func TestEachErrorOfTheDiskIsPassedOn(t *testing.T) {
 	inStrips := packed(1, 3, packBitsCompressed, nil, map[uint16]any{tagRowsPerStrip: uint32(1)})
 	inStrips.blocks = [][]byte{{0, 1}, {0, 2}, {0, 3}}
 	withLevels := flat(4, 4, 1)
-	withLevels.children = []sheet{flat(2, 2, 2), flat(1, 1, 3)}
+	withLevels.children = []sheet{flat(2, 2, 2), packed(1, 1, lzwCompressed, packLZW([]byte{3}), nil)}
 	followed := grey(1, 1).described("ImageJ=1.53t\nimages=3\nslices=3\nunit=um\n").with(map[uint16]any{
 		tagXResolution: [2]uint32{1, 1}, tagYResolution: [2]uint32{1, 1}, tagStripBytes: uint32(1),
 	})

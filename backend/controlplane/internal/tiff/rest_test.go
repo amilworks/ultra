@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -199,6 +200,7 @@ func TestLevelsLieInDirectoriesBelowThePages(t *testing.T) {
 	}{
 		"is smaller":     {flat(4, 1, 12), ErrDamaged},
 		"cannot be read": {flat(4, 2, 12).with(unread), ErrUnsupported},
+		"is a mask":      {flat(4, 2, 12).with(map[uint16]any{tagSubfileType: uint32(4)}), ErrDamaged},
 	} {
 		picture = only(t, plain.file(page(1, flat(4, 2, 11)), page(2, test.level)))
 		if _, err := box(picture, 1, [5]int64{0, 0, 1, 0, 0}, [5]int64{1, 1, 1, 1, 1}); !errors.Is(err, test.want) {
@@ -300,6 +302,9 @@ func TestALevelThatCannotBeReadIsLeftOut(t *testing.T) {
 			withLevelsBelow(flat(4, 4, 2).with(map[uint16]any{tagSubfileType: uint32(4 | 1)})),
 			[][3]int64{{8, 8, 1}, {2, 2, 3}},
 		},
+		"a directory that is not in the file": {
+			[]sheet{flat(8, 8, 1).with(map[uint16]any{tagChildren: uint32(1 << 30)})}, [][3]int64{{8, 8, 1}},
+		},
 		"one of its pages": {
 			[]sheet{flat(8, 8, 1), flat(8, 8, 2), flat(4, 4, 11).reduced(), flat(4, 4, 12).reduced().with(unread)},
 			[][3]int64{{8, 8, 1}},
@@ -308,6 +313,41 @@ func TestALevelThatCannotBeReadIsLeftOut(t *testing.T) {
 		picture := only(t, plain.file(test.pages...))
 		is(t, name+": the levels", sizes(t, picture), test.levels)
 		is(t, name+": the notes", picture.Notes, []string{"pages:ignored"})
+	}
+}
+
+func TestALevelThatCannotBeReadTakesNoPageOfItsKindAway(t *testing.T) {
+	above := flat(8, 8, 1)
+	above.children = []sheet{packed(4, 4, lzwCompressed, []byte{0, 15, 2, 3}, nil)} // of before 1992
+	alike := packed(4, 4, lzwCompressed, packLZW(bytes.Repeat([]byte{2}, 4*4)), nil)
+	for name, test := range map[string]struct {
+		pages   []sheet
+		samples []byte
+	}{
+		"in front of it": {[]sheet{alike, above}, []byte{2, 1}},
+		"behind it":      {[]sheet{above, alike}, []byte{1, 2}},
+	} {
+		pictures := opened(t, plain.file(test.pages...)).Pictures
+		is(t, name+": the number of pictures", len(pictures), 2)
+		is(t, name+": their samples", []byte{all(t, pictures[0], 0)[0], all(t, pictures[1], 0)[0]}, test.samples)
+	}
+}
+
+func TestOnlyTheFirstStripOfAKindIsLookedInto(t *testing.T) {
+	strip := packed(4, 4, lzwCompressed, make([]byte, firstBlockBytes), nil)
+	pages := []sheet{strip, strip}
+	for size := 8; size < 20; size += 4 { // each is a picture of its own
+		above := flat(size, size, 1)
+		above.children = []sheet{strip}
+		pages = append(pages, above)
+	}
+	file := plain.file(pages...)
+	source := &watched{ReaderAt: bytes.NewReader(file), end: int64(len(file))}
+	if _, err := Open(context.Background(), source, source.end); err != nil {
+		t.Fatal(err)
+	}
+	if source.bytes < firstBlockBytes || source.bytes > 2*firstBlockBytes {
+		t.Errorf("%d bytes were read, although a strip has %d", source.bytes, firstBlockBytes)
 	}
 }
 
@@ -356,19 +396,25 @@ func TestPagesThatAreAllMarkedAsMasksAreSlices(t *testing.T) {
 	is(t, "the levels", sizes(t, picture), [][3]int64{{8, 8, 1}, {4, 4, 4}})
 	is(t, "the number of notes", len(picture.Notes), 0)
 
-	above := flat(8, 8, 1).with(map[uint16]any{tagSubfileType: uint32(4)})
-	above.children = []sheet{flat(4, 4, 2).with(map[uint16]any{tagSubfileType: uint32(4 | 1)})}
-	picture = only(t, plain.file(above))
-	is(t, "the levels below one", sizes(t, picture), [][3]int64{{8, 8, 1}, {4, 4, 2}})
+	pages = nil
+	for _, kind := range []uint32{4, 0} { // the second page does not have the mark, but its level does
+		above := flat(8, 8, 1).with(map[uint16]any{tagSubfileType: kind})
+		above.children = []sheet{flat(4, 4, 2).with(map[uint16]any{tagSubfileType: uint32(4 | 1)})}
+		pages = append(pages, above)
+	}
+	picture = only(t, plain.file(pages...))
+	is(t, "the levels below them", sizes(t, picture), [][3]int64{{8, 8, 1}, {4, 4, 2}})
 	is(t, "the number of notes", len(picture.Notes), 0)
+}
+
+// imageOf describes some pages as the slices of an image, in OME-XML.
+func imageOf(size, first, count int) string {
+	return fmt.Sprintf(`<Image><Pixels SizeX="%d" SizeY="%[1]d" SizeT="1" SizeC="1" SizeZ="%[3]d" DimensionOrder="XYZCT">`+
+		`<TiffData IFD="%[2]d" PlaneCount="%[3]d"/></Pixels></Image>`, size, first, count)
 }
 
 // Whoever has written a description knows better than a single bit what the pages are.
 func TestAPageThatIsDescribedIsNoMask(t *testing.T) {
-	image := func(name, first, count string) string {
-		return `<Image Name="` + name + `"><Pixels SizeX="1" SizeY="1" SizeT="1" SizeC="1" SizeZ="` + count +
-			`" DimensionOrder="XYZCT"><TiffData IFD="` + first + `" PlaneCount="` + count + `"/></Pixels></Image>`
-	}
 	for _, marked := range []int{0, 1, 2} {
 		described := func(description string) []*Picture {
 			pages := []sheet{grey(1, 0), grey(1, 1), grey(1, 2)}
@@ -378,17 +424,57 @@ func TestAPageThatIsDescribedIsNoMask(t *testing.T) {
 		}
 		for name, description := range map[string]string{
 			"ImageJ": "ImageJ=1.53t\nimages=3\nslices=3\n",
-			"OME":    `<OME>` + image("a", "0", "3") + `</OME>`,
+			"OME":    `<OME>` + imageOf(1, 0, 3) + `</OME>`,
 		} {
 			pictures := described(description)
 			is(t, name+": the number of pictures", len(pictures), 1)
 			is(t, name+": the planes", firsts(t, pictures[0]), []byte{0, 1, 2})
 			is(t, name+": the number of notes", len(pictures[0].Notes), 0)
 		}
-		pictures := described(`<OME>` + image("a", "0", "1") + image("b", "1", "2") + `</OME>`)
+		pictures := described(`<OME>` + imageOf(1, 0, 1) + imageOf(1, 1, 2) + `</OME>`)
 		is(t, "the number of pictures", len(pictures), 2)
 		is(t, "the planes of the second", firsts(t, pictures[1]), []byte{1, 2})
 	}
+}
+
+// A level of the mask may be as large as one of the picture.
+func TestALevelBelongsToAMaskOnlyIfItIsMarkedAsOneToo(t *testing.T) {
+	marked := func(size int, sample byte, kind uint32) sheet {
+		return flat(size, size, sample).with(map[uint16]any{tagSubfileType: kind})
+	}
+	array := func(size int, sample byte, kind uint32) sheet {
+		return marked(size, sample, kind).described(fmt.Sprintf(`{"shape": [%d, %[1]d]}`, size))
+	}
+	above := func(level, page sheet) sheet {
+		page.children = []sheet{level}
+		return page
+	}
+	first, second := marked(8, 1, 0).described(`<OME>`+imageOf(8, 0, 1)+imageOf(8, 1, 1)+`</OME>`), marked(8, 2, 4)
+	for name, test := range map[string]struct {
+		pages  []sheet
+		ofMask [][3]int64
+	}{
+		"behind images": {[]sheet{first, second, marked(4, 3, 1)}, [][3]int64{{8, 8, 2}}},
+		"below images": {
+			[]sheet{above(marked(4, 3, 1), first), above(marked(4, 4, 4|1), second)}, [][3]int64{{8, 8, 2}, {4, 4, 4}},
+		},
+		"behind arrays": {
+			[]sheet{array(8, 1, 0), array(8, 2, 4), array(4, 3, 1), array(4, 4, 4|1)}, [][3]int64{{8, 8, 2}, {4, 4, 4}},
+		},
+	} {
+		pictures := opened(t, plain.file(test.pages...)).Pictures
+		is(t, name+": the levels of the picture", sizes(t, pictures[0]), [][3]int64{{8, 8, 1}, {4, 4, 3}})
+		is(t, name+": the levels of the mask", sizes(t, pictures[1]), test.ofMask)
+		is(t, name+": the number of notes", len(pictures[0].Notes)+len(pictures[1].Notes), 0)
+	}
+}
+
+// Without it nothing of the picture is missing, however large it is.
+func TestADescribedMaskThatCannotBeReadIsLeftOut(t *testing.T) {
+	large := flat(8, 8, 2).with(map[uint16]any{tagSubfileType: uint32(4), tagPhotometric: uint16(mask)})
+	picture := only(t, plain.file(flat(4, 4, 1).described(`<OME>`+imageOf(4, 0, 1)+imageOf(8, 1, 1)+`</OME>`), large))
+	is(t, "the levels", sizes(t, picture), [][3]int64{{4, 4, 1}})
+	is(t, "the notes", picture.Notes, []string{"pages:ignored"})
 }
 
 func TestPagesWithASizeBelowZeroAreLeftOut(t *testing.T) {

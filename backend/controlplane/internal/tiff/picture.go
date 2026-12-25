@@ -63,7 +63,7 @@ func (parser *parser) picture(stack *stack, pages []page) (*Picture, error) {
 		picture.addLevel(level[0].layout, levelPages{pages: level})
 	}
 	if stack.behind == 0 { // else most planes have no page that a level could belong to
-		if err := parser.addLevelsBelow(picture, pages); err != nil {
+		if err := parser.addLevelsBelow(picture); err != nil {
 			return nil, err
 		}
 	}
@@ -100,7 +100,7 @@ func (picture *Picture) addLevel(layout *layout, level levelPages) {
 
 // addLevelsBelow adds the coarser levels that lie in directories below the pages. A level that
 // some planes do not have is of no use.
-func (parser *parser) addLevelsBelow(picture *Picture, pages []page) error {
+func (parser *parser) addLevelsBelow(picture *Picture) error {
 	planes := picture.levels[0].pages
 	count := int64(maxLevels)
 	for _, page := range planes {
@@ -109,19 +109,20 @@ func (parser *parser) addLevelsBelow(picture *Picture, pages []page) error {
 	for i := range count {
 		child, err := parser.child(planes[0], i)
 		if errors.Is(err, ErrDamaged) {
+			picture.note(NotePages)
 			return nil // the finest level is all right
 		} else if err != nil {
 			return err
 		}
 		last := picture.levels[len(picture.levels)-1].shape
-		if isMask(&child, pages) {
+		if child.layout.isMask && !planes[0].layout.isMask { // The levels of a mask are marked like it.
 			picture.note(NotePages)
 			continue
 		}
 		if !child.layout.shape().isNextLevel(picture.levels[0].shape, last) {
 			continue
 		}
-		if err := parser.checkFirst(&child); err != nil && !errors.Is(err, ErrDamaged) {
+		if err := parser.checkFirst(&child); err != nil {
 			return err
 		}
 		if child.layout.trouble.kind != nil {

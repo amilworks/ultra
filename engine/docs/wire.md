@@ -101,7 +101,7 @@ A reader ignores a fact that it does not know. One that changes what the numbers
 | `503` | Too much is in memory at the moment. `Retry-After` says when to ask again |
 
 If the picture is one of several in a file, the interface goes back to the one from before after a
-`404`, a `415` and a `422`.
+`404`, a `415` or a `422`.
 
 | Reason with `415` | |
 |---|---|
@@ -336,7 +336,8 @@ is `415` with `disabled`.
 - A mask, which has bit 2 of tag 254 or a 4 in tag 262, only says which pixels of a page before it are
   to be shown. It is neither a slice nor a picture, and is left out with the note `pages:ignored`. If
   the first page has that mark as well, it means something else in this file, and no page is left out
-  for it. Nor is one that a description of the file names as part of a picture.
+  for it. Nor is one that a description of the file names as part of a picture. A page is a level of
+  such a mask only if it has the mark as well.
 - If one image in a description in OME-XML contradicts the pages, all of the description is left out,
   with the note `metadata:ignored`. Somebody may have taken pages out of the file, and then nobody
   knows which image the others belong to.

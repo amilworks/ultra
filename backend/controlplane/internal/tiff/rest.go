@@ -21,10 +21,6 @@ type group struct {
 	pages []int
 }
 
-// isMask reports whether a page only says which pixels of a page before it are to be shown. If the first
-// page is marked as such a one, the mark means something else in this file.
-func isMask(page *page, pages []page) bool { return page.layout.isMask && !pages[0].layout.isMask }
-
 // stackRest deals with the pages that no description mentions. Those of the same size and kind
 // are the slices of a picture, or of a coarser level of one. It also reports whether there are masks,
 // which are neither.
@@ -61,7 +57,7 @@ func groupRest(stacks []*stack, pages []page) (groups []group, hasMasks bool) {
 		if isUsed[i] {
 			continue
 		}
-		if isMask(&pages[i], pages) {
+		if pages[i].layout.isMask {
 			hasMasks = true
 			continue
 		}
@@ -91,6 +87,10 @@ func isLevel(stacks []*stack, group group, pages []page) bool {
 // takes adds a group as the next coarser level, if it looks like one.
 func (stack *stack) takes(group group, pages []page) bool {
 	if len(group.pages) != len(stack.pages) || stack.behind != 0 {
+		return false
+	}
+	// A picture and its mask can be alike in all else, so only the mark says whose level this is.
+	if pages[group.pages[0]].layout.isMask != pages[stack.pages[0]].layout.isMask {
 		return false
 	}
 	before := stack.pages

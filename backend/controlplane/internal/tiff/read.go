@@ -110,6 +110,9 @@ func (reader *reader) plane(ctx context.Context, level *levelPages, place int64,
 		if err != nil {
 			return err
 		}
+		if child.layout.isMask && !source.page.layout.isMask {
+			return damaged("a mask is where the others have this resolution")
+		}
 		source.page = &child
 	}
 	layout := source.page.layout

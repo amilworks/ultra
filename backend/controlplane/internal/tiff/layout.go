@@ -46,6 +46,8 @@ type layout struct {
 
 	// trouble says why the samples cannot be read. It is empty if they can.
 	trouble trouble
+	// isChecked means that checkFirst has looked at a page of this kind.
+	isChecked bool
 }
 
 type trouble struct {
@@ -170,7 +172,8 @@ func (parser *parser) layout(directory directory) (layout, error) {
 		photometric: tags.number(tagPhotometric, blackIsZero),
 		isTurned:    tags.number(tagOrientation, 1) != 1,
 	}
-	layout.isMask = layout.photometric == mask || tags.number(tagSubfileType, 0)&4 != 0
+	layout.isMask = !parser.file.hasNoMasks &&
+		(layout.photometric == mask || tags.number(tagSubfileType, 0)&4 != 0)
 	layout.isPlanar = layout.perPixel > 1 && tags.number(tagPlanar, 1) == 2
 	layout.blockWidth = tags.number(tagTileWidth, layout.width)
 	if _, layout.isTiled = directory.find(tagTileWidth); layout.isTiled {

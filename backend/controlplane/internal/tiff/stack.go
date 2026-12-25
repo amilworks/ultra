@@ -73,7 +73,9 @@ func (parser *parser) pictures(pages []page) ([]*Picture, error) {
 		parser.agreeOnPalettes(stack, pages)
 		layout := pages[stack.pages[0]].layout
 		if layout.trouble.kind != nil {
-			if trouble == nil || layout.area() > leftOut {
+			if layout.isMask {
+				hasMasks = true // Without it nothing of a picture is missing.
+			} else if trouble == nil || layout.area() > leftOut {
 				trouble, leftOut = layout.trouble.err(), layout.area()
 			}
 			continue

@@ -570,8 +570,12 @@ func TestLensAsksAgainForACopyThatCannotBeRead(t *testing.T) {
 			}
 		}
 	}
-	_, descriptor := server.viewer(vendor)
+	var descriptor map[string]any
+	log := lensTestLog(func() { _, descriptor = server.viewer(vendor) })
 	checkLensJSON(t, "which viewer opens it meanwhile", lensTestJSON(t, descriptor["lens"]), lensTestNoFormat)
+	if !strings.Contains(log, vendor) {
+		t.Errorf("the log says nothing of it: %q", log)
+	}
 	if err := os.Remove(copies); err != nil {
 		t.Fatal(err)
 	}

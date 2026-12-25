@@ -34,7 +34,6 @@ func (parser *parser) pages(at int64) ([]page, error) {
 	// If the chain runs in a circle it comes back to the anchor, which moves on whenever the
 	// number of pages has doubled, and so gets into the circle.
 	anchor, moves := int64(0), 1
-	kinds := 0
 	for at != 0 {
 		if at == anchor {
 			return nil, damaged("its pages run in a circle")
@@ -49,6 +48,9 @@ func (parser *parser) pages(at int64) ([]page, error) {
 		if err != nil {
 			return nil, err
 		}
+		if len(pages) == 0 && page.layout.isMask {
+			parser.file.hasNoMasks, page.layout.isMask = true, false
+		}
 		// This keeps a small file from having the same bytes read a million times.
 		if together += directory.bytes; together > parser.file.size {
 			return nil, damaged("its pages overlap")
@@ -56,11 +58,8 @@ func (parser *parser) pages(at int64) ([]page, error) {
 		if len(parser.layouts) > maxPictures {
 			return nil, unsupported("more than 10000 kinds of pages")
 		}
-		if len(parser.layouts) > kinds {
-			kinds = len(parser.layouts)
-			if err := parser.checkFirst(&page); err != nil {
-				return nil, err
-			}
+		if err := parser.checkFirst(&page); err != nil {
+			return nil, err
 		}
 		if len(pages) == cap(pages) {
 			// Doubling copies the pages less often than append does.
@@ -72,15 +71,16 @@ func (parser *parser) pages(at int64) ([]page, error) {
 	return pages, nil
 }
 
-// checkFirst looks into the first strip or tile of a page, which is the first of its kind. Which kind of
+// checkFirst looks into the first strip or tile of a page, if it is the first of its kind. Which kind of
 // LZW or JPEG it is only stands there. If nobody can read it, that is known before anything is shown,
 // and not part by part afterwards.
 func (parser *parser) checkFirst(page *page) error {
 	layout := page.layout
-	if parser.file.isOnlyDescribed || layout.trouble.kind != nil ||
+	if parser.file.isOnlyDescribed || layout.isChecked || layout.trouble.kind != nil ||
 		layout.compression != lzwCompressed && layout.compression != jpegCompressed {
 		return nil
 	}
+	layout.isChecked = true
 	reader := reader{parser: parser}
 	blocks, err := reader.list(samplesOf{page: page}, 0, 1)
 	if errors.Is(err, ErrDamaged) || err == nil && blocks[0].at == 0 {

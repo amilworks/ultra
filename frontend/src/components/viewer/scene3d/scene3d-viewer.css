@@ -44,7 +44,7 @@
   padding: 1px 8px;
   border: 1px solid var(--line);
   border-radius: 999px;
-  background: var(--bg-panel-strong, var(--bg-panel));
+  background: var(--bg-raised, var(--bg-panel));
   color: var(--text-muted);
   font-family: var(--font-mono);
   font-size: 0.66rem;
@@ -126,7 +126,7 @@
 }
 .scene3d-layer-toggles button[aria-pressed="true"] {
   background: var(--text-main);
-  color: var(--bg-panel-strong, #fff);
+  color: var(--bg-raised, #fff);
   font-weight: 500;
 }
 .scene3d-layer-toggles button:hover:not([aria-pressed="true"]) {

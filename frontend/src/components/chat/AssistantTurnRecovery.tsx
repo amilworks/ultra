@@ -53,7 +53,7 @@ export function AssistantTurnRecovery({
         </div>
       </div>
       {!stopped && errorReason ? (
-        <p className="font-mono text-[11px] leading-relaxed text-muted-foreground/75">
+        <p className="font-mono text-[11px] leading-relaxed text-muted-foreground">
           {errorReason}
         </p>
       ) : null}

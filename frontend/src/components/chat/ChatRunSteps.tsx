@@ -477,7 +477,7 @@ export function ChatRunSteps({
                       ? "text-destructive/70"
                       : item.status === "running"
                         ? "text-muted-foreground"
-                        : "text-muted-foreground/60"
+                        : "text-muted-foreground"
                   )}
                 >
                   {renderStepIcon(item)}
@@ -485,7 +485,7 @@ export function ChatRunSteps({
                 <span
                   className={cn(
                     "min-w-0 truncate text-sm leading-5",
-                    item.status === "running" ? "text-foreground/80" : "text-muted-foreground"
+                    item.status === "running" ? "text-ink-secondary" : "text-muted-foreground"
                   )}
                 >
                   {item.label}
@@ -502,8 +502,8 @@ export function ChatRunSteps({
                         className={cn(
                           "mt-1 shrink-0",
                           todo.status === "in_progress"
-                            ? "text-foreground/70"
-                            : "text-muted-foreground/50"
+                            ? "text-ink-secondary"
+                            : "text-muted-foreground"
                         )}
                       >
                         {renderPlanTodoIcon(todo.status)}
@@ -512,9 +512,9 @@ export function ChatRunSteps({
                         className={cn(
                           "min-w-0 text-sm leading-5",
                           todo.status === "in_progress"
-                            ? "text-foreground/80"
+                            ? "text-ink-secondary"
                             : todo.status === "completed"
-                              ? "text-muted-foreground/60"
+                              ? "text-muted-foreground"
                               : "text-muted-foreground"
                         )}
                       >

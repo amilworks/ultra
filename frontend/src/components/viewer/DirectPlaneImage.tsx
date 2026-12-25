@@ -28,6 +28,7 @@ import { composeViewBlob, type ViewerCanvasHandle } from "./captureView";
 import { ViewerZoomToolbar } from "./ViewerZoomToolbar";
 import { ZOOM_STEP, formatZoomReadout, isAtFitScale, nativeZoomLevel } from "./viewerZoom";
 import { classifyWheelGesture } from "./wheelGesture";
+import { observeViewerTheme, resolveViewerSurround, viewerSurroundCss } from "./viewerSurround";
 
 type DirectPlaneImageProps = {
   imageUrl: string;
@@ -258,6 +259,7 @@ export const DirectPlaneImage = forwardRef<ViewerCanvasHandle, DirectPlaneImageP
   const [loadError, setLoadError] = useState<string | null>(null);
   // null = backend still decoding (indeterminate); 0..1 = real bytes received.
   const [loadProgress, setLoadProgress] = useState<number | null>(null);
+  const [surroundVersion, setSurroundVersion] = useState(0);
 
   const descriptorAspect = Math.max(VIEW_EPSILON, descriptor.aspect_ratio);
   const naturalAspect = imageSize ? imageSize.width / Math.max(1, imageSize.height) : descriptorAspect;
@@ -300,7 +302,12 @@ export const DirectPlaneImage = forwardRef<ViewerCanvasHandle, DirectPlaneImageP
     }
 
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, DEVICE_PIXEL_RATIO_LIMIT));
-    renderer.setClearColor(0x05070a, 1);
+    renderer.setClearColor(resolveViewerSurround(canvasHost, 0x05070a), 1);
+    // The space around the plane follows the theme; the bump repaints the frame.
+    const stopThemeWatch = observeViewerTheme(() => {
+      renderer.setClearColor(resolveViewerSurround(canvasHost, 0x05070a), 1);
+      setSurroundVersion((version) => version + 1);
+    });
     renderer.domElement.className = "viewer-direct-image-canvas";
     renderer.domElement.setAttribute("aria-hidden", "true");
     canvasHost.appendChild(renderer.domElement);
@@ -323,6 +330,7 @@ export const DirectPlaneImage = forwardRef<ViewerCanvasHandle, DirectPlaneImageP
     meshRef.current = mesh;
 
     return () => {
+      stopThemeWatch();
       textureRef.current?.dispose();
       textureRef.current = null;
       geometry.dispose();
@@ -474,7 +482,7 @@ export const DirectPlaneImage = forwardRef<ViewerCanvasHandle, DirectPlaneImageP
     camera.bottom = viewport.centerY - halfViewHeight;
     camera.updateProjectionMatrix();
     renderer.render(scene, camera);
-  }, [imageSize, viewport, viewportSize]);
+  }, [imageSize, surroundVersion, viewport, viewportSize]);
 
   const resetViewport = useCallback(() => {
     if (!imageSize || !isUsableSize(viewportSize)) {
@@ -510,7 +518,12 @@ export const DirectPlaneImage = forwardRef<ViewerCanvasHandle, DirectPlaneImageP
         camera.bottom = viewport.centerY - halfViewHeight;
         camera.updateProjectionMatrix();
         renderer.render(scene, camera);
-        return composeViewBlob(host, renderer.domElement, [".viewer-orientation-label"], "#05070a");
+        return composeViewBlob(
+          host,
+          renderer.domElement,
+          [".viewer-orientation-label"],
+          viewerSurroundCss(resolveViewerSurround(host, 0x05070a))
+        );
       },
     }),
     [resetViewport, imageSize, viewport, viewportSize]

@@ -94,16 +94,9 @@ describe("the centered-cluster layout", () => {
     );
   });
 
-  it("quiets history only while the desktop welcome stage is resting", () => {
-    expect(appSource).toContain(
-      'data-welcome-stage={welcomeStageActive ? "true" : undefined}'
-    );
-    expect(styles).toMatch(
-      /\.app-sidebar\[data-welcome-stage="true"\]\s+\.app-sidebar-history-scroll\s*\{[^}]*opacity:\s*0\.62;/s
-    );
-    expect(styles).toMatch(
-      /\.app-sidebar\[data-welcome-stage="true"\]\s+\.app-sidebar-history-scroll:(?:hover|focus-within)/s
-    );
+  it("keeps history at full ink on the welcome stage", () => {
+    // It used to rest at 62%, which took the group labels down to 2.4:1.
+    expect(styles).not.toMatch(/\.app-sidebar-history-scroll[^{]*\{[^}]*opacity/);
   });
 });
 

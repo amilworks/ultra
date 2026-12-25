@@ -216,7 +216,7 @@ function ToolResultPreviewTile({
             </p>
           ) : null}
           {accession ? (
-            <p className="text-[11px] font-medium tracking-[0.08em] text-muted-foreground/80 uppercase">
+            <p className="text-[11px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
               Accession {accession}
             </p>
           ) : null}

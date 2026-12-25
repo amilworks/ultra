@@ -136,7 +136,8 @@ const contrastRatio = (foreground, background) => {
 };
 
 const typographyCss = read("src/typography.css");
-const stylesCss = read("src/styles.css");
+// The generated tokens come first, as they do in the cascade.
+const stylesCss = `${read("src/tokens.css")}\n${read("src/styles.css")}`;
 const mainSource = read("src/main.tsx");
 const appSource = read("src/App.tsx");
 const authSource = read("src/components/auth/AuthScreen.tsx");
@@ -580,8 +581,8 @@ for (const [pattern, message] of [
   [/--line-height-body:\s*1\.5;/, "Desktop body line-height must remain 1.5"],
   [/:root\s*\{[^}]*--font-size-reading:\s*1rem;/s, "Desktop chat reading must remain 16px"],
   [/--line-height-reading:\s*1\.62;/, "Desktop chat reading line-height must remain 1.62"],
-  [/--user-chat-width:\s*49rem;/, "Desktop chat reading measure must remain 49rem"],
-  [/:root\s*\{[^}]*--reading-measure:\s*45rem;/s, "Desktop prose measure must remain 45rem"],
+  [/--frame-chat:\s*49rem;/, "Desktop chat reading measure must remain 49rem"],
+  [/:root\s*\{[^}]*--frame-reading:\s*45rem;/s, "Desktop prose measure must remain 45rem"],
   [/@media \(max-width: 640px\)[\s\S]*--line-height-reading:\s*1\.68;/, "Phone reading line-height must remain 1.68"],
   [/@media \(max-width: 640px\)[\s\S]*--font-size-body:\s*1rem;/, "Phone body must remain 16px"],
   [/@media \(max-width: 640px\)[\s\S]*--font-size-reading:\s*1rem;/, "Phone reading must remain 16px"],

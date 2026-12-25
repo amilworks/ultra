@@ -5,6 +5,8 @@ import { describe, expect, it } from "vitest";
 
 const stylesSource = readFileSync(path.join(process.cwd(), "src/styles.css"), "utf8");
 
+const tokensSource = readFileSync(path.join(process.cwd(), "src/tokens.css"), "utf8");
+
 const transitionDeclarations = (): string[] =>
   [...stylesSource.matchAll(/transition\s*:\s*([^;]+);/g)].map((match) => match[1]);
 
@@ -19,18 +21,17 @@ const transitionDeclarations = (): string[] =>
  * easing curve looks like nothing at all — it just feels slightly off.
  */
 describe("brand motion gesture", () => {
-  it("defines exactly one house curve, with the sidebar token aliased to it", () => {
-    expect(stylesSource).toMatch(/--motion-ease:\s*cubic-bezier\(0\.16,\s*1,\s*0\.3,\s*1\);/);
-    expect(stylesSource).toMatch(/--sidebar-motion-ease:\s*var\(--motion-ease\);/);
+  it("defines exactly one house curve", () => {
+    expect(tokensSource).toMatch(/--motion-ease:\s*cubic-bezier\(0\.16,\s*1,\s*0\.3,\s*1\);/);
     // One literal definition of the curve. Any second literal is a fork of the
     // gesture, even if the numbers happen to match today.
-    expect(stylesSource.match(/cubic-bezier\(0\.16,\s*1,\s*0\.3,\s*1\)/g)).toHaveLength(1);
+    expect((tokensSource + stylesSource).match(/cubic-bezier\(0\.16,\s*1,\s*0\.3,\s*1\)/g)).toHaveLength(1);
   });
 
   it("never leaves a bare `ease` in a transition", () => {
     const offenders = transitionDeclarations()
-      // var(--motion-ease) / var(--sidebar-motion-ease) contain the substring
-      // "ease" and are the correct form — strip them before looking for strays.
+      // var(--motion-ease) contains the substring
+      // "ease" and is the correct form — strip it before looking for strays.
       .map((declaration) => declaration.replace(/var\(--[\w-]*ease\)/g, ""))
       // ease-in / ease-out / ease-in-out are distinct named curves, not the
       // generic default this guards against.

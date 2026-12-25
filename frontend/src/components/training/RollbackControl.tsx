@@ -86,7 +86,7 @@ export function TrainingDialogs({
               rows={3}
               style={{
                 border: "1px solid var(--line)",
-                borderRadius: "var(--radius-sm)",
+                borderRadius: "var(--radius-row)",
                 padding: "0.5rem",
                 background: "transparent",
                 color: "var(--text-main)",

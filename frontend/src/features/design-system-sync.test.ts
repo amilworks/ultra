@@ -4,101 +4,36 @@ import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { DAY, MOTION, NIGHT, RADIUS, STATE, type MeridianTheme } from "../../design-system/tokens.mjs";
+import { buildTokensCss } from "../../design-system/build-tokens.mjs";
+import { DAY, NIGHT, PALETTE_VARS, TYPE, type MeridianTheme } from "../../design-system/tokens.mjs";
+import { cn } from "@/lib/utils";
 
 /**
- * styles.css is a copy of design-system/tokens.mjs, and this file holds the
- * copy to the source: every palette, state, radius and motion token, both
- * theme blocks. It also guards the chrome grammar the tokens exist for: one
- * float shadow, fills instead of lifts, floats that settle rather than zoom,
- * and outlines that actually paint.
+ * tokens.css is written from design-system/tokens.mjs, and this file holds the
+ * two together. styles.css may only alias a token, never restate one. It also
+ * guards the chrome grammar the tokens exist for: one float shadow, fills
+ * instead of lifts, floats that settle rather than zoom, and outlines that
+ * actually paint.
  */
 
 const read = (relativePath: string): string =>
   readFileSync(path.join(process.cwd(), relativePath), "utf8");
 
 const styles = read("src/styles.css");
+const tokens = read("src/tokens.css");
 const stylesNoComments = styles.replace(/\/\*[\s\S]*?\*\//g, "");
 
-const blockFrom = (start: number): string =>
-  start === -1 ? "" : styles.slice(start, styles.indexOf("\n}", start));
-/** The light `:root` block: the first one in the file. */
-const rootBlock = blockFrom(styles.indexOf(":root {"));
-/** The Night palette: the last `.dark {` block (earlier ones carry component overrides). */
-const nightBlock = blockFrom(styles.lastIndexOf(".dark {"));
-
-const declarations = (block: string): Map<string, string> =>
+/** Every custom property set directly on a selector, in file order. */
+const variablesOn = (css: string, selector: string): Map<string, string> =>
   new Map(
-    [...block.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map(
-      (match) => [match[1], match[2].replace(/\s+/g, " ").trim().toLowerCase()]
-    )
+    [...css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/(?:^|\n)([^{}\n]+) \{([^{}]*)\}/g)]
+      .filter((match) => match[1].trim() === selector)
+      .flatMap((match) => [...match[2].matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)])
+      .map((match) => [match[1], match[2].replace(/\s+/g, " ").trim()])
   );
-const rootVars = declarations(rootBlock);
-const nightVars = declarations(nightBlock);
-
-const normalize = (value: string): string => value.replace(/\s+/g, " ").trim().toLowerCase();
-
-/** A theme's value for a custom property, following `var(--x)` references. */
-const resolve = (theme: MeridianTheme, name: string, depth = 0): string | undefined => {
-  const raw = (theme === NIGHT ? nightVars.get(name) : undefined) ?? rootVars.get(name);
-  const alias = raw?.match(/^var\((--[\w-]+)\)$/);
-  return alias && depth < 8 ? resolve(theme, alias[1], depth + 1) : raw;
-};
-const declared = (theme: MeridianTheme, name: string): string | undefined =>
-  (theme === NIGHT ? nightVars.get(name) : undefined) ?? rootVars.get(name);
-
-/** Where each palette key lives in styles.css. */
-const PALETTE: Record<Exclude<keyof MeridianTheme, "name">, string> = {
-  page: "--bg-page",
-  main: "--bg-main",
-  raised: "--bg-raised",
-  panelStrong: "--bg-panel-strong",
-  sunk: "--bg-sunk",
-  sidebar: "--sidebar",
-  ink0: "--text-main",
-  ink1: "--text-secondary",
-  ink2: "--text-muted",
-  // m3 and m4 are drawn by the activity heatmap, the ladder run in reverse.
-  ink3: "--activity-heatmap-2",
-  ink4: "--activity-heatmap-1",
-  placeholder: "--composer-placeholder",
-  line: "--line",
-  lineStrong: "--line-strong",
-  ring: "--ring",
-  selection: "--selection-bg",
-  live: "--accent-live",
-  success: "--status-success",
-  warn: "--status-warn",
-  danger: "--danger",
-  viewer: "--viewer-bg",
-  floatShadow: "--shadow",
-  raisedEdge: "--raised-edge",
-};
-
-const STATE_VARS: Record<keyof typeof STATE, string> = {
-  hoverFill: "--hover-fill",
-  activeFill: "--active-fill",
-  tonalHover: "--tonal-hover",
-  tonalActive: "--tonal-active",
-  controlEdge: "--control-edge",
-  menuHighlight: "--menu-highlight",
-};
-
-const MOTION_VARS: Record<keyof typeof MOTION, string> = {
-  ease: "--motion-ease",
-  press: "--motion-press",
-  hoverIn: "--motion-hover-in",
-  color: "--motion-color",
-  exit: "--motion-exit",
-  tooltip: "--motion-tooltip",
-  float: "--motion-float",
-  dialog: "--motion-dialog",
-  geometry: "--motion-geometry",
-  sheet: "--motion-sheet",
-  sidebar: "--sidebar-motion-duration",
-  floatSettlePx: "--float-settle",
-  dialogSettlePx: "--dialog-settle",
-};
+const tokenRoot = variablesOn(tokens, ":root");
+const tokenNight = variablesOn(tokens, ".dark");
+const aliasRoot = variablesOn(styles, ":root");
 
 /** A rule body by its exact selector text (the line that opens the block). */
 const rule = (selector: string): string => {
@@ -107,51 +42,61 @@ const rule = (selector: string): string => {
   return styles.slice(start, styles.indexOf("}", start));
 };
 
-describe("styles.css follows design-system/tokens.mjs", () => {
-  it.each([DAY, NIGHT])("carries the $name palette exactly", (theme) => {
-    for (const [key, name] of Object.entries(PALETTE) as [keyof typeof PALETTE, string][]) {
-      const expected = normalize(theme[key]);
-      // Token values that are themselves references compare as written;
-      // literals compare after following the CSS aliases.
-      const actual = expected.includes("var(") ? declared(theme, name) : resolve(theme, name);
-      expect(actual, `${theme.name} ${key} (${name})`).toBe(expected);
+describe("tokens.css follows design-system/tokens.mjs", () => {
+  it("is exactly what the build script writes", () => {
+    // Stale? node design-system/build-tokens.mjs
+    expect(tokens).toBe(buildTokensCss());
+  });
+
+  it.each([DAY, NIGHT])("carries the $name palette", (theme: MeridianTheme) => {
+    const vars = theme === NIGHT ? tokenNight : tokenRoot;
+    for (const [key, name] of Object.entries(PALETTE_VARS) as [keyof typeof PALETTE_VARS, string][]) {
+      expect(vars.get(name), `${theme.name} ${key} (${name})`).toBe(theme[key]);
     }
   });
 
-  it("declares the interaction and control values once, for both themes", () => {
-    for (const [key, name] of Object.entries(STATE_VARS) as [keyof typeof STATE, string][]) {
-      expect(rootVars.get(name), name).toBe(normalize(STATE[key]));
-      // Mixed from the theme's own ink: a Night copy would be a second source.
-      expect(nightVars.has(name), `${name} redefined for Night`).toBe(false);
+  it("states the ink fills once, so Night can never hold a second copy", () => {
+    for (const name of ["--fill-1", "--fill-2", "--fill-3", "--control-edge"]) {
+      expect(tokenRoot.get(name), name).toMatch(/^color-mix\(in srgb, var\(--text-main\) \d+%, transparent\)$/);
+      expect(tokenNight.has(name), `${name} redefined for Night`).toBe(false);
     }
   });
 
-  it("declares the radius roles in px", () => {
-    for (const [role, px] of Object.entries(RADIUS)) {
-      expect(rootVars.get(`--radius-${role}`), role).toBe(`${px}px`);
-    }
+  it("is imported before styles.css's own rules, which restate no colour of it", () => {
+    expect(styles).toMatch(/@import "\.\/tokens\.css";/);
+    const palette = new Set(Object.values(PALETTE_VARS));
+    expect([...aliasRoot.keys()].filter((name) => palette.has(name))).toEqual([]);
+    // Night is the palette and nothing else: no screen keeps a second set of values for it.
+    expect([...variablesOn(styles, ".dark").keys()]).toEqual([]);
   });
 
-  it("declares the motion vocabulary, and Tailwind's transitions ride it", () => {
-    for (const [key, name] of Object.entries(MOTION_VARS) as [keyof typeof MOTION, string][]) {
-      const value = MOTION[key];
-      const expected = typeof value === "number" ? `${value}${key.endsWith("Px") ? "px" : "ms"}` : value;
-      expect(rootVars.get(name), name).toBe(normalize(expected));
+  it("points shadcn's names at the tokens", () => {
+    for (const name of ["--secondary", "--muted", "--accent"]) {
+      expect(aliasRoot.get(name), name).toBe("var(--bg-sunk)");
     }
+    expect(aliasRoot.get("--border")).toBe("var(--line)");
+    expect(aliasRoot.get("--input")).toBe("var(--line)");
+    expect(aliasRoot.get("--destructive")).toBe("var(--danger)");
+    expect(aliasRoot.get("--primary-foreground")).toBe("var(--on-ink)");
+  });
+
+  it("puts Tailwind's transitions on the house curve", () => {
     const theme = styles.slice(styles.indexOf("@theme inline {"));
     expect(theme).toMatch(/--default-transition-duration:\s*var\(--motion-color\);/);
     expect(theme).toMatch(/--default-transition-timing-function:\s*var\(--motion-ease\);/);
   });
 
-  it("wires the shadcn quiet fills to the sunk value in both themes", () => {
-    for (const vars of [rootVars, nightVars]) {
-      for (const name of ["--secondary", "--muted", "--accent"]) {
-        expect(vars.get(name), name).toBe("var(--bg-sunk)");
-      }
-      expect(vars.get("--border")).toBe("var(--line)");
-      expect(vars.get("--input")).toBe("var(--line)");
-      expect(vars.get("--destructive")).toBe("var(--danger)");
+  it("gives every type role a utility, and tailwind-merge knows each one is a size", () => {
+    const theme = styles.slice(styles.indexOf("@theme inline {"));
+    for (const [role, [, , weight]] of Object.entries(TYPE)) {
+      if (role === "code") continue; // code also changes the face: `font: var(--type-code)`
+      const declared = theme.match(new RegExp(`--text-${role}--font-weight: ([^;]+);`))?.[1] ?? "";
+      expect(aliasRoot.get(declared.slice(4, -1)) ?? declared, role).toBe(String(weight));
+      // Read as a colour, the size would be dropped beside a colour utility.
+      expect(cn(`text-${role}`, "text-muted-foreground")).toBe(`text-${role} text-muted-foreground`);
+      expect(cn("text-sm", `text-${role}`)).toBe(`text-${role}`);
     }
+    expect(cn("rounded-md", "rounded-card")).toBe("rounded-card");
   });
 });
 

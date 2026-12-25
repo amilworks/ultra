@@ -4,23 +4,10 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { lightTokens, tokenValue } from "@/test/cssTokens";
+
 const stylesSource = readFileSync(path.join(process.cwd(), "src/styles.css"), "utf8");
 const typographySource = readFileSync(path.join(process.cwd(), "src/typography.css"), "utf8");
-
-/** The light `:root` block, up to the first closing brace at column 0. */
-const lightRoot = stylesSource.slice(
-  stylesSource.indexOf(":root {"),
-  stylesSource.indexOf("\n}", stylesSource.indexOf(":root {"))
-);
-/**
- * The `.dark` TOKEN block. There are two `.dark {` rules in the file — an early
- * one carrying component overrides and a later one carrying the palette — so
- * this anchors on the last, not the first.
- */
-const darkBlock = (() => {
-  const start = stylesSource.lastIndexOf(".dark {");
-  return start === -1 ? "" : stylesSource.slice(start, stylesSource.indexOf("\n}", start));
-})();
 
 describe("light theme ink", () => {
   it("uses Ultra Sans as the product face with Inter as its coverage fallback", () => {
@@ -37,10 +24,10 @@ describe("light theme ink", () => {
     //   m0 #171b1d 16.73:1 body · m1 #424547 9.32:1 · m2 #696b6d 5.16:1
     // m0 is not #000000 for the same reason Night's ink is not #ffffff: a
     // clipped top end reads as a display rather than as a material.
-    expect(lightRoot).toMatch(/--text-main:\s*#171b1d;/);
+    expect(tokenValue("light", "--text-main")).toBe("#171b1d");
     // m2, the last rung that can legally hold text. 5.16:1 on the ground — the
     // grey it replaced sat under the AA line.
-    expect(lightRoot).toMatch(/--text-muted:\s*#696b6d;/);
+    expect(tokenValue("light", "--text-muted")).toBe("#696b6d");
   });
 
   it("re-solves the ladder for Night rather than inverting it", () => {
@@ -49,11 +36,9 @@ describe("light theme ink", () => {
     // solves its own values in contrast space. Night is the charcoal ladder
     // (design-system/tokens.mjs, NIGHT): surfaces separate by value, and m2 is
     // solved on the lightest ground that holds text, the raised float.
-    expect(darkBlock).toMatch(/--text-main:\s*#ebeced;/);
-    expect(darkBlock).toMatch(/--text-muted:\s*#8f9091;/);
     // Neither ground clips to pure black or pure white.
-    expect(lightRoot).not.toMatch(/--text-main:\s*#000000;/);
-    expect(darkBlock).not.toMatch(/--text-main:\s*#(fff|ffffff);/);
+    expect(tokenValue("dark", "--text-main")).toBe("#ebeced");
+    expect(tokenValue("dark", "--text-muted")).toBe("#8f9091");
   });
 
   it("measures the ladder — a 1.80x contrast step, computed, on both grounds", () => {
@@ -110,9 +95,15 @@ describe("light theme ink", () => {
     }
     // The shipped tokens must BE rungs of these ladders, so the hex pins above
     // and this derivation cannot drift apart silently.
-    expect(lightRoot).toMatch(/--bg-main:\s*#fafbfb;/);
-    expect(darkBlock).toMatch(/--bg-main:\s*#1c1e21;/);
-    expect(darkBlock).toMatch(/--bg-panel-strong:\s*#26292c;/);
+    for (const [theme, ladder] of [["light", ladders[0]], ["dark", ladders[1]]] as const) {
+      expect(tokenValue(theme, "--bg-main")).toBe(ladder.ground);
+      expect(tokenValue(theme, "--bg-raised")).toBe(ladder.raised);
+      expect(
+        ["--text-main", "--text-secondary", "--text-muted", "--mark", "--mark-faint"].map((name) =>
+          tokenValue(theme, name)
+        )
+      ).toEqual(ladder.rungs);
+    }
   });
 
   it("keeps the Day chrome achromatic — crisp, not tinted", () => {
@@ -122,9 +113,9 @@ describe("light theme ink", () => {
       const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
       return Math.max(...c) - Math.min(...c);
     };
-    for (const token of ["bg-main", "bg-panel-strong", "sidebar"]) {
-      const hex = lightRoot.match(new RegExp(`--${token}:\\s*(#[0-9a-f]{6});`))?.[1];
-      expect(hex, `${token} must be a hex literal`).toBeTruthy();
+    for (const token of ["bg-main", "bg-raised", "sidebar"]) {
+      const hex = tokenValue("light", `--${token}`);
+      expect(hex, `${token} must be a hex literal`).toMatch(/^#[0-9a-f]{6}$/);
       expect(spread(hex as string), `${token} (${hex}) is tinted`).toBeLessThanOrEqual(3);
     }
   });
@@ -134,8 +125,8 @@ describe("light theme ink", () => {
     // #c62828, sub-AA error text on any dark ground. Night's danger is solved
     // on the charcoal ladder to clear AA on every ground it is set on (4.63:1
     // on the raised float, the lightest; 5.29:1 on the working surface).
-    expect(lightRoot).toMatch(/--danger:\s*#c62828;/);
-    expect(darkBlock).toMatch(/--danger:\s*#d5766f;/);
+    expect(tokenValue("light", "--danger")).toBe("#c62828");
+    expect(tokenValue("dark", "--danger")).toBe("#d5766f");
   });
 
   it("keeps the Night chrome from reading as a blue panel", () => {
@@ -147,9 +138,9 @@ describe("light theme ink", () => {
       const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
       return Math.max(...c) - Math.min(...c);
     };
-    for (const token of ["bg-main", "bg-panel-strong", "sidebar"]) {
-      const hex = darkBlock.match(new RegExp(`--${token}:\\s*(#[0-9a-f]{6});`))?.[1];
-      expect(hex, `${token} must be a hex literal`).toBeTruthy();
+    for (const token of ["bg-main", "bg-raised", "sidebar"]) {
+      const hex = tokenValue("dark", `--${token}`);
+      expect(hex, `${token} must be a hex literal`).toMatch(/^#[0-9a-f]{6}$/);
       expect(spread(hex as string), `${token} (${hex}) is too chromatic`).toBeLessThanOrEqual(8);
     }
   });
@@ -165,8 +156,8 @@ describe("light theme ink", () => {
     // they could not before: each resolves onto its own m4 rung, so the
     // perceived step matches without the hand-tuned per-theme offsets this
     // token used to need.
-    expect(lightRoot).toMatch(/--line-strong:\s*rgba\(23, 27, 29, 0\.22\);/);
-    expect(darkBlock).toMatch(/--line-strong:\s*rgba\(235, 236, 237, 0\.22\);/);
+    expect(tokenValue("light", "--line-strong")).toBe("rgba(23, 27, 29, 0.22)");
+    expect(tokenValue("dark", "--line-strong")).toBe("rgba(235, 236, 237, 0.22)");
     // And it must stay consumed — a defined-but-dead token is the opposite drift.
     expect(stylesSource).toMatch(/border-color:\s*var\(--line-strong\)/);
   });
@@ -182,19 +173,18 @@ describe("light theme ink", () => {
       "secondary-foreground",
       "accent-foreground",
     ]) {
-      expect(lightRoot).toMatch(new RegExp(`--${token}:\\s*var\\(--text-main\\);`));
+      expect(lightTokens.get(`--${token}`), token).toBe("var(--text-main)");
     }
-    expect(lightRoot).toMatch(/--muted-foreground:\s*var\(--text-muted\);/);
+    expect(lightTokens.get("--muted-foreground")).toBe("var(--text-muted)");
   });
 
-  it("defines --sidebar-ink-hover in BOTH themes", () => {
-    // The sidebar rules reference this var in both themes. An undefined var()
-    // makes `color` invalid at computed-value time and the row silently
-    // inherits — so a light-only definition breaks dark without erroring.
-    expect(lightRoot).toMatch(/--sidebar-ink-hover:\s*#0b0e0f;/);
-    expect(darkBlock).toMatch(/--sidebar-ink-hover:\s*#f4f5f5;/);
-    expect(lightRoot).toMatch(/--sidebar-accent-foreground:\s*var\(--sidebar-ink-hover\);/);
-    expect(darkBlock).toMatch(/--sidebar-accent-foreground:\s*var\(--sidebar-ink-hover\);/);
+  it("keeps the sidebar's hover ink on the ladder: the pill says hover, not a blacker black", () => {
+    // It used to be its own near-black (and near-white), one rung past body ink that nothing else drew.
+    // Rows rest at full ink, so the fill carries hover and the ink has nowhere left to go.
+    for (const theme of ["light", "dark"] as const) {
+      expect(tokenValue(theme, "--sidebar-ink-hover")).toBe(tokenValue(theme, "--text-main"));
+      expect(tokenValue(theme, "--sidebar-accent-foreground")).toBe(tokenValue(theme, "--text-main"));
+    }
   });
 
   it("keeps the sidebar on the ladder: rows at full ink, supporting copy at m1", () => {
@@ -203,17 +193,15 @@ describe("light theme ink", () => {
     // keeps that model and puts the QUIET tier — account copy and labels that
     // draw --sidebar-foreground — on m1, measured against the sidebar's own
     // ground (8.69:1 light / 7.59:1 dark).
-    expect(lightRoot).toMatch(/--sidebar-nav-foreground:\s*var\(--text-main\);/);
+    expect(lightTokens.get("--sidebar-nav-foreground")).toBe("var(--text-main)");
     // m1. After the one-step-lighter shift the sidebar sits on the original
     // stage rung (m2 measures a legal 4.81:1 there), but the rows keep m1 —
     // the quiet tier is a hierarchy decision, one clean magnitude below the
     // nav ink above it, with margin instead of shipping at the AA line.
-    expect(lightRoot).toMatch(/--sidebar-foreground:\s*#424547;/);
-    expect(lightRoot).not.toMatch(/--sidebar-foreground:\s*var\(--text-main\);/);
+    expect(tokenValue("light", "--sidebar-foreground")).toBe("#424547");
     // Dark shipped its Recents at full white — it never got the quiet-sidebar
     // split light had. Both grounds now carry it.
-    expect(darkBlock).toMatch(/--sidebar-foreground:\s*#b3b4b5;/);
-    expect(darkBlock).not.toMatch(/--sidebar-foreground:\s*var\(--text-main\);/);
+    expect(tokenValue("dark", "--sidebar-foreground")).toBe("#b3b4b5");
     // Structural nav draws the nav token, not the quiet one.
     expect(stylesSource).toMatch(
       /\.app-new-chat-button,\s*\.app-resource-browser-button,\s*\.app-bisque-browser-button\s*\{[^}]*color:\s*var\(--sidebar-nav-foreground\);/s
@@ -274,13 +262,12 @@ describe("response reading typography", () => {
     // the unconstrained 49rem column at 92.9. A 45rem cap keeps the intentionally
     // relaxed conversational measure near that calibrated wrap point while
     // preserving the wider column for code, tables and figures.
-    expect(lightRoot).toMatch(/--reading-measure:\s*45rem;/);
     // In rem, NOT ch: `ch` resolves per ELEMENT font-size, so one token handed
     // the h2 an 867px measure and the h3 763px while prose got 654px — three
     // right edges instead of one column.
-    expect(lightRoot).not.toMatch(/--reading-measure:\s*[\d.]+ch;/);
+    expect(tokenValue("light", "--frame-reading")).toBe("45rem");
     const measureRule = stylesSource.match(
-      /\n\.pk-markdown > p,[\s\S]*?\{[^}]*max-width:\s*var\(--reading-measure\);[^}]*\}/
+      /\n\.pk-markdown > p,[\s\S]*?\{[^}]*max-width:\s*var\(--frame-reading\);[^}]*\}/
     )?.[0];
     expect(measureRule).toBeTruthy();
     // Narrowing a table to a prose measure re-wraps cells that were readable at
@@ -289,22 +276,20 @@ describe("response reading typography", () => {
   });
 
   it("keeps reading size and leading in the comfortable band", () => {
-    expect(lightRoot).toMatch(/--font-size-reading:\s*1rem;/);
-    expect(lightRoot).toMatch(/--line-height-reading:\s*1\.62;/);
+    expect(tokenValue("light", "--font-size-reading")).toBe("1rem");
+    expect(tokenValue("light", "--line-height-reading")).toBe("1.62");
     // Ultra Sans Regular at 16px keeps long-form answers lighter than the
     // custom family's compact UI design point at 430 / opsz 15.
-    expect(lightRoot).toMatch(/--font-weight-reading-body:\s*400;/);
+    expect(tokenValue("light", "--font-weight-reading-body")).toBe("400");
     expect(stylesSource).toMatch(
       /\.pk-message-content-plain\s*\{[^}]*font-weight:\s*var\(--font-weight-reading-body\);/s
     );
   });
 
   it("keeps the New Chat invitation lighter than the reading voice", () => {
-    const desktopInvitation = lightRoot.match(
-      /--font-weight-desktop-invitation:\s*(\d+);/
-    )?.[1];
-    const invitation = lightRoot.match(/--font-weight-invitation:\s*(\d+);/)?.[1];
-    const reading = lightRoot.match(/--font-weight-reading-body:\s*(\d+);/)?.[1];
+    const desktopInvitation = tokenValue("light", "--font-weight-desktop-invitation");
+    const invitation = tokenValue("light", "--font-weight-invitation");
+    const reading = tokenValue("light", "--font-weight-reading-body");
     expect(desktopInvitation).toBe("300");
     expect(invitation).toBe("350");
     expect(reading).toBe("400");
@@ -322,24 +307,24 @@ describe("response reading typography", () => {
     // h2/h3/h4 are all --font-weight-reading-heading. At 700, inline **emphasis**
     // was heavier than every heading above it, and at h4's 16px it beat the
     // heading at identical size.
-    const heading = lightRoot.match(/--font-weight-reading-heading:\s*(\d+);/)?.[1];
-    const strong = lightRoot.match(/--font-weight-reading-strong:\s*(\d+);/)?.[1];
+    const heading = tokenValue("light", "--font-weight-reading-heading");
+    const strong = tokenValue("light", "--font-weight-reading-strong");
     expect(heading).toBe("600");
     expect(strong).toBe("600");
     expect(Number(strong)).toBeLessThanOrEqual(Number(heading));
     // UI chrome is 690 — a separate, sparse display job. Retired Inter at
     // opsz24/w670 measured lowercase stem/x-height 0.262550. Ultra Sans pinned
     // at opsz13 solves to 0.26254 at w689.18, rounded to the nearest ten.
-    expect(lightRoot).toMatch(/--font-weight-strong:\s*690;/);
+    expect(tokenValue("light", "--font-weight-strong")).toBe("690");
     // Whatever the chrome weight is, it must still outrank a reading heading.
-    const chromeStrong = lightRoot.match(/--font-weight-strong:\s*(\d+);/)?.[1];
+    const chromeStrong = tokenValue("light", "--font-weight-strong");
     expect(Number(chromeStrong)).toBeGreaterThan(Number(heading));
   });
 
   it("pins mono surfaces so they never inherit the proportional reading grade", () => {
     // Ultra Mono has its own variable weight axis. Code and data stay on the
     // nominal Regular master instead of inheriting the surrounding sans role.
-    expect(lightRoot).toMatch(/--font-weight-mono:\s*400;/);
+    expect(tokenValue("light", "--font-weight-mono")).toBe("400");
     const mustPin = [
       /\.pk-inline-code\s*\{[^}]*font-weight:\s*var\(--font-weight-mono\);/s,
       /\.pk-code-render :where\(pre, code\)\s*\{[^}]*font-weight:\s*var\(--font-weight-mono\);/s,
@@ -356,9 +341,7 @@ describe("response reading typography", () => {
       ["reading-h3", "-0.007em"],
       ["reading-small", "-0.003em"],
     ]) {
-      expect(lightRoot).toMatch(
-        new RegExp(`--tracking-${token}:\\s*${value.replace(".", "\\.")};`)
-      );
+      expect(tokenValue("light", `--tracking-${token}`), token).toBe(value);
     }
     expect(stylesSource).toMatch(
       /\.hero-title\s*\{[^}]*letter-spacing:\s*var\(--tracking-display-strong\);/s
@@ -395,10 +378,10 @@ describe("response reading typography", () => {
     expect(rule).toMatch(/overflow-y:\s*hidden;/);
     // The page itself must still never scroll sideways.
     expect(stylesSource).toMatch(/overflow-x:\s*clip;/);
-    // Equations are NOT in the reading-measure list — a formula needs the full
+    // Equations are NOT in the reading-width list — a formula needs the full
     // column, and narrowing it only makes the scroll longer.
     const measureRule = stylesSource.match(
-      /\n\.pk-markdown > p,[\s\S]*?\{[^}]*max-width:\s*var\(--reading-measure\);[^}]*\}/
+      /\n\.pk-markdown > p,[\s\S]*?\{[^}]*max-width:\s*var\(--frame-reading\);[^}]*\}/
     )?.[0];
     expect(measureRule).not.toMatch(/katex/);
   });

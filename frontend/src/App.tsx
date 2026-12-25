@@ -15129,7 +15129,6 @@ export function App() {
       <Sidebar
         collapsible="icon"
         className="app-sidebar"
-        data-welcome-stage={welcomeStageActive ? "true" : undefined}
       >
         <CollapsedSidebarRail
           recentItems={collapsedRecentItems}
@@ -15992,7 +15991,7 @@ export function App() {
                               </span>
                               <button
                                 type="button"
-                                className="hover:bg-(--hover-fill) inline-flex size-11 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 sm:size-6"
+                                className="hover:bg-(--fill-1) inline-flex size-11 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 sm:size-6"
                                 aria-label="Don’t search Notes for queued message"
                                 onClick={removeQueuedNoteSearchScope}
                               >
@@ -16012,7 +16011,7 @@ export function App() {
                               <span className="max-w-44 truncate">{note.title}</span>
                               <button
                                 type="button"
-                                className="hover:bg-(--hover-fill) inline-flex size-11 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 sm:size-6"
+                                className="hover:bg-(--fill-1) inline-flex size-11 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 sm:size-6"
                                 aria-label={`Remove Note ${note.title} from queued message`}
                                 onClick={() => removeNoteFromQueuedFollowup(note.note_id)}
                               >

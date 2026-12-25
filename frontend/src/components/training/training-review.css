@@ -148,10 +148,10 @@
   gap: 2px;
   padding: 3px;
   background: var(--bg-sunk);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
 }
 .training-review-segment [data-slot="button"] {
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   font-size: 12px;
 }
 .training-review-segment [aria-pressed="true"] {
@@ -162,7 +162,7 @@
 .training-review-image-wrap {
   position: relative;
   background: var(--bg-sunk);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-panel);
   overflow: hidden;
   height: clamp(315px, calc(100dvh - 320px), 640px);
 }
@@ -195,7 +195,7 @@
   display: flex;
   gap: 2px;
   background: var(--bg-raised);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   padding: 3px;
 }
 .training-review-box {
@@ -223,7 +223,7 @@
   gap: 6px;
   font-size: 12px;
   color: var(--text-main);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-row);
   pointer-events: none;
 }
 .training-review-dot {
@@ -343,7 +343,7 @@
   padding: 0;
   overflow: hidden;
   border: 2px solid transparent;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   background: var(--bg-sunk);
 }
 .training-review-queue > button[aria-pressed="true"] {
@@ -528,7 +528,7 @@
   width: 100%;
   aspect-ratio: 1.4;
   object-fit: cover;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-panel);
   background: var(--bg-sunk);
 }
 .training-review-frame-card > span {
@@ -564,7 +564,7 @@
 }
 .training-review-field select {
   height: 39px;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   border: 1px solid var(--line);
   background: var(--bg-main);
   padding: 6px 9px;
@@ -777,7 +777,7 @@
   max-height: 180px;
   overflow-y: auto;
   border: 1px solid var(--line);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   padding: 5px;
 }
 .training-review-source-option {

@@ -39,7 +39,7 @@ describe("report canvas source contract", () => {
     // The calm law: chrome is neutral, color enters only as data inside the
     // report. Any hex in this block would be a theme-drift seed.
     expect(canvasStyles).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
-    expect(canvasStyles).toMatch(/\.chat-report-card\s*\{[^}]*var\(--bg-panel-strong\)/);
+    expect(canvasStyles).toMatch(/\.chat-report-card\s*\{[^}]*var\(--bg-raised\)/);
     expect(canvasStyles).toMatch(/\.report-canvas-frame\s*\{[^}]*var\(--line\)/);
   });
 

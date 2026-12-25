@@ -214,8 +214,13 @@ impl Slice {
 
     /// The slice and its averages, down to 64 × 64 samples.
     fn levels(self) -> Vec<Level> {
+        self.in_chunks(128)
+    }
+
+    /// The same in chunks of so many samples across.
+    fn in_chunks(self, chunk: u64) -> Vec<Level> {
         let size = SIZE as u64;
-        let shape = [[1, 1, size, size], [1, 1, 128, 128]];
+        let shape = [[1, 1, size, size], [1, 1, chunk, chunk]];
         let mut levels = vec![Level { shape, samples: self.samples }];
         for _ in 0..3 {
             levels.extend(levels.last().map(Level::averaged));
@@ -258,6 +263,8 @@ fn a_window_shows_what_is_there() {
     camera("cells and an aggregate", cells().speck(8, 30_000.0), [3000.0, 8000.0]);
     let broken = cells().broken_rows(60, 3, 30_000.0);
     camera("cells and rows of broken pixels", broken, [3000.0, 4500.0]);
+    let broken = cells().broken_rows(20, 40, 30_000.0);
+    camera("cells and longer rows of broken pixels", broken, [3000.0, 4500.0]);
     let threads = noise().threads(2000.0).speck(8, 30_000.0);
     camera("threads and an aggregate", threads, [2000.0, 4400.0]);
     // These do not stand out from the noise before they are seen at full resolution.
@@ -297,11 +304,11 @@ fn noise_and_what_is_rare_are_told_by_their_distance() {
         // Up to 1.5 · 61 it is noise. Then the only thing there is cannot be too far.
         (&[91, 91, 91, 600][..], 600),
         (&[92, 92, 92, 600], 92),
-        // One place in 24 may be 4.58 times as far as is usual, two 6.67 times.
-        (&[100, 100, 100, 458], 458),
-        (&[100, 100, 100, 459], 100),
-        (&[100, 100, 100, 666, 666], 666),
-        (&[100, 100, 100, 667, 667], 100),
+        // One place in 24 may be 4.08 times as far as is usual, two 6.17 times.
+        (&[100, 100, 100, 408], 408),
+        (&[100, 100, 100, 409], 100),
+        (&[100, 100, 100, 616, 616], 616),
+        (&[100, 100, 100, 617, 617], 100),
         // The others need not be quite as far, but four fifths of the way.
         (&[100, 100, 100, 100, 401, 500], 500),
         (&[100, 100, 100, 100, 399, 500], 399),
@@ -310,15 +317,112 @@ fn noise_and_what_is_rare_are_told_by_their_distance() {
     }
 }
 
+/// The window of 24 chunks beside each other, on top of each other or one after the other. Each is a
+/// row of eight places with the codes 0 to 63, and the middle of all is 34. All of the first two
+/// chunks is as far from it as the area. Then come things at these distances.
+fn window_beside_area([times, slices]: [u64; 2], area: u32, things: &[u32]) -> Window {
+    let mut samples: Vec<f64> = (0..24 * 8 * 64).map(|i| f64::from(i % 64)).collect();
+    let (areas, places) = samples.as_chunks_mut::<64>().0.split_at_mut(16);
+    areas.as_flattened_mut().fill(34.0 + f64::from(area));
+    for (place, &distance) in places.iter_mut().zip(things).filter(|(_, far)| **far > 0) {
+        place[62] = 34.0 + f64::from(distance);
+        place[63] = 2.0 * place[62];
+    }
+    let rows = 24 * 64 / times / slices;
+    let level = Level { shape: [[times, slices, rows, 8], [1, 1, 64, 8]], samples };
+    contrast(&mut host(&[level], "uint16", json!({}))).unwrap().window
+}
+
+/// So many things as far as this. None of them touches another.
+fn some(count: usize, distance: u32) -> Vec<u32> {
+    [distance, 0].repeat(count)
+}
+
+/// The numbers of `docs/picture.md` beside an area.
+#[test]
+fn how_many_things_are_enough_is_told_by_their_distance() {
+    let beside = |distance| [distance, 150, distance, 0].repeat(4);
+    for (area, things, end) in [
+        // Three may be six times as far as the area, and 25 may be anywhere.
+        (100, some(3, 600), 600),
+        (100, some(3, 601), 100),
+        (100, some(24, 10_000), 100),
+        (100, some(25, 10_000), 10_000),
+        // What is not farther than noise is no area.
+        (91, some(3, 10_000), 10_000),
+        (92, some(3, 10_000), 92),
+        // Things up to twice as far as the area belong to it.
+        (100, [some(5, 200), some(2, 500)].concat(), 200),
+        (100, [some(5, 201), some(2, 500)].concat(), 500),
+        // The others have to be as many as these, if these stand out.
+        (100, [some(3, 150), some(3, 600)].concat(), 600),
+        (100, [some(4, 150), some(3, 600)].concat(), 150),
+        (100, [beside(75), some(3, 600)].concat(), 600),
+        (100, [beside(74), some(3, 600)].concat(), 150),
+        // One place in 192 may be 2.76 times as far as the area.
+        (100, some(1, 276), 276),
+        (100, some(1, 277), 100),
+    ] {
+        let expected = Window::new(1.0, 34.0 + f64::from(end));
+        assert_eq!(window_beside_area([1, 1], area, &things), expected, "{area}, {things:?}");
+    }
+}
+
+/// The same dust may be in all slices and at every time point. What matters is how much of it there
+/// is where there is the most.
+#[test]
+fn dust_that_stays_does_not_become_more() {
+    let (one_each, next) = ([1000, 0, 0, 0, 0, 0, 0, 0].repeat(5), vec![0, 0]);
+    let [flat, stack, series] = [[1, 1], [1, 24], [24, 1]];
+    for (shape, things, end) in [
+        // Five may be ten times as far as the area.
+        (flat, &one_each, 1000),
+        (stack, &one_each, 100),
+        (series, &one_each, 100),
+        // Three of these are enough, and four others are too many, in whichever slice they are.
+        (stack, &[some(3, 600), next.clone(), some(1, 600)].concat(), 600),
+        (stack, &[some(1, 600), next.repeat(3), some(3, 600)].concat(), 600),
+        (stack, &[some(4, 150), some(3, 600)].concat(), 150),
+        (stack, &[some(3, 600), next, some(4, 150)].concat(), 150),
+    ] {
+        let expected = Window::new(1.0, 34.0 + f64::from(end));
+        assert_eq!(window_beside_area(shape, 100, things), expected, "{shape:?}, {things:?}");
+    }
+}
+
+/// The numbers of `docs/picture.md` with a second look, which has found something farther away.
+#[test]
+fn the_overview_says_what_is_usual() {
+    // Each place is 8 × 8 samples with the codes 0 to 63, and the middle of all is 32. The same
+    // things are in all chunks, and none of them touches another.
+    let level = |size: u64, things: &[u32]| {
+        let sample = |i: u64| {
+            let [x, y] = [i % size % 128, i / size % 128];
+            let code = u32::try_from(y % 8 * 8 + x % 8).unwrap();
+            let is_one = x / 8 % 3 == 0 && y / 8 % 3 == 0;
+            match things.get(at(y / 24 * 6 + x / 24)).filter(|_| is_one && code > 61) {
+                Some(distance) => f64::from((32 + distance) * (code - 61)),
+                None => f64::from(code),
+            }
+        };
+        let samples = (0..size * size).map(sample).collect();
+        Level { shape: [[1, 1, size, size], [1, 1, 128, 128]], samples }
+    };
+    let window = |averages: &[u32]| {
+        let fine = [vec![400; 20], vec![850]].concat();
+        let levels = [level(512, &fine), level(256, averages)];
+        contrast(&mut host(&levels, "uint16", json!({}))).unwrap().window
+    };
+    assert_eq!(window(&[200; 4]), Window::new(1.0, 432.0));
+    // Averages do not always show that there is something.
+    assert_eq!(window(&[]), Window::new(1.0, 882.0));
+}
+
 /// How large a thing is does not say whether it matters. A percentile would think so.
 #[test]
 fn one_bright_thing_does_not_darken_the_others() {
     let window = |slice: Slice, chunk: u64| {
-        let mut levels = slice.levels();
-        for level in &mut levels {
-            level.shape[1] = level.shape[0].map(|size| size.min(chunk));
-        }
-        contrast(&mut host(&levels, "uint16", json!({})))
+        contrast(&mut host(&slice.in_chunks(chunk), "uint16", json!({})))
     };
     // Dust on tissue, or beside it. It may be in the same chunk as everything else.
     for columns in [150, 300, 420, SIZE] {
@@ -356,6 +460,52 @@ fn one_bright_thing_does_not_darken_the_others() {
     let rock = Slice::new(10_000.0, 400.0).cells(150, 5000.0).cells(30, 40_000.0);
     let found = window(rock, 128);
     assert_window("pores and grains of a heavy mineral", found, [3500.0, 4500.0], [10_500.0, 2e4]);
+}
+
+/// Glass has less noise than the tissue beside it. That does not make the cells rare.
+#[test]
+fn glass_beside_tissue_does_not_hide_the_cells() {
+    for chunk in [128, 512] {
+        for (count, value) in [(20, 1500.0), (45, 3000.0), (45, 20_000.0), (150, 20_000.0)] {
+            let high = |columns: usize| {
+                let mut slice = Slice::new(500.0, 60.0);
+                slice.paint(|x, _| x < columns, |noise| 100.0 + 10.0 * noise);
+                let levels = slice.cells(count, value).in_chunks(chunk);
+                contrast(&mut host(&levels, "uint16", json!({}))).unwrap().window.high
+            };
+            let without = high(0);
+            for columns in [60, 100, 200, 300, 400] {
+                let with = high(columns);
+                let name =
+                    format!("{count} cells of {value}, {columns} columns, chunks of {chunk}");
+                assert!((0.9..1.1).contains(&(with / without)), "{name}: {with}, not {without}");
+            }
+        }
+    }
+}
+
+/// A window for what is much brighter than tissue or nuclei darkens them. A few specks of dust are
+/// not worth it.
+#[test]
+fn a_few_bright_things_do_not_darken_all_others() {
+    let window = |name: &str, slice: Slice, chunk: u64, high| {
+        let found = contrast(&mut host(&slice.in_chunks(chunk), "uint16", json!({})));
+        assert_window(&format!("{name}, chunks of {chunk}"), found, [55.0, 90.0], high);
+    };
+    for (columns, chunk) in [(300, 128), (300, 512), (420, 128), (420, 512)] {
+        let tissue = || Slice::new(100.0, 10.0).tissue(columns);
+        for count in [1, 3, 8, 20] {
+            window("dust on tissue", tissue().cells(count, 30_000.0), chunk, [1700.0, 2400.0]);
+        }
+        for (count, value) in [(45, 6000.0), (45, 30_000.0), (150, 30_000.0)] {
+            window("cells in tissue", tissue().cells(count, value), chunk, [value, 1.3 * value]);
+        }
+    }
+    // All nuclei together fill more than a twentieth of the picture.
+    for (nuclei, count) in [(640, 16), (1000, 16), (2000, 3), (2000, 16)] {
+        let slice = Slice::new(100.0, 10.0).cells(nuclei, 3000.0).cells(count, 30_000.0);
+        window("nuclei and debris", slice, 128, [3000.0, 4500.0]);
+    }
 }
 
 /// Something may be much farther from what is usual than everything else and fill half of the
@@ -469,6 +619,65 @@ fn a_margin_does_not_stretch_the_window() {
     lamp.paint(|x, _| x < 100, |noise| 200.0 + noise);
     let found = contrast(&mut host(&lamp.levels(), "uint8", json!({})));
     assert_window("a lamp", found, [15.0, 19.0], [201.0, 205.0]);
+}
+
+/// The closer look is at one end of the window. What could not be measured there says nothing about
+/// the other end.
+#[test]
+fn a_speck_at_one_end_does_not_move_the_other() {
+    let window = |slice: Slice, data_type: &str| {
+        contrast(&mut host(&slice.levels(), data_type, json!({}))).unwrap().window
+    };
+    // Glass in one chunk. It is farther from the tissue than the nuclei are.
+    let tissue = || {
+        let mut slice = Slice::new(3000.0, 60.0).cells(300, 4500.0);
+        slice.paint(|x, y| x >= 384 && (256..384).contains(&y), |noise| 100.0 + 10.0 * noise);
+        slice
+    };
+    let high = window(tissue(), "uint16").high;
+    assert!((4500.0..5500.0).contains(&high), "{high}");
+    for across in [6, 12, 20, 40] {
+        let found = window(tissue().speck(across, 65_535.0), "uint16");
+        assert_eq!(found.high, high, "a speck, {across} across");
+    }
+    for wide in [1, 2, 4] {
+        let mut slice = tissue();
+        slice.paint(|x, _| x >= SIZE - wide, |_| 65_535.0);
+        assert_eq!(window(slice, "uint16").high, high, "an edge, {wide} wide");
+    }
+    // The other way round: a hole at the summit, far above the ground.
+    let land = || Slice::new(200.0, 1.0).blurred(400, 2800.0);
+    let low = window(land(), "float32").low;
+    assert!((190.0..220.0).contains(&low), "{low}");
+    for across in [6, 10, 14] {
+        let found = window(land().speck(across, -9999.0), "float32");
+        assert_eq!(found.low, low, "a hole, {across} across");
+    }
+    // Broken pixels are everywhere, and so are averages of them.
+    let broken = Slice::new(1000.0, 30.0).broken(600, 0.0).broken(600, 65_535.0);
+    let found = window(broken, "uint16");
+    assert!(found.low > 900.0 && found.high < 1100.0, "broken pixels: {found:?}");
+}
+
+/// The closer look goes to dust on glass if it is the brightest of all. Then everything else is
+/// still there.
+#[test]
+fn a_saturated_speck_hides_nothing_else() {
+    let slide = || {
+        let mut slice = Slice::new(10_000.0, 300.0).cells(100, 40_000.0);
+        slice.paint(|x, _| x >= 200, |noise| 100.0 + 10.0 * noise);
+        slice
+    };
+    let window = |name: &str, slice: Slice| {
+        let found = contrast(&mut host(&slice.levels(), "uint16", json!({})));
+        assert_window(name, found, [55.0, 90.0], [40_000.0, 48_000.0]);
+    };
+    for across in [0, 6, 10, 20, 40] {
+        window(&format!("a speck, {across} across"), slide().speck(across, 65_535.0));
+    }
+    let mut five = slide();
+    five.paint(|x, y| x >= 400 && x % 24 < 8 && (300..308).contains(&y), |_| 65_535.0);
+    window("five specks", five);
 }
 
 #[test]
@@ -645,7 +854,7 @@ fn a_glance_is_soon_over() {
     let mut samples = Vec::new();
     for z in 0..40 {
         // One slice in the lower half is much brighter.
-        let bright = if z == 9 { 9000.0 } else { 3000.0 };
+        let bright = if z == 9 { 7000.0 } else { 3000.0 };
         samples.extend(Slice::new(100.0, 10.0).cells(45, bright).samples);
     }
     let shape = [[1, 40, 512, 512], [1, 1, 512, 512]];
@@ -655,7 +864,7 @@ fn a_glance_is_soon_over() {
     assert_window("glance", glance, [55.0, 90.0], [3000.0, 4000.0]);
     assert!(!glance.unwrap().is_final);
     let all = look(&mut host, Extent::Full);
-    assert_window("all", all, [55.0, 90.0], [7000.0, 12_000.0]);
+    assert_window("all", all, [55.0, 90.0], [6000.0, 9500.0]);
     assert!(all.unwrap().is_final);
 }
 

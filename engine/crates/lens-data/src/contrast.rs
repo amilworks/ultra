@@ -20,7 +20,7 @@
 //! more. So there is also a glance: the same at three places. Mostly it says nearly the same,
 //! but it may miss what is rare.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use lens_core::{Semantics, SourceInfo, Window, glam::UVec3, num};
 use serde::{Deserialize, Serialize};
@@ -68,9 +68,12 @@ const LARGEST_AT_A_GLANCE: u64 = 2 << 20;
 const SAMPLES: u64 = 1 << 19;
 /// Noise is not farther from the middle than this many times its width in a quiet place.
 const NOISE: f64 = 1.5;
-/// Things may be this many times as far from the middle as is usual, however rare they are.
-const USUAL: f64 = 2.5;
-/// For each further time, this share of all places must be about as far.
+/// Things may be this many times as far from the middle as they usually are, however rare they are.
+/// A window for more would show the usual ones too dark.
+const USUAL: f64 = 2.0;
+/// They may also be this many times as far as the areas, like the bones in a head.
+const BESIDE: f64 = 2.5;
+/// Beyond both, this share of all places must be about as far for each time that things usually are.
 const SHARE: f64 = 0.02;
 /// Those are about as far that are at least this much of the way. The brightest place of a long
 /// vessel is alone at the top, but the others are nearly as bright.
@@ -78,6 +81,15 @@ const ABOUT: f64 = 0.8;
 /// At most one sample in so many lies beyond an end of the window. What more of them have is
 /// not rare, however far it is from what is usual: a cell may fill half of a picture.
 const BEYOND: usize = 20;
+/// Glass, tissue or all nuclei together are large areas. They end where one sample in [`BEYOND`]
+/// lies beyond. Only things that are more than this many times as far say what is usual.
+const APART: f64 = 2.0;
+/// For each of these things, they may be this many times as far as the areas.
+const EACH: f64 = 2.0;
+/// So many of them in one slice at one time point are always enough.
+const MANY: usize = 25;
+/// What is in more separate spots than one for so many places may be everywhere.
+const SPREAD: usize = 50;
 /// Fewer places than one in so many do not say what is usual.
 const TOO_FEW: usize = 32;
 
@@ -90,6 +102,8 @@ pub(crate) struct Survey {
     look: Look,
     /// What the first look has found, once it is over.
     overview: Option<Seen>,
+    /// The end of the window that the second look goes to.
+    end: Option<Sample>,
 }
 
 /// The first look at a channel, and the chunks it needs. `None` if they are too large to be
@@ -147,7 +161,7 @@ impl Survey {
         let is_full = needed.len() == overview(grids, channel, Extent::Full)?.0.len();
         let goes_closer = |extent| closer(grids, &look, extent).is_some();
         let is_final = is_full && goes_closer(extent) == goes_closer(Extent::Full);
-        Some((needed, Self { channel, extent, is_final, look, overview: None }))
+        Some((needed, Self { channel, extent, is_final, look, overview: None, end: None }))
     }
 
     pub(crate) fn look(&mut self) -> &mut Look {
@@ -163,7 +177,8 @@ impl Survey {
         let look = std::mem::take(&mut self.look);
         let overview = self.overview.insert(Seen::new(&look, None));
         let fine = closer(grids, &look, self.extent)?;
-        let places = match overview.farthest() {
+        self.end = overview.farthest();
+        let places = match self.end {
             Some(sample) => vec![chunk_below(info, fine, look.level(), sample.at)?],
             // Fine samples may differ where the coarse ones are all the same.
             None => fine.spread(self.channel, &[0], 2),
@@ -181,17 +196,25 @@ impl Survey {
         let middle = overview.middle.or(closer.middle)?;
         let range = hull(overview.range, closer.range)?;
         let (mut low, mut high) = overview.common.unwrap_or((middle, middle));
-        // An average does not say that some of its samples were no measurements.
         for code in &closer.unmeasured {
-            let is_dark = *code < middle;
-            if !overview.unmeasured.contains(code) {
-                *(if is_dark { &mut low } else { &mut high }) = middle;
-            }
-            for place in &mut overview.places {
-                let end = if is_dark { &mut place.dark } else { &mut place.bright };
-                *end = None;
+            let (side, limit) =
+                if *code < middle { (Side::Dark, &mut low) } else { (Side::Bright, &mut high) };
+            let has_code = closer.places.iter().map(|place| f64::from(holds(place, &[*code])));
+            let spots = peaks(&closer.places, &has_code.collect::<Vec<_>>(), 0.0).count();
+            let far = self.end.map_or(0.0, |end| side.distance(middle, end));
+            // An average does not say that some of its samples were no measurements. If there are
+            // many spots of them, they may be everywhere, like broken pixels. A few only made the
+            // end that the closer look went to.
+            if SPREAD * spots > closer.places.len() {
+                if !overview.unmeasured.contains(code) {
+                    *limit = middle;
+                }
+                overview.forget(side, |_| true);
+            } else if far > 0.0 {
+                overview.forget(side, |end| side.distance(middle, end) >= ABOUT * far);
             }
         }
+        overview.common = Some((low, high));
         let ends = ends(&[&overview, &closer], middle).into_iter().map(|end| end.code);
         let window = (low.min(middle), high.max(middle));
         let window = ends.fold(window, |(low, high), end| (low.min(end), high.max(end)));
@@ -284,9 +307,54 @@ impl Seen {
         self.places.iter().map(distance).collect()
     }
 
+    /// Forgets the ends on one side of which something is so, and those of the places that touch
+    /// them: their blurred edge.
+    fn forget(&mut self, side: Side, is_so: impl Fn(Sample) -> bool) {
+        let is_beside = around(&self.places, |_, place| side.end(place).is_some_and(&is_so));
+        let places = self.places.iter_mut().zip(is_beside);
+        for (place, _) in places.filter(|(_, is_beside)| *is_beside) {
+            match side {
+                Side::Dark => place.dark = None,
+                Side::Bright => place.bright = None,
+            }
+        }
+    }
+
+    /// How far the things beyond these areas are from the middle. A large thing fills many places.
+    /// It counts once, where it is farthest.
+    ///
+    /// Then how many there are, and how many others stand out, in one slice at one time point: in the
+    /// one with the most, because the same dust may be in all of them.
+    fn things(&self, middle: f64, noise: f64, areas: [(Side, f64); 2]) -> (Vec<f64>, [usize; 2]) {
+        let mut beyond = Vec::new();
+        let mut counts: BTreeMap<_, [usize; 2]> = BTreeMap::new();
+        for (side, area) in areas {
+            let distances = self.distances(side, middle);
+            for (place, far) in peaks(&self.places, &distances, noise) {
+                let mut near = place.near.iter().filter_map(|&at| distances.get(at));
+                let [count, inside] = counts.entry((place.time, place.slice)).or_default();
+                if far > APART * area {
+                    beyond.push(far);
+                    *count += 1;
+                } else if near.any(|other| APART * other < far) {
+                    // The rest may be noise of the area.
+                    *inside += 1;
+                }
+            }
+        }
+        let most = |[a, b]: [usize; 2], [c, d]: &[usize; 2]| [a.max(*c), b.max(*d)];
+        (beyond, counts.values().fold([0, 0], most))
+    }
+
     /// The end of the window on one side: the farthest place that is not too rare. Things are
-    /// `usually` so far from the middle.
-    fn end(&self, side: Side, middle: f64, noise: f64, usually: f64) -> Option<Sample> {
+    /// `usually` so far from the middle, and up to `reach` none is too rare.
+    fn end(
+        &self,
+        side: Side,
+        middle: f64,
+        noise: f64,
+        (usually, reach): (f64, f64),
+    ) -> Option<Sample> {
         let distances = self.distances(side, middle);
         let is_rare = |i: usize, place: &Place| {
             let Some(&far) = distances.get(i).filter(|&&far| far > noise) else { return false };
@@ -297,7 +365,7 @@ impl Seen {
                 all += 1;
                 about += u64::from(distance >= ABOUT * far);
             }
-            num::count(about) < SHARE * (far / usually - USUAL) * num::count(all)
+            num::count(about) < SHARE * ((far - reach) / usually) * num::count(all)
         };
         // What touches a rare place is only its blurred edge.
         let is_beside = around(&self.places, is_rare);
@@ -331,28 +399,36 @@ impl Side {
     }
 }
 
-/// The ends of a window that shows what was found in all of these looks.
+/// The ends of a window that shows what was found in all of these looks. The first is the
+/// overview.
 fn ends(looks: &[&Seen], middle: f64) -> Vec<Sample> {
     // Averages have less noise. The last look is the one at full resolution.
     let noise = looks.iter().rev().map(|seen| seen.noise).find(|&noise| noise > 0.0);
     let noise = noise.unwrap_or(0.0);
-    let sides = || looks.iter().flat_map(|seen| [(seen, Side::Dark), (seen, Side::Bright)]);
-    // A large thing fills many places. It counts once, where it is farthest from the middle.
-    let mut things = Vec::new();
-    for (seen, side) in sides() {
-        let distances = seen.distances(side, middle);
-        for (i, (place, &far)) in seen.places.iter().zip(&distances).enumerate() {
-            let is_farther = |&other: &usize| {
-                distances.get(other).is_some_and(|&at| at > far || (at >= far && other < i))
-            };
-            if far > noise && !place.near.iter().any(is_farther) {
-                things.push(far);
-            }
-        }
-    }
+    let usually = usual_distance(looks, middle, noise);
+    let sides = looks.iter().flat_map(|seen| [(seen, Side::Dark), (seen, Side::Bright)]);
+    sides.filter_map(|(seen, side)| seen.end(side, middle, noise, usually)).collect()
+}
+
+/// How far things usually are from the middle, and up to where none is too rare.
+fn usual_distance(looks: &[&Seen], middle: f64, noise: f64) -> (f64, f64) {
+    let common = looks.first().and_then(|overview| overview.common);
+    let (low, high) = common.unwrap_or((middle, middle));
+    let areas = [(Side::Dark, middle - low), (Side::Bright, high - middle)];
+    let area = (middle - low).max(high - middle);
+    // The second look goes to where something is farthest. What it finds is usual only if there
+    // is nothing in the overview.
+    let mut found = looks.iter().map(|seen| seen.things(middle, noise, areas));
+    let found = found.find(|(things, _)| !things.is_empty());
+    let (mut things, [count, inside]) = found.unwrap_or_default();
     let half = things.len().saturating_sub(1) / 2;
-    let usually = nth(&mut things, half).unwrap_or(1.0);
-    sides().filter_map(|(seen, side)| seen.end(side, middle, noise, usually)).collect()
+    let usually = nth(&mut things, half).map_or(area, |far| far.max(area));
+    // A window for things so far away darkens the areas, unless these are only noise, and what
+    // stands out in them. The farther the things are, the more of them it takes.
+    let most = EACH * num::count(count as u64) * area;
+    let are_few = count < inside || (area > noise && usually > most);
+    let usually = if are_few && count < MANY { area } else { usually };
+    (usually, (USUAL * usually).max(BESIDE * area))
 }
 
 /// How many samples have a code that is no farther from this one.
@@ -442,6 +518,23 @@ fn around(places: &[Place], is_so: impl Fn(usize, &Place) -> bool) -> Vec<bool> 
     let is_so: Vec<bool> = places.iter().enumerate().map(|(i, place)| is_so(i, place)).collect();
     let is_so = |&i: &usize| is_so.get(i).copied().unwrap_or(false);
     places.iter().map(|place| place.near.iter().any(is_so)).collect()
+}
+
+/// The places with a value above this one that touch none with a larger value, or the first of
+/// several with the same.
+fn peaks<'a>(
+    places: &'a [Place],
+    values: &'a [f64],
+    above: f64,
+) -> impl Iterator<Item = (&'a Place, f64)> {
+    let all = places.iter().zip(values.iter().copied()).enumerate();
+    let peaks = all.filter(move |&(i, (place, value))| {
+        let is_larger = |&at: &usize| {
+            values.get(at).is_some_and(|&other| other > value || (other >= value && at < i))
+        };
+        value > above && !place.near.iter().any(is_larger)
+    });
+    peaks.map(|(_, peak)| peak)
 }
 
 /// The value that has `n` smaller ones.

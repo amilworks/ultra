@@ -30,6 +30,8 @@ const SMALLEST: usize = 64;
 #[derive(Debug)]
 pub(crate) struct Place {
     pub(crate) time: u32,
+    /// The first slice that it goes through.
+    pub(crate) slice: u32,
     /// The smallest and the largest code. NaN if no sample has a value.
     pub(crate) range: (f64, f64),
     /// The darkest and the brightest sample, once a hundredth was left out at each end, and at
@@ -169,6 +171,7 @@ impl Part {
             }
             places.push(Place {
                 time: time.start,
+                slice: first.z + place.z * edge.z,
                 range: (code(samples.first()), code(samples.last())),
                 dark: rest.first().map(sample),
                 bright: rest.last().map(sample),

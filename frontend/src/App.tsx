@@ -59,6 +59,7 @@ import {
 import { Tip } from "@/components/ui/tooltip";
 import { useActionFocus } from "@/hooks/use-action-focus";
 import { PHONE_MAX, useBreakpoint } from "@/hooks/use-breakpoint";
+import { useSidebarOpen } from "@/hooks/use-sidebar-open";
 import { cn } from "@/lib/utils";
 import { PhoneBarActionProvider, PhoneBarLeadingProvider } from "@/components/layout/ScreenHeader";
 import {
@@ -5381,7 +5382,7 @@ export function App() {
      rail (paying the width back to the transcript) and closing can restore
      it. The SidebarTrigger keeps working — it drives this same state through
      the provider's onOpenChange. */
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useSidebarOpen();
   const [reportCanvasTarget, setReportCanvasTarget] = useState<{
     conversationId: string;
     pathKey: string;
@@ -8891,7 +8892,7 @@ export function App() {
          the sidebar themselves while reading, that choice stands. */
       setSidebarOpen((current) => (current === false ? true : current));
     }
-  }, [sidebarOpenBeforeCanvas]);
+  }, [sidebarOpenBeforeCanvas, setSidebarOpen]);
   const openReportCanvas = useCallback(
     (conversationId: string, pathKey: string) => {
       clearReportCanvasCloseTimer();
@@ -8907,7 +8908,7 @@ export function App() {
         setSidebarOpen(false);
       }
     },
-    [clearReportCanvasCloseTimer, reportCanvasMode]
+    [clearReportCanvasCloseTimer, reportCanvasMode, setSidebarOpen]
   );
   const closeReportCanvas = useCallback(() => {
     restoreSidebarAfterReportCanvas();

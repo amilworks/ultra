@@ -9,9 +9,10 @@ export type ViewerIndices = {
   t: number;
 };
 
+/** The same words as in Lens. All four fit side by side on a phone. */
 const VIEWER_SURFACE_LABELS: Record<ViewerSurface, string> = {
   "2d": "2D",
-  mpr: "Slice views",
+  mpr: "Slices",
   volume: "Volume",
   metadata: "Metadata",
 };

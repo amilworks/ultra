@@ -16,7 +16,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/utils";
 import { classifyTextResource } from "@/lib/textFormat";
-import type { ApiClient } from "../lib/api";
+import { ApiError, type ApiClient } from "../lib/api";
 import type { Hdf5DatasetSummary, UploadViewerInfo, UploadedFileRecord } from "../types";
 
 import { ViewerFrame, ViewerWait } from "./viewer/ViewerFrame";
@@ -102,11 +102,21 @@ function useDebouncedNumber(value: number, delayMs = 70): number {
   return debouncedValue;
 }
 
+/** Why a file did not open. What the server says about a file is for people. What it says about its own
+ * trouble may name its directories. */
+const reasonOf = (error: unknown): string => {
+  if (error instanceof ApiError && error.status < 500) {
+    const { error: reason } = (error.detail ?? {}) as { error?: unknown };
+    if (typeof reason === "string" && reason) return reason;
+  }
+  return error instanceof Error ? error.message : String(error);
+};
+
 export const normalizeSurface = (viewerInfo: UploadViewerInfo | null, current?: string | null): ViewerSurface => {
   // Volumes (NIfTI/DICOM medical + microscopy z-stacks) open on the 2D tab by default
   // — it's the fastest and most measurement-accurate surface. This only sets the
   // FIRST-LOAD surface (applied when `current` is absent); the user can still switch to
-  // Slice Views/Volume, and that choice is preserved per file via `current`.
+  // Slices/Volume, and that choice is preserved per file via `current`.
   const fallback = ((viewerInfo?.is_volume ? "2d" : viewerInfo?.viewer?.default_surface) ?? "2d") as ViewerSurface;
   const available = new Set((viewerInfo?.viewer?.available_surfaces ?? [fallback]).map((value) => String(value)));
   if (current && available.has(current)) {
@@ -474,8 +484,7 @@ export function UploadViewerWorkspace({
         if (cancelled) {
           return;
         }
-        const message = error instanceof Error ? error.message : String(error);
-        setViewerErrorById((previous) => ({ ...previous, [activeFileId]: message }));
+        setViewerErrorById((previous) => ({ ...previous, [activeFileId]: reasonOf(error) }));
       })
       .finally(() => {
         if (cancelled) {
@@ -655,7 +664,7 @@ export function UploadViewerWorkspace({
     }
     if (selectedTextKind) {
       return (
-        <Suspense fallback={<ViewerWait label="Opening the file…" />}>
+        <Suspense fallback={<ViewerWait />}>
           {/* key by file id so switching files fully remounts (resets view/state). */}
           <LazyTextResourceViewer
             key={selectedFile.file_id}
@@ -704,7 +713,7 @@ export function UploadViewerWorkspace({
       );
     }
     if (loadingFileId === selectedFileId && !selectedViewerInfo) {
-      return <ViewerWait label="Opening the file…" />;
+      return <ViewerWait />;
     }
     if (selectedViewerError) {
       return (
@@ -733,7 +742,7 @@ export function UploadViewerWorkspace({
       return null;
     }
     return (
-      <Suspense fallback={<ViewerWait label="Opening the viewer…" />}>
+      <Suspense fallback={<ViewerWait />}>
         {isHdf5Viewer ? (
           <LazyHdf5ViewerShell
             key={selectedViewerInfo.file_id}
@@ -885,9 +894,34 @@ export function UploadViewerSheet({
     setFileName(name);
     setFileContext(context);
   }, []);
+  /** Where the focus is going, if it stays in the sheet. */
+  const nextFocus = useRef<HTMLElement | null>(null);
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className="max-w-none gap-0" aria-describedby={undefined}>
+      <SheetContent
+        side="right"
+        className="max-w-none gap-0"
+        aria-describedby={undefined}
+        onOpenAutoFocus={(event) => {
+          // “Close” would have it otherwise. From here a viewer takes it, whose keys act on the
+          // file.
+          event.preventDefault();
+          (event.currentTarget as HTMLElement).focus();
+        }}
+        onBlur={({ relatedTarget: next, currentTarget }) => {
+          const staysHere = next instanceof HTMLElement && currentTarget.contains(next);
+          nextFocus.current = staysHere ? next : null;
+        }}
+        onFocus={({ target, currentTarget }) => {
+          const next = nextFocus.current;
+          nextFocus.current = null;
+          // A picture takes its cross away when the focus leaves it. If something disappears while
+          // the focus is on its way, Radix takes it for lost and gives it to the sheet, once for
+          // each thing that has gone. After that it goes on.
+          if (target !== currentTarget || !next) return;
+          queueMicrotask(() => next.focus({ preventScroll: true }));
+        }}
+      >
         {/* The size goes under a name that takes the whole line. */}
         <SheetHeader className="flex-row flex-wrap content-center items-baseline justify-start gap-x-3">
           <SheetTitle className="min-w-0">

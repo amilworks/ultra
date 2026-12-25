@@ -1,7 +1,7 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
-import type { ApiClient } from "@/lib/api";
+import { ApiError, type ApiClient } from "@/lib/api";
 import type { UploadedFileRecord, UploadViewerInfo } from "@/types";
 
 import {
@@ -241,9 +241,11 @@ describe("UploadViewerWorkspace unsupported Office documents", () => {
 });
 
 describe("UploadViewerWorkspace open files", () => {
+  const refusal = (status: number, error: string) =>
+    new ApiError(`Request failed with status ${status}`, status, { error });
   const apiClient = {
     getUploadViewer: vi.fn(async () => {
-      throw new Error("engine: no reader for this file");
+      throw refusal(415, "engine: no reader for this file");
     }),
     uploadDisplayUrl: (fileId: string) => `/v2/uploads/${fileId}/display`,
     resourceDownloadUrl: (fileId: string) => `/v2/resources/${fileId}/download`,
@@ -324,13 +326,19 @@ describe("UploadViewerWorkspace open files", () => {
     fireEvent.click(within(problem).getByRole("button", { name: "Details" }));
     expect(problem).toHaveTextContent("engine: no reader for this file");
 
-    const asked = vi.mocked(apiClient.getUploadViewer).mock.calls.length;
+    const ask = vi.mocked(apiClient.getUploadViewer);
+    const asked = ask.mock.calls.length;
+    ask.mockRejectedValueOnce(refusal(500, "open /srv/uploads/scan.tif: input/output error"));
     fireEvent.click(within(problem).getByRole("button", { name: "Try again" }));
-    await waitFor(() => expect(vi.mocked(apiClient.getUploadViewer).mock.calls.length).toBe(asked + 1));
+    await waitFor(() => expect(ask.mock.calls.length).toBe(asked + 1));
 
-    fireEvent.click(
-      within(await screen.findByRole("alert")).getByRole("button", { name: "Open in the BisQue viewer" })
-    );
+    // Where the server keeps its files is not for people.
+    const second = await screen.findByRole("alert");
+    fireEvent.click(within(second).getByRole("button", { name: "Details" }));
+    expect(second).toHaveTextContent("Request failed with status 500");
+    expect(second).not.toHaveTextContent("/srv");
+
+    fireEvent.click(within(second).getByRole("button", { name: "Open in the BisQue viewer" }));
     expect(screen.getByRole("region", { name: "BisQue viewer" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Open in BisQue tab" })).toHaveAttribute(
       "href",
@@ -379,6 +387,10 @@ describe("UploadViewerWorkspace open files", () => {
     const wait = container.querySelector(".viewer-panes[aria-busy='true']");
     expect(wait?.previousElementSibling).toHaveClass("viewer-surface-toolbar");
     expect(wait?.previousElementSibling?.firstElementChild).toHaveClass("h-(--control)");
+    // It leaves room for the panel, as the viewer does that goes on with the wait. For a file without
+    // one the picture will be wider, so the ground comes only with the words.
+    expect(wait).toHaveAttribute("data-viewer-panel", "true");
+    expect(wait?.firstElementChild).toHaveClass("viewer-stage-wait");
   });
 
   it("says in the sheet's title line what the page says in its header: the name and the size", () => {
@@ -394,6 +406,53 @@ describe("UploadViewerWorkspace open files", () => {
     const sheet = screen.getByRole("dialog", { name: "bright-4b.pdf" });
     const title = within(sheet).getByRole("heading", { name: "bright-4b.pdf" });
     expect(title.parentElement).toHaveTextContent("bright-4b.pdfDocument · PDF · 4.1 MB");
+    // Not the button that closes it: from here a viewer takes the focus, whose keys act on the
+    // file.
+    expect(sheet).toHaveFocus();
+  });
+
+  it("lets the focus arrive, also if something disappears while it is on its way", async () => {
+    render(
+      <UploadViewerSheet
+        open
+        onOpenChange={() => {}}
+        uploadedFiles={[pdfUpload]}
+        bisqueLinksByFileId={{}}
+        apiClient={apiClient}
+      />
+    );
+    const sheet = screen.getByRole("dialog");
+    const close = within(sheet).getByRole("button", { name: "Close" });
+    const next = within(sheet).getByRole("link");
+    const marks = [1, 2].map(() => sheet.appendChild(document.createElement("i")));
+    // Nothing has the focus while a browser moves it.
+    act(() => sheet.blur());
+    await act(async () => {
+      fireEvent.focusOut(close, { relatedTarget: next });
+      marks.forEach((mark) => mark.remove());
+    });
+    expect(next).toHaveFocus();
+    act(() => sheet.focus());
+    expect(sheet).toHaveFocus();
+  });
+
+  it("does not send the focus out of the sheet, from where it would come back for ever", async () => {
+    render(
+      <UploadViewerSheet
+        open
+        onOpenChange={() => {}}
+        uploadedFiles={[pdfUpload]}
+        bisqueLinksByFileId={{}}
+        apiClient={apiClient}
+      />
+    );
+    const sheet = screen.getByRole("dialog");
+    const outside = document.createElement("button");
+    outside.focus = vi.fn();
+    act(() => sheet.blur());
+    await act(async () => void fireEvent.focusOut(sheet, { relatedTarget: outside }));
+    expect(sheet).toHaveFocus();
+    expect(outside.focus).not.toHaveBeenCalled();
   });
 });
 

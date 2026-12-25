@@ -35,6 +35,17 @@ describe("retryDynamicImport", () => {
     expect(factory).toHaveBeenCalledTimes(1);
   });
 
+  it("waits for the reload with which the page has answered a missing chunk", async () => {
+    // What an import gives after `event.preventDefault()` on "vite:preloadError".
+    const factory = vi.fn().mockResolvedValue(undefined);
+    const settled = await Promise.race([
+      retryDynamicImport(factory).then(() => "settled", () => "rejected"),
+      new Promise((resolve) => window.setTimeout(() => resolve("pending"), 20)),
+    ]);
+    expect(settled).toBe("pending");
+    expect(factory).toHaveBeenCalledOnce();
+  });
+
   it("recovers from a persistent stale-chunk failure with a single reload", async () => {
     const reloadSpy = vi.fn();
     Object.defineProperty(window, "location", {

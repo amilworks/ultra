@@ -533,6 +533,31 @@ describe("normalizeUploadViewerInfo unsupported formats", () => {
   });
 });
 
+describe("normalizeUploadViewerInfo Lens support", () => {
+  const lensOf = (lens: unknown, more = {}) => {
+    const file = { kind: "image", file_id: "file-nii", original_name: "scan.nii" };
+    return normalizeUploadViewerInfo({ ...file, lens, ...more }).lens;
+  };
+
+  it("knows whether the engine can show a file, also one that nothing else can", () => {
+    expect(lensOf({ supported: true })).toEqual({ supported: true });
+    expect(lensOf({ supported: true, format: "nifti" })?.format).toBe("nifti");
+    expect(lensOf({ supported: true, format: 7 })).toEqual({ supported: true });
+    const unknown = { kind: "unsupported", decodable: false };
+    expect(lensOf({ supported: true }, unknown)).toEqual({ supported: true });
+    expect(lensOf({ supported: false, reason: "too many dimensions" })).toEqual({
+      supported: false,
+      reason: "too many dimensions",
+    });
+  });
+
+  it("claims nothing where the server says nothing, or something else", () => {
+    for (const lens of [undefined, null, "yes", { supported: "true" }, {}]) {
+      expect(lensOf(lens)).toBeUndefined();
+    }
+  });
+});
+
 describe("normalizeUploadViewerInfo HDF5 geometry", () => {
   it("preserves geometry-consistency evidence", () => {
     const viewer = normalizeUploadViewerInfo({

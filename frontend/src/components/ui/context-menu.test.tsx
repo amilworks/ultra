@@ -60,3 +60,39 @@ describe("ContextMenu keyboard opening", () => {
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 });
+
+describe("ContextMenu under a pointer", () => {
+  /** The page of a test has no width, so the menu stands at the left of the place. */
+  const placeOf = (menu: HTMLElement) =>
+    menu.closest<HTMLElement>("[data-radix-popper-content-wrapper]")?.style.transform;
+
+  it("opens where it is asked for, also while it is still open elsewhere", async () => {
+    render(<Menu />);
+    const trigger = screen.getByText("Resource");
+    fireEvent.contextMenu(trigger, { clientX: 100, clientY: 200 });
+    await waitFor(() => expect(placeOf(screen.getByRole("menu"))).toBe("translate(98px, 200px)"));
+    fireEvent.contextMenu(trigger, { clientX: 300, clientY: 50 });
+    await waitFor(() => expect(placeOf(screen.getByRole("menu"))).toBe("translate(298px, 50px)"));
+  });
+
+  it("chooses nothing when the finger that has opened it is lifted", async () => {
+    render(<Menu />);
+    const trigger = screen.getByText("Resource");
+    expect(fireEvent.touchEnd(trigger)).toBe(true);
+    fireEvent.contextMenu(trigger);
+    await screen.findByRole("menu");
+    expect(fireEvent.touchEnd(trigger)).toBe(false);
+  });
+
+  it("takes back what would lie outside a narrow window", async () => {
+    render(<Menu />);
+    fireEvent.contextMenu(screen.getByText("Resource"));
+    const beyond = "[max(0px,100%-var(--room))]";
+    expect(await screen.findByRole("menu")).toHaveClass(
+      `pointer-coarse:data-[side=left]:left-${beyond}`,
+      `pointer-coarse:data-[side=right]:right-${beyond}`,
+      "relative",
+      "[--room:var(--radix-context-menu-content-available-width)]"
+    );
+  });
+});

@@ -6,14 +6,27 @@ import { rememberContextMenuOpener } from "@/hooks/use-return-focus"
 import { cn } from "@/lib/utils"
 
 const TriggerRef = React.createContext<React.RefObject<HTMLSpanElement | null> | null>(null)
+/** How often the menu has been opened. */
+const Openings = React.createContext(0)
 
 function ContextMenu({
+  onOpenChange,
   ...props
 }: React.ComponentProps<typeof ContextMenuPrimitive.Root>) {
   const triggerRef = React.useRef<HTMLSpanElement>(null)
+  const [openings, setOpenings] = React.useState(0)
   return (
     <TriggerRef.Provider value={triggerRef}>
-      <ContextMenuPrimitive.Root data-slot="context-menu" {...props} />
+      <Openings.Provider value={openings}>
+        <ContextMenuPrimitive.Root
+          data-slot="context-menu"
+          onOpenChange={(open) => {
+            if (open) setOpenings((count) => count + 1)
+            onOpenChange?.(open)
+          }}
+          {...props}
+        />
+      </Openings.Provider>
     </TriggerRef.Provider>
   )
 }
@@ -21,6 +34,7 @@ function ContextMenu({
 function ContextMenuTrigger({
   disabled,
   onKeyDown,
+  onTouchEnd,
   ...props
 }: Omit<React.ComponentProps<typeof ContextMenuPrimitive.Trigger>, "ref">) {
   const triggerRef = React.useContext(TriggerRef)
@@ -30,6 +44,11 @@ function ContextMenuTrigger({
       {...props}
       ref={triggerRef}
       disabled={disabled}
+      onTouchEnd={(event) => {
+        onTouchEnd?.(event)
+        // The menu may lie under the finger that has opened it. A browser would make a click of it now.
+        if (event.currentTarget.dataset.state === "open" && event.cancelable) event.preventDefault()
+      }}
       onKeyDown={(event) => {
         onKeyDown?.(event)
         if (
@@ -70,6 +89,11 @@ function RememberOpener() {
   return null
 }
 
+/* Radix places a menu once, when it appears. One that is opened elsewhere while it still goes is a new one.
+   And where neither side of the finger has room, as on a phone, it leaves a part of the menu outside the
+   window: that much is taken back here. Not so under a mouse: the menu would lie under the pointer, and
+   the button that is let go would press one of its items. There it is only as wide as the room beside the
+   pointer, and long names break into lines. */
 function ContextMenuContent({
   className,
   container,
@@ -78,12 +102,15 @@ function ContextMenuContent({
 }: React.ComponentProps<typeof ContextMenuPrimitive.Content> & {
   container?: HTMLElement | null
 }) {
+  const openings = React.useContext(Openings)
   return (
     <ContextMenuPortal container={container ?? undefined}>
       <ContextMenuPrimitive.Content
+        key={openings}
         data-slot="context-menu-content"
+        collisionPadding={8}
         className={cn(
-          "z-(--layer-menu) rounded-card border border-raised-edge bg-popover bg-clip-padding text-popover-foreground shadow-(--shadow) min-w-52 origin-(--radix-context-menu-content-transform-origin) overflow-hidden p-1",
+          "relative [--room:var(--radix-context-menu-content-available-width)] z-(--layer-menu) rounded-card border border-raised-edge bg-popover bg-clip-padding text-popover-foreground shadow-(--shadow) max-h-(--radix-context-menu-content-available-height) min-w-[min(--spacing(52),var(--room))] pointer-fine:max-w-(--room) origin-(--radix-context-menu-content-transform-origin) overflow-x-hidden overflow-y-auto p-1 pointer-coarse:data-[side=left]:left-[max(0px,100%-var(--room))] pointer-coarse:data-[side=right]:right-[max(0px,100%-var(--room))]",
           className
         )}
         {...props}

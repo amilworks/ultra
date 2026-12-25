@@ -50,11 +50,15 @@ function TooltipTrigger({
 function TooltipContent({
   className,
   sideOffset = 6,
+  container,
   children,
   ...props
-}: React.ComponentProps<typeof TooltipPrimitive.Content>) {
+}: React.ComponentProps<typeof TooltipPrimitive.Content> & {
+  /** Where it is put. A screen shown in full screen has to keep it inside itself. */
+  container?: HTMLElement | null
+}) {
   return (
-    <TooltipPrimitive.Portal>
+    <TooltipPrimitive.Portal container={container ?? undefined}>
       <TooltipPrimitive.Content
         data-slot="tooltip-content"
         sideOffset={sideOffset}
@@ -79,14 +83,13 @@ function Tip({
   shortcut,
   side = "top",
   align,
+  container,
   children,
 }: {
   label: React.ReactNode
   shortcut?: string
-  side?: React.ComponentProps<typeof TooltipPrimitive.Content>["side"]
-  align?: React.ComponentProps<typeof TooltipPrimitive.Content>["align"]
   children: React.ReactElement
-}) {
+} & Pick<React.ComponentProps<typeof TooltipContent>, "side" | "align" | "container">) {
   const hasProvider = React.useContext(HasTooltipProvider)
   const tip = (
     <Tooltip>
@@ -94,7 +97,7 @@ function Tip({
       <TooltipTrigger asChild aria-describedby={undefined}>
         {children}
       </TooltipTrigger>
-      <TooltipContent side={side} align={align} aria-hidden="true">
+      <TooltipContent side={side} align={align} container={container} aria-hidden="true">
         {label}
         {shortcut ? <kbd>{shortcut}</kbd> : null}
       </TooltipContent>

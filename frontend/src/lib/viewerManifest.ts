@@ -1474,6 +1474,19 @@ const normalizeScene3dViewerInfo = (source: UnknownRecord): UploadViewerInfo => 
   };
 };
 
+/** Whether the Lens engine can show the file. A server without the engine says nothing about it. */
+const normalizeLensSupport = (raw: unknown): UploadViewerInfo["lens"] => {
+  const { supported, format, reason } = toRecord(raw);
+  if (typeof supported !== "boolean") {
+    return undefined;
+  }
+  return {
+    supported,
+    format: typeof format === "string" ? format : undefined,
+    reason: typeof reason === "string" ? reason : undefined,
+  };
+};
+
 export const normalizeUploadViewerInfo = (raw: unknown): UploadViewerInfo => {
   const source = toRecord(raw);
   if (String(source.kind ?? "").trim().toLowerCase() === "hdf5") {
@@ -1643,6 +1656,7 @@ export const normalizeUploadViewerInfo = (raw: unknown): UploadViewerInfo => {
     kind: undecodable ? "unsupported" : "image",
     decodable: undecodable ? false : undefined,
     message: typeof source.message === "string" ? source.message : undefined,
+    lens: normalizeLensSupport(source.lens),
     file_id: String(source.file_id ?? ""),
     original_name: originalName,
     modality,

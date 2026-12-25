@@ -11,11 +11,13 @@ import { MiddleTruncate, splitName } from "./middle-truncate";
 import { Notice } from "./notice";
 import { Problem } from "./problem";
 import { Progress } from "./progress";
+import { Select, SelectTrigger } from "./select";
 import { Stat, Stats } from "./stats";
 import { Status } from "./status";
 import { Switch } from "./switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./table";
 import { Tabs, TabsList, TabsTrigger } from "./tabs";
+import { toggleVariants } from "./toggle";
 import { ToggleGroup, ToggleGroupItem } from "./toggle-group";
 import { Tip } from "./tooltip";
 
@@ -253,6 +255,13 @@ describe("ToggleGroup", () => {
     expect(onValueChange).not.toHaveBeenCalled();
   });
 
+  it("answers nothing on an item that is off, also where that keeps the focus", () => {
+    for (const off of ["disabled", "aria-disabled"]) {
+      expect(toggleVariants(), off).toContain(`${off}:pointer-events-none`);
+      expect(toggleVariants(), off).toContain(`${off}:opacity-(--disabled)`);
+    }
+  });
+
   it("keeps its name and stays on inside a Tip, whose own would replace them", () => {
     render(
       <ToggleGroup type="single" value="grid" aria-label="View">
@@ -346,6 +355,27 @@ describe("touch", () => {
   });
 });
 
+describe("Tabs", () => {
+  it("drawn as a segment give very large letters a second line, because they cannot scroll", () => {
+    render(
+      <Tabs defaultValue="a">
+        <TabsList variant="segment">
+          <TabsTrigger value="a">Day</TabsTrigger>
+        </TabsList>
+      </Tabs>
+    );
+    expect(screen.getByRole("tablist")).toHaveClass("flex-wrap", "min-h-(--control)");
+    expect(screen.getByRole("tablist").className).not.toMatch(/(^|\s)h-/);
+  });
+});
+
+describe("Switch", () => {
+  it("is on the other side at once for someone who asked for less motion", () => {
+    render(<Switch aria-label="Memory" />);
+    expect(screen.getByRole("switch").firstElementChild).toHaveClass("motion-reduce:transition-none");
+  });
+});
+
 describe("the smaller parts", () => {
   it("keeps their roles: a notice, an empty state, a row, stats and a table", () => {
     const onDismiss = vi.fn();
@@ -397,5 +427,39 @@ describe("Tip", () => {
     const button = screen.getByRole("button", { name: "Refresh resources" });
     fireEvent.focus(button);
     expect(await screen.findAllByText("Refresh")).not.toHaveLength(0);
+  });
+
+  it("opens inside the part of the page that it is given", async () => {
+    const container = document.body.appendChild(document.createElement("section"));
+    render(
+      <Tip label="Refresh" container={container}>
+        <Button variant="ghost" size="icon" aria-label="Refresh resources" />
+      </Tip>
+    );
+    fireEvent.focus(screen.getByRole("button", { name: "Refresh resources" }));
+    expect(container).toContainElement(await screen.findByRole("tooltip", { hidden: true }));
+    cleanup();
+    container.remove();
+  });
+});
+
+describe("SelectTrigger", () => {
+  it("is as high as a control, or in the line of a heading as high as what stands in one", () => {
+    render(
+      <>
+        <Select>
+          <SelectTrigger aria-label="Projection" />
+        </Select>
+        <Select>
+          <SelectTrigger size="sm" aria-label="Channel" className="max-w-3/5" />
+        </Select>
+      </>
+    );
+    expect(screen.getByRole("combobox", { name: "Projection" })).toHaveClass("h-(--control)");
+    const small = screen.getByRole("combobox", { name: "Channel" });
+    expect(small).toHaveClass("h-(--control-in)", "max-w-3/5");
+    expect(small).not.toHaveClass("h-(--control)");
+    // A finger still finds 44px.
+    expect(small).toHaveClass("pointer-coarse:after:inset-(--touch-inset)");
   });
 });

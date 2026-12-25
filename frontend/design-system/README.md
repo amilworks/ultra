@@ -102,7 +102,7 @@ Every screen except Chat and Home opens on these lines. Lens has no row under th
 
 | Line | Desktop | Phone |
 | --- | --- | --- |
-| Sidebar | `frame-sidebar`, 260 | A drawer with the same rows |
+| Sidebar | `frame-sidebar`, 260. In a window lower than 480 and narrower than 1080, such as a phone held sideways, it starts folded to its icons | A drawer with the same rows |
 | Header | `frame-header`, 72. The title starts on the gutter | `frame-phone-header`, 56. The title is centred, with a control at the left and, where the screen has one, its own at the right |
 | Sides | `frame-gutter`, 32 | `frame-phone-gutter`, 16 |
 | Under the header | A toolbar, as high as a control, 36, or tabs, `frame-tabs`, 40 | A toolbar, 44, or tabs, `frame-phone-tabs`, 44 |

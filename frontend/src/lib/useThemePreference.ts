@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 
 export type ThemePreference = "system" | "light" | "dark";
 
@@ -8,7 +8,8 @@ export type ThemePreference = "system" | "light" | "dark";
 export function useThemePreference(themePreference: ThemePreference): "light" | "dark" {
   const [resolvedTheme, setResolvedTheme] = useState<"light" | "dark">("light");
 
-  useEffect(() => {
+  // Before the browser paints, or the first frame would be in the light of Day.
+  useLayoutEffect(() => {
     if (typeof window === "undefined") {
       return;
     }

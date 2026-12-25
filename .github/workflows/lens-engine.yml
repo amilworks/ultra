@@ -180,7 +180,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
-      # The processor draws here, too. Both parts one after the other take about an hour.
+      # The processor draws here, too. Both parts one after the other take about twenty minutes.
       fail-fast: false
       matrix:
         include:

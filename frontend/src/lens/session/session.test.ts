@@ -442,19 +442,40 @@ describe("if nothing can be read, although the picture is complete,", () => {
     expect(said()).toBeNull();
   });
 
-  it.each<Failure>(["damaged", "server", "offline"])(
-    "another try ends that also if it fails for another reason, until it is said again: %s",
+  it("another try ends that also if it fails for another reason, until it is said again", async () => {
+    const { session, said, answer } = setUp();
+    session.setPointer(HERE);
+    await answer("signed-out");
+    session.setPointer(null);
+    session.retry();
+    await answer("damaged");
+    expect(said()).toBeNull();
+    session.setPointer(THERE);
+    await answer("signed-out");
+    expect(said()).toBe("Your session has ended");
+  });
+
+  it.each<Failure>(["offline", "server"])(
+    "another try goes on until there is an answer: %s",
     async (failure) => {
-      const { session, said, answer } = setUp();
+      const { session, engine, said, answer } = setUp();
       session.setPointer(HERE);
       await answer("signed-out");
       session.setPointer(null);
       session.retry();
       await answer(failure);
-      expect(said()).toBeNull();
-      session.setPointer(THERE);
+      expect(said()).toBe("Your session has ended");
+      // Whoever comes back once more does not ask twice.
+      session.retry();
+      expect(engine.probes).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(engine.probes).toHaveLength(3);
       await answer("signed-out");
       expect(said()).toBe("Your session has ended");
+      session.retry();
+      expect(engine.probes).toHaveLength(4);
+      await answer();
+      expect(said()).toBeNull();
     },
   );
 

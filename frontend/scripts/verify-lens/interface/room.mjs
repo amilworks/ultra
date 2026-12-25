@@ -258,6 +258,8 @@ export const ROOM = [
       await page.getByRole("option", { name }).click();
       const words = page.locator(".lens-words", { hasText: name });
       await words.waitFor();
+      // It comes after them, with the picture.
+      await page.locator(".viewer-scale-bar").waitFor({ state: "attached" });
       const find = async () => [
         ...(await coveredOn(visitor)),
         ...((await words.evaluate(isInSight)) ? [] : ["the words are cut off"]),

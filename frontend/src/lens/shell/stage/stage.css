@@ -238,9 +238,15 @@
   bottom: auto;
 }
 
-/* It waits while there are words. They may be long, and grow up to it. */
-.lens-legend[data-form="apart"]:has(> .lens-words) > .viewer-scale-bar {
-  display: none;
+/* If there is little room below it, it waits while there are words. They may grow up to it. */
+.lens-legend[data-form="apart"] {
+  container-type: size;
+}
+
+@container (height < 110px) {
+  .lens-legend[data-form="apart"] > .lens-words ~ .viewer-scale-bar {
+    display: none;
+  }
 }
 
 /* A small tile has room for one of them, above that letter: the words, else the reading, else the

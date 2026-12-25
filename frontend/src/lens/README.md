@@ -225,7 +225,7 @@ Everything written over a picture stands on the dark glass and in one place:
 | Place | What |
 |---|---|
 | Top right | Zoom: `Fit` or `73%`, out, in, fit. The number needs a tile of 300 by 112. Turning a volume does not end `Fit`. Out and in keep the point where it is, else the middle. Not in Slices on a phone: two fingers zoom there |
-| Bottom left | The scale. If the slices stand two by two and are narrower than 300, it is below the name of its tile, because a flat slice lies in the middle and has to stay free. There it waits while there are words, which may reach up to it |
+| Bottom left | The scale. If the slices stand two by two and are narrower than 300, it is below the name of its tile, because a flat slice lies in the middle and has to stay free. There it waits while there are words, if there is little room below it |
 | Bottom left, above the scale | What is missing (section 6) |
 | Bottom right of the slice under the pointer | The reading: position and values there |
 | Top left of a tile | Which slice it is: `Axial`, `XY`. Where the panel is hidden, with its number and in 2D too: `Axial 43/96`. There the first tile also says the time, in every view: `Time 4/20 · 2.4 s` |
@@ -387,7 +387,7 @@ they come once and stay (`hooks/use-long-wait`).
 That a session has ended, or that the file has changed or is no longer shared, is also said if only
 a value, the histogram or Auto needs the server, while everything in sight has arrived. What was
 loaded before can still be read, so the line stays until another try of the same ends in any other
-way.
+way. As long as nobody can be reached, that try goes on.
 
 The two lines about the connection come once a second try has failed, about a second after the
 first, and only while something in sight is missing. The engine asks again by itself, at the latest

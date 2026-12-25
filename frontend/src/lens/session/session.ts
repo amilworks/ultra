@@ -37,6 +37,7 @@ import { slicesIn, toView, type Convention } from "../model/view";
 import { isEnd } from "../model/words";
 import { createStore, isAlike, type Store } from "../store";
 import { Notices } from "./notices";
+import { patiently } from "./patience";
 import { Readings, type Place, type Reader } from "./readings";
 import { Windows } from "./windows";
 
@@ -68,6 +69,8 @@ type Ask<Answer> = (signal?: AbortSignal) => Promise<Answer>;
 interface Loss {
   failure: Failure;
   ask: Ask<unknown>;
+  /** Whether it is asked again at the moment. */
+  isAsked?: boolean;
 }
 
 export class LensSession {
@@ -204,11 +207,15 @@ export class LensSession {
     this.engine.retry();
     this.readAtPlace(true);
     this.windows.retry();
-    if (!this.loss) return;
+    const { loss } = this;
+    if (!loss || loss.isAsked) return;
+    loss.isAsked = true;
+    const { signal } = this.end;
     const over = () => this.setLoss(null);
-    // A failure of another kind ends it as well. Somebody who is told of a damaged part has been
-    // let in again, and after a moment of trouble the next question tells.
-    this.hear(this.loss.ask, this.end.signal).then(over, ({ failure }) => isEnd(failure) || over());
+    // Somebody who is told of a damaged part has been let in again. Who reaches nobody may not be.
+    patiently(() => this.hear(loss.ask, signal), signal)
+      .then(over, ({ failure }) => isEnd(failure) || over())
+      .finally(() => (loss.isAsked = false));
   }
 
   // --- What is where on the stage ---

@@ -287,15 +287,13 @@ export const tick: Whole<P.TickMessage> = {
           ],
           "level": 0,
           "limited": false,
-          "reduction": "none",
-          "visible": 1
+          "reduction": "none"
         },
         "exact": true,
         "fitted": false,
         "from": "front",
         "id": 1,
         "plane": {
-          "anatomy": "axial",
           "edges": [
             "R",
             "L",
@@ -469,7 +467,7 @@ export const directions: Names<P.Direction> = {
   "S": "S"
 };
 
-export const anatomies: Names<NonNullable<P.PlaneReport["anatomy"]>> = {
+export const anatomies: Names<NonNullable<P.Opened["anatomy"][0]>> = {
   "axial": "axial",
   "coronal": "coronal",
   "sagittal": "sagittal"

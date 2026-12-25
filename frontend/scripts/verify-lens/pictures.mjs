@@ -99,7 +99,7 @@ export const show = ({ place }, scene, address = publish(fileOf(scene))) =>
   );
 
 /** Waits until the exact picture is there. */
-export const takePicture = async ({ place, patienceMs }) => {
+const takePicture = async ({ place, patienceMs }) => {
   const taken = await place.evaluate(async (place, ms) => {
     const report = await place.rest(ms);
     return { report, ...(await place.engine.capture()) };
@@ -126,7 +126,7 @@ export const drawScene = async (visitor, scene) => {
 };
 
 /** What people see, which the engine cannot know. */
-export const screenOf = async ({ page }, { stage: { size, pixelRatio } }) => {
+const screenOf = async ({ page }, { stage: { size, pixelRatio } }) => {
   const [width, height] = size.map((edge) => edge / pixelRatio);
   return fromPng(await page.screenshot({ clip: { x: 0, y: 0, width, height } })).pixels;
 };

@@ -39,7 +39,6 @@ export class Seat {
         this.hadGpu = true;
         this.events.onReady?.(gpu);
       },
-      onProblem: (problem) => this.events.onProblem?.(problem),
       onFault: (message) => this.events.onFault?.(message),
       onStopped: (reason, message) => {
         this.isOver = true;

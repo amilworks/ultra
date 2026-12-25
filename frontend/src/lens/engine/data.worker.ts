@@ -198,10 +198,8 @@ const load = async (open: OpenFile, event: Extract<ReaderEvent, { kind: "fetch" 
   const controller = new AbortController();
   fetches.set(event.id, controller);
   const isWanted = () => file === open && fetches.get(event.id) === controller;
-  const fail = (status: number, failure: Failure) => {
+  const fail = (failure: Failure) =>
     guard(() => reader.failed(event.id, JSON.stringify(failure)));
-    post({ kind: "problem", file: open.number, path: event.path, status });
-  };
   let response: Response | null = null;
   try {
     const headers = event.range ? { ...open.headers, Range: event.range } : open.headers;
@@ -234,14 +232,14 @@ const load = async (open: OpenFile, event: Extract<ReaderEvent, { kind: "fetch" 
       guard(() => reader.fetched(event.id, bytes));
     } else {
       // An answer that is too long is as good as a damaged one.
-      fail(response.status, failureOf(response));
+      fail(failureOf(response));
     }
   } catch (error) {
     if (!isWanted()) return;
     // `fetch` fails like this if nobody answers. An answer that breaks off, and a server that
     // says nothing more, are problems of the server: they end after a few tries.
     const isOffline = !response && error instanceof TypeError;
-    fail(response?.status ?? 0, isOffline ? "offline" : "server");
+    fail(isOffline ? "offline" : "server");
   }
   // Gives the connection back if some of the answer was not read.
   controller.abort();

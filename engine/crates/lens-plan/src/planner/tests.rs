@@ -738,7 +738,6 @@ fn reports_say_where_a_slice_lies() {
     let report = sim.report(0);
     let plane = report.plane.unwrap();
     assert_eq!(plane.slices, [24, 1]);
-    assert_eq!(plane.anatomy, Some(lens_core::Anatomy::Axial));
     assert!(plane.edges.is_some() && report.scale_bar.is_some() && report.fitted);
     let json = serde_json::to_value(report).unwrap();
     assert_eq!(json["state"], "loading");

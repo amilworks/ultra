@@ -329,7 +329,8 @@ mod tests {
             let info = source(UVec3::splat(4096), &[UVec3::ONE]);
             let atlas = Cuts::new(&info, &limits).atlas(&info, &limits);
             assert!(atlas.texture_size().max_element() <= edge, "{atlas:?}");
-            assert!(atlas.bytes() <= limits.gpu_bytes, "{atlas:?}");
+            let bytes = u64::from(atlas.page_count()) * AtlasSpec::page_bytes(atlas.voxel);
+            assert!(bytes <= limits.gpu_bytes, "{atlas:?}");
             let possible = (edge / 256).pow(2) * (edge / 64);
             let affordable = u32::try_from(limits.gpu_bytes / AtlasSpec::page_bytes(info.voxel));
             let most = affordable.unwrap().min(possible);

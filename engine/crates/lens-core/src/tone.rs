@@ -120,12 +120,6 @@ impl Window {
         Self { low: a.min(b), high: a.max(b) }
     }
 
-    /// Middle of the window.
-    #[must_use]
-    pub fn center(self) -> f64 {
-        self.low + (self.high - self.low) / 2.0
-    }
-
     /// Distance between the ends.
     #[must_use]
     pub fn width(self) -> f64 {

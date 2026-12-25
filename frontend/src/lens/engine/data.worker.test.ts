@@ -302,7 +302,6 @@ describe("the objects of a file", () => {
     fetching.mockResolvedValue(new Response("?", { status, headers: { ...headers } }));
     await speak(worker, { ...chunk, range });
     expect(worker.calls).toEqual([["failed", 5, JSON.stringify(failure)]]);
-    expect(worker.posted).toEqual([{ kind: "problem", file: 1, path: "0/c/0", status }]);
     // The rest of the answer is not waited for.
     expect(fetching.mock.calls[0][1]?.signal?.aborted).toBe(true);
   });
@@ -346,11 +345,11 @@ describe("the objects of a file", () => {
         }),
       );
     const broken = begin((body) => body.error(new TypeError("network error")));
-    for (const [answer, ms, failure, status] of [
-      [() => Promise.reject(new TypeError("Failed to fetch")), 0, "offline", 0],
-      [() => Promise.resolve(broken), 0, "server", 200],
-      [() => Promise.resolve(begin(() => undefined)), 30_000, "server", 200],
-      [() => new Promise<Response>(() => undefined), 30_000, "server", 0],
+    for (const [answer, ms, failure] of [
+      [() => Promise.reject(new TypeError("Failed to fetch")), 0, "offline"],
+      [() => Promise.resolve(broken), 0, "server"],
+      [() => Promise.resolve(begin(() => undefined)), 30_000, "server"],
+      [() => new Promise<Response>(() => undefined), 30_000, "server"],
     ] as const) {
       const worker = await startWithFile();
       fetching.mockImplementationOnce(answer);
@@ -361,7 +360,6 @@ describe("the objects of a file", () => {
         await pass(1000);
       }
       expect(worker.calls).toEqual([["failed", 5, JSON.stringify(failure)]]);
-      expect(worker.posted).toEqual([{ kind: "problem", file: 1, path: "0/c/0", status }]);
     }
   });
 

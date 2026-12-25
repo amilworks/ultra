@@ -347,13 +347,6 @@ impl Viewport {
     pub fn from_middle(&self, canvas: DVec2) -> DVec2 {
         canvas - DVec2::new(self.x + self.width / 2.0, self.y + self.height / 2.0)
     }
-
-    /// Whether a canvas point lies in the viewport.
-    #[must_use]
-    pub fn contains(&self, canvas: DVec2) -> bool {
-        (self.x..self.x + self.width).contains(&canvas.x)
-            && (self.y..self.y + self.height).contains(&canvas.y)
-    }
 }
 
 /// Where a view is drawn.

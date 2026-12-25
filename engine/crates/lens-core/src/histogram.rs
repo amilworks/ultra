@@ -78,12 +78,6 @@ impl Histogram {
         (position.floor() as usize).min(bins.saturating_sub(1))
     }
 
-    /// Samples counted.
-    #[must_use]
-    pub fn total(&self) -> u64 {
-        self.counts.iter().sum()
-    }
-
     /// The same counts between physical values, the smaller one first. `None` if the edges
     /// have none.
     #[must_use]
@@ -106,15 +100,16 @@ mod tests {
         // Contract C15.
         let codes = [f64::NAN, f64::NEG_INFINITY, 0.0, 5.0, 10.0, f64::INFINITY];
         let histogram = Histogram::of(codes.into_iter(), 10).unwrap();
-        assert_eq!((histogram.low, histogram.high, histogram.total()), (0.0, 10.0, 3));
+        assert_eq!((histogram.low, histogram.high), (0.0, 10.0));
+        assert_eq!(histogram.counts.iter().sum::<u64>(), 3);
         assert_eq!(Histogram::of([f64::NAN].into_iter(), 4), None);
     }
 
     #[test]
     fn constant_data_has_one_filled_bin() {
         let histogram = Histogram::of([7.0; 9].into_iter(), 8).unwrap();
-        assert_eq!((histogram.low, histogram.high, histogram.total()), (6.5, 7.5, 9));
-        assert_eq!(histogram.counts[4], 9);
+        assert_eq!((histogram.low, histogram.high), (6.5, 7.5));
+        assert_eq!(histogram.counts, [0, 0, 0, 0, 9, 0, 0, 0]);
     }
 
     #[test]

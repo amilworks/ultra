@@ -18,7 +18,7 @@ export const VOLUME = 3;
 const LOOKS: Look[] = ["x", "y", "z", "volume"];
 
 /** Between two tiles. `space-12` of the design system. */
-export const GAP = 12;
+const GAP = 12;
 /** On a stage that is lower than this and more than one and a half times as wide as high, slices
  * are larger in one row than two by two. */
 const LOW = 480;

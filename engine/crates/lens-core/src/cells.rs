@@ -81,7 +81,8 @@ pub fn measure(
     }
 }
 
-/// Reads the range of one cell. `None` outside the buffer, and when the cell has no value.
+/// Reads the range of one cell. `None` outside the buffer, and when the cell has no value. The
+/// shaders read them by themselves, so this is for tests.
 #[must_use]
 pub fn read(voxel: VoxelType, ranges: &[u8], cell: usize) -> Option<(f64, f64)> {
     let size = number(voxel);

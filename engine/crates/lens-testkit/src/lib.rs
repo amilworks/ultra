@@ -20,4 +20,4 @@ pub use cases::{Case, cases};
 pub use compare::{Difference, Tolerance, assert_matches, difference, save};
 pub use dice::Dice;
 pub use phantom::{At, Coarser, Phantom, Recipe};
-pub use scene::{BACKGROUND, BETWEEN, PENDING, extent, stage, view, viewport};
+pub use scene::{BACKGROUND, PENDING, stage, view, viewport};

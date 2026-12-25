@@ -132,7 +132,6 @@ export const build = (options: Partial<Platform> = {}) => {
   const events = {
     onReport: vi.fn<EngineEvents["onReport"]>(),
     onReady: vi.fn(),
-    onProblem: vi.fn(),
     onFault: vi.fn(),
     onStopped: vi.fn(),
   } satisfies EngineEvents;

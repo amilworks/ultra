@@ -155,7 +155,6 @@ fn report() -> Report {
             scale_bar: Some(ScaleBar { label: "50 mm".to_owned(), pixels: 100.0 }),
             detail: DetailReport {
                 level: 0,
-                visible: 1,
                 factor: [1.0; 3],
                 reduction: Reduction::None,
                 limited: false,
@@ -163,7 +162,6 @@ fn report() -> Report {
             plane: Some(PlaneReport {
                 frame: ends,
                 slices: [20, 1],
-                anatomy: Some(Anatomy::Axial),
                 edges: Some([Direction::R, Direction::L, Direction::A, Direction::P]),
             }),
             channels: vec![ChannelReport {
@@ -277,7 +275,7 @@ fn examples() -> Vec<(&'static str, &'static str, Json)> {
         ("directions", "Names<P.Direction>", every!(Direction: R, L, A, P, S, I)),
         (
             "anatomies",
-            r#"Names<NonNullable<P.PlaneReport["anatomy"]>>"#,
+            r#"Names<NonNullable<P.Opened["anatomy"][0]>>"#,
             every!(Anatomy: Axial, Coronal, Sagittal),
         ),
         ("voxels", "Names<P.VoxelType>", every!(VoxelType: U8, U16, I16, U32, F32)),

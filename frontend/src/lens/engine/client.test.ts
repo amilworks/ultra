@@ -111,7 +111,7 @@ describe("the workers of a LensEngine", () => {
   it("say what happens to them", async () => {
     const world = build();
     await settle();
-    const file = await show(world);
+    await show(world);
     const gpu = { name: "a GPU" } as never;
     world.latest().say({ kind: "ready", gpu });
     world.latest().say({ kind: "fault", message: "not understood" });
@@ -121,8 +121,6 @@ describe("the workers of a LensEngine", () => {
       ["not understood"],
       ["render worker stopped (lost): gone"],
     ]);
-    world.datas[1].say({ kind: "problem", file, path: "0/c/1", status: 500 });
-    expect(world.events.onProblem.mock.calls).toEqual([[{ path: "0/c/1", status: 500 }]]);
   });
 
   it("try everything again when the network is back", async () => {
@@ -246,7 +244,6 @@ describe("a file", () => {
     for (const data of world.datas) expect(data.kinds[data.kinds.length - 1]).toBe("close");
     const sayMore = () => {
       world.latest().say({ kind: "report", file, report });
-      world.datas[0].say({ kind: "problem", file, path: "0/c/0", status: 503 });
       world.datas[0].say({ kind: "refused", file, message: "no picture" });
     };
     sayMore();
@@ -256,7 +253,6 @@ describe("a file", () => {
     expect(fileOf(world.datas[0])).not.toBe(file);
     sayMore();
     expect(world.events.onReport).toHaveBeenCalledTimes(1);
-    expect(world.events.onProblem).not.toHaveBeenCalled();
     world.datas[0].say({ kind: "opened", file: fileOf(world.datas[0]), opened });
     await expect(next).resolves.toBe(opened);
   });

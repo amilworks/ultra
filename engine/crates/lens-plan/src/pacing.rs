@@ -33,7 +33,8 @@ use screen::Screen;
 /// What to draw next for one pass.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Stroke {
-    /// The whole pass at once, replacing what is there.
+    /// The whole pass at once, replacing what is there. The pass is made for this quality already,
+    /// which only tests read, here and below.
     Whole(Quality),
     /// A piece of a better picture, drawn next to the present one. `last` says that it
     /// is now complete and replaces the present one.

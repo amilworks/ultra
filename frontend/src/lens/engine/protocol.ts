@@ -330,8 +330,6 @@ export interface ViewportReport {
   detail: {
     /** The level that is shown once everything has arrived. */
     level: number;
-    /** The coarsest level that is visible now. */
-    visible: number;
     /** Level-0 samples per sample of `level`. */
     factor: Vec3;
     reduction: Reduction;
@@ -353,7 +351,6 @@ export interface PlaneReport {
   /** The level-0 slices that the picture stands for: the first one and their number. `[0, 0]`
    * where the level on screen has no samples. */
   slices: Vec2;
-  anatomy: Anatomy | null;
   /** What lies at the left, right, top and bottom edge. */
   edges: [Direction, Direction, Direction, Direction] | null;
 }
@@ -556,8 +553,6 @@ export type DataEvent =
   | { kind: "histogram"; id: number; histogram: Histogram | null }
   | { kind: "contrast"; id: number; contrast: Contrast | null }
   | { kind: "failed"; id: number; failure: Failure; message: string }
-  /** Something could not be loaded. `status` is 0 if there was no answer. */
-  | { kind: "problem"; file: number; path: string; status: number }
   | { kind: "stopped"; message: string };
 
 /** From the renderer to a data worker. */

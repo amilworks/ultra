@@ -3,7 +3,7 @@
 use std::iter;
 
 use lens_core::{
-    Anatomy, Direction, Failure, Reduction, SourceInfo,
+    Direction, Failure, Reduction, SourceInfo,
     camera::{PlaneCamera, PlaneFrame, Viewpoint},
     glam::UVec2,
     scale_bar::ScaleBar,
@@ -92,8 +92,6 @@ pub struct ViewportReport {
 pub struct DetailReport {
     /// The level that is shown once everything has arrived.
     pub level: u32,
-    /// The coarsest level that is visible now.
-    pub visible: u32,
     /// Level-0 samples per sample of `level`, along x, y and z.
     pub factor: [f64; 3],
     /// How the samples of `level` were made.
@@ -111,8 +109,6 @@ pub struct PlaneReport {
     pub frame: PlaneFrame,
     /// The level-0 slices that the picture stands for: the first one and their number.
     pub slices: [u32; 2],
-    /// The name of the slice in a patient.
-    pub anatomy: Option<Anatomy>,
     /// What lies at the left, right, top and bottom edge in a patient.
     pub edges: Option<[Direction; 4]>,
 }
@@ -166,8 +162,6 @@ pub(crate) fn describe(
     };
 
     let mut channels = Vec::new();
-    // The coarsest of the finest complete levels. `None` once a channel has a hole.
-    let mut visible = Some(wanted.map_or(0, |seen| seen.level));
     let mut waiting = false;
     for channel in &scene.subject.view.channels {
         let mut report = ChannelReport { channel: channel.channel, ..ChannelReport::default() };
@@ -199,11 +193,6 @@ pub(crate) fn describe(
             report.range = codes.and_then(|codes| physical(info, channel.channel, codes));
         }
         report.covered = complete.is_some() || (wanted.is_none() && !is_too_large);
-        visible = match (visible, complete) {
-            (Some(visible), Some(seen)) => Some(visible.max(seen.level)),
-            _ if wanted.is_none() => visible,
-            _ => None,
-        };
         waiting |= scene.choice.levels.iter().any(|seen| {
             scene
                 .ids(seen, channel.channel)
@@ -213,19 +202,19 @@ pub(crate) fn describe(
     }
     let mut missing =
         is_too_large || channels.iter().any(|c| c.pending + c.failed + c.left_out > 0);
+    let mut has_hole = channels.iter().any(|channel| !channel.covered);
     if scene.subject.view.channels.iter().any(|channel| channel.window.is_none()) {
         // It is not drawn before its window is known.
-        (missing, waiting, visible) = (true, true, None);
+        (missing, waiting, has_hole) = (true, true, true);
     }
-    let state = match (missing, waiting, visible) {
-        (false, ..) => State::Complete,
-        (true, false, _) => State::Incomplete,
-        (true, true, Some(_)) => State::Preview,
-        (true, true, None) => State::Loading,
+    let state = match (missing, waiting) {
+        (false, _) => State::Complete,
+        (true, false) => State::Incomplete,
+        (true, true) if has_hole => State::Loading,
+        (true, true) => State::Preview,
     };
 
     let level = wanted.map_or(0, |seen| seen.level);
-    let coarsest = scene.choice.levels.last().map_or(level, |seen| seen.level);
     let geometry = scene.geometry(level);
     let scale = scale_of(&eye.camera);
     let ratio = scene.subject.stage.pixel_ratio;
@@ -250,7 +239,6 @@ pub(crate) fn describe(
         },
         detail: DetailReport {
             level,
-            visible: visible.unwrap_or(coarsest),
             factor: geometry.scale.to_array(),
             reduction: info.levels.get(level as usize).map_or(Reduction::Unknown, |l| l.reduction),
             limited: scene.choice.limited || channels.iter().any(|c| c.left_out > 0),
@@ -259,7 +247,6 @@ pub(crate) fn describe(
             Sight::Plane(sight) => Some(PlaneReport {
                 frame: on_canvas(&sight.frame, scene.rect.min, ratio),
                 slices: sight.base_slices(&geometry).unwrap_or_default(),
-                anatomy: info.space.anatomy(sight.layout.normal),
                 edges: info.space.edges(sight.layout),
             }),
             Sight::Volume(_) => None,

@@ -2,7 +2,6 @@
 
 use lens_core::{
     SourceInfo, Window,
-    camera::Extent,
     color::{ColorMap, Rgb},
     geometry::Convention,
     glam::{DVec2, UVec2},
@@ -49,7 +48,7 @@ pub const BACKGROUND: Rgb = Rgb([9, 17, 33]);
 /// A colour for places without a value that no data has either.
 pub const PENDING: Rgb = Rgb([60, 20, 60]);
 /// Another one, for what lies between viewports.
-pub const BETWEEN: Rgb = Rgb([33, 60, 9]);
+const BETWEEN: Rgb = Rgb([33, 60, 9]);
 
 /// A viewport that fills a canvas of this size in device pixels.
 #[must_use]
@@ -70,10 +69,4 @@ pub fn stage(width: u32, height: u32, viewports: Vec<Viewport>) -> Stage {
         lines: Rgb::WHITE,
         viewports,
     }
-}
-
-/// A viewport of this size in device pixels.
-#[must_use]
-pub fn extent(width: f64, height: f64) -> Extent {
-    Extent { logical: DVec2::new(width, height), pixel_ratio: 1.0 }
 }

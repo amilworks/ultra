@@ -48,12 +48,6 @@ impl AtlasSpec {
         self.pages * Self::PAGE
     }
 
-    /// Memory for the texture.
-    #[must_use]
-    pub fn bytes(&self) -> u64 {
-        num::volume(self.texture_size()) * self.voxel.size() as u64
-    }
-
     /// Memory for one page.
     #[must_use]
     pub fn page_bytes(voxel: VoxelType) -> u64 {
@@ -570,7 +564,7 @@ mod tests {
     #[test]
     fn slots_fill_the_atlas_without_overlap() {
         let atlas = AtlasSpec { pages: UVec3::new(3, 1, 2), voxel: VoxelType::U16 };
-        assert_eq!(atlas.bytes(), (6 * 8) << 20);
+        assert_eq!(AtlasSpec::page_bytes(atlas.voxel), 8 << 20);
         let shapes = [
             BrickShape::from_log2(5, 5, 5).unwrap(),
             BrickShape::from_log2(6, 6, 4).unwrap(),

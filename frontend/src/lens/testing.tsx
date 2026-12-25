@@ -165,7 +165,6 @@ const viewportReport = ({ file, state }: LensSession, tile: Tile): ViewportRepor
     scaleBar: { label: `50 ${file.opened.units.length}`, pixels: 100 },
     detail: {
       level: 0,
-      visible: 0,
       factor: [1, 1, 1] as Vec3,
       container: null,
       reduction: "none" as const,
@@ -201,7 +200,6 @@ const viewportReport = ({ file, state }: LensSession, tile: Tile): ViewportRepor
     plane: {
       frame: { origin, du, dv },
       slices: [point[across], 1],
-      anatomy: file.opened.anatomy[across],
       edges: isPatient ? ["L", "R", "A", "P"] : null,
     },
   };

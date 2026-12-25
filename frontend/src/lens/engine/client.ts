@@ -49,8 +49,6 @@ export interface EngineEvents {
   onReport(report: Report): void;
   /** The GPU is open. Again after every restart. */
   onReady?(gpu: GpuDescription): void;
-  /** Something could not be loaded. `status` is 0 if there was no answer. */
-  onProblem?(problem: { path: string; status: number }): void;
   /** For diagnostics. The engine goes on, if need be with a new worker. */
   onFault?(message: string): void;
   /** The engine has given up. */
@@ -508,10 +506,6 @@ export class LensEngine {
         this.settle(this.questions, event.id, ({ reject }) =>
           reject(new LensDataError(event.failure, event.message)),
         );
-        break;
-      case "problem":
-        if (event.file !== this.file?.number) return;
-        this.events.onProblem?.({ path: event.path, status: event.status });
         break;
       case "stopped":
         this.recover("crash", event.message, "data");

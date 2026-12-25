@@ -64,8 +64,6 @@ pub(crate) struct OmeroWindow {
     pub(crate) start: f64,
     pub(crate) end: f64,
     #[serde(default)]
-    pub(crate) min: Option<f64>,
-    #[serde(default)]
     pub(crate) max: Option<f64>,
 }
 
@@ -392,17 +390,20 @@ mod tests {
                      "window": {"start": 100, "end": 1500, "min": 0, "max": 65535}},
                     {"label": " ", "color": "blue", "window": {"start": 9, "end": 9}, "inverted": 1},
                     {"window": "none"},
+                    {"window": {"start": 1, "end": 9, "min": "0", "max": 100}},
                 ],
             },
         }))
         .unwrap();
         assert_eq!((image.first_time, image.first_z), (Some(2), Some(11)));
-        let [first, second, third] = image.channels.as_slice() else { panic!() };
+        let [first, second, third, fourth] = image.channels.as_slice() else { panic!() };
         assert_eq!(first.name.as_deref(), Some("DAPI"));
         assert_eq!(first.color, Some(Rgb([0, 0, 255])));
         assert_eq!(first.window.unwrap().end, 1500.0);
         assert_eq!((first.active, first.invert), (Some(true), true));
         assert_eq!((second, third), (&ChannelMeta::default(), &ChannelMeta::default()));
+        // Nothing needs `min`, so it may be anything.
+        assert_eq!(fourth.window.unwrap().max, Some(100.0));
     }
 
     #[test]

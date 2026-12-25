@@ -1,9 +1,11 @@
 //! How a channel is shown whose file does not say it.
 
+use lens_core::{LevelGeometry, glam::UVec3};
+
 use super::*;
 use crate::{
     Contrast, Extent,
-    look::{Look, Sample},
+    look::{Look, Place, Sample},
 };
 
 /// Samples and samples per chunk along t, z, y and x.
@@ -752,12 +754,14 @@ fn a_saturated_speck_hides_nothing_else() {
     let mut five = slide();
     five.paint(|x, y| x >= 400 && x % 24 < 8 && (300..308).contains(&y), |_| 65_535.0);
     window("five specks", five);
-    // Or it goes to a cell. In the same chunk the edge of the picture was too bright.
-    for wide in [2, 4, 8] {
-        let mut slice = Slice::new(100.0, 10.0).tissue(300).cells(45, 15_000.0).cells(1, 8000.0);
-        slice.paint(|x, _| x < wide, |_| 65_535.0);
+    // A column that is too bright has pale averages. Those of dust are brighter, so the closer
+    // look goes there. Nothing says that the dust was measured well.
+    for dust in [30_000.0, 36_000.0, 40_000.0] {
+        let mut slice = Slice::new(100.0, 10.0).cells(6, 3000.0);
+        slice.paint(|x, y| (400..408).contains(&x) && (300..308).contains(&y), |_| dust);
+        slice.paint(|x, _| x == 301, |_| 65_535.0);
         let found = contrast(&mut host(&slice.in_chunks(512), "uint16", json!({})));
-        assert_window("cells beside a bright edge", found, [55.0, 90.0], [15_000.0, 19_000.0]);
+        assert_window(&format!("dust of {dust}"), found, [55.0, 90.0], [3000.0, 4500.0]);
     }
     // Around a speck that is out of focus its light was measured. That is no other thing.
     let blurred = |slice: Slice, across| {
@@ -767,6 +771,58 @@ fn a_saturated_speck_hides_nothing_else() {
     assert_window("a blurred speck", found, [55.0, 90.0], [150.0, 500.0]);
     let found = blurred(Slice::new(100.0, 10.0).tissue(300), 40);
     assert_window("a blurred speck beside tissue", found, [55.0, 90.0], [1700.0, 2400.0]);
+}
+
+/// The edge of a picture may be too bright. The cells are still what they are, also those that the
+/// closer look goes to because the edge is in the same chunk.
+#[test]
+fn a_saturated_edge_does_not_burn_the_cells() {
+    let high = |slice: Slice, chunk: u64| {
+        contrast(&mut host(&slice.in_chunks(chunk), "uint16", json!({}))).unwrap().window.high
+    };
+    for (tissue, count, value, paler, chunk) in [
+        (300, 45, 15_000.0, 8000.0, 512),
+        (420, 20, 8000.0, 4800.0, 256),
+        (420, 20, 8000.0, 4800.0, 128),
+        (420, 12, 8000.0, 4800.0, 256),
+    ] {
+        let cells = || Slice::new(100.0, 10.0).tissue(tissue).cells(count, value).cells(1, paler);
+        let expected = high(cells(), chunk);
+        for wide in [2, 4, 8] {
+            let mut slice = cells();
+            slice.paint(|x, _| x < wide, |_| 65_535.0);
+            let found = high(slice, chunk);
+            let name = format!("{count} cells of {value}, chunks of {chunk}, an edge of {wide}");
+            assert!((found / expected - 1.0).abs() < 0.1, "{name}: {found}, not {expected}");
+        }
+    }
+    // Where every second sample of a column is too bright, its averages are paler than the cells.
+    // So the window did not end there, and the cells are nothing of that kind.
+    for chunk in [128, 256] {
+        let cells = || Slice::new(100.0, 10.0).tissue(300).cells(45, 17_000.0);
+        let mut slice = cells();
+        slice.paint(|x, y| x == SIZE - 1 && y % 2 == 0, |_| 65_535.0);
+        assert_eq!(high(slice, chunk), high(cells(), chunk), "chunks of {chunk}");
+    }
+}
+
+/// Where most of a chunk has no value, one place is a large share of the others.
+#[test]
+fn one_saturated_sample_is_not_everywhere() {
+    // How bright two colours are to each other, known in the cells only.
+    let window = |clipped: usize| {
+        let mut slice = Slice::new(f64::NAN, 0.0);
+        let ratios = [0.5, 1.5, 1.4, 1.3, 1.2, 1.1, 1.0, 0.9, 1.45, 1.35, 1.25, 1.15];
+        for (i, ratio) in ratios.into_iter().enumerate() {
+            let (cx, cy) = (64 + i % 4 * 128, 64 + i / 4 * 128);
+            let is_in = |x: usize, y: usize| x.abs_diff(cx).pow(2) + y.abs_diff(cy).pow(2) < 200;
+            slice.paint(is_in, |noise| ratio * (1.0 + 0.03 * noise));
+        }
+        slice.samples[60 * SIZE + 64..][..clipped].fill(100.0);
+        contrast(&mut host(&slice.levels(), "float32", json!({}))).unwrap().window
+    };
+    let (expected, found) = (window(0), window(1));
+    assert!((found.high - expected.high).abs() < 0.05, "{found:?}, not {expected:?}");
 }
 
 #[test]
@@ -1233,17 +1289,42 @@ fn a_look_finds_the_place_of_a_code() {
             look.add(&Samples { info, grid, chunk, data_type, bytes, is_fill: false });
         }
         let places = look.places();
-        let found = places.iter().flat_map(|place| [place.dark, place.bright]).flatten();
         let mut seen = 0;
-        for Sample { code, at: [t, c, z, y, x] } in found {
-            assert_eq!((c, code), (0, f64::from(((t * 6 + z) * 40 + y) * 60 + x)));
-            seen += 1;
+        for place in &places {
+            for Sample { code, at: [t, c, z, y, x] } in [place.dark, place.bright].iter().flatten()
+            {
+                assert_eq!((*c, *code), (0, f64::from(((t * 6 + z) * 40 + y) * 60 + x)));
+                let at = UVec3::new(*x, *y, *z);
+                assert!(
+                    place.from.cmple(at).all() && at.cmplt(place.to).all(),
+                    "{at} in {place:?}"
+                );
+                seen += 1;
+            }
         }
         assert!(seen > 14_400 / step / 64 && look.codes().flatten().count() <= 14_400 / step + 8);
         // Those that touch each other know it.
         for (i, place) in places.iter().enumerate() {
             assert!(place.near.contains(&i) && place.near.len() <= 27);
             assert!(place.near.iter().all(|&near| places[near].near.contains(&i)));
+        }
+        // They know the averages over them, too. A sample reaches half of the way to the next one.
+        for (scale, offset) in [([2, 2, 1], [0.5, 0.5, 0.0]), ([4, 4, 2], [0.0, 0.0, 0.0])] {
+            let scale = UVec3::from(scale);
+            let size = UVec3::new(60, 40, 6) / scale;
+            let level = LevelGeometry { size, scale: scale.as_dvec3(), offset: offset.into() };
+            let is_near = |place: &Place, at: UVec3, axis: usize| {
+                let far = |sample| (f64::from(sample) - level.to_base(at.as_dvec3())[axis]).abs();
+                (place.from[axis]..place.to[axis]).any(|n| 2.0 * far(n) < level.scale[axis] + 1.0)
+            };
+            for at in positions(&[2, size.z.into(), size.y.into(), size.x.into()]) {
+                let [t, z, y, x] = [0, 1, 2, 3].map(|i| u32::try_from(at[i]).unwrap());
+                for place in &places {
+                    let is_near = |axis| is_near(place, UVec3::new(x, y, z), axis);
+                    let is_under = t == place.time && (0..3).all(is_near);
+                    assert_eq!(place.is_under([t, 0, z, y, x], &level), is_under, "{at:?}");
+                }
+            }
         }
     }
 }

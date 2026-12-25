@@ -1,5 +1,5 @@
 {
-  "sources": "0838fba736c45a8f6bd2a85b3fb964efc7ad45ae5576ccb281693cfb2a11e21b",
+  "sources": "ab5807bf7f41162d8b249c575db4c25983ea3f05ad2d45530cf12c041e1a7d52",
   "tools": {
     "binaryen": "134.a",
     "rust": "1.100.1",
@@ -15,8 +15,8 @@
       "bytes": 16789
     },
     "data_bg.wasm": {
-      "sha256": "b7288360f9e7682e0aaf98d39f83e039d6b363cdea291f4dadb8f368539fe5d4",
-      "bytes": 942299
+      "sha256": "ed88bff3e4af5d1ef38f3e488677808800b40acb9e88d58905ac97c2dc2d25a7",
+      "bytes": 942938
     },
     "data_bg.wasm.d.ts": {
       "sha256": "5992212b689b32c3c1fb9e91cf91005acfeca423e9b4f27da1d1af1c8533b077",

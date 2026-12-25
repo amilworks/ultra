@@ -173,16 +173,20 @@ not how many samples it has: a hundred cells may have as many as one speck of du
    usual only if the overview has none. The window holds the middle and the ends of both looks.
 
    A code is no measurement at level 0 only if it is far from the other codes of the overview,
-   too. The averages of the overview do not say that they were made from such samples. If more
-   than 2 per cent of the places at level 0 with a value have the code and touch no earlier one
-   that has it, it is in so many spots that it may be everywhere, like broken pixels. Then
-   nothing of the overview counts on the side of the code, and the area there ends in the middle
-   unless the overview had found the code as well. A few spots only made the end that the reader
-   went to. If that is on the same side, no place of the overview counts there that is at least
-   four fifths as far, or touches one that is. But that end may be something else in the same
-   chunk. If a place there is as far, and neither has the code nor touches one that has, only
-   what is farther than the end does not count. Other spots of that kind, whose averages are
-   paler, still count, because nobody has looked at them closer.
+   too. The smallest code is on the dark side and the largest on the bright one, also if it is
+   the middle itself. The averages of the overview do not say that they were made from such
+   samples. If more than one place at level 0, and more than 2 per cent of those with a value,
+   have the code and touch no earlier one that has it, it is in so many spots that it may be
+   everywhere, like broken pixels. Then nothing of the overview counts on the side of the code,
+   and the area there ends in the middle unless the overview had found the code as well.
+
+   A few spots have only made what lies over them. A place of the overview does not count on the
+   side of the code if its end there is a sample that covers a part of a place with the code at
+   level 0. If the farthest of these ends is at least as far as the window of the overview alone
+   would end there, others may have been made in the same way where nobody has looked closer.
+   Then no place counts that is at least four fifths as far. A place with the code in the
+   overview does not count on that side either, nor does any that touches one of all these: it
+   may show their light. The others still count.
 9. **What many samples have** is not rare, however far it is: a cell may fill half of a picture
    and be a hundred times as far from the background as its noise. So at most a twentieth of
    the samples of the overview lie beyond an end of the window. If there are more, it moves

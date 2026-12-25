@@ -101,10 +101,10 @@ pub(crate) struct Survey {
     extent: Extent,
     is_final: bool,
     look: Look,
-    /// What the first look has found, once it is over.
+    /// The level of the first look.
+    level: usize,
+    /// What it has found, once it is over.
     overview: Option<Seen>,
-    /// The end of the window that the second look goes to.
-    end: Option<Sample>,
 }
 
 /// The first look at a channel, and the chunks it needs. `None` if they are too large to be
@@ -162,7 +162,8 @@ impl Survey {
         let is_full = needed.len() == overview(grids, channel, Extent::Full)?.0.len();
         let goes_closer = |extent| closer(grids, &look, extent).is_some();
         let is_final = is_full && goes_closer(extent) == goes_closer(Extent::Full);
-        Some((needed, Self { channel, extent, is_final, look, overview: None, end: None }))
+        let level = look.level();
+        Some((needed, Self { channel, extent, is_final, look, level, overview: None }))
     }
 
     pub(crate) fn look(&mut self) -> &mut Look {
@@ -178,8 +179,7 @@ impl Survey {
         let look = std::mem::take(&mut self.look);
         let overview = self.overview.insert(Seen::new(&look, None));
         let fine = closer(grids, &look, self.extent)?;
-        self.end = overview.farthest();
-        let places = match self.end {
+        let places = match overview.farthest() {
             Some(sample) => vec![chunk_below(info, fine, look.level(), sample.at)?],
             // Fine samples may differ where the coarse ones are all the same.
             None => fine.spread(self.channel, &[0], 2),
@@ -197,33 +197,36 @@ impl Survey {
         let middle = overview.middle.or(closer.middle)?;
         let range = hull(overview.range, closer.range)?;
         let (mut low, mut high) = overview.common.unwrap_or((middle, middle));
-        for code in &closer.unmeasured {
+        // Where the window would end without the closer look.
+        let ends_before = ends(&[&overview], middle);
+        let geometry = &info.levels.get(self.level)?.geometry;
+        for &code in &closer.unmeasured {
             // It may be the middle itself, which is that of the overview.
-            let is_dark = closer.range.is_some_and(|(least, _)| *code <= least);
+            let is_dark = closer.range.is_some_and(|(least, _)| code <= least);
             let (side, limit) =
                 if is_dark { (Side::Dark, &mut low) } else { (Side::Bright, &mut high) };
-            let has_code = closer.places.iter().map(|place| f64::from(holds(place, &[*code])));
-            let spots = peaks(&closer.places, &has_code.collect::<Vec<_>>(), 0.0).count();
-            let filled = closer.places.iter().filter(|place| !place.range.0.is_nan()).count();
-            let far = self.end.map_or(0.0, |end| side.distance(middle, end));
-            // That end may be something else in the same chunk, which was measured. What touches
-            // such samples is only their light.
-            let is_beside = around(&closer.places, |_, place| holds(place, &[*code]));
-            let mut apart = closer.distances(side, middle).into_iter().zip(is_beside);
-            let is_measured = apart.any(|(at, is_beside)| at >= far && !is_beside);
-            // An average does not say that some of its samples were no measurements. If there are
-            // many spots of them, they may be everywhere, like broken pixels. A few only made the
-            // end that the closer look went to.
-            if SPREAD * spots > filled {
-                if !overview.unmeasured.contains(code) {
+            // An average does not say that some of its samples were no measurements.
+            if closer.is_everywhere(code) {
+                if !overview.unmeasured.contains(&code) {
                     *limit = middle;
                 }
                 overview.forget(side, |_| true);
-            } else if far > 0.0 {
-                // What is farther than such an end was too rare before the closer look.
-                let is_so = |at: f64| if is_measured { at > far } else { at >= ABOUT * far };
-                overview.forget(side, |end| is_so(side.distance(middle, end)));
+                continue;
             }
+            // But in this chunk it is known which ones have such samples in them.
+            let such: Vec<_> = closer.places.iter().filter(|it| holds(it, &[code])).collect();
+            let is_made = |end: Sample| such.iter().any(|place| place.is_under(end.at, geometry));
+            let distance = |end: Sample| side.distance(middle, end);
+            let ends = overview.places.iter().filter_map(|place| side.end(place));
+            // How far the farthest of them is. NaN if there are none.
+            let made = ends.filter(|&end| is_made(end)).map(distance).fold(f64::NAN, f64::max);
+            // If it has made the end of the window, others may be like it.
+            let far = ends_before.iter().map(|&end| distance(end)).fold(0.0, f64::max);
+            let is_like_it = |end| made >= far && distance(end) >= ABOUT * made;
+            overview.forget(side, |place| {
+                let end = side.end(place);
+                holds(place, &[code]) || end.is_some_and(|end| is_made(end) || is_like_it(end))
+            });
         }
         overview.common = Some((low, high));
         let ends = ends(&[&overview, &closer], middle).into_iter().map(|end| end.code);
@@ -318,10 +321,19 @@ impl Seen {
         self.places.iter().map(distance).collect()
     }
 
-    /// Forgets the ends on one side of which something is so, and those of the places that touch
+    /// Whether samples with this code are in so many separate spots that they may be everywhere,
+    /// like broken pixels. One is only a speck, however few places there are.
+    fn is_everywhere(&self, code: f64) -> bool {
+        let has_code = self.places.iter().map(|place| f64::from(holds(place, &[code])));
+        let spots = peaks(&self.places, &has_code.collect::<Vec<_>>(), 0.0).count();
+        let filled = self.places.iter().filter(|place| !place.range.0.is_nan()).count();
+        spots > 1 && SPREAD * spots > filled
+    }
+
+    /// Forgets the ends on one side of the places of which something is so, and of those that touch
     /// them: their blurred edge.
-    fn forget(&mut self, side: Side, is_so: impl Fn(Sample) -> bool) {
-        let is_beside = around(&self.places, |_, place| side.end(place).is_some_and(&is_so));
+    fn forget(&mut self, side: Side, is_so: impl Fn(&Place) -> bool) {
+        let is_beside = around(&self.places, |_, place| is_so(place));
         let places = self.places.iter_mut().zip(is_beside);
         for (place, _) in places.filter(|(_, is_beside)| *is_beside) {
             match side {
@@ -343,7 +355,7 @@ impl Seen {
             let distances = self.distances(side, middle);
             for (place, far) in peaks(&self.places, &distances, noise) {
                 let mut near = place.near.iter().filter_map(|&at| distances.get(at));
-                let [count, inside] = counts.entry((place.time, place.slice)).or_default();
+                let [count, inside] = counts.entry((place.time, place.from.z)).or_default();
                 if far > APART * area {
                     beyond.push(far);
                     *count += 1;

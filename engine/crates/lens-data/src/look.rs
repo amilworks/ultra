@@ -2,7 +2,11 @@
 
 use std::collections::BTreeSet;
 
-use lens_core::{Axis, glam::UVec3, num};
+use lens_core::{
+    Axis, LevelGeometry,
+    glam::{DVec3, UVec3},
+    num,
+};
 
 use crate::{
     chunk::Samples,
@@ -30,8 +34,9 @@ const SMALLEST: usize = 64;
 #[derive(Debug)]
 pub(crate) struct Place {
     pub(crate) time: u32,
-    /// The first slice that it goes through.
-    pub(crate) slice: u32,
+    /// Its first sample along x, y and z, and the one behind its last.
+    pub(crate) from: UVec3,
+    pub(crate) to: UVec3,
     /// The smallest and the largest code. NaN if no sample has a value.
     pub(crate) range: (f64, f64),
     /// The darkest and the brightest sample, once a hundredth was left out at each end, and at
@@ -40,6 +45,18 @@ pub(crate) struct Place {
     pub(crate) bright: Option<Sample>,
     /// The numbers of the places in the same chunk that touch this one, and its own.
     pub(crate) near: Vec<usize>,
+}
+
+impl Place {
+    /// Whether a sample of another level stands for some of its samples.
+    pub(crate) fn is_under(&self, [time, _, z, y, x]: [u32; 5], level: &LevelGeometry) -> bool {
+        // A sample reaches half of the way to its neighbours.
+        let edge = |index: DVec3| level.to_base(index - 0.5) + 0.5;
+        let at = UVec3::new(x, y, z).as_dvec3();
+        let begins_before = edge(at).cmplt(self.to.as_dvec3()).all();
+        let ends_behind = edge(at + 1.0).cmpgt(self.from.as_dvec3()).all();
+        time == self.time && begins_before && ends_behind
+    }
 }
 
 /// One of the samples that were taken.
@@ -169,9 +186,11 @@ impl Part {
                     );
                 }
             }
+            let from = first + place * edge;
             places.push(Place {
                 time: time.start,
-                slice: first.z + place.z * edge.z,
+                from,
+                to: UVec3::select((place + 1).cmpeq(count), first + size, from + edge),
                 range: (code(samples.first()), code(samples.last())),
                 dark: rest.first().map(sample),
                 bright: rest.last().map(sample),

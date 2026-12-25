@@ -51,6 +51,20 @@ export const difference = (expected, actual, tolerance) => {
   return { isRight, outliers, worst, pixels, mean };
 };
 
+/** Where two pictures differ by more than `limit`, in words. */
+const placesOf = (expected, actual, limit, width) => {
+  const [low, high] = [[Infinity, Infinity], [-1, -1]];
+  for (let at = 0; at < expected.length; at += 1) {
+    if (Math.abs(expected[at] - actual[at]) <= limit) continue;
+    const pixel = Math.floor(at / 4);
+    for (const [i, place] of [pixel % width, Math.floor(pixel / width)].entries()) {
+      low[i] = Math.min(low[i], place);
+      high[i] = Math.max(high[i], place);
+    }
+  }
+  return high[0] < 0 ? "" : `, between (${low.join()}) and (${high.join()})`;
+};
+
 /** Fails, and leaves pictures to look at, if `actual` is not the picture of the scene. */
 export const compare = async ({ where }, title, scene, actual, expected) => {
   const right = expected ?? (await expectedOf(scene));
@@ -67,9 +81,10 @@ export const compare = async ({ where }, title, scene, actual, expected) => {
     await fs.writeFile(file, toPng(pixels, scene.stage.size[0]));
   }
   const { limit } = scene.tolerance;
+  const places = placesOf(right, actual, limit, scene.stage.size[0]);
   assert.fail(
-    `${found.outliers} of ${found.pixels} pixels differ by more than ${limit}, the worst by ` +
-      `${found.worst}, on average by ${found.mean.toFixed(4)}: .tmp/lens/wrong/${name}-*.png`,
+    `${found.outliers} of ${found.pixels} pixels differ by more than ${limit}${places}, the worst ` +
+      `by ${found.worst}, on average by ${found.mean.toFixed(4)}: .tmp/lens/wrong/${name}-*.png`,
   );
 };
 

@@ -1,5 +1,6 @@
 /** Browsers with an engine on a page. */
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
 import { setTimeout as pause } from "node:timers/promises";
 
 import { chromium } from "playwright";
@@ -47,13 +48,29 @@ export const placeOn = async ({ where, patienceMs, page }, left = 0) => {
   return place;
 };
 
-/** Starts a browser with the graphics of a place such as `software webgl`. */
-export const launch = async (where, more = []) => {
+/** Starts a browser with the graphics of a place such as `software webgl`. It writes what it says
+ * itself into the file `log`. */
+export const launch = async (where, { log, more = [] }) => {
   const { args, patienceMs } = gpuOf(where);
   const options = { channel: "chromium", headless: true, timeout: patienceMs };
-  const all = ["--enable-unsafe-webgpu", ...args, ...more];
+  const logging = log ? ["--enable-logging", `--log-file=${log}`] : [];
+  // On Linux words get coloured edges, but not in every layer: a film would show other ones.
+  const always = ["--enable-unsafe-webgpu", "--disable-lcd-text"];
+  const all = [...always, ...args, ...logging, ...more];
   const browser = await chromium.launch({ ...options, args: all });
   return { where, patienceMs, browser };
+};
+
+/** A browser that draws in software says how slow that is. */
+export const SLOW = /GL Driver Message \(OpenGL, Performance/;
+
+/** What a browser has said about graphics in its log, such as that its GPU process has crashed. A
+ * page hears no more than that the GPU is lost. */
+export const graphicsIn = async (log) => {
+  const said = await fs.readFile(log, "utf8").catch(() => "");
+  // A line begins with the part of the browser that it comes from.
+  const isAbout = (line) => /^\[[^\]]*(gpu|viz|dawn|vulkan|angle|swiftshader|\/gl)/i.test(line);
+  return said.split("\n").filter((line) => isAbout(line) && !SLOW.test(line));
 };
 
 const addressFor = (where) => {
@@ -62,13 +79,13 @@ const addressFor = (where) => {
 };
 
 /** A browser with the page of the engine. */
-const openFor = async (where, { ratio = 1, screen = [1280, 720], prelude }) => {
+const openFor = async (where, { ratio = 1, screen = [1280, 720], prelude, log }) => {
   if (isSafari(where)) {
     const page = await openSafari(addressFor(where), screen);
     const { patienceMs } = gpuOf(where);
     return { where, patienceMs, browser: page, page, errors: [], complaints: page.complaints };
   }
-  const { browser, patienceMs } = await launch(where);
+  const { browser, patienceMs } = await launch(where, { log });
   const context = await browser.newContext({
     deviceScaleFactor: ratio,
     viewport: { width: screen[0], height: screen[1] },

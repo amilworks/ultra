@@ -137,6 +137,9 @@ jobs:
         env:
           # New memory is full of garbage, as on a real graphics card.
           LVP_POISON_MEMORY: "true"
+          # Its short cut for textures of 8 bits rounds what it has filtered to 8 bits. Graphics
+          # cards do not, and samples of 16 bits, which are kept in two halves, need more.
+          GALLIVM_PERF: no_aos_sampling
         run: cargo test --locked --no-fail-fast
 
       - name: Keep the pictures that differ

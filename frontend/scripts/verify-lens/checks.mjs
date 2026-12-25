@@ -6,6 +6,7 @@ import {
   expectCount,
   expectOneCanvas,
   gpuOf,
+  graphicsIn,
   isSafari,
   leave,
   SHORT_MS,
@@ -13,11 +14,13 @@ import {
   WORKERS,
 } from "./browsers.mjs";
 import { knownAt } from "./known.mjs";
+import { newLog } from "./places.mjs";
 
 export const results = [];
 
-/** Runs a check, says what is wrong, and keeps the result. Returns whether everything was right. */
-export const check = async (row, name, where, action) => {
+/** Runs a check, says what is wrong, and keeps the result. Returns whether everything was right.
+ * `log` is that of its browser. */
+export const check = async ({ row, name, where, log }, action) => {
   // A page that hangs must not stop everything.
   const limitMs = 2 * gpuOf(where).patienceMs;
   const stopped = new AbortController();
@@ -34,7 +37,8 @@ export const check = async (row, name, where, action) => {
   results.push({ row, name, where, error, isKnown });
   if (error && !isKnown) {
     // Without the places in the page, which Playwright adds.
-    console.log(`FAILED ${name}, ${where}\n  ${error.message.replaceAll(/\n +at .*/g, "")}\n`);
+    const words = [error.message.replaceAll(/\n +at .*/g, ""), ...(await graphicsIn(log)).slice(-20)];
+    console.log(`FAILED ${name}, ${where}\n  ${words.join("\n  ")}\n`);
   }
   return !error;
 };
@@ -56,10 +60,11 @@ const ENGINE_ALONE = {
 };
 
 /** Runs a check in a browser of its own. */
-export const visitFor = (one, where, ...given) => () =>
-  check(one.name, one.name, where, async () => {
+export const visitFor = (one, where, ...given) => () => {
+  const log = newLog();
+  return check({ row: one.name, name: one.name, where, log }, async () => {
     const { visit, expectOrder } = one.on ?? ENGINE_ALONE;
-    const visitor = await visit(where, one);
+    const visitor = await visit(where, { ...one, log });
     visitor.patienceMs = patienceOf(one.name, where);
     try {
       await one.run(visitor, ...given);
@@ -68,6 +73,7 @@ export const visitFor = (one, where, ...given) => () =>
       await leave(visitor);
     }
   });
+};
 
 export const atMost = (count, tasks) => {
   const left = [...tasks];

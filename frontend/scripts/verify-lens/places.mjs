@@ -1,4 +1,5 @@
 /** The folders that the checks read and write. */
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -18,3 +19,5 @@ export const APP = path.join(BUILT, "app");
 export const SAFARI = path.join(BUILT, "lens-safari");
 /** The files that the mock server has to know. */
 export const RECORDS_FILE = path.join(BUILT, "records.json");
+/** A new file for what a browser says itself. */
+export const newLog = () => path.join(BUILT, `browser-${randomUUID()}.txt`);

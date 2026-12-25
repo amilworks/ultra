@@ -5,6 +5,8 @@
 //! of a sample. A difference counts if the reference shows nothing like it from any of these
 //! places. That is far stricter than a share of pixels that may be wrong.
 
+use std::cmp::Reverse;
+
 use lens_core::{
     Semantics, SourceInfo,
     camera::{Extent, VolumeCamera},
@@ -74,16 +76,23 @@ impl Expected<'_> {
             .collect();
         let all: Vec<&Picture> = std::iter::once(&expected).chain(&nudged).collect();
         let wrong = suspects.iter().map(|&p| (apart(&all, actual, p), p));
-        let wrong: Vec<_> = wrong.filter(|(far, _)| *far > limit).collect();
-        let Some((far, at)) = wrong.iter().max_by_key(|(far, _)| *far) else { return Ok(()) };
+        let mut wrong: Vec<_> = wrong.filter(|(far, _)| *far > limit).collect();
+        if wrong.is_empty() {
+            return Ok(());
+        }
         save(&format!("{name}-expected"), &expected);
         save(&format!("{name}-actual"), actual);
+        wrong.sort_by_key(|(far, _)| Reverse(*far));
+        // Enough to see a pattern on a machine that nobody can sit down at.
+        let worst = wrong.iter().take(30).map(|(far, at)| {
+            let of = |picture: &Picture| picture.get(at.x, at.y).unwrap();
+            format!("{at} by {far}: {:?}, not {:?}", of(actual), of(&expected))
+        });
         Err(format!(
-            "{} of {} pixels are wrong, the worst by {far} at {at}: {:?}, not {:?}",
+            "{} of {} pixels are wrong:\n      {}",
             wrong.len(),
             expected.pixels().len(),
-            actual.get(at.x, at.y).unwrap(),
-            expected.get(at.x, at.y).unwrap(),
+            worst.collect::<Vec<_>>().join("\n      "),
         ))
     }
 }

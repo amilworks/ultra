@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { setTimeout as pause } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 
-import { expectCount, launch, leave, WORKERS } from "../browsers.mjs";
+import { expectCount, launch, leave, SLOW, WORKERS } from "../browsers.mjs";
 import { EYES } from "./eyes.mjs";
 import { serveApp } from "./server.mjs";
 
@@ -30,17 +30,14 @@ const prepare = ({ cores, hasWebGpu }) => {
   };
 };
 
-/** A browser that draws in software says how slow that is. */
-const SLOW = /GL Driver Message \(OpenGL, Performance/;
-
 /** A browser of its own, in which no file is open yet. While the visitor has an `answer`, it
  * decides what becomes of a request for a file. */
-const visitApp = async (where, { screen = [1440, 900], ratio = 1, isTouch = false } = {}) => {
+const visitApp = async (where, { screen = [1440, 900], ratio = 1, isTouch = false, log }) => {
   // Where a page is enlarged, a browser lays it out in pixels of the screen. Another ratio of a
   // context would enlarge the finished picture.
   const isEnlarged = !Number.isInteger(ratio);
   const enlarged = [`--force-device-scale-factor=${ratio}`, `--window-size=${screen}`];
-  const launched = await launch(where, isEnlarged ? enlarged : []);
+  const launched = await launch(where, { log, more: isEnlarged ? enlarged : [] });
   const visitor = { ...launched, errors: [], complaints: [] };
   const { browser, patienceMs } = visitor;
   try {

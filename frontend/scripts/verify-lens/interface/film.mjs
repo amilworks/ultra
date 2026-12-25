@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 
 import { renderer } from "../browsers.mjs";
-import { compare } from "../pictures.mjs";
+import { compare, difference } from "../pictures.mjs";
 import { fromPng } from "../png.mjs";
 import { heldBack, until } from "./app.mjs";
 import { CELLS, PHOTO, YEAST } from "./files.mjs";
@@ -42,14 +42,24 @@ const pictureOn = ({ pixels, width }, box) => {
   return file;
 };
 
+/** The left and the right edge of a part of a picture, and how many lines it has. */
+const partOf = ({ x, width, height }) => [x, x + width].map(Math.round).concat(Math.floor(height));
+
 /** All pixels in a part of a picture. */
 const pixelsIn = ({ pixels, width }, box) => {
-  const [left, right] = [box.x, box.x + box.width].map(Math.round);
-  const lines = Array.from({ length: Math.floor(box.height) }, (_, i) => {
+  const [left, right, count] = partOf(box);
+  const lines = Array.from({ length: count }, (_, i) => {
     const line = (Math.round(box.y) + i) * width;
     return pixels.subarray(4 * (line + left), 4 * (line + right));
   });
   return Buffer.concat(lines);
+};
+
+/** Fails, and leaves pictures to look at, if a part of a picture is not as it should be. */
+const compareIn = (box, visitor, title, tolerance, actual, expected) => {
+  const [left, right, count] = partOf(box);
+  const scene = { stage: { size: [right - left, count] }, tolerance };
+  return compare(visitor, title, scene, actual, expected);
 };
 
 /** The part of a stage with the slice in it. Below it "Loading" may stand for a moment. */
@@ -90,6 +100,9 @@ const sizesTold = async (visitor, action) => {
   return worker.evaluate(() => self.sizes);
 };
 
+/** For a name on the screen and the same one in a film. Another name is off by far more. */
+const SAME_NAME = { limit: 24, outliers: 0, mean: 24 };
+
 /** Opens two files. `learnName` keeps what the screen shows of a name, and `expectOwnNames` fails
  * if a film shows a file under another one. */
 const openTwo = async (visitor, title) => {
@@ -101,16 +114,20 @@ const openTwo = async (visitor, title) => {
   const learnName = async (file) =>
     names.set(file, pixelsIn(fromPng(await page.screenshot()), box));
   await learnName(CELLS);
-  const isAlike = (one, other) => one.every((value, i) => Math.abs(value - other[i]) <= 24);
-  const expectOwnNames = (frames) => {
+  const expectOwnNames = async (frames) => {
     const seen = new Set();
     for (const [number, frame] of frames.entries()) {
       const file = pictureOn(frame, tiles[0]);
       if (!file) continue;
       seen.add(file);
       const place = `picture ${number} of ${frames.length}`;
-      const isRight = isAlike(pixelsIn(frame, box), names.get(file));
-      assert.ok(isRight, `${file.name} is seen under another name in ${place}`);
+      const name = pixelsIn(frame, box);
+      for (const [other, its] of names) {
+        const isOther = other !== file && difference(its, name, SAME_NAME).isRight;
+        assert.ok(!isOther, `${file.name} is seen under the name of ${other.name} in ${place}`);
+      }
+      const words = `${file.name} under its name, ${place}`;
+      await compareIn(box, visitor, words, SAME_NAME, name, names.get(file));
     }
     assert.equal(seen.size, 2, "the film shows only one file");
   };
@@ -156,14 +173,13 @@ const expectOneSight = async (visitor, title, frames, tolerance) => {
   const sight = firstSight(YEAST);
   const stage = await stageOn(visitor);
   const box = sliceBox(sight, stage);
-  const scene = { stage: { size: [Math.round(box.width), Math.floor(box.height)] }, tolerance };
   let seen = 0;
   for (const frame of frames) {
     const right = { ...frame, pixels: correct(sight, stage, frame).expected };
     const [actual, expected] = [frame, right].map((one) => pixelsIn(one, box));
     if (pictureOn(frame, box) !== YEAST && !isDrawn(actual, expected)) continue;
     seen += 1;
-    await compare(visitor, title, scene, actual, expected);
+    await compareIn(box, visitor, title, tolerance, actual, expected);
   }
   assert.ok(seen > 0, `the film never shows ${YEAST.name}`);
 };
@@ -246,7 +262,7 @@ export const FILM = [
         await expectSight(visitor, this.name, firstSight(YEAST));
         await learnName(YEAST);
       });
-      expectOwnNames(frames);
+      await expectOwnNames(frames);
     },
   },
   {
@@ -266,7 +282,7 @@ export const FILM = [
           await expectSight(visitor, this.name, firstSight(file));
         }
       });
-      expectOwnNames(frames);
+      await expectOwnNames(frames);
     },
   },
 ];

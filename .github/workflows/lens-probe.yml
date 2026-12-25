@@ -1,0 +1,104 @@
+# Temporary: finds out which switches let Chromium show WebGPU on a computer without a graphics card.
+name: Lens Probe
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/lens-probe.yml"
+
+concurrency:
+  group: lens-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  look:
+    name: Look
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.5.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - run: pnpm --dir frontend install --frozen-lockfile
+
+      - run: pnpm --dir frontend exec playwright install --with-deps chromium
+
+      - name: Install a graphics driver in software
+        run: |
+          sudo apt-get install -y libvulkan1 mesa-vulkan-drivers xvfb
+          echo "LAVAPIPE=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json)" >> "$GITHUB_ENV"
+
+      - name: Try all ways
+        working-directory: frontend
+        run: |
+          try() {
+            echo "== $1"
+            $2 env DEBUG="pw:browser*" timeout 100 node scripts/probe-linux.mjs "$1" 2> words.txt || echo "  ended with $?"
+            grep -o '\[err\] .*' words.txt | sed -E 's/^\[err\] \[[0-9]+:[0-9]+:[0-9/.]+:/  [/' \
+              | grep -iE 'gpu|viz|dawn|vulkan|angle|swiftshader|/gl' | grep -v 'Performance' \
+              | cut -c1-420 | awk '!seen[$0]++' | head -12
+          }
+          for way in today vulkan "vulkan without surface" "vulkan from angle" "opengles compat" \
+            lavapipe "lavapipe, webgpu on swiftshader"; do try "$way" ""; done
+          for way in "window today" "window vulkan" "window lavapipe"; do try "$way" "xvfb-run -a"; done
+
+  check:
+    name: Check (${{ matrix.part }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: pictures
+            only: pictures,life
+          - part: interface
+            only: interface
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the toolchain of rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
+        working-directory: engine
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.5.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - run: pnpm --dir frontend install --frozen-lockfile
+
+      - run: pnpm --dir frontend exec playwright install --with-deps chromium
+
+      - name: Check WebGPU with a compositor on Vulkan
+        run: |
+          sed -i 's|"--use-webgpu-adapter=swiftshader",|"--use-webgpu-adapter=swiftshader", "--enable-features=CDPScreenshotNewSurface,Vulkan", "--use-vulkan=swiftshader",|' frontend/scripts/verify-lens/browsers.mjs
+          git diff --stat
+          DEBUG="pw:browser" pnpm --dir frontend verify:lens --gpu software --graphics webgpu --only ${{ matrix.only }} 2> words.txt
+          status=$?
+          exit $status
+
+      - name: What the browsers have said about graphics
+        if: always()
+        run: |
+          grep -o '\[err\] .*' words.txt | sed -E 's/^\[err\] \[[0-9]+:[0-9]+:[0-9/.]+:/[/' \
+            | grep -iE 'gpu|viz|dawn|vulkan|angle|swiftshader|/gl' | grep -v 'Performance' \
+            | sed -E 's/0x[0-9a-f]+/0x/g' | cut -c1-420 | sort | uniq -c | sort -rn | head -30
+          tail -n 5 words.txt | cut -c1-600

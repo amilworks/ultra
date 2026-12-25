@@ -16,7 +16,7 @@ not here, or if a test named here does not exist.
 | | Rule | The engine | Tests |
 |---|---|---|---|
 | C1 | A sample is read by the type its file declares, never by a guess | **decided.** 8 and 16-bit integers, booleans and 16 and 32-bit floats stay exact. Wider types become 32-bit floats, wider labels 32-bit integers, and the interface says so. Complex numbers are refused | `the_declared_type_decides_what_bytes_mean`, `signed_samples_keep_their_sign`, `what_is_not_understood_is_named` |
-| C2 | Bytes in the other order are turned around exactly once | **kept.** Only the reader does it | `bytes_are_turned_around_in_every_sample` |
+| C2 | Bytes in the other order are turned around exactly once | **kept.** The reader does it for stores and NIfTI files. What the server decodes or computes, such as a TIFF or a coarser level, it sends little-endian | `bytes_are_turned_around_in_every_sample` |
 | C3 | x runs fastest, then y, then z | **kept.** A file with another order is turned when it is read | `columns_may_be_stored_before_rows`, `transposes_add_up` |
 | C4 | Where the fields of a NIfTI header are | **elsewhere.** The control plane reads the header (`lens_nifti.go`) and has tests against files that nibabel wrote | |
 | C15 | A value that is not a number is not a value | **decided.** It is missing: left out of averages, extremes, histograms and windows, transparent in a volume, a colour of its own in a slice, "no value" as text. It never becomes 0 or the smallest value | `missing_floats_have_no_value`, `a_place_without_a_value_has_a_colour_of_its_own`, `values_that_are_not_numbers_are_not_counted`, `an_average_needs_a_value_for_half_of_its_weight`, `missing_samples_are_transparent` |
@@ -95,7 +95,7 @@ not here, or if a test named here does not exist.
 | C49 | A patient's left is labelled as such, whatever way the picture is turned. Nothing is mirrored | **kept** | `storage_axes_get_patient_directions`, `standard_views_never_mirror`, `conventions_mirror_whole_pixels` |
 | C50 | Distances follow the transform that places the picture | **decided** | `spacing_comes_from_the_transform` |
 | C51 | A measured distance has a unit only if it is physical | **elsewhere.** The interface measures, in world coordinates that the report gives it | `reports_say_where_a_slice_lies` |
-| C52 | A scale bar is as long as it says | **kept.** It never has a fixed smallest or largest length | `a_bar_is_as_long_as_it_says_and_fits`, `bars_are_round_and_promoted` |
+| C52 | A scale bar is as long as it says | **kept.** Its length on the screen follows from what it says. If it would be too long, it says less | `a_bar_is_as_long_as_it_says_and_fits`, `bars_are_round_and_promoted` |
 | C53 | A fitted volume stays inside whatever the angle | **kept** | `a_fitted_volume_stays_inside_whatever_the_angle` |
 
 ## Volumes

@@ -259,15 +259,16 @@ the same sample.
 
 - The position. Calibrated: `128.4, 75.0 µm`. Patients: `L 12.3  P 45.1  S 20.0 mm`.
   Otherwise the sample: `512, 300 px`. Positions start at 0 in the middle of the first
-  sample, as in Python, unless the file says otherwise. Only sliders and channels count
-  from 1. A position has as many digits as tell two neighbouring samples apart. Along an axis
-  whose spacing the file does not give, the slice stands in place of a length:
-  `85.2, 65.0 µm, Z 3`.
+  sample, as in Python, unless the file says otherwise. Only sliders, channels and the numbers
+  of slices count from 1. A position has as many digits as tell two neighbouring samples
+  apart. Along an axis whose spacing the file does not give, the slice stands in place of a
+  length: `85.2, 65.0 µm, Z 3`.
 - The value of every shown channel with its colour: `37`, or `37 HU` if the file names a
   unit, or `Label 17`, or `No data`. A value that is not whole has six digits, and none that
   only come from calculating.
 - Over a thick slice it is the largest, the average or the smallest of the file's samples
-  there, and the first and the last say where: `310, slice 46`.
+  there, and the first and the last say where: `310, slice 46`. Of more than 256 slices nothing
+  is read, and `–` stands there.
 
 It is always read from the file at full resolution, never from the screen. The position
 follows the pointer at once. Each value is there as soon as it has been read. Until then there is
@@ -372,8 +373,8 @@ they come once and stay (`hooks/use-long-wait`).
 | The connection is gone | You’re offline. Parts that were loaded stay visible |
 | There is a connection, but no answer, or a proxy says that it does not reach the server | The server doesn’t answer. Parts that were loaded stay visible |
 | The file is being unpacked on the server | Preparing this file · 42%. Without the number while it is not known |
-| Something could not be loaded after several tries | Some parts couldn’t be loaded · Try again. If it is not in every channel: Some parts of GFP couldn’t be loaded |
 | Something in the file cannot be read | Some parts of this file are damaged, or: Some parts of GFP are damaged |
+| Something could not be loaded after several tries | Some parts couldn’t be loaded · Try again. If it is not in every channel: Some parts of GFP couldn’t be loaded |
 | A part or a channel in sight is still empty after 2 s | Loading |
 | Coarser data is shown for more than 2 s | Loading detail |
 | Not all of it fits into memory, and the file has nothing coarser | Only the middle is shown. The rest doesn’t fit into memory |
@@ -400,8 +401,11 @@ samples have none.
 "1/4 detail" is the number of file samples along one side of a shown one. "Full detail" is
 offered in the volume view, where it is a control. In Slices the small volume does not count:
 it nearly always shows less than the file has, and the words would lie on a slice, which misses
-nothing. "Sign in again" opens a new tab, so nothing that was set is lost; the rest loads, and
-what could not be read is read again, when the person comes back.
+nothing. Only if parts of it are missing for lack of memory, and nothing else is to be said, there
+is a line: Only the middle of the volume is shown. The rest doesn’t fit into memory.
+
+"Sign in again" opens a new tab, so nothing that was set is lost; the rest loads, and what could
+not be read is read again, when the person comes back.
 
 These replace the stage, with `Problem`:
 
@@ -467,16 +471,16 @@ Notes about a file, such as an assumed position of coarser levels, are in Metada
 
 What was set for a file is kept while the page is open, also when another file of the row
 is chosen in between. It is forgotten when somebody else signs in. Files and pictures of the
-same size and spacing share the point, the time, the direction, the zoom and the angle, so that
-a segmentation can be judged against its picture.
+same size and spacing share the view, the point, the time, the direction, the cutaway, the zoom
+and the angle, so that a segmentation can be judged against its picture.
 
 ## 8. Which viewer opens a file
 
 This one, if the answer of `GET /v2/uploads/{id}/viewer` has `lens.supported`, the browser
-can draw with WebGPU or WebGL2, and nobody chose the previous viewer. If the server or the
-engine cannot read the file after all, or there is no GPU, the previous viewer opens
-without a message, except that a damaged file is called so. Of a store with several pictures only
-the first one decides that.
+can draw with WebGPU or WebGL2, and nobody chose the previous viewer, or that one cannot show
+the file. If the server or the engine cannot read the file after all, or there is no GPU, the
+previous viewer opens without a message, except that a damaged file is called so. Of a store with
+several pictures only the first one decides that.
 
 "Use the previous viewer" is remembered in this browser. For files that both can show, a
 line above the picture then offers "Use the new viewer". The previous viewer keeps what

@@ -8,8 +8,9 @@ one.
 This has three consequences:
 
 - One reader, in Rust, understands every source.
-- An OME-Zarr store is served as it was uploaded. Of any other file, level 0 has exactly the
-  numbers that are in it.
+- An OME-Zarr store is served as it was uploaded. Of any other file, level 0 has the numbers
+  that are in it. Only a palette is replaced by its colours, and a transparent PNG is laid over
+  white (section 3).
 - Windows, colours, slices and projections are never part of a request, so changing them
   costs no request, and a chunk never has to be fetched twice.
 
@@ -379,9 +380,9 @@ is `415` with `disabled`.
   `"inverted": true` in `omero`.
 - A straight line in the calibration of ImageJ becomes `slope`, `intercept` and `unit`. ImageJ
   uses one for 16-bit samples with a sign too, which it stores without the sign. The line that GDAL,
-  a library for maps, writes into a file becomes the same, if the file has one page and the line is
-  that of all channels. Anything else only gets a note, such as the square roots that scanners for
-  gels store.
+  a library for maps, writes into a file becomes the same, if the picture has one page beside its
+  coarser levels and the line is that of all channels. Anything else only gets a note, such as the
+  square roots that scanners for gels store.
 - A palette is replaced by its colours, on each page by those of its own. In a TIFF there are two
   exceptions, because numbers are worth more than the colours they were last shown in. A palette
   that goes from black to one colour in even steps, as ImageJ writes it, only gives the channel
@@ -442,7 +443,7 @@ these are left out until the manifest has the right ones. The levels of a copy a
 | `space:ignored` | A file gives distances in a way that is not read, such as those on a map, in a unit that nobody knows, or by a resolution that may be that of a print |
 | `levels:assumed` | The file does not say where coarser levels lie |
 | `levels:unknown` | The coarser levels of these labels are those of the file, and nobody knows how they were made. They may have labels that the file does not have |
-| `values:converted` | Samples were converted to 32-bit float with a loss |
+| `values:converted` | Samples were converted to 32 bits with a loss: to floating-point numbers, or labels of 64 bits to whole numbers |
 | `values:calibration-ignored` | A TIFF says what its samples stand for in a way that is not read, such as a curve or square roots, or something else for each channel. They are shown as they are stored |
 | `transform:ignored:{type}` | A coordinate transform the reader does not apply |
 | `axis:as-channels` | An axis of unknown meaning is shown as channels |

@@ -70,7 +70,9 @@ appears only in the two web crates.
 2. The main thread sends a `View`. For each viewport the planner chooses the level whose
    samples match the pixels, lists the bricks that are visible and orders them: the
    coarsest level first, so there is always something to show, then the wanted level from
-   the centre outwards.
+   the centre outwards. Where there are many levels, one in between comes before the wanted
+   one. Until somebody has moved, a slice whose wanted level costs no more than the coarsest
+   begins with the wanted one.
 3. Bricks that are not in memory are requested in **blocks**, which line up with the chunks
    of the file, or with [pieces](docs/adr/0016-pieces-of-chunks.md) of large ones. The three
    colours of a picture are always in one block, so that they arrive together. All blocks of a
@@ -124,7 +126,8 @@ given it back.
 The render worker ends if its code panics, if the browser takes the GPU away, if memory runs
 out, if the GPU reports an error, or if it draws nothing any more without saying so. All five
 are handled in one way: the host makes a new canvas and a new worker, and sends it the last
-view and the cameras. A finished picture of the old canvas stays in front until the new one
+view and the cameras. The same happens if a worker does not answer for half a minute, or if a
+data worker ends. A finished picture of the old canvas stays in front until the new one
 shows the same, but not if memory ran out or the GPU reported an error: then it may be wrong.
 After one of these two, or if it happens twice within five minutes, the new one gets half of
 the GPU memory. After the fourth time within five minutes the host gives up and the interface
@@ -170,7 +173,7 @@ replaced, nothing more is asked for until the host says so.
 |---|---|
 | Is the definition right? | `lens-core` and `lens-cpu` against numbers worked out by hand. [`docs/contract.md`](docs/contract.md) lists which test shows which rule of the platform |
 | Does the GPU draw it? | `lens-gpu` against `lens-cpu`, pixel by pixel: a list of cases, and random scenes |
-| Does the whole engine arrive there? | A store in memory, a view, `lens-engine` until it rests, then the same comparison |
+| Does the whole engine arrive there? | The program `lens` with a store in a folder and a view, until its engine rests, then the same comparison: `lens-cli/tests/program/pictures.rs`. `lens-engine/tests/life.rs` plays a host with samples in memory |
 | Do decisions hold for any input? | Property tests in `lens-plan`: page entries only name live slots, every claimed brick finds room, every state settles |
 | Is it quick over a slow line? | `lens-plan/tests/slow_lines.rs`: whole sessions with a simulated browser, line and server |
 | Does it read real files? | `lens-data` against stores and chunks that `zarr-python` and `numcodecs` have written, old and new versions of both, against computed ones, and against broken files |

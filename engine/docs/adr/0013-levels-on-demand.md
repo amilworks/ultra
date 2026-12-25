@@ -21,24 +21,26 @@ enough that the conversion costs more than all requests that are ever made.
 
 The control plane reads NIfTI, TIFF, PNG and JPEG itself, in pure Go, and computes when asked:
 
-- **Level 0 has the numbers of the file.** Nothing is scaled, rounded or converted.
+- **Level 0 has the numbers of the file.** Nothing is scaled or rounded. Only a palette becomes
+  its colours, and a transparent PNG is laid over white.
 - **Coarser levels are computed from level 0**, chunk by chunk, by the rule of
   `docs/picture.md`: the average of all samples that a sample covers. They are the same
   numbers that the engine's own writer would store, bit by bit, which a test checks.
 - **Labels are never averaged.** There is a second set of levels with the most frequent label.
   A file rarely says whether its numbers are labels, so the request says it:
   `?semantics=labels`. Then the levels that a file has itself are not used either, because nobody
-  knows whether they are averages.
+  knows whether they are averages. Only if the file is too large for others to be computed are they
+  used after all, and a note says so.
 - **No level is written to the disk.** Decoded and computed parts stay in a cache in memory of
   fixed size. The addresses never change their content, so the browser keeps what it got. Only a
   `.nii.gz` is unpacked into the derivative cache, as the previous viewer does it.
 - **What takes too long is refused**, and the previous viewer opens it: volumes of more than
   4 GiB, or 1 GiB if they are in a packed TIFF, and stacks whose strips would have to be unpacked
   again and again. `docs/wire.md` has all the limits.
-- **A converted copy is used where one exists** and the server does not read the file itself, or
-  refuses it. The platform makes them of vendor formats, of every TIFF and of large images. The
-  copy holds the original numbers. We compared all 2,097,152 samples of a Leica file and found no
-  difference.
+- **A converted copy is used where one exists** and the server does not read the file itself,
+  refuses it, or would have to decode a photo of more than 192 MiB. The platform makes them of
+  vendor formats, of every TIFF and of large images. The copy holds the original numbers. We
+  compared all 2,097,152 samples of a Leica file and found no difference.
 
 ## Consequences
 

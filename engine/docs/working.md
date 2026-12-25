@@ -11,10 +11,21 @@ pnpm --dir ../frontend verify:lens  # after that: pictures, accidents and the in
 `cargo xtask check --no-tests` takes seconds once it has been built. CI
 (`.github/workflows/lens-engine.yml`) runs the same commands, `cargo deny check`, and in a
 browser `pnpm --dir frontend verify:lens --gpu software` in two parts: `--only pictures,life`
-and `--only interface`.
+and `--only interface`. `cargo deny` is a program of its own; `deny.toml` says how to install it.
+
+If a run of CI fails, it keeps what differs: `lens-pictures` has the pictures of the tests,
+`lens-browser-pictures` and `lens-browser-interface` those of the browsers, and `lens-modules` the
+modules that it has built. If only the modules differ, run `cargo xtask build-wasm` and commit what
+it writes.
 
 The tests draw with Metal or Vulkan. On Linux without a graphics card, install a driver that
-draws on the processor: `libvulkan1` and `mesa-vulkan-drivers`, as CI does.
+draws on the processor, `libvulkan1` and `mesa-vulkan-drivers`, and set
+`GALLIVM_PERF=no_aos_sampling`, as CI does. Without that the driver rounds what it has filtered to
+8 bits, which is too little for samples of 16 bits.
+
+`verify:lens` needs the packages of the frontend and Playwright's browser. The first time, run
+`pnpm --dir ../frontend install` and `pnpm --dir ../frontend exec playwright install chromium`, on
+Linux with `--with-deps`. Pictures that are wrong are then in `.tmp/lens/wrong`.
 
 `verify:lens` draws on the processor, and on a Mac also with its graphics card and with Safari's
 engine, in a window that nobody sees. That one needs Apple's Command Line Tools.
@@ -34,8 +45,8 @@ cargo run --release -p lens-cli -- render <folder> picture.png --look volume --s
 ```
 
 `--reference` draws the same picture with `lens-cpu`. If the two differ by more than rounding,
-one of them is wrong. `--view` takes a `View` of the engine as JSON, such as the one that
-`place.open` returns below.
+one of them is wrong. `--view` takes the path of a file with a `View` of the engine as JSON, such as
+the one that `place.open` returns below.
 
 ## Looking at it in a browser
 
@@ -99,7 +110,8 @@ say why, in short plain sentences, in British spelling. One idea per module.
 - Invariants get property tests (`proptest`), decisions get simulations.
 - A new test must be able to fail. Break the code once and watch it.
 - Pictures are compared with `lens_testkit`. When one differs, the test writes the expected
-  picture, the actual one and the difference to `target/pictures/`.
+  picture and the actual one to `target/pictures/`. The tests of `lens-gpu` also name the wrong
+  pixels, the others write the difference as a picture.
 - `lens_testkit::cases()` has a small scene for every rule of `docs/picture.md` that one complete
   picture can show, and says what it leaves out. A new rule gets a scene.
   `cargo run --release -p lens-testkit --example gallery` draws them all, to look at.
@@ -130,10 +142,13 @@ say why, in short plain sentences, in British spelling. One idea per module.
 - WGSL may assume that NaN and infinity never happen. Missing values are therefore a large
   finite number, never NaN.
 - `naga` checks every shader in a test, and every struct is compared with its Rust twin.
-- A volume's shader is one loop along the ray ([ADR 0012](adr/0012-one-loop-per-ray.md)).
-  Nothing in it may loop, and no array may be read at a variable place. A loop over channels
-  begins with `for (var lane = 0u; lane < LANES; lane += 1u) {` on a line of its own; the
-  program then has it written out.
+- A volume's shader is one loop along the ray ([ADR 0012](adr/0012-one-loop-per-ray.md)). A loop
+  inside it, or an array that is read at a variable place, costs more than all the rest, so there
+  are few, such as the search for a coarser brick. A loop over channels begins with
+  `for (var lane = 0u; lane < LANES; lane += 1u) {` on a line of its own; the program then has it
+  written out.
+- Every loop has a single way out. When one inside another had several, Mesa's driver for
+  processors drew some of the rays black.
 - Measure before and after: `cargo bench -p lens-gpu --bench frames`. Its times are multiples
   of the plainest renderer's, so they can be compared between machines and days.
 - Drivers keep what they have compiled. To see what a new computer sees, change the text of
@@ -156,8 +171,13 @@ too. The random scenes and the benchmark need it as well.
 **A new codec.** Add it to `lens-data/src/codec`, with a limit on the decoded size, a file
 made by another program, and a broken file.
 
-**A new file format.** Present it as OME-Zarr on the server (ADR 0006). The engine does not
-change.
+**A new file format.** The engine does not change: the server presents it as OME-Zarr (ADR 0006 and
+0013). In `backend/controlplane/internal/httpapi`, add its name to `lensFormats` and say in
+`lensFormatOf` which files have it (`lens_support.go`), and open it in `openFormat`
+(`lens_file.go`). The name also belongs into the default of `ULTRA_CONTROL_LENS_ENGINE_FORMATS`, in
+`internal/config/config.go`, `docker-compose.yml` and the example environments, and its facts into
+section 3 of `docs/wire.md`. Whenever a file is presented in another way than before,
+`lensPresentation` in `lens_store.go` has to grow.
 
 **A new field in `View`.** Give it a default, so that views without it keep working. Decide
 whether it changes the pass. If it does not, no picture is drawn again.

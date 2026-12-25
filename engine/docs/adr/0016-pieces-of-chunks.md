@@ -17,9 +17,9 @@ compresses each of them alone, and begins with a table that says where they are.
 - Such a chunk is a [container](../../crates/lens-data/src/container.rs), read like a shard:
   first the table, then the blocks that hold what is asked for. For everybody but the reader,
   its pieces are the chunks of the file.
-- A chunk is cut along depth and time only. A piece has at least 256 KiB of plain bytes, and as
-  much as a block. A chunk is left whole if it is smaller than 2 MiB or would give fewer than
-  three pieces.
+- A chunk is cut along depth, time and the channels, but never within a slice. A piece has at
+  least 256 KiB of plain bytes, and as much as a block. A chunk is left whole if it is smaller
+  than 2 MiB or would give fewer than three pieces.
 - If at least half of the pieces are wanted, the whole chunk is fetched at once.
 - Blocks that lie close together are fetched with one request, but only if they are equally
   urgent. Writers with several threads store them in any order, so neighbours in the picture

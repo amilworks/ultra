@@ -26,8 +26,9 @@ previous viewer. Each format replaces a rendering path of that viewer.
 
 ## Consequences
 
-- Window, colour, slice, projection and time changes cost no request.
-- Responses never change, so browsers may keep them for good.
+- A change of window, colour or projection costs no request, and another slice or time point only
+  one for what is not there yet.
+- Responses never change, so browsers keep them for a week and do not ask again.
 - The server reads files, checks access and sends numbers. It has no windows, colours or
   projections. The old routes can go when their last caller has moved: exports, thumbnails and
   videos will use the command-line build of the engine.

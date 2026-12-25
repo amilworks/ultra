@@ -52,7 +52,7 @@ export interface ChromeFadeController {
 
 /**
  * Imperative driver wiring the policy to a DOM node. Writes `data-chrome-faded`
- * on `root` (CSS targets `[data-chrome-faded='true'] .viewer-chrome-fade`). Kept
+ * on `root`; in full screen the zoom controls under it fade out (styles.css). Kept
  * ref/DOM-based (no React state) so high-frequency pointermove never triggers a
  * re-render. Reduced-motion pins chrome visible: the idle timer is never armed
  * and fadeNow() is a no-op.

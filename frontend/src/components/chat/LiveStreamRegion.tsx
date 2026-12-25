@@ -1,6 +1,6 @@
-import { ChevronDown } from "lucide-react";
-
 import { MarkdownResponseStream } from "@/components/prompt-kit/markdown-response-stream";
+
+import { Fold } from "./Fold";
 
 export type LiveStreamRegionProps = {
   messageId: string;
@@ -12,7 +12,7 @@ export type LiveStreamRegionProps = {
   onComplete: () => void;
 };
 
-// The streaming-response region. The <details> keeps the stream body MOUNTED while collapsed, so the
+// The streaming-response region. The fold keeps the stream body MOUNTED while collapsed, so the
 // MarkdownResponseStream keeps consuming the (single-consumer) liveStream and accumulating — expanding
 // reveals the full text with no lost tokens. The body is identical in both modes.
 export function LiveStreamRegion({
@@ -24,14 +24,14 @@ export function LiveStreamRegion({
   const body = (
     <div
       id={messageId}
-      className="pk-message-content rounded-lg bg-transparent p-0 text-foreground break-words whitespace-normal"
+      className="pk-message-content text-foreground"
       // a11y: the text updates ~60fps while streaming. aria-busy tells assistive tech the region is
       // mid-update and aria-live="off" suppresses per-frame announcements.
       aria-busy="true"
       aria-live="off"
     >
       <MarkdownResponseStream
-        className="w-full bg-transparent p-0 text-foreground"
+        className="w-full text-foreground"
         textStream={liveStream}
         onComplete={onComplete}
       />
@@ -43,12 +43,8 @@ export function LiveStreamRegion({
   }
 
   return (
-    <details className="live-reasoning mt-0.5">
-      <summary className="live-reasoning-summary">
-        <ChevronDown className="live-reasoning-chevron size-3.5" aria-hidden />
-        <span>Show live reasoning</span>
-      </summary>
-      <div className="live-reasoning-body">{body}</div>
-    </details>
+    <Fold summary="Live reasoning" className="live-reasoning">
+      {body}
+    </Fold>
   );
 }

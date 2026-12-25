@@ -59,10 +59,6 @@ export const ComposerFallbackEditor = forwardRef<ComposerHandle, ComposerEditorP
       lastTokenKey.current = key;
     }, [props.value, props.tokens]);
 
-    useEffect(() => {
-      propsRef.current.onReady?.();
-    }, []);
-
     const emitMention = useCallback(() => {
       const node = textareaRef.current;
       if (!node) {

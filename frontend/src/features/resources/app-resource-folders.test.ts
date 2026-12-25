@@ -37,12 +37,70 @@ describe("Resources app folder search wiring", () => {
   });
 
   it("uses recoverable trash language for resource lifecycle confirmations", () => {
-    expect(appSource).toContain("Move resource to trash?");
-    expect(appSource).toContain("Move selected resources to trash?");
-    expect(appSource).toContain("You can restore it from Deleted when needed.");
-    expect(appSource).toContain("You can restore them from Deleted when needed.");
+    expect(appSource).toContain('question="Move this file to trash?"');
+    expect(appSource).toContain("items to trash?`");
+    expect(appSource).toContain("stays in the trash until you restore it.");
+    expect(appSource).toContain("They stay in the trash until you restore them.");
+    // Nothing is lost, so neither button is the red one.
+    const trash = appSource.slice(
+      appSource.indexOf('question="Move this file to trash?"'),
+      appSource.indexOf("</SidebarInset>")
+    );
+    expect(trash.match(/confirmLabel="Move to trash"/g)).toHaveLength(2);
+    expect(trash).not.toMatch(/\bdestructive\b/);
     expect(appSource).not.toContain("Delete uploaded resource?");
     expect(appSource).not.toContain("Delete selected resources?");
     expect(appSource).not.toContain("from your resource browser, BisQue catalog, and local cache?");
+  });
+
+  it("offers to undo every move to trash, and only once it has happened", () => {
+    // One file, a selection, a folder. Undo is the same restore the trash offers.
+    expect(appSource).toMatch(
+      /await apiClient\.deleteResource\(fileId\);[\s\S]{0,160}?showUndoToast\("Moved to trash", \(\) => \{\s*void restoreResource\(resource\);/
+    );
+    expect(appSource).toMatch(
+      /await deleteBulkResourcesRequest\(apiClient, fileIds\);[\s\S]{0,160}?showUndoToast\([\s\S]{0,200}?void restoreSelectedResources\(targets\);/
+    );
+    expect(appSource).toMatch(
+      /await deleteResourceCollectionFromResources\(collection\);\s*showUndoToast\("Folder moved to trash", \(\) => \{\s*void restoreResourceCollection\(collection\);/
+    );
+  });
+
+  it("keeps an error a dialog shows out of the page behind it", () => {
+    // Shown twice, one of the two is always stale. What has no dialog still says it on the page.
+    const rethrows = (setsPageError: boolean): string[] =>
+      [...appSource.matchAll(/\n {2}const (\w+) = useCallback\([\s\S]*?\n {2}\);/g)]
+        .filter(([body]) => /throw Object\.assign\(new Error\(/.test(body))
+        .filter(([body]) => /setResourcesError\(message\)/.test(body) === setsPageError)
+        .map(([, name]) => name)
+        .filter((name) => /^(add|create|delete|remove|rename|revoke)Resource|^create\w*Share/.test(name));
+    expect(rethrows(true)).toEqual([
+      "addResourcesToFolderFromSelection",
+      "deleteResourceCollectionFromResources",
+      "removeResourceFromActiveCollection",
+    ]);
+    expect(rethrows(false)).toEqual([
+      "createResourceFolderFromSelection",
+      "renameResourceFromResources",
+      "renameResourceCollectionFromResources",
+      "createResourceShareGrantFromResources",
+      "createBulkResourceShareGrantsFromResources",
+      "createResourceCollectionShareGrantsFromResources",
+      "revokeResourceShareGrantFromResources",
+      "revokeResourceCollectionShareGrantFromResources",
+    ]);
+  });
+
+  it("tells a list that did not come from something else that went wrong", () => {
+    expect(appSource).toMatch(
+      /setResourcesError\(normalizeApiError\(error\)\);\s*setResourcesLoadFailed\(true\);/
+    );
+    expect(appSource.match(/setResourcesLoadFailed\(true\)/g)).toHaveLength(1);
+    expect(appSource).toContain("loadFailed={resourcesLoadFailed}");
+  });
+
+  it("leaves search to the screen, which keeps its field in reach on a phone", () => {
+    expect(appSource).not.toContain('aria-label="Search resources"');
+    expect(appSource).not.toMatch(/focusSearchSignal/);
   });
 });

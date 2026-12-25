@@ -1,5 +1,7 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { tokenValue } from "@/test/cssTokens";
+import { contrast } from "../../design-system/ladder.mjs";
 import { AdminPlatformValue } from "./AdminPlatformValue";
 import type { AdminMetricsResponse } from "../types";
 
@@ -82,8 +84,6 @@ describe("AdminPlatformValue", () => {
       <AdminPlatformValue
         metrics={sampleMetrics}
         loading={false}
-        rangeDays={90}
-        onRangeDaysChange={vi.fn()}
       />
     );
 
@@ -108,8 +108,8 @@ describe("AdminPlatformValue", () => {
 
     // Total-tokens KPI (replaces the per-run efficiency tile) shows the
     // aggregate across all users.
-    expect(screen.getAllByText("Total tokens").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText("18M").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("Total tokens")).toBeInTheDocument();
+    expect(screen.getByText("18M")).toBeInTheDocument();
 
     // Cost reports tokens (no prices configured) and flags the unpriced model.
     expect(screen.getByText("AI usage and cost")).toBeInTheDocument();
@@ -128,7 +128,7 @@ describe("AdminPlatformValue", () => {
       kpis: { ...sampleMetrics.kpis, week4_retention_pct: null },
     };
     render(
-      <AdminPlatformValue metrics={tiny} loading={false} rangeDays={90} onRangeDaysChange={vi.fn()} />
+      <AdminPlatformValue metrics={tiny} loading={false} />
     );
     expect(screen.getByText(/\+1 vs last week/)).toBeInTheDocument();
     expect(screen.queryByText(/100% vs/)).not.toBeInTheDocument();
@@ -145,10 +145,82 @@ describe("AdminPlatformValue", () => {
       <AdminPlatformValue
         metrics={unavailable}
         loading={false}
-        rangeDays={90}
-        onRangeDaysChange={vi.fn()}
       />
     );
     expect(screen.getByText(/Value metrics need the Postgres store/i)).toBeInTheDocument();
+  });
+
+  it("keeps every retention number readable on its step, in both themes", () => {
+    const values = [100, 72, 55, 41, 25, 9, 0, null];
+    render(
+      <AdminPlatformValue
+        metrics={{
+          ...sampleMetrics,
+          retention_cohorts: {
+            unit: "week",
+            max_periods: values.length,
+            cohorts: [{ cohort_start: "2026-05-25", size: 41, values_pct: values, retained: [] }],
+          },
+        }}
+        loading={false}
+      />
+    );
+    const row = screen.getByRole("rowheader", { name: "May 25" }).closest("tr") as HTMLElement;
+    const [people, ...cells] = within(row).getAllByRole("cell");
+    expect(people).toHaveTextContent("41");
+    expect(cells.map((cell) => cell.textContent)).toEqual(["100", "72", "55", "41", "25", "9", "0", "·"]);
+
+    const steps = cells.slice(0, 6).map((cell) => ({
+      ground: /bg-\((--chart-seq-\d)\)/.exec(cell.className)?.[1] ?? "",
+      ink: cell.className.includes("text-on-ink") ? "--on-ink" : "--text-main",
+    }));
+    expect(new Set(steps.map((step) => step.ground)).size).toBe(6);
+    for (const theme of ["light", "dark"] as const) {
+      for (const { ground, ink } of steps) {
+        expect(
+          contrast(tokenValue(theme, ink) ?? "", tokenValue(theme, ground) ?? ""),
+          `${ink} on ${ground}, ${theme}`
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+    // Nothing yet has no ground at all; nobody came back is the grey of an empty track.
+    expect(cells[6]).toHaveClass("bg-(--fill-1)");
+    expect(cells[7].className).not.toContain("bg-");
+  });
+
+  it("says so in the chart's place instead of drawing an empty frame", () => {
+    const quiet: AdminMetricsResponse = {
+      ...sampleMetrics,
+      north_star: { ...sampleMetrics.north_star, current_week: 0, previous_week: 0, delta_pct: null, weekly: [] },
+    };
+    const { rerender } = render(
+      <AdminPlatformValue
+        metrics={{ ...quiet, kpis: { ...quiet.kpis, total_runs: 0, useful_runs: 0 } }}
+        loading={false}
+      />
+    );
+    const card = screen
+      .getByRole("heading", { name: "Researchers with a useful run, by week" })
+      .closest<HTMLElement>("[data-slot='card']") as HTMLElement;
+    expect(within(card).getByText("No runs in this period")).toBeInTheDocument();
+    expect(card.querySelector("[data-slot='chart']")).toBeNull();
+
+    // There were runs; none of them was a useful one.
+    rerender(<AdminPlatformValue metrics={quiet} loading={false} />);
+    expect(within(card).getByText("No useful runs in this period")).toBeInTheDocument();
+  });
+
+  it("offers another try when the figures didn't load, and shapes while they do", () => {
+    const onRetry = vi.fn();
+    const { rerender } = render(
+      <AdminPlatformValue metrics={null} loading={false} loadError="connection refused" onRetry={onRetry} />
+    );
+    expect(screen.getByText("Ultra couldn’t load the platform figures")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+
+    rerender(<AdminPlatformValue metrics={null} loading loadError="connection refused" onRetry={onRetry} />);
+    expect(screen.queryByText("Ultra couldn’t load the platform figures")).not.toBeInTheDocument();
+    expect(screen.getByText("Loading platform value")).toBeInTheDocument();
   });
 });

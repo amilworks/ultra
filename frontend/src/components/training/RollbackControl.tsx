@@ -1,8 +1,7 @@
-// The rollback + override + dismiss + freeze dialogs (§14.6 R/O/D/F).
-// Rollback is instant and UNGATED; the override requires a recorded reason
-// (validated by submit-attempt + inline error, never a disabled confirm).
+// The four confirmations. Going back is immediate and needs no comparison. Switching everyone without a check
+// on a new survey needs a reason: it is asked for when the button is pressed, never by disabling the button.
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import {
   AlertDialog,
@@ -14,7 +13,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Label } from "@/components/ui/label";
+import { Field } from "@/components/ui/field";
+import { Textarea } from "@/components/ui/textarea";
 
 export type TrainingDialogKind = "rollback" | "override" | "dismiss" | "freeze" | null;
 
@@ -35,6 +35,9 @@ export function TrainingDialogs({
 }) {
   const [reason, setReason] = useState("");
   const [reasonError, setReasonError] = useState(false);
+  const reasonRef = useRef<HTMLTextAreaElement>(null);
+  // The dialog has no button of its own, so it remembers what to give the focus back to.
+  const opener = useRef<HTMLElement | null>(null);
 
   const close = () => {
     setReason("");
@@ -48,65 +51,75 @@ export function TrainingDialogs({
 
   const copy = {
     rollback: {
-      title: `Roll back to ${targetVersionId}?`,
-      body: `Production flips back immediately — no benchmark is required to return to a known-good version. ${activeVersionId} will be retired, and this action is recorded in the audit log.`,
+      title: `Go back to ${targetVersionId}?`,
+      body: `It answers every request from now on, and ${activeVersionId || "the current version"} is retired. The change is recorded in the audit log.`,
       confirm: "Roll back",
     },
     override: {
-      title: "Promote to active without a generalization check?",
-      body: "No held-out survey data exists yet, so this candidate has not been measured on unseen geography — the gate has verified anti-forgetting and the production operating point only. This promotion is recorded in the audit log as an override.",
-      confirm: "Promote anyway",
+      title: "Switch everyone without a check on a new survey?",
+      body: "This version was only measured on surveys it already knows and on live requests. How it does somewhere new isn’t known. The switch is recorded in the audit log.",
+      confirm: "Switch everyone",
     },
     dismiss: {
-      title: `Dismiss candidate ${targetVersionId}?`,
-      body: "The candidate is marked rejected and will not be promoted. Your current model is unchanged. This is recorded in the audit log.",
-      confirm: "Dismiss candidate",
+      title: `Set ${targetVersionId} aside?`,
+      body: "It won’t be used, and you can’t undo this. Your current version stays as it is. The decision is recorded in the audit log.",
+      confirm: "Set aside",
     },
     freeze: {
-      title: "Freeze the gold set?",
-      body: `${goldDraftSummary} Once frozen, the gold set never changes — every future candidate takes this exact exam.`,
-      confirm: "Freeze gold set",
+      title: "Prepare the test images?",
+      body: `${goldDraftSummary} Once prepared they never change, so every version is measured on the same images.`,
+      confirm: "Prepare test images",
     },
   }[kind];
 
   return (
     <AlertDialog open onOpenChange={(open) => (!open ? close() : undefined)}>
-      <AlertDialogContent>
+      <AlertDialogContent
+        className="[overflow-wrap:anywhere]"
+        onOpenAutoFocus={() => {
+          opener.current = document.activeElement as HTMLElement | null;
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          opener.current?.focus();
+        }}
+      >
         <AlertDialogHeader>
           <AlertDialogTitle>{copy.title}</AlertDialogTitle>
           <AlertDialogDescription>{copy.body}</AlertDialogDescription>
         </AlertDialogHeader>
         {kind === "override" ? (
-          <div style={{ display: "grid", gap: "0.4rem" }}>
-            <Label htmlFor="training-override-reason">Reason — required, recorded in the audit log</Label>
-            <textarea
+          <Field
+            label="Why you’re switching anyway"
+            htmlFor="training-override-reason"
+            help="Kept in the audit log."
+            error={reasonError ? "Write a reason first." : undefined}
+          >
+            <Textarea
+              ref={reasonRef}
               id="training-override-reason"
+              aria-describedby="training-override-reason-note"
+              aria-invalid={reasonError}
               value={reason}
-              onChange={(event) => setReason(event.target.value)}
-              rows={3}
-              style={{
-                border: "1px solid var(--line)",
-                borderRadius: "var(--radius-row)",
-                padding: "0.5rem",
-                background: "transparent",
-                color: "var(--text-main)",
-                font: "inherit",
+              onChange={(event) => {
+                setReason(event.target.value);
+                setReasonError(false);
               }}
             />
-            {reasonError ? <p className="training-inline-error">A reason is required.</p> : null}
-          </div>
+          </Field>
         ) : null}
         <AlertDialogFooter>
-          <AlertDialogCancel onClick={close}>Cancel</AlertDialogCancel>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
           <AlertDialogAction
+            variant={kind === "dismiss" ? "destructive" : "default"}
             onClick={(event) => {
               if (kind === "override" && reason.trim() === "") {
                 event.preventDefault();
                 setReasonError(true);
+                reasonRef.current?.focus();
                 return;
               }
               onConfirm(kind, reason.trim() || undefined);
-              close();
             }}
           >
             {copy.confirm}

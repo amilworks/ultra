@@ -33,12 +33,7 @@ export const deriveComposerStage = (inputs: ComposerStageInputs): ComposerStage 
   return "rest";
 };
 
-/** The key contract, stated where the keys are: ↵ queues during a run, ⌘↵ steers. */
-export const composerKeysHint = (running: boolean): string =>
-  running ? "queue for after · ⌘↵ steer" : "send · ⇧↵ new line";
-
 export type ComposerPlaceholderInputs = {
-  hydrated: boolean;
   welcomeStage: boolean;
   readMode: boolean;
   running: boolean;
@@ -48,9 +43,6 @@ export type ComposerPlaceholderInputs = {
 };
 
 export const composerPlaceholder = (inputs: ComposerPlaceholderInputs): string => {
-  if (!inputs.hydrated) {
-    return "Loading chat…";
-  }
   if (inputs.readMode && !inputs.running) {
     return "Just start typing";
   }
@@ -61,7 +53,7 @@ export const composerPlaceholder = (inputs: ComposerPlaceholderInputs): string =
 };
 
 /** The @ picker's desktop width; the anchor is clamped so it never overflows the surface. */
-export const COMPOSER_MENTION_WIDTH = 380;
+export const COMPOSER_MENTION_WIDTH = 440;
 
 export const clampMentionAnchor = (left: number, hostWidth: number): number =>
   Math.max(0, Math.min(left, Math.max(0, hostWidth - COMPOSER_MENTION_WIDTH)));

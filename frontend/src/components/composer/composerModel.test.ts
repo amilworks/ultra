@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   clampMentionAnchor,
-  composerKeysHint,
   composerPlaceholder,
   deriveComposerStage,
 } from "./composerModel";
@@ -32,15 +31,8 @@ describe("deriveComposerStage", () => {
   });
 });
 
-describe("composerKeysHint", () => {
-  it("states the run contract: ↵ queues, ⌘↵ steers", () => {
-    expect(composerKeysHint(true)).toBe("queue for after · ⌘↵ steer");
-    expect(composerKeysHint(false)).toBe("send · ⇧↵ new line");
-  });
-});
-
 describe("composerPlaceholder", () => {
-  const base = { hydrated: true, welcomeStage: false, readMode: false, running: false, hasTokens: false, hasFiles: false, phone: false };
+  const base = { welcomeStage: false, readMode: false, running: false, hasTokens: false, hasFiles: false, phone: false };
   it("keeps the same simple invitation on desktop, phone, and the welcome stage", () => {
     expect(composerPlaceholder(base)).toBe("Ask Ultra…");
     expect(composerPlaceholder({ ...base, phone: true })).toBe("Ask Ultra…");
@@ -50,15 +42,17 @@ describe("composerPlaceholder", () => {
     expect(composerPlaceholder({ ...base, readMode: true })).toBe("Just start typing");
     expect(composerPlaceholder({ ...base, running: true, readMode: true })).toBe("Steer this run, or queue for after");
   });
-  it("keeps the invitation with files, and identifies the loading state", () => {
+  it("keeps the invitation with files, and has no words for loading", () => {
     expect(composerPlaceholder({ ...base, hasTokens: true })).toBe("Ask Ultra…");
-    expect(composerPlaceholder({ ...base, hydrated: false })).toBe("Loading chat…");
+    expect(composerPlaceholder({ ...base, hasFiles: true })).toBe("Ask Ultra…");
+    // The transcript says that a chat is loading. The invitation never changes under it.
+    expect(composerPlaceholder.toString()).not.toMatch(/loading/i);
   });
 });
 
 describe("clampMentionAnchor", () => {
   it("keeps the picker inside the surface", () => {
-    expect(clampMentionAnchor(900, 1000)).toBe(620);
+    expect(clampMentionAnchor(900, 1000)).toBe(560);
     expect(clampMentionAnchor(-4, 1000)).toBe(0);
     expect(clampMentionAnchor(100, 300)).toBe(0);
   });

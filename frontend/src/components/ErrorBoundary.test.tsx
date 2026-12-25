@@ -2,7 +2,7 @@ import { useState } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ErrorBoundary } from "./ErrorBoundary";
+import { AppErrorScreen, ErrorBoundary } from "./ErrorBoundary";
 
 function Boom({ explode }: { explode: boolean }) {
   if (explode) {
@@ -30,15 +30,31 @@ describe("ErrorBoundary", () => {
     expect(screen.getByText("healthy content")).toBeInTheDocument();
   });
 
-  it("renders the calm inline fallback when a child throws", () => {
+  it("puts a problem with one way out in the place of what failed", () => {
     render(
-      <ErrorBoundary>
+      <>
+        <ErrorBoundary>
+          <Boom explode />
+        </ErrorBoundary>
+        <p>the rest of the page</p>
+      </>
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn’t show this part");
+    expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Reload"]);
+    expect(screen.getByText("the rest of the page")).toBeInTheDocument();
+  });
+
+  it("keeps the raw message under Details when the whole app is gone", () => {
+    render(
+      <ErrorBoundary fallback={({ error }) => <AppErrorScreen error={error} />}>
         <Boom explode />
       </ErrorBoundary>
     );
-    expect(screen.getByRole("alert")).toBeInTheDocument();
-    expect(screen.getByText("This part couldn’t be displayed.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(screen.getByRole("main")).toContainElement(screen.getByRole("alert"));
+    expect(screen.getByRole("button", { name: "Reload" })).toBeInTheDocument();
+    expect(screen.queryByText("kaboom")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(screen.getByText("kaboom")).toBeInTheDocument();
   });
 
   it("supports a custom fallback receiving the error", () => {

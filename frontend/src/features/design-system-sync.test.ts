@@ -124,7 +124,7 @@ describe("the chrome grammar", () => {
     expect(styles.slice(at)).toContain("@keyframes ui-float-in");
     // The composer keeps its instant menus because the grammar cannot outrank it.
     expect(styles.slice(0, at)).toMatch(
-      /\.composer-control-menu\[data-slot="dropdown-menu-content"\]\s*\{[^}]*animation: none;/
+      /\.composer-control-menu\s*\{[^}]*animation: none;/
     );
   });
 
@@ -186,23 +186,29 @@ describe("the chrome grammar", () => {
   });
 
   it("promotes muted ink on a highlighted row so detail text keeps AA", () => {
+    // The composer's lists keep focus in the text, so their lit row is a class.
     expect(styles).toMatch(
-      /\[cmdk-item\]\s*\):is\(\[data-highlighted\], \[data-selected="true"\], \[aria-selected="true"\]\) \{\s*--text-muted: var\(--text-secondary\);[^}]*--muted-foreground: var\(--text-muted\);\s*--composer-muted: var\(--text-muted\);/
+      /\.composer-menu-row-active,\s*[^{]*\{\s*--text-muted: var\(--text-secondary\);\s*background: var\(--fill-2\);/
+    );
+    expect(styles).toMatch(
+      /\[cmdk-item\]\s*\):is\(\[data-highlighted\], \[data-selected="true"\], \[aria-selected="true"\]\) \{\s*--text-muted: var\(--text-secondary\);[^}]*--muted-foreground: var\(--text-muted\);/
     );
   });
 
-  it("routes radii through the role tokens and holds the off-scale legacy", () => {
-    // A literal on the role scale is a token nobody used.
-    expect(stylesNoComments).not.toMatch(/border-radius:\s*(4|8|10|12|16|20|999)px;/);
-    const offScale = [...stylesNoComments.matchAll(/border-radius:\s*[\d.]+(px|rem)\b/g)];
-    expect(offScale.length).toBeLessThanOrEqual(86);
+  it("routes radii through the role tokens", () => {
+    // A literal on the role scale is a token nobody used, and one off it is a corner of its own.
+    expect(stylesNoComments).not.toMatch(/border-radius:\s*[\d.]+(px|rem|em)\b/);
   });
 
   it("keeps keyboard focus at the ring ink, never a faded mix", () => {
     expect(stylesNoComments).not.toMatch(
       /:focus-visible[^{]*\{[^}]*outline:\s*2px solid color-mix\(in oklab, var\(--(foreground|text-main|brand|ring)\) \d+%, transparent\)/
     );
-    expect(rule(".chat-find-bar:focus-within")).toContain("border-color: var(--ring)");
+    expect(stylesNoComments).toMatch(
+      /\.chat-find-bar\s*\):has\(:is\(input, textarea\):focus\) \{\s*outline: 2px solid var\(--ring\);/
+    );
+    // The find bar takes that ring from the field-shell rule and draws none of its own.
+    expect(rule(".chat-find-bar")).not.toMatch(/outline|--ring/);
   });
 });
 
@@ -221,11 +227,11 @@ describe("the focus grammar", () => {
     .filter(({ selector }) => /:focus(-visible|-within)?\b/.test(selector));
 
   it("draws every focus ring as the one ring: 2px of ring ink, 2px off or inset", () => {
-    const RING_INKS = ["var(--ring)", "var(--sidebar-ring)", "var(--composer-focus)"];
-    // The two grounds ring ink cannot read on: glass over imagery, and the
-    // launch notice's own colour.
-    const ON_COLOUR = ["currentColor", "var(--ultra-launch-foreground)"];
-    expect(focusRules.length).toBeGreaterThan(50);
+    const RING_INKS = ["var(--ring)", "var(--sidebar-ring)"];
+    // The one ground ring ink cannot read on: glass over imagery.
+    const ON_COLOUR = ["currentColor"];
+    // Enough to know the parser found them. The shared parts ring themselves, so this number only falls.
+    expect(focusRules.length).toBeGreaterThan(10);
     for (const { selector, body } of focusRules) {
       const outline = body.match(/(?:^|;|\s)outline:\s*([^;]+);/)?.[1].trim();
       if (outline && outline !== "none") {
@@ -270,12 +276,8 @@ describe("the focus grammar", () => {
       /:root\[data-focus-source="pointer"\]\s*:is\(\s*input:not\([^)]*\),\s*textarea\s*\):focus-visible \{\s*outline: none;/
     );
     const SHELLS = [
-      ".resource-browser-search-field",
-      ".notes-search",
-      ".notes-resource-search",
-      ".notes-link-pop",
+      "[data-field-shell]",
       ".chat-find-bar",
-      '.composer-note-picker [data-slot="command-input-wrapper"]',
     ];
     const inner = stylesNoComments.match(/:is\(([^)]*(?:\([^)]*\)[^)]*)*)\)\s*:is\(input, textarea\):focus-visible \{\s*outline: none;/)?.[1] ?? "";
     const ring = stylesNoComments.match(
@@ -332,9 +334,8 @@ describe("the primitives speak the grammar", () => {
 
   it("rings rows and regions inset, where their scroller cannot clip the ring", () => {
     for (const [name, inset] of [
-      ["sidebar.tsx", 3],
-      ["scroll-area.tsx", 1],
-      ["tabs.tsx", 2],
+      ["sidebar.tsx", 2],
+      ["tabs.tsx", 3],
       ["list-row.tsx", 1],
     ] as const) {
       const source = primitives.find(([file]) => file === name)?.[1] ?? "";

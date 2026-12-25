@@ -17,6 +17,14 @@ const pageSource = readFileSync(
   path.join(process.cwd(), "src/components/NotesPage.tsx"),
   "utf8"
 );
+const listSource = readFileSync(
+  path.join(process.cwd(), "src/components/notes/NotesListPane.tsx"),
+  "utf8"
+);
+const slashSource = readFileSync(
+  path.join(process.cwd(), "src/components/notes/slashBlocks.ts"),
+  "utf8"
+);
 const apiSource = readFileSync(path.join(process.cwd(), "src/lib/api.ts"), "utf8");
 const navSource = readFileSync(path.join(process.cwd(), "src/lib/navUrl.ts"), "utf8");
 const styles = readFileSync(path.join(process.cwd(), "src/styles.css"), "utf8");
@@ -36,14 +44,17 @@ const ultraLibSource = readFileSync(
 
 describe("navigation", () => {
   it("sits directly below Resources in the sidebar with its own shortcut", () => {
-    const resourcesIndex = appSource.indexOf("<span>Resources</span>");
-    const notesIndex = appSource.indexOf("<span>Notes</span>");
-    const trainingIndex = appSource.indexOf("Training dashboard (⌘+Shift+T)");
-    expect(resourcesIndex).toBeGreaterThan(-1);
-    expect(notesIndex).toBeGreaterThan(resourcesIndex);
-    expect(notesIndex).toBeLessThan(trainingIndex);
+    const places = appSource.match(/const sidebarPlaces: SidebarPlace\[\] = \[([\s\S]*?)\n {2}\];/)?.[1] ?? "";
+    expect([...places.matchAll(/\bid: "([\w-]+)"/g)].map(([, id]) => id)).toEqual([
+      "new-chat",
+      "resources",
+      "notes",
+      "training",
+      "admin",
+      "lens",
+    ]);
+    expect(places).toMatch(/id: "notes",\s*label: "Notes",[^}]*shortcutKey: NOTES_SHORTCUT_KEY,/);
     expect(appSource).toContain('const NOTES_SHORTCUT_KEY = "u";');
-    expect(appSource).toContain('title="Notes (⌘+Shift+U)"');
   });
 
   it("participates in URL-as-state so Back/refresh keep the panel", () => {
@@ -69,7 +80,8 @@ describe("frictionless editing", () => {
   it("never creates blank list clutter; the empty state offers one direct action", () => {
     expect(pageSource).not.toContain("autoCreatedRef");
     expect(pageSource).toContain("!meaningfulDraft(currentDraft)");
-    expect(pageSource).toContain("Write your first note");
+    expect(listSource).toContain('title="No notes yet"');
+    expect(listSource).toMatch(/action=\{\s*<Button type="button" variant="outline" onClick=\{onNew\}>/);
   });
 
   it("title Enter/Tab drops straight into the body — whichever surface is active", () => {
@@ -112,21 +124,21 @@ describe("frictionless editing", () => {
     expect(pageSource).toContain('if (event.key === "/")');
     expect(pageSource).toContain("caret === lineStart");
     for (const block of ["Heading", "To-do list", "Table", "Code", "Divider"]) {
-      expect(pageSource).toContain(`label: "${block}"`);
+      expect(slashSource).toContain(`label: "${block}"`);
     }
   });
 
   it("confirms permanent deletion with an accessible alert dialog", () => {
     expect(pageSource).toContain("<AlertDialog");
-    expect(pageSource).toContain("This permanently deletes this Note and cannot be undone.");
+    expect(pageSource).toContain("It leaves your account and this device. You can’t undo this.");
     expect(pageSource).not.toContain("window.confirm");
   });
 
   it("uses calm user-facing Notes language and one durable paused-add surface", () => {
     expect(appSource).toContain('label="Opening Notes"');
     expect(appSource).not.toContain("stay out of the main bundle");
-    expect(pageSource).toContain("Using Notes in chat is currently unavailable.");
-    expect(appSource).toContain("is paused. Your exact selection is protected.");
+    expect(listSource).toContain("Using Notes in chat is currently unavailable.");
+    expect(appSource).toContain("is paused. Your selection is kept.");
     expect(appSource).not.toContain('showActionToast("Add to note paused"');
   });
 });
@@ -147,9 +159,21 @@ describe("plumbing", () => {
   });
 
   it("styles stay in tokens, and the page collapses to the editor on phones", () => {
-    const chip = styles.match(/\.notes-row-title\s*\{[^}]*\}/s)?.[0];
-    expect(chip).toContain("var(--sidebar-nav-foreground)");
-    expect(styles).toMatch(/@media \(max-width: 960px\)[\s\S]{0,200}\.notes-page \{ grid-template-columns: 1fr; \}/);
+    const block = [...styles.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]*\.notes-[^{}]*)\{([^{}]*)\}/g)]
+      .map(([rule]) => rule)
+      .join("");
+    expect(block.length).toBeGreaterThan(1000);
+    // Every size, corner, colour and shadow is a token; a raw one here is a second design system starting.
+    expect(block).not.toMatch(/font-size:\s*[\d.]+(px|rem)/);
+    expect(block).not.toMatch(/border-radius:\s*[\d.]/);
+    expect(block).not.toMatch(/box-shadow/);
+    expect(block).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(/i);
+    // Shared parts are not restyled from here: the page's own rules are the frame and the writing surface.
+    expect(block).not.toMatch(/\.notes-[\w-]*(button|menu|toolbar|search|row|dialog|pop)\b/);
+    expect(block).toContain("grid-template-columns: var(--frame-list) minmax(0, 1fr);");
+    expect(styles).toMatch(
+      /@media \(max-width: 1079\.98px\) \{\s*\.notes-page \{ display: flex; \}\s*\.notes-list \{ display: none; \}/
+    );
   });
 
   it("the harness serves notes so the page can be driven end to end", () => {
@@ -185,7 +209,7 @@ describe("media in notes — one pipeline, one catalog", () => {
     expect(pageSource).toContain("apiClient.uploadFiles(files)");
     expect(pageSource).toContain("<FileUpload");
     expect(pageSource).toContain("onPaste={handleBodyPaste}");
-    expect(pageSource).toContain('id: "media", label: "Upload file"');
+    expect(slashSource).toContain('id: "media", label: "Upload file"');
     // No parallel upload endpoint, no note-private storage.
     expect(pageSource).not.toContain("uploadNoteMedia");
   });
@@ -211,7 +235,7 @@ describe("media in notes — one pipeline, one catalog", () => {
     const img = styles.match(/\.notes-media-img\s*\{[^}]*\}/s)?.[0];
     const video = styles.match(/\.notes-media-video\s*\{[^}]*\}/s)?.[0];
     expect(img).toContain("var(--line)");
-    expect(img).toContain("var(--radius)");
+    expect(img).toContain("var(--radius-card)");
     expect(video).toContain("var(--line)");
     expect(video).toContain("max-width: 100%");
   });

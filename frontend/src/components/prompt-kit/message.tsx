@@ -1,9 +1,5 @@
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
+import { Button } from "@/components/ui/button";
+import { Tip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import React from "react";
 import { LazyMarkdown } from "./lazy-markdown";
@@ -42,7 +38,7 @@ export function MessageContent({
   ...props
 }: MessageContentProps) {
   const classNames = cn(
-    "pk-message-content rounded-lg bg-secondary p-2 text-foreground break-words whitespace-normal",
+    "pk-message-content text-foreground break-words whitespace-normal",
     className
   );
 
@@ -73,44 +69,48 @@ export function MessageContent({
 }
 
 export type MessageActionsProps = {
+  /** Whose message it is: a question's actions sit under its end, an answer's under its start. */
+  from: "user" | "assistant";
+  /** The last turn keeps its actions in sight. Every other row shows them on hover and focus. */
+  pinned?: boolean;
+  /** The answer is still being written: the row keeps its place and shows nothing. */
+  waiting?: boolean;
   children: React.ReactNode;
-  className?: string;
-} & React.HTMLProps<HTMLDivElement>;
+};
 
-export function MessageActions({
-  children,
-  className,
-  ...props
-}: MessageActionsProps) {
+export function MessageActions({ from, pinned = false, waiting = false, children }: MessageActionsProps) {
   return (
-    <div className={cn("pk-message-actions text-muted-foreground flex items-center gap-2", className)} {...props}>
+    <div
+      className="chat-message-actions"
+      data-role={from}
+      data-pinned={pinned || undefined}
+      data-waiting={waiting || undefined}
+    >
       {children}
     </div>
   );
 }
 
-export type MessageActionProps = {
-  className?: string;
-  tooltip: React.ReactNode;
-  children: React.ReactNode;
-  side?: "top" | "bottom" | "left" | "right";
-} & React.ComponentProps<typeof Tooltip>;
+export type MessageActionProps = Omit<React.ComponentProps<"button">, "aria-label"> & {
+  /** Says what it does, and once done, that it is done. It is the accessible name. */
+  label: string;
+  /** The shorter words beside the pointer. */
+  tip: string;
+};
 
-export function MessageAction({
-  tooltip,
-  children,
-  className,
-  side = "top",
-  ...props
-}: MessageActionProps) {
+export function MessageAction({ label, tip, className, children, ...props }: MessageActionProps) {
   return (
-    <TooltipProvider>
-      <Tooltip {...props}>
-        <TooltipTrigger asChild>{children}</TooltipTrigger>
-        <TooltipContent side={side} className={className}>
-          {tooltip}
-        </TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
+    <Tip label={tip}>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        aria-label={label}
+        className={cn("text-muted-foreground", className)}
+        {...props}
+      >
+        {children}
+      </Button>
+    </Tip>
   );
 }

@@ -90,6 +90,9 @@
   --glass: rgba(20, 22, 24, 0.78);
   --glass-hover: rgba(255, 255, 255, 0.12);
   --on-glass: #f2f3f3;
+  --viewer-volume: #08090b;
+  --viewer-crosshair: rgba(115, 223, 255, 0.92);
+  --viewer-measure: #ffcb5c;
   --motion-ease: cubic-bezier(0.16, 1, 0.3, 1);
   --motion-press: 40ms;
   --motion-hover-in: 60ms;

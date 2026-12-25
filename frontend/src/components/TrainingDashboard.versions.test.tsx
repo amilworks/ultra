@@ -1,5 +1,5 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApiClient } from "@/lib/api";
 import { TrainingDashboard } from "./TrainingDashboard";
 
@@ -47,7 +47,7 @@ const fakeApi = (currentStatus: () => ReturnType<typeof status>) => ({
   listTrainingModels: vi.fn(async () => ({ count: 1, models: [{ key: MODEL, capabilities: ["SYNC", "FINETUNE"] }] })),
   getTrainingModelStatus: vi.fn(async () => currentStatus()),
   listTrainingRetrainRequests: vi.fn(async () => ({ count: 0, requests: [] })),
-  listTrainingDomains: vi.fn(async () => ({ count: 0, domains: [] })),
+  listTrainingDomains: vi.fn(async () => ({ count: 0, domains: [] as object[] })),
   syncTrainingModel: vi.fn(),
   getTrainingJobProgress: vi.fn(),
 });
@@ -69,8 +69,18 @@ const elapse = (ms: number) =>
   });
 
 describe("training dashboard versions tab", () => {
+  beforeEach(() => {
+    // jsdom has no matchMedia; this is a window as wide as a desktop.
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: false,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+  });
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 
@@ -132,5 +142,109 @@ describe("training dashboard versions tab", () => {
     await elapse(6_000);
     expect(api.getTrainingJobProgress).toHaveBeenCalledTimes(4);
     expect(api.getTrainingJobProgress).toHaveBeenLastCalledWith("sync-1", MODEL);
+  });
+
+  describe("with versions of its own", () => {
+    const version = (version_id: string, versionStatus: string, extra: object = {}) => ({
+      version_id,
+      lineage_id: "shared",
+      status: versionStatus,
+      metrics: {},
+      metadata: {},
+      activated_at: null,
+      created_at: "2026-11-13T12:00:00Z",
+      updated_at: "2026-11-13T12:00:00Z",
+      ...extra,
+    });
+    const withVersions = (currentStatus: () => object, versions: object[]) => ({
+      ...fakeApi(currentStatus as () => ReturnType<typeof status>),
+      listTrainingDomains: vi.fn(async () => ({ count: 1, domains: [{ domain_id: "ecology" }] })),
+      listDomainLineages: vi.fn(async () => ({
+        count: 1,
+        lineages: [{ lineage_id: "shared", model_key: MODEL, scope: "shared" }],
+      })),
+      listLineageVersions: vi.fn(async () => ({ count: versions.length, versions })),
+      rollbackTrainingModelVersion: vi.fn(),
+      promoteTrainingModelVersion: vi.fn(),
+    });
+    const active = version("v2", "active", { activated_at: "2026-12-01T12:00:00Z" });
+
+    it("shows a training run as progress, once, and offers nothing to press", async () => {
+      const api = withVersions(
+        () => ({
+          ...status(50, job("train-1", "training.finetune", "running")),
+          running_finetune: { job_id: "train-1", completed: 4, total: 20, map50: 0.6124 },
+        }),
+        [active],
+      );
+      renderDashboard(api);
+      selectTab("Training & versions");
+      const bar = await screen.findByRole("progressbar", { name: "Epoch 4 of 20" });
+      expect(bar).toHaveAttribute("aria-valuenow", "4");
+      expect(screen.getByText("Best mAP50 0.612")).toBeInTheDocument();
+      expect(screen.getAllByText("Training a new version")).toHaveLength(1);
+      expect(screen.queryByRole("button", { name: "Check reviews" })).not.toBeInTheDocument();
+      expect(within(screen.getByRole("table")).getByText("In use since Dec 1")).toBeInTheDocument();
+    });
+
+    it("asks before it rolls back, returns the focus on Cancel and says a failure in plain words", async () => {
+      const api = withVersions(() => status(3), [active, version("v1", "retired")]);
+      api.rollbackTrainingModelVersion.mockRejectedValue(new Error("lease lost"));
+      renderDashboard(api);
+      selectTab("Training & versions");
+      const rollBack = await screen.findByRole("button", { name: "Roll back" });
+      rollBack.focus();
+      fireEvent.click(rollBack);
+      const dialog = await screen.findByRole("alertdialog", { name: "Go back to v1?" });
+      expect(dialog).toHaveTextContent("v2 is retired");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(rollBack).toHaveFocus());
+      expect(api.rollbackTrainingModelVersion).not.toHaveBeenCalled();
+
+      fireEvent.click(rollBack);
+      fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Roll back" }));
+      expect(api.rollbackTrainingModelVersion).toHaveBeenCalledWith("v2", { target_version_id: "v1" });
+      expect(await screen.findByRole("alert")).toHaveTextContent("Ultra couldn’t roll back");
+      expect(screen.queryByText("lease lost")).not.toBeInTheDocument();
+    });
+
+    it("needs a reason to switch everyone without a check on a new survey", async () => {
+      const guardrails = { passed: true, reasons: [], benchmarked_at: "2026-12-02T12:00:00Z" };
+      const api = withVersions(
+        () => ({
+          ...status(50),
+          gold: { freeze_state: "frozen", held_out_state: "pending_new_survey", gold_set_version: 2 },
+          canary: {
+            version_id: "v3",
+            traffic_fraction: 0.1,
+            runs_observed: 120,
+            min_soak_runs: 100,
+            min_soak_hours: 24,
+            soak_started_at: "2026-01-01T00:00:00Z",
+          },
+        }),
+        [version("v3", "canary", { metadata: { guardrails } }), active],
+      );
+      api.promoteTrainingModelVersion.mockResolvedValue({});
+      renderDashboard(api);
+      selectTab("Training & versions");
+      expect(await screen.findByRole("progressbar", { name: "Trial runs" })).toHaveAttribute("aria-valuemax", "100");
+      fireEvent.click(screen.getByRole("button", { name: "Switch everyone anyway" }));
+      const dialog = await screen.findByRole("alertdialog");
+      const confirm = within(dialog).getByRole("button", { name: "Switch everyone" });
+      fireEvent.click(confirm);
+      const reason = within(dialog).getByLabelText("Why you’re switching anyway");
+      expect(within(dialog).getByRole("alert")).toHaveTextContent("Write a reason first.");
+      expect(reason).toHaveFocus();
+      expect(reason).toBeInvalid();
+      expect(api.promoteTrainingModelVersion).not.toHaveBeenCalled();
+      fireEvent.change(reason, { target: { value: "Approved after the field check" } });
+      fireEvent.click(confirm);
+      await waitFor(() =>
+        expect(api.promoteTrainingModelVersion).toHaveBeenCalledWith("v3", {
+          override_reason: "Approved after the field check",
+        }),
+      );
+    });
   });
 });

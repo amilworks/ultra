@@ -1,16 +1,16 @@
 {
-  "type-size": 573,
-  "type-class": 20,
-  "radius": 132,
-  "shadow": 33,
-  "colour": 168,
-  "hue-class": 43,
-  "hex-in-tsx": 32,
+  "type-size": 4,
+  "type-class": 0,
+  "radius": 0,
+  "shadow": 0,
+  "colour": 0,
+  "hue-class": 0,
+  "hex-in-tsx": 19,
   "ring-as-shadow": 0,
   "undefined-token": 0,
-  "unread-token": 1,
-  "breakpoint": 15,
-  "layer": 16,
-  "native-title": 93,
-  "raw-button": 126
+  "unread-token": 0,
+  "breakpoint": 0,
+  "layer": 0,
+  "native-title": 1,
+  "raw-button": 9
 }

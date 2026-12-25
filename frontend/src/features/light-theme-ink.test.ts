@@ -7,6 +7,11 @@ import { describe, expect, it } from "vitest";
 import { lightTokens, tokenValue } from "@/test/cssTokens";
 
 const stylesSource = readFileSync(path.join(process.cwd(), "src/styles.css"), "utf8");
+const appSource = readFileSync(path.join(process.cwd(), "src/App.tsx"), "utf8");
+const sidebarSource = readFileSync(
+  path.join(process.cwd(), "src/components/ui/sidebar.tsx"),
+  "utf8"
+);
 const typographySource = readFileSync(path.join(process.cwd(), "src/typography.css"), "utf8");
 
 describe("light theme ink", () => {
@@ -14,7 +19,8 @@ describe("light theme ink", () => {
     const productStack =
       '"BisQue Ultra Sans", "BisQue Inter Coverage", system-ui, "Segoe UI", sans-serif';
     expect(typographySource).toContain(`--font-sans: ${productStack};`);
-    expect(typographySource).toContain(`--font-reading: ${productStack};`);
+    // One stack, one name: a second token with the same value is a way for the two to drift.
+    expect(typographySource).not.toContain("--font-reading:");
   });
 
   it("puts body and secondary text on the Meridian magnitude ladder", () => {
@@ -159,7 +165,8 @@ describe("light theme ink", () => {
     expect(tokenValue("light", "--line-strong")).toBe("rgba(23, 27, 29, 0.22)");
     expect(tokenValue("dark", "--line-strong")).toBe("rgba(235, 236, 237, 0.22)");
     // And it must stay consumed — a defined-but-dead token is the opposite drift.
-    expect(stylesSource).toMatch(/border-color:\s*var\(--line-strong\)/);
+    expect(stylesSource).toMatch(/border(-left)?:\s*[\d.]+px solid var\(--line-strong\)/);
+    expect(stylesSource).toMatch(/--color-line-strong:\s*var\(--line-strong\);/);
   });
 
   it("points the shadcn foreground tokens at the house ink tokens", () => {
@@ -193,7 +200,6 @@ describe("light theme ink", () => {
     // keeps that model and puts the QUIET tier — account copy and labels that
     // draw --sidebar-foreground — on m1, measured against the sidebar's own
     // ground (8.69:1 light / 7.59:1 dark).
-    expect(lightTokens.get("--sidebar-nav-foreground")).toBe("var(--text-main)");
     // m1. After the one-step-lighter shift the sidebar sits on the original
     // stage rung (m2 measures a legal 4.81:1 there), but the rows keep m1 —
     // the quiet tier is a hierarchy decision, one clean magnitude below the
@@ -202,49 +208,30 @@ describe("light theme ink", () => {
     // Dark shipped its Recents at full white — it never got the quiet-sidebar
     // split light had. Both grounds now carry it.
     expect(tokenValue("dark", "--sidebar-foreground")).toBe("#b3b4b5");
-    // Structural nav draws the nav token, not the quiet one.
-    expect(stylesSource).toMatch(
-      /\.app-new-chat-button,\s*\.app-resource-browser-button,\s*\.app-bisque-browser-button\s*\{[^}]*color:\s*var\(--sidebar-nav-foreground\);/s
+    // Places and chats are the one shared row, at full ink; the icon is a second line beside the word.
+    const row = sidebarSource.match(/const sidebarMenuButtonVariants = cva\([\s\S]*?\n\)/)?.[0] ?? "";
+    expect(row).toMatch(/\btext-action text-foreground\b/);
+    expect(row).toContain("[&>svg]:text-ink-secondary");
+    // Nothing outside the part re-inks a row, at rest or under the pointer.
+    expect(stylesSource).not.toMatch(/\.app-history-button/);
+    // A group's label is quieter than the rows it names.
+    expect(sidebarSource).toMatch(
+      /data-slot="sidebar-group-label"[\s\S]{0,200}?text-caption font-medium text-muted-foreground/
     );
-    expect(stylesSource).toMatch(
-      /\.app-bisque-link-button\s*\{[^}]*color:\s*var\(--sidebar-nav-foreground\);/s
-    );
-    expect(stylesSource).toMatch(
-      /\.app-sidebar-brand-button\[data-slot="button"\]\s*\{[^}]*color:\s*var\(--sidebar-nav-foreground\);/s
-    );
-    // Recents keeps the quiet token.
-    expect(stylesSource).toMatch(
-      /\n\.app-history-button\s*\{[^}]*color:\s*var\(--sidebar-nav-foreground\);/s
-    );
-    expect(stylesSource).toMatch(/color:\s*var\(--sidebar-foreground\);/);
   });
 
   it("puts the hover affordance where it can actually be seen", () => {
-    // Recents rows darken: rest m1 to --sidebar-ink-hover is a legible ~2x
-    // contrast step. This must be a real declaration, not just the
-    // --sidebar-accent-foreground token: the rows pin `color:
-    // var(--sidebar-foreground)` in unlayered CSS, which beats Tailwind v4's
-    // LAYERED hover:text-sidebar-accent-foreground utility at any specificity.
-    expect(stylesSource).toMatch(
-      /\.app-history-button:hover\s*\{[^}]*color:\s*var\(--sidebar-ink-hover\);/s
-    );
-    expect(stylesSource).toMatch(
-      /\.app-history-button\[data-active="true"\]\s*\{[^}]*color:\s*var\(--sidebar-ink-hover\);/s
-    );
-    // Structural nav must NOT darken on hover: already at full ink, so the step
-    // to #0a0a0a is 1.13:1 — invisible, and misleading to keep as if it worked.
-    // Its background shift carries the affordance instead.
-    const navHover = stylesSource.match(
-      /\.app-new-chat-button:hover,\s*\.app-resource-browser-button:hover,\s*\.app-bisque-browser-button:hover\s*\{[^}]*\}/s
-    )?.[0];
-    // Lookbehind so `border-color: transparent` does not count as a text colour.
-    const TEXT_COLOR = /(?<![-\w])color\s*:/;
-    expect(navHover).toBeTruthy();
-    expect(navHover).toMatch(/background:/);
-    expect(navHover).not.toMatch(TEXT_COLOR);
-    const linkHover = stylesSource.match(/\.app-bisque-link-button:hover\s*\{[^}]*\}/s)?.[0];
-    expect(linkHover).toMatch(/background:/);
-    expect(linkHover).not.toMatch(TEXT_COLOR);
+    // Rows rest at full ink, so ink has nowhere left to go under the pointer: a step from there is 1.13:1,
+    // invisible, and misleading to keep as if it worked. The fill carries hover, press and "you are here",
+    // one step apart, and none of the three is the solid colour.
+    const row = sidebarSource.match(/const sidebarMenuButtonVariants = cva\([\s\S]*?\n\)/)?.[0] ?? "";
+    expect(row).toContain("hover:bg-(--fill-1) active:bg-(--fill-2)");
+    expect(row).toContain("data-[active=true]:bg-(--fill-2)");
+    expect(row).not.toMatch(/hover:text-|data-\[active=true\]:(text|font)-/);
+    // New chat is a row like the others: a fill only ever means "you are here".
+    const newChat = appSource.match(/\{\s*id: "new-chat",[\s\S]*?\n {4}\}/)?.[0] ?? "";
+    expect(newChat).toContain("onSelect: createNewConversation");
+    expect(newChat).not.toMatch(/active:|className/);
   });
 
   it("keeps Ultra Sans on its authored default glyph system", () => {
@@ -287,19 +274,31 @@ describe("response reading typography", () => {
   });
 
   it("keeps the New Chat invitation lighter than the reading voice", () => {
-    const desktopInvitation = tokenValue("light", "--font-weight-desktop-invitation");
-    const invitation = tokenValue("light", "--font-weight-invitation");
+    const invitation = tokenValue("light", "--font-weight-desktop-invitation");
     const reading = tokenValue("light", "--font-weight-reading-body");
-    expect(desktopInvitation).toBe("300");
-    // One question, one weight, on a desktop and a phone.
     expect(invitation).toBe("300");
+    expect(tokenValue("light", "--type-display")).toMatch(/^300 1\.625rem\/2rem /);
     expect(reading).toBe("400");
     expect(Number(invitation)).toBeLessThan(Number(reading));
+    // One question, one size and one weight, on a desktop and a phone.
+    const questions = [...stylesSource.matchAll(/\.welcome-question\s*\{([^}]*)\}/g)];
+    expect(questions).toHaveLength(1);
+    expect(questions[0][1]).toMatch(/font:\s*var\(--type-display\);/);
+    expect(questions[0][1]).not.toMatch(/font-(size|weight):/);
+  });
+
+  it("sets an answer's headings on the approved ladder: 26, 20, 16", () => {
+    expect(tokenValue("light", "--type-figure")).toBe("500 1.625rem/2rem var(--font-sans)");
+    expect(tokenValue("light", "--type-title")).toBe("600 1.25rem/1.75rem var(--font-sans)");
+    expect(tokenValue("light", "--type-heading")).toBe("600 1rem/1.5rem var(--font-sans)");
+    expect(tokenValue("light", "--type-reading")).toBe("400 1rem/1.625rem var(--font-sans)");
+    // A figure is drawn at 500 and a heading at 600, so h1 takes the size and states the weight.
     expect(stylesSource).toMatch(
-      /\.blank-chat-welcome-hero\s*\{[^}]*font-size:\s*1\.625rem;[^}]*font-weight:\s*var\(--font-weight-desktop-invitation\);/s
+      /\.pk-markdown > :where\(h1\) \{[^}]*font: var\(--type-figure\);\s*font-weight: var\(--font-weight-reading-heading\);/s
     );
+    // Below h3 the size stops falling. Ink says the rest.
     expect(stylesSource).toMatch(
-      /\.mobile-chat-hero-title\s*\{[^}]*font-weight:\s*var\(--font-weight-invitation\);/s
+      /\.pk-markdown > :where\(h4, h5, h6\) \{\s*color: var\(--text-secondary\);\s*\}/
     );
   });
 
@@ -312,8 +311,6 @@ describe("response reading typography", () => {
     expect(heading).toBe("600");
     expect(strong).toBe("600");
     expect(Number(strong)).toBeLessThanOrEqual(Number(heading));
-    // Weight has five values, 300 to 600. Chrome names things at 600 too, and size keeps them apart.
-    expect(tokenValue("light", "--font-weight-strong")).toBe("600");
   });
 
   it("pins mono surfaces so they never inherit the proportional reading grade", () => {
@@ -329,27 +326,26 @@ describe("response reading typography", () => {
 
   it("uses Ultra Sans spacing derived by size and role", () => {
     for (const [token, value] of [
-      ["display-regular", "-0.01em"],
-      ["display-strong", "-0.018em"],
-      ["reading-h1", "-0.016em"],
-      ["reading-h2", "-0.011em"],
-      ["reading-h3", "-0.007em"],
-      ["reading-small", "-0.003em"],
+      ["display", "-0.018em"],
+      ["figure", "-0.015em"],
+      ["title", "-0.012em"],
+      ["heading", "-0.006em"],
     ]) {
       expect(tokenValue("light", `--tracking-${token}`), token).toBe(value);
     }
-    expect(stylesSource).toMatch(
-      /\.hero-title\s*\{[^}]*letter-spacing:\s*var\(--tracking-display-strong\);/s
-    );
-    expect(stylesSource).toMatch(
-      /\.pk-markdown > :where\(h1\)\s*\{[^}]*letter-spacing:\s*var\(--tracking-reading-h1\);/s
-    );
-    expect(stylesSource).toMatch(
-      /\.pk-markdown > :where\(h2\)\s*\{[^}]*letter-spacing:\s*var\(--tracking-reading-h2\);/s
-    );
-    expect(stylesSource).toMatch(
-      /\.pk-markdown > :where\(h3\)\s*\{[^}]*letter-spacing:\s*var\(--tracking-reading-h3\);/s
-    );
+    // An answer has no tracking of its own: each heading takes the role it is set in, whole.
+    expect(stylesSource).not.toMatch(/--tracking-(reading-|display-strong)/);
+    for (const [heading, role] of [
+      ["h1", "figure"],
+      ["h2", "title"],
+      ["h3, h4, h5, h6", "heading"],
+    ]) {
+      const start = stylesSource.indexOf(`.pk-markdown > :where(${heading}) {`);
+      expect(start, heading).toBeGreaterThan(-1);
+      const rule = stylesSource.slice(start, stylesSource.indexOf("}", start));
+      expect(rule, heading).toContain(`font: var(--type-${role});`);
+      expect(rule, heading).toContain(`letter-spacing: var(--tracking-${role});`);
+    }
     expect(stylesSource).toMatch(
       /\.composer-text\s*\{[^}]*letter-spacing:\s*0;/s
     );
@@ -385,7 +381,7 @@ describe("response reading typography", () => {
     // At ~86 characters `hyphens: auto` absorbed the ragged gaps; at ~70 it fired
     // constantly ("bur-rows", "enhance-ment"), which reads as a rendering defect.
     expect(stylesSource).toMatch(
-      /\.pk-markdown :where\(p, li, blockquote\)\s*\{[^}]*hyphens:\s*manual;/s
+      /\.pk-markdown :where\(p, li, blockquote, a, strong, em\)\s*\{[^}]*hyphens:\s*manual;/s
     );
     // overflow-wrap still catches tokens too long to fit, so nothing overflows.
     expect(stylesSource).toMatch(

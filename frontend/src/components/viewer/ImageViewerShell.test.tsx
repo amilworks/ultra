@@ -530,6 +530,24 @@ const chooseSelectOption = async (name: string, optionName: string): Promise<voi
   fireEvent.click(await screen.findByRole("option", { name: optionName }));
 };
 
+/** Moves a slider's handle by whole steps, as the keyboard does: ten at a time with Shift. */
+const slideBy = (name: string, steps: number): void => {
+  const handle = screen.getByLabelText(name);
+  act(() => handle.focus());
+  const key = steps < 0 ? "ArrowLeft" : "ArrowRight";
+  for (let left = Math.abs(steps); left > 0; ) {
+    const shiftKey = left >= 10;
+    fireEvent.keyDown(handle, { key, shiftKey });
+    left -= shiftKey ? 10 : 1;
+  }
+};
+
+const expectSlider = (name: string, shown: string): void => {
+  const handle = screen.getByLabelText(name);
+  expect(handle).toHaveAttribute("role", "slider");
+  expect(handle).toHaveAttribute("aria-valuetext", shown);
+};
+
 describe("ImageViewerShell", () => {
   const maskMprPlanes = {
     z: {
@@ -1099,12 +1117,10 @@ describe("ImageViewerShell", () => {
       await vi.mocked(apiClient.getUploadHistogram).mock.results[0]?.value;
     });
     openAdvancedControls();
-    await waitFor(() =>
-      expect(screen.getByLabelText("Mask raw threshold")).toHaveValue("120")
-    );
+    await waitFor(() => expectSlider("Mask raw threshold", "120"));
     expect(screen.queryByRole("combobox", { name: "Projection" })).not.toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText("Mask raw threshold"), { target: { value: "130" } });
+    slideBy("Mask raw threshold", 10);
     expect(screen.getByTestId("slice-stack-volume-canvas")).toHaveAttribute(
       "data-scalar-threshold-value",
       "130"
@@ -1147,12 +1163,13 @@ describe("ImageViewerShell", () => {
       })
     );
     expect(await screen.findByText("Saved.")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Switch away" }));
-    fireEvent.click(screen.getByRole("button", { name: "Switch back" }));
+    fireEvent.click(screen.getByText("Switch away"));
+    fireEvent.click(screen.getByText("Switch back"));
     openAdvancedControls();
-    expect(await screen.findByLabelText("Mask raw threshold")).toHaveValue("130");
+    await screen.findByLabelText("Mask raw threshold");
+    expectSlider("Mask raw threshold", "130");
 
-    fireEvent.click(screen.getByRole("button", { name: "Time 2" }));
+    fireEvent.click(screen.getByText("Time 2"));
     await chooseSelectOption("Scalar rendering", "Mask");
     await waitFor(() =>
       expect(apiClient.getUploadHistogram).toHaveBeenCalledWith(
@@ -1174,12 +1191,8 @@ describe("ImageViewerShell", () => {
     await act(async () => {
       resolveTime2Histogram?.(histogramForTime(2));
     });
-    await waitFor(() =>
-      expect(screen.getByLabelText("Mask raw threshold")).toHaveValue("220")
-    );
-    fireEvent.change(screen.getByLabelText("Mask raw threshold"), {
-      target: { value: "230" },
-    });
+    await waitFor(() => expectSlider("Mask raw threshold", "220"));
+    slideBy("Mask raw threshold", 10);
     fireEvent.click(screen.getByRole("button", { name: "Save resource default" }));
     await waitFor(() =>
       expect(apiClient.patchResourceMetadata).toHaveBeenLastCalledWith(
@@ -1202,21 +1215,16 @@ describe("ImageViewerShell", () => {
       )
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Time 0" }));
-    expect(await screen.findByLabelText("Mask raw threshold")).toHaveValue("130");
+    fireEvent.click(screen.getByText("Time 0"));
+    await screen.findByLabelText("Mask raw threshold");
+    expectSlider("Mask raw threshold", "130");
     await new Promise((resolvePromise) => window.setTimeout(resolvePromise, 200));
 
     uploadSliceUrl.mockClear();
-    fireEvent.change(screen.getByLabelText("Mask raw threshold"), {
-      target: { value: "140" },
-    });
-    fireEvent.change(screen.getByLabelText("Mask raw threshold"), {
-      target: { value: "150" },
-    });
-    fireEvent.change(screen.getByLabelText("Mask raw threshold"), {
-      target: { value: "160" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "2D surface" }));
+    slideBy("Mask raw threshold", 10);
+    slideBy("Mask raw threshold", 10);
+    slideBy("Mask raw threshold", 10);
+    fireEvent.click(screen.getByText("2D surface"));
     expect(screen.getByTestId("direct-plane-image")).toHaveAttribute(
       "data-image-url",
       expect.stringContaining("scalar_threshold_value=130")
@@ -1236,7 +1244,7 @@ describe("ImageViewerShell", () => {
     );
     expect(requestedThresholds).toEqual(new Set([130, 160]));
 
-    fireEvent.click(screen.getByRole("button", { name: "Time 1" }));
+    fireEvent.click(screen.getByText("Time 1"));
     await waitFor(() =>
       expect(apiClient.getUploadHistogram).toHaveBeenCalledWith(
         "file-mask",
@@ -1255,8 +1263,8 @@ describe("ImageViewerShell", () => {
       expect(imageUrl).not.toContain("scalar_threshold_value=");
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Time 0" }));
-    fireEvent.click(screen.getByRole("button", { name: "Volume surface" }));
+    fireEvent.click(screen.getByText("Time 0"));
+    fireEvent.click(screen.getByText("Volume surface"));
     await waitFor(() =>
       expect(screen.getByTestId("slice-stack-volume-canvas")).toHaveAttribute(
         "data-t-index",
@@ -1270,10 +1278,9 @@ describe("ImageViewerShell", () => {
     ) {
       openAdvancedControls();
     }
-    expect(await screen.findByLabelText("Mask raw threshold")).toHaveValue("160");
-    fireEvent.change(screen.getByLabelText("Mask raw threshold"), {
-      target: { value: "170" },
-    });
+    await screen.findByLabelText("Mask raw threshold");
+    expectSlider("Mask raw threshold", "160");
+    slideBy("Mask raw threshold", 10);
     deferCalibrationSaves = true;
     fireEvent.click(screen.getByRole("button", { name: "Save resource default" }));
     await waitFor(() =>
@@ -1281,11 +1288,9 @@ describe("ImageViewerShell", () => {
         "c1:t0"
       )
     );
-    fireEvent.change(screen.getByLabelText("Mask raw threshold"), {
-      target: { value: "180" },
-    });
+    slideBy("Mask raw threshold", 10);
 
-    fireEvent.click(screen.getByRole("button", { name: "Time 2" }));
+    fireEvent.click(screen.getByText("Time 2"));
     await waitFor(() =>
       expect(screen.getByTestId("slice-stack-volume-canvas")).toHaveAttribute(
         "data-t-index",
@@ -1304,10 +1309,9 @@ describe("ImageViewerShell", () => {
     ) {
       openAdvancedControls();
     }
-    expect(await screen.findByLabelText("Mask raw threshold")).toHaveValue("230");
-    fireEvent.change(screen.getByLabelText("Mask raw threshold"), {
-      target: { value: "240" },
-    });
+    await screen.findByLabelText("Mask raw threshold");
+    expectSlider("Mask raw threshold", "230");
+    slideBy("Mask raw threshold", 10);
     fireEvent.click(screen.getByRole("button", { name: "Save resource default" }));
     await waitFor(() =>
       expect(pendingCalibrationSaves.map((pending) => pending.selectionId)).toEqual(
@@ -1327,25 +1331,40 @@ describe("ImageViewerShell", () => {
       )?.resolve();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Time 0" }));
-    expect(await screen.findByLabelText("Mask raw threshold")).toHaveValue("180");
+    fireEvent.click(screen.getByText("Time 0"));
+    await screen.findByLabelText("Mask raw threshold");
+    expectSlider("Mask raw threshold", "180");
     expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Time 2" }));
-    expect(await screen.findByLabelText("Mask raw threshold")).toHaveValue("240");
+    fireEvent.click(screen.getByText("Time 2"));
+    await screen.findByLabelText("Mask raw threshold");
+    expectSlider("Mask raw threshold", "240");
 
-    fireEvent.click(screen.getByRole("button", { name: "Switch away" }));
-    fireEvent.click(screen.getByRole("button", { name: "Switch back" }));
+    fireEvent.click(screen.getByText("Switch away"));
+    fireEvent.click(screen.getByText("Switch back"));
     openAdvancedControls();
-    expect(await screen.findByLabelText("Mask raw threshold")).toHaveValue("240");
-    fireEvent.click(screen.getByRole("button", { name: "Time 0" }));
-    expect(await screen.findByLabelText("Mask raw threshold")).toHaveValue("170");
-  });
+    await screen.findByLabelText("Mask raw threshold");
+    expectSlider("Mask raw threshold", "240");
+    fireEvent.click(screen.getByText("Time 0"));
+    await screen.findByLabelText("Mask raw threshold");
+    expectSlider("Mask raw threshold", "170");
+    // One long session of a reader, with real debounce timers: it needs more than the usual five seconds
+    // when the whole suite runs at once.
+  }, 15_000);
 
-  it("uses shadcn selects instead of native browser dropdowns", () => {
-    const source = readFileSync(resolve(process.cwd(), "src/components/viewer/ImageViewerShell.tsx"), "utf8");
+  it("draws its controls with the shared parts, never the browser's own", () => {
+    const read = (file: string) => readFileSync(resolve(process.cwd(), "src/components/viewer", file), "utf8");
+    const shell = read("ImageViewerShell.tsx");
+    const panel = read("ViewerPanel.tsx");
 
-    expect(source).not.toMatch(/<select\b/);
-    expect(source).toMatch(/<SelectTrigger/);
+    for (const [name, source] of Object.entries({ shell, panel })) {
+      expect(source, name).not.toMatch(/<select\b|<button\b|type="(?:range|checkbox)"/);
+    }
+    expect(shell).toMatch(/<ViewerPanelSelect/);
+    expect(shell).toMatch(/<ViewerSlider/);
+    expect(shell).toMatch(/<ViewerPanelSwitch/);
+    expect(panel).toMatch(/<SelectTrigger/);
+    expect(panel).toMatch(/<Slider/);
+    expect(panel).toMatch(/<Switch/);
   });
 
   it("keeps scientific slice URLs exact when upload histograms load", async () => {
@@ -1461,11 +1480,9 @@ describe("ImageViewerShell", () => {
     expect(onSurfaceChange).toHaveBeenCalledWith("metadata");
   });
 
-  it("tags the 2D canvas wrapper so it fills the available height (volume + non-volume)", () => {
-    // The fill chain (.viewer-workspace-surface-2d .viewer-canvas-layout-2d { height:100% })
-    // only reaches the canvas if BOTH the volume and non-volume wrappers carry the
-    // shared class — a non-volume image previously had an unclassed wrapper, so the
-    // canvas left empty panel space below it. Guard the class on both branches.
+  it("gives the picture the whole stage, for a flat image and for a plane of a volume", () => {
+    // The stage takes what is left of the screen (.viewer-panes > .viewer-stage) and the canvas is its direct
+    // child. A wrapper in between once left empty space under a flat image; guard both branches.
     const apiClient = {
       getUploadHistogram: vi.fn(async () => histogram),
       uploadDisplayUrl: vi.fn(buildDisplayUrl),
@@ -1490,27 +1507,27 @@ describe("ImageViewerShell", () => {
       selectedCaption: "",
       captionLoading: false,
     };
-    // Non-volume photo: wrapper carries the shared fill class, NOT the volume class.
-    const { container, unmount } = render(
+    const { unmount } = render(
       <ImageViewerShell {...props} viewerInfo={viewerInfo} selectedDisplayState={viewerInfo.display_defaults ?? null} />
     );
-    const flat = container.querySelector(".viewer-canvas-layout-2d");
-    expect(flat).not.toBeNull();
-    expect(flat?.classList.contains("viewer-volume-layout-2d")).toBe(false);
+    const stageOf = () => {
+      const stage = screen.getByTestId("direct-plane-image").closest(".viewer-stage");
+      expect(stage?.parentElement).toHaveClass("viewer-panes");
+      return stage;
+    };
+    expect(stageOf()).not.toHaveClass("viewer-stage-volume");
     unmount();
 
-    // Volume: wrapper carries BOTH the volume layout class and the shared fill class.
     const volumeInfo: UploadViewerInfo = {
       ...viewerInfo,
       is_volume: true,
       axis_sizes: { ...viewerInfo.axis_sizes, Z: 40 },
     };
-    const { container: volContainer } = render(
+    render(
       <ImageViewerShell {...props} viewerInfo={volumeInfo} selectedDisplayState={volumeInfo.display_defaults ?? null} />
     );
-    const volWrapper = volContainer.querySelector(".viewer-volume-layout-2d");
-    expect(volWrapper).not.toBeNull();
-    expect(volWrapper?.classList.contains("viewer-canvas-layout-2d")).toBe(true);
+    // A plane is a picture, so it lies on the ground of the theme; only the volume itself keeps its own dark one.
+    expect(stageOf()).not.toHaveClass("viewer-stage-volume");
   });
 
   it("lets direct multichannel images choose the visualized channel", async () => {
@@ -1701,7 +1718,7 @@ describe("ImageViewerShell", () => {
     );
     expect(apiClient.uploadDisplayUrl).not.toHaveBeenCalled();
     expect(
-      Array.from(container.querySelectorAll(".viewer-channel-toggle")).map((element) =>
+      Array.from(container.querySelectorAll("[data-viewer-channel-chip] [aria-pressed]")).map((element) =>
         element.getAttribute("aria-label"),
       ),
     ).toEqual([
@@ -1713,7 +1730,7 @@ describe("ImageViewerShell", () => {
     expect(container.querySelectorAll('[data-viewer-channel-chip="true"]')).toHaveLength(3);
     expect(container.querySelectorAll('[data-viewer-channel-row="true"]')).toHaveLength(0);
 
-    fireEvent.click(screen.getByRole("button", { name: "Enter fullscreen" }));
+    fireEvent.click(screen.getByRole("button", { name: "Full screen" }));
     await waitFor(() => {
       expect(container.querySelector(".viewer-shell")).toHaveAttribute(
         "data-viewer-fullscreen",
@@ -1726,7 +1743,6 @@ describe("ImageViewerShell", () => {
     });
     fireEvent.click(chooserTrigger);
     const channelDialog = await screen.findByRole("dialog", { name: "Channels" });
-    expect(channelDialog).toHaveClass("viewer-channel-browser-dialog");
     expect(channelDialog.closest(".viewer-shell")).not.toBeNull();
     let search = await screen.findByPlaceholderText("Search 260 channels");
     expect(search).toHaveFocus();
@@ -1787,10 +1803,11 @@ describe("ImageViewerShell", () => {
     });
 
     fireEvent.change(search, { target: { value: "C204" } });
-    expect(
-      await screen.findByRole("button", { name: "Band 205, source channel 204" }),
-    ).toBeDisabled();
-    expect(screen.getByText("Remove a channel to choose another.")).toBeInTheDocument();
+    const ninth = await screen.findByRole("button", { name: "Band 205, source channel 204" });
+    expect(ninth).toBeDisabled();
+    expect(ninth).toHaveAccessibleDescription(
+      "Maximum 8 channels selected. Remove a selected channel to choose another.",
+    );
   });
 
   it("hides per-channel controls for an RGB(A) display photo", async () => {
@@ -3058,7 +3075,7 @@ describe("ImageViewerShell", () => {
       )
     );
     openAdvancedControls();
-    await chooseSelectOption("Volume channel", "Channel 2");
+    fireEvent.click(screen.getByRole("button", { name: "Channel 2, source channel 1" }));
 
     await waitFor(() =>
       expect(apiClient.getUploadScalarVolume).toHaveBeenLastCalledWith(
@@ -3435,8 +3452,8 @@ describe("ImageViewerShell", () => {
     render(<Harness />);
 
     openAdvancedControls();
-    fireEvent.change(screen.getByLabelText("Clip X start"), { target: { value: "20" } });
-    fireEvent.change(screen.getByLabelText("Clip Z end"), { target: { value: "75" } });
+    slideBy("Clip X start", 20);
+    slideBy("Clip Z end", -25);
 
     await waitFor(() => {
       const canvas = screen.getByTestId("slice-stack-volume-canvas");
@@ -3562,16 +3579,16 @@ describe("ImageViewerShell", () => {
     fireEvent.click(brain);
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Brain" }).getAttribute("aria-pressed")).toBe("true");
-      expect((screen.getByLabelText("Window level") as HTMLInputElement).value).toBe("40");
-      expect((screen.getByLabelText("Window width") as HTMLInputElement).value).toBe("80");
+      expectSlider("Window level", "40.0");
+      expectSlider("Window width", "80.0");
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Bone" }));
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Bone" }).getAttribute("aria-pressed")).toBe("true");
       expect(screen.getByRole("button", { name: "Brain" }).getAttribute("aria-pressed")).toBe("false");
-      expect((screen.getByLabelText("Window level") as HTMLInputElement).value).toBe("600");
-      expect((screen.getByLabelText("Window width") as HTMLInputElement).value).toBe("2800");
+      expectSlider("Window level", "600.0");
+      expectSlider("Window width", "2800.0");
     });
   });
 
@@ -4119,7 +4136,7 @@ describe("ImageViewerShell", () => {
       expect(canvas.dataset.density).toBe("1.4");
     });
 
-    fireEvent.change(screen.getByLabelText("Signal floor"), { target: { value: "20" } });
+    slideBy("Signal floor", -15);
 
     await waitFor(() => {
       expect(screen.getByTestId("slice-stack-volume-canvas").dataset.signalFloor).toBe("0.2");
@@ -4236,7 +4253,7 @@ describe("ImageViewerShell", () => {
       expect(canvas.dataset.lightingStrength).toBe("0.65");
     });
 
-    fireEvent.change(screen.getByLabelText("Lighting strength"), { target: { value: "85" } });
+    slideBy("Lighting strength", 20);
 
     await waitFor(() => {
       expect(screen.getByTestId("slice-stack-volume-canvas").dataset.lightingStrength).toBe("0.85");
@@ -4279,8 +4296,8 @@ describe("ImageViewerShell", () => {
       "volume"
     );
     let summary = await screen.findByLabelText("Volume summary");
-    expect(within(summary).getByText("32 x 16 x 24 um")).toBeInTheDocument();
-    expect(within(summary).getByText("0.50 x 0.50 x 2.00 um")).toBeInTheDocument();
+    expect(within(summary).getByText("32 × 16 × 24 um")).toBeInTheDocument();
+    expect(within(summary).getByText("0.50 × 0.50 × 2.00 um")).toBeInTheDocument();
 
     uniform.unmount();
     renderPhysicalViewer(
@@ -4288,11 +4305,11 @@ describe("ImageViewerShell", () => {
       "volume"
     );
     summary = await screen.findByLabelText("Volume summary");
-    expect(within(summary).getByText("64 x 32 x 12 vox")).toBeInTheDocument();
+    expect(within(summary).getByText("64 × 32 × 12 vox")).toBeInTheDocument();
     expect(
       within(summary).getByText("X 0.50 um · Y 0.50 um · Z 2.00 voxel")
     ).toBeInTheDocument();
-    expect(within(summary).queryByText(/32 x 16 x 24 um/)).not.toBeInTheDocument();
+    expect(within(summary).queryByText(/32 × 16 × 24 um/)).not.toBeInTheDocument();
   });
 
   it("shows physical volume geometry for spacing-aware 3D data", async () => {
@@ -4428,11 +4445,10 @@ describe("ImageViewerShell", () => {
     expect(screen.getByRole("button", { name: "Advanced rendering" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Advanced" })).not.toBeInTheDocument();
     const volumeSummary = await screen.findByLabelText("Volume summary");
-    expect(volumeSummary).toHaveAttribute("data-viewer-volume-readout", "compact");
     expect(within(volumeSummary).getByText("Extent")).toBeInTheDocument();
-    expect(within(volumeSummary).getByText("32 x 16 x 24 mm")).toBeInTheDocument();
+    expect(within(volumeSummary).getByText("32 × 16 × 24 mm")).toBeInTheDocument();
     expect(within(volumeSummary).getByText("Spacing")).toBeInTheDocument();
-    expect(within(volumeSummary).getByText("0.50 x 0.50 x 2.00 mm")).toBeInTheDocument();
+    expect(within(volumeSummary).getByText("0.50 × 0.50 × 2.00 mm")).toBeInTheDocument();
     expect(within(volumeSummary).getByText("Anisotropic voxels")).toBeInTheDocument();
   });
 

@@ -89,18 +89,18 @@ describe("training review departure", () => {
     expect(cleared).toBeGreaterThan(signedOut);
     expect(departure.indexOf("clearTrainingReviewRecovery")).toBe(cleared);
 
-    const dialogStart = source.indexOf("A Training review save isn’t confirmed");
+    const dialogStart = source.indexOf("Discard your review decision?");
     expect(dialogStart).toBeGreaterThan(-1);
-    const dialog = source.slice(dialogStart, source.indexOf("</AlertDialog>", dialogStart));
+    const dialog = source.slice(dialogStart, source.indexOf("</ConfirmDialog>", dialogStart));
     expect(dialog).toContain("Stay signed in");
     expect(dialog).toContain("reload this page and sign in again");
     expect(dialog).not.toContain("clearTrainingReviewRecovery");
     // discardUnconfirmed=true would also skip the Notes flush and purge drafts.
     expect(dialog).toContain("void leaveAuthenticatedAccount(departure, false, true);");
 
-    const notesStart = source.indexOf("Some Note changes aren’t confirmed");
+    const notesStart = source.indexOf("Discard unsaved note changes?");
     expect(notesStart).toBeGreaterThan(-1);
-    const notesDialog = source.slice(notesStart, source.indexOf("</AlertDialog>", notesStart));
+    const notesDialog = source.slice(notesStart, source.indexOf("</ConfirmDialog>", notesStart));
     expect(notesDialog).toContain("leaveAuthenticatedAccount(held.departure, true, held.discardReview);");
   });
 });

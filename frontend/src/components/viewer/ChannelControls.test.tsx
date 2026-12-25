@@ -77,7 +77,7 @@ describe("ChannelControls", () => {
 
     expect(container.querySelectorAll('[data-viewer-channel-chip="true"]')).toHaveLength(4);
     expect(
-      Array.from(container.querySelectorAll(".viewer-channel-toggle")).map((element) =>
+      Array.from(container.querySelectorAll("[data-viewer-channel-chip] [aria-pressed]")).map((element) =>
         element.getAttribute("aria-label"),
       ),
     ).toEqual([
@@ -94,11 +94,11 @@ describe("ChannelControls", () => {
     const dialog = await screen.findByRole("dialog", { name: "Channels" });
     expect(portalContainer.contains(dialog)).toBe(true);
 
-    const search = screen.getByRole("textbox", { name: "Search channels" });
+    const search = screen.getByRole("searchbox", { name: "Search channels" });
     expect(search).toHaveFocus();
     const viewport = screen.getByLabelText("Channel catalog");
     expect(viewport).toHaveStyle({ height: "320px" });
-    expect(viewport.style.getPropertyValue("--viewer-channel-row-height")).toBe("42px");
+    expect(dialog.querySelector('[data-viewer-channel-row="true"]')).toHaveStyle({ height: "44px" });
     expect(dialog.querySelectorAll('[data-viewer-channel-row="true"]')).toHaveLength(12);
 
     viewport.scrollTop = 420;
@@ -116,7 +116,7 @@ describe("ChannelControls", () => {
     expect(trigger).toHaveFocus();
 
     fireEvent.click(trigger);
-    const reopenedSearch = await screen.findByRole("textbox", { name: "Search channels" });
+    const reopenedSearch = await screen.findByRole("searchbox", { name: "Search channels" });
     expect(reopenedSearch).toHaveValue("");
     expect(reopenedSearch).toHaveFocus();
     expect(screen.getByLabelText("Channel catalog").scrollTop).toBe(0);
@@ -142,7 +142,7 @@ describe("ChannelControls", () => {
     );
 
     expect(
-      Array.from(container.querySelectorAll(".viewer-channel-toggle")).map((element) =>
+      Array.from(container.querySelectorAll("[data-viewer-channel-chip] [aria-pressed]")).map((element) =>
         element.getAttribute("aria-label"),
       ),
     ).toEqual([
@@ -158,9 +158,9 @@ describe("ChannelControls", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Choose channels, 8 selected/ }));
     const dialog = await screen.findByRole("dialog", { name: "Channels" });
-    const search = await screen.findByRole("textbox", { name: "Search channels" });
+    const search = await screen.findByRole("searchbox", { name: "Search channels" });
     const viewport = screen.getByLabelText("Channel catalog");
-    viewport.scrollTop = 260 * 42 - 320;
+    viewport.scrollTop = 260 * 44 - 320;
     fireEvent.scroll(viewport);
     await waitFor(() => {
       expect(
@@ -173,7 +173,7 @@ describe("ChannelControls", () => {
       within(dialog)
         .getByRole("button", { name: "Band 260, source channel 259" })
         .closest('[data-viewer-channel-row="true"]'),
-    ).toHaveStyle({ transform: "translateY(10878px)" });
+    ).toHaveStyle({ transform: "translateY(11396px)" });
 
     fireEvent.change(search, { target: { value: "C258" } });
     expect(viewport.scrollTop).toBe(0);
@@ -181,7 +181,9 @@ describe("ChannelControls", () => {
       name: "Band 259, source channel 258",
     });
     expect(inactiveHighChannel).toBeDisabled();
-    expect(screen.getByText("Remove a channel to choose another.")).toBeInTheDocument();
+    expect(inactiveHighChannel).toHaveAccessibleDescription(
+      "Maximum 8 channels selected. Remove a selected channel to choose another.",
+    );
 
     fireEvent.change(search, { target: { value: "C259" } });
     const selectedHighChannel = await screen.findByRole("button", {
@@ -216,7 +218,7 @@ describe("ChannelControls", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: /Choose channels/ }));
-    const search = await screen.findByRole("textbox", { name: "Search channels" });
+    const search = await screen.findByRole("searchbox", { name: "Search channels" });
     fireEvent.change(search, { target: { value: "C5" } });
     const replacement = await screen.findByRole("button", {
       name: "Band 6, source channel 5",

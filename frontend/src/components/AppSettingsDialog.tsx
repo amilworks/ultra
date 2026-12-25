@@ -1,66 +1,43 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
   Activity,
-  Check,
   Database,
-  ExternalLink,
-  GitBranch,
   IdCard,
   Info,
-  Link2,
-  Loader2,
-  LogOut,
   Settings,
-  Shield,
-  Unlink,
   UserRound,
-  X,
 } from "lucide-react";
-import { toast } from "sonner";
 
-import {
-  Alert,
-  AlertAction,
-  AlertDescription,
-  AlertTitle,
-} from "@/components/ui/alert";
+import { usePhoneForm } from "@/components/layout/ScreenHeader";
+import { useReturnFocus } from "@/hooks/use-return-focus";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Separator } from "@/components/ui/separator";
+import { Loading } from "@/components/ui/loading";
+import { Problem } from "@/components/ui/problem";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import {
+  getAccountDisplayName,
+  getAccountInitials,
+  getAccountSubtitle,
+  type AuthMode,
+} from "@/features/auth/accountIdentity";
 import type { BisqueNavLinks } from "@/features/auth/bisqueNavigation";
 import { DEFAULT_BISQUE_BROWSER_URL } from "@/lib/config";
+import { cn } from "@/lib/utils";
 import type {
   CurrentUserProfile,
   CurrentUserResponse,
   TokenUsageResponse,
 } from "@/types";
 import { UserTokenUsagePanel } from "./UserTokenUsagePanel";
-import { SystemMessage } from "./prompt-kit/system-message";
 
 type ThemePreference = "system" | "light" | "dark";
-type AuthMode = "bisque" | "guest" | "workos";
 export type SettingsTab =
   | "general"
   | "profile"
@@ -68,11 +45,6 @@ export type SettingsTab =
   | "account"
   | "bisque"
   | "about";
-
-type ThemeOption = {
-  value: ThemePreference;
-  label: string;
-};
 
 type LinkBisqueAccountPayload = {
   username: string;
@@ -88,7 +60,6 @@ export type AppSettingsDialogProps = {
   authIsAdmin: boolean;
   bisqueCredentialsLinked: boolean;
   themePreference: ThemePreference;
-  resolvedTheme: "light" | "dark";
   bisqueNavLinks: BisqueNavLinks | null;
   onThemePreferenceChange: (value: ThemePreference) => void;
   onOpenAdmin: () => void;
@@ -127,63 +98,79 @@ const profileFormFromResponse = (response: CurrentUserResponse): ProfileFormStat
   bio: response.profile.bio ?? "",
 });
 
-const THEME_OPTIONS: ThemeOption[] = [
-  {
-    value: "system",
-    label: "System",
-  },
-  {
-    value: "light",
-    label: "Light",
-  },
-  {
-    value: "dark",
-    label: "Dark",
-  },
+const THEME_OPTIONS: { value: ThemePreference; label: string }[] = [
+  { value: "system", label: "System" },
+  { value: "light", label: "Light" },
+  { value: "dark", label: "Dark" },
 ];
 
-const getAccountDisplayName = (
-  authUser: string | null,
-  authMode: AuthMode | null
-): string => {
-  const trimmedUser = String(authUser ?? "").trim();
-  if (trimmedUser) {
-    return trimmedUser;
-  }
-  if (authMode === "guest") {
-    return "Guest";
-  }
-  if (authMode === "workos") {
-    return "Researcher";
-  }
-  return "BisQue user";
-};
+/** One page of settings: its name on the line of the close button, then its rows. The name stays put while
+    the rows scroll, so nothing runs under that button. On a phone the open tab is the name. */
+function SettingsPage({
+  value,
+  heading,
+  children,
+}: {
+  value: SettingsTab;
+  heading: string;
+  children: ReactNode;
+}) {
+  return (
+    <TabsContent value={value} className="px-6 pb-5 max-md:px-4">
+      <h2 className="sticky top-0 z-1 flex h-16 items-center border-b bg-raised text-heading max-md:sr-only">
+        {heading}
+      </h2>
+      {children}
+    </TabsContent>
+  );
+}
 
-const getAccountSubtitle = (
-  authMode: AuthMode | null,
-  authIsAdmin: boolean
-): string => {
-  if (authMode === "guest") {
-    return "Guest access";
-  }
-  if (authMode === "workos") {
-    return authIsAdmin ? "Administrator" : "Researcher";
-  }
-  if (authIsAdmin) {
-    return "Admin account";
-  }
-  return "BisQue account";
-};
+function SettingRow({
+  name,
+  note,
+  lead,
+  stack = false,
+  children,
+}: {
+  name: ReactNode;
+  note?: ReactNode;
+  /** A picture before the name. */
+  lead?: ReactNode;
+  /** On a phone the control takes a line of its own, as wide as the row. */
+  stack?: boolean;
+  children?: ReactNode;
+}) {
+  return (
+    <div
+      data-slot="setting-row"
+      className={cn(
+        "flex items-center justify-between gap-x-6 gap-y-3 border-t py-4 first-of-type:border-t-0",
+        stack && "max-md:flex-col max-md:items-stretch"
+      )}
+    >
+      <div className="flex min-w-0 items-center gap-3">
+        {lead}
+        <div className="min-w-0">
+          <p className="text-action [overflow-wrap:anywhere]">{name}</p>
+          {note ? <p className="mt-0.5 text-small text-muted-foreground">{note}</p> : null}
+        </div>
+      </div>
+      {children ? <div className="flex shrink-0 items-center gap-2">{children}</div> : null}
+    </div>
+  );
+}
 
-const getAccountInitials = (displayName: string): string => {
-  const normalized = displayName.replace(/@.*$/, "").trim();
-  const parts = normalized.split(/[\s._-]+/).filter(Boolean);
-  const source =
-    parts.length >= 2
-      ? `${parts[0]?.[0] ?? ""}${parts[1]?.[0] ?? ""}`
-      : normalized.slice(0, 2);
-  return source.trim().toUpperCase() || "BU";
-};
+const ProfileShape = () => (
+  <Loading label="Loading your profile…" className="gap-4 pt-4">
+    <div className="grid grid-cols-2 gap-4 max-md:grid-cols-1">
+      <Skeleton className="h-(--control)" />
+      <Skeleton className="h-(--control)" />
+    </div>
+    <Skeleton className="h-(--control)" />
+    <Skeleton className="h-20" />
+    <Skeleton className="h-24" />
+  </Loading>
+);
 
 export function AppSettingsDialog({
   open,
@@ -194,7 +181,6 @@ export function AppSettingsDialog({
   authIsAdmin,
   bisqueCredentialsLinked,
   themePreference,
-  resolvedTheme,
   bisqueNavLinks,
   onThemePreferenceChange,
   onOpenAdmin,
@@ -206,10 +192,9 @@ export function AppSettingsDialog({
   loadTokenUsage,
   formatError,
 }: AppSettingsDialogProps) {
+  const isPhone = usePhoneForm();
+  const returnFocus = useReturnFocus();
   const accountName = getAccountDisplayName(authUser, authMode);
-  const accountSubtitle = getAccountSubtitle(authMode, authIsAdmin);
-  const initials = getAccountInitials(accountName);
-  const resolvedThemeLabel = resolvedTheme === "dark" ? "Dark" : "Light";
   const defaultBisqueUsername = authMode === "bisque" ? authUser ?? "" : "";
   const [bisqueUsernameState, setBisqueUsernameState] = useState(() => ({
     key: defaultBisqueUsername,
@@ -225,7 +210,10 @@ export function AppSettingsDialog({
   const [bisquePassword, setBisquePassword] = useState("");
   const [bisqueLinking, setBisqueLinking] = useState(false);
   const [bisqueUnlinking, setBisqueUnlinking] = useState(false);
-  const [bisqueLinkError, setBisqueLinkError] = useState<string | null>(null);
+  const [bisqueProblem, setBisqueProblem] = useState<{
+    during: "link" | "unlink";
+    message: string;
+  } | null>(null);
   const [bisqueImageCount, setBisqueImageCount] = useState<number | null>(null);
   const bisqueLinked = Boolean(bisqueCredentialsLinked && authUser);
   const bisqueRootHref = bisqueNavLinks?.home ?? DEFAULT_BISQUE_BROWSER_URL;
@@ -235,8 +223,10 @@ export function AppSettingsDialog({
 
   const [profileForm, setProfileForm] = useState<ProfileFormState>(EMPTY_PROFILE_FORM);
   const [profileLoading, setProfileLoading] = useState(false);
+  const [profileLoadError, setProfileLoadError] = useState<string | null>(null);
+  const [profileLoadAttempt, setProfileLoadAttempt] = useState(0);
   const [profileSaving, setProfileSaving] = useState(false);
-  const [profileError, setProfileError] = useState<string | null>(null);
+  const [profileSaveError, setProfileSaveError] = useState<string | null>(null);
   const [profileSaved, setProfileSaved] = useState(false);
 
   const [tokenUsage, setTokenUsage] = useState<TokenUsageResponse | null>(null);
@@ -244,54 +234,60 @@ export function AppSettingsDialog({
   const [usageError, setUsageError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!open) {
+    if (!open || !loadProfile) {
       return;
     }
     let cancelled = false;
-    if (loadProfile) {
-      void (async () => {
-        setProfileLoading(true);
-        setProfileError(null);
-        try {
-          const response = await loadProfile();
-          if (!cancelled) {
-            setProfileForm(profileFormFromResponse(response));
-          }
-        } catch (error) {
-          if (!cancelled) {
-            setProfileError(formatError(error));
-          }
-        } finally {
-          if (!cancelled) {
-            setProfileLoading(false);
-          }
+    void (async () => {
+      setProfileLoading(true);
+      setProfileLoadError(null);
+      try {
+        const response = await loadProfile();
+        if (!cancelled) {
+          setProfileForm(profileFormFromResponse(response));
         }
-      })();
-    }
-    if (loadTokenUsage) {
-      void (async () => {
-        setUsageLoading(true);
-        setUsageError(null);
-        try {
-          const response = await loadTokenUsage(365);
-          if (!cancelled) {
-            setTokenUsage(response);
-          }
-        } catch (error) {
-          if (!cancelled) {
-            setUsageError(formatError(error));
-          }
-        } finally {
-          if (!cancelled) {
-            setUsageLoading(false);
-          }
+      } catch (error) {
+        if (!cancelled) {
+          setProfileLoadError(formatError(error));
         }
-      })();
-    }
+      } finally {
+        if (!cancelled) {
+          setProfileLoading(false);
+        }
+      }
+    })();
     return () => {
       cancelled = true;
     };
-  }, [open, loadProfile, loadTokenUsage, formatError]);
+  }, [open, loadProfile, formatError, profileLoadAttempt]);
+
+  useEffect(() => {
+    if (!open || !loadTokenUsage) {
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      setUsageLoading(true);
+      setUsageError(null);
+      try {
+        const response = await loadTokenUsage(365);
+        if (!cancelled) {
+          setTokenUsage(response);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setUsageError(formatError(error));
+        }
+      } finally {
+        if (!cancelled) {
+          setUsageLoading(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, loadTokenUsage, formatError]);
 
   const updateProfileField = (field: keyof ProfileFormState, value: string): void => {
     setProfileSaved(false);
@@ -304,7 +300,7 @@ export function AppSettingsDialog({
       return;
     }
     setProfileSaving(true);
-    setProfileError(null);
+    setProfileSaveError(null);
     try {
       const response = await saveProfile({
         display_name: profileForm.displayName.trim(),
@@ -315,21 +311,16 @@ export function AppSettingsDialog({
       });
       setProfileForm(profileFormFromResponse(response));
       setProfileSaved(true);
-      toast.success("Profile saved", {
-        description: "Your research agent will use this to personalize runs.",
-      });
     } catch (error) {
-      const message = formatError(error);
-      setProfileError(message);
-      toast.error("Could not save profile", { description: message });
+      setProfileSaveError(formatError(error));
     } finally {
       setProfileSaving(false);
     }
   };
 
-  const runAndClose = (action: () => void): void => {
+  const openAdminAndClose = (): void => {
     onOpenChange(false);
-    action();
+    onOpenAdmin();
   };
 
   const logoutAndClose = (): void => {
@@ -340,27 +331,21 @@ export function AppSettingsDialog({
   const submitBisqueLink = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
     const username = bisqueUsername.trim();
-    if (!username || !bisquePassword) {
-      setBisqueLinkError("Enter your BisQue username and password.");
+    if (bisqueLinking || !username || !bisquePassword) {
       return;
     }
     setBisqueLinking(true);
-    setBisqueLinkError(null);
+    setBisqueProblem(null);
     try {
       const result = await onLinkBisqueAccount({
         username,
         password: bisquePassword,
       });
-      setBisquePassword("");
       setBisqueImageCount(result.imageCount);
     } catch (error) {
-      const message = formatError(error);
-      setBisqueLinkError(message);
-      toast.error("Could not link BisQue account", {
-        description: message,
-      });
-      setBisquePassword("");
+      setBisqueProblem({ during: "link", message: formatError(error) });
     } finally {
+      setBisquePassword("");
       setBisqueLinking(false);
     }
   };
@@ -370,246 +355,226 @@ export function AppSettingsDialog({
       return;
     }
     setBisqueUnlinking(true);
-    setBisqueLinkError(null);
+    setBisqueProblem(null);
     setBisquePassword("");
     setBisqueImageCount(null);
     try {
       await onUnlinkBisqueAccount();
     } catch (error) {
-      const message = formatError(error);
-      setBisqueLinkError(message);
-      toast.error("Could not unlink BisQue account", {
-        description: message,
-      });
+      setBisqueProblem({ during: "unlink", message: formatError(error) });
     } finally {
       setBisqueUnlinking(false);
     }
   };
 
+  const bisqueProblemNote = bisqueProblem ? (
+    <Problem
+      title={
+        bisqueProblem.during === "unlink"
+          ? "Couldn’t unlink your BisQue account"
+          : bisqueLinked
+            ? // The sign-in went through; what failed is the count that follows it.
+              "Your account is linked, but its images couldn’t be counted"
+            : "Couldn’t link your BisQue account"
+      }
+    >
+      {bisqueProblem.message}
+    </Problem>
+  ) : null;
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="app-settings-dialog" showCloseButton={false}>
-        <Tabs defaultValue={initialTab} className="app-settings-shell">
-          <aside className="app-settings-sidebar-pane">
-            <DialogClose asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="app-settings-close-button"
-                aria-label="Close settings"
-              >
-                <X data-icon="inline-start" aria-hidden="true" />
-              </Button>
-            </DialogClose>
-            <DialogHeader className="app-settings-header">
-              <DialogTitle>Settings</DialogTitle>
-              <DialogDescription>
-                Tune the interface and account shortcuts for this workspace.
-              </DialogDescription>
-            </DialogHeader>
-            <TabsList className="app-settings-nav-list" aria-label="Settings sections">
-              <TabsTrigger value="general" className="app-settings-nav-item">
-                <Settings data-icon="inline-start" aria-hidden="true" />
+      <DialogContent
+        className="app-settings-dialog block overflow-hidden p-0 max-md:overflow-hidden max-md:p-0"
+        aria-describedby={undefined}
+        onCloseAutoFocus={returnFocus.onCloseAutoFocus}
+        onOpenAutoFocus={(event) => {
+          returnFocus.onOpenAutoFocus(event);
+          // The dialog itself, so opening it lights nothing. The first Tab goes to the open page's name.
+          event.preventDefault();
+          const dialog = event.currentTarget as HTMLElement;
+          dialog.focus();
+          // On a narrow phone the names run past the edge; the open one may start out there.
+          dialog
+            .querySelector('[role="tab"][data-state="active"]')
+            ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+        }}
+      >
+        <Tabs
+          defaultValue={initialTab}
+          orientation={isPhone ? "horizontal" : "vertical"}
+          className="flex h-full min-h-0 max-md:flex-col"
+        >
+          <div className="flex shrink-0 flex-col md:w-56 md:border-r md:bg-sidebar md:px-2">
+            <DialogTitle className="flex h-16 shrink-0 items-center px-3 max-md:h-14 max-md:px-4">
+              Settings
+            </DialogTitle>
+            <TabsList
+              variant={isPhone ? "line" : "rows"}
+              className="max-md:px-4"
+              aria-label="Settings pages"
+            >
+              <TabsTrigger value="general">
+                {isPhone ? null : <Settings aria-hidden="true" />}
                 General
               </TabsTrigger>
               {profileEnabled ? (
-                <TabsTrigger value="profile" className="app-settings-nav-item">
-                  <IdCard data-icon="inline-start" aria-hidden="true" />
+                <TabsTrigger value="profile">
+                  {isPhone ? null : <IdCard aria-hidden="true" />}
                   Profile
                 </TabsTrigger>
               ) : null}
               {usageEnabled ? (
-                <TabsTrigger value="usage" className="app-settings-nav-item">
-                  <Activity data-icon="inline-start" aria-hidden="true" />
+                <TabsTrigger value="usage">
+                  {isPhone ? null : <Activity aria-hidden="true" />}
                   Usage
                 </TabsTrigger>
               ) : null}
-              <TabsTrigger value="account" className="app-settings-nav-item">
-                <UserRound data-icon="inline-start" aria-hidden="true" />
+              <TabsTrigger value="account">
+                {isPhone ? null : <UserRound aria-hidden="true" />}
                 Account
               </TabsTrigger>
-              <TabsTrigger value="bisque" className="app-settings-nav-item">
-                <Database data-icon="inline-start" aria-hidden="true" />
+              <TabsTrigger value="bisque">
+                {isPhone ? null : <Database aria-hidden="true" />}
                 BisQue
               </TabsTrigger>
-              <TabsTrigger value="about" className="app-settings-nav-item">
-                <Info data-icon="inline-start" aria-hidden="true" />
+              <TabsTrigger value="about">
+                {isPhone ? null : <Info aria-hidden="true" />}
                 About
               </TabsTrigger>
             </TabsList>
-          </aside>
+          </div>
 
-          <section className="app-settings-content-pane">
-            <TabsContent value="general" className="app-settings-tab-content">
-              <div className="app-settings-panel-heading">
-                <h2>General</h2>
-                <p>Keep the day-to-day interface fast, readable, and predictable.</p>
-              </div>
-              <Separator />
-              <div className="app-settings-row">
-                <div className="app-settings-row-copy">
-                  <div className="app-settings-row-title">Appearance</div>
-                  <p>Match your system preference or pin BisQue Ultra to one mode.</p>
-                </div>
-                <Select
+          <div className="isolate min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain pb-[env(safe-area-inset-bottom,0px)]">
+            <SettingsPage value="general" heading="General">
+              <SettingRow name="Appearance" note="System follows this device." stack>
+                <ToggleGroup
+                  type="single"
                   value={themePreference}
-                  onValueChange={(value) =>
-                    onThemePreferenceChange(value as ThemePreference)
-                  }
+                  onValueChange={(value) => {
+                    if (value) {
+                      onThemePreferenceChange(value as ThemePreference);
+                    }
+                  }}
+                  aria-label="Appearance"
+                  className="max-md:w-full"
                 >
-                  <SelectTrigger
-                    size="sm"
-                    className="app-settings-select-trigger"
-                    aria-label="Appearance"
-                  >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      {THEME_OPTIONS.map((option) => (
-                        <SelectItem key={option.value} value={option.value}>
-                          {option.label}
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-              </div>
-              <Separator />
-              <div className="app-settings-row">
-                <div className="app-settings-row-copy">
-                  <div className="app-settings-row-title">Resolved theme</div>
-                  <p>
-                    System mode currently resolves to the active browser color scheme.
-                  </p>
-                </div>
-                <Badge variant="secondary">{resolvedThemeLabel}</Badge>
-              </div>
-            </TabsContent>
+                  {THEME_OPTIONS.map((option) => (
+                    <ToggleGroupItem
+                      key={option.value}
+                      value={option.value}
+                      className="max-md:flex-1"
+                    >
+                      {option.label}
+                    </ToggleGroupItem>
+                  ))}
+                </ToggleGroup>
+              </SettingRow>
+            </SettingsPage>
 
             {profileEnabled ? (
-              <TabsContent value="profile" className="app-settings-tab-content">
-                <div className="app-settings-panel-heading">
-                  <h2>Profile</h2>
-                  <p>
-                    Tell Ultra about your work. Your research agent reads this to tailor
-                    depth, terminology, and examples to you.
-                  </p>
-                </div>
-                <Separator />
+              <SettingsPage value="profile" heading="Profile">
                 {profileLoading ? (
-                  <div className="app-settings-profile-loading">
-                    <Skeleton className="h-9 w-full" />
-                    <Skeleton className="h-9 w-full" />
-                    <Skeleton className="h-24 w-full" />
-                  </div>
+                  <ProfileShape />
+                ) : profileLoadError ? (
+                  <Problem
+                    className="pt-4"
+                    title="Couldn’t load your profile"
+                    details={profileLoadError}
+                    actions={
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => setProfileLoadAttempt((attempt) => attempt + 1)}
+                      >
+                        Try again
+                      </Button>
+                    }
+                  />
                 ) : (
-                  <form className="app-settings-profile-form" onSubmit={submitProfile}>
-                    <div className="app-settings-field-grid">
-                      <div className="app-settings-field">
-                        <Label htmlFor="settings-profile-name">Display name</Label>
+                  <form className="grid gap-4 pt-4" onSubmit={submitProfile}>
+                    <p className="text-ink-secondary">
+                      Ultra reads this to fit its answers to your work. Other people never see it.
+                    </p>
+                    <div className="grid grid-cols-2 gap-4 max-md:grid-cols-1">
+                      <Field label="Display name" htmlFor="settings-profile-name">
                         <Input
                           id="settings-profile-name"
                           value={profileForm.displayName}
                           onChange={(event) =>
                             updateProfileField("displayName", event.target.value)
                           }
-                          placeholder="How Ultra should address you"
-                          disabled={profileSaving}
+                          placeholder="What Ultra should call you"
+                          readOnly={profileSaving}
                         />
-                      </div>
-                      <div className="app-settings-field">
-                        <Label htmlFor="settings-profile-title">Title or role</Label>
+                      </Field>
+                      <Field label="Title or role" htmlFor="settings-profile-title">
                         <Input
                           id="settings-profile-title"
                           value={profileForm.title}
-                          onChange={(event) =>
-                            updateProfileField("title", event.target.value)
-                          }
-                          placeholder="e.g. PhD candidate, PI"
-                          disabled={profileSaving}
+                          onChange={(event) => updateProfileField("title", event.target.value)}
+                          placeholder="PhD candidate, PI"
+                          readOnly={profileSaving}
                         />
-                      </div>
+                      </Field>
                     </div>
-                    <div className="app-settings-field">
-                      <Label htmlFor="settings-profile-institution">Institution</Label>
+                    <Field label="Institution" htmlFor="settings-profile-institution">
                       <Input
                         id="settings-profile-institution"
                         value={profileForm.institution}
                         onChange={(event) =>
                           updateProfileField("institution", event.target.value)
                         }
-                        placeholder="e.g. UCSB Vision Research Lab"
-                        disabled={profileSaving}
+                        placeholder="Your lab, department or company"
+                        readOnly={profileSaving}
                       />
-                    </div>
-                    <div className="app-settings-field">
-                      <Label htmlFor="settings-profile-interests">
-                        Research interests
-                      </Label>
+                    </Field>
+                    <Field label="Research interests" htmlFor="settings-profile-interests">
                       <Textarea
                         id="settings-profile-interests"
                         value={profileForm.researchInterests}
                         onChange={(event) =>
                           updateProfileField("researchInterests", event.target.value)
                         }
-                        placeholder="Areas, methods, organisms, or imaging modalities you focus on"
+                        placeholder="Areas, methods, organisms or imaging modalities"
                         rows={2}
-                        disabled={profileSaving}
+                        readOnly={profileSaving}
                       />
-                    </div>
-                    <div className="app-settings-field">
-                      <Label htmlFor="settings-profile-bio">About you</Label>
+                    </Field>
+                    <Field label="About you" htmlFor="settings-profile-bio">
                       <Textarea
                         id="settings-profile-bio"
                         value={profileForm.bio}
-                        onChange={(event) =>
-                          updateProfileField("bio", event.target.value)
-                        }
-                        placeholder="A few sentences about your background and what you are working toward."
+                        onChange={(event) => updateProfileField("bio", event.target.value)}
+                        placeholder="Your background, and what you are working toward"
                         rows={4}
-                        disabled={profileSaving}
+                        readOnly={profileSaving}
                       />
-                      <p className="app-settings-field-hint">
-                        Saved to your private agent memory and used to personalize runs.
-                        Never shared with other users.
-                      </p>
-                    </div>
-                    {profileError ? (
-                      <SystemMessage variant="error" fill>
-                        {profileError}
-                      </SystemMessage>
+                    </Field>
+                    {profileSaveError ? (
+                      <Problem title="Couldn’t save your profile" details={profileSaveError}>
+                        What you typed is still here. Save it again.
+                      </Problem>
                     ) : null}
-                    <div className="app-settings-action-row">
+                    <div className="flex justify-end">
                       <Button
                         type="submit"
+                        className="max-md:w-full"
                         aria-disabled={profileSaving || undefined}
-                        className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
                       >
-                        {profileSaving ? (
-                          <Loader2
-                            data-icon="inline-start"
-                            className="animate-spin"
-                            aria-hidden="true"
-                          />
-                        ) : (
-                          <Check data-icon="inline-start" aria-hidden="true" />
-                        )}
-                        {profileSaving
-                          ? "Saving..."
-                          : profileSaved
-                            ? "Saved"
-                            : "Save profile"}
+                        {profileSaving ? "Saving…" : profileSaved ? "Saved" : "Save profile"}
                       </Button>
+                      <span role="status" className="sr-only">
+                        {profileSaved ? "Profile saved" : ""}
+                      </span>
                     </div>
                   </form>
                 )}
-              </TabsContent>
+              </SettingsPage>
             ) : null}
 
             {usageEnabled ? (
-              <TabsContent value="usage" className="app-settings-tab-content">
+              <TabsContent value="usage" className="px-6 pt-5 pb-6 max-md:px-4">
                 <UserTokenUsagePanel
                   tokenUsage={tokenUsage}
                   loading={usageLoading}
@@ -619,243 +584,153 @@ export function AppSettingsDialog({
               </TabsContent>
             ) : null}
 
-            <TabsContent value="account" className="app-settings-tab-content">
-              <div className="app-settings-panel-heading">
-                <h2>Account</h2>
-                <p>Review the active session and sign out when you are finished.</p>
-              </div>
-              <Separator />
-              <div className="app-settings-account-summary">
-                <Avatar size="lg" className="app-settings-account-avatar">
-                  <AvatarFallback>{initials}</AvatarFallback>
-                </Avatar>
-                <div className="app-settings-account-copy">
-                  <div className="app-settings-account-name">{accountName}</div>
-                  <div className="app-settings-account-subtitle">{accountSubtitle}</div>
-                </div>
-                <Badge variant={authMode === "guest" ? "secondary" : "default"}>
-                  {authMode === "guest" ? "Guest" : "Signed in"}
-                </Badge>
-              </div>
-              <Separator />
-              <div className="app-settings-row">
-                <div className="app-settings-row-copy">
-                  <div className="app-settings-row-title">Admin console</div>
-                  <p>
-                    {authIsAdmin
-                      ? "Open the operational view for users, runs, and issues."
-                      : "This account does not have admin console access."}
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={!authIsAdmin}
-                  onClick={() => runAndClose(onOpenAdmin)}
-                >
-                  <Shield data-icon="inline-start" aria-hidden="true" />
-                  Open
-                </Button>
-              </div>
-              <Separator />
-              <div className="app-settings-action-row">
+            <SettingsPage value="account" heading="Account">
+              <SettingRow
+                name={accountName}
+                note={getAccountSubtitle(authMode, authIsAdmin)}
+                lead={
+                  <Avatar size="lg" className="app-settings-account-avatar">
+                    <AvatarFallback className="text-small font-semibold">
+                      {getAccountInitials(accountName)}
+                    </AvatarFallback>
+                  </Avatar>
+                }
+              >
                 <Button type="button" variant="outline" onClick={logoutAndClose}>
-                  <LogOut data-icon="inline-start" aria-hidden="true" />
                   Sign out
                 </Button>
-              </div>
-            </TabsContent>
+              </SettingRow>
+              {authIsAdmin ? (
+                <SettingRow name="Admin" note="Users, runs and issues.">
+                  <Button type="button" variant="outline" onClick={openAdminAndClose}>
+                    Open Admin
+                  </Button>
+                </SettingRow>
+              ) : null}
+            </SettingsPage>
 
-            <TabsContent value="bisque" className="app-settings-tab-content">
-              <div className="app-settings-panel-heading">
-                <h2>BisQue</h2>
-                <p>Connect your BisQue account so Ultra can work directly with your data.</p>
-              </div>
-              <Separator />
-              <div className="app-settings-row">
-                <div className="app-settings-row-copy">
-                  <div className="app-settings-row-title">Why link BisQue?</div>
-                  <p>
-                    BisQue is the UCSB image database where your microscopy images,
-                    datasets, and tables live. Link your account once and Ultra can
-                    search, open, and analyze your BisQue data — and save results
-                    back — during a run, with no manual uploads.
+            <SettingsPage value="bisque" heading="BisQue">
+              {bisqueLinked ? (
+                <>
+                  <SettingRow
+                    name="BisQue account linked"
+                    note={`Signed in as ${authUser ?? ""}.${
+                      bisqueImageCount === null
+                        ? ""
+                        : ` ${bisqueImageCount.toLocaleString()} ${
+                            bisqueImageCount === 1 ? "image" : "images"
+                          }.`
+                    }`}
+                    stack
+                  >
+                    <Button asChild variant="outline" className="max-md:flex-1">
+                      <a href={bisqueRootHref} target="_blank" rel="noreferrer">
+                        Open BisQue
+                      </a>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="max-md:flex-1"
+                      aria-disabled={bisqueUnlinking || undefined}
+                      onClick={() => {
+                        void unlinkBisqueAccount();
+                      }}
+                    >
+                      {bisqueUnlinking ? "Unlinking…" : "Unlink account"}
+                    </Button>
+                  </SettingRow>
+                  {bisqueProblemNote}
+                </>
+              ) : (
+                <form className="grid gap-4 pt-4" onSubmit={submitBisqueLink}>
+                  <p className="text-ink-secondary">
+                    Link your account once. Ultra can then search, open and analyze your BisQue
+                    images, datasets and tables, and save results back.
                   </p>
-                </div>
-              </div>
-              <form className="app-settings-bisque-link-form" onSubmit={submitBisqueLink}>
-                {bisqueLinked && authUser ? (
-                  <Alert className="app-settings-bisque-linked-alert">
-                    <Check data-icon="inline-start" aria-hidden="true" />
-                    <AlertTitle>BisQue account linked</AlertTitle>
-                    <AlertDescription>
-                      <span>
-                        Signed in as <strong>{authUser}</strong>
-                        {bisqueImageCount != null
-                          ? `. Found ${bisqueImageCount.toLocaleString()} image${
-                              bisqueImageCount === 1 ? "" : "s"
-                            }.`
-                          : "."}
-                      </span>
-                      <AlertAction>
-                        <Button asChild variant="outline" size="sm">
-                          <a href={bisqueRootHref} target="_blank" rel="noreferrer">
-                            Open BisQue
-                            <ExternalLink data-icon="inline-end" aria-hidden="true" />
-                          </a>
-                        </Button>
-                      </AlertAction>
-                    </AlertDescription>
-                  </Alert>
-                ) : (
-                  <div className="app-settings-bisque-credential-grid">
-                    <div className="app-settings-field">
-                      <Label htmlFor="settings-bisque-username">Username</Label>
+                  <div className="grid grid-cols-2 gap-4 max-md:grid-cols-1">
+                    <Field label="Username" htmlFor="settings-bisque-username">
                       <Input
                         id="settings-bisque-username"
                         value={bisqueUsername}
                         onChange={(event) => setBisqueUsername(event.target.value)}
                         autoComplete="username"
-                        disabled={bisqueLinking}
+                        readOnly={bisqueLinking}
                       />
-                    </div>
-                    <div className="app-settings-field">
-                      <Label htmlFor="settings-bisque-password">Password</Label>
+                    </Field>
+                    <Field label="Password" htmlFor="settings-bisque-password">
                       <Input
                         id="settings-bisque-password"
                         type="password"
                         value={bisquePassword}
                         onChange={(event) => setBisquePassword(event.target.value)}
                         autoComplete="current-password"
-                        disabled={bisqueLinking}
+                        readOnly={bisqueLinking}
                       />
-                    </div>
+                    </Field>
                   </div>
-                )}
-                {bisqueLinkError ? (
-                  <SystemMessage variant="error" fill>
-                    {bisqueLinkError}
-                  </SystemMessage>
-                ) : null}
-                {bisqueImageCount != null && !bisqueLinkError && !bisqueLinked ? (
-                  <div className="app-settings-bisque-link-status">
-                    <Check data-icon="inline-start" aria-hidden="true" />
-                    BisQue account linked. Found {bisqueImageCount.toLocaleString()} image
-                    {bisqueImageCount === 1 ? "" : "s"}.
-                  </div>
-                ) : null}
-                <div className="app-settings-action-row">
-                  {bisqueLinked ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      aria-disabled={bisqueUnlinking || undefined}
-                      className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
-                      onClick={() => {
-                        void unlinkBisqueAccount();
-                      }}
-                    >
-                      <Unlink data-icon="inline-start" aria-hidden="true" />
-                      {bisqueUnlinking ? "Unlinking..." : "Unlink account"}
-                    </Button>
-                  ) : (
+                  {bisqueProblemNote}
+                  <div className="flex justify-end">
                     <Button
                       type="submit"
-                      variant="outline"
-                      disabled={bisqueLinking || !bisqueUsername.trim() || !bisquePassword}
+                      className="max-md:w-full"
+                      aria-disabled={
+                        bisqueLinking || !bisqueUsername.trim() || !bisquePassword || undefined
+                      }
                     >
-                      <Link2 data-icon="inline-start" aria-hidden="true" />
-                      {bisqueLinking ? "Testing account..." : "Link account"}
+                      {bisqueLinking ? "Linking…" : "Link account"}
                     </Button>
-                  )}
-                </div>
-              </form>
-            </TabsContent>
+                  </div>
+                </form>
+              )}
+            </SettingsPage>
 
-            <TabsContent value="about" className="app-settings-tab-content">
-              <div className="app-settings-panel-heading">
-                <h2>About</h2>
-                <p>Project background, links, and workspace context.</p>
-              </div>
-              <Alert className="app-settings-about-alert">
-                <Info data-icon="inline-start" aria-hidden="true" />
-                <AlertTitle>Created within the UCSB Vision Research Lab</AlertTitle>
-                <AlertDescription>
-                  BisQue Ultra was created by Amil Khan, a PhD student in the
-                  UCSB Vision Research Lab. The lab is led by Professor B.S.
-                  Manjunath in the Department of Electrical and Computer
-                  Engineering, with research spanning computer vision, image
+            <SettingsPage value="about" heading="About">
+              <div className="grid gap-1 py-4">
+                <h3 className="text-action">Created within the UCSB Vision Research Lab</h3>
+                <p className="text-ink-secondary">
+                  BisQue Ultra was created by Amil Khan, a PhD student in the UCSB Vision Research
+                  Lab. The lab is led by Professor B.S. Manjunath in the Department of Electrical
+                  and Computer Engineering, with research spanning computer vision, image
                   processing, and machine learning applications.
-                </AlertDescription>
-              </Alert>
-              <Separator />
-              <div className="app-settings-row">
-                <div className="app-settings-row-copy">
-                  <div className="app-settings-row-title">Project links</div>
-                  <p>Open the source repository or public project website.</p>
-                </div>
-                <div className="app-settings-inline-actions">
-                  <Button asChild variant="outline" size="sm">
-                    <a
-                      href="https://github.com/amilworks/ultra"
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      <GitBranch data-icon="inline-start" aria-hidden="true" />
+                </p>
+              </div>
+              <div className="border-t">
+                <SettingRow name="Project" note="The source code, and the public website.">
+                  <Button asChild variant="outline">
+                    <a href="https://github.com/amilworks/ultra" target="_blank" rel="noreferrer">
                       GitHub
                     </a>
                   </Button>
-                  <Button asChild variant="outline" size="sm">
+                  <Button asChild variant="outline">
                     <a
                       href="https://amilworks.github.io/ultra_website/"
                       target="_blank"
                       rel="noreferrer"
                     >
-                      <ExternalLink data-icon="inline-start" aria-hidden="true" />
                       Website
                     </a>
                   </Button>
-                </div>
-              </div>
-              <Separator />
-              <div className="app-settings-row">
-                <div className="app-settings-row-copy">
-                  <div className="app-settings-row-title">Platform</div>
-                  <p>
-                    A scientific imaging workbench for reproducible, tool-guided
-                    analysis with BisQue-backed data management, a Go control plane,
-                    Deep Agents execution, and long-running workflow visibility.
-                  </p>
-                </div>
-              </div>
-              <Separator />
-              <div className="app-settings-row">
-                <div className="app-settings-row-copy">
-                  <div className="app-settings-row-title">Contact us</div>
-                  <p>Reach out to the creator through public project channels.</p>
-                </div>
-                <div className="app-settings-inline-actions">
-                  <Button asChild variant="outline" size="sm">
+                </SettingRow>
+                <SettingRow name="Contact" note="The creator, and a place to report a problem.">
+                  <Button asChild variant="outline">
                     <a href="https://github.com/amilworks" target="_blank" rel="noreferrer">
-                      <GitBranch data-icon="inline-start" aria-hidden="true" />
                       Creator
                     </a>
                   </Button>
-                  <Button asChild variant="outline" size="sm">
+                  <Button asChild variant="outline">
                     <a
                       href="https://github.com/amilworks/ultra/issues"
                       target="_blank"
                       rel="noreferrer"
                     >
-                      <GitBranch data-icon="inline-start" aria-hidden="true" />
                       Issues
                     </a>
                   </Button>
-                </div>
+                </SettingRow>
               </div>
-            </TabsContent>
-          </section>
+            </SettingsPage>
+          </div>
         </Tabs>
       </DialogContent>
     </Dialog>

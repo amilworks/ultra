@@ -55,7 +55,7 @@ describe("ResourceThumbnailPreview", () => {
       />
     );
     await waitFor(() => {
-      const snippet = document.querySelector(".resource-thumb-snippet");
+      const snippet = document.querySelector('[data-preview-kind="snippet"]');
       expect(snippet?.textContent ?? "").toContain('"model"');
     });
   });
@@ -72,7 +72,7 @@ describe("ResourceThumbnailPreview", () => {
         fallbackLabel="Table"
       />
     );
-    await waitFor(() => expect(document.querySelector(".resource-thumb-grid")).toBeInTheDocument());
+    await waitFor(() => expect(document.querySelector('[data-preview-kind="table"]')).toBeInTheDocument());
     expect(screen.getByText("site_id")).toBeInTheDocument();
     expect(screen.getByText("A-014")).toBeInTheDocument();
   });
@@ -92,7 +92,7 @@ describe("ResourceThumbnailPreview", () => {
     await waitFor(() => expect(screen.getByText("Survey pipeline")).toBeInTheDocument());
   });
 
-  it("renders Python as a bounded source preview with a PY identity chip", async () => {
+  it("renders Python as a bounded source preview, and leaves its type to the line under it", async () => {
     const python = "from pathlib import Path\n\ndef compute_xrd(sample):\n    return sample.peaks\n";
     const fetchHead = vi.fn().mockResolvedValue(head(python, "text"));
     render(
@@ -111,11 +111,17 @@ describe("ResourceThumbnailPreview", () => {
     );
 
     await waitFor(() => {
-      expect(document.querySelector(".resource-thumb-snippet")?.textContent).toContain(
+      expect(document.querySelector('[data-preview-kind="snippet"]')?.textContent).toContain(
         "compute_xrd"
       );
     });
-    expect(document.querySelector(".resource-thumb-chip")).toHaveTextContent("PY");
+    expect(screen.queryByText("PY")).toBeNull();
+    expect(screen.queryByText("Python")).toBeNull();
+    // It is a picture of the file, not a second copy of it to read out.
+    expect(document.querySelector("[data-preview-kind]")).toHaveAttribute(
+      "aria-hidden",
+      "true"
+    );
     expect(fetchHead).toHaveBeenCalledWith("tpy", expect.any(Number));
   });
 });

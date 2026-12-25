@@ -94,6 +94,18 @@ const getHighlighter = async (): Promise<Highlighter> => {
   return highlighterPromise;
 };
 
+// Both themes were drawn for their own grounds. On the sunk surface code stands on here, these
+// colours fall under 4.5:1, so each is replaced by the same hue, one step stronger.
+const COLOR_REPLACEMENTS = {
+  "github-light": {
+    "#d73a49": "#c42f3d",
+    "#e36209": "#b04c00",
+    "#22863a": "#1f7a35",
+    "#6a737d": "#5f6871",
+  },
+  "github-dark": { "#6a737d": "#8b949e" },
+} as const;
+
 export const codeToHtml = async ({
   code,
   lang,
@@ -115,5 +127,6 @@ export const codeToHtml = async ({
   return highlighter.codeToHtml(source, {
     lang: resolved,
     theme,
+    colorReplacements: COLOR_REPLACEMENTS[theme],
   });
 };

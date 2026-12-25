@@ -142,6 +142,7 @@ const mainSource = read("src/main.tsx");
 const appSource = read("src/App.tsx");
 const authSource = read("src/components/auth/AuthScreen.tsx");
 const viewerPageSource = read("src/components/ScientificViewerPage.tsx");
+const viewerWorkspaceSource = read("src/components/UploadViewerSheet.tsx");
 const wordmarkSource = read("src/components/BrandWordmark.tsx");
 const carpetSource = read("src/components/viewer/cifti/CiftiCarpet.tsx");
 const connectivitySource = read("src/components/viewer/cifti/CiftiConnectivity.tsx");
@@ -427,9 +428,8 @@ for (const face of coverageFaces) {
   );
 }
 check(
-  /--font-sans:\s*"BisQue Ultra Sans",\s*"BisQue Inter Coverage",/.test(typographyCss) &&
-    /--font-reading:\s*"BisQue Ultra Sans",\s*"BisQue Inter Coverage",/.test(typographyCss),
-  "UI and reading stacks must lead with Ultra Sans and fall back to the Inter coverage face before system-ui"
+  /--font-sans:\s*"BisQue Ultra Sans",\s*"BisQue Inter Coverage",/.test(typographyCss),
+  "The product stack must lead with Ultra Sans and fall back to the Inter coverage face before system-ui"
 );
 check(
   /--font-brand:\s*"BisQue Inter Variable",/.test(typographyCss),
@@ -549,17 +549,8 @@ for (const [token, weight] of [
   ["body", "430"],
   ["reading-body", "400"],
   ["desktop-invitation", "300"],
-  ["invitation", "300"],
-  ["nav", "500"],
-  ["action", "500"],
   ["data", "500"],
-  ["label", "600"],
-  ["panel-heading", "600"],
-  ["page-heading", "600"],
   ["reading-heading", "600"],
-  // Weight has five values: 300, 400, 430, 500 and 600. The 690 that matched
-  // retired Inter's optical mass went when screen titles became one 20px/600.
-  ["strong", "600"],
   // Ultra Mono stays on its nominal Regular master rather than inheriting a
   // proportional text role.
   ["mono", "400"],
@@ -584,8 +575,15 @@ for (const [pattern, message] of [
   // Below 16px a phone's browser zooms in when a field is focused.
   [/@media \(max-width: 719\.98px\)\s*\{\s*:root\s*\{[^}]*--entry-size:\s*var\(--font-size-reading\);/s, "Text in a field must be 16px on a phone"],
   [/\.composer-editor\s*\{[^}]*font:\s*inherit;/s, "Composer must inherit the 16px phone font"],
-  [/\.blank-chat-welcome-hero\s*\{[^}]*font-size:\s*1\.625rem;[^}]*font-weight:\s*var\(--font-weight-desktop-invitation\);/s, "Desktop welcome must use the 26px/300 invitation role"],
-  [/\.mobile-chat-hero-title\s*\{[^}]*font-weight:\s*var\(--font-weight-invitation\);/s, "Mobile welcome must use the invitation role"],
+  [/--type-display:\s*300 1\.625rem\/2rem/, "The invitation on Home must remain 26px/300 on 32px"],
+  [/\.welcome-question\s*\{[^}]*font:\s*var\(--type-display\);/s, "The question on Home must use the invitation role"],
+  // The headings of an answer are the product's own steps: 26, 20, then 16, all at 600.
+  [/--type-figure:\s*500 1\.625rem\/2rem/, "The largest step must remain 26px on 32px"],
+  [/--type-title:\s*600 1\.25rem\/1\.75rem/, "Titles must remain 20px on 28px"],
+  [/--type-heading:\s*600 1rem\/1\.5rem/, "Headings must remain 16px on 24px"],
+  [/\.pk-markdown > :where\(h1\)\s*\{[^}]*font:\s*var\(--type-figure\);\s*font-weight:\s*var\(--font-weight-reading-heading\);/s, "An answer's h1 must use the 26px step at the heading weight"],
+  [/\.pk-markdown > :where\(h2\)\s*\{[^}]*font:\s*var\(--type-title\);/s, "An answer's h2 must use the title step"],
+  [/\.pk-markdown > :where\(h3, h4, h5, h6\)\s*\{[^}]*font:\s*var\(--type-heading\);/s, "An answer's h3 to h6 must use the heading step"],
   // Mono surfaces must pin their weight so code and data never inherit the
   // proportional reading grade.
   [/\.pk-inline-code\s*\{[^}]*font-weight:\s*var\(--font-weight-mono\);/s, "Inline code must pin var(--font-weight-mono)"],
@@ -594,27 +592,13 @@ for (const [pattern, message] of [
   check(pattern.test(stylesCss), message);
 }
 
-for (const [token, value] of [
-  ["display-regular", "-0.01em"],
-  ["display-strong", "-0.018em"],
-  ["reading-h1", "-0.016em"],
-  ["reading-h2", "-0.011em"],
-  ["reading-h3", "-0.007em"],
-  ["reading-small", "-0.003em"],
-]) {
-  check(
-    new RegExp(`--tracking-${token}:\\s*${value.replace(".", "\\.")};`).test(stylesCss),
-    `Root Ultra Sans tracking role --tracking-${token} must be ${value}`
-  );
-}
 check(
   /\.composer-text\s*\{[^}]*letter-spacing:\s*0;/s.test(stylesCss),
   "Composer must use Ultra Sans native tracking at its rendered size"
 );
 check(
-  /\.blank-chat-welcome-hero\s*\{[^}]*font-size:\s*1\.625rem;[^}]*font-weight:\s*var\(--font-weight-desktop-invitation\);/s.test(stylesCss) &&
-    /\.mobile-chat-hero-title\s*\{[^}]*font-weight:\s*var\(--font-weight-invitation\);/s.test(stylesCss),
-  "Desktop and mobile New Chat invitations must consume their light invitation roles"
+  (stylesCss.match(/\.welcome-question\b/g) ?? []).length === 1,
+  "Desktop and phone must ask the one question on Home in the one role"
 );
 
 check(appSource.includes("<BrandWordmark"), "Sidebar must use the shared BrandWordmark");
@@ -623,13 +607,29 @@ check(
   /app-mobile-shell-title[\s\S]*mobileShellTitle \?\? <BrandWordmark \/>/.test(appSource),
   "Mobile app chrome must use the shared BrandWordmark for the product title"
 );
+// Lens is titled by the file on screen, once. The app shell names the view in its one h1, for screen readers;
+// the shared ScreenHeader carries the file's name, cut in the middle; there is no breadcrumb and no second mark.
 check(
-  viewerPageSource.includes("<BrandWordmark") &&
-    viewerPageSource.includes('aria-label="Breadcrumb"') &&
-    viewerPageSource.includes('aria-current="page"') &&
-    viewerPageSource.includes("<h1"),
-  "Scientific viewer must expose a branded breadcrumb and h1 page hierarchy"
+  /<h1 className="sr-only">\{documentHeading\}<\/h1>/.test(appSource) &&
+    /activePanel === "scientific-viewer"\s*\?\s*"Lens"\s*:\s*\(mobileShellTitle/.test(appSource),
+  "The app shell must name the scientific viewer Lens in its one h1"
 );
+check(
+  (viewerWorkspaceSource.match(/<ScreenHeader\b/g) ?? []).length === 1 &&
+    /<ScreenHeader\s+title=\{[^}]*<MiddleTruncate\b/s.test(viewerWorkspaceSource) &&
+    viewerWorkspaceSource.includes("context={fileContext}") &&
+    /const fileContext = [^;]*describeViewerFile\(/s.test(viewerWorkspaceSource),
+  "Scientific viewer must title its screen once, with the file's name and what it is"
+);
+for (const [name, source] of [
+  ["ScientificViewerPage", viewerPageSource],
+  ["UploadViewerSheet", viewerWorkspaceSource],
+]) {
+  check(
+    !/<BrandWordmark\b|Breadcrumb|<h[12]\b/.test(source),
+    `${name} must leave the heading to ScreenHeader: no breadcrumb, wordmark or heading of its own`
+  );
+}
 check(
   /\.brand-wordmark__bisque\s*\{[^}]*color:\s*var\(--brand-wordmark-context\);[^}]*font-weight:\s*400;/s.test(
     typographyCss
@@ -693,16 +693,26 @@ if (caddyfile === null) {
   );
 }
 
+// Resources takes its title, its count and its field names from the shared parts, so the weight of each is
+// the weight of the step the part uses.
+for (const [part, pattern, step, weight] of [
+  ["src/components/layout/ScreenHeader.tsx", /data-slot="screen-title"[^>]*\btext-title\b/, "title", "600"],
+  [
+    "src/components/layout/ScreenHeader.tsx",
+    /data-slot="screen-context"[^>]*\btext-body\b/,
+    "body",
+    "var(--font-weight-body)",
+  ],
+  ["src/components/ui/label.tsx", /\btext-action\b/, "action", "500"],
+]) {
+  check(pattern.test(read(part)), `${part} must use the ${step} step`);
+  check(
+    stylesCss.includes(`--text-${step}--font-weight: ${weight};`),
+    `The ${step} step must weigh ${weight}`
+  );
+}
 for (const [selector, token] of [
-  [".app-settings-panel-heading h2", "panel-heading"],
-  [".resource-browser-title", "page-heading"],
-  [".resource-browser-result-summary", "data"],
-  [".resource-browser-rename-form label", "label"],
-  [".viewer-sheet-title", "panel-heading"],
-  [".viewer-volume-cutaway-depth strong", "data"],
-  [".viewer-volume-geometry-panel strong", "data"],
-  [".viewer-slider-field-head strong", "data"],
-  [".training-header-title h2", "page-heading"],
+  [".viewer-slider-value", "data"],
 ]) {
   const escapedSelector = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   check(

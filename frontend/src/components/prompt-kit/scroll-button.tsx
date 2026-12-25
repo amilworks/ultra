@@ -1,36 +1,25 @@
 "use client"
 
-import type { ComponentProps } from "react"
-
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
-import { ChevronDown } from "lucide-react"
+import { ArrowDown } from "lucide-react"
 import { useStickToBottomContext } from "use-stick-to-bottom"
 
-export type ScrollButtonProps = {
-  className?: string
-  variant?: ComponentProps<typeof Button>["variant"]
-  size?: ComponentProps<typeof Button>["size"]
-} & React.ButtonHTMLAttributes<HTMLButtonElement>
-
-function ScrollButton({
-  className,
-  variant = "outline",
-  size = "sm",
-  ...props
-}: ScrollButtonProps) {
+/* Back to the end of the transcript. It is a float over the text, so it has the float's ground, edge
+   and shadow, and it leaves when there is nothing below. */
+function ScrollButton({ className, ...props }: React.ComponentProps<"button">) {
   const { isAtBottom, scrollToBottom } = useStickToBottomContext()
 
   return (
     <Button
-      variant={variant}
-      size={size}
+      type="button"
+      variant="ghost"
+      size="icon"
       className={cn(
-        // Settles in by opacity and distance on the house curve. Only these
-        // two transition: transitioning every property animated the focus
-        // ring in as well.
-        "h-10 w-10 rounded-full transition-[opacity,translate]",
-        !isAtBottom ? "translate-y-0 opacity-100" : "pointer-events-none translate-y-4 opacity-0",
+        "rounded-pill border border-raised-edge bg-raised shadow-(--shadow) transition-[color,background-color,opacity]",
+        // The fill is a wash, and the text below must not show through it.
+        "hover:bg-raised hover:bg-[linear-gradient(var(--fill-1),var(--fill-1))] active:bg-raised active:bg-[linear-gradient(var(--fill-2),var(--fill-2))]",
+        isAtBottom && "pointer-events-none opacity-0",
         className
       )}
       // Out of sight at the bottom of the transcript, and out of the tab order
@@ -40,7 +29,7 @@ function ScrollButton({
       onClick={() => scrollToBottom()}
       {...props}
     >
-      <ChevronDown className="h-5 w-5" />
+      <ArrowDown aria-hidden="true" />
     </Button>
   )
 }

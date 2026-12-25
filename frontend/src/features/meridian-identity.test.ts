@@ -20,6 +20,17 @@ const stylesSource = read("src/styles.css");
 const tokensSource = read("src/tokens.css");
 const appSource = read("src/App.tsx");
 const faviconSource = read("public/favicon.svg");
+const resourceBrowserSource = read("src/components/ResourceBrowser.tsx");
+const searchFieldSource = read("src/components/ui/field.tsx");
+
+/** The class names on the element that carries a marker, up to the end of its first string of them. */
+const classNameAfter = (source: string, marker: string): string[] => {
+  const at = source.indexOf(marker);
+  expect(at, `missing: ${marker}`).toBeGreaterThan(-1);
+  const names = source.slice(at).match(/className=(?:\{cn\(\s*)?"([^"]*)"/)?.[1];
+  expect(names, `no classes after: ${marker}`).toBeTruthy();
+  return names?.split(/\s+/) ?? [];
+};
 
 describe("the point of light — brass is reserved", () => {
   it("defines the live accent in both themes, with no halo in either", () => {
@@ -59,23 +70,20 @@ describe("the point of light — brass is reserved", () => {
     expect(stylesSource).toMatch(
       /\.thinking-constellation\s*\{[^}]*color:\s*var\(--thinking-ink\);/s
     );
-    // The compact trace remains the high-salience live accent in both themes.
-    expect(stylesSource).toMatch(
-      /\.thinking-bar-trace\s*\{[^}]*color:\s*var\(--accent-live\);/s
-    );
+    // The line beside it is words in ink. Nothing else in a running answer is brass or moves.
+    const thinking = stylesSource.match(/\n\.chat-thinking \{[^}]*\}/)?.[0] ?? "";
+    expect(thinking).toContain("color: var(--text-secondary);");
+    expect(thinking).not.toMatch(/animation|--accent-live/);
   });
 
   it("breathes instead of spinning, and holds still under reduced motion", () => {
     // Light, not motion: the point dims and returns, never disappears, never
-    // rotates. The trace accumulates and holds — a record, not a loop.
+    // rotates. It and the constellation are the only two things that move on their own.
     expect(stylesSource).toMatch(/@keyframes running-point-breathe/);
     expect(stylesSource).not.toMatch(/running-point[^}]*rotate/s);
-    expect(stylesSource).toMatch(/@keyframes trace-write/);
+    expect(stylesSource).not.toMatch(/thinking-bar-trace|trace-write|text-shimmer|pk-loader/);
     expect(stylesSource).toMatch(
       /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.running-status-point,\s*\.status-breathe\s*\{\s*animation:\s*none;/s
-    );
-    expect(stylesSource).toMatch(
-      /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.thinking-bar-trace path\s*\{\s*animation:\s*none;\s*stroke-dashoffset:\s*0;/s
     );
   });
 });
@@ -121,21 +129,32 @@ describe("the palette holds — no off-ladder colour returns", () => {
     expect(tokenValue("dark", "--status-warn")).toBe("#d08b52");
     // Consumers draw the token, and the dead `--warning` fallback is gone.
     expect(stylesSource).not.toMatch(/var\(--warning[,)]/);
-    expect(stylesSource).toMatch(/\.viewer-caption-badge\s*\{[^}]*var\(--status-warn\)/s);
-    expect(stylesSource).toMatch(/\.training-held-out-flag\s*\{[^}]*var\(--status-warn\)/s);
+    // Training's "not checked on a new survey" says it through the shared Status.
+    expect(read("src/components/training/Step.tsx")).toMatch(/function Caveat[\s\S]*<Status tone="warn">/);
+    expect(read("src/components/ui/status.tsx")).toMatch(/warn:\s*"bg-warn"/);
+    expect(stylesSource).toMatch(/--color-warn:\s*var\(--status-warn\)/);
   });
 
   it("sends the primary composer action through the ladder, not clipped black", () => {
-    expect(stylesSource).toMatch(
-      /\.composer-send\s*\{[^}]*background:\s*var\(--primary\);[^}]*color:\s*var\(--primary-foreground\);/s
-    );
-    expect(stylesSource).toMatch(
-      /\.composer-send:not\(:disabled\):hover\s*\{[^}]*background:\s*var\(--brand-strong\);/s
-    );
+    // Send is the shared default button. Its fill and its hover are the ladder's.
+    const button = read("src/components/ui/button.tsx");
+    expect(button).toMatch(/default:\s*"[^"]*bg-primary[^"]*text-primary-foreground[^"]*hover:bg-\(--solid-over\)/);
+    const composerSource = read("src/components/composer/Composer.tsx");
+    const send = composerSource.slice(0, composerSource.indexOf('className="composer-send '));
+    expect(send.slice(send.lastIndexOf("<Button"))).not.toContain("variant=");
+    expect(stylesSource).not.toMatch(/\.composer-send\b/);
   });
 
   it("marks viewer progress with the live accent — loading IS the instrument running", () => {
     expect(stylesSource).toMatch(/\.viewer-progress-bar\s*\{[^}]*background:\s*var\(--accent-live\);/s);
+    // Every other bar in the viewers is the shared one, which is brass while Ultra works.
+    expect(read("src/components/ui/progress.tsx")).toContain('yours ? "bg-primary" : "bg-live"');
+    for (const viewer of [
+      "src/components/viewer/scene3d/Scene3dViewerShell.tsx",
+      "src/components/viewer/VolumeVideoExportDialog.tsx",
+    ]) {
+      expect(read(viewer), viewer).toMatch(/<Progress\b/);
+    }
     // The dead --accent-strong fallback went with it.
     expect(stylesSource).not.toMatch(/var\(--accent-strong[,)]/);
   });
@@ -159,17 +178,25 @@ describe("the symbol set", () => {
     expect(read("src/components/icons/MeridianIcons.tsx")).toContain("export function ReticleIcon");
   });
 
-  it("normalises the trace's dash math with pathLength", () => {
+  it("normalises the note mark's dash math with pathLength", () => {
     // pathLength=1 lets the CSS write-on animation use dasharray 1 with no
     // geometry-dependent magic numbers.
-    expect(read("src/components/icons/MeridianIcons.tsx")).toMatch(/pathLength=\{1\}/);
-    expect(stylesSource).toMatch(/\.thinking-bar-trace path\s*\{[^}]*stroke-dasharray:\s*1;/s);
+    expect(read("src/components/icons/MeridianIcons.tsx")).toMatch(
+      /className="meridian-notes-ink"\s*pathLength=\{1\}/
+    );
+    // The recorder trace went with the bar it drew.
+    expect(read("src/components/icons/MeridianIcons.tsx")).not.toContain("TraceIcon");
   });
 
   it("keeps conversation-menu icons in the calm small-control register", () => {
-    expect(stylesSource).toMatch(
-      /\.conversation-history-menu-icon\s*\{[^}]*width:\s*1rem;[^}]*height:\s*1rem;[^}]*flex:\s*0 0 1rem;[^}]*stroke-width:\s*1\.6;/s
-    );
+    // Both menus on a chat draw the one list, and the menu row sizes every icon in it: 16 at the one stroke.
+    const row = read("src/components/chat/ConversationHistoryRow.tsx");
+    expect(row.match(/<ConversationMenuItems /g)).toHaveLength(2);
+    expect(row).not.toMatch(/strokeWidth|size-\d|menu-icon/);
+    for (const part of ["dropdown-menu.tsx", "context-menu.tsx"]) {
+      expect(read(`src/components/ui/${part}`), part).toContain("[&_svg:not([class*='size-'])]:size-4");
+    }
+    expect(stylesSource).not.toContain(".conversation-history-menu-icon");
   });
 
   it("animates Resources and Notes as authored Meridian navigation marks", () => {
@@ -181,7 +208,11 @@ describe("the symbol set", () => {
     expect(icons).toMatch(/data-meridian-icon="notes"[\s\S]*pathLength=\{1\}/);
     expect(appSource).toContain("<MeridianFolderIcon");
     expect(appSource).toContain("<MeridianNotesIcon");
-    expect(collapsedRail).toContain("<MeridianFolderIcon");
+    // The rail draws the sidebar's own list, so it gets the same marks.
+    expect(collapsedRail).toContain("<SidebarPlaceIcons places={places} />");
+    expect(stylesSource).toMatch(
+      /\[data-nav\]:is\(:hover, :focus-visible\)\s+\.meridian-folder-open/
+    );
     expect(stylesSource).toMatch(
       /\.meridian-folder-closed,[\s\S]*\.meridian-folder-open\s*\{[^}]*transition:[^}]*220ms var\(--motion-ease\)/s
     );
@@ -203,73 +234,71 @@ describe("de-boxed chrome — depth by value, edges only where real", () => {
     expect(tokenValue("dark", "--bg-raised")).toBe("#26292c");
     expect(tokenValue("dark", "--raised-edge")).toBe("transparent");
     expect(stylesSource).not.toContain("--shadow-raised");
-    const card = stylesSource.match(/\n\.resource-browser-card\s*\{[^}]*\}/s)?.[0];
-    expect(card).toBeTruthy();
-    expect(card).toMatch(/border:\s*1px solid var\(--raised-edge\);/);
-    expect(card).toMatch(/background:\s*var\(--bg-raised\);/);
-    expect(card).not.toMatch(/box-shadow|transform/);
+    const tile = classNameAfter(resourceBrowserSource, 'data-slot="resource-tile"');
+    expect(tile).toEqual(
+      expect.arrayContaining(["border", "border-raised-edge", "bg-raised", "rounded-card"])
+    );
+    expect(tile.filter((name) => /shadow|translate|scale/.test(name))).toEqual([]);
     // Hover changes the fill, never the elevation, and never draws the box
     // the rule deletes. Focus only rings the card (MERIDIAN · FOCUS).
-    const hover = stylesSource.match(/\.resource-browser-card:hover\s*\{[^}]*\}/s)?.[0];
-    expect(hover).toBeTruthy();
-    expect(hover).toMatch(/background:/);
-    expect(hover).not.toMatch(/border-color|box-shadow|transform/);
-    const focus = stylesSource.match(/\.resource-browser-card:focus-visible\s*\{[^}]*\}/s)?.[0];
-    expect(focus).toMatch(/outline: 2px solid var\(--ring\);/);
-    expect(focus).not.toMatch(/background|border-color|box-shadow/);
+    const inState = (state: string): string[] =>
+      tile.filter((name) => name.startsWith(`${state}:`)).map((name) => name.slice(state.length + 1));
+    expect(inState("hover")).toEqual(["bg-[linear-gradient(var(--fill-1),var(--fill-1))]"]);
+    expect(inState("active")).toEqual(["bg-[linear-gradient(var(--fill-2),var(--fill-2))]"]);
+    expect(inState("focus-visible")).toEqual(["outline-2", "outline-solid", "outline-offset-2"]);
     // Selection keeps its edge on purpose: a selection boundary is a real
     // edge, like an ink contour on a silhouette.
-    expect(stylesSource).toMatch(
-      /\.resource-browser-card\[data-selected="true"\]\s*\{[^}]*border-color:/s
-    );
+    expect(inState("data-[selected=true]")).toEqual(["border-primary"]);
   });
 
   it("sinks the search well instead of bordering it", () => {
     expect(tokenValue("light", "--bg-sunk")).toBe("#edeeee");
     expect(tokenValue("dark", "--bg-sunk")).toBe("#141618");
-    expect(stylesSource).toMatch(
-      /\.resource-browser-search-field\s*\{[^}]*border:\s*1px solid transparent;[^}]*background:\s*var\(--bg-sunk\);/s
-    );
+    const well = classNameAfter(searchFieldSource, 'data-slot="search-field"');
+    expect(well).toContain("bg-sunk");
+    expect(well.filter((name) => /^border|shadow/.test(name))).toEqual([]);
   });
 
   it("keeps pointer focus calm and reserves the ring for the keyboard", () => {
     // Clicking a text input is self-announcing (the caret); the well must not
-    // light up, rise, or grow a ring. The type steps one magnitude brighter
-    // instead — m2 -> m1 via the named --text-secondary rung.
-    expect(tokenValue("light", "--text-secondary")).toBe("#424547");
-    expect(tokenValue("dark", "--text-secondary")).toBe("#b3b4b5");
-    const pointerFocus = stylesSource.match(
-      /\.resource-browser-search-field:focus-within\s*\{[^}]*\}/s
-    )?.[0];
-    expect(pointerFocus).toBeTruthy();
-    expect(pointerFocus).toContain("background: var(--bg-sunk)");
-    expect(pointerFocus).not.toMatch(/box-shadow|border-color/);
-    expect(stylesSource).toMatch(
-      /\.resource-browser-search-field:focus-within svg\s*\{[^}]*color:\s*var\(--text-secondary\);/s
-    );
+    // light up, rise, or grow a ring.
+    expect(searchFieldSource).not.toMatch(/focus(-within|-visible)?:/);
     // Keyboard focus keeps the ring, on the well as one control. A text field
     // matches :focus-visible on a click too, so the ring waits on how focus
     // arrived (lib/focusSource.ts), never on :focus-visible alone.
     expect(stylesSource).toMatch(
       /:root:not\(\[data-focus-source="pointer"\]\)\s*:is\(\s*\[data-field-shell\],[^)]*\):has\(:is\(input, textarea\):focus\) \{\s*outline: 2px solid var\(--ring\);\s*outline-offset: 2px;/s
     );
-    expect(stylesSource).not.toMatch(/\.resource-browser-search-field:has\(\.resource-browser-search:focus-visible\)/);
   });
 
   it("removes the back card — the browser sits on the canvas", () => {
     // A browser inside a panel inside a page is the box-in-box-in-box the
-    // language deletes. The shell keeps layout only.
-    const shell = stylesSource.match(/\.resource-browser-shell\s*\{[^}]*\}/s)?.[0];
-    expect(shell).toBeTruthy();
-    expect(shell).toContain("background: transparent");
-    expect(shell).toContain("border: 0");
-    expect(shell).toContain("box-shadow: none");
+    // language deletes. The screen and what holds its content keep layout only.
+    const boxed = /^(border|bg|shadow)(-|$)/;
+    const screen = classNameAfter(resourceBrowserSource, "ref={screenRef}");
+    expect(screen).toContain("resource-browser");
+    expect(screen.filter((name) => boxed.test(name))).toEqual([]);
+    expect(
+      classNameAfter(resourceBrowserSource, 'data-slot="resource-content"').filter((name) =>
+        boxed.test(name)
+      )
+    ).toEqual([]);
   });
 
-  it("de-boxes the resource toolbar controls into one quiet sunk family", () => {
-    expect(stylesSource).toMatch(
-      /\.resource-browser-new-menu,\s*\.resource-browser-filter-trigger,\s*\.resource-browser-refresh\s*\{[^}]*border-color:\s*transparent;[^}]*background:\s*var\(--bg-sunk\);[^}]*box-shadow:\s*none;/s
+  it("draws the Resources toolbar from the shared controls, with no look of its own", () => {
+    const toolbar = resourceBrowserSource.slice(
+      resourceBrowserSource.indexOf("const searchToolbar = ("),
+      resourceBrowserSource.indexOf("const selectionActionLabel")
     );
+    expect(toolbar).toContain("<SearchField");
+    expect(toolbar).toMatch(/<Button\b[^>]*variant="outline"/);
+    expect(toolbar).toMatch(/<Button\b[^>]*variant="ghost"/);
+    expect(toolbar).not.toContain("<button");
+    // Only where it goes and what its number looks like, never what a control looks like.
+    expect([...toolbar.matchAll(/className="([^"]*)"/g)].map((match) => match[1])).toEqual([
+      "flex-1",
+      "text-ink-secondary tabular-nums",
+    ]);
   });
 
   it("uses Meridian file marks for source code and unclassified formats", () => {
@@ -286,7 +315,7 @@ describe("de-boxed chrome — depth by value, edges only where real", () => {
 describe("the composer — a calm writing surface", () => {
   it("keeps the read-mode instruction legible at every breakpoint", () => {
     expect(stylesSource).toMatch(
-      /\.composer\[data-read-mode="true"\] \.composer-status\s*\{[^}]*color:\s*var\(--composer-muted\);/s
+      /\.composer-read-hint\s*\{[^}]*color:\s*var\(--text-muted\);/s
     );
   });
 
@@ -294,7 +323,7 @@ describe("the composer — a calm writing surface", () => {
     // Contenteditable focus-visible can also match pointer focus. Keep its
     // treatment quiet in either case; actual keyboard visibility is browser QA.
     expect(stylesSource).toMatch(
-      /\.composer-card:has\(\.composer-editor:focus-visible\)\s*\{[^}]*border-color:\s*var\(--composer-well-focus\);/s
+      /\.composer-card:has\(\.composer-editor:focus-visible\)\s*\{[^}]*border-color:\s*var\(--line-strong\);/s
     );
   });
 
@@ -309,7 +338,7 @@ describe("the composer — a calm writing surface", () => {
 describe("the field — one impossibility, welcome stage only", () => {
   it("mounts MeridianField on the blank welcome and nowhere else", () => {
     expect(appSource).toMatch(
-      /blank-chat-welcome">[\s\S]{0,240}<LazyMeridianField phaseKey=\{welcomeNonce\} \/>/
+      /<WelcomeGreeting[\s\S]{0,120}isPhoneView \? null : \([\s\S]{0,160}<LazyMeridianField phaseKey=\{welcomeNonce\} \/>/
     );
     expect(appSource.match(/<LazyMeridianField/g)).toHaveLength(1);
     expect(appSource).toContain('import("./components/chat/MeridianField")');

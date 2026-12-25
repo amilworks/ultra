@@ -71,6 +71,7 @@ import { deleteColumn, deleteRow, deleteTable } from "@milkdown/kit/prose/tables
 import {
   Decoration,
   DecorationSet,
+  type EditorView,
   type NodeViewConstructor,
 } from "@milkdown/kit/prose/view";
 import { $prose, $useKeymap, $view, callCommand, insert } from "@milkdown/kit/utils";
@@ -160,7 +161,8 @@ export type MarkdownNoteEditorProps = {
   onBlur: () => void;
   onActiveStatesChange: (states: NotesActiveStates) => void;
   onSelectionAnchorChange: (anchor: NotesEditorAnchor | null) => void;
-  onCaretAnchorChange: (anchor: NotesEditorAnchor | null) => void;
+  /** Where the caret is and, inside a table, where that table is. */
+  onCaretAnchorChange: (anchor: NotesEditorAnchor | null, table: NotesEditorAnchor | null) => void;
   onMenuRequest: (request: NotesEditorMenuRequest) => void;
   /** Lets the page own keyboard navigation while a contextual menu is open. */
   onMenuKeyDown: (event: KeyboardEvent) => boolean;
@@ -245,6 +247,19 @@ const markIsActive = (ctx: Ctx, type: MarkType | undefined): boolean => {
     return Boolean(type.isInSet(state.storedMarks ?? $from.marks()));
   }
   return state.doc.rangeHasMark(from, to, type);
+};
+
+/* The table's own controls stand over the table, so the row being written stays in sight. */
+const tableAnchorAt = (view: EditorView): NotesEditorAnchor | null => {
+  const { $from } = view.state.selection;
+  for (let depth = $from.depth; depth > 0; depth -= 1) {
+    if ($from.node(depth).type.name !== "table") continue;
+    const dom = view.nodeDOM($from.before(depth));
+    if (!(dom instanceof HTMLElement)) return null;
+    const { left, top, bottom } = dom.getBoundingClientRect();
+    return { left, top, bottom };
+  }
+  return null;
 };
 
 const readActiveStates = (ctx: Ctx): NotesActiveStates => {
@@ -450,6 +465,13 @@ function MarkdownNoteEditorCore({
           const name = ref?.name || alt;
           const dom = document.createElement("span");
           dom.className = "notes-md-media";
+          // Words instead of the browser's torn picture. The reference in the note is not touched.
+          const sayMissing = (what: string) => () => {
+            const words = document.createElement("span");
+            words.className = "notes-media-missing";
+            words.textContent = name ? `${what}: ${name}` : what;
+            dom.replaceChildren(words);
+          };
           if (VIDEO_EXTENSION_PATTERN.test(name)) {
             const video = document.createElement("video");
             video.className = "notes-media-video";
@@ -457,6 +479,7 @@ function MarkdownNoteEditorCore({
             video.controls = true;
             video.preload = "metadata";
             video.setAttribute("aria-label", alt || name);
+            video.addEventListener("error", sayMissing("This video can’t play here"));
             dom.appendChild(video);
           } else {
             const img = document.createElement("img");
@@ -464,6 +487,7 @@ function MarkdownNoteEditorCore({
             img.src = url;
             img.alt = alt || name;
             img.loading = "lazy";
+            img.addEventListener("error", sayMissing("This picture is not available"));
             dom.appendChild(img);
           }
           return {
@@ -545,7 +569,7 @@ function MarkdownNoteEditorCore({
             })
             .blur(() => {
               callbacksRef.current.onSelectionAnchorChange(null);
-              callbacksRef.current.onCaretAnchorChange(null);
+              callbacksRef.current.onCaretAnchorChange(null, null);
               callbacksRef.current.onBlur();
             })
             .selectionUpdated((listenerInnerCtx) => {
@@ -569,7 +593,8 @@ function MarkdownNoteEditorCore({
                 let anchor: NotesEditorAnchor | null = null;
                 if (selection instanceof TextSelection && !selection.empty) {
                   const start = view.coordsAtPos(selection.from);
-                  const end = view.coordsAtPos(selection.to);
+                  // The near side of the end: at a line's end the far side is already the next line.
+                  const end = view.coordsAtPos(selection.to, -1);
                   anchor = {
                     left: (Math.min(start.left, end.left) + Math.max(start.right, end.right)) / 2,
                     top: Math.min(start.top, end.top),
@@ -582,7 +607,7 @@ function MarkdownNoteEditorCore({
                 }
                 callbacksRef.current.onActiveStatesChange(states);
                 callbacksRef.current.onSelectionAnchorChange(anchor);
-                callbacksRef.current.onCaretAnchorChange(caretAnchor);
+                callbacksRef.current.onCaretAnchorChange(caretAnchor, tableAnchorAt(view));
               }, 32);
             });
         })

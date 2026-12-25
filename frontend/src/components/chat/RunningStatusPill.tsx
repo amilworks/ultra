@@ -22,7 +22,6 @@ export function RunningStatusPill({
       role={size === "default" ? "status" : undefined}
       aria-live={size === "default" ? "polite" : undefined}
       aria-label={label}
-      title={label}
     >
       <span className="running-status-point" aria-hidden="true" />
       <span className="sr-only">{label}</span>

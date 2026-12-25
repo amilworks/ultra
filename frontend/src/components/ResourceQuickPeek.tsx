@@ -1,8 +1,15 @@
 import { useState, type MouseEvent } from "react";
-import { Eye, Loader2 } from "lucide-react";
+import { Eye } from "lucide-react";
 
+import { Badge } from "@/components/ui/badge";
+import { LoadingWords } from "@/components/ui/loading";
+import { MiddleTruncate } from "@/components/ui/middle-truncate";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { ReadoutButton } from "@/components/ui/readout";
+import { Skeleton } from "@/components/ui/skeleton";
+import { resourceNameTail } from "@/features/resources/presentation";
 import { classifyTextResource, formatChipLabel } from "@/lib/textFormat";
+import { cn } from "@/lib/utils";
 import type { ResourceRecord, ResourceTextHead } from "@/types";
 
 const PEEK_BYTES = 8192;
@@ -11,17 +18,17 @@ const PEEK_LINES = 14;
 type Props = {
   resource: ResourceRecord;
   fetchHead: (fileId: string, maxBytes: number) => Promise<ResourceTextHead>;
+  /** Where the button sits on the tile, and when it shows. */
+  className?: string;
 };
 
-// A calm hover/tap "quick look" for text-like resources: opening the popover
-// lazily fetches a tiny head (8 KB) and shows the first lines, so the Resources
-// list becomes fast triage without opening the full viewer. Renders nothing for
-// non-text resources.
-export function ResourceQuickPeek({ resource, fetchHead }: Props) {
+// The first lines of a text file without opening it. Nothing is fetched until it opens, and then only a
+// small head. Renders nothing for a file that is not text.
+export function ResourceQuickPeek({ resource, fetchHead, className }: Props) {
   const kind = classifyTextResource(resource);
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
   const [head, setHead] = useState<ResourceTextHead | null>(null);
 
   if (!kind) {
@@ -32,10 +39,10 @@ export function ResourceQuickPeek({ resource, fetchHead }: Props) {
     setOpen(next);
     if (next && !head && !loading) {
       setLoading(true);
-      setError(null);
+      setFailed(false);
       fetchHead(resource.file_id, PEEK_BYTES)
         .then((result) => setHead(result))
-        .catch((err: unknown) => setError(err instanceof Error ? err.message : "Could not load preview"))
+        .catch(() => setFailed(true))
         .finally(() => setLoading(false));
     }
   };
@@ -46,33 +53,44 @@ export function ResourceQuickPeek({ resource, fetchHead }: Props) {
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
-        <button
-          type="button"
-          className="resource-quick-peek-trigger"
+        <ReadoutButton
+          // The shared button turns pale while it is open; on a picture it has to stay glass.
+          className={cn("bg-glass [&[aria-haspopup][aria-expanded=true]]:bg-glass", className)}
           aria-label={`Quick look at ${resource.original_name}`}
-          title="Quick look"
           onClick={stop}
           onDoubleClick={stop}
         >
           <Eye aria-hidden="true" />
-        </button>
+        </ReadoutButton>
       </PopoverTrigger>
-      <PopoverContent align="start" side="bottom" className="resource-quick-peek" onClick={stop}>
-        <div className="resource-quick-peek-head">
-          <span className="resource-quick-peek-name" title={resource.original_name}>
+      <PopoverContent
+        align="end"
+        collisionPadding={16}
+        side="bottom"
+        aria-label={`First lines of ${resource.original_name}`}
+        className="w-[min(30rem,88vw)] overflow-hidden p-0"
+        onClick={stop}
+        onDoubleClick={stop}
+      >
+        <div className="flex min-h-(--control-lg) items-center gap-3 border-b border-line px-4 py-2">
+          <MiddleTruncate className="flex-1 text-action" tail={resourceNameTail(resource.original_name)}>
             {resource.original_name}
-          </span>
-          <span className="resource-quick-peek-chip">{formatChipLabel(kind, resource.original_name)}</span>
+          </MiddleTruncate>
+          <Badge>{formatChipLabel(kind, resource.original_name)}</Badge>
         </div>
         {loading ? (
-          <div className="resource-quick-peek-status">
-            <Loader2 className="text-viewer-spin" aria-hidden="true" />
-            <span>Loading…</span>
+          <div aria-busy="true" className="grid gap-3 p-4">
+            <Skeleton className="h-3 w-4/5" />
+            <Skeleton className="h-3 w-3/5" />
+            <Skeleton className="h-3 w-2/5" />
+            <LoadingWords>Loading the first lines</LoadingWords>
           </div>
-        ) : error ? (
-          <div className="resource-quick-peek-status">{error}</div>
+        ) : failed ? (
+          <p role="alert" className="p-4 text-body text-ink-secondary">
+            The first lines didn’t load. Open the file to read it.
+          </p>
         ) : (
-          <pre className="resource-quick-peek-body">
+          <pre className="max-h-64 overflow-auto p-4 font-mono text-code whitespace-pre">
             {lines.join("\n")}
             {head?.truncated ? "\n…" : ""}
           </pre>

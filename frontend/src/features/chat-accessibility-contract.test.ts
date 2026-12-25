@@ -4,7 +4,12 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 const stylesSource = readFileSync(path.join(process.cwd(), "src/styles.css"), "utf8");
+const tokensSource = readFileSync(path.join(process.cwd(), "src/tokens.css"), "utf8");
 const appSource = readFileSync(path.join(process.cwd(), "src/App.tsx"), "utf8");
+const sidebarSource = readFileSync(
+  path.join(process.cwd(), "src/components/ui/sidebar.tsx"),
+  "utf8"
+);
 
 describe("chat accessibility + reading-flow contract", () => {
   it("keeps exactly one <main> landmark in the app shell", () => {
@@ -82,15 +87,24 @@ describe("sidebar keyboard focus", () => {
     // under real keyboard focus: :focus-visible matched and --tw-ring-shadow
     // resolved to a real 2px ring while the composed box-shadow stayed none,
     // leaving the conversation list with no visible focus at all (WCAG 2.4.7).
-    // Stated as an outline so a resting box-shadow can never erase it again.
-    expect(stylesSource).toMatch(
-      /\.app-history-button:focus-visible,[\s\S]{0,400}?\{[^}]*outline:\s*2px solid var\(--sidebar-ring\);[^}]*outline-offset:\s*-2px;/s
+    // Stated as an outline so a resting box-shadow can never erase it again, once, in the shared row that
+    // every place and every chat is drawn with.
+    const row = sidebarSource.match(/const sidebarMenuButtonVariants = cva\([\s\S]*?\n\)/)?.[0] ?? "";
+    expect(row).toContain(
+      "focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2"
     );
+    for (const file of ["SidebarNav.tsx", "ConversationHistoryRow.tsx", "SidebarAccountSettingsButton.tsx"]) {
+      const source = readFileSync(path.join(process.cwd(), "src/components/chat", file), "utf8");
+      expect(source, file).toContain("<SidebarMenuButton");
+    }
+    // And nothing outside the part may take the ring away again.
+    expect(stylesSource).not.toMatch(/\.app-history-button[^{]*\{[^}]*outline/s);
   });
 
   it("keeps the resting sidebar flat", () => {
     // The fix must be focus-visible-only: a pointer click never triggers it.
-    expect(stylesSource).toMatch(/\.app-history-button\s*\{[^}]*box-shadow:\s*none;/s);
+    expect(sidebarSource).not.toMatch(/(?<!\[variant=floating\]:)\bshadow-|\bring-/);
+    expect(sidebarSource).not.toMatch(/(?<![-\w])focus:/);
   });
 });
 
@@ -100,15 +114,23 @@ describe("display-math copy affordance", () => {
     // on touch the button is permanently visible, so it covered glyphs
     // permanently. Symmetric padding keeps display math optically centered.
     expect(stylesSource).toMatch(
-      /\.pk-math-display-shell \.katex-display,[\s\S]{0,120}?\.katex-display\s*\{[^}]*padding-inline:\s*2\.1rem;/s
+      /\.pk-math-display-shell \.katex-display,[\s\S]{0,120}?\.katex-display\s*\{[^}]*padding-inline:\s*calc\(var\(--control-sm\) \+ var\(--space-4\)\);/s
     );
   });
 
   it("grows the hit area to the house touch minimum without growing the ink", () => {
-    expect(stylesSource).toMatch(
-      /\.pk-math-copy::after\s*\{[^}]*position:\s*absolute;[^}]*inset:\s*-0\.53rem;/s
+    // The box stays the small control (28), and a coarse pointer reaches 8 past it on every side: 44.
+    const markdownSource = readFileSync(
+      path.join(process.cwd(), "src/components/prompt-kit/markdown.tsx"),
+      "utf8"
     );
-    // The visual box stays a ghost-sized 1.7rem.
-    expect(stylesSource).toMatch(/\.pk-math-copy\s*\{[^}]*width:\s*1\.7rem;/s);
+    expect(markdownSource).toContain(
+      'className="pk-math-copy size-(--control-sm) pointer-coarse:after:-inset-2"'
+    );
+    expect(tokensSource).toMatch(/--control-sm:\s*1\.75rem;/);
+    // Always on show where there is no hover to wait for.
+    expect(stylesSource).toMatch(
+      /@media \(hover: none\)\s*\{\s*\.pk-math-copy\s*\{\s*opacity:\s*1;/
+    );
   });
 });

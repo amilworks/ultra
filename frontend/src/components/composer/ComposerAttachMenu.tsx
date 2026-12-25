@@ -9,8 +9,16 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
-import { ComposerTooltip } from "./ComposerTooltip";
 import { ComposerMenuContent } from "./ComposerMenuContent";
+
+/** The key that opens the same thing from the text. */
+function TypedShortcut({ children }: { children: string }) {
+  return (
+    <kbd className="ml-auto pl-4 font-mono text-caption text-muted-foreground" aria-hidden="true">
+      {children}
+    </kbd>
+  );
+}
 
 /* ONE attach affordance. The browser forces two hidden inputs (webkitdirectory
    is exclusive), but the user sees a single +: format intelligence (zarr
@@ -34,29 +42,24 @@ export function ComposerAttachMenu({
 }) {
   const { openFilePicker, openFolderPicker, allowDirectories } = useFileUploadContext();
   const nextSurfaceRef = useRef<(() => void) | null>(null);
-  const addLabel = onOpenNotes ? "Attach files, folders, or a Note" : "Attach files or a folder";
   return (
     <DropdownMenu onOpenChange={onOpenChange}>
-      <ComposerTooltip label={addLabel} disabled={disabled}>
-        <DropdownMenuTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            aria-label={addLabel}
-            data-testid="composer-attach-menu"
-            className="composer-control composer-attach"
-            disabled={disabled}
-            onMouseDown={(event) => event.preventDefault()}
-          >
-            <Plus size={18} />
-            <span className="composer-attach-label">Attach</span>
-          </Button>
-        </DropdownMenuTrigger>
-      </ComposerTooltip>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          className="composer-attach text-muted-foreground aria-expanded:text-foreground max-md:w-(--control) max-md:px-0"
+          aria-label={onOpenNotes ? "Attach files, folders, or a Note" : "Attach files or a folder"}
+          data-testid="composer-attach-menu"
+          disabled={disabled}
+          onMouseDown={(event) => event.preventDefault()}
+        >
+          <Plus aria-hidden="true" />
+          <span className="max-md:hidden">Attach</span>
+        </Button>
+      </DropdownMenuTrigger>
       <ComposerMenuContent
         align="start"
-        className="app-composer-attach-menu"
         onCloseAutoFocus={(event) => {
           const nextSurface = nextSurfaceRef.current;
           nextSurfaceRef.current = null;
@@ -73,45 +76,32 @@ export function ComposerAttachMenu({
           onSelect={() => { nextSurfaceRef.current = onOpenResources; }}
           data-testid="composer-attach-resources"
         >
-          <Library data-icon="inline-start" aria-hidden="true" />
-          <div className="app-composer-attach-menu-item">
-            <span>From your Resources</span>
-            <span className="app-composer-attach-menu-detail">Files already in your library</span>
-          </div>
+          <Library aria-hidden="true" />
+          From your Resources
+          <TypedShortcut>@</TypedShortcut>
         </DropdownMenuItem>
         <DropdownMenuItem
           onSelect={() => { nextSurfaceRef.current = onStartWorkflow; }}
           data-testid="composer-attach-workflow"
         >
-          <Slash data-icon="inline-start" aria-hidden="true" />
-          <div className="app-composer-attach-menu-item">
-            <span>Start from a workflow</span>
-            <span className="app-composer-attach-menu-detail">The same list as typing /</span>
-          </div>
+          <Slash aria-hidden="true" />
+          Start from a workflow
+          <TypedShortcut>/</TypedShortcut>
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => openFilePicker()}>
-          <FileUp data-icon="inline-start" aria-hidden="true" />
-          <div className="app-composer-attach-menu-item">
-            <span>Files</span>
-            <span className="app-composer-attach-menu-detail">Images, tables, documents</span>
-          </div>
+          <FileUp aria-hidden="true" />
+          Files
         </DropdownMenuItem>
         {allowDirectories ? (
           <DropdownMenuItem onSelect={() => openFolderPicker()}>
-            <FolderUp data-icon="inline-start" aria-hidden="true" />
-            <div className="app-composer-attach-menu-item">
-              <span>Folder</span>
-              <span className="app-composer-attach-menu-detail">OME-Zarr uploads as one dataset</span>
-            </div>
+            <FolderUp aria-hidden="true" />
+            Folder or OME-Zarr
           </DropdownMenuItem>
         ) : null}
         {onOpenNotes ? (
           <DropdownMenuItem onSelect={() => { nextSurfaceRef.current = onOpenNotes; }}>
-            <NotebookPen data-icon="inline-start" aria-hidden="true" />
-            <div className="app-composer-attach-menu-item">
-              <span>Use a note</span>
-              <span className="app-composer-attach-menu-detail">Use for this message</span>
-            </div>
+            <NotebookPen aria-hidden="true" />
+            Use a note
           </DropdownMenuItem>
         ) : null}
       </ComposerMenuContent>

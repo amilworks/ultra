@@ -161,9 +161,10 @@ describe("the toolbar workflow picker leaves the draft its keys", () => {
 describe("the workflow menu footer holds its height", () => {
   it("reserves and clamps two lines, so the rows above it never move under the pointer", () => {
     const rule = styles.match(/\.composer-menu-context\s*\{([^}]*)\}/)?.[1] ?? "";
-    expect(rule).toMatch(/min-height:\s*calc\(2em \* 1\.45\)/);
-    // The reserved height is two lines only at this line-height.
-    expect(rule).toMatch(/line-height:\s*1\.45;/);
+    expect(rule).toMatch(/min-height:\s*calc\(2em \* var\(--line-height-small\)\);/);
+    // The reserved height is two lines only while the footer is set in small.
+    expect(rule).not.toMatch(/font|line-height:/);
+    expect(styles).toMatch(/\.composer-menu-footer\s*\{[^}]*font:\s*var\(--type-small\);/s);
     // The clamp only applies inside a vertical -webkit-box.
     expect(rule).toMatch(/display:\s*-webkit-box;/);
     expect(rule).toMatch(/-webkit-box-orient:\s*vertical;/);
@@ -255,8 +256,15 @@ describe("ask-about-selection", () => {
       styles.indexOf(".chat-selection-ask {"),
       styles.indexOf("@media (prefers-reduced-motion: reduce) {", styles.indexOf(".chat-selection-ask {"))
     );
-    expect(rule).toMatch(/color: var\(--text-muted\)/);
-    expect(rule).toMatch(/var\(--motion-ease\)/);
+    // The shared ghost Buttons bring the ink and the hover; the float brings only the surface.
+    const chip = appSource.slice(
+      appSource.indexOf('className="chat-selection-ask"'),
+      appSource.indexOf("</div>", appSource.indexOf('className="chat-selection-ask"'))
+    );
+    expect(chip).toMatch(/<Button[\s\S]*?variant="ghost"[\s\S]*?Ask about this/);
+    expect(chip).not.toMatch(/<button/);
+    expect(rule).toMatch(/background: var\(--bg-raised\)/);
+    expect(rule).toMatch(/animation: transcript-fade-in var\(--motion-float\) var\(--motion-ease\)/);
     expect(rule).toMatch(/border-radius: var\(--radius-control\)/);
     // A float: the one shadow, defined per theme at the token, so no rule here
     // needs a .dark twin; hover changes ink and edge, never the elevation.

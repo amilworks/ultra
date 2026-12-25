@@ -77,7 +77,7 @@ async function openMobileDrawer(page) {
 async function captureCommonMetrics(page) {
   return page.evaluate(() => {
     const query = (selector) => document.querySelector(selector);
-    const title = query(".app-header-title-text") ?? query(".hero-title");
+    const title = query(".app-header-title-text");
     const composer = query(".composer-text");
     const bodyStyles = getComputedStyle(document.body);
     const composerStyles = composer ? getComputedStyle(composer) : null;
@@ -177,28 +177,26 @@ async function captureTypographyMetrics(page, testCase) {
     semanticProbe.style.cssText =
       "position:fixed;inset:auto auto 0 0;visibility:hidden;pointer-events:none";
     semanticProbe.innerHTML = `
-      <h1 class="resource-browser-title">Resources</h1>
-      <p class="resource-browser-result-summary">12 resources</p>
-      <form class="resource-browser-rename-form"><label>Resource name</label></form>
-      <h2 class="viewer-sheet-title">Volume calibration</h2>
-      <label class="viewer-volume-cutaway-depth"><strong>42%</strong></label>
+      <h2 class="screen-title-probe text-title">Resources</h2>
+      <p class="screen-count-probe text-body">12 items</p>
+      <label class="field-label-probe text-action">Name</label>
+      <h2 class="text-title">scan-0007.ome.tiff</h2>
+      <span class="viewer-slider-value">42%</span>
       <div class="text-viewer-row"><span class="tv-c">// scientific comment</span></div>
     `;
     document.body.append(semanticProbe);
     const resourcePageHeading = readStyle(
-      semanticProbe.querySelector(".resource-browser-title")
+      semanticProbe.querySelector(".screen-title-probe")
     );
     const resourceData = readStyle(
-      semanticProbe.querySelector(".resource-browser-result-summary")
+      semanticProbe.querySelector(".screen-count-probe")
     );
     const resourceLabel = readStyle(
-      semanticProbe.querySelector(".resource-browser-rename-form label")
+      semanticProbe.querySelector(".field-label-probe")
     );
-    const viewerPanelHeading = readStyle(
-      semanticProbe.querySelector(".viewer-sheet-title")
-    );
+    const viewerScreenTitle = readStyle(semanticProbe.querySelector(".text-title"));
     const viewerData = readStyle(
-      semanticProbe.querySelector(".viewer-volume-cutaway-depth strong")
+      semanticProbe.querySelector(".viewer-slider-value")
     );
     const monoComment = readStyle(semanticProbe.querySelector(".tv-c"));
     const wordmarkScope = document.querySelector(
@@ -220,10 +218,10 @@ async function captureTypographyMetrics(page, testCase) {
         body: readStyle(document.body),
         composer: readStyle(document.querySelector(".composer-editor")),
         invitation: readStyle(
-          document.querySelector(".blank-chat-welcome-hero, .mobile-chat-hero-title")
+          document.querySelector(".welcome-question")
         ),
         action: readStyle(
-          document.querySelector(".app-new-chat-button, .composer-send")
+          document.querySelector('[data-nav="new-chat"], .composer-send')
         ),
         account: readStyle(document.querySelector(".app-sidebar-account-name")),
         label: readStyle(
@@ -239,7 +237,7 @@ async function captureTypographyMetrics(page, testCase) {
         resourcePageHeading,
         resourceData,
         resourceLabel,
-        viewerPanelHeading,
+        viewerScreenTitle,
         viewerData,
         monoComment,
       },
@@ -394,15 +392,15 @@ function assertTypographyMetrics(typography, testCase) {
     brandBisque: "400",
     brandUltra: "500",
     resourcePageHeading: "600",
-    resourceData: "500",
-    resourceLabel: "600",
-    viewerPanelHeading: "600",
+    resourceData: "430",
+    resourceLabel: "500",
+    viewerScreenTitle: "600",
     viewerData: "500",
   };
   if (!testCase.mobile) {
     Object.assign(expectedWeights, {
       account: "500",
-      label: "600",
+      label: "500",
     });
   }
   for (const [role, expectedWeight] of Object.entries(expectedWeights)) {
@@ -572,7 +570,7 @@ async function runCase(browser, testCase) {
       await openMobileDrawer(page);
       const newChatButton = drawer.getByRole("button", { name: /^new chat$/i });
       await newChatButton.click();
-      await page.locator(".mobile-chat-hero-title, .blank-chat-welcome-hero").first().waitFor({
+      await page.locator(".welcome-question").waitFor({
         state: "visible",
         timeout: 10000,
       });

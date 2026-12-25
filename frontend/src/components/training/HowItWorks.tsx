@@ -1,20 +1,18 @@
-// The "How this works" disclosure (§14.6-G): the six-sentence loop description
-// plus the glossary - the durable home of the in-place glosses.
+// The whole loop in the order it happens. The step above says only what comes next.
 
 export function HowItWorks({ reviewPool = false }: { reviewPool?: boolean }) {
   return (
-    <div className="training-gloss" style={{ display: "grid", gap: "0.5rem" }}>
-      <p>{reviewPool ? "Complete each image and check your reviews. Only confirmed boxes and verified empty images are included." : "Sync your reviewed annotations from BisQue before training."}</p>
-      <p>When enough new reviewed data accumulates, a retrain can be requested — it never starts on its own.</p>
-      <p>Every new candidate takes the same frozen exam: the gold set.</p>
-      <p>
-        A candidate that scores worse than the current model on any check is not promoted — your current model stays.
-      </p>
-      <p>A passing candidate first serves as a canary on 1 in 10 real runs.</p>
-      <p>
-        After the canary soaks without problems it can be promoted to active — and any promotion can be rolled back
-        instantly.
-      </p>
-    </div>
+    <ol className="grid max-w-(--frame-reading) list-decimal gap-2 pl-5 text-body text-ink-secondary marker:text-muted-foreground">
+      <li>
+        {reviewPool
+          ? "Complete each image, then check your reviews. Only boxes you confirmed and images you checked for misses are used."
+          : "Sync your reviewed annotations from BisQue."}
+      </li>
+      <li>When there are enough new images you can ask for an update. Training never starts on its own.</li>
+      <li>Every new version is compared with the current one on the same set of test images, which never changes.</li>
+      <li>A version that does worse on any check isn’t used. The current one stays.</li>
+      <li>A version that passes first answers 1 in 10 live requests.</li>
+      <li>After that trial you can switch everyone to it. You can go back to the version before at any time.</li>
+    </ol>
   );
 }

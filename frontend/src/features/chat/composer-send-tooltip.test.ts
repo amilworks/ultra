@@ -8,48 +8,38 @@ const readSource = (relativePath: string): string =>
 
 const appSource = readSource("src/App.tsx");
 const composerSource = readSource("src/components/composer/Composer.tsx");
-const tooltipSource = readSource("src/components/composer/ComposerTooltip.tsx");
-const tooltipPrimitiveSource = readSource("src/components/ui/tooltip.tsx");
-const stylesSource = readSource("src/styles.css");
+const tipSource = readSource("src/components/ui/tooltip.tsx");
+const buttonSource = readSource("src/components/ui/button.tsx");
 
-const cssBlock = (selector: string): string => {
-  const match = new RegExp(`\\${selector}\\s*\\{([^}]*)\\}`, "s").exec(stylesSource);
-  if (!match) {
-    throw new Error(`Missing CSS selector ${selector}`);
-  }
-  return match[1];
-};
+const sendTip = composerSource.slice(
+  composerSource.indexOf('<Tip label="Send"'),
+  composerSource.indexOf("</Tip>", composerSource.indexOf('<Tip label="Send"'))
+);
 
 describe("composer send tooltip contract", () => {
   it("shares the exact disabled predicate across one real send button and its tooltip", () => {
     expect(appSource).toMatch(/submitDisabled=\{composerSubmitDisabled\}/);
-    const sendStart = composerSource.indexOf('aria-label="Send prompt"');
-    expect(sendStart).toBeGreaterThan(-1);
-    const sendButton = composerSource.slice(
-      composerSource.lastIndexOf("<Button", sendStart),
-      composerSource.indexOf("</Button>", sendStart)
-    );
-    expect(sendButton).toContain('type="submit"');
-    expect(sendButton).toContain("disabled={submitDisabled}");
-    expect(sendButton).not.toContain("title=");
-    expect(composerSource).toMatch(/<ComposerTooltip\s+disabled=\{submitDisabled\}\s+className="app-composer-submit-tooltip"/);
+    expect(composerSource.match(/aria-label="Send prompt"/g)).toHaveLength(1);
+    expect(sendTip.match(/<Button\b/g)).toHaveLength(1);
+    expect(sendTip).toContain('type="submit"');
+    expect(sendTip).toContain("disabled={submitDisabled}");
+    expect(sendTip).toContain('aria-label="Send prompt"');
+    expect(sendTip).not.toContain("title=");
   });
 
-  it("wraps only an enabled send with the asChild tooltip primitive", () => {
-    expect(tooltipSource).toMatch(/if \(disabled\) \{\s*return <>\{children\}<\/>;/);
-    expect(tooltipSource).toMatch(/<TooltipTrigger\s+asChild/);
-    expect(tooltipSource).toMatch(/delayDuration=\{350\}/);
-    expect(tooltipPrimitiveSource).toContain("TooltipTrigger");
+  it("keeps the tip around the button when it is disabled, and silent then", () => {
+    // Wrapping only an enabled button would mount a new one with the first
+    // letter of a draft, and drop a press that had already begun.
+    expect(composerSource).not.toMatch(/submitDisabled \? [^:]*<(?:Button|Tip)/);
+    // A disabled button takes no pointer and no focus, so nothing opens its tip.
+    expect(buttonSource).toContain("disabled:pointer-events-none");
+    expect(tipSource).toMatch(/<TooltipTrigger asChild/);
   });
 
-  it("pins visible copy, hidden keyboard guidance, and accessible button naming", () => {
-    expect(composerSource).toContain("<span>Send prompt</span>");
-    expect(composerSource).toMatch(
-      /<span className="app-composer-submit-tooltip-key" aria-hidden="true">\s*↵\s*<\/span>/
-    );
-    expect(composerSource).toContain("Press Enter to send. Shift+Enter starts a new line.");
-    expect(composerSource).toContain('aria-label="Send prompt"');
-    expect(composerSource).not.toContain('title="Send message"');
+  it("shows the word and the key, and hides both from the accessible name", () => {
+    expect(composerSource).toMatch(/<Tip label="Send" shortcut="↵">/);
+    expect(sendTip).toContain('aria-keyshortcuts="Enter"');
+    expect(tipSource).toMatch(/aria-hidden/);
   });
 
   it("preserves form-submit and plain Enter send paths", () => {
@@ -58,9 +48,8 @@ describe("composer send tooltip contract", () => {
     expect(composerSource).toMatch(/if \(!state\.submitDisabled\) \{\s*state\.onSubmit\(\);\s*\}\s*return true;\s*\}, \[\]\);/);
   });
 
-  it("uses a compact neutral bubble without device-hiding the tooltip subtree", () => {
-    const block = cssBlock(".app-composer-submit-tooltip");
-    expect(block).not.toMatch(/display:\s*none/);
-    expect(cssBlock(".app-composer-submit-tooltip-row")).toMatch(/display:\s*(inline-)?flex/);
+  it("draws no tooltip of its own", () => {
+    expect(readSource("src/styles.css")).not.toMatch(/\.app-composer-(?:submit-)?tooltip/);
+    expect(composerSource).not.toMatch(/<Tooltip(?:Trigger|Content)?\b/);
   });
 });

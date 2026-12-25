@@ -1559,7 +1559,7 @@ const readSessionMode = (request) =>
 // (html + md), a figure, and a data table — enough for the real app to exercise
 // the transcript card → canvas path end to end (hydration, srcdoc sandbox,
 // data-URI figure inlining, download chips).
-// OFF by default: mobile-smoke waits for the blank-chat welcome hero and must
+// OFF by default: mobile-smoke waits for the question on Home and must
 // keep an empty Recents. Opt in with MOCK_SEED_REPORT_CANVAS=1 (the
 // `mock-api-canvas` launch entry does).
 // ---------------------------------------------------------------------------

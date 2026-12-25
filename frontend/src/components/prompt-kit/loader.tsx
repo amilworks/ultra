@@ -1,43 +1,15 @@
-import { cn } from "../../lib/cn";
+import { cn } from "@/lib/utils";
 
-type LoaderProps = {
-  className?: string;
-  text?: string;
-  size?: "sm" | "md" | "lg";
-};
-
-type CircularLoaderProps = {
-  className?: string;
-  decorative?: boolean;
-  label?: string;
-  size?: "sm" | "md" | "lg";
-};
-
-export function Loader({ className, text, size = "md" }: LoaderProps) {
-  return (
-    <span className={cn("pk-loader", `pk-loader-${size}`, className)} role="status" aria-live="polite">
-      <span className="pk-loader-dot" />
-      <span className="pk-loader-dot" />
-      <span className="pk-loader-dot" />
-      {text ? <span className="pk-loader-text">{text}</span> : null}
-    </span>
-  );
-}
-
-export function CircularLoader({
-  className,
-  decorative = false,
-  label = "Loading",
-  size = "md",
-}: CircularLoaderProps) {
+/* Something is running and there is no room for its shape: the brass point, breathing. */
+export function Loader({ className, ...props }: React.ComponentProps<"span">) {
   return (
     <span
-      className={cn("pk-circular-loader", `pk-circular-loader-${size}`, className)}
-      role={decorative ? undefined : "status"}
-      aria-hidden={decorative ? "true" : undefined}
-      aria-live={decorative ? undefined : "polite"}
+      role="status"
+      aria-label="Loading"
+      className={cn("inline-grid size-4 shrink-0 place-items-center", className)}
+      {...props}
     >
-      {decorative ? null : <span className="sr-only">{label}</span>}
+      <span className="size-1.5 rounded-pill bg-live status-breathe" aria-hidden="true" />
     </span>
   );
 }

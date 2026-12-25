@@ -68,6 +68,46 @@ describe("NoteContextPicker", () => {
     await waitFor(() => expect(screen.getByText("Calibration log").closest("[cmdk-item]")).toHaveAttribute("data-disabled", "true"));
   });
 
+  it("tells an empty library from a search that finds nothing", async () => {
+    const apiClient = {
+      listNotes: vi.fn().mockResolvedValue({ notes: [], total_count: 0 }),
+    } as unknown as ApiClient;
+    render(
+      <NoteContextPicker
+        apiClient={apiClient}
+        open
+        selectedNoteIds={[]}
+        onOpenChange={vi.fn()}
+        onSelect={vi.fn()}
+      />
+    );
+    expect(await screen.findByText("You have no Notes yet.")).toBeInTheDocument();
+    // A heading with nothing under it says less than nothing.
+    expect(screen.queryByText("Recent")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Search Notes to use"), { target: { value: "drift" } });
+    expect(await screen.findByText("No matching Notes.")).toBeInTheDocument();
+  });
+
+  it("shows how a Note begins without the marks that format it", async () => {
+    const apiClient = {
+      listNotes: vi.fn().mockResolvedValue({
+        notes: [{ ...noteItem, snippet: "## Transects\n- [x] Flag GSD < **1.2** cm at `p > 0.05`" }],
+        total_count: 1,
+      }),
+    } as unknown as ApiClient;
+    render(
+      <NoteContextPicker
+        apiClient={apiClient}
+        open
+        selectedNoteIds={["note_1"]}
+        onOpenChange={vi.fn()}
+        onSelect={vi.fn()}
+      />
+    );
+    expect(await screen.findByText("Transects - Flag GSD < 1.2 cm at p > 0.05")).toBeInTheDocument();
+    expect(screen.getByLabelText("Already added")).toBeInTheDocument();
+  });
+
   it("loads recent Notes in pages without changing the server order", async () => {
     const second = { ...noteItem, note_id: "note_2", title: "Older note", revision: 2 };
     const listNotes = vi
@@ -218,7 +258,13 @@ describe("AddSelectionToNoteDialog", () => {
     (rejectSearch as unknown as (reason: unknown) => void)(
       new Error("search unavailable")
     );
-    expect(await screen.findByRole("alert")).toHaveTextContent("search unavailable");
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Your Notes did not load.");
+    // What the server said is folded away, not lost.
+    expect(alert).not.toHaveTextContent("search unavailable");
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(alert).toHaveTextContent("search unavailable");
+    expect(screen.queryByText("No matching Notes.")).not.toBeInTheDocument();
     expect(screen.queryByText("Calibration log")).not.toBeInTheDocument();
   });
 
@@ -289,7 +335,12 @@ describe("AddSelectionToNoteDialog", () => {
     );
 
     fireEvent.click(await screen.findByText("Calibration log"));
-    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    const again = await screen.findByRole("button", { name: "Try again" });
+    // A lost answer is not a refusal: the words must not say that nothing was added.
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Ultra can’t tell whether “Calibration log” got the selection."
+    );
+    fireEvent.click(again);
     await waitFor(() => expect(appendToNote).toHaveBeenCalledTimes(2));
     expect(appendToNote.mock.calls[0][2]).toBe(appendToNote.mock.calls[1][2]);
 
@@ -331,7 +382,11 @@ describe("AddSelectionToNoteDialog", () => {
     );
 
     fireEvent.click(await screen.findByText("Calibration log"));
-    fireEvent.click(await screen.findByRole("button", { name: "Retry with latest" }));
+    const retry = await screen.findByRole("button", { name: "Add to the latest version" });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "“Calibration log” changed since the list loaded."
+    );
+    fireEvent.click(retry);
     await waitFor(() => expect(appendToNote).toHaveBeenCalledTimes(2));
     expect(appendToNote.mock.calls[0][1].expected_revision).toBe(3);
     expect(appendToNote.mock.calls[1][1].expected_revision).toBe(4);

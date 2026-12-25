@@ -723,8 +723,8 @@ describe("physical volume geometry", () => {
     expect(geometry.worldHeight).toBe(16);
     expect(geometry.worldDepth).toBe(24);
     expect(geometry.normalizedScale).toEqual({ x: 1, y: 0.5, z: 0.75 });
-    expect(geometry.aspectLabel).toBe("32 x 16 x 24");
-    expect(geometry.spacingLabel).toBe("0.50 x 0.50 x 2.00");
+    expect(geometry.aspectLabel).toBe("32 × 16 × 24");
+    expect(geometry.spacingLabel).toBe("0.50 × 0.50 × 2.00");
     expect(geometry.isAnisotropic).toBe(true);
   });
 });

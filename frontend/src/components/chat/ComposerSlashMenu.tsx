@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useRef } from "react";
-import { Check, File, Loader2 } from "lucide-react";
+import { Check, Search } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { resourceMentionKindLabel } from "@/features/chat/resource-mention";
-import { resourceDisplayName } from "@/features/resources/presentation";
-import { formatBytes } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { ResourceRecord } from "@/types";
 
+import {
+  ComposerFile,
+  ComposerMenuList,
+  ComposerMenuLoading,
+  ComposerMenuProblem,
+} from "./ComposerMenuParts";
 import type {
   ComposerWorkflowDefinition,
   ComposerWorkflowId,
@@ -38,6 +41,7 @@ type ComposerSlashMenuProps = {
   resourcesError?: string | null;
   activeResourceId?: string | null;
   selectedResourceIds?: Set<string>;
+  onHighlightResource?: (id: string) => void;
   onResourceInputKeyDown?: React.KeyboardEventHandler<HTMLInputElement>;
   onToggleResource?: (resource: ResourceRecord) => void;
   onConfirmResources?: () => void;
@@ -69,16 +73,10 @@ export const workflowSlugs = (
 const countLabel = (verb: string, count: number): string =>
   count > 0 ? `${verb} ${count} resource${count === 1 ? "" : "s"}` : `${verb} resources`;
 
-const formatResourceDate = (value: string): string => {
-  const timestamp = Date.parse(value);
-  if (!Number.isFinite(timestamp)) {
-    return "";
-  }
-  return new Date(timestamp).toLocaleDateString([], { month: "short", day: "numeric" });
-};
-
 const ACTIVE_ROW_SELECTOR = '[data-composer-active="true"]';
-const ROW_SCROLL_PADDING = 12;
+/* A row that a key arms stays clear of the category above it and of the fade below it. */
+const ROW_CLEARANCE_ABOVE = 32;
+const ROW_CLEARANCE_BELOW = 40;
 
 const scrollActiveRowIntoView = (container: HTMLDivElement | null): void => {
   if (!container) {
@@ -94,12 +92,12 @@ const scrollActiveRowIntoView = (container: HTMLDivElement | null): void => {
   const containerBottom = containerTop + container.clientHeight;
   const itemTop = activeItemRect.top - containerRect.top + container.scrollTop;
   const itemBottom = itemTop + activeItemRect.height;
-  if (itemTop < containerTop + ROW_SCROLL_PADDING) {
-    container.scrollTop = Math.max(itemTop - ROW_SCROLL_PADDING, 0);
+  if (itemTop < containerTop + ROW_CLEARANCE_ABOVE) {
+    container.scrollTop = Math.max(itemTop - ROW_CLEARANCE_ABOVE, 0);
     return;
   }
-  if (itemBottom > containerBottom - ROW_SCROLL_PADDING) {
-    container.scrollTop = itemBottom - container.clientHeight + ROW_SCROLL_PADDING;
+  if (itemBottom > containerBottom - ROW_CLEARANCE_BELOW) {
+    container.scrollTop = itemBottom - container.clientHeight + ROW_CLEARANCE_BELOW;
   }
 };
 
@@ -117,6 +115,7 @@ export function ComposerSlashMenu({
   resourcesError = null,
   activeResourceId = null,
   selectedResourceIds = new Set<string>(),
+  onHighlightResource,
   onResourceInputKeyDown,
   onToggleResource,
   onConfirmResources,
@@ -127,7 +126,7 @@ export function ComposerSlashMenu({
   // The row the pointer armed. The pointer is already over it, so scrolling it
   // into view would move the rows under a pointer that has not moved; only
   // keyboard arming scrolls the list.
-  const pointerArmedIdRef = useRef<ComposerWorkflowId | null>(null);
+  const pointerArmedIdRef = useRef<string | null>(null);
 
   const orderedWorkflows = useMemo(
     () => workflowGroups.flatMap((group) => group.items),
@@ -150,7 +149,11 @@ export function ComposerSlashMenu({
     if (mode !== "resource_picker" || !activeResourceId) {
       return;
     }
-    scrollActiveRowIntoView(resourceListRef.current);
+    const armedByPointer = pointerArmedIdRef.current === activeResourceId;
+    pointerArmedIdRef.current = null;
+    if (!armedByPointer) {
+      scrollActiveRowIntoView(resourceListRef.current);
+    }
   }, [mode, activeResourceId, resources]);
 
   if (mode === "workflow") {
@@ -164,12 +167,7 @@ export function ComposerSlashMenu({
         : (activeWorkflow?.description ?? "Choose a workflow, or keep writing.");
     return (
       <div className="composer-menu composer-slash-menu" data-testid="composer-slash-menu">
-        <div
-          ref={workflowListRef}
-          className="composer-menu-list"
-          role="listbox"
-          aria-label="Workflows"
-        >
+        <ComposerMenuList ref={workflowListRef} aria-label="Workflows" count={count}>
           {count === 0 ? (
             <div className="composer-menu-empty" role="presentation">
               No workflow matches that.
@@ -178,7 +176,6 @@ export function ComposerSlashMenu({
           {workflowGroups.map((group) => (
             <div
               key={group.category}
-              className="composer-menu-group"
               role="group"
               aria-label={group.category}
             >
@@ -226,9 +223,7 @@ export function ComposerSlashMenu({
                     onClick={selectWorkflow}
                   >
                     <Icon className="composer-menu-icon" aria-hidden="true" />
-                    <div className="composer-menu-body">
-                      <span className="composer-menu-title">{workflow.label}</span>
-                    </div>
+                    <span className="composer-menu-title">{workflow.label}</span>
                     <span className="composer-menu-aside">
                       {comingSoon ? "soon" : slugs.get(workflow.id)}
                     </span>
@@ -237,7 +232,7 @@ export function ComposerSlashMenu({
               })}
             </div>
           ))}
-        </div>
+        </ComposerMenuList>
         <div className="composer-menu-footer composer-menu-workflow-footer">
           <span className="composer-menu-context" aria-hidden="true">
             {context}
@@ -263,96 +258,82 @@ export function ComposerSlashMenu({
       data-testid="composer-resource-picker"
     >
       <div className="composer-menu-header">
-        <div className="composer-menu-body">
-          <span className="composer-menu-title">{resourceTitle}</span>
-        </div>
+        <span className="min-w-0 flex-1 truncate text-action">{resourceTitle}</span>
         {selectedCount > 0 ? (
-          <span className="composer-menu-aside">{`${selectedCount} selected`}</span>
+          <span className="shrink-0 text-caption text-muted-foreground tabular-nums">
+            {`${selectedCount} selected`}
+          </span>
         ) : null}
       </div>
-      <input
-        autoFocus
-        type="text"
-        className="composer-menu-search"
-        value={resourceQuery}
-        onChange={(event) => onResourceQueryChange?.(event.target.value)}
-        onKeyDown={onResourceInputKeyDown}
-        placeholder="Search files, BisQue IDs, or URLs"
-        aria-label="Find resources"
-        autoComplete="off"
-        spellCheck={false}
-      />
-      <div
+      <div className="flex h-(--control-lg) shrink-0 items-center gap-2 border-y border-line px-4">
+        <Search aria-hidden="true" className="size-4 shrink-0 text-ink-secondary" />
+        <input
+          autoFocus
+          type="text"
+          className="composer-menu-search"
+          value={resourceQuery}
+          onChange={(event) => onResourceQueryChange?.(event.target.value)}
+          onKeyDown={onResourceInputKeyDown}
+          placeholder="Search files, BisQue IDs, or URLs"
+          aria-label="Find resources"
+          autoComplete="off"
+          spellCheck={false}
+        />
+      </div>
+      <ComposerMenuList
         ref={resourceListRef}
-        className="composer-menu-list"
-        role="listbox"
         aria-label="Resources"
         aria-multiselectable="true"
+        aria-busy={resourcesLoading || undefined}
+        count={resources.length}
       >
         {resourcesError ? (
-          <div className="composer-menu-empty composer-menu-error" role="presentation">
-            {resourcesError}
-          </div>
-        ) : null}
-        {resourcesLoading ? (
-          <div className="composer-menu-empty" role="presentation">
-            <Loader2 className="composer-menu-icon composer-menu-spin" aria-hidden="true" />
-            Searching your library…
-          </div>
-        ) : null}
-        {!resourcesLoading && !resourcesError && resources.length === 0 ? (
+          <ComposerMenuProblem details={resourcesError}>
+            Change the search to try again.
+          </ComposerMenuProblem>
+        ) : resources.length > 0 ? (
+          // The last results stay while the next ones load, so the list does not blink with every key.
+          resources.map((resource) => {
+            const selected = selectedResourceIds.has(resource.file_id);
+            const active = resource.file_id === activeResourceId;
+            return (
+              <div
+                key={resource.file_id}
+                role="option"
+                aria-selected={selected}
+                data-composer-active={active ? "true" : undefined}
+                className={cn("composer-menu-row", active && "composer-menu-row-active")}
+                onMouseMove={() => {
+                  if (onHighlightResource && !active) {
+                    pointerArmedIdRef.current = resource.file_id;
+                    onHighlightResource(resource.file_id);
+                  }
+                }}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => onToggleResource?.(resource)}
+              >
+                <ComposerFile resource={resource} query={resourceQuery} />
+                {/* Its place is always kept, so a choice does not move the words beside it. */}
+                <Check className={cn("size-4 shrink-0", !selected && "invisible")} aria-hidden="true" />
+              </div>
+            );
+          })
+        ) : resourcesLoading ? (
+          <ComposerMenuLoading label="Searching your library…" />
+        ) : (
           <div className="composer-menu-empty" role="presentation">
             {resourceQuery.trim()
               ? `Nothing in your library matches “${resourceQuery.trim()}”.`
               : "Your library is empty."}
           </div>
-        ) : null}
-        {!resourcesLoading && !resourcesError
-          ? resources.map((resource) => {
-              const selected = selectedResourceIds.has(resource.file_id);
-              const active = resource.file_id === activeResourceId;
-              const meta = [formatBytes(resource.size_bytes), formatResourceDate(resource.created_at)]
-                .filter((part) => part && part.length > 0)
-                .join(" · ");
-              return (
-                <div
-                  key={resource.file_id}
-                  role="option"
-                  aria-selected={selected}
-                  data-composer-active={active ? "true" : undefined}
-                  className={cn(
-                    "composer-menu-row",
-                    active && "composer-menu-row-active",
-                    selected && "composer-menu-row-selected"
-                  )}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => onToggleResource?.(resource)}
-                >
-                  <span
-                    className={cn("composer-menu-check", selected && "composer-menu-check-on")}
-                    aria-hidden="true"
-                  >
-                    <Check />
-                  </span>
-                  <File className="composer-menu-icon" aria-hidden="true" />
-                  <div className="composer-menu-body">
-                    <span className="composer-menu-title">{resourceDisplayName(resource)}</span>
-                    <span className="composer-menu-detail">
-                      {[resourceMentionKindLabel(resource), meta].filter(Boolean).join(" · ")}
-                    </span>
-                    {resource.source_uri ? (
-                      <span className="composer-menu-detail">{resource.source_uri}</span>
-                    ) : null}
-                  </div>
-                </div>
-              );
-            })
-          : null}
-      </div>
+        )}
+      </ComposerMenuList>
       <div className="composer-menu-footer">
-        <span className="composer-menu-hint" aria-hidden="true">
-          ↵ select · ↑↓ move · esc
-        </span>
+        {resources.length > 0 && !resourcesError ? (
+          <span className="composer-menu-hint" aria-hidden="true">
+            ↵ select · ↑↓ move · esc
+          </span>
+        ) : null}
         <span className="composer-menu-actions">
           <Button type="button" variant="ghost" size="sm" onClick={onCancelResourcePicker}>
             Close

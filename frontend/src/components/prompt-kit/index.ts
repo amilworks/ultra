@@ -3,8 +3,8 @@ export {
   ChatContainerRoot,
   ChatContainerScrollAnchor,
 } from "./chat-container";
-export { useFileUploadContext, FileUpload, FileUploadTrigger, FileUploadFolderTrigger } from "./file-upload";
-export { CircularLoader, Loader } from "./loader";
+export { useFileUploadContext, FileUpload } from "./file-upload";
+export { Loader } from "./loader";
 export {
   Message,
   MessageAction,
@@ -13,4 +13,3 @@ export {
 } from "./message";
 export { ScrollButton } from "./scroll-button";
 export { SystemMessage } from "./system-message";
-export { ThinkingBar } from "./thinking-bar";

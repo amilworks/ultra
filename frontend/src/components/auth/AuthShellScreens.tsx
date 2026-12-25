@@ -1,6 +1,9 @@
-import { Button } from "@/components/ui/button";
-import { Loader } from "@/components/prompt-kit";
+import type { ReactNode } from "react";
+
 import { BisqueMarkIcon } from "@/components/icons/BisqueMarkIcon";
+import { Button } from "@/components/ui/button";
+import { LoadingWords } from "@/components/ui/loading";
+import { Problem } from "@/components/ui/problem";
 
 type WorkOSRedirectScreenProps = {
   checking: boolean;
@@ -10,6 +13,21 @@ type WorkOSRedirectScreenProps = {
   onRetry: () => Promise<void> | void;
 };
 
+/* The mark on an empty page. It is on screen for a moment at every start, so it says nothing until there is
+   something to say. */
+function SignedOutPage({ children }: { children: ReactNode }) {
+  return (
+    <main className="grid min-h-svh place-items-center bg-background p-6 text-foreground">
+      <section className="flex w-full max-w-sm flex-col items-center gap-4">
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-row bg-(--fill-1) text-primary">
+          <BisqueMarkIcon className="size-6" />
+        </span>
+        {children}
+      </section>
+    </main>
+  );
+}
+
 export function WorkOSRedirectScreen({
   checking,
   loading,
@@ -17,52 +35,41 @@ export function WorkOSRedirectScreen({
   statusMessage,
   onRetry,
 }: WorkOSRedirectScreenProps) {
-  const title = checking
-    ? "Checking your session"
-    : statusMessage
-      ? "Account not yet available"
-      : errorMessage
-        ? "Unable to open WorkOS"
-        : "Opening WorkOS sign in";
-  const message =
-    statusMessage ||
-    errorMessage ||
-    "Taking you directly to the BisQue Ultra sign-in page.";
-  const canRetry = !checking && !loading && Boolean(errorMessage || statusMessage);
-
-  return (
-    <main className="grid min-h-svh place-items-center bg-background p-6 text-foreground">
-      <section
-        className="grid w-full max-w-sm gap-4 rounded-2xl border bg-card p-6 text-center shadow-sm"
-        aria-live="polite"
-      >
-        <div className="mx-auto flex size-11 items-center justify-center rounded-xl bg-muted text-muted-foreground">
-          <BisqueMarkIcon className="size-5" />
+  const retry =
+    !checking && !loading ? (
+      <Button type="button" variant="secondary" onClick={() => void onRetry()}>
+        Try again
+      </Button>
+    ) : null;
+  let content: ReactNode;
+  if (checking) {
+    content = <LoadingWords key="checking">Checking your session…</LoadingWords>;
+  } else if (statusMessage) {
+    content = (
+      <>
+        <div role="status" className="grid gap-1 text-center">
+          <h1 className="text-heading">Account not yet available</h1>
+          <p className="text-body text-balance text-muted-foreground">{statusMessage}</p>
         </div>
-        <div className="grid gap-1">
-          <h1 className="text-base font-semibold tracking-normal">{title}</h1>
-          <p className="text-sm leading-6 text-muted-foreground">{message}</p>
-        </div>
-        {canRetry ? (
-          <Button type="button" className="h-9 rounded-xl" onClick={() => void onRetry()}>
-            Try again
-          </Button>
-        ) : null}
-      </section>
-    </main>
-  );
+        {retry}
+      </>
+    );
+  } else if (errorMessage) {
+    content = (
+      <Problem title="Unable to open WorkOS" actions={retry}>
+        {errorMessage}
+      </Problem>
+    );
+  } else {
+    content = <LoadingWords key="opening">Opening sign in…</LoadingWords>;
+  }
+  return <SignedOutPage>{content}</SignedOutPage>;
 }
 
 export function AuthScreenLoadingFallback() {
   return (
-    <main className="grid min-h-svh place-items-center bg-background p-6 text-foreground">
-      <section className="grid w-full max-w-sm gap-3 rounded-2xl border bg-card p-6 text-center shadow-sm">
-        <Loader className="mx-auto size-5 animate-spin text-muted-foreground" />
-        <h1 className="text-xl font-semibold tracking-tight">Opening sign in</h1>
-        <p className="text-sm text-muted-foreground">
-          Preparing BisQue Ultra.
-        </p>
-      </section>
-    </main>
+    <SignedOutPage>
+      <LoadingWords>Opening sign in…</LoadingWords>
+    </SignedOutPage>
   );
 }

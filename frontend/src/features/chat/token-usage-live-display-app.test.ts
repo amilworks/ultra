@@ -24,18 +24,22 @@ describe("assistant token usage live display wiring", () => {
     const assistantHeader = appSource.slice(assistantReturnStart, leadingCardsStart);
     // Token usage (now shown alongside the elapsed time) must render directly,
     // not behind a completed-message-only branch.
-    expect(assistantHeader).toContain("{tokenUsage || elapsedLabel ? (");
+    // While the answer runs, beside the thinking line; once it is done, in the run line.
     expect(assistantHeader).toContain("isStreamingAssistant ? (");
     expect(assistantHeader).toContain("<AnimatedTokenCount value={tokenUsage.total_tokens} />");
-    expect(assistantHeader).toContain("formatTokens(tokenUsage.total_tokens)");
+    expect(assistantHeader).toMatch(/<RunLine[\s\S]*?tokenUsage=\{tokenUsage\}/);
+    const runLine = readFileSync(
+      path.join(process.cwd(), "src/components/chat/RunLine.tsx"),
+      "utf8"
+    );
+    expect(runLine).toContain("formatTokens(tokenUsage.total_tokens)");
     // This is inline prose metadata, not an aligned numeric column. Tabular
     // figures put the narrow `1` inside the same wide cell as `9`, which makes
     // a value such as 91.0K look as though it contains an accidental space.
-    expect(assistantHeader).toContain('className="proportional-nums"');
-    expect(assistantHeader).not.toContain('className="tabular-nums"');
-    expect(assistantHeader).not.toContain(
-      ") : reasonedDurationLabel || summaryModeLabel || tokenUsage ? ("
-    );
+    for (const source of [assistantHeader, runLine]) {
+      expect(source).toContain("proportional-nums");
+      expect(source).not.toContain("tabular-nums");
+    }
   });
 
   it("keeps the live token ticker in the composer, and keeps it calm", () => {
@@ -59,8 +63,10 @@ describe("assistant token usage live display wiring", () => {
       path.join(process.cwd(), "src/components/composer/Composer.tsx"),
       "utf8"
     );
-    expect(composerSource).toMatch(/statusClass \+= " composer-eyebrow";/);
-    expect(composerSource).toMatch(/title=\{running \? runningTitle : undefined\}/);
+    expect(composerSource).toMatch(
+      /<div className="composer-status composer-eyebrow">\{runningLabel\}<\/div>/
+    );
+    expect(composerSource).toMatch(/<Tip label=\{runningTitle\} align="start">/);
 
     const labelStart = appSource.indexOf("const composerRunningLabel = useMemo");
     expect(labelStart).toBeGreaterThan(-1);
@@ -72,7 +78,7 @@ describe("assistant token usage live display wiring", () => {
     // bare token count is the original bug: the plain-language reassurance
     // disappeared exactly when a turn ran long enough to need it.
     expect(label).toContain("BisQue Ultra is processing");
-    expect(label).toContain("formatElapsedDuration(activeElapsedSeconds)");
+    expect(label).toContain("formatElapsed(activeElapsedSeconds)");
     expect(label).toContain("formatTokens(activeStreamingTokenUsage.total_tokens)");
   });
 
@@ -102,30 +108,12 @@ describe("composer running line stays quiet", () => {
 
     // This line sits behind a running turn; it must never be the loudest thing
     // on screen. Full-brightness body text here is the bug this guards.
-    expect(rule).toContain("color: var(--composer-muted)");
+    expect(rule).toContain("color: var(--text-muted)");
+    expect(rule).toContain("font: var(--type-caption)");
     expect(rule).not.toMatch(/color:\s*var\(--(text-primary|foreground|sidebar-foreground)\)/);
-    // The composer's muted ink is the house muted ink, and Night strengthens it
-    // only slightly for contrast. The definitions are pinned, so changing one
-    // is a deliberate design decision. Any allowed mix stays at least half
-    // --text-muted against another muted or secondary token, never brighter ink.
-    const allowedMutedDefinitions = [
-      "var(--text-muted)",
-      "color-mix(in oklab, var(--text-muted) 80%, var(--text-secondary) 20%)",
-    ];
-    for (const definition of allowedMutedDefinitions) {
-      const mix =
-        /^color-mix\(in oklab, var\(--text-muted\) (\d+)%, var\(--text-(?:muted|secondary)\) (\d+)%\)$/.exec(
-          definition
-        );
-      const mutedEnough =
-        definition === "var(--text-muted)" ||
-        (mix !== null && Number(mix[1]) >= 50 && Number(mix[1]) + Number(mix[2]) === 100);
-      expect(mutedEnough, definition).toBe(true);
-    }
-    const mutedDefinitions = [...styles.matchAll(/--composer-muted:\s*([^;]+);/g)].map((m) =>
-      m[1].trim()
-    );
-    expect(new Set(mutedDefinitions)).toEqual(new Set(allowedMutedDefinitions));
+    // The house's muted ink and nothing else: no surface may define a brighter
+    // muted of its own, so the eyebrow cannot be raised by redefining it.
+    expect(styles).not.toMatch(/--composer-muted/);
     // Both the elapsed seconds and the token total tick while running, so
     // proportional digits would reflow the line on every update.
     expect(rule).toContain("font-variant-numeric: tabular-nums");

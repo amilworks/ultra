@@ -1,11 +1,17 @@
-import { type ReactNode } from "react";
+import { useEffect, useState } from "react";
+import { Check, Copy } from "lucide-react";
 
-import { Card, CardContent } from "@/components/ui/card";
-import { ScrollArea } from "@/components/ui/scroll-area";
+import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Loading } from "@/components/ui/loading";
+import { Problem } from "@/components/ui/problem";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tip } from "@/components/ui/tooltip";
 import type { ApiClient } from "@/lib/api";
+import { writeClipboardText } from "@/lib/clipboard";
 import type { Hdf5DatasetSummary, UploadViewerInfo } from "@/types";
 
+import { ViewerMetadata, ViewerMetadataFacts, ViewerMetadataGroup } from "../ViewerMetadata";
 import {
   buildSampleCoverage,
   describeGeometryProvenance,
@@ -26,22 +32,192 @@ type Hdf5InspectorProps = {
   error: string | null;
 };
 
-function DetailSection({
-  title,
-  children,
-  dataId,
-}: {
-  title: string;
-  children: ReactNode;
-  dataId?: string;
-}) {
+const COPIED_FOR_MS = 1_600;
+
+function CopyPathButton({ path }: { path: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) {
+      return;
+    }
+    const timeout = window.setTimeout(() => setCopied(false), COPIED_FOR_MS);
+    return () => window.clearTimeout(timeout);
+  }, [copied]);
+  const label = copied ? "Dataset path copied" : "Copy dataset path";
   return (
-    <section className="viewer-hdf-detail-section" data-hdf5-detail-section={dataId}>
-      <div className="viewer-hdf-detail-section-heading">
-        <strong>{title}</strong>
-      </div>
-      {children}
-    </section>
+    <Tip label={label}>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        aria-label={label}
+        onClick={() => {
+          void writeClipboardText(path).then(() => setCopied(true));
+        }}
+      >
+        {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+      </Button>
+    </Tip>
+  );
+}
+
+function OverviewFacts({ summary }: { summary: Hdf5DatasetSummary }) {
+  return (
+    <ViewerMetadata>
+      <ViewerMetadataGroup headingLevel="h4" title="Dataset overview" data-hdf5-detail-section="overview">
+        <ViewerMetadataFacts
+          rows={[
+            { label: "Dataset path", value: summary.dataset_path },
+            { label: "Shape", value: summary.shape.length > 0 ? summary.shape.join(" × ") : "Scalar" },
+            { label: "Total values", value: formatCount(summary.element_count) },
+            { label: "Estimated size", value: formatByteEstimate(summary.estimated_bytes) },
+            summary.capabilities.length > 0 && {
+              label: "Preview capabilities",
+              value: summary.capabilities.map((capability) => formatSummaryToken(capability)).join(" · "),
+            },
+            {
+              label: "Native 3D",
+              value: summary.volume_eligible ? "Ready" : (summary.volume_reason ?? "Slice-only"),
+            },
+            Object.keys(summary.dimension_summary ?? {}).length > 0 && {
+              label: "Dimension summary",
+              value: Object.entries(summary.dimension_summary ?? {})
+                .map(([key, value]) => `${key}=${formatCount(value)}`)
+                .join(" · "),
+            },
+          ]}
+        />
+      </ViewerMetadataGroup>
+      {summary.structured_fields.length > 0 ? (
+        <ViewerMetadataGroup
+          headingLevel="h4"
+          title="Structured fields"
+          data-hdf5-detail-section="structured-fields"
+        >
+          <ViewerMetadataFacts
+            rows={summary.structured_fields.map((field) => ({ label: field.name, value: field.dtype }))}
+          />
+        </ViewerMetadataGroup>
+      ) : null}
+    </ViewerMetadata>
+  );
+}
+
+function SamplingFacts({ summary }: { summary: Hdf5DatasetSummary }) {
+  const statistics = summary.sample_statistics;
+  return (
+    <ViewerMetadata>
+      <ViewerMetadataGroup headingLevel="h4" title="Sampling summary" data-hdf5-detail-section="sampling">
+        <p className="viewer-hdf-caption" data-hdf5-sample-provenance="true">
+          Preview-sized sample. Browse quickly here, run a full analysis for exact numbers.
+        </p>
+        {statistics ? (
+          <ViewerMetadataFacts
+            rows={[
+              {
+                label: "Sample coverage",
+                value: buildSampleCoverage(summary) ?? formatCount(statistics.sample_count),
+              },
+              { label: "Minimum", value: formatPathValue(statistics.min) },
+              { label: "Maximum", value: formatPathValue(statistics.max) },
+              { label: "Mean", value: formatPathValue(statistics.mean) },
+              statistics.unique_values != null && {
+                label: "Unique values in sample",
+                value: formatCount(statistics.unique_values),
+              },
+            ]}
+          />
+        ) : (
+          <p className="text-body text-muted-foreground">This dataset has no numeric sample statistics.</p>
+        )}
+      </ViewerMetadataGroup>
+      <ViewerMetadataGroup headingLevel="h4" title="Sample values" data-hdf5-detail-section="sample-values">
+        <p className="viewer-hdf-caption">
+          {summary.sample_shape.length > 0 ? `sample shape ${summary.sample_shape.join(" × ")}` : "scalar sample"}
+        </p>
+        <pre className="viewer-hdf-sample">{formatSampleValue(summary.sample_values)}</pre>
+      </ViewerMetadataGroup>
+    </ViewerMetadata>
+  );
+}
+
+function DatasetMetadata({ summary }: { summary: Hdf5DatasetSummary }) {
+  const provenance = describeGeometryProvenance(summary);
+  const attributes = Object.entries(summary.attributes ?? {});
+  return (
+    <ViewerMetadata>
+      {summary.geometry ? (
+        <ViewerMetadataGroup headingLevel="h4" title="Geometry" data-hdf5-detail-section="geometry">
+          {provenance ? (
+            <p className="viewer-hdf-caption" data-hdf5-provenance-panel="true">
+              {provenance.label}. {provenance.detail}
+            </p>
+          ) : null}
+          <ViewerMetadataFacts
+            rows={[
+              Boolean(summary.geometry.path) && { label: "Geometry path", value: summary.geometry.path },
+              Boolean(summary.geometry.dimensions?.length) && {
+                label: "Dimensions",
+                value: summary.geometry.dimensions?.join(" × "),
+              },
+              Boolean(summary.geometry.spacing?.length) && {
+                label: "Spacing",
+                value: summary.geometry.spacing?.join(" × "),
+              },
+              Boolean(summary.geometry.origin?.length) && {
+                label: "Origin",
+                value: summary.geometry.origin?.join(", "),
+              },
+            ]}
+          />
+        </ViewerMetadataGroup>
+      ) : null}
+      <ViewerMetadataGroup headingLevel="h4" title="Attributes" data-hdf5-detail-section="attributes">
+        {attributes.length > 0 ? (
+          <ViewerMetadataFacts
+            rows={attributes.map(([key, value]) => ({ label: key, value: formatPathValue(value) }))}
+          />
+        ) : (
+          <p className="text-body text-muted-foreground">This dataset has no attributes.</p>
+        )}
+      </ViewerMetadataGroup>
+    </ViewerMetadata>
+  );
+}
+
+function FileFacts({ hdf5 }: { hdf5: NonNullable<UploadViewerInfo["hdf5"]> }) {
+  const kinds = Object.entries(hdf5.summary.dataset_kinds ?? {}).filter(([, count]) => Number(count) > 0);
+  const rootAttributes = Object.entries(hdf5.root_attributes ?? {});
+  return (
+    <ViewerMetadata>
+      <ViewerMetadataGroup headingLevel="h4" title="File context" data-hdf5-detail-section="file-context">
+        <ViewerMetadataFacts
+          rows={[
+            Boolean(hdf5.default_dataset_path) && {
+              label: "Suggested dataset",
+              value: hdf5.default_dataset_path,
+            },
+            { label: "Groups", value: formatCount(hdf5.summary.group_count) },
+            { label: "Datasets", value: formatCount(hdf5.summary.dataset_count) },
+            kinds.length > 0 && {
+              label: "Detected dataset kinds",
+              value: kinds.map(([label, count]) => `${label} (${count})`).join(" · "),
+            },
+            rootAttributes.length > 0 && {
+              label: "Root attributes",
+              value: rootAttributes
+                .slice(0, 8)
+                .map(([key, value]) => `${key}=${formatPathValue(value)}`)
+                .join(" · "),
+            },
+            hdf5.limitations.length > 0 && {
+              label: "Current limitations",
+              value: hdf5.limitations.join(" "),
+            },
+          ]}
+        />
+      </ViewerMetadataGroup>
+    </ViewerMetadata>
   );
 }
 
@@ -53,280 +229,77 @@ export function Hdf5Inspector({
   loading,
   error,
 }: Hdf5InspectorProps) {
-  return (
-    <Card
-      className="viewer-hdf-dashboard-card viewer-hdf-inspector-card gap-0 py-0 shadow-none"
-      data-hdf5-inspector="true"
-    >
-      <CardContent className="viewer-hdf-dashboard-content viewer-hdf-inspector-content">
-        {!activeDatasetPath ? (
-          <div className="viewer-empty viewer-hdf-empty-state">
-            Select a dataset to inspect its structure, sampling context, and file metadata.
-          </div>
-        ) : loading && !summary ? (
-          <div className="viewer-empty viewer-hdf-empty-state">Loading dataset details…</div>
-        ) : error && !summary ? (
-          <div className="viewer-metadata-note">
-            <strong>Dataset load failed</strong>
-            <span>{error}</span>
-          </div>
-        ) : summary ? (
-          <>
-            <Tabs key={summary.dataset_path} defaultValue="preview" className="viewer-hdf-detail-tabs">
-              <TabsList variant="segment" className="viewer-hdf-detail-tabs-list">
-                <TabsTrigger value="preview">Preview</TabsTrigger>
-                <TabsTrigger value="overview">Overview</TabsTrigger>
-                <TabsTrigger value="sampling">Sampling</TabsTrigger>
-                <TabsTrigger value="metadata">Metadata</TabsTrigger>
-                <TabsTrigger value="file">File</TabsTrigger>
-              </TabsList>
+  const pathSegments = activeDatasetPath?.split("/") ?? [];
+  const datasetName = summary?.dataset_name ?? pathSegments[pathSegments.length - 1];
 
-              <TabsContent
-                value="preview"
-                className="viewer-hdf-detail-tab viewer-hdf-detail-tab-preview"
-                data-hdf5-preview-workspace="true"
-              >
-                <Hdf5DatasetPreview apiClient={apiClient} summary={summary} />
-              </TabsContent>
+  if (!activeDatasetPath || (!summary && !loading && !error)) {
+    return (
+      <section className="viewer-hdf-main" data-hdf5-inspector="true">
+        <EmptyState className="m-auto" title="Choose a dataset">
+          Its shape, a sample of its values and its metadata are shown here.
+        </EmptyState>
+      </section>
+    );
+  }
 
-              <TabsContent value="overview" className="viewer-hdf-detail-tab">
-                <ScrollArea className="viewer-hdf-scroll-area viewer-hdf-detail-scroll" data-hdf5-scroll-region="inspector">
-                  <div className="viewer-hdf-detail-stack">
-                    <DetailSection title="Dataset overview" dataId="overview">
-                      <dl className="viewer-metadata-list">
-                        <div className="viewer-metadata-row">
-                          <dt>Dataset path</dt>
-                          <dd>{summary.dataset_path}</dd>
-                        </div>
-                        <div className="viewer-metadata-row">
-                          <dt>Shape</dt>
-                          <dd>{summary.shape.length > 0 ? summary.shape.join(" x ") : "Scalar"}</dd>
-                        </div>
-                        <div className="viewer-metadata-row">
-                          <dt>Total values</dt>
-                          <dd>{formatCount(summary.element_count)}</dd>
-                        </div>
-                        <div className="viewer-metadata-row">
-                          <dt>Estimated size</dt>
-                          <dd>{formatByteEstimate(summary.estimated_bytes)}</dd>
-                        </div>
-                        {summary.capabilities.length > 0 ? (
-                          <div className="viewer-metadata-row">
-                            <dt>Preview capabilities</dt>
-                            <dd>{summary.capabilities.map((capability) => formatSummaryToken(capability)).join(" • ")}</dd>
-                          </div>
-                        ) : null}
-                        <div className="viewer-metadata-row">
-                          <dt>Native 3D</dt>
-                          <dd>{summary.volume_eligible ? "Ready" : summary.volume_reason ?? "Slice-only"}</dd>
-                        </div>
-                        {summary.dimension_summary && Object.keys(summary.dimension_summary).length > 0 ? (
-                          <div className="viewer-metadata-row">
-                            <dt>Dimension summary</dt>
-                            <dd>
-                              {Object.entries(summary.dimension_summary)
-                                .map(([key, value]) => `${key}=${formatCount(value)}`)
-                                .join(" • ")}
-                            </dd>
-                          </div>
-                        ) : null}
-                      </dl>
-                    </DetailSection>
+  const heading = (
+    <div className="flex min-w-0 items-center" data-hdf5-active-dataset="true">
+      <h3 className="min-w-0 truncate text-heading">{datasetName}</h3>
+      <CopyPathButton path={activeDatasetPath} />
+    </div>
+  );
 
-                    {summary.structured_fields.length > 0 ? (
-                      <DetailSection title="Structured fields" dataId="structured-fields">
-                        <div className="viewer-hdf-chip-grid">
-                          {summary.structured_fields.map((field) => (
-                            <div key={`${field.name}:${field.dtype}`} className="viewer-hdf-chip-card">
-                              <strong>{field.name}</strong>
-                              <span>{field.dtype}</span>
-                            </div>
-                          ))}
-                        </div>
-                      </DetailSection>
-                    ) : null}
-                  </div>
-                </ScrollArea>
-              </TabsContent>
-
-              <TabsContent value="sampling" className="viewer-hdf-detail-tab">
-                <ScrollArea className="viewer-hdf-scroll-area viewer-hdf-detail-scroll">
-                  <div className="viewer-hdf-detail-stack">
-                    <DetailSection title="Sampling summary" dataId="sampling">
-                      <p className="viewer-hdf-detail-caption" data-hdf5-sample-provenance="true">
-                        Preview-sized sample — browse quickly here, run a full analysis for exact numbers.
-                      </p>
-                      {summary.sample_statistics ? (
-                        <dl className="viewer-metadata-list">
-                          <div className="viewer-metadata-row">
-                            <dt>Sample coverage</dt>
-                            <dd>{buildSampleCoverage(summary) ?? formatCount(summary.sample_statistics.sample_count)}</dd>
-                          </div>
-                          <div className="viewer-metadata-row">
-                            <dt>Minimum</dt>
-                            <dd>{formatPathValue(summary.sample_statistics.min)}</dd>
-                          </div>
-                          <div className="viewer-metadata-row">
-                            <dt>Maximum</dt>
-                            <dd>{formatPathValue(summary.sample_statistics.max)}</dd>
-                          </div>
-                          <div className="viewer-metadata-row">
-                            <dt>Mean</dt>
-                            <dd>{formatPathValue(summary.sample_statistics.mean)}</dd>
-                          </div>
-                          {summary.sample_statistics.unique_values != null ? (
-                            <div className="viewer-metadata-row">
-                              <dt>Unique values in sample</dt>
-                              <dd>{formatCount(summary.sample_statistics.unique_values)}</dd>
-                            </div>
-                          ) : null}
-                        </dl>
-                      ) : (
-                        <div className="viewer-metadata-note">
-                          <strong>Sample statistics unavailable</strong>
-                          <span>This dataset does not expose numeric sample statistics in the current preview contract.</span>
-                        </div>
-                      )}
-                    </DetailSection>
-
-                    <DetailSection title="Sample values" dataId="sample-values">
-                      <div className="viewer-hdf-sample-block">
-                        <div className="viewer-hdf-sample-header">
-                          <strong>Sample excerpt</strong>
-                          <span>
-                            {summary.sample_shape.length > 0
-                              ? `sample shape ${summary.sample_shape.join(" x ")}`
-                              : "scalar sample"}
-                          </span>
-                        </div>
-                        <pre className="viewer-hdf-sample-value">{formatSampleValue(summary.sample_values)}</pre>
-                      </div>
-                    </DetailSection>
-                  </div>
-                </ScrollArea>
-              </TabsContent>
-
-              <TabsContent value="metadata" className="viewer-hdf-detail-tab">
-                <ScrollArea className="viewer-hdf-scroll-area viewer-hdf-detail-scroll">
-                  <div className="viewer-hdf-detail-stack">
-                    {summary.geometry ? (
-                      <DetailSection title="Geometry" dataId="geometry">
-                        {describeGeometryProvenance(summary) ? (
-                          <div className="viewer-hdf-provenance-note" data-hdf5-provenance-panel="true">
-                            <strong>{describeGeometryProvenance(summary)?.label}</strong>
-                            <span>{describeGeometryProvenance(summary)?.detail}</span>
-                          </div>
-                        ) : null}
-                        <dl className="viewer-metadata-list">
-                          {summary.geometry.path ? (
-                            <div className="viewer-metadata-row">
-                              <dt>Geometry path</dt>
-                              <dd>{summary.geometry.path}</dd>
-                            </div>
-                          ) : null}
-                          {summary.geometry.dimensions?.length ? (
-                            <div className="viewer-metadata-row">
-                              <dt>Dimensions</dt>
-                              <dd>{summary.geometry.dimensions.join(" x ")}</dd>
-                            </div>
-                          ) : null}
-                          {summary.geometry.spacing?.length ? (
-                            <div className="viewer-metadata-row">
-                              <dt>Spacing</dt>
-                              <dd>{summary.geometry.spacing.join(" x ")}</dd>
-                            </div>
-                          ) : null}
-                          {summary.geometry.origin?.length ? (
-                            <div className="viewer-metadata-row">
-                              <dt>Origin</dt>
-                              <dd>{summary.geometry.origin.join(" x ")}</dd>
-                            </div>
-                          ) : null}
-                        </dl>
-                      </DetailSection>
-                    ) : null}
-
-                    {Object.keys(summary.attributes ?? {}).length > 0 ? (
-                      <DetailSection title="Attributes" dataId="attributes">
-                        <dl className="viewer-metadata-list">
-                          {Object.entries(summary.attributes).map(([key, value]) => (
-                            <div key={key} className="viewer-metadata-row">
-                              <dt>{key}</dt>
-                              <dd>{formatPathValue(value)}</dd>
-                            </div>
-                          ))}
-                        </dl>
-                      </DetailSection>
-                    ) : (
-                      <div className="viewer-metadata-note">
-                        <strong>No dataset attributes</strong>
-                        <span>This dataset does not expose additional attributes in the current preview contract.</span>
-                      </div>
-                    )}
-                  </div>
-                </ScrollArea>
-              </TabsContent>
-
-              <TabsContent value="file" className="viewer-hdf-detail-tab">
-                <ScrollArea className="viewer-hdf-scroll-area viewer-hdf-detail-scroll">
-                  <div className="viewer-hdf-detail-stack">
-                    <DetailSection title="File context" dataId="file-context">
-                      <dl className="viewer-metadata-list">
-                        {hdf5.default_dataset_path ? (
-                          <div className="viewer-metadata-row">
-                            <dt>Suggested dataset</dt>
-                            <dd>{hdf5.default_dataset_path}</dd>
-                          </div>
-                        ) : null}
-                        <div className="viewer-metadata-row">
-                          <dt>Groups</dt>
-                          <dd>{formatCount(hdf5.summary.group_count)}</dd>
-                        </div>
-                        <div className="viewer-metadata-row">
-                          <dt>Datasets</dt>
-                          <dd>{formatCount(hdf5.summary.dataset_count)}</dd>
-                        </div>
-                        {Object.keys(hdf5.summary.dataset_kinds ?? {}).length > 0 ? (
-                          <div className="viewer-metadata-row">
-                            <dt>Detected dataset kinds</dt>
-                            <dd>
-                              {Object.entries(hdf5.summary.dataset_kinds)
-                                .filter(([, count]) => Number(count) > 0)
-                                .map(([label, count]) => `${label} (${count})`)
-                                .join(" • ")}
-                            </dd>
-                          </div>
-                        ) : null}
-                        {Object.keys(hdf5.root_attributes ?? {}).length > 0 ? (
-                          <div className="viewer-metadata-row">
-                            <dt>Root attributes</dt>
-                            <dd>
-                              {Object.entries(hdf5.root_attributes)
-                                .slice(0, 8)
-                                .map(([key, value]) => `${key}=${formatPathValue(value)}`)
-                                .join(" • ")}
-                            </dd>
-                          </div>
-                        ) : null}
-                        {hdf5.limitations.length > 0 ? (
-                          <div className="viewer-metadata-row">
-                            <dt>Current limitations</dt>
-                            <dd>{hdf5.limitations.join(" ")}</dd>
-                          </div>
-                        ) : null}
-                      </dl>
-                    </DetailSection>
-                  </div>
-                </ScrollArea>
-              </TabsContent>
-            </Tabs>
-          </>
+  if (!summary) {
+    return (
+      <section className="viewer-hdf-main" data-hdf5-inspector="true">
+        <div className="viewer-hdf-bar">{heading}</div>
+        {error ? (
+          <Problem title="This dataset couldn't be read" details={error}>
+            Choose another dataset from the list.
+          </Problem>
         ) : (
-          <div className="viewer-empty viewer-hdf-empty-state">
-            Select a dataset to inspect its structure, sampling context, and file metadata.
-          </div>
+          <Loading label="Loading the dataset" />
         )}
-      </CardContent>
-    </Card>
+      </section>
+    );
+  }
+
+  return (
+    <section className="viewer-hdf-main" data-hdf5-inspector="true">
+      <Tabs key={summary.dataset_path} defaultValue="preview" className="viewer-hdf-fill">
+        <div className="viewer-hdf-bar">
+          {heading}
+          <TabsList variant="segment" aria-label="Dataset" className="viewer-hdf-segments">
+            <TabsTrigger value="preview">Preview</TabsTrigger>
+            <TabsTrigger value="overview">Overview</TabsTrigger>
+            <TabsTrigger value="sampling">Sampling</TabsTrigger>
+            <TabsTrigger value="metadata">Metadata</TabsTrigger>
+            <TabsTrigger value="file" className="min-w-(--control)">
+              File
+            </TabsTrigger>
+          </TabsList>
+        </div>
+        <TabsContent
+          value="preview"
+          className="viewer-hdf-fill"
+          tabIndex={-1}
+          data-hdf5-preview-workspace="true"
+        >
+          <Hdf5DatasetPreview apiClient={apiClient} summary={summary} />
+        </TabsContent>
+        <TabsContent value="overview" className="viewer-hdf-fill">
+          <OverviewFacts summary={summary} />
+        </TabsContent>
+        <TabsContent value="sampling" className="viewer-hdf-fill">
+          <SamplingFacts summary={summary} />
+        </TabsContent>
+        <TabsContent value="metadata" className="viewer-hdf-fill">
+          <DatasetMetadata summary={summary} />
+        </TabsContent>
+        <TabsContent value="file" className="viewer-hdf-fill">
+          <FileFacts hdf5={hdf5} />
+        </TabsContent>
+      </Tabs>
+    </section>
   );
 }

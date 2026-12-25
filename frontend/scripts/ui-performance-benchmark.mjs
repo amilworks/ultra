@@ -26,17 +26,17 @@ const benchmarkBudgets = {
 const cases = [
   {
     name: "resources-route",
-    buttonSelector: '.app-sidebar-static button[title^="Resources"]',
+    buttonSelector: '.app-sidebar-static button[data-nav="resources"]',
     readySelector: ".resource-browser",
   },
   {
     name: "training-route",
-    buttonSelector: '.app-sidebar-static button[title^="Training dashboard"]',
-    readySelector: ".training-panel",
+    buttonSelector: '.app-sidebar-static button[data-nav="training"]',
+    readySelector: ".training-workspace",
   },
   {
     name: "scientific-viewer-route",
-    buttonSelector: '.app-sidebar-static button[title^="Lens"]',
+    buttonSelector: '.app-sidebar-static button[data-nav="lens"]',
     readySelector: ".viewer-workspace",
   },
 ];
@@ -170,7 +170,7 @@ const collectBudgetFailures = (results) => {
 
 async function waitForAppReady(page) {
   await page.waitForSelector(".app-shell", { timeout: 15_000 });
-  await page.waitForSelector(".pk-prompt-input-textarea", { timeout: 15_000 });
+  await page.waitForSelector(".composer-editor", { timeout: 15_000 });
 }
 
 async function benchmarkCase(browser, baseUrl, testCase) {

@@ -1,6 +1,7 @@
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { Maximize, Minus, Plus } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Readout, ReadoutButton } from "@/components/ui/readout";
+import { Tip } from "@/components/ui/tooltip";
 import type {
   ReviewAnnotation,
   ReviewBox,
@@ -9,6 +10,10 @@ import type {
   ReviewProposal,
 } from "@/features/training/review";
 import { reviewClassName } from "@/features/training/review";
+import { ClassName, classSeries } from "./ClassDot";
+
+// Half of the 44 pixels a finger needs.
+const TOUCH_REACH = 22;
 
 export type ReviewEdit = {
   frameId: string;
@@ -19,6 +24,20 @@ export type ReviewEdit = {
   box: ReviewBox | null;
   added: boolean;
 };
+
+/** The corner of a box closest to a point, if one lies within reach. All in image pixels. */
+export function nearestCorner(box: ReviewBox, at: { x: number; y: number }, reach: number) {
+  const corners = [
+    ["nw", box.x, box.y],
+    ["ne", box.x + box.width, box.y],
+    ["sw", box.x, box.y + box.height],
+    ["se", box.x + box.width, box.y + box.height],
+  ] as const;
+  const [near] = corners
+    .map(([name, x, y]) => ({ name, distance: Math.hypot(x - at.x, y - at.y) }))
+    .sort((a, b) => a.distance - b.distance);
+  return near.distance <= reach ? near.name : undefined;
+}
 
 export function reviewViewBox(frame: ReviewFrame, box: ReviewBox | undefined, context: "crop" | "frame") {
   if (!box || context === "frame") return `0 0 ${frame.width} ${frame.height}`;
@@ -41,6 +60,7 @@ export function ReviewImage({
   onEdit,
   onLoad,
   onError,
+  problem,
 }: {
   frame: ReviewFrame;
   proposal: ReviewProposal | ReviewAnnotation | null;
@@ -51,6 +71,8 @@ export function ReviewImage({
   onEdit: (next: ReviewEdit) => void;
   onLoad: () => void;
   onError: () => void;
+  /** Stands where the picture would be when it cannot be shown. */
+  problem?: ReactNode;
 }) {
   const svg = useRef<SVGSVGElement>(null);
   const drag = useRef<{ x: number; y: number; fixed: { x: number; y: number } | null } | null>(null);
@@ -104,8 +126,13 @@ export function ReviewImage({
       return;
     }
     const p = point(event),
-      handle = (event.target as SVGElement).dataset.handle,
-      b = editing.box;
+      b = editing.box,
+      handle =
+        (event.target as SVGElement).dataset.handle ??
+        // A corner is drawn small, so a finger may land beside it.
+        (event.pointerType === "touch" && b
+          ? nearestCorner(b, p, TOUCH_REACH / (svg.current?.getScreenCTM()?.a ?? 1))
+          : undefined);
     const fixed =
       handle && b
         ? { x: handle.includes("w") ? b.x + b.width : b.x, y: handle.includes("n") ? b.y + b.height : b.y }
@@ -151,6 +178,7 @@ export function ReviewImage({
       data-class={cls}
       data-other={other}
       className="training-review-box"
+      style={{ stroke: classSeries(cls) }}
       vectorEffect="non-scaling-stroke"
     />
   );
@@ -163,9 +191,11 @@ export function ReviewImage({
       ...frame.annotations.filter((a) => a.decision === "accepted"),
     ];
   }, [frame]);
+  const drawn = context === "frame" ? others.filter((a) => a.id !== shown?.id) : [];
+  const classes = [...new Set([...(shown ? [shown.class_name] : []), ...drawn.map((a) => a.class_name)])];
   return (
     <>
-      <div className="training-review-image-wrap">
+      <div className="training-review-stage">
         <svg
           ref={svg}
           className="training-review-image"
@@ -195,8 +225,7 @@ export function ReviewImage({
             onLoad={onLoad}
             onError={onError}
           />
-          {context === "frame" &&
-            others.filter((a) => a.id !== shown?.id).map((a) => drawBox(a.box, a.class_name, a.id, true))}
+          {drawn.map((a) => drawBox(a.box, a.class_name, a.id, true))}
           {shown?.box && drawBox(shown.box, shown.class_name, "selected", false)}
           {editing?.box &&
             ["nw", "ne", "sw", "se"].map((handle) => {
@@ -215,65 +244,66 @@ export function ReviewImage({
               );
             })}
         </svg>
+        {problem ? (
+          <div className="absolute inset-0 grid place-items-center bg-(--viewer-bg) p-4">{problem}</div>
+        ) : (
+          <Readout
+            className="absolute top-3 right-3"
+            role="group"
+            aria-label="Image navigation. Arrow keys pan the image."
+            onKeyDown={(event) => {
+              const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[
+                event.key
+              ];
+              if (!direction || locked) return;
+              event.preventDefault();
+              setBounds([
+                bounds[0] + (direction[0] * bounds[2]) / 5,
+                bounds[1] + (direction[1] * bounds[3]) / 5,
+                bounds[2],
+                bounds[3],
+              ]);
+            }}
+          >
+            <Tip label="Zoom out" side="bottom">
+              <ReadoutButton
+                className="max-md:w-(--control)"
+                aria-label="Zoom out"
+                disabled={locked}
+                onClick={() => zoom(1.5)}
+              >
+                <Minus aria-hidden />
+              </ReadoutButton>
+            </Tip>
+            <Tip label="Zoom in" side="bottom">
+              <ReadoutButton
+                className="max-md:w-(--control)"
+                aria-label="Zoom in"
+                disabled={locked}
+                onClick={() => zoom(1 / 1.5)}
+              >
+                <Plus aria-hidden />
+              </ReadoutButton>
+            </Tip>
+            <Tip label="Reset zoom" side="bottom">
+              <ReadoutButton
+                className="max-md:w-(--control)"
+                aria-label="Reset zoom"
+                disabled={locked}
+                onClick={() => setViewport(null)}
+              >
+                <Maximize aria-hidden />
+              </ReadoutButton>
+            </Tip>
+          </Readout>
+        )}
       </div>
-      <div className="review-image-tools">
-        <div className="training-review-image-label">
-          {shown ? (
-            <>
-              <span className="training-review-dot" data-class={shown.class_name} />
-              {reviewClassName(shown.class_name)}
-              {editing ? " · editing" : ""}
-            </>
-          ) : (
-            "Full-frame check"
-          )}
-        </div>
-        <div
-          className="training-review-zoom"
-          role="group"
-          aria-label="Image navigation. Arrow keys pan the image."
-          onKeyDown={(event) => {
-            const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[
-              event.key
-            ];
-            if (!direction || locked) return;
-            event.preventDefault();
-            setBounds([
-              bounds[0] + (direction[0] * bounds[2]) / 5,
-              bounds[1] + (direction[1] * bounds[3]) / 5,
-              bounds[2],
-              bounds[3],
-            ]);
-          }}
-        >
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Zoom out"
-            disabled={locked}
-            onClick={() => zoom(1.5)}
-          >
-            <Minus aria-hidden />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Zoom in"
-            disabled={locked}
-            onClick={() => zoom(1 / 1.5)}
-          >
-            <Plus aria-hidden />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Reset zoom"
-            disabled={locked}
-            onClick={() => setViewport(null)}
-          >
-            <Maximize aria-hidden />
-          </Button>
-        </div>
+      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-small text-foreground">
+        {classes.length ? (
+          classes.map((name) => <ClassName key={name} name={name} />)
+        ) : (
+          <span className="text-muted-foreground">No boxes yet</span>
+        )}
       </div>
     </>
   );

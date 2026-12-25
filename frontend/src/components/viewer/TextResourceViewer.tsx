@@ -5,10 +5,17 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type UIEvent,
 } from "react";
-import { Copy, Download, FileCode2, Info, Loader2, Table2, WrapText } from "lucide-react";
+import { Check, Copy, Download, WrapText } from "lucide-react";
 
+import { Button } from "@/components/ui/button";
+import { Loading, LoadingWords } from "@/components/ui/loading";
+import { Notice } from "@/components/ui/notice";
+import { Problem } from "@/components/ui/problem";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Tip } from "@/components/ui/tooltip";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { LazyMarkdown } from "@/components/prompt-kit/lazy-markdown";
 import { PHONE_MAX, useBreakpoint } from "@/hooks/use-breakpoint";
@@ -17,7 +24,6 @@ import {
   delimiterLabel,
   eolLabel,
   extensionOf,
-  formatBytes,
   formatChipLabel,
   isGzipName,
   type TextResourceKind,
@@ -26,12 +32,15 @@ import type { ApiClient } from "@/lib/api";
 import type { ResourceCsvRows, ResourceTextHead, UploadedFileRecord } from "@/types";
 
 import { highlightLine } from "./text-highlight";
+import { ViewerFrame } from "./ViewerFrame";
 
 const HEAD_BYTES_DESKTOP = 2_000_000;
 const HEAD_BYTES_PHONE = 1_000_000;
 const CSV_PAGE = 200;
-const ROW_HEIGHT = 22; // code lines (pinned in CSS)
-const CSV_ROW_HEIGHT = 33; // table rows (pinned in CSS to match this model)
+// The windowing works in these heights, and the stylesheet reads the same two from the surface.
+const ROW_HEIGHT = 22;
+const CSV_ROW_HEIGHT = 33;
+const rowHeight = (height: number) => ({ "--text-viewer-row": `${height}px` }) as CSSProperties;
 const OVERSCAN = 12;
 // Wrap mode lays out a single <pre>; cap it so enabling wrap on a multi-MB head
 // can never trigger a multi-second synchronous reflow. The unwrapped (windowed)
@@ -178,6 +187,7 @@ export function TextResourceViewer({ file, kind, apiClient }: Props) {
   const [csvError, setCsvError] = useState<string | null>(null);
   const [csvLoadingMore, setCsvLoadingMore] = useState(false);
 
+  const [attempt, setAttempt] = useState(0);
   const [converted, setConverted] = useState<{ view: TextView; text: string } | null>(null);
   const [convertError, setConvertError] = useState(false);
 
@@ -209,7 +219,7 @@ export function TextResourceViewer({ file, kind, apiClient }: Props) {
             return;
           }
           if (!ok) {
-            setHeadError("This compressed file could not be decompressed in the browser. Download it to view.");
+            setHeadError("The browser could not decompress this file.");
             return;
           }
           const innerExt = extensionOf(file.original_name);
@@ -249,7 +259,7 @@ export function TextResourceViewer({ file, kind, apiClient }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [needsHead, head, gzip, headBytes, file.file_id, file.original_name, file.content_type, kind, apiClient]);
+  }, [needsHead, head, gzip, headBytes, file.file_id, file.original_name, file.content_type, kind, apiClient, attempt]);
 
   // --- CSV first page (server) ---------------------------------------------
   useEffect(() => {
@@ -281,7 +291,7 @@ export function TextResourceViewer({ file, kind, apiClient }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [usesServerCsv, csv, file.file_id, apiClient]);
+  }, [usesServerCsv, csv, file.file_id, apiClient, attempt]);
 
   // --- gzip CSV: parse the decompressed head into a table -------------------
   const gzipCsv = useMemo(() => {
@@ -428,86 +438,80 @@ export function TextResourceViewer({ file, kind, apiClient }: Props) {
   const converting =
     head !== null && (kind === "json" || kind === "yaml") && view !== kind && !converted && !convertError;
 
-  const chipLabel = formatChipLabel(kind, file.original_name);
-  const sizeLabel = formatBytes(file.size_bytes);
+  const kindLabel = formatChipLabel(kind, file.original_name);
+  const copyLabel = copied ? "Copied" : "Copy";
+  const CopyIcon = copied ? Check : Copy;
 
   return (
-    <section className="text-viewer" aria-label={`Viewer for ${file.original_name}`}>
-      <div className="text-viewer-bar">
-        <FileCode2 className="text-viewer-bar-icon" aria-hidden="true" />
-        <span className="text-viewer-name" title={file.original_name}>
-          {file.original_name}
-        </span>
-        <span className="text-viewer-chip">{gzip ? `${chipLabel}·GZ` : chipLabel}</span>
-        <span className="text-viewer-size">{sizeLabel}</span>
-        <span className="text-viewer-bar-spacer" />
-        {options.length > 0 ? (
-          <ToggleGroup
-            type="single"
-            value={view}
-            onValueChange={(next) => next && setView(next as TextView)}
-            className="text-viewer-toggle"
-            aria-label={`${chipLabel} view`}
-          >
-            {options.map((option) => {
-              const isConvertTarget =
-                (kind === "json" || kind === "yaml") && option.value !== kind;
-              const disabled = isConvertTarget && convertError;
-              return (
+    <ViewerFrame
+      aria-label={`Viewer for ${file.original_name}`}
+      toolbar={
+        <>
+          {options.length > 0 ? (
+            <ToggleGroup
+              type="single"
+              value={view}
+              onValueChange={(next) => next && setView(next as TextView)}
+              aria-label={`${kindLabel} view`}
+            >
+              {options.map((option) => (
                 <ToggleGroupItem
                   key={option.value}
                   value={option.value}
-                  disabled={disabled}
-                  title={disabled ? "Conversion needs a valid, complete document" : undefined}
+                  disabled={convertError && (kind === "json" || kind === "yaml") && option.value !== kind}
                 >
                   {option.label}
                 </ToggleGroupItem>
-              );
-            })}
-          </ToggleGroup>
-        ) : null}
-        {showWrapToggle ? (
-          <button
-            type="button"
-            className="text-viewer-action"
-            data-active={wrap ? "true" : undefined}
-            aria-pressed={wrap}
-            aria-label="Toggle line wrap"
-            title="Toggle line wrap"
-            onClick={() => setWrap((value) => !value)}
-          >
-            <WrapText aria-hidden="true" />
-          </button>
-        ) : null}
-        <button
-          type="button"
-          className="text-viewer-action"
-          aria-label={copied ? "Copied" : "Copy"}
-          title={copied ? "Copied" : "Copy"}
-          onClick={handleCopy}
-        >
-          <Copy aria-hidden="true" />
-        </button>
-        <a
-          className="text-viewer-action"
-          href={downloadUrl}
-          aria-label="Download original"
-          title="Download original"
-        >
-          <Download aria-hidden="true" />
-        </a>
-      </div>
-
-      <TruncationBanner
-        kind={kind}
-        view={view}
-        head={head}
-        csv={csv}
-        usesServerCsv={usesServerCsv}
-        gzipPartial={Boolean(gzipCsv && head?.truncated)}
-      />
-
-      <div className="text-viewer-body">
+              ))}
+            </ToggleGroup>
+          ) : null}
+          {showWrapToggle ? (
+            <Tip label="Wrap lines" side="bottom">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="viewer-toolbar-end"
+                aria-pressed={wrap}
+                aria-label="Wrap lines"
+                onClick={() => setWrap((value) => !value)}
+              >
+                <WrapText aria-hidden="true" />
+              </Button>
+            </Tip>
+          ) : null}
+          <Tip label={copyLabel} side="bottom">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className={showWrapToggle ? undefined : "viewer-toolbar-end"}
+              aria-label={copyLabel}
+              onClick={handleCopy}
+            >
+              <CopyIcon aria-hidden="true" />
+            </Button>
+          </Tip>
+          <Tip label="Download original" side="bottom" align="end">
+            <Button asChild variant="ghost" size="icon">
+              <a href={downloadUrl} aria-label="Download original">
+                <Download aria-hidden="true" />
+              </a>
+            </Button>
+          </Tip>
+        </>
+      }
+    >
+      <div className="text-viewer">
+        <TruncationNotice
+          kind={kind}
+          view={view}
+          head={head}
+          csv={csv}
+          usesServerCsv={usesServerCsv}
+          gzipPartial={Boolean(gzipCsv && head?.truncated)}
+          convertError={convertError}
+        />
         <ViewerBody
           kind={kind}
           view={view}
@@ -517,6 +521,7 @@ export function TextResourceViewer({ file, kind, apiClient }: Props) {
           headLoading={headLoading}
           headError={headError}
           downloadUrl={downloadUrl}
+          onRetry={() => setAttempt((value) => value + 1)}
           isTableView={isTableView}
           converting={converting}
           usesServerCsv={usesServerCsv}
@@ -529,28 +534,29 @@ export function TextResourceViewer({ file, kind, apiClient }: Props) {
           gzipCsv={gzipCsv}
           fileId={file.file_id}
         />
+        <ViewerFooter
+          kind={kind}
+          view={view}
+          head={head}
+          csv={csv}
+          csvRows={csvRows}
+          usesServerCsv={usesServerCsv}
+          gzipCsv={gzipCsv}
+        />
       </div>
-
-      <ViewerFooter
-        kind={kind}
-        view={view}
-        head={head}
-        csv={csv}
-        csvRows={csvRows}
-        usesServerCsv={usesServerCsv}
-        gzipCsv={gzipCsv}
-      />
-    </section>
+    </ViewerFrame>
   );
 }
 
-function TruncationBanner({
+/* One line over the document when what follows is not the whole of it, or not what was asked for. */
+function TruncationNotice({
   kind,
   view,
   head,
   csv,
   usesServerCsv,
   gzipPartial,
+  convertError,
 }: {
   kind: TextResourceKind;
   view: TextView;
@@ -558,41 +564,30 @@ function TruncationBanner({
   csv: ResourceCsvRows | null;
   usesServerCsv: boolean;
   gzipPartial: boolean;
+  convertError: boolean;
 }) {
   if (kind === "csv" && view === "table") {
     if (usesServerCsv && csv?.has_more) {
       return (
-        <div className="text-viewer-banner" role="note">
-          <Info aria-hidden="true" />
-          <span>
-            Large table — about {csv.approx_total_rows.toLocaleString()} rows. Scroll to load more, or download for
-            the full file.
-          </span>
-        </div>
+        <Notice>
+          Large table: about {csv.approx_total_rows.toLocaleString()} rows. Scroll to load more, or download for
+          the full file.
+        </Notice>
       );
     }
-    if (gzipPartial) {
-      return (
-        <div className="text-viewer-banner" role="note">
-          <Info aria-hidden="true" />
-          <span>Showing the first rows of this compressed file. Download for the full file.</span>
-        </div>
-      );
-    }
-    return null;
+    return gzipPartial ? (
+      <Notice>Showing the first rows of this compressed file. Download for the full file.</Notice>
+    ) : null;
   }
-  if (head?.truncated) {
-    return (
-      <div className="text-viewer-banner" role="note">
-        <Info aria-hidden="true" />
-        <span>
-          Large file — showing the first {head.line_count.toLocaleString()} lines of about{" "}
-          {head.approx_total_lines.toLocaleString()}. Download for the full file.
-        </span>
-      </div>
-    );
+  if (convertError) {
+    return <Notice>Conversion needs a valid, complete document, so this is the file as it is.</Notice>;
   }
-  return null;
+  return head?.truncated ? (
+    <Notice>
+      Large file: showing the first {head.line_count.toLocaleString()} lines of about{" "}
+      {head.approx_total_lines.toLocaleString()}. Download for the full file.
+    </Notice>
+  ) : null;
 }
 
 type ViewerBodyProps = {
@@ -604,6 +599,7 @@ type ViewerBodyProps = {
   headLoading: boolean;
   headError: string | null;
   downloadUrl: string;
+  onRetry: () => void;
   isTableView: boolean;
   converting: boolean;
   usesServerCsv: boolean;
@@ -618,15 +614,15 @@ type ViewerBodyProps = {
 };
 
 function ViewerBody(props: ViewerBodyProps) {
-  const { kind, view, wrap, display, head, headLoading, headError, downloadUrl } = props;
+  const { kind, view, wrap, display, head, headLoading, headError, downloadUrl, onRetry } = props;
 
   if (props.isTableView) {
     if (props.usesServerCsv) {
       if (props.csvError) {
-        return <ViewerError message={props.csvError} downloadUrl={downloadUrl} />;
+        return <ViewerError message={props.csvError} downloadUrl={downloadUrl} onRetry={onRetry} />;
       }
       if (!props.csv) {
-        return <ViewerLoading />;
+        return <TableLoading />;
       }
       return (
         <CsvTable
@@ -639,10 +635,10 @@ function ViewerBody(props: ViewerBodyProps) {
       );
     }
     if (headLoading) {
-      return <ViewerLoading />;
+      return <TableLoading />;
     }
     if (headError) {
-      return <ViewerError message={headError} downloadUrl={downloadUrl} />;
+      return <ViewerError message={headError} downloadUrl={downloadUrl} onRetry={onRetry} />;
     }
     if (props.gzipCsv) {
       return (
@@ -655,7 +651,7 @@ function ViewerBody(props: ViewerBodyProps) {
         />
       );
     }
-    return <ViewerLoading />;
+    return <TableLoading />;
   }
 
   if (kind === "markdown" && view === "rendered") {
@@ -663,7 +659,7 @@ function ViewerBody(props: ViewerBodyProps) {
       return <ViewerLoading />;
     }
     if (headError) {
-      return <ViewerError message={headError} downloadUrl={downloadUrl} />;
+      return <ViewerError message={headError} downloadUrl={downloadUrl} onRetry={onRetry} />;
     }
     return (
       <div className="text-viewer-markdown">
@@ -678,28 +674,57 @@ function ViewerBody(props: ViewerBodyProps) {
     return <ViewerLoading />;
   }
   if (headError) {
-    return <ViewerError message={headError} downloadUrl={downloadUrl} />;
+    return <ViewerError message={headError} downloadUrl={downloadUrl} onRetry={onRetry} />;
   }
   return <CodeSurface text={display.text} format={display.format} wrap={wrap} />;
 }
 
 function ViewerLoading() {
+  return <Loading className="text-viewer-surface" label="Loading the file" />;
+}
+
+function TableLoading() {
   return (
-    <div className="text-viewer-status" role="status">
-      <Loader2 className="text-viewer-spin" aria-hidden="true" />
-      <span>Loading…</span>
-    </div>
+    <Loading className="text-viewer-wait" label="Loading the table">
+      {[0, 1, 2, 3, 4, 5].map((row) => (
+        <div key={row} className="grid grid-cols-4 gap-6">
+          <Skeleton className="h-3.5 w-1/2" />
+          <Skeleton className="h-3.5 w-3/4" />
+          <Skeleton className="h-3.5 w-2/3" />
+          <Skeleton className="h-3.5 w-1/2" />
+        </div>
+      ))}
+    </Loading>
   );
 }
 
-function ViewerError({ message, downloadUrl }: { message: string; downloadUrl: string }) {
+function ViewerError({
+  message,
+  downloadUrl,
+  onRetry,
+}: {
+  message: string;
+  downloadUrl: string;
+  onRetry: () => void;
+}) {
   return (
-    <div className="text-viewer-status text-viewer-status-error" role="alert">
-      <span>{message}</span>
-      <a className="text-viewer-download-link" href={downloadUrl}>
-        Download original
-      </a>
-    </div>
+    <Problem
+      className="viewer-problem"
+      title="This file couldn't be shown"
+      details={message}
+      actions={
+        <>
+          <Button type="button" variant="outline" onClick={onRetry}>
+            Try again
+          </Button>
+          <Button asChild variant="ghost">
+            <a href={downloadUrl}>Download original</a>
+          </Button>
+        </>
+      }
+    >
+      You can still download it and open it with another program.
+    </Problem>
   );
 }
 
@@ -718,11 +743,12 @@ function CodeSurface({ text, format, wrap }: { text: string; format: TextResourc
     const capped = text.length > WRAP_CHAR_CAP;
     const shown = capped ? text.slice(0, WRAP_CHAR_CAP) : text;
     return (
-      <div className="text-viewer-surface text-viewer-surface-wrap" ref={ref}>
+      <div className="text-viewer-surface" ref={ref}>
         <pre className="text-viewer-pre-wrap">{shown}</pre>
         {capped ? (
           <p className="text-viewer-wrap-note">
-            Wrapped preview limited for performance — turn off wrap to scroll the full head, or download the file.
+            Wrapped preview limited for speed. Turn off wrapping to scroll all that was loaded, or download the
+            file.
           </p>
         ) : null}
       </div>
@@ -737,12 +763,12 @@ function CodeSurface({ text, format, wrap }: { text: string; format: TextResourc
   const gutterWidth = `${Math.max(2, String(total).length)}ch`;
 
   return (
-    <div className="text-viewer-surface" ref={ref} onScroll={onScroll}>
+    <div className="text-viewer-surface" style={rowHeight(ROW_HEIGHT)} ref={ref} onScroll={onScroll}>
       <div style={{ height: start * ROW_HEIGHT }} aria-hidden="true" />
       {visible.map((line, index) => {
         const lineNumber = start + index + 1;
         return (
-          <div className="text-viewer-row" key={lineNumber} style={{ height: ROW_HEIGHT }}>
+          <div className="text-viewer-row" key={lineNumber}>
             <span className="text-viewer-lineno" style={{ width: gutterWidth }}>
               {lineNumber}
             </span>
@@ -792,7 +818,7 @@ function CsvTable({
   const spanAll = columnCount + 1;
 
   return (
-    <div className="text-viewer-table-scroll" ref={ref} onScroll={onScroll}>
+    <div className="text-viewer-table-scroll" style={rowHeight(CSV_ROW_HEIGHT)} ref={ref} onScroll={onScroll}>
       <table className="text-viewer-table">
         <thead>
           <tr>
@@ -800,7 +826,7 @@ function CsvTable({
               #
             </th>
             {headerCells.map((cell, index) => (
-              <th key={index} scope="col" title={cell}>
+              <th key={index} scope="col">
                 {cell}
               </th>
             ))}
@@ -836,9 +862,8 @@ function CsvTable({
         </tbody>
       </table>
       {loadingMore ? (
-        <div className="text-viewer-table-more" role="status">
-          <Loader2 className="text-viewer-spin" aria-hidden="true" />
-          <span>Loading more rows…</span>
+        <div className="text-viewer-table-more">
+          <LoadingWords>Loading more rows</LoadingWords>
         </div>
       ) : null}
     </div>
@@ -869,15 +894,10 @@ function ViewerFooter({
     const approx = usesServerCsv ? csv?.approx_total_rows ?? shown : shown;
     const parts = [
       `${columns.length || (gzipCsv?.columns.length ?? 0)} columns`,
-      approx > shown ? `${shown.toLocaleString()} of ~${approx.toLocaleString()} rows` : `${shown.toLocaleString()} rows`,
+      approx > shown ? `${shown.toLocaleString()} of about ${approx.toLocaleString()} rows` : `${shown.toLocaleString()} rows`,
       delimiterLabel(delimiter),
     ];
-    return (
-      <div className="text-viewer-foot">
-        <Table2 aria-hidden="true" />
-        <span>{parts.filter(Boolean).join(" · ")}</span>
-      </div>
-    );
+    return <p className="text-viewer-foot">{parts.filter(Boolean).join(" · ")}</p>;
   }
   if (!head) {
     return null;
@@ -885,16 +905,11 @@ function ViewerFooter({
   const parts = [
     head.line_count > 0
       ? head.truncated
-        ? `${head.line_count.toLocaleString()} of ~${head.approx_total_lines.toLocaleString()} lines`
+        ? `${head.line_count.toLocaleString()} of about ${head.approx_total_lines.toLocaleString()} lines`
         : `${head.line_count.toLocaleString()} lines`
       : "",
     head.encoding ? head.encoding.toUpperCase() : "",
     eolLabel(head.eol),
   ];
-  return (
-    <div className="text-viewer-foot">
-      <FileCode2 aria-hidden="true" />
-      <span>{parts.filter(Boolean).join(" · ")}</span>
-    </div>
-  );
+  return <p className="text-viewer-foot">{parts.filter(Boolean).join(" · ")}</p>;
 }

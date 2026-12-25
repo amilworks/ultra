@@ -1,9 +1,9 @@
-import { useMemo, useState } from "react";
-import { Download, ExternalLink, FileImage } from "lucide-react";
+import { useMemo } from "react";
 
 import { Button } from "@/components/ui/button";
 import { buildBisqueThumbnailUrl } from "@/lib/bisquePreview";
-import { cn } from "@/lib/utils";
+
+import { PreviewFigure, previewGridClass } from "./PreviewFigure";
 
 type ToolPreviewImage = {
   path: string;
@@ -33,27 +33,6 @@ type ToolResultQuickPreviewProps = {
 const normalizePreviewValue = (value: string | null | undefined): string =>
   String(value ?? "").trim().toLowerCase();
 
-const resourceTypeLabel = (value: string | null | undefined): string => {
-  const normalized = normalizePreviewValue(value);
-  if (!normalized) {
-    return "Preview ready";
-  }
-  if (
-    normalized === "image" ||
-    normalized === "image_service" ||
-    normalized === "file"
-  ) {
-    return "Image Service";
-  }
-  if (normalized === "table") {
-    return "Table Service";
-  }
-  if (normalized === "dataset") {
-    return "Dataset Catalog";
-  }
-  return "Resource Catalog";
-};
-
 const formatCreatedLabel = (value: string | null | undefined): string | null => {
   const raw = String(value ?? "").trim();
   if (!raw) {
@@ -67,20 +46,7 @@ const formatCreatedLabel = (value: string | null | undefined): string | null => 
     year: "numeric",
     month: "short",
     day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
   }).format(parsed);
-};
-
-const extractAccession = (row?: ToolPreviewResourceRow): string | null => {
-  const raw =
-    row?.resourceUri ||
-    row?.clientViewUrl ||
-    row?.uri ||
-    "";
-  const match = String(raw).match(/\/([^/?#]+)(?:[?#].*)?$/);
-  const accession = match?.[1]?.trim();
-  return accession ? accession : null;
 };
 
 const downloadLabelForTitle = (title: string): string => {
@@ -97,7 +63,7 @@ const downloadLabelForTitle = (title: string): string => {
   if (lowered.endsWith(".jpg") || lowered.endsWith(".jpeg")) {
     return "Download JPEG";
   }
-  return "Download asset";
+  return "Download";
 };
 
 const resourceRowMatchesImage = (
@@ -137,120 +103,40 @@ function ToolResultPreviewTile({
   row?: ToolPreviewResourceRow;
   onUseInChat?: (resourceUri: string) => void;
 }) {
-  const previewCandidates = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          [image.url, buildBisqueThumbnailUrl(row?.imageServiceUrl), row?.imageServiceUrl]
-            .map((value) => String(value ?? "").trim())
-            .filter(Boolean)
-        )
-      ),
-    [image.url, row?.imageServiceUrl]
-  );
-  const previewCandidatesKey = previewCandidates.join("\u0000");
-  const [previewCursor, setPreviewCursor] = useState(() => ({
-    key: previewCandidatesKey,
-    index: previewCandidates.length > 0 ? 0 : -1,
-  }));
-  const previewIndex =
-    previewCursor.key === previewCandidatesKey
-      ? previewCursor.index
-      : previewCandidates.length > 0
-        ? 0
-        : -1;
-
-  const previewUrl =
-    previewIndex >= 0 && previewIndex < previewCandidates.length
-      ? previewCandidates[previewIndex]
-      : null;
   const openUrl = row?.clientViewUrl || row?.uri;
   const downloadUrl = image.downloadUrl ?? row?.imageServiceUrl ?? openUrl ?? image.url;
   const title = row?.name || image.title || image.sourceName;
-  const serviceLabel = resourceTypeLabel(row?.resourceType);
-  const createdLabel = formatCreatedLabel(row?.created);
-  const accession = extractAccession(row);
-  const provenanceParts = [
-    serviceLabel,
-    row?.resourceUri ? "BisQue record" : null,
-    createdLabel,
-  ].filter((value): value is string => Boolean(value));
+  const resourceUri = row?.resourceUri;
 
   return (
-    <article className="overflow-hidden rounded-xl border border-border/70 bg-background/80 shadow-sm">
-      <div className="aspect-[4/3] bg-muted/40">
-        {previewUrl ? (
-          <img
-            src={previewUrl}
-            alt={title}
-            loading="lazy"
-	            className="h-full w-full object-cover"
-	            onError={() => {
-	              setPreviewCursor((current) => {
-	                const currentIndex = current.key === previewCandidatesKey ? current.index : previewIndex;
-	                if (currentIndex < 0) {
-	                  return { key: previewCandidatesKey, index: currentIndex };
-	                }
-	                const next = currentIndex + 1;
-	                return {
-	                  key: previewCandidatesKey,
-	                  index: next < previewCandidates.length ? next : -1,
-	                };
-	              });
-	            }}
-          />
-        ) : (
-          <div className="flex h-full items-center justify-center text-muted-foreground">
-            <FileImage className="size-8" />
-          </div>
-        )}
-      </div>
-      <div className="space-y-3 border-t border-border/60 bg-background/90 p-4">
-        <div className="space-y-1.5">
-          <p className="line-clamp-2 text-sm font-medium leading-snug text-foreground">
-            {title}
-          </p>
-          {provenanceParts.length > 0 ? (
-            <p className="text-xs leading-5 text-muted-foreground">
-              {provenanceParts.join(" · ")}
-            </p>
-          ) : null}
-          {accession ? (
-            <p className="text-[11px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
-              Accession {accession}
-            </p>
-          ) : null}
-        </div>
-        <div className="flex flex-wrap gap-2 pt-1">
-          {openUrl ? (
-            <Button type="button" size="sm" variant="outline" asChild>
-              <a href={openUrl} target="_blank" rel="noreferrer">
-                <ExternalLink className="mr-2 size-3.5" />
-                Open record
-              </a>
+    <PreviewFigure
+      name={title}
+      caption={[row?.resourceType, formatCreatedLabel(row?.created)].filter(Boolean).join(" · ")}
+      sources={[image.url, buildBisqueThumbnailUrl(row?.imageServiceUrl), row?.imageServiceUrl]}
+      actions={
+        <>
+          {resourceUri && onUseInChat ? (
+            <Button type="button" size="sm" variant="ghost" onClick={() => onUseInChat(resourceUri)}>
+              Use in chat
             </Button>
           ) : null}
-          {row?.resourceUri && onUseInChat ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              onClick={() => onUseInChat(row.resourceUri as string)}
-            >
-              Add to chat
+          {openUrl ? (
+            <Button type="button" size="sm" variant="ghost" asChild>
+              <a href={openUrl} target="_blank" rel="noreferrer">
+                Open in BisQue
+              </a>
             </Button>
           ) : null}
           {downloadUrl ? (
             <Button type="button" size="sm" variant="ghost" asChild>
               <a href={downloadUrl} download target="_blank" rel="noreferrer">
-                <Download className="mr-2 size-3.5" />
                 {downloadLabelForTitle(title)}
               </a>
             </Button>
           ) : null}
-        </div>
-      </div>
-    </article>
+        </>
+      }
+    />
   );
 }
 
@@ -275,12 +161,7 @@ export function ToolResultQuickPreview({
   }
 
   return (
-    <div
-      className={cn(
-        "grid gap-4",
-        items.length === 1 ? "grid-cols-1" : "grid-cols-1 xl:grid-cols-2"
-      )}
-    >
+    <div className={previewGridClass(items.length)}>
       {items.map(({ image, row }) => (
         <ToolResultPreviewTile
           key={image.path}

@@ -35,10 +35,12 @@ describe("Markdown BisQue links", () => {
       fireEvent.error(previewImage);
     });
 
-    expect(screen.getByText("Open this resource in BisQue")).toBeInTheDocument();
-    expect(screen.getByText(/Launch the BisQue viewer/i)).toBeInTheDocument();
+    expect(screen.getByText("This resource is in BisQue")).toBeInTheDocument();
+    expect(screen.getByText(/The viewer there has the full image/)).toBeInTheDocument();
     expect(screen.getByText("00-TGMDi3uJpDHBjwxpBdrQcH")).toBeInTheDocument();
-    const fallbackImage = document.querySelector(".bisque-link-preview-image-fallback");
+    // The picture that failed gives its place to the drawing, which says nothing to a screen reader.
+    const fallbackImage = document.querySelector(".bisque-link-preview-image");
+    expect(fallbackImage).toHaveAttribute("alt", "");
     expect(fallbackImage).toHaveAttribute("src", "/bq-bg8.webp");
     const openViewerLinks = screen.getAllByRole("link", { name: /Open viewer/i });
     expect(openViewerLinks[openViewerLinks.length - 1]).toHaveAttribute("href", viewerUrl);
@@ -59,7 +61,9 @@ describe("Markdown Lens links", () => {
     expect(pill).not.toHaveAttribute("target");
     expect(primaryLink.closest(".ultra-link-wrap")).not.toBeNull();
     expect(pill).toHaveClass("ultra-link-open");
-    expect(pill.querySelector("svg")).not.toBeNull();
+    // The words say it. An icon beside them would be decoration in the middle of a sentence.
+    expect(pill.textContent).toBe("Open in Lens");
+    expect(pill.querySelector("svg")).toBeNull();
     return { primaryLink, pill };
   };
 

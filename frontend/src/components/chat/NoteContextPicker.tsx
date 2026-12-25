@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, Check, Loader2, NotebookPen, Plus } from "lucide-react";
+import { Check, Plus } from "lucide-react";
 
 import {
   Command,
-  CommandEmpty,
   CommandGroup,
   CommandInput,
   CommandItem,
@@ -25,6 +24,9 @@ import {
   type NoteListItem,
 } from "@/lib/api";
 import { Button } from "@/components/ui/button";
+import { Loading } from "@/components/ui/loading";
+import { Problem } from "@/components/ui/problem";
+import { Skeleton } from "@/components/ui/skeleton";
 
 /* eslint react-hooks/set-state-in-effect: "off" -- opening/query changes intentionally drive a remote Notes list. */
 
@@ -44,6 +46,17 @@ const noteLabel = (note: Pick<NoteListItem, "title" | "snippet">): string => {
   return firstLine?.slice(0, 72) || "Untitled";
 };
 
+/** How a note begins, without the marks that would format it. */
+const noteBeginning = (snippet: string): string =>
+  snippet
+    .replace(/(^|\s)(?:#{1,6}|\[[ xX]\])(?=\s)/g, " ")
+    .replace(/\*\*|==|~~|`/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+const messageOf = (error: unknown): string | null =>
+  error instanceof Error ? error.message : null;
+
 const appendUniqueNotes = (
   current: readonly NoteListItem[],
   incoming: readonly NoteListItem[]
@@ -58,6 +71,53 @@ const appendUniqueNotes = (
     }),
   ];
 };
+
+/** A note on one line: its title, then how it begins. A phone puts them on two. */
+function NoteWords({ note }: { note: NoteListItem }) {
+  const snippet = noteBeginning(note.snippet);
+  // An untitled note is already called by its first line.
+  const beginning = snippet ? (note.title.trim() ? snippet : "") : "Empty note";
+  return (
+    <span className="flex min-w-0 flex-1 items-baseline gap-3 max-md:flex-col max-md:gap-0">
+      <span className="max-w-full min-w-0 truncate md:max-w-3/5 md:shrink-0">{noteLabel(note)}</span>
+      {beginning ? (
+        <span className="max-w-full min-w-0 truncate text-caption text-muted-foreground">
+          {beginning}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+function NotesLoading() {
+  return (
+    <Loading label="Loading Notes…" className="gap-0 p-1">
+      {["w-2/5", "w-3/5", "w-1/2"].map((width) => (
+        <div key={width} className="flex min-h-(--control) items-center px-3">
+          <Skeleton className={`h-3 ${width}`} />
+        </div>
+      ))}
+    </Loading>
+  );
+}
+
+function NoNotes({ query }: { query: string }) {
+  return (
+    <p className="px-4 py-3 text-body text-muted-foreground">
+      {query.trim() ? "No matching Notes." : "You have no Notes yet."}
+    </p>
+  );
+}
+
+function LoadMoreNotes({ loading, onLoad }: { loading: boolean; onLoad: () => void }) {
+  return (
+    <div className="flex justify-center p-1">
+      <Button type="button" variant="ghost" disabled={loading} onClick={onLoad}>
+        {loading ? "Loading…" : "Load more"}
+      </Button>
+    </div>
+  );
+}
 
 export function NoteContextPicker({
   apiClient,
@@ -145,86 +205,77 @@ export function NoteContextPicker({
         if (!nextOpen) setQuery("");
       }}
     >
-      <DialogContent className="composer-note-picker gap-3 overflow-hidden p-0 sm:max-w-md">
-        <DialogHeader className="px-5 pt-5 text-left">
-          <DialogTitle className="text-base">Use a note</DialogTitle>
+      <DialogContent className="gap-0 overflow-hidden p-0 max-md:p-0">
+        <DialogHeader className="px-4 pt-5 pr-16 pb-4 max-md:pt-4 max-md:pr-14">
+          <DialogTitle>Use a note</DialogTitle>
           <DialogDescription>
             Ultra can read it for this message. Content used in chat becomes part of this conversation.
           </DialogDescription>
         </DialogHeader>
-        <Command shouldFilter={false} className="rounded-none border-t">
+        <Command shouldFilter={false} className="rounded-none border-t bg-transparent">
           <CommandInput
             value={query}
             onValueChange={setQuery}
             placeholder="Search Notes"
             aria-label="Search Notes to use"
           />
-          <CommandList className="max-h-[min(22rem,55vh)] p-2">
+          <CommandList className="max-h-[min(22rem,55vh)]">
             {loading ? (
-              <div className="text-muted-foreground flex items-center justify-center gap-2 py-8 text-sm" role="status">
-                <Loader2 className="size-4 animate-spin" aria-hidden="true" /> Loading Notes…
-              </div>
+              <NotesLoading />
             ) : error ? (
-              <div className="px-3 py-8 text-center text-sm" role="alert">
-                <p>{error}</p>
-                <button
-                  type="button"
-                  className="text-muted-foreground mt-2 underline underline-offset-4"
-                  onClick={() => setRefreshKey((value) => value + 1)}
-                >
-                  Try again
-                </button>
-              </div>
+              <Problem
+                className="p-4"
+                title="Notes did not load."
+                details={error}
+                actions={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setRefreshKey((value) => value + 1)}
+                  >
+                    Try again
+                  </Button>
+                }
+              />
+            ) : notes.length === 0 ? (
+              <NoNotes query={query} />
             ) : (
               <>
-                <CommandEmpty>No matching Notes.</CommandEmpty>
                 <CommandGroup heading={query.trim() ? "Results" : "Recent"}>
                   {notes.map((note) => {
                     const isSelected = selected.has(note.note_id);
                     const selectionFull = selected.size >= 8 && !isSelected;
-                    const title = noteLabel(note);
                     return (
                       <CommandItem
                         key={note.note_id}
                         value={note.note_id}
-                        className="min-h-11"
                         disabled={isSelected || selectionFull}
                         onSelect={() => {
-                          onSelect({ note_id: note.note_id, title, revision: note.revision });
+                          onSelect({
+                            note_id: note.note_id,
+                            title: noteLabel(note),
+                            revision: note.revision,
+                          });
                           onOpenChange(false);
                           setQuery("");
                         }}
                       >
-                        <NotebookPen className="text-muted-foreground mt-0.5 size-4" aria-hidden="true" />
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate font-medium">{title}</span>
-                          <span className="text-muted-foreground block truncate text-xs">
-                            {note.snippet.trim() || "Empty note"}
-                          </span>
-                        </span>
-                        {isSelected ? <Check className="size-4" aria-label="Already added" /> : null}
+                        <NoteWords note={note} />
+                        {isSelected ? (
+                          <Check className="size-4 shrink-0" aria-label="Already added" />
+                        ) : null}
                       </CommandItem>
                     );
                   })}
                 </CommandGroup>
                 {hasMore ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="mx-auto mt-1 min-h-10 sm:min-h-8"
-                    onClick={() => void loadMore()}
-                    disabled={loadingMore}
-                  >
-                    {loadingMore ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}
-                    Load more
-                  </Button>
+                  <LoadMoreNotes loading={loadingMore} onLoad={() => void loadMore()} />
                 ) : null}
               </>
             )}
           </CommandList>
           {selected.size >= 8 ? (
-            <p className="text-muted-foreground border-t px-4 py-2 text-xs" role="status">
+            <p className="border-t px-4 py-3 text-small text-ink-secondary" role="status">
               Eight Notes are attached. Remove one before adding another.
             </p>
           ) : null}
@@ -267,6 +318,15 @@ const appendAttemptKey = (
   return `note-capture:${(first >>> 0).toString(36)}:${(second >>> 0).toString(36)}:${revision.toString(36)}`;
 };
 
+type AddProblem = { title: string; next?: string; details?: string | null };
+
+/** Nothing proves what became of the write. The same key makes trying again safe. */
+const uncertainAdd = (title: string, details?: string | null): AddProblem => ({
+  title,
+  next: "Try again to find out. It cannot be added twice.",
+  details,
+});
+
 export function AddSelectionToNoteDialog({
   apiClient,
   open,
@@ -297,7 +357,7 @@ export function AddSelectionToNoteDialog({
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [problem, setProblem] = useState<AddProblem | null>(null);
   const [failedTarget, setFailedTarget] = useState<NoteListItem | null>(null);
   const [revisionConflict, setRevisionConflict] = useState(false);
   const [savingNoteId, setSavingNoteId] = useState<string | null>(null);
@@ -323,13 +383,17 @@ export function AddSelectionToNoteDialog({
         revision: capture.attempt.expected_revision,
         updated_at: "",
       });
-      setError(
+      const name = capture.attempt.note_title || "Untitled";
+      setProblem(
         capture.attempt.status === "rejected"
-          ? "This add was rejected. Correct the selection or discard this attempt before choosing another Note."
-          : "This add may already have completed. Retry safely to confirm it before doing anything else."
+          ? {
+              title: `The selection was not added to “${name}”.`,
+              next: "Discard this attempt to choose another Note.",
+            }
+          : uncertainAdd(`The add to “${name}” may already have completed.`)
       );
     } else {
-      setError(null);
+      setProblem(null);
     }
   }, [capture, open]);
 
@@ -341,7 +405,7 @@ export function AddSelectionToNoteDialog({
       return;
     }
     setLoading(true);
-    setError(null);
+    setProblem(null);
     // The query shown in the input and the targets shown below it must always
     // describe the same completed request. Never leave prior-query rows
     // clickable while a new search is pending or after it fails.
@@ -369,7 +433,7 @@ export function AddSelectionToNoteDialog({
           setNotes([]);
           setNextOffset(0);
           setHasMore(false);
-          setError(requestError instanceof Error ? requestError.message : "Couldn’t load Notes.");
+          setProblem({ title: "Your Notes did not load.", details: messageOf(requestError) });
           setLoading(false);
         });
     }, query ? 180 : 0);
@@ -400,16 +464,17 @@ export function AddSelectionToNoteDialog({
     const pendingAttempt = { ...attempt, status: "pending" as const };
     if (onAttemptChange(pendingAttempt) === false) {
       setFailedTarget(target);
-      setError(
-        "Ultra can’t protect this add across a reload in this browser. Keep the selection as a new Note instead."
-      );
+      setProblem({
+        title: "Ultra can’t protect this add across a reload in this browser.",
+        next: "Keep the selection as a new Note instead.",
+      });
       return;
     }
     writeInFlightRef.current = true;
     setSavingNoteId(target.note_id);
     setFailedTarget(null);
     setRevisionConflict(false);
-    setError(null);
+    setProblem(null);
     try {
       const receipt = await apiClient.appendToNote(
         attempt.note_id,
@@ -422,7 +487,7 @@ export function AddSelectionToNoteDialog({
         onAttemptChange({ ...attempt, status: "rejected" });
         try {
           const latest = await apiClient.getNote(target.note_id);
-          setFailedTarget({
+          const current = {
             ...target,
             title: latest.title,
             snippet: latest.body_markdown.slice(0, 300),
@@ -430,13 +495,20 @@ export function AddSelectionToNoteDialog({
             revision: latest.revision,
             content_updated_at: latest.content_updated_at,
             updated_at: latest.updated_at,
-          });
+          };
+          setFailedTarget(current);
           setRevisionConflict(true);
-          setError("This note changed since the list loaded. Review the target, then retry against the latest version.");
+          setProblem({
+            title: `“${noteLabel(current)}” changed since the list loaded.`,
+            next: "Check that it is still the right Note.",
+          });
         } catch {
           setFailedTarget(target);
           setRevisionConflict(true);
-          setError("This note changed, and Ultra couldn’t refresh it. Your selection is still here.");
+          setProblem({
+            title: `“${noteLabel(target)}” changed, and the latest version did not load.`,
+            next: "Your selection is still here.",
+          });
         }
       } else {
         const definitelyRejected = replayingUncertainAttempt
@@ -447,7 +519,12 @@ export function AddSelectionToNoteDialog({
           status: definitelyRejected ? "rejected" : "uncertain",
         });
         setFailedTarget(target);
-        setError(requestError instanceof Error ? requestError.message : "Couldn’t add this selection.");
+        const details = messageOf(requestError);
+        setProblem(
+          definitelyRejected
+            ? { title: `The selection was not added to “${noteLabel(target)}”.`, details }
+            : uncertainAdd(`Ultra can’t tell whether “${noteLabel(target)}” got the selection.`, details)
+        );
       }
     } finally {
       writeInFlightRef.current = false;
@@ -460,7 +537,7 @@ export function AddSelectionToNoteDialog({
     if (!capture || !attempt || writeInFlightRef.current) return;
     writeInFlightRef.current = true;
     setSavingNoteId(attempt.note_id);
-    setError(null);
+    setProblem(null);
     try {
       await onDiscardAttempt();
       setFailedTarget(null);
@@ -474,11 +551,11 @@ export function AddSelectionToNoteDialog({
         revision: attempt.expected_revision,
         updated_at: "",
       });
-      setError(
-        requestError instanceof Error
-          ? `Couldn’t safely discard this add — ${requestError.message}`
-          : "Couldn’t safely discard this add. The exact attempt is still here."
-      );
+      setProblem({
+        title: "Couldn’t safely discard this add.",
+        next: "The exact attempt is still here.",
+        details: messageOf(requestError),
+      });
     } finally {
       writeInFlightRef.current = false;
       setSavingNoteId(null);
@@ -503,7 +580,7 @@ export function AddSelectionToNoteDialog({
         setHasMore(page.notes.length > 0 && consumed < page.total_count);
       }
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "Couldn’t load more Notes.");
+      setProblem({ title: "The next Notes did not load.", details: messageOf(requestError) });
     } finally {
       setLoadingMore(false);
     }
@@ -517,133 +594,103 @@ export function AddSelectionToNoteDialog({
         if (!nextOpen) setQuery("");
       }}
     >
-      <DialogContent className="gap-3 overflow-hidden p-0 sm:max-w-md">
-        <DialogHeader className="px-5 pt-5 text-left">
-          <DialogTitle className="text-base">Add to note</DialogTitle>
+      <DialogContent className="gap-0 overflow-hidden p-0 max-md:p-0">
+        <DialogHeader className="px-4 pt-5 pr-16 pb-4 max-md:pt-4 max-md:pr-14">
+          <DialogTitle>Add to note</DialogTitle>
           <DialogDescription>Choose where to keep this exact selection.</DialogDescription>
         </DialogHeader>
         {capture ? (
-          <blockquote className="border-border bg-muted/45 mx-5 line-clamp-3 whitespace-pre-wrap rounded-lg border px-3 py-2 text-sm">
-            {capture.text}
+          <blockquote className="mx-4 mb-4 rounded-row bg-sunk px-3 py-2 text-small text-ink-secondary">
+            <p className="line-clamp-3 whitespace-pre-wrap [overflow-wrap:anywhere]">{capture.text}</p>
           </blockquote>
         ) : null}
-        {error ? (
-          <div className="border-border bg-muted/35 mx-5 rounded-lg border px-3 py-2 text-sm" role="alert">
-            <div className="flex items-start gap-2">
-              <AlertCircle className="text-muted-foreground mt-0.5 size-4 shrink-0" aria-hidden="true" />
-              <span>{error}</span>
-            </div>
-            {failedTarget ? (
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-                <span className="text-muted-foreground min-w-0 flex-1 truncate text-xs">
-                  {noteLabel(failedTarget)}
-                </span>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="min-h-10 sm:min-h-8"
-                  onClick={() => {
-                    void commit(failedTarget, revisionConflict);
-                  }}
-                >
-                  {revisionConflict ? "Retry with latest" : "Try again"}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  className="min-h-10 sm:min-h-8"
-                  disabled={savingNoteId !== null}
-                  onClick={() => void discardAttempt()}
-                >
-                  {savingNoteId !== null ? "Discarding…" : "Discard"}
-                </Button>
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-        {savingNoteId && !error ? (
-          <div
-            className="border-border bg-muted/35 mx-5 flex items-center gap-2 rounded-lg border px-3 py-2 text-sm"
-            role="status"
-          >
-            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-            <span>Adding to {capture?.attempt?.note_title || "Note"}…</span>
-          </div>
-        ) : null}
-        {!capture?.attempt ? <Command shouldFilter={false} className="rounded-none border-t">
-          <CommandInput
-            value={query}
-            onValueChange={setQuery}
-            placeholder="Search Notes"
-            aria-label="Search Notes to add to"
-          />
-          <CommandList className="max-h-[min(22rem,48vh)] p-2">
-            <CommandGroup>
-              <CommandItem
-                value="__new_note__"
-                className="min-h-11"
-                disabled={Boolean(capture?.attempt)}
-                onSelect={() => {
-                  if (!capture) return;
-                  onNewNote(capture.text);
-                  onOpenChange(false);
-                }}
-              >
-                <Plus className="text-muted-foreground size-4" aria-hidden="true" />
-                <span className="font-medium">New note</span>
-              </CommandItem>
-            </CommandGroup>
-            {loading ? (
-              <div className="text-muted-foreground flex items-center justify-center gap-2 py-8 text-sm" role="status">
-                <Loader2 className="size-4 animate-spin" aria-hidden="true" /> Loading Notes…
-              </div>
-            ) : (
-              <>
-                <CommandEmpty>No matching Notes.</CommandEmpty>
-                <CommandGroup heading={query.trim() ? "Results" : "Recent"}>
-                  {notes.map((note) => (
-                    <CommandItem
-                      key={note.note_id}
-                      value={note.note_id}
-                      className="min-h-11"
-                      disabled={Boolean(savingNoteId || capture?.attempt)}
-                      onSelect={() => {
-                        void commit(note);
-                      }}
-                    >
-                      {savingNoteId === note.note_id ? (
-                        <Loader2 className="text-muted-foreground size-4 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <NotebookPen className="text-muted-foreground size-4" aria-hidden="true" />
-                      )}
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate font-medium">{noteLabel(note)}</span>
-                        <span className="text-muted-foreground block truncate text-xs">
-                          {note.snippet.trim() || "Empty note"}
-                        </span>
-                      </span>
-                    </CommandItem>
-                  ))}
-                </CommandGroup>
-                {hasMore ? (
+        {problem ? (
+          <Problem
+            className="px-4 pb-4"
+            title={problem.title}
+            details={problem.details}
+            actions={
+              failedTarget ? (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      void commit(failedTarget, revisionConflict);
+                    }}
+                  >
+                    {revisionConflict ? "Add to the latest version" : "Try again"}
+                  </Button>
                   <Button
                     type="button"
                     variant="ghost"
-                    size="sm"
-                    className="mx-auto mt-1 min-h-10 sm:min-h-8"
-                    onClick={() => void loadMore()}
-                    disabled={loadingMore}
+                    disabled={savingNoteId !== null}
+                    onClick={() => void discardAttempt()}
                   >
-                    {loadingMore ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}
-                    Load more
+                    {savingNoteId !== null ? "Discarding…" : "Discard"}
                   </Button>
-                ) : null}
-              </>
-            )}
-          </CommandList>
-        </Command> : null}
+                </>
+              ) : undefined
+            }
+          >
+            {problem.next}
+          </Problem>
+        ) : null}
+        {savingNoteId && !problem ? (
+          <p className="px-4 pb-4 text-body text-ink-secondary" role="status">
+            Adding to {capture?.attempt?.note_title || "Note"}…
+          </p>
+        ) : null}
+        {!capture?.attempt ? (
+          <Command shouldFilter={false} className="rounded-none border-t bg-transparent">
+            <CommandInput
+              value={query}
+              onValueChange={setQuery}
+              placeholder="Search Notes"
+              aria-label="Search Notes to add to"
+            />
+            <CommandList className="max-h-[min(22rem,48vh)]">
+              <CommandGroup>
+                <CommandItem
+                  value="__new_note__"
+                  onSelect={() => {
+                    if (!capture) return;
+                    onNewNote(capture.text);
+                    onOpenChange(false);
+                  }}
+                >
+                  <Plus className="size-4 text-ink-secondary" aria-hidden="true" />
+                  New note
+                </CommandItem>
+              </CommandGroup>
+              {loading ? (
+                <NotesLoading />
+              ) : notes.length === 0 ? (
+                problem ? null : <NoNotes query={query} />
+              ) : (
+                <>
+                  <CommandGroup heading={query.trim() ? "Results" : "Recent"}>
+                    {notes.map((note) => (
+                      <CommandItem
+                        key={note.note_id}
+                        value={note.note_id}
+                        disabled={savingNoteId !== null}
+                        onSelect={() => {
+                          void commit(note);
+                        }}
+                      >
+                        <NoteWords note={note} />
+                      </CommandItem>
+                    ))}
+                  </CommandGroup>
+                  {hasMore ? (
+                    <LoadMoreNotes loading={loadingMore} onLoad={() => void loadMore()} />
+                  ) : null}
+                </>
+              )}
+            </CommandList>
+          </Command>
+        ) : null}
       </DialogContent>
     </Dialog>
   );

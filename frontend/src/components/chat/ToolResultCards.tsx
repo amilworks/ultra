@@ -1,15 +1,11 @@
 import { Suspense, lazy, type ComponentType } from "react";
-import { Download, ImageIcon } from "lucide-react";
+import { ImageIcon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { cn } from "@/lib/utils";
+import { MiddleTruncate } from "@/components/ui/middle-truncate";
+import { Stat, Stats } from "@/components/ui/stats";
+import { Status } from "@/components/ui/status";
 import { openFigureLightbox, type LightboxFigure } from "@/lib/figureLightbox";
 
 type LazyModule = Record<string, unknown>;
@@ -205,14 +201,6 @@ type ToolResultCardSectionProps = {
   onCopyBisqueResourceUri: (resourceUri: string) => Promise<void>;
 };
 
-type BisqueResourceHeader = {
-  eyebrow?: string;
-  title: string;
-  subtitle?: string;
-  summary?: string;
-  hideMetricBadges?: boolean;
-};
-
 const resourceBackedBisqueCardTools = new Set<ToolResultCard["tool"]>([
   "upload_to_bisque",
   "load_bisque_resource",
@@ -258,158 +246,50 @@ const parseFractionMetric = (
   return { numerator, denominator };
 };
 
-const normalizeBisqueServiceKind = (
-  value: string | null | undefined
-): "image" | "table" | "dataset" | "resource" => {
-  const normalized = String(value ?? "").trim().toLowerCase();
-  if (
-    normalized === "image" ||
-    normalized === "image_service" ||
-    normalized === "file"
-  ) {
-    return "image";
-  }
-  if (normalized === "table") {
-    return "table";
-  }
-  if (normalized === "dataset") {
-    return "dataset";
-  }
-  return "resource";
-};
+/* Some tools fill a figure they have no number for. Nothing is said about those. */
+const hasValue = (metric: { value: string }): boolean =>
+  !["n/a", "none", "optional"].includes(metric.value);
 
-const bisqueServiceTitleForKind = (
-  kind: "image" | "table" | "dataset" | "resource"
-): string => {
-  switch (kind) {
-    case "image":
-      return "Image Service";
-    case "table":
-      return "Table Service";
-    case "dataset":
-      return "Dataset Catalog";
-    default:
-      return "Resource Catalog";
-  }
-};
-
-const inferBisqueServiceKindFromCard = (
-  card: ToolResultCard
-): "image" | "table" | "dataset" | "resource" => {
-  const preferredRowKind = card.resourceRows
-    .map((row) => normalizeBisqueServiceKind(row.resourceType))
-    .find((kind) => kind !== "resource");
-  if (preferredRowKind) {
-    return preferredRowKind;
-  }
-  if (card.images.length > 0) {
-    return "image";
-  }
-  return "resource";
-};
-
-const buildBisqueResourceHeader = (card: ToolResultCard): BisqueResourceHeader | null => {
-  const kind = inferBisqueServiceKindFromCard(card);
-  const serviceTitle = bisqueServiceTitleForKind(kind);
-
+/* One quiet line under a result's name: how much came back and what it is about. Counts that say nothing
+   ("Dataset: none", "Added: 0") are left out. */
+const resultCaption = (card: ToolResultCard): string => {
+  const parts: string[] = [];
   if (card.tool === "search_bisque_resources") {
     const matches = parseLeadingMetricCount(card.metrics, "Matches") ?? card.resourceRows.length;
-    const metadataCount = parseLeadingMetricCount(card.metrics, "Metadata");
-    const downloadFraction = parseFractionMetric(card.metrics, "Downloads");
-    const summaryParts = [`${pluralizeCount(matches, "result")} returned from the current query.`];
-    if (metadataCount !== null && metadataCount > 0) {
-      summaryParts.push(`${pluralizeCount(metadataCount, "record")} enriched with metadata.`);
+    parts.push(pluralizeCount(matches, "result"));
+    const withMetadata = parseLeadingMetricCount(card.metrics, "Metadata");
+    if (withMetadata) {
+      parts.push(`${withMetadata} with metadata`);
     }
-    if (downloadFraction && downloadFraction.denominator > 0) {
-      summaryParts.push(
-        `${downloadFraction.numerator} of ${downloadFraction.denominator} requested downloads prepared.`
-      );
+    const downloads = parseFractionMetric(card.metrics, "Downloads");
+    if (downloads && downloads.denominator > 0) {
+      parts.push(`${downloads.numerator} of ${downloads.denominator} downloads ready`);
     }
-    return {
-      eyebrow: "BisQue",
-      title: serviceTitle,
-      summary: summaryParts.join(" "),
-      hideMetricBadges: true,
-    };
-  }
-
-  if (card.tool === "run_bisque_module") {
-    const outputCount = parseLeadingMetricCount(card.metrics, "Outputs") ?? card.resourceRows.length;
-    const summaryParts = [`${pluralizeCount(outputCount, "output")} recorded from the module run.`];
-    return {
-      eyebrow: "BisQue Module",
-      title: card.title,
-      subtitle: card.subtitle,
-      summary: summaryParts.join(" "),
-      hideMetricBadges: true,
-    };
-  }
-
-  if (
-    card.tool === "bisque_download_resource" ||
-    card.tool === "bisque_download_dataset" ||
-    card.tool === "bisque_create_dataset" ||
-    card.tool === "bisque_add_to_dataset" ||
-    card.tool === "bisque_add_gobjects" ||
-    card.tool === "add_tags_to_resource" ||
-    card.tool === "bisque_fetch_xml" ||
-    card.tool === "delete_bisque_resource"
-  ) {
-    const resourceCount = card.resourceRows.length || parseLeadingMetricCount(card.metrics, "Resources") || 1;
-    const summaryParts = [`${pluralizeCount(resourceCount, "resource")} affected.`];
-    return {
-      eyebrow: "BisQue",
-      title: serviceTitle,
-      summary: summaryParts.join(" "),
-      hideMetricBadges: true,
-    };
-  }
-
-  if (card.tool === "load_bisque_resource") {
-    const tagCount = parseLeadingMetricCount(card.metrics, "Tags");
-    const dimensions =
-      card.metrics.find((metric) => metric.label === "Dimensions")?.value ?? "n/a";
-    const summaryParts: string[] = [];
-    if (tagCount !== null) {
-      summaryParts.push(`${pluralizeCount(tagCount, "tag")} recorded.`);
+  } else if (card.tool === "upload_to_bisque") {
+    const uploaded = parseFractionMetric(card.metrics, "Uploaded");
+    if (uploaded) {
+      parts.push(`${uploaded.numerator} of ${uploaded.denominator} uploaded`);
     }
-    if (dimensions && dimensions !== "n/a") {
-      summaryParts.push(`Dimensions ${dimensions}.`);
-    }
-    return {
-      eyebrow: "BisQue",
-      title: `${serviceTitle} Record`,
-      subtitle: card.subtitle,
-      summary: summaryParts.join(" "),
-      hideMetricBadges: true,
-    };
-  }
-
-  if (card.tool === "upload_to_bisque") {
-    const uploadValue = card.metrics.find((metric) => metric.label === "Uploaded")?.value ?? "";
-    const datasetAction =
-      card.metrics.find((metric) => metric.label === "Dataset")?.value ?? "none";
-    const addedCount = parseLeadingMetricCount(card.metrics, "Added");
-    const summaryParts: string[] = [];
-    if (uploadValue) {
-      summaryParts.push(`Uploaded ${uploadValue}.`);
-    }
+    const datasetAction = card.metrics.find((metric) => metric.label === "Dataset")?.value;
     if (datasetAction && datasetAction !== "none") {
-      summaryParts.push(`Dataset action: ${datasetAction}.`);
+      parts.push(`dataset ${datasetAction}`);
     }
-    if (addedCount !== null && addedCount > 0) {
-      summaryParts.push(`${pluralizeCount(addedCount, "resource")} added to the dataset.`);
+    const added = parseLeadingMetricCount(card.metrics, "Added");
+    if (added) {
+      parts.push(`${added} added to the dataset`);
     }
-    return {
-      eyebrow: "BisQue",
-      title: "Ingest Service",
-      subtitle: card.subtitle ? `Target dataset: ${card.subtitle}` : undefined,
-      summary: summaryParts.join(" "),
-      hideMetricBadges: true,
-    };
+  } else if (card.tool === "bisque_download_resource") {
+    const succeeded = parseFractionMetric(card.metrics, "Succeeded");
+    if (succeeded) {
+      parts.push(`${succeeded.numerator} of ${succeeded.denominator} downloaded`);
+    }
+  } else {
+    card.metrics.filter(hasValue).forEach((metric) => {
+      parts.push(`${metric.label} ${metric.value}`);
+    });
+    return [card.subtitle, ...parts].filter(Boolean).join(" · ");
   }
-
-  return null;
+  return [parts[0], card.subtitle, ...parts.slice(1)].filter(Boolean).join(" · ");
 };
 
 // Open the lightbox over a YOLO/prairie figure stack, focused on one figure.
@@ -430,81 +310,55 @@ function YoloFigureStack({
   figures: YoloFigureCard[];
   variant?: "default" | "prairie";
 }) {
-  if (figures.length === 0) {
-    return null;
-  }
-
   return (
     <div
-      className={cn(
-        "chat-tool-figure-stack",
-        variant === "prairie" && "chat-tool-figure-stack--prairie"
-      )}
+      className="flex flex-col gap-6"
       data-testid={variant === "prairie" ? "prairie-figure-stack" : "yolo-figure-stack"}
     >
       {figures.map((figure, index) => {
-        const classSummary = figure.classCounts
-          .map((item) => `${item.name} ${item.count}`)
-          .join(" · ");
-        const details = [
+        const boxCount =
           figure.boxCount !== null && figure.boxCount !== undefined
-            ? `${Math.round(figure.boxCount)} box${Math.round(figure.boxCount) === 1 ? "" : "es"}`
-            : null,
-          classSummary || null,
+            ? pluralizeCount(Math.round(figure.boxCount), "box", "boxes")
+            : null;
+        const details = [
+          figure.subtitle || null,
+          boxCount,
+          ...figure.classCounts.map((item) => `${item.name} ${item.count}`),
         ].filter((value): value is string => value !== null);
         return (
           <figure
             key={figure.key}
-            className={cn(
-              "chat-tool-figure-card",
-              variant === "prairie" && "chat-tool-figure-card--prairie"
-            )}
+            className="flex min-w-0 flex-col gap-2"
             data-testid={variant === "prairie" ? "prairie-figure-card" : "yolo-figure-card"}
           >
-            <div className="chat-tool-figure-media-wrap">
-              {figure.previewable ? (
-                <button
-                  type="button"
-                  className="chat-tool-figure-imagebtn"
-                  aria-label={`View ${figure.title}`}
-                  onClick={() => openYoloFigureLightbox(figures, figure.previewUrl)}
-                >
-                  <img
-                    src={figure.previewUrl}
-                    alt={figure.title}
-                    loading={index === 0 ? "eager" : "lazy"}
-                    className="chat-tool-figure-image"
-                    data-testid={variant === "prairie" ? "prairie-figure-image" : "yolo-figure-image"}
-                  />
-                </button>
-              ) : (
-                <div className="chat-tool-figure-placeholder chat-tool-image-placeholder">
-                  <ImageIcon className="size-5" />
-                  <span>Preview unavailable</span>
-                </div>
-              )}
-            </div>
-            <figcaption className="chat-tool-figure-caption">
-              <div className="chat-tool-figure-meta">
-                <div>
-                  <p className="chat-tool-figure-title">{figure.title}</p>
-                  {figure.subtitle ? (
-                    <p className="chat-tool-figure-subtitle">{figure.subtitle}</p>
-                  ) : null}
-                </div>
+            {figure.previewable ? (
+              <button
+                type="button"
+                className="chat-figure-button"
+                aria-label={`View ${figure.title}`}
+                onClick={() => openYoloFigureLightbox(figures, figure.previewUrl)}
+              >
+                <img
+                  src={figure.previewUrl}
+                  alt={figure.title}
+                  loading={index === 0 ? "eager" : "lazy"}
+                  className="max-h-[70vh] w-full object-contain"
+                  data-testid={variant === "prairie" ? "prairie-figure-image" : "yolo-figure-image"}
+                />
+              </button>
+            ) : (
+              <NoPreview />
+            )}
+            <figcaption className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
+              <div className="min-w-0 flex-1 basis-60">
+                <p className="text-action">
+                  <MiddleTruncate>{figure.title}</MiddleTruncate>
+                </p>
                 {details.length > 0 ? (
-                  <p className="chat-tool-figure-summary">{details.join(" · ")}</p>
+                  <p className="text-caption text-muted-foreground">{details.join(" · ")}</p>
                 ) : null}
               </div>
-              <div className="chat-tool-figure-actions">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => openYoloFigureLightbox(figures, figure.previewUrl)}
-                >
-                  View annotated
-                </Button>
+              <div className="-mx-2.5 flex flex-wrap items-center gap-1">
                 {figure.originalUrl ? (
                   <Button
                     type="button"
@@ -528,7 +382,6 @@ function YoloFigureStack({
                 ) : null}
                 <Button asChild variant="ghost" size="sm">
                   <a href={figure.downloadUrl ?? figure.previewUrl} download target="_blank" rel="noreferrer">
-                    <Download className="size-4" />
                     Download
                   </a>
                 </Button>
@@ -541,48 +394,120 @@ function YoloFigureStack({
   );
 }
 
-function YoloFigureUnavailable({
-  variant = "default",
-}: {
-  variant?: "default" | "prairie";
-}) {
+function NoPreview() {
   return (
-    <p
-      className={cn(
-        "chat-tool-figure-unavailable",
-        variant === "prairie" && "chat-tool-figure-unavailable--prairie"
-      )}
-    >
-      Annotated figure unavailable for this run. If this is a restored result, the current
-      session may not have access to the stored artifacts yet.
-    </p>
+    <div className="flex h-40 flex-col items-center justify-center gap-2 rounded-card bg-sunk text-caption text-muted-foreground">
+      <ImageIcon className="size-5" aria-hidden="true" />
+      No preview
+    </div>
   );
 }
 
-function PrairieDetectionCardBody({ card }: { card: ToolResultCard }) {
-  if (!card.prairieInsights) {
+function ResourceRows({
+  card,
+  onUseInChat,
+  onCopyLink,
+}: {
+  card: ToolResultCard;
+  onUseInChat: (resourceUri: string) => void;
+  onCopyLink: (resourceUri: string) => void;
+}) {
+  return (
+    <ul className="flex flex-col">
+      {card.resourceRows.map((row, rowIndex) => {
+        const openUrl = row.clientViewUrl || row.uri;
+        const resourceUri = row.resourceUri;
+        const caption = [row.resourceType, row.created].filter(Boolean).join(" · ");
+        return (
+          <li
+            key={`${card.id}-resource-${rowIndex}`}
+            className="flex min-h-(--control-lg) flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-line py-2 first:border-t-0"
+          >
+            <div className="min-w-0 flex-1 basis-60">
+              <p className="text-body">
+                <MiddleTruncate>{row.name}</MiddleTruncate>
+              </p>
+              {caption ? <p className="text-caption text-muted-foreground">{caption}</p> : null}
+            </div>
+            <div className="-mx-2 flex flex-wrap items-center">
+              {resourceUri ? (
+                <Button type="button" variant="ghost" size="sm" onClick={() => onUseInChat(resourceUri)}>
+                  Use in chat
+                </Button>
+              ) : null}
+              {openUrl ? (
+                <Button asChild variant="ghost" size="sm">
+                  <a href={openUrl} target="_blank" rel="noreferrer">
+                    Open in BisQue
+                  </a>
+                </Button>
+              ) : null}
+              {resourceUri ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => onCopyLink(row.clientViewUrl || resourceUri)}
+                >
+                  Copy link
+                </Button>
+              ) : null}
+            </div>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function DownloadRows({ card }: { card: ToolResultCard }) {
+  return (
+    <ul className="flex flex-col">
+      {card.downloadRows.map((row, rowIndex) => {
+        const failed = row.status !== "ok";
+        const resource = row.clientViewUrl ?? row.resourceUri;
+        return (
+          <li
+            key={`${card.id}-download-${rowIndex}`}
+            className="flex min-h-(--control-lg) flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-line py-2 first:border-t-0"
+          >
+            <div className="min-w-0 flex-1 basis-60">
+              <p className="text-body">
+                <MiddleTruncate>{row.outputPath ?? resource ?? "File"}</MiddleTruncate>
+              </p>
+              {failed && row.error ? (
+                <p className="text-caption text-muted-foreground">{row.error}</p>
+              ) : null}
+            </div>
+            <div className="flex items-center gap-2">
+              <Status tone={failed ? "bad" : "quiet"}>{failed ? "Not downloaded" : "Downloaded"}</Status>
+              {row.clientViewUrl ? (
+                <Button asChild variant="ghost" size="sm">
+                  <a href={row.clientViewUrl} target="_blank" rel="noreferrer">
+                    Open in BisQue
+                  </a>
+                </Button>
+              ) : null}
+            </div>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function DetectionFigures({ card }: { card: ToolResultCard }) {
+  const variant = card.variant === "prairie_detection" ? "prairie" : "default";
+  if (card.yoloFigures?.length) {
+    return <YoloFigureStack figures={card.yoloFigures} variant={variant} />;
+  }
+  if (!card.yoloFigureAvailability?.missingAnnotatedFigure) {
     return null;
   }
-  const figures = card.yoloFigures ?? [];
-
   return (
-    <div className="chat-tool-prairie-shell" data-testid="prairie-detection-card">
-      {card.metrics.length > 0 ? (
-        <div className="chat-tool-prairie-stats">
-          {card.metrics.map((metric) => (
-            <div key={`${card.id}-${metric.label}`} className="chat-tool-prairie-stat">
-              <span className="chat-tool-prairie-stat-label">{metric.label}</span>
-              <strong className="chat-tool-prairie-stat-value">{metric.value}</strong>
-            </div>
-          ))}
-        </div>
-      ) : null}
-      {figures.length > 0 ? (
-        <YoloFigureStack figures={figures} variant="prairie" />
-      ) : card.yoloFigureAvailability?.missingAnnotatedFigure ? (
-        <YoloFigureUnavailable variant="prairie" />
-      ) : null}
-    </div>
+    <p className="text-small text-muted-foreground">
+      The marked-up picture isn’t here. If you reopened this chat, your session may not reach the stored files yet.
+    </p>
   );
 }
 
@@ -593,213 +518,79 @@ export function ToolResultCardSection({
   onCopyBisqueResourceUri,
 }: ToolResultCardSectionProps) {
   return (
-    <div className="chat-tool-cards">
+    <div className="chat-answer-extra gap-8">
       {cards.map((card) => {
         const usesResourceQuickPreview =
           card.images.length > 0 && resourceBackedBisqueCardTools.has(card.tool);
-        const bisqueResourceHeader =
-          usesResourceQuickPreview && card.tool !== "run_bisque_module"
-            ? buildBisqueResourceHeader(card)
-            : null;
-        const showResourceTable =
+        const showResourceRows =
           card.resourceRows.length > 0 &&
           !(usesResourceQuickPreview && card.resourceRows.length === 1);
         const isPrairieCard =
           card.variant === "prairie_detection" && Boolean(card.prairieInsights);
+        const caption = isPrairieCard ? card.subtitle : resultCaption(card);
+        const useInChat = (resourceUri: string) => {
+          void onImportBisqueResourcesIntoConversation([resourceUri], {
+            materialize: false,
+            persistSelectionContext: true,
+            source: "tool_result_use_in_chat",
+            originatingMessageId: messageId,
+          });
+        };
 
         return (
-          <Card
+          <section
             key={card.id}
-            className={cn(
-              "chat-tool-card",
-              isPrairieCard && "chat-tool-card--prairie"
-            )}
+            aria-label={card.title}
+            className="flex min-w-0 flex-col gap-3"
+            data-testid={isPrairieCard ? "prairie-detection-card" : undefined}
           >
-            <CardHeader className="chat-tool-card-header">
-              {isPrairieCard ? (
-                <p className="chat-tool-card-eyebrow">Wildlife Detection</p>
-              ) : bisqueResourceHeader?.eyebrow ? (
-                <p className="chat-tool-card-eyebrow">{bisqueResourceHeader.eyebrow}</p>
-              ) : null}
-              <CardTitle className="chat-tool-card-title">
-                {bisqueResourceHeader?.title ?? card.title}
-              </CardTitle>
-              {(bisqueResourceHeader?.subtitle ?? card.subtitle) ? (
-                <p className="chat-tool-card-subtitle">
-                  {bisqueResourceHeader?.subtitle ?? card.subtitle}
-                </p>
-              ) : null}
-              {bisqueResourceHeader?.summary ? (
-                <p className="chat-tool-card-summary">{bisqueResourceHeader.summary}</p>
-              ) : null}
-              {!isPrairieCard && !bisqueResourceHeader?.hideMetricBadges ? (
-                <div className="chat-tool-metrics">
-                  {card.metrics.map((metric) => (
-                    <Badge key={`${card.id}-${metric.label}`} variant="secondary">
-                      {metric.label}: {metric.value}
-                    </Badge>
-                  ))}
-                </div>
-              ) : null}
-            </CardHeader>
-            <CardContent className="chat-tool-card-content">
-              {isPrairieCard ? <PrairieDetectionCardBody card={card} /> : null}
-              {!isPrairieCard && card.classes.length > 0 ? (
-                <div className="chat-tool-classes">
-                  {card.classes.map((cls) => (
-                    <Badge key={`${card.id}-${cls.name}`} variant="outline">
-                      {cls.name} ({cls.count})
-                    </Badge>
-                  ))}
-                </div>
-              ) : null}
-              {!isPrairieCard && showResourceTable ? (
-                <div className="chat-tool-resource-table-wrap">
-                  <table className="chat-tool-resource-table">
-                    <thead>
-                      <tr>
-                        <th>Name</th>
-                        <th>Created</th>
-                        <th>Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {card.resourceRows.map((row, rowIndex) => (
-                        <tr key={`${card.id}-resource-${rowIndex}`}>
-                          <td className="chat-tool-resource-name-cell">
-                            <div className="chat-tool-resource-name" title={row.name}>
-                              {row.name}
-                            </div>
-                          </td>
-                          <td>
-                            <span className="chat-tool-resource-date">
-                              {row.created ?? "-"}
-                            </span>
-                          </td>
-                          <td className="chat-tool-resource-actions-cell">
-                            <div className="chat-tool-resource-actions">
-                              {row.clientViewUrl || row.uri ? (
-                                <a
-                                  href={row.clientViewUrl || row.uri}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="chat-tool-resource-link"
-                                >
-                                  Open in BisQue
-                                </a>
-                              ) : null}
-                              {row.resourceUri ? (
-                                <button
-                                  type="button"
-                                  className="chat-tool-resource-link"
-                                  onClick={() => {
-                                    void onImportBisqueResourcesIntoConversation(
-                                      [row.resourceUri as string],
-                                      {
-                                        materialize: false,
-                                        persistSelectionContext: true,
-                                        source: "tool_result_use_in_chat",
-                                        originatingMessageId: messageId,
-                                      }
-                                    );
-                                  }}
-                                >
-                                  Use in chat
-                                </button>
-                              ) : null}
-                              {row.resourceUri ? (
-                                <button
-                                  type="button"
-                                  className="chat-tool-resource-link"
-                                  onClick={() => {
-                                    void onCopyBisqueResourceUri(
-                                      (row.clientViewUrl || row.resourceUri) as string
-                                    );
-                                  }}
-                                >
-                                  Copy link
-                                </button>
-                              ) : null}
-                              {!row.clientViewUrl && !row.uri && !row.resourceUri
-                                ? "-"
-                                : null}
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : null}
-              {!isPrairieCard && card.downloadRows.length > 0 ? (
-                <div className="chat-tool-resource-table-wrap">
-                  <p className="chat-tool-card-subtitle">Download activity</p>
-                  <table className="chat-tool-resource-table">
-                    <thead>
-                      <tr>
-                        <th>Status</th>
-                        <th>Saved to</th>
-                        <th>Resource</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {card.downloadRows.map((row, rowIndex) => (
-                        <tr key={`${card.id}-download-${rowIndex}`}>
-                          <td>{row.status}</td>
-                          <td>{row.outputPath ?? "-"}</td>
-                          <td>
-                            {row.clientViewUrl ? (
-                              <a
-                                href={row.clientViewUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="chat-tool-resource-link"
-                              >
-                                {row.clientViewUrl}
-                              </a>
-                            ) : (
-                              row.resourceUri ?? "-"
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : null}
-              {!isPrairieCard && card.tool === "yolo_detect" && card.yoloFigures?.length ? (
-                <YoloFigureStack figures={card.yoloFigures} variant="default" />
-              ) : !isPrairieCard &&
-                card.tool === "yolo_detect" &&
-                card.yoloFigureAvailability?.missingAnnotatedFigure ? (
-                <YoloFigureUnavailable variant="default" />
-              ) : !isPrairieCard && card.images.length > 0 ? (
-                usesResourceQuickPreview ? (
-                  <Suspense fallback={null}>
-                    <LazyToolResultQuickPreview
-                      images={card.images}
-                      resourceRows={card.resourceRows}
-                      onUseInChat={(resourceUri: string) => {
-                        void onImportBisqueResourcesIntoConversation([resourceUri], {
-                          materialize: false,
-                          persistSelectionContext: true,
-                          source: "tool_result_use_in_chat",
-                          originatingMessageId: messageId,
-                        });
-                      }}
-                    />
-                  </Suspense>
+            <div>
+              <h3 className="text-heading">{card.title}</h3>
+              {caption ? <p className="text-small text-muted-foreground">{caption}</p> : null}
+            </div>
+            {isPrairieCard ? (
+              <Stats>
+                {card.metrics.filter(hasValue).map((metric) => (
+                  <Stat key={metric.label} label={metric.label} value={metric.value} />
+                ))}
+              </Stats>
+            ) : null}
+            {!isPrairieCard && card.classes.length > 0 ? (
+              <div className="flex flex-wrap gap-1">
+                {card.classes.map((cls) => (
+                  <Badge key={cls.name}>
+                    {cls.name} {cls.count}
+                  </Badge>
+                ))}
+              </div>
+            ) : null}
+            {!isPrairieCard && showResourceRows ? (
+              <ResourceRows
+                card={card}
+                onUseInChat={useInChat}
+                onCopyLink={(resourceUri) => void onCopyBisqueResourceUri(resourceUri)}
+              />
+            ) : null}
+            {!isPrairieCard && card.downloadRows.length > 0 ? <DownloadRows card={card} /> : null}
+            {card.tool === "yolo_detect" ? (
+              <DetectionFigures card={card} />
+            ) : card.images.length > 0 ? (
+              <Suspense fallback={null}>
+                {usesResourceQuickPreview ? (
+                  <LazyToolResultQuickPreview
+                    images={card.images}
+                    resourceRows={card.resourceRows}
+                    onUseInChat={useInChat}
+                  />
                 ) : (
-                  <Suspense fallback={null}>
-                    <LazyToolImageCarousel
-                      key={card.images.map((image) => image.path).join("|")}
-                      images={card.images}
-                    />
-                  </Suspense>
-                )
-              ) : null}
-            </CardContent>
-          </Card>
+                  <LazyToolImageCarousel
+                    key={card.images.map((image) => image.path).join("|")}
+                    images={card.images}
+                  />
+                )}
+              </Suspense>
+            ) : null}
+          </section>
         );
       })}
     </div>

@@ -36,8 +36,11 @@ function ToggleGroup({
 function ToggleGroupItem({
   className,
   children,
+  "data-state": tipState,
   ...props
-}: React.ComponentProps<typeof ToggleGroupPrimitive.Item>) {
+}: React.ComponentProps<typeof ToggleGroupPrimitive.Item> & { "data-state"?: string }) {
+  // A Tip around the item hands down its own open or closed, which would replace the item's on and off.
+  void tipState
   const variant = React.useContext(ToggleGroupContext)
 
   return (

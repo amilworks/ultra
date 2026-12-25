@@ -1,16 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
-  ChevronDown,
+  ChevronRight,
   Copy,
   Download,
-  Focus,
   ImageDown,
   Info,
   Maximize2,
   Minimize2,
   RotateCcw,
-  SlidersHorizontal,
 } from "lucide-react";
 
 import { formatBytes } from "@/lib/format";
@@ -24,18 +22,12 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Slider } from "@/components/ui/slider";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
+import { MiddleTruncate } from "@/components/ui/middle-truncate";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Readout, ReadoutButton } from "@/components/ui/readout";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { Tip } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 import type { ApiClient, ScalarVolumePayload } from "@/lib/api";
 import { normalizeViewerCalibrations } from "@/lib/viewerManifest";
 import {
@@ -79,6 +71,17 @@ import {
   type ScalarSliceAxis,
 } from "./scalarSlice";
 import { SliceStackVolumeCanvas } from "./SliceStackVolumeCanvas";
+import { ViewerMetadataFacts, ViewerMetadataGroup } from "./ViewerMetadata";
+import {
+  ViewerHistogram,
+  ViewerPanel,
+  ViewerPanelFacts,
+  ViewerPanelGroup,
+  ViewerPanelSelect,
+  ViewerPanelSwitch,
+  ViewerRangeSlider,
+  ViewerSlider,
+} from "./ViewerPanel";
 import { VolumeVideoExportDialog } from "./VolumeVideoExportDialog";
 import {
   formatViewerSurfaceLabel,
@@ -95,7 +98,6 @@ import { resolveScalarVolumeLighting } from "./volumeLighting";
 import { resolveScalarVolumeTransferFunction, type ScalarVolumeTransferFunction } from "./volumeTransferFunction";
 import { VOLUME_VIEW_PRESETS } from "./volumeViewPreset";
 import { isTypingTarget, keyToFullscreenAction } from "./fullscreenState";
-import { createChromeFadeController, prefersReducedMotionSafe } from "./chromeVisibility";
 import {
   canonicalMaskThreshold,
   isExactMaskDtype,
@@ -341,28 +343,30 @@ function MetadataDetailValue({ detail }: { detail: MetadataDetail }) {
       .catch(() => {});
   };
   return (
-    <dd className={`viewer-metadata-kv-value${detail.mono ? " viewer-metadata-kv-value-mono" : ""}`}>
+    <>
       {detail.swatch ? (
         <span
-          className="viewer-metadata-kv-swatch"
+          className="viewer-metadata-swatch"
           style={{ backgroundColor: detail.swatch }}
           aria-hidden="true"
         />
       ) : null}
-      <span className="viewer-metadata-kv-text">{detail.value}</span>
-      {detail.hint ? <span className="viewer-metadata-kv-hint">{detail.hint}</span> : null}
+      <span className={detail.mono ? "min-w-0 font-mono text-code" : "min-w-0"}>{detail.value}</span>
+      {detail.hint ? <span className="text-muted-foreground">{detail.hint}</span> : null}
       {detail.copyable ? (
-        <button
-          type="button"
-          className="viewer-metadata-copy"
-          onClick={handleCopy}
-          aria-label={copied ? `${detail.label} copied` : `Copy ${detail.label}`}
-          title={copied ? "Copied" : "Copy"}
-        >
-          {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-        </button>
+        <Tip label={copied ? "Copied" : "Copy"}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            onClick={handleCopy}
+            aria-label={copied ? `${detail.label} copied` : `Copy ${detail.label}`}
+          >
+            {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+          </Button>
+        </Tip>
       ) : null}
-    </dd>
+    </>
   );
 }
 
@@ -467,7 +471,7 @@ const formatPixelType = (dtype: string, bitDepth?: number | null): string => {
     bitDepth > 0 &&
     (parsedSourceBits == null || parsedSourceBits === bitDepth)
   ) {
-    return `${normalized} • ${bitDepth}-bit`;
+    return `${normalized} · ${bitDepth}-bit`;
   }
   return normalized || "unknown";
 };
@@ -573,7 +577,7 @@ const histogramSampleLabel = (histogram: UploadViewerHistogramResponse | null): 
   if (!histogram) {
     return "";
   }
-  const dtype = histogram.dtype ? `${histogram.dtype} • ` : "";
+  const dtype = histogram.dtype ? `${histogram.dtype} · ` : "";
   const samples =
     typeof histogram.sample_count === "number" && Number.isFinite(histogram.sample_count)
       ? `${formatNumber(histogram.sample_count)} samples`
@@ -771,7 +775,7 @@ const computeCursorWorldPosition = (
     label: "Position",
     value: world
       .map((value, index) => `${axisCodes[index] ?? ["X", "Y", "Z"][index]}=${value.toFixed(2)} ${unit}`)
-      .join(" • "),
+      .join(" · "),
   });
   return output;
 };
@@ -1040,11 +1044,11 @@ export function ImageViewerShell({
 
   // Arrow-key scrubbing on the 2D surface: Up/Down step Z, Left/Right step T (and
   // fall back to Z when there is no time axis). Scoped to when the viewer is hovered
-  // or focused so it never hijacks page scrolling; skipped while a slider/input is
-  // focused (isTypingTarget) so the native range-input arrows still work there.
+  // or focused so it never hijacks page scrolling; skipped while typing, and once a slider
+  // or tab strip has already used the key, so one press never moves two things.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (selectedSurface !== "2d") return;
+      if (selectedSurface !== "2d" || event.defaultPrevented) return;
       if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
       if (isTypingTarget(event.target)) return;
       const scoped =
@@ -1075,47 +1079,6 @@ export function ImageViewerShell({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [selectedSurface, zAxisSize, tAxisSize, clampedIndices.z, clampedIndices.t, setSelectedIndex]);
-
-  // Immersive idle-fade for the whole viewer chrome. The in-canvas toolbar already
-  // recedes on idle, but the orientation labels, caption, and controls (which are
-  // siblings outside the canvas node) never did — so the "idle" state still framed
-  // the image with chrome on every side. A shell-scoped controller writes
-  // data-chrome-faded on the viewer-shell; CSS dims every `.viewer-chrome-fade`
-  // descendant to a faint level and snaps it back on pointer activity / keyboard
-  // focus. Opacity-only (stays tab-navigable) and pinned visible under
-  // prefers-reduced-motion. Pointer events bubble from the canvas, so canvas
-  // interaction keeps the whole frame revealed in sync with the per-canvas driver.
-  useEffect(() => {
-    const shell = shellRef.current;
-    if (!shell) {
-      return;
-    }
-    const controller = createChromeFadeController(shell, {
-      reducedMotion: prefersReducedMotionSafe(),
-    });
-    controller.reveal();
-    const reveal = () => controller.reveal();
-    // Immediate-fade on pointer-exit is a MOUSE behavior. On touch, releasing a tap
-    // fires pointerleave, which would instantly re-fade the chrome the same tap just
-    // revealed; let touch fall through to the controller's idle timer instead.
-    const fade = (event: PointerEvent) => {
-      if (event.pointerType !== "touch") {
-        controller.fadeNow();
-      }
-    };
-    shell.addEventListener("pointermove", reveal, { passive: true });
-    shell.addEventListener("pointerdown", reveal, { passive: true });
-    shell.addEventListener("focusin", reveal);
-    shell.addEventListener("pointerleave", fade, { passive: true });
-    return () => {
-      controller.dispose();
-      shell.removeEventListener("pointermove", reveal);
-      shell.removeEventListener("pointerdown", reveal);
-      shell.removeEventListener("focusin", reveal);
-      shell.removeEventListener("pointerleave", fade);
-      delete shell.dataset.chromeFaded;
-    };
-  }, []);
 
   const metadataGroups: MetadataGroup[] = (() => {
     const groups: MetadataGroup[] = [];
@@ -1664,7 +1627,6 @@ export function ImageViewerShell({
       sourceIntensityReady
   );
   const volumeIntensityReady = Boolean(viewerInfo.is_volume && sourceIntensityReady);
-  const histogramMaxCount = Math.max(1, ...(uploadHistogram?.histogram.bins ?? [1]));
   const scalarDtype = String(
     uploadHistogram?.dtype ?? viewerInfo.metadata.array_dtype ?? ""
   ).toLowerCase();
@@ -1974,7 +1936,7 @@ export function ImageViewerShell({
         },
         {
           label: "Stack",
-          value: `${viewerInfo.axis_sizes.X} x ${viewerInfo.axis_sizes.Y} x ${viewerInfo.axis_sizes.Z}`,
+          value: `${viewerInfo.axis_sizes.X} × ${viewerInfo.axis_sizes.Y} × ${viewerInfo.axis_sizes.Z}`,
         },
       ];
       if (canShowVolumeGeometry && physicalVolumeGeometry) {
@@ -2867,285 +2829,189 @@ export function ImageViewerShell({
     }
   };
 
-  const renderScalarRenderingControl = () => (
-    <>
-      <div className="viewer-inline-control-group">
-        <div className="viewer-inline-control" data-viewer-scalar-render-mode="true">
-          <Select
-            value={requestedScalarRenderMode}
-            onValueChange={(value) =>
-              updateMaskDisplay({
-                scalar_render_mode: value as ViewerDisplayState["scalar_render_mode"],
-              })
-            }
-          >
-            <SelectTrigger aria-label="Scalar rendering" className="viewer-select-trigger">
-              <SelectValue placeholder="Scalar rendering" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                <SelectItem value="auto">
-                  Auto · {effectiveScalarRenderMode === "mask" ? "Mask" : "Intensity"}
-                </SelectItem>
-                <SelectItem value="intensity">Intensity</SelectItem>
-                <SelectItem value="mask">Mask</SelectItem>
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-        </div>
-        {channelNames.length > 1 ? (
-          <div className="viewer-inline-control" data-viewer-mask-channel="true">
-            <Select
-              value={String(maskHistogramChannel)}
-              onValueChange={(value) =>
-                updateSelectedDisplay({ volume_channel: Number(value) })
-              }
-            >
-              <SelectTrigger aria-label="Mask channel" className="viewer-select-trigger">
-                <SelectValue placeholder="Mask channel" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  {channelNames.map((label, index) => (
-                    <SelectItem key={`mask-${label}-${index}`} value={String(index)}>
-                      {label}
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-          </div>
-        ) : null}
-      </div>
-    </>
+  const renderScalarRenderingGroup = () => (
+    <ViewerPanelGroup title="Rendering" data-viewer-scalar-render-mode="true">
+      <ViewerPanelSelect
+        label="Scalar rendering"
+        value={requestedScalarRenderMode}
+        options={[
+          { value: "auto", label: `Auto · ${effectiveScalarRenderMode === "mask" ? "Mask" : "Intensity"}` },
+          { value: "intensity", label: "Intensity" },
+          { value: "mask", label: "Mask" },
+        ]}
+        onValueChange={(value) =>
+          updateMaskDisplay({
+            scalar_render_mode: value as ViewerDisplayState["scalar_render_mode"],
+          })
+        }
+        container={shellPortalContainer}
+      />
+      {channelNames.length > 1 ? (
+        <ViewerPanelSelect
+          label="Mask channel"
+          value={String(maskHistogramChannel)}
+          options={channelNames.map((label, index) => ({ value: String(index), label }))}
+          onValueChange={(value) => updateSelectedDisplay({ volume_channel: Number(value) })}
+          container={shellPortalContainer}
+          data-viewer-mask-channel="true"
+        />
+      ) : null}
+    </ViewerPanelGroup>
   );
 
-  const renderIntensityHistogramPanel = () => (
-    <div className="viewer-intensity-histogram-panel">
-      <div className="viewer-intensity-histogram" aria-label="Source histogram">
-        {uploadHistogram?.histogram.bins.map((count, index) => (
-          <span
-            key={`histogram-bin-${index}`}
-            style={{ height: `${Math.max(4, (count / histogramMaxCount) * 100)}%` }}
-          />
-        ))}
-      </div>
-      <strong>
-        {formatIntensityValue(arrayMin)}-{formatIntensityValue(arrayMax)}
-      </strong>
-      <span>{histogramSampleLabel(uploadHistogram)}</span>
-    </div>
+  const histogramRange = `${formatIntensityValue(arrayMin)}-${formatIntensityValue(arrayMax)}`;
+
+  const renderHistogramError = (hook: Record<`data-${string}`, string>) => (
+    <p className="text-small text-muted-foreground" {...hook}>
+      Histogram unavailable. {uploadHistogramError}
+    </p>
   );
 
-  const renderMaskCalibrationPanel = () => (
+  const renderMaskCalibration = () => (
     <section
-      className="viewer-volume-intensity-panel"
+      className="grid gap-3"
       data-viewer-mask-calibration="true"
       aria-label="Mask threshold calibration"
     >
       {volumeIntensityReady ? (
-        <div className="viewer-intensity-histogram-panel">
-          <div
-            className="viewer-intensity-histogram"
-            aria-label="Source volume histogram with mask threshold"
-            style={{ position: "relative" }}
-          >
-            {uploadHistogram?.histogram.bins.map((count, index) => (
-              <span
-                key={`mask-histogram-bin-${index}`}
-                style={{ height: `${Math.max(4, (count / histogramMaxCount) * 100)}%` }}
-              />
-            ))}
-            <i
-              aria-hidden="true"
-              style={{
-                position: "absolute",
-                insetBlock: 0,
-                left: `${maskThresholdMarker}%`,
-                width: 2,
-                background: "currentColor",
-                opacity: 0.9,
-              }}
-            />
-          </div>
-          <strong>
-            {formatIntensityValue(arrayMin)}-{formatIntensityValue(arrayMax)}
-          </strong>
-          <span>{histogramSampleLabel(uploadHistogram)}</span>
-        </div>
+        <ViewerHistogram
+          label="Source volume histogram with mask threshold"
+          bins={uploadHistogram?.histogram.bins ?? []}
+          range={histogramRange}
+          sample={histogramSampleLabel(uploadHistogram)}
+          marker={maskThresholdMarker}
+        />
       ) : uploadHistogramError ? (
-        <div className="viewer-metadata-note" data-viewer-mask-histogram-error="true">
-          <strong>Histogram unavailable</strong>
-          <span>{uploadHistogramError}</span>
-        </div>
+        renderHistogramError({ "data-viewer-mask-histogram-error": "true" })
       ) : null}
-      <label className="viewer-inline-control viewer-inline-control-wide">
-        <span>Raw threshold</span>
-        <input
-          type="range"
-          aria-label="Mask raw threshold"
-          min={arrayMin}
-          max={arrayMax}
-          step={maskThresholdStep}
-          value={maskThresholdValue}
-          onPointerDown={() => {
-            cancelPendingSlicePrefetches();
-            setMaskThresholdEditing(true);
-          }}
-          onPointerUp={() => setMaskThresholdEditing(false)}
-          onPointerCancel={() => setMaskThresholdEditing(false)}
-          onKeyDown={() => {
-            cancelPendingSlicePrefetches();
-            setMaskThresholdEditing(true);
-          }}
-          onKeyUp={() => setMaskThresholdEditing(false)}
-          onBlur={() => setMaskThresholdEditing(false)}
-          onChange={(event) =>
+      <ViewerSlider
+        label="Raw threshold"
+        name="Mask raw threshold"
+        value={maskThresholdValue}
+        display={formatIntensityValue(maskThresholdValue)}
+        min={arrayMin}
+        max={arrayMax}
+        step={maskThresholdStep}
+        onEditStart={() => {
+          cancelPendingSlicePrefetches();
+          setMaskThresholdEditing(true);
+        }}
+        onEditEnd={() => setMaskThresholdEditing(false)}
+        onValueChange={(value) =>
+          updateMaskDisplay({
+            scalar_threshold_method: "manual",
+            scalar_threshold_value: value,
+            scalar_threshold_foreground: "above",
+          })
+        }
+      />
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          disabled={!Number.isFinite(inferredOtsuThreshold)}
+          onClick={() =>
             updateMaskDisplay({
-              scalar_threshold_method: "manual",
-              scalar_threshold_value: Number(event.target.value),
+              scalar_threshold_method: "otsu-256-v1",
+              scalar_threshold_value: inferredOtsuThreshold,
               scalar_threshold_foreground: "above",
             })
           }
-        />
-        <strong>{formatIntensityValue(maskThresholdValue)}</strong>
-      </label>
-      <TooltipProvider delayDuration={120}>
-        <div
-          className="viewer-volume-inspection-actions"
-          style={{ flexWrap: "wrap" }}
         >
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={!Number.isFinite(inferredOtsuThreshold)}
-            onClick={() =>
-              updateMaskDisplay({
-                scalar_threshold_method: "otsu-256-v1",
-                scalar_threshold_value: inferredOtsuThreshold,
-                scalar_threshold_foreground: "above",
-              })
-            }
-          >
-            Use Otsu
-          </Button>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label="About Otsu threshold"
-              >
-                <Info />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="top">
-              Otsu computes one deterministic raw-value threshold from this exact
-              channel and timepoint. It is unavailable until matching histogram
-              evidence loads.
-            </TooltipContent>
-          </Tooltip>
-          <Button
-            type="button"
-            size="sm"
-            disabled={
-              !maskCalibrationDirty ||
-              !sourceSha256 ||
-              !hasSavableMaskCalibrationEvidence ||
-              maskCalibrationSaveState === "saving"
-            }
-            onClick={() => void saveMaskCalibration()}
-          >
-            {maskCalibrationSaveState === "saving" ? "Saving…" : "Save resource default"}
-          </Button>
-          <span aria-live="polite">
-            {maskCalibrationSaveState === "error"
-              ? "Save failed; changes remain unsaved."
-              : maskCalibrationSaveState === "saved" && !maskCalibrationDirty
-                ? "Saved."
-                : maskCalibrationDirty
-                  ? "Unsaved changes"
-                  : ""}
-          </span>
-        </div>
-      </TooltipProvider>
+          Use Otsu
+        </Button>
+        <Popover>
+          <PopoverTrigger asChild>
+            <Button type="button" variant="ghost" size="icon" aria-label="About Otsu threshold">
+              <Info aria-hidden="true" />
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent container={shellPortalContainer} side="top">
+            Otsu computes one deterministic raw-value threshold from this exact channel and timepoint. It is
+            unavailable until matching histogram evidence loads.
+          </PopoverContent>
+        </Popover>
+        <Button
+          type="button"
+          disabled={
+            !maskCalibrationDirty ||
+            !sourceSha256 ||
+            !hasSavableMaskCalibrationEvidence ||
+            maskCalibrationSaveState === "saving"
+          }
+          onClick={() => void saveMaskCalibration()}
+        >
+          {maskCalibrationSaveState === "saving" ? "Saving…" : "Save resource default"}
+        </Button>
+        <span aria-live="polite" className="text-small text-muted-foreground">
+          {maskCalibrationSaveState === "error"
+            ? "Save failed; changes remain unsaved."
+            : maskCalibrationSaveState === "saved" && !maskCalibrationDirty
+              ? "Saved."
+              : maskCalibrationDirty
+                ? "Unsaved changes"
+                : ""}
+        </span>
+      </div>
       {!sourceSha256 ? (
-        <div className="viewer-metadata-note">
+        <p className="text-small text-muted-foreground">
           Source identity is unavailable, so this calibration cannot be saved safely.
-        </div>
+        </p>
       ) : null}
     </section>
   );
-
-  const renderVolumeGeometryPanel = () => {
-    if (!canShowVolumeGeometry || !physicalVolumeGeometry) {
-      return null;
-    }
-    return (
-      <div className="viewer-volume-geometry-panel" data-viewer-volume-geometry="true">
-        <span>Physical volume</span>
-        <strong>{withPhysicalUnit(physicalVolumeGeometry.aspectLabel)}</strong>
-        <span>Spacing {withPhysicalUnit(physicalVolumeGeometry.spacingLabel)}</span>
-        {physicalVolumeGeometry.isAnisotropic ? <em>Anisotropic voxels</em> : <em>Isotropic voxels</em>}
-      </div>
-    );
-  };
-
-  const renderCompactSurfaceReadout = (rows: MetadataCard[], label: string) => {
-    if (rows.length === 0) {
-      return null;
-    }
-    return (
-      <section
-        className="viewer-volume-readout"
-        data-viewer-volume-summary="true"
-        data-viewer-volume-readout="compact"
-        aria-label={label}
-      >
-        <dl className="viewer-surface-readout-list viewer-surface-readout-list-compact">
-          {rows.map((row) => (
-            <div key={row.label} className="viewer-surface-readout-item">
-              <dt>{row.label}</dt>
-              <dd>{row.value}</dd>
-            </div>
-          ))}
-        </dl>
-      </section>
-    );
-  };
-
-  // Data-first caption shown beneath the canvas (the specimen "label"): name +
-  // a concise facts line. For volumes the per-surface readout (projection/window/
-  // spacing) carries the detail; for 2D images this single line stands in.
-  const captionMeta = [
-    viewerInfo.modality ? titleCaseLabel(String(viewerInfo.modality)) : "",
-    viewerInfo.is_volume ? "Volume" : viewerInfo.axis_sizes.Z > 1 ? "Stack" : "Image",
-    `${formatNumber(viewerInfo.axis_sizes.X)} × ${formatNumber(viewerInfo.axis_sizes.Y)}${
-      viewerInfo.is_volume || viewerInfo.axis_sizes.Z > 1
-        ? ` × ${formatNumber(viewerInfo.axis_sizes.Z)}`
-        : ""
-    } ${viewerInfo.is_volume || viewerInfo.axis_sizes.Z > 1 ? "vox" : "px"}`,
-    viewerInfo.dims_order ? `Axes ${viewerInfo.dims_order}` : "",
-  ]
-    .filter(Boolean)
-    .join("  ·  ");
 
   // An unstitched tiled-mosaic acquisition shows per-field illumination seams that look
   // like a render artifact but are the raw data — flag it right on the image.
   const mosaicInfo = viewerInfo.metadata.mosaic;
   const unstitchedMosaic = mosaicInfo && mosaicInfo.tiles > 1 && mosaicInfo.stitched === false ? mosaicInfo : null;
-  const mosaicBadgeTitle = unstitchedMosaic
-    ? `Unstitched ${unstitchedMosaic.tiles}-field mosaic${
-        typeof unstitchedMosaic.overlap === "number" ? ` (${Math.round(unstitchedMosaic.overlap * 100)}% overlap)` : ""
-      }. The seams between fields are in the source data, not a rendering error — stitch upstream (e.g. ZEN) for a seamless image.`
-    : "";
+  const renderMosaicFlag = () =>
+    unstitchedMosaic ? (
+      <Readout className="viewer-stage-flag" data-viewer-image-control="true">
+        <Popover>
+          <PopoverTrigger asChild>
+            <ReadoutButton size="sm">Unstitched mosaic</ReadoutButton>
+          </PopoverTrigger>
+          <PopoverContent container={shellPortalContainer} align="start">
+            {`Unstitched ${unstitchedMosaic.tiles}-field mosaic${
+              typeof unstitchedMosaic.overlap === "number"
+                ? ` (${Math.round(unstitchedMosaic.overlap * 100)}% overlap)`
+                : ""
+            }. The seams between fields are in the source data, not a rendering error — stitch upstream (e.g. ZEN) for a seamless image.`}
+          </PopoverContent>
+        </Popover>
+      </Readout>
+    ) : null;
 
-  const hasMprIndexControls =
-    selectedSurface === "mpr" && (xAxisSize > 1 || yAxisSize > 1 || zAxisSize > 1 || tAxisSize > 1);
-  const has2DIndexControls =
-    selectedSurface === "2d" && !showSliceStack2DControls && (zAxisSize > 1 || tAxisSize > 1);
+  const isMpr = selectedSurface === "mpr";
+  const isVolumeSurface = selectedSurface === "volume";
+  const isPlaneSurface = selectedSurface === "2d";
+  const sliceAxes = (
+    [
+      { axis: "x", label: "X position", size: isMpr ? xAxisSize : 1 },
+      { axis: "y", label: "Y position", size: isMpr ? yAxisSize : 1 },
+      { axis: "z", label: "Z slice", size: isMpr || isPlaneSurface ? zAxisSize : 1 },
+      { axis: "t", label: "Time", size: isMpr || isPlaneSurface ? tAxisSize : 1 },
+    ] as const
+  ).filter(({ size }) => size > 1);
+  // The single plane of a scalar volume is drawn from the volume's channel, so it has none to choose.
+  const channelControls =
+    !viewerInfo.is_volume || showSliceStack2DControls || isMpr || isVolumeSurface ? renderChannelControls() : null;
+  const volumeControlsReady = Boolean(
+    viewerInfo.is_volume && selectedDisplayState && (isMpr || isVolumeSurface)
+  );
+  const hasPanel =
+    selectedSurface !== "metadata" &&
+    Boolean(
+      (maskCapable && selectedDisplayState) ||
+        isMpr ||
+        sliceAxes.length > 0 ||
+        channelControls ||
+        volumeControlsReady ||
+        directIntensityReady ||
+        uploadHistogramError ||
+        volumeSummaryRows.length > 0
+    );
   const effectiveVolumeDisplayState: ViewerDisplayState | null = selectedDisplayState
     ? {
         ...selectedDisplayState,
@@ -3156,6 +3022,514 @@ export function ImageViewerShell({
         scalar_threshold_foreground: "above" as const,
       }
     : null;
+
+  const renderWindowControls = (state: ViewerDisplayState) => (
+    <>
+      {showCtWindowPresets ? (
+        <div
+          role="group"
+          aria-label="CT window presets"
+          className="flex flex-wrap gap-2"
+          data-viewer-window-presets="true"
+          data-viewer-active-window-preset={activeCtWindowPresetId ?? "custom"}
+        >
+          {CT_WINDOW_PRESETS.map((preset) => (
+            <Tip key={preset.id} label={`Center ${preset.center} / width ${preset.width} HU`}>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                aria-pressed={activeCtWindowPresetId === preset.id}
+                data-viewer-window-preset={preset.id}
+                onClick={() =>
+                  updateSelectedDisplay({ enhancement: buildWindowEnhancement(preset.center, preset.width) })
+                }
+              >
+                {preset.label}
+              </Button>
+            </Tip>
+          ))}
+        </div>
+      ) : null}
+      <ViewerSlider
+        label="Window level"
+        value={parsedWindow.center}
+        display={parsedWindow.center.toFixed(1)}
+        min={Math.floor(arrayMin)}
+        max={Math.ceil(arrayMax)}
+        onValueChange={(value) =>
+          updateSelectedDisplay({ enhancement: buildWindowEnhancement(value, parsedWindow.width) })
+        }
+      />
+      <ViewerSlider
+        label="Window width"
+        value={parsedWindow.width}
+        display={parsedWindow.width.toFixed(1)}
+        min={1}
+        max={Math.max(1, Math.ceil(Math.abs(arrayMax - arrayMin)))}
+        onValueChange={(value) =>
+          updateSelectedDisplay({ enhancement: buildWindowEnhancement(parsedWindow.center, value) })
+        }
+      />
+      <ViewerPanelSwitch
+        label="Negative"
+        checked={state.negative}
+        onCheckedChange={(checked) => updateSelectedDisplay({ negative: checked })}
+      />
+    </>
+  );
+
+  const renderAdvancedControls = (state: ViewerDisplayState) => {
+    const enhancementOptions = [
+      { value: "d", label: "Dynamic" },
+      { value: "f", label: "Full range" },
+      ...(viewerInfo.display_defaults?.enhancement?.startsWith("hounsfield")
+        ? [{ value: viewerInfo.display_defaults.enhancement, label: "DICOM window" }]
+        : []),
+    ];
+    return (
+      <Collapsible
+        open={advancedControlsOpen}
+        onOpenChange={setAdvancedControlsOpen}
+        className="grid min-w-0 gap-2"
+        data-viewer-advanced-controls="true"
+      >
+        <CollapsibleTrigger asChild>
+          <Button type="button" variant="ghost" className="-ml-2 justify-self-start pl-2">
+            <ChevronRight
+              aria-hidden="true"
+              className={cn(
+                "transition-transform duration-(--motion-geometry)",
+                advancedControlsOpen && "rotate-90"
+              )}
+            />
+            Advanced rendering
+          </Button>
+        </CollapsibleTrigger>
+        <CollapsibleContent className="grid min-w-0 gap-4" data-viewer-advanced-content="true">
+          {isMpr && canShowVolumeGeometry && physicalVolumeGeometry ? (
+            <ViewerPanelFacts
+              data-viewer-volume-geometry="true"
+              rows={[
+                { label: "Physical volume", value: withPhysicalUnit(physicalVolumeGeometry.aspectLabel) },
+                { label: "Spacing", value: withPhysicalUnit(physicalVolumeGeometry.spacingLabel) },
+                {
+                  label: "Sampling",
+                  value: physicalVolumeGeometry.isAnisotropic ? "Anisotropic voxels" : "Isotropic voxels",
+                },
+              ]}
+            />
+          ) : null}
+          {effectiveMaskMode ? (
+            renderMaskCalibration()
+          ) : volumeIntensityReady ? (
+            <ViewerHistogram
+              label="Source histogram"
+              bins={uploadHistogram?.histogram.bins ?? []}
+              range={histogramRange}
+              sample={histogramSampleLabel(uploadHistogram)}
+              data-viewer-volume-intensity-summary="true"
+            />
+          ) : uploadHistogramError ? (
+            renderHistogramError({ "data-viewer-intensity-error": "true" })
+          ) : null}
+          {!effectiveMaskMode ? (
+            isScalarMpr ? (
+              renderWindowControls(state)
+            ) : (
+              <>
+                <ViewerPanelSelect
+                  label="Enhancement"
+                  value={state.enhancement}
+                  options={enhancementOptions}
+                  onValueChange={(value) => updateSelectedDisplay({ enhancement: value })}
+                  container={shellPortalContainer}
+                />
+                <ViewerPanelSwitch
+                  label="Negative"
+                  checked={state.negative}
+                  onCheckedChange={(checked) => updateSelectedDisplay({ negative: checked })}
+                />
+              </>
+            )
+          ) : null}
+          {!effectiveMaskMode && isMpr ? (
+            <ViewerPanelSelect
+              label="Fusion"
+              value={state.fusion_method}
+              options={[
+                { value: "m", label: "Maximum" },
+                { value: "a", label: "Average" },
+              ]}
+              onValueChange={(value) =>
+                updateSelectedDisplay({ fusion_method: value as ViewerDisplayState["fusion_method"] })
+              }
+              container={shellPortalContainer}
+            />
+          ) : null}
+          {/* The ray projection has its own setting, apart from the 2D `fusion_method`. It starts as
+              Composite, because MIP flattens dense fluorescence into a cloud. */}
+          {!effectiveMaskMode && isVolumeSurface ? (
+            <ViewerPanelSelect
+              label="Projection"
+              value={state.volume_projection ?? "composite"}
+              options={[
+                { value: "composite", label: "Composite" },
+                { value: "mip", label: "MIP" },
+              ]}
+              onValueChange={(value) =>
+                updateSelectedDisplay({
+                  volume_projection: value as ViewerDisplayState["volume_projection"],
+                })
+              }
+              container={shellPortalContainer}
+            />
+          ) : null}
+          {isVolumeSurface ? (
+            <>
+              <ViewerPanelSelect
+                label="Volume view"
+                value={state.volume_view_preset ?? "iso"}
+                options={VOLUME_VIEW_PRESETS.map(({ id, label }) => ({ value: id, label }))}
+                onValueChange={(value) =>
+                  updateSelectedDisplay({
+                    volume_view_preset: value as ViewerDisplayState["volume_view_preset"],
+                  })
+                }
+                container={shellPortalContainer}
+                data-viewer-volume-view-control="true"
+              />
+              <ViewerPanelSelect
+                label="Camera"
+                value={state.volume_camera_mode ?? "perspective"}
+                options={VOLUME_CAMERA_MODES.map(({ id, label }) => ({ value: id, label }))}
+                onValueChange={(value) =>
+                  updateSelectedDisplay({
+                    volume_camera_mode: value as ViewerDisplayState["volume_camera_mode"],
+                  })
+                }
+                container={shellPortalContainer}
+                data-viewer-camera-mode-control="true"
+              />
+            </>
+          ) : null}
+          {canControlScalarVolumeColorMap && !effectiveMaskMode ? (
+            <>
+              <ViewerPanelSelect
+                label="Scalar colormap"
+                value={scalarVolumeColorMap.id}
+                options={SCALAR_VOLUME_COLOR_MAPS.map(({ id, label }) => ({ value: id, label }))}
+                onValueChange={(value) =>
+                  updateSelectedDisplay({
+                    scalar_colormap: value as ViewerDisplayState["scalar_colormap"],
+                  })
+                }
+                container={shellPortalContainer}
+                data-viewer-scalar-colormap-control="true"
+              />
+              <ViewerPanelSelect
+                label="Transfer preset"
+                value={scalarVolumeTransferPresetId}
+                options={SCALAR_VOLUME_TRANSFER_PRESETS.map(({ id, label }) => ({ value: id, label }))}
+                onValueChange={(value) => {
+                  const preset = SCALAR_VOLUME_TRANSFER_PRESETS.find((candidate) => candidate.id === value);
+                  if (!preset || preset.signalFloor == null || preset.densityScale == null) {
+                    return;
+                  }
+                  updateSelectedDisplay({
+                    volume_signal_floor: preset.signalFloor,
+                    volume_density: preset.densityScale,
+                  });
+                }}
+                container={shellPortalContainer}
+                data-viewer-transfer-preset-control="true"
+              />
+              <ViewerSlider
+                label="Signal floor"
+                value={Math.round(scalarVolumeTransfer.signalFloor * 100)}
+                display={scalarVolumeTransfer.signalFloorLabel}
+                min={0}
+                max={95}
+                onValueChange={(value) => updateSelectedDisplay({ volume_signal_floor: value / 100 })}
+                data-viewer-signal-floor-control="true"
+              />
+              <ViewerSlider
+                label="Density"
+                value={scalarVolumeTransfer.densityScale}
+                display={scalarVolumeTransfer.densityLabel}
+                min={0.1}
+                max={3}
+                step={0.05}
+                onValueChange={(value) => updateSelectedDisplay({ volume_density: value })}
+                data-viewer-density-control="true"
+              />
+              <ViewerPanelSwitch
+                label="Depth lighting"
+                checked={scalarVolumeLighting.enabled}
+                onCheckedChange={(checked) =>
+                  updateSelectedDisplay({
+                    volume_lighting: checked,
+                    volume_lighting_strength: scalarVolumeLighting.strength,
+                  })
+                }
+                data-viewer-depth-lighting-control="true"
+              />
+              {scalarVolumeLighting.enabled ? (
+                <ViewerSlider
+                  label="Lighting strength"
+                  value={Math.round(scalarVolumeLighting.strength * 100)}
+                  display={scalarVolumeLighting.strengthLabel}
+                  min={0}
+                  max={100}
+                  onValueChange={(value) => updateSelectedDisplay({ volume_lighting_strength: value / 100 })}
+                  data-viewer-lighting-strength-control="true"
+                />
+              ) : null}
+            </>
+          ) : null}
+          {isVolumeSurface ? (
+            <ViewerPanelGroup
+              title="Cutaway"
+              action={
+                <Button type="button" variant="ghost" size="sm" onClick={resetVolumeClip}>
+                  Reset
+                </Button>
+              }
+              data-viewer-volume-clip-controls="true"
+            >
+              {(["x", "y", "z"] as const).map((axis) => {
+                const name = axis.toUpperCase();
+                const percent = (value: number) => Math.round(value * 100);
+                return (
+                  <ViewerRangeSlider
+                    key={axis}
+                    label={`Clip ${name}`}
+                    startName={`Clip ${name} start`}
+                    endName={`Clip ${name} end`}
+                    start={percent(clipBounds.min[axis])}
+                    end={percent(clipBounds.max[axis])}
+                    display={`${percent(clipBounds.min[axis])}-${percent(clipBounds.max[axis])}%`}
+                    min={0}
+                    max={100}
+                    gap={percent(MIN_CLIP_SPAN)}
+                    valueText={(value) => `${value}%`}
+                    onStartChange={(value) => updateVolumeClipEdge("min", axis, value / 100)}
+                    onEndChange={(value) => updateVolumeClipEdge("max", axis, value / 100)}
+                  />
+                );
+              })}
+            </ViewerPanelGroup>
+          ) : null}
+        </CollapsibleContent>
+      </Collapsible>
+    );
+  };
+
+  const renderPanel = () => (
+    <ViewerPanel aria-label="Viewer controls">
+      {isMpr ? (
+        <ViewerPanelGroup title="Cursor" data-viewer-mpr-tools="true">
+          <ViewerPanelFacts rows={cursorReadoutRows} data-viewer-cursor-readout="true" />
+        </ViewerPanelGroup>
+      ) : null}
+
+      {sliceAxes.length > 0 ? (
+        <ViewerPanelGroup
+          title="Position"
+          data-viewer-stack-controls={showSliceStack2DControls ? "true" : undefined}
+        >
+          {sliceAxes.map(({ axis, label, size }) => (
+            <ViewerSlider
+              key={axis}
+              label={label}
+              value={clampedIndices[axis]}
+              display={`${clampedIndices[axis] + 1}/${size}`}
+              min={0}
+              max={size - 1}
+              onValueChange={(value) => setSelectedIndex(axis, value)}
+            />
+          ))}
+        </ViewerPanelGroup>
+      ) : null}
+
+      {channelControls ? (
+        <ViewerPanelGroup
+          title="Channels"
+          data-viewer-direct-channel-controls={viewerInfo.is_volume ? undefined : "true"}
+          data-viewer-volume-channel-controls={viewerInfo.is_volume && isVolumeSurface ? "true" : undefined}
+        >
+          {channelControls}
+        </ViewerPanelGroup>
+      ) : null}
+
+      {isMpr ? (
+        <ViewerPanelGroup title="Distance" data-viewer-measurement-readout="true">
+          <ViewerPanelSwitch label="Measure" checked={measurementMode} onCheckedChange={setMeasurementMode} />
+          {activeMeasurementDistance || measurementDraft ? (
+            <div className="flex min-h-(--control) items-center justify-between gap-3 text-body">
+              <span className="text-muted-foreground">{activeMeasurementPlaneLabel}</span>
+              <span className="flex items-center gap-2">
+                {activeMeasurementDistance ? (
+                  <span className="viewer-mpr-distance-readout viewer-slider-value">
+                    {activeMeasurementDistance}
+                  </span>
+                ) : null}
+                <Button type="button" size="sm" variant="outline" onClick={clearMeasurements}>
+                  Clear
+                </Button>
+              </span>
+            </div>
+          ) : null}
+        </ViewerPanelGroup>
+      ) : null}
+
+      {isVolumeSurface && selectedDisplayState ? (
+        <ViewerPanelGroup
+          title="Volume"
+          action={
+            <span className="text-small text-muted-foreground">
+              {volumeClipActive ? "Cutaway active" : "Full volume"}
+            </span>
+          }
+          data-viewer-volume-inspection-toolbar="true"
+          data-viewer-interior-active={volumeClipActive ? "true" : "false"}
+        >
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={enableVolumeCutaway}
+              aria-pressed={volumeClipActive}
+            >
+              Cutaway
+            </Button>
+            {volumeClipActive ? (
+              <Button type="button" variant="ghost" onClick={resetVolumeClip}>
+                Full volume
+              </Button>
+            ) : null}
+            {zAxisSize > 1 || tAxisSize > 1 ? (
+              <VolumeVideoExportDialog
+                apiClient={apiClient}
+                fileId={viewerInfo.file_id}
+                originalName={viewerInfo.original_name}
+                zCount={zAxisSize}
+                tCount={tAxisSize}
+                currentZ={clampedIndices.z}
+                currentT={resolvedScalarRendering?.time ?? resolvedScalarTime}
+                channels={
+                  effectiveMaskMode && resolvedSliceChannel !== undefined
+                    ? [resolvedSliceChannel]
+                    : selectedChannelIndices
+                }
+                channelColors={channelColors}
+                strictScalarSlice={usesStrictScalarSliceContract(viewerInfo)}
+                enhancement={selectedDisplayState.enhancement}
+                negative={selectedDisplayState.negative}
+                scalarRenderMode={effectiveMaskMode ? "mask" : "intensity"}
+                scalarThresholdValue={effectiveMaskMode ? serverMaskThresholdValue : undefined}
+                portalContainer={shellPortalContainer}
+              />
+            ) : null}
+          </div>
+          {cutawayActive && zAxisSize > 1 ? (
+            <ViewerSlider
+              label="Depth (Z)"
+              name="Cutaway depth"
+              value={clampedIndices.z}
+              display={`${clampedIndices.z + 1}/${zAxisSize}`}
+              min={0}
+              max={zAxisSize - 1}
+              onValueChange={(value) => setSelectedIndex("z", value)}
+              data-viewer-cutaway-depth="true"
+            />
+          ) : null}
+        </ViewerPanelGroup>
+      ) : null}
+
+      {directIntensityReady && selectedDisplayState ? (
+        <ViewerPanelGroup
+          title="Contrast"
+          action={
+            <span className="flex gap-1">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => updateSelectedDisplay({ enhancement: "d" })}
+              >
+                Auto
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => updateSelectedDisplay({ enhancement: "f" })}
+              >
+                Full
+              </Button>
+            </span>
+          }
+          data-viewer-intensity-controls="true"
+        >
+          <ViewerHistogram
+            label="Source histogram"
+            bins={uploadHistogram?.histogram.bins ?? []}
+            range={histogramRange}
+            sample={histogramSampleLabel(uploadHistogram)}
+          />
+          <ViewerSlider
+            label="Window center"
+            value={parsedWindow.center}
+            display={formatIntensityValue(parsedWindow.center)}
+            min={arrayMin}
+            max={arrayMax}
+            step={intensityStep}
+            onValueChange={(value) =>
+              updateSelectedDisplay({ enhancement: buildWindowEnhancement(value, parsedWindow.width) })
+            }
+          />
+          <ViewerSlider
+            label="Window width"
+            value={parsedWindow.width}
+            display={formatIntensityValue(parsedWindow.width)}
+            min={intensityStep}
+            max={intensityRangeSpan}
+            step={intensityStep}
+            onValueChange={(value) =>
+              updateSelectedDisplay({ enhancement: buildWindowEnhancement(parsedWindow.center, value) })
+            }
+          />
+          <ViewerPanelSwitch
+            label="Negative"
+            checked={selectedDisplayState.negative}
+            onCheckedChange={(checked) => updateSelectedDisplay({ negative: checked })}
+          />
+        </ViewerPanelGroup>
+      ) : uploadHistogramError && !volumeControlsReady ? (
+        <ViewerPanelGroup title="Contrast">
+          {renderHistogramError({ "data-viewer-intensity-error": "true" })}
+        </ViewerPanelGroup>
+      ) : null}
+
+      {maskCapable && selectedDisplayState ? renderScalarRenderingGroup() : null}
+
+      {volumeControlsReady && selectedDisplayState ? renderAdvancedControls(selectedDisplayState) : null}
+
+      {volumeSummaryRows.length > 0 ? (
+        <ViewerPanelGroup title={isSliceStackVolume ? "Stack summary" : "Volume summary"}>
+          <ViewerPanelFacts
+            rows={volumeSummaryRows}
+            data-viewer-volume-summary="true"
+            data-viewer-volume-readout="compact"
+          />
+        </ViewerPanelGroup>
+      ) : null}
+    </ViewerPanel>
+  );
+
+  const fullscreenLabel = isFullscreen ? "Exit full screen" : "Full screen";
+  const FullscreenIcon = isFullscreen ? Minimize2 : Maximize2;
 
   return (
     <div
@@ -3172,1047 +3546,229 @@ export function ImageViewerShell({
     >
       <Tabs value={selectedSurface} onValueChange={handleSurfaceChange} className="viewer-surface-tabs">
         <div className="viewer-surface-toolbar">
+          {isFullscreen ? (
+            <MiddleTruncate className="viewer-fullscreen-name">{viewerInfo.original_name}</MiddleTruncate>
+          ) : null}
           <TabsList variant="segment" className="viewer-surface-list">
             {viewerInfo.viewer.available_surfaces.map((surface) => (
-              <TabsTrigger key={surface} value={surface}>
+              <TabsTrigger key={surface} value={surface} className="min-w-(--control)">
                 {formatViewerSurfaceLabel(surface)}
               </TabsTrigger>
             ))}
           </TabsList>
-          {maskCapable && selectedDisplayState
-            ? renderScalarRenderingControl()
-            : null}
-          <Button
-            type="button"
-            variant="outline"
-            size="icon-xs"
-            className="viewer-fullscreen-toggle"
-            aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
-            aria-pressed={isFullscreen}
-            aria-keyshortcuts="f"
-            onClick={toggleFullscreen}
-          >
-            {isFullscreen ? <Minimize2 data-icon="inline-start" /> : <Maximize2 data-icon="inline-start" />}
-          </Button>
+          <Tip label={fullscreenLabel} shortcut="F" side="bottom" align="end">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="viewer-fullscreen-toggle"
+              aria-label={fullscreenLabel}
+              aria-keyshortcuts="f"
+              onClick={toggleFullscreen}
+            >
+              <FullscreenIcon aria-hidden="true" />
+            </Button>
+          </Tip>
         </div>
 
-        <TabsContent value="2d" className="viewer-surface-panel">
-          <div
-            className={
-              viewerInfo.is_volume
-                ? "viewer-volume-layout viewer-volume-layout-2d viewer-canvas-layout-2d"
-                : "viewer-canvas-layout-2d"
-            }
-          >
-            <div className="viewer-canvas-shell viewer-canvas-shell-2d">
-              <ContextMenu>
-                <ContextMenuTrigger asChild>
-                  <div
-                    data-viewer-surface="2d"
-                    data-viewer-backend={canUseDeepZoom2D ? "pyramid" : "direct"}
-                    data-viewer-aspect={viewerInfo.viewer.default_plane.aspect_ratio.toFixed(4)}
-                    onContextMenu={(event) => {
-                      // Don't hijack right-click over the zoom toolbar's own buttons.
-                      if ((event.target as HTMLElement).closest("[data-viewer-image-control]")) {
-                        event.preventDefault();
-                      }
-                    }}
-                  >
-                    {canUseDeepZoom2D ? (
-                      <DeepZoomCanvas
-                        ref={canvasHandleRef}
-                        apiClient={apiClient}
-                        fileId={viewerInfo.file_id}
-                        viewerInfo={viewerInfo}
-                        axis="z"
-                        zIndex={clampedIndices.z}
-                        tIndex={clampedIndices.t}
-                        channels={isDisplayPhoto ? undefined : selectedChannelIndices}
-                        channelColors={
-                          isDisplayPhoto || !supportsSliceChannelColor(viewerInfo)
-                            ? undefined
-                            : channelColors
-                        }
-                        cacheKey={isDisplayPhoto ? undefined : previewCacheKey}
-                        className="viewer-canvas-root"
-                      />
-                    ) : (
-                      <DirectPlaneImage
-                        ref={canvasHandleRef}
-                        imageUrl={direct2dImageUrl}
-                        placeholderUrl={direct2dPreviewUrl}
-                        descriptor={viewerInfo.viewer.default_plane}
-                        title="2d-plane"
-                        className="viewer-canvas-root"
-                        interactive={true}
-                        orientationLabels={getPlaneOrientationLabels(viewerInfo, "z")}
-                        scalarSlice={direct2dScalarSlice}
-                      />
-                    )}
-                  </div>
-                </ContextMenuTrigger>
-                <ContextMenuContent container={shellPortalContainer} className="viewer-context-menu">
-                  <ContextMenuItem onSelect={handleResetView}>
-                    <RotateCcw data-icon="inline-start" />
-                    Reset view
-                  </ContextMenuItem>
-                  <ContextMenuItem onSelect={() => void handleCopyView()} disabled={!canCopyImageToClipboard()}>
-                    <Copy data-icon="inline-start" />
-                    Copy current view
-                  </ContextMenuItem>
-                  <ContextMenuItem onSelect={() => void handleExportView()}>
-                    <ImageDown data-icon="inline-start" />
-                    Export current view (PNG)
-                  </ContextMenuItem>
-                  <ContextMenuSeparator />
-                  <ContextMenuItem onSelect={handleDownloadOriginal}>
-                    <Download data-icon="inline-start" />
-                    Download original image
-                  </ContextMenuItem>
-                  {metadataAvailable ? (
-                    <ContextMenuItem onSelect={() => handleSurfaceChange("metadata")}>
-                      <Info data-icon="inline-start" />
-                      View metadata
-                    </ContextMenuItem>
-                  ) : null}
-                  <ContextMenuItem onSelect={toggleFullscreen}>
-                    {isFullscreen ? <Minimize2 data-icon="inline-start" /> : <Maximize2 data-icon="inline-start" />}
-                    {isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
-                  </ContextMenuItem>
-                </ContextMenuContent>
-              </ContextMenu>
-            </div>
-          </div>
-        </TabsContent>
-
-        <TabsContent value="mpr" className="viewer-surface-panel">
-          <div className="viewer-mpr-toolbar" data-viewer-mpr-tools="true">
-            <dl className="viewer-mpr-readouts" data-viewer-cursor-readout="true">
-              {cursorReadoutRows.map((row) => (
-                <div key={row.label} className="viewer-mpr-readout">
-                  <dt>{row.label}</dt>
-                  <dd>{row.value}</dd>
-                </div>
-              ))}
-            </dl>
-            <div className="viewer-mpr-actions" data-viewer-measurement-readout="true">
-              <span className="viewer-mpr-plane-readout">{activeMeasurementPlaneLabel}</span>
-              {activeMeasurementDistance ? (
-                <span className="viewer-mpr-distance-readout">{activeMeasurementDistance}</span>
-              ) : null}
-              <label className="viewer-inline-control viewer-inline-control-switch viewer-mpr-measure-toggle">
-                <span>Measure</span>
-                <Switch checked={measurementMode} onCheckedChange={setMeasurementMode} size="sm" />
-              </label>
-              {(activeMeasurement || measurementDraft) && (
-                <Button type="button" size="sm" variant="outline" onClick={clearMeasurements}>
-                  Clear
-                </Button>
-              )}
-            </div>
-          </div>
-          <div className="viewer-mpr-grid">
-            {(["z", "y", "x"] as const).map((axis) => (
-              <article key={axis} className="viewer-mpr-card">
-                <div className="viewer-mpr-header">
-                  <span>{viewerInfo.viewer.planes[axis]?.label ?? axis.toUpperCase()}</span>
-                  <span>{viewerInfo.viewer.planes[axis]?.axes.join("/")}</span>
-                </div>
-                {effectiveMaskMode && !clientMaskSliceEnabled ? (
-                  <div
-                    className="viewer-canvas-root viewer-mpr-canvas viewer-empty-state"
-                    data-viewer-mpr-mask-unavailable={axis}
-                  >
-                    Mask Slice Views unavailable until the nearest scalar preview is ready.
-                  </div>
-                ) : (
-                  <SlicePlaneCanvas
-                    imageUrl={mprSliceUrls[axis]}
-                    descriptor={viewerInfo.viewer.planes[axis]}
-                    title={`${axis}-plane`}
-                    className="viewer-canvas-root viewer-mpr-canvas"
-                    orientationLabels={getPlaneOrientationLabels(viewerInfo, axis)}
-                    crosshair={mapMprSourcePointToDisplay(
-                      axis,
-                      getPlaneCursor(axis, mprCrosshairIndices)
-                    )}
-                    measurement={
-                      measurementsByAxis[axis]
-                        ? {
-                            start: mapMprSourcePointToDisplay(
-                              axis,
-                              measurementsByAxis[axis].start
-                            ),
-                            end: mapMprSourcePointToDisplay(
-                              axis,
-                              measurementsByAxis[axis].end
-                            ),
-                          }
-                        : null
+        <div className="viewer-panes" data-viewer-panel={hasPanel ? "true" : undefined}>
+          <TabsContent value="2d" className="viewer-stage" tabIndex={-1}>
+            <ContextMenu>
+              <ContextMenuTrigger asChild>
+                <div
+                  className="viewer-stage-plane"
+                  data-viewer-surface="2d"
+                  data-viewer-backend={canUseDeepZoom2D ? "pyramid" : "direct"}
+                  data-viewer-aspect={viewerInfo.viewer.default_plane.aspect_ratio.toFixed(4)}
+                  onContextMenu={(event) => {
+                    // Don't hijack right-click over the zoom toolbar's own buttons.
+                    if ((event.target as HTMLElement).closest("[data-viewer-image-control]")) {
+                      event.preventDefault();
                     }
-                    onSelectPoint={(point) =>
-                      handlePlaneSelect(
-                        axis,
-                        mapMprDisplayPointToSource(axis, point)
-                      )
-                    }
-                    onMeasurePoint={(point) =>
-                      handlePlaneMeasure(
-                        axis,
-                        mapMprDisplayPointToSource(axis, point)
-                      )
-                    }
-                    measureMode={measurementMode}
-                    coordinateGrid={mprCoordinateGrid(axis)}
-                    scalarSlice={mprScalarSlices[axis]}
-                  />
-                )}
-              </article>
-            ))}
-          </div>
-        </TabsContent>
-
-        <TabsContent value="volume" className="viewer-surface-panel">
-          <div className="viewer-volume-layout">
-            <div className="viewer-canvas-shell viewer-canvas-shell-volume">
-              <SliceStackVolumeCanvas
-                apiClient={apiClient}
-                fileId={viewerInfo.file_id}
-                viewerInfo={viewerInfo}
-                xIndex={clampedIndices.x}
-                yIndex={clampedIndices.y}
-                zIndex={clampedIndices.z}
-                tIndex={resolvedScalarRendering?.time ?? resolvedScalarTime}
-                displayState={effectiveVolumeDisplayState}
-                resolvedScalarRendering={resolvedScalarRendering}
-              />
-            </div>
-            {selectedDisplayState ? (
-              <div
-                className="viewer-volume-inspection-toolbar"
-                data-viewer-volume-inspection-toolbar="true"
-                data-viewer-interior-active={volumeClipActive ? "true" : "false"}
-              >
-                <div className="viewer-volume-inspection-status">
-                  {volumeClipActive ? "Cutaway active" : "Full volume"}
-                </div>
-                <div className="viewer-volume-inspection-actions">
-                  {zAxisSize > 1 || tAxisSize > 1 ? (
-                    <VolumeVideoExportDialog
+                  }}
+                >
+                  {canUseDeepZoom2D ? (
+                    <DeepZoomCanvas
+                      ref={canvasHandleRef}
                       apiClient={apiClient}
                       fileId={viewerInfo.file_id}
-                      originalName={viewerInfo.original_name}
-                      zCount={zAxisSize}
-                      tCount={tAxisSize}
-                      currentZ={clampedIndices.z}
-                      currentT={resolvedScalarRendering?.time ?? resolvedScalarTime}
-                      channels={
-                        effectiveMaskMode && resolvedSliceChannel !== undefined
-                          ? [resolvedSliceChannel]
-                          : selectedChannelIndices
+                      viewerInfo={viewerInfo}
+                      axis="z"
+                      zIndex={clampedIndices.z}
+                      tIndex={clampedIndices.t}
+                      channels={isDisplayPhoto ? undefined : selectedChannelIndices}
+                      channelColors={
+                        isDisplayPhoto || !supportsSliceChannelColor(viewerInfo) ? undefined : channelColors
                       }
-                      channelColors={channelColors}
-                      strictScalarSlice={usesStrictScalarSliceContract(viewerInfo)}
-                      enhancement={selectedDisplayState.enhancement}
-                      negative={selectedDisplayState.negative}
-                      scalarRenderMode={effectiveMaskMode ? "mask" : "intensity"}
-                      scalarThresholdValue={
-                        effectiveMaskMode ? serverMaskThresholdValue : undefined
-                      }
-                      portalContainer={shellPortalContainer}
+                      cacheKey={isDisplayPhoto ? undefined : previewCacheKey}
+                      className="viewer-canvas-root"
                     />
-                  ) : null}
-                  <Button
-                    type="button"
-                    variant={volumeClipActive ? "secondary" : "outline"}
-                    size="sm"
-                    onClick={enableVolumeCutaway}
-                    aria-pressed={volumeClipActive}
-                  >
-                    <Focus data-icon="inline-start" />
-                    Cutaway
-                  </Button>
-                  {volumeClipActive ? (
-                    <Button type="button" variant="ghost" size="sm" onClick={resetVolumeClip}>
-                      <RotateCcw data-icon="inline-start" />
-                      Full volume
-                    </Button>
-                  ) : null}
+                  ) : (
+                    <DirectPlaneImage
+                      ref={canvasHandleRef}
+                      imageUrl={direct2dImageUrl}
+                      placeholderUrl={direct2dPreviewUrl}
+                      descriptor={viewerInfo.viewer.default_plane}
+                      title="2d-plane"
+                      className="viewer-canvas-root"
+                      interactive={true}
+                      orientationLabels={isDisplayPhoto ? undefined : getPlaneOrientationLabels(viewerInfo, "z")}
+                      scalarSlice={direct2dScalarSlice}
+                    />
+                  )}
                 </div>
-                {cutawayActive && zAxisSize > 1 ? (
-                  <label className="viewer-volume-cutaway-depth" data-viewer-cutaway-depth="true">
-                    <span>Depth (Z)</span>
-                    <input
-                      type="range"
-                      aria-label="Cutaway depth"
-                      min={0}
-                      max={Math.max(0, zAxisSize - 1)}
-                      step={1}
-                      value={clampedIndices.z}
-                      onChange={(event) => setSelectedIndex("z", Number(event.target.value))}
-                    />
-                    <strong>{`${clampedIndices.z + 1}/${zAxisSize}`}</strong>
-                  </label>
+              </ContextMenuTrigger>
+              <ContextMenuContent container={shellPortalContainer}>
+                <ContextMenuItem onSelect={handleResetView}>
+                  <RotateCcw aria-hidden="true" />
+                  Reset view
+                </ContextMenuItem>
+                <ContextMenuItem onSelect={() => void handleCopyView()} disabled={!canCopyImageToClipboard()}>
+                  <Copy aria-hidden="true" />
+                  Copy current view
+                </ContextMenuItem>
+                <ContextMenuItem onSelect={() => void handleExportView()}>
+                  <ImageDown aria-hidden="true" />
+                  Export current view (PNG)
+                </ContextMenuItem>
+                <ContextMenuSeparator />
+                <ContextMenuItem onSelect={handleDownloadOriginal}>
+                  <Download aria-hidden="true" />
+                  Download original image
+                </ContextMenuItem>
+                {metadataAvailable ? (
+                  <ContextMenuItem onSelect={() => handleSurfaceChange("metadata")}>
+                    <Info aria-hidden="true" />
+                    View metadata
+                  </ContextMenuItem>
                 ) : null}
-              </div>
-            ) : null}
-          </div>
-        </TabsContent>
+                <ContextMenuItem onSelect={toggleFullscreen}>
+                  <FullscreenIcon aria-hidden="true" />
+                  {fullscreenLabel}
+                </ContextMenuItem>
+              </ContextMenuContent>
+            </ContextMenu>
+            {renderMosaicFlag()}
+          </TabsContent>
 
-        <TabsContent value="metadata" className="viewer-surface-panel">
-          <div
-            className="viewer-metadata-groups"
-            data-viewer-metadata-summary="true"
-            data-viewer-metadata-layout="groups"
-            aria-label="Image metadata"
-          >
-            {metadataGroups.map((group) => (
-              <section
-                key={group.title}
-                className="viewer-metadata-group"
-                data-viewer-metadata-group={group.title}
-              >
-                <h3 className="viewer-metadata-group-title">{group.title}</h3>
-                <dl className="viewer-metadata-kv">
-                  {group.details.map((detail) => (
-                    <div key={`${group.title}-${detail.label}`} className="viewer-metadata-kv-row">
-                      <dt>{detail.label}</dt>
-                      <MetadataDetailValue detail={detail} />
-                    </div>
-                  ))}
-                </dl>
-              </section>
-            ))}
-          </div>
-          {viewerInfo.metadata.warnings.length > 0 ? (
-            <div className="viewer-metadata-note">
-              <strong>Viewer notes</strong>
-              <span>{viewerInfo.metadata.warnings.join(" ")}</span>
+          <TabsContent value="mpr" className="viewer-mpr" tabIndex={-1}>
+            <div className="viewer-mpr-grid">
+              {(["z", "y", "x"] as const).map((axis) => (
+                <figure key={axis} className="viewer-stage viewer-mpr-plane">
+                  {effectiveMaskMode && !clientMaskSliceEnabled ? (
+                    <p className="viewer-stage-note" data-viewer-mpr-mask-unavailable={axis}>
+                      Mask slice views unavailable until the nearest scalar preview is ready.
+                    </p>
+                  ) : (
+                    <SlicePlaneCanvas
+                      imageUrl={mprSliceUrls[axis]}
+                      descriptor={viewerInfo.viewer.planes[axis]}
+                      title={`${axis}-plane`}
+                      className="viewer-canvas-root viewer-mpr-canvas"
+                      orientationLabels={getPlaneOrientationLabels(viewerInfo, axis)}
+                      crosshair={mapMprSourcePointToDisplay(axis, getPlaneCursor(axis, mprCrosshairIndices))}
+                      measurement={
+                        measurementsByAxis[axis]
+                          ? {
+                              start: mapMprSourcePointToDisplay(axis, measurementsByAxis[axis].start),
+                              end: mapMprSourcePointToDisplay(axis, measurementsByAxis[axis].end),
+                            }
+                          : null
+                      }
+                      onSelectPoint={(point) =>
+                        handlePlaneSelect(axis, mapMprDisplayPointToSource(axis, point))
+                      }
+                      onMeasurePoint={(point) =>
+                        handlePlaneMeasure(axis, mapMprDisplayPointToSource(axis, point))
+                      }
+                      measureMode={measurementMode}
+                      coordinateGrid={mprCoordinateGrid(axis)}
+                      scalarSlice={mprScalarSlices[axis]}
+                    />
+                  )}
+                  <figcaption className="viewer-stage-label">
+                    {viewerInfo.viewer.planes[axis]?.label ?? axis.toUpperCase()}
+                    <span>{viewerInfo.viewer.planes[axis]?.axes.join("/")}</span>
+                  </figcaption>
+                </figure>
+              ))}
             </div>
-          ) : null}
-          {metadataSections.length > 0 ? (
-            <Collapsible
-              open={metadataDetailsOpen}
-              onOpenChange={setMetadataDetailsOpen}
-              className="viewer-metadata-details"
-              data-viewer-metadata-details="true"
+          </TabsContent>
+
+          <TabsContent value="volume" className="viewer-stage viewer-stage-volume" tabIndex={-1}>
+            <SliceStackVolumeCanvas
+              apiClient={apiClient}
+              fileId={viewerInfo.file_id}
+              viewerInfo={viewerInfo}
+              xIndex={clampedIndices.x}
+              yIndex={clampedIndices.y}
+              zIndex={clampedIndices.z}
+              tIndex={resolvedScalarRendering?.time ?? resolvedScalarTime}
+              displayState={effectiveVolumeDisplayState}
+              resolvedScalarRendering={resolvedScalarRendering}
+            />
+          </TabsContent>
+
+          <TabsContent value="metadata" className="viewer-metadata">
+            <div
+              className="viewer-metadata-groups"
+              data-viewer-metadata-summary="true"
+              data-viewer-metadata-layout="groups"
+              role="group"
+              aria-label="Image metadata"
             >
-              <div className="viewer-advanced-header viewer-metadata-details-header">
+              {metadataGroups.map((group) => (
+                <ViewerMetadataGroup
+                  key={group.title}
+                  title={group.title}
+                  data-viewer-metadata-group={group.title}
+                >
+                  <ViewerMetadataFacts
+                    rows={group.details.map((detail) => ({
+                      label: detail.label,
+                      value: <MetadataDetailValue detail={detail} />,
+                    }))}
+                  />
+                </ViewerMetadataGroup>
+              ))}
+            </div>
+            {viewerInfo.metadata.warnings.length > 0 ? (
+              <ViewerMetadataGroup title="Viewer notes">
+                <p className="text-body text-ink-secondary">{viewerInfo.metadata.warnings.join(" ")}</p>
+              </ViewerMetadataGroup>
+            ) : null}
+            {metadataSections.length > 0 ? (
+              <Collapsible
+                open={metadataDetailsOpen}
+                onOpenChange={setMetadataDetailsOpen}
+                data-viewer-metadata-details="true"
+              >
                 <CollapsibleTrigger asChild>
-                  <Button type="button" variant="outline" size="sm" className="viewer-advanced-trigger">
-                    <SlidersHorizontal data-icon="inline-start" />
+                  <Button type="button" variant="ghost" className="-ml-2 pl-2">
+                    <ChevronRight
+                      aria-hidden="true"
+                      className={cn(
+                        "transition-transform duration-(--motion-geometry)",
+                        metadataDetailsOpen && "rotate-90"
+                      )}
+                    />
                     Technical details
-                    <ChevronDown data-icon="inline-end" />
                   </Button>
                 </CollapsibleTrigger>
-              </div>
-              <CollapsibleContent data-viewer-metadata-raw="true">
-                <div className="viewer-metadata-grid viewer-metadata-grid-raw">
+                <CollapsibleContent className="viewer-metadata-groups pt-4" data-viewer-metadata-raw="true">
                   {metadataSections.map((section) => (
-                    <section key={section.title} className="viewer-metadata-card viewer-metadata-card-wide">
-                      <strong>{section.title}</strong>
-                      <dl className="viewer-metadata-list">
-                        {section.rows.map((row) => (
-                          <div key={`${section.title}-${row.label}`} className="viewer-metadata-row">
-                            <dt>{row.label}</dt>
-                            <dd>{row.value}</dd>
-                          </div>
-                        ))}
-                      </dl>
-                    </section>
+                    <ViewerMetadataGroup key={section.title} title={section.title}>
+                      <ViewerMetadataFacts rows={section.rows} />
+                    </ViewerMetadataGroup>
                   ))}
-                </div>
-              </CollapsibleContent>
-            </Collapsible>
-          ) : null}
-        </TabsContent>
-      </Tabs>
-
-      {selectedSurface !== "metadata" ? (
-        <div className="viewer-caption viewer-chrome-fade" data-viewer-caption="true">
-          <div className="viewer-caption-name">
-            <span className="viewer-caption-filename" title={viewerInfo.original_name}>
-              {viewerInfo.original_name}
-            </span>
-            {unstitchedMosaic ? (
-              <span className="viewer-caption-badge" title={mosaicBadgeTitle}>
-                Unstitched mosaic
-              </span>
+                </CollapsibleContent>
+              </Collapsible>
             ) : null}
-          </div>
-          {viewerInfo.is_volume ? (
-            renderCompactSurfaceReadout(volumeSummaryRows, isSliceStackVolume ? "Stack summary" : "Volume summary")
-          ) : captionMeta ? (
-            <div className="viewer-caption-meta">{captionMeta}</div>
-          ) : null}
-        </div>
-      ) : null}
+          </TabsContent>
 
-      {!viewerInfo.is_volume && selectedDisplayState && canControlChannels && channelNames.length > 1 ? (
-        <div
-          className="viewer-display-controls viewer-display-controls-direct viewer-display-controls-channels"
-          data-viewer-direct-channel-controls="true"
-        >
-          {renderChannelControls()}
+          {hasPanel ? renderPanel() : null}
         </div>
-      ) : null}
-
-      {/* Multichannel 3D volume: channel composition is the primary interaction, so
-          surface the per-channel toggle/color strip directly (not buried in the
-          Advanced panel). Toggling a channel loads/composites its full-res volume. */}
-      {viewerInfo.is_volume &&
-      selectedSurface === "volume" &&
-      Boolean(viewerInfo.is_multichannel) &&
-      viewerInfo.viewer.volume_mode !== "scalar" &&
-      selectedDisplayState &&
-      canControlChannels &&
-      channelNames.length > 1 ? (
-        <div
-          className="viewer-display-controls viewer-display-controls-direct viewer-display-controls-channels"
-          data-viewer-volume-channel-controls="true"
-        >
-          {renderChannelControls()}
-        </div>
-      ) : null}
-
-      {showSliceStack2DControls ? (
-        <div
-          className="viewer-display-controls viewer-display-controls-direct viewer-display-controls-stack"
-          data-viewer-stack-controls="true"
-        >
-          {zAxisSize > 1 ? (
-            <div className="viewer-inline-control viewer-inline-control-wide viewer-slider-field">
-              <div className="viewer-slider-field-head">
-                <span>Z slice</span>
-                <strong>
-                  {clampedIndices.z + 1}/{zAxisSize}
-                </strong>
-              </div>
-              <Slider
-                aria-label="Z slice"
-                min={0}
-                max={Math.max(0, zAxisSize - 1)}
-                value={[clampedIndices.z]}
-                onValueChange={(values) => setSelectedIndex("z", values[0] ?? clampedIndices.z)}
-              />
-            </div>
-          ) : null}
-          {tAxisSize > 1 ? (
-            <div className="viewer-inline-control viewer-inline-control-wide viewer-slider-field">
-              <div className="viewer-slider-field-head">
-                <span>Time</span>
-                <strong>
-                  {clampedIndices.t + 1}/{tAxisSize}
-                </strong>
-              </div>
-              <Slider
-                aria-label="Time"
-                min={0}
-                max={Math.max(0, tAxisSize - 1)}
-                value={[clampedIndices.t]}
-                onValueChange={(values) => setSelectedIndex("t", values[0] ?? clampedIndices.t)}
-              />
-            </div>
-          ) : null}
-          {renderChannelControls()}
-        </div>
-      ) : null}
-
-      {viewerInfo.is_volume && selectedDisplayState && (selectedSurface === "mpr" || selectedSurface === "volume") ? (
-        <Collapsible
-          open={advancedControlsOpen}
-          onOpenChange={setAdvancedControlsOpen}
-          className="viewer-advanced-controls"
-          data-viewer-advanced-controls="true"
-        >
-          <div className="viewer-advanced-header">
-            <CollapsibleTrigger asChild>
-              <Button type="button" variant="outline" size="sm" className="viewer-advanced-trigger">
-                <SlidersHorizontal data-icon="inline-start" />
-                Advanced rendering
-                <ChevronDown data-icon="inline-end" />
-              </Button>
-            </CollapsibleTrigger>
-          </div>
-          <CollapsibleContent data-viewer-advanced-content="true">
-            <div className="viewer-display-controls viewer-display-controls-volume">
-              {selectedSurface === "mpr" ? renderVolumeGeometryPanel() : null}
-              {effectiveMaskMode ? renderMaskCalibrationPanel() : null}
-              {!effectiveMaskMode && volumeIntensityReady ? (
-                <div className="viewer-volume-intensity-panel" data-viewer-volume-intensity-summary="true">
-                  {renderIntensityHistogramPanel()}
-                </div>
-              ) : !effectiveMaskMode && uploadHistogramError ? (
-                <div className="viewer-metadata-note" data-viewer-intensity-error="true">
-                  <strong>Histogram unavailable</strong>
-                  <span>{uploadHistogramError}</span>
-                </div>
-              ) : null}
-              {!effectiveMaskMode && isScalarMpr ? (
-                <>
-                  {showCtWindowPresets ? (
-                    <div
-                      className="viewer-window-presets"
-                      role="group"
-                      aria-label="CT window presets"
-                      data-viewer-window-presets="true"
-                      data-viewer-active-window-preset={activeCtWindowPresetId ?? "custom"}
-                    >
-                      <span className="viewer-window-presets-label">Window presets</span>
-                      <div className="viewer-window-presets-row">
-                        {CT_WINDOW_PRESETS.map((preset) => {
-                          const active = activeCtWindowPresetId === preset.id;
-                          return (
-                            <Button
-                              key={preset.id}
-                              type="button"
-                              size="sm"
-                              variant={active ? "secondary" : "outline"}
-                              aria-pressed={active}
-                              data-viewer-window-preset={preset.id}
-                              data-active={active ? "true" : "false"}
-                              title={`${preset.label} — center ${preset.center} / width ${preset.width} HU`}
-                              onClick={() =>
-                                updateSelectedDisplay({
-                                  enhancement: buildWindowEnhancement(preset.center, preset.width),
-                                })
-                              }
-                            >
-                              {preset.label}
-                            </Button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ) : null}
-                  <label className="viewer-inline-control">
-                    <span>Window level</span>
-                    <input
-                      type="range"
-                      aria-label="Window level"
-                      min={Math.floor(arrayMin)}
-                      max={Math.ceil(arrayMax)}
-                      step="1"
-                      value={parsedWindow.center}
-                      onChange={(event) =>
-                        updateSelectedDisplay({
-                          enhancement: buildWindowEnhancement(Number(event.target.value), parsedWindow.width),
-                        })
-                      }
-                    />
-                    <strong>{parsedWindow.center.toFixed(1)}</strong>
-                  </label>
-                  <label className="viewer-inline-control">
-                    <span>Window width</span>
-                    <input
-                      type="range"
-                      aria-label="Window width"
-                      min={1}
-                      max={Math.max(1, Math.ceil(Math.abs(arrayMax - arrayMin)))}
-                      step="1"
-                      value={parsedWindow.width}
-                      onChange={(event) =>
-                        updateSelectedDisplay({
-                          enhancement: buildWindowEnhancement(parsedWindow.center, Number(event.target.value)),
-                        })
-                      }
-                    />
-                    <strong>{parsedWindow.width.toFixed(1)}</strong>
-                  </label>
-                </>
-              ) : !effectiveMaskMode ? (
-                <div className="viewer-inline-control">
-                  <span>Enhancement</span>
-                  <Select
-                    value={selectedDisplayState.enhancement}
-                    onValueChange={(value) => updateSelectedDisplay({ enhancement: value })}
-                  >
-                    <SelectTrigger aria-label="Enhancement" className="viewer-select-trigger">
-                      <SelectValue placeholder="Enhancement" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        <SelectItem value="d">Dynamic</SelectItem>
-                        <SelectItem value="f">Full range</SelectItem>
-                        {viewerInfo.display_defaults?.enhancement?.startsWith("hounsfield") ? (
-                          <SelectItem value={viewerInfo.display_defaults.enhancement}>
-                            DICOM window
-                          </SelectItem>
-                        ) : null}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                </div>
-              ) : null}
-              {!effectiveMaskMode ? (
-                <div className="viewer-inline-control">
-                <span>{selectedSurface === "volume" ? "Projection" : "Fusion"}</span>
-                {selectedSurface === "volume" ? (
-                  // 3D ray-projection — its OWN setting, decoupled from the 2D
-                  // `fusion_method`. Defaults to Composite (MIP flattens dense
-                  // fluorescence into a cloud); MIP stays available for sparse data.
-                  <Select
-                    value={selectedDisplayState.volume_projection ?? "composite"}
-                    onValueChange={(value) =>
-                      updateSelectedDisplay({
-                        volume_projection: value as ViewerDisplayState["volume_projection"],
-                      })
-                    }
-                  >
-                    <SelectTrigger aria-label="Projection" className="viewer-select-trigger">
-                      <SelectValue placeholder="Projection" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        <SelectItem value="composite">Composite</SelectItem>
-                        <SelectItem value="mip">MIP</SelectItem>
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                ) : (
-                  <Select
-                    value={selectedDisplayState.fusion_method}
-                    onValueChange={(value) =>
-                      updateSelectedDisplay({
-                        fusion_method: value as ViewerDisplayState["fusion_method"],
-                      })
-                    }
-                  >
-                    <SelectTrigger aria-label="Fusion" className="viewer-select-trigger">
-                      <SelectValue placeholder="Fusion" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        <SelectItem value="m">Maximum</SelectItem>
-                        <SelectItem value="a">Average</SelectItem>
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                )}
-                </div>
-              ) : null}
-              {selectedSurface === "volume" ? (
-                <div className="viewer-inline-control" data-viewer-volume-view-control="true">
-                  <span>Volume view</span>
-                  <Select
-                    value={selectedDisplayState.volume_view_preset ?? "iso"}
-                    onValueChange={(value) =>
-                      updateSelectedDisplay({
-                        volume_view_preset: value as ViewerDisplayState["volume_view_preset"],
-                      })
-                    }
-                  >
-                    <SelectTrigger aria-label="Volume view" className="viewer-select-trigger">
-                      <SelectValue placeholder="Volume view" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        {VOLUME_VIEW_PRESETS.map((preset) => (
-                          <SelectItem key={preset.id} value={preset.id}>
-                            {preset.label}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                </div>
-              ) : null}
-              {selectedSurface === "volume" ? (
-                <div className="viewer-inline-control" data-viewer-camera-mode-control="true">
-                  <span>Camera</span>
-                  <Select
-                    value={selectedDisplayState.volume_camera_mode ?? "perspective"}
-                    onValueChange={(value) =>
-                      updateSelectedDisplay({
-                        volume_camera_mode: value as ViewerDisplayState["volume_camera_mode"],
-                      })
-                    }
-                  >
-                    <SelectTrigger aria-label="Camera" className="viewer-select-trigger">
-                      <SelectValue placeholder="Camera" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        {VOLUME_CAMERA_MODES.map((mode) => (
-                          <SelectItem key={mode.id} value={mode.id}>
-                            {mode.label}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                </div>
-              ) : null}
-              {canControlScalarVolumeColorMap && !effectiveMaskMode ? (
-                <div className="viewer-inline-control" data-viewer-scalar-colormap-control="true">
-                  <span>Scalar colormap</span>
-                  <Select
-                    value={scalarVolumeColorMap.id}
-                    onValueChange={(value) =>
-                      updateSelectedDisplay({
-                        scalar_colormap: value as ViewerDisplayState["scalar_colormap"],
-                      })
-                    }
-                  >
-                    <SelectTrigger aria-label="Scalar colormap" className="viewer-select-trigger">
-                      <SelectValue placeholder="Scalar colormap" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        {SCALAR_VOLUME_COLOR_MAPS.map((colorMap) => (
-                          <SelectItem key={colorMap.id} value={colorMap.id}>
-                            {colorMap.label}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                </div>
-              ) : null}
-              {canControlScalarVolumeColorMap && !effectiveMaskMode ? (
-                <>
-                  <div className="viewer-inline-control" data-viewer-transfer-preset-control="true">
-                    <span>Transfer preset</span>
-                    <Select
-                      value={scalarVolumeTransferPresetId}
-                      onValueChange={(value) => {
-                        const preset = SCALAR_VOLUME_TRANSFER_PRESETS.find(
-                          (candidate) => candidate.id === value
-                        );
-                        if (!preset || preset.signalFloor == null || preset.densityScale == null) {
-                          return;
-                        }
-                        updateSelectedDisplay({
-                          volume_signal_floor: preset.signalFloor,
-                          volume_density: preset.densityScale,
-                        });
-                      }}
-                    >
-                      <SelectTrigger aria-label="Transfer preset" className="viewer-select-trigger">
-                        <SelectValue placeholder="Transfer preset" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectGroup>
-                          {SCALAR_VOLUME_TRANSFER_PRESETS.map((preset) => (
-                            <SelectItem key={preset.id} value={preset.id}>
-                              {preset.label}
-                            </SelectItem>
-                          ))}
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <label className="viewer-inline-control viewer-inline-control-wide" data-viewer-signal-floor-control="true">
-                    <span>Signal floor</span>
-                    <input
-                      type="range"
-                      aria-label="Signal floor"
-                      min={0}
-                      max={95}
-                      step={1}
-                      value={Math.round(scalarVolumeTransfer.signalFloor * 100)}
-                      onChange={(event) =>
-                        updateSelectedDisplay({
-                          volume_signal_floor: Number(event.target.value) / 100,
-                        })
-                      }
-                    />
-                    <strong>{scalarVolumeTransfer.signalFloorLabel}</strong>
-                  </label>
-                  <label className="viewer-inline-control viewer-inline-control-wide" data-viewer-density-control="true">
-                    <span>Density</span>
-                    <input
-                      type="range"
-                      aria-label="Density"
-                      min={0.1}
-                      max={3}
-                      step={0.05}
-                      value={scalarVolumeTransfer.densityScale}
-                      onChange={(event) =>
-                        updateSelectedDisplay({
-                          volume_density: Number(event.target.value),
-                        })
-                      }
-                    />
-                    <strong>{scalarVolumeTransfer.densityLabel}</strong>
-                  </label>
-                  {selectedSurface === "volume" &&
-                  viewerInfo.is_volume &&
-                  viewerInfo.viewer.volume_mode !== "scalar" ? (
-                    <label className="viewer-inline-control viewer-inline-control-wide" data-viewer-volume-gamma-control="true">
-                      <span>Gamma</span>
-                      <input
-                        type="range"
-                        aria-label="Gamma"
-                        min={0.3}
-                        max={3}
-                        step={0.05}
-                        value={Number(selectedDisplayState?.volume_gamma) > 0 ? Number(selectedDisplayState.volume_gamma) : 1}
-                        onChange={(event) => updateSelectedDisplay({ volume_gamma: Number(event.target.value) })}
-                      />
-                      <strong>
-                        {(Number(selectedDisplayState?.volume_gamma) > 0
-                          ? Number(selectedDisplayState.volume_gamma)
-                          : 1
-                        ).toFixed(2)}
-                      </strong>
-                    </label>
-                  ) : null}
-                  <label
-                    className="viewer-inline-control viewer-inline-control-switch"
-                    data-viewer-depth-lighting-control="true"
-                  >
-                    <span>Depth lighting</span>
-                    <Switch
-                      aria-label="Depth lighting"
-                      checked={scalarVolumeLighting.enabled}
-                      onCheckedChange={(checked) =>
-                        updateSelectedDisplay({
-                          volume_lighting: checked,
-                          volume_lighting_strength: scalarVolumeLighting.strength,
-                        })
-                      }
-                    />
-                  </label>
-                  {scalarVolumeLighting.enabled ? (
-                    <label
-                      className="viewer-inline-control viewer-inline-control-wide"
-                      data-viewer-lighting-strength-control="true"
-                    >
-                      <span>Lighting strength</span>
-                      <input
-                        type="range"
-                        aria-label="Lighting strength"
-                        min={0}
-                        max={100}
-                        step={1}
-                        value={Math.round(scalarVolumeLighting.strength * 100)}
-                        onChange={(event) =>
-                          updateSelectedDisplay({
-                            volume_lighting_strength: Number(event.target.value) / 100,
-                          })
-                        }
-                      />
-                      <strong>{scalarVolumeLighting.strengthLabel}</strong>
-                    </label>
-                  ) : null}
-                </>
-              ) : null}
-              {!effectiveMaskMode ? (
-                <label className="viewer-inline-control viewer-inline-control-switch">
-                  <span>Negative</span>
-                  <Switch
-                    checked={selectedDisplayState.negative}
-                    onCheckedChange={(checked) => updateSelectedDisplay({ negative: checked })}
-                  />
-                </label>
-              ) : null}
-              {viewerInfo.viewer.volume_mode === "scalar" && canControlChannels && channelNames.length > 1 ? (
-                <div className="viewer-inline-control" data-viewer-volume-channel-control="true">
-                  <span>Volume channel</span>
-                  <Select
-                    value={String(volumeChannelIndex)}
-                    onValueChange={(value) => {
-                      const nextChannel = Math.max(0, Math.floor(Number(value)));
-                      updateSelectedDisplay({
-                        channels: [nextChannel],
-                        volume_channel: nextChannel,
-                      });
-                    }}
-                  >
-                    <SelectTrigger aria-label="Volume channel" className="viewer-select-trigger">
-                      <SelectValue placeholder="Volume channel" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        {channelNames.map((label, index) => (
-                          <SelectItem key={`${label}-${index}`} value={String(index)}>
-                            {label}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                </div>
-              ) : null}
-              {selectedSurface === "volume" ? (
-                <div className="viewer-volume-clip-panel" data-viewer-volume-clip-controls="true">
-                  <div className="viewer-volume-clip-header">
-                    <span>Cutaway</span>
-                    <Button type="button" variant="ghost" size="sm" onClick={resetVolumeClip}>
-                      Reset
-                    </Button>
-                  </div>
-                  <div className="viewer-volume-clip-grid">
-                    {(["x", "y", "z"] as const).map((axis) => (
-                      <div key={axis} className="viewer-volume-clip-row">
-                        <span className="viewer-volume-clip-label">{axis.toUpperCase()}</span>
-                        <div className="viewer-volume-clip-sliders">
-                          <input
-                            type="range"
-                            min={0}
-                            max={100}
-                            step={1}
-                            aria-label={`Clip ${axis.toUpperCase()} start`}
-                            value={Math.round(clipBounds.min[axis] * 100)}
-                            onChange={(event) =>
-                              updateVolumeClipEdge("min", axis, Number(event.target.value) / 100)
-                            }
-                          />
-                          <input
-                            type="range"
-                            min={0}
-                            max={100}
-                            step={1}
-                            aria-label={`Clip ${axis.toUpperCase()} end`}
-                            value={Math.round(clipBounds.max[axis] * 100)}
-                            onChange={(event) =>
-                              updateVolumeClipEdge("max", axis, Number(event.target.value) / 100)
-                            }
-                          />
-                        </div>
-                        <strong className="viewer-volume-clip-readout">
-                          {Math.round(clipBounds.min[axis] * 100)}-{Math.round(clipBounds.max[axis] * 100)}%
-                        </strong>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-              {renderChannelControls()}
-            </div>
-          </CollapsibleContent>
-        </Collapsible>
-      ) : null}
-
-      {directIntensityReady && selectedDisplayState ? (
-        <div className="viewer-display-controls viewer-display-controls-direct" data-viewer-intensity-controls="true">
-          {renderIntensityHistogramPanel()}
-          <label className="viewer-inline-control viewer-inline-control-wide">
-            <span>Window center</span>
-            <input
-              type="range"
-              aria-label="Window center"
-              min={arrayMin}
-              max={arrayMax}
-              step={intensityStep}
-              value={Math.max(arrayMin, Math.min(arrayMax, parsedWindow.center))}
-              onChange={(event) =>
-                updateSelectedDisplay({
-                  enhancement: buildWindowEnhancement(Number(event.target.value), parsedWindow.width),
-                })
-              }
-            />
-            <strong>{formatIntensityValue(parsedWindow.center)}</strong>
-          </label>
-          <label className="viewer-inline-control viewer-inline-control-wide">
-            <span>Window width</span>
-            <input
-              type="range"
-              aria-label="Window width"
-              min={intensityStep}
-              max={intensityRangeSpan}
-              step={intensityStep}
-              value={Math.max(intensityStep, Math.min(intensityRangeSpan, parsedWindow.width))}
-              onChange={(event) =>
-                updateSelectedDisplay({
-                  enhancement: buildWindowEnhancement(parsedWindow.center, Number(event.target.value)),
-                })
-              }
-            />
-            <strong>{formatIntensityValue(parsedWindow.width)}</strong>
-          </label>
-          <div className="viewer-intensity-actions">
-            <Button type="button" size="sm" variant="outline" onClick={() => updateSelectedDisplay({ enhancement: "d" })}>
-              Auto
-            </Button>
-            <Button type="button" size="sm" variant="outline" onClick={() => updateSelectedDisplay({ enhancement: "f" })}>
-              Full
-            </Button>
-          </div>
-          <label className="viewer-inline-control viewer-inline-control-switch">
-            <span>Negative</span>
-            <Switch
-              checked={selectedDisplayState.negative}
-              onCheckedChange={(checked) => updateSelectedDisplay({ negative: checked })}
-            />
-          </label>
-        </div>
-      ) : uploadHistogramError ? (
-        <div className="viewer-metadata-note" data-viewer-intensity-error="true">
-          <strong>Histogram unavailable</strong>
-          <span>{uploadHistogramError}</span>
-        </div>
-      ) : null}
-
-      {hasMprIndexControls || has2DIndexControls ? (
-        <div className="viewer-controls">
-          {selectedSurface === "mpr" ? (
-            <>
-              {xAxisSize > 1 ? (
-                <label className="viewer-slider">
-                  <span>X position</span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={Math.max(0, xAxisSize - 1)}
-                    value={clampedIndices.x}
-                    onChange={(event) => setSelectedIndex("x", Number(event.target.value))}
-                  />
-                  <strong>
-                    {clampedIndices.x + 1}/{xAxisSize}
-                  </strong>
-                </label>
-              ) : null}
-              {yAxisSize > 1 ? (
-                <label className="viewer-slider">
-                  <span>Y position</span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={Math.max(0, yAxisSize - 1)}
-                    value={clampedIndices.y}
-                    onChange={(event) => setSelectedIndex("y", Number(event.target.value))}
-                  />
-                  <strong>
-                    {clampedIndices.y + 1}/{yAxisSize}
-                  </strong>
-                </label>
-              ) : null}
-            </>
-          ) : null}
-          {zAxisSize > 1 ? (
-            <label className="viewer-slider">
-              <span>Z slice</span>
-              <input
-                type="range"
-                min={0}
-                max={Math.max(0, zAxisSize - 1)}
-                value={clampedIndices.z}
-                onChange={(event) => setSelectedIndex("z", Number(event.target.value))}
-              />
-              <strong>
-                {clampedIndices.z + 1}/{zAxisSize}
-              </strong>
-            </label>
-          ) : null}
-          {tAxisSize > 1 ? (
-            <label className="viewer-slider">
-              <span>Time</span>
-              <input
-                type="range"
-                min={0}
-                max={Math.max(0, tAxisSize - 1)}
-                value={clampedIndices.t}
-                onChange={(event) => setSelectedIndex("t", Number(event.target.value))}
-              />
-              <strong>
-                {clampedIndices.t + 1}/{tAxisSize}
-              </strong>
-            </label>
-          ) : null}
-        </div>
-      ) : null}
+      </Tabs>
     </div>
   );
 }

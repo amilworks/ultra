@@ -1,108 +1,99 @@
-// The morphing focal area (§14.4-F): one region, no border and no background
-// of its own, hosting the page's ONLY filled primary. Rest phases collapse to
-// a single disclosure line carrying the one binding number; attention and
-// in-flight phases render open. Microcopy is the §14.6 catalog verbatim.
+// The one thing to do now. At rest it is a line with the number that is still missing; when something
+// needs a decision, or is running, it is that thing and its one primary button.
+
+import type { ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
-import type { GateGuardrailsWire, TrainingModelStatus, TrainingRunningFinetune } from "../../types";
-import {
-  deriveBindingConstraint,
-  type TrainingPhaseState,
-} from "../../features/training/state";
-import { formatCount, formatDay, formatTimestamp, shortHash } from "./format";
+import { Problem } from "@/components/ui/problem";
+import { Progress } from "@/components/ui/progress";
+import { Status } from "@/components/ui/status";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { deriveBindingConstraint, type TrainingPhaseState } from "@/features/training/state";
+import type { GateGuardrailsWire, TrainingModelStatus, TrainingRunningFinetune } from "@/types";
+import { Fold } from "./Fold";
+import { formatCount, formatMetric, formatTimestamp, plainText } from "./format";
 import { GateBVerdict } from "./GateBVerdict";
+import { Provenance } from "./Provenance";
+import { Caveat, Step } from "./Step";
 
-const goldVersionLabel = (status: TrainingModelStatus): string => {
+const testSetLabel = (status: TrainingModelStatus): string => {
   const version = status.gold?.gold_set_version;
-  return version ? `gold-v${version}` : "the gold set";
+  return version ? `test set v${version}` : "the test images";
 };
 
-// Live finetune progress: an epoch bar + best-mAP caption, driven by the status
-// read's running_finetune echo (the in-flight job's latest training.progress event).
-function TrainingProgressBar({ finetune }: { finetune: TrainingRunningFinetune }) {
+/** Training as it runs: how far along, and the best score so far. */
+export function FinetuneProgress({ finetune }: { finetune: TrainingRunningFinetune | null | undefined }) {
+  const total = Math.trunc(finetune?.total ?? 0);
+  if (!finetune || total <= 0) return null;
   const completed = Math.max(0, Math.trunc(finetune.completed ?? 0));
-  const total = Math.max(1, Math.trunc(finetune.total ?? 1));
-  const pct = Math.min(100, Math.max(0, Math.round((completed / total) * 100)));
-  const caption = finetune.message?.trim() || `epoch ${completed}/${total}`;
   return (
-    <div
-      className="training-progress"
-      role="progressbar"
-      aria-valuenow={completed}
-      aria-valuemin={0}
-      aria-valuemax={total}
-      aria-label={`Finetune epoch ${completed} of ${total}`}
-    >
-      <div className="training-progress-track">
-        <div className="training-progress-fill" style={{ width: `${pct}%` }} />
-      </div>
-      <p className="training-progress-caption">
-        {caption}
-        {typeof finetune.map50 === "number" ? ` · best mAP@50 ${finetune.map50.toFixed(3)}` : ""}
-      </p>
-    </div>
+    <Progress
+      className="max-w-(--frame-reading)"
+      label={finetune.message?.trim() || `Epoch ${completed} of ${total}`}
+      detail={typeof finetune.map50 === "number" ? `Best mAP50 ${formatMetric(finetune.map50)}` : undefined}
+      value={completed}
+      max={total}
+    />
   );
 }
 
-function GateAChecklist({ status, goldOk }: { status: TrainingModelStatus; goldOk: boolean | null }) {
+function TrainingNeeds({ status, goldOk }: { status: TrainingModelStatus; goldOk: boolean | null }) {
   const counts = (status.retrain_gate_counts ?? {}) as Record<string, unknown>;
   const thresholds = (status.retrain_gate_thresholds ?? {}) as Record<string, unknown>;
-  const rows: Array<{ label: string; text: string; met: boolean }> = [];
+  const rows: Array<{ label: string; have: number; needed: number | null }> = [];
+  const push = (label: string, have: number, needed: number) =>
+    rows.push({ label, have, needed: Number.isFinite(needed) ? needed : null });
 
-  const push = (label: string, have: number, needed: number | null) => {
-    if (needed == null) {
-      rows.push({ label, text: `${label} — ${formatCount(have)}`, met: true });
-      return;
-    }
-    const met = have >= needed;
-    rows.push({
-      label,
-      text: `${label} — ${formatCount(have)} of ${formatCount(needed)} needed`,
-      met,
-    });
-  };
-
-  const minReviewed = Number(thresholds.min_reviewed);
   push(
     "Reviewed images",
     Number(counts.reviewed_images ?? status.reviewed_images ?? 0),
-    Number.isFinite(minReviewed) ? minReviewed : null
+    Number(thresholds.min_reviewed),
   );
-  const minObjects = Number(thresholds.min_new_objects);
-  push("New labeled objects", Number(counts.total_objects ?? 0), Number.isFinite(minObjects) ? minObjects : null);
+  push("New labels", Number(counts.total_objects ?? 0), Number(thresholds.min_new_objects));
   const perClassNeeded = thresholds.min_per_class_objects;
   if (perClassNeeded && typeof perClassNeeded === "object") {
     const perClassCounts = (counts.per_class ?? {}) as Record<string, unknown>;
-    for (const [name, rawNeeded] of Object.entries(perClassNeeded as Record<string, unknown>)) {
-      const needed = Number(rawNeeded);
-      if (Number.isFinite(needed)) {
-        push(`New ${name.replace(/_/g, " ")} labels`, Number(perClassCounts[name] ?? 0), needed);
-      }
+    for (const [name, needed] of Object.entries(perClassNeeded as Record<string, unknown>)) {
+      if (Number.isFinite(Number(needed)))
+        push(`New ${name.replace(/_/g, " ")} labels`, Number(perClassCounts[name] ?? 0), Number(needed));
     }
   }
+  const state = (met: boolean) => <Status tone={met ? "done" : "quiet"}>{met ? "Ready" : "Not yet"}</Status>;
 
   return (
-    <div className="training-checklist">
-      {rows.map((row) => (
-        <span key={row.label} data-state={row.met ? "met" : "unmet"}>
-          {row.text} {row.met ? <span aria-hidden="true">✓</span> : <span aria-hidden="true">—</span>}
-          <span className="sr-only">{row.met ? "satisfied" : "unmet"}</span>
-        </span>
-      ))}
-      <span data-state={goldOk === true ? "met" : goldOk === false ? "unmet" : "excluded"}>
-        {goldOk === true
-          ? "Active model passes gold ✓"
-          : goldOk === false
-            ? "Active model must pass gold first —"
-            : "Cannot check the gold precondition — no gold set frozen yet —"}
-      </span>
-    </div>
+    <Table containerClassName="max-w-(--frame-reading)">
+      <TableHeader>
+        <TableRow>
+          <TableHead>Training needs</TableHead>
+          <TableHead numeric>Now</TableHead>
+          <TableHead numeric>Needed</TableHead>
+          <TableHead className="w-28">State</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {rows.map(({ label, have, needed }) => (
+          <TableRow key={label}>
+            <TableCell>{label}</TableCell>
+            <TableCell numeric>{formatCount(have)}</TableCell>
+            <TableCell numeric>{needed == null ? "—" : formatCount(needed)}</TableCell>
+            <TableCell>{state(needed == null || have >= needed)}</TableCell>
+          </TableRow>
+        ))}
+        <TableRow>
+          <TableCell colSpan={3}>
+            {goldOk == null ? "The current version passes the test images, once there are any" : "The current version passes the test images"}
+          </TableCell>
+          <TableCell>{state(goldOk === true)}</TableCell>
+        </TableRow>
+      </TableBody>
+    </Table>
   );
 }
 
 export function FocalCard({
   state,
   status,
+  busy,
   onFreezeGold,
   onRunBaseline,
   onRequestRetrain,
@@ -111,10 +102,11 @@ export function FocalCard({
   onPromoteActive,
   onOverridePromote,
   onDismissCandidate,
-  onRetryFreeze,
 }: {
   state: TrainingPhaseState;
   status: TrainingModelStatus;
+  /** Another action is on its way, so none of these can start. */
+  busy: boolean;
   onFreezeGold: () => void;
   onRunBaseline: () => void;
   onRequestRetrain: () => void;
@@ -123,240 +115,190 @@ export function FocalCard({
   onPromoteActive: () => void;
   onOverridePromote: () => void;
   onDismissCandidate: () => void;
-  onRetryFreeze: () => void;
 }) {
   const gold = status.gold;
-  const heldOutPending = gold?.held_out_state === "pending_new_survey";
-  const goldLabel = goldVersionLabel(status);
+  const testSet = testSetLabel(status);
+  const primary = (words: string, onClick: () => void) => (
+    <Button disabled={busy} onClick={onClick}>
+      {words}
+    </Button>
+  );
+  const setAside = (
+    <Button variant="ghost" disabled={busy} onClick={onDismissCandidate}>
+      Set this version aside
+    </Button>
+  );
 
-  // --- Rest phases: a single collapsed line with the one binding number -----
-  if (state.phaseClass === "rest") {
-    let line: string;
-    if (state.phase === "gold-blocked") {
-      line = gold?.qualifying_prior_frames == null ? "Connect an independent test survey before comparing versions." : "Test images available · " + formatCount(gold.qualifying_prior_frames);
-    } else if (state.goldUnknown) {
-      line = "No gold set yet — benchmarks are not meaningful until one is frozen. The gold set is the fixed exam every future model must pass.";
-    } else if (state.benchmarkOnly) {
-      line = `${status.model_key ?? "This model"} is benchmark-only — no retraining. Data and benchmarks stay live.`;
-    } else {
-      const constraint = deriveBindingConstraint(status);
-      line = constraint
-        ? `Nothing needs your attention — ${formatCount(constraint.have)} of ${formatCount(constraint.needed)} ${constraint.label} before the next retrain.`
-        : "Nothing needs your attention.";
-    }
+  if ((state.phase === "candidate-passed" || state.phase === "candidate-failed") && state.candidate) {
     return (
-      <details className="training-disclosure training-focal">
-        <summary>
-          <span className="training-disclosure-chevron" aria-hidden="true">
-            ›
-          </span>
-          {line}
-        </summary>
-        <div className="training-disclosure-body">
-          <GateAChecklist status={status} goldOk={state.goldUnknown ? null : status.canonical_benchmark_ready} />
-        </div>
-      </details>
+      <GateBVerdict
+        state={state}
+        guardrails={(state.candidate.metadata?.guardrails ?? {}) as GateGuardrailsWire}
+        testSet={testSet}
+        heldOutPending={gold?.held_out_state === "pending_new_survey"}
+        busy={busy}
+        onPromote={onPromoteCanary}
+        onDismiss={onDismissCandidate}
+        onRerunBenchmark={onRunBenchmark}
+      />
     );
   }
 
-  // --- Attention / in-flight phases: an open region -------------------------
-  return (
-    <div className="training-focal" tabIndex={-1} data-phase={state.phase}>
-      {state.phase === "gold-freezing" ? (
-        <p className="training-focal-lead">
-          <span className="training-status-dot" data-tone="muted" aria-hidden="true" />
-          Freezing {goldLabel} — running leakage checks…
-        </p>
-      ) : null}
+  if (state.phase === "gold-ready-to-freeze" && state.freezeFailed) {
+    return (
+      <Problem
+        title="The test images didn’t pass their checks"
+        details={(gold?.freeze_failure_reasons ?? []).map(plainText).join("\n")}
+        actions={
+          <Button variant="outline" disabled={busy} onClick={onFreezeGold}>
+            Try again
+          </Button>
+        }
+      >
+        Some of them may be too close to the training images. Your draft is kept.
+      </Problem>
+    );
+  }
 
-      {state.phase === "retrain-running" ? (
+  let title: string;
+  let body: ReactNode;
+  let running = false;
+  let actions: ReactNode = null;
+  let extra: ReactNode = null;
+
+  switch (state.phase) {
+    case "gold-freezing":
+      title = "Preparing the test images";
+      body = "Ultra is making sure none of them were used for training.";
+      running = true;
+      break;
+    case "retrain-running":
+      title = "Training a new version";
+      body = "You can compare it with the current one when it finishes.";
+      running = true;
+      extra = <FinetuneProgress finetune={status.running_finetune} />;
+      break;
+    case "benchmark-running":
+      title =
+        status.running_benchmark?.version_id === "baseline" ? "Testing the current version" : "Comparing versions";
+      body = `${status.running_benchmark?.version_id === "baseline" ? "It is" : "Both are"} measured on ${testSet}.`;
+      running = true;
+      break;
+    case "gold-ready-to-freeze":
+      title = "The test images are ready to prepare";
+      body = "They become a fixed set that every new version is measured on before it can replace the current one.";
+      if (state.primary === "freeze-gold") actions = primary("Prepare test images", onFreezeGold);
+      break;
+    case "gold-frozen-no-baseline":
+      title = "Test the current version";
+      body = "Its score on the test images is the one a new version has to match.";
+      if (state.primary === "run-baseline") actions = primary("Test current version", onRunBaseline);
+      break;
+    case "candidate-unbenchmarked":
+      title = "A new version is ready";
+      body = "Compare it with the current one on the same test images.";
+      actions = (
         <>
-          <p className="training-focal-lead">
-            <span className="training-status-dot" data-tone="muted" aria-hidden="true" />
-            Training is underway. You’ll be able to test the new version when it finishes.
+          {setAside}
+          {state.primary === "run-benchmark" ? primary("Compare versions", onRunBenchmark) : null}
+        </>
+      );
+      break;
+    case "canary-soaking": {
+      const canary = status.canary;
+      const guardrails = (state.canary?.metadata?.guardrails ?? null) as GateGuardrailsWire | null;
+      title = "Live trial in progress";
+      body = (
+        <>
+          <p>
+            {canary
+              ? `The new version answers ${Math.round((canary.traffic_fraction ?? 0.1) * 100)}% of live requests. `
+              : "The new version answers a small share of live requests. "}
+            The current one answers the rest.
           </p>
-          {status.running_finetune && (status.running_finetune.total ?? 0) > 0 ? (
-            <TrainingProgressBar finetune={status.running_finetune} />
+          {canary?.drift_note ? <p>{canary.drift_note}</p> : null}
+        </>
+      );
+      running = true;
+      if (state.primary === "promote-active") actions = primary("Use it for everyone", onPromoteActive);
+      extra = (
+        <>
+          {canary ? (
+            <Progress
+              className="max-w-(--frame-reading)"
+              label="Trial runs"
+              detail={
+                canary.runs_observed < canary.min_soak_runs
+                  ? `${formatCount(canary.runs_observed)} of ${formatCount(canary.min_soak_runs)}`
+                  : `${formatCount(canary.runs_observed)}, ${formatCount(canary.min_soak_runs)} needed`
+              }
+              value={canary.runs_observed}
+              max={canary.min_soak_runs}
+            />
           ) : null}
-        </>
-      ) : null}
-
-      {state.phase === "benchmark-running" ? (
-        <p className="training-focal-lead">
-          <span className="training-status-dot" data-tone="muted" aria-hidden="true" />
-          Benchmark running against {goldLabel}
-          {status.running_benchmark?.version_id === "baseline"
-            ? " — baseline (active model)…"
-            : ` — candidate ${status.running_benchmark?.version_id ?? ""}…`}
-        </p>
-      ) : null}
-
-      {state.phase === "gold-ready-to-freeze" ? (
-        state.freezeFailed ? (
-          <>
-            <p className="training-focal-lead">
-              <span className="training-status-dot" data-tone="danger" aria-hidden="true" />
-              Gold freeze failed — the leakage checks found violations. The draft is kept.
-            </p>
-            {(gold?.freeze_failure_reasons ?? []).map((reason) => (
-              <p key={reason} className="training-gloss">
-                {reason}
-              </p>
-            ))}
-            <div className="training-actions">
-              <button type="button" className="training-ghost-action" onClick={onRetryFreeze}>
-                Retry freeze
-              </button>
-            </div>
-          </>
-        ) : (
-          <>
-            <p className="training-focal-lead">
-              <span className="training-status-dot" aria-hidden="true" />
-              The independent test set is ready to prepare.
-            </p>
-            <p className="training-gloss">
-              The gold set is a frozen exam of reviewed field images every new version must pass before it can replace
-              the current model.
-            </p>
-            {state.primary === "freeze-gold" ? (
-              <div className="training-actions">
-                <Button className="training-primary-action" onClick={onFreezeGold}>
-                  Prepare test images
-                </Button>
-              </div>
-            ) : null}
-          </>
-        )
-      ) : null}
-
-      {state.phase === "gold-frozen-no-baseline" ? (
-        <>
-          <p className="training-focal-lead">
-            <span className="training-status-dot" aria-hidden="true" />
-            {goldLabel} is frozen, but the active model has no score on it yet. Run the baseline benchmark so
-            regressions can be measured.
-          </p>
-          <p className="training-gloss">
-            The baseline is the current model's own score on the gold set — the bar a candidate has to clear.
-          </p>
-          {state.primary === "run-baseline" ? (
-            <div className="training-actions">
-              <Button className="training-primary-action" onClick={onRunBaseline}>
-                Test current version
-              </Button>
-            </div>
-          ) : null}
-        </>
-      ) : null}
-
-      {state.phase === "idle" && state.gateReady ? (
-        <>
-          <p className="training-focal-lead">
-            <span className="training-status-dot" aria-hidden="true" />
-            Ready to retrain.
-          </p>
-          <GateAChecklist status={status} goldOk={status.canonical_benchmark_ready} />
-          {state.primary === "request-retrain" ? (
-            <div className="training-actions">
-              <Button className="training-primary-action" onClick={onRequestRetrain}>
-                Request retraining
-              </Button>
-            </div>
-          ) : null}
-        </>
-      ) : null}
-
-      {state.phase === "candidate-unbenchmarked" ? (
-        <>
-          <p className="training-focal-lead">
-            <span className="training-status-dot" aria-hidden="true" />
-            The new version is ready. Compare it with the current version on the same test images.
-          </p>
-          <div className="training-actions">
-            <span>
-              {state.primary === "run-benchmark" ? (
-                <Button className="training-primary-action" onClick={onRunBenchmark}>
-                  Compare versions
-                </Button>
-              ) : null}
-            </span>
-            <button type="button" className="training-ghost-action" onClick={onDismissCandidate}>
-              Set this version aside
-            </button>
-          </div>
-        </>
-      ) : null}
-
-      {(state.phase === "candidate-passed" || state.phase === "candidate-failed") && state.candidate ? (
-        <GateBVerdict
-          state={state}
-          guardrails={(state.candidate.metadata?.guardrails ?? {}) as GateGuardrailsWire}
-          goldVersionLabel={goldLabel}
-          heldOutPending={heldOutPending}
-          onPromote={onPromoteCanary}
-          onDismiss={onDismissCandidate}
-          onRerunBenchmark={onRunBenchmark}
-        />
-      ) : null}
-
-      {state.phase === "canary-soaking" ? (
-        <>
-          <p className="training-focal-lead">
-            <span className="training-status-dot" aria-hidden="true" />
-            Live trial in progress
-            {status.canary
-              ? ` — ${Math.round((status.canary.traffic_fraction ?? 0.1) * 100)}% of runs. ${formatCount(status.canary.runs_observed)} of ${formatCount(status.canary.min_soak_runs)} trial runs complete.`
-              : ". Trial progress is unavailable."}
-          </p>
-          <p className="training-gloss">
-            A small share of real requests use the new version. The current version handles the rest.
-          </p>
-          {(() => {
-            const guardrails = (state.canary?.metadata?.guardrails ?? null) as GateGuardrailsWire | null;
-            if (!guardrails?.benchmarked_at) {
-              return null;
-            }
-            return (
-              <p className="training-provenance">
-                Passed its gate · benchmarked {formatDay(guardrails.benchmarked_at)} against {goldLabel}
-                {guardrails.gold_set_content_hash ? ` (${shortHash(guardrails.gold_set_content_hash)})` : ""}
-                {guardrails.report_uri ? (
-                  <>
-                    {" · "}
-                    <a href={guardrails.report_uri} target="_blank" rel="noreferrer">
-                      View full report
-                    </a>
-                  </>
-                ) : null}
-              </p>
-            );
-          })()}
-          {status.canary?.drift_note ? <p className="training-gloss">{status.canary.drift_note}</p> : null}
           {state.requiresOverride ? (
             <>
-              <div className="training-caveat-row">
-                <span className="training-held-out-flag">Generalization unchecked</span>
-                <p>No held-out survey data yet — promoting to active requires an audited override.</p>
-              </div>
-              <div className="training-actions">
-                <button type="button" className="training-ghost-action" onClick={onOverridePromote}>
-                  Override and switch everyone
-                </button>
+              <Caveat title="Not checked on a new survey">
+                There are no labeled images yet from a survey this model hasn’t seen. You can still switch everyone
+                to it, and your reason is recorded.
+              </Caveat>
+              <div>
+                <Button variant="outline" disabled={busy} onClick={onOverridePromote}>
+                  Switch everyone anyway
+                </Button>
               </div>
             </>
-          ) : state.primary === "promote-active" ? (
-            <div className="training-actions">
-              <Button className="training-primary-action" onClick={onPromoteActive}>
-                Use new version for everyone
-              </Button>
-            </div>
           ) : null}
+          {guardrails?.benchmarked_at ? <Provenance guardrails={guardrails} testSet={testSet} /> : null}
         </>
-      ) : null}
+      );
+      break;
+    }
+    case "gold-blocked":
+      if (gold?.qualifying_prior_frames == null) {
+        title = "A test survey is needed";
+        body = "Connect a survey the model hasn’t learned from, so versions can be compared on it.";
+      } else {
+        title = `${formatCount(gold.qualifying_prior_frames)} test images so far`;
+        body = "There aren’t enough yet to compare versions.";
+      }
+      break;
+    default: {
+      const constraint = deriveBindingConstraint(status);
+      if (state.phaseClass !== "rest") {
+        title = "Ready to train a new version";
+        body = "There are enough new images. You compare the result before deciding whether to switch.";
+        if (state.primary === "request-retrain") actions = primary("Train a new version", onRequestRetrain);
+      } else if (state.goldUnknown) {
+        title = "No test images yet";
+        body = "Versions can be compared once there is a fixed set of images to measure them on.";
+      } else if (state.benchmarkOnly) {
+        title = "This model isn’t trained here";
+        body = "You can still follow its data and compare its versions.";
+      } else {
+        title = "Nothing needs you now";
+        body = constraint
+          ? `${formatCount(constraint.have)} of ${formatCount(constraint.needed)} ${constraint.label} before the next update.`
+          : null;
+      }
+      if (status.last_benchmark_at)
+        extra = (
+          <p className="text-caption text-muted-foreground">Last compared {formatTimestamp(status.last_benchmark_at)}</p>
+        );
+    }
+  }
 
-      {status.last_benchmark_at && state.phase === "idle" ? (
-        <p className="training-provenance">Last benchmark {formatTimestamp(status.last_benchmark_at)}.</p>
+  const showsNeeds = state.phaseClass === "rest" || (state.phase === "idle" && state.gateReady);
+  return (
+    <div className="grid gap-4" data-phase={state.phase}>
+      <Step title={title} running={running} actions={actions}>
+        {typeof body === "string" ? <p>{body}</p> : body}
+      </Step>
+      {extra}
+      {showsNeeds ? (
+        <Fold title="What training needs">
+          <TrainingNeeds status={status} goldOk={state.goldUnknown ? null : status.canonical_benchmark_ready} />
+        </Fold>
       ) : null}
     </div>
   );

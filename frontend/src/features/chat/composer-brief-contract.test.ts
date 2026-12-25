@@ -63,13 +63,16 @@ describe("composer contract", () => {
     );
     expect(appSource).toMatch(/slashMenuOpen \|\|\s*briefGoneFileIds\.length > 0;/);
     expect(appSource).toMatch(/if \(briefGoneFileIds\.length > 0\) \{\s*showErrorToast\(/);
-    expect(appSource).toMatch(/action: \{ label: "choose another", onClick: replaceFirstGoneBriefToken \}/);
+    expect(appSource).toMatch(
+      /problem: true,\s*action: \{ label: "Choose another", onClick: replaceFirstGoneBriefToken \}/
+    );
     expect(appSource).toMatch(/composerRef\.current\?\.reopenMentionFor\(gone\);/);
   });
 
   it("says what a file-first workflow needs in the whisper instead of a badge row", () => {
     expect(appSource).toMatch(/briefWorkflowNeedsFiles && briefWorkflowLabel/);
-    expect(appSource).toMatch(/label: "choose from your library"/);
+    expect(appSource).toMatch(/needs a file\. Type @ to bring one in\./);
+    expect(appSource).toMatch(/label: "Choose from library"/);
     expect(appSource).not.toMatch(/data-testid="composer-workflow-chip"/);
     expect(composerSource).toMatch(/data-testid="composer-workflow-tag"/);
   });
@@ -93,7 +96,7 @@ describe("composer contract", () => {
   it("only the mirrored text of a token is decoration; the chips are real controls", () => {
     expect(editorSource).toMatch(/this\.dom\.setAttribute\("contenteditable", "false"\);/);
     expect(editorSource).toMatch(/this\.remove\.setAttribute\("aria-label", `Remove \$\{label\}`\);/);
-    expect(composerSource).toMatch(/className="composer-tag composer-tag-workflow"/);
+    expect(composerSource).toMatch(/<Button\s+type="button"\s+variant="ghost"\s+className="composer-tag composer-tag-workflow /);
     expect(composerSource).not.toMatch(/aria-hidden="true">\s*<button[^>]*composer-tag/);
   });
 });

@@ -1,0 +1,187 @@
+package httpapi
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
+)
+
+// The Lens engine draws in the browser. For it the control plane describes a file and
+// hands out the stored numbers, both as OME-Zarr. The contract is engine/docs/wire.md.
+
+// Formats the engine opens, as ULTRA_CONTROL_LENS_ENGINE_FORMATS names them.
+const (
+	lensFormatOMEZarr = "ome-zarr"
+	lensFormatNIfTI   = "nifti"
+	lensFormatTIFF    = "tiff"
+	lensFormatPNG     = "png"
+	lensFormatJPEG    = "jpeg"
+	// lensFormatConverted stands for the copies that the platform makes. They are shown in place of
+	// files that the engine does not read, such as those from the makers of microscopes, and of
+	// those in the formats above that it refuses.
+	lensFormatConverted = "converted"
+)
+
+// lensFormats are all of them. The settings open them all as long as nobody changes the list.
+var lensFormats = []string{
+	lensFormatOMEZarr, lensFormatNIfTI, lensFormatTIFF, lensFormatPNG, lensFormatJPEG, lensFormatConverted,
+}
+
+// lensSignatures are how the files begin that often have the name of another format.
+var lensSignatures = []struct{ start, format string }{
+	{"II*\x00", lensFormatTIFF}, {"MM\x00*", lensFormatTIFF},
+	{"II+\x00", lensFormatTIFF}, {"MM\x00+", lensFormatTIFF}, // BigTIFF
+	{"\x89PNG\r\n\x1a\n", lensFormatPNG},
+	{"\xff\xd8\xff", lensFormatJPEG},
+}
+
+// Reasons why the engine does not open a file. The interface then opens the previous
+// viewer.
+const (
+	lensReasonDisabled      = "disabled"
+	lensReasonFormat        = "format"
+	lensReasonDataType      = "data_type"
+	lensReasonNoCoarseLevel = "no_coarse_level"
+)
+
+// lensSupport is the "lens" field of the /viewer answer.
+type lensSupport struct {
+	Supported bool   `json:"supported"`
+	Reason    string `json:"reason,omitempty"`
+	// Format is what the engine opens the file as. A store has no single file to download.
+	Format string `json:"format,omitempty"`
+}
+
+// lensSupport says whether the engine opens a file. If the disk cannot be read at the moment, the
+// interface has to open the previous viewer, which will say so.
+func (deps ServerDeps) lensSupport(record resourceRecord, path string) lensSupport {
+	source, err := deps.lensSourceOf(record, path)
+	if err == nil {
+		source.close()
+		return lensSupport{Supported: true, Format: source.format}
+	}
+	var refusal lensRefusal
+	if !errors.As(err, &refusal) {
+		slog.Error("lens could not look into the uploads",
+			"resource_id", record.FileID, "error", lensPlainError(err))
+		refusal.reason = lensReasonFormat
+	}
+	return lensSupport{Reason: refusal.reason}
+}
+
+// lensFormat names the format the engine opens an upload as. The error is a lensRefusal if it does not.
+// It goes by the name and the type of the file. Pictures often have the name of another format, so
+// whether one is a TIFF, a PNG or a JPEG its first bytes decide. Only if none of that means anything to it
+// does it look for a copy, for which both files are read once, to compare their digests.
+func (deps ServerDeps) lensFormat(source *lensSource) (string, error) {
+	path := source.filePath()
+	format := lensFormatOf(source.record, path)
+	switch format {
+	case lensFormatTIFF, lensFormatPNG, lensFormatJPEG:
+		format = source.look(format)
+	}
+	if format == "" {
+		hasCopy, err := lensHasCopy(source.uploadRoot, source.record, path)
+		if err != nil {
+			return "", err
+		}
+		if !hasCopy {
+			return "", lensUnsupported(lensReasonFormat)
+		}
+		format = lensFormatConverted
+	}
+	// A packed volume is read from its unpacked copy.
+	isPacked := format == lensFormatNIfTI && isGzipPath(path)
+	if !deps.opensLensFormat(format) || isPacked && !niftiDecompressCacheEnabled() {
+		return "", lensUnsupported(lensReasonDisabled)
+	}
+	return format, nil
+}
+
+func (deps ServerDeps) opensLensFormat(format string) bool {
+	return slices.ContainsFunc(deps.LensEngineFormats, func(enabled string) bool {
+		return strings.EqualFold(enabled, format)
+	})
+}
+
+// unknownLensFormats are the names in the settings that stand for nothing. With "tif" in place of "tiff"
+// the files would go to the previous viewer, and nobody would know why.
+func (deps ServerDeps) unknownLensFormats() (unknown []string) {
+	for _, name := range deps.LensEngineFormats {
+		if !slices.Contains(lensFormats, strings.ToLower(name)) {
+			unknown = append(unknown, name)
+		}
+	}
+	return unknown
+}
+
+func lensFormatOf(record resourceRecord, path string) string {
+	// The digest is part of every address below the store. Bundles from the time before
+	// tree manifests have none.
+	if !isSHA256Hex(record.SHA256) {
+		return ""
+	}
+	stored := domain.ResourceRecord{ResourceID: record.FileID, StoragePath: path}
+	if directory, ok := catalogResourceBundleDirectoryPath(stored); ok {
+		// Owners can rename a resource, but not its directory.
+		special := detectSpecialFormatByName(filepath.Base(directory))
+		if special != nil && special.ID == lensFormatOMEZarr {
+			return lensFormatOMEZarr
+		}
+		return ""
+	}
+	name, kind := record.OriginalName, record.ContentType
+	switch {
+	case isCiftiName(name):
+	case isNiftiUpload(name, kind):
+		return lensFormatNIfTI
+	case isTIFFUpload(name, kind):
+		return lensFormatTIFF
+	case lensIsNamed(name, kind, "image/png", ".png"):
+		return lensFormatPNG
+	case lensIsNamed(name, kind, "image/jpeg", ".jpg", ".jpeg"):
+		return lensFormatJPEG
+	}
+	return ""
+}
+
+func lensIsNamed(name, kind, wanted string, endings ...string) bool {
+	return strings.EqualFold(strings.TrimSpace(kind), wanted) ||
+		slices.ContainsFunc(endings, func(ending string) bool {
+			return strings.EqualFold(filepath.Ext(strings.TrimSpace(name)), ending)
+		})
+}
+
+// writeViewerDescriptor answers /viewer. The interface asks this route first, so every
+// descriptor says whether the Lens engine opens the file.
+func (deps ServerDeps) writeViewerDescriptor(
+	w http.ResponseWriter, record resourceRecord, path string, descriptor map[string]any,
+) {
+	descriptor["lens"] = deps.lensSupport(record, path)
+	writeJSON(w, http.StatusOK, descriptor)
+}
+
+// writeViewerError answers /viewer for a file the previous viewer cannot open. If the
+// Lens engine can, the interface has to learn that, which an error would not tell it. If the
+// engine then refuses the file too, the user reads the message.
+func (deps ServerDeps) writeViewerError(
+	w http.ResponseWriter, record resourceRecord, path string, status int, err error,
+) {
+	if !deps.lensSupport(record, path).Supported {
+		writeError(w, status, err)
+		return
+	}
+	message := fmt.Sprintf("This file could not be opened: %v.", lensPlainError(err))
+	if status >= http.StatusInternalServerError {
+		// A service failed. What it says is for the log, and not for the user.
+		slog.Warn("the previous viewer failed", "resource_id", record.FileID, "status", status, "error", err)
+		message = "The server could not open this file."
+	}
+	deps.writeUndecodableViewer(w, record, path, message)
+}

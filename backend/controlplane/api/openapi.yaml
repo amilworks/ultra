@@ -1432,6 +1432,7 @@ paths:
               schema:
                 type: object
                 properties:
+                  lens: { $ref: "#/components/schemas/LensSupport" }
                   scalar_mask_capability:
                     type: object
                     description: >-
@@ -2646,6 +2647,201 @@ paths:
           description: Scene-artifact admission is temporarily saturated
           headers:
             Retry-After:
+              schema: { type: integer, minimum: 1 }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+  /v2/uploads/{file_id}/lens:
+    get:
+      operationId: getUploadLens
+      description: >-
+        Describes a file for the Lens engine, which draws it in the browser from the
+        stored numbers. An OME-Zarr store is described as it was uploaded, any other file
+        as if it were one. engine/docs/wire.md is the complete contract.
+      parameters:
+        - $ref: "#/components/parameters/FileID"
+        - name: image
+          in: query
+          description: Path of another picture in the store, from ultra.images of the document.
+          schema: { type: string }
+        - name: semantics
+          in: query
+          description: >-
+            What the numbers are, if the user knows better than the file. It decides how
+            coarser levels are computed that the file does not have.
+          schema: { type: string, enum: [intensity, labels, rgb] }
+      responses:
+        "200":
+          description: What the file means and where its samples are
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LensDocument" }
+        "202":
+          description: An uncompressed copy of the file is being written
+          headers:
+            Retry-After:
+              required: true
+              schema: { type: integer, minimum: 1 }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status]
+                properties:
+                  status: { type: string, example: preparing }
+                  progress:
+                    type: number
+                    format: double
+                    minimum: 0
+                    maximum: 1
+                    description: Left out while it is unknown.
+        "400":
+          description: The meaning that was asked for does not exist
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "401":
+          description: Not signed in
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "404":
+          description: Upload is not visible to the current principal, or the store has no such picture
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "415":
+          description: The engine does not show this file. The previous viewer does.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LensRefusal" }
+        "422":
+          description: The file is broken or over a limit, or preparing it failed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LensRefusal" }
+        "500":
+          description: The stored file could not be read
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "503":
+          description: Too much is in memory at the moment
+          headers:
+            Retry-After:
+              required: true
+              schema: { type: integer, minimum: 1 }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+  /v2/uploads/{file_id}/lens/store/{content}/{path}:
+    get:
+      operationId: getUploadLensObject
+      description: >-
+        One object of the store a Lens document describes: a file of an OME-Zarr store as it
+        is stored, or a chunk that is put together or computed from any other file. Range
+        accepts one range, bytes=a-b or bytes=-n.
+      parameters:
+        - $ref: "#/components/parameters/FileID"
+        - name: content
+          in: path
+          required: true
+          description: Names the content of the store. It is part of the address in the document.
+          schema: { type: string, pattern: "^[0-9a-f]{16}$" }
+        - name: path
+          in: path
+          required: true
+          description: Path of the object in the store. Its slashes are not escaped.
+          schema: { type: string, example: 0/c/0/0/0 }
+      responses:
+        "200":
+          description: The complete object
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, example: "private, max-age=604800, immutable" }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, enum: [nosniff] }
+            Content-Encoding:
+              description: Left out if the object is sent as it is.
+              schema: { type: string, enum: [gzip] }
+            Vary:
+              description: Left out for a file of an OME-Zarr store, which is never packed on the way.
+              schema: { type: string, enum: [Accept-Encoding] }
+            ETag:
+              description: Left out if the object is packed on the way.
+              schema: { type: string }
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "206":
+          description: Requested byte range of the object
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, example: "private, max-age=604800, immutable" }
+            Content-Range:
+              required: true
+              schema: { type: string, example: "bytes 0-65535/1048576" }
+            ETag:
+              required: true
+              schema: { type: string }
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "401":
+          description: Not signed in
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "404":
+          description: >-
+            Upload is not visible to the current principal, or the store has no such
+            object. Only the header tells a chunk of fill values from an error.
+          headers:
+            X-Ultra-Lens:
+              description: >-
+                absent if the store was uploaded without the object, or a TIFF has no plane
+                of it, so that the chunk consists of the fill value. superseded if the file
+                has another content by now or is not shown any more, so that the document
+                has to be loaded again. Left out for every other reason.
+              schema: { type: string, enum: [absent, superseded] }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "416":
+          description: The range is beyond the object, or not one range
+          headers:
+            Content-Range:
+              required: true
+              description: How large the object is.
+              schema: { type: string, example: "bytes */1048576" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "422":
+          description: The file, or the part of it that the object is made from, is damaged
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "500":
+          description: >-
+            The store was uploaded with this object and has lost it, or the file has changed or
+            cannot be read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "503":
+          description: Too much is in memory at the moment, or an uncompressed copy is being written
+          headers:
+            Retry-After:
+              required: true
               schema: { type: integer, minimum: 1 }
           content:
             application/json:
@@ -7366,6 +7562,145 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/V2BisqueAnnotatedImage"
+    LensSupport:
+      type: object
+      description: >-
+        Whether the Lens engine opens the file, as far as its name, its type, its first bytes and a
+        converted copy tell. Otherwise the previous viewer opens it.
+      additionalProperties: false
+      required: [supported]
+      properties:
+        supported: { type: boolean }
+        reason:
+          type: string
+          description: Either disabled or format. Left out if the engine opens the file.
+        format:
+          type: string
+          enum: [ome-zarr, nifti, tiff, png, jpeg, converted]
+          description: What the engine opens the file as. Left out if it does not.
+    LensRefusal:
+      type: object
+      additionalProperties: false
+      required: [error, reason]
+      properties:
+        error: { type: string, enum: [lens_unsupported, lens_unreadable] }
+        reason:
+          type: string
+          description: >-
+            With lens_unsupported one of disabled, format, data_type and no_coarse_level.
+            With lens_unreadable one of header, truncated, damaged, metadata, too_large and
+            preparing.
+    LensDocument:
+      type: object
+      additionalProperties: false
+      required: [format, version, store, image, metadata]
+      properties:
+        format: { type: string, example: ultra-lens }
+        version: { type: integer, example: 1 }
+        store:
+          type: string
+          pattern: "^lens/store/[0-9a-f]{16}/$"
+          description: Address of the store, relative to the one of the document.
+        image:
+          type: string
+          description: Path of the picture in the store. It is empty for the root.
+        metadata:
+          type: object
+          description: >-
+            The text of each metadata file the picture needs, by its path in the store. It is the
+            same as in the store, except if semantics was asked for and leads to other levels.
+          additionalProperties: { type: string }
+        ultra: { $ref: "#/components/schemas/LensFacts" }
+    LensFacts:
+      type: object
+      description: >-
+        Facts OME-Zarr has no place for. Each one that is present wins over the metadata,
+        and what the file does not say is left out.
+      additionalProperties: false
+      properties:
+        name: { type: string }
+        semantics:
+          type: string
+          description: One of intensity, labels and rgb.
+        space:
+          type: object
+          additionalProperties: false
+          required: [index_to_world, frame]
+          properties:
+            index_to_world:
+              type: array
+              description: >-
+                Three rows of four numbers. They carry the index (x, y, z, 1) of a sample
+                centre of the finest level to world coordinates.
+              minItems: 12
+              maxItems: 12
+              items: { type: number, format: double }
+            unit: { type: string, example: millimeter }
+            frame:
+              type: string
+              description: In patient +x is right, +y front and +z head. In image +y is down and +z away.
+              enum: [patient, image]
+        channels:
+          type: array
+          description: >-
+            One entry for each channel, in the order they are stored. The server puts name and color
+            into the metadata, as omero.channels, and does not send them here yet. It leaves active
+            out: only an OME-Zarr store says which channels are on at first, in its own metadata.
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              name: { type: string }
+              color: { type: string, example: "#ffffff" }
+              active: { type: boolean }
+              window:
+                type: array
+                description: The dark and the bright end, in physical units.
+                minItems: 2
+                maxItems: 2
+                items: { type: number, format: double }
+              slope:
+                type: number
+                format: double
+                description: A physical value is slope times the stored code plus intercept.
+              intercept: { type: number, format: double }
+              unit: { type: string, example: HU }
+        time:
+          type: object
+          additionalProperties: false
+          required: [step, unit]
+          properties:
+            step: { type: number, format: double }
+            unit: { type: string, example: second }
+        no_data:
+          type: number
+          format: double
+          description: A stored code, not a physical value.
+        initial:
+          type: object
+          description: Where the viewer starts. The server does not send it yet.
+          additionalProperties: false
+          properties:
+            time: { type: integer }
+            index:
+              type: array
+              minItems: 3
+              maxItems: 3
+              items: { type: integer }
+        images:
+          type: array
+          description: The pictures of a store that holds several.
+          items:
+            type: object
+            additionalProperties: false
+            required: [path]
+            properties:
+              path: { type: string }
+              name: { type: string }
+        notes:
+          type: array
+          description: Codes for what the interface discloses, such as space:sform.
+          items: { type: string }
     V2APIErrorResponse:
       type: object
       additionalProperties: false

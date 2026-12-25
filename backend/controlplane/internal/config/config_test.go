@@ -1,6 +1,12 @@
 package config
 
 import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -78,6 +84,45 @@ func TestLoadRunRecoveryCanBeConfigured(t *testing.T) {
 	}
 	if cfg.RunRecoveryBatchLimit != 123 {
 		t.Fatalf("RunRecoveryBatchLimit = %d, want 123", cfg.RunRecoveryBatchLimit)
+	}
+}
+
+func TestLoadLensEngineIsOffAndOpensAllFormatsByDefault(t *testing.T) {
+	for _, name := range []string{"ULTRA_CONTROL_LENS_ENGINE_ENABLED", "ULTRA_CONTROL_LENS_ENGINE_FORMATS"} {
+		t.Setenv(name, "") // puts the value of the shell back after the test
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := Load()
+	if cfg.LensEngineEnabled {
+		t.Fatalf("LensEngineEnabled = true, want false until an operator switches it on")
+	}
+	want := []string{"ome-zarr", "nifti", "tiff", "png", "jpeg", "converted"}
+	if !slices.Equal(cfg.LensEngineFormats, want) {
+		t.Fatalf("LensEngineFormats = %q, want %q", cfg.LensEngineFormats, want)
+	}
+}
+
+func TestLoadLensEngineCanBeConfigured(t *testing.T) {
+	t.Setenv("ULTRA_CONTROL_LENS_ENGINE_ENABLED", "true")
+	for _, testCase := range []struct {
+		value string
+		want  []string
+	}{
+		{value: "nifti", want: []string{"nifti"}},
+		{value: " nifti , ome-zarr ,", want: []string{"nifti", "ome-zarr"}},
+		{value: "", want: nil},
+		{value: " , ", want: nil},
+	} {
+		t.Setenv("ULTRA_CONTROL_LENS_ENGINE_FORMATS", testCase.value)
+		cfg := Load()
+		if !cfg.LensEngineEnabled {
+			t.Fatalf("LensEngineEnabled = false, want true")
+		}
+		if !slices.Equal(cfg.LensEngineFormats, testCase.want) {
+			t.Fatalf("LensEngineFormats for %q = %q, want %q", testCase.value, cfg.LensEngineFormats, testCase.want)
+		}
 	}
 }
 
@@ -262,5 +307,33 @@ func TestValidateRequiresSecretEncryptionKeyWhenBisqueIsConfiguredInProduction(t
 	cfg.SecretEncryptionKey = "01234567890123456789012345678901"
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate() error = %v, want nil with BisQue secret key", err)
+	}
+}
+
+// The files with settings name the formats of the Lens engine too. Where one of them lags behind, a
+// format stays switched off, and nobody learns why.
+func TestSettingFilesOpenAllFormatsOfTheLensEngine(t *testing.T) {
+	const setting = "ULTRA_CONTROL_LENS_ENGINE_FORMATS"
+	t.Setenv(setting, "") // puts the value of the shell back after the test
+	if err := os.Unsetenv(setting); err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Join(Load().LensEngineFormats, ",")
+	repository := filepath.Join("..", "..", "..", "..")
+	if _, err := os.Stat(filepath.Join(repository, "docker-compose.yml")); errors.Is(err, fs.ErrNotExist) {
+		t.Skip("the control plane lies here without the rest of the project")
+	}
+	list := regexp.MustCompile(`(?m)^\s*(?:` + setting + `=|` + setting + `: \$\{` + setting + `-)([^}\n]*)`)
+	for _, name := range []string{
+		"docker-compose.yml", ".env.example", filepath.Join("deploy", "env", "ultra-backend.env.example"),
+	} {
+		content, err := os.ReadFile(filepath.Join(repository, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := list.FindAllStringSubmatch(string(content), -1)
+		if len(found) != 1 || strings.TrimSpace(found[0][1]) != want {
+			t.Errorf("%s sets the formats to %q, want %q", name, found, want)
+		}
 	}
 }

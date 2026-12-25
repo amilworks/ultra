@@ -619,28 +619,28 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 		core, err := ngff.cachedImageServiceViewerInfo(r.Context(), path)
 		if err != nil {
 			if imageServiceUndecodable(err) {
-				deps.writeUnsupportedFormatViewer(w, record)
+				deps.writeUnsupportedFormatViewer(w, record, path)
 				return
 			}
-			writeError(w, http.StatusBadGateway, fmt.Errorf("ngff viewer-info: %w", err))
+			deps.writeViewerError(w, record, path, http.StatusBadGateway, fmt.Errorf("ngff viewer-info: %w", err))
 			return
 		}
 		injectControlPlaneViewerFields(core, record)
-		writeJSON(w, http.StatusOK, core)
+		deps.writeViewerDescriptor(w, record, path, core)
 		return
 	}
 	if deps.ngffServiceUnavailable(record, path) {
-		writeError(w, http.StatusServiceUnavailable, errNgffServiceNotConfigured)
+		deps.writeViewerError(w, record, path, http.StatusServiceUnavailable, errNgffServiceNotConfigured)
 		return
 	}
 	if prefersBioioReader(record.OriginalName) {
 		if preferred, admitted := deps.preferredBioioDerivedViewerInfo(r.Context(), root, record, path); admitted {
 			injectControlPlaneViewerFields(preferred, record)
-			writeJSON(w, http.StatusOK, preferred)
+			deps.writeViewerDescriptor(w, record, path, preferred)
 			return
 		}
 		deps.enqueuePyramidDerivation(r.Context(), root, record, path, "prefer-bioio")
-		deps.writeUnsupportedFormatViewer(w, record)
+		deps.writeUnsupportedFormatViewer(w, record, path)
 		return
 	}
 	core, err := deps.cachedImageServiceViewerInfo(r.Context(), path)
@@ -664,7 +664,7 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 			// couldn't decode this image, e.g. a series-suffixed ".lif_15" name), and
 			// meanwhile show a calm "preview unavailable" card.
 			deps.enqueuePyramidDerivation(r.Context(), root, record, path, "transcode")
-			deps.writeUnsupportedFormatViewer(w, record)
+			deps.writeUnsupportedFormatViewer(w, record, path)
 			return
 		}
 		// Transport error / sidecar outage: graceful fallback to the legacy native viewer.
@@ -697,7 +697,7 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 		}
 	}
 	injectControlPlaneViewerFields(core, record)
-	writeJSON(w, http.StatusOK, core)
+	deps.writeViewerDescriptor(w, record, path, core)
 }
 
 // writeUnsupportedFormatViewer emits an explicit "this engine build cannot decode
@@ -706,14 +706,18 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 // download URL — and can render a calm "preview unavailable, download instead" card
 // rather than a broken 1x1 canvas stuck on "Loading…". axis_sizes is kept (zeroed) so
 // existing viewer-info parsers that read it unconditionally don't choke.
-func (deps ServerDeps) writeUnsupportedFormatViewer(w http.ResponseWriter, record resourceRecord) {
-	fileIDSegment := url.PathEscape(record.FileID)
-	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(record.OriginalName)), ".")
-	label := strings.ToUpper(ext)
+func (deps ServerDeps) writeUnsupportedFormatViewer(w http.ResponseWriter, record resourceRecord, path string) {
+	label := strings.ToUpper(strings.TrimPrefix(filepath.Ext(record.OriginalName), "."))
 	if label == "" {
 		label = "this format"
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	deps.writeUndecodableViewer(w, record, path, fmt.Sprintf("%s files can't be previewed by the image engine yet. Download the original to open it in a desktop tool.", label))
+}
+
+func (deps ServerDeps) writeUndecodableViewer(w http.ResponseWriter, record resourceRecord, path, message string) {
+	fileIDSegment := url.PathEscape(record.FileID)
+	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(record.OriginalName)), ".")
+	deps.writeViewerDescriptor(w, record, path, map[string]any{
 		"kind":             "unsupported",
 		"decodable":        false,
 		"file_id":          record.FileID,
@@ -730,7 +734,7 @@ func (deps ServerDeps) writeUnsupportedFormatViewer(w http.ResponseWriter, recor
 		"service_urls": map[string]any{
 			"download": "/v2/resources/" + fileIDSegment + "/download",
 		},
-		"message": fmt.Sprintf("%s files can't be previewed by the image engine yet. Download the original to open it in a desktop tool.", label),
+		"message": message,
 	})
 }
 
@@ -1865,6 +1869,7 @@ func boundedThumbnailDimensions(width, height int) (int, int) {
 type niftiThumbnailPlan struct {
 	path              string
 	geometry          niftiGeometry
+	upright           lensUpright
 	gzipped           bool
 	headerConsumed    int
 	planeOffset       int64
@@ -1943,7 +1948,7 @@ func niftiThumbnailPreflight(path string) (niftiThumbnailPlan, error) {
 		return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail admission estimate overflows")
 	}
 	return niftiThumbnailPlan{
-		path: path, geometry: geometry, gzipped: gzipped, headerConsumed: consumed,
+		path: path, geometry: geometry, upright: lensUprightOf(header), gzipped: gzipped, headerConsumed: consumed,
 		planeOffset: planeOffset, planeBytes: planeBytes, decompressionWork: decompressionWork,
 		reservation: reservation,
 	}, nil
@@ -2005,10 +2010,14 @@ func readNiftiThumbnailPlane(plan niftiThumbnailPlan) ([]byte, error) {
 	return plane, nil
 }
 
-func renderNiftiThumbnailPNG(path string, request *http.Request, budget *byteAdmissionBudget) ([]byte, error) {
+// renderNiftiThumbnailPNG draws the plane in the middle as it is stored, or as the Lens engine shows it.
+func renderNiftiThumbnailPNG(path string, request *http.Request, budget *byteAdmissionBudget, asInLens bool) ([]byte, error) {
 	plan, err := niftiThumbnailPreflight(path)
 	if err != nil {
 		return nil, err
+	}
+	if !asInLens {
+		plan.upright = lensUpright{}
 	}
 	if !budget.tryAcquire(plan.reservation) {
 		return nil, errThumbnailAdmission
@@ -2040,7 +2049,7 @@ func renderNiftiThumbnailPNG(path string, request *http.Request, budget *byteAdm
 	if windowMax < windowMin {
 		windowMin, windowMax = windowMax, windowMin
 	}
-	source := image.NewGray(image.Rect(0, 0, volume.Width, volume.Height))
+	source := image.NewGray(image.Rectangle{Max: plan.upright.size(volume.Width, volume.Height)})
 	gamma := transform.Gamma
 	if gamma <= 0 {
 		gamma = 1
@@ -2062,12 +2071,13 @@ func renderNiftiThumbnailPNG(path string, request *http.Request, budget *byteAdm
 			if transform.Negative {
 				pixel = 255 - pixel
 			}
-			source.SetGray(x, y, color.Gray{Y: pixel})
+			at := plan.upright.place(x, y, volume.Width, volume.Height)
+			source.SetGray(at.X, at.Y, color.Gray{Y: pixel})
 		}
 	}
-	targetWidth, targetHeight := boundedThumbnailDimensions(volume.Width, volume.Height)
+	targetWidth, targetHeight := boundedThumbnailDimensions(source.Rect.Dx(), source.Rect.Dy())
 	var output image.Image = source
-	if targetWidth != volume.Width || targetHeight != volume.Height {
+	if targetWidth != source.Rect.Dx() || targetHeight != source.Rect.Dy() {
 		target := image.NewGray(image.Rect(0, 0, targetWidth, targetHeight))
 		xdraw.ApproxBiLinear.Scale(target, target.Bounds(), source, source.Bounds(), xdraw.Src, nil)
 		output = target
@@ -2227,7 +2237,8 @@ func (deps ServerDeps) handleServeResourceThumbnail(w http.ResponseWriter, r *ht
 		return
 	}
 	if isNiftiUpload(record.OriginalName, record.ContentType) {
-		body, err := renderNiftiThumbnailPNG(path, r, thumbnailInFlightBudget)
+		asInLens := deps.lensSupport(record, path).Supported
+		body, err := renderNiftiThumbnailPNG(path, r, thumbnailInFlightBudget, asInLens)
 		if err != nil {
 			status := http.StatusUnsupportedMediaType
 			if errors.Is(err, errThumbnailAdmission) {

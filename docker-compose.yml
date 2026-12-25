@@ -222,6 +222,10 @@ services:
       ULTRA_CONTROL_VLM_MODEL: "${ULTRA_CONTROL_VLM_MODEL:-Qwen3.6-27B}"
       ULTRA_CONTROL_VLM_API_KEY: "${ULTRA_CONTROL_VLM_API_KEY:-}"
       ULTRA_CONTROL_NGFF_SERVICE_URL: ${ULTRA_CONTROL_NGFF_SERVICE_URL:-http://ngff-service:8091}
+      # The Lens engine draws these formats in the browser. Off, the previous viewer
+      # opens everything. An empty list of formats switches it off as well.
+      ULTRA_CONTROL_LENS_ENGINE_ENABLED: ${ULTRA_CONTROL_LENS_ENGINE_ENABLED:-false}
+      ULTRA_CONTROL_LENS_ENGINE_FORMATS: ${ULTRA_CONTROL_LENS_ENGINE_FORMATS-ome-zarr,nifti,tiff,png,jpeg,converted}
       ULTRA_CONTROL_AUTH_PROVIDER: ${ULTRA_AUTH_PROVIDER:-dev}
       ULTRA_CONTROL_DEV_ADMIN_ENABLED: ${ULTRA_DEV_ADMIN_ENABLED:-true}
       # Independent emergency stops for model-side Notes retrieval and append

@@ -197,6 +197,63 @@ func TestLoadNiftiScalarVolumeAtRejectsOversizeVolume(t *testing.T) {
 	}
 }
 
+// A damaged file can unpack without an error. Then only the checksum behind the last volume tells.
+func TestLoadNiftiScalarVolumeAtComparesTheChecksum(t *testing.T) {
+	t.Setenv("ULTRA_CONTROL_NIFTI_DECOMPRESS_CACHE", "0") // force the streaming path
+	path := filepath.Join(t.TempDir(), "scan.nii.gz")
+	// behind is how many more samples there are than the header says.
+	behind := 0
+	write := func(timeCount int, change func(packed []byte) []byte) {
+		t.Helper()
+		writeUint16Nifti(t, path, 4, 2, 2, 2, timeCount, 1, make([]uint16, 8*timeCount+behind), true)
+		packed, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, change(packed), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	damage := func(packed []byte) []byte {
+		packed[len(packed)-5] ^= 1
+		return packed
+	}
+	for name, change := range map[string]func(packed []byte) []byte{
+		"as it was written":     func(packed []byte) []byte { return packed },
+		"with a line end":       func(packed []byte) []byte { return append(packed, '\n') },
+		"with padding":          func(packed []byte) []byte { return append(packed, make([]byte, 512)...) },
+		"without its last byte": func(packed []byte) []byte { return packed[:len(packed)-1] },
+	} {
+		write(1, change)
+		if _, err := loadNiftiScalarVolumeAt(path, 0, 0); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	write(1, damage)
+	if _, err := loadNiftiScalarVolumeAt(path, 0, 0); !errors.Is(err, gzip.ErrChecksum) {
+		t.Errorf("damaged: error = %v", err)
+	}
+	// Behind an earlier volume a whole series may follow.
+	write(3, damage)
+	if _, err := loadNiftiScalarVolumeAt(path, 1, 0); err != nil {
+		t.Errorf("the second of three volumes: %v", err)
+	}
+	if _, err := loadNiftiScalarVolumeAt(path, 2, 0); !errors.Is(err, gzip.ErrChecksum) {
+		t.Errorf("the last of three volumes: error = %v", err)
+	}
+	// A file with more axes than a viewer shows has more behind them. Nobody waits for all of it.
+	behind = 100
+	write(1, damage)
+	if _, err := loadNiftiScalarVolumeAt(path, 0, 0); !errors.Is(err, gzip.ErrChecksum) {
+		t.Errorf("with a little behind: error = %v", err)
+	}
+	behind = niftiMostBehind
+	write(1, damage)
+	if _, err := loadNiftiScalarVolumeAt(path, 0, 0); err != nil {
+		t.Errorf("with much behind: %v", err)
+	}
+}
+
 func TestNiftiDecompressSidecarServesRandomAccess(t *testing.T) {
 	dir := t.TempDir()
 	gz := filepath.Join(dir, "series.nii.gz")
@@ -402,7 +459,7 @@ func TestNiftiDecompressionDoesNotBlockDeletionOrPublishLate(t *testing.T) {
 			func(writer io.Writer, reader io.Reader) (int64, error) {
 				close(copyStarted)
 				<-releaseCopy
-				return io.Copy(writer, reader)
+				return copyGunzipped(writer, reader)
 			},
 		)
 	}()
@@ -470,7 +527,7 @@ func TestNiftiPublicationRejectsReplacedStageGeneration(t *testing.T) {
 	}
 	defer uploadRoot.Close()
 	stage, err := buildDecompressedNiftiStage(
-		context.Background(), uploadRoot, resourceID, sourceName, digest, destinationName, io.Copy,
+		context.Background(), uploadRoot, resourceID, sourceName, digest, destinationName, copyGunzipped,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -519,7 +576,7 @@ func TestNiftiPublicationAcceptsOwnedStageRename(t *testing.T) {
 	}
 	defer uploadRoot.Close()
 	stage, err := buildDecompressedNiftiStage(
-		context.Background(), uploadRoot, resourceID, sourceName, digest, destinationName, io.Copy,
+		context.Background(), uploadRoot, resourceID, sourceName, digest, destinationName, copyGunzipped,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -562,7 +619,7 @@ func TestNiftiStageBuildRejectsPathReplacementBeforeAdoption(t *testing.T) {
 		digest,
 		destinationName,
 		func(writer io.Writer, reader io.Reader) (int64, error) {
-			written, copyErr := io.Copy(writer, reader)
+			written, copyErr := copyGunzipped(writer, reader)
 			if copyErr != nil {
 				return written, copyErr
 			}

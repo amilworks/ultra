@@ -80,6 +80,11 @@ type ServerDeps struct {
 	// DatabaseDiagnostics reports read-only Postgres pool and pg_stat_statements
 	// health for the admin overview. Nil is expected for the in-memory store.
 	DatabaseDiagnostics DatabaseDiagnosticsProvider
+	// LensEngineEnabled switches the Lens engine's routes on.
+	LensEngineEnabled bool
+	// LensEngineFormats names the formats the Lens engine opens. Taking one out sends
+	// its files back to the previous viewer.
+	LensEngineFormats []string
 	// adminSnapshots collapses concurrent admin snapshot computations into
 	// one; set by NewRouter.
 	adminSnapshots *singleflight.Group
@@ -101,6 +106,8 @@ type ServerDeps struct {
 	// noteModelFeatures are server-authoritative rollout gates for model Notes
 	// and mandatory browser revision CAS.
 	noteModelFeatures noteModelFeatureConfig
+	// lens holds what the Lens routes share between requests. Set by NewRouter.
+	lens *lensEngine
 }
 
 type workerAuthState int
@@ -626,6 +633,13 @@ func NewRouter(deps ServerDeps) http.Handler {
 	if !deps.noteModelFeatures.initialized {
 		deps.noteModelFeatures = newNoteModelFeatureConfigFromEnv()
 	}
+	if deps.lens == nil {
+		deps.lens = newLensEngine()
+	}
+	if unknown := deps.unknownLensFormats(); deps.LensEngineEnabled && len(unknown) > 0 {
+		slog.Warn("the settings of the Lens engine name formats that do not exist",
+			"unknown", unknown, "known", lensFormats)
+	}
 	if !deps.WorkOS.Enabled() {
 		_ = deps.ensureLocalBootstrapAccounts(context.Background())
 	}
@@ -688,6 +702,8 @@ func NewRouter(deps ServerDeps) http.Handler {
 			r.Get("/uploads/{file_id}/scene3d/chunk/{index}", deps.handleGetUploadScene3dChunk)
 			r.Get("/uploads/{file_id}/scene3d/image/{index}", deps.handleGetUploadScene3dCameraImage)
 			r.Get("/uploads/{file_id}/scene3d/lod/{artifact}", deps.handleGetUploadScene3dLodArtifact)
+			r.Get("/uploads/{file_id}/lens", deps.handleGetUploadLens)
+			r.Get("/uploads/{file_id}/lens/store/{content}/*", deps.handleServeUploadLensStore)
 			r.Get("/uploads/{file_id}/tiles/{axis}/{level}/{tile_x}/{tile_y}", deps.handleServeUploadTiles)
 			r.Get("/uploads/{file_id}/atlas", deps.handleServeUploadAtlas)
 			r.Get("/uploads/{file_id}/histogram", deps.handleGetUploadHistogramService)
@@ -8540,7 +8556,7 @@ func (deps ServerDeps) handleGetUploadViewer(w http.ResponseWriter, r *http.Requ
 	}
 	imageInfo := uploadImageDescriptorForPath(path, record.ContentType)
 	if imageInfo.OME != nil {
-		deps.writeOMETiffUploadViewer(w, record, imageInfo)
+		deps.writeOMETiffUploadViewer(w, record, path, imageInfo)
 		return
 	}
 	width, height, warnings := imageInfo.Width, imageInfo.Height, imageInfo.Warnings
@@ -8576,7 +8592,7 @@ func (deps ServerDeps) handleGetUploadViewer(w http.ResponseWriter, r *http.Requ
 		"slice":     "/v2/uploads/" + fileIDSegment + "/slice",
 		"histogram": "/v2/uploads/" + fileIDSegment + "/histogram",
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	deps.writeViewerDescriptor(w, record, path, map[string]any{
 		"kind":          "image",
 		"file_id":       record.FileID,
 		"original_name": record.OriginalName,
@@ -8623,7 +8639,7 @@ func (deps ServerDeps) handleGetUploadViewer(w http.ResponseWriter, r *http.Requ
 	})
 }
 
-func (deps ServerDeps) writeOMETiffUploadViewer(w http.ResponseWriter, record resourceRecord, imageInfo uploadImageDescriptor) {
+func (deps ServerDeps) writeOMETiffUploadViewer(w http.ResponseWriter, record resourceRecord, path string, imageInfo uploadImageDescriptor) {
 	meta := imageInfo.OME
 	if meta == nil {
 		writeError(w, http.StatusUnsupportedMediaType, errors.New("OME-TIFF metadata is unavailable"))
@@ -8662,7 +8678,7 @@ func (deps ServerDeps) writeOMETiffUploadViewer(w http.ResponseWriter, record re
 		)
 		viewerCapabilities = append(viewerCapabilities, "channel_selection")
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	deps.writeViewerDescriptor(w, record, path, map[string]any{
 		"kind":          "image",
 		"file_id":       record.FileID,
 		"original_name": record.OriginalName,
@@ -8775,12 +8791,15 @@ func (deps ServerDeps) writeNiftiUploadViewer(w http.ResponseWriter, root string
 	}
 	volume, err := loadNiftiScalarVolumeAt(path, 0, 0, sidecarIdentity)
 	if err != nil {
-		writeError(w, http.StatusUnsupportedMediaType, err)
+		deps.writeViewerError(w, record, path, http.StatusUnsupportedMediaType, err)
 		return
 	}
 	// Warm the random-access sidecar for 4D series so the first time-scrub is
-	// already fast; no-op for single-timepoint or uncompressed volumes.
-	maybeDecompressNiftiSidecar(root, record.FileID, record.SHA256, path, volume.TimeCount)
+	// already fast; no-op for single-timepoint or uncompressed volumes. The Lens
+	// engine writes the same file itself, with progress and within its limits.
+	if !deps.lensSupport(record, path).Supported {
+		maybeDecompressNiftiSidecar(root, record.FileID, record.SHA256, path, volume.TimeCount)
+	}
 	dimsOrder := niftiScalarDimsOrder(volume)
 	arrayShape := niftiScalarArrayShape(volume)
 	channelColors := niftiDefaultChannelColors(volume.ChannelCount)
@@ -8839,7 +8858,7 @@ func (deps ServerDeps) writeNiftiUploadViewer(w http.ResponseWriter, root string
 		displayCapabilities = append(displayCapabilities, "orientation_markers")
 		viewerCapabilities = append(viewerCapabilities, "anatomical_orientation")
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	deps.writeViewerDescriptor(w, record, path, map[string]any{
 		"kind":          "image",
 		"file_id":       record.FileID,
 		"original_name": record.OriginalName,
@@ -13960,6 +13979,14 @@ func uploadArrayLayout(height int, width int, channelCount int) (string, []int) 
 	return "YXC", []int{height, width, channelCount}
 }
 
+// A description claims any size with a few characters, and each channel and each plane takes memory here.
+// No real file has so many channels. The planes above the limit are found by the order of the axes, see
+// omeIFDForSelection.
+const (
+	omeMaxChannels = 1 << 16
+	omeMaxPlanes   = 1 << 20
+)
+
 func omeTIFFMetadataForPath(path string) (*omeTIFFMetadata, error) {
 	description, err := tiffImageDescription(path)
 	if err != nil {
@@ -13979,6 +14006,9 @@ func omeTIFFMetadataForPath(path string) (*omeTIFFMetadata, error) {
 	pixels := imageMeta.Pixels
 	if pixels.SizeX <= 0 || pixels.SizeY <= 0 {
 		return nil, errors.New("OME metadata has invalid pixel dimensions")
+	}
+	if pixels.SizeC > omeMaxChannels {
+		return nil, errors.New("OME metadata claims too many channels")
 	}
 	meta := &omeTIFFMetadata{
 		DimensionOrder:  strings.ToUpper(strings.TrimSpace(pixels.DimensionOrder)),
@@ -14030,8 +14060,10 @@ func omeTIFFMetadataForPath(path string) (*omeTIFFMetadata, error) {
 			Color: omeColorToHex("", index),
 		})
 	}
+	planes := 0
 	for _, entry := range pixels.TiffData {
-		planeCount := positiveIntOr(entry.PlaneCount, 1)
+		planeCount := min(positiveIntOr(entry.PlaneCount, 1), omeMaxPlanes-planes)
+		planes += planeCount
 		for offset := 0; offset < planeCount; offset++ {
 			t, z, c := omePlaneCoordinatesForOffset(meta, entry.FirstT, entry.FirstZ, entry.FirstC, offset)
 			if t >= 0 && t < meta.SizeT && z >= 0 && z < meta.SizeZ && c >= 0 && c < meta.SizeC {
@@ -15466,6 +15498,9 @@ func readNiftiSlabRandomAccess(path string, timeIndex, channelIndex int) (niftiG
 	return geom, slab, nil
 }
 
+// niftiMostBehind is how far the previous viewer looks behind the last volume for the checksum.
+const niftiMostBehind = 1 << 20
+
 // readNiftiSlabStreaming serves one volume from a .nii.gz by decompressing the
 // stream only up to the end of the requested slab and retaining just that slab.
 // Memory stays bounded to one volume; the tail of the series is never held.
@@ -15507,6 +15542,16 @@ func readNiftiSlabStreaming(path string, timeIndex, channelIndex int) (niftiGeom
 	slab := make([]byte, length)
 	if _, err := io.ReadFull(zr, slab); err != nil {
 		return niftiGeometry{}, nil, fmt.Errorf("read NIfTI volume: %w", err)
+	}
+	// The checksum follows the last volume. Without it, or with something else behind it, the file still
+	// has all of its voxels. So does one with much more in it, such as further axes.
+	if offset+length == geom.volumeOffset(0, geom.channelCount) {
+		switch err := checkGzipPart(zr, niftiMostBehind); {
+		case err == nil, errors.Is(err, errTooMuchBehind):
+		case errors.Is(err, gzip.ErrHeader), errors.Is(err, io.ErrUnexpectedEOF):
+		default:
+			return niftiGeometry{}, nil, fmt.Errorf("read NIfTI volume: %w", err)
+		}
 	}
 	return geom, slab, nil
 }

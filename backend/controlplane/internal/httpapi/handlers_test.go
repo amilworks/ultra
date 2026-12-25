@@ -15110,6 +15110,43 @@ func testRGBPNGBytes(t *testing.T, width int, height int, pixels []color.RGBA) [
 	return buffer.Bytes()
 }
 
+// Both claims are only a little above the limits, so that this test does no harm if they are gone.
+func TestOMEMetadataDoesNotFollowEveryClaim(t *testing.T) {
+	describe := func(claims string) (*omeTIFFMetadata, error) {
+		page := newLensTestPage(4, 4)
+		page.texts = map[int]string{270: `<OME><Image><Pixels SizeX="4" SizeY="4" ` + claims + `</Pixels></Image></OME>`}
+		path := filepath.Join(t.TempDir(), "claims.ome.tif")
+		if err := os.WriteFile(path, lensTestTIFF(page), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return omeTIFFMetadataForPath(path)
+	}
+	for channels, isFine := range map[int]bool{omeMaxChannels: true, omeMaxChannels + 1: false} {
+		meta, err := describe(fmt.Sprintf(`SizeC="%d">`, channels))
+		if (err == nil) != isFine {
+			t.Errorf("%d channels: %v", channels, err)
+		}
+		if isFine && len(meta.ChannelNames) != channels {
+			t.Errorf("%d channels have %d names", channels, len(meta.ChannelNames))
+		}
+	}
+	const half = omeMaxPlanes/2 + 10
+	meta, err := describe(fmt.Sprintf(`DimensionOrder="XYCZT" SizeT="%d">`+
+		`<TiffData PlaneCount="%d"/><TiffData IFD="%d" FirstT="%d" PlaneCount="%d"/><TiffData IFD="7" FirstT="9"/>`,
+		2*half, half, half, half, half))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(meta.TiffData) != omeMaxPlanes {
+		t.Errorf("%d planes are kept", len(meta.TiffData))
+	}
+	for _, plane := range []int{0, half, 2*half - 1} {
+		if got := omeIFDForSelection(meta, omePlaneKey{T: plane}); got != plane {
+			t.Errorf("time %d is on page %d", plane, got)
+		}
+	}
+}
+
 func testMinimalTIFFBytes(t *testing.T, width int, height int) []byte {
 	return testGray16TIFFBytes(t, width, height, nil)
 }

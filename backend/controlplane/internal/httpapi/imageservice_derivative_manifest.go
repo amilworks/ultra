@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -599,21 +600,40 @@ func openRegularNoFollow(path string) (*os.File, derivativeSourceStat, error) {
 	return file, openedGeneration, nil
 }
 
+var errNotRegularFile = errors.New("path is not a regular file")
+
 func regularFileInfo(path string) (os.FileInfo, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return nil, errors.New("path is not a regular file")
+		return nil, errNotRegularFile
 	}
 	return info, nil
 }
 
+// errNoDerivative means that there is no derivative, or none that is complete and was made of
+// this content. Any other error comes from the disk, and may be gone the next time.
+var errNoDerivative = errors.New("no derivative was made of this content")
+
+// derivativeFileError tells a file that is not there from one that cannot be read at the moment.
+func derivativeFileError(err error) error {
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errNotRegularFile) {
+		return errNoDerivative
+	}
+	return err
+}
+
 func verifiedFileDigest(path, expected string, initial os.FileInfo) bool {
+	return checkFileDigest(path, expected, initial) == nil
+}
+
+// checkFileDigest returns errNoDerivative for a file with other content than expected.
+func checkFileDigest(path, expected string, initial os.FileInfo) error {
 	initialGeneration, ok := fileGeneration(initial)
 	if !ok {
-		return false
+		return errNoDerivative
 	}
 	cacheKey := fmt.Sprintf(
 		"%s:%d:%d:%d:%d:%d",
@@ -624,54 +644,77 @@ func verifiedFileDigest(path, expected string, initial os.FileInfo) bool {
 		initialGeneration.MtimeNS,
 		initialGeneration.CtimeNS,
 	)
-	cached, cachedOK := derivativeDigestCache.get(cacheKey)
-	if cachedOK {
-		return cached == expected
+	digest, cachedOK := derivativeDigestCache.get(cacheKey)
+	if !cachedOK {
+		value, err, _ := derivativeDigestFlights.Do(cacheKey, func() (any, error) {
+			// A concurrent waiter may have populated the cache before this flight began.
+			digest, digestOK := derivativeDigestCache.get(cacheKey)
+			if digestOK {
+				return digest, nil
+			}
+			digest, err := fileDigestOf(path, initialGeneration)
+			if err == nil {
+				derivativeDigestCache.put(cacheKey, digest)
+			}
+			return digest, err
+		})
+		if err != nil {
+			return err
+		}
+		digest = value.(string)
 	}
-	value, err, _ := derivativeDigestFlights.Do(cacheKey, func() (any, error) {
-		// A concurrent waiter may have populated the cache before this flight began.
-		digest, digestOK := derivativeDigestCache.get(cacheKey)
-		if digestOK {
-			return digest, nil
-		}
-		file, openedGeneration, openErr := openRegularNoFollow(path)
-		if openErr != nil {
-			return "", openErr
-		}
-		if openedGeneration != initialGeneration {
-			_ = file.Close()
-			return "", errors.New("derivative artifact generation changed while opening")
-		}
-		hasher := sha256.New()
-		_, copyErr := io.Copy(hasher, file)
-		closeErr := file.Close()
-		after, statErr := regularFileInfo(path)
-		afterGeneration, afterOK := fileGeneration(after)
-		if copyErr != nil || closeErr != nil || statErr != nil || !afterOK || afterGeneration != initialGeneration {
-			return "", errors.New("derivative artifact changed while hashing")
-		}
-		digest = hex.EncodeToString(hasher.Sum(nil))
-		derivativeDigestCache.put(cacheKey, digest)
-		return digest, nil
-	})
+	if digest != expected {
+		return errNoDerivative
+	}
+	return nil
+}
+
+// fileDigestOf hashes one generation of a file, and fails if there is another one before it has ended.
+func fileDigestOf(path string, generation derivativeSourceStat) (string, error) {
+	file, openedGeneration, err := openRegularNoFollow(path)
 	if err != nil {
-		return false
+		return "", err
 	}
-	digest, ok := value.(string)
-	return ok && digest == expected
+	defer file.Close()
+	if openedGeneration != generation {
+		return "", errors.New("derivative artifact generation changed while opening")
+	}
+	hasher := sha256.New()
+	if _, err := io.Copy(hasher, file); err != nil {
+		return "", err
+	}
+	after, err := regularFileInfo(path)
+	if afterGeneration, ok := fileGeneration(after); err != nil || !ok || afterGeneration != generation {
+		return "", errors.New("derivative artifact changed while hashing")
+	}
+	return hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
 func readDerivativeManifest(root string, record resourceRecord, sourcePath string) (derivativeManifest, string, bool) {
+	manifest, artifactPath, err := findDerivative(root, record, sourcePath)
+	return manifest, artifactPath, err == nil
+}
+
+// findDerivative returns the manifest of a derivative and its path, after both were compared with
+// the source. The error is errNoDerivative if there is none that can be used.
+func findDerivative(root string, record resourceRecord, sourcePath string) (derivativeManifest, string, error) {
+	fail := func(err error) (derivativeManifest, string, error) { return derivativeManifest{}, "", err }
 	manifestPath := derivedPyramidManifestPath(root, record.FileID)
 	manifestInfo, err := regularFileInfo(manifestPath)
-	if err != nil || manifestInfo.Size() <= 0 || manifestInfo.Size() > maxDerivedPyramidManifestBytes {
-		return derivativeManifest{}, "", false
+	if err != nil {
+		return fail(derivativeFileError(err))
+	}
+	if manifestInfo.Size() <= 0 || manifestInfo.Size() > maxDerivedPyramidManifestBytes {
+		return fail(errNoDerivative)
 	}
 	manifestGeneration, manifestGenerationOK := fileGeneration(manifestInfo)
-	sourceInfo, sourceErr := regularFileInfo(sourcePath)
+	sourceInfo, err := regularFileInfo(sourcePath)
+	if err != nil {
+		return fail(derivativeFileError(err))
+	}
 	sourceGeneration, sourceGenerationOK := fileGeneration(sourceInfo)
-	if !manifestGenerationOK || sourceErr != nil || !sourceGenerationOK {
-		return derivativeManifest{}, "", false
+	if !manifestGenerationOK || !sourceGenerationOK {
+		return fail(errNoDerivative)
 	}
 	admissionKey := strings.Join([]string{
 		generationCacheKey(manifestPath, manifestGeneration),
@@ -684,59 +727,82 @@ func readDerivativeManifest(root string, record resourceRecord, sourcePath strin
 		artifactInfo, artifactErr := regularFileInfo(cached.artifactPath)
 		artifactGeneration, artifactOK := fileGeneration(artifactInfo)
 		if artifactErr == nil && artifactOK && artifactGeneration == cached.artifactGeneration {
-			return cached.manifest, cached.artifactPath, true
+			return cached.manifest, cached.artifactPath, nil
 		}
 	}
-	manifestFile, openedManifestGeneration, err := openRegularNoFollow(manifestPath)
-	if err != nil || openedManifestGeneration != manifestGeneration {
-		return derivativeManifest{}, "", false
+	manifest, err := decodeDerivativeManifest(manifestPath, manifestGeneration)
+	if err != nil {
+		return fail(err)
 	}
-	data, readErr := io.ReadAll(io.LimitReader(manifestFile, maxDerivedPyramidManifestBytes+1))
-	closeErr := manifestFile.Close()
-	manifestAfter, afterErr := regularFileInfo(manifestPath)
-	manifestAfterGeneration, manifestAfterOK := fileGeneration(manifestAfter)
-	if readErr != nil || closeErr != nil || afterErr != nil || !manifestAfterOK || manifestAfterGeneration != manifestGeneration || int64(len(data)) != manifestInfo.Size() || validateDerivativeManifestJSON(data) != nil {
-		return derivativeManifest{}, "", false
+	if manifest.Source.SHA256 != strings.ToLower(strings.TrimSpace(record.SHA256)) || manifest.Source.SizeBytes != record.SizeBytes ||
+		sourceGeneration.SizeBytes != manifest.Source.SizeBytes {
+		return fail(errNoDerivative)
 	}
-	var manifest derivativeManifest
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&manifest); err != nil ||
-		(manifest.Schema != derivedPyramidManifestSchema && manifest.Schema != derivedPyramidManifestSchemaV1) ||
-		manifest.ConversionContract != derivedPyramidConversionSchema {
-		return derivativeManifest{}, "", false
-	}
-	if validateDerivativeSemantics(manifest.Semantics) != nil || validateDerivativeProduction(manifest) != nil || !lowercaseSHA256Pattern.MatchString(manifest.Source.SHA256) || manifest.Source.SizeBytes < 0 {
-		return derivativeManifest{}, "", false
-	}
-	if manifest.Source.SHA256 != strings.ToLower(strings.TrimSpace(record.SHA256)) || manifest.Source.SizeBytes != record.SizeBytes {
-		return derivativeManifest{}, "", false
-	}
-	if sourceGeneration.SizeBytes != manifest.Source.SizeBytes || !verifiedFileDigest(sourcePath, manifest.Source.SHA256, sourceInfo) {
-		return derivativeManifest{}, "", false
+	if err := checkFileDigest(sourcePath, manifest.Source.SHA256, sourceInfo); err != nil {
+		return fail(derivativeFileError(err))
 	}
 	if !lowercaseSHA256Pattern.MatchString(manifest.Artifact.SHA256) || manifest.Artifact.SizeBytes <= 0 {
-		return derivativeManifest{}, "", false
+		return fail(errNoDerivative)
 	}
 	expectedBasename := fmt.Sprintf("%s__pyramid.sha256-%s.tif", record.FileID, manifest.Artifact.SHA256)
 	if manifest.Artifact.Basename != expectedBasename || filepath.Base(manifest.Artifact.Basename) != manifest.Artifact.Basename {
-		return derivativeManifest{}, "", false
+		return fail(errNoDerivative)
 	}
 	artifactPath := filepath.Join(root, "derived", manifest.Artifact.Basename)
 	artifactInfo, err := regularFileInfo(artifactPath)
-	if err != nil || artifactInfo.Size() != manifest.Artifact.SizeBytes || !verifiedFileDigest(artifactPath, manifest.Artifact.SHA256, artifactInfo) {
-		return derivativeManifest{}, "", false
+	if err != nil {
+		return fail(derivativeFileError(err))
+	}
+	if artifactInfo.Size() != manifest.Artifact.SizeBytes {
+		return fail(errNoDerivative)
+	}
+	if err := checkFileDigest(artifactPath, manifest.Artifact.SHA256, artifactInfo); err != nil {
+		return fail(derivativeFileError(err))
 	}
 	artifactGeneration, artifactGenerationOK := fileGeneration(artifactInfo)
 	manifestFinal, err := regularFileInfo(manifestPath)
 	manifestFinalGeneration, manifestFinalOK := fileGeneration(manifestFinal)
 	if !artifactGenerationOK || err != nil || !manifestFinalOK || manifestFinalGeneration != manifestGeneration {
-		return derivativeManifest{}, "", false
+		return fail(errDerivativeChanged)
 	}
 	derivativeAdmissionCache.put(admissionKey, derivativeAdmissionEntry{
 		manifest: manifest, artifactPath: artifactPath, artifactGeneration: artifactGeneration,
 	})
-	return manifest, artifactPath, true
+	return manifest, artifactPath, nil
+}
+
+// errDerivativeChanged means that another derivative was published in this moment.
+var errDerivativeChanged = errors.New("the derivative changed while it was read")
+
+// decodeDerivativeManifest reads one generation of a manifest and checks what it says.
+func decodeDerivativeManifest(path string, generation derivativeSourceStat) (derivativeManifest, error) {
+	file, openedGeneration, err := openRegularNoFollow(path)
+	if err != nil {
+		return derivativeManifest{}, derivativeFileError(err)
+	}
+	defer file.Close()
+	if openedGeneration != generation {
+		return derivativeManifest{}, errDerivativeChanged
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxDerivedPyramidManifestBytes+1))
+	if err != nil {
+		return derivativeManifest{}, err
+	}
+	after, err := regularFileInfo(path)
+	if afterGeneration, ok := fileGeneration(after); err != nil || !ok || afterGeneration != generation || int64(len(data)) != generation.SizeBytes {
+		return derivativeManifest{}, errDerivativeChanged
+	}
+	var manifest derivativeManifest
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if validateDerivativeManifestJSON(data) != nil || decoder.Decode(&manifest) != nil ||
+		(manifest.Schema != derivedPyramidManifestSchema && manifest.Schema != derivedPyramidManifestSchemaV1) ||
+		manifest.ConversionContract != derivedPyramidConversionSchema ||
+		validateDerivativeSemantics(manifest.Semantics) != nil || validateDerivativeProduction(manifest) != nil ||
+		!lowercaseSHA256Pattern.MatchString(manifest.Source.SHA256) || manifest.Source.SizeBytes < 0 {
+		return derivativeManifest{}, errNoDerivative
+	}
+	return manifest, nil
 }
 
 func viewerDerivativeSemantics(info map[string]any) (derivativeSemantics, bool) {

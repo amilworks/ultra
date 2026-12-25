@@ -1,0 +1,227 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"os"
+	"slices"
+
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
+	"github.com/go-chi/chi/v5"
+)
+
+const (
+	lensDocumentBytes = 4 << 20
+	// lensMaxLevels is the most that the reader takes. lensNoteLevels tells of those above it.
+	lensMaxLevels  = 16
+	lensNoteLevels = "level:ignored:16"
+)
+
+// Reasons why a file cannot be shown although its kind can.
+const (
+	lensReasonHeader    = "header"    // the header of a NIfTI file is not valid
+	lensReasonTruncated = "truncated" // the file ends before the samples do
+	lensReasonDamaged   = "damaged"   // the content is not valid, such as data that cannot be unpacked
+	lensReasonMetadata  = "metadata"  // metadata of a store is missing, not JSON or wrong
+	lensReasonTooLarge  = "too_large" // a metadata file or the document is over its limit
+	lensReasonPreparing = "preparing" // writing the uncompressed copy failed
+)
+
+// lensRefusal is the error for a file the engine does not show.
+type lensRefusal struct {
+	status int
+	reason string
+}
+
+func (refusal lensRefusal) Error() string {
+	return "the Lens engine does not show the file: " + refusal.reason
+}
+
+func lensUnsupported(reason string) error {
+	return lensRefusal{status: http.StatusUnsupportedMediaType, reason: reason}
+}
+
+func lensUnreadable(reason string) error {
+	return lensRefusal{status: http.StatusUnprocessableEntity, reason: reason}
+}
+
+// lensDocument tells the browser what a file means. The bytes come from the store.
+type lensDocument struct {
+	Format  string `json:"format"`
+	Version int    `json:"version"`
+	// Store is relative to the address of the document.
+	Store string `json:"store"`
+	Image string `json:"image"`
+	// Metadata has the text of each metadata file, by its path in the store. Those of an uploaded
+	// store are unchanged.
+	Metadata map[string]string `json:"metadata"`
+	Ultra    *lensFacts        `json:"ultra,omitempty"`
+}
+
+// lensFacts are those OME-Zarr has no place for. What the file does not say is left out.
+type lensFacts struct {
+	Name      string        `json:"name,omitempty"`
+	Semantics string        `json:"semantics,omitempty"`
+	Space     *lensSpace    `json:"space,omitempty"`
+	Channels  []lensChannel `json:"channels,omitempty"`
+	Time      *lensTime     `json:"time,omitempty"`
+	// NoData is the stored code that stands for "no data", not a physical value.
+	NoData *float64    `json:"no_data,omitempty"`
+	Images []lensImage `json:"images,omitempty"`
+	Notes  []string    `json:"notes,omitempty"`
+}
+
+type lensSpace struct {
+	// IndexToWorld carries (x, y, z, 1) of a sample centre to the world, row by row.
+	IndexToWorld [12]float64 `json:"index_to_world"`
+	Unit         string      `json:"unit,omitempty"`
+	Frame        string      `json:"frame"`
+}
+
+type lensChannel struct {
+	Window    *[2]float64 `json:"window,omitempty"`
+	Slope     *float64    `json:"slope,omitempty"`
+	Intercept *float64    `json:"intercept,omitempty"`
+	Unit      string      `json:"unit,omitempty"`
+}
+
+type lensTime struct {
+	Step float64 `json:"step"`
+	Unit string  `json:"unit"`
+}
+
+type lensImage struct {
+	Path string `json:"path"`
+	Name string `json:"name,omitempty"`
+}
+
+// handleGetUploadLens describes a file, so that the browser can draw it from the store.
+func (deps ServerDeps) handleGetUploadLens(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	authorization, ok := deps.authorizeUploadServingRequest(w, r)
+	if !ok {
+		return
+	}
+	query := r.URL.Query()
+	semantics := query.Get("semantics")
+	if !slices.Contains([]string{"", lensIntensity, lensLabels, lensColour}, semantics) {
+		writeError(w, http.StatusBadRequest, errors.New("semantics is intensity, labels or rgb"))
+		return
+	}
+	body, err := deps.lensDocumentBody(r.Context(), authorization, query.Get("image"), semantics)
+	if err != nil {
+		writeLensDocumentError(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(body)
+}
+
+func (deps ServerDeps) lensDocumentBody(
+	ctx context.Context, authorization uploadServingAuthorization, image, semantics string,
+) ([]byte, error) {
+	source, err := deps.openLensSource(authorization)
+	if err != nil {
+		return nil, err
+	}
+	defer source.close()
+	var document lensDocument
+	if source.format == lensFormatOMEZarr {
+		document, err = deps.lens.describeBundle(ctx, source, image, semantics)
+	} else {
+		document, err = deps.lens.describeFile(ctx, source, image, semantics)
+	}
+	if err != nil {
+		return nil, err
+	}
+	document.Format = "ultra-lens"
+	document.Version = 1
+	var body bytes.Buffer
+	encoder := json.NewEncoder(&body)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(document); err != nil {
+		return nil, err
+	}
+	if body.Len() > lensDocumentBytes {
+		return nil, lensUnreadable(lensReasonTooLarge)
+	}
+	return body.Bytes(), nil
+}
+
+func writeLensDocumentError(w http.ResponseWriter, r *http.Request, err error) {
+	if r.Context().Err() != nil {
+		writeLensGivenUp(w)
+		return
+	}
+	// For the user the file is broken. That the platform lost a part of it is for the log.
+	switch {
+	case errors.Is(err, errLensDamaged):
+		logLensFailure(r, err)
+		err = lensUnreadable(lensReasonMetadata)
+	case errors.Is(err, errLensChanged):
+		logLensFailure(r, err)
+		err = lensUnreadable(lensReasonDamaged)
+	}
+	var refusal lensRefusal
+	var preparing lensPreparing
+	switch {
+	case errors.As(err, &refusal):
+		code := "lens_unsupported"
+		if refusal.status == http.StatusUnprocessableEntity {
+			code = "lens_unreadable"
+		}
+		writeJSON(w, refusal.status, map[string]string{"error": code, "reason": refusal.reason})
+	case errors.As(err, &preparing):
+		w.Header().Set("Retry-After", "1")
+		writeJSON(w, http.StatusAccepted, preparing.answer())
+	case errors.Is(err, errLensPath), errors.Is(err, fs.ErrNotExist), errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusNotFound, store.ErrNotFound)
+	case errors.Is(err, errLensBusy):
+		writeLensBusy(w, err)
+	default:
+		writeLensFailure(w, r, err)
+	}
+}
+
+// writeLensFailure answers a request the server itself could not fulfil.
+func writeLensFailure(w http.ResponseWriter, r *http.Request, err error) {
+	logLensFailure(r, err)
+	writeError(w, http.StatusInternalServerError, errors.New("the stored file could not be read"))
+}
+
+func logLensFailure(r *http.Request, err error) {
+	slog.ErrorContext(r.Context(), "lens request failed",
+		"resource_id", chi.URLParam(r, "file_id"), "error", lensPlainError(err))
+}
+
+// writeLensGivenUp ends the answer to somebody who has given up. A connection of which only one half
+// was closed still carries it, and without a status it would be an empty chunk.
+func writeLensGivenUp(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "1")
+	w.WriteHeader(http.StatusServiceUnavailable)
+}
+
+// writeLensBusy asks the client to come back in a moment.
+func writeLensBusy(w http.ResponseWriter, err error) {
+	w.Header().Set("Retry-After", "1")
+	writeError(w, http.StatusServiceUnavailable, err)
+}
+
+// lensPlainError leaves the paths out that errors of the file system name. They belong neither into
+// the log nor before the user.
+func lensPlainError(err error) error {
+	var pathError *fs.PathError
+	var linkError *os.LinkError
+	switch {
+	case errors.As(err, &pathError):
+		return pathError.Err
+	case errors.As(err, &linkError):
+		return linkError.Err
+	}
+	return err
+}

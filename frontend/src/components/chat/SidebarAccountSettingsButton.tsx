@@ -1,3 +1,4 @@
+import { MeridianSettingsIcon } from "@/components/icons/MeridianIcons";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import {
   DropdownMenu,
@@ -21,7 +22,7 @@ import {
   getAccountSubtitle,
   type AuthMode,
 } from "@/features/auth/accountIdentity";
-import { Activity, LogOut, Settings } from "lucide-react";
+import { Activity, LogOut } from "lucide-react";
 import { memo, useRef } from "react";
 
 type ThemePreference = "system" | "light" | "dark";
@@ -86,7 +87,7 @@ export const SidebarAccountSettingsButton = memo(function SidebarAccountSettings
               <span className="truncate text-caption text-muted-foreground">{accountSubtitle}</span>
             </span>
             {/* Under the button that folds the sidebar, and under the rows' own menus. */}
-            <Settings aria-hidden="true" className="mr-0.5 max-md:mr-1.5" />
+            <MeridianSettingsIcon className="mr-0.5 max-md:mr-1.5" />
           </>
         )}
       </SidebarMenuButton>
@@ -145,7 +146,7 @@ export const SidebarAccountSettingsButton = memo(function SidebarAccountSettings
               destination.current = onOpenSettings;
             }}
           >
-            <Settings aria-hidden="true" />
+            <MeridianSettingsIcon />
             <span>Settings</span>
           </DropdownMenuItem>
           <DropdownMenuSeparator />

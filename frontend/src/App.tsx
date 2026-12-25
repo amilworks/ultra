@@ -332,10 +332,17 @@ import type { SettingsTab } from "./components/AppSettingsDialog";
 import { BrandWordmark } from "./components/BrandWordmark";
 import { BisqueMarkIcon } from "./components/icons/BisqueMarkIcon";
 import {
+  MeridianAdminIcon,
+  MeridianDatasetsIcon,
   MeridianFolderIcon,
+  MeridianImagesIcon,
+  MeridianLensIcon,
+  MeridianLinkIcon,
+  MeridianNewChatIcon,
   MeridianNotesIcon,
+  MeridianTablesIcon,
+  MeridianTrainingIcon,
 } from "./components/icons/MeridianIcons";
-import { LensSidebarIcon } from "./components/icons/LensSidebarIcon";
 import { LiveStreamRegion } from "./components/chat/LiveStreamRegion";
 import { QueuedFollowup } from "./components/chat/QueuedFollowup";
 import { RunLine } from "./components/chat/RunLine";
@@ -377,17 +384,9 @@ import type {
 import {
   Check,
   Copy,
-  Database,
   ImageIcon,
-  Images,
-  Link2,
-  NotebookPen,
   Pencil,
-  PlusIcon,
   Search,
-  Shield,
-  SquarePen,
-  Table2,
   Trash2,
 } from "lucide-react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
@@ -15326,7 +15325,7 @@ export function App() {
     {
       id: "new-chat",
       label: "New chat",
-      icon: <PlusIcon aria-hidden />,
+      icon: <MeridianNewChatIcon />,
       shortcutKey: NEW_CHAT_SHORTCUT_KEY,
       onSelect: createNewConversation,
     },
@@ -15349,7 +15348,7 @@ export function App() {
     {
       id: "training",
       label: "Training",
-      icon: <Database aria-hidden />,
+      icon: <MeridianTrainingIcon />,
       shortcutKey: TRAINING_SHORTCUT_KEY,
       active: activePanel === "training",
       onSelect: openTrainingPanel,
@@ -15359,7 +15358,7 @@ export function App() {
           {
             id: "admin",
             label: "Admin",
-            icon: <Shield aria-hidden />,
+            icon: <MeridianAdminIcon />,
             active: activePanel === "admin",
             onSelect: openAdminPanel,
           },
@@ -15368,7 +15367,7 @@ export function App() {
     {
       id: "lens",
       label: "Lens",
-      icon: <LensSidebarIcon active={activePanel === "scientific-viewer"} aria-hidden="true" />,
+      icon: <MeridianLensIcon />,
       active: activePanel === "scientific-viewer",
       onSelect: openScientificViewerPanel,
     },
@@ -15387,7 +15386,7 @@ export function App() {
         {
           id: "bisque",
           label: "Go to BisQue",
-          icon: <BisqueMarkIcon />,
+          icon: <BisqueMarkIcon moves />,
           shortcutKey: GO_TO_BISQUE_SHORTCUT_KEY,
           href: bisqueNavLinks.home,
         },
@@ -15396,19 +15395,19 @@ export function App() {
               {
                 id: "bisque-images",
                 label: formatBisqueShortcutLabel(bisqueResourceCounts?.image, "image", "images"),
-                icon: <Images aria-hidden />,
+                icon: <MeridianImagesIcon />,
                 href: bisqueNavLinks.images,
               },
               {
                 id: "bisque-datasets",
                 label: formatBisqueShortcutLabel(bisqueResourceCounts?.dataset, "dataset", "datasets"),
-                icon: <Database aria-hidden />,
+                icon: <MeridianDatasetsIcon />,
                 href: bisqueNavLinks.datasets,
               },
               {
                 id: "bisque-tables",
                 label: formatBisqueShortcutLabel(bisqueResourceCounts?.table, "table", "tables"),
-                icon: <Table2 aria-hidden />,
+                icon: <MeridianTablesIcon />,
                 href: bisqueNavLinks.tables,
               },
             ]
@@ -15416,7 +15415,7 @@ export function App() {
               {
                 id: "bisque-link",
                 label: "Link BisQue account",
-                icon: <Link2 aria-hidden />,
+                icon: <MeridianLinkIcon />,
                 onSelect: () => openSettings("bisque"),
               },
             ]),
@@ -15698,7 +15697,7 @@ export function App() {
                   onClick={createNewConversation}
                   aria-label="New chat"
                 >
-                  <SquarePen aria-hidden />
+                  <MeridianNewChatIcon />
                 </Button>
               ) : null}
             </div>
@@ -16206,7 +16205,7 @@ export function App() {
                             <ComposerAttachment
                               key={note.note_id}
                               name={note.title}
-                              icon={<NotebookPen aria-hidden="true" />}
+                              icon={<MeridianNotesIcon />}
                               removeLabel={`Remove Note ${note.title}`}
                               onRemove={() => removeNoteFromActiveConversation(note.note_id)}
                             />

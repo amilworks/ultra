@@ -241,120 +241,42 @@ body:has([data-slot="sidebar"][data-state="collapsed"]) .app-settings-dialog[dat
   }
 }
 
-/* Sidebar navigation carries its meaning in the drawing, not in extra colour.
-   Resources exchanges a closed and open silhouette; Notes writes one short
-   normalized stroke. The shared easing keeps both marks in the same family. */
-.meridian-nav-icon {
+/* The sidebar's icons. Each part has two poses, at rest and pointed at, and MeridianIcons.tsx says what they are:
+   --icon-from and --icon-to are where it stands, --icon-unwritten is how much of a line is still to come, and
+   --icon-shown is whether it is there at rest. Someone who asked for less motion sees the first pose alone,
+   and so does a finger, which has nothing to point with. */
+.meridian-icon {
   overflow: visible;
 }
 
-.meridian-folder-closed,
-.meridian-folder-open {
-  transform-box: fill-box;
+.meridian-icon-part {
+  opacity: var(--icon-shown, 1);
+  stroke-dashoffset: var(--icon-unwritten, 0);
+  transform: var(--icon-from, none);
+  transform-box: view-box;
   transform-origin: center;
-  transition: opacity 180ms var(--motion-ease), transform 220ms var(--motion-ease);
+  transition:
+    opacity var(--motion-icon) var(--motion-ease),
+    stroke-dashoffset var(--motion-icon) var(--motion-ease),
+    transform var(--motion-icon) var(--motion-ease);
 }
 
-.meridian-folder-closed {
-  opacity: 1;
-  transform: translateY(0) scale(1);
-}
-
-.meridian-folder-open {
-  opacity: 0;
-  transform: translateY(0.65px) scale(0.975);
-}
-
-[data-nav]:is(:hover, :focus-visible)
-  .meridian-folder-closed {
-  opacity: 0;
-  transform: translateY(-0.45px) scale(0.985);
-}
-
-[data-nav]:is(:hover, :focus-visible)
-  .meridian-folder-open {
-  opacity: 1;
-  transform: translateY(0) scale(1);
-}
-
-.meridian-notes-pen {
-  transform-box: fill-box;
-  transform-origin: center;
-}
-
-.meridian-notes-ink {
-  opacity: 0;
-  stroke-dasharray: 1;
-  stroke-dashoffset: 1;
-}
-
-[data-nav]:is(:hover, :focus-visible)
-  .meridian-notes-pen {
-  animation: meridian-notes-pen-write 280ms var(--motion-ease) both;
-}
-
-[data-nav]:is(:hover, :focus-visible)
-  .meridian-notes-ink {
-  animation: meridian-notes-ink-write 280ms var(--motion-ease) both;
-}
-
-@keyframes meridian-notes-pen-write {
-  0% {
-    transform: translate(0, 0) rotate(0deg);
-  }
-  38% {
-    transform: translate(-0.62px, 0.34px) rotate(-1.2deg);
-  }
-  70% {
-    transform: translate(-1.05px, 0.62px) rotate(-0.45deg);
-  }
-  100% {
-    transform: translate(0, 0) rotate(0deg);
-  }
-}
-
-@keyframes meridian-notes-ink-write {
-  0%,
-  18% {
-    opacity: 0;
-    stroke-dashoffset: 1;
-  }
-  34% {
-    opacity: 0.62;
-  }
-  100% {
-    opacity: 0.58;
+@media (prefers-reduced-motion: no-preference) and (hover: hover) {
+  :is(a, button, [role="menuitem"]):hover .meridian-icon-part {
+    opacity: 1;
     stroke-dashoffset: 0;
+    transform: var(--icon-to, none);
+    transition-delay: var(--icon-after, 0ms);
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .meridian-folder-closed,
-  .meridian-folder-open {
-    transition: none;
-  }
-
-  [data-nav]:is(:hover, :focus-visible)
-    .meridian-notes-pen,
-  [data-nav]:is(:hover, :focus-visible)
-    .meridian-notes-ink {
-    animation: none;
-  }
-
-  [data-nav]:is(:hover, :focus-visible)
-    .meridian-notes-ink {
-    opacity: 0.58;
+@media (prefers-reduced-motion: no-preference) {
+  :is(a, button, [role="menuitem"]):is(:focus-visible, [data-highlighted]) .meridian-icon-part {
+    opacity: 1;
     stroke-dashoffset: 0;
+    transform: var(--icon-to, none);
+    transition-delay: var(--icon-after, 0ms);
   }
-}
-
-.app-lens-sidebar-icon[data-lens-icon="active"] > path:first-of-type {
-  fill: transparent;
-  transition: fill 160ms var(--motion-ease);
-}
-
-[data-nav][data-active="true"]:hover .app-lens-sidebar-icon[data-lens-icon="active"] > path:first-of-type {
-  fill: currentColor;
 }
 
 /* Skip link. Off the screen until the keyboard reaches it: it only ever appears for the person who

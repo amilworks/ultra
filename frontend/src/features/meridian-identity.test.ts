@@ -178,16 +178,6 @@ describe("the symbol set", () => {
     expect(read("src/components/icons/MeridianIcons.tsx")).toContain("export function ReticleIcon");
   });
 
-  it("normalises the note mark's dash math with pathLength", () => {
-    // pathLength=1 lets the CSS write-on animation use dasharray 1 with no
-    // geometry-dependent magic numbers.
-    expect(read("src/components/icons/MeridianIcons.tsx")).toMatch(
-      /className="meridian-notes-ink"\s*pathLength=\{1\}/
-    );
-    // The recorder trace went with the bar it drew.
-    expect(read("src/components/icons/MeridianIcons.tsx")).not.toContain("TraceIcon");
-  });
-
   it("keeps conversation-menu icons in the calm small-control register", () => {
     // Both menus on a chat draw the one list, and the menu row sizes every icon in it: 16 at the one stroke.
     const row = read("src/components/chat/ConversationHistoryRow.tsx");
@@ -199,28 +189,28 @@ describe("the symbol set", () => {
     expect(stylesSource).not.toContain(".conversation-history-menu-icon");
   });
 
-  it("animates Resources and Notes as authored Meridian navigation marks", () => {
-    const icons = read("src/components/icons/MeridianIcons.tsx");
-    const collapsedRail = read("src/components/chat/CollapsedSidebarRail.tsx");
+  it("draws every place in the sidebar itself, and in one hand", () => {
+    const places = appSource.slice(appSource.indexOf("const sidebarPlaces = "), appSource.indexOf("const accountMenuProps = "));
+    const icons = [...places.matchAll(/icon: <(\w+)/g)].map(([, name]) => name);
+    expect(icons).toHaveLength(12);
+    // The one Lucide icon left is a row that goes nowhere: BisQue’s links are unavailable.
+    expect(icons.filter((name) => !/^(Meridian\w+Icon|BisqueMarkIcon)$/.test(name))).toEqual(["ImageIcon"]);
+    // The rail draws the sidebar's own list, so it gets the same icons.
+    expect(read("src/components/chat/CollapsedSidebarRail.tsx")).toContain("<SidebarPlaceIcons places={places} />");
+  });
 
-    expect(icons).toContain("export function MeridianFolderIcon");
-    expect(icons).toContain("export function MeridianNotesIcon");
-    expect(icons).toMatch(/data-meridian-icon="notes"[\s\S]*pathLength=\{1\}/);
-    expect(appSource).toContain("<MeridianFolderIcon");
-    expect(appSource).toContain("<MeridianNotesIcon");
-    // The rail draws the sidebar's own list, so it gets the same marks.
-    expect(collapsedRail).toContain("<SidebarPlaceIcons places={places} />");
-    expect(stylesSource).toMatch(
-      /\[data-nav\]:is\(:hover, :focus-visible\)\s+\.meridian-folder-open/
-    );
-    expect(stylesSource).toMatch(
-      /\.meridian-folder-closed,[\s\S]*\.meridian-folder-open\s*\{[^}]*transition:[^}]*220ms var\(--motion-ease\)/s
-    );
-    expect(stylesSource).toMatch(/@keyframes meridian-notes-pen-write/);
-    expect(stylesSource).toMatch(/@keyframes meridian-notes-ink-write/);
-    expect(stylesSource).toMatch(
-      /@media \(prefers-reduced-motion: reduce\)[\s\S]*\.meridian-notes-pen,[\s\S]*\.meridian-notes-ink\s*\{[^}]*animation:\s*none;/s
-    );
+  it("moves an icon only between two poses, and only where something points", () => {
+    const from = stylesSource.indexOf(".meridian-icon {");
+    const block = stylesSource.slice(from, stylesSource.indexOf("/* Skip link.", from));
+    expect(block).not.toMatch(/animation|@keyframes/);
+    expect(block.match(/var\(--motion-icon\) var\(--motion-ease\)/g)).toHaveLength(3);
+    // The second pose is written twice, and never outside a question about less motion.
+    const stirred = [...block.matchAll(/transform: var\(--icon-to, none\)/g)];
+    expect(stirred).toHaveLength(2);
+    expect(block.match(/@media \(prefers-reduced-motion: no-preference\)/g)).toHaveLength(2);
+    expect(block.slice(0, block.indexOf("@media"))).not.toContain("--icon-to, none");
+    // A finger leaves :hover behind it, so hover asks for something that can.
+    expect(block).toMatch(/no-preference\) and \(hover: hover\) \{\s*:is\(a, button, \[role="menuitem"\]\):hover \.meridian-icon-part/);
   });
 });
 
@@ -304,7 +294,7 @@ describe("de-boxed chrome — depth by value, edges only where real", () => {
   });
 
   it("uses Meridian file marks for source code and unclassified formats", () => {
-    const icons = read("src/components/icons/MeridianIcons.tsx");
+    const icons = read("src/components/icons/MeridianFileIcons.tsx");
     const browser = read("src/components/ResourceBrowser.tsx");
     expect(icons).toContain("export function MeridianSourceFileIcon");
     expect(icons).toContain("export function MeridianFileIcon");

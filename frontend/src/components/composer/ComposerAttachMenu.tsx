@@ -1,6 +1,7 @@
-import { FileUp, FolderUp, Library, NotebookPen, Plus, Slash } from "lucide-react";
+import { FileUp, FolderUp, Library, Plus, Slash } from "lucide-react";
 import { useRef } from "react";
 
+import { MeridianNotesIcon } from "@/components/icons/MeridianIcons";
 import { useFileUploadContext } from "@/components/prompt-kit/file-upload";
 import { Button } from "@/components/ui/button";
 import {
@@ -100,7 +101,7 @@ export function ComposerAttachMenu({
         ) : null}
         {onOpenNotes ? (
           <DropdownMenuItem onSelect={() => { nextSurfaceRef.current = onOpenNotes; }}>
-            <NotebookPen aria-hidden="true" />
+            <MeridianNotesIcon />
             Use a note
           </DropdownMenuItem>
         ) : null}

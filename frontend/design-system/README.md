@@ -198,23 +198,45 @@ One curve, `cubic-bezier(0.16, 1, 0.3, 1)`, and a time for each kind of change.
 | A menu or a dialog settles | 200 ms |
 | Size or position changes | 220 ms |
 | A sheet slides in 24px | 240 ms |
-| The sidebar opens or closes | 280 ms |
+| The sidebar opens or closes, and its icons go from one pose to the other | 280 ms |
 
 - Floats settle 4px into place from the side they open on. Dialogs settle 6. They leave by fading. A sheet leaves at once. On a phone a dialog is a sheet: it slides in like one, and leaves by fading.
 - Animate opacity, position and flat colour. Never animate a shadow, and never transition `all`. One blur
   is animated: the words of an answer come into focus as they arrive. A `backdrop-filter` under a nearly
   opaque fill cannot be seen and still costs a repaint.
 - Two marks keep moving, and both mean Ultra is working: the brass point, which breathes every 2.8 seconds, and the constellation beside an answer in progress. Nothing else does. There are no spinners, and words and loading shapes stand still.
-- Two things move for pleasure. The folder and the notebook in the sidebar stir when you point at them or reach them with the keyboard, at a pace of their own, and Home’s drawing resolves once.
+- Two things move for pleasure. The icons in the sidebar stir when you point at them or reach them with the keyboard, and Home’s drawing resolves once.
 - When someone asks for less motion, things appear in place.
 
 ## Icons
 
-Icons are Lucide, 16px (`size-4`) with Lucide’s own stroke. They are 20 in the phone’s top bar (`icon-size-phone-header`), 20 or 24 where a picture is missing, and 12 in a checkbox and for the pin in a note’s row. In the sidebar, a menu or a list an icon is `text-secondary` beside its label. In a button it takes the ink of the words. An icon button is `text-secondary` and turns `text-main` under the pointer. Resources and Notes use Ultra’s own drawings of Lucide’s folder and notebook, because those two move. One icon is filled, the square that stops Ultra. There are no emoji.
+Icons are Lucide, 16px (`size-4`) with Lucide’s own stroke. They are 20 in the phone’s top bar (`icon-size-phone-header`), 20 or 24 where a picture is missing, and 12 in a checkbox and for the pin in a note’s row. In the sidebar, a menu or a list an icon is `text-secondary` beside its label. In a button it takes the ink of the words. An icon button is `text-secondary` and turns `text-main` under the pointer. One of them is filled, the square that stops Ultra. There are no emoji.
+
+The places in the sidebar have icons of Ultra’s own, in `src/components/icons/MeridianIcons.tsx`. They use Lucide’s grid of 24 and its stroke, with corners of 2.5, so the two stand side by side. Each has two poses. At rest it is whole. While you point at it, one part does what the place does, and it goes home when you leave, from wherever it had got to.
+
+| Place | At rest | Pointed at |
+| --- | --- | --- |
+| New chat, here and in the phone’s top bar | A message with a plus | The plus turns a quarter |
+| Resources | A folder | A sheet rises out of it |
+| Notes, here and in the composer | A bound notebook with one line | Two more lines are written |
+| Training | A loss curve and its last point | It runs on and settles |
+| Admin | A shield | Someone steps up |
+| Lens | Three slices | They part |
+| Go to BisQue | BisQue’s mark | Its wave rises |
+| Link BisQue | Two halves of a link | They close on each other |
+| BisQue’s images, datasets, tables | Two pictures, a drum, a grid | One comes out, a layer and a column divide |
+| Recents, in the folded sidebar | A message | Its line runs to the end |
+| Fold and unfold the sidebar | A page with its edge | The edge leans the way it will go |
+| Settings | A gear | It turns by one tooth |
+
+- One part moves, or a pair that mirror each other, by less than a quarter of the icon.
+- The move says what the place is for. It never says how things are: a tick in Admin’s shield would read as all well.
+- It is a transition between the two poses, never an animation that runs by itself, and never in colour. Brass is for Ultra at work.
+- A new one is a drawing in that file, with `moves`, `writes` or `arrives` on the part that moves. The CSS is there already.
 
 An icon stands beside its word. It stands alone only when there is no room and the meaning is common, and then it has a label for screen readers and a tooltip.
 
-Give a meaning one icon, and keep an icon to one meaning. New chat breaks the first: it is `plus` in the sidebar and `square-pen` in the phone’s top bar. The second bends where the word beside the icon settles it: `database` is also a dataset and BisQue’s page in Settings, `check` and `x` are also yes and no in Training, and a chevron at the side of a picture goes to the next one.
+Give a meaning one icon, and keep an icon to one meaning. It bends where the word beside the icon settles it: `database` is BisQue’s page in Settings, `check` and `x` are also yes and no in Training, and a chevron at the side of a picture goes to the next one.
 
 | Meaning | Lucide |
 | --- | --- |
@@ -233,7 +255,6 @@ Give a meaning one icon, and keep an icon to one meaning. New chat breaks the fi
 | Send | `arrow-up` |
 | Problem | `circle-alert` |
 | Steer, queue, stop | `zap`, `arrow-up`, `square` with its word |
-| Training, Admin, Lens | `database`, `shield`, `layers` |
 
 ## Words
 

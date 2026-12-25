@@ -121,16 +121,6 @@ describe("sidebar collapse layout", () => {
     expect(stylesSource).not.toMatch(/\.dark \.running-status-pill/);
   });
 
-  it("keeps Lens on the original sidebar icon with active-only top-layer fill", () => {
-    expect(appSource.includes("LensSidebarIcon")).toBe(true);
-    expect(stylesSource).toMatch(/\.app-lens-sidebar-icon\[data-lens-icon="active"\]/);
-    expect(stylesSource).toMatch(
-      /\[data-nav\]\[data-active="true"\]:hover\s+\.app-lens-sidebar-icon\[data-lens-icon="active"\]\s*>\s*path:first-of-type\s*\{[^}]*fill:\s*currentColor;/s
-    );
-    expect(stylesSource).not.toMatch(/@keyframes app-lens-active-hover/);
-    expect(stylesSource).not.toMatch(/app-lens-active-hover/);
-  });
-
   it("keeps a mobile-visible trigger for the sidebar sheet", () => {
     expect(appSource).toMatch(/className="app-mobile-shell-bar md:hidden"/);
     expect(appSource).toMatch(/className="app-mobile-sidebar-trigger"/);

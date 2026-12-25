@@ -63,8 +63,8 @@ const directionsOf = ({ anatomy }: Opened): LensFile["directions"] => {
 export const columnOf = ({ info }: Opened, index: Axis | 3): Vec3 =>
   info.space.indexToWorld.slice(index * 3, index * 3 + 3) as Vec3;
 
-/** As in `SourceInfo::has_windows` of the engine. Where that waits for a window and nobody looks for
- * one, nothing is shown. */
+/** As in `SourceInfo::has_windows` of the engine. Where that waits for a window and nobody looks
+ * for one, nothing is shown. */
 const hasWindows = ({ semantics, voxel, times }: SourceInfo, [, , planes]: Vec3): boolean =>
   semantics === "intensity" ||
   (semantics === "rgb" && (voxel !== "u8" || planes > 1 || times > 1));

@@ -96,8 +96,9 @@ interface Question extends Waiting {
 /** This many stops within this time are too many. If a worker hangs every time, for instance
  * because a program takes too long to compile, four of them take more than two minutes. */
 const STOPS = 4;
-/** And so are two losses of the GPU in the middle of a picture, which may be the reason. After three
- * crashes of its GPU process Chromium has no graphics for any page, until somebody starts it again. */
+/** And so are two losses of the GPU in the middle of a picture, which may be the reason. After
+ * three crashes of its GPU process Chromium has no graphics for any page, until somebody starts it
+ * again. */
 const LOSSES = 2;
 const STOPS_WITHIN_MS = 5 * 60_000;
 /** Memory for chunks that may be needed again, shared by all data workers. */

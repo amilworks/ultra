@@ -69,8 +69,8 @@ const WIDE = 300;
 
 /** How the words, the reading and the scale share the tile in the lower left corner: there is one
  * at a time, in a wide tile in its left half, or the reading stands `beside` the others, in the
- * slice that it belongs to, or all are `stacked`, or the scale is `apart`. Two by two that tile runs
- * through the depth, and what is seen in it may be flat. */
+ * slice that it belongs to, or all are `stacked`, or the scale is `apart`. Two by two that tile
+ * runs through the depth, and what is seen in it may be flat. */
 const formOf = ({ width, height }: Tile, isPhone: boolean, isTwoByTwo: boolean) => {
   const isWide = width >= WIDE;
   if (Math.min(width, height) < SMALL) return isWide ? "single-half" : "single";

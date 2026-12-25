@@ -9,7 +9,7 @@ import { publish } from "../server.mjs";
 const FILES = 15;
 /** Long enough for the workers to fall asleep. */
 const REST_MS = 1500;
-/** The next picture and those beside it take 0.2 s. A message that was heard late takes 1 s more. */
+/** The next picture and those beside it take 0.2 s. A message that is heard late takes 1 s more. */
 const LATE_MS = 900;
 
 export const REST = [
@@ -25,7 +25,7 @@ export const REST = [
         async (place, [addresses, first, next, restMs]) => {
           const waits = [];
           for (const address of addresses) {
-            // A file that was just opened leaves something to clean up, and that is when it happens.
+            // A file that was just opened leaves something to clean up. That is when it happens.
             await place.open(address);
             place.show(first);
             await place.rest();

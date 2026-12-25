@@ -30,8 +30,8 @@
   }
 }
 
-/* A low window, such as a phone held sideways, has room for the panel only beside the picture. The panel
-   is as wide as on the narrowest phone held upright. */
+/* A low window, such as a phone held sideways, has room for the panel only beside the picture. The
+   panel is as wide as on the narrowest phone held upright. */
 @media (max-height: 479.98px) and (min-aspect-ratio: 3/2) and (max-width: 1079.98px) {
   .viewer-panes.lens-panes[data-viewer-panel="true"] {
     grid-template-rows: minmax(0, 1fr);
@@ -40,9 +40,9 @@
   }
 }
 
-/* Here its margins are a part of it. Where less than 128px would be left for the picture, as on a page
-   that is enlarged to 300 or 400 %, each of the two fills what can be seen, and one scrolls from the
-   picture to the panel. */
+/* Here its margins are a part of it. Where less than 128px would be left for the picture, as on a
+   page that is enlarged to 300 or 400 %, each of the two fills what can be seen, and one scrolls
+   from the picture to the panel. */
 @media (max-height: 479.98px) and (min-aspect-ratio: 3/2) and (max-width: 719.98px) {
   .viewer-panes.lens-panes[data-viewer-panel="true"] {
     display: flex;

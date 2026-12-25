@@ -27,8 +27,8 @@ const film = async ({ context, page }, action, slowed = 1) => {
   return frames.map(fromPng);
 };
 
-/** Which file is in the picture: only `YEAST` has as much red as green everywhere. Everything around
- * the files is gray, and what fades in over them mixes with it. */
+/** Which file is in the picture: only `YEAST` has as much red as green everywhere. Everything
+ * around the files is gray, and what fades in over them mixes with it. */
 const pictureOn = ({ pixels, width }, box) => {
   let file = null;
   for (let y = Math.ceil(box.y); y < box.y + box.height; y += 3) {
@@ -217,7 +217,7 @@ export const FILM = [
     async run(visitor) {
       const { page } = visitor;
       await open(visitor, this.name, PHOTO, YEAST);
-      // Beside the picture there is a column for the panel, or in a low and narrow window its place.
+      // Beside the picture is a column for the panel, or in a low and narrow window its place.
       for (const [width, height] of [[1440, 900], [667, 375]]) {
         await page.setViewportSize({ width, height });
         await expectSight(visitor, this.name, firstSight(PHOTO));

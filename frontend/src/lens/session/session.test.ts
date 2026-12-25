@@ -442,7 +442,7 @@ describe("if nothing can be read, although the picture is complete,", () => {
     expect(said()).toBeNull();
   });
 
-  it("another try ends that also if it fails for another reason, until it is said again", async () => {
+  it("another try ends that if it fails for another reason, until it is said again", async () => {
     const { session, said, answer } = setUp();
     session.setPointer(HERE);
     await answer("signed-out");
@@ -456,7 +456,7 @@ describe("if nothing can be read, although the picture is complete,", () => {
   });
 
   it.each<Failure>(["offline", "server"])(
-    "another try goes on until there is an answer: %s",
+    "another try does not end with the first trouble: %s",
     async (failure) => {
       const { session, engine, said, answer } = setUp();
       session.setPointer(HERE);

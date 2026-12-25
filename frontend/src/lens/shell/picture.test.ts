@@ -194,15 +194,14 @@ describe("a saved picture", () => {
       const [first, last] = [this.startOffset, this.endOffset - 1];
       const [top, bottom] = [Math.floor(first / 4), Math.floor(last / 4)];
       const [left, right] = top === bottom ? [first % 4, (last % 4) + 1] : [0, 4];
-      return new DOMRect(200 + 7 * left, 300 + 14 * top, 7 * (right - left), 14 * (bottom - top + 1));
+      const [width, height] = [7 * (right - left), 14 * (bottom - top + 1)];
+      return new DOMRect(200 + 7 * left, 300 + 14 * top, width, height);
     };
     const { drawn } = await save(inPicture(part("span", [200, 300, 28, 42], {}, ["a cre\u0301u"])));
     expect(drawn.slice(1).map((text) => text.split(" white")[0])).toEqual([
       "“a” at 200,310",
-      "“c” at 214,310",
-      "“r” at 221,310",
-      "“e\u0301” at 200,324",
-      "“u” at 214,324",
+      "“cr” at 214,310",
+      "“e\u0301u” at 200,324",
     ]);
   });
 

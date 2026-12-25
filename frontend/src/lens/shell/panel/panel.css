@@ -1,8 +1,8 @@
 /* The panel of Lens. */
 
-/* A name in the panel that can be pressed is filled under the pointer, 8px past its words, and the focus is
-   drawn 4px around that. The scroller must not cut it. On a phone and in full screen there is that much
-   room. */
+/* A name in the panel that can be pressed is filled under the pointer, 8px past its words, and the
+   focus is drawn 4px around that. The scroller must not cut it. On a phone and in full screen there
+   is that much room. */
 .lens-panel {
   scroll-padding-block: var(--space-8);
 }
@@ -14,8 +14,8 @@
   }
 }
 
-/* A group without a heading is a single line, as high as a control. It has room of its own around its
-   words. */
+/* A group without a heading is a single line, as high as a control. It has room of its own around
+   its words. */
 .lens-panel > :not(section, :first-child) {
   margin-top: calc(-1 * var(--space-8));
 }

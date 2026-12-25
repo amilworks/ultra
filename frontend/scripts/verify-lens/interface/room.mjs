@@ -118,8 +118,8 @@ const glassFaults = () => {
 /** Whether an element is all in sight. Runs in the page. */
 const isInSight = (element) => window.eyes.hasRoom(element, element.getBoundingClientRect());
 
-/** What is wrong with a layer that has opened over the page, and with the choices in it. Runs in the
- * page. */
+/** What is wrong with a layer that has opened over the page, and with the choices in it. Runs in
+ * the page. */
 const layerFaults = (layer) => {
   const { controlsIn, faultsOf, show } = window.eyes;
   const choices = layer.querySelectorAll('[role="option"]:not([aria-disabled="true"])');
@@ -239,34 +239,39 @@ export const ROOM = [
   },
   {
     name: "in a narrow slice a long name without a space is not cut off, and the scale waits",
+    ...PHONE,
     isOnce: true,
-    isTouch: true,
-    // The slices of a larger phone have room for both.
-    screen: [375, 740],
     complaints: /Failed to load resource/,
     async run(visitor) {
       const { page } = visitor;
       const [, { path, name }] = SCREEN.images;
       visitor.answer = ({ request, response, give }) => {
         if (!request.url.endsWith(`?image=${path}`)) return give();
-        const body = JSON.stringify({ error: "lens_unreadable", reason: "damaged" });
+        const body = JSON.stringify({ error: "lens_unreadable", reason: "no_coarse_level" });
         return response.writeHead(422, { "Content-Type": "application/json" }).end(body);
       };
       await goTo(visitor, SCREEN);
       await chooseView(visitor, "Slices");
-      await page.getByRole("combobox", { name: "Picture" }).click();
-      await page.getByRole("option", { name }).click();
       const words = page.locator(".lens-words", { hasText: name });
-      await words.waitFor();
-      // It comes after them, with the picture.
-      await page.locator(".viewer-scale-bar").waitFor({ state: "attached" });
+      const scale = page.locator(".lens-words ~ .viewer-scale-bar");
       const find = async () => [
         ...(await coveredOn(visitor)),
         ...((await words.evaluate(isInSight)) ? [] : ["the words are cut off"]),
       ];
-      // They are gone after 8 s.
-      const faults = await until({ patienceMs: 4000 }, find, (all) => all.length === 0);
-      assert.deepEqual(faults, []);
+      // The slices of a larger phone have room for both.
+      for (const [screen, isBeside] of [[PHONE.screen, false], [[430, 932], true]]) {
+        const [width, height] = screen;
+        await page.setViewportSize({ width, height });
+        await page.getByRole("combobox", { name: "Picture" }).click();
+        await page.getByRole("option", { name }).click();
+        await words.waitFor();
+        // The scale comes after them, with the picture.
+        await scale.waitFor({ state: "attached" });
+        // They are gone after 8 s.
+        const faults = await until({ patienceMs: 4000 }, find, (all) => all.length === 0);
+        assert.deepEqual(faults, []);
+        assert.equal(await scale.isVisible(), isBeside, `${width} × ${height}`);
+      }
     },
   },
   {

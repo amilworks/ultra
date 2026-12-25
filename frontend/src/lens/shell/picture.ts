@@ -13,8 +13,6 @@ const CONTROL = "button, a";
 /** Words, but digits one by one: on the screen they may all have the same width, which a canvas
  * cannot be told. Then a narrow one stands in the middle of its place. */
 const PIECES = /\d|[^\d\s]+/g;
-/** Letters, each with its accents. */
-const LETTERS = /\P{M}\p{M}*/gu;
 
 /** Draws the box of an element. It ends before the first control in it, which stands behind the
  * words or, where there is no room for that, below them. */
@@ -48,17 +46,25 @@ const drawText = (pen: Pen, node: Text, style: CSSStyleDeclaration) => {
     return range.getBoundingClientRect();
   };
   const { fontBoundingBoxAscent: ascent, fontBoundingBoxDescent: descent } = pen.measureText("");
+  const isInOneLine = (piece: string, index: number) =>
+    boxOf(piece, index).height < 1.5 * (ascent + descent);
   const write = (piece: string, index: number) => {
     const { left, top, width: room } = boxOf(piece, index);
     pen.fillText(piece, left + (room - pen.measureText(piece).width) / 2, top + ascent);
   };
   for (const { 0: piece, index } of node.data.matchAll(PIECES)) {
-    if (boxOf(piece, index).height < 1.5 * (ascent + descent)) {
-      write(piece, index);
-      continue;
+    // A long name goes on in the next line. What is in one line is written as a whole, because
+    // some letters look different beside others, or are made from several signs.
+    let [line, start] = ["", index];
+    for (const sign of piece) {
+      if (line && !isInOneLine(line + sign, start)) {
+        write(line, start);
+        start += line.length;
+        line = "";
+      }
+      line += sign;
     }
-    // A long name goes on in the next line. Then each letter has a place of its own.
-    for (const { 0: letter, index: at } of piece.matchAll(LETTERS)) write(letter, index + at);
+    write(line, start);
   }
 };
 

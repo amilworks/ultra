@@ -27,7 +27,7 @@ export function Words({ session }: { session: LensSession }) {
   const { controller, say } = useLens();
   const notice = useWhole(session.notices.notice);
   const isLoaded = useStore(session.report, isComplete);
-  /** Of this file it was said that something is missing. Then it is also said when it has arrived. */
+  /** Of this file it was said that something is missing. So it is also said when it has arrived. */
   const waiting = useRef<LensSession | null>(null);
   useEffect(() => {
     if (notice) say(notice.text);

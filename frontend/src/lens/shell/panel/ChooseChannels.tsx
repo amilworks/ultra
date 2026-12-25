@@ -57,8 +57,8 @@ export function ChooseChannels() {
             // Channels that are off cannot be reached with the keys, so the reason is said here.
             aria-describedby={isFull ? reasonId : undefined}
           />
-          {/* As high as at first while somebody types, so that the field stays where it is. In a low
-              window it is lower. */}
+          {/* As high as at first while somebody types, so that the field stays where it is. In a
+              low window it is lower. */}
           <CommandList label="Channels" className="h-80 min-h-0">
             <CommandEmpty>No channel with this name</CommandEmpty>
             <CommandGroup>

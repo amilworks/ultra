@@ -210,8 +210,8 @@
   visibility: hidden;
 }
 
-/* If there is no room for the reading between the name of the tile and what stands below it, it waits
-   in a second column, out of sight. */
+/* If there is no room for the reading between the name of the tile and what stands below it, it
+   waits in a second column, out of sight. */
 .lens-legend:not([data-form="beside"]) {
   top: calc(100% - var(--lens-height) + 38px);
   flex-wrap: wrap;
@@ -227,8 +227,8 @@
   top: calc(100% - var(--lens-height) + 60px);
 }
 
-/* The scale stands below the name of the tile. A flat slice, which lies in the middle, is free between
-   it and the others, and they stand above the letter at the lower edge. */
+/* The scale stands below the name of the tile. A flat slice, which lies in the middle, is free
+   between it and the others, and they stand above the letter at the lower edge. */
 .lens-legend[data-form="apart"] {
   padding-block: 44px calc(var(--space-12) + var(--lens-foot));
 }
@@ -238,12 +238,12 @@
   bottom: auto;
 }
 
-/* If there is little room below it, it waits while there are words. They may grow up to it. */
+/* While there are words, it waits, unless there is room for long ones below it. */
 .lens-legend[data-form="apart"] {
   container-type: size;
 }
 
-@container (height < 110px) {
+@container (height < 140px) {
   .lens-legend[data-form="apart"] > .lens-words ~ .viewer-scale-bar {
     display: none;
   }
@@ -260,8 +260,8 @@
   display: none;
 }
 
-/* The reading and the scale wait if there is no room, but not the words. A first column needs something
-   in it. */
+/* The reading and the scale wait if there is no room, but not the words. A first column needs
+   something in it. */
 .lens-legend[data-form^="single"]:not(:has(> .lens-words))::before {
   content: "";
 }
@@ -270,7 +270,8 @@
   position: static;
 }
 
-/* In a wide tile that one stands beside the letter, and beside the zoom if there is no name above it. */
+/* In a wide tile that one stands beside the letter, and beside the zoom if there is no name above
+   it. */
 .lens-legend[data-form="single-half"] {
   padding-bottom: var(--space-12);
 }

@@ -10,10 +10,11 @@ slice and people scrub through slices. With cubes only, showing one slice would 
 ## Decision
 
 A slice across z uses **planar** bricks, 256 × 256 × 1. So does a slice across x or y of a
-file that is large or has thin chunks. In a small file with deep chunks it uses the cubes of
-the volume, which are needed for the other views anyway. Volumes always use cubes; a thin
-stack has flatter ones. Requests follow the chunks of the file: what one chunk holds for the
-views on screen is asked for together, so that it is fetched and decoded once.
+file that has thin chunks, or is so large that three slices beside a volume have no room for
+cubes. Otherwise it uses the cubes of the volume, which are needed for the other views anyway.
+Volumes always use cubes; a thin stack has flatter ones. Requests follow the chunks of the file:
+what one chunk holds for the views on screen is asked for together, so that it is fetched and
+decoded once.
 
 ## Consequences
 
@@ -22,3 +23,6 @@ views on screen is asked for together, so that it is fetched and decoded once.
 - A file with deep chunks costs a whole layer of chunks for one slice. The reader therefore
   keeps chunks as they are stored, so that the next slice in the layer needs no request.
 - A file shown as slice and as volume has a few planes in memory twice.
+- Exact slices across x and y need a tile of every image. Until three slices of 1024 × 1024 × 600
+  samples and a volume beside them are complete, 1.1 GB are loaded, and with half the detail it
+  would be a sixth of that.

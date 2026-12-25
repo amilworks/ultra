@@ -2,7 +2,10 @@
 
 use lens_core::{
     Axis, BlockKey, BlockRequest, BlockShape, BrickShape, Level, Semantics, SourceInfo, cells,
-    glam::UVec3, num, source::ChunkShape, view::Look,
+    glam::UVec3,
+    num,
+    source::ChunkShape,
+    view::{Look, View},
 };
 
 use crate::{
@@ -11,6 +14,7 @@ use crate::{
     loading::{Urgency, Wish},
     planner::Limits,
     quick::QuickMap,
+    sight::stages,
 };
 
 /// A slice is read from cubes only if the chunks of the file are at least this deep.
@@ -28,7 +32,7 @@ pub(crate) struct Cuts {
 impl Cuts {
     /// Slices are cut into flat bricks: a new slice then costs one slice of memory. When
     /// chunks are deep, though, cubes load less often, and share memory with the volume.
-    /// They are used across x and y while a slice of cubes needs little memory.
+    /// They are used across x and y while three slices beside a volume have room for them.
     pub(crate) fn new(info: &SourceInfo, limits: &Limits) -> Self {
         let size = info.size();
         let edge = |samples: u32| {
@@ -40,14 +44,18 @@ impl Cuts {
         let full = edge(u32::MAX);
         let depth = edge(size.z.max(cells::EDGE));
         let volume = BrickShape::from_log2(full, full, depth).unwrap_or(BrickShape::CUBE);
-        let channels = u64::try_from(info.channels.len().min(4)).unwrap_or(4);
+        let channels = info.channels.len().min(View::MAX_CHANNELS) as u64;
+        let room = room(for_slices(affordable(info, limits)), 3, volume);
         let slices = Axis::ALL.map(|normal| {
             let Some(level) = info.levels.first() else { return BrickShape::planar(normal) };
             let chunk = [level.chunk.x, level.chunk.y, level.chunk.z][normal.index()];
-            let mut layer = volume.grid(size);
-            layer[normal.index()] = 1;
-            let bytes = num::volume(layer) * volume.voxels() * channels * info.voxel.size() as u64;
-            if normal != Axis::Z && chunk >= DEEP && bytes <= limits.gpu_bytes / 4 {
+            let layer = |level: &Level| {
+                let mut grid = volume.grid(level.geometry.size);
+                grid[normal.index()] = 1;
+                num::volume(grid) * channels
+            };
+            let loaded = stages(info.levels.len()).filter_map(|(_, at)| info.levels.get(at));
+            if normal != Axis::Z && chunk >= DEEP && loaded.map(layer).sum::<u64>() <= room {
                 volume
             } else {
                 BrickShape::planar(normal)
@@ -83,10 +91,31 @@ impl Cuts {
             bricks.div_ceil(num::volume(AtlasSpec::slots(*shape)))
         };
         let needed = shapes.iter().map(pages).fold(0, u64::saturating_add);
-        let affordable = limits.gpu_bytes / AtlasSpec::page_bytes(info.voxel);
+        let affordable = affordable(info, limits);
         let count = |pages: u64| u32::try_from(pages).unwrap_or(u32::MAX).max(1);
         let (wanted, most) = (count(needed.min(affordable)), count(affordable));
         AtlasSpec { pages: arrange(wanted, most, limits.texture_edge), voxel: info.voxel }
+    }
+}
+
+/// The pages that the budget allows.
+fn affordable(info: &SourceInfo, limits: &Limits) -> u64 {
+    limits.gpu_bytes / AtlasSpec::page_bytes(info.voxel)
+}
+
+/// How many of the pages slices beside a volume get, at most.
+pub(crate) fn for_slices(pages: u64) -> u64 {
+    pages.div_ceil(2)
+}
+
+/// How many bricks each of some viewports may use that share these pages.
+pub(crate) fn room(pages: u64, viewports: u64, brick: BrickShape) -> u64 {
+    let slots = num::volume(AtlasSpec::slots(brick));
+    if pages >= viewports {
+        // Whole pages, so that nobody needs a part of one more.
+        pages / viewports * slots
+    } else {
+        pages * slots / viewports
     }
 }
 

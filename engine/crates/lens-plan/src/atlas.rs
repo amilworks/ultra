@@ -2,7 +2,8 @@
 //!
 //! Every plan [claims](Atlas::claim) the bricks it needs, the most important first. Claims
 //! are counted in pages and never exceed the memory, so whatever was claimed finds a place
-//! when it arrives, and nothing that is on screen is thrown out for it.
+//! when it arrives. Usually only what nobody has claimed gives way. But bricks of another size
+//! may be spread over more pages than they need, and then some of them are loaded again.
 
 use lens_core::{BrickKey, BrickShape, BrickStats, glam::UVec3};
 
@@ -104,9 +105,9 @@ pub(crate) struct Atlas {
     spec: AtlasSpec,
     bricks: QuickMap<BrickId, Resident>,
     pages: Vec<Page>,
-    /// Counts plans. A brick that the present plan has claimed is never evicted. The first
-    /// plan is number 2, because 0 marks vacant slots and what nobody has claimed counts as
-    /// used by the plan before.
+    /// Counts plans. A brick that the present plan has claimed is evicted only to rearrange
+    /// pages. The first plan is number 2, because 0 marks vacant slots and what nobody has
+    /// claimed counts as used by the plan before.
     now: u64,
     /// Claimed bricks that are not in memory.
     awaited: QuickSet<BrickId>,

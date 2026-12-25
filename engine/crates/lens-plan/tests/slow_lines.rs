@@ -40,6 +40,21 @@ const HOME: Line = Line { latency_ms: 50.0, mbit: 50.0 };
 const CAMPUS: Line = Line { latency_ms: 40.0, mbit: 200.0 };
 const GIGABIT: Line = Line { latency_ms: 6.0, mbit: 900.0 };
 
+/// What the engine allows on a computer, and on a phone.
+const COMPUTER: Limits = Limits {
+    gpu_bytes: 512 << 20,
+    texture_edge: 2048,
+    cube_edge: 64,
+    block_bytes: 16 << 20,
+    loading: LoadLimits { jobs: 24, bytes: 128 << 20 },
+};
+const PHONE: Limits = Limits {
+    gpu_bytes: 160 << 20,
+    block_bytes: 4 << 20,
+    loading: LoadLimits { jobs: 8, bytes: 32 << 20 },
+    ..COMPUTER
+};
+
 /// A chunk of the file: its level, and its number along x, y, z, the channels and time.
 type Chunk = (u32, [u32; 5]);
 
@@ -138,16 +153,44 @@ fn touched(level: u32, shape: ChunkShape, samples: &[Range<u32>; 5]) -> Vec<Chun
     chunks
 }
 
+/// The screen of a laptop: 1440 × 900 at two device pixels each.
+fn stage(looks: &[Look]) -> Stage {
+    let columns = if looks.len() > 1 { 2.0 } else { 1.0 };
+    let (width, height) = (1440.0 / columns, 900.0 / columns);
+    Stage {
+        size: UVec2::new(2880, 1800),
+        pixel_ratio: 2.0,
+        viewports: looks
+            .iter()
+            .zip(0_u32..)
+            .map(|(&look, id)| Viewport {
+                id,
+                look,
+                x: f64::from(id % 2) * width,
+                y: f64::from(id / 2) * height,
+                width,
+                height,
+                background: Rgb::BLACK,
+            })
+            .collect(),
+        ..Stage::default()
+    }
+}
+
 impl Browser {
-    /// Opens a source on a laptop: 1440 × 900 at two device pixels each.
+    /// Opens a source on a computer.
     fn new(info: SourceInfo, looks: &[Look], channels: usize, line: Line) -> Self {
-        let mut planner = Planner::new(Limits {
-            gpu_bytes: 512 << 20,
-            texture_edge: 2048,
-            cube_edge: 64,
-            block_bytes: 4 << 20,
-            loading: LoadLimits { jobs: 24, bytes: 128 << 20 },
-        });
+        Self::within(COMPUTER, info, looks, channels, line)
+    }
+
+    fn within(
+        limits: Limits,
+        info: SourceInfo,
+        looks: &[Look],
+        channels: usize,
+        line: Line,
+    ) -> Self {
+        let mut planner = Planner::new(limits);
         let mut view = View::first(&info);
         view.channels.truncate(channels);
         for channel in &mut view.channels {
@@ -155,26 +198,7 @@ impl Browser {
         }
         planner.open(info).unwrap();
         planner.set_view(&view);
-        let columns = if looks.len() > 1 { 2.0 } else { 1.0 };
-        let (width, height) = (1440.0 / columns, 900.0 / columns);
-        planner.set_stage(Stage {
-            size: UVec2::new(2880, 1800),
-            pixel_ratio: 2.0,
-            viewports: looks
-                .iter()
-                .zip(0_u32..)
-                .map(|(&look, id)| Viewport {
-                    id,
-                    look,
-                    x: f64::from(id % 2) * width,
-                    y: f64::from(id / 2) * height,
-                    width,
-                    height,
-                    background: Rgb::BLACK,
-                })
-                .collect(),
-            ..Stage::default()
-        });
+        planner.set_stage(stage(looks));
         Self {
             planner,
             line,
@@ -399,6 +423,11 @@ fn covered(plan: &Plan) -> bool {
     !viewports.is_empty() && viewports.iter().all(|v| v.state != State::Loading)
 }
 
+/// Whether the first one does.
+fn is_there(plan: &Plan) -> bool {
+    plan.report.viewports.first().is_some_and(|viewport| viewport.state != State::Loading)
+}
+
 /// Whether every viewport shows what was asked for.
 fn complete(plan: &Plan) -> bool {
     plan.report.viewports.iter().all(|viewport| viewport.state == State::Complete)
@@ -465,6 +494,12 @@ fn scan() -> SourceInfo {
     })
 }
 
+/// Images of a microscope, each in one chunk, as large as they were taken.
+fn images(depth: u32) -> SourceInfo {
+    let size = UVec3::new(1024, 1024, depth);
+    source(size, VoxelType::U16, &halved(3, UVec3::new(1, 1, 0)), |s| s.with_z(1))
+}
+
 const FOUR_UP: [Look; 4] = [Look::Z, Look::Y, Look::X, Look::Volume];
 
 #[test]
@@ -505,6 +540,65 @@ fn slices_do_not_wait_for_the_volume_beside_them() {
         .until(|plan| plan.report.viewports.first().is_some_and(|v| v.state == State::Complete));
     assert!(axial < 900.0, "{axial} ms");
     browser.until(complete);
+}
+
+/// Every file opens with one slice. Somebody who then looks at it along all axes, and goes on to
+/// another slice, does not wait for the first level of the volume, which takes seconds.
+#[test]
+fn the_next_slice_does_not_wait_for_the_volume() {
+    let info = images(400);
+    let bytes = 400.0 * bytes_of_a_slice(&info, 2);
+    for line in [HOME, CAMPUS] {
+        let alone = line.latency_ms + bytes / line.bytes_per_ms();
+        for part in [0.1, 0.3, 0.5, 0.7, 0.9] {
+            let mut browser = Browser::new(info.clone(), &FOUR_UP[..1], 1, line);
+            browser.run(1000.0);
+            browser.planner.set_stage(stage(&FOUR_UP));
+            browser.run(1000.0 + part * alone);
+            browser.set(|view| view.focus.z = 320.0);
+            let slice = browser.until(is_there);
+            assert!(slice < 1500.0, "{slice} ms, {part} of {alone} ms");
+            browser.until(covered);
+            let whole = browser.now - 1000.0;
+            assert!(whole < alone * 1.1, "{whole} ms instead of {alone} ms for the volume");
+        }
+    }
+}
+
+/// A block of the volume, or of a slice across x, is cut from many images. While it is on its way,
+/// it takes more memory than requests may have, and the line for seconds.
+#[test]
+fn the_next_slices_do_not_wait_for_a_block_of_large_images() {
+    for (limits, depth) in [(COMPUTER, 100), (PHONE, 100), (PHONE, 400)] {
+        for line in [HOME, CAMPUS] {
+            let mut browser = Browser::within(limits, images(depth), &FOUR_UP, 1, line);
+            browser.until(covered);
+            for z in [20.0, 80.0, 35.0, 65.0] {
+                browser.run(browser.now + 700.0);
+                browser.set(|view| view.focus = DVec3::new(10.0, 8.0, 1.0) * z);
+                let ms = browser.until(covered);
+                assert!(ms < 5.0 * FRAME, "{ms} ms, {} Mbit/s, {limits:?}", line.mbit);
+            }
+        }
+    }
+}
+
+/// Once everything has arrived, the neighbours of a slice across x are loaded, too. Where a tile
+/// begins, one of them is cut from a tile of every image.
+#[test]
+fn the_next_slice_does_not_wait_for_a_guess() {
+    let size = UVec3::new(1024, 1024, 600);
+    let chunks =
+        |level| if level == size { UVec3::new(512, 512, 1) } else { UVec3::new(128, 128, 32) };
+    let info = source(size, VoxelType::U16, &halved(4, UVec3::ONE), chunks);
+    let mut browser = Browser::within(COMPUTER, info, &FOUR_UP, 1, CAMPUS);
+    browser.until(complete);
+    for z in [340.0, 380.0] {
+        browser.run(browser.now + 1000.0);
+        browser.set(|view| view.focus.z = z);
+        let ms = browser.until(complete);
+        assert!(ms < 500.0, "{ms} ms to slice {z}");
+    }
 }
 
 /// The size of what one slice needs of a level of the file.
@@ -696,6 +790,23 @@ fn slices_scrub_beside_a_volume_that_is_still_loading() {
     }
 }
 
+/// The same while there is nothing to see of the volume. It is as empty at one slice as at the
+/// other, so none of them waits for it.
+#[test]
+fn slices_scrub_beside_a_volume_that_is_still_empty() {
+    for wait_ms in [0.0, 200.0, 500.0, 1000.0] {
+        let mut browser = Browser::new(images(400), &FOUR_UP[..1], 1, HOME);
+        browser.run(1000.0);
+        browser.planner.set_stage(stage(&FOUR_UP));
+        browser.run(1000.0 + wait_ms);
+        let step = |view: &mut View, step: u32| view.focus.z = f64::from(step);
+        let drag = scrub_every(&mut browser, FRAME, 250, step);
+        assert!(!covered(&browser.plan), "the volume needs more than eight seconds");
+        // A slice shares the line with a block of the volume, which has 64 times as much.
+        assert!(drag.freeze < 1400.0 && drag.seen >= 120, "{wait_ms} ms: {drag:?}");
+    }
+}
+
 /// On a line that needs longer for a volume than somebody for a step, the next one that is seen
 /// has the line for itself. Several of them would share it, and all come late.
 #[test]
@@ -709,6 +820,25 @@ fn a_slow_line_carries_one_moment_after_the_other() {
             let scrub = scrub(&mut browser, 60, |view, step| view.time = step);
             let volume = 91.0 * 109.0 * 91.0 * 4.0 / line.bytes_per_ms() + latency_ms;
             assert!(scrub.freeze < volume + 3.0 * FRAME, "{mbit} Mbit/s, {wait_ms} ms: {scrub:?}");
+        }
+    }
+}
+
+/// The same if the volume comes in portions beside the slices. The next moment waits for the last
+/// of them.
+#[test]
+fn a_slow_line_carries_all_portions_of_a_moment_before_the_next() {
+    let size = UVec3::new(512, 512, 100);
+    let mut info = source(size, VoxelType::U16, &halved(2, UVec3::new(1, 1, 0)), |s| s.with_z(1));
+    info.times = 40;
+    for line in [HOME, Line { latency_ms: 30.0, mbit: 100.0 }] {
+        let volume = 100.0 * bytes_of_a_slice(&info, 1) / line.bytes_per_ms() + line.latency_ms;
+        for wait_ms in [0.0, 300.0, 1000.0] {
+            let mut browser = Browser::new(info.clone(), &FOUR_UP, 1, line);
+            browser.until(covered);
+            browser.run(browser.now + wait_ms);
+            let scrub = scrub(&mut browser, 38, |view, step| view.time = step);
+            assert!(scrub.freeze < 1.5 * volume, "{volume} ms, {wait_ms} ms: {scrub:?}");
         }
     }
 }

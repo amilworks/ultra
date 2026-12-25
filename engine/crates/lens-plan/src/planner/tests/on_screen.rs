@@ -55,6 +55,19 @@ fn the_other_viewports_stay_as_they_are_while_one_waits() {
     assert_eq!(seen, [3, 0, 1, 2, 3], "for a moment the slice before stays");
 }
 
+/// The volume is as empty at one slice as at the other, so there is nothing to wait for.
+#[test]
+fn a_slice_is_seen_while_the_volume_beside_it_is_loading() {
+    let mut sim = Simulation::new(stack(2, 1), &[Look::Z, Look::X, Look::Volume], limits(256));
+    let answer_ms = |job: &Job| if is_across_z(job) { 50.0 } else { 9000.0 };
+    for z in 2..12 {
+        sim.scrub(z);
+        sim.watch(100.0, answer_ms, |_| ());
+        let holes = [0, 1, 2].map(|viewport| has_hole(&sim, viewport));
+        assert_eq!((sim.shown(), holes), (z, [false, true, true]));
+    }
+}
+
 /// Two channels at nine time points, with four blocks for each slice across z and nothing coarser.
 fn four_blocks(looks: &[Look]) -> Simulation {
     let mut info = stack(2, 9);

@@ -25,15 +25,26 @@ the server is.
 - The next request leaves a moment before the line would be idle, so that its answer begins
   when the last one ends. A block that is cut from many chunks waits until the line is free,
   because its answers would take the line from those that are nearly complete.
-- The first parts of a picture do not wait for each other, and little else travels beside them.
-  Neighbouring slices and time points are read while nothing else is, until somebody has moved.
-  From then on they have a share of their own, and there are more of them the faster somebody
-  goes: as many steps as they take in a quarter of a second, but between 6 and 32.
+- The first parts of a picture wait neither for each other nor for a large block, and little
+  else travels beside them. With several viewports, only those of the one with the least to load
+  are requested all at once. The others come in portions of four times what is otherwise on its
+  way, or somebody who goes on in that one would wait for a whole volume.
+- Until somebody has moved along an axis or in time, the neighbours there are a guess. They are
+  read while nothing else is, and only if they are no larger than such a portion: one that is cut
+  from a tile of every image would hold up whoever goes on along another axis. From then on they
+  have a share of their own, and there are more of them the faster somebody goes: as many steps
+  as they take in a quarter of a second, but between 6 and 32.
 
 ## Consequences
 
 - At 50 Mbit/s, a file with four channels that is opened again shows its picture after 0.15 s,
   and the next file after 0.25 s (1.2 s when what came from the browser's memory was counted).
+- At 10 Mbit/s, the smallest level of a stack with 1024 × 1024 × 400 samples needs 42 s. Another
+  slice that somebody clicks on meanwhile is there after 3 s in the middle, and after 7 s at most
+  (22 s and 41 s when all of that level was requested together).
+- What becomes urgent is seen soon, but it may get sharp late, because details wait for a large
+  block that is on its way. With 1024 × 1024 × 600 samples in four viewports at 50 Mbit/s, a slice
+  that somebody clicks on 5 s after the file has opened is sharp after 22 s.
 - `crates/lens-plan/tests/slow_lines.rs` plays whole sessions over simulated lines. A change to
   the loader has to keep them quick, and shows there what it does to the others.
 - Dragging through a volume that has its slices 64 to a chunk does not stop where the next

@@ -11,7 +11,7 @@ use lens_core::{
 
 use crate::{
     atlas::{Arrival, Atlas, BrickId, Claim},
-    blocks::{Blocks, Cuts, Wishes},
+    blocks::{Blocks, Cuts, Wishes, for_slices, room},
     cameras::{Cameras, Subject},
     frame::{AtlasSpec, Frame, Ground},
     loading::{Job, JobId, LoadLimits, Loader, Sent, Urgency},
@@ -104,18 +104,6 @@ impl Class {
             Self::Held => 10,
         }
     }
-
-    /// `is_next` tells whether earlier moments are on their way.
-    fn urgency(self, has_moved: bool, is_scrubbing: bool, is_next: bool) -> Urgency {
-        match self {
-            Self::Ahead | Self::FirstAhead if !has_moved => Urgency::Guess,
-            Self::FirstSlice | Self::FirstVolume if is_next => Urgency::Next,
-            Self::Begun | Self::FirstSlice | Self::FirstVolume => Urgency::First,
-            Self::Ahead | Self::FirstAhead | Self::Held => Urgency::Ahead,
-            _ if is_scrubbing => Urgency::Passing,
-            _ => Urgency::Wanted,
-        }
-    }
 }
 
 /// Bricks that are wanted for the same reason: one level of one viewport.
@@ -145,8 +133,25 @@ impl<'s, 'a> Want<'s, 'a> {
     }
 
     /// Among those of a class, the next step comes first, and then one viewport after the other.
-    fn rank(&self) -> (i32, Purpose, usize) {
-        (self.steps, self.purpose, self.scene.turn)
+    fn rank(&self) -> (i32, usize, Purpose) {
+        (self.steps, self.scene.turn, self.purpose)
+    }
+
+    /// `is_next` tells whether earlier moments are on their way. Who goes along one axis has not
+    /// moved along the others.
+    fn urgency(&self, heading: Heading, is_scrubbing: bool, is_next: bool) -> Urgency {
+        let across = self.scene.normal().map(|axis| heading.slices[axis.index()]);
+        let mut courses = across.into_iter().chain([heading.time]);
+        let has_moved = courses.any(|course| course.direction != 0);
+        match self.class {
+            Class::Ahead | Class::FirstAhead if !has_moved => Urgency::Guess,
+            Class::FirstSlice | Class::FirstVolume if is_next => Urgency::Next,
+            Class::FirstSlice | Class::FirstVolume if self.scene.turn > 0 => Urgency::Beside,
+            Class::Begun | Class::FirstSlice | Class::FirstVolume => Urgency::First,
+            Class::Ahead | Class::FirstAhead | Class::Held => Urgency::Ahead,
+            _ if is_scrubbing => Urgency::Passing,
+            _ => Urgency::Wanted,
+        }
     }
 
     /// Asks for memory for each of them. Returns whether there was room for all.
@@ -359,9 +364,15 @@ impl Planner {
         self.lost = lost(&known, &self.lost, &scenes, is_there, (&self.loader, blocks));
         let expected: Vec<Vec<u32>> =
             scenes.iter().map(|scene| without(&known, &self.lost, scene)).collect();
+        let before = mem::take(&mut self.on_screen);
+        // What a moment brings, with the channels to expect. A picture that is on screen already,
+        // such as a volume while somebody goes through slices, has the same holes at every moment.
+        let to_come = |moment: Moment| {
+            let all = scenes.iter().map(move |scene| scene.at(moment)).zip(&expected);
+            all.filter(|(scene, _)| !before.iter().any(|picture| picture.shows(scene)))
+        };
         let showing = self.timeline.show(now, |moment| {
-            scenes.iter().zip(&expected).all(|(scene, channels)| {
-                let scene = scene.at(moment);
+            to_come(moment).all(|(scene, channels)| {
                 channels.iter().all(|channel| scene.covers(*channel, is_over))
             })
         });
@@ -373,7 +384,6 @@ impl Planner {
         // Nothing arrives after a refusal either, but that is no reason to uncover holes.
         let is_settled =
             |id: &BrickId| is_there(id) || self.loader.is_broken(&blocks.block_of(*id));
-        let before = mem::take(&mut self.on_screen);
         let pictures = if held.is_empty() { &scenes } else { &held };
         for (scene, expected) in pictures.iter().zip(&expected) {
             scene.lines(showing.moment, &mut frame.lines);
@@ -390,8 +400,7 @@ impl Planner {
             let requested =
                 |id: &BrickId| is_there(id) || self.loader.is_loading(&blocks.block_of(*id));
             let (mut some, mut all) = (false, true);
-            for (scene, channels) in scenes.iter().zip(&expected) {
-                let scene = scene.at(moment);
+            for (scene, channels) in to_come(moment) {
                 for id in scene.first_ids().filter(|(_, key)| channels.contains(&key.channel)) {
                     let requested = requested(&id);
                     some |= requested;
@@ -429,13 +438,15 @@ impl Planner {
         wants.sort_by_key(|want| (want.class.turn(has_moved), want.rank()));
         let mut wishes = Wishes::new(blocks);
         let coming = self.timeline.coming();
-        for scene in coming.iter().flat_map(|moment| scenes.iter().map(|scene| scene.at(*moment))) {
+        for (scene, _) in coming.iter().flat_map(|moment| to_come(*moment)) {
             for id in scene.first_ids().filter(|id| atlas.get(id).is_none()) {
                 wishes.add(id, Urgency::First);
             }
         }
+        // Portions of an earlier moment that have not been requested yet come first, too.
+        let is_next = !coming.is_empty() || target != asked;
         for want in &wants {
-            let urgency = want.class.urgency(has_moved, now < scrubs_until, !coming.is_empty());
+            let urgency = want.urgency(heading, now < scrubs_until, is_next);
             want.missing.iter().for_each(|id| wishes.add(*id, urgency));
         }
         let changes = self.loader.update(&wishes.list, now);
@@ -485,16 +496,9 @@ fn look<'a>(
                 .iter()
                 .filter_map(|&(place, viewport)| {
                     let brick = cuts.brick(viewport.look);
-                    let slots = num::volume(AtlasSpec::slots(brick));
-                    let room = if share >= count {
-                        // Whole pages, so that nobody needs a part of one more.
-                        share / count * slots
-                    } else {
-                        share * slots / count
-                    };
+                    let room = room(share, count, brick) / channels;
                     let camera = cameras.eye(viewport.look)?.camera;
-                    let scene =
-                        Scene::new(subject, viewport, camera, moment, (brick, room / channels))?;
+                    let scene = Scene::new(subject, viewport, camera, moment, (brick, room))?;
                     Some((place, scene))
                 })
                 .collect()
@@ -506,7 +510,7 @@ fn look<'a>(
     if pages_for(&scenes, channels, 2) > pages {
         let (volumes, slices): (Vec<_>, Vec<_>) =
             viewports.into_iter().partition(|(_, viewport)| viewport.look.normal().is_none());
-        let share = if volumes.is_empty() { pages } else { pages.div_ceil(2) };
+        let share = if volumes.is_empty() { pages } else { for_slices(pages) };
         scenes = look_through(&slices, share);
         let steps = u64::from(num::to_u32(1 + AHEAD + BEHIND));
         let taken = pages_for(&scenes, channels, steps).min(pages / 4);

@@ -38,7 +38,8 @@ pub struct Job {
 pub struct LoadLimits {
     /// Requests at the same time.
     pub jobs: usize,
-    /// Decoded size of all requests in progress.
+    /// Decoded size of all requests in progress. For the first parts of a picture, the largest
+    /// one does not count.
     pub bytes: u64,
 }
 
@@ -65,7 +66,10 @@ pub(crate) struct Wish {
 pub(crate) enum Urgency {
     /// Without it there is nothing to see. Little else is on its way at the same time.
     First,
-    /// The same while everything for an earlier moment is on its way. Somebody scrubs.
+    /// The same beside a viewport with less to load. It comes in portions, or somebody who goes
+    /// on in that one would wait for all of it.
+    Beside,
+    /// The same while an earlier moment is on its way. Somebody scrubs.
     Next,
     Wanted,
     /// Wanted, but gone with the next step of somebody who scrubs. These are loaded only
@@ -82,7 +86,7 @@ impl Urgency {
     /// 0 is the most urgent.
     pub(crate) const fn rank(self) -> u8 {
         match self {
-            Self::First | Self::Next => 0,
+            Self::First | Self::Beside | Self::Next => 0,
             Self::Wanted => 1,
             Self::Passing => 2,
             Self::Ahead | Self::Guess => 3,
@@ -124,8 +128,10 @@ struct Cost {
 #[derive(Clone, Copy, Debug)]
 struct Line {
     limits: LoadLimits,
-    /// Everything on its way, with the memory it takes.
+    /// Everything on its way, with the memory it takes,
     all: Load,
+    /// and with that of the largest request.
+    largest: u64,
     /// The parts without which there is nothing to see, what else somebody has asked for, and
     /// what is only looking ahead, with what the server has to send.
     first: Load,
@@ -144,11 +150,12 @@ struct Line {
 impl Line {
     fn add(&mut self, urgency: Urgency, cost: Cost) {
         match urgency {
-            Urgency::First | Urgency::Next => self.first.add(cost.line),
+            Urgency::First | Urgency::Beside | Urgency::Next => self.first.add(cost.line),
             Urgency::Wanted | Urgency::Passing => self.asked.add(cost.line),
             Urgency::Ahead | Urgency::Guess => self.ahead.add(cost.line),
         }
         self.all.add(cost.memory);
+        self.largest = self.largest.max(cost.memory);
     }
 
     /// What the server has yet to send.
@@ -158,13 +165,23 @@ impl Line {
     }
 
     /// Whether anything may start at all. A single request may be larger than the limits. There
-    /// is nothing to see without all of the first parts, so these do not wait for each other.
+    /// is nothing to see without all of the first parts, so these do not wait for such a large
+    /// one, and for each other only beside another viewport.
     fn is_open(&self, urgency: Urgency, cost: Cost) -> bool {
         let coming = Load { jobs: self.all.jobs, bytes: self.coming() };
+        let taken = self.all.bytes - if urgency.rank() == 0 { self.largest } else { 0 };
+        let is_free = match urgency {
+            Urgency::First => true,
+            Urgency::Beside => {
+                let portion = self.window.saturating_mul(PORTION);
+                self.first.jobs == 0 || self.first.bytes.saturating_add(cost.line) <= portion
+            }
+            _ => false,
+        };
         self.all.jobs == 0
             || self.all.jobs < self.limits.jobs
-                && self.all.bytes.saturating_add(cost.memory) <= self.limits.bytes
-                && (urgency == Urgency::First || self.is_below(coming, cost, 1))
+                && taken.saturating_add(cost.memory) <= self.limits.bytes
+                && (is_free || self.is_below(coming, cost, 1))
     }
 
     /// Whether some of the requests leave room for another one in their part of the window. If
@@ -179,10 +196,16 @@ impl Line {
 
     fn has_room(&self, urgency: Urgency, cost: Cost) -> bool {
         match urgency {
-            Urgency::First => true,
+            Urgency::First | Urgency::Beside => true,
             // Moments that share the line arrive together, and only the last of them is seen.
             Urgency::Next => self.is_below(self.first, cost, 2),
-            Urgency::Guess if self.first.jobs + self.asked.jobs > 0 => false,
+            // Cut from a tile of every image, one of them would hold up whoever goes on.
+            Urgency::Guess
+                if self.first.jobs + self.asked.jobs > 0
+                    || cost.line > self.window.saturating_mul(PORTION) =>
+            {
+                false
+            }
             // The first picture hardly shares the line.
             _ if self.first.jobs > 0 => {
                 let others = Load {
@@ -270,6 +293,9 @@ const LONGEST_MS: f64 = 5000.0;
 const WINDOW_MS: f64 = 250.0;
 /// They are not limited below this size.
 const WINDOW_BYTES: u64 = 2 << 20;
+/// A portion of the first parts is so many times as much. With half of that, a whole volume takes
+/// noticeably longer.
+const PORTION: u64 = 4;
 /// The next request leaves so long before the line would be idle, beside the time for its way.
 const SPARE_MS: f64 = 30.0;
 /// So many answers at the same time do not hold up others for long.
@@ -378,7 +404,7 @@ impl Loader {
 
     /// How long nothing may arrive before the requests on their way have failed.
     fn patience(&self) -> f64 {
-        let bytes = self.jobs.values().map(|job| job.cost.line).fold(0, u64::saturating_add);
+        let bytes = self.chunks.0.values().map(|chunk| chunk.bytes).fold(0, u64::saturating_add);
         ANSWER_MS + num::count(bytes) / SLOWEST
     }
 
@@ -459,6 +485,7 @@ impl Loader {
         let mut line = Line {
             limits: self.limits,
             all: Load::default(),
+            largest: 0,
             first: Load::default(),
             asked: Load::default(),
             ahead: Load::default(),
@@ -508,18 +535,18 @@ impl Loader {
         let (heard_at, patience) = (self.heard_at, self.patience());
         let mut silent = Vec::new();
         for (&id, job) in &mut self.jobs {
-            if now - job.started.max(heard_at) >= patience {
+            if now >= job.started.max(heard_at) + patience {
                 silent.push(id);
             }
             if wanted.contains(&job.block) {
                 job.unwanted_since = None;
                 continue;
             }
-            let since = *job.unwanted_since.get_or_insert(now);
-            if now - since >= PATIENCE_MS {
+            let end = *job.unwanted_since.get_or_insert(now) + PATIENCE_MS;
+            if now >= end {
                 changes.cancel.push(id);
             } else {
-                changes.wake_at(since + PATIENCE_MS);
+                changes.wake_at(end);
             }
         }
         for id in &changes.cancel {
@@ -916,10 +943,39 @@ mod tests {
         assert_eq!(started(&loader.update(&all[1..].concat(), 9.0)), [21, 22, 23]);
     }
 
+    /// It may be cut from many large planes, and then be on its way for a long time.
+    #[test]
+    fn the_first_parts_do_not_wait_for_a_request_that_takes_all_memory() {
+        let mut loader = loader(100, 10);
+        let large = Wish { chunk_bytes: 12 * BLOCK, line_bytes: 12 * BLOCK, ..wish(50) };
+        let with_large = |blocks: Vec<Wish>| [blocks, vec![large]].concat();
+        assert_eq!(started(&loader.update(&[large], 0.0)), [50]);
+        assert_eq!(started(&loader.update(&with_large(wishes(20..29)), 1.0)), [0; 0]);
+        let first = loader.update(&with_large(with(Urgency::First, 0..29)), 1.0);
+        assert_eq!(started(&first), (0..10).collect::<Vec<_>>(), "they have memory of their own");
+    }
+
+    /// Somebody who goes on in the viewport with the least to load waits for no more than that.
+    #[test]
+    fn the_first_parts_of_other_viewports_come_in_portions() {
+        let mut loader = loader(100, 1000);
+        let all = [with(Urgency::First, 0..2), with(Urgency::Beside, 2..99)].concat();
+        let changes = loader.update(&all, 0.0);
+        assert_eq!(started(&changes), (0..16).collect::<Vec<_>>(), "four windows");
+        let click = [with(Urgency::First, 200..202), all[2..].to_vec()].concat();
+        assert_eq!(started(&loader.update(&click, 1.0)), [200, 201]);
+        // One may be larger, even if it shares the line with details.
+        let large = |x| Wish { urgency: Urgency::Beside, line_bytes: 99 * BLOCK, ..wish(x) };
+        let mut loader = Loader::new(loader.limits);
+        assert_eq!(started(&loader.update(&wishes([1, 2]), 0.0)), [1, 2]);
+        let all = [large(300), large(301), wish(1), wish(2)];
+        assert_eq!(started(&loader.update(&all, 1.0)), [300]);
+    }
+
     #[test]
     fn the_first_parts_do_not_wait_for_each_other() {
         let first = with(Urgency::First, 0..9);
-        assert_eq!(started(&loader(100, 7).update(&first, 0.0)), [0, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(started(&loader(100, 7).update(&first, 0.0)), [0, 1, 2, 3, 4, 5, 6, 7]);
         assert_eq!(started(&loader(8, 100).update(&first, 0.0)), [0, 1, 2, 3, 4, 5, 6, 7]);
         // Those of the next moment do, or both would be late.
         let mut loader = loader(100, 100);
@@ -948,6 +1004,24 @@ mod tests {
         assert!(loader.update(&[], 2000.0).cancel.is_empty());
         assert_eq!(loader.update(&[], 2050.0).cancel, [id]);
         assert_eq!(started(&loader.update(&wishes([1]), 2100.0)), [1]);
+    }
+
+    /// Whoever sleeps until then would otherwise be told at once to wake up again, without end.
+    #[test]
+    fn what_is_due_is_done_at_the_time_that_was_named() {
+        for start in (0..400).map(|tick| f64::from(tick) * 100.1) {
+            for wanted in [wishes([]), wishes([1])] {
+                let mut loader = loader(4, 100);
+                loader.update(&wishes([1]), start);
+                let (mut now, mut changes) = (start, loader.update(&wanted, start));
+                while changes.cancel.is_empty() {
+                    let wake = changes.wake.unwrap();
+                    assert!(wake > now, "{wake} at {now} ms");
+                    now = wake;
+                    changes = loader.update(&wanted, now);
+                }
+            }
+        }
     }
 
     #[test]
@@ -1114,12 +1188,14 @@ mod tests {
         assert!((ANSWER_MS..2.0 * ANSWER_MS).contains(&end), "{end}");
     }
 
-    /// A large chunk takes minutes on a slow line. It must not be asked for again and again.
+    /// A large chunk takes minutes on a slow line. It must not be asked for again and again, also
+    /// if everything before it was in a cache.
     #[test]
     fn a_slow_answer_is_not_a_missing_one() {
         const LARGE: u64 = 12 << 20;
-        for count in [1, 4] {
+        for (count, cached) in [(1, 0), (4, 0), (4, CACHED)] {
             let mut loader = loader(4, 1000);
+            loader.cached = cached;
             // Somebody walks out of the office: the line was fast, so there is room for several.
             loader.meter.is_busy(0.0, 0.0);
             loader.meter.arrived(Sent { bytes: 1 << 30, after_ms: None }, 1000.0);

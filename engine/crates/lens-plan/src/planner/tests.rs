@@ -313,6 +313,22 @@ fn a_slice_arrives_coarse_first_and_ends_complete() {
     assert!(pass.pages.iter().all(|entry| entry.page() != Page::Unmapped));
 }
 
+/// Also if that is a sharp slice, because it costs less than a coarse one, and the others begin
+/// with coarse ones.
+#[test]
+fn the_viewport_with_the_least_to_load_comes_first() {
+    let mut info = source(UVec3::new(512, 512, 200), &ROUND[..3]);
+    info.levels[0].chunk = ChunkShape { x: 512, y: 512, z: 1, c: 1, t: 1 };
+    info.channels = vec![ChannelInfo::default(); 2];
+    let looks = [Look::Volume, Look::X, Look::Y, Look::Z];
+    let mut sim = Simulation::new(info, &looks, limits(512));
+    sim.plan();
+    let start = sim.last.start.iter().map(|job| (job.request.brick, job.request.key));
+    let start: Vec<_> = start.map(|(brick, key)| (brick, key.level, key.channel)).collect();
+    let slice = BrickShape::planar(Axis::Z);
+    assert_eq!(start[..2], [(slice, 0, 0), (slice, 0, 1)], "{start:?}");
+}
+
 #[test]
 fn a_settled_view_stays_as_it_is() {
     let mut sim = Simulation::new(stack(1, 4), &[Look::Z, Look::Volume], limits(256));
@@ -493,20 +509,32 @@ fn a_volume_takes_the_finest_level_that_fits() {
 
 #[test]
 fn slices_of_large_data_are_as_sharp_as_the_screen() {
-    // Four channels and a volume next to them, on every kind of machine.
-    let mut info = source(UVec3::splat(2048), &ROUND);
-    info.channels = vec![ChannelInfo::default(); 4];
-    for mib in [160, 384, 512, 1024] {
-        let looks = [Look::Z, Look::Y, Look::X, Look::Volume];
-        let mut sim = Simulation::new(info.clone(), &looks, limits(mib));
-        let zoom = Gesture::Zoom { factor: 4.0, x: 200.0, y: 150.0 };
-        for id in 0..3 {
-            sim.planner.gesture(id, zoom);
-        }
-        sim.plan();
-        for id in 0..3 {
-            let detail = sim.report(id).detail;
-            assert_eq!((detail.level, detail.limited), (0, false), "{mib} MiB, viewport {id}");
+    // With a volume next to them, on every kind of machine.
+    let looks = [Look::Z, Look::Y, Look::X, Look::Volume];
+    for (size, channels, factor) in [
+        ([2048, 2048, 2048], 4, 4.0),
+        ([1024, 1024, 1024], 1, 1.0),
+        ([1024, 1024, 300], 2, 1.0),
+        ([1024, 1024, 200], 3, 1.0),
+        ([2048, 2048, 500], 1, 1.0),
+        ([1024, 1024, 60], 8, 1.0),
+    ] {
+        let mut info = source(size.into(), &ROUND);
+        let shown = ChannelInfo { active: Some(true), ..ChannelInfo::default() };
+        info.channels = vec![shown; channels];
+        for mib in [160, 256, 384, 512, 1024] {
+            let mut sim = Simulation::new(info.clone(), &looks, limits(mib));
+            let stage = sim.planner.stage().clone();
+            sim.planner.set_stage(Stage { size: stage.size * 3, pixel_ratio: 3.0, ..stage });
+            for id in 0..3 {
+                sim.planner.gesture(id, Gesture::Zoom { factor, x: 200.0, y: 150.0 });
+            }
+            sim.plan();
+            for id in 0..3 {
+                let detail = sim.report(id).detail;
+                let seen = (detail.level, detail.limited);
+                assert_eq!(seen, (0, false), "{size:?}, {mib} MiB, viewport {id}");
+            }
         }
     }
 }

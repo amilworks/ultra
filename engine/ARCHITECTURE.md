@@ -110,7 +110,8 @@ The engine asks for no more than it may take on the machine it runs on. The numb
 | 16 GB of memory or more | 1024 MiB | 16 MiB | 128 MiB | up to 6 |
 
 Data that does not fit is shown at the level that does, and the report says so. A picture
-never fails because a file is large.
+never fails because a file is large. One large block may be under way on top of what the table
+allows, because the first parts of a picture do not wait for it.
 
 The data workers keep 256 MiB of chunks between them, on a phone 48 MiB. While one of them puts a
 large block together it needs up to 60 MiB more, and WebAssembly never gives memory back. So with
@@ -170,7 +171,7 @@ replaced, nothing more is asked for until the host says so.
 | Is the definition right? | `lens-core` and `lens-cpu` against numbers worked out by hand. [`docs/contract.md`](docs/contract.md) lists which test shows which rule of the platform |
 | Does the GPU draw it? | `lens-gpu` against `lens-cpu`, pixel by pixel: a list of cases, and random scenes |
 | Does the whole engine arrive there? | A store in memory, a view, `lens-engine` until it rests, then the same comparison |
-| Do decisions hold for any input? | Property tests in `lens-plan`: page entries only name live slots, visible bricks are never evicted, every state settles |
+| Do decisions hold for any input? | Property tests in `lens-plan`: page entries only name live slots, every claimed brick finds room, every state settles |
 | Is it quick over a slow line? | `lens-plan/tests/slow_lines.rs`: whole sessions with a simulated browser, line and server |
 | Does it read real files? | `lens-data` against stores and chunks that `zarr-python` and `numcodecs` have written, old and new versions of both, against computed ones, and against broken files |
 | Does it work in a browser? | `pnpm --dir frontend verify:lens`: the same list of cases in Chromium with WebGPU and WebGL2 in software, on a Mac also on the GPU and in Safari's engine, and what happens to browsers: crashes, a lost GPU, refusals, odd sizes |

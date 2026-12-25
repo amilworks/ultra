@@ -34,7 +34,7 @@ impl OnScreen {
         is_over: impl Fn(&BrickId) -> bool,
     ) -> Self {
         let picture = scene.picture();
-        let before = before.iter().find(|one| one.picture == picture);
+        let before = before.iter().find(|one| one.shows(scene));
         let before = before.map_or(&[][..], |one| &one.seen);
         if !scene.can_hide() {
             return Self { picture, seen: before.to_vec(), channels: channels.to_vec() };
@@ -51,5 +51,10 @@ impl OnScreen {
         // Where nothing is seen yet, holes tell where something will be.
         let channels = if seen.is_empty() { channels.to_vec() } else { seen.clone() };
         Self { picture, seen, channels }
+    }
+
+    /// Whether this is the picture of a scene.
+    pub(crate) fn shows(&self, scene: &Scene<'_>) -> bool {
+        self.picture == scene.picture()
     }
 }

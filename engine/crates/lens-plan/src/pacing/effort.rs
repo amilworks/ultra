@@ -41,7 +41,7 @@ pub(super) struct Effort {
     /// in the order in which they are drawn.
     stretch: UVec2,
     corners: Vec<UVec2>,
-    /// Pixels of a cell, except at the far edges.
+    /// Pixels of a cell, except at the far edges. A stretch is one or more of them wide.
     cell: UVec2,
     /// The share of each cell, band by band. All of them add up to 1.
     cells: Vec<f64>,
@@ -88,7 +88,7 @@ impl Effort {
         // As wide as the picture, unless a piece would have too few of them then.
         let mut width = cell.x * COLUMNS;
         let count = |width| f64::from(size.y.div_ceil(rows) * size.x.div_ceil(width));
-        while width / 2 >= BLOCK && share * count(width) < FAIR {
+        while width / 2 >= BLOCK.max(cell.x) && share * count(width) < FAIR {
             width /= 2;
         }
         let stretch = UVec2::new(width, rows);
@@ -252,9 +252,9 @@ mod tests {
     proptest! {
         #[test]
         fn pieces_cover_every_pixel_once_and_shares_add_up(
-            size in (1..400_u32, 1..300_u32),
+            size in prop_oneof![(1..400_u32, 1..300_u32), (1..9000_u32, 1..40_u32)],
             rows in prop::sample::select(vec![1_u32, 8, 32]),
-            planned in 0.0001..1.2,
+            planned in prop_oneof![0.0001..0.01, 0.01..1.2],
             share in 0.001..1.2,
             middle in (0.0..400.0, 0.0..300.0),
         ) {

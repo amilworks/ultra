@@ -94,7 +94,7 @@ pub(crate) enum Purpose {
 
 /// The order in which a viewport's levels are loaded, given how many there are from the
 /// wanted one to the coarsest.
-fn stages(levels: usize) -> impl Iterator<Item = (Purpose, usize)> {
+pub(crate) fn stages(levels: usize) -> impl Iterator<Item = (Purpose, usize)> {
     let last = levels.saturating_sub(1);
     let first = (levels > 0).then_some((Purpose::First, last));
     let preview = (last > 2).then_some((Purpose::Preview, 2));

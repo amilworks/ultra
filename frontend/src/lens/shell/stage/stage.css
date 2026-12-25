@@ -146,10 +146,11 @@
 
 /* What stands in the lower left corner of the stage, one above the other. Nothing is wider than a
    tile, and what stands at its right edge stays free. The corner is kept for the scale, which is
-   38 px high, so that nothing moves when it comes. */
+   38 px high, so that nothing moves when it comes. Many words may lie on the name of a tile. */
 .lens-legend {
   position: absolute;
   inset: 0;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   align-items: start;

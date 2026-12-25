@@ -11,9 +11,39 @@ const MARK = "[data-in-picture]";
 const CONTROL = "button, a";
 
 /** Words, but digits one by one: on the screen they may all have the same width, which a canvas
- * cannot be told. Then a narrow one stands in the middle of its place. Quotation marks are apart,
- * too, because around words that run from right to left they stand at the far ends of them all. */
-const PIECES = /\d\p{M}*|[“”]|[^\d\s“”]+/gu;
+ * cannot be told. Then a narrow one stands in the middle of its place. */
+const PIECES = /\d\p{M}*|[^\d\s]+/gu;
+
+/** Words that run from right to left, and what stands between them, are put in order by the canvas
+ * itself. For that it needs the whole line. */
+const RIGHT_TO_LEFT =
+  /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u;
+const WHOLE = /\S.*/gsu;
+
+/** Of these scripts, the ones that turn a date or a percentage in another way: Arabic, Syriac and
+ * Thaana. */
+const ARABIC = /[\u0600-\u07bf\u0860-\u08ff\ufb50-\ufdff\ufe70-\ufeff]/;
+
+/** An unseen mark that has the direction of a letter from right to left. */
+const markFor = (letter = ""): string => {
+  if (!RIGHT_TO_LEFT.test(letter)) return "";
+  return ARABIC.test(letter) ? "\u061c" : "\u200f";
+};
+
+/** A line of such a text as the canvas needs it. On which side the numbers and marks at its ends
+ * stand depends on the letters before and behind it, which the canvas does not see. */
+const inContext = (text: string, start: number, end: number): string => {
+  const letterBefore = (at: number) => /\p{L}(?=\P{L}*$)/u.exec(text.slice(0, at))?.[0];
+  const next = /[\p{L}\p{N}]/u.exec(text.slice(end))?.[0] ?? "";
+  // A number goes with the letter before it.
+  const behind = /\p{N}/u.test(next) ? letterBefore(end) : next;
+  // The page makes one space of several.
+  const line = text.slice(start, end).replace(/[ \t\n\r\f]+/g, " ");
+  return markFor(letterBefore(start)) + line + markFor(behind);
+};
+
+/** More than any page is long and wide. */
+const NO_LIMIT = [-1e6, 2e6];
 
 /** Draws the box of an element. It ends before the first control in it, which stands behind the
  * words or, where there is no room for that, below them. */
@@ -36,7 +66,7 @@ const drawBox = (pen: Pen, element: Element, style: CSSStyleDeclaration) => {
   pen.fill();
 };
 
-/** Writes a text where the page has put it, line by line and word by word. */
+/** Writes a text where the page has put it, line by line and mostly word by word. */
 const drawText = (pen: Pen, node: Text, style: CSSStyleDeclaration) => {
   pen.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
   pen.fillStyle = style.color;
@@ -49,11 +79,14 @@ const drawText = (pen: Pen, node: Text, style: CSSStyleDeclaration) => {
   const { fontBoundingBoxAscent: ascent, fontBoundingBoxDescent: descent } = pen.measureText("");
   const isInOneLine = (piece: string, index: number) =>
     boxOf(piece, index).height < 1.5 * (ascent + descent);
-  const write = (piece: string, index: number) => {
+  const isMixed = RIGHT_TO_LEFT.test(node.data);
+  const write = (line: string, index: number) => {
+    const piece = line.trimEnd();
     const { left, top, width: room } = boxOf(piece, index);
-    pen.fillText(piece, left + (room - pen.measureText(piece).width) / 2, top + ascent);
+    const text = isMixed ? inContext(node.data, index, index + piece.length) : piece;
+    pen.fillText(text, left + (room - pen.measureText(text).width) / 2, top + ascent);
   };
-  for (const { 0: piece, index } of node.data.matchAll(PIECES)) {
+  for (const { 0: piece, index } of node.data.matchAll(isMixed ? WHOLE : PIECES)) {
     // A long name goes on in the next line. What is in one line is written as a whole, because
     // some letters look different beside others, or are made from several signs.
     let [line, start] = ["", index];
@@ -104,10 +137,14 @@ const draw = (pen: Pen, element: Element, isInPicture: boolean) => {
     if (element instanceof SVGElement) drawLine(pen, element as SVGGraphicsElement, style);
     else drawBox(pen, element, style);
   }
-  if (style.overflow !== "visible") {
+  const { overflowX, overflowY } = style;
+  if (overflowX !== "visible" || overflowY !== "visible") {
     const { left, top, width, height } = element.getBoundingClientRect();
+    // An element may cut off along one axis alone.
+    const [x, wide] = overflowX === "visible" ? NO_LIMIT : [left, width];
+    const [y, high] = overflowY === "visible" ? NO_LIMIT : [top, height];
     pen.beginPath();
-    pen.rect(left, top, width, height);
+    pen.rect(x, y, wide, high);
     pen.clip();
   }
   for (const child of element.childNodes) {

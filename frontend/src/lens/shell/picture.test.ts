@@ -9,7 +9,8 @@ const PLAIN = {
   display: "block",
   visibility: "visible",
   opacity: "1",
-  overflow: "visible",
+  overflowX: "visible",
+  overflowY: "visible",
   backgroundColor: "none",
   borderTopLeftRadius: "0px",
   paddingBottom: "8px",
@@ -80,9 +81,9 @@ const pen = {
   rect: (...box: number[]) => (pen.box = box.join()),
   clip: () => pen.note(`only in ${pen.box}`),
   fill: () => pen.note(`box ${pen.box} ${pen.fillStyle}`),
-  /** On its own a 1 is narrow. */
+  /** On its own a 1 is narrow. The marks for a direction have no width. */
   measureText: (text: string) => ({
-    width: text === "1" ? 3 : 7 * text.length,
+    width: text === "1" ? 3 : 7 * text.replace(/[\u061c\u200f]/g, "").length,
     fontBoundingBoxAscent: 10,
     fontBoundingBoxDescent: 4,
   }),
@@ -106,6 +107,19 @@ const saveFrom = async (session: LensSession, parts: HTMLElement[]) => {
   vi.spyOn(session, "capture").mockResolvedValue({ ...captured, isUnfinished });
   const picture = await pictureOf(session, part("div", [100, 50, 772, 796], {}, parts), "");
   return { picture, drawn: drawn.slice(3) };
+};
+
+/** What is written of a text at 200, 300 that has room for so many signs in a line. */
+const written = async (text: string, room = 100): Promise<string[]> => {
+  Range.prototype.getBoundingClientRect = function () {
+    const [first, last] = [this.startOffset, this.endOffset - 1];
+    const [top, bottom] = [Math.floor(first / room), Math.floor(last / room)];
+    const [left, right] = top === bottom ? [first % room, (last % room) + 1] : [0, room];
+    const [width, height] = [7 * (right - left), 14 * (bottom - top + 1)];
+    return new DOMRect(200 + 7 * left, 300 + 14 * top, width, height);
+  };
+  const { drawn } = await save(inPicture(part("span", [200, 300, 7 * room, 14], {}, [text])));
+  return drawn.slice(1).map((text) => text.split(" white")[0]);
 };
 
 beforeEach(() => {
@@ -189,16 +203,7 @@ describe("a saved picture", () => {
   });
 
   it("goes on with a long name in the next line where the page does", async () => {
-    // Four signs have room in a line.
-    Range.prototype.getBoundingClientRect = function () {
-      const [first, last] = [this.startOffset, this.endOffset - 1];
-      const [top, bottom] = [Math.floor(first / 4), Math.floor(last / 4)];
-      const [left, right] = top === bottom ? [first % 4, (last % 4) + 1] : [0, 4];
-      const [width, height] = [7 * (right - left), 14 * (bottom - top + 1)];
-      return new DOMRect(200 + 7 * left, 300 + 14 * top, width, height);
-    };
-    const { drawn } = await save(inPicture(part("span", [200, 300, 28, 42], {}, ["a cre\u0301u"])));
-    expect(drawn.slice(1).map((text) => text.split(" white")[0])).toEqual([
+    await expect(written("a cre\u0301u", 4)).resolves.toEqual([
       "“a” at 200,310",
       "“cr” at 214,310",
       "“e\u0301u” at 200,324",
@@ -211,13 +216,33 @@ describe("a saved picture", () => {
     expect(boxOf).toHaveBeenCalledTimes(2);
   });
 
-  it("has a quotation mark apart from a word that runs the other way", async () => {
-    const { drawn } = await save(inPicture(part("span", [200, 300, 70, 20], {}, ["“\u05d0\u05d1”"])));
-    expect(drawn.slice(1).map((text) => text.split(" white")[0])).toEqual([
-      "““” at 200,310",
-      "“\u05d0\u05d1” at 207,310",
-      "“”” at 221,310",
-    ]);
+  it.each([
+    { script: "Hebrew", word: "\u05d0\u05d1" },
+    { script: "Arabic", word: "\u0628\u062a" },
+    { script: "Syriac", word: "\u0712\u0715" },
+    { script: "N’Ko", word: "\u07d3\u07d5" },
+    { script: "Adlam", word: "\u{1e900}" },
+  ])("lets the canvas order a line with $script words in it", async ({ word }) => {
+    const line = `DAPI_${word}_12 (3)`;
+    await expect(written(` ${line}`)).resolves.toEqual([`“${line}” at 207,310`]);
+  });
+
+  it.each([
+    // The digits stand to the left of the word, also where they are alone in their line.
+    { text: "\u05d0\u05d1 12", lines: ["\u05d0\u05d1\u200f", "\u200f12"] },
+    { text: "\u0628\u062a 12", lines: ["\u0628\u062a\u061c", "\u061c12"] },
+    // These go with a Latin letter.
+    { text: "\u05d0b 12", lines: ["\u05d0b", "12"] },
+    { text: "\u05d0- c", lines: ["\u05d0-", "\u200fc"] },
+    { text: "a- \u05d0", lines: ["a-\u200f", "\u05d0"] },
+  ])("tells the canvas in which direction the lines beside go: $lines", async ({ text, lines }) => {
+    const places = ["200,310", "200,324"];
+    const expected = lines.map((line, i) => `“${line}” at ${places[i]}`);
+    await expect(written(text, 3)).resolves.toEqual(expected);
+  });
+
+  it("has one space where the page makes one of several", async () => {
+    await expect(written("\u05d0 \n\t1")).resolves.toEqual(["“\u05d0 1” at 207,310"]);
   });
 
   it("keeps a digit and the mark over it together", async () => {
@@ -287,8 +312,18 @@ describe("a saved picture", () => {
 
   it("cuts off what does not fit into its slice", async () => {
     const mark = inPicture(part("div", [90, 40, 900, 900], { backgroundColor: "glass" }));
-    const { drawn } = await save(part("div", [100, 50, 380, 392], { overflow: "hidden" }, [mark]));
+    const hidden = { overflowX: "hidden", overflowY: "hidden" };
+    const { drawn } = await save(part("div", [100, 50, 380, 392], hidden, [mark]));
     expect(drawn).toEqual(["only in 100,50,380,392", "box 90,40,900,900,0 glass"]);
+  });
+
+  it.each([
+    { look: { overflowX: "clip" }, place: "100,-1000000,380,2000000" },
+    { look: { overflowY: "clip" }, place: "-1000000,50,2000000,60" },
+  ])("cuts off along one axis alone where the page does: $look", async ({ look, place }) => {
+    const words = inPicture(part("div", [112, 20, 90, 80], { backgroundColor: "glass" }));
+    const { drawn } = await save(part("div", [100, 50, 380, 60], look, [words]));
+    expect(drawn).toEqual([`only in ${place}`, "box 112,20,90,80,0 glass"]);
   });
 });
 

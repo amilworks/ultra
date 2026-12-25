@@ -4,10 +4,11 @@ import fs from "node:fs/promises";
 
 import { compare } from "../pictures.mjs";
 import { fromPng } from "../png.mjs";
-import { until } from "./app.mjs";
-import { CELLS } from "./files.mjs";
-import { drag, inPixel, open, pointAt, type } from "./hands.mjs";
+import { goTo, until } from "./app.mjs";
+import { CELLS, SCREEN } from "./files.mjs";
+import { chooseView, drag, inPixel, open, pointAt, type } from "./hands.mjs";
 import { correct, expectSight, stageOn } from "./screen.mjs";
+import { loseChannels } from "./server.mjs";
 import { pixelsOf, pointOf, zoomed } from "./sight.mjs";
 
 const offer = ({ page }, name) => page.getByRole("menuitem", { name, exact: true });
@@ -126,6 +127,37 @@ export const COPIES = [
       const [download] = await Promise.all([page.waitForEvent("download"), choose("Save picture")]);
       assert.equal(download.suggestedFilename(), "cells.ome-xy-4-time-3.png");
       await expectPicture("saved", await fs.readFile(await download.path()));
+    },
+  },
+  {
+    name: "so are the words, also where they are higher than the room for them",
+    isOnce: true,
+    // A small phone, between the bars of its browser.
+    screen: [375, 553],
+    isTouch: true,
+    complaints: /Failed to load resource/,
+    async run(visitor) {
+      const { page } = visitor;
+      visitor.answer = loseChannels([0, 1], 500);
+      await goTo(visitor, SCREEN);
+      await chooseView(visitor, "Slices");
+      const words = page.locator(".lens-words span", { hasText: "couldn’t be loaded" });
+      await words.waitFor();
+      const picture = await copyPicture(visitor);
+      await page.locator(".lens-stage").scrollIntoViewIfNeeded();
+      const box = await words.boundingBox();
+      const room = await page.locator(".lens-legend").boundingBox();
+      assert.ok(box.y < room.y, `there is room for them: ${box.y} is below ${room.y}`);
+      const label = await page.locator(".lens-label", { hasText: "YZ" }).boundingBox();
+      const isBeside = label.y + label.height < box.y || label.x + label.width < box.x;
+      assert.ok(!isBeside, "they do not lie on the name of a slice");
+      const screen = fromPng(await page.screenshot());
+      const copied = inPlace(screen, await stageOn(visitor), picture);
+      // A canvas may round the place of a line in another way than the page.
+      for (const [what, place] of Object.entries({ words: box, "name under them": label })) {
+        const difference = differenceIn(place, screen, copied);
+        assert.ok(difference < 20, `${what}: they differ by ${difference}`);
+      }
     },
   },
 ];

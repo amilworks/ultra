@@ -114,6 +114,17 @@ describe("WorkOS hosted auth redirect", () => {
     expect(clear).toBeGreaterThan(failureReturn);
   });
 
+  it("closes Settings with the account it was loaded for", () => {
+    // Settings keeps the profile it loaded, so an open one would save it under the next account.
+    const source = readSource("src/App.tsx");
+    const start = source.indexOf("const clearAuthViewState = useCallback");
+    const clear = source.slice(start, source.indexOf("}, [", start));
+
+    expect(start).toBeGreaterThan(-1);
+    expect(clear).toContain("setSettingsDialogOpen(false);");
+    expect(clear).toContain("setAuthUser(null);");
+  });
+
   it("keeps the WorkOS workspace mounted when only BisQue credentials are unlinked", () => {
     const source = readSource("src/App.tsx");
     const start = source.indexOf("const unlinkBisqueAccount = useCallback");

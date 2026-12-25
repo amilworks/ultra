@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Loading } from "@/components/ui/loading";
 import { Problem } from "@/components/ui/problem";
@@ -14,6 +15,7 @@ export type UserTokenUsagePanelProps = {
   tokenUsage: TokenUsageResponse | null;
   loading?: boolean;
   error?: string | null;
+  onRetry: () => void;
   className?: string;
   /** `compact` for a dialog, where the parts stand closer. */
   density?: UsagePanelDensity;
@@ -35,6 +37,7 @@ export function UserTokenUsagePanel({
   tokenUsage,
   loading = false,
   error = null,
+  onRetry,
   className,
   density = "default",
 }: UserTokenUsagePanelProps) {
@@ -48,7 +51,15 @@ export function UserTokenUsagePanel({
       {loading && !tokenUsage ? (
         <UsageLoading />
       ) : error ? (
-        <Problem title="Ultra couldn’t load your usage" details={error} />
+        <Problem
+          title="Couldn’t load your usage"
+          details={error}
+          actions={
+            <Button type="button" variant="outline" onClick={onRetry}>
+              Try again
+            </Button>
+          }
+        />
       ) : tokenUsage && summary && summary.lifetime_total_tokens > 0 ? (
         <>
           {/* It stands on a dialog, which in Night has the card's own ground, so its edge is a hairline. */}
@@ -69,7 +80,7 @@ export function UserTokenUsagePanel({
           <TokenActivityHeatmap daily={tokenUsage.daily} />
         </>
       ) : (
-        <EmptyState title="No tokens used yet">Each run you start is counted here.</EmptyState>
+        <EmptyState headingLevel="h3" title="No tokens used yet">Each run you start is counted here.</EmptyState>
       )}
     </section>
   );

@@ -189,18 +189,16 @@ describe("Ultra monochrome identity contract", () => {
     }
     expect(stylesSource).not.toMatch(/^\s*\.admin-/m);
 
-    const syntax = ["--tv-string", "--tv-number", "--tv-bool", "--tv-link"];
+    const syntax = ["--tv-string", "--tv-number", "--tv-bool"];
     expect(resolved("light", syntax)).toEqual({
       "--tv-string": "#0f6e56",
       "--tv-number": "#185fa5",
       "--tv-bool": "#993c1d",
-      "--tv-link": "#185fa5",
     });
     expect(resolved("dark", syntax)).toEqual({
       "--tv-string": "#5dcaa5",
       "--tv-number": "#85b7eb",
       "--tv-bool": "#f0997b",
-      "--tv-link": "#85b7eb",
     });
   });
 

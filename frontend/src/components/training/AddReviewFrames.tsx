@@ -16,14 +16,15 @@ import { MiddleTruncate } from "@/components/ui/middle-truncate";
 import { Problem } from "@/components/ui/problem";
 import { Progress } from "@/components/ui/progress";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useActionFocus } from "@/hooks/use-action-focus";
 import type { ReviewFrame } from "@/features/training/review";
 import { trackReviewWrite } from "@/features/training/reviewRecovery";
 import type { ApiClient } from "@/lib/api";
 import type { ResourceRecord } from "@/types";
+import { formatDay } from "./format";
+import type { Trouble } from "./trouble";
 
 type ImportResult = { id: string; name: string; error?: string };
-/** What went wrong, what to do about it, and the raw message for whoever wants it. */
-type Trouble = { title: string; help: string; details?: string };
 /** A file this dialog can say something about before it sends anything. */
 class PredictionsProblem extends Error {}
 const MAX_BATCH = 50;
@@ -145,6 +146,7 @@ export function AddReviewFrames({
   const [results, setResults] = useState<ImportResult[]>([]);
   const mounted = useRef(false);
   const importLock = useRef(false);
+  const startedBy = useActionFocus(busy);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -182,6 +184,7 @@ export function AddReviewFrames({
   const add = async () => {
     if (!selected.length || !sourceReady || importLock.current) return;
     importLock.current = true;
+    startedBy();
     setBusy(true);
     setError(null);
     setResults([]);
@@ -403,7 +406,7 @@ export function AddReviewFrames({
               <SelectContent>
                 {predictionResources.map((r) => (
                   <SelectItem key={r.file_id} value={r.file_id}>
-                    {r.original_name} · {new Date(r.created_at).toLocaleDateString()}
+                    {r.original_name} · {formatDay(r.created_at)}
                   </SelectItem>
                 ))}
               </SelectContent>

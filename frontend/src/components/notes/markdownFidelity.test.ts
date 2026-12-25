@@ -17,6 +17,7 @@ import { describe, expect, it } from "vitest";
 import {
   defaultValueCtx,
   Editor,
+  editorViewCtx,
   remarkStringifyOptionsCtx,
   rootCtx,
 } from "@milkdown/kit/core";
@@ -25,11 +26,12 @@ import { gfm } from "@milkdown/kit/preset/gfm";
 import { getMarkdown } from "@milkdown/kit/utils";
 
 import { HIGHLIGHT_PATTERN } from "@/lib/remarkHighlight";
-import { withNotesDialect } from "./notesDialect";
+import { noteTaskItem, withNotesDialect } from "./notesDialect";
 import { ultraHighlight } from "./notesHighlight";
 import { notesMath } from "./notesMath";
 
-const roundTrip = async (markdown: string): Promise<string> => {
+/** `without` is taken out of the note before it is written again. */
+const roundTrip = async (markdown: string, without = ""): Promise<string> => {
   const root = document.createElement("div");
   document.body.appendChild(root);
   const editor = await Editor.make()
@@ -40,9 +42,18 @@ const roundTrip = async (markdown: string): Promise<string> => {
     })
     .use(commonmark)
     .use(gfm)
+    .use(noteTaskItem)
     .use(ultraHighlight)
     .use(notesMath)
     .create();
+  if (without) {
+    editor.action((ctx) => {
+      const view = ctx.get(editorViewCtx);
+      view.state.doc.descendants((node, at) => {
+        if (node.text === without) view.dispatch(view.state.tr.delete(at, at + node.nodeSize));
+      });
+    });
+  }
   const serialized = editor.action(getMarkdown());
   await editor.destroy();
   root.remove();
@@ -65,6 +76,12 @@ describe("markdown mode round-trips the house dialect byte-stable", () => {
     await expectStable(
       "## Why 2×2, stride 2\n\n- transect spacing 40 m\n- flag GSD < 1.2 cm\n\n### Follow-ups\n\n- [x] Re-run the dashboard with 30 epochs\n- [ ] Add an average-pooling comparison panel"
     );
+  });
+
+  it.each(["[ ]", "[x]"])("keeps the to-dos under a %s whose words are deleted", async (box) => {
+    const left = "-\n  - [ ] nested\n  - [x] done\n- [x] next";
+    expect(await roundTrip(left.replace("-", `- ${box} words`), "words")).toBe(`${left}\n`);
+    await expectStable(left);
   });
 
   it("a GFM pipe table with alignment", async () => {

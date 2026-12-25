@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LinkPopover, ResourcePicker, SelectionToolbar, SlashMenu, TableToolbar } from "./NoteFloats";
@@ -60,6 +60,32 @@ describe("the bars over a note", () => {
     expect(onLink).toHaveBeenCalledOnce();
   });
 
+  it("goes back to the text when Tab runs past either end", () => {
+    const onEscape = vi.fn();
+    render(
+      <SelectionToolbar
+        anchor={anchor}
+        active={idle}
+        onAction={() => undefined}
+        onLink={() => undefined}
+        onEscape={onEscape}
+        onLeave={() => undefined}
+      />
+    );
+    const tab = (name: string, shiftKey: boolean) => {
+      const button = screen.getByRole("button", { name });
+      act(() => button.focus());
+      return fireEvent.keyDown(button, { key: "Tab", shiftKey });
+    };
+    expect(tab("Bold", false)).toBe(true);
+    expect(tab("Link", true)).toBe(true);
+    expect(onEscape).not.toHaveBeenCalled();
+    expect(tab("Link", false)).toBe(false);
+    expect(onEscape).toHaveBeenCalledTimes(1);
+    expect(tab("Bold", true)).toBe(false);
+    expect(onEscape).toHaveBeenCalledTimes(2);
+  });
+
   it("says in words what it does to a table", () => {
     const onAction = vi.fn();
     render(<TableToolbar anchor={anchor} onAction={onAction} onLeave={() => undefined} />);
@@ -80,10 +106,10 @@ describe("the bars over a note", () => {
 });
 
 describe("the block menu", () => {
-  const menu = (query: string, blocks = SLASH_BLOCKS) => (
+  const menu = (query: string) => (
     <SlashMenu
       anchor={anchor}
-      blocks={blocks}
+      blocks={SLASH_BLOCKS}
       index={1}
       query={query}
       onHighlight={onHighlight}
@@ -109,10 +135,8 @@ describe("the block menu", () => {
     expect(onPick).toHaveBeenCalledWith(SLASH_BLOCKS[3]);
   });
 
-  it("says so when nothing matches, and hands Escape back", () => {
-    render(menu("zz", []));
-    expect(screen.queryByRole("listbox")).toBeNull();
-    expect(screen.getByRole("status").textContent).toBe("No matching block");
+  it("hands Escape back", () => {
+    render(menu("he"));
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(onEscape).toHaveBeenCalledOnce();
   });
@@ -146,6 +170,16 @@ describe("the link field", () => {
 });
 
 describe("the resource picker", () => {
+  it("keeps the caret in the search when it is cleared", () => {
+    const onQueryChange = vi.fn();
+    render(picker({ query: "zzz", onQueryChange }));
+    const clear = screen.getByRole("button", { name: "Clear search" });
+    act(() => clear.focus());
+    fireEvent.click(clear);
+    expect(onQueryChange).toHaveBeenCalledWith("");
+    expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Search Ultra resources" }));
+  });
+
   const picker = (props: Partial<Parameters<typeof ResourcePicker>[0]>) => (
     <ResourcePicker
       anchor={anchor}

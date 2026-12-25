@@ -172,7 +172,7 @@ describe("training dashboard", () => {
   it("mounts Training & versions on first visit and keeps it across tab switches", () => {
     renderDashboard();
     // The document's one h1 belongs to the app; a screen's name is an h2 in the title style.
-    expect(screen.getByRole("heading", { level: 2, name: "Training" })).toHaveClass("text-title");
+    expect(screen.getByRole("heading", { level: 1, name: "Training" })).toHaveClass("text-title");
     expect(screen.getByText("RareSpot · prairie dogs & burrows")).toBeInTheDocument();
     expect(operations.mounts).toBe(0);
     selectTab("Training & versions");
@@ -227,6 +227,25 @@ describe("training dashboard", () => {
     fail(new Error("Benchmark service unavailable."));
     await screen.findByRole("alert", { hidden: true });
     expect(review).toHaveFocus();
+  });
+
+  it("goes to the next step after an action that worked, unless the focus has moved on", async () => {
+    let work: () => void = () => {};
+    renderDashboard({ runTrainingBenchmark: () => new Promise<void>((resolve) => (work = resolve)) });
+    selectTab("Training & versions");
+    const rerun = await screen.findByRole("button", { name: "Compare again" });
+    fireEvent.click(rerun);
+    const review = screen.getByRole("tab", { name: "Review" });
+    review.focus();
+    work();
+    await waitFor(() => expect(rerun).toBeEnabled());
+    expect(review).toHaveFocus();
+
+    fireEvent.click(rerun);
+    review.blur();
+    work();
+    await waitFor(() => expect(rerun).toBeEnabled());
+    expect(document.activeElement).toContainElement(rerun);
   });
 
   it("gives the focus back to the button behind a confirmation when the action fails", async () => {

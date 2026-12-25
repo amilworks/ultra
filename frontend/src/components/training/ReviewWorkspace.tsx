@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Check, Grid2X2, Pencil, Plus, RefreshCw, ScanSearch, SkipForward, X } from "lucide-react";
 import { ScreenToolbar } from "@/components/layout/ScreenHeader";
 import {
@@ -26,6 +27,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Status } from "@/components/ui/status";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tip } from "@/components/ui/tooltip";
+import { focusHasLeft, useActionFocus } from "@/hooks/use-action-focus";
 import { ApiError, type ApiClient } from "@/lib/api";
 import type { TrainingJobProgress } from "@/features/training/jobs";
 import {
@@ -56,8 +58,10 @@ import type { ResourceRecord } from "@/types";
 import { AddReviewFrames, MAX_POOL } from "./AddReviewFrames";
 import { ClassName } from "./ClassDot";
 import { Fold } from "./Fold";
+import { formatCount } from "./format";
 import { ReviewImage, type ReviewEdit } from "./ReviewImage";
 import { ShortcutKey } from "./ShortcutKey";
+import type { Trouble } from "./trouble";
 
 const MODEL = "yolov5_rarespot";
 type Selection = { frameId: string; proposalId: string | null };
@@ -68,8 +72,6 @@ const reviewId = () =>
   typeof crypto.randomUUID === "function"
     ? crypto.randomUUID()
     : Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
-/** What went wrong, what to do about it, and the raw message for whoever wants it. */
-type Trouble = { title: string; help?: string; details?: string; reload?: boolean };
 const rawMessage = (cause: unknown) => (cause instanceof Error ? cause.message : undefined);
 /** A failure this workspace can explain in its own words. */
 class ReviewTrouble extends Error {}
@@ -81,6 +83,21 @@ type LostDecision = { frame_id: string; source_name: string; request: ReviewUpda
 const jsonHref = (value: unknown) =>
   "data:application/json;charset=utf-8," +
   encodeURIComponent(typeof value === "string" ? value : JSON.stringify(value));
+/** The next box of a frame that has no answer yet. Without one, the whole frame is what is left to check. */
+const nextQuestion = (f: ReviewFrame, exclude?: string): Selection => ({
+  frameId: f.frame_id,
+  proposalId: pendingBoxes(f).find((p) => p.id !== exclude)?.id ?? null,
+});
+/** The box a decision that isn't confirmed is about: the one it answers anew. The next one if it was applied. */
+const unconfirmedQuestion = (f: ReviewFrame, { frame: before, request }: PendingReview): Selection => {
+  const answer = ({ decision, class_name, box }: ReviewAnnotation) =>
+    [decision, class_name, box.x, box.y, box.width, box.height].join();
+  const known = new Map(before.annotations.map((a) => [a.id, answer(a)]));
+  const proposalId = request.annotations.find((a) => known.get(a.id) !== answer(a))?.id ?? null;
+  return f.revision === before.revision && [...f.proposals, ...f.annotations].some((a) => a.id === proposalId)
+    ? { frameId: f.frame_id, proposalId }
+    : nextQuestion(f);
+};
 
 export function ReviewWorkspace({
   apiClient,
@@ -128,6 +145,12 @@ export function ReviewWorkspace({
     writeLock = useRef(false);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const addButtonRef = useRef<HTMLButtonElement>(null);
+  const againRef = useRef<HTMLButtonElement>(null);
+  const discardRef = useRef<HTMLButtonElement>(null);
+  const tilesRef = useRef<HTMLDivElement>(null);
+  // After a save that isn't confirmed the answers stay off, and trying again is the way on. The shortcuts
+  // work from the workspace, so that is where the focus goes when nothing else is left.
+  const startedBy = useActionFocus(saving || loading, () => againRef.current ?? workspaceRef.current);
   const queue = useMemo(() => buildReviewQueue(frames, activeVersion), [frames, activeVersion]);
   const later = frames.filter(deferredFrame);
   const awaiting = frames.filter((f) => needsScore(f, activeVersion));
@@ -178,10 +201,6 @@ export function ReviewWorkspace({
     [frame],
   );
   const canComplete = !!frameIndex?.canComplete;
-  const nextQuestion = (f: ReviewFrame, exclude?: string) => {
-    const next = pendingBoxes(f).find((p) => p.id !== exclude);
-    return { frameId: f.frame_id, proposalId: next?.id ?? null };
-  };
   const reviewLater = () => {
     const f = later.find((r) => r !== frame) ?? later[0];
     if (f)
@@ -253,7 +272,8 @@ export function ReviewWorkspace({
           ? previous
           : null,
       );
-      if (saved) setSelection({ frameId: saved.frame.frame_id, proposalId: null });
+      const undecided = saved && all.find((f) => f.frame_id === saved.frame.frame_id);
+      if (saved && undecided) setSelection(unconfirmedQuestion(undecided, saved));
     } catch (cause) {
       if (lifecycle.current === token)
         setError({
@@ -369,6 +389,7 @@ export function ReviewWorkspace({
   const save = useCallback(
     async (attempt: PendingReview, next?: Selection, isUndo = false) => {
       if (writeLock.current) return;
+      startedBy();
       const token = lifecycle.current;
       try {
         retainPendingReview(ownerScope, attempt);
@@ -437,7 +458,8 @@ export function ReviewWorkspace({
                 ? "Saved for later"
                 : "Saved",
         );
-        workspaceRef.current?.focus({ preventScroll: true });
+        // Taken from a field somewhere else, the next letter typed there would be a decision here.
+        if (!focusHasLeft(workspaceRef.current)) workspaceRef.current?.focus({ preventScroll: true });
       } catch (cause) {
         if (lifecycle.current !== token) return;
         // 401 is not applied server-side and is safe to retry with the same
@@ -504,7 +526,7 @@ export function ReviewWorkspace({
         if (lifecycle.current === token) setSaving(false);
       }
     },
-    [apiClient, ownerScope, refresh, frames, editing],
+    [apiClient, ownerScope, refresh, frames, editing, startedBy],
   );
 
   const submit = (
@@ -533,6 +555,7 @@ export function ReviewWorkspace({
   };
   const select = (next: Selection) => {
     if (locked || editing) return;
+    startedBy();
     setSelection(next);
     setConfirmedFrame(null);
     setContext(next.proposalId ? "crop" : "frame");
@@ -550,6 +573,7 @@ export function ReviewWorkspace({
     } catch {
       /* An unreadable copy is reported by the refresh below. */
     }
+    startedBy();
     setDiscarding(null);
     setPending(null);
     setRecoveryProblem(null);
@@ -580,6 +604,7 @@ export function ReviewWorkspace({
   };
   const startEdit = (added: boolean) => {
     if (!frame || locked || !imageReady || frame.status === "complete" || (!added && !chosen)) return;
+    startedBy();
     setEditing({
       frameId: frame.frame_id,
       sha: frame.source_sha256,
@@ -590,6 +615,10 @@ export function ReviewWorkspace({
       added,
     });
     if (added) setContext("frame");
+  };
+  const cancelEdit = () => {
+    setEditing(null);
+    workspaceRef.current?.focus({ preventScroll: true });
   };
   const saveEdit = () => {
     if (!frame || !imageReady || !editing?.box || !validBox(editing.box, frame.width, frame.height)) return;
@@ -648,10 +677,8 @@ export function ReviewWorkspace({
       // Escape still cancels an edit from the editor's own coordinate fields.
       if (field && !(editing && key === "escape" && field.closest(".training-review-editor"))) return;
       if (editing) {
-        if (key === "escape") {
-          setEditing(null);
-          workspaceRef.current?.focus({ preventScroll: true });
-        } else if (key === "enter" && !target.closest("button,a,summary,[role=button]")) saveEdit();
+        if (key === "escape") cancelEdit();
+        else if (key === "enter" && !target.closest("button,a,summary,[role=button]")) saveEdit();
         else if (key === "1" || key === "2")
           setEditing({ ...editing, class_name: key === "1" ? "prairie_dog" : "burrow" });
         else return;
@@ -688,10 +715,28 @@ export function ReviewWorkspace({
   };
 
   const openAddDialog = () => setAddDialogOpen(true);
+  const reload = () => {
+    startedBy();
+    void refresh();
+  };
+  const dismiss = () => {
+    startedBy();
+    setConflict(null);
+    setLostDecision(null);
+    setError(null);
+  };
+  const showMore = () => {
+    flushSync(() => setVisibleFrames((n) => n + 24));
+    // The button leaves with the last images, so the first one it brought that opens takes the focus from it.
+    if (document.activeElement === document.body) {
+      const brought = [...(tilesRef.current?.querySelectorAll("button") ?? [])].slice(visibleFrames);
+      (brought.find((tile) => !tile.disabled) ?? workspaceRef.current)?.focus({ preventScroll: true });
+    }
+  };
   const poolFull = frames.length >= MAX_POOL;
   const scoringFailed = awaiting.length > 0 && failedScore;
   const showsImages = layout === "focus" ? !!frame : frames.length > 0;
-  const findingSuggestions = `Finding suggestions for ${awaiting.length} ${awaiting.length === 1 ? "image" : "images"}`;
+  const findingSuggestions = `Finding suggestions for ${formatCount(awaiting.length)} ${awaiting.length === 1 ? "image" : "images"}`;
   const editIsValid = !!frame && !!editing?.box && validBox(editing.box, frame.width, frame.height);
 
   return (
@@ -706,7 +751,7 @@ export function ReviewWorkspace({
               label={
                 <>
                   <span className="font-medium text-foreground tabular-nums">
-                    {completed} of {frames.length}
+                    {formatCount(completed)} of {formatCount(frames.length)}
                   </span>{" "}
                   {/* Beside the images saved for later there is no room for the word where it is narrow. */}
                   <span className={cn(later.length && "@max-lg:sr-only")}>complete</span>
@@ -717,14 +762,14 @@ export function ReviewWorkspace({
             />
             {!!later.length && (
               <Button variant="ghost" disabled={locked || !!editing} onClick={reviewLater}>
-                Later ({later.length})
+                Later ({formatCount(later.length)})
               </Button>
             )}
           </div>
           <div className="ml-auto flex items-center gap-2">
             {poolFull && (
               <span className="text-caption text-muted-foreground">
-                Full at {MAX_POOL.toLocaleString()} images
+                Full at {formatCount(MAX_POOL)} images
               </span>
             )}
             <Button
@@ -743,7 +788,7 @@ export function ReviewWorkspace({
                 size="icon"
                 aria-label="Refresh review pool"
                 disabled={locked || !!editing}
-                onClick={() => void refresh()}
+                onClick={reload}
               >
                 <RefreshCw aria-hidden />
               </Button>
@@ -796,7 +841,7 @@ export function ReviewWorkspace({
                   </a>
                 </Button>
               )}
-              <Button variant="ghost" onClick={() => setDiscarding("problem")}>
+              <Button ref={discardRef} variant="ghost" onClick={() => setDiscarding("problem")}>
                 Discard saved decision
               </Button>
             </>
@@ -811,10 +856,10 @@ export function ReviewWorkspace({
           details={error?.details}
           actions={
             <>
-              <Button variant="outline" onClick={() => void save(pending)}>
+              <Button ref={againRef} variant="outline" onClick={() => void save(pending)}>
                 Try again
               </Button>
-              <Button variant="ghost" onClick={() => setDiscarding("pending")}>
+              <Button ref={discardRef} variant="ghost" onClick={() => setDiscarding("pending")}>
                 Discard this decision
               </Button>
             </>
@@ -850,23 +895,18 @@ export function ReviewWorkspace({
                       {conflict ? "Download unsaved edit" : "Download unsaved decision"}
                     </a>
                   </Button>
-                  <Button
-                    variant="ghost"
-                    onClick={() => {
-                      if (conflict) setConflict(null);
-                      else setLostDecision(null);
-                      setError(null);
-                    }}
-                  >
+                  <Button variant="ghost" onClick={dismiss}>
                     Dismiss
                   </Button>
                 </>
+              ) : error?.reload ? (
+                <Button ref={againRef} variant="outline" disabled={loading} onClick={reload}>
+                  Try again
+                </Button>
               ) : (
-                error?.reload && (
-                  <Button variant="outline" disabled={loading} onClick={() => void refresh()}>
-                    Try again
-                  </Button>
-                )
+                <Button variant="outline" onClick={dismiss}>
+                  Dismiss
+                </Button>
               )
             }
           >
@@ -879,7 +919,13 @@ export function ReviewWorkspace({
           title="RareSpot couldn’t finish"
           details={job?.error}
           actions={
-            <Button variant="outline" onClick={() => void startScoring()}>
+            <Button
+              variant="outline"
+              onClick={() => {
+                startedBy();
+                void startScoring();
+              }}
+            >
               Try again
             </Button>
           }
@@ -900,7 +946,14 @@ export function ReviewWorkspace({
           if (!open) setDiscarding(null);
         }}
       >
-        <AlertDialogContent>
+        <AlertDialogContent
+          // The button that asked has left with the decision.
+          onCloseAutoFocus={(event) => {
+            if (discardRef.current) return;
+            event.preventDefault();
+            workspaceRef.current?.focus({ preventScroll: true });
+          }}
+        >
           <AlertDialogHeader>
             <AlertDialogTitle>
               {discarding === "pending" ? "Discard this decision?" : "Discard the saved decision?"}
@@ -1017,7 +1070,10 @@ export function ReviewWorkspace({
         )
       ) : layout === "grid" || !frame ? (
         <>
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] gap-x-3 gap-y-5 md:grid-cols-[repeat(auto-fill,minmax(12rem,1fr))] md:gap-x-4">
+          <div
+            ref={tilesRef}
+            className="grid grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] gap-x-3 gap-y-5 md:grid-cols-[repeat(auto-fill,minmax(12rem,1fr))] md:gap-x-4"
+          >
             {frames.slice(0, visibleFrames).map((f) => (
               <FrameTile
                 key={f.frame_id}
@@ -1029,7 +1085,7 @@ export function ReviewWorkspace({
             ))}
           </div>
           {visibleFrames < frames.length && (
-            <Button variant="ghost" className="self-center" onClick={() => setVisibleFrames((n) => n + 24)}>
+            <Button variant="ghost" className="self-center" onClick={showMore}>
               Show more frames
             </Button>
           )}
@@ -1168,7 +1224,7 @@ export function ReviewWorkspace({
                       variant="ghost"
                       aria-keyshortcuts="Escape"
                       disabled={locked}
-                      onClick={() => setEditing(null)}
+                      onClick={cancelEdit}
                     >
                       Cancel<ShortcutKey>Esc</ShortcutKey>
                     </Button>
@@ -1349,7 +1405,7 @@ export function ReviewWorkspace({
             <div>
               {queue.some((item) => item.frame !== frame) && (
                 <>
-                  <h4 className="text-caption font-medium text-ink-secondary">Up next</h4>
+                  <h3 className="text-caption font-medium text-ink-secondary">Up next</h3>
                   <div className="mt-2 mb-4 grid grid-cols-4 gap-2">
                     {queue
                       .filter((item) => item.frame !== frame)
@@ -1393,7 +1449,7 @@ function Question({ step, title, children }: { step?: string; title: string; chi
   return (
     <div>
       {step ? <p className="mb-1 text-caption text-muted-foreground tabular-nums">{step}</p> : null}
-      <h3 className="text-heading text-foreground">{title}</h3>
+      <h2 className="text-heading text-foreground">{title}</h2>
       <p className="mt-1 text-small text-ink-secondary">{children}</p>
     </div>
   );

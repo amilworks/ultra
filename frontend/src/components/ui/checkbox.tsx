@@ -14,7 +14,7 @@ function Checkbox({
     <CheckboxPrimitive.Root
       data-slot="checkbox"
       className={cn(
-        "peer relative grid size-(--tick) shrink-0 place-content-center rounded-mark border border-(--control-edge) bg-raised transition-[background-color,border-color] after:absolute after:-inset-3 data-[state=unchecked]:hover:bg-[linear-gradient(var(--fill-1),var(--fill-1))] data-[state=checked]:border-primary data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground data-[state=indeterminate]:border-primary data-[state=indeterminate]:bg-primary data-[state=indeterminate]:text-primary-foreground disabled:cursor-not-allowed disabled:opacity-(--disabled) focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 aria-invalid:border-destructive aria-invalid:focus-visible:outline-destructive",
+        "peer relative grid size-(--tick) shrink-0 place-content-center rounded-mark border border-(--control-edge) bg-raised transition-[background-color,border-color] after:absolute after:inset-(--touch-inset) data-[state=unchecked]:hover:bg-[linear-gradient(var(--fill-1),var(--fill-1))] data-[state=checked]:border-primary data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground data-[state=indeterminate]:border-primary data-[state=indeterminate]:bg-primary data-[state=indeterminate]:text-primary-foreground disabled:cursor-not-allowed disabled:opacity-(--disabled) focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 aria-invalid:border-destructive aria-invalid:focus-visible:outline-destructive",
         className
       )}
       {...props}

@@ -16,7 +16,6 @@ import {
 } from "lucide-react";
 
 import { usePhoneForm } from "@/components/layout/ScreenHeader";
-import { useReturnFocus } from "@/hooks/use-return-focus";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -246,7 +245,6 @@ export function AppSettingsDialog({
   formatError,
 }: AppSettingsDialogProps) {
   const isPhone = usePhoneForm();
-  const returnFocus = useReturnFocus();
   const accountName = getAccountDisplayName(authUser, authMode);
   const defaultBisqueUsername = authMode === "bisque" ? authUser ?? "" : "";
   const [bisqueUsernameState, setBisqueUsernameState] = useState(() => ({
@@ -294,10 +292,19 @@ export function AppSettingsDialog({
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileSaveError, setProfileSaveError] = useState<string | null>(null);
   const [profileSaved, setProfileSaved] = useState(false);
+  const profileActionsRef = useRef<HTMLDivElement>(null);
+
+  // The message stands above the button and pushes it down, and it says to press that button again.
+  useEffect(() => {
+    if (profileSaveError) {
+      profileActionsRef.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [profileSaveError]);
 
   const [tokenUsage, setTokenUsage] = useState<TokenUsageResponse | null>(null);
   const [usageLoading, setUsageLoading] = useState(false);
   const [usageError, setUsageError] = useState<string | null>(null);
+  const [usageLoadAttempt, setUsageLoadAttempt] = useState(0);
 
   useEffect(() => {
     if (!open || !loadProfile) {
@@ -353,7 +360,7 @@ export function AppSettingsDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, loadTokenUsage, formatError]);
+  }, [open, loadTokenUsage, formatError, usageLoadAttempt]);
 
   const updateProfileField = (field: keyof ProfileFormState, value: string): void => {
     setProfileSaved(false);
@@ -450,9 +457,7 @@ export function AppSettingsDialog({
       <DialogContent
         className="app-settings-dialog block overflow-hidden p-0 max-md:overflow-hidden max-md:p-0"
         aria-describedby={undefined}
-        onCloseAutoFocus={returnFocus.onCloseAutoFocus}
         onOpenAutoFocus={(event) => {
-          returnFocus.onOpenAutoFocus(event);
           // The dialog itself, so opening it lights nothing. The first Tab goes to the open page's name.
           event.preventDefault();
           (event.currentTarget as HTMLElement).focus();
@@ -614,7 +619,7 @@ export function AppSettingsDialog({
                         What you typed is still here. Save it again.
                       </Problem>
                     ) : null}
-                    <div className="flex justify-end">
+                    <div ref={profileActionsRef} className="flex scroll-mb-5 justify-end">
                       <Button
                         type="submit"
                         className="max-md:w-full"
@@ -637,6 +642,7 @@ export function AppSettingsDialog({
                   tokenUsage={tokenUsage}
                   loading={usageLoading}
                   error={usageError}
+                  onRetry={() => setUsageLoadAttempt((attempt) => attempt + 1)}
                   density="compact"
                 />
               </TabsContent>

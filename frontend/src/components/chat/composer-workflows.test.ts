@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   COMPOSER_WORKFLOWS,
   COMPOSER_WORKFLOW_GROUP_ORDER,
+  bestComposerWorkflow,
   type ComposerWorkflowId,
   filterComposerWorkflows,
   getComposerWorkflowById,
@@ -14,6 +15,7 @@ import {
   slashWorkflowSearchQuery,
   visiblePromptAfterComposerWorkflowSelection,
 } from "./composer-workflow-prompt";
+import { workflowSlugs } from "./ComposerSlashMenu";
 import {
   noteAccessForTurn,
   notesTurnHasUnsupportedAnalysisContext,
@@ -174,5 +176,45 @@ describe("composer workflow prompt handling", () => {
       workflowHint: null,
     });
     expect(composerWorkflowPresetAfterSubmit(proMode)).toBe(proMode);
+  });
+});
+
+describe("the workflow a typed query lights", () => {
+  const lit = (query: string) => {
+    const choosable = filterComposerWorkflows(query).filter((workflow) => !workflow.comingSoon);
+    return bestComposerWorkflow(query, choosable)?.id ?? null;
+  };
+
+  it("is the one with a word of its name that starts with the query", () => {
+    // Goal-driven build is listed first, and its keyword “optimize” holds “im”.
+    expect(filterComposerWorkflows("im")[0]?.id).toBe("goal_driven_build");
+    expect(lit("im")).toBe("image_analysis");
+    expect(lit("/im")).toBe("image_analysis");
+    // Find resource searches too, but only says so in its description.
+    expect(lit("search")).toBe("find_bisque_assets");
+    // A hyphen starts a word as well.
+    expect(lit("driven")).toBe("goal_driven_build");
+  });
+
+  it("falls back to a name that holds the query, then to the first that matches", () => {
+    // “dataset” starts a word of one name. “taset” only stands inside it.
+    expect(filterComposerWorkflows("taset")[0]?.id).toBe("find_bisque_assets");
+    expect(lit("taset")).toBe("bisque_create_dataset");
+    expect(lit("statistics")).toBe("quantitative_analysis");
+    expect(lit("")).toBe(COMPOSER_WORKFLOWS[0].id);
+  });
+
+  it("is the row that shows the shortcut that was typed", () => {
+    for (const [id, slug] of workflowSlugs(COMPOSER_WORKFLOWS)) {
+      if (!getComposerWorkflowById(id)?.comingSoon) {
+        expect(lit(slug)).toBe(id);
+      }
+    }
+  });
+
+  it("is none when nothing can be chosen", () => {
+    expect(filterComposerWorkflows("megaseg").map((workflow) => workflow.id)).toEqual(["megaseg"]);
+    expect(lit("megaseg")).toBeNull();
+    expect(lit("zzz")).toBeNull();
   });
 });

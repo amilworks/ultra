@@ -85,6 +85,22 @@ describe("the centered-cluster layout", () => {
     expect(welcomeSource).not.toMatch(/<button\b/);
   });
 
+  it("takes the question away on a phone while a list opens over it, and keeps its place", () => {
+    const phone = styles.slice(styles.indexOf("/* The composer is docked on a phone, so the question"));
+    const rule = phone.match(/^[\s\S]*?\n\}\n/)?.[0] ?? "";
+    expect(rule).toContain("@media (max-width: 719.98px)");
+    expect(rule).toMatch(
+      /body:has\(\.composer-popover\) \.welcome-greeting \{\s*visibility: hidden;\s*\}/
+    );
+    // Every list that opens from the text is that popover; the desktop greeting is beside it.
+    expect(
+      readFileSync(path.join(process.cwd(), "src/components/composer/Composer.tsx"), "utf8").match(
+        /className="composer-popover/g
+      )
+    ).toHaveLength(1);
+    expect(styles.match(/:has\(\.composer-popover\)/g)).toHaveLength(1);
+  });
+
   it("keeps the scientific field subordinate to the question", () => {
     expect(styles).toMatch(
       /\.meridian-field\s*\{[^}]*width:\s*min\(39rem, 88%\);[^}]*height:\s*clamp\(82px, 13vh, 142px\);[^}]*opacity:\s*0\.82;/s
@@ -146,7 +162,7 @@ describe("starter chips", () => {
 
   it("expands first-use starting points without an onboarding modal", () => {
     expect(starters()).toContain(
-      "firstUse={conversationsHydrated && historyItems.length === 0}"
+      'firstUse={historyListState === "ready" && historyItems.length === 0}'
     );
     expect(appSource).not.toContain("WelcomeOnboardingDialog");
   });

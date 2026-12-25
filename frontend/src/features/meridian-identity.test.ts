@@ -167,7 +167,7 @@ describe("the symbol set", () => {
     // language's own iconography. Brand surfaces (sidebar, auth, favicon)
     // carry the BisQue glyph; the reticle stays defined in the set for
     // alignment/calibration surfaces that may want it later.
-    expect(appSource).toMatch(/app-sidebar-brand-mark[\s\S]{0,400}<BisqueMarkIcon/);
+    expect(appSource).toMatch(/app-sidebar-brand-button[\s\S]{0,400}<BisqueMarkIcon/);
     expect(appSource).not.toContain("<ReticleIcon");
     expect(read("src/components/auth/AuthScreen.tsx")).toContain("<BisqueMarkIcon");
     expect(read("src/components/auth/AuthShellScreens.tsx")).toContain("<BisqueMarkIcon");
@@ -256,7 +256,9 @@ describe("de-boxed chrome — depth by value, edges only where real", () => {
     expect(tokenValue("dark", "--bg-sunk")).toBe("#141618");
     const well = classNameAfter(searchFieldSource, 'data-slot="search-field"');
     expect(well).toContain("bg-sunk");
-    expect(well.filter((name) => /^border|shadow/.test(name))).toEqual([]);
+    // Its one edge is there for a reader who asks for more contrast, and is clear for everyone else.
+    expect(well.filter((name) => /^border|shadow/.test(name))).toEqual(["border", "border-(--field-edge)"]);
+    for (const theme of ["light", "dark"] as const) expect(tokenValue(theme, "--field-edge")).toBe("transparent");
   });
 
   it("keeps pointer focus calm and reserves the ring for the keyboard", () => {

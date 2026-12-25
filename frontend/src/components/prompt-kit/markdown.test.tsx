@@ -161,3 +161,28 @@ describe("Markdown Lens links", () => {
     expect(document.querySelector(".ultra-link-wrap")).toBeNull();
   });
 });
+
+describe("Markdown pictures", () => {
+  it("gives a picture's own title in the shared tip", async () => {
+    render(<Markdown>{'![Burrow map](https://example.org/map.png "Plot 4, spring")'}</Markdown>);
+    const picture = screen.getByAltText("Burrow map");
+    expect(picture).toHaveAccessibleDescription("Plot 4, spring");
+    expect(picture).not.toHaveAttribute("title");
+    fireEvent.pointerMove(picture, { pointerType: "mouse" });
+    expect((await screen.findAllByText("Plot 4, spring")).length).toBeGreaterThan(0);
+  });
+
+  it("says in the line that a picture did not load, and what it was meant to show", () => {
+    const { container } = render(
+      <Markdown>{"The map: ![Burrow map](https://example.org/map.png) and more."}</Markdown>
+    );
+    const picture = screen.getByAltText("Burrow map");
+    expect(picture).toHaveAttribute("src", "https://example.org/map.png");
+
+    fireEvent.error(picture);
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.querySelector("p")).toHaveTextContent(
+      "The map: Couldn’t load this picture: Burrow map and more."
+    );
+  });
+});

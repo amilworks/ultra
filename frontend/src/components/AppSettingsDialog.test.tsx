@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { CurrentUserResponse } from "@/types";
+import type { CurrentUserResponse, TokenUsageResponse } from "@/types";
 
 import { AppSettingsDialog } from "./AppSettingsDialog";
 
@@ -20,6 +20,8 @@ const currentUser: CurrentUserResponse = {
     bio: "I run a microscopy lab.",
   },
 };
+
+HTMLElement.prototype.scrollIntoView ??= vi.fn();
 
 /** The page list is rows beside the page on a desktop and a line of tabs on a phone. */
 const setPhone = (phone: boolean): void => {
@@ -106,6 +108,44 @@ describe("AppSettingsDialog pages", () => {
     expect(loadProfile).toHaveBeenCalledTimes(2);
   });
 
+  it("loads the usage again when that failed, and Escape leaves the page from the days", async () => {
+    const usage: TokenUsageResponse = {
+      days: 365,
+      summary: {
+        lifetime_input_tokens: 800,
+        lifetime_output_tokens: 400,
+        lifetime_total_tokens: 1200,
+        active_days: 1,
+        peak_daily_total: 1200,
+        current_streak_days: 1,
+        longest_streak_days: 1,
+        longest_task_seconds: 60,
+      },
+      daily: [],
+    };
+    const loadTokenUsage = vi
+      .fn<() => Promise<TokenUsageResponse>>()
+      .mockRejectedValueOnce(new Error("503"))
+      .mockResolvedValue(usage);
+    const onOpenChange = vi.fn();
+    render(settings({ initialTab: "usage", loadTokenUsage, onOpenChange }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t load your usage");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    const days = await screen.findByRole("slider", { name: "Token activity" });
+    expect(loadTokenUsage).toHaveBeenCalledTimes(2);
+
+    act(() => days.focus());
+    fireEvent.keyDown(days, { key: "ArrowLeft" });
+    expect(await screen.findByRole("tooltip")).toBeInTheDocument();
+    fireEvent.keyDown(days, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument());
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(days).toHaveFocus();
+    fireEvent.keyDown(days, { key: "Escape" });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
   it("offers Admin to administrators alone", () => {
     const onOpenAdmin = vi.fn();
     const onOpenChange = vi.fn();
@@ -177,6 +217,7 @@ describe("AppSettingsDialog Profile save", () => {
     );
 
     const saveButton = await screen.findByRole("button", { name: "Save profile" });
+    const reveal = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
     saveButton.focus();
     fireEvent.click(saveButton);
 
@@ -200,6 +241,9 @@ describe("AppSettingsDialog Profile save", () => {
     expect(screen.queryByText("Profile service unavailable")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Details" }));
     expect(screen.getByText("Profile service unavailable")).toBeInTheDocument();
+    // The message pushes the button down, so the row it stands on is brought back into view.
+    expect(reveal).toHaveBeenCalledOnce();
+    expect(reveal.mock.contexts[0]).toBe(saveButton.parentElement);
 
     saveProfile.mockResolvedValueOnce(currentUser);
     fireEvent.click(saveButton);

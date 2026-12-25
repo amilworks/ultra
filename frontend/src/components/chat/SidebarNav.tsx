@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 
 import {
   mobileSidebarCloseProps,
@@ -38,7 +38,7 @@ function SidebarPlaceButton({ place, compact = false }: { place: SidebarPlace; c
           {shortcutKey ? (
             <kbd
               aria-hidden="true"
-              className="ml-auto font-mono text-caption text-ink-secondary opacity-0 transition-opacity group-hover/menu-item:opacity-100 group-has-focus-visible/menu-item:opacity-100 max-md:hidden pointer-coarse:hidden"
+              className="ml-auto font-mono text-caption text-ink-secondary opacity-0 transition-opacity group-hover/menu-item:opacity-100 in-focus-visible:opacity-100 max-md:hidden pointer-coarse:hidden"
             >
               {shortcutLabel(shortcutKey)}
             </kbd>
@@ -84,7 +84,7 @@ function SidebarPlaceButton({ place, compact = false }: { place: SidebarPlace; c
   );
 }
 
-export function SidebarPlaces({ places }: { places: SidebarPlace[] }) {
+export const SidebarPlaces = memo(function SidebarPlaces({ places }: { places: SidebarPlace[] }) {
   return (
     <SidebarMenu>
       {places.map((place) => (
@@ -94,7 +94,7 @@ export function SidebarPlaces({ places }: { places: SidebarPlace[] }) {
       ))}
     </SidebarMenu>
   );
-}
+});
 
 /** The same places as icons, for the collapsed rail. Each is named by its tip. */
 export function SidebarPlaceIcons({ places }: { places: SidebarPlace[] }) {

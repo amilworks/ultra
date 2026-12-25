@@ -11,6 +11,8 @@ import {
 } from "react";
 import * as THREE from "three";
 
+import { ReadoutButton } from "@/components/ui/readout";
+import { keepFocusNear } from "@/hooks/use-return-focus";
 import type { UploadViewerInfo } from "@/types";
 
 import {
@@ -27,7 +29,7 @@ import {
 import { composeViewBlob, type ViewerCanvasHandle } from "./captureView";
 import { ViewerZoomToolbar } from "./ViewerZoomToolbar";
 import { ZOOM_STEP, formatZoomReadout, isAtFitScale, nativeZoomLevel } from "./viewerZoom";
-import { classifyWheelGesture } from "./wheelGesture";
+import { classifyWheelGesture, wheelDeltaToZoomFactor } from "./wheelGesture";
 import { observeViewerTheme, resolveViewerSurround, viewerSurroundCss } from "./viewerSurround";
 
 type DirectPlaneImageProps = {
@@ -76,10 +78,6 @@ type DragState = {
 const DEFAULT_VIEWPORT: ImageViewport = { centerX: 0, centerY: 0, scale: 1 };
 const DEVICE_PIXEL_RATIO_LIMIT = 2;
 const VIEW_EPSILON = 1e-6;
-const WHEEL_LINE_HEIGHT_PX = 16;
-const WHEEL_ZOOM_DELTA_LIMIT = 240;
-const WHEEL_ZOOM_SENSITIVITY = 0.00115;
-const PINCH_ZOOM_SENSITIVITY = 0.0027;
 
 const isUsableSize = (size: ImageViewportSize | null | undefined) =>
   Boolean(size && Number.isFinite(size.width) && Number.isFinite(size.height) && size.width > 0 && size.height > 0);
@@ -189,21 +187,6 @@ export function panImageViewport(
   );
 }
 
-export function wheelDeltaToZoomFactor(deltaY: number, deltaMode: number, ctrlKey: boolean, viewportHeight: number) {
-  if (!Number.isFinite(deltaY) || deltaY === 0) {
-    return 1;
-  }
-  const normalizedDelta =
-    deltaMode === 1
-      ? deltaY * WHEEL_LINE_HEIGHT_PX
-      : deltaMode === 2
-        ? deltaY * Math.max(1, viewportHeight)
-        : deltaY;
-  const boundedDelta = clamp(normalizedDelta, -WHEEL_ZOOM_DELTA_LIMIT, WHEEL_ZOOM_DELTA_LIMIT);
-  const sensitivity = ctrlKey ? PINCH_ZOOM_SENSITIVITY : WHEEL_ZOOM_SENSITIVITY;
-  return Math.exp(-boundedDelta * sensitivity);
-}
-
 function getLoadedImageSize(texture: THREE.Texture, descriptor: UploadViewerInfo["viewer"]["default_plane"]) {
   const image = texture.image as { naturalWidth?: number; naturalHeight?: number; width?: number; height?: number };
   const width = Math.max(1, image.naturalWidth || image.width || descriptor.pixel_size?.width || 1);
@@ -256,7 +239,8 @@ export const DirectPlaneImage = forwardRef<ViewerCanvasHandle, DirectPlaneImageP
   const [isDragging, setIsDragging] = useState(false);
   const [hasTexture, setHasTexture] = useState(false);
   const [loadState, setLoadState] = useState<"loading" | "ready" | "error">("loading");
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [canDraw, setCanDraw] = useState(true);
+  const [attempt, setAttempt] = useState(0);
   // null = backend still decoding (indeterminate); 0..1 = real bytes received.
   const [loadProgress, setLoadProgress] = useState<number | null>(null);
   const [surroundVersion, setSurroundVersion] = useState(0);
@@ -294,7 +278,7 @@ export const DirectPlaneImage = forwardRef<ViewerCanvasHandle, DirectPlaneImageP
       });
     } catch {
       queueMicrotask(() => {
-        setLoadError("WebGL is unavailable. Showing the image fallback.");
+        setCanDraw(false);
         setLoadState("error");
       });
       return;
@@ -395,7 +379,6 @@ export const DirectPlaneImage = forwardRef<ViewerCanvasHandle, DirectPlaneImageP
     const token = loadTokenRef.current + 1;
     loadTokenRef.current = token;
     setLoadState("loading");
-    setLoadError(null);
     setLoadProgress(null);
 
     const loadPromise = scalarSlice
@@ -421,6 +404,7 @@ export const DirectPlaneImage = forwardRef<ViewerCanvasHandle, DirectPlaneImageP
         textureRef.current = texture;
         meshRef.current.material.map = texture;
         meshRef.current.material.needsUpdate = true;
+        meshRef.current.visible = true;
         // Scale the textured plane to physical extent so anisotropic voxels are
         // not squashed; the texture (UV 0..1) stretches to match.
         meshRef.current.scale.set(nextWorldSize.width, nextWorldSize.height, 1);
@@ -435,11 +419,13 @@ export const DirectPlaneImage = forwardRef<ViewerCanvasHandle, DirectPlaneImageP
         if (loadTokenRef.current !== token) {
           return;
         }
-        const hasPreviousTexture = Boolean(textureRef.current);
-        setLoadError(hasPreviousTexture ? "Failed to load the next image frame." : "Failed to load image.");
-        setLoadState(hasPreviousTexture ? "ready" : "error");
+        // The picture before it would stand there under the number of this one.
+        if (meshRef.current) {
+          meshRef.current.visible = false;
+        }
+        setLoadState("error");
       });
-  }, [descriptor, primaryImageUrl, scalarSlice]);
+  }, [attempt, descriptor, primaryImageUrl, scalarSlice]);
 
   useEffect(() => {
     if (!imageSize || !isUsableSize(viewportSize)) {
@@ -481,7 +467,7 @@ export const DirectPlaneImage = forwardRef<ViewerCanvasHandle, DirectPlaneImageP
     camera.bottom = viewport.centerY - halfViewHeight;
     camera.updateProjectionMatrix();
     renderer.render(scene, camera);
-  }, [imageSize, surroundVersion, viewport, viewportSize]);
+  }, [imageSize, loadState, surroundVersion, viewport, viewportSize]);
 
   const resetViewport = useCallback(() => {
     if (!imageSize || !isUsableSize(viewportSize)) {
@@ -724,6 +710,8 @@ export const DirectPlaneImage = forwardRef<ViewerCanvasHandle, DirectPlaneImageP
     }
   };
 
+  const failed = canDraw && loadState === "error";
+
   return (
     <div
       ref={containerRef}
@@ -756,10 +744,10 @@ export const DirectPlaneImage = forwardRef<ViewerCanvasHandle, DirectPlaneImageP
         className="viewer-direct-image-shell"
         style={{ cursor: interactive ? (isDragging ? "grabbing" : "grab") : "default" }}
       >
-        {!hasTexture && loadState === "error" && primaryImageUrl ? (
+        {!canDraw && primaryImageUrl ? (
           <img src={primaryImageUrl} alt={title} className="viewer-direct-image-fallback-media" draggable={false} />
         ) : null}
-        {orientationLabels ? (
+        {orientationLabels && !failed ? (
           <div className="viewer-orientation-overlay" aria-hidden="true">
             <span className="viewer-orientation-label viewer-orientation-label-top">{orientationLabels.top}</span>
             <span className="viewer-orientation-label viewer-orientation-label-bottom">{orientationLabels.bottom}</span>
@@ -787,15 +775,28 @@ export const DirectPlaneImage = forwardRef<ViewerCanvasHandle, DirectPlaneImageP
               aria-valuenow={loadProgress != null ? Math.round(loadProgress * 100) : undefined}
             >
               <div
-                className={`viewer-progress-bar${loadProgress == null ? " viewer-progress-bar--indeterminate" : ""}`}
+                className="viewer-progress-bar"
                 style={loadProgress != null ? { width: `${Math.round(loadProgress * 100)}%` } : undefined}
               />
             </div>
           </div>
         ) : null}
-        {loadError ? (
+        {failed ? (
+          <div className="viewer-direct-image-error" role="status" data-viewer-image-control="true">
+            <span>This image couldn’t be loaded</span>
+            <ReadoutButton
+              size="sm"
+              onClick={(event) => {
+                keepFocusNear(event.currentTarget);
+                setAttempt((count) => count + 1);
+              }}
+            >
+              Try again
+            </ReadoutButton>
+          </div>
+        ) : !canDraw ? (
           <div className="viewer-direct-image-error" role="status">
-            <span>{loadError}</span>
+            <span>WebGL is unavailable. Showing the image fallback.</span>
           </div>
         ) : null}
       </div>

@@ -1,3 +1,5 @@
+import { focusCameFromKeyboard } from "@/lib/focusSource";
+
 /* The composer's explicit states. Everything the layout does is a function of
    these few values — no CSS attribute cascade decides geometry on its own. */
 
@@ -51,6 +53,12 @@ export const composerPlaceholder = (inputs: ComposerPlaceholderInputs): string =
   }
   return "Ask Ultra…";
 };
+
+/** Focus goes back to the text when what had it is gone, except after a tap on a touch screen: that would raise
+    its keyboard unasked, over the answer. A tablet and a phone on its side are as wide as a desktop window, so
+    the pointer decides and not the width. */
+export const textTakesFocusBack = (): boolean =>
+  focusCameFromKeyboard() || window.matchMedia("(pointer: fine)").matches;
 
 /** The @ picker's desktop width; the anchor is clamped so it never overflows the surface. */
 export const COMPOSER_MENTION_WIDTH = 440;

@@ -95,7 +95,7 @@ export function CiftiViewerShell({ viewerInfo, apiClient }: Props) {
       return (
         <Problem
           className="viewer-problem"
-          title={`The ${VIEW_LABEL[shown].toLowerCase()} couldn't be loaded`}
+          title={`The ${VIEW_LABEL[shown].toLowerCase()} couldn’t be loaded`}
           details={error}
           actions={
             <Button type="button" variant="outline" onClick={retry}>

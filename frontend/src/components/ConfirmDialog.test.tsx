@@ -82,6 +82,35 @@ describe("ConfirmDialog", () => {
     );
   });
 
+  it("keeps its words while it fades out, when the caller has let go of what they were about", () => {
+    const dialog = (name: string | null) => (
+      <ConfirmDialog
+        open={name !== null}
+        question={name ? `Delete ${name}?` : "Delete this?"}
+        confirmLabel="Delete"
+        onConfirm={vi.fn()}
+        onClose={vi.fn()}
+      >
+        {name ?? "This conversation"} is erased.
+      </ConfirmDialog>
+    );
+    // The fade is the browser's. Without one the dialog would be gone at once, and there would be no words to read.
+    const styleOf = window.getComputedStyle.bind(window);
+    vi.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+      const state = element.getAttribute("data-state");
+      return new Proxy(styleOf(element), {
+        get: (style, key) =>
+          key === "animationName" && state ? `fade-${state}` : Reflect.get(style, key, style),
+      });
+    });
+    const { rerender } = render(dialog("Grain size"));
+    rerender(dialog(null));
+    const leaving = document.querySelector('[role="alertdialog"][data-state="closed"]');
+    expect(leaving).toHaveTextContent("Delete Grain size?");
+    expect(leaving).toHaveTextContent("Grain size is erased.");
+    vi.restoreAllMocks();
+  });
+
   it("closes on Escape without confirming, and does not confirm while it may not", () => {
     const { onConfirm, onClose } = ask({ confirmDisabled: true });
     expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();

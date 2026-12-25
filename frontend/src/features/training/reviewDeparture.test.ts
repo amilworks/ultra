@@ -83,6 +83,8 @@ describe("training review departure", () => {
     const signedOut = departure.indexOf("requestAuthenticatedAccountDeparture");
     const cleared = departure.indexOf("clearTrainingReviewRecovery(logoutScope);");
     expect(settle).toBeGreaterThan(-1);
+    // The dialog says it. A toast as well would say it twice, and on a phone it once lay over the answers.
+    expect(departure.slice(settle, hold)).not.toContain("Toast(");
     // Another account may be here once the review write has settled. It is not asked about this one's copy.
     expect(fence).toBeGreaterThan(settle);
     expect(skip).toBeGreaterThan(fence);

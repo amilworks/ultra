@@ -245,3 +245,108 @@ export const applyTranscriptFindHighlights = (input: {
   }
   return { currentLocated: Boolean(currentRange) || !input.currentMessageId };
 };
+
+/**
+ * Where the current match is drawn, by the same rules the highlight uses, or
+ * null while its row is not mounted or when only the source holds it.
+ */
+export const locateFindMatch = (input: {
+  query: string;
+  messageId: string;
+  occurrence: number;
+}): Range | null => {
+  let found: Range | null = null;
+  for (const root of document.querySelectorAll(
+    `[data-message-id="${CSS.escape(input.messageId)}"]`
+  )) {
+    try {
+      const ranges = collectFindRanges(root, input.query);
+      found = ranges[Math.min(input.occurrence, ranges.length - 1)] ?? found;
+    } catch {
+      // As in the painter: this row has nothing to go to.
+    }
+  }
+  return found;
+};
+
+/**
+ * Scroll every box that holds the match, from the innermost out to the
+ * transcript, until it can be read: a long line of code hides its end sideways.
+ * `coveredTo` is where the find bar ends. Nothing moves for a match that is
+ * already in view. Returns whether anything did.
+ */
+export const revealFindMatch = (
+  range: Range,
+  transcript: HTMLElement,
+  coveredTo: number
+): boolean => {
+  let moved = false;
+  let box = range.startContainer.parentElement;
+  while (box && transcript.contains(box)) {
+    const { overflowX, overflowY } = getComputedStyle(box);
+    const match = range.getBoundingClientRect();
+    const view = box.getBoundingClientRect();
+    const top = box === transcript ? Math.max(view.top, coveredTo) : view.top;
+    const before = [box.scrollLeft, box.scrollTop];
+    if (/auto|scroll/.test(overflowY) && (match.top < top || match.bottom > view.bottom)) {
+      box.scrollTop += (match.top + match.bottom - top - view.bottom) / 2;
+    }
+    if (/auto|scroll/.test(overflowX) && (match.left < view.left || match.right > view.right)) {
+      box.scrollLeft += (match.left + match.right - view.left - view.right) / 2;
+    }
+    moved ||= box.scrollLeft !== before[0] || box.scrollTop !== before[1];
+    box = box.parentElement;
+  }
+  return moved;
+};
+
+/** How long the way to a match may take before it is left where it is: tries, and the time between two. */
+const REVEAL_TRIES = 12;
+const REVEAL_PAUSE_MS = 90;
+
+/**
+ * Bring the current match into view, and keep it there while what stands above
+ * it settles: a row that mounts, takes its real height or gets its picture late
+ * moves everything below it. That ends when the transcript is scrolled by
+ * anyone else, or with the returned function. `goToMessage` is for a match that
+ * is not drawn yet.
+ */
+export const holdFindMatch = (
+  target: { query: string; messageId: string; occurrence: number },
+  transcript: HTMLElement,
+  goToMessage: () => void
+): (() => void) => {
+  let timer = 0;
+  let restedAt: number | null = null;
+  const reveal = (triesLeft: number): boolean => {
+    const match = locateFindMatch(target);
+    const coveredTo = document.querySelector(".chat-find-bar")?.getBoundingClientRect().bottom ?? 0;
+    const settled = match !== null && !revealFindMatch(match, transcript, coveredTo);
+    if (settled) {
+      restedAt = transcript.scrollTop;
+    } else if (triesLeft > 0) {
+      timer = window.setTimeout(() => reveal(triesLeft - 1), REVEAL_PAUSE_MS);
+    }
+    return match !== null;
+  };
+  const onPicture = (): void => {
+    window.clearTimeout(timer);
+    if (restedAt === null || restedAt === transcript.scrollTop) {
+      timer = window.setTimeout(() => reveal(REVEAL_TRIES), REVEAL_PAUSE_MS);
+    } else {
+      letGo();
+    }
+  };
+  const letGo = (): void => {
+    window.clearTimeout(timer);
+    transcript.removeEventListener("load", onPicture, true);
+    transcript.removeEventListener("error", onPicture, true);
+  };
+  // Neither event bubbles, but both can be caught on the way down.
+  transcript.addEventListener("load", onPicture, true);
+  transcript.addEventListener("error", onPicture, true);
+  if (!reveal(REVEAL_TRIES)) {
+    goToMessage();
+  }
+  return letGo;
+};

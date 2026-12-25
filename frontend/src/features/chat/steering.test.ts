@@ -242,7 +242,40 @@ describe("steer attachments", () => {
     const failure = blockFrom("// Never send a partial steer", "return;");
     expect(failure).toContain("current.messages.filter((item) => item.steerId !== steerId)");
     expect(failure).toContain("setActivePromptValue");
-    expect(failure).toContain("Attachment upload failed");
+    expect(failure).toContain("Couldn’t upload your files. Your message is back in the composer.");
+  });
+
+  it("says so when the running answer would not take the message", () => {
+    const refused = blockFrom("// Verification unreachable too", "setPastedComposerTextForConversation(");
+    // Closed is not refused: that message waits its turn, and the queue shows it.
+    const [queued, returned] = refused.split("mergeQueuedNoteSearchScopeOverride({");
+    expect(queued).not.toContain("chatError");
+    expect(returned).toContain(
+      'chatError: "Couldn’t add this to the running answer. Your message is back in the composer."'
+    );
+  });
+
+  it("drops an older problem once the next message is on its way", () => {
+    // It would stand above the composer and read as the reason for the new one.
+    expect(blockFrom("id: `steer-local-${steerId}`", "void (async () => {")).toContain("chatError: null");
+    expect(blockFrom("const queueFollowup = useCallback", 'setActivePromptValue("");')).toContain(
+      "chatError: null"
+    );
+  });
+
+  it("sends the files of a refused steer with the next one, once", () => {
+    const steer = blockFrom("const steerFollowup = useCallback", "uploadPendingFiles,\n  ]);");
+    // Uploaded by the first try, so the second has none left to upload. One taken out since stays out.
+    expect(steer).toMatch(
+      /let fileIds = \(refusedSteerFileIdsRef\.current\.get\(conversationId\) \?\? \[\]\)\.filter\(\(fileId\) =>\s*conversation\.stagedUploadFileIds\.includes\(fileId\)/
+    );
+    expect(steer).toMatch(/fileIds = uniqueFileIds\(\[\s*\.\.\.fileIds,\s*\.\.\.uploadResult\.newlyUploadedFiles/);
+    expect(steer).toMatch(
+      /refusedSteerFileIdsRef\.current\.delete\(conversationId\);\s*return apiClient\s*\.steerRun\(/
+    );
+    expect(steer).toMatch(
+      /if \(!isSteeringClosedError\(error\)\) \{\s*refusedSteerFileIdsRef\.current\.set\(conversationId, fileIds\);/
+    );
   });
 
   it("shows the attached file names on the optimistic steering message", () => {

@@ -142,6 +142,7 @@ const mainSource = read("src/main.tsx");
 const appSource = read("src/App.tsx");
 const authSource = read("src/components/auth/AuthScreen.tsx");
 const viewerPageSource = read("src/components/ScientificViewerPage.tsx");
+const screenHeaderSource = read("src/components/layout/ScreenHeader.tsx");
 const viewerWorkspaceSource = read("src/components/UploadViewerSheet.tsx");
 const wordmarkSource = read("src/components/BrandWordmark.tsx");
 const carpetSource = read("src/components/viewer/cifti/CiftiCarpet.tsx");
@@ -573,7 +574,7 @@ for (const [pattern, message] of [
   [/--frame-chat:\s*49rem;/, "Desktop chat reading measure must remain 49rem"],
   [/:root\s*\{[^}]*--frame-reading:\s*45rem;/s, "Desktop prose measure must remain 45rem"],
   // Below 16px a phone's browser zooms in when a field is focused.
-  [/@media \(max-width: 719\.98px\)\s*\{\s*:root\s*\{[^}]*--entry-size:\s*var\(--font-size-reading\);/s, "Text in a field must be 16px on a phone"],
+  [/@media \(max-width: 719\.98px\), \(pointer: coarse\)\s*\{\s*:root\s*\{[^}]*--entry-size:\s*var\(--font-size-reading\);/s, "Text in a field must be 16px on a phone"],
   [/\.composer-editor\s*\{[^}]*font:\s*inherit;/s, "Composer must inherit the 16px phone font"],
   [/--type-display:\s*300 1\.625rem\/2rem/, "The invitation on Home must remain 26px/300 on 32px"],
   [/\.welcome-question\s*\{[^}]*font:\s*var\(--type-display\);/s, "The question on Home must use the invitation role"],
@@ -607,12 +608,14 @@ check(
   /app-mobile-shell-title[\s\S]*mobileShellTitle \?\? <BrandWordmark \/>/.test(appSource),
   "Mobile app chrome must use the shared BrandWordmark for the product title"
 );
-// Lens is titled by the file on screen, once. The app shell names the view in its one h1, for screen readers;
-// the shared ScreenHeader carries the file's name, cut in the middle; there is no breadcrumb and no second mark.
+// Lens is titled by the file on screen, once. The shared ScreenHeader carries the file's name, cut in the
+// middle, and that is the page's one h1. The app shell's hidden h1 is only for views that draw no name, and
+// there is no breadcrumb and no second mark.
 check(
-  /<h1 className="sr-only">\{documentHeading\}<\/h1>/.test(appSource) &&
-    /activePanel === "scientific-viewer"\s*\?\s*"Lens"\s*:\s*\(mobileShellTitle/.test(appSource),
-  "The app shell must name the scientific viewer Lens in its one h1"
+  /\{documentHeading \? <h1 className="sr-only">\{documentHeading\}<\/h1> : null\}/.test(appSource) &&
+    /const documentHeading =\s*activePanel !== "chat"/.test(appSource) &&
+    /<h1 data-slot="screen-title"/.test(screenHeaderSource),
+  "The title drawn on a screen must be its one h1, with a hidden h1 only where none is drawn"
 );
 check(
   (viewerWorkspaceSource.match(/<ScreenHeader\b/g) ?? []).length === 1 &&

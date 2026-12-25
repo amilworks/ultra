@@ -12,7 +12,7 @@ import { LoadingWords } from "@/components/ui/loading";
 import { splitName } from "@/components/ui/middle-truncate";
 import { Problem } from "@/components/ui/problem";
 import { Skeleton } from "@/components/ui/skeleton";
-import { findQueryMatches, resourceDisplayName } from "@/features/resources/presentation";
+import { findQueryMatches, formatResourceDay, resourceDisplayName } from "@/features/resources/presentation";
 import { formatBytes } from "@/lib/format";
 import type { ResourceRecord } from "@/types";
 
@@ -103,13 +103,6 @@ function MatchedName({ name, query }: { name: string; query: string }) {
   );
 }
 
-const formatDay = (value: string): string => {
-  const timestamp = Date.parse(value);
-  return Number.isFinite(timestamp)
-    ? new Date(timestamp).toLocaleDateString([], { month: "short", day: "numeric" })
-    : "";
-};
-
 const describeFile = (resource: ResourceRecord, name: string, query: string): string => {
   const needle = query.trim().toLowerCase();
   const address = resource.source_uri ?? "";
@@ -121,7 +114,7 @@ const describeFile = (resource: ResourceRecord, name: string, query: string): st
   return [
     kind ? kind.charAt(0).toUpperCase() + kind.slice(1).toLowerCase() : "",
     formatBytes(resource.size_bytes),
-    formatDay(resource.created_at),
+    formatResourceDay(resource.created_at),
   ]
     .filter(Boolean)
     .join(" · ");

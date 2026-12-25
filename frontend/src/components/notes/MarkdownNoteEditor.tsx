@@ -23,6 +23,7 @@ import {
   defaultValueCtx,
   editorViewCtx,
   editorViewOptionsCtx,
+  parserCtx,
   remarkStringifyOptionsCtx,
   rootCtx,
   serializerCtx,
@@ -30,13 +31,17 @@ import {
 } from "@milkdown/kit/core";
 import type { Ctx } from "@milkdown/kit/ctx";
 import {
+  bulletListSchema,
   commonmark,
   emphasisSchema,
   headingSchema,
+  hrSchema,
   imageSchema,
   inlineCodeSchema,
   linkSchema,
   liftListItemCommand,
+  listItemSchema,
+  paragraphSchema,
   sinkListItemCommand,
   strongSchema,
   toggleEmphasisCommand,
@@ -66,8 +71,14 @@ import { history } from "@milkdown/kit/plugin/history";
 import { listener, listenerCtx } from "@milkdown/kit/plugin/listener";
 import { trailing } from "@milkdown/kit/plugin/trailing";
 import { exitCode } from "@milkdown/kit/prose/commands";
-import type { MarkType, Node as ProseNode } from "@milkdown/kit/prose/model";
-import { type EditorState, Plugin, TextSelection } from "@milkdown/kit/prose/state";
+import { Fragment, type MarkType, type Node as ProseNode, Slice } from "@milkdown/kit/prose/model";
+import {
+  type EditorState,
+  Plugin,
+  PluginKey,
+  Selection,
+  TextSelection,
+} from "@milkdown/kit/prose/state";
 import { deleteColumn, deleteRow, deleteTable } from "@milkdown/kit/prose/tables";
 import {
   Decoration,
@@ -75,11 +86,11 @@ import {
   type EditorView,
   type NodeViewConstructor,
 } from "@milkdown/kit/prose/view";
-import { $prose, $useKeymap, $view, callCommand, insert } from "@milkdown/kit/utils";
+import { $prose, $useKeymap, $view, callCommand } from "@milkdown/kit/utils";
 import { Milkdown, MilkdownProvider, useEditor } from "@milkdown/react";
 
 import { parseUltraResourceRef, VIDEO_EXTENSION_PATTERN } from "@/lib/ultraResource";
-import { withNotesDialect } from "@/components/notes/notesDialect";
+import { noteTaskItem, withNotesDialect } from "@/components/notes/notesDialect";
 import { notesMath } from "@/components/notes/notesMath";
 import { sanitizePastedHtml } from "@/components/notes/notesPaste";
 // KaTeX styles ride this lazy chunk — the same stylesheet the chat renderer
@@ -103,6 +114,8 @@ export type NotesEditorAction =
   | "h2"
   | "h3"
   | "body"
+  | "task"
+  | "divider"
   | "table"
   | "rowBelow"
   | "rowDelete"
@@ -139,10 +152,19 @@ export type NotesEditorHandle = {
   exec: (action: NotesEditorAction) => void;
   applyLink: (href: string) => void;
   removeLink: () => void;
+  /** Puts blocks at the caret, and the caret at their end. */
   insertMarkdown: (markdown: string) => void;
+  /** Writes over what was typed to open a menu, its "/" or "@" included: with nothing, for the choice that
+      takes its place, or with what is now in the menu's own field. */
+  replaceMenuText: (text: string) => void;
+  /** What Enter does at the caret, when it was pressed in a menu's own field. */
+  enter: () => void;
   /** Reports what was typed since the last report. By itself the editor waits for a pause in the typing. */
   settle: () => void;
-  focus: () => void;
+  /** Where the caret is, or null while the focus is somewhere else. */
+  caret: () => number | null;
+  /** Without a place, the caret goes back to where it was. */
+  focus: (caret?: number) => void;
 };
 
 export type NotesEditorAnchor = {
@@ -167,7 +189,10 @@ export type MarkdownNoteEditorProps = {
   /** Where the caret is and, inside a table, where that table is. */
   onCaretAnchorChange: (anchor: NotesEditorAnchor | null, table: NotesEditorAnchor | null) => void;
   onMenuRequest: (request: NotesEditorMenuRequest) => void;
-  /** Lets the page own keyboard navigation while a contextual menu is open. */
+  /** What stands in the text from that "/" or "@" to the caret. Null once the caret has left it. */
+  onMenuTextChange: (text: string | null) => void;
+  /** The page sees a key first: an open menu is walked with it, and Escape, which ProseMirror would claim
+      without a use for it, may leave the note. */
   onMenuKeyDown: (event: KeyboardEvent) => boolean;
   /** FilePickerBridge pattern: the page captures the imperative surface. */
   bindApi: (api: NotesEditorHandle | null) => void;
@@ -249,6 +274,41 @@ const markIsActive = (state: EditorState, type: MarkType | undefined): boolean =
     return Boolean(type.isInSet(state.storedMarks ?? $from.marks()));
   }
   return state.doc.rangeHasMark(from, to, type);
+};
+
+/* "/" and "@" at the start of a line open a menu, but they are words in the note all the same, and so is what
+   is typed after them: nothing is held back, so there is nothing to lose. This only remembers where they
+   start, until the caret goes somewhere else. */
+const menuTextKey = new PluginKey<number | null>("notesMenuText");
+
+const menuTextFrom = (start: number, { doc, selection }: EditorState): string | null => {
+  const { empty, $head } = selection;
+  if (!empty || start < $head.start() || start >= $head.pos) return null;
+  const text = doc.textBetween(start, $head.pos);
+  return /^[/@]/.test(text) ? text : null;
+};
+
+const menuText = (state: EditorState): string | null => {
+  const start = menuTextKey.getState(state) ?? null;
+  return start === null ? null : menuTextFrom(start, state);
+};
+
+/* Puts blocks at the caret and the caret at their end. ProseMirror alone would go on to the paragraph after
+   them, or select a last one that has no text. */
+const insertBlocks = (view: EditorView, blocks: Fragment): void => {
+  const { tr, selection } = view.state;
+  const { openStart, openEnd } = selection.content();
+  tr.replaceSelection(new Slice(blocks, openStart, openEnd));
+  let end = tr.selection.to;
+  tr.mapping.maps[tr.mapping.maps.length - 1]?.forEach((_from, _to, _start, insertedTo) => {
+    end = insertedTo;
+  });
+  const $end = tr.doc.resolve(end);
+  // Put in front of a line's text, they end where that text begins.
+  const beforeText = openEnd === 0 && $end.parent.isTextblock && $end.parentOffset === 0;
+  const inside = Selection.findFrom(beforeText ? tr.doc.resolve($end.before()) : $end, -1, true);
+  // What is typed next is new text: not more of a link that was just put in.
+  view.dispatch((inside ? tr.setSelection(inside) : tr).setStoredMarks([]).scrollIntoView());
 };
 
 /* The table's own controls stand over the table, so the row being written stays in sight. */
@@ -373,26 +433,29 @@ const taskTogglePlugin = $prose(
               checked: !item.attrs.checked,
             })
           );
+          // The item is drawn anew, and the focus would go with the old one.
+          const drawn = view.nodeDOM(itemPos);
+          if (drawn instanceof HTMLElement) drawn.focus();
           return true;
         },
         handleClick: (view, pos, event) => {
           const $pos = view.state.doc.resolve(pos);
           let item: ProseNode | null = null;
           let itemPos: number | null = null;
+          // Gutter clicks (where the box actually lives) resolve BETWEEN
+          // items, at bullet_list depth — the clicked item is nodeAfter. It
+          // goes first: around a nested item its parent is an ancestor.
+          if ($pos.nodeAfter?.type.name === "list_item" && $pos.nodeAfter.attrs.checked != null) {
+            item = $pos.nodeAfter;
+            itemPos = pos;
+          }
           // Clicks inside the item's text resolve deep — walk the ancestors.
-          for (let depth = $pos.depth; depth > 0; depth -= 1) {
+          for (let depth = $pos.depth; depth > 0 && !item; depth -= 1) {
             const node = $pos.node(depth);
             if (node.type.name === "list_item" && node.attrs.checked != null) {
               item = node;
               itemPos = $pos.before(depth);
-              break;
             }
-          }
-          // Gutter clicks (where the box actually lives) resolve BETWEEN
-          // items, at bullet_list depth — the clicked item is nodeAfter.
-          if (!item && $pos.nodeAfter?.type.name === "list_item" && $pos.nodeAfter.attrs.checked != null) {
-            item = $pos.nodeAfter;
-            itemPos = pos;
           }
           if (!item || itemPos == null) {
             return false;
@@ -425,6 +488,7 @@ function MarkdownNoteEditorCore({
   onSelectionAnchorChange,
   onCaretAnchorChange,
   onMenuRequest,
+  onMenuTextChange,
   onMenuKeyDown,
   bindApi,
 }: MarkdownNoteEditorProps) {
@@ -437,6 +501,7 @@ function MarkdownNoteEditorCore({
     onSelectionAnchorChange,
     onCaretAnchorChange,
     onMenuRequest,
+    onMenuTextChange,
     onMenuKeyDown,
     resourceUrl,
   });
@@ -448,6 +513,7 @@ function MarkdownNoteEditorCore({
       onSelectionAnchorChange,
       onCaretAnchorChange,
       onMenuRequest,
+      onMenuTextChange,
       onMenuKeyDown,
       resourceUrl,
     };
@@ -458,6 +524,7 @@ function MarkdownNoteEditorCore({
     onMarkdownChange,
     onMenuKeyDown,
     onMenuRequest,
+    onMenuTextChange,
     onSelectionAnchorChange,
     resourceUrl,
   ]);
@@ -535,11 +602,7 @@ function MarkdownNoteEditorCore({
               markdown: ctx.get(serializerCtx)(view.state.doc),
             };
             const publish = (state: EditorState) => {
-              const states = readActiveStates(ctx, state);
-              if (import.meta.env.DEV) {
-                (window as unknown as { __notesLastStates?: unknown }).__notesLastStates = states;
-              }
-              callbacksRef.current.onActiveStatesChange(states);
+              callbacksRef.current.onActiveStatesChange(readActiveStates(ctx, state));
             };
             publish(view.state);
             return {
@@ -557,6 +620,27 @@ function MarkdownNoteEditorCore({
               },
             };
           },
+        })
+      );
+
+      const menuTextPlugin = $prose(
+        () => new Plugin<number | null>({
+          key: menuTextKey,
+          state: {
+            init: () => null,
+            apply: (tr, last, _before, state) => {
+              const opened = tr.getMeta(menuTextKey) as number | undefined;
+              if (opened === undefined && (last === null || (tr.selectionSet && !tr.docChanged))) return null;
+              const start = opened ?? tr.mapping.map(last!, -1);
+              return menuTextFrom(start, state) === null ? null : start;
+            },
+          },
+          view: () => ({
+            update: (view, previousState) => {
+              const text = menuText(view.state);
+              if (text !== menuText(previousState)) callbacksRef.current.onMenuTextChange(text);
+            },
+          }),
         })
       );
 
@@ -612,15 +696,13 @@ function MarkdownNoteEditorCore({
                   view.state.selection.empty &&
                   view.state.selection.$from.parentOffset === 0
                 ) {
-                  const coords = view.coordsAtPos(view.state.selection.from);
+                  const { from } = view.state.selection;
+                  const { left, top, bottom } = view.coordsAtPos(from);
                   event.preventDefault();
+                  view.dispatch(view.state.tr.insertText(event.key).setMeta(menuTextKey, from));
                   callbacksRef.current.onMenuRequest({
                     kind: event.key === "/" ? "blocks" : "resources",
-                    anchor: {
-                      left: coords.left,
-                      top: coords.top,
-                      bottom: coords.bottom,
-                    },
+                    anchor: { left, top, bottom },
                   });
                   return true;
                 }
@@ -672,6 +754,7 @@ function MarkdownNoteEditorCore({
         })
         .use(commonmark)
         .use(gfm)
+        .use(noteTaskItem)
         .use(listener)
         .use(history)
         .use(clipboard)
@@ -684,6 +767,7 @@ function MarkdownNoteEditorCore({
         .use(notesKeymap)
         .use(taskTogglePlugin)
         .use(activeStatesPlugin)
+        .use(menuTextPlugin)
         .use(mediaView);
     },
     []
@@ -733,6 +817,19 @@ function MarkdownNoteEditorCore({
           case "body":
             editor.action(callCommand(turnIntoTextCommand.key));
             break;
+          case "task":
+            // Markdown has no empty checkbox: "- [ ] " with nothing after it is a bullet and two brackets.
+            editor.action((ctx) => {
+              const item = listItemSchema.type(ctx).createAndFill({ checked: false });
+              insertBlocks(ctx.get(editorViewCtx), Fragment.from(bulletListSchema.type(ctx).create(null, item)));
+            });
+            break;
+          case "divider":
+            editor.action((ctx) => {
+              const line = [hrSchema.type(ctx).create(), paragraphSchema.type(ctx).create()];
+              insertBlocks(ctx.get(editorViewCtx), Fragment.from(line));
+            });
+            break;
           case "table":
             editor.action(callCommand(insertTableCommand.key, { row: 3, col: 3 }));
             break;
@@ -761,7 +858,6 @@ function MarkdownNoteEditorCore({
             });
             break;
         }
-        api.focus();
       },
       applyLink: (href) => {
         const editor = get();
@@ -825,7 +921,23 @@ function MarkdownNoteEditorCore({
         api.focus();
       },
       insertMarkdown: (markdown) => {
-        get()?.action(insert(markdown));
+        get()?.action((ctx) => insertBlocks(ctx.get(editorViewCtx), ctx.get(parserCtx)(markdown).content));
+      },
+      replaceMenuText: (text) => {
+        get()?.action((ctx) => {
+          const view = ctx.get(editorViewCtx);
+          const from = menuTextKey.getState(view.state) ?? null;
+          if (from === null) return;
+          const to = view.state.selection.head;
+          view.dispatch(text ? view.state.tr.insertText(text, from, to) : view.state.tr.delete(from, to));
+        });
+      },
+      enter: () => {
+        get()?.action((ctx) => {
+          const view = ctx.get(editorViewCtx);
+          const event = new KeyboardEvent("keydown", { key: "Enter" });
+          view.someProp("handleKeyDown", (handle) => handle(view, event));
+        });
       },
       settle: () => {
         get()?.action((ctx) => {
@@ -833,9 +945,18 @@ function MarkdownNoteEditorCore({
           if (doc !== reportedRef.current?.doc) reportMarkdown(ctx.get(serializerCtx)(doc), doc);
         });
       },
-      focus: () => {
+      caret: () => {
+        const view = get()?.ctx.get(editorViewCtx);
+        return view?.hasFocus() ? view.state.selection.head : null;
+      },
+      focus: (caret) => {
         get()?.action((ctx) => {
-          ctx.get(editorViewCtx).focus();
+          const view = ctx.get(editorViewCtx);
+          view.focus();
+          if (caret === undefined) return;
+          const { doc, tr } = view.state;
+          const $caret = doc.resolve(Math.min(caret, doc.content.size));
+          view.dispatch(tr.setSelection(Selection.near($caret)).scrollIntoView());
         });
       },
     };

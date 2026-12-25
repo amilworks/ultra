@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReviewFrame } from "@/features/training/review";
 import { nearestCorner, ReviewImage } from "./ReviewImage";
@@ -31,6 +31,38 @@ describe("nearestCorner", () => {
 });
 
 describe("ReviewImage", () => {
+  it("keeps its controls under the picture, so nothing covers what has to be judged", () => {
+    const { container } = render(
+      <ReviewImage
+        frame={frame}
+        proposal={frame.proposals[0]}
+        imageUrl="/a.jpg"
+        context="frame"
+        editing={null}
+        locked={false}
+        onEdit={() => {}}
+        onLoad={() => {}}
+        onError={() => {}}
+      />,
+    );
+    const svg = container.querySelector("svg.training-review-image")!;
+    const stage = svg.parentElement!;
+    const controls = screen.getByRole("group", { name: /^Image navigation/ });
+    expect(stage).not.toContainElement(controls);
+    expect(stage.compareDocumentPosition(controls)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+
+    const before = svg.getAttribute("viewBox");
+    const zoomIn = screen.getByRole("button", { name: "Zoom in" });
+    // A plus means something new.
+    expect(zoomIn.querySelector(".lucide-zoom-in")).toBeInTheDocument();
+    fireEvent.click(zoomIn);
+    const zoomed = svg.getAttribute("viewBox");
+    expect(zoomed).not.toBe(before);
+    fireEvent.keyDown(controls, { key: "ArrowRight" });
+    expect(svg.getAttribute("viewBox")).not.toBe(zoomed);
+    fireEvent.click(screen.getByRole("button", { name: "Reset zoom" }));
+    expect(svg.getAttribute("viewBox")).toBe(before);
+  });
   it("lets a finger take a corner it lands beside, while a mouse has to hit it", () => {
     const onEdit = vi.fn();
     const { container } = render(

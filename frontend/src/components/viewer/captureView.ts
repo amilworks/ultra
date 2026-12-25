@@ -23,7 +23,8 @@ export type ViewerCanvasHandle = {
 type OverlayDraw = {
   // Position relative to the GL canvas, in CSS pixels.
   rect: { left: number; top: number; width: number; height: number };
-  kind: "pill" | "bar" | "text";
+  // "plate" is a filled box alone, "pill" a filled box with its words in it.
+  kind: "plate" | "pill" | "bar" | "text";
   text: string;
   computed: CSSStyleDeclaration;
   // Effective on-screen opacity (product of the node's ancestors up to the host) so
@@ -78,9 +79,11 @@ const collectOverlays = (host: HTMLElement, glCanvas: HTMLCanvasElement, selecto
         rect: { left: rect.left - base.left, top: rect.top - base.top, width: rect.width, height: rect.height },
         kind: node.classList.contains("viewer-scale-bar-line")
           ? "bar"
-          : node.classList.contains("viewer-orientation-label")
-            ? "pill"
-            : "text",
+          : node.classList.contains("viewer-scale-bar")
+            ? "plate"
+            : node.classList.contains("viewer-orientation-label")
+              ? "pill"
+              : "text",
         text: node.textContent ?? "",
         computed,
         opacity,
@@ -149,18 +152,21 @@ const compositeToCanvas = (
       ctx.globalAlpha = 1;
       continue;
     }
-    const fontSize = (parseFloat(overlay.computed.fontSize) || 12) * scale;
-    ctx.font = `${overlay.computed.fontWeight || "500"} ${fontSize}px ${overlay.computed.fontFamily || "sans-serif"}`;
-    if (overlay.kind === "pill" && isPaintedColor(overlay.computed.backgroundColor)) {
+    if (overlay.kind !== "text" && isPaintedColor(overlay.computed.backgroundColor)) {
       const radius = (parseFloat(overlay.computed.borderRadius) || 0) * scale;
       traceRoundRect(ctx, x, y, boxWidth, boxHeight, radius);
       ctx.fillStyle = overlay.computed.backgroundColor;
       ctx.fill();
     }
-    ctx.fillStyle = isPaintedColor(overlay.computed.color) ? overlay.computed.color : "#ffffff";
-    ctx.textBaseline = "middle";
-    ctx.textAlign = "center";
-    ctx.fillText(overlay.text, x + boxWidth / 2, y + boxHeight / 2);
+    if (overlay.kind !== "plate") {
+      const fontSize = (parseFloat(overlay.computed.fontSize) || 12) * scale;
+      const centered = overlay.computed.textAlign === "center";
+      ctx.font = `${overlay.computed.fontWeight || "500"} ${fontSize}px ${overlay.computed.fontFamily || "sans-serif"}`;
+      ctx.fillStyle = isPaintedColor(overlay.computed.color) ? overlay.computed.color : "#ffffff";
+      ctx.textBaseline = "middle";
+      ctx.textAlign = centered ? "center" : "left";
+      ctx.fillText(overlay.text, centered ? x + boxWidth / 2 : x, y + boxHeight / 2);
+    }
     ctx.globalAlpha = 1;
   }
   return offscreen;

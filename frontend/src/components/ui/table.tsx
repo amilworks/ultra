@@ -26,7 +26,7 @@ function TableBody({ className, ...props }: React.ComponentProps<"tbody">) {
   )
 }
 
-/** `onOpen` makes the row a place you can go: it fills under the pointer. Put a real button inside it. */
+/** `interactive` makes the row a place you can go: it fills under the pointer. Put a real button inside it. */
 function TableRow({
   className,
   interactive = false,
@@ -35,6 +35,7 @@ function TableRow({
   return (
     <tr
       data-slot="table-row"
+      data-interactive={interactive || undefined}
       className={cn(
         "border-b border-line",
         interactive && "cursor-pointer hover:bg-(--fill-1) aria-selected:bg-(--fill-2)",

@@ -257,7 +257,7 @@ function CanvasStatus({
     return <Loading className="report-canvas-article" label={`Loading ${noun}…`} />;
   }
   const download = (
-    <Button asChild variant="secondary">
+    <Button asChild variant="outline">
       <a href={downloadUrl} download>
         Download
       </a>

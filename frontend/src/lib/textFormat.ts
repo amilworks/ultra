@@ -303,24 +303,6 @@ export function formatChipLabel(kind: TextResourceKind, name?: string | null): s
   return FORMAT_CHIP_LABELS[kind] ?? "TXT";
 }
 
-// formatBytes renders a calm, rounded byte size (base 1000, like the rest of the app).
-export function formatBytes(bytes: number | null | undefined): string {
-  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) {
-    return "0 B";
-  }
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let value = bytes;
-  let unit = 0;
-  while (value >= 1000 && unit < units.length - 1) {
-    value /= 1000;
-    unit += 1;
-  }
-  if (unit === 0) {
-    return `${Math.round(value)} ${units[unit]}`;
-  }
-  return `${value >= 10 ? value.toFixed(0) : value.toFixed(1)} ${units[unit]}`;
-}
-
 export function delimiterLabel(delimiter: string): string {
   switch (delimiter) {
     case ",":

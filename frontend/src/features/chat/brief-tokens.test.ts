@@ -53,7 +53,7 @@ describe("parseBriefSegments", () => {
   });
 
   it("ignores an @ glued to a word, so handles and emails stay prose", () => {
-    const segments = parseBriefSegments("mail amil@scan.tif today", registry);
+    const segments = parseBriefSegments("mail ada@scan.tif today", registry);
     expect(segments.every((segment) => segment.kind === "text")).toBe(true);
   });
 
@@ -126,7 +126,7 @@ describe("briefMentionQueryAtCaret", () => {
 
   it("does not open for an @ followed by a space, glued to a word, or across a line", () => {
     expect(briefMentionQueryAtCaret("@ hello", 3, registry)).toBeNull();
-    expect(briefMentionQueryAtCaret("amil@x", 6, registry)).toBeNull();
+    expect(briefMentionQueryAtCaret("ada@x", 5, registry)).toBeNull();
     expect(briefMentionQueryAtCaret("@a\nb", 4, registry)).toBeNull();
   });
 

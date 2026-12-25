@@ -50,6 +50,7 @@
   --control-sm: 1.75rem;
   --control-md: 2.25rem;
   --control-lg: 2.75rem;
+  --touch-inset: min(0px, (100% - var(--control-lg)) / 2);
   --radius-mark: 4px;
   --radius-inset: 6px;
   --radius-row: 8px;
@@ -61,7 +62,6 @@
   --frame-sidebar: 16.25rem;
   --frame-header: 4.5rem;
   --frame-gutter: 2rem;
-  --frame-toolbar: 2.25rem;
   --frame-tabs: 2.5rem;
   --frame-list: 20rem;
   --frame-phone-header: 3.5rem;
@@ -74,9 +74,7 @@
   --layer-dialog: 30;
   --layer-menu: 40;
   --layer-toast: 50;
-  --icon-size: 1rem;
   --icon-size-phone-header: 1.25rem;
-  --icon-stroke: 2;
   --fill-1: color-mix(in srgb, var(--text-main) 6%, transparent);
   --fill-2: color-mix(in srgb, var(--text-main) 12%, transparent);
   --fill-3: color-mix(in srgb, var(--text-main) 18%, transparent);
@@ -123,15 +121,20 @@
 }
 @media (max-width: 719.98px) {
   :root {
+    --gutter: var(--frame-phone-gutter);
+    --head: var(--frame-phone-header);
+    --lead: var(--space-12);
+  }
+}
+/* A finger needs the phone's controls whatever the width. */
+@media (max-width: 719.98px), (pointer: coarse) {
+  :root {
     --control: var(--control-lg);
     --control-in: var(--control-md);
     --corner: var(--radius-card);
     --corner-in: var(--radius-row);
     --entry-size: var(--font-size-reading);
-    --gutter: var(--frame-phone-gutter);
-    --head: var(--frame-phone-header);
     --tabs: var(--frame-phone-tabs);
-    --lead: var(--space-12);
     --tick: var(--space-20);
   }
 }
@@ -153,7 +156,7 @@
   --line: rgba(23, 27, 29, 0.12);
   --line-strong: rgba(23, 27, 29, 0.22);
   --ring: #696b6d;
-  --selection-bg: #c8c9ca;
+  --selection-bg: var(--mark-faint);
   --accent-live: #8a6a12;
   --status-success: #047857;
   --status-warn: #b45309;
@@ -166,10 +169,10 @@
   --tv-string: #0f6e56;
   --tv-number: #185fa5;
   --tv-bool: #993c1d;
-  --tv-link: #185fa5;
   --viewer-bg: #e5e5e5;
   --shadow: 0 24px 48px -16px rgba(23, 27, 29, 0.22), 0 2px 6px -2px rgba(23, 27, 29, 0.1);
   --raised-edge: var(--line);
+  --field-edge: transparent;
   --segment-on: #ffffff;
   --chart-1: #1e65bd;
   --chart-2: #c14701;
@@ -186,13 +189,6 @@
   --chart-seq-5: #3a6aa8;
   --chart-seq-6: #1f4577;
   --chart-seq-7: #112845;
-  --chart-div-1: #275591;
-  --chart-div-2: #6488b9;
-  --chart-div-3: #b0c3db;
-  --chart-div-mid: #eae7e4;
-  --chart-div-5: #e0b6a4;
-  --chart-div-6: #bb7051;
-  --chart-div-7: #9a4729;
 }
 
 /* Night */
@@ -212,7 +208,7 @@
   --line: rgba(235, 236, 237, 0.12);
   --line-strong: rgba(235, 236, 237, 0.22);
   --ring: #8f9091;
-  --selection-bg: #3b3c3d;
+  --selection-bg: var(--mark-faint);
   --accent-live: #d9ad4a;
   --status-success: #7db78f;
   --status-warn: #d08b52;
@@ -225,10 +221,10 @@
   --tv-string: #5dcaa5;
   --tv-number: #85b7eb;
   --tv-bool: #f0997b;
-  --tv-link: #85b7eb;
   --viewer-bg: #08090b;
   --shadow: 0 24px 48px -16px rgba(0, 0, 0, 0.55), 0 2px 6px -2px rgba(0, 0, 0, 0.3);
   --raised-edge: transparent;
+  --field-edge: transparent;
   --segment-on: rgba(235, 236, 237, 0.16);
   --chart-1: #4a92f2;
   --chart-2: #e66933;
@@ -245,11 +241,14 @@
   --chart-seq-5: #7ba0da;
   --chart-seq-6: #a8c4ec;
   --chart-seq-7: #d3e2f8;
-  --chart-div-1: #6294d8;
-  --chart-div-2: #47709f;
-  --chart-div-3: #3a5069;
-  --chart-div-mid: #3a3936;
-  --chart-div-5: #7a4f3e;
-  --chart-div-6: #b06f52;
-  --chart-div-7: #d17956;
+}
+
+/* Someone who asks for more contrast gets edges, in both themes. */
+@media (prefers-contrast: more) {
+  :root, .dark {
+    --line: var(--control-edge);
+    --line-strong: var(--control-edge);
+    --raised-edge: var(--control-edge);
+    --field-edge: var(--control-edge);
+  }
 }

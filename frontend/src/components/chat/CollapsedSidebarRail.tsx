@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
 import { MessageCircle } from "lucide-react";
 
 import {
@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/sidebar";
 import { Tip } from "@/components/ui/tooltip";
 import type { HistoryItem } from "@/features/chat/history";
+import { HistoryListStatus, type HistoryListState } from "./HistoryListStatus";
 import { RunningStatusPill } from "./RunningStatusPill";
 import { SidebarPlaceIcons, type SidebarPlace } from "./SidebarNav";
 
@@ -21,6 +22,7 @@ type CollapsedSidebarRailProps = {
   places: SidebarPlace[];
   bisquePlaces: SidebarPlace[];
   recentItems: HistoryItem[];
+  recentsState: HistoryListState;
   activeConversationId: string | null;
   onOpenRecent: (conversation: HistoryItem) => void;
   /** The account button, pinned at the foot as it is in the open sidebar. */
@@ -31,10 +33,11 @@ type CollapsedSidebarRailProps = {
  * The sidebar with its words folded away. Every icon keeps the height it has in the open sidebar: a group
  * starts after the same gap plus the line its label takes, and Recents stands where the chats begin.
  */
-export function CollapsedSidebarRail({
+export const CollapsedSidebarRail = memo(function CollapsedSidebarRail({
   places,
   bisquePlaces,
   recentItems,
+  recentsState,
   activeConversationId,
   onOpenRecent,
   account,
@@ -45,7 +48,7 @@ export function CollapsedSidebarRail({
     <nav className="app-collapsed-sidebar-rail" aria-label="Collapsed navigation">
       <div className="flex h-(--frame-header) shrink-0 items-center">
         <Tip side="right" label="Expand sidebar" shortcut="⌘B">
-          <SidebarTrigger aria-label="Expand sidebar" />
+          <SidebarTrigger when="collapsed" aria-label="Expand sidebar" />
         </Tip>
       </div>
 
@@ -68,6 +71,7 @@ export function CollapsedSidebarRail({
                 side="right"
                 align="start"
                 sideOffset={8}
+                aria-label="Recents"
                 className="flex max-h-(--radix-popover-content-available-height) w-(--frame-list) flex-col p-1"
               >
                 <h2 className="shrink-0 px-3 pt-2 pb-1 text-caption font-medium text-muted-foreground">Recents</h2>
@@ -90,9 +94,10 @@ export function CollapsedSidebarRail({
                       </SidebarMenuItem>
                     ))}
                   </SidebarMenu>
-                ) : (
-                  <p className="px-3 pt-1 pb-2 text-body text-muted-foreground">No chats yet</p>
-                )}
+                ) : null}
+                {recentItems.length === 0 || recentsState === "failed" ? (
+                  <HistoryListStatus state={recentsState} />
+                ) : null}
               </PopoverContent>
             </Popover>
           </SidebarMenuItem>
@@ -102,4 +107,4 @@ export function CollapsedSidebarRail({
       {account}
     </nav>
   );
-}
+});

@@ -11,10 +11,11 @@ import {
   ComposerMenuLoading,
   ComposerMenuProblem,
 } from "./ComposerMenuParts";
-import type {
-  ComposerWorkflowDefinition,
-  ComposerWorkflowId,
-  ComposerWorkflowPresetState,
+import {
+  COMPOSER_WORKFLOWS,
+  type ComposerWorkflowDefinition,
+  type ComposerWorkflowId,
+  type ComposerWorkflowPresetState,
 } from "./composer-workflows";
 
 /* The / menu and the library picker, portaled above the composer, in the one
@@ -69,6 +70,9 @@ export const workflowSlugs = (
   }
   return slugs;
 };
+
+/* Of the whole list: among the rows a search leaves, a word that names two of them can look unshared. */
+const SLUGS = workflowSlugs(COMPOSER_WORKFLOWS);
 
 const countLabel = (verb: string, count: number): string =>
   count > 0 ? `${verb} ${count} resource${count === 1 ? "" : "s"}` : `${verb} resources`;
@@ -132,7 +136,6 @@ export function ComposerSlashMenu({
     () => workflowGroups.flatMap((group) => group.items),
     [workflowGroups]
   );
-  const slugs = useMemo(() => workflowSlugs(orderedWorkflows), [orderedWorkflows]);
 
   useEffect(() => {
     if (mode !== "workflow" || !activeWorkflowId) {
@@ -210,7 +213,7 @@ export function ComposerSlashMenu({
                     // mouseover also fire when the list opens or scrolls
                     // under a pointer that has not moved.
                     onMouseMove={() => {
-                      if (onHighlightWorkflow && workflow.id !== activeWorkflowId) {
+                      if (onHighlightWorkflow && !comingSoon && workflow.id !== activeWorkflowId) {
                         pointerArmedIdRef.current = workflow.id;
                         onHighlightWorkflow(workflow.id);
                       }
@@ -225,7 +228,7 @@ export function ComposerSlashMenu({
                     <Icon className="composer-menu-icon" aria-hidden="true" />
                     <span className="composer-menu-title">{workflow.label}</span>
                     <span className="composer-menu-aside">
-                      {comingSoon ? "soon" : slugs.get(workflow.id)}
+                      {comingSoon ? "soon" : SLUGS.get(workflow.id)}
                     </span>
                   </div>
                 );

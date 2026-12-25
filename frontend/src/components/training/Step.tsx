@@ -19,7 +19,7 @@ export function Step({
     <div className="grid gap-4 @4xl:flex @4xl:items-center @4xl:justify-between @4xl:gap-12">
       {/* Read out when it changes. It is the only part of the tab that is. */}
       <div aria-live="polite" className="grid max-w-(--frame-reading) gap-1">
-        <h3 className="text-heading text-foreground">
+        <h2 className="text-heading text-foreground">
           {running ? (
             <Status tone="live" className="text-heading whitespace-normal text-foreground">
               {title}
@@ -27,7 +27,7 @@ export function Step({
           ) : (
             title
           )}
-        </h3>
+        </h2>
         {children ? (
           <div className="grid gap-1 text-body text-pretty text-ink-secondary">{children}</div>
         ) : null}

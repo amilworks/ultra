@@ -5,7 +5,7 @@ import type { NotesEditorAnchor } from "./notes/MarkdownNoteEditor";
 import { NotesPage } from "./NotesPage";
 import { PhoneBarActionProvider, PhoneBarLeadingProvider } from "@/components/layout/ScreenHeader";
 import { ApiError, type ApiClient, type NoteRecord, type NoteWritePayload } from "@/lib/api";
-import { writeNoteDraftRecovery } from "@/lib/noteDraftRecovery";
+import { readNoteDraftRecovery, writeNoteDraftRecovery } from "@/lib/noteDraftRecovery";
 
 const editorSelection = vi.hoisted(() => ({
   change: null as ((anchor: NotesEditorAnchor | null) => void) | null,
@@ -22,6 +22,7 @@ vi.mock("@/components/notes/MarkdownNoteEditor", async () => {
     onBlur,
     onSelectionAnchorChange,
     onMenuRequest,
+    onMenuTextChange,
     onMenuKeyDown,
     bindApi,
   }: {
@@ -30,12 +31,15 @@ vi.mock("@/components/notes/MarkdownNoteEditor", async () => {
     onBlur: (event: FocusEvent) => void;
     onSelectionAnchorChange: (anchor: NotesEditorAnchor | null) => void;
     onMenuRequest: (request: { kind: "blocks" | "resources"; anchor: NotesEditorAnchor }) => void;
+    onMenuTextChange: (text: string | null) => void;
     onMenuKeyDown: (event: KeyboardEvent) => boolean;
     bindApi: (api: {
       exec: () => void;
       applyLink: () => void;
       removeLink: () => void;
       insertMarkdown: (markdown: string) => void;
+      replaceMenuText: (text: string) => void;
+      caret: () => number | null;
       settle: () => void;
       focus: () => void;
     } | null) => void;
@@ -44,18 +48,26 @@ vi.mock("@/components/notes/MarkdownNoteEditor", async () => {
     const [value, setValue] = React.useState(defaultMarkdown);
     const valueRef = React.useRef(defaultMarkdown);
     const bodyRef = React.useRef<HTMLTextAreaElement | null>(null);
+    // Where the "/" or "@" of an open menu stands. What is typed after it is reported as well as written.
+    const menuFromRef = React.useRef<number | null>(null);
 
     React.useEffect(() => {
+      const write = (next: string) => {
+        valueRef.current = next;
+        setValue(next);
+        onMarkdownChange(`${next}\n`);
+      };
       const bind = () => bindApi({
         exec: () => undefined,
         applyLink: () => undefined,
         removeLink: () => undefined,
-        insertMarkdown: (markdown) => {
-          const next = valueRef.current + markdown;
-          valueRef.current = next;
-          setValue(next);
-          onMarkdownChange(`${next}\n`);
+        insertMarkdown: (markdown) => write(valueRef.current + markdown),
+        replaceMenuText: (text) => {
+          if (menuFromRef.current === null) return;
+          write(valueRef.current.slice(0, menuFromRef.current) + text);
+          onMenuTextChange(text || null);
         },
+        caret: () => null,
         // This one reports every key, so nothing is ever left to say.
         settle: () => undefined,
         focus: () => bodyRef.current?.focus(),
@@ -66,7 +78,7 @@ vi.mock("@/components/notes/MarkdownNoteEditor", async () => {
         if (timer !== null) clearTimeout(timer);
         bindApi(null);
       };
-    }, [bindApi, onMarkdownChange]);
+    }, [bindApi, onMarkdownChange, onMenuTextChange]);
 
     // Milkdown reports the text once as it opens it, before anything was typed.
     const openedRef = React.useRef(false);
@@ -88,11 +100,15 @@ vi.mock("@/components/notes/MarkdownNoteEditor", async () => {
         }
         onBlur={(event) => onBlur(event.nativeEvent)}
         onKeyDown={(event) => {
-          // An open menu takes the keys first; "/" and "@" are held back for the menus they open.
+          // An open menu takes the keys first; "/" and "@" open one, and are written like any other.
           if (onMenuKeyDown(event.nativeEvent)) {
             event.preventDefault();
           } else if (event.key === "/" || event.key === "@") {
             event.preventDefault();
+            menuFromRef.current = valueRef.current.length;
+            valueRef.current += event.key;
+            setValue(valueRef.current);
+            onMarkdownChange(`${valueRef.current}\n`);
             onMenuRequest({
               kind: event.key === "/" ? "blocks" : "resources",
               anchor: { left: 40, top: 100, bottom: 124 },
@@ -106,6 +122,7 @@ vi.mock("@/components/notes/MarkdownNoteEditor", async () => {
           // Milkdown's serializer appends a trailing newline; the page owns
           // trimming it without rewriting the durable Markdown source.
           onMarkdownChange(`${next}\n`);
+          if (menuFromRef.current !== null) onMenuTextChange(next.slice(menuFromRef.current) || null);
         }}
       />
     );
@@ -983,6 +1000,124 @@ describe("NotesPage writing flow", () => {
     expect(window.localStorage.length).toBe(0);
   });
 
+  it("clears only the copy it kept itself, and leaves another tab's", async () => {
+    const { api, mocks } = apiFor([note("first")]);
+    render(<NotesPage apiClient={api} recoveryScope="researcher" />);
+    await advance();
+    await advance();
+    const kept = () => readNoteDraftRecovery(window.localStorage, "researcher", "first").record;
+    const fromAnotherTab = (body: string) =>
+      writeNoteDraftRecovery(window.localStorage, "researcher", {
+        copy: "another tab",
+        note_id: "first",
+        title: "Note first",
+        body_markdown: body,
+        pinned: false,
+        editor_mode: "markdown",
+        expected_revision: 1,
+      });
+    const body = screen.getByLabelText("Note body");
+
+    // Kept beside ours, before our save is answered.
+    fireEvent.change(body, { target: { value: "One" } });
+    await advance(450);
+    expect(kept()?.body_markdown).toBe("One");
+    fromAnotherTab("Theirs");
+    await advance(250);
+    expect(screen.getByText("Saved")).toBeInTheDocument();
+    expect(kept()?.body_markdown).toBe("Theirs");
+
+    // Ours is the newer one now.
+    fireEvent.change(body, { target: { value: "One two" } });
+    await advance(450);
+    expect(kept()?.body_markdown).toBe("One two");
+    expect(
+      readNoteDraftRecovery(window.localStorage, "researcher", "first").older.map((copy) => copy.body_markdown)
+    ).toEqual(["Theirs"]);
+    await advance(250);
+    expect(mocks.updateNote).toHaveBeenCalledTimes(2);
+    expect(kept()?.body_markdown).toBe("Theirs");
+  });
+
+  it("offers what two closed tabs kept of one note, the newest first and each once", async () => {
+    let record = note("first", { body_markdown: "Start" });
+    const { api, mocks } = apiFor([record]);
+    mocks.getNote.mockImplementation(async () => record);
+    mocks.updateNote.mockRejectedValue(new TypeError("network"));
+    const closeWith = async (body: string) => {
+      const page = render(<NotesPage apiClient={api} recoveryScope="researcher" />);
+      await advance();
+      await advance();
+      return async () => {
+        fireEvent.change(within(page.container).getByLabelText("Note body"), { target: { value: body } });
+        await advance(700);
+        page.unmount();
+        await advance();
+      };
+    };
+    // Both are open at the same time, and neither can save.
+    const closeFirst = await closeWith("Start one");
+    const closeSecond = await closeWith("Start two");
+    await closeFirst();
+    await closeSecond();
+
+    mocks.updateNote.mockImplementation(async (_noteId, payload) => {
+      record = { ...record, body_markdown: payload.body_markdown ?? "", revision: record.revision + 1 };
+      return record;
+    });
+    const again = render(<NotesPage apiClient={api} recoveryScope="researcher" />);
+    await advance();
+    await advance();
+    expect(screen.getByLabelText("Note body")).toHaveValue("Start two");
+    await advance(700);
+    expect(record.body_markdown).toBe("Start two");
+    again.unmount();
+    await advance();
+
+    render(<NotesPage apiClient={api} recoveryScope="researcher" />);
+    await advance();
+    await advance();
+    expect(screen.getByLabelText("Note body")).toHaveValue("Start one");
+    fireEvent.click(screen.getByRole("button", { name: "Save my version" }));
+    await advance(700);
+    expect(record.body_markdown).toBe("Start one");
+    expect(window.localStorage.length).toBe(0);
+  });
+
+  it("keeps what it could not save when the page closes, also after another tab took its place", async () => {
+    const { api, mocks } = apiFor([note("first")]);
+    mocks.updateNote.mockRejectedValue(new TypeError("network"));
+    render(<NotesPage apiClient={api} recoveryScope="researcher" />);
+    await advance();
+    await advance();
+    fireEvent.change(screen.getByLabelText("Note body"), { target: { value: "Mine" } });
+    await advance(700);
+    window.localStorage.clear();
+    fireEvent(window, new Event("pagehide"));
+    expect(
+      readNoteDraftRecovery(window.localStorage, "researcher", "first").record?.body_markdown
+    ).toBe("Mine");
+  });
+
+  it("does not bring back a new note that was picked up again and saved", async () => {
+    const { api, mocks } = apiFor([]);
+    writeNoteDraftRecovery(window.localStorage, "researcher", {
+      note_id: "__ultra_local_note_draft__",
+      title: "",
+      body_markdown: "Written before",
+      pinned: false,
+      editor_mode: "markdown",
+      expected_revision: 0,
+    });
+    render(<NotesPage apiClient={api} recoveryScope="researcher" />);
+    await advance();
+    await advance();
+    expect(screen.getByLabelText("Note body")).toHaveValue("Written before");
+    await advance(700);
+    expect(mocks.createNote).toHaveBeenCalledOnce();
+    expect(window.localStorage.length).toBe(0);
+  });
+
   it("keeps recovered writing open for review when the server revision advanced", async () => {
     const first = note("first", { title: "Protocol", body_markdown: "Server changed", revision: 5 });
     const { api, mocks } = apiFor([first]);
@@ -1667,6 +1802,26 @@ describe("NotesPage writing flow", () => {
     }
   });
 
+  it("says that a note is gone, takes it off the list, and does not offer to try again", async () => {
+    const { api, mocks } = apiFor([note("first"), note("gone")]);
+    mocks.getNote.mockImplementation(async (noteId: string) => {
+      if (noteId === "gone") throw new ApiError("not found", 404, { error: "not found" });
+      return note(noteId);
+    });
+    render(<NotesPage apiClient={api} />);
+    await advance();
+    await advance();
+    fireEvent.click(screen.getByRole("button", { name: /^Note gone/ }));
+    await advance();
+    expect(screen.getByRole("alert")).toHaveTextContent(/^This note isn’t in your account any more\.$/);
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Note gone/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Note first/ }));
+    await advance();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Note body")).toHaveValue("Body first");
+  });
+
   it("returns Back focus to the row of a note that could not be opened", async () => {
     setWidth(ONE_PANE);
     const { api, mocks } = apiFor([note("first")]);
@@ -2013,6 +2168,59 @@ describe("NotesPage writing flow", () => {
     expect(window.localStorage.length).toBe(0);
   });
 
+  it("goes on from a save whose answer was lost, with the words typed since", async () => {
+    let record = note("first", { title: "Protocol", body_markdown: "Original" });
+    const { api, mocks } = apiFor([record]);
+    mocks.getNote.mockImplementation(async () => record);
+    let answers = 0;
+    mocks.updateNote.mockImplementation(async (_noteId, payload) => {
+      if (payload.expected_revision !== record.revision) {
+        throw new ApiError("note revision conflict", 409, { code: "note_revision_conflict" });
+      }
+      record = { ...record, body_markdown: payload.body_markdown ?? "", revision: record.revision + 1 };
+      if (answers++ === 0) throw new TypeError("response lost");
+      return record;
+    });
+    render(<NotesPage apiClient={api} recoveryScope="researcher" />);
+    await advance();
+    await advance();
+
+    const body = screen.getByLabelText("Note body");
+    fireEvent.change(body, { target: { value: "Original one" } });
+    await advance(700);
+    expect(screen.getByText("Ultra couldn’t save this note")).toBeInTheDocument();
+    fireEvent.change(body, { target: { value: "Original one two" } });
+    await advance(700);
+
+    expect(screen.queryByText(/changed elsewhere/i)).not.toBeInTheDocument();
+    expect(body).toHaveValue("Original one two");
+    expect(record.body_markdown).toBe("Original one two");
+    expect(screen.getByText("Saved")).toBeInTheDocument();
+    expect(window.localStorage.length).toBe(0);
+  });
+
+  it("asks when somebody else wrote after a save whose answer was lost", async () => {
+    let record = note("first", { title: "Protocol", body_markdown: "Original" });
+    const { api, mocks } = apiFor([record]);
+    mocks.getNote.mockImplementation(async () => record);
+    mocks.updateNote
+      .mockRejectedValueOnce(new TypeError("response lost"))
+      .mockRejectedValue(new ApiError("note revision conflict", 409, { code: "note_revision_conflict" }));
+    render(<NotesPage apiClient={api} recoveryScope="researcher" />);
+    await advance();
+    await advance();
+
+    const body = screen.getByLabelText("Note body");
+    fireEvent.change(body, { target: { value: "Original one" } });
+    await advance(700);
+    record = { ...record, body_markdown: "Original one, and theirs", revision: 3 };
+    fireEvent.change(body, { target: { value: "Original one two" } });
+    await advance(700);
+
+    expect(screen.getByRole("button", { name: "Save my version" })).toBeInTheDocument();
+    expect(body).toHaveValue("Original one two");
+  });
+
   it("saves edits as a new Note when the original is deleted during autosave", async () => {
     const first = note("first", { title: "Protocol", body_markdown: "Original" });
     const { api, mocks } = apiFor([first]);
@@ -2319,6 +2527,37 @@ describe("NotesPage form", () => {
     expect(screen.getByRole("button", { name: /^Note second/ })).toHaveFocus();
   });
 
+  it("says the name of the screen also where the list that carries it is out of sight", async () => {
+    setWidth(ONE_PANE);
+    const { container } = render(<NotesPage apiClient={apiFor([note("first")]).api} />);
+    await advance();
+    // The styles, which these tests do not have, hide the list itself while a note is over it.
+    const saidByThePage = () => container.querySelector("h1.sr-only");
+    expect(saidByThePage()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Note first/ }));
+    await advance();
+    expect(saidByThePage()).toHaveTextContent("Notes");
+    fireEvent.click(screen.getByRole("button", { name: "Notes" }));
+    await advance();
+    expect(saidByThePage()).toBeNull();
+  });
+
+  it("leaves the search alone after a tap, which would raise the phone's keyboard", async () => {
+    document.documentElement.dataset.focusSource = "pointer";
+    try {
+      const { leading, done } = renderOnPhone(apiFor([note("first")]).api);
+      await advance();
+      await startDraft();
+      fireEvent.click(within(leading).getByRole("button", { name: "Back to notes" }));
+      await advance();
+      expect(screen.getByTestId("notes-page")).toHaveAttribute("data-mobile-list", "true");
+      expect(screen.getByRole("searchbox", { name: "Search notes" })).not.toHaveFocus();
+      done();
+    } finally {
+      delete document.documentElement.dataset.focusSource;
+    }
+  });
+
   it("hands the focus to and from the phone's top bar, and to the search when the draft came to nothing", async () => {
     const { leading, done } = renderOnPhone(apiFor([note("first")]).api);
     await advance();
@@ -2451,6 +2690,67 @@ describe("NotesPage form", () => {
     expect(screen.getByText("Saved")).toBeInTheDocument();
   });
 
+  it.each([
+    ["researcher", "Not saved yet, kept on this device"],
+    [undefined, "Not saved yet"],
+  ])("says in the bar that a save failed, whatever else is on the page (copy for: %s)", async (scope, words) => {
+    const { api, mocks } = apiFor([note("first")]);
+    mocks.uploadFiles.mockRejectedValue(new Error("503"));
+    mocks.updateNote.mockRejectedValue(new Error("503"));
+    const view = render(<NotesPage apiClient={api} recoveryScope={scope} />);
+    await advance();
+    await advance();
+    const body = screen.getByLabelText("Note body");
+    fireEvent.paste(body, { clipboardData: { files: [new File(["x"], "plot.csv")] } });
+    await advance();
+    expect(screen.getByRole("alert")).toHaveTextContent("Ultra couldn’t upload this file");
+    expect(screen.queryByText(words)).not.toBeInTheDocument();
+    fireEvent.change(body, { target: { value: "Words" } });
+    await advance(700);
+    expect(screen.getByRole("alert")).toHaveTextContent("Ultra couldn’t upload this file");
+    expect(screen.getByText(words)).toBeInTheDocument();
+    fireEvent.change(body, { target: { value: "Words and more" } });
+    await advance(100);
+    expect(screen.getByText(words)).toBeInTheDocument();
+
+    // Another upload on its way does not take the place of it.
+    mocks.uploadFiles.mockReturnValue(new Promise(() => undefined));
+    fireEvent.paste(body, { clipboardData: { files: [new File(["x"], "plot.csv")] } });
+    await advance();
+    expect(screen.getByText(words)).toBeInTheDocument();
+    view.unmount();
+  });
+
+  it("says offline why the note does not close, and keeps its address", async () => {
+    const { api, mocks } = apiFor([note("first"), note("second")]);
+    const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    mocks.updateNote.mockRejectedValueOnce(new TypeError("network")).mockRejectedValueOnce(new TypeError("network"));
+    const onActiveNoteChange = vi.fn();
+    render(
+      <NotesPage apiClient={api} recoveryScope="researcher" onActiveNoteChange={onActiveNoteChange} />
+    );
+    await advance();
+    await advance();
+    fireEvent.change(screen.getByLabelText("Note body"), { target: { value: "Field entry" } });
+    await advance(700);
+    const reason = "This note stays open until it is saved.";
+    expect(screen.queryByText(reason)).not.toBeInTheDocument();
+    onActiveNoteChange.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: /^Note second/ }));
+    await advance();
+    expect(screen.getByLabelText("Note body")).toHaveValue("Field entry");
+    expect(screen.getByText(reason)).toBeInTheDocument();
+    expect(onActiveNoteChange.mock.calls).toEqual([["first"]]);
+
+    online.mockReturnValue(true);
+    fireEvent(window, new Event("online"));
+    await advance();
+    expect(screen.queryByText(reason)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Note second/ }));
+    await advance();
+    expect(screen.getByLabelText("Note body")).toHaveValue("Body second");
+  });
+
   it("keeps the name one line of text, however it is put in", async () => {
     render(<NotesPage apiClient={apiFor([note("first")]).api} />);
     await advance();
@@ -2460,7 +2760,7 @@ describe("NotesPage form", () => {
     expect(title).toHaveValue("Transects, second pass");
   });
 
-  it("inserts a block from the menu, and gives back what was typed on Escape", async () => {
+  it("inserts a block from the menu, and leaves what was typed on Escape", async () => {
     render(<NotesPage apiClient={apiFor([note("first", { body_markdown: "" })]).api} />);
     await advance();
     await advance();
@@ -2472,8 +2772,8 @@ describe("NotesPage form", () => {
     expect(within(menu).getAllByRole("option")[0]).toHaveAttribute("aria-selected", "true");
     expect(body).toHaveFocus();
 
-    fireEvent.keyDown(body, { key: "h" });
-    fireEvent.keyDown(body, { key: "e" });
+    expect(body).toHaveValue("/");
+    fireEvent.change(body, { target: { value: "/he" } });
     await advance();
     expect(within(menu).getAllByRole("option").map((row) => row.textContent)).toEqual([
       "Hypothesis",
@@ -2514,8 +2814,33 @@ describe("NotesPage form", () => {
     expect(body).toHaveValue("/");
   });
 
-  it("links a resource from @, and gives the @ back on Escape", async () => {
+  it("takes text no block answers to out of the menu, and leaves it in the note", async () => {
+    const { api, mocks } = apiFor([note("first", { body_markdown: "" })]);
+    render(<NotesPage apiClient={api} />);
+    await advance();
+    await advance();
+    const body = screen.getByLabelText("Note body");
+    body.focus();
+    fireEvent.keyDown(body, { key: "/" });
+    fireEvent.change(body, { target: { value: "/d" } });
+    await advance();
+    expect(screen.getByRole("listbox", { name: "Insert block" })).toBeInTheDocument();
+    fireEvent.change(body, { target: { value: "/data/run7" } });
+    await advance();
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(body).toHaveValue("/data/run7");
+    expect(body).toHaveFocus();
+    await advance(700);
+    expect(mocks.updateNote).toHaveBeenLastCalledWith(
+      "first",
+      expect.objectContaining({ body_markdown: "/data/run7" })
+    );
+  });
+
+  it("links a resource from @, writes the search into the note, and leaves it there on Escape", async () => {
     const { api, mocks } = apiFor([note("first", { body_markdown: "See " })]);
+    const scan = { file_id: "f1", original_name: "scan.csv", resource_kind: "table", created_at: now };
+    mocks.listResources.mockResolvedValue({ count: 1, resources: [scan] });
     render(<NotesPage apiClient={api} />);
     await advance();
     await advance();
@@ -2525,16 +2850,63 @@ describe("NotesPage form", () => {
     await advance(160);
     const search = screen.getByRole("searchbox", { name: "Search Ultra resources" });
     expect(search).toHaveFocus();
-    expect(screen.getByText("No resources yet")).toBeInTheDocument();
+    expect(body).toHaveValue("See @");
     fireEvent.change(search, { target: { value: "scan" } });
+    expect(body).toHaveValue("See @scan");
     await advance(160);
     expect(mocks.listResources).toHaveBeenLastCalledWith({ limit: 10, query: "scan" });
-    expect(screen.getByText("Nothing matches “scan”")).toBeInTheDocument();
 
     fireEvent.keyDown(search, { key: "Escape" });
     await advance();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(body).toHaveValue("See @");
+    expect(body).toHaveValue("See @scan");
     expect(body).toHaveFocus();
+
+    fireEvent.keyDown(body, { key: "@" });
+    await advance(160);
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search Ultra resources" }), {
+      target: { value: "sc" },
+    });
+    await advance(160);
+    fireEvent.click(screen.getByRole("button", { name: /scan\.csv/ }));
+    await advance();
+    expect(body).toHaveValue("See @scan\n[scan.csv](ultra://resource/f1/scan.csv)\n");
+    expect(body).toHaveFocus();
+  });
+
+  it("goes on in the note when @ and a name find no resource", async () => {
+    const { api } = apiFor([note("first", { body_markdown: "" })]);
+    render(<NotesPage apiClient={api} />);
+    await advance();
+    await advance();
+    const body = screen.getByLabelText("Note body");
+    body.focus();
+    fireEvent.keyDown(body, { key: "@" });
+    await advance(160);
+    const search = screen.getByRole("searchbox", { name: "Search Ultra resources" });
+    expect(screen.getByText("No resources yet")).toBeInTheDocument();
+    fireEvent.change(search, { target: { value: "maria please" } });
+    await advance(160);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(body).toHaveValue("@maria please");
+    expect(body).toHaveFocus();
+  });
+
+  it("leaves nothing in the note from a search the paperclip opened", async () => {
+    const { api, mocks } = apiFor([note("first", { body_markdown: "See" })]);
+    render(<NotesPage apiClient={api} />);
+    await advance();
+    await advance();
+    fireEvent.click(screen.getByRole("button", { name: "Link an Ultra resource" }));
+    await advance(160);
+    const search = screen.getByRole("searchbox", { name: "Search Ultra resources" });
+    fireEvent.change(search, { target: { value: "scan" } });
+    await advance(160);
+    expect(screen.getByText("Nothing matches “scan”")).toBeInTheDocument();
+    fireEvent.keyDown(search, { key: "Escape" });
+    await advance(700);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Note body")).toHaveValue("See");
+    expect(mocks.updateNote).not.toHaveBeenCalled();
   });
 });

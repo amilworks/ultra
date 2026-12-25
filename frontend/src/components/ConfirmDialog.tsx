@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 
 import {
   AlertDialog,
@@ -10,7 +10,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { useReturnFocus } from "@/hooks/use-return-focus";
 
 type ConfirmDialogProps = {
   open: boolean;
@@ -30,6 +29,19 @@ type ConfirmDialogProps = {
   onClose: () => void;
 };
 
+/* The words are held while the dialog fades out. By then the caller has let go of what they were about. */
+const ConfirmWords = memo(
+  function ConfirmWords({ question, children }: Pick<ConfirmDialogProps, "open" | "question" | "children">) {
+    return (
+      <AlertDialogHeader>
+        <AlertDialogTitle>{question}</AlertDialogTitle>
+        <AlertDialogDescription className="[overflow-wrap:anywhere]">{children}</AlertDialogDescription>
+      </AlertDialogHeader>
+    );
+  },
+  (_shown, next) => !next.open
+);
+
 export function ConfirmDialog({
   open,
   question,
@@ -41,7 +53,6 @@ export function ConfirmDialog({
   onConfirm,
   onClose,
 }: ConfirmDialogProps) {
-  const returnFocus = useReturnFocus();
   return (
     <AlertDialog
       open={open}
@@ -51,13 +62,10 @@ export function ConfirmDialog({
         }
       }}
     >
-      <AlertDialogContent {...returnFocus}>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{question}</AlertDialogTitle>
-          <AlertDialogDescription className="[overflow-wrap:anywhere]">
-            {children}
-          </AlertDialogDescription>
-        </AlertDialogHeader>
+      <AlertDialogContent>
+        <ConfirmWords open={open} question={question}>
+          {children}
+        </ConfirmWords>
         <AlertDialogFooter>
           <AlertDialogCancel>{cancelLabel}</AlertDialogCancel>
           <AlertDialogAction

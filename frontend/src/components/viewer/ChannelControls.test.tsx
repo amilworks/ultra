@@ -10,6 +10,28 @@ const colors = (count: number) =>
   );
 
 describe("ChannelControls", () => {
+  it("writes a long name whole, so two stains with one beginning are told apart", async () => {
+    const name = "Alexa Fluor 647 phospho-histone H3 (Ser10)";
+    render(
+      <ChannelControls
+        channelNames={[`${name} - 647 nm`, "Alexa Fluor 647 phospho-histone H3 (Ser28) - 647 nm"]}
+        channelColors={colors(2)}
+        selectedIndices={[0]}
+        canEditColor
+        singleChannelMode={false}
+        onToggleChannel={() => {}}
+        onSetChannelColor={() => {}}
+      />,
+    );
+    const row = screen.getByRole("button", { name: `${name}, source channel 0` });
+    expect(row).toHaveClass("whitespace-normal", "h-auto");
+    expect(within(row).getByText(name)).toHaveClass("wrap-anywhere");
+    expect(within(row).getByText(name)).not.toHaveClass("truncate");
+
+    fireEvent.click(screen.getByRole("button", { name: `Edit ${name}, source channel 0 color` }));
+    expect(await screen.findByRole("dialog", { name: `Color of ${name}` })).toBeInTheDocument();
+  });
+
   it("renders all 12 inline choices and disables only inactive choices at the composite cap", async () => {
     const channelNames = Array.from({ length: 12 }, (_value, index) =>
       index < 2 ? "Duplicate" : `Band ${index + 1}`,

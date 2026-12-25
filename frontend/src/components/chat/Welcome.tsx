@@ -87,6 +87,20 @@ export type WelcomePrimaryAction = {
   meta: string | null;
 };
 
+/** What the way back is called, and what waits there when the name alone does not say it. */
+export const resumeWords = (
+  waiting: "active-run" | "draft",
+  title: string
+): Pick<WelcomePrimaryAction, "label" | "meta"> => {
+  const named = title !== "" && title !== "New conversation" && title !== "Unsent draft";
+  if (waiting === "draft") {
+    return { label: named ? `Resume draft in “${title}”` : "Resume unsent draft", meta: null };
+  }
+  return named
+    ? { label: `Resume “${title}”`, meta: "Run in progress" }
+    : { label: "Resume active run", meta: null };
+};
+
 /** Back into the last conversation, or into the run or the draft that is waiting in one. */
 export function WelcomeResumeButton({
   action,

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 
 import { ScreenHeader, usePhoneForm } from "@/components/layout/ScreenHeader";
@@ -11,6 +11,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useActionFocus } from "@/hooks/use-action-focus";
 import type { AdminMetricsResponse } from "../types";
 import { AdminOperations, type AdminOperationsProps } from "./AdminOperations";
 import { AdminPlatformValue } from "./AdminPlatformValue";
@@ -67,13 +68,22 @@ export function AdminConsole({
     props.loadingOrganizations;
 
   // Still focusable while it works, so the keyboard doesn't lose its place.
+  const refreshRef = useRef<HTMLButtonElement>(null);
   const refresh = {
+    ref: refreshRef,
     "aria-disabled": loading || undefined,
     onClick: () => {
       if (!loading) {
         onRefreshAll();
       }
     },
+  };
+
+  // "Try again" leaves with its problem. Refresh does the same and is always there.
+  const startedBy = useActionFocus(loading, () => refreshRef.current);
+  const retry = () => {
+    startedBy();
+    onRefreshAll();
   };
 
   const period = (className?: string) => (
@@ -95,13 +105,17 @@ export function AdminConsole({
   );
 
   return (
-    <section className="@container min-h-0 flex-1 overflow-y-auto px-(--gutter) pb-8" aria-busy={loading || undefined}>
+    // The scroll padding keeps the focus ring whole on what the browser brings to an edge.
+    <section
+      className="@container min-h-0 flex-1 scroll-py-2 overflow-y-auto px-(--gutter) pb-8"
+      aria-busy={loading || undefined}
+    >
       <ScreenHeader
         title="Admin"
         actions={
           <>
             {page === "platform" ? period("min-w-36") : null}
-            <Button type="button" variant="secondary" {...refresh}>
+            <Button type="button" variant="outline" {...refresh}>
               <RefreshCw aria-hidden="true" />
               Refresh
             </Button>
@@ -131,12 +145,12 @@ export function AdminConsole({
             metrics={metrics}
             loading={loadingMetrics}
             loadError={props.loadErrors.metrics}
-            onRetry={onRefreshAll}
+            onRetry={retry}
           />
         </TabsContent>
 
         <TabsContent value="operations" className="mt-(--lead) grid gap-4">
-          <AdminOperations {...props} runRequeueingById={runRequeueingById} onRefresh={onRefreshAll} />
+          <AdminOperations {...props} runRequeueingById={runRequeueingById} onRefresh={retry} />
         </TabsContent>
 
         <TabsContent value="users" className="mt-(--lead) grid gap-4">
@@ -144,7 +158,7 @@ export function AdminConsole({
             {...props}
             userDeletingById={userDeletingById}
             userUpdatingById={userUpdatingById}
-            onRefresh={onRefreshAll}
+            onRefresh={retry}
           />
         </TabsContent>
       </Tabs>

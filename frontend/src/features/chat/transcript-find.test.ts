@@ -69,7 +69,29 @@ describe("navigation defeats virtualization", () => {
       appSource.indexOf("const transcriptFindTarget = useMemo"),
       appSource.indexOf("transcriptFindActive,\n    ]")
     );
-    expect(memo).toMatch(/currentFindMessageId,\s*currentFindMessageIndex,\s*transcriptFindNonce,/);
+    expect(memo).toMatch(
+      /currentFindMessageId,\s*currentFindMessageIndex,\s*currentFindOccurrence,\s*transcriptFindNonce,/
+    );
+  });
+
+  it("goes to the match itself, and to its message only when the page has no such match", () => {
+    const effect = appSource.slice(
+      appSource.indexOf("/* ⌘F: bring the current match into view."),
+      appSource.indexOf("}, [findTarget]);")
+    );
+    // The message is the second way: holdFindMatch looks for the match first (lib/transcript-find.test.ts).
+    // What it returns ends it, so the next target does not meet the last one still scrolling.
+    expect(effect).toMatch(/return holdFindMatch\(findTarget, transcript, \(\) => \{\s*if \(shouldVirtualizeMessages\) \{\s*virtuosoRef/);
+    // A chat held at its bottom goes back there when the rows on the way take their height.
+    expect(effect.indexOf("stopScroll();")).toBeGreaterThan(-1);
+    expect(effect.indexOf("stopScroll();")).toBeLessThan(effect.indexOf("holdFindMatch("));
+  });
+
+  it("leaves room for the bar above a phone's first message", () => {
+    expect(styles).toMatch(
+      /@media \(max-width: 719\.98px\) \{\s*\.chat-find-bar \+ \[role="log"\] \.chat-transcript \{\s*padding-top:/
+    );
+    expect(appSource).toContain('className="chat-transcript px-4');
   });
 
   it("clamps the index while matches shift under a streaming answer", () => {

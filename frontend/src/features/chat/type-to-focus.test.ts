@@ -96,12 +96,7 @@ describe("type-to-focus keeps its hands off everything else", () => {
 
   it("stands down while a dialog, menu or popover is open", () => {
     expect(effectBody()).toMatch(/hasBlockingOverlay\(\)/);
-    const start = appSource.indexOf("const hasBlockingOverlay");
-    expect(start).toBeGreaterThan(-1);
-    const overlay = appSource.slice(start, appSource.indexOf("\n\n", start));
-    expect(overlay).toMatch(/role="dialog"/);
-    expect(overlay).toMatch(/role="alertdialog"/);
-    expect(overlay).toMatch(/data-scroll-locked/);
+    expect(appSource).toMatch(/import \{[^}]*\bhasBlockingOverlay\b[^}]*\} from "\.\/lib\/shortcutScope";/);
   });
 
   it("does not fire on a disabled composer", () => {

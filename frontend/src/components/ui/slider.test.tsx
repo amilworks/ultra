@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -30,6 +31,38 @@ describe("Slider", () => {
       "Clip X end",
     ]);
     expect(screen.getByRole("slider", { name: "Clip X end" })).not.toHaveAttribute("aria-valuetext");
+  });
+
+  it("lets a finger that moves up or down scroll the panel it lies in", () => {
+    render(<Slider aria-label="Density" value={[50]} />);
+    const classes = screen.getByRole("slider").closest('[data-slot="slider"]')?.className.split(/\s+/);
+    expect(classes).toContain("touch-pan-y");
+    expect(classes).not.toContain("touch-none");
+  });
+
+  it("puts the value back when the finger turns out to be scrolling, and keeps it when it slides", () => {
+    const Density = () => {
+      const [value, setValue] = useState([50]);
+      return <Slider aria-label="Density" value={value} onValueChange={setValue} />;
+    };
+    render(<Density />);
+    const handle = screen.getByRole("slider", { name: "Density" });
+    const line = handle.closest<HTMLElement>('[data-slot="slider"]')!;
+    line.getBoundingClientRect = () => new DOMRect(0, 0, 100, 28);
+    line.setPointerCapture = () => {};
+    line.hasPointerCapture = () => true;
+    line.releasePointerCapture = () => {};
+
+    fireEvent.pointerDown(line, { pointerId: 1, pointerType: "touch", clientX: 20 });
+    expect(handle).not.toHaveAttribute("aria-valuenow", "50");
+    fireEvent.pointerCancel(line, { pointerId: 1, pointerType: "touch" });
+    expect(handle).toHaveAttribute("aria-valuenow", "50");
+
+    fireEvent.pointerDown(line, { pointerId: 2, pointerType: "touch", clientX: 20 });
+    const slid = handle.getAttribute("aria-valuenow");
+    fireEvent.pointerUp(line, { pointerId: 2, pointerType: "touch" });
+    expect(slid).not.toBe("50");
+    expect(handle).toHaveAttribute("aria-valuenow", slid);
   });
 
   it("can be named by words that are already on the screen", () => {

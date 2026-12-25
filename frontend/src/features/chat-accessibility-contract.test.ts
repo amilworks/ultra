@@ -6,6 +6,10 @@ import { describe, expect, it } from "vitest";
 const stylesSource = readFileSync(path.join(process.cwd(), "src/styles.css"), "utf8");
 const tokensSource = readFileSync(path.join(process.cwd(), "src/tokens.css"), "utf8");
 const appSource = readFileSync(path.join(process.cwd(), "src/App.tsx"), "utf8");
+const screenHeaderSource = readFileSync(
+  path.join(process.cwd(), "src/components/layout/ScreenHeader.tsx"),
+  "utf8"
+);
 const sidebarSource = readFileSync(
   path.join(process.cwd(), "src/components/ui/sidebar.tsx"),
   "utf8"
@@ -24,11 +28,20 @@ describe("chat accessibility + reading-flow contract", () => {
     );
   });
 
-  it("gives every view a single screen-reader document heading", () => {
+  it("gives every view a single document heading, and hides it only where nothing on screen names the view", () => {
     // Without this the outline started at an H2 inside model prose, so a
     // heading rotor opened onto whatever the model happened to write.
     expect(appSource).toMatch(/const documentHeading =/);
-    expect(appSource).toMatch(/<h1 className="sr-only">\{documentHeading\}<\/h1>/);
+    expect(appSource).toMatch(
+      /\{documentHeading \? <h1 className="sr-only">\{documentHeading\}<\/h1> : null\}/
+    );
+    // A drawn title is the h1 itself: the ScreenHeader's, or on a phone the one in the top bar. Beside
+    // either of them the hidden one would say the same name again.
+    expect(screenHeaderSource).toMatch(/<h1 data-slot="screen-title"/);
+    expect(appSource).toContain('const MobileShellTitle = isPhoneView && mobileShellTitle ? "h1" : "div";');
+    expect(appSource).toMatch(
+      /const documentHeading =\s*activePanel !== "chat" \|\| \(isPhoneView && mobileShellTitle\)\s*\? null/
+    );
   });
 
   it("labels each transcript turn with its speaker", () => {
@@ -76,6 +89,25 @@ describe("skip link", () => {
     expect(rule).toMatch(/opacity:\s*0/);
     // `:focus`, not `:focus-visible` — it is unreachable by pointer anyway.
     expect(stylesSource).toMatch(/\.app-skip-link:focus\s*\{[^}]*opacity:\s*1;/s);
+  });
+});
+
+describe("code keyboard focus", () => {
+  it("draws the ring on the box that can be seen, not on lines wider than it", () => {
+    // The pre is as wide as its longest line, so its own ring showed only a top and a bottom edge.
+    expect(stylesSource).toMatch(/\.pk-code-render pre:focus-visible\s*\{\s*outline:\s*none;\s*\}/);
+    expect(stylesSource).toMatch(
+      /\.pk-code-render:has\(pre:focus-visible\)\s*\{[^}]*outline:\s*2px solid var\(--ring\);\s*outline-offset:\s*-2px;/s
+    );
+    expect(stylesSource).toMatch(/\.pk-code-render\s*\{[^}]*overflow:\s*auto;/s);
+  });
+});
+
+describe("quotes in an answer", () => {
+  it("marks a quote wherever it stands, inside a list item too", () => {
+    expect(stylesSource).toMatch(
+      /\.pk-markdown blockquote\s*\{\s*border-left:\s*2px solid var\(--line-strong\);[^}]*color:\s*var\(--text-secondary\);/s
+    );
   });
 });
 

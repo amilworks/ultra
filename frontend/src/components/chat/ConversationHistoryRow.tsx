@@ -1,4 +1,4 @@
-import { memo, type KeyboardEvent } from "react";
+import { memo, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { Button } from "@/components/ui/button";
 import {
   ContextMenu,
@@ -20,9 +20,10 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
 } from "@/components/ui/sidebar";
-import { Check, Copy, Ellipsis, Link2, Pencil, Trash, X } from "lucide-react";
+import { Check, Copy, Ellipsis, Link2, Pencil, Trash2, X } from "lucide-react";
 import { RunningStatusPill } from "./RunningStatusPill";
 import type { HistoryItem } from "@/features/chat/history";
+import { focusIsFree } from "@/features/chat/history-focus";
 
 type ConversationActions = {
   conversationId: string;
@@ -32,7 +33,7 @@ type ConversationActions = {
   onCopyLink: (conversationId: string) => Promise<void>;
   onCopyId: (conversationId: string) => Promise<void>;
   onRename: (conversationId: string, conversationTitle: string) => void;
-  onDelete: (conversationId: string) => void;
+  onDelete: (conversationId: string, conversationTitle: string) => void;
 };
 
 /** One list of actions, drawn by the button at the row's end and by a right click or a long press. */
@@ -63,8 +64,8 @@ const ConversationMenuItems = ({
       <Copy aria-hidden="true" />
       <span>Copy chat ID</span>
     </Item>
-    <Item variant="destructive" disabled={deleting} onSelect={() => onDelete(conversationId)}>
-      <Trash aria-hidden="true" />
+    <Item variant="destructive" disabled={deleting} onSelect={() => onDelete(conversationId, conversationTitle)}>
+      <Trash2 aria-hidden="true" />
       <span>Delete chat</span>
     </Item>
   </>
@@ -76,7 +77,7 @@ type ConversationRenameEditorProps = {
   disabled: boolean;
   onTitleChange: (conversationId: string, title: string) => void;
   onSubmit: () => Promise<void>;
-  onCancel: () => void;
+  onCancel: (conversationId: string) => void;
 };
 
 export const ConversationRenameEditor = memo(function ConversationRenameEditor({
@@ -87,9 +88,18 @@ export const ConversationRenameEditor = memo(function ConversationRenameEditor({
   onSubmit,
   onCancel,
 }: ConversationRenameEditorProps) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    // Saving turns the field off, and that takes the focus. When the name is still here it was not saved.
+    if (!disabled && focusIsFree()) {
+      inputRef.current?.focus();
+    }
+  }, [disabled]);
+
   return (
     <div className="flex items-center">
       <Input
+        ref={inputRef}
         value={value}
         onChange={(event) => {
           onTitleChange(conversation.id, event.target.value);
@@ -103,7 +113,7 @@ export const ConversationRenameEditor = memo(function ConversationRenameEditor({
             void onSubmit();
           } else if (event.key === "Escape") {
             event.preventDefault();
-            onCancel();
+            onCancel(conversation.id);
           }
         }}
         autoFocus
@@ -130,7 +140,7 @@ export const ConversationRenameEditor = memo(function ConversationRenameEditor({
         variant="ghost"
         size="icon"
         aria-label="Cancel renaming chat"
-        onClick={onCancel}
+        onClick={() => onCancel(conversation.id)}
         disabled={disabled}
       >
         <X aria-hidden="true" />
@@ -148,7 +158,7 @@ type ConversationHistoryRowProps = {
   onCopyLink: (conversationId: string) => Promise<void>;
   onCopyId: (conversationId: string) => Promise<void>;
   onRename: (conversationId: string, conversationTitle: string) => void;
-  onDelete: (conversationId: string) => void;
+  onDelete: (conversationId: string, conversationTitle: string) => void;
 };
 
 const openConversationMenuFromKeyboard = (event: KeyboardEvent<HTMLButtonElement>): void => {
@@ -167,6 +177,69 @@ const openConversationMenuFromKeyboard = (event: KeyboardEvent<HTMLButtonElement
     })
   );
 };
+
+/* A menu is some thirty parts, and most rows are never asked for theirs. So a row draws the button alone. Its
+   first press mounts the menu and is handed on to it, so the menu opens as if it had been there. */
+function ConversationActionsButton(actions: ConversationActions) {
+  const [firstPress, setFirstPress] = useState<Event | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (firstPress) {
+      triggerRef.current?.dispatchEvent(firstPress);
+    }
+  }, [firstPress]);
+
+  const button = {
+    type: "button",
+    showOnHover: true,
+    className: "max-md:text-muted-foreground",
+    disabled: actions.deleting,
+    "aria-label": `Conversation actions for ${actions.conversationTitle}`,
+    children: <Ellipsis aria-hidden="true" />,
+    ...mobileSidebarKeepOpenProps,
+  } as const;
+
+  if (!firstPress) {
+    return (
+      <SidebarMenuAction
+        {...button}
+        aria-haspopup="menu"
+        aria-expanded={false}
+        onPointerDown={(event: PointerEvent) => {
+          if (event.button === 0 && !event.ctrlKey) {
+            event.preventDefault();
+            setFirstPress(
+              new window.PointerEvent("pointerdown", {
+                bubbles: true,
+                cancelable: true,
+                pointerType: event.pointerType,
+              })
+            );
+          }
+        }}
+        onKeyDown={(event: KeyboardEvent) => {
+          if (["Enter", " ", "ArrowDown"].includes(event.key)) {
+            event.preventDefault();
+            setFirstPress(
+              new window.KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: event.key })
+            );
+          }
+        }}
+      />
+    );
+  }
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <SidebarMenuAction ref={triggerRef} {...button} />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <ConversationMenuItems Item={DropdownMenuItem} {...actions} />
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
 
 export const ConversationHistoryRow = memo(function ConversationHistoryRow({
   conversation,
@@ -197,6 +270,7 @@ export const ConversationHistoryRow = memo(function ConversationHistoryRow({
           <SidebarMenuButton
             isActive={active}
             className="app-history-button text-body"
+            data-conversation-id={conversation.id}
             onClick={() => onOpen(conversation)}
             onKeyDown={openConversationMenuFromKeyboard}
             aria-current={active ? "page" : undefined}
@@ -212,23 +286,7 @@ export const ConversationHistoryRow = memo(function ConversationHistoryRow({
           <ConversationMenuItems Item={ContextMenuItem} {...actions} />
         </ContextMenuContent>
       </ContextMenu>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <SidebarMenuAction
-            type="button"
-            showOnHover
-            className="max-md:text-muted-foreground"
-            disabled={deleting}
-            aria-label={`Conversation actions for ${conversation.title}`}
-            {...mobileSidebarKeepOpenProps}
-          >
-            <Ellipsis aria-hidden="true" />
-          </SidebarMenuAction>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
-          <ConversationMenuItems Item={DropdownMenuItem} {...actions} />
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <ConversationActionsButton {...actions} />
     </SidebarMenuItem>
   );
 });

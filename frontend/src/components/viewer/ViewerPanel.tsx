@@ -33,9 +33,9 @@ export function ViewerPanelGroup({
   return (
     <section aria-labelledby={headingId} className={cn("grid min-w-0 gap-2", className)} {...props}>
       <div className="flex min-h-(--control-in) items-center justify-between gap-2">
-        <h3 id={headingId} className="text-action text-foreground">
+        <h2 id={headingId} className="text-action text-foreground">
           {title}
-        </h3>
+        </h2>
         {action}
       </div>
       {children}
@@ -259,7 +259,7 @@ export function ViewerSlider({
     onValueChange: (value: number) => void;
   }) {
   return (
-    <div className={cn("viewer-panel-slider grid min-w-0", className)} {...props}>
+    <div className={cn("grid min-w-0", className)} {...props}>
       <div className="flex min-w-0 items-baseline justify-between gap-3 text-body">
         <span className="min-w-0">{label}</span>
         <span className="viewer-slider-value">{display}</span>
@@ -312,7 +312,7 @@ export function ViewerRangeSlider({
   const startTick = valueToTick(start, min, max, step);
   const endTick = valueToTick(end, min, max, step);
   return (
-    <div className={cn("viewer-panel-slider grid min-w-0", className)} {...props}>
+    <div className={cn("grid min-w-0", className)} {...props}>
       <div className="flex min-w-0 items-baseline justify-between gap-3 text-body">
         <span className="min-w-0">{label}</span>
         <span className="viewer-slider-value">{display}</span>

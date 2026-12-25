@@ -29,6 +29,7 @@ function CommandInput({
   return (
     <div
       data-slot="command-input-wrapper"
+      data-field-shell="inset"
       cmdk-input-wrapper=""
       className="flex h-(--control-lg) items-center gap-2 border-b px-3"
     >

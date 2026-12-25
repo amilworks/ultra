@@ -35,6 +35,7 @@ const renderRail = (props: Partial<Parameters<typeof CollapsedSidebarRail>[0]> =
         places={places}
         bisquePlaces={bisquePlaces}
         recentItems={[chat("a", "First chat"), chat("b", "Second chat")]}
+        recentsState="ready"
         activeConversationId="b"
         onOpenRecent={onOpenRecent}
         account={<button type="button">Open account menu</button>}
@@ -114,5 +115,15 @@ describe("CollapsedSidebarRail", () => {
     const { rail } = renderRail({ recentItems: [] });
     fireEvent.click(within(rail).getByRole("button", { name: "Recents" }));
     expect(await screen.findByText("No chats yet")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["loading", "Loading chats…"],
+    ["failed", "Couldn’t load your chats"],
+  ] as const)("does not call an account empty while its chats are %s", async (recentsState, words) => {
+    const { rail } = renderRail({ recentItems: [], recentsState });
+    fireEvent.click(within(rail).getByRole("button", { name: "Recents" }));
+    expect(await screen.findByText(words)).toBeInTheDocument();
+    expect(screen.queryByText("No chats yet")).not.toBeInTheDocument();
   });
 });

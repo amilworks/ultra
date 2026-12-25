@@ -34,7 +34,7 @@ export const DAY = {
   line: "rgba(23, 27, 29, 0.12)",
   lineStrong: "rgba(23, 27, 29, 0.22)",
   ring: "#696b6d",
-  selection: "#c8c9ca",
+  selection: "var(--mark-faint)",
   // Pigments. Brass means running and nothing else.
   live: "#8a6a12",
   success: "#047857",
@@ -53,12 +53,13 @@ export const DAY = {
   syntaxString: "#0f6e56",
   syntaxNumber: "#185fa5",
   syntaxBool: "#993c1d",
-  syntaxLink: "#185fa5",
   viewer: "#e5e5e5",
   // The one shadow in the system: floats (menus, popovers, dialogs, sheets, toasts).
   floatShadow: "0 24px 48px -16px rgba(23, 27, 29, 0.22), 0 2px 6px -2px rgba(23, 27, 29, 0.1)",
   // Raised is within 1.03x of the page here, so what sits keeps a hairline; Night's step needs none.
   raisedEdge: "var(--line)",
+  // A field is told by its ground, so its edge shows only when someone asks for more contrast.
+  fieldEdge: "transparent",
   segmentOn: "#ffffff",
 };
 
@@ -79,7 +80,7 @@ export const NIGHT = {
   line: "rgba(235, 236, 237, 0.12)",
   lineStrong: "rgba(235, 236, 237, 0.22)",
   ring: "#8f9091",
-  selection: "#3b3c3d",
+  selection: "var(--mark-faint)",
   live: "#d9ad4a",
   success: "#7db78f",
   warn: "#d08b52",
@@ -92,10 +93,10 @@ export const NIGHT = {
   syntaxString: "#5dcaa5",
   syntaxNumber: "#85b7eb",
   syntaxBool: "#f0997b",
-  syntaxLink: "#85b7eb",
   viewer: "#08090b",
   floatShadow: "0 24px 48px -16px rgba(0, 0, 0, 0.55), 0 2px 6px -2px rgba(0, 0, 0, 0.3)",
   raisedEdge: "transparent",
+  fieldEdge: "transparent",
   segmentOn: "rgba(235, 236, 237, 0.16)",
 };
 
@@ -128,12 +129,15 @@ export const PALETTE_VARS = {
   syntaxString: "--tv-string",
   syntaxNumber: "--tv-number",
   syntaxBool: "--tv-bool",
-  syntaxLink: "--tv-link",
   viewer: "--viewer-bg",
   floatShadow: "--shadow",
   raisedEdge: "--raised-edge",
+  fieldEdge: "--field-edge",
   segmentOn: "--segment-on",
 };
+
+/** For someone who asks their system for more contrast: every line and edge takes the one an unchecked box has, 3:1 on every ground. */
+export const MORE_CONTRAST = { line: "var(--control-edge)", lineStrong: "var(--control-edge)", raisedEdge: "var(--control-edge)", fieldEdge: "var(--control-edge)" };
 
 /** Controls drawn over an image. The same in both themes, because the image is. Its ink holds 8:1 even over pure white. */
 export const GLASS = { fill: "rgba(20, 22, 24, 0.78)", hover: "rgba(255, 255, 255, 0.12)", ink: "#f2f3f3" };
@@ -159,10 +163,10 @@ export const DISABLED = 0.4;
 
 /** Seven sizes. [size, line, weight, tracking in em, what it is for]. px at a 16px root. */
 export const TYPE = {
-  display: [26, 32, 300, -0.018, "The one invitation on Home"],
-  figure: [26, 32, 500, -0.015, "A headline number, and an answer's first heading"],
-  title: [20, 28, 600, -0.012, "The name of the screen"],
-  heading: [16, 24, 600, -0.006, "Cards, dialogs, sections, empty states"],
+  display: [26, 32, 300, -0.018, "The question on Home, and the line on the sign-in picture"],
+  figure: [26, 32, 500, -0.015, "A headline number, the name of a note, an answer's first heading"],
+  title: [20, 28, 600, -0.012, "The name of the screen, and an answer's second heading"],
+  heading: [16, 24, 600, -0.006, "Cards, dialogs, sections, empty states, and the name of the screen on a phone"],
   reading: [16, 26, 400, 0, "Answers and notes, at most 45rem wide"],
   body: [14, 20, 430, 0, "Everything else in the interface"],
   action: [14, 20, 500, 0, "Labels you can press: buttons, tabs, places"],
@@ -175,7 +179,7 @@ export const TYPE = {
 /** Nine steps, named by their value in px. 2 only separates stacked rows. */
 export const SPACE = [2, 4, 8, 12, 16, 20, 24, 32, 48];
 
-/** Control heights. A track holds the next size down with 4 around it. */
+/** Control heights. A track holds the next size down with 4 around it. The largest is also the least a finger can hit. */
 export const CONTROL = { sm: 28, md: 36, lg: 44 };
 
 /** Corner radii by role (px). An inner corner is the outer one less the gap between them. */
@@ -186,7 +190,6 @@ export const FRAME = {
   sidebar: 260,
   header: 72,
   gutter: 32,
-  toolbar: 36,
   tabs: 40,
   list: 320,
   phoneHeader: 56,
@@ -196,11 +199,13 @@ export const FRAME = {
   chat: "49rem",
 };
 
-/** What changes on a phone, set in one place. Every control reads these instead of a size. */
+/** What changes on a phone, set in one place. Every control reads these instead of a size. A finger needs the phone's
+ *  controls on a screen of any width, so those change on a touch screen too. The frame follows the width alone. */
 export const FORM = {
   desktop: { control: "--control-md", controlIn: "--control-sm", corner: "--radius-control", cornerIn: "--radius-inset", entry: "--font-size-body", gutter: "--frame-gutter", head: "--frame-header", tabs: "--frame-tabs", lead: "--space-20", tick: "--space-16" },
   phone: { control: "--control-lg", controlIn: "--control-md", corner: "--radius-card", cornerIn: "--radius-row", entry: "--font-size-reading", gutter: "--frame-phone-gutter", head: "--frame-phone-header", tabs: "--frame-phone-tabs", lead: "--space-12", tick: "--space-20" },
 };
+export const FORM_FRAME = ["gutter", "head", "lead"];
 export const FORM_VARS = { control: "--control", controlIn: "--control-in", corner: "--corner", cornerIn: "--corner-in", entry: "--entry-size", gutter: "--gutter", head: "--head", tabs: "--tabs", lead: "--lead", tick: "--tick" };
 
 /** Stacking order. A menu or a tooltip can open from a dialog, so they sit above one. */
@@ -209,8 +214,9 @@ export const LAYER = { sticky: 10, nav: 20, dialog: 30, menu: 40, toast: 50 };
 /** Two widths for the page. Anything finer is a container query on the component. */
 export const BREAKPOINT = { phone: 720, wide: 1080 };
 
-/** One size and one stroke. 2 on a 24 grid is 1.33px at 16; the stem of a 500-weight label at 14 is 1.40px. */
-export const ICON = { size: 16, phoneHeader: 20, stroke: 2 };
+/** An icon is Lucide's at 16 (`size-4`), with Lucide's own stroke of 2: 1.33px there, beside the 1.40px stem of a
+ *  500-weight label at 14. Of the controls, only those in the phone's top bar have a larger one. */
+export const ICON = { phoneHeader: 20 };
 
 /**
  * One curve; durations by kind of change (ms). Hover arrives fast and leaves calm; floats settle a few
@@ -232,16 +238,14 @@ export const MOTION = {
   dialogSettlePx: 6,
 };
 
-/** The colour-blind validated data palette. Series take 1 to 7 in order and 8 for "other"; amounts take seq; differences take div. */
+/** The colour-blind validated data palette. Series take 1 to 7 in order and 8 for "other"; amounts take seq. */
 export const CHART = {
   day: {
     series: ["#1e65bd", "#c14701", "#00948d", "#b97c00", "#bd394e", "#6e34a0", "#399743", "#3c414b"],
     seq: ["#e4eefb", "#c1d6f2", "#96b7e2", "#6791ca", "#3a6aa8", "#1f4577", "#112845"],
-    div: ["#275591", "#6488b9", "#b0c3db", "#eae7e4", "#e0b6a4", "#bb7051", "#9a4729"],
   },
   night: {
     series: ["#4a92f2", "#e66933", "#00aca4", "#c18200", "#d34b5d", "#935ccb", "#4eaa55", "#b8bec8"],
     seq: ["#16223b", "#1f3a63", "#2f5991", "#4f7cbb", "#7ba0da", "#a8c4ec", "#d3e2f8"],
-    div: ["#6294d8", "#47709f", "#3a5069", "#3a3936", "#7a4f3e", "#b06f52", "#d17956"],
   },
 };

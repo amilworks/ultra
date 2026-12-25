@@ -5,7 +5,6 @@ import {
   type MouseEvent,
   type ReactElement,
   type ReactNode,
-  type RefObject,
   useCallback,
   useEffect,
   useId,
@@ -66,8 +65,11 @@ import {
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tip } from "@/components/ui/tooltip";
 import { useBreakpoint } from "@/hooks/use-breakpoint";
+import { ApiError } from "@/lib/api";
+import { focusCameFromKeyboard } from "@/lib/focusSource";
 import { cn } from "@/lib/utils";
 import { formatBytes } from "@/lib/format";
+import { plural } from "@/lib/words";
 import { VideoThumbnail } from "./viewer/VideoThumbnail";
 import { ZScrubThumbnail } from "./viewer/ZScrubThumbnail";
 import { ResourceQuickPeek } from "./ResourceQuickPeek";
@@ -183,6 +185,8 @@ type ResourceBrowserProps = {
   error: string | null;
   /** The list itself did not load, as opposed to something done to a file in it. */
   loadFailed?: boolean;
+  /** The next part of the list did not load. Nothing asks for it again until the person does. */
+  loadMoreFailed?: boolean;
   onDismissError?: () => void;
   query: string;
   kindFilter: ResourceKindFilter;
@@ -227,8 +231,10 @@ type ResourceBrowserProps = {
     collection: ResourceCollectionRecord,
     request: ResourceShareGrantRequest
   ) => Promise<ResourceShareGrantRecord[]> | ResourceShareGrantRecord[];
-  onDeleteSelectedResources?: (resources: ResourceRecord[]) => Promise<void> | void;
-  onRestoreSelectedResources?: (resources: ResourceRecord[]) => Promise<void> | void;
+  /** Asks first. Resolves to whether they were moved, so what was picked stays picked when they were not. */
+  onDeleteSelectedResources?: (resources: ResourceRecord[]) => Promise<boolean>;
+  /** Resolves to whether they were restored. */
+  onRestoreSelectedResources?: (resources: ResourceRecord[]) => Promise<boolean>;
   onRevokeResourceShareGrant?: (
     resource: ResourceRecord,
     grant: ResourceShareGrantRecord
@@ -294,7 +300,8 @@ const statusFilters: Array<{ value: ResourceStatusFilter; label: string }> = [
 ];
 
 const RESOURCE_SKELETON_COUNT = 8;
-const RESOURCE_TAGS_SHOWN = 2;
+/** On a tile of a narrow phone two tags leave the first no room for a letter. */
+const RESOURCE_TAGS_SHOWN = { desktop: 2, phone: 1 };
 
 /** Tiles and folders share one grid, so they line up. Never fewer than two across: one tile the width of
  * the screen is a poster, not a list. */
@@ -447,7 +454,9 @@ function ResourceName({
   return (
     <span data-slot="resource-name" title={realName} className={cn("block min-w-0 overflow-hidden", className)}>
       {derivedTitle ? (
-        <span className="block truncate">{markMatches(name, matches)}</span>
+        <span dir="auto" className="block truncate text-left">
+          {markMatches(name, matches)}
+        </span>
       ) : (
         <MiddleTruncate
           tail={resourceNameTail(name)}
@@ -632,9 +641,6 @@ const fileMatchesUploadProgress = (file: File, item: ResourceUploadProgress): bo
   return selectedPath === expectedPath;
 };
 
-const pluralSummary = (count: number, singular: string, plural = `${singular}s`): string =>
-  `${count.toLocaleString()} ${count === 1 ? singular : plural}`;
-
 /** Who else can read a file, in a few words. Null while it is private. */
 const resourceSharingLabel = (resource: ResourceRecord): string | null => {
   const summary = resource.share_summary;
@@ -724,6 +730,7 @@ export function ResourceBrowser({
   hasMore,
   error,
   loadFailed = false,
+  loadMoreFailed = false,
   onDismissError,
   query,
   kindFilter,
@@ -783,6 +790,7 @@ export function ResourceBrowser({
   const isPhone = usePhoneForm();
   // Below 1080 the sidebar can leave under 400 for the bar, too little for four actions in words.
   const compactActions = useBreakpoint(1080);
+  const screenRef = useRef<HTMLElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const filtersTriggerRef = useRef<HTMLButtonElement | null>(null);
   const newMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -809,6 +817,49 @@ export function ResourceBrowser({
     const departed = pending.departedId ? folderButtonRefs.current.get(pending.departedId) : null;
     (departed ?? activeFolderButtonRef.current ?? searchInputRef.current)?.focus();
   }, [activeFolderId]);
+  // Much of what you press here goes away for it: a tag, Try again, a file in a list that comes in anew. This
+  // is what has the keyboard, and the file it belongs to.
+  const heldRef = useRef<{ element: Element; fileId: string } | null>(null);
+  const awaitedFileIdRef = useRef("");
+  /** The file a menu, a dialog or a sheet was opened on. By the time it closes the file can be another element. */
+  const openedOnFileIdRef = useRef("");
+  const focusFile = useCallback((fileId: string): void => {
+    const file = Array.from(
+      screenRef.current?.querySelectorAll<HTMLElement>("[data-file-id][tabindex]") ?? []
+    ).find((element) => element.dataset.fileId === fileId);
+    awaitedFileIdRef.current = file ? "" : fileId;
+    // After a click the list stays where it is. The keyboard has to see where it went.
+    (file ?? screenRef.current)?.focus({ preventScroll: !focusCameFromKeyboard() });
+  }, []);
+  const returnToFile = (event: Event): void => {
+    const fileId = openedOnFileIdRef.current;
+    openedOnFileIdRef.current = "";
+    if (fileId) {
+      event.preventDefault();
+      focusFile(fileId);
+    }
+  };
+  useLayoutEffect(() => {
+    const held = heldRef.current;
+    const focused = document.activeElement;
+    if (held && !held.element.isConnected) {
+      heldRef.current = null;
+      if (focused === document.body) {
+        focusFile(held.fileId);
+        // Only a list that comes in anew brings it back. A long table lets go of a row that you scrolled
+        // away from, and must not scroll back to it.
+        if (!loading) {
+          awaitedFileIdRef.current = "";
+        }
+      }
+    } else if (awaitedFileIdRef.current && !loading) {
+      // The list is in. It goes to the file only if nothing else was given the keyboard meanwhile.
+      if (focused === document.body || focused === screenRef.current) {
+        focusFile(awaitedFileIdRef.current);
+      }
+      awaitedFileIdRef.current = "";
+    }
+  });
   const [resourceFiltersOpen, setResourceFiltersOpen] = useState(false);
   const [expiredUploadDetailsOpen, setExpiredUploadDetailsOpen] = useState(false);
   const [resourceViewMode, setResourceViewMode] = useState<ResourceViewMode>(
@@ -853,13 +904,17 @@ export function ResourceBrowser({
   const [newFolderSaving, setNewFolderSaving] = useState(false);
   const [newFolderError, setNewFolderError] = useState<string | null>(null);
   const [organizingSelection, setOrganizingSelection] = useState(false);
-  const [shareSheetResourceId, setShareSheetResourceId] = useState("");
+  // The file itself, not its id: the list comes in anew after every change to who can read it.
+  const [shareSheetResource, setShareSheetResource] = useState<ResourceRecord | null>(null);
   const [shareGrantsByResourceId, setShareGrantsByResourceId] = useState<
     Record<string, ResourceShareGrantRecord[]>
   >({});
   const [shareGrantsLoading, setShareGrantsLoading] = useState(false);
   const [shareGrantsError, setShareGrantsError] = useState<string | null>(null);
   const [shareGrantsUnknown, setShareGrantsUnknown] = useState(false);
+  // Someone else’s file. Only its owner is told who can read it.
+  const [shareGrantsWithheld, setShareGrantsWithheld] = useState(false);
+  const shareGrantsRequestRef = useRef(0);
   const [shareGrantee, setShareGrantee] = useState<ResourceGrantee>(NO_GRANTEE);
   const [shareSaving, setShareSaving] = useState(false);
   const [shareRevokingById, setShareRevokingById] = useState<Record<string, true>>({});
@@ -885,14 +940,12 @@ export function ResourceBrowser({
     {}
   );
   const [deletingCollectionIds, setDeletingCollectionIds] = useState<Record<string, true>>({});
-  const [deletingSelection, setDeletingSelection] = useState(false);
   const [restoringSelection, setRestoringSelection] = useState(false);
   const [draggedResourceId, setDraggedResourceId] = useState("");
   const [fileDropTargetId, setFileDropTargetId] = useState("");
   // The first row in view and how many fit, in whole rows, so scrolling renders once a row and not once
   // a pixel.
   const [tableWindow, setTableWindow] = useState({ firstRow: 0, rows: 0 });
-  const screenRef = useRef<HTMLElement | null>(null);
   const selectionBarRef = useRef<HTMLDivElement | null>(null);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
   const tableRef = useRef<HTMLDivElement | null>(null);
@@ -1060,7 +1113,7 @@ export function ResourceBrowser({
     Number(activeTagFilter.length > 0);
   // Nothing is said while there is nothing to count: the screen itself says why.
   const itemCount = loading ? 0 : Math.max(safeTotalCount, visibleCount);
-  const countLabel = itemCount > 0 ? pluralSummary(itemCount, "item") : undefined;
+  const countLabel = itemCount > 0 ? plural(itemCount, "item") : undefined;
   const visibleUploadProgress = uploadProgress.filter(
     (item) => item.status !== "completed" && item.status !== "canceled"
   );
@@ -1070,8 +1123,15 @@ export function ResourceBrowser({
     shouldCollapseExpiredUploads && !expiredUploadDetailsOpen
       ? visibleUploadProgress.filter((item) => !isExpiredUploadProgress(item))
       : visibleUploadProgress;
-  const shareSheetResource =
-    cardResources.find((resource) => resource.file_id === shareSheetResourceId) ?? null;
+  // Noted while it is open. By the time the keyboard moves back, these are gone.
+  const dialogFileId =
+    shareSheetResource?.file_id ??
+    (renameTarget?.kind === "resource" ? renameTarget.resource.file_id : "");
+  useEffect(() => {
+    if (dialogFileId) {
+      openedOnFileIdRef.current = dialogFileId;
+    }
+  }, [dialogFileId]);
   const renameTargetName =
     renameTarget?.kind === "resource"
       ? resourceDisplayName(renameTarget.resource)
@@ -1098,6 +1158,7 @@ export function ResourceBrowser({
           onCreateResourceShareGrant
   );
   const selectedResourceCount = selectedResourceIdsInOrder.length;
+  const deletingSelection = selectedResourceIdsInOrder.some((fileId) => deletingFileIds[fileId]);
   const trimmedNewFolderName = newFolderName.trim();
   const canGrantShare =
     Boolean(onCreateResourceShareGrant) &&
@@ -1246,7 +1307,7 @@ export function ResourceBrowser({
   }, [resourceViewMode]);
 
   useEffect(() => {
-    if (!hasMore || loading || loadingMore) {
+    if (!hasMore || loading || loadingMore || loadMoreFailed) {
       return;
     }
     const node = loadMoreRef.current;
@@ -1264,7 +1325,7 @@ export function ResourceBrowser({
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [hasMore, loading, loadingMore, onLoadMore]);
+  }, [hasMore, loading, loadingMore, loadMoreFailed, onLoadMore]);
 
   const measureTableWindow = useCallback((): void => {
     const screenNode = screenRef.current;
@@ -1331,12 +1392,27 @@ export function ResourceBrowser({
     return next;
   };
 
+  /** Shift: everything between the file picked before and this one. */
+  const selectRangeTo = (fileId: string): void => {
+    const anchorResourceId =
+      selectionAnchorResourceId &&
+      cardResources.some((candidate) => candidate.file_id === selectionAnchorResourceId)
+        ? selectionAnchorResourceId
+        : (selectedResourceIdsInOrder[0] ?? fileId);
+    setSelectionAnchorResourceId(anchorResourceId);
+    setSelectedResourceIds((current) => selectResourceRange(current, anchorResourceId, fileId));
+  };
+
   const clickStartedOnResourceControl = (
     target: EventTarget | null,
     currentTarget: HTMLElement
   ): boolean => {
     if (!(target instanceof Element)) {
       return false;
+    }
+    // A menu opened from here is drawn elsewhere on the page, and React still hands its clicks up to here.
+    if (!currentTarget.contains(target)) {
+      return true;
     }
     const control = target.closest(
       "button,a,input,label,select,textarea,[role='button'],[role='menuitem']"
@@ -1380,15 +1456,7 @@ export function ResourceBrowser({
       return;
     }
     if (event.shiftKey) {
-      const anchorResourceId =
-        selectionAnchorResourceId &&
-        cardResources.some((candidate) => candidate.file_id === selectionAnchorResourceId)
-          ? selectionAnchorResourceId
-          : selectedResourceIdsInOrder[0] ?? fileId;
-      setSelectionAnchorResourceId(anchorResourceId);
-      setSelectedResourceIds((current) =>
-        selectResourceRange(current, anchorResourceId, fileId)
-      );
+      selectRangeTo(fileId);
       return;
     }
     setSelectionAnchorResourceId(fileId);
@@ -1409,9 +1477,10 @@ export function ResourceBrowser({
   };
 
   const clearSelection = useCallback((): void => {
-    // The bar is about to leave. If the keyboard is in it, hand it back to the screen, or Tab starts over
-    // from the top of the page.
-    if (selectionBarRef.current?.contains(document.activeElement)) {
+    // The bar is about to leave. If the keyboard is in it, or was on an action there that is switched off by
+    // now, hand it back to the screen, or Tab starts over from the top of the page.
+    const focused = document.activeElement;
+    if (focused === document.body || selectionBarRef.current?.contains(focused)) {
       screenRef.current?.focus({ preventScroll: true });
     }
     setSelectedResourceIds({});
@@ -1420,6 +1489,23 @@ export function ResourceBrowser({
     setBulkShareGrantee(NO_GRANTEE);
     setBulkShareError(null);
   }, []);
+
+  // Clearing takes the bar away, so a keyboard in it goes to a file that was picked, or to the search that
+  // comes back.
+  const clearSelectionFromBar = useCallback(
+    (byPointer: boolean): void => {
+      const picked = screenRef.current?.querySelector<HTMLElement>(
+        '[role="checkbox"][aria-checked="true"]'
+      );
+      // The bar is in reach however far down you are, and a click there leaves the list where it was.
+      picked?.focus({ preventScroll: byPointer });
+      flushSync(clearSelection);
+      if (!picked) {
+        searchInputRef.current?.focus({ preventScroll: true });
+      }
+    },
+    [clearSelection]
+  );
 
   // Escape clears from anywhere on the screen. A menu, a sheet or a dialog takes its own Escape first and
   // marks it as handled.
@@ -1430,26 +1516,16 @@ export function ResourceBrowser({
     const clearOnEscape = (event: globalThis.KeyboardEvent): void => {
       if (event.key === "Escape" && !event.defaultPrevented) {
         event.preventDefault();
-        clearSelection();
+        if (selectionBarRef.current?.contains(document.activeElement)) {
+          clearSelectionFromBar(false);
+        } else {
+          clearSelection();
+        }
       }
     };
     document.addEventListener("keydown", clearOnEscape);
     return () => document.removeEventListener("keydown", clearOnEscape);
-  }, [clearSelection, selectedResourceCount]);
-
-  // Clear takes its own bar away, so the keyboard goes to a file that was picked, or to the search that
-  // comes back.
-  const clearSelectionFromBar = (event: MouseEvent<HTMLButtonElement>): void => {
-    const picked = screenRef.current?.querySelector<HTMLElement>(
-      '[role="checkbox"][aria-checked="true"]'
-    );
-    // The bar is in reach however far down you are, and a click there leaves the list where it was.
-    picked?.focus({ preventScroll: event.detail > 0 });
-    flushSync(clearSelection);
-    if (!picked) {
-      searchInputRef.current?.focus({ preventScroll: true });
-    }
-  };
+  }, [clearSelection, clearSelectionFromBar, selectedResourceCount]);
 
   // The button that was pressed is gone in the next folder. This says where the keyboard goes instead.
   const prepareFolderFocus = (
@@ -1481,18 +1557,25 @@ export function ResourceBrowser({
     onClearActiveCollection?.();
   };
 
+  /** An action from the bar is over. The files it was done with are no longer picked, and what was picked
+   *  while it ran still is. */
+  const finishSelectionAction = (doneIds: string[]): void => {
+    setSelectedResourceIds((current) =>
+      Object.fromEntries(Object.entries(current).filter(([fileId]) => !doneIds.includes(fileId)))
+    );
+    setSelectionAnchorResourceId((current) => (doneIds.includes(current) ? "" : current));
+    // Its button was switched off while it ran, and a button that goes off drops the keyboard.
+    if (document.activeElement === document.body) {
+      screenRef.current?.focus({ preventScroll: true });
+    }
+  };
+
   const deleteSelectedResources = async (): Promise<void> => {
-    if (!onDeleteSelectedResources || selectedResourcesInOrder.length === 0 || deletingSelection) {
+    if (!onDeleteSelectedResources || !canDeleteSelectedResources) {
       return;
     }
-    const resourcesToDelete = selectedResourcesInOrder;
-    setDeletingSelection(true);
-    try {
-      await onDeleteSelectedResources(resourcesToDelete);
-      clearSelection();
-    } finally {
-      setDeletingSelection(false);
-    }
+    const moved = await onDeleteSelectedResources(selectedResourcesInOrder);
+    finishSelectionAction(moved ? selectedResourceIdsInOrder : []);
   };
 
   const restoreSelectedResources = async (): Promise<void> => {
@@ -1503,11 +1586,10 @@ export function ResourceBrowser({
     ) {
       return;
     }
-    const resourcesToRestore = selectedResourcesInOrder;
     setRestoringSelection(true);
     try {
-      await onRestoreSelectedResources(resourcesToRestore);
-      clearSelection();
+      const restored = await onRestoreSelectedResources(selectedResourcesInOrder);
+      finishSelectionAction(restored ? selectedResourceIdsInOrder : []);
     } finally {
       setRestoringSelection(false);
     }
@@ -1653,9 +1735,10 @@ export function ResourceBrowser({
         collectionId: targetCollectionId,
         resourceIds,
       });
-      clearSelection();
+      finishSelectionAction(resourceIds);
     } catch {
-      // Parent surfaces the API error in the Resources error region.
+      // The app says so. What was picked stays picked.
+      finishSelectionAction([]);
     } finally {
       setOrganizingSelection(false);
     }
@@ -1683,7 +1766,7 @@ export function ResourceBrowser({
       "text/plain",
       selectedDragResourceIds.length === 1
         ? resourceDisplayName(resource)
-        : pluralSummary(selectedDragResourceIds.length, "resource")
+        : plural(selectedDragResourceIds.length, "resource")
     );
     setDraggedResourceId(resource.file_id);
   };
@@ -1738,7 +1821,7 @@ export function ResourceBrowser({
       });
       clearSelection();
     } catch {
-      // Parent surfaces the API error in the Resources error region.
+      // The app says so. What was picked stays picked.
     } finally {
       setDraggedResourceId("");
       setOrganizingSelection(false);
@@ -1808,7 +1891,7 @@ export function ResourceBrowser({
       await onRemoveResourceFromCollection(resource);
       toggleResourceSelection(fileId, false);
     } catch {
-      // Parent owns the Resources error region.
+      // The app says so.
     } finally {
       setRemovingFromCollectionIds((current) => {
         const next = { ...current };
@@ -1983,7 +2066,7 @@ export function ResourceBrowser({
       await onDeleteCollection(collection);
       clearSelection();
     } catch {
-      // Parent owns the Resources error region.
+      // The app says so.
     } finally {
       setDeletingCollectionIds((current) => {
         const next = { ...current };
@@ -2030,6 +2113,7 @@ export function ResourceBrowser({
           await onCreateResourceShareGrant(resource, request);
         }
       }
+      openedOnFileIdRef.current = targetResources[0].file_id;
       clearSelection();
     } catch (shareError) {
       setBulkShareError(
@@ -2044,6 +2128,10 @@ export function ResourceBrowser({
     if (!onLoadResourceShareGrants) {
       return;
     }
+    shareGrantsRequestRef.current += 1;
+    const request = shareGrantsRequestRef.current;
+    /** An answer that comes after another file was opened says nothing about that one. */
+    const isCurrent = (): boolean => request === shareGrantsRequestRef.current;
     setShareGrantsLoading(true);
     setShareGrantsError(null);
     try {
@@ -2052,27 +2140,39 @@ export function ResourceBrowser({
         ...current,
         [resource.file_id]: grants,
       }));
-      setShareGrantsUnknown(false);
-    } catch {
-      setShareGrantsUnknown(true);
+      if (isCurrent()) {
+        setShareGrantsUnknown(false);
+      }
+    } catch (loadError) {
+      if (isCurrent()) {
+        const withheld = loadError instanceof ApiError && loadError.status === 404;
+        setShareGrantsWithheld(withheld);
+        setShareGrantsUnknown(!withheld);
+      }
     } finally {
-      setShareGrantsLoading(false);
+      if (isCurrent()) {
+        setShareGrantsLoading(false);
+      }
     }
   };
 
   const openShareSheet = (resource: ResourceRecord): void => {
-    setShareSheetResourceId(resource.file_id);
+    setShareSheetResource(resource);
     setShareGrantee(NO_GRANTEE);
     setShareGrantsError(null);
+    setShareGrantsUnknown(false);
+    setShareGrantsWithheld(false);
     void loadShareGrantsForResource(resource);
   };
 
   const closeShareSheet = (): void => {
-    setShareSheetResourceId("");
+    // Whether it was shared, or is still shared, is said in this sheet and nowhere else.
+    if (shareSaving || Object.keys(shareRevokingById).length > 0) {
+      return;
+    }
+    setShareSheetResource(null);
     setShareGrantee(NO_GRANTEE);
     setShareGrantsError(null);
-    setShareSaving(false);
-    setShareRevokingById({});
   };
 
   const openCollectionShareSheet = (collection: ResourceCollectionRecord): void => {
@@ -2391,7 +2491,9 @@ export function ResourceBrowser({
                   disabled={!canMoveSelectionToFolder}
                 >
                   <Folder data-icon="inline-start" />
-                  <span className="min-w-0 flex-1 truncate">{collection.name}</span>
+                  <span dir="auto" className="min-w-0 flex-1 truncate text-left">
+                    {collection.name}
+                  </span>
                   <span className="text-caption text-muted-foreground">
                     {collectionCountLabel(collection)}
                   </span>
@@ -2424,7 +2526,7 @@ export function ResourceBrowser({
             variant="ghost"
             size={selectionActionSize}
             aria-label="Clear"
-            onClick={clearSelectionFromBar}
+            onClick={(event) => clearSelectionFromBar(event.detail > 0)}
             disabled={organizingSelection || deletingSelection || restoringSelection}
           >
             {selectionActionLabel(X, "Clear")}
@@ -2448,8 +2550,21 @@ export function ResourceBrowser({
       isSelected: Boolean(selectedResourceIds[resource.file_id]),
       sharingLabel: resourceSharingLabel(resource),
       tags: normalizeResourceTags(resource.tags),
+      picker: {
+        "aria-label": `Select ${displayName}`,
+        checked: Boolean(selectedResourceIds[resource.file_id]),
+        onClick: (event: MouseEvent<HTMLElement>) => {
+          if (event.shiftKey) {
+            event.preventDefault();
+            selectRangeTo(resource.file_id);
+          }
+        },
+        onCheckedChange: (checked: boolean | "indeterminate") =>
+          toggleResourceSelection(resource.file_id, checked === true),
+      },
       surface: {
         "aria-label": `Resource ${displayName}`,
+        "data-file-id": resource.file_id,
         draggable: !isDeleted && canDragResources,
         tabIndex: 0,
         onClick: (event: MouseEvent<HTMLElement>) => selectResourceFromSurfaceClick(event, resource),
@@ -2476,19 +2591,25 @@ export function ResourceBrowser({
     };
   };
 
-  // Two tags and a count, on one line, so every tile in a row is as tall as its neighbours.
-  const renderTags = (tags: string[], displayName: string, className?: string): ReactNode => {
+  // A tag or two and a count, on one line, so every tile in a row is as tall as its neighbours.
+  const renderTags = (
+    { file_id: fileId }: ResourceRecord,
+    tags: string[],
+    displayName: string,
+    className?: string
+  ): ReactNode => {
     if (tags.length === 0) {
       return null;
     }
-    const more = tags.slice(RESOURCE_TAGS_SHOWN);
+    const shown = isPhone ? RESOURCE_TAGS_SHOWN.phone : RESOURCE_TAGS_SHOWN.desktop;
+    const more = tags.slice(shown);
     return (
       <div
         className={cn("flex min-w-0 gap-1", className)}
         role="group"
         aria-label={`Tags for ${displayName}`}
       >
-        {tags.slice(0, RESOURCE_TAGS_SHOWN).map((tag) => (
+        {tags.slice(0, shown).map((tag) => (
           <Button
             key={tag}
             type="button"
@@ -2499,7 +2620,9 @@ export function ResourceBrowser({
             disabled={!onTagFilterChange}
             aria-label={`Filter by tag ${tag}`}
           >
-            <span className="truncate">{tag}</span>
+            <span dir="auto" className="truncate">
+              {tag}
+            </span>
           </Button>
         ))}
         {more.length > 0 ? (
@@ -2510,19 +2633,28 @@ export function ResourceBrowser({
                 variant="ghost"
                 size="xs"
                 className="text-ink-secondary max-md:min-w-11"
-                aria-label={`${pluralSummary(more.length, "more tag")} for ${displayName}`}
+                aria-label={`${plural(more.length, "more tag")} for ${displayName}`}
               >
                 +{more.length}
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="max-w-(--frame-list)">
+            <DropdownMenuContent
+              align="start"
+              className="max-w-(--frame-list)"
+              onCloseAutoFocus={returnToFile}
+            >
               {more.map((tag) => (
                 <DropdownMenuItem
                   key={tag}
                   disabled={!onTagFilterChange}
-                  onSelect={() => applyTagFilter(tag)}
+                  onSelect={() => {
+                    openedOnFileIdRef.current = fileId;
+                    applyTagFilter(tag);
+                  }}
                 >
-                  <span className="truncate">{tag}</span>
+                  <span dir="auto" className="truncate">
+                    {tag}
+                  </span>
                 </DropdownMenuItem>
               ))}
             </DropdownMenuContent>
@@ -2587,7 +2719,7 @@ export function ResourceBrowser({
   };
 
   const renderTile = (resource: ResourceRecord): ReactNode => {
-    const { displayName, isDeleted, isSelected, sharingLabel, tags, surface, menu } =
+    const { displayName, isDeleted, isSelected, sharingLabel, tags, picker, surface, menu } =
       describeResource(resource);
     const KindIcon = iconForResource(resource);
     const typeLabel = resourceTypeLabel(resource);
@@ -2615,15 +2747,11 @@ export function ResourceBrowser({
               )}
               {selectionEnabled ? (
                 <Checkbox
-                  aria-label={`Select ${displayName}`}
-                  checked={isSelected}
+                  {...picker}
                   // Not here until you point at the tile, reach it with the keyboard, or have started
                   // selecting. A finger cannot point, so on a touch screen it is simply there. The tile cuts
                   // off what reaches past its corner, so a finger's 44 grows to the right and down.
                   className="absolute top-3 left-3 pointer-coarse:after:size-11 opacity-0 group-focus-within/tile:opacity-100 group-hover/tile:opacity-100 group-data-[selecting=true]/tiles:opacity-100 pointer-coarse:opacity-100"
-                  onCheckedChange={(checked) =>
-                    toggleResourceSelection(resource.file_id, checked === true)
-                  }
                 />
               ) : null}
               {quickPeekFetch && !isPhone ? (
@@ -2659,7 +2787,7 @@ export function ResourceBrowser({
                 fetchHead={quickPeekFetch}
                 className="text-small font-medium"
               />
-              <p className="truncate text-caption text-muted-foreground">
+              <p className="truncate text-caption text-muted-foreground group-hover/tile:text-ink-secondary group-active/tile:text-ink-secondary">
                 {[typeLabel, formatBytes(resource.size_bytes), formatResourceDay(resource.created_at)]
                   .filter(Boolean)
                   .join(" · ")}
@@ -2667,7 +2795,7 @@ export function ResourceBrowser({
               {resource.sync_error ? (
                 <p className="truncate text-caption text-destructive">BisQue sync failed</p>
               ) : null}
-              {renderTags(tags, displayName, "mt-1.5")}
+              {renderTags(resource, tags, displayName, "mt-1.5")}
             </div>
           </article>
         </ContextMenuTrigger>
@@ -2677,7 +2805,7 @@ export function ResourceBrowser({
   };
 
   const renderRow = (resource: ResourceRecord, rowIndex: number): ReactNode => {
-    const { displayName, isDeleted, isSelected, sharingLabel, tags, surface, menu } =
+    const { displayName, isDeleted, isSelected, sharingLabel, tags, picker, surface, menu } =
       describeResource(resource);
     const KindIcon = iconForResource(resource);
     return (
@@ -2694,14 +2822,7 @@ export function ResourceBrowser({
             <TableCell className="first:pl-3">
               <div className="flex min-w-0 items-center gap-3">
                 {selectionEnabled ? (
-                  <Checkbox
-                    aria-label={`Select ${displayName}`}
-                    checked={isSelected}
-                    className="pointer-coarse:after:-inset-3.75"
-                    onCheckedChange={(checked) =>
-                      toggleResourceSelection(resource.file_id, checked === true)
-                    }
-                  />
+                  <Checkbox {...picker} />
                 ) : null}
                 <KindIcon className="size-4 shrink-0 text-ink-secondary" aria-hidden="true" />
                 <ResourceName
@@ -2710,7 +2831,7 @@ export function ResourceBrowser({
                   fetchHead={quickPeekFetch}
                   className="shrink text-action tabular-nums"
                 />
-                {renderTags(tags, displayName, "max-w-2/5 shrink-0 @max-4xl:hidden")}
+                {renderTags(resource, tags, displayName, "max-w-2/5 shrink-0 @max-4xl:hidden")}
               </div>
             </TableCell>
             <TableCell className={TABLE_COLUMN.type}>{resourceTypeLabel(resource)}</TableCell>
@@ -2829,7 +2950,7 @@ export function ResourceBrowser({
         title: `Nothing matches “${trimmedQuery}”`,
         ...(activeFilterCount > 0
           ? {
-              words: `${pluralSummary(activeFilterCount, "filter")} on as well.`,
+              words: `${plural(activeFilterCount, "filter")} on as well.`,
               step: { label: "Clear search and filters", does: "clear" },
             }
           : {
@@ -2872,6 +2993,10 @@ export function ResourceBrowser({
       chooseUpload("files");
       return;
     }
+    // This button goes away. The next thing to do is to search, but nobody asked a phone for its keyboard.
+    if (focusCameFromKeyboard()) {
+      searchInputRef.current?.focus();
+    }
     if (query) {
       changeQuery("");
     }
@@ -2909,9 +3034,23 @@ export function ResourceBrowser({
       ref={screenRef}
       // Focus comes here when what had it goes away. Not a stop on the way round.
       tabIndex={-1}
-      className="resource-browser relative flex min-h-0 w-full flex-1 flex-col overflow-y-auto outline-none"
+      // What the keyboard brings into view stops short of the bar and the heads that stay at the top, and
+      // leaves room for its ring at the bottom.
+      className="resource-browser relative flex min-h-0 w-full flex-1 scroll-pt-24 scroll-pb-2 flex-col overflow-y-auto outline-none"
       onScroll={tableVirtualized ? measureTableWindow : undefined}
       onKeyDown={handleResourceBrowserKeyDown}
+      // React also hands over what happens in menus and sheets opened from here.
+      onFocus={({ currentTarget, target }) => {
+        if (currentTarget.contains(target)) {
+          const file = target.closest<HTMLElement>("[data-file-id]");
+          heldRef.current = { element: target, fileId: file?.dataset.fileId ?? "" };
+        }
+      }}
+      onBlur={({ currentTarget, relatedTarget }) => {
+        if (!currentTarget.contains(relatedTarget)) {
+          heldRef.current = null;
+        }
+      }}
     >
       <input
         ref={uploadInputRef}
@@ -2964,7 +3103,8 @@ export function ResourceBrowser({
         data-file-drop-active={fileDropTargetId === "resources" ? "true" : undefined}
         className="mx-1 mb-1 flex shrink-0 grow flex-col gap-5 rounded-panel px-[calc(var(--gutter)-var(--space-4))] pt-3 pb-8 -outline-offset-1 outline-(--line-strong) max-md:pb-6 data-[file-drop-active=true]:bg-(--fill-1) data-[file-drop-active=true]:outline-1 data-[file-drop-active=true]:outline-dashed"
         onDragLeave={(event) => {
-          if (event.currentTarget === event.target && fileDropTargetId === "resources") {
+          // Every file crossed on the way says it was left.
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
             setFileDropTargetId("");
           }
         }}
@@ -3003,7 +3143,12 @@ export function ResourceBrowser({
                 className="-mx-2 flex min-h-(--control) items-center rounded-row focus-visible:outline-2 focus-visible:outline-solid"
                 onKeyDown={(event) => handleCollectionKeyDown(event, activeResourceCollection)}
               >
-                <nav aria-label="Folder path" className="flex min-w-0 items-center gap-0.5">
+                {/* A grid, because a row takes from every name alike and leaves a short one unreadable. Here
+                    only a name that is longer than its share gives way. */}
+                <nav
+                  aria-label="Folder path"
+                  className="grid min-w-0 auto-cols-[minmax(0,max-content)] grid-flow-col grid-cols-[max-content] items-center gap-0.5"
+                >
                   {onClearActiveCollection ? (
                     <Button
                       type="button"
@@ -3039,7 +3184,7 @@ export function ResourceBrowser({
                         aria-label={`Go up to folder ${activeParentCollectionName || "Parent folder"}`}
                         onClick={navigateFromActiveFolder}
                       >
-                        <span className="truncate">
+                        <span dir="auto" className="truncate">
                           {activeParentCollectionName || "Parent folder"}
                         </span>
                       </Button>
@@ -3056,10 +3201,16 @@ export function ResourceBrowser({
                       aria-label={activeFolderNavigationLabel}
                       onClick={navigateFromActiveFolder}
                     >
-                      <span className="truncate">{activeFolderName}</span>
+                      <span dir="auto" className="truncate">
+                        {activeFolderName}
+                      </span>
                     </Button>
                   ) : (
-                    <span aria-current="page" className="min-w-0 truncate px-2 text-action">
+                    <span
+                      dir="auto"
+                      aria-current="page"
+                      className="min-w-0 truncate px-2 text-action"
+                    >
                       {activeFolderName}
                     </span>
                   )}
@@ -3089,7 +3240,7 @@ export function ResourceBrowser({
                     variant="outline"
                     className={cn(
                       FOLDER_ROW,
-                      "border border-transparent data-[drop-active=true]:border-dashed data-[drop-active=true]:border-line-strong"
+                      "group/folder border border-transparent data-[drop-active=true]:border-dashed data-[drop-active=true]:border-line-strong"
                     )}
                     aria-label={`Open folder ${collection.name}`}
                     data-drop-active={
@@ -3097,8 +3248,11 @@ export function ResourceBrowser({
                         ? "true"
                         : undefined
                     }
-                    onDragLeave={() => {
-                      if (fileDropTargetId === collection.collection_id) {
+                    onDragLeave={(event) => {
+                      if (
+                        fileDropTargetId === collection.collection_id &&
+                        !event.currentTarget.contains(event.relatedTarget as Node | null)
+                      ) {
                         setFileDropTargetId("");
                       }
                     }}
@@ -3128,7 +3282,16 @@ export function ResourceBrowser({
                     <FolderWords collection={collection} />
                   </Button>
                 </ContextMenuTrigger>
-                <ContextMenuContent>
+                <ContextMenuContent
+                  onCloseAutoFocus={(event) => {
+                    // Open takes the folder away with its menu, and the keyboard goes where the folder’s own
+                    // button would have put it.
+                    if (!folderButtonRefs.current.has(collection.collection_id)) {
+                      event.preventDefault();
+                      (activeFolderButtonRef.current ?? searchInputRef.current)?.focus();
+                    }
+                  }}
+                >
                   {renderCollectionContextMenuContent(collection, { includeOpen: true })}
                 </ContextMenuContent>
               </ContextMenu>
@@ -3254,12 +3417,12 @@ export function ResourceBrowser({
               >
                 {resourceGridEntries.map((entry) =>
                   entry.kind === "label" ? (
-                    <h3
+                    <h2
                       key={`label:${entry.label}`}
                       className="col-span-full mt-2 text-caption font-medium text-muted-foreground first:mt-0"
                     >
                       {entry.label}
-                    </h3>
+                    </h2>
                   ) : (
                     renderTile(entry.resource)
                   )
@@ -3267,14 +3430,29 @@ export function ResourceBrowser({
               </div>
             )}
             {hasMore ? (
-              <div ref={loadMoreRef} className="flex justify-center">
+              <div
+                ref={loadMoreRef}
+                // The button goes with the last of the list, and the keyboard then goes to the file above it.
+                data-file-id={cardResources[cardResources.length - 1]?.file_id}
+                className="flex flex-wrap items-center justify-center gap-x-3 gap-y-2"
+              >
+                {loadMoreFailed ? (
+                  <p role="alert" className="text-body text-ink-secondary">
+                    The rest of the list didn’t load.
+                  </p>
+                ) : null}
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={onLoadMore}
-                  disabled={loadingMore}
+                  onClick={() => {
+                    if (!loadingMore) {
+                      onLoadMore();
+                    }
+                  }}
+                  // Not `disabled`, which would drop the keyboard while the files come in.
+                  aria-disabled={loadingMore}
                 >
-                  {loadingMore ? "Loading…" : "Load more"}
+                  {loadingMore ? "Loading…" : loadMoreFailed ? "Try again" : "Load more"}
                 </Button>
               </div>
             ) : null}
@@ -3297,7 +3475,6 @@ export function ResourceBrowser({
         }}
         saveLabel="Create"
         savingLabel="Creating…"
-        returnFocusTo={newMenuTriggerRef}
       />
       <NameDialog
         open={Boolean(renameTarget)}
@@ -3315,6 +3492,7 @@ export function ResourceBrowser({
         }}
         saveLabel="Rename"
         savingLabel="Renaming…"
+        onCloseAutoFocus={returnToFile}
       />
       <ResourceShareSheet
         open={bulkShareOpen}
@@ -3325,7 +3503,7 @@ export function ResourceBrowser({
             closeBulkShareSheet();
           }
         }}
-        subject={pluralSummary(selectedResourceCount, "item")}
+        subject={plural(selectedResourceCount, "item")}
         description={`Add a person or team that can read ${
           selectedResourceCount === 1 ? "this resource" : "these resources"
         }.`}
@@ -3340,6 +3518,8 @@ export function ResourceBrowser({
           void createBulkShareGrants();
         }}
         error={bulkShareError}
+        // Once they are shared the bar it was opened from is gone.
+        onCloseAutoFocus={returnToFile}
       />
       {collectionShareTarget ? (
         <ResourceShareSheet
@@ -3393,23 +3573,26 @@ export function ResourceBrowser({
             void createShareGrantForSheet();
           }}
           error={shareGrantsError}
+          onCloseAutoFocus={returnToFile}
         >
-          <ResourceAccessList
-            grants={shareSheetGrants}
-            loading={shareGrantsLoading}
-            failed={shareGrantsUnknown}
-            onRetry={() => {
-              void loadShareGrantsForResource(shareSheetResource);
-            }}
-            revokingById={shareRevokingById}
-            onRevoke={
-              onRevokeResourceShareGrant
-                ? (grant) => {
-                    void revokeShareGrantForSheet(grant);
-                  }
-                : undefined
-            }
-          />
+          {shareGrantsWithheld ? null : (
+            <ResourceAccessList
+              grants={shareSheetGrants}
+              loading={shareGrantsLoading}
+              failed={shareGrantsUnknown}
+              onRetry={() => {
+                void loadShareGrantsForResource(shareSheetResource);
+              }}
+              revokingById={shareRevokingById}
+              onRevoke={
+                onRevokeResourceShareGrant
+                  ? (grant) => {
+                      void revokeShareGrantForSheet(grant);
+                    }
+                  : undefined
+              }
+            />
+          )}
         </ResourceShareSheet>
       ) : null}
       <Sheet open={resourceFiltersOpen} onOpenChange={setResourceFiltersOpen}>
@@ -3494,15 +3677,17 @@ export function ResourceBrowser({
 }
 
 const collectionCountLabel = (collection: ResourceCollectionRecord): string =>
-  pluralSummary(Math.max(0, Number(collection.resource_count) || 0), "item");
+  plural(collection.resource_count, "item");
 
 function FolderWords({ collection }: { collection: ResourceCollectionRecord }) {
   return (
     <>
       <Folder aria-hidden="true" className="size-4 shrink-0 text-ink-secondary" />
       <span className="grid min-w-0 flex-1 gap-0.5">
-        <span className="truncate text-small font-medium">{collection.name}</span>
-        <span className="text-caption text-muted-foreground">
+        <span dir="auto" className="truncate text-left text-small font-medium">
+          {collection.name}
+        </span>
+        <span className="text-caption text-muted-foreground group-hover/folder:text-ink-secondary group-active/folder:text-ink-secondary">
           {collectionCountLabel(collection)}
         </span>
       </span>
@@ -3573,7 +3758,12 @@ function UploadRow({
           yours
           className="grid-cols-1"
           value={percent}
-          label={item.fileName}
+          label={
+            // Drawn in two, said as one.
+            <MiddleTruncate aria-label={item.fileName} tail={resourceNameTail(item.fileName)}>
+              {item.fileName}
+            </MiddleTruncate>
+          }
           detail={
             totalBytes > 0 ? `${formatBytes(bytesVerified)} of ${formatBytes(totalBytes)}` : undefined
           }
@@ -3676,7 +3866,7 @@ function NameDialog({
   onSave,
   saveLabel,
   savingLabel,
-  returnFocusTo,
+  onCloseAutoFocus,
 }: {
   open: boolean;
   onClose: () => void;
@@ -3691,9 +3881,15 @@ function NameDialog({
   onSave: () => void;
   saveLabel: string;
   savingLabel: string;
-  /** What opened it, when that was a menu row, which is gone by the time it closes. */
-  returnFocusTo?: RefObject<HTMLButtonElement | null>;
+  onCloseAutoFocus?: (event: Event) => void;
 }) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  // Nothing can be typed while it saves, so a name that is refused has to be given the keyboard again.
+  useEffect(() => {
+    if (error) {
+      inputRef.current?.focus();
+    }
+  }, [error]);
   const submit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
     if (canSave) {
@@ -3711,12 +3907,12 @@ function NameDialog({
     >
       <DialogContent
         aria-describedby={undefined}
-        onCloseAutoFocus={(event) => {
-          if (returnFocusTo) {
-            event.preventDefault();
-            returnFocusTo.current?.focus();
-          }
+        // Not `autoFocus`, which is there before the dialog has seen where the keyboard was.
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          inputRef.current?.focus();
         }}
+        onCloseAutoFocus={onCloseAutoFocus}
       >
         <DialogHeader>
           <DialogTitle>{heading}</DialogTitle>
@@ -3733,6 +3929,7 @@ function NameDialog({
             }
           >
             <Input
+              ref={inputRef}
               id={fieldId}
               value={value}
               onChange={(event) => onValueChange(event.target.value)}
@@ -3740,7 +3937,6 @@ function NameDialog({
               aria-invalid={error ? true : undefined}
               aria-describedby={error ? `${fieldId}-note` : undefined}
               autoComplete="off"
-              autoFocus
             />
           </Field>
           <DialogFooter>

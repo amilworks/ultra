@@ -8,6 +8,7 @@ import {
   mergeViewerCalibrations,
   normalizeSurface,
   resolveDefaultEnhancement,
+  UploadViewerSheet,
   UploadViewerWorkspace,
 } from "./UploadViewerSheet";
 
@@ -135,8 +136,8 @@ describe("UploadViewerWorkspace PDF uploads", () => {
     const { getUploadViewer } = renderWorkspace(pdfUpload);
 
     expect(await screen.findByRole("region", { name: "PDF reader" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 2, name: "bright-4b.pdf" })).toBeInTheDocument();
-    expect(screen.getByText("Document · PDF · 4.3 MB")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "bright-4b.pdf" })).toBeInTheDocument();
+    expect(screen.getByText("Document · PDF · 4.1 MB")).toBeInTheDocument();
     expect(screen.getByTitle("PDF viewer for bright-4b.pdf")).toHaveAttribute(
       "src",
       "https://ultra.example.org/v2/uploads/file_pdf/display"
@@ -195,9 +196,9 @@ describe("UploadViewerWorkspace unsupported Office documents", () => {
     expect(
       await screen.findByRole("region", { name: "Office document download" })
     ).toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 2, name: originalName })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: originalName })).toBeInTheDocument();
     expect(
-      screen.getByRole("heading", { level: 3, name: "Document preview unavailable" })
+      screen.getByRole("heading", { level: 2, name: "Document preview unavailable" })
     ).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Download original" })).toHaveAttribute(
       "href",
@@ -261,12 +262,12 @@ describe("UploadViewerWorkspace open files", () => {
         onFileChange={onFileChange}
       />
     );
-    expect(screen.getByRole("heading", { level: 2, name: "Lens" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 3, name: "Open a file from Resources" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Lens" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "Open a file from Resources" })).toBeInTheDocument();
     expect(screen.queryByRole("tablist", { name: "Open files" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Open Resources" }));
     expect(onOpenResources).toHaveBeenCalledTimes(1);
-    expect(onFileChange).toHaveBeenLastCalledWith(null);
+    expect(onFileChange).toHaveBeenLastCalledWith(null, null);
   });
 
   it("offers no button to Resources where the call site has none", () => {
@@ -293,13 +294,13 @@ describe("UploadViewerWorkspace open files", () => {
     );
     const files = within(screen.getByRole("tablist", { name: "Open files" }));
     expect(files.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["bright-4b.pdf", "supplement.pdf"]);
-    expect(onFileChange).toHaveBeenLastCalledWith("bright-4b.pdf");
+    expect(onFileChange).toHaveBeenLastCalledWith("bright-4b.pdf", "Document · PDF · 4.1 MB");
 
     fireEvent.mouseDown(files.getByRole("tab", { name: "supplement.pdf" }));
     expect(files.getByRole("tab", { name: "supplement.pdf" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("heading", { level: 2, name: "supplement.pdf" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "supplement.pdf" })).toBeInTheDocument();
     expect(screen.getByTitle("PDF viewer for supplement.pdf")).toBeInTheDocument();
-    expect(onFileChange).toHaveBeenLastCalledWith("supplement.pdf");
+    expect(onFileChange).toHaveBeenLastCalledWith("supplement.pdf", "Document · PDF · 4.1 MB");
   });
 
   it("says when a file cannot be opened, with the reason under Details, and asks again", async () => {
@@ -319,7 +320,7 @@ describe("UploadViewerWorkspace open files", () => {
       />
     );
     const problem = await screen.findByRole("alert");
-    expect(problem).toHaveTextContent("This file couldn't be opened");
+    expect(problem).toHaveTextContent("This file couldn’t be opened");
     fireEvent.click(within(problem).getByRole("button", { name: "Details" }));
     expect(problem).toHaveTextContent("engine: no reader for this file");
 
@@ -335,6 +336,64 @@ describe("UploadViewerWorkspace open files", () => {
       "href",
       "https://bisque.example.org/view"
     );
+  });
+
+  it("opens the BisQue viewer for a file the engine cannot decode", async () => {
+    const undecodable = {
+      kind: "unsupported",
+      file_id: "file_lif",
+      original_name: "stack.lif",
+      decodable: false,
+      message: "This Leica container could not be decoded.",
+      axis_sizes: { T: 1, C: 1, Z: 1, Y: 1, X: 1 },
+      selected_indices: { T: 0, C: 0, Z: 0 },
+      viewer: { available_surfaces: [], default_surface: "2d" },
+    } as unknown as UploadViewerInfo;
+    render(
+      <UploadViewerWorkspace
+        uploadedFiles={[
+          { ...pdfUpload, file_id: "file_lif", original_name: "stack.lif", content_type: "application/octet-stream" },
+        ]}
+        bisqueLinksByFileId={{
+          file_lif: { clientViewUrl: "https://bisque.example.org/view", resourceUri: "", imageServiceUrl: null },
+        }}
+        apiClient={{ ...apiClient, getUploadViewer: vi.fn(async () => undecodable) } as unknown as ApiClient}
+      />
+    );
+    expect(await screen.findByText("This Leica container could not be decoded.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "BisQue" }));
+    expect(screen.getByTitle("BisQue resource stack.lif")).toHaveAttribute("src", "https://bisque.example.org/view");
+    expect(screen.queryByText("This Leica container could not be decoded.")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "Ultra" }));
+    expect(screen.getByText("This Leica container could not be decoded.")).toBeInTheDocument();
+  });
+
+  it("keeps the line of the controls while a file opens, so the picture comes in where the wait was", () => {
+    const { container } = render(
+      <UploadViewerWorkspace
+        uploadedFiles={[{ ...pdfUpload, file_id: "file_tif", original_name: "scan.tif", content_type: "image/tiff" }]}
+        bisqueLinksByFileId={{}}
+        apiClient={{ ...apiClient, getUploadViewer: () => new Promise(() => {}) } as unknown as ApiClient}
+      />
+    );
+    const wait = container.querySelector(".viewer-panes[aria-busy='true']");
+    expect(wait?.previousElementSibling).toHaveClass("viewer-surface-toolbar");
+    expect(wait?.previousElementSibling?.firstElementChild).toHaveClass("h-(--control)");
+  });
+
+  it("says in the sheet's title line what the page says in its header: the name and the size", () => {
+    render(
+      <UploadViewerSheet
+        open
+        onOpenChange={() => {}}
+        uploadedFiles={[pdfUpload]}
+        bisqueLinksByFileId={{}}
+        apiClient={apiClient}
+      />
+    );
+    const sheet = screen.getByRole("dialog", { name: "bright-4b.pdf" });
+    const title = within(sheet).getByRole("heading", { name: "bright-4b.pdf" });
+    expect(title.parentElement).toHaveTextContent("bright-4b.pdfDocument · PDF · 4.1 MB");
   });
 });
 
@@ -452,7 +511,7 @@ describe("UploadViewerWorkspace volume defaults", () => {
     );
 
     const shell = await screen.findByTestId("image-viewer-shell");
-    expect(screen.getByRole("heading", { level: 2, name: "ct-head.nii.gz" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "ct-head.nii.gz" })).toBeInTheDocument();
     expect(screen.getByText("Volume · 512 × 512 × 32 vox")).toBeInTheDocument();
     // Brain CT with only a heuristic backend window opens on the brain window.
     expect(shell).toHaveAttribute("data-enhancement", "hounsfield:40.000:80.000");

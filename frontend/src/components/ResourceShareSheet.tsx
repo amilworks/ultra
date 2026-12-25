@@ -22,6 +22,7 @@ import {
   readResourceError,
   resourceNameTail,
 } from "@/features/resources/presentation";
+import { sentenceCase } from "@/lib/words";
 import type {
   ResourceCollectionRecord,
   ResourceCollectionShareGrantRecord,
@@ -60,6 +61,8 @@ function ShareTargetPicker({
   const [query, setQuery] = useState("");
   const [targets, setTargets] = useState<ShareTargetRecord[]>([]);
   const [searching, setSearching] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const picked = hasGrantee(grantee);
   useEffect(() => {
     if (picked) {
@@ -72,12 +75,14 @@ function ShareTargetPicker({
         .then((results) => {
           if (!cancelled) {
             setTargets(results);
+            setFailed(false);
             setSearching(false);
           }
         })
         .catch(() => {
           if (!cancelled) {
             setTargets([]);
+            setFailed(true);
             setSearching(false);
           }
         });
@@ -86,7 +91,7 @@ function ShareTargetPicker({
       cancelled = true;
       window.clearTimeout(handle);
     };
-  }, [query, onSearch, picked]);
+  }, [attempt, query, onSearch, picked]);
 
   if (picked) {
     return (
@@ -150,6 +155,10 @@ function ShareTargetPicker({
         </div>
       ) : searching ? (
         <LoadingWords>Searching</LoadingWords>
+      ) : failed ? (
+        <DidNotLoad onRetry={() => setAttempt((value) => value + 1)}>
+          The list of people didn’t load.
+        </DidNotLoad>
       ) : (
         <p className="text-small text-muted-foreground">
           {trimmedQuery
@@ -225,12 +234,10 @@ function AccessLoading() {
 }
 
 /* Not an empty list: “Only you” would be a claim nobody checked. */
-function AccessUnknown({ onRetry }: { onRetry: () => void }) {
+function DidNotLoad({ children, onRetry }: { children: ReactNode; onRetry: () => void }) {
   return (
     <div role="alert" className="flex min-h-(--control-lg) items-center gap-3 py-1">
-      <p className="min-w-0 flex-1 text-body text-ink-secondary">
-        The list of who has access didn’t load.
-      </p>
+      <p className="min-w-0 flex-1 text-body text-ink-secondary">{children}</p>
       <Button type="button" variant="outline" size="sm" onClick={onRetry}>
         Try again
       </Button>
@@ -238,7 +245,10 @@ function AccessUnknown({ onRetry }: { onRetry: () => void }) {
   );
 }
 
-const describeCollectionGrantee = (grant: ResourceCollectionShareGrantRecord): string => {
+/** Who can read it, in words. The server has ids for people and teams, and a made-up one for everyone. */
+const describeGrantee = (
+  grant: Pick<ResourceShareGrantRecord, "grantee_user_id" | "grantee_org_id">
+): string => {
   const user = String(grant.grantee_user_id ?? "").trim();
   if (user === "__public__") {
     return "Anyone on the platform";
@@ -312,13 +322,15 @@ export function CollectionAccessList({
       {loading && grants.length === 0 ? (
         <AccessLoading />
       ) : loadError ? (
-        <AccessUnknown onRetry={() => setRevision((value) => value + 1)} />
+        <DidNotLoad onRetry={() => setRevision((value) => value + 1)}>
+          The list of who has access didn’t load.
+        </DidNotLoad>
       ) : grants.length === 0 ? (
         <p className="py-2 text-body text-ink-secondary">Only you</p>
       ) : (
         <ul>
           {grants.map((grant) => {
-            const name = describeCollectionGrantee(grant);
+            const name = describeGrantee(grant);
             return (
               <AccessRow
                 key={grant.grant_id}
@@ -348,18 +360,6 @@ export function CollectionAccessList({
   );
 }
 
-const sentence = (value: string): string =>
-  value
-    .replace(/[_-]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/^\w/, (first) => first.toUpperCase());
-
-const grantIdentity = (grant: ResourceShareGrantRecord): string =>
-  String(grant.grantee_user_id ?? "").trim() ||
-  String(grant.grantee_org_id ?? "").trim() ||
-  grant.grant_id;
-
 /* Access to one file, with what was revoked, because this list is also the record of who could read it. */
 export function ResourceAccessList({
   grants,
@@ -381,18 +381,18 @@ export function ResourceAccessList({
       {loading && grants.length === 0 ? (
         <AccessLoading />
       ) : failed ? (
-        <AccessUnknown onRetry={onRetry} />
+        <DidNotLoad onRetry={onRetry}>The list of who has access didn’t load.</DidNotLoad>
       ) : grants.length === 0 ? (
         <p className="py-2 text-body text-ink-secondary">Only you</p>
       ) : (
         <ul>
           {grants.map((grant) => {
-            const name = grantIdentity(grant);
+            const name = describeGrantee(grant);
             const status = String(grant.status || "").toLowerCase();
             const revoking = Boolean(revokingById[grant.grant_id]);
             const details = [
-              grant.grantee_org_id && grant.grantee_org_id !== name ? grant.grantee_org_id : "",
-              sentence(String(grant.role || "").trim() || "read"),
+              grant.grantee_user_id ? grant.grantee_org_id : "",
+              sentenceCase(String(grant.role || "").trim() || "read"),
               formatResourceDay(grant.updated_at || grant.created_at),
             ]
               .filter(Boolean)
@@ -402,7 +402,7 @@ export function ResourceAccessList({
                 key={grant.grant_id}
                 name={name}
                 details={details}
-                status={sentence(String(grant.status || "Unknown"))}
+                status={sentenceCase(String(grant.status || "Unknown"))}
                 action={
                   status === "active" && onRevoke ? (
                     <Button
@@ -441,6 +441,7 @@ export function ResourceShareSheet({
   canSubmit,
   onSubmit,
   error,
+  onCloseAutoFocus,
   children,
 }: {
   open: boolean;
@@ -457,6 +458,7 @@ export function ResourceShareSheet({
   canSubmit: boolean;
   onSubmit: () => void;
   error: string | null;
+  onCloseAutoFocus?: (event: Event) => void;
   children?: ReactNode;
 }) {
   const isPhone = usePhoneForm();
@@ -468,7 +470,11 @@ export function ResourceShareSheet({
   };
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side={isPhone ? "bottom" : "right"} className={RESOURCE_SHEET_FRAME}>
+      <SheetContent
+        side={isPhone ? "bottom" : "right"}
+        className={RESOURCE_SHEET_FRAME}
+        onCloseAutoFocus={onCloseAutoFocus}
+      >
         {/* With words under it, the title still sits level with the close button. */}
         <SheetHeader className="py-5 max-md:py-4">
           {/* A name cut in two is one name to a screen reader. */}

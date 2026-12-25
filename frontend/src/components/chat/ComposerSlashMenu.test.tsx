@@ -134,6 +134,27 @@ describe("ComposerSlashMenu", () => {
     expect(onHighlightWorkflow).toHaveBeenCalledWith(analysis.id);
   });
 
+  it("lights no row that cannot be chosen yet, whatever moves over it", () => {
+    const onHighlightWorkflow = vi.fn();
+    const megaseg = getComposerWorkflowById("megaseg")!;
+    render(
+      <ComposerSlashMenu
+        mode="workflow"
+        workflowGroups={workflowGroupsForQuery("")}
+        activeWorkflowId={megaseg.id}
+        onHighlightWorkflow={onHighlightWorkflow}
+      />
+    );
+    const row = screen.getByRole("option", { name: megaseg.label });
+    fireEvent.mouseMove(row);
+    expect(row).not.toHaveAttribute("data-composer-active");
+
+    fireEvent.mouseMove(screen.getByRole("option", { name: "Prairie dog detection" }));
+    fireEvent.mouseMove(row);
+    expect(onHighlightWorkflow).toHaveBeenCalledTimes(1);
+    expect(onHighlightWorkflow).toHaveBeenCalledWith("detect_prairie_dog");
+  });
+
   it("scrolls a row into view when a key arms it, never when the pointer does", () => {
     const workflowGroups = workflowGroupsForQuery("");
     const goal = getComposerWorkflowById("goal_driven_build")!;
@@ -231,6 +252,19 @@ describe("ComposerSlashMenu", () => {
     expect(asides).toContain("/image");
     const slugs = workflowSlugs(filterComposerWorkflows(""));
     expect(slugs.get("bisque_download_resource")).not.toBe(slugs.get("find_bisque_assets"));
+  });
+
+  it("shows the same slug for a row however far the list is narrowed", () => {
+    // Without the other BisQue rows beside it, “bisque” looked like this one's own.
+    render(
+      <ComposerSlashMenu
+        mode="workflow"
+        workflowGroups={workflowGroupsForQuery("upload")}
+        activeWorkflowId={null}
+        onSelectWorkflow={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId("composer-workflow-upload_to_bisque")).toHaveTextContent(/\/upload$/);
   });
 
   it("fades the end of the list only while there is more below it", () => {

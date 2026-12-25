@@ -22,7 +22,7 @@ describe("mobile composer layout", () => {
   it("gives phones 44px controls and rows from the form tokens", () => {
     expect(tokensSource).toMatch(/--control-lg:\s*2\.75rem;/);
     expect(tokensSource).toMatch(
-      /@media \(max-width: 719\.98px\)\s*\{\s*:root\s*\{[^}]*--control:\s*var\(--control-lg\);/s
+      /@media \(max-width: 719\.98px\), \(pointer: coarse\)\s*\{\s*:root\s*\{[^}]*--control:\s*var\(--control-lg\);/s
     );
     // The bar is tall enough for them at every width, so it never changes height.
     expect(stylesSource).toMatch(/\.composer-bar\s*\{[^}]*height:\s*var\(--control-lg\);/s);

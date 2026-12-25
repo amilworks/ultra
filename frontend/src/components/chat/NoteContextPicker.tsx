@@ -23,6 +23,7 @@ import {
   type NoteDirectAppendReceipt,
   type NoteListItem,
 } from "@/lib/api";
+import { errorText } from "@/lib/words";
 import { Button } from "@/components/ui/button";
 import { Loading } from "@/components/ui/loading";
 import { Problem } from "@/components/ui/problem";
@@ -53,9 +54,6 @@ const noteBeginning = (snippet: string): string =>
     .replace(/\*\*|==|~~|`/g, "")
     .replace(/\s+/g, " ")
     .trim();
-
-const messageOf = (error: unknown): string | null =>
-  error instanceof Error ? error.message : null;
 
 const appendUniqueNotes = (
   current: readonly NoteListItem[],
@@ -125,12 +123,15 @@ export function NoteContextPicker({
   selectedNoteIds,
   onOpenChange,
   onSelect,
+  onReturnFocus,
 }: {
   apiClient: ApiClient;
   open: boolean;
   selectedNoteIds: readonly string[];
   onOpenChange: (open: boolean) => void;
   onSelect: (note: SelectedNoteChip) => void;
+  /** The menu this opens from is closed by then, so the dialog has no button to give focus back to. */
+  onReturnFocus: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [notes, setNotes] = useState<NoteListItem[]>([]);
@@ -205,7 +206,13 @@ export function NoteContextPicker({
         if (!nextOpen) setQuery("");
       }}
     >
-      <DialogContent className="gap-0 overflow-hidden p-0 max-md:p-0">
+      <DialogContent
+        className="gap-0 overflow-hidden p-0 max-md:p-0"
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          onReturnFocus();
+        }}
+      >
         <DialogHeader className="px-4 pt-5 pr-16 pb-4 max-md:pt-4 max-md:pr-14">
           <DialogTitle>Use a note</DialogTitle>
           <DialogDescription>
@@ -336,6 +343,7 @@ export function AddSelectionToNoteDialog({
   onDiscardAttempt,
   onAdded,
   onNewNote,
+  onReturnFocus,
 }: {
   apiClient: ApiClient;
   open: boolean;
@@ -350,6 +358,8 @@ export function AddSelectionToNoteDialog({
     attempt: NonNullable<NoteSelectionCapture["attempt"]>
   ) => void;
   onNewNote: (text: string) => void;
+  /** The button over the selection went with the selection, so it cannot take focus back. */
+  onReturnFocus: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [notes, setNotes] = useState<NoteListItem[]>([]);
@@ -388,9 +398,9 @@ export function AddSelectionToNoteDialog({
         capture.attempt.status === "rejected"
           ? {
               title: `The selection was not added to “${name}”.`,
-              next: "Discard this attempt to choose another Note.",
+              next: "Press Discard to choose another note.",
             }
-          : uncertainAdd(`The add to “${name}” may already have completed.`)
+          : uncertainAdd(`Your selection may already be in “${name}”`)
       );
     } else {
       setProblem(null);
@@ -433,7 +443,7 @@ export function AddSelectionToNoteDialog({
           setNotes([]);
           setNextOffset(0);
           setHasMore(false);
-          setProblem({ title: "Your Notes did not load.", details: messageOf(requestError) });
+          setProblem({ title: "Your Notes did not load.", details: errorText(requestError) });
           setLoading(false);
         });
     }, query ? 180 : 0);
@@ -465,8 +475,8 @@ export function AddSelectionToNoteDialog({
     if (onAttemptChange(pendingAttempt) === false) {
       setFailedTarget(target);
       setProblem({
-        title: "Ultra can’t protect this add across a reload in this browser.",
-        next: "Keep the selection as a new Note instead.",
+        title: "This browser can’t keep your selection if the page reloads",
+        next: "Keep it as a new note instead.",
       });
       return;
     }
@@ -519,7 +529,7 @@ export function AddSelectionToNoteDialog({
           status: definitelyRejected ? "rejected" : "uncertain",
         });
         setFailedTarget(target);
-        const details = messageOf(requestError);
+        const details = errorText(requestError);
         setProblem(
           definitelyRejected
             ? { title: `The selection was not added to “${noteLabel(target)}”.`, details }
@@ -552,9 +562,9 @@ export function AddSelectionToNoteDialog({
         updated_at: "",
       });
       setProblem({
-        title: "Couldn’t safely discard this add.",
-        next: "The exact attempt is still here.",
-        details: messageOf(requestError),
+        title: "Couldn’t discard this",
+        next: "Your selection is still here. Discard it again, or try again to add it.",
+        details: errorText(requestError),
       });
     } finally {
       writeInFlightRef.current = false;
@@ -580,7 +590,7 @@ export function AddSelectionToNoteDialog({
         setHasMore(page.notes.length > 0 && consumed < page.total_count);
       }
     } catch (requestError) {
-      setProblem({ title: "The next Notes did not load.", details: messageOf(requestError) });
+      setProblem({ title: "The next Notes did not load.", details: errorText(requestError) });
     } finally {
       setLoadingMore(false);
     }
@@ -594,7 +604,13 @@ export function AddSelectionToNoteDialog({
         if (!nextOpen) setQuery("");
       }}
     >
-      <DialogContent className="gap-0 overflow-hidden p-0 max-md:p-0">
+      <DialogContent
+        className="gap-0 overflow-hidden p-0 max-md:p-0"
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          onReturnFocus();
+        }}
+      >
         <DialogHeader className="px-4 pt-5 pr-16 pb-4 max-md:pt-4 max-md:pr-14">
           <DialogTitle>Add to note</DialogTitle>
           <DialogDescription>Choose where to keep this exact selection.</DialogDescription>
@@ -621,14 +637,16 @@ export function AddSelectionToNoteDialog({
                   >
                     {revisionConflict ? "Add to the latest version" : "Try again"}
                   </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    disabled={savingNoteId !== null}
-                    onClick={() => void discardAttempt()}
-                  >
-                    {savingNoteId !== null ? "Discarding…" : "Discard"}
-                  </Button>
+                  {capture?.attempt ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      disabled={savingNoteId !== null}
+                      onClick={() => void discardAttempt()}
+                    >
+                      {savingNoteId !== null ? "Discarding…" : "Discard"}
+                    </Button>
+                  ) : null}
                 </>
               ) : undefined
             }

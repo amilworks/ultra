@@ -45,6 +45,7 @@ import {
   clampMentionAnchor,
   composerPlaceholder,
   deriveComposerStage,
+  textTakesFocusBack,
 } from "./composerModel";
 
 /* Soft well: one recessed surface, one mounted editor, one control row.
@@ -182,6 +183,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
      conversation without a workflow). Radix never reports that close either,
      so the composer tracks the menu itself and releases the flag. */
   const workflowMenuOpenRef = useRef(false);
+  /* The button in the well that has focus. */
+  const focusedButtonRef = useRef<Element | null>(null);
   const propsRef = useRef(props);
   propsRef.current = props;
 
@@ -259,6 +262,19 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       setControlMenuOpen(false);
     }
   }, [workflow]);
+
+  /* Send, Stop, Steer, Queue, a cross and Clear all go away with the press that used them. Focus would fall
+     to the page, so it goes back to the text. */
+  useLayoutEffect(() => {
+    const button = focusedButtonRef.current;
+    if (!button || button.isConnected) {
+      return;
+    }
+    focusedButtonRef.current = null;
+    if (document.activeElement === document.body && textTakesFocusBack()) {
+      current()?.focus({ preventScroll: true });
+    }
+  });
 
   /* Anchor the picker at the "@": measured after paint from the live editor,
      relative to the card, clamped so the popover stays inside it. */
@@ -557,7 +573,21 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           }}
         >
           <PopoverPrimitive.Anchor asChild>
-            <div ref={cardRef} className="composer-card" onMouseDown={handleCardMouseDown}>
+            <div
+              ref={cardRef}
+              className="composer-card"
+              onMouseDown={handleCardMouseDown}
+              onFocus={(event) => {
+                // React also brings the focus of an open menu here, from outside the well.
+                focusedButtonRef.current =
+                  event.target.matches("button") && event.currentTarget.contains(event.target)
+                    ? event.target
+                    : null;
+              }}
+              onBlur={() => {
+                focusedButtonRef.current = null;
+              }}
+            >
               {collapsed ? null : status}
               <div className="composer-extras">{extras}</div>
               <div className="composer-text">

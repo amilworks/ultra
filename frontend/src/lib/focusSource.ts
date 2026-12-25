@@ -54,6 +54,10 @@ export function isTextEntry(element: Element | null): boolean {
   return element.closest('[contenteditable]:not([contenteditable="false"])') !== null;
 }
 
+/** False after a tap or a click, when focusing a text field unasked would raise a phone's keyboard. */
+export const focusCameFromKeyboard = (): boolean =>
+  document.documentElement.dataset.focusSource !== "pointer";
+
 export function installFocusSource(root: HTMLElement = document.documentElement): () => void {
   let source: FocusSource = "pointer";
   root.dataset.focusSource = source;

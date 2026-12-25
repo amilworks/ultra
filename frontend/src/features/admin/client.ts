@@ -60,6 +60,20 @@ export const loadAdminUsers = (
     query: query.query,
   });
 
+/**
+ * The rows a search found, and everyone, whom the figures are about. Without a search the two are one answer.
+ * With one, `everyone` is asked for only when it is needed: typing changes the rows and not the figures.
+ */
+export const loadAdminUsersWithEveryone = async (
+  apiClient: ApiClient,
+  { query, needsEveryone }: { query: string; needsEveryone: boolean }
+): Promise<{ found: AdminUserListResponse; everyone: AdminUserListResponse | null }> => {
+  const found = loadAdminUsers(apiClient, { query: query || undefined });
+  const everyone = !query ? found : needsEveryone ? loadAdminUsers(apiClient) : null;
+  const [foundNow, everyoneNow] = await Promise.all([found, everyone]);
+  return { found: foundNow, everyone: everyoneNow };
+};
+
 export const loadAdminOrganizations = (
   apiClient: ApiClient,
   query: AdminOrganizationQuery = {}

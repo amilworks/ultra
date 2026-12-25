@@ -1,6 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { collectFindRanges, computeTranscriptFindMatches } from "./transcript-find";
+import {
+  collectFindRanges,
+  computeTranscriptFindMatches,
+  holdFindMatch,
+  locateFindMatch,
+  revealFindMatch,
+} from "./transcript-find";
 
 describe("computeTranscriptFindMatches", () => {
   const messages = [
@@ -165,5 +171,161 @@ describe("collectFindRanges", () => {
     expect(collectFindRanges(root, "anything")).toEqual([]);
     expect(collectFindRanges(mount("<p>text</p>"), " ")).toEqual([]);
     root.remove();
+  });
+});
+
+describe("going to the current match", () => {
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  /** A box `height` by `width` at the origin that scrolls, and what it holds. */
+  const scroller = (width: number, height: number, ...children: Node[]): HTMLElement => {
+    const box = document.createElement("div");
+    box.style.overflowX = "auto";
+    box.style.overflowY = "auto";
+    box.append(...children);
+    box.getBoundingClientRect = () => new DOMRect(0, 0, width, height);
+    return box;
+  };
+
+  /** A match drawn at (x, y) in the page, less what its boxes have scrolled. */
+  const matchAt = (x: number, y: number, inside: HTMLElement, ...boxes: HTMLElement[]): Range => {
+    const range = document.createRange();
+    range.selectNodeContents(inside);
+    range.getBoundingClientRect = () =>
+      new DOMRect(
+        x - boxes.reduce((sum, box) => sum + box.scrollLeft, 0),
+        y - boxes.reduce((sum, box) => sum + box.scrollTop, 0),
+        40,
+        20
+      );
+    return range;
+  };
+
+  it("finds the one occurrence, and the nearest there is when the source holds more", () => {
+    document.body.innerHTML =
+      '<div data-message-id="a"><p>beta</p></div><div data-message-id="b"><p>beta one</p><p>and beta two</p></div>';
+    const at = (messageId: string, occurrence: number) =>
+      locateFindMatch({ query: "beta", messageId, occurrence })?.startContainer.textContent ?? null;
+    expect(at("b", 0)).toBe("beta one");
+    expect(at("b", 1)).toBe("and beta two");
+    expect(at("b", 5)).toBe("and beta two");
+    expect(at("a", 0)).toBe("beta");
+    // Not mounted yet, or only in what the renderer took away: the caller goes to the message.
+    expect(at("c", 0)).toBeNull();
+    expect(locateFindMatch({ query: "**", messageId: "b", occurrence: 0 })).toBeNull();
+  });
+
+  it("scrolls a far match to the middle of what the find bar leaves free, then holds still", () => {
+    const text = document.createElement("p");
+    text.textContent = "beta";
+    const transcript = scroller(400, 600, text);
+    document.body.append(transcript);
+    const match = matchAt(20, 3000, text, transcript);
+
+    expect(revealFindMatch(match, transcript, 60)).toBe(true);
+    expect(match.getBoundingClientRect().top + 10).toBe(330);
+    expect(revealFindMatch(match, transcript, 60)).toBe(false);
+  });
+
+  it("leaves a match that can be read where it is, and moves one from under the bar", () => {
+    const text = document.createElement("p");
+    text.textContent = "beta";
+    const transcript = scroller(400, 600, text);
+    document.body.append(transcript);
+    transcript.scrollTop = 500;
+
+    expect(revealFindMatch(matchAt(20, 570, text, transcript), transcript, 60)).toBe(false);
+    expect(transcript.scrollTop).toBe(500);
+    expect(revealFindMatch(matchAt(20, 550, text, transcript), transcript, 60)).toBe(true);
+    expect(transcript.scrollTop).toBeLessThan(500);
+  });
+
+  it("brings the end of a long line of code in from the side", () => {
+    const line = document.createElement("code");
+    line.textContent = "beta";
+    const code = scroller(400, 100, line);
+    const transcript = scroller(400, 600, code);
+    document.body.append(transcript);
+    const match = matchAt(2200, 70, line, code, transcript);
+
+    expect(revealFindMatch(match, transcript, 60)).toBe(true);
+    expect(code.scrollLeft).toBe(2020);
+    expect(transcript.scrollLeft).toBe(0);
+  });
+
+  describe("held in view", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+      Reflect.deleteProperty(Range.prototype, "getBoundingClientRect");
+    });
+
+    /** A transcript whose one message holds the match at `drawn.y`, once `drawn.y` is known. */
+    const chat = (drawn: { y: number | null }) => {
+      const message = document.createElement("div");
+      const transcript = scroller(400, 600, message);
+      document.body.append(transcript);
+      const draw = (y: number) => {
+        message.dataset.messageId = "a";
+        message.innerHTML = '<img src="late.png"><p>beta</p>';
+        drawn.y = y;
+      };
+      if (drawn.y !== null) {
+        draw(drawn.y);
+      }
+      // jsdom has no layout, and so no such function to spy on.
+      Range.prototype.getBoundingClientRect = () =>
+        new DOMRect(20, (drawn.y ?? 0) - transcript.scrollTop, 40, 20);
+      return { transcript, draw };
+    };
+    const target = { query: "beta", messageId: "a", occurrence: 0 };
+
+    it("goes to the message first when the match is not drawn, then to the match", () => {
+      const drawn = { y: null as number | null };
+      const { transcript, draw } = chat(drawn);
+      const goToMessage = vi.fn();
+      holdFindMatch(target, transcript, goToMessage);
+      expect(goToMessage).toHaveBeenCalledTimes(1);
+
+      draw(3000);
+      vi.advanceTimersByTime(200);
+      expect(transcript.scrollTop).toBe(2710);
+      expect(goToMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it("follows the match when a picture above it arrives late", () => {
+      const drawn = { y: 3000 };
+      const { transcript } = chat(drawn);
+      holdFindMatch(target, transcript, vi.fn());
+      vi.advanceTimersByTime(3000);
+      expect(transcript.scrollTop).toBe(2710);
+
+      drawn.y = 3900;
+      transcript.querySelector("img")!.dispatchEvent(new Event("load"));
+      vi.advanceTimersByTime(200);
+      expect(transcript.scrollTop).toBe(3610);
+    });
+
+    it("lets go once the transcript is scrolled by anyone else, and at the next search", () => {
+      const pictureAfter = (then: (transcript: HTMLElement, letGo: () => void) => void): number => {
+        const drawn = { y: 3000 };
+        const { transcript } = chat(drawn);
+        const letGo = holdFindMatch(target, transcript, vi.fn());
+        vi.advanceTimersByTime(3000);
+        then(transcript, letGo);
+        drawn.y = 3900;
+        transcript.querySelector("img")!.dispatchEvent(new Event("load"));
+        vi.advanceTimersByTime(3000);
+        document.body.replaceChildren();
+        return transcript.scrollTop;
+      };
+      expect(pictureAfter((transcript) => (transcript.scrollTop = 100))).toBe(100);
+      expect(pictureAfter((_, letGo) => letGo())).toBe(2710);
+      expect(pictureAfter(() => {})).toBe(3610);
+    });
   });
 });

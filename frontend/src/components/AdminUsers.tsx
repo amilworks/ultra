@@ -33,11 +33,14 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { useActionFocus } from "@/hooks/use-action-focus";
 import { formatBytes } from "@/lib/format";
+import { errorText, sentenceCase } from "@/lib/words";
 import type {
   AdminCreateOrganizationRequest,
   AdminCreateUserRequest,
   AdminOrganization,
+  AdminUserListResponse,
   AdminUserStatus,
   AdminUserSummary,
 } from "../types";
@@ -53,11 +56,16 @@ import {
   TableSkeleton,
   type AdminActionError,
   type AdminLoadErrors,
+  useRowActionFocus,
 } from "./AdminParts";
-import { formatAdminDateTime, formatCount, sentenceCase } from "./admin-format";
+import { formatAdminDateTime, formatCount } from "./admin-format";
 
 export type AdminUsersProps = {
+  /** The accounts a search left, and how many there are when that is more than the server sends at once. */
   users: AdminUserSummary[];
+  userCount: number;
+  /** The same without a search. The figures are about these. */
+  everyone: AdminUserListResponse | null;
   organizations: AdminOrganization[];
   loadingUsers: boolean;
   loadingOrganizations: boolean;
@@ -88,7 +96,6 @@ const userStatus = (user: AdminUserSummary) =>
   USER_STATUS[statusOf(user)] ?? { tone: "quiet" as const, words: sentenceCase(statusOf(user)) };
 
 const countUsers = (users: AdminUserSummary[]) => ({
-  users: users.length,
   active: users.filter((user) => ["active", "observed"].includes(statusOf(user))).length,
   admins: users.filter((user) => String(user.role).toLowerCase() === "admin").length,
   pending: users.filter((user) => statusOf(user) === "pending").length,
@@ -120,8 +127,6 @@ const optionName = (org: AdminOrganization, all: AdminOrganization[]): string =>
   return shared || !org.name ? [org.name, org.org_id].filter(Boolean).join(", ") : org.name;
 };
 
-const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-
 /** A button that opens a short form. The form keeps what was typed until it has been saved. */
 function FormDialog({
   opener,
@@ -145,12 +150,14 @@ function FormDialog({
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
+  const startedBy = useActionFocus(saving);
 
   const submit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
     if (saving) {
       return;
     }
+    startedBy();
     setRefusal(null);
     setSaving(true);
     try {
@@ -158,7 +165,7 @@ function FormDialog({
         setOpen(false);
       }
     } catch (error) {
-      setRefusal(messageOf(error));
+      setRefusal(errorText(error));
     } finally {
       setSaving(false);
     }
@@ -168,6 +175,10 @@ function FormDialog({
     <Dialog
       open={open}
       onOpenChange={(next) => {
+        // Closed while it saves, it would swallow the server's refusal.
+        if (saving) {
+          return;
+        }
         setOpen(next);
         setRefusal(null);
       }}
@@ -177,7 +188,7 @@ function FormDialog({
           {opener}
         </Button>
       </DialogTrigger>
-      <DialogContent>
+      <DialogContent showCloseButton={!saving}>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
@@ -187,7 +198,7 @@ function FormDialog({
           {refusal ? <Problem title={failure} details={refusal} /> : null}
           <DialogFooter>
             <DialogClose asChild>
-              <Button type="button" variant="ghost">
+              <Button type="button" variant="ghost" disabled={saving}>
                 Cancel
               </Button>
             </DialogClose>
@@ -218,6 +229,11 @@ function AddUser({
   const submit = async (): Promise<boolean> => {
     if (!email.trim()) {
       setEmailError("Enter an email address");
+      emailRef.current?.focus();
+      return false;
+    }
+    if (!emailRef.current?.validity.valid) {
+      setEmailError("Enter a full email address, such as name@institution.edu");
       emailRef.current?.focus();
       return false;
     }
@@ -372,15 +388,16 @@ function ReviewActions({
   updating: boolean;
   onUpdateUserStatus: NonNullable<AdminUsersProps["onUpdateUserStatus"]>;
 }) {
+  const answer = (status: AdminUserStatus) => void onUpdateUserStatus(user.user_id, status);
   return (
     <div className="flex gap-2 pb-3 pl-6" onClick={(event) => event.stopPropagation()}>
       <Button
         type="button"
-        variant="secondary"
+        variant="outline"
         size="sm"
         aria-label={`Approve user ${user.user_id}`}
         disabled={updating}
-        onClick={() => void onUpdateUserStatus(user.user_id, "active")}
+        onClick={() => answer("active")}
       >
         {updating ? "Updating…" : "Approve"}
       </Button>
@@ -390,7 +407,7 @@ function ReviewActions({
         size="sm"
         aria-label={`Reject user ${user.user_id}`}
         disabled={updating}
-        onClick={() => void onUpdateUserStatus(user.user_id, "rejected")}
+        onClick={() => answer("rejected")}
       >
         Reject
       </Button>
@@ -478,6 +495,17 @@ function UsersTable({
 >) {
   const detailId = useId();
   const [openUserId, setOpenUserId] = useState<string | null>(null);
+  const startedOn = useRowActionFocus([userUpdatingById, userDeletingById]);
+  const deleteUser: UserActions["onDeleteUser"] = (userId) => {
+    startedOn(userId);
+    return onDeleteUser(userId);
+  };
+  const updateUserStatus: UserActions["onUpdateUserStatus"] =
+    onUpdateUserStatus &&
+    ((userId, status) => {
+      startedOn(userId);
+      return onUpdateUserStatus(userId, status);
+    });
   // Whoever is waiting for an answer comes first.
   const rows = useMemo(
     () => [...users].sort((a, b) => Number(statusOf(b) === "pending") - Number(statusOf(a) === "pending")),
@@ -503,15 +531,19 @@ function UsersTable({
           const problem = actionError?.subject === user.user_id ? actionError : null;
           return (
             <Fragment key={user.user_id}>
-              <OpenRow open={open} onToggle={() => setOpenUserId(open ? null : user.user_id)}>
+              <OpenRow
+                data-row={user.user_id}
+                open={open}
+                onToggle={() => setOpenUserId(open ? null : user.user_id)}
+              >
                 <TableCell className="w-full">
                   <OpenRowName open={open} controls={detailId} name={user.display_name || user.user_id}>
                     <span className="text-caption font-normal text-muted-foreground group-hover/open:text-ink-secondary [overflow-wrap:anywhere]">
                       {user.email || "No email"}
                     </span>
                   </OpenRowName>
-                  {statusOf(user) === "pending" && onUpdateUserStatus ? (
-                    <ReviewActions user={user} updating={updating} onUpdateUserStatus={onUpdateUserStatus} />
+                  {statusOf(user) === "pending" && updateUserStatus ? (
+                    <ReviewActions user={user} updating={updating} onUpdateUserStatus={updateUserStatus} />
                   ) : null}
                   {problem ? <Problem className="mb-3 ml-6" title={problem.title} details={problem.detail} /> : null}
                 </TableCell>
@@ -536,8 +568,8 @@ function UsersTable({
                       organization={organization}
                       deleting={Boolean(userDeletingById[user.user_id])}
                       updating={updating}
-                      onDeleteUser={onDeleteUser}
-                      onUpdateUserStatus={onUpdateUserStatus}
+                      onDeleteUser={deleteUser}
+                      onUpdateUserStatus={updateUserStatus}
                     />
                   </TableCell>
                 </TableRow>
@@ -551,28 +583,34 @@ function UsersTable({
 }
 
 export function AdminUsers(props: AdminUsersProps) {
-  const { users, loadingUsers, loadingOrganizations, loadErrors, userQuery, onUserQueryChange, onRefresh } =
-    props;
+  const {
+    users,
+    userCount,
+    everyone,
+    loadingUsers,
+    loadingOrganizations,
+    loadErrors,
+    userQuery,
+    onUserQueryChange,
+    onRefresh,
+  } = props;
   const organizations = useMemo(() => listOrganizations(props.organizations), [props.organizations]);
   const nameOfOrganization = (id: string | null | undefined): string => {
     const key = id || LOCAL_ORGANIZATION;
     return organizations.find((org) => org.org_id === key)?.name || key;
   };
 
-  // The figures count every account, not the ones a search has left on screen.
   const searching = userQuery.trim().length > 0;
-  const [everyone, setEveryone] = useState(users);
-  if (!searching && !loadingUsers && everyone !== users) {
-    setEveryone(users);
-  }
-  const counts = useMemo(() => {
-    const latest = new Map(users.map((user) => [user.user_id, user]));
-    return countUsers(everyone.map((user) => latest.get(user.user_id) ?? user));
-  }, [everyone, users]);
+  // The server counts every account but sends no more than so many of them, and only those can be told apart.
+  const counts = useMemo(() => everyone && countUsers(everyone.users), [everyone]);
+  const countedAmong =
+    everyone && everyone.count > everyone.users.length
+      ? `Among the first ${formatCount(everyone.users.length)}`
+      : null;
 
   // When nothing arrived there is one problem, not one for each card.
   if (
-    everyone.length === 0 &&
+    !everyone &&
     !searching &&
     !loadingUsers &&
     !loadingOrganizations &&
@@ -590,12 +628,18 @@ export function AdminUsers(props: AdminUsersProps) {
 
   return (
     <>
-      {everyone.length > 0 ? (
+      {everyone && counts && everyone.count > 0 ? (
         <Stats className="grid-cols-2 @2xl:grid-cols-4">
-          <Stat label="Users" value={formatCount(counts.users)} />
-          <Stat label="Active" value={formatCount(counts.active)} />
-          <Stat label="Admins" value={formatCount(counts.admins)} />
-          <Stat label="Waiting for review" value={formatCount(counts.pending)} />
+          <Stat label="Users" value={formatCount(everyone.count)} />
+          <Stat label="Active" value={formatCount(counts.active)}>
+            {countedAmong}
+          </Stat>
+          <Stat label="Admins" value={formatCount(counts.admins)}>
+            {countedAmong}
+          </Stat>
+          <Stat label="Waiting for review" value={formatCount(counts.pending)}>
+            {countedAmong}
+          </Stat>
         </Stats>
       ) : null}
 
@@ -613,15 +657,30 @@ export function AdminUsers(props: AdminUsersProps) {
           className="mb-2"
         />
         {users.length > 0 ? (
-          <UsersTable
-            users={users}
-            nameOfOrganization={nameOfOrganization}
-            actionError={props.actionError}
-            userDeletingById={props.userDeletingById}
-            userUpdatingById={props.userUpdatingById}
-            onDeleteUser={props.onDeleteUser}
-            onUpdateUserStatus={props.onUpdateUserStatus}
-          />
+          <>
+            {loadErrors.users ? (
+              <AdminLoadProblem
+                stale
+                title="Ultra couldn’t load the users"
+                details={loadErrors.users}
+                onRetry={onRefresh}
+              />
+            ) : null}
+            <UsersTable
+              users={users}
+              nameOfOrganization={nameOfOrganization}
+              actionError={props.actionError}
+              userDeletingById={props.userDeletingById}
+              userUpdatingById={props.userUpdatingById}
+              onDeleteUser={props.onDeleteUser}
+              onUpdateUserStatus={props.onUpdateUserStatus}
+            />
+            {userCount > users.length ? (
+              <p className="mt-3 pl-3 text-small text-muted-foreground">
+                {`${formatCount(users.length)} of ${formatCount(userCount)} users, the ones with the most runs. Search to find the others.`}
+              </p>
+            ) : null}
+          </>
         ) : loadingUsers ? (
           <Loading label="Loading users">
             <TableSkeleton />
@@ -669,6 +728,12 @@ export function AdminUsers(props: AdminUsersProps) {
                     <span className="block font-mono text-code text-muted-foreground [overflow-wrap:anywhere]">
                       {org.org_id}
                     </span>
+                    {/* Without room for the column, only what isn't as usual is worth a line. */}
+                    {(org.status || "active") === "active" ? null : (
+                      <Status tone="quiet" className="@2xl:hidden">
+                        {sentenceCase(org.status ?? "")}
+                      </Status>
+                    )}
                   </TableCell>
                   <TableCell numeric>{formatCount(org.uploads)}</TableCell>
                   <TableCell numeric className="whitespace-nowrap">

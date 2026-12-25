@@ -107,7 +107,7 @@ describe("CiftiViewerShell", () => {
     render(<CiftiViewerShell viewerInfo={viewerInfo} apiClient={{ getCiftiCarpet } as unknown as ApiClient} />);
 
     const problem = await screen.findByRole("alert");
-    expect(problem).toHaveTextContent("The carpet plot couldn't be loaded");
+    expect(problem).toHaveTextContent("The carpet plot couldn’t be loaded");
     expect(screen.queryByText("cifti reader: 503")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Details" }));
     expect(screen.getByText("cifti reader: 503")).toBeInTheDocument();

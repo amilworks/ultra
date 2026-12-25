@@ -30,9 +30,9 @@ export function SinceDigest({
     <section className="grid gap-1" aria-label="What changed">
       {events.length ? (
         <>
-          <h3 className="text-heading text-foreground">
+          <h2 className="text-heading text-foreground">
             {firstVisit ? "What happened lately" : "Since your last visit"}
-          </h3>
+          </h2>
           {/* The rows' words stand on the gutter, and their fill hangs outside it. */}
           <div className="-mx-3 grid">
             {events.map((event) => (

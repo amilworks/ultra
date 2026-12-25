@@ -111,7 +111,7 @@ export function AppErrorScreen({ error }: { error: Error }): ReactNode {
 
 function ReloadButton(): ReactNode {
   return (
-    <Button type="button" variant="secondary" onClick={() => window.location.reload()}>
+    <Button type="button" variant="outline" onClick={() => window.location.reload()}>
       Reload
     </Button>
   );

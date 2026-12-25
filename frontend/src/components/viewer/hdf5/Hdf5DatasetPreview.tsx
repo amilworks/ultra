@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ChevronDown, X } from "lucide-react";
-import { Bar, BarChart, CartesianGrid, Scatter, ScatterChart, XAxis, YAxis } from "recharts";
+import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 
 import { Button } from "@/components/ui/button";
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
@@ -25,6 +25,7 @@ import { SlicePlaneCanvas } from "../SlicePlaneCanvas";
 import { SliceStackVolumeCanvas } from "../SliceStackVolumeCanvas";
 import { ViewerPanelSelect, ViewerSlider } from "../ViewerPanel";
 import { useHdf5OverlayContainer } from "./Hdf5OverlayContainer";
+import { Hdf5ScatterChart } from "./Hdf5ScatterChart";
 
 type Hdf5DatasetPreviewProps = {
   apiClient: ApiClient;
@@ -68,10 +69,6 @@ type TablePreviewState = {
 
 const HISTOGRAM_CHART_CONFIG = {
   count: { label: "Count", color: "var(--chart-1)" },
-};
-
-const SCATTER_CHART_CONFIG = {
-  value: { label: "Value", color: "var(--chart-1)" },
 };
 
 const VOLUME_PREVIEW_KINDS = new Set(["scalar_volume", "label_volume", "rgb_volume", "vector_volume"]);
@@ -226,6 +223,14 @@ function Hdf5VolumePreview({
       histogramRequestKey &&
       (currentHistogramState.status === "idle" || currentHistogramState.status === "loading")
   );
+  const retryHistogram = () => {
+    setHistogramState({ key: "", status: "idle", histogram: null, error: null });
+    setHistogramCache((current) => {
+      const next = new Map(current);
+      next.delete(histogramRequestKey);
+      return next;
+    });
+  };
   const activePlane = summary.preview_planes[selectedAxis];
   const previewUrl = useMemo(
     () =>
@@ -636,7 +641,15 @@ function Hdf5VolumePreview({
                 <Skeleton className="h-64" />
               </Loading>
             ) : histogramError ? (
-              <Problem title="The histogram couldn't be loaded" details={histogramError} />
+              <Problem
+                title="The histogram couldn’t be loaded"
+                details={histogramError}
+                actions={
+                  <Button type="button" variant="outline" onClick={retryHistogram}>
+                    Try again
+                  </Button>
+                }
+              />
             ) : histogram && histogram.bins.length > 0 ? (
               <>
                 <ChartContainer config={HISTOGRAM_CHART_CONFIG} className="aspect-auto h-64 w-full">
@@ -665,12 +678,13 @@ function Hdf5VolumePreview({
 
 function Hdf5TablePreview({ apiClient, summary }: Hdf5DatasetPreviewProps) {
   const [offset, setOffset] = useState(0);
+  const [attempt, setAttempt] = useState(0);
   const [tableState, setTableState] = useState<TablePreviewState>({
     key: "",
     preview: null,
     error: null,
   });
-  const tableRequestKey = [summary.file_id, summary.dataset_path, offset].join("\u0000");
+  const tableRequestKey = [summary.file_id, summary.dataset_path, offset, attempt].join("\u0000");
   // The page on screen stays until the next one has arrived, so the open tab and the place in it do too.
   const tablePreview = tableState.preview;
   const tableLoading = tableState.key !== tableRequestKey;
@@ -702,7 +716,17 @@ function Hdf5TablePreview({ apiClient, summary }: Hdf5DatasetPreviewProps) {
   }, [apiClient, offset, summary.dataset_path, summary.file_id, tableRequestKey]);
 
   if (tableError) {
-    return <Problem title="The table couldn't be loaded" details={tableError} />;
+    return (
+      <Problem
+        title="The table couldn’t be loaded"
+        details={tableError}
+        actions={
+          <Button type="button" variant="outline" onClick={() => setAttempt((count) => count + 1)}>
+            Try again
+          </Button>
+        }
+      />
+    );
   }
   if (!tablePreview) {
     return <Loading label="Loading the table" />;
@@ -740,11 +764,8 @@ function Hdf5TablePreview({ apiClient, summary }: Hdf5DatasetPreviewProps) {
                     chart.data.length === 1 ? "" : "s"
                   }`}
                 </ChartHeading>
-                <ChartContainer
-                  config={chart.kind === "histogram" ? HISTOGRAM_CHART_CONFIG : SCATTER_CHART_CONFIG}
-                  className="aspect-auto h-64 w-full"
-                >
-                  {chart.kind === "histogram" ? (
+                {chart.kind === "histogram" ? (
+                  <ChartContainer config={HISTOGRAM_CHART_CONFIG} className="aspect-auto h-64 w-full">
                     <BarChart data={chart.data}>
                       <CartesianGrid vertical={false} />
                       <XAxis dataKey={chart.x_key} tickLine={false} axisLine={false} minTickGap={18} />
@@ -752,16 +773,10 @@ function Hdf5TablePreview({ apiClient, summary }: Hdf5DatasetPreviewProps) {
                       <ChartTooltip content={<ChartTooltipContent labelKey={chart.x_key} />} />
                       <Bar dataKey={chart.y_key} fill="var(--color-count)" radius={[2, 2, 0, 0]} />
                     </BarChart>
-                  ) : (
-                    <ScatterChart data={chart.data}>
-                      <CartesianGrid />
-                      <XAxis type="number" dataKey={chart.x_key} tickLine={false} axisLine={false} name={chart.x_key} />
-                      <YAxis type="number" dataKey={chart.y_key} tickLine={false} axisLine={false} name={chart.y_key} />
-                      <ChartTooltip cursor={false} content={<ChartTooltipContent hideIndicator />} />
-                      <Scatter dataKey={chart.y_key} fill="var(--color-value)" />
-                    </ScatterChart>
-                  )}
-                </ChartContainer>
+                  </ChartContainer>
+                ) : (
+                  <Hdf5ScatterChart chart={chart} />
+                )}
               </section>
             ))}
           </div>

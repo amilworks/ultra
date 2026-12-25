@@ -4,7 +4,7 @@ import { PanelLeftIcon } from "lucide-react"
 import { Slot } from "radix-ui"
 
 import { PHONE_MAX, useBreakpoint } from "@/hooks/use-breakpoint"
-import { useReturnFocus } from "@/hooks/use-return-focus"
+import { hasBlockingOverlay, hasOverlayOverSidebar, isTextWithItsOwnShortcuts } from "@/lib/shortcutScope"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import {
@@ -60,6 +60,10 @@ function SidebarProvider({
 }) {
   const isMobileView = useBreakpoint(PHONE_MAX)
   const [openMobile, setOpenMobile] = React.useState(false)
+  // A wide window has no drawer. One left open here would come back by itself as the window narrows again.
+  if (openMobile && !isMobileView) {
+    setOpenMobile(false)
+  }
 
   // This is the internal state of the sidebar.
   // We use openProp and setOpenProp for control from outside the component.
@@ -90,18 +94,22 @@ function SidebarProvider({
   // Adds a keyboard shortcut to toggle the sidebar.
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key === SIDEBAR_KEYBOARD_SHORTCUT &&
-        (event.metaKey || event.ctrlKey)
-      ) {
-        event.preventDefault()
-        toggleSidebar()
+      if (event.key !== SIDEBAR_KEYBOARD_SHORTCUT || !(event.metaKey || event.ctrlKey)) {
+        return
       }
+      // In a note the same keys make a word bold. A one-line field has no use for them.
+      const writes =
+        isTextWithItsOwnShortcuts(event.target) && !(event.target instanceof HTMLInputElement)
+      if (writes || (openMobile ? hasOverlayOverSidebar() : hasBlockingOverlay())) {
+        return
+      }
+      event.preventDefault()
+      toggleSidebar()
     }
 
     window.addEventListener("keydown", handleKeyDown)
     return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [toggleSidebar])
+  }, [openMobile, toggleSidebar])
 
   // We add a state so that we can do data-state="expanded" or "collapsed".
   // This makes it easier to style the sidebar with Tailwind classes.
@@ -166,7 +174,6 @@ function Sidebar({
   collapsible?: "offcanvas" | "icon" | "none"
 }) {
   const { isMobileView, state, openMobile, setOpenMobile } = useSidebar()
-  const returnFocus = useReturnFocus()
   const closeMobileSidebarAfterClick = React.useCallback(() => {
     window.setTimeout(() => {
       setOpenMobile(false)
@@ -186,6 +193,21 @@ function Sidebar({
     },
     [closeMobileSidebarAfterClick]
   )
+
+  // Folding hides whatever in the sidebar had the focus, so the keyboard goes on from the button that undoes it.
+  const desktopRef = React.useRef<HTMLDivElement>(null)
+  const drawnState = React.useRef(state)
+  React.useLayoutEffect(() => {
+    if (drawnState.current === state) {
+      return
+    }
+    drawnState.current = state
+    if (desktopRef.current?.contains(document.activeElement)) {
+      desktopRef.current
+        .querySelector<HTMLElement>(`[data-sidebar="trigger"][data-when="${state}"]`)
+        ?.focus({ preventScroll: true })
+    }
+  }, [state])
 
   if (collapsible === "none") {
     return (
@@ -220,7 +242,6 @@ function Sidebar({
           }
           side={side}
           showCloseButton={false}
-          {...returnFocus}
           onEscapeKeyDown={(event) => {
             // In the rename field Escape leaves the field. A second one closes the drawer.
             if (event.target instanceof HTMLInputElement) {
@@ -245,6 +266,7 @@ function Sidebar({
 
   return (
     <div
+      ref={desktopRef}
       className="group peer text-sidebar-foreground hidden md:block"
       data-state={state}
       data-collapsible={state === "collapsed" ? collapsible : ""}
@@ -294,14 +316,19 @@ function Sidebar({
 function SidebarTrigger({
   className,
   onClick,
+  when,
   ...props
-}: React.ComponentProps<typeof Button>) {
+}: React.ComponentProps<typeof Button> & {
+  /** The form of the sidebar this button is part of, when each form has its own. */
+  when?: "expanded" | "collapsed"
+}) {
   const { toggleSidebar } = useSidebar()
 
   return (
     <Button
       data-sidebar="trigger"
       data-slot="sidebar-trigger"
+      data-when={when}
       variant="ghost"
       size="icon"
       className={className}
@@ -415,11 +442,13 @@ function SidebarMenuItem({ className, ...props }: React.ComponentProps<"li">) {
 
 const sidebarMenuButtonVariants = cva(
   [
-    "peer/menu-button flex w-full items-center gap-2 overflow-hidden rounded-row px-3 text-left text-action text-foreground outline-hidden transition-[background-color,color] hover:bg-(--fill-1) active:bg-(--fill-2) disabled:pointer-events-none disabled:opacity-(--disabled) aria-disabled:pointer-events-none aria-disabled:opacity-(--disabled) data-[active=true]:bg-(--fill-2) [&[aria-haspopup][aria-expanded=true]]:bg-(--fill-2) [&>span:last-child]:truncate [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-ink-secondary focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2",
+    "peer/menu-button flex w-full items-center gap-2 overflow-hidden rounded-row px-3 text-left text-action text-foreground outline-none transition-[background-color,color] hover:bg-(--fill-1) active:bg-(--fill-2) disabled:pointer-events-none disabled:opacity-(--disabled) aria-disabled:pointer-events-none aria-disabled:opacity-(--disabled) data-[active=true]:bg-(--fill-2) [&[aria-haspopup][aria-expanded=true]]:bg-(--fill-2) [&>span:last-child]:truncate [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-ink-secondary focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2",
     // Room for a SidebarMenuAction at the row's end. One that shows itself on hover takes the room only then.
-    "group-has-data-[sidebar=menu-action]/menu-item:pr-9 max-md:group-has-data-[sidebar=menu-action]/menu-item:pr-11",
-    "md:pointer-fine:group-has-data-[reveal=hover]/menu-item:pr-3",
-    "md:pointer-fine:group-hover/menu-item:group-has-data-[reveal=hover]/menu-item:pr-9 md:pointer-fine:group-has-focus-visible/menu-item:group-has-data-[reveal=hover]/menu-item:pr-9 md:pointer-fine:group-has-[[data-reveal=hover][aria-expanded=true]]/menu-item:pr-9",
+    // The row looks at its neighbour, not at the item around both (`group-has-…`): that would have Chrome work
+    // out the style of the whole page again each time a menu, a tooltip or a dialog comes or goes.
+    "has-[~[data-sidebar=menu-action]]:pr-9 max-md:has-[~[data-sidebar=menu-action]]:pr-11",
+    "md:pointer-fine:has-[~[data-reveal=hover]]:pr-3",
+    "md:pointer-fine:group-hover/menu-item:has-[~[data-reveal=hover]]:pr-9 md:pointer-fine:focus-visible:has-[~[data-reveal=hover]]:pr-9 md:pointer-fine:has-[~[data-reveal=hover]:is(:focus-visible,[aria-expanded=true])]:pr-9",
   ],
   {
     variants: {
@@ -482,12 +511,12 @@ function SidebarMenuAction({
       data-sidebar="menu-action"
       data-reveal={showOnHover ? "hover" : undefined}
       className={cn(
-        "absolute top-1/2 right-1 flex size-(--control-in) -translate-y-1/2 items-center justify-center rounded-(--corner-in) p-0 text-ink-secondary outline-hidden transition-[background-color,color,opacity] hover:bg-(--fill-1) hover:text-foreground active:bg-(--fill-2) aria-expanded:bg-(--fill-2) aria-expanded:text-foreground [&>svg]:size-4 [&>svg]:shrink-0 focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2",
+        "absolute top-1/2 right-1 flex size-(--control-in) -translate-y-1/2 items-center justify-center rounded-(--corner-in) p-0 text-ink-secondary outline-none transition-[background-color,color,opacity] hover:bg-(--fill-1) hover:text-foreground active:bg-(--fill-2) aria-expanded:bg-(--fill-2) aria-expanded:text-foreground [&>svg]:size-4 [&>svg]:shrink-0 focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2",
         // A finger gets 4 more all round, so 36 answers as 44.
         "pointer-coarse:after:absolute pointer-coarse:after:-inset-1",
         // A mouse and a keyboard bring it up; a finger cannot hover, so there it is always shown.
         showOnHover &&
-          "md:pointer-fine:opacity-0 md:pointer-fine:group-hover/menu-item:opacity-100 md:pointer-fine:group-has-focus-visible/menu-item:opacity-100 md:pointer-fine:aria-expanded:opacity-100",
+          "md:pointer-fine:opacity-0 md:pointer-fine:group-hover/menu-item:opacity-100 md:pointer-fine:peer-focus-visible/menu-button:opacity-100 md:pointer-fine:focus-visible:opacity-100 md:pointer-fine:aria-expanded:opacity-100",
         className
       )}
       {...props}

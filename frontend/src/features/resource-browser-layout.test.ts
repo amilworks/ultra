@@ -87,7 +87,7 @@ describe("resource browser responsive layout", () => {
     );
     // Rows are as tall as what is in them. Equal rows once stretched a date to the height of a tile.
     expect(grid).not.toMatch(/auto-rows|grid-rows/);
-    expect(browser).toMatch(/<h3[^>]*className="col-span-full /);
+    expect(browser).toMatch(/<h2[^>]*className="col-span-full /);
   });
 
   it("keeps the picture square and the words under it to what they need", () => {
@@ -140,8 +140,10 @@ describe("resource browser responsive layout", () => {
 
   it("keeps the folder path on one line, and cuts the names in it before it wraps", () => {
     const path = between(browser, 'aria-label="Folder path"', "</nav>");
-    expect(path).toMatch(/className="flex min-w-0 items-center/);
-    expect(path).not.toMatch(/flex-wrap/);
+    expect(path).toMatch(/className="grid min-w-0 [^"]*\bgrid-flow-col\b/);
+    // Each name may shrink to nothing and is never wider than its words, so only one that is too long gives way.
+    expect(path).toMatch(/\bauto-cols-\[minmax\(0,max-content\)\]/);
+    expect(path).not.toMatch(/flex-wrap|grid-rows/);
     expect(path.match(/className="truncate"/g)).toHaveLength(2);
     // A path is words, not a box.
     expect(path).not.toMatch(/\bborder\b|\bbg-(raised|sunk|muted)\b/);

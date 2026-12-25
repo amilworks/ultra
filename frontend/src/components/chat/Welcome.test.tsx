@@ -8,6 +8,7 @@ import {
   ProNotice,
   WelcomeGreeting,
   WelcomeStarters,
+  resumeWords,
   type WelcomePrimaryAction,
 } from "./Welcome";
 
@@ -158,6 +159,23 @@ describe("WelcomeStarters", () => {
     expect(screen.getByRole("button", { name: /Resume “Cell counts”/ })).toHaveTextContent(
       "Run in progress"
     );
+  });
+
+  it("says what is waiting once", () => {
+    // What Home called these before there was a name to give.
+    for (const noName of ["", "New conversation", "Unsent draft"]) {
+      expect(resumeWords("draft", noName)).toEqual({ label: "Resume unsent draft", meta: null });
+      expect(resumeWords("active-run", noName)).toEqual({ label: "Resume active run", meta: null });
+    }
+    expect(resumeWords("draft", "Cell counts")).toEqual({
+      label: "Resume draft in “Cell counts”",
+      meta: null,
+    });
+    // The name alone does not say that a run is going.
+    expect(resumeWords("active-run", "Cell counts")).toEqual({
+      label: "Resume “Cell counts”",
+      meta: "Run in progress",
+    });
   });
 
   it("runs a starting point after the menu has let go of focus", async () => {

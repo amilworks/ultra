@@ -4,7 +4,6 @@ import {
   classifyTextResource,
   extensionOf,
   fileTypeLabel,
-  formatBytes,
   formatChipLabel,
   isGzipName,
   isSourceCodeName,
@@ -122,12 +121,3 @@ describe("file identity labels", () => {
   });
 });
 
-describe("formatBytes", () => {
-  it("renders calm rounded sizes in base 1000", () => {
-    expect(formatBytes(0)).toBe("0 B");
-    expect(formatBytes(512)).toBe("512 B");
-    expect(formatBytes(1500)).toBe("1.5 KB");
-    expect(formatBytes(500_000_000)).toBe("500 MB");
-    expect(formatBytes(2_410_000_000)).toBe("2.4 GB");
-  });
-});

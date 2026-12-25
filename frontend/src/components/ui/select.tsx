@@ -24,18 +24,14 @@ function SelectValue({
 
 function SelectTrigger({
   className,
-  size = "default",
   children,
   ...props
-}: React.ComponentProps<typeof SelectPrimitive.Trigger> & {
-  size?: "sm" | "default"
-}) {
+}: React.ComponentProps<typeof SelectPrimitive.Trigger>) {
   return (
     <SelectPrimitive.Trigger
       data-slot="select-trigger"
-      data-size={size}
       className={cn(
-        "relative inline-flex w-fit items-center justify-between gap-2 bg-(--fill-1) px-3 text-action text-foreground whitespace-nowrap transition-[color,background-color,border-color] hover:bg-(--fill-2) active:bg-(--fill-3) data-[state=open]:bg-(--fill-3) data-[placeholder]:text-ink-secondary disabled:pointer-events-none disabled:opacity-(--disabled) data-[size=default]:h-(--control) data-[size=default]:rounded-(--corner) data-[size=sm]:h-(--control-in) data-[size=sm]:rounded-(--corner-in) data-[size=sm]:px-2.5 data-[size=sm]:text-small data-[size=sm]:font-medium *:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-2 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-ink-secondary focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 aria-invalid:border aria-invalid:border-destructive aria-invalid:focus-visible:outline-destructive pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-1",
+        "inline-flex h-(--control) w-fit items-center justify-between gap-2 rounded-(--corner) border border-(--field-edge) bg-(--fill-1) px-[calc(--spacing(3)-1px)] text-action text-foreground whitespace-nowrap transition-[color,background-color,border-color] hover:bg-(--fill-2) active:bg-(--fill-3) data-[state=open]:bg-(--fill-3) data-[state=closed]:data-[placeholder]:text-ink-secondary disabled:pointer-events-none disabled:opacity-(--disabled) *:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-2 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-ink-secondary focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 aria-invalid:border-destructive aria-invalid:focus-visible:outline-destructive",
         className
       )}
       {...props}
@@ -98,7 +94,7 @@ function SelectItem({
     <SelectPrimitive.Item
       data-slot="select-item"
       className={cn(
-        "relative flex min-h-(--control) cursor-default items-center gap-2 rounded-row py-1 pr-9 pl-3 text-body outline-hidden select-none focus:bg-(--fill-2) data-[disabled]:pointer-events-none data-[disabled]:opacity-(--disabled) [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-ink-secondary w-full *:[span]:last:flex *:[span]:last:items-center *:[span]:last:gap-2",
+        "relative flex min-h-(--control) cursor-default items-center gap-2 rounded-row py-1 pr-9 pl-3 text-body outline-none select-none focus:bg-(--fill-2) data-[disabled]:pointer-events-none data-[disabled]:opacity-(--disabled) [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-ink-secondary w-full *:[span]:last:flex *:[span]:last:items-center *:[span]:last:gap-2",
         className
       )}
       {...props}

@@ -39,8 +39,13 @@ describe("Resources app folder search wiring", () => {
   it("uses recoverable trash language for resource lifecycle confirmations", () => {
     expect(appSource).toContain('question="Move this file to trash?"');
     expect(appSource).toContain("items to trash?`");
-    expect(appSource).toContain("stays in the trash until you restore it.");
-    expect(appSource).toContain("They stay in the trash until you restore them.");
+    // As long as the server keeps it: defaultResourceRetention in the control plane's store.
+    expect(appSource).toContain(
+      'You can restore “${pendingResourceDelete?.original_name ?? "this file"}” from the trash for 30 days. After that it is erased.'
+    );
+    expect(appSource).toContain("You can restore it from the trash for 30 days. After that it is erased.");
+    expect(appSource).toContain("You can restore them from the trash for 30 days. After that they are erased.");
+    expect(appSource).not.toMatch(/until you restore/);
     // Nothing is lost, so neither button is the red one.
     const trash = appSource.slice(
       appSource.indexOf('question="Move this file to trash?"'),
@@ -66,20 +71,20 @@ describe("Resources app folder search wiring", () => {
     );
   });
 
+  /** The app's own functions that do something to a file or a folder, by name. */
+  const actions = new Map(
+    [...appSource.matchAll(/\n {2}const (\w+) = (?:useCallback\(|async \()[\s\S]*?\n {2}(?:\);|\};)/g)].map(
+      ([body, name]) => [name, body] as const
+    )
+  );
+
   it("keeps an error a dialog shows out of the page behind it", () => {
-    // Shown twice, one of the two is always stale. What has no dialog still says it on the page.
-    const rethrows = (setsPageError: boolean): string[] =>
-      [...appSource.matchAll(/\n {2}const (\w+) = useCallback\([\s\S]*?\n {2}\);/g)]
-        .filter(([body]) => /throw Object\.assign\(new Error\(/.test(body))
-        .filter(([body]) => /setResourcesError\(message\)/.test(body) === setsPageError)
-        .map(([, name]) => name)
-        .filter((name) => /^(add|create|delete|remove|rename|revoke)Resource|^create\w*Share/.test(name));
-    expect(rethrows(true)).toEqual([
-      "addResourcesToFolderFromSelection",
-      "deleteResourceCollectionFromResources",
-      "removeResourceFromActiveCollection",
-    ]);
-    expect(rethrows(false)).toEqual([
+    // Shown twice, one of the two is always stale.
+    const shownByTheirDialog = [...actions]
+      .filter(([, body]) => /throw Object\.assign\(new Error\(/.test(body))
+      .map(([name]) => name)
+      .filter((name) => /^(add|create|delete|remove|rename|revoke)Resource|^create\w*Share/.test(name));
+    expect(shownByTheirDialog).toEqual([
       "createResourceFolderFromSelection",
       "renameResourceFromResources",
       "renameResourceCollectionFromResources",
@@ -89,6 +94,67 @@ describe("Resources app folder search wiring", () => {
       "revokeResourceShareGrantFromResources",
       "revokeResourceCollectionShareGrantFromResources",
     ]);
+    for (const name of shownByTheirDialog) {
+      expect(actions.get(name)).not.toMatch(/setResourcesError\((?!null)|showResourceActionError/);
+    }
+  });
+
+  it("says where you are that something was not done to a file, and says it once", () => {
+    // The file can be far down the list, where a message at the top of it is out of sight.
+    const failures = [...actions].flatMap(([name, body]) =>
+      [...body.matchAll(/showResourceActionError\("([^"]+)", error\)/g)].map(([, title]) => [name, title])
+    );
+    expect(failures).toEqual([
+      ["addResourcesToFolderFromSelection", "Not moved"],
+      ["deleteResourceCollectionFromResources", "Folder not moved to trash"],
+      ["removeResourceFromActiveCollection", "Not removed from the folder"],
+      ["pushResourceToBisque", "Not pushed to BisQue"],
+      ["pushCollectionToBisque", "Folder not pushed to BisQue"],
+      ["deleteResource", "Not moved to trash"],
+      ["restoreResource", "Not restored"],
+      ["restoreResourceCollection", "Folder not restored"],
+      ["restoreSelectedResources", "Not restored"],
+      ["deleteSelectedResources", "Not moved to trash"],
+    ]);
+    for (const [name] of failures) {
+      expect(actions.get(name)).not.toMatch(/setResourcesError\((?:message|normalizeApiError)/);
+    }
+  });
+
+  it("stops after a page that did not load, and tells the end of the list so", () => {
+    const loadMore = actions.get("loadMoreResources");
+    expect(loadMore).toMatch(/\.catch\(\(\) => \{[\s\S]*?setResourcesLoadMoreFailed\(true\);\s*\}\)/);
+    expect(loadMore).not.toContain("setResourcesError");
+    expect(appSource).toContain("loadMoreFailed={resourcesLoadMoreFailed}");
+  });
+
+  it("goes on past files that a page brings a second time, so that one page is not asked for without end", () => {
+    // One file was added on top meanwhile: 101 are here, the server has 102, and the page after them is the last.
+    expect(appSource).toContain("const resourceOffset = resources.length + resourcesRepeated;");
+    expect(appSource).toContain("const resourceHasMore = resourceOffset < resourceTotalCount;");
+    expect(actions.get("loadMoreResources")).toMatch(
+      /payload\.resources\.length > 0 \? previous \+ repeated : Math\.max\(0, count - loaded\.size\)/
+    );
+  });
+
+  it("answers the list whether what was picked was moved to trash", () => {
+    // The first answer counts, and the dialog closes after Move to trash as well as after Cancel.
+    expect(appSource).toContain("onDeleteSelectedResources={requestBulkResourceDelete}");
+    expect(appSource).toMatch(
+      /onClose=\{\(\) => \{\s*setPendingBulkResourceDelete\(\[\]\);\s*answerBulkResourceDeleteRef\.current\(false\);/
+    );
+    expect(appSource).toMatch(
+      /onConfirm=\{\(\) => \{[^}]*answerBulkResourceDeleteRef\.current\(deleteSelectedResources\(pendingBulkResourceDelete\)\);/
+    );
+    const move = actions.get("deleteSelectedResources");
+    expect(move).toMatch(/showUndoToast\([\s\S]*?return true;\s*\} catch \(error\) \{[\s\S]*?return false;/);
+  });
+
+  it("answers the list whether what was picked was restored", () => {
+    expect(appSource).toContain("onRestoreSelectedResources={restoreSelectedResources}");
+    expect(actions.get("restoreSelectedResources")).toMatch(
+      /return true;\s*\} catch \(error\) \{[\s\S]*?return false;/
+    );
   });
 
   it("tells a list that did not come from something else that went wrong", () => {

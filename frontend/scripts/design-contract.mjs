@@ -27,8 +27,10 @@ for (const file of css) {
   root.walkDecls((d) => {
     for (let p = d.parent; p; p = p.parent) if (p.type === "atrule" && p.name === "font-face") return;
     decls.push({ at: `${at}:${d.source.start.line}`, prop: d.prop, value: d.value.replace(/\s+/g, " "), sel: (d.parent.selector ?? `@${d.parent.name}`).replace(/\s+/g, " ") });
+    // `md:` and `lg:` are media queries too.
+    if (/^--breakpoint-\w+$/.test(d.prop)) widths.push({ at: `${at}:${d.source.start.line}`, width: d.value });
   });
-  root.walkAtRules("media", (a) => { for (const m of a.params.match(/(?:(?:min|max)-width:|width\s*[<>]=?)\s*[\d.]+(?:px|rem|em)/g) ?? []) widths.push({ at: `${at}:${a.source.start.line}`, px: parseFloat(m.match(/[\d.]+/)[0]) * (/r?em$/.test(m) ? 16 : 1) }); });
+  root.walkAtRules("media", (a) => { for (const m of a.params.matchAll(/(?:(?:min|max)-width:|width\s*[<>]=?)\s*([\d.]+(?:px|rem|em))/g)) widths.push({ at: `${at}:${a.source.start.line}`, width: m[1] }); });
 }
 const styles = decls.filter((d) => !d.prop.startsWith("--")), cssRule = (test) => styles.filter(test).map((d) => `${d.at}  ${d.sel.slice(0, 70)} { ${d.prop}: ${d.value.slice(0, 60)} }`);
 const tsxRule = (re, skip = () => false) => tsx.filter((f) => !skip(path.relative(SRC, f))).flatMap((f) => { const t = read(f); return [...t.matchAll(re)].map((m) => `${path.relative(SRC, f)}:${t.slice(0, m.index).split("\n").length}  ${m[0].trim().slice(0, 60)}`); });
@@ -53,12 +55,30 @@ for (const f of tsx) {
 
 const COLOUR = /#[0-9a-f]{3,8}\b|\b(?:rgb|hsl|oklch|oklab)a?\([^)]*\)/i;
 const HUE = /\b(?:text|bg|border|fill|stroke|ring|from|to|via)-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}(?:\/\d+)?/g;
-/* The vocabulary itself is exempt from "unread": tokens.css is generated whole, and Tailwind reads @theme. */
-const vocabulary = new Set(decls.filter((d) => d.prop.startsWith("--") && (/^tokens\.css:/.test(d.at) || d.sel === "@theme")).map((d) => d.prop));
-const names = new Set(decls.filter((d) => d.prop.startsWith("--")).map((d) => d.prop)), source = code.map(read).join("\n");
+/* Comments name tokens without reading them. */
+const names = new Set(decls.filter((d) => /^--[\w-]+$/.test(d.prop)).map((d) => d.prop)), source = code.map(read).join("\n").replace(/\/\*[\s\S]*?\*\/|(?<=^|\s)\/\/.*$/gm, "");
 for (const re of [/["'`](--[\w-]+)["'`]\s*[:\]]/g, /setProperty\(\s*["'`](--[\w-]+)/g]) for (const m of source.matchAll(re)) names.add(m[1]);
 const reads = decls.flatMap((d) => [...d.value.matchAll(/var\(\s*(--[\w-]+)\s*(,)?/g)].map((m) => ({ ...d, name: m[1], fallback: !!m[2] })));
-const everything = [...css, ...code].map(read).join("\n"), SUPPLIED = /^--(tw|radix|vh|spacing|color|font|text-(?:xs|sm|base|lg|xl)|sidebar-width|skeleton|initial|normal|toast|cell)/;
+const SUPPLIED = /^--(tw|radix|vh|spacing|color|font|text-(?:xs|sm|base|lg|xl)|sidebar-width|skeleton|initial|normal|toast|cell)/;
+
+/* A token is read by a declaration, by code, or, in @theme, by a class that carries its name. An alias nobody
+   reads reads nothing, so what is behind it is unread as well. KEPT are sets kept whole: a swatch for each series,
+   and a class for each job in the type table, though answers and notes take theirs in CSS. */
+const KEPT = /^--(color-chart-\d|text-reading.*)$/;
+const CLASS = {
+  color: (n) => `(?:bg|text|border(?:-[trblxyse])?|outline|ring|fill|stroke|from|via|to|divide|decoration|caret|accent|placeholder)-${n}`,
+  text: (n) => `text-${n}`,
+  radius: (n) => `rounded(?:-[a-z]{1,2})?-${n}`,
+  breakpoint: (n) => `(?:max-)?${n}(?=:)`,
+  default: () => "", // Tailwind reads these itself.
+};
+const themed = new Set(decls.filter((d) => d.sel === "@theme").map((d) => d.prop)), classes = `${source}\n${css.map(read).join("\n").match(/@apply[^;]+/g)?.join("\n") ?? ""}`;
+const inCode = new Set(source.replace(/["'`]--[\w-]+["'`]\s*[:\]]|setProperty\(\s*["'`]--[\w-]+/g, "").match(/--[a-z][\w-]*/g));
+const asClass = (name) => { const [, space, n] = name.match(/^--([a-z]+)-(.+?)(?:--[a-z-]+)?$/) ?? []; return themed.has(name) && !!CLASS[space] && new RegExp(`(?<![\\w-])${CLASS[space](n)}(?![\\w-])`).test(classes); };
+const numbered = [...inCode].filter((n) => n.endsWith("-")); // `var(--chart-${n})`
+const alive = new Set([...names].filter((n) => inCode.has(n) || asClass(n) || KEPT.test(n) || numbered.some((start) => n.startsWith(start) && /^\d+$/.test(n.slice(start.length)))));
+for (const r of reads) if (!r.prop.startsWith("--")) alive.add(r.name);
+for (let before = -1; before !== alive.size;) { before = alive.size; for (const r of reads) if (alive.has(r.prop)) alive.add(r.name); }
 
 export const RULES = {
   "type-size": ["font sizes that do not read a type token", cssRule((d) => d.prop === "font-size" && !/var\(--|^(inherit|0|1em|100%|unset)$/.test(d.value))],
@@ -70,8 +90,9 @@ export const RULES = {
   "hex-in-tsx": ["hex colours in components", tsxRule(/["'`(:\s](#[0-9a-fA-F]{6}|#[0-9a-fA-F]{3})\b/g)],
   "ring-as-shadow": ["focus rings drawn as a shadow, which box-shadow: none erases", tsxRule(/focus-visible:ring-\[?[\w.]+\]?/g)],
   "undefined-token": ["reads of a token nobody defines, so the declaration is dropped", reads.filter((r) => !names.has(r.name) && !r.fallback && !SUPPLIED.test(r.name)).map((r) => `${r.at}  ${r.sel.slice(0, 70)} { ${r.prop}: var(${r.name}) }`)],
-  "unread-token": ["tokens defined and never read", [...names].filter((n) => !vocabulary.has(n) && !/^--(tw|animate|color-)/.test(n) && !new RegExp(`var\\(\\s*${n}(?![\\w-])`).test(everything) && !new RegExp(`getPropertyValue\\(\\s*["'\`]${n}["'\`]`).test(everything)).map((n) => `${decls.find((d) => d.prop === n)?.at ?? "code"}  ${n}`)],
-  "breakpoint": ["distinct widths in media queries other than 720 and 1080", [...new Set(widths.map((w) => w.px))].filter((px) => ![719, 719.98, 720, 1079, 1079.98, 1080].includes(px)).sort((a, z) => a - z).map((px) => `${widths.find((w) => w.px === px).at}  ${px}px`)],
+  "unread-token": ["tokens defined and never read", [...names].filter((n) => !alive.has(n) && !/^--(tw|animate)/.test(n)).map((n) => `${decls.find((d) => d.prop === n)?.at ?? "code"}  ${n}`)],
+  // In px alone: a rem in a media query grows with the browser's own letter, and the two then part company.
+  "breakpoint": ["distinct widths in media queries other than 720px and 1080px", [...new Set(widths.map((w) => w.width))].filter((width) => !["719px", "719.98px", "720px", "1079px", "1079.98px", "1080px"].includes(width)).map((width) => `${widths.find((w) => w.width === width).at}  ${width}`)],
   "layer": ["z-index values that do not read a layer token", cssRule((d) => d.prop === "z-index" && !/var\(--|^(auto|inherit|0|1|-1)$/.test(d.value))],
   "native-title": ["title attributes doing a tooltip's job", titles.filter((t) => t.tag !== "iframe" && !writesTitle.has(t.tag)).map((t) => t.hit)],
   "raw-button": ["buttons that skip the shared Button", tsxRule(/<button\b/g, (f) => f.startsWith("components/ui/"))],

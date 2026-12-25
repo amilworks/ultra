@@ -78,6 +78,41 @@ describe("AuthScreen", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("Incorrect username or password.");
   });
 
+  it("keeps the service's answer with the form that asked", () => {
+    const props = {
+      bisqueRoot: "https://bisque.example.org",
+      loading: false,
+      onAuthenticate: vi.fn(),
+      onRequestAccount: vi.fn(),
+    };
+    const { rerender } = render(<AuthScreen {...props} />);
+    const open = (name: string) => fireEvent.mouseDown(screen.getByRole("tab", { name }), { button: 0 });
+    const fill = (fields: Record<string, string>) => {
+      for (const [label, value] of Object.entries(fields)) {
+        fireEvent.change(screen.getByLabelText(label), { target: { value } });
+      }
+    };
+
+    fill({ Username: "ada", Password: "wrong" });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    rerender(<AuthScreen {...props} errorMessage="Incorrect username or password." />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn’t sign in");
+
+    // Nothing was sent from here yet.
+    open("Request an account");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    open("Sign in");
+    expect(screen.getByRole("alert")).toHaveTextContent("Incorrect username or password.");
+
+    open("Request an account");
+    fill({ Name: "Ada Lovelace", Email: "ada@example.org", Affiliation: "Analytical Engine Lab" });
+    fireEvent.click(screen.getByRole("button", { name: "Request an account" }));
+    rerender(<AuthScreen {...props} errorMessage="The request could not be stored." />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn’t send your request");
+    open("Sign in");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("waits in words, on the button that was pressed", () => {
     render(
       <AuthScreen
@@ -222,5 +257,28 @@ describe("AuthScreen", () => {
 
     expect(screen.getByRole("status")).toHaveTextContent(/pending administrator approval/i);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("puts the person back in the field they pressed Enter in when sign-in is refused", async () => {
+    const screenWith = (loading: boolean, errorMessage: string | null) => (
+      <AuthScreen
+        bisqueRoot="https://bisque.example.org"
+        loading={loading}
+        errorMessage={errorMessage}
+        onAuthenticate={vi.fn()}
+        onRequestAccount={vi.fn()}
+      />
+    );
+    const { rerender } = render(screenWith(false, null));
+    fireEvent.change(screen.getByLabelText("Username"), { target: { value: "ada" } });
+    const password = screen.getByLabelText("Password");
+    fireEvent.change(password, { target: { value: "wrong" } });
+    password.focus();
+    fireEvent.submit(password.closest("form")!);
+    rerender(screenWith(true, null));
+    // A browser takes the focus from a field that goes off. jsdom leaves it there.
+    password.blur();
+    rerender(screenWith(false, "Incorrect username or password"));
+    await waitFor(() => expect(password).toHaveFocus());
   });
 });

@@ -2,7 +2,9 @@ import {
   Suspense,
   memo,
   type CSSProperties,
+  type Dispatch,
   type ReactNode,
+  type SetStateAction,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -34,6 +36,7 @@ import {
   type ComposerWorkflowChip,
 } from "./components/composer/Composer";
 import { ComposerAttachment, ComposerAttachmentGroup } from "./components/composer/ComposerAttachment";
+import { textTakesFocusBack } from "./components/composer/composerModel";
 import { useComposerUploads } from "./components/composer/useComposerUploads";
 import type {
   ComposerFileToken,
@@ -53,9 +56,8 @@ import {
   SidebarTrigger,
   mobileSidebarCloseProps,
 } from "@/components/ui/sidebar";
-import { Loading } from "@/components/ui/loading";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Tip } from "@/components/ui/tooltip";
+import { useActionFocus } from "@/hooks/use-action-focus";
 import { PHONE_MAX, useBreakpoint } from "@/hooks/use-breakpoint";
 import { cn } from "@/lib/utils";
 import { PhoneBarActionProvider, PhoneBarLeadingProvider } from "@/components/layout/ScreenHeader";
@@ -66,7 +68,7 @@ import {
   type BriefFileToken,
   uniqueBriefLabel,
 } from "./features/chat/brief-tokens";
-import { resourceDisplayName } from "./features/resources/presentation";
+import { readResourceError, resourceDisplayName } from "./features/resources/presentation";
 import { resourceMentionKindLabel } from "./features/chat/resource-mention";
 import {
   BRIEF_TOKEN_STORAGE_KEY,
@@ -120,11 +122,13 @@ import { scheduleStorageWrite } from "./lib/scheduleStorageWrite";
 import { FigureLightboxRoot } from "./components/FigureLightboxRoot";
 import { AnimatedTokenCount } from "./components/chat/AnimatedTokenCount";
 import { FigureCaption } from "./components/chat/FigureCaption";
+import { FigurePicture, NoPicture } from "./components/chat/FigurePicture";
 import {
   ProNotice,
   WelcomeGreeting,
   WelcomeResumeButton,
   WelcomeStarters,
+  resumeWords,
   type WelcomePrimaryAction,
 } from "./components/chat/Welcome";
 import { openFigureLightbox, type LightboxFigure } from "./lib/figureLightbox";
@@ -139,6 +143,7 @@ import {
   applyTranscriptFindHighlights,
   clearTranscriptFindHighlights,
   computeTranscriptFindMatches,
+  holdFindMatch,
 } from "./lib/transcript-find";
 import { textFromSelection } from "./lib/selection-capture";
 import { TranscriptFindBar } from "./components/chat/TranscriptFindBar";
@@ -199,7 +204,7 @@ import {
   loadAdminIssues,
   loadAdminOverview,
   loadAdminRuns,
-  loadAdminUsers,
+  loadAdminUsersWithEveryone,
   updateAdminUserStatus,
 } from "./features/admin/client";
 import {
@@ -299,8 +304,8 @@ import type {
   AdminMetricsResponse,
   AdminOverviewResponse,
   AdminRunRecord,
+  AdminUserListResponse,
   AdminUserStatus,
-  AdminUserSummary,
   ArtifactRecord,
   BisqueAuthSessionResponse,
   ChatResponse,
@@ -382,19 +387,24 @@ import {
   Shield,
   SquarePen,
   Table2,
-  Trash,
+  Trash2,
 } from "lucide-react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { toNumber, toRecord } from "./lib/coerce";
 import { queueEffectUpdate } from "./lib/queueEffectUpdate";
+import {
+  hasBlockingOverlay,
+  isEditableEventTarget,
+  isTextWithItsOwnShortcuts,
+} from "./lib/shortcutScope";
 import { dismissAllToasts, dismissToast, showActionToast, showErrorToast, showSuccessToast, showUndoToast } from "./lib/toast";
 import { useThemePreference } from "./lib/useThemePreference";
 import {
-  appShellBannerVariant,
   MISSING_REQUESTED_CONVERSATION_MESSAGE,
   MISSING_REQUESTED_CONVERSATION_NEW_MESSAGE,
   selectLatestAvailableConversation,
-  shouldShowAppShellBanner,
+  usePageMessage,
+  type PageMessage,
 } from "./features/app-shell-banner";
 import { dedupeBisqueResourceRows } from "./features/chat/bisque-resource-rows";
 import { mergeQueuedNoteSearchScopeOverride } from "./features/chat/queued-followup";
@@ -403,6 +413,7 @@ import {
   type HistoryItem,
   type HistoryPeriod,
 } from "./features/chat/history";
+import { focusHistoryRow, neighbouringHistoryRow } from "./features/chat/history-focus";
 import { DeferredToaster } from "./components/DeferredToaster";
 import { PanelLoadingState } from "./components/PanelLoadingState";
 import { UploadFlightChip } from "./components/UploadFlightChip";
@@ -417,6 +428,7 @@ import {
   type ConversationScrollMemory,
 } from "./components/chat/ChatAutoScroll";
 import { CollapsedSidebarRail } from "./components/chat/CollapsedSidebarRail";
+import { HistoryListStatus, type HistoryListState } from "./components/chat/HistoryListStatus";
 import { SidebarPlaces, type SidebarPlace } from "./components/chat/SidebarNav";
 import {
   ConversationHistoryRow,
@@ -463,6 +475,8 @@ type BisqueResourceCountsState = {
   requestKey: string;
   counts: BisqueResourceCounts | null;
 };
+
+const NO_ADMIN_USERS: AdminUserListResponse = { count: 0, users: [] };
 
 // Viewerinfo is resolved lazily on first hover. Keep its complete display contract
 // per file so every synchronous scrub URL preserves the authoritative composite,
@@ -732,6 +746,10 @@ type UiMessage = {
   steerId?: string;
   // Raw technical detail for a failed turn, shown in muted monospace.
   errorReason?: string;
+  // The turn failed on its files, before Ultra was asked anything.
+  uploadFailed?: boolean;
+  // They were only on this page, and it has been loaded again since.
+  filesGone?: boolean;
   runId?: string;
   durationSeconds?: number;
   progressEvents?: ProgressEvent[];
@@ -1243,31 +1261,11 @@ const shouldTypingFocusComposer = (event: KeyboardEvent): boolean => {
   return true;
 };
 
-/**
- * A dialog, sheet or popover is open, so the transcript is not what the user is
- * typing into. Radix marks its open overlays with `data-state="open"`, and locks
- * the body while a modal is up; either signal is enough to stand down.
- */
-const hasBlockingOverlay = (): boolean =>
-  Boolean(
-    document.querySelector(
-      '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [role="menu"][data-state="open"], [data-slot="popover-content"][data-state="open"]'
-    )
-  ) || document.body.hasAttribute("data-scroll-locked");
-
-const isEditableEventTarget = (target: EventTarget | null): boolean => {
-  if (!(target instanceof Element)) {
-    return false;
-  }
-  if (target instanceof HTMLElement && target.isContentEditable) {
-    return true;
-  }
-  return Boolean(
-    target.closest(
-      "input, textarea, select, [role='textbox'], [contenteditable=''], [contenteditable='true']"
-    )
-  );
-};
+const BISQUE_IMPORT_PROBLEM = {
+  kind: "problem",
+  title: "Couldn’t import from BisQue",
+  next: "Nothing was added to this chat.",
+} as const;
 
 const isScientificUpload = (name: string): boolean => {
   const lowered = name.toLowerCase();
@@ -1803,6 +1801,8 @@ const toUiMessages = (value: unknown, fallbackTime: number): UiMessage[] => {
           typeof row.errorReason === "string" && row.errorReason.trim()
             ? row.errorReason
             : undefined,
+        uploadFailed: row.uploadFailed === true ? true : undefined,
+        filesGone: row.uploadFailed === true ? true : undefined,
         runId: row.runId ? String(row.runId) : undefined,
         steering:
           row.steering === "pending" ||
@@ -2023,6 +2023,7 @@ const conversationToRecord = (conversation: ConversationState): ConversationReco
           createdAt: message.createdAt,
           status: message.status,
           errorReason: message.errorReason,
+          uploadFailed: message.uploadFailed,
           runId: message.runId,
           steering: message.steering,
           steerId: message.steerId,
@@ -2402,7 +2403,7 @@ const ConversationMessageRow = memo(
                 className="hover:text-destructive"
                 onClick={() => actions.onRequestDeleteUserMessage(message.id)}
               >
-                <Trash aria-hidden="true" />
+                <Trash2 aria-hidden="true" />
               </MessageAction>
               {/* The accessible name carries the confirmation too, so the state
                   change is announced and not only drawn. */}
@@ -2525,25 +2526,19 @@ const ConversationMessageRow = memo(
               {runArtifacts.map((artifact) => (
                 <figure key={artifact.path}>
                   {artifact.previewable ? (
-                    <button
-                      type="button"
-                      className="chat-figure-button"
-                      aria-label={`View ${artifact.title}`}
-                      onClick={() => {
+                    <FigurePicture
+                      src={artifact.url}
+                      title={artifact.title}
+                      onOpen={() => {
                         const figures = runArtifactsToFigures(runArtifacts);
                         openFigureLightbox(
                           figures,
                           figures.findIndex((figure) => figure.url === artifact.url)
                         );
                       }}
-                    >
-                      <img src={artifact.url} alt={artifact.title} loading="lazy" />
-                    </button>
+                    />
                   ) : (
-                    <div className="flex h-40 flex-col items-center justify-center gap-2 rounded-card bg-sunk text-caption text-muted-foreground">
-                      <ImageIcon className="size-5" aria-hidden="true" />
-                      No preview
-                    </div>
+                    <NoPicture />
                   )}
                   <figcaption>
                     {artifact.title}
@@ -2570,6 +2565,8 @@ const ConversationMessageRow = memo(
               status={message.status}
               hasAnswer={hasAnswer}
               errorReason={message.errorReason}
+              uploadFailed={message.uploadFailed}
+              filesGone={message.filesGone}
               onRetry={() => actions.onRetryAssistant(message.id, { edit: false })}
               onEdit={() => actions.onRetryAssistant(message.id, { edit: true })}
             />
@@ -2610,8 +2607,8 @@ const ConversationMessageRow = memo(
     previousProps.reportVersionCounts === nextProps.reportVersionCounts
 );
 
-// Best-effort first name from an identity string (usually an email). "amil@ucsb.edu"
-// -> "Amil". Returns null when nothing usable can be derived so the greeting is skipped.
+// Best-effort first name from an identity string (usually an email). "ada@example.org"
+// -> "Ada". Returns null when nothing usable can be derived so the greeting is skipped.
 function deriveFirstName(identity: string | null): string | null {
   if (!identity) return null;
   const local = identity.split("@")[0]?.trim() ?? "";
@@ -2627,6 +2624,8 @@ type ConversationTranscriptProps = {
   welcomeNonce: number;
   /** What Home shows under the question on a phone. */
   welcomeNotice: ReactNode;
+  /** Stands where the chat would, when it could not be loaded. */
+  loadProblem: ReactNode;
   messages: UiMessage[];
   streamingMessageId: string | null;
   copiedMessageId: string | null;
@@ -2636,10 +2635,16 @@ type ConversationTranscriptProps = {
   actions: ConversationTranscriptActions;
   openReportPathKey: string | null;
   reportVersionCounts: Record<string, number>;
-  /* ⌘F navigation: which message to bring into view. The nonce forces a
+  /* ⌘F navigation: which match to bring into view. The nonce forces a
      re-scroll when the user re-navigates to the same match after scrolling
      away — identity alone would look unchanged. */
-  findTarget: { messageId: string; messageIndex: number; nonce: number } | null;
+  findTarget: {
+    messageId: string;
+    messageIndex: number;
+    query: string;
+    occurrence: number;
+    nonce: number;
+  } | null;
 };
 
 const ConversationTranscript = memo(
@@ -2649,6 +2654,7 @@ const ConversationTranscript = memo(
     welcomeName,
     welcomeNonce,
     welcomeNotice,
+    loadProblem,
     messages,
     streamingMessageId,
     copiedMessageId,
@@ -2664,7 +2670,7 @@ const ConversationTranscript = memo(
       () => collectConversationRunArtifacts(messages),
       [messages]
     );
-    const { scrollRef } = useStickToBottomContext();
+    const { scrollRef, stopScroll } = useStickToBottomContext();
     const [virtualizedScrollParent, setVirtualizedScrollParent] = useState<HTMLElement | null>(null);
     useLayoutEffect(() => {
       setVirtualizedScrollParent(scrollRef.current);
@@ -2687,11 +2693,12 @@ const ConversationTranscript = memo(
       messageWindow
     );
     const virtuosoRef = useRef<VirtuosoHandle | null>(null);
-    /* ⌘F: bring the current match's message into view. Both transcript modes
+    /* ⌘F: bring the current match into view. An answer can be many screens
+       long, so its message is only the way there. Both transcript modes
        hide messages from the DOM — Virtuoso virtualizes long chats, and the
        windowed path hides the head behind "Show earlier messages" — so each
-       needs its own route there. Highlighting is NOT done here: App retries
-       paint until this scroll has actually mounted the row. */
+       needs its own route to the message. Highlighting is NOT done here: App
+       retries paint until this scroll has actually mounted the row. */
     useEffect(() => {
       if (!findTarget) {
         return;
@@ -2703,20 +2710,28 @@ const ConversationTranscript = memo(
       if (index < 0) {
         return;
       }
-      if (shouldVirtualizeMessages) {
-        virtuosoRef.current?.scrollToIndex({ index, align: "center" });
+      const transcript = scrollRef.current;
+      if (!transcript) {
         return;
       }
-      const hiddenCount = Math.max(messages.length - messageWindow, 0);
-      if (index < hiddenCount) {
-        // The match is behind the "Show earlier messages" fold — widen the
-        // window exactly far enough to include it.
-        setMessageWindow(messages.length - index);
-      }
-      window.requestAnimationFrame(() => {
-        document
-          .querySelector(`[data-message-id="${CSS.escape(findTarget.messageId)}"]`)
-          ?.scrollIntoView({ block: "center" });
+      // Rows take their real height on the way there, and a chat held at its bottom answers that by going back.
+      stopScroll();
+      return holdFindMatch(findTarget, transcript, () => {
+        if (shouldVirtualizeMessages) {
+          virtuosoRef.current?.scrollToIndex({ index, align: "center" });
+          return;
+        }
+        const hiddenCount = Math.max(messages.length - messageWindow, 0);
+        if (index < hiddenCount) {
+          // The match is behind the "Show earlier messages" fold — widen the
+          // window exactly far enough to include it.
+          setMessageWindow(messages.length - index);
+        }
+        window.requestAnimationFrame(() => {
+          document
+            .querySelector(`[data-message-id="${CSS.escape(findTarget.messageId)}"]`)
+            ?.scrollIntoView({ block: "center" });
+        });
       });
       // Deliberately narrow: re-running on every messages identity change would
       // yank the scroll position on each streaming delta while find is open.
@@ -2758,11 +2773,11 @@ const ConversationTranscript = memo(
     );
     return (
       <ChatContainerContent
-        className="px-4 py-8 md:px-5 md:py-14"
+        className="chat-transcript px-4 py-8 md:px-5 md:py-14"
         scrollClassName="h-full min-h-0 overscroll-y-contain"
       >
         {!conversationHydrated ? (
-          <TranscriptLoading />
+          (loadProblem ?? <TranscriptLoading />)
         ) : messages.length === 0 ? (
           <WelcomeGreeting
             name={welcomeName}
@@ -2800,7 +2815,7 @@ const ConversationTranscript = memo(
             {hiddenMessageCount > 0 ? (
               <Button
                 type="button"
-                variant="secondary"
+                variant="outline"
                 className="mb-8 self-center"
                 onClick={() => setMessageWindow((size) => size + MESSAGE_WINDOW_SIZE)}
               >
@@ -2821,6 +2836,7 @@ const ConversationTranscript = memo(
     previousProps.welcomeName === nextProps.welcomeName &&
     previousProps.welcomeNonce === nextProps.welcomeNonce &&
     previousProps.welcomeNotice === nextProps.welcomeNotice &&
+    previousProps.loadProblem === nextProps.loadProblem &&
     previousProps.messages === nextProps.messages &&
     previousProps.findTarget === nextProps.findTarget &&
     previousProps.streamingMessageId === nextProps.streamingMessageId &&
@@ -3034,6 +3050,16 @@ const toBisqueClientViewUrl = (urlValue: string | null | undefined): string | nu
     }
   }
   return null;
+};
+
+/** Says that something done to a file did not happen. The file can be far down a long list, where a message at
+ * the top of it is out of sight. */
+const showResourceActionError = (title: string, error: unknown): void => {
+  showErrorToast(title, {
+    description:
+      readResourceError(normalizeApiError(error)).message ??
+      "Check your connection, then try again.",
+  });
 };
 
 const normalizeApiError = (error: unknown): string => {
@@ -5387,8 +5413,10 @@ export function App() {
   const [conversationListLoadingMore, setConversationListLoadingMore] = useState(false);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [conversationsHydrated, setConversationsHydrated] = useState(false);
-  // The first page of chats did not arrive, which is not the same as an account without chats.
-  const [conversationListFailed, setConversationListFailed] = useState(false);
+  // The server's words when the first page of chats did not arrive, which is not the same as an account
+  // without chats.
+  const [conversationListFailure, setConversationListFailure] = useState<string | null>(null);
+  const [conversationLoadFailures, setConversationLoadFailures] = useState<Record<string, string>>({});
   const [activePanel, setActivePanel] = useState<ActivePanel>("chat");
   const [activeNotesPageNoteId, setActiveNotesPageNoteId] = useState<string | null>(null);
   const [notesRefreshVersion, setNotesRefreshVersion] = useState(0);
@@ -5422,13 +5450,17 @@ export function App() {
   const [activeResourceCollectionSnapshot, setActiveResourceCollectionSnapshot] =
     useState<ResourceCollectionRecord | null>(null);
   const [resourceTotalCount, setResourceTotalCount] = useState(0);
+  // A file that is added while the list is open moves the others down, so the next page starts with files that
+  // are here already. They count as passed, or the same page would be asked for without end.
+  const [resourcesRepeated, setResourcesRepeated] = useState(0);
   const [resourcesLoading, setResourcesLoading] = useState(false);
   const [resourcesLoadingMore, setResourcesLoadingMore] = useState(false);
   const [resourceCollectionsLoading, setResourceCollectionsLoading] = useState(false);
   const [resourcesError, setResourcesError] = useState<string | null>(null);
   // The list itself did not come. Kept apart from resourcesError, which also carries what went wrong with
-  // one file while the list is still good.
+  // an upload while the list is still good.
   const [resourcesLoadFailed, setResourcesLoadFailed] = useState(false);
+  const [resourcesLoadMoreFailed, setResourcesLoadMoreFailed] = useState(false);
   const [resourcesUploading, setResourcesUploading] = useState(false);
   const [resourceUploadProgress, setResourceUploadProgress] = useState<ResourceUploadProgress[]>(
     () => readResourceUploadProgressFromStorage()
@@ -5556,12 +5588,16 @@ export function App() {
   >({});
   const [pendingResourceDelete, setPendingResourceDelete] = useState<ResourceRecord | null>(null);
   const [pendingBulkResourceDelete, setPendingBulkResourceDelete] = useState<ResourceRecord[]>([]);
+  const answerBulkResourceDeleteRef = useRef<(moved: boolean | Promise<boolean>) => void>(() => {});
   const [adminOverview, setAdminOverview] = useState<AdminOverviewResponse | null>(null);
   const [adminMetrics, setAdminMetrics] = useState<AdminMetricsResponse | null>(null);
   const [adminLoadingMetrics, setAdminLoadingMetrics] = useState(false);
   const [adminMetricsRangeDays, setAdminMetricsRangeDays] = useState(90);
   const [adminOrganizations, setAdminOrganizations] = useState<AdminOrganization[]>([]);
-  const [adminUsers, setAdminUsers] = useState<AdminUserSummary[]>([]);
+  const [adminUsers, setAdminUsers] = useState<AdminUserListResponse>(NO_ADMIN_USERS);
+  // Kept beside what a search found, because the figures are about everyone.
+  const [adminEveryone, setAdminEveryone] = useState<AdminUserListResponse | null>(null);
+  const adminEveryoneRefreshRef = useRef<number | null>(null);
   const [adminRuns, setAdminRuns] = useState<AdminRunRecord[]>([]);
   const [adminIssues, setAdminIssues] = useState<AdminIssueRecord[]>([]);
   const [adminLoadingOverview, setAdminLoadingOverview] = useState(false);
@@ -5592,7 +5628,7 @@ export function App() {
   const [adminDeletingConversationKey, setAdminDeletingConversationKey] = useState<string | null>(
     null
   );
-  const [uiErrorBanner, setUiErrorBanner] = useState<string | null>(null);
+  const [pageMessage, setPageMessage] = usePageMessage(activePanel, activeConversationId);
   // Set by "Retry" on a stopped/failed turn: after the stale pair is removed
   // (which triggers a re-render), an effect re-sends this prompt through the
   // normal submit pipeline. A ref avoids an extra render + cascading setState.
@@ -5622,6 +5658,8 @@ export function App() {
       }, 150),
     [briefTokensByConversationId]
   );
+  // What is written in the composer before there is a chat to keep it, with the parts that were pasted.
+  const draftBeforeChatsRef = useRef<{ text: string; pasted: string[] }>({ text: "", pasted: [] });
   // Exact small text fragments observed entering through paste. They remain
   // visible in the composer/model prompt, but can never be interpreted as the
   // user's own authorization to search private Notes. The same fragments are
@@ -5916,6 +5954,14 @@ export function App() {
         return;
       }
       hydratingConversationIdsRef.current.add(normalizedConversationId);
+      setConversationLoadFailures((previous) => {
+        if (!(normalizedConversationId in previous)) {
+          return previous;
+        }
+        const next = { ...previous };
+        delete next[normalizedConversationId];
+        return next;
+      });
       try {
         const record = await apiClient.getConversation(normalizedConversationId);
         const hydratedConversation = conversationFromRecord(record);
@@ -5924,6 +5970,15 @@ export function App() {
         );
       } catch (error) {
         if (error instanceof ApiError && error.status === 404) {
+          conversationSnapshotWriter.cancelPending(normalizedConversationId);
+          delete persistedConversationHashesRef.current[normalizedConversationId];
+          if (currentConversation && activeConversationIdentityRef.current !== normalizedConversationId) {
+            // The person has gone on to another chat, and stays there. Only the row goes.
+            setConversations((previous) =>
+              previous.filter((conversation) => conversation.id !== normalizedConversationId)
+            );
+            return;
+          }
           const existingFallbackConversation = selectLatestAvailableConversation(
             conversations,
             normalizedConversationId,
@@ -5934,8 +5989,6 @@ export function App() {
           if (!conversations.some((conversation) => conversation.id === fallbackConversation.id)) {
             optimisticConversationIdsRef.current.add(fallbackConversation.id);
           }
-          conversationSnapshotWriter.cancelPending(normalizedConversationId);
-          delete persistedConversationHashesRef.current[normalizedConversationId];
           setConversations((previous) => {
             const withoutMissing = previous.filter(
               (conversation) => conversation.id !== normalizedConversationId
@@ -5952,19 +6005,24 @@ export function App() {
               ? fallbackConversation.id
               : null
           );
-          setUiErrorBanner(
-            existingFallbackConversation
+          setPageMessage({
+            kind: "notice",
+            text: existingFallbackConversation
               ? MISSING_REQUESTED_CONVERSATION_MESSAGE
-              : MISSING_REQUESTED_CONVERSATION_NEW_MESSAGE
-          );
+              : MISSING_REQUESTED_CONVERSATION_NEW_MESSAGE,
+          });
         } else {
-          setUiErrorBanner(`Failed to load chat: ${normalizeApiError(error)}`);
+          const details = normalizeApiError(error);
+          setConversationLoadFailures((previous) => ({
+            ...previous,
+            [normalizedConversationId]: details,
+          }));
         }
       } finally {
         hydratingConversationIdsRef.current.delete(normalizedConversationId);
       }
     },
-    [apiClient, conversations, conversationSnapshotWriter]
+    [apiClient, conversations, conversationSnapshotWriter, setPageMessage]
   );
 
   const loadMoreConversations = useCallback(async (): Promise<void> => {
@@ -5981,8 +6039,8 @@ export function App() {
       setConversations((previous) => mergeConversationPage(previous, nextConversations));
       setConversationListOffset(payload.offset + payload.count);
       setConversationListHasMore(payload.has_more);
-    } catch (error) {
-      setUiErrorBanner(`Failed to load more chats: ${normalizeApiError(error)}`);
+    } catch {
+      showErrorToast("Couldn’t load more chats. Try again.");
     } finally {
       setConversationListLoadingMore(false);
     }
@@ -6141,7 +6199,7 @@ export function App() {
     const cancelQueuedReset = queueEffectUpdate(() => {
       if (!isCancelled) {
         setConversationsHydrated(false);
-        setConversationListFailed(false);
+        setConversationListFailure(null);
       }
     });
     void (async () => {
@@ -6178,7 +6236,7 @@ export function App() {
             const resolvedTarget = conversationFromRecord(targetRecord);
             resolvedTargetConversationId = resolvedTarget.id;
             restored = prependResolvedConversation(resolvedTarget, restored);
-            setUiErrorBanner(null);
+            setPageMessage(null);
           } catch (error) {
             if (isCancelled) {
               return;
@@ -6186,7 +6244,19 @@ export function App() {
             if (error instanceof ApiError && error.status === 404) {
               missingRequestedConversationId = targetConversationId;
             } else {
-              setUiErrorBanner(`Failed to open chat from URL: ${normalizeApiError(error)}`);
+              setPageMessage({
+                kind: "problem",
+                title: "Couldn’t open the chat in this link",
+                next:
+                  restored.length > 0
+                    ? "Your latest chat is open instead."
+                    : "A new chat is open instead.",
+                details: normalizeApiError(error),
+                action: {
+                  label: "Try again",
+                  onSelect: () => window.location.assign(buildConversationUrl(targetConversationId)),
+                },
+              });
             }
           }
         }
@@ -6222,7 +6292,7 @@ export function App() {
           setActiveConversationId(seed.id);
           if (missingRequestedConversationId) {
             replaceConversationIdInLocation(null);
-            setUiErrorBanner(MISSING_REQUESTED_CONVERSATION_NEW_MESSAGE);
+            setPageMessage({ kind: "notice", text: MISSING_REQUESTED_CONVERSATION_NEW_MESSAGE });
           }
           persistedConversationHashesRef.current = {};
           setConversationsHydrated(true);
@@ -6265,7 +6335,7 @@ export function App() {
               ? missingConversationFallback.id
               : null
           );
-          setUiErrorBanner(MISSING_REQUESTED_CONVERSATION_MESSAGE);
+          setPageMessage({ kind: "notice", text: MISSING_REQUESTED_CONVERSATION_MESSAGE });
         }
         setActiveConversationId((current) => {
           if (missingConversationFallback) {
@@ -6296,8 +6366,7 @@ export function App() {
         // presented a populated account as "No chats yet" until a manual
         // reload (list hydration is per-row resilient now, so reaching this
         // means the thread list itself failed).
-        setConversationListFailed(true);
-        setUiErrorBanner(`Failed to load conversations: ${normalizeApiError(error)}`);
+        setConversationListFailure(normalizeApiError(error));
         const seed = createConversationState();
         optimisticConversationIdsRef.current.add(seed.id);
         setConversations([seed]);
@@ -6312,7 +6381,7 @@ export function App() {
       isCancelled = true;
       cancelQueuedReset();
     };
-  }, [apiClient, authStatus, conversationSnapshotWriter, hashHydratedConversations]);
+  }, [apiClient, authStatus, conversationSnapshotWriter, hashHydratedConversations, setPageMessage]);
 
   useEffect(() => {
     if (!conversationsHydrated) {
@@ -6491,6 +6560,7 @@ export function App() {
         setResourcesLoadFailed(false);
         setResourcesLoading(false);
         setResourcesLoadingMore(false);
+        setResourcesLoadMoreFailed(false);
       });
     }
     let cancelled = false;
@@ -6512,6 +6582,7 @@ export function App() {
       }
       setResourcesLoading(true);
       setResourcesLoadingMore(false);
+      setResourcesLoadMoreFailed(false);
       setResourcesError(null);
       setResourcesLoadFailed(false);
       setResources([]);
@@ -6523,6 +6594,7 @@ export function App() {
           return;
         }
         setResources(payload.resources);
+        setResourcesRepeated(0);
         setResourceTotalCount(Math.max(0, Math.floor(Number(payload.count) || 0)));
       })
       .catch((error) => {
@@ -6682,6 +6754,11 @@ export function App() {
     }
   }, [activePanel, authIsAdmin]);
 
+  const adminRowsToSettleRef = useRef<Record<"runs" | "users", (() => void)[]>>({ runs: [], users: [] });
+  const settleAdminRows = useCallback((list: "runs" | "users"): void => {
+    adminRowsToSettleRef.current[list].splice(0).forEach((settle) => settle());
+  }, []);
+
   // Each part of Admin that didn't load says so where it would have been.
   const noteAdminLoad = useCallback((part: AdminLoadPart, error: string | null): void => {
     setAdminLoadErrors((previous) =>
@@ -6813,8 +6890,11 @@ export function App() {
   useEffect(() => {
     if (authStatus !== "authenticated" || !authIsAdmin || activePanel !== "admin") {
       return queueEffectUpdate(() => {
-        setAdminUsers([]);
+        setAdminUsers(NO_ADMIN_USERS);
+        setAdminEveryone(null);
+        adminEveryoneRefreshRef.current = null;
         setAdminLoadingUsers(false);
+        settleAdminRows("users");
       });
     }
     let cancelled = false;
@@ -6824,15 +6904,19 @@ export function App() {
       }
       setAdminLoadingUsers(true);
     });
-    void loadAdminUsers(apiClient, {
-      limit: 250,
-      query: adminUserQuery.trim() || undefined,
+    void loadAdminUsersWithEveryone(apiClient, {
+      query: adminUserQuery.trim(),
+      needsEveryone: adminEveryoneRefreshRef.current !== adminRefreshToken,
     })
-      .then((payload) => {
+      .then(({ found, everyone }) => {
         if (cancelled) {
           return;
         }
-        setAdminUsers(payload.users);
+        setAdminUsers(found);
+        if (everyone) {
+          setAdminEveryone(everyone);
+          adminEveryoneRefreshRef.current = adminRefreshToken;
+        }
         noteAdminLoad("users", null);
       })
       .catch((error) => {
@@ -6846,18 +6930,29 @@ export function App() {
           return;
         }
         setAdminLoadingUsers(false);
+        settleAdminRows("users");
       });
     return () => {
       cancelled = true;
       cancelQueuedReset();
     };
-  }, [activePanel, adminRefreshToken, adminUserQuery, apiClient, authIsAdmin, authStatus, noteAdminLoad]);
+  }, [
+    activePanel,
+    adminRefreshToken,
+    adminUserQuery,
+    apiClient,
+    authIsAdmin,
+    authStatus,
+    noteAdminLoad,
+    settleAdminRows,
+  ]);
 
   useEffect(() => {
     if (authStatus !== "authenticated" || !authIsAdmin || activePanel !== "admin") {
       return queueEffectUpdate(() => {
         setAdminRuns([]);
         setAdminLoadingRuns(false);
+        settleAdminRows("runs");
       });
     }
     let cancelled = false;
@@ -6893,6 +6988,7 @@ export function App() {
           return;
         }
         setAdminLoadingRuns(false);
+        settleAdminRows("runs");
       });
     return () => {
       cancelled = true;
@@ -6907,6 +7003,7 @@ export function App() {
     authIsAdmin,
     authStatus,
     noteAdminLoad,
+    settleAdminRows,
   ]);
 
   useEffect(() => {
@@ -6961,6 +7058,10 @@ export function App() {
       conversations[0]
     );
   }, [activeConversationId, conversations]);
+  const activeConversationLoadFailure =
+    activeConversation && !activeConversation.hydrated
+      ? conversationLoadFailures[activeConversation.id]
+      : undefined;
   const activeConversationIdentityRef = useRef<string | null>(activeConversation?.id ?? null);
   useEffect(() => {
     activeConversationIdentityRef.current = activeConversation?.id ?? null;
@@ -6970,7 +7071,12 @@ export function App() {
     if (authStatus !== "authenticated" || !conversationsHydrated) {
       return;
     }
-    if (!activeConversation || activeConversation.hydrated) {
+    // One that failed waits to be asked for: this runs again with every change to any chat.
+    if (
+      !activeConversation ||
+      activeConversation.hydrated ||
+      activeConversationLoadFailure !== undefined
+    ) {
       return;
     }
     return queueEffectUpdate(() => {
@@ -6978,6 +7084,7 @@ export function App() {
     });
   }, [
     activeConversation,
+    activeConversationLoadFailure,
     authStatus,
     conversationsHydrated,
     ensureConversationHydrated,
@@ -7061,12 +7168,23 @@ export function App() {
   const recordInlinePastedText = useCallback(
     (text: string): void => {
       const conversationId = activeConversation?.id;
-      if (!conversationId || !text) return;
+      if (!text) return;
+      if (!conversationId) {
+        draftBeforeChatsRef.current.pasted.push(text);
+        return;
+      }
       const existing = pastedComposerTextByConversationRef.current.get(conversationId) ?? [];
       setPastedComposerTextForConversation(conversationId, [...existing, text]);
     },
     [activeConversation?.id, setPastedComposerTextForConversation]
   );
+
+  // For what closes or goes away once it is used. The caret stays where the person left it.
+  const returnFocusToComposer = useCallback((): void => {
+    if (textTakesFocusBack()) {
+      window.requestAnimationFrame(() => composerRef.current?.focus());
+    }
+  }, []);
 
   const attachNoteToActiveConversation = useCallback(
     (note: SelectedNoteChip): void => {
@@ -7164,9 +7282,9 @@ export function App() {
       setActivePanel("chat");
       setViewerOpen(false);
       setResourceViewerContext(null);
-      window.requestAnimationFrame(() => composerRef.current?.focus());
+      returnFocusToComposer();
     },
-    [activeConversation, updateConversation]
+    [activeConversation, returnFocusToComposer, updateConversation]
   );
 
   const removeNoteFromActiveConversation = useCallback(
@@ -7460,7 +7578,7 @@ export function App() {
         setComposerResourceQuery("");
         setDismissedSlashPrompt(null);
         setComposerWorkflowPickerOpen(false);
-        setUiErrorBanner(null);
+        setPageMessage(null);
       });
       return;
     }
@@ -7480,13 +7598,14 @@ export function App() {
       setComposerResourceQuery("");
       setDismissedSlashPrompt(null);
       setComposerWorkflowPickerOpen(false);
-      setUiErrorBanner(null);
+      setPageMessage(null);
     });
   }, [
     activeConversation?.id,
     activeConversationId,
     conversations,
     rememberActiveConversationScrollPosition,
+    setPageMessage,
   ]);
 
   const openResourcesPanel = useCallback((): void => {
@@ -7575,7 +7694,7 @@ export function App() {
       if (!shortcutAction) {
         return;
       }
-      if (isEditableEventTarget(event.target)) {
+      if (isTextWithItsOwnShortcuts(event.target) || hasBlockingOverlay()) {
         return;
       }
       event.preventDefault();
@@ -7703,10 +7822,13 @@ export function App() {
       ...previous,
       [conversationId]: true,
     }));
+    let focusNext: string | undefined = conversationId;
     try {
       await apiClient.deleteConversation(conversationId);
-      setUiErrorBanner(null);
+      focusNext = neighbouringHistoryRow(conversationId);
       clearComposerDraft(conversationId);
+      // The server's list is one shorter, so the next page starts one earlier.
+      setConversationListOffset((offset) => Math.max(0, offset - 1));
       setConversations((previous) => {
         const filtered = previous.filter((item) => item.id !== conversationId);
         if (filtered.length === 0) {
@@ -7728,27 +7850,30 @@ export function App() {
       });
       setViewerOpen(false);
       setResourceViewerContext(null);
-    } catch (error) {
-      setUiErrorBanner(`Failed to delete conversation: ${normalizeApiError(error)}`);
+    } catch {
+      showErrorToast("Couldn’t delete this chat. Try again.");
     } finally {
-      setConversationDeletingById((previous) => {
-        const next = { ...previous };
-        delete next[conversationId];
-        return next;
+      flushSync(() => {
+        setConversationDeletingById((previous) => {
+          const next = { ...previous };
+          delete next[conversationId];
+          return next;
+        });
       });
+      focusHistoryRow(focusNext);
     }
   };
 
-  const requestConversationDelete = (conversationId: string): void => {
-    const target = conversations.find((item) => item.id === conversationId);
-    if (!target) {
-      return;
-    }
-    setPendingConversationRename((current) =>
-      current?.id === conversationId ? null : current
-    );
-    setPendingConversationDelete({ id: target.id, title: target.title });
-  };
+  // A row of the sidebar is drawn again when one of its handlers changes, so this one never does.
+  const requestConversationDelete = useCallback(
+    (conversationId: string, conversationTitle: string): void => {
+      setPendingConversationRename((current) =>
+        current?.id === conversationId ? null : current
+      );
+      setPendingConversationDelete({ id: conversationId, title: conversationTitle });
+    },
+    []
+  );
 
   const startConversationRename = useCallback(
     (conversationId: string, conversationTitle: string): void => {
@@ -7764,8 +7889,12 @@ export function App() {
     [conversationDeletingById, conversationRenamingById]
   );
 
-  const cancelConversationRename = useCallback((): void => {
-    setPendingConversationRename(null);
+  // A save can end after the person has gone on to rename another chat, so this closes only its own field.
+  const closeConversationRename = useCallback((conversationId: string): void => {
+    flushSync(() =>
+      setPendingConversationRename((current) => (current?.id === conversationId ? null : current))
+    );
+    focusHistoryRow(conversationId);
   }, []);
 
   const updatePendingConversationRenameTitle = useCallback(
@@ -7784,12 +7913,11 @@ export function App() {
     const conversationId = pendingConversationRename.id;
     const nextTitle = normalizeConversationTitle(pendingConversationRename.title);
     const currentConversation = conversations.find((item) => item.id === conversationId);
-    if (!currentConversation) {
-      setPendingConversationRename(null);
-      return;
-    }
-    if (nextTitle === normalizeConversationTitle(currentConversation.title)) {
-      setPendingConversationRename(null);
+    if (
+      !currentConversation ||
+      nextTitle === normalizeConversationTitle(currentConversation.title)
+    ) {
+      closeConversationRename(conversationId);
       return;
     }
     setConversationRenamingById((previous) => ({
@@ -7819,10 +7947,9 @@ export function App() {
         ...persistedConversationHashesRef.current,
         [conversationId]: JSON.stringify(conversationToRecord(savedConversation)),
       };
-      setUiErrorBanner(null);
-      setPendingConversationRename(null);
-    } catch (error) {
-      setUiErrorBanner(`Failed to rename conversation: ${normalizeApiError(error)}`);
+      closeConversationRename(conversationId);
+    } catch {
+      showErrorToast("Couldn’t rename this chat. Try again.");
     } finally {
       setConversationRenamingById((previous) => {
         const next = { ...previous };
@@ -7830,7 +7957,7 @@ export function App() {
         return next;
       });
     }
-  }, [apiClient, conversations, pendingConversationRename]);
+  }, [apiClient, closeConversationRename, conversations, pendingConversationRename]);
 
   const authenticateBisque = async (payload: {
     username: string;
@@ -8031,10 +8158,13 @@ export function App() {
     setAuthNotice(null);
     setUnsafeNotesDepartureOpen(false);
     setUnsafeTrainingDeparture(null);
+    // Settings holds the profile it loaded. Left open, it would show it to the next account, and save it there.
+    setSettingsDialogOpen(false);
     setBisqueResourceCountsState({ requestKey: "", counts: null });
     setComposerDraftsByConversationId({});
     setComposerDraftExcludedNoteIntentTextByConversationId({});
     pastedComposerTextByConversationRef.current.clear();
+    draftBeforeChatsRef.current = { text: "", pasted: [] };
     setSelectionAsk(null);
     setNoteSelectionCapture(null);
     setNoteSelectionDialogOpen(false);
@@ -8042,6 +8172,8 @@ export function App() {
     setConversations([]);
     setActiveConversationId(null);
     setConversationsHydrated(false);
+    setConversationLoadFailures({});
+    setPageMessage(null);
     conversationSnapshotWriter.reset();
     persistedConversationHashesRef.current = {};
     setActivePanel("chat");
@@ -8055,7 +8187,8 @@ export function App() {
     setAdminOverview(null);
     setAdminMetrics(null);
     setAdminOrganizations([]);
-    setAdminUsers([]);
+    setAdminUsers(NO_ADMIN_USERS);
+    setAdminEveryone(null);
     setAdminRuns([]);
     setAdminIssues([]);
     setAdminLoadErrors({});
@@ -8063,7 +8196,7 @@ export function App() {
     setAdminRunCancellingById({});
     setAdminRunRequeueingById({});
     setAdminDeletingConversationKey(null);
-  }, [conversationSnapshotWriter]);
+  }, [conversationSnapshotWriter, setPageMessage]);
 
   const applyAuthenticatedSession = useCallback(
     (session: BisqueAuthSessionResponse): void => {
@@ -8158,14 +8291,10 @@ export function App() {
         const reconcileAndClear = discardSelectionAppendAttemptRef.current;
         if (!reconcileAndClear) return null;
         await reconcileAndClear(selectionSnapshot, true);
-      } catch (error) {
+      } catch {
         if (notesRecoveryScopeRef.current !== recoveryScope) return null;
+        // The dialog says what is left to settle, and that is all there is to say.
         setNoteSelectionDialogOpen(true);
-        showErrorToast(
-          error instanceof Error
-            ? `Couldn’t finish adding to your note: ${error.message}`
-            : "Couldn’t finish adding to your note. Stay signed in and try again."
-        );
         return null;
       }
     }
@@ -8217,13 +8346,12 @@ export function App() {
     try {
       // Waits for an in-flight review write even when discarding.
       await settleTrainingReviewBeforeDeparture(logoutScope);
-    } catch (error) {
+    } catch {
       if (notesRecoveryScopeRef.current !== logoutScope) return;
       // Never trap the account: an unconfirmed, unreadable or permanently
       // failing review copy gets an explicit discard choice of its own. A
       // discarded copy stays until the server confirms departure below.
       if (!discardReview) {
-        showErrorToast(error instanceof Error ? error.message : "Finish saving your Training review before signing out.");
         setUnsafeTrainingDeparture(departure);
         return;
       }
@@ -8343,37 +8471,33 @@ export function App() {
     setAuthError(nextMessage);
   }, [apiClient, clearAuthViewState]);
 
-  const copyTextWithUiFeedback = useCallback(async (
-    value: string,
-    label: string
-  ): Promise<void> => {
+  const copyOrSay = useCallback(async (value: string, label: string): Promise<void> => {
     const normalizedValue = value.trim();
     if (!normalizedValue) {
       return;
     }
     if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
-      setUiErrorBanner("Clipboard access is unavailable in this browser.");
+      showErrorToast(`Couldn’t copy ${label}. This browser doesn’t let Ultra use the clipboard.`);
       return;
     }
     try {
       await navigator.clipboard.writeText(normalizedValue);
-      setUiErrorBanner(null);
-    } catch (error) {
-      setUiErrorBanner(`Failed to copy ${label}: ${normalizeApiError(error)}`);
+    } catch {
+      showErrorToast(`Couldn’t copy ${label}. Try again.`);
     }
   }, []);
 
   const copyBisqueResourceUri = useCallback(async (resourceUrl: string): Promise<void> => {
-    await copyTextWithUiFeedback(resourceUrl, "BisQue link");
-  }, [copyTextWithUiFeedback]);
+    await copyOrSay(resourceUrl, "the BisQue link");
+  }, [copyOrSay]);
 
   const copyConversationLink = useCallback(async (conversationId: string): Promise<void> => {
-    await copyTextWithUiFeedback(buildConversationUrl(conversationId), "chat link");
-  }, [copyTextWithUiFeedback]);
+    await copyOrSay(buildConversationUrl(conversationId), "the chat link");
+  }, [copyOrSay]);
 
   const copyConversationId = useCallback(async (conversationId: string): Promise<void> => {
-    await copyTextWithUiFeedback(conversationId, "chat ID");
-  }, [copyTextWithUiFeedback]);
+    await copyOrSay(conversationId, "the chat ID");
+  }, [copyOrSay]);
 
   const isSuccessfulBisqueImportStatus = useCallback((
     status: "imported" | "reused" | "error" | string | null | undefined
@@ -8596,7 +8720,7 @@ export function App() {
         setActivePanel("chat");
         setResourceViewerContext(null);
         setViewerOpen(false);
-        setUiErrorBanner(null);
+        setPageMessage(null);
         return {
           uploadedFiles: orderedUploads,
           bisqueLinksByFileId: orderedLinks,
@@ -8611,7 +8735,7 @@ export function App() {
             return detail ? `${item.input_url} (${detail})` : `${item.input_url} (import failed)`;
           })
           .join("; ");
-        setUiErrorBanner(`BisQue import failed: ${details}`);
+        setPageMessage({ ...BISQUE_IMPORT_PROBLEM, details });
       }
       return { uploadedFiles: [], bisqueLinksByFileId: {} };
     } catch (error) {
@@ -8625,7 +8749,7 @@ export function App() {
       if (isBisqueAuthApiError(error)) {
         void promptBisqueAuthentication(normalizeApiError(error));
       }
-      setUiErrorBanner(`BisQue import failed: ${normalizeApiError(error)}`);
+      setPageMessage({ ...BISQUE_IMPORT_PROBLEM, details: normalizeApiError(error) });
       return { uploadedFiles: [], bisqueLinksByFileId: {} };
     }
   }, [
@@ -8633,6 +8757,7 @@ export function App() {
     apiClient,
     isSuccessfulBisqueImportStatus,
     promptBisqueAuthentication,
+    setPageMessage,
     updateConversation,
   ]);
 
@@ -8956,9 +9081,9 @@ export function App() {
         updatedAt: Date.now(),
         noteSearchScopeOverride: value,
       }));
-      window.requestAnimationFrame(() => composerRef.current?.focus());
+      returnFocusToComposer();
     },
-    [updateActiveConversation]
+    [returnFocusToComposer, updateActiveConversation]
   );
   const removeActiveNoteSearchScope = useCallback((): void => {
     const previousOverride = activeConversation?.noteSearchScopeOverride ?? null;
@@ -9050,7 +9175,8 @@ export function App() {
   const activeSending = Boolean(
     activeConversation?.sending || activeConversation?.streamingMessageId
   );
-  const activeChatError = activeConversation?.chatError ?? null;
+  // The first line is for the person. What the server said comes after it, and is folded away.
+  const [activeChatError, ...activeChatErrorDetails] = (activeConversation?.chatError ?? "").split("\n");
   const activeStreamingMessageId = activeConversation?.streamingMessageId ?? null;
   const activeStreamingMessage = useMemo(
     () =>
@@ -9471,6 +9597,11 @@ export function App() {
     () => composerWorkflows?.filterComposerWorkflows(slashWorkflowQuery) ?? [],
     [composerWorkflows, slashWorkflowQuery]
   );
+  // The arrows, the lit row and Enter keep to these. The others are only listed.
+  const choosableSlashWorkflows = useMemo(
+    () => filteredSlashWorkflows.filter((workflow) => !workflow.comingSoon),
+    [filteredSlashWorkflows]
+  );
   const slashWorkflowGroups = useMemo<ComposerWorkflowGroup[]>(() => {
     if (!composerWorkflows) {
       return [];
@@ -9518,11 +9649,16 @@ export function App() {
     };
   }, [composerWorkflows, slashMenuOpen]);
 
+  // A row armed for one query says nothing about the next.
+  useEffect(() => {
+    setActiveSlashWorkflowId(null);
+  }, [slashWorkflowQuery]);
+
   const resolvedActiveSlashWorkflowId = useMemo(() => {
-    if (!slashMenuOpen || filteredSlashWorkflows.length === 0) {
+    if (!slashMenuOpen || !composerWorkflows) {
       return null;
     }
-    if (activeSlashWorkflowId && filteredSlashWorkflows.some((workflow) => workflow.id === activeSlashWorkflowId)) {
+    if (activeSlashWorkflowId && choosableSlashWorkflows.some((workflow) => workflow.id === activeSlashWorkflowId)) {
       return activeSlashWorkflowId;
     }
     // The toolbar picker opens beside a draft the user may keep writing. Only
@@ -9531,8 +9667,15 @@ export function App() {
     if (composerWorkflowPickerOpen) {
       return null;
     }
-    return filteredSlashWorkflows[0]?.id ?? null;
-  }, [activeSlashWorkflowId, composerWorkflowPickerOpen, filteredSlashWorkflows, slashMenuOpen]);
+    return composerWorkflows.bestComposerWorkflow(slashWorkflowQuery, choosableSlashWorkflows)?.id ?? null;
+  }, [
+    activeSlashWorkflowId,
+    choosableSlashWorkflows,
+    composerWorkflowPickerOpen,
+    composerWorkflows,
+    slashMenuOpen,
+    slashWorkflowQuery,
+  ]);
 
   const resolvedActiveComposerResourceId = useMemo(() => {
     if (!composerResourcePickerOpen || composerResources.length === 0) {
@@ -9993,9 +10136,8 @@ export function App() {
         setResourceRefreshToken((value) => value + 1);
         setResourceCollectionRefreshToken((value) => value + 1);
       } catch (error) {
-        const message = normalizeApiError(error);
-        setResourcesError(message);
-        throw Object.assign(new Error(message), { cause: error });
+        showResourceActionError("Not moved", error);
+        throw error;
       }
     },
     [apiClient]
@@ -10072,9 +10214,8 @@ export function App() {
         setResourceRefreshToken((value) => value + 1);
         setResourceCollectionRefreshToken((value) => value + 1);
       } catch (error) {
-        const message = normalizeApiError(error);
-        setResourcesError(message);
-        throw Object.assign(new Error(message), { cause: error });
+        showResourceActionError("Folder not moved to trash", error);
+        throw error;
       }
     },
     [activeResourceCollectionId, apiClient]
@@ -10102,9 +10243,8 @@ export function App() {
         );
         setResourceCollectionRefreshToken((value) => value + 1);
       } catch (error) {
-        const message = normalizeApiError(error);
-        setResourcesError(message);
-        throw Object.assign(new Error(message), { cause: error });
+        showResourceActionError("Not removed from the folder", error);
+        throw error;
       }
     },
     [activeResourceCollection?.collection_id, apiClient]
@@ -10117,9 +10257,9 @@ export function App() {
         return;
       }
       if (!bisqueCredentialsLinked) {
-        setResourcesError(
-          "Link your BisQue account in Settings before pushing resources to BisQue."
-        );
+        showErrorToast("Not pushed to BisQue", {
+          description: "Link your BisQue account in Settings first.",
+        });
         return;
       }
       setResourcesError(null);
@@ -10139,7 +10279,7 @@ export function App() {
             : undefined,
         });
       } catch (error) {
-        setResourcesError(normalizeApiError(error));
+        showResourceActionError("Not pushed to BisQue", error);
       }
     },
     [apiClient, bisqueCredentialsLinked]
@@ -10152,9 +10292,9 @@ export function App() {
         return;
       }
       if (!bisqueCredentialsLinked) {
-        setResourcesError(
-          "Link your BisQue account in Settings before pushing folders to BisQue."
-        );
+        showErrorToast("Folder not pushed to BisQue", {
+          description: "Link your BisQue account in Settings first.",
+        });
         return;
       }
       setResourcesError(null);
@@ -10182,7 +10322,7 @@ export function App() {
           }
         );
       } catch (error) {
-        setResourcesError(normalizeApiError(error));
+        showResourceActionError("Folder not pushed to BisQue", error);
       }
     },
     [apiClient, bisqueCredentialsLinked]
@@ -10347,18 +10487,19 @@ export function App() {
     [apiClient]
   );
 
-  const resourceHasMore = resources.length < resourceTotalCount;
+  const resourceOffset = resources.length + resourcesRepeated;
+  const resourceHasMore = resourceOffset < resourceTotalCount;
 
   const loadMoreResources = useCallback((): void => {
     if (
       authStatus !== "authenticated" ||
       resourcesLoading ||
       resourcesLoadingMore ||
-      resources.length >= resourceTotalCount
+      !resourceHasMore
     ) {
       return;
     }
-    const offset = resources.length;
+    const loaded = new Set(resources.map((resource) => resource.file_id));
     const resourceListParams: ResourceListRequestParams = {
       collectionId: activeResourceCollection?.collection_id ?? "",
       query: debouncedResourceQuery.trim(),
@@ -10371,7 +10512,8 @@ export function App() {
     };
     const activeResourceListKey = buildResourceListKey(resourceListParams);
     setResourcesLoadingMore(true);
-    const request = buildResourceListRequest(apiClient, resourceListParams, offset);
+    setResourcesLoadMoreFailed(false);
+    const request = buildResourceListRequest(apiClient, resourceListParams, resourceOffset);
     void request
       .then((payload) => {
         if (resourceListKeyRef.current !== activeResourceListKey) {
@@ -10388,13 +10530,19 @@ export function App() {
           });
           return merged;
         });
-        setResourceTotalCount(Math.max(0, Math.floor(Number(payload.count) || 0)));
+        const count = Math.max(0, Math.floor(Number(payload.count) || 0));
+        const repeated = payload.resources.filter((resource) => loaded.has(resource.file_id)).length;
+        setResourcesRepeated((previous) =>
+          // Nothing at all is the end, whatever the count says.
+          payload.resources.length > 0 ? previous + repeated : Math.max(0, count - loaded.size)
+        );
+        setResourceTotalCount(count);
       })
-      .catch((error) => {
+      .catch(() => {
         if (resourceListKeyRef.current !== activeResourceListKey) {
           return;
         }
-        setResourcesError(normalizeApiError(error));
+        setResourcesLoadMoreFailed(true);
       })
       .finally(() => {
         if (resourceListKeyRef.current !== activeResourceListKey) {
@@ -10413,15 +10561,16 @@ export function App() {
     resourceSourceFilter,
     resourceStatusFilter,
     resourceTagFilter,
-    resourceTotalCount,
-    resources.length,
+    resourceHasMore,
+    resourceOffset,
+    resources,
     resourcesLoading,
     resourcesLoadingMore,
   ]);
 
-  const refreshAdminConsole = (): void => {
+  const refreshAdminConsole = useCallback((): void => {
     setAdminRefreshToken((value) => value + 1);
-  };
+  }, []);
 
   const createAdminConsoleOrganization = async (
     payload: AdminCreateOrganizationRequest
@@ -10443,58 +10592,59 @@ export function App() {
     }
   };
 
-  const deleteAdminConsoleUser = async (userId: string): Promise<void> => {
-    const key = String(userId || "").trim();
+  // The server has done it before the list shows it, and until then the button would do it a second time: a run
+  // that is requeued twice starts twice. So a row stays busy until its list has loaded again.
+  const actOnAdminRow = async (
+    id: string,
+    {
+      list,
+      setBusy,
+      refusal,
+      action,
+    }: {
+      list: "runs" | "users";
+      setBusy: Dispatch<SetStateAction<Record<string, boolean>>>;
+      refusal: string;
+      action: (key: string) => Promise<unknown>;
+    }
+  ): Promise<void> => {
+    const key = String(id || "").trim();
     if (!key) {
       return;
     }
-    setAdminUserDeletingById((previous) => ({ ...previous, [key]: true }));
-    try {
-      await deleteAdminUser(apiClient, key);
-      setAdminActionError(null);
-      refreshAdminConsole();
-    } catch (error) {
-      setAdminActionError({
-        subject: key,
-        title: "Ultra couldn’t deactivate this account",
-        detail: normalizeApiError(error),
-      });
-    } finally {
-      setAdminUserDeletingById((previous) => {
+    const settle = (): void =>
+      setBusy((previous) => {
         const next = { ...previous };
         delete next[key];
         return next;
       });
+    setBusy((previous) => ({ ...previous, [key]: true }));
+    try {
+      await action(key);
+      setAdminActionError(null);
+      adminRowsToSettleRef.current[list].push(settle);
+      refreshAdminConsole();
+    } catch (error) {
+      setAdminActionError({ subject: key, title: refusal, detail: normalizeApiError(error) });
+      settle();
     }
   };
 
-  const updateAdminConsoleUserStatus = async (
-    userId: string,
-    status: AdminUserStatus
-  ): Promise<void> => {
-    const key = String(userId || "").trim();
-    if (!key) {
-      return;
-    }
-    setAdminUserUpdatingById((previous) => ({ ...previous, [key]: true }));
-    try {
-      await updateAdminUserStatus(apiClient, key, status);
-      setAdminActionError(null);
-      refreshAdminConsole();
-    } catch (error) {
-      setAdminActionError({
-        subject: key,
-        title: "Ultra couldn’t change this account",
-        detail: normalizeApiError(error),
-      });
-    } finally {
-      setAdminUserUpdatingById((previous) => {
-        const next = { ...previous };
-        delete next[key];
-        return next;
-      });
-    }
-  };
+  const deleteAdminConsoleUser = (userId: string): Promise<void> =>
+    actOnAdminRow(userId, {
+      list: "users",
+      setBusy: setAdminUserDeletingById,
+      refusal: "Ultra couldn’t deactivate this account",
+      action: (key) => deleteAdminUser(apiClient, key),
+    });
+
+  const updateAdminConsoleUserStatus = (userId: string, status: AdminUserStatus): Promise<void> =>
+    actOnAdminRow(userId, {
+      list: "users",
+      setBusy: setAdminUserUpdatingById,
+      refusal: "Ultra couldn’t change this account",
+      action: (key) => updateAdminUserStatus(apiClient, key, status),
+    });
 
   const inspectAdminRunEvents = async (runId: string): Promise<void> => {
     const key = String(runId || "").trim();
@@ -10527,7 +10677,7 @@ export function App() {
     }
   };
 
-  const openAdminPanel = (): void => {
+  const openAdminPanel = useCallback((): void => {
     if (!authIsAdmin) {
       return;
     }
@@ -10536,57 +10686,23 @@ export function App() {
     setViewerOpen(false);
     setResourceViewerContext(null);
     refreshAdminConsole();
-  };
+  }, [authIsAdmin, refreshAdminConsole, rememberActiveConversationScrollPosition]);
 
-  const cancelAdminRun = async (runId: string): Promise<void> => {
-    const key = String(runId || "").trim();
-    if (!key) {
-      return;
-    }
-    setAdminRunCancellingById((previous) => ({ ...previous, [key]: true }));
-    try {
-      await apiClient.cancelAdminRun(key);
-      setAdminActionError(null);
-      refreshAdminConsole();
-    } catch (error) {
-      setAdminActionError({
-        subject: key,
-        title: "Ultra couldn’t cancel this run",
-        detail: normalizeApiError(error),
-      });
-    } finally {
-      setAdminRunCancellingById((previous) => {
-        const next = { ...previous };
-        delete next[key];
-        return next;
-      });
-    }
-  };
+  const cancelAdminRun = (runId: string): Promise<void> =>
+    actOnAdminRow(runId, {
+      list: "runs",
+      setBusy: setAdminRunCancellingById,
+      refusal: "Ultra couldn’t cancel this run",
+      action: (key) => apiClient.cancelAdminRun(key),
+    });
 
-  const requeueAdminRun = async (runId: string): Promise<void> => {
-    const key = String(runId || "").trim();
-    if (!key) {
-      return;
-    }
-    setAdminRunRequeueingById((previous) => ({ ...previous, [key]: true }));
-    try {
-      await apiClient.requeueAdminRun(key, "admin requeue");
-      setAdminActionError(null);
-      refreshAdminConsole();
-    } catch (error) {
-      setAdminActionError({
-        subject: key,
-        title: "Ultra couldn’t requeue this run",
-        detail: normalizeApiError(error),
-      });
-    } finally {
-      setAdminRunRequeueingById((previous) => {
-        const next = { ...previous };
-        delete next[key];
-        return next;
-      });
-    }
-  };
+  const requeueAdminRun = (runId: string): Promise<void> =>
+    actOnAdminRow(runId, {
+      list: "runs",
+      setBusy: setAdminRunRequeueingById,
+      refusal: "Ultra couldn’t requeue this run",
+      action: (key) => apiClient.requeueAdminRun(key, "admin requeue"),
+    });
 
   const deleteAdminConversation = async (
     conversationId: string,
@@ -11131,7 +11247,7 @@ export function App() {
     setComposerResourceQuery("");
     setComposerResourcePickerOpen(false);
     setDismissedSlashPrompt(null);
-    focusComposerTextarea();
+    returnFocusToComposer();
   };
 
   const cancelComposerResourcePicker = (): void => {
@@ -11142,7 +11258,7 @@ export function App() {
     setComposerResourcePickerSelection({});
     setComposerResourceQuery("");
     setComposerResourcePickerOpen(false);
-    focusComposerTextarea();
+    returnFocusToComposer();
   };
 
   const handleSelectComposerWorkflow = (workflow: ComposerWorkflowDefinition): void => {
@@ -11346,7 +11462,7 @@ export function App() {
         void restoreResource(resource);
       });
     } catch (error) {
-      setResourcesError(normalizeApiError(error));
+      showResourceActionError("Not moved to trash", error);
     } finally {
       setResourceDeletingById((previous) => {
         const next = { ...previous };
@@ -11375,7 +11491,7 @@ export function App() {
       setResourceCollectionRefreshToken((value) => value + 1);
       setResourcesError(null);
     } catch (error) {
-      setResourcesError(normalizeApiError(error));
+      showResourceActionError("Not restored", error);
     } finally {
       setResourceRestoringById((previous) => {
         const next = { ...previous };
@@ -11409,7 +11525,7 @@ export function App() {
       setResourceCollectionRefreshToken((value) => value + 1);
       setResourcesError(null);
     } catch (error) {
-      setResourcesError(normalizeApiError(error));
+      showResourceActionError("Folder not restored", error);
     } finally {
       setResourceCollectionRestoringById((previous) => {
         const next = { ...previous };
@@ -11419,10 +11535,10 @@ export function App() {
     }
   };
 
-  const restoreSelectedResources = async (targets: ResourceRecord[]): Promise<void> => {
+  const restoreSelectedResources = async (targets: ResourceRecord[]): Promise<boolean> => {
     const fileIds = uniqueFileIds(targets.map((resource) => resource.file_id));
     if (fileIds.length === 0) {
-      return;
+      return false;
     }
     setResourceRestoringById((previous) => {
       const next = { ...previous };
@@ -11451,8 +11567,10 @@ export function App() {
       setResourceRefreshToken((value) => value + 1);
       setResourceCollectionRefreshToken((value) => value + 1);
       setResourcesError(null);
+      return true;
     } catch (error) {
-      setResourcesError(normalizeApiError(error));
+      showResourceActionError("Not restored", error);
+      return false;
     } finally {
       setResourceRestoringById((previous) => {
         const next = { ...previous };
@@ -11464,10 +11582,10 @@ export function App() {
     }
   };
 
-  const deleteSelectedResources = async (targets: ResourceRecord[]): Promise<void> => {
+  const deleteSelectedResources = async (targets: ResourceRecord[]): Promise<boolean> => {
     const fileIds = uniqueFileIds(targets.map((resource) => resource.file_id));
     if (fileIds.length === 0) {
-      return;
+      return false;
     }
     setResourceDeletingById((previous) => {
       const next = { ...previous };
@@ -11488,8 +11606,10 @@ export function App() {
           void restoreSelectedResources(targets);
         }
       );
+      return true;
     } catch (error) {
-      setResourcesError(normalizeApiError(error));
+      showResourceActionError("Not moved to trash", error);
+      return false;
     } finally {
       setResourceDeletingById((previous) => {
         const next = { ...previous };
@@ -11505,9 +11625,12 @@ export function App() {
     setPendingResourceDelete(resource);
   };
 
-  const requestBulkResourceDelete = (resourcesToDelete: ResourceRecord[]): void => {
-    setPendingBulkResourceDelete(resourcesToDelete);
-  };
+  /** Asks, and resolves to whether they were moved. */
+  const requestBulkResourceDelete = (resourcesToDelete: ResourceRecord[]): Promise<boolean> =>
+    new Promise((resolve) => {
+      answerBulkResourceDeleteRef.current = resolve;
+      setPendingBulkResourceDelete(resourcesToDelete);
+    });
 
   const { uploads: composerUploads, trackUpload: trackComposerUpload } = useComposerUploads();
   const activeUploadPercent = activeConversation ? composerUploads[activeConversation.id] : undefined;
@@ -12171,6 +12294,8 @@ export function App() {
     nextValue: string | ((previous: string) => string)
   ): void => {
     if (!activeConversation) {
+      const early = draftBeforeChatsRef.current;
+      early.text = typeof nextValue === "function" ? nextValue(early.text) : nextValue;
       return;
     }
     let resolvedValue = activeConversation.prompt;
@@ -12196,6 +12321,19 @@ export function App() {
       setDismissedSlashPrompt(null);
     }
   }, [activeConversation, dismissedSlashPrompt]);
+
+  // The composer takes text before the list of chats is in. The first chat to open keeps it.
+  useEffect(() => {
+    const early = draftBeforeChatsRef.current;
+    if (!activeConversation || !early.text) {
+      return;
+    }
+    draftBeforeChatsRef.current = { text: "", pasted: [] };
+    early.pasted.forEach(recordInlinePastedText);
+    setActivePromptValue((draft) =>
+      draft.trim() ? `${draft.replace(/\s+$/, "")}\n\n${early.text}` : early.text
+    );
+  }, [activeConversation, recordInlinePastedText, setActivePromptValue]);
 
   /* Paste-to-focus: ⌘V anywhere in a chat routes the clipboard to the composer,
      the paste sibling of type-to-focus above and of the Resources-panel
@@ -12650,14 +12788,18 @@ export function App() {
                data (React key warnings prove it), and an id-only findIndex
                would always land on the first duplicate. */
             messageIndex: currentFindMessageIndex,
+            query: transcriptFindQuery,
+            occurrence: currentFindOccurrence,
             nonce: transcriptFindNonce,
           }
         : null,
     [
       currentFindMessageId,
       currentFindMessageIndex,
+      currentFindOccurrence,
       transcriptFindNonce,
       transcriptFindActive,
+      transcriptFindQuery,
     ]
   );
 
@@ -12952,7 +13094,7 @@ export function App() {
       noteTurnResealInFlightRef.current.add(resealKey);
       const previousMessages = conversation.messages;
       const previousDeletedRunIds = conversation.deletedRunIds ?? [];
-      const previousDraft = conversation.prompt;
+      let previousDraft = "";
       const previousSelectedNotes = conversation.selectedNotes;
       const previousNoteSearchScopeOverride = conversation.noteSearchScopeOverride;
       const previousSelectionContext = conversation.activeSelectionContext;
@@ -12989,7 +13131,10 @@ export function App() {
         } else {
           setPastedComposerTextForConversation(conversationId, []);
         }
-        setActivePromptValue(content);
+        setActivePromptValue((draft) => {
+          previousDraft = draft;
+          return content;
+        });
         focusComposerTextarea();
         showUndoToast("Message moved back to the composer", () => {
           updateConversation(conversationId, (current) => ({
@@ -13024,7 +13169,8 @@ export function App() {
   // Retry / Edit a stopped or failed assistant turn. Both remove the stale
   // user+assistant pair so the retry is a clean re-ask rather than a duplicate;
   // "Retry" re-sends immediately (via pendingRetryPrompt), "Edit" loads the
-  // prompt back into the composer for the user to adjust first.
+  // prompt back into the composer for the user to adjust first. Neither takes
+  // what was typed there since: the question goes out past it, or below it.
   const retryAssistantResponse = useCallback(
     (assistantMessageId: string, options: { edit: boolean }): void => {
       const conversation = activeConversation;
@@ -13077,9 +13223,6 @@ export function App() {
           : null;
       const conversationId = conversation.id;
       const previousMessages = conversation.messages;
-      const previousSelectedNotes = conversation.selectedNotes;
-      const previousNoteSearchScopeOverride = conversation.noteSearchScopeOverride;
-      const previousSelectionContext = conversation.activeSelectionContext;
       const resealKey = `retry:${conversationId}:${assistantMessageId}`;
       if (noteTurnResealInFlightRef.current.has(resealKey)) return;
       noteTurnResealInFlightRef.current.add(resealKey);
@@ -13087,33 +13230,43 @@ export function App() {
         const noteReferences = await resealTurnNotes(conversationId, historicalReferences);
         if (!noteReferences || activeConversationIdentityRef.current !== conversationId) return;
         stopRequestedConversationIdsRef.current.delete(conversationId);
-        updateConversation(conversationId, (current) => ({
-          ...current,
-          updatedAt: Date.now(),
-          messages: removeMessageWithPairedResponse(current.messages, originatingUserMessageId),
-          chatError: null,
-          sending: false,
-          streamingMessageId: null,
-          selectedNotes: noteReferences,
-          noteSearchScopeOverride: historicalNoteSearchScopeOverride,
-          activeSelectionContext: noteSelectionContextForChips(
-            current.activeSelectionContext,
-            noteReferences
-          ),
-        }));
-        if (options.edit) {
-          if (historicalExcludedNoteIntentText.length > 0) {
-            setPastedComposerTextForConversation(
-              conversationId,
-              historicalExcludedNoteIntentText
-            );
-          } else {
-            setPastedComposerTextForConversation(conversationId, []);
+        updateConversation(conversationId, (current) => {
+          const asked = {
+            ...current,
+            updatedAt: Date.now(),
+            messages: removeMessageWithPairedResponse(current.messages, originatingUserMessageId),
+            chatError: null,
+            sending: false,
+            streamingMessageId: null,
+          };
+          if (!options.edit) {
+            return asked;
           }
-          setActivePromptValue(prompt);
+          const selectedNotes = mergeSelectedNoteChips(current.selectedNotes, noteReferences);
+          return {
+            ...asked,
+            selectedNotes,
+            noteSearchScopeOverride:
+              current.noteSearchScopeOverride ?? historicalNoteSearchScopeOverride,
+            activeSelectionContext: noteSelectionContextForChips(
+              current.activeSelectionContext,
+              selectedNotes
+            ),
+          };
+        });
+        if (options.edit) {
+          setPastedComposerTextForConversation(
+            conversationId,
+            boundedNoteIntentExclusions([
+              ...(pastedComposerTextByConversationRef.current.get(conversationId) ?? []),
+              ...historicalExcludedNoteIntentText,
+            ])
+          );
+          setActivePromptValue((draft) =>
+            draft.trim() ? `${draft.replace(/\s+$/, "")}\n\n${prompt}` : prompt
+          );
           focusComposerTextarea();
         } else {
-          setPastedComposerTextForConversation(conversationId, []);
           pendingRetryRef.current = {
             conversationId,
             prompt,
@@ -13125,9 +13278,6 @@ export function App() {
                 ...current,
                 updatedAt: Date.now(),
                 messages: previousMessages,
-                selectedNotes: previousSelectedNotes,
-                noteSearchScopeOverride: previousNoteSearchScopeOverride,
-                activeSelectionContext: previousSelectionContext,
               }));
             },
           };
@@ -13493,20 +13643,20 @@ export function App() {
     if (!conversation) {
       return;
     }
-    if (briefGoneFileIds.length > 0) {
+    // A retry and a queued message bring their own text. What is typed or open in the composer meanwhile
+    // has no say in them: they have left their place already, and would be lost if refused here.
+    const fromComposer = typeof overridePrompt !== "string";
+    if (fromComposer && briefGoneFileIds.length > 0) {
       showErrorToast("A file in this brief is no longer in your library. Remove it or choose another.");
       return;
     }
 
     const composerWorkflowPreset = conversation.composerWorkflowPreset;
-    // A retry passes the originating prompt explicitly; normal sends read the composer.
-    const text = (typeof overridePrompt === "string" ? overridePrompt : activePrompt).trim();
+    const text = (fromComposer ? activePrompt : overridePrompt).trim();
     if (
       !text ||
       conversation.sending ||
-      slashMenuOpen ||
-      composerResourcePickerOpen ||
-      composerNotePickerOpen
+      (fromComposer && (slashMenuOpen || composerResourcePickerOpen || composerNotePickerOpen))
     ) {
       return;
     }
@@ -13906,6 +14056,7 @@ export function App() {
     let chatRequestForRetry: Parameters<ApiClient["chat"]>[0] | null = null;
     let allUploadsForTurn: UploadedFileRecord[] = [];
     let activeLocalRunId: string | null = null;
+    let filesUploaded = false;
 
     try {
       const uploadResult = await uploadPendingFiles(
@@ -13913,6 +14064,7 @@ export function App() {
         conversation.pendingFiles,
         importedUploadedFiles
       );
+      filesUploaded = true;
       if (isChatStopRequested(conversationId)) {
         finalizeStoppedConversation({ conversationId, assistantMessageId, streamedText });
         return;
@@ -14241,12 +14393,7 @@ export function App() {
           sending: false,
           chatError: null,
           streamingMessageId: null,
-          stagedUploadFileIds:
-            consumedUploadFileIds.size > 0
-              ? current.stagedUploadFileIds.filter(
-                  (fileId) => !consumedUploadFileIds.has(fileId)
-                )
-              : current.stagedUploadFileIds,
+          // Its files stay in the composer, as after Stop: Try again sends what is there.
           messages: current.messages.map((item) =>
             item.id === assistantMessageId
                 ? {
@@ -14278,7 +14425,9 @@ export function App() {
               content: "",
               createdAt: Date.now(),
               status: "failed" as const,
-              errorReason: message,
+              // What `message` says of a failure is about the answer.
+              errorReason: filesUploaded ? message : failureDetail,
+              uploadFailed: !filesUploaded,
             },
           ],
         };
@@ -14337,7 +14486,7 @@ export function App() {
     if (!activeConversation || activeConversation.id !== pending.conversationId) {
       return;
     }
-    if (activeConversation.sending) {
+    if (activeConversation.sending || activeConversation.selectionImportPending) {
       return;
     }
     pendingRetryRef.current = null;
@@ -14345,6 +14494,7 @@ export function App() {
       selectedNotes: pending.selectedNotes,
       excludedNoteIntentText: pending.excludedNoteIntentText,
       noteSearchScopeOverride: pending.noteSearchScopeOverride,
+      preserveComposerScope: true,
       onNoteScopeFailure: pending.onNoteScopeFailure,
     });
   }, [activeConversation]);
@@ -14412,6 +14562,7 @@ export function App() {
       selectedNotes: [],
       noteSearchScopeOverride: null,
       activeSelectionContext: withoutNoteAccess(current.activeSelectionContext),
+      chatError: null,
     }));
     setPastedComposerTextForConversation(conversation.id, []);
     setActivePromptValue("");
@@ -14478,6 +14629,9 @@ export function App() {
     setPastedComposerTextForConversation,
     updateConversation,
   ]);
+
+  /* The files of a refused steer are uploaded by then, so the next steer has none left to upload. */
+  const refusedSteerFileIdsRef = useRef<Map<string, string[]>>(new Map());
 
   /* Steer the RUNNING turn (Phase 1 of double texting): the control plane
      stores the message durably and the worker folds it into the agent loop at
@@ -14569,10 +14723,13 @@ export function App() {
         updatedAt: Date.now(),
         noteSearchScopeOverride: null,
         messages,
+        chatError: null,
       };
     });
     void (async () => {
-      let fileIds: string[] = [];
+      let fileIds = (refusedSteerFileIdsRef.current.get(conversationId) ?? []).filter((fileId) =>
+        conversation.stagedUploadFileIds.includes(fileId)
+      );
       if (pendingFilesSnapshot.length > 0) {
         try {
           const uploadResult = await uploadPendingFiles(
@@ -14580,7 +14737,10 @@ export function App() {
             pendingFilesSnapshot,
             uploadedFilesSnapshot
           );
-          fileIds = uploadResult.newlyUploadedFiles.map((file) => file.file_id);
+          fileIds = uniqueFileIds([
+            ...fileIds,
+            ...uploadResult.newlyUploadedFiles.map((file) => file.file_id),
+          ]);
         } catch (uploadError) {
           // Never send a partial steer: with the upload failed, withdraw the
           // optimistic row and hand the text back to the draft. The files are
@@ -14589,10 +14749,7 @@ export function App() {
             ...current,
             updatedAt: Date.now(),
             messages: current.messages.filter((item) => item.steerId !== steerId),
-            chatError:
-              uploadError instanceof Error
-                ? `Attachment upload failed — ${uploadError.message}`
-                : "Attachment upload failed.",
+            chatError: `Couldn’t upload your files. Your message is back in the composer.\n${normalizeApiError(uploadError)}`,
           }));
           setActivePromptValue((previous) =>
             previous.trim() ? `${previous.replace(/\s+$/, "")}\n\n${text}` : text
@@ -14611,6 +14768,7 @@ export function App() {
           return;
         }
       }
+      refusedSteerFileIdsRef.current.delete(conversationId);
       return apiClient
       .steerRun(runId, { steerId, text, fileIds })
       .then((record) => {
@@ -14686,9 +14844,11 @@ export function App() {
             updatedAt: Date.now(),
             noteSearchScopeOverride: conversation.noteSearchScopeOverride,
             messages,
+            chatError: "Couldn’t add this to the running answer. Your message is back in the composer.",
           };
         });
         if (!isSteeringClosedError(error)) {
+          refusedSteerFileIdsRef.current.set(conversationId, fileIds);
           setActivePromptValue((previous) =>
             previous.trim() ? `${previous.replace(/\s+$/, "")}\n\n${text}` : text
           );
@@ -14733,14 +14893,14 @@ export function App() {
         return true;
       }
       if (slashMenuOpen) {
-        if ((event.key === "ArrowDown" || event.key === "ArrowUp") && filteredSlashWorkflows.length > 0) {
+        if ((event.key === "ArrowDown" || event.key === "ArrowUp") && choosableSlashWorkflows.length > 0) {
           event.preventDefault();
           const direction = event.key === "ArrowDown" ? 1 : -1;
-          const currentIndex = filteredSlashWorkflows.findIndex(
+          const currentIndex = choosableSlashWorkflows.findIndex(
             (workflow) => workflow.id === resolvedActiveSlashWorkflowId
           );
-          const nextIndex = cycleListIndex(currentIndex, direction, filteredSlashWorkflows.length);
-          setActiveSlashWorkflowId(filteredSlashWorkflows[nextIndex]?.id ?? null);
+          const nextIndex = cycleListIndex(currentIndex, direction, choosableSlashWorkflows.length);
+          setActiveSlashWorkflowId(choosableSlashWorkflows[nextIndex]?.id ?? null);
           return true;
         }
         if (event.key === "Enter" && composerWorkflowPickerOpen) {
@@ -14750,7 +14910,7 @@ export function App() {
             return false;
           }
           event.preventDefault();
-          const highlightedWorkflow = filteredSlashWorkflows.find(
+          const highlightedWorkflow = choosableSlashWorkflows.find(
             (workflow) => workflow.id === resolvedActiveSlashWorkflowId
           );
           if (highlightedWorkflow) {
@@ -14759,9 +14919,9 @@ export function App() {
           return true;
         }
         if (event.key === "Enter") {
-          const selectedWorkflow =
-            filteredSlashWorkflows.find((workflow) => workflow.id === resolvedActiveSlashWorkflowId) ??
-            filteredSlashWorkflows[0];
+          const selectedWorkflow = choosableSlashWorkflows.find(
+            (workflow) => workflow.id === resolvedActiveSlashWorkflowId
+          );
           event.preventDefault();
           if (selectedWorkflow) {
             handleSelectComposerWorkflow(selectedWorkflow);
@@ -15032,21 +15192,10 @@ export function App() {
       const conversation = conversations.find(
         (item) => item.id === welcomeResumeTarget.conversationId
       );
-      const title = conversation?.title?.trim() ?? "";
-      const isGenericDraftTitle =
-        !title || title === "New conversation" || title === "Unsent draft";
       return {
         conversationId: welcomeResumeTarget.conversationId,
         kind: "resume",
-        label:
-          welcomeResumeTarget.kind === "active-run"
-            ? title && title !== "New conversation"
-              ? `Resume “${title}”`
-              : "Resume active run"
-            : isGenericDraftTitle
-              ? "Resume unsent draft"
-              : `Resume draft in “${title}”`,
-        meta: welcomeResumeTarget.kind === "active-run" ? "Run in progress" : "Unsent",
+        ...resumeWords(welcomeResumeTarget.kind, conversation?.title?.trim() ?? ""),
       };
     }
     return welcomeStarterConversation
@@ -15066,7 +15215,8 @@ export function App() {
      Re-fires per conversation so switching into any empty chat lands typing-
      ready, exactly like the New-chat action feels. */
   useEffect(() => {
-    if (welcomeStageActive) {
+    // The chats can come in under a menu or Recents, and taking the focus would close those.
+    if (welcomeStageActive && !hasBlockingOverlay()) {
       focusComposerTextarea();
     }
   }, [welcomeStageActive, activeConversationId, focusComposerTextarea]);
@@ -15080,8 +15230,7 @@ export function App() {
           audienceId={proModeIntroIdentity}
           onTryPro={() => handleSelectComposerIntelligenceMode("pro")}
           onDismissed={() => {
-            // A phone would answer this with its keyboard.
-            if (!isPhoneView) {
+            if (textTakesFocusBack()) {
               focusComposerTextarea();
             }
           }}
@@ -15090,10 +15239,42 @@ export function App() {
     [
       focusComposerTextarea,
       handleSelectComposerIntelligenceMode,
-      isPhoneView,
       proModeIntroIdentity,
       proNoticeActive,
     ]
+  );
+
+  // Try again goes while the chat loads. Then the text takes the focus, or a new Try again.
+  const loadAgainRef = useRef<HTMLButtonElement | null>(null);
+  const noteLoadAgain = useActionFocus(
+    activeConversation?.hydrated === false && activeConversationLoadFailure === undefined,
+    () =>
+      loadAgainRef.current ??
+      (textTakesFocusBack() ? (composerRef.current?.element ?? null) : null)
+  );
+  const activeConversationLoadProblem = useMemo(
+    () =>
+      activeConversationId && activeConversationLoadFailure !== undefined ? (
+        <Problem
+          className="chat-width-frame mx-auto"
+          title="Couldn’t load this chat"
+          details={activeConversationLoadFailure}
+          actions={
+            <Button
+              ref={loadAgainRef}
+              type="button"
+              variant="outline"
+              onClick={() => {
+                noteLoadAgain();
+                void ensureConversationHydrated(activeConversationId);
+              }}
+            >
+              Try again
+            </Button>
+          }
+        />
+      ) : null,
+    [activeConversationId, activeConversationLoadFailure, ensureConversationHydrated, noteLoadAgain]
   );
 
   // Contextual title for the mobile top bar: the panel name, or the active
@@ -15113,53 +15294,32 @@ export function App() {
                 activeConversation.messages.some((message) => message.role === "user")
               ? activeConversation.title
               : null;
-  // Every view needs exactly one document heading, and the app had none: the
-  // outline started at an H2 inside message prose, so a screen reader's
-  // heading rotor opened onto whatever the model happened to write. The
-  // visible chrome already names the view in a different place per panel (the
-  // mobile bar, a page header, or nothing at all in chat), so this H1 is
-  // screen-reader-only — it gives assistive tech a stable "where am I" anchor
-  // without adding a second visible title.
-  // Lens names its file in a heading of its own, so this one stays the view's name.
+  // Every screen has one h1. Where its name is drawn, that is it: in the ScreenHeader, or on a phone in the
+  // top bar. This one is for screen readers, where nothing on screen says the name: on Home, and over a chat
+  // on a wide screen.
   const documentHeading =
-    activePanel === "scientific-viewer"
-      ? "Lens"
-      : (mobileShellTitle ?? (activePanel === "chat" ? "New chat" : "Ultra"));
-  const showAppShellBanner = shouldShowAppShellBanner(activePanel, uiErrorBanner);
+    activePanel !== "chat" || (isPhoneView && mobileShellTitle)
+      ? null
+      : (mobileShellTitle ??
+        (activeConversation?.hydrated === false ? activeConversation.title : "New chat"));
+  const MobileShellTitle = isPhoneView && mobileShellTitle ? "h1" : "div";
+  const historyListState: HistoryListState =
+    conversationListFailure !== null ? "failed" : conversationsHydrated ? "ready" : "loading";
+  // The open sidebar says this itself, beside the chats that are missing.
+  const listProblem: PageMessage | null =
+    conversationListFailure !== null && newChatLandingActive && (isPhoneView || !sidebarOpen)
+      ? {
+          kind: "problem",
+          title: "Couldn’t load your chats",
+          details: conversationListFailure,
+          action: { label: "Reload", onSelect: () => window.location.reload() },
+        }
+      : null;
+  const shownPageMessage = pageMessage ?? listProblem;
 
-  if (authStatus !== "authenticated") {
-    if (authStatus === "checking" || authProvider === "workos") {
-      return (
-        <WorkOSRedirectScreen
-          checking={authStatus === "checking"}
-          loading={authSubmitting || authStatus === "checking"}
-          errorMessage={authStatus === "checking" ? null : authError}
-          statusMessage={authStatus === "checking" ? null : authNotice}
-          onRetry={retryHostedAuth}
-        />
-      );
-    }
-
-    return (
-      <Suspense fallback={<AuthScreenLoadingFallback />}>
-        <LazyAuthScreen
-          authProvider={authProvider}
-          bisqueRoot={bisqueRootForAuth}
-          bisqueHomeUrl={bisqueNavLinks?.home ?? undefined}
-          allowGuest={authGuestEnabled}
-          loading={authSubmitting}
-          errorMessage={authError}
-          statusMessage={authNotice}
-          onAuthenticate={authenticateBisque}
-          onStartHostedAuth={startHostedAuth}
-          onRequestAccount={requestAccount}
-        />
-      </Suspense>
-    );
-  }
-
-  // The sidebar and the collapsed rail both draw these, in this order.
-  const sidebarPlaces: SidebarPlace[] = [
+  // The sidebar and the collapsed rail both draw these, in this order. All of it is kept between keys, so that
+  // typing in the composer draws neither.
+  const sidebarPlaces = useMemo((): SidebarPlace[] => [
     {
       id: "new-chat",
       label: "New chat",
@@ -15209,8 +15369,17 @@ export function App() {
       active: activePanel === "scientific-viewer",
       onSelect: openScientificViewerPanel,
     },
-  ];
-  const bisquePlaces: SidebarPlace[] = bisqueNavLinks
+  ], [
+    activePanel,
+    authIsAdmin,
+    createNewConversation,
+    openAdminPanel,
+    openNotesPanel,
+    openResourcesPanel,
+    openScientificViewerPanel,
+    openTrainingPanel,
+  ]);
+  const bisquePlaces = useMemo((): SidebarPlace[] => bisqueNavLinks
     ? [
         {
           id: "bisque",
@@ -15256,8 +15425,8 @@ export function App() {
           icon: <ImageIcon aria-hidden />,
           disabled: true,
         },
-      ];
-  const accountMenuProps = {
+      ], [bisqueCredentialsLinked, bisqueNavLinks, bisqueResourceCounts, openSettings]);
+  const accountMenuProps = useMemo(() => ({
     authUser,
     authMode,
     authIsAdmin,
@@ -15266,7 +15435,42 @@ export function App() {
     onOpenUsage: () => openSettings("usage"),
     onOpenSettings: () => openSettings("general"),
     onLogout: logoutBisque,
-  };
+  }), [authIsAdmin, authMode, authUser, logoutBisque, openSettings, setThemePreference, themePreference]);
+  const compactAccountButton = useMemo(
+    () => <SidebarAccountSettingsButton {...accountMenuProps} compact />,
+    [accountMenuProps]
+  );
+
+  if (authStatus !== "authenticated") {
+    if (authStatus === "checking" || authProvider === "workos") {
+      return (
+        <WorkOSRedirectScreen
+          checking={authStatus === "checking"}
+          loading={authSubmitting || authStatus === "checking"}
+          errorMessage={authStatus === "checking" ? null : authError}
+          statusMessage={authStatus === "checking" ? null : authNotice}
+          onRetry={retryHostedAuth}
+        />
+      );
+    }
+
+    return (
+      <Suspense fallback={<AuthScreenLoadingFallback />}>
+        <LazyAuthScreen
+          authProvider={authProvider}
+          bisqueRoot={bisqueRootForAuth}
+          bisqueHomeUrl={bisqueNavLinks?.home ?? undefined}
+          allowGuest={authGuestEnabled}
+          loading={authSubmitting}
+          errorMessage={authError}
+          statusMessage={authNotice}
+          onAuthenticate={authenticateBisque}
+          onStartHostedAuth={startHostedAuth}
+          onRequestAccount={requestAccount}
+        />
+      </Suspense>
+    );
+  }
 
   return (
     <SidebarProvider
@@ -15299,14 +15503,17 @@ export function App() {
         collapsible="icon"
         className="app-sidebar"
       >
-        <CollapsedSidebarRail
-          places={sidebarPlaces}
-          bisquePlaces={bisquePlaces}
-          recentItems={collapsedRecentItems}
-          activeConversationId={activePanel === "chat" ? (activeConversation?.id ?? null) : null}
-          onOpenRecent={openHistoryItem}
-          account={<SidebarAccountSettingsButton {...accountMenuProps} compact />}
-        />
+        {isPhoneView ? null : (
+          <CollapsedSidebarRail
+            places={sidebarPlaces}
+            bisquePlaces={bisquePlaces}
+            recentItems={collapsedRecentItems}
+            recentsState={historyListState}
+            activeConversationId={activePanel === "chat" ? (activeConversation?.id ?? null) : null}
+            onOpenRecent={openHistoryItem}
+            account={compactAccountButton}
+          />
+        )}
         <SidebarHeader className="app-sidebar-header box-content h-(--frame-header) shrink-0 flex-row items-center justify-between pt-[env(safe-area-inset-top,0px)] pr-2 pb-0 pl-4">
           <Button
             type="button"
@@ -15316,16 +15523,20 @@ export function App() {
             aria-label="Start a new chat"
             {...mobileSidebarCloseProps}
           >
-            <span className="app-sidebar-brand-mark flex size-8 shrink-0 items-center justify-center rounded-row bg-(--fill-1) text-primary">
+            <span className="flex size-8 shrink-0 items-center justify-center rounded-row bg-(--fill-1) text-primary">
               <BisqueMarkIcon className="size-4" />
             </span>
             <BrandWordmark className="app-shell-brand truncate" />
           </Button>
           <Tip label="Collapse sidebar" shortcut="⌘B" side="right">
-            <SidebarTrigger aria-label="Collapse sidebar" />
+            <SidebarTrigger when="expanded" aria-label="Collapse sidebar" />
           </Tip>
         </SidebarHeader>
-        <SidebarContent className="app-sidebar-content gap-0 overflow-x-hidden overscroll-contain max-md:pt-1 max-md:pb-2">
+        <SidebarContent
+          role="navigation"
+          aria-label="Places and chats"
+          className="app-sidebar-content gap-0 overflow-x-hidden overscroll-contain max-md:pt-1 max-md:pb-2"
+        >
           <div className="app-sidebar-static shrink-0">
             <SidebarGroup>
               <SidebarPlaces places={sidebarPlaces} />
@@ -15339,72 +15550,51 @@ export function App() {
           {/* On a desktop the places stay put and only the chats scroll, until a low window would leave
               them no room. On a phone the whole list scrolls under the account row. */}
           <div className="app-sidebar-history-scroll min-h-48 flex-1 overflow-y-auto overscroll-contain pb-2 max-md:min-h-0 max-md:flex-none max-md:overflow-visible">
-            {historyGroups.length === 0 ? (
-              <SidebarGroup className="app-history-group mt-5">
-                <SidebarGroupLabel>Recents</SidebarGroupLabel>
-                {conversationListFailed ? (
-                  <div className="flex items-center justify-between pl-3 text-body text-muted-foreground">
-                    <p role="status">Couldn’t load your chats</p>
-                    <Button type="button" variant="ghost" onClick={() => window.location.reload()}>
-                      Reload
-                    </Button>
-                  </div>
-                ) : conversationsHydrated ? (
-                  <p className="flex h-(--control) items-center px-3 text-body text-muted-foreground">
-                    No chats yet
-                  </p>
-                ) : (
-                  // The list is still on its way. Saying "No chats yet" here would read as an empty account.
-                  <Loading label="Loading chats…" className="gap-0 px-3">
-                    {["w-4/5", "w-3/5", "w-2/3", "w-1/2"].map((width) => (
-                      <div key={width} className="flex h-(--control) items-center">
-                        <Skeleton className={cn("h-3.5", width)} />
-                      </div>
-                    ))}
-                  </Loading>
-                )}
-              </SidebarGroup>
-            ) : (
-              historyGroups.map((group) => (
-                <SidebarGroup key={group.period} className="app-history-group mt-5">
-                  <SidebarGroupLabel>
-                    {group.period === "Today" ? "Recents" : group.period}
-                  </SidebarGroupLabel>
-                  <SidebarMenu>
-                    {group.conversations.map((conversation) =>
-                      pendingConversationRename?.id === conversation.id ? (
-                        <SidebarMenuItem key={conversation.id}>
-                          <ConversationRenameEditor
-                            conversation={conversation}
-                            value={pendingConversationRename.title}
-                            disabled={Boolean(conversationRenamingById[conversation.id])}
-                            onTitleChange={updatePendingConversationRenameTitle}
-                            onSubmit={submitConversationRename}
-                            onCancel={cancelConversationRename}
-                          />
-                        </SidebarMenuItem>
-                      ) : (
-                        <ConversationHistoryRow
-                          key={conversation.id}
+            {historyGroups.map((group) => (
+              <SidebarGroup key={group.period} className="app-history-group mt-5">
+                <SidebarGroupLabel>
+                  {group.period === "Today" ? "Recents" : group.period}
+                </SidebarGroupLabel>
+                <SidebarMenu>
+                  {group.conversations.map((conversation) =>
+                    pendingConversationRename?.id === conversation.id ? (
+                      <SidebarMenuItem key={conversation.id}>
+                        <ConversationRenameEditor
                           conversation={conversation}
-                          active={
-                            activePanel === "chat" &&
-                            conversation.id === activeConversation?.id
-                          }
-                          deleting={Boolean(conversationDeletingById[conversation.id])}
-                          renaming={Boolean(conversationRenamingById[conversation.id])}
-                          onOpen={openHistoryItem}
-                          onCopyLink={copyConversationLink}
-                          onCopyId={copyConversationId}
-                          onRename={startConversationRename}
-                          onDelete={requestConversationDelete}
+                          value={pendingConversationRename.title}
+                          disabled={Boolean(conversationRenamingById[conversation.id])}
+                          onTitleChange={updatePendingConversationRenameTitle}
+                          onSubmit={submitConversationRename}
+                          onCancel={closeConversationRename}
                         />
-                      )
-                    )}
-                  </SidebarMenu>
-                </SidebarGroup>
-              ))
-            )}
+                      </SidebarMenuItem>
+                    ) : (
+                      <ConversationHistoryRow
+                        key={conversation.id}
+                        conversation={conversation}
+                        active={
+                          activePanel === "chat" &&
+                          conversation.id === activeConversation?.id
+                        }
+                        deleting={Boolean(conversationDeletingById[conversation.id])}
+                        renaming={Boolean(conversationRenamingById[conversation.id])}
+                        onOpen={openHistoryItem}
+                        onCopyLink={copyConversationLink}
+                        onCopyId={copyConversationId}
+                        onRename={startConversationRename}
+                        onDelete={requestConversationDelete}
+                      />
+                    )
+                  )}
+                </SidebarMenu>
+              </SidebarGroup>
+            ))}
+            {historyGroups.length === 0 || historyListState === "failed" ? (
+              <SidebarGroup className="app-history-group mt-5">
+                {historyGroups.length === 0 ? <SidebarGroupLabel>Recents</SidebarGroupLabel> : null}
+                <HistoryListStatus state={historyListState} />
+              </SidebarGroup>
+            ) : null}
             {conversationListHasMore ? (
               <SidebarGroup>
                 <Button
@@ -15414,7 +15604,7 @@ export function App() {
                   onClick={() => {
                     void loadMoreConversations();
                   }}
-                  disabled={conversationListLoadingMore}
+                  aria-disabled={conversationListLoadingMore || undefined}
                 >
                   {conversationListLoadingMore ? "Loading chats…" : "Load 25 more chats"}
                 </Button>
@@ -15480,20 +15670,20 @@ export function App() {
               : undefined
           }
         >
-          <h1 className="sr-only">{documentHeading}</h1>
+          {documentHeading ? <h1 className="sr-only">{documentHeading}</h1> : null}
           <div className="app-mobile-shell-bar md:hidden">
             {/* A screen that has gone one level in portals its way back in here, in place of the sidebar
                 button. */}
             <div ref={setPhoneBarLeadingSlot} className="app-mobile-shell-leading">
               <SidebarTrigger className="app-mobile-sidebar-trigger" aria-label="Open navigation" />
             </div>
-            <div className="app-mobile-shell-title">
+            <MobileShellTitle className="app-mobile-shell-title">
               {activePanel === "scientific-viewer" && lensFileName ? (
-                <MiddleTruncate className="justify-center">{lensFileName}</MiddleTruncate>
+                <MiddleTruncate className="justify-center text-center">{lensFileName}</MiddleTruncate>
               ) : (
                 mobileShellTitle ?? <BrandWordmark />
               )}
-            </div>
+            </MobileShellTitle>
             {/* One action. Home and Chat put theirs here; every other screen portals its own into this
                 slot from its ScreenHeader, where the action's state lives. */}
             <div ref={setPhoneBarActionSlot} className="app-mobile-shell-action">
@@ -15511,11 +15701,32 @@ export function App() {
             </div>
           </div>
 
-          {showAppShellBanner ? (
+          {shownPageMessage ? (
             <div className="z-(--layer-sticky) shrink-0 bg-background px-(--gutter) pt-3">
-              <SystemMessage variant={appShellBannerVariant(uiErrorBanner)}>
-                {uiErrorBanner}
-              </SystemMessage>
+              {/* On the chat's own column, since it is about the chat. */}
+              <div className="chat-width-frame mx-auto">
+                {shownPageMessage.kind === "notice" ? (
+                  <SystemMessage>{shownPageMessage.text}</SystemMessage>
+                ) : (
+                  <Problem
+                    title={shownPageMessage.title}
+                    details={shownPageMessage.details}
+                    actions={
+                      shownPageMessage.action ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={shownPageMessage.action.onSelect}
+                        >
+                          {shownPageMessage.action.label}
+                        </Button>
+                      ) : null
+                    }
+                  >
+                    {shownPageMessage.next}
+                  </Problem>
+                )}
+              </div>
             </div>
           ) : null}
 
@@ -15525,7 +15736,7 @@ export function App() {
                 className="flex-wrap"
                 action={
                   <>
-                    <Button type="button" variant="secondary" className="ml-2" onClick={() => setNoteSelectionDialogOpen(true)}>
+                    <Button type="button" variant="outline" className="ml-2" onClick={() => setNoteSelectionDialogOpen(true)}>
                       Resume
                     </Button>
                     <Button
@@ -15533,13 +15744,9 @@ export function App() {
                       variant="ghost"
                       onClick={() => {
                         void discardSelectionAppendAttempt(activeNoteSelectionCapture, true).catch(
-                          (error: unknown) => {
+                          () => {
                             setNoteSelectionDialogOpen(true);
-                            showErrorToast(
-                              error instanceof Error
-                                ? `Couldn’t discard this: ${error.message}`
-                                : "Couldn’t discard this. It is still here."
-                            );
+                            showErrorToast("Couldn’t discard this. It is still here.");
                           }
                         );
                       }}
@@ -15567,7 +15774,9 @@ export function App() {
                 metricsRangeDays={adminMetricsRangeDays}
                 onMetricsRangeDaysChange={setAdminMetricsRangeDays}
                 organizations={adminOrganizations}
-                users={adminUsers}
+                users={adminUsers.users}
+                userCount={adminUsers.count}
+                everyone={adminEveryone}
                 runs={adminRuns}
                 issues={adminIssues}
                 loadingOverview={adminLoadingOverview}
@@ -15631,6 +15840,7 @@ export function App() {
                 hasMore={resourceHasMore}
                 error={resourcesError}
                 loadFailed={resourcesLoadFailed}
+                loadMoreFailed={resourcesLoadMoreFailed}
                 onDismissError={() => setResourcesError(null)}
                 query={resourceQuery}
                 kindFilter={resourceKindFilter}
@@ -15671,12 +15881,8 @@ export function App() {
                   void restoreResource(resource);
                 }}
                 onRemoveResourceFromCollection={removeResourceFromActiveCollection}
-                onDeleteSelectedResources={(selectedResources: ResourceRecord[]) => {
-                  requestBulkResourceDelete(selectedResources);
-                }}
-                onRestoreSelectedResources={(selectedResources: ResourceRecord[]) => {
-                  void restoreSelectedResources(selectedResources);
-                }}
+                onDeleteSelectedResources={requestBulkResourceDelete}
+                onRestoreSelectedResources={restoreSelectedResources}
                 onCreateCollectionFromSelection={createResourceFolderFromSelection}
                 onAddSelectionToCollection={addResourcesToFolderFromSelection}
                 onLoadResourceShareGrants={loadResourceShareGrantsFromResources}
@@ -15834,6 +16040,7 @@ export function App() {
                   welcomeName={deriveFirstName(authUser)}
                   welcomeNonce={welcomeNonce}
                   welcomeNotice={proNotice}
+                  loadProblem={activeConversationLoadProblem}
                   messages={activeMessages}
                   streamingMessageId={activeStreamingMessageId}
                   copiedMessageId={copiedMessageId}
@@ -15877,7 +16084,11 @@ export function App() {
           >
             <div className="chat-width-frame mx-auto">
               {activeChatError ? (
-                <Problem title={activeChatError} className="mb-3 px-4" />
+                <Problem
+                  title={activeChatError}
+                  details={activeChatErrorDetails.join("\n")}
+                  className="mb-3 px-4"
+                />
               ) : null}
               <FileUpload
                 onFilesAdded={attachFilesToActiveConversation}
@@ -16123,7 +16334,7 @@ export function App() {
             <WelcomeStarters
               notice={proNotice}
               primaryAction={welcomePrimaryAction}
-              firstUse={conversationsHydrated && historyItems.length === 0}
+              firstUse={historyListState === "ready" && historyItems.length === 0}
               onOpenConversation={openConversationById}
               onDraftDashboard={startDashboardDraft}
               onOpenLens={openScientificViewerPanel}
@@ -16246,6 +16457,7 @@ export function App() {
               ).map((note) => note.note_id)}
               onOpenChange={setComposerNotePickerOpen}
               onSelect={attachNoteToActiveConversation}
+              onReturnFocus={returnFocusToComposer}
             />
           </Suspense>
         ) : null}
@@ -16303,6 +16515,7 @@ export function App() {
                 )
               }
               onNewNote={startNoteFromSelection}
+              onReturnFocus={returnFocusToComposer}
             />
           </Suspense>
         ) : null}
@@ -16394,7 +16607,7 @@ export function App() {
             void deleteConversationFromHistory(targetId);
           }}
         >
-          {`“${pendingConversationDelete?.title ?? "This conversation"}”, its messages, results and files are erased. This can’t be undone.`}
+          {`“${pendingConversationDelete?.title ?? "This conversation"}”, its messages, results and the files Ultra made in it are erased. Files you added stay in Resources. This can’t be undone.`}
         </ConfirmDialog>
         <ConfirmDialog
           open={Boolean(pendingResourceDelete)}
@@ -16413,7 +16626,7 @@ export function App() {
             void deleteResource(target);
           }}
         >
-          {`“${pendingResourceDelete?.original_name ?? "This file"}” stays in the trash until you restore it.`}
+          {`You can restore “${pendingResourceDelete?.original_name ?? "this file"}” from the trash for 30 days. After that it is erased.`}
         </ConfirmDialog>
         <ConfirmDialog
           open={pendingBulkResourceDelete.length > 0}
@@ -16429,16 +16642,18 @@ export function App() {
               Boolean(resourceDeletingById[resource.file_id])
             )
           }
-          onClose={() => setPendingBulkResourceDelete([])}
-          onConfirm={() => {
-            const targets = pendingBulkResourceDelete;
+          onClose={() => {
             setPendingBulkResourceDelete([]);
-            void deleteSelectedResources(targets);
+            answerBulkResourceDeleteRef.current(false);
+          }}
+          onConfirm={() => {
+            // Closing comes next and says no, but only the first answer counts.
+            answerBulkResourceDeleteRef.current(deleteSelectedResources(pendingBulkResourceDelete));
           }}
         >
           {pendingBulkResourceDelete.length === 1
-            ? "It stays in the trash until you restore it."
-            : "They stay in the trash until you restore them."}
+            ? "You can restore it from the trash for 30 days. After that it is erased."
+            : "You can restore them from the trash for 30 days. After that they are erased."}
         </ConfirmDialog>
       </SidebarInset>
       </PhoneBarLeadingProvider>

@@ -4,10 +4,6 @@ import (
 	"container/list"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
-	"fmt"
-	"io"
-	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -40,10 +36,9 @@ type cacheItem struct {
 	size int64
 }
 
-// cachedResponse is the captured engine response: status, content-type, the forwarded
+// cachedResponse is a captured success of the engine: content-type, the forwarded
 // x-volume-*/x-image-* sidecar headers, and the body bytes.
 type cachedResponse struct {
-	status      int
 	contentType string
 	headers     http.Header
 	body        []byte
@@ -159,123 +154,13 @@ func imageCacheKey(endpoint string, query url.Values) (string, bool) {
 	return hex.EncodeToString(sum[:]), true
 }
 
-// proxyImageServiceCached serves a repeatable image-read endpoint through the response cache:
-// a cache hit replays captured bytes without touching the engine; a miss fetches, serves, and
-// stores a successful response. Falls back to the plain streaming proxy when the cache is
-// disabled or the request can't be keyed.
-func (deps ServerDeps) proxyImageServiceCached(w http.ResponseWriter, r *http.Request, endpoint string, query url.Values, fallback ...http.HandlerFunc) {
-	deps.proxyImageServiceCachedVia(deps.imageCache, w, r, endpoint, query, fallback...)
-}
-
-// proxyImageServiceSliceCached routes /slice through the dedicated slice cache so a
-// z-scrub burst of one-shot slice URLs can't evict the viewer's tile/atlas working
-// set from the main cache. Falls back to the main cache if the slice cache is off.
-func (deps ServerDeps) proxyImageServiceSliceCached(w http.ResponseWriter, r *http.Request, endpoint string, query url.Values, fallback ...http.HandlerFunc) {
-	cache := deps.sliceCache
-	if cache == nil {
-		cache = deps.imageCache
+// planeCache is where single planes are kept. A z-scrub asks for many of them once each; in a cache of their own they
+// cannot push the viewer's tiles and atlases out of the main one. When it is switched off, planes share the main one.
+func (deps ServerDeps) planeCache() *imageResponseCache {
+	if deps.sliceCache != nil {
+		return deps.sliceCache
 	}
-	deps.proxyImageServiceCachedVia(cache, w, r, endpoint, query, fallback...)
-}
-
-func (deps ServerDeps) proxyImageServiceCachedVia(cache *imageResponseCache, w http.ResponseWriter, r *http.Request, endpoint string, query url.Values, fallback ...http.HandlerFunc) {
-	if cache == nil {
-		deps.proxyImageService(w, r, endpoint, query, fallback...)
-		return
-	}
-	key, ok := imageCacheKey(endpoint, query)
-	if !ok {
-		deps.proxyImageService(w, r, endpoint, query, fallback...)
-		return
-	}
-	if resp, hit := cache.get(key); hit {
-		writeCachedResponse(w, resp, "hit")
-		return
-	}
-
-	base := strings.TrimRight(strings.TrimSpace(deps.ImageServiceURL), "/")
-	target := base + endpoint
-	if encoded := query.Encode(); encoded != "" {
-		target += "?" + encoded
-	}
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target, nil)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	resp, err := imageServiceHTTPClient.Do(req)
-	if err != nil {
-		if len(fallback) > 0 && fallback[0] != nil {
-			fallback[0](w, r) // image service unreachable -> legacy native path
-			return
-		}
-		writeError(w, http.StatusBadGateway, fmt.Errorf("image service request failed: %w", err))
-		return
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		// Never cache or forward an upstream error body (internal paths / tracebacks);
-		// reply with a clean, bounded error at the same status. See the streaming proxy.
-		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		if len(fallback) > 0 && fallback[0] != nil {
-			fallback[0](w, r)
-			return
-		}
-		writeImageServiceUpstreamError(r.Context(), w, endpoint, resp.StatusCode, detail)
-		return
-	}
-	if imageServiceRasterEndpoint(endpoint) {
-		contentType, _, parseErr := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-		if parseErr != nil || !safeRasterMediaType(contentType) {
-			writeError(
-				w,
-				http.StatusBadGateway,
-				errors.New("image service returned an unsafe raster media type"),
-			)
-			return
-		}
-	}
-
-	contentType := resp.Header.Get("Content-Type")
-	forwarded := http.Header{}
-	for k, values := range resp.Header {
-		if lk := strings.ToLower(k); strings.HasPrefix(lk, "x-volume-") || strings.HasPrefix(lk, "x-image-") {
-			forwarded[k] = values
-		}
-	}
-	// Read at most maxEntry+1 so an unexpectedly large body bounds memory and self-skips caching.
-	body, err := io.ReadAll(io.LimitReader(resp.Body, cache.maxEntry+1))
-	if err != nil {
-		writeError(w, http.StatusBadGateway, fmt.Errorf("image service stopped answering: %w", err))
-		return
-	}
-
-	if contentType != "" {
-		w.Header().Set("Content-Type", contentType)
-	}
-	for k, values := range forwarded {
-		for _, v := range values {
-			w.Header().Add(k, v)
-		}
-	}
-	if resp.StatusCode == http.StatusOK {
-		w.Header().Set("Cache-Control", "private, max-age=3600")
-	}
-	w.Header().Set("X-Ultra-Cache", "miss")
-
-	if int64(len(body)) > cache.maxEntry {
-		// Too large to cache: serve the buffered head + stream the remainder.
-		w.WriteHeader(resp.StatusCode)
-		_, _ = w.Write(body)
-		_, _ = io.Copy(w, resp.Body)
-		return
-	}
-	w.WriteHeader(resp.StatusCode)
-	_, _ = w.Write(body)
-	if resp.StatusCode == http.StatusOK {
-		cache.put(key, &cachedResponse{status: resp.StatusCode, contentType: contentType, headers: forwarded, body: body}, int64(len(body)))
-	}
+	return deps.imageCache
 }
 
 func writeCachedResponse(w http.ResponseWriter, resp *cachedResponse, marker string) {
@@ -288,7 +173,9 @@ func writeCachedResponse(w http.ResponseWriter, resp *cachedResponse, marker str
 		}
 	}
 	w.Header().Set("Cache-Control", "private, max-age=3600")
-	w.Header().Set("X-Ultra-Cache", marker)
-	w.WriteHeader(resp.status)
+	if marker != "" {
+		w.Header().Set("X-Ultra-Cache", marker)
+	}
+	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(resp.body)
 }

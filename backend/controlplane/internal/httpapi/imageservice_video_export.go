@@ -259,7 +259,7 @@ func (deps ServerDeps) resolveVideoExportAxes(ctx context.Context, authorization
 	var info map[string]any
 	var err error
 	if deps.servesViaNgff(authorization.record, sourcePath) {
-		info, err = deps.ngffDeps().cachedImageServiceViewerInfo(ctx, sourcePath)
+		info, err = deps.ngffService().viewerInfo(ctx, sourcePath, deps.imageCache)
 	} else {
 		info, _, _, _, err = deps.sourceImageServiceViewerInfo(ctx, sourcePath)
 	}
@@ -567,7 +567,7 @@ func (deps ServerDeps) handleCreateUploadVideoExport(w http.ResponseWriter, r *h
 	}
 	axes, err := deps.resolveVideoExportAxes(r.Context(), authorization, sourcePath)
 	if err != nil {
-		writeImageSourceAuthorityError(w, err)
+		writeImageSourceAuthorityError(w, r, err)
 		return
 	}
 	recipe, renderID, err := canonicalVideoExportRecipe(authorization.record, axes, request)
@@ -647,7 +647,7 @@ func (deps ServerDeps) handleCreateUploadVideoExport(w http.ResponseWriter, r *h
 	}
 	if err := deps.DataAgentJobs.PublishDataAgentJob(r.Context(), envelope); err != nil {
 		_ = os.Remove(queuedPath)
-		writeError(w, http.StatusBadGateway, fmt.Errorf("failed to enqueue video export: %w", err))
+		writeError(w, http.StatusBadGateway, &publicError{text: "failed to enqueue video export", cause: err})
 		return
 	}
 	writeJSON(w, http.StatusAccepted, videoExportResponseForRecipe(renderID, "queued", recipe))

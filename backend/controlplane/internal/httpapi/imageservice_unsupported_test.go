@@ -19,10 +19,10 @@ func TestImageServiceUndecodable(t *testing.T) {
 		err  error
 		want bool
 	}{
-		{"415 unsupported media", &imageServiceStatusError{status: http.StatusUnsupportedMediaType, msg: "x"}, true},
-		{"422 unprocessable", &imageServiceStatusError{status: http.StatusUnprocessableEntity, msg: "x"}, true},
-		{"502 bad gateway", &imageServiceStatusError{status: http.StatusBadGateway, msg: "x"}, false},
-		{"500 internal", &imageServiceStatusError{status: http.StatusInternalServerError, msg: "x"}, false},
+		{"415 unsupported media", &imageServiceError{status: http.StatusUnsupportedMediaType}, true},
+		{"422 unprocessable", &imageServiceError{status: http.StatusUnprocessableEntity}, true},
+		{"502 bad gateway", &imageServiceError{status: http.StatusBadGateway}, false},
+		{"500 internal", &imageServiceError{status: http.StatusInternalServerError}, false},
 		{"plain transport error", errors.New("dial tcp 127.0.0.1:8099: connect: connection refused"), false},
 		{"nil", nil, false},
 	}

@@ -6605,7 +6605,7 @@ func (deps ServerDeps) handlePatchResource(w http.ResponseWriter, r *http.Reques
 			sourcePath,
 		)
 		if authorityErr != nil {
-			writeImageSourceAuthorityError(w, authorityErr)
+			writeImageSourceAuthorityError(w, r, authorityErr)
 			return
 		}
 		sanitizeScalarMaskCapability(
@@ -7293,13 +7293,13 @@ func (deps ServerDeps) handleServeUpload(w http.ResponseWriter, r *http.Request)
 	// display/preview PNG natively via the ngff-service (its /slice is the omero-aware plane
 	// render). Covers both /display and /preview, which share this handler.
 	if deps.servesViaNgff(record, path) {
-		q := url.Values{"path": {path}}
+		q := url.Values{}
 		for _, key := range []string{"t", "z", "channels"} {
 			if v := strings.TrimSpace(r.URL.Query().Get(key)); v != "" {
 				q.Set(key, v)
 			}
 		}
-		deps.ngffDeps().proxyImageServiceCached(w, r, "/slice", q)
+		deps.ngffService().proxyPicture(w, r, deps.imageCache, "/slice", q, "", path)
 		return
 	}
 	if isNiftiUpload(record.OriginalName, record.ContentType) {

@@ -2864,7 +2864,7 @@ func TestLegacyResourceThumbnailCapabilityMatchesImmediateEndpoint(t *testing.T)
 	if thumbnailResponse.Code != http.StatusOK || thumbnailResponse.Header().Get("Content-Type") != "image/png" {
 		t.Fatalf("advertised thumbnail endpoint = %d/%q body=%s", thumbnailResponse.Code, thumbnailResponse.Header().Get("Content-Type"), thumbnailResponse.Body.String())
 	}
-	if err := validateThumbnailPNG(thumbnailResponse.Header().Get("Content-Type"), thumbnailResponse.Body.Bytes()); err != nil {
+	if err := validateThumbnailPNG(thumbnailResponse.Body.Bytes()); err != nil {
 		t.Fatalf("advertised thumbnail is not bounded PNG: %v", err)
 	}
 	if servedPath != artifactPath {

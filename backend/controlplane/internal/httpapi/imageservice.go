@@ -1,48 +1,21 @@
 package httpapi
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"io"
-	"log/slog"
 	"math"
-	"mime"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
-
-// writeImageServiceUpstreamError replies to a non-2xx image service response with a
-// clean, bounded JSON error instead of forwarding the raw upstream body. That body
-// can carry the internal storage path (passed as ?path=) or a sidecar traceback —
-// leaking it to the client is both an info leak and an opaque error. The upstream
-// status is preserved (the viewer's tile/slice retry + fallback logic keys on it),
-// and the upstream detail is logged once for operators.
-func writeImageServiceUpstreamError(ctx context.Context, w http.ResponseWriter, endpoint string, status int, detail []byte) {
-	slog.WarnContext(ctx, "image service returned a non-success status",
-		"endpoint", endpoint, "status", status, "detail", strings.TrimSpace(string(detail)))
-	writeError(w, status, fmt.Errorf("image service could not process this request (%d)", status))
-}
-
-// imageServiceHTTPClient proxies tile/atlas reads to the libbioimage image service.
-// It is tuned for a deep-zoom tile BURST against a possibly-REMOTE node:
-//   - a warm keep-alive pool (MaxIdleConnsPerHost) so each viewport's tiles reuse
-//     connections instead of paying a TCP/TLS handshake per tile (fast comms);
-//   - a hard MaxConnsPerHost ceiling so the control plane can never flood the image
-//     service — excess tile requests block on a free connection (backpressure) rather
-//     than piling decode work onto the engine. Sized by ULTRA_CONTROL_IMAGE_SERVICE_MAX_CONNS.
-var imageServiceHTTPClient = newImageServiceHTTPClient()
 
 const (
 	defaultScalarVolumeInFlightBytes int64 = 256 << 20
@@ -62,14 +35,6 @@ func copyQueryValueIfPresent(dst, src url.Values, key string) {
 		value = values[0]
 	}
 	dst.Set(key, value)
-}
-
-func cloneImageQuery(query url.Values) url.Values {
-	cloned := make(url.Values, len(query))
-	for key, values := range query {
-		cloned[key] = append([]string(nil), values...)
-	}
-	return cloned
 }
 
 func parseImageTileSize(query url.Values) (string, bool, error) {
@@ -520,25 +485,21 @@ func newScalarVolumeInFlightBudgetFromEnv() *byteAdmissionBudget {
 
 var scalarVolumeInFlightBudget = newScalarVolumeInFlightBudgetFromEnv()
 
-func newImageServiceHTTPClient() *http.Client {
-	maxConns := 32
-	if raw := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_IMAGE_SERVICE_MAX_CONNS")); raw != "" {
-		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
-			maxConns = v
-		}
+var (
+	errScalarVolumesBusy    = errors.New("other volumes are on their way, try again in a moment")
+	errScalarVolumeTooLarge = errors.New("this volume is too large to be shown in 3D")
+)
+
+// admitScalarVolume reserves the bytes of a volume until release is called. Waiting does not help a volume that is
+// larger than the whole budget, so that is another error.
+func admitScalarVolume(size int64) (release func(), err error) {
+	if size > scalarVolumeInFlightBudget.maxBytes {
+		return nil, errScalarVolumeTooLarge
 	}
-	return &http.Client{
-		Timeout: 60 * time.Second,
-		Transport: &http.Transport{
-			Proxy:               http.ProxyFromEnvironment,
-			DialContext:         (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-			MaxIdleConns:        maxConns * 2,
-			MaxIdleConnsPerHost: maxConns,
-			MaxConnsPerHost:     maxConns,
-			IdleConnTimeout:     90 * time.Second,
-			TLSHandshakeTimeout: 5 * time.Second,
-		},
+	if !scalarVolumeInFlightBudget.tryAcquire(size) {
+		return nil, errScalarVolumesBusy
 	}
+	return func() { scalarVolumeInFlightBudget.release(size) }, nil
 }
 
 // imageServiceConfigured reports whether an image-service base URL is set. When
@@ -581,7 +542,7 @@ func (deps ServerDeps) handleServeUploadTiles(w http.ResponseWriter, r *http.Req
 	// a gigapixel/1 TB level-0 plane is never materialized). level maps 1:1 to the zarr
 	// multiscale level advertised in the tile_scheme.
 	if deps.servesViaNgff(record, path) {
-		q := url.Values{"path": {path}}
+		q := url.Values{}
 		q.Set("level", chi.URLParam(r, "level"))
 		q.Set("col", chi.URLParam(r, "tile_x"))
 		q.Set("row", chi.URLParam(r, "tile_y"))
@@ -590,7 +551,7 @@ func (deps ServerDeps) handleServeUploadTiles(w http.ResponseWriter, r *http.Req
 		}
 		selectors.apply(q)
 		copyQueryValueIfPresent(q, r.URL.Query(), "cache_key")
-		deps.ngffDeps().proxyImageServiceCached(w, r, "/tile", q)
+		deps.ngffService().proxyPicture(w, r, deps.imageCache, "/tile", q, "", path)
 		return
 	}
 	if !deps.imageServiceConfigured() {
@@ -598,8 +559,7 @@ func (deps ServerDeps) handleServeUploadTiles(w http.ResponseWriter, r *http.Req
 		return
 	}
 	// libbioimage tiles read the derived tiled pyramid (its native level 0 is a bounded read).
-	servePath := path
-	if dp, _, compatible := deps.compatibleDerivedPyramid(
+	derivedPath, _, _ := deps.compatibleDerivedPyramid(
 		r.Context(), root, record, path, nil, derivativeUse{
 			capability:      "tile",
 			requireT:        selectors.tPresent,
@@ -607,11 +567,8 @@ func (deps ServerDeps) handleServeUploadTiles(w http.ResponseWriter, r *http.Req
 			requireChannels: selectors.channelsPresent,
 			requireLUT:      selectors.colorsPresent,
 		},
-	); compatible {
-		servePath = dp
-	}
+	)
 	query := url.Values{}
-	query.Set("path", servePath)
 	query.Set("level", chi.URLParam(r, "level"))
 	query.Set("col", chi.URLParam(r, "tile_x"))
 	query.Set("row", chi.URLParam(r, "tile_y"))
@@ -625,15 +582,7 @@ func (deps ServerDeps) handleServeUploadTiles(w http.ResponseWriter, r *http.Req
 	// colors so the image service fuses them additively.
 	selectors.apply(query)
 	copyQueryValueIfPresent(query, r.URL.Query(), "cache_key")
-	if servePath != path {
-		deps.proxyImageServiceCached(w, r, "/tile", query, func(w http.ResponseWriter, r *http.Request) {
-			sourceQuery := cloneImageQuery(query)
-			sourceQuery.Set("path", path)
-			deps.proxyImageServiceCached(w, r, "/tile", sourceQuery)
-		})
-		return
-	}
-	deps.proxyImageServiceCached(w, r, "/tile", query)
+	deps.imageService().proxyPicture(w, r, deps.imageCache, "/tile", query, derivedPath, path)
 }
 
 // handleServeUploadAtlas proxies a z-stack texture atlas to the image service.
@@ -662,38 +611,22 @@ func (deps ServerDeps) handleServeUploadAtlas(w http.ResponseWriter, r *http.Req
 		deps.handleNotConfigured("upload atlas delivery requires the image service (set ULTRA_CONTROL_IMAGE_SERVICE_URL)")(w, r)
 		return
 	}
-	path := sourcePath
-	if dp, _, compatible := deps.compatibleDerivedPyramid(
+	derivedPath, _, _ := deps.compatibleDerivedPyramid(
 		r.Context(), root, record, sourcePath, nil, derivativeUse{
 			capability:      "atlas",
 			requireT:        selectors.tPresent,
 			requireChannels: selectors.channelsPresent,
 			requireLUT:      selectors.colorsPresent,
 		},
-	); compatible {
-		path = dp
-	}
+	)
 	query := url.Values{}
-	query.Set("path", path)
 	// channels/channel_colors composite a multi-channel z-stack into an RGB atlas
 	// for the 3D fluorescence volume render.
 	atlasOptions.apply(query)
 	selectors.apply(query)
-	if path != sourcePath {
-		deps.proxyImageServiceCached(w, r, "/atlas", query, func(w http.ResponseWriter, r *http.Request) {
-			sourceQuery := cloneImageQuery(query)
-			sourceQuery.Set("path", sourcePath)
-			deps.proxyImageServiceCached(w, r, "/atlas", sourceQuery)
-		})
-		return
-	}
-	deps.proxyImageServiceCached(w, r, "/atlas", query)
+	deps.imageService().proxyPicture(w, r, deps.imageCache, "/atlas", query, derivedPath, sourcePath)
 }
 
-// resolveUploadTilePathForImageService resolves the path tiles/atlas should be
-// served from: the derived tiled pyramid when one exists (bounded reads from a
-// 50GB-class source), else the source itself (natively pyramidal formats already
-// tile fine). Auth/ownership is enforced identically to every upload handler.
 type uploadServingAuthorization struct {
 	root            string
 	record          resourceRecord
@@ -776,115 +709,4 @@ func (deps ServerDeps) resolveUploadServingRequest(w http.ResponseWriter, r *htt
 		return "", resourceRecord{}, "", false
 	}
 	return authorization.root, authorization.record, path, true
-}
-
-// proxyImageService forwards a GET to the internal image service and streams the
-// response back. The control plane has already authorized the request and
-// resolved the storage path; the sidecar is never reached directly.
-// proxyImageService streams an image-service GET back to the client. When the
-// sidecar is unreachable (dial/transport error, before anything is written) and a
-// fallback handler is supplied, it degrades to that legacy native handler instead
-// of a 502 — so a crashed image service doesn't break serving for formats Go can
-// still handle. Variadic so existing callers (no fallback) keep returning 502.
-func (deps ServerDeps) proxyImageService(w http.ResponseWriter, r *http.Request, endpoint string, query url.Values, fallback ...http.HandlerFunc) {
-	base := strings.TrimRight(strings.TrimSpace(deps.ImageServiceURL), "/")
-	target := base + endpoint
-	if encoded := query.Encode(); encoded != "" {
-		target += "?" + encoded
-	}
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target, nil)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	resp, err := imageServiceHTTPClient.Do(req)
-	if err != nil {
-		if len(fallback) > 0 && fallback[0] != nil {
-			fallback[0](w, r) // image service unreachable -> legacy native path
-			return
-		}
-		writeError(w, http.StatusBadGateway, fmt.Errorf("image service request failed: %w", err))
-		return
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		if len(fallback) > 0 && fallback[0] != nil {
-			fallback[0](w, r)
-			return
-		}
-		if retryAfter := resp.Header.Get("Retry-After"); retryAfter != "" {
-			w.Header().Set("Retry-After", retryAfter)
-		}
-		writeImageServiceUpstreamError(r.Context(), w, endpoint, resp.StatusCode, detail)
-		return
-	}
-	if imageServiceRasterEndpoint(endpoint) {
-		contentType, _, parseErr := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-		if parseErr != nil || !safeRasterMediaType(contentType) {
-			writeError(
-				w,
-				http.StatusBadGateway,
-				errors.New("image service returned an unsafe raster media type"),
-			)
-			return
-		}
-	}
-	var admittedScalarBytes int64
-	if endpoint == "/scalar-volume" {
-		admittedScalarBytes = resp.ContentLength
-		if admittedScalarBytes <= 0 {
-			writeError(
-				w,
-				http.StatusBadGateway,
-				errors.New("image service scalar volume omitted its content length"),
-			)
-			return
-		}
-		if !scalarVolumeInFlightBudget.tryAcquire(admittedScalarBytes) {
-			w.Header().Set("Retry-After", "1")
-			writeError(
-				w,
-				http.StatusServiceUnavailable,
-				errors.New("scalar volume in-flight byte budget is exhausted"),
-			)
-			return
-		}
-		defer scalarVolumeInFlightBudget.release(admittedScalarBytes)
-	}
-	if contentType := resp.Header.Get("Content-Type"); contentType != "" {
-		w.Header().Set("Content-Type", contentType)
-	}
-	// Forward sidecar metadata headers (e.g. scalar-volume geometry) verbatim so
-	// the frontend can size the WebGL volume without a second request.
-	for key, values := range resp.Header {
-		if lk := strings.ToLower(key); strings.HasPrefix(lk, "x-volume-") || strings.HasPrefix(lk, "x-image-") {
-			for _, v := range values {
-				w.Header().Add(key, v)
-			}
-		}
-	}
-	if resp.StatusCode == http.StatusOK {
-		w.Header().Set("Cache-Control", "private, max-age=3600")
-	}
-	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
-}
-
-func imageServiceRasterEndpoint(endpoint string) bool {
-	switch endpoint {
-	case "/tile", "/atlas", "/slice", "/thumbnail", "/video-poster":
-		return true
-	default:
-		return false
-	}
-}
-
-func safeRasterMediaType(contentType string) bool {
-	switch strings.ToLower(strings.TrimSpace(contentType)) {
-	case "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp":
-		return true
-	default:
-		return false
-	}
 }

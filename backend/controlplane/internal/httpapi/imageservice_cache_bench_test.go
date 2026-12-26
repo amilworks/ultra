@@ -17,7 +17,6 @@ import (
 
 func benchCachedResponse(n int) *cachedResponse {
 	return &cachedResponse{
-		status:      http.StatusOK,
 		contentType: "image/png",
 		headers:     http.Header{},
 		body:        make([]byte, n),

@@ -17,7 +17,6 @@ import (
 	"io"
 	"log/slog"
 	"math"
-	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -177,84 +176,27 @@ func recentPyramidFailure(root string, record resourceRecord, now time.Time) boo
 	return now.Sub(time.Unix(0, generation.MtimeNS)) < window
 }
 
-// imageServiceStatusError carries the HTTP status of a non-200 image-service
-// response so callers can distinguish "the engine recognized the file but cannot
-// decode it" (415/422 — a permanent, format-level failure) from a transport error
-// or sidecar outage (which should fall back to the legacy native path instead).
-type imageServiceStatusError struct {
-	status int
-	msg    string
-}
+var imageViewerInfoFlights singleflight.Group
 
-func (e *imageServiceStatusError) Error() string { return e.msg }
-
-// imageServiceUndecodable reports whether err is an image-service response that
-// means the source format cannot be decoded by this engine build (HTTP 415/422),
-// as opposed to a dial/timeout error. build_viewer_info raises (-> 415) on a file
-// with no pixel geometry, and the convert/render path returns 422 for the same.
-func imageServiceUndecodable(err error) bool {
-	var se *imageServiceStatusError
-	if errors.As(err, &se) {
-		return se.status == http.StatusUnsupportedMediaType || se.status == http.StatusUnprocessableEntity
-	}
-	return false
-}
-
-// imageServiceGetJSON fetches and decodes a JSON object from the image service.
-func (deps ServerDeps) imageServiceGetJSON(ctx context.Context, endpoint string, query url.Values) (map[string]any, error) {
-	base := strings.TrimRight(strings.TrimSpace(deps.ImageServiceURL), "/")
-	target := base + endpoint
-	if encoded := query.Encode(); encoded != "" {
-		target += "?" + encoded
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := imageServiceHTTPClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, &imageServiceStatusError{
-			status: resp.StatusCode,
-			msg:    fmt.Sprintf("image service %s -> %d: %s", endpoint, resp.StatusCode, strings.TrimSpace(string(body))),
-		}
-	}
-	var out map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-// cachedImageServiceViewerInfo fetches /viewerinfo through the in-process image
+// viewerInfo fetches /viewerinfo through the in-process image
 // response cache (keyed on path + file stat-stamp), so a repeated viewer open serves
 // the metadata from this node's RAM instead of re-hitting the sidecar. On a large
 // microscopy source over NFS, /viewerinfo is a multi-second cold decode; worse, the
 // image service's per-worker caches don't share across its N worker processes, so a
 // given open lands warm only by luck. A single shared cache here makes repeat opens
 // reliably instant. Returns a freshly-decoded map each call so callers may mutate it.
-func (deps ServerDeps) cachedImageServiceViewerInfo(ctx context.Context, path string) (map[string]any, error) {
-	return deps.cachedImageServiceViewerInfoVia(ctx, path, deps.imageCache)
-}
-
-var imageViewerInfoFlights singleflight.Group
-
-func (deps ServerDeps) cachedImageServiceViewerInfoVia(
+func (client imageServiceClient) viewerInfo(
 	ctx context.Context,
 	path string,
 	cache *imageResponseCache,
 ) (map[string]any, error) {
 	query := url.Values{"path": {path}}
 	if cache == nil {
-		return deps.imageServiceGetJSON(ctx, "/viewerinfo", query)
+		return client.getJSON(ctx, "/viewerinfo", query)
 	}
 	key, ok := imageCacheKey("/viewerinfo", query)
 	if !ok {
-		return deps.imageServiceGetJSON(ctx, "/viewerinfo", query)
+		return client.getJSON(ctx, "/viewerinfo", query)
 	}
 	if resp, hit := cache.get(key); hit {
 		var out map[string]any
@@ -263,11 +205,10 @@ func (deps ServerDeps) cachedImageServiceViewerInfoVia(
 		}
 		// Corrupt cached entry: fall through and recompute.
 	}
-	flightKey := strings.TrimRight(strings.TrimSpace(deps.ImageServiceURL), "/") + "|" + key
-	value, err, _ := imageViewerInfoFlights.Do(flightKey, func() (any, error) {
+	value, err, _ := imageViewerInfoFlights.Do(client.base+"|"+key, func() (any, error) {
 		// The shared load must not inherit the first waiter's cancellation; otherwise
 		// one disconnected client cancels metadata delivery for every joined viewer.
-		out, fetchErr := deps.imageServiceGetJSON(context.WithoutCancel(ctx), "/viewerinfo", query)
+		out, fetchErr := client.getJSON(context.WithoutCancel(ctx), "/viewerinfo", query)
 		if fetchErr != nil {
 			return nil, fetchErr
 		}
@@ -275,7 +216,7 @@ func (deps ServerDeps) cachedImageServiceViewerInfoVia(
 		if marshalErr != nil {
 			return nil, marshalErr
 		}
-		cache.put(key, &cachedResponse{status: http.StatusOK, contentType: "application/json", body: body}, int64(len(body)))
+		cache.put(key, &cachedResponse{contentType: "application/json", body: body}, int64(len(body)))
 		return body, nil
 	})
 	if err != nil {
@@ -315,7 +256,7 @@ func (deps ServerDeps) sourceImageServiceViewerInfo(
 	ctx context.Context,
 	sourcePath string,
 ) (info map[string]any, t, c, z int, err error) {
-	info, err = deps.cachedImageServiceViewerInfo(ctx, sourcePath)
+	info, err = deps.imageService().viewerInfo(ctx, sourcePath, deps.imageCache)
 	if err != nil {
 		return nil, 0, 0, 0, err
 	}
@@ -379,7 +320,7 @@ func (deps ServerDeps) compatibleDerivedPyramid(
 	}
 	if sourceInfo == nil && !preferredBioio {
 		var err error
-		sourceInfo, err = deps.cachedImageServiceViewerInfoVia(ctx, sourcePath, deps.pyramidInfoCache)
+		sourceInfo, err = deps.imageService().viewerInfo(ctx, sourcePath, deps.pyramidInfoCache)
 		if err != nil {
 			return "", nil, false
 		}
@@ -388,7 +329,7 @@ func (deps ServerDeps) compatibleDerivedPyramid(
 		repairIncompatible()
 		return "", nil, false
 	}
-	derivedInfo, err := deps.cachedImageServiceViewerInfoVia(ctx, derivedPath, deps.pyramidInfoCache)
+	derivedInfo, err := deps.imageService().viewerInfo(ctx, derivedPath, deps.pyramidInfoCache)
 	if err != nil {
 		return "", nil, false
 	}
@@ -426,7 +367,7 @@ func (deps ServerDeps) preferredBioioDerivedViewerInfo(
 	if !admitted || manifest.Producer.Reader != "bioio" || !manifest.Capabilities.Thumbnail {
 		return nil, false
 	}
-	derivedInfo, err := deps.cachedImageServiceViewerInfoVia(ctx, derivedPath, deps.pyramidInfoCache)
+	derivedInfo, err := deps.imageService().viewerInfo(ctx, derivedPath, deps.pyramidInfoCache)
 	if err != nil || !derivativeArtifactSemanticsMatch(derivedInfo, manifest.Semantics) {
 		return nil, false
 	}
@@ -564,15 +505,12 @@ func preferredReaderDisplayChannels(value any, channelCount int) []int {
 	return channels
 }
 
-func writeImageSourceAuthorityError(w http.ResponseWriter, err error) {
+func writeImageSourceAuthorityError(w http.ResponseWriter, r *http.Request, err error) {
 	status := http.StatusUnprocessableEntity
-	var serviceErr *imageServiceStatusError
-	if errors.As(err, &serviceErr) {
-		status = serviceErr.status
-	} else if !errors.Is(err, errMalformedImageViewerAxes) {
-		status = http.StatusBadGateway
+	if !errors.Is(err, errMalformedImageViewerAxes) {
+		status = imageServiceErrorStatus(w, r, err)
 	}
-	writeError(w, status, errors.New("authoritative source image metadata is unavailable"))
+	writeError(w, status, &publicError{text: "authoritative source image metadata is unavailable", cause: err})
 }
 
 // handleGetUploadViewerService backs /viewer with libbioimage metadata. The
@@ -606,17 +544,15 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 	}
 	// OME-Zarr (and other ngff-served special formats) is served natively by the
 	// ngff-service — its viewer-info comes from the zarr store, and the Lens viewer
-	// consumes it identically to a libbioimage image. Routed via an ngffDeps copy so the
-	// edge tile cache + backpressure + graceful fallback all apply unchanged.
+	// consumes it identically to a libbioimage image.
 	if deps.servesViaNgff(record, path) {
-		ngff := deps.ngffDeps()
-		core, err := ngff.cachedImageServiceViewerInfo(r.Context(), path)
+		core, err := deps.ngffService().viewerInfo(r.Context(), path, deps.imageCache)
 		if err != nil {
 			if imageServiceUndecodable(err) {
 				deps.writeUnsupportedFormatViewer(w, record)
 				return
 			}
-			writeError(w, http.StatusBadGateway, fmt.Errorf("ngff viewer-info: %w", err))
+			writeError(w, http.StatusBadGateway, err)
 			return
 		}
 		injectControlPlaneViewerFields(core, record)
@@ -637,7 +573,7 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 		deps.writeUnsupportedFormatViewer(w, record)
 		return
 	}
-	core, err := deps.cachedImageServiceViewerInfo(r.Context(), path)
+	core, err := deps.imageService().viewerInfo(r.Context(), path, deps.imageCache)
 	if err != nil {
 		// The engine recognized the file but cannot decode it (415/422): a permanent,
 		// format-level failure (e.g. a Leica .lif — registered but non-functional in
@@ -827,13 +763,13 @@ func (deps ServerDeps) handleServeUploadSliceService(w http.ResponseWriter, r *h
 			writeError(w, http.StatusUnprocessableEntity, errors.New("mask slices are unsupported for NGFF sources"))
 			return
 		}
-		q := url.Values{"path": {path}}
+		q := url.Values{}
 		for key, values := range sliceOptions {
 			q.Set(key, values[0])
 		}
 		selectors.apply(q)
 		copyQueryValueIfPresent(q, r.URL.Query(), "cache_key")
-		deps.ngffDeps().proxyImageServiceCached(w, r, "/slice", q)
+		deps.ngffService().proxyPicture(w, r, deps.imageCache, "/slice", q, "", path)
 		return
 	}
 	if deps.ngffServiceUnavailable(record, path) {
@@ -859,7 +795,7 @@ func (deps ServerDeps) handleServeUploadSliceService(w http.ResponseWriter, r *h
 			path,
 		)
 		if authorityErr != nil {
-			writeImageSourceAuthorityError(w, authorityErr)
+			writeImageSourceAuthorityError(w, r, authorityErr)
 			return
 		}
 		sanitizeScalarMaskCapability(sourceInfo, record)
@@ -886,9 +822,9 @@ func (deps ServerDeps) handleServeUploadSliceService(w http.ResponseWriter, r *h
 	// decodes ~8x faster than re-decoding a full plane from a non-pyramidal source
 	// (1.9s -> 0.23s on the 575MB OME-TIFF). -slice works on the derived OME-BigTIFF
 	// even though its -tile reader does not (atlas/thumbnail read it the same way).
-	servePath := path
+	derivedPath := ""
 	if !maskMode {
-		if dp, _, compatible := deps.compatibleDerivedPyramid(
+		derivedPath, _, _ = deps.compatibleDerivedPyramid(
 			r.Context(), root, record, path, nil, derivativeUse{
 				capability:      "slice",
 				requireT:        selectors.tPresent,
@@ -896,42 +832,29 @@ func (deps ServerDeps) handleServeUploadSliceService(w http.ResponseWriter, r *h
 				requireChannels: selectors.channelsPresent,
 				requireLUT:      selectors.colorsPresent,
 			},
-		); compatible {
-			servePath = dp
-		}
+		)
 	}
 	// channels/colors enable additive multi-channel LUT compositing for fluorescence
 	// microscopy (libbioimage fuses the selected channels). full_resolution=false serves
 	// a bounded pyramid level for fast scrub frames; true reads the native plane.
-	buildSliceQuery := func(p string) url.Values {
-		q := url.Values{"path": {p}}
-		for key, values := range sliceOptions {
-			q.Set(key, values[0])
-		}
-		copyQueryValueIfPresent(q, r.URL.Query(), "cache_key")
-		if maskRequest.enabled {
-			q.Set("channels", strconv.Itoa(maskRequest.channel))
-			q.Set("t", strconv.Itoa(maskRequest.time))
-			q.Set("scalar_render_mode", "mask")
-			q.Set("scalar_threshold_value", maskRequest.thresholdRaw)
-			q.Set("scalar_threshold_foreground", "above")
-		} else {
-			selectors.apply(q)
-		}
-		return q
+	query := url.Values{}
+	for key, values := range sliceOptions {
+		query.Set(key, values[0])
+	}
+	copyQueryValueIfPresent(query, r.URL.Query(), "cache_key")
+	if maskMode {
+		query.Set("channels", strconv.Itoa(maskRequest.channel))
+		query.Set("t", strconv.Itoa(maskRequest.time))
+		query.Set("scalar_render_mode", "mask")
+		query.Set("scalar_threshold_value", maskRequest.thresholdRaw)
+		query.Set("scalar_threshold_foreground", "above")
+	} else {
+		selectors.apply(query)
 	}
 	// A failed derived scientific read may retry the authoritative source through the
 	// same selector-aware /slice endpoint. It must never degrade to legacy /display,
 	// which can flatten T/Z/C and silently return the wrong plane.
-	var fallback http.HandlerFunc
-	if servePath != path {
-		fallback = func(w http.ResponseWriter, r *http.Request) {
-			deps.proxyImageServiceSliceCached(w, r, "/slice", buildSliceQuery(path))
-		}
-	}
-	// Route slices through the dedicated slice cache so a z-scrub burst can't evict
-	// the DeepZoom viewer's tile/atlas working set from the main image cache.
-	deps.proxyImageServiceSliceCached(w, r, "/slice", buildSliceQuery(servePath), fallback)
+	deps.imageService().proxyPicture(w, r, deps.planeCache(), "/slice", query, derivedPath, path)
 }
 
 func legacyDisplayPhotoSliceAllowed(
@@ -1090,7 +1013,7 @@ func (deps ServerDeps) handleGetUploadScalarVolumeService(w http.ResponseWriter,
 		path,
 	)
 	if authorityErr != nil {
-		writeImageSourceAuthorityError(w, authorityErr)
+		writeImageSourceAuthorityError(w, r, authorityErr)
 		return
 	}
 	if channelIndex >= channelCount {
@@ -1138,7 +1061,9 @@ func (deps ServerDeps) handleGetUploadScalarVolumeService(w http.ResponseWriter,
 		return
 	}
 	query.Set("sampling", sampling)
-	deps.proxyImageService(w, r, "/scalar-volume", query)
+	if err := deps.imageService().proxy(w, r, nil, "/scalar-volume", query, volumeLimits); err != nil {
+		writeImageServiceError(w, r, err)
+	}
 }
 
 type niftiScalarVolumeSelection struct {
@@ -1308,7 +1233,7 @@ func goNativeThumbnailable(record resourceRecord) bool {
 }
 
 func writeThumbnailPNG(w http.ResponseWriter, body []byte) error {
-	if err := validateThumbnailPNG("image/png", body); err != nil {
+	if err := validateThumbnailPNG(body); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "image/png")
@@ -1837,7 +1762,7 @@ func renderBoundedRasterThumbnailPNG(path string, budget *byteAdmissionBudget) (
 		return nil, err
 	}
 	body := encoded.Bytes()
-	if err := validateThumbnailPNG("image/png", body); err != nil {
+	if err := validateThumbnailPNG(body); err != nil {
 		return nil, err
 	}
 	return body, nil
@@ -2071,19 +1996,15 @@ func renderNiftiThumbnailPNG(path string, request *http.Request, budget *byteAdm
 		return nil, err
 	}
 	body := encoded.Bytes()
-	if err := validateThumbnailPNG("image/png", body); err != nil {
+	if err := validateThumbnailPNG(body); err != nil {
 		return nil, err
 	}
 	return body, nil
 }
 
-func validateThumbnailPNG(contentType string, body []byte) error {
-	mediaType, _, err := mime.ParseMediaType(contentType)
-	if err != nil || mediaType != "image/png" {
-		return errors.New("thumbnail service returned a non-PNG response")
-	}
+func validateThumbnailPNG(body []byte) error {
 	if len(body) == 0 || int64(len(body)) > thumbnailMaxEncodedBytes {
-		return errors.New("thumbnail service response exceeds the 8 MiB encoded limit")
+		return errors.New("thumbnail exceeds the 8 MiB encoded limit")
 	}
 	config, err := png.DecodeConfig(bytes.NewReader(body))
 	if err != nil {
@@ -2118,59 +2039,15 @@ func writeRenderedThumbnailPNG(w http.ResponseWriter, resourceID, renderer strin
 	return true
 }
 
-func (deps ServerDeps) proxyBoundedThumbnailPNG(w http.ResponseWriter, r *http.Request, resourceID, renderer, endpoint string, query url.Values) {
-	cacheKey, cacheable := imageCacheKey(endpoint, query)
-	if deps.imageCache != nil && cacheable {
-		if cached, hit := deps.imageCache.get(cacheKey); hit && cached.status == http.StatusOK && validateThumbnailPNG(cached.contentType, cached.body) == nil {
-			writeCachedResponse(w, cached, "hit")
-			return
-		}
-	}
-	base := strings.TrimRight(strings.TrimSpace(deps.ImageServiceURL), "/")
-	target := base + endpoint
-	if encoded := query.Encode(); encoded != "" {
-		target += "?" + encoded
-	}
-	request, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target, nil)
-	if err != nil {
-		writeResourceThumbnailError(w, resourceID, renderer, http.StatusServiceUnavailable, err)
-		return
-	}
-	response, err := imageServiceHTTPClient.Do(request)
-	if err != nil {
-		writeResourceThumbnailError(w, resourceID, renderer, http.StatusServiceUnavailable, err)
-		return
-	}
-	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
+// proxyThumbnail answers with a small picture that a service draws.
+func (deps ServerDeps) proxyThumbnail(w http.ResponseWriter, r *http.Request, service imageServiceClient, resourceID, renderer, endpoint, path string) {
+	query := url.Values{"path": {path}, "max_size": {strconv.Itoa(thumbnailMaxDimension)}}
+	if err := service.proxy(w, r, deps.imageCache, endpoint, query, thumbnailLimits); err != nil {
 		status := http.StatusServiceUnavailable
-		if response.StatusCode == http.StatusUnsupportedMediaType || response.StatusCode == http.StatusUnprocessableEntity {
+		if imageServiceUndecodable(err) {
 			status = http.StatusUnsupportedMediaType
 		}
-		writeResourceThumbnailError(w, resourceID, renderer, status, fmt.Errorf("thumbnail service returned HTTP %d", response.StatusCode))
-		return
-	}
-	if response.ContentLength > thumbnailMaxEncodedBytes {
-		writeResourceThumbnailError(w, resourceID, renderer, http.StatusServiceUnavailable, errors.New("thumbnail service returned an oversized response"))
-		return
-	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, thumbnailMaxEncodedBytes+1))
-	if err != nil {
-		writeResourceThumbnailError(w, resourceID, renderer, http.StatusServiceUnavailable, err)
-		return
-	}
-	if err := validateThumbnailPNG(response.Header.Get("Content-Type"), body); err != nil {
-		writeResourceThumbnailError(w, resourceID, renderer, http.StatusServiceUnavailable, err)
-		return
-	}
-	w.Header().Set("X-Ultra-Cache", "miss")
-	if !writeRenderedThumbnailPNG(w, resourceID, renderer, body) {
-		return
-	}
-	if deps.imageCache != nil && cacheable {
-		deps.imageCache.put(cacheKey, &cachedResponse{
-			status: http.StatusOK, contentType: "image/png", body: body,
-		}, int64(len(body)))
+		writeResourceThumbnailError(w, resourceID, renderer, status, err)
 	}
 }
 
@@ -2241,7 +2118,7 @@ func (deps ServerDeps) handleServeResourceThumbnail(w http.ResponseWriter, r *ht
 		}
 		if deps.imageServiceConfigured() {
 			if derivative, committed := committedThumbnailDerivative(root, record, path); committed {
-				deps.proxyBoundedThumbnailPNG(w, r, record.FileID, "derived_raster", "/thumbnail", url.Values{"path": {derivative}, "max_size": {"512"}})
+				deps.proxyThumbnail(w, r, deps.imageService(), record.FileID, "derived_raster", "/thumbnail", derivative)
 				return
 			}
 		}
@@ -2257,12 +2134,12 @@ func (deps ServerDeps) handleServeResourceThumbnail(w http.ResponseWriter, r *ht
 			writeResourceThumbnailError(w, record.FileID, "video_poster", http.StatusServiceUnavailable, errors.New("video thumbnail service is not configured"))
 			return
 		}
-		deps.proxyBoundedThumbnailPNG(w, r, record.FileID, "video_poster", "/video-poster", url.Values{"path": {path}, "max_size": {"512"}})
+		deps.proxyThumbnail(w, r, deps.imageService(), record.FileID, "video_poster", "/video-poster", path)
 		return
 	}
 	// OME-Zarr thumbnails come from the ngff-service (smallest multiscale level).
 	if deps.servesViaNgff(record, path) {
-		deps.ngffDeps().proxyBoundedThumbnailPNG(w, r, record.FileID, "ngff", "/thumbnail", url.Values{"path": {path}, "max_size": {"512"}})
+		deps.proxyThumbnail(w, r, deps.ngffService(), record.FileID, "ngff", "/thumbnail", path)
 		return
 	}
 	if deps.ngffServiceUnavailable(record, path) {
@@ -2282,7 +2159,7 @@ func (deps ServerDeps) handleServeResourceThumbnail(w http.ResponseWriter, r *ht
 		writeResourceThumbnailError(w, record.FileID, "derived_scientific", http.StatusUnsupportedMediaType, errors.New("scientific thumbnail derivative is not ready"))
 		return
 	}
-	deps.proxyBoundedThumbnailPNG(w, r, record.FileID, "derived_scientific", "/thumbnail", url.Values{"path": {servePath}, "max_size": {"512"}})
+	deps.proxyThumbnail(w, r, deps.imageService(), record.FileID, "derived_scientific", "/thumbnail", servePath)
 }
 
 // goCanDecodeHistogram reports whether the native Go decoder can read this
@@ -2324,7 +2201,7 @@ func (deps ServerDeps) handleGetUploadHistogramService(w http.ResponseWriter, r 
 		sourceInfo, timeCount, channelCount, depth, authorityErr :=
 			deps.sourceImageServiceViewerInfo(r.Context(), path)
 		if authorityErr != nil {
-			writeImageSourceAuthorityError(w, authorityErr)
+			writeImageSourceAuthorityError(w, r, authorityErr)
 			return
 		}
 		viewer, _ := jsonObject(sourceInfo["viewer"])
@@ -2348,9 +2225,9 @@ func (deps ServerDeps) handleGetUploadHistogramService(w http.ResponseWriter, r 
 			"channels": {joinIntCSV(selectedChannels)},
 			"t":        {strconv.Itoa(timeIndex)},
 		}
-		core, err := deps.imageServiceGetJSON(r.Context(), "/histogram", query)
+		core, err := deps.imageService().getJSON(r.Context(), "/histogram", query)
 		if err != nil {
-			writeImageSourceAuthorityError(w, err)
+			writeImageSourceAuthorityError(w, r, err)
 			return
 		}
 		mapped, err := mapImageServiceDisplayHistogram(
@@ -2361,7 +2238,7 @@ func (deps ServerDeps) handleGetUploadHistogramService(w http.ResponseWriter, r 
 			timeIndex,
 		)
 		if err != nil {
-			writeImageSourceAuthorityError(w, err)
+			writeImageSourceAuthorityError(w, r, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, mapped)
@@ -2391,14 +2268,14 @@ func (deps ServerDeps) handleGetUploadHistogramService(w http.ResponseWriter, r 
 		path,
 	)
 	if authorityErr != nil {
-		writeImageSourceAuthorityError(w, authorityErr)
+		writeImageSourceAuthorityError(w, r, authorityErr)
 		return
 	}
 	if channelIdx >= channelCount || timeIdx >= timeCount {
 		writeError(w, http.StatusBadRequest, errors.New("histogram channel/time selection is out of range"))
 		return
 	}
-	core, err := deps.imageServiceGetJSON(r.Context(), "/histogram", url.Values{
+	core, err := deps.imageService().getJSON(r.Context(), "/histogram", url.Values{
 		"path":    {path},
 		"bins":    {strconv.Itoa(bins)},
 		"channel": {strconv.Itoa(channelIdx)},
@@ -2406,7 +2283,7 @@ func (deps ServerDeps) handleGetUploadHistogramService(w http.ResponseWriter, r 
 		"scope":   {"volume"},
 	})
 	if err != nil {
-		writeImageSourceAuthorityError(w, err)
+		writeImageSourceAuthorityError(w, r, err)
 		return
 	}
 	mapped, err := mapImageServiceHistogram(
@@ -2418,7 +2295,7 @@ func (deps ServerDeps) handleGetUploadHistogramService(w http.ResponseWriter, r 
 		bins,
 	)
 	if err != nil {
-		writeImageSourceAuthorityError(w, err)
+		writeImageSourceAuthorityError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, mapped)

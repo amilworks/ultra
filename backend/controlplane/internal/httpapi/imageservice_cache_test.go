@@ -331,7 +331,7 @@ func TestCachedViewerInfoCoalescesConcurrentMisses(t *testing.T) {
 	}))
 	defer imageSvc.Close()
 
-	deps := ServerDeps{ImageServiceURL: imageSvc.URL}
+	service := ServerDeps{ImageServiceURL: imageSvc.URL}.imageService()
 	cache := newImageResponseCache(8 << 20)
 	const concurrency = 16
 	start := make(chan struct{})
@@ -345,7 +345,7 @@ func TestCachedViewerInfoCoalescesConcurrentMisses(t *testing.T) {
 			defer done.Done()
 			ready.Done()
 			<-start
-			info, err := deps.cachedImageServiceViewerInfoVia(context.Background(), path, cache)
+			info, err := service.viewerInfo(context.Background(), path, cache)
 			if err == nil {
 				if _, _, _, ok := sourceViewerAxes(info); !ok {
 					errs <- fmt.Errorf("viewer info axes are malformed: %#v", info)

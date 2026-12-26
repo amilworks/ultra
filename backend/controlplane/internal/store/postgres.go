@@ -27,17 +27,6 @@ func (s *PostgresStore) inTx(ctx context.Context, change func(tx pgx.Tx) error) 
 	return mapPgError(pgx.BeginFunc(ctx, s.pool, change))
 }
 
-type scanner interface {
-	Scan(dest ...any) error
-}
-
-// queryRecords returns the records that a query finds, read by scan.
-func queryRecords[T any](ctx context.Context, db sqlc.DBTX, scan func(scanner) (T, error), sql string, args ...any) ([]T, error) {
-	rows, _ := db.Query(ctx, sql, args...) // rows gives the error again
-	records, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (T, error) { return scan(row) })
-	return records, mapPgError(err)
-}
-
 const resourceLifecycleAdvisorySeed int64 = 0x554c545241
 
 func lockResourceLifecycleTx(ctx context.Context, tx pgx.Tx, resourceID string) error {
@@ -3344,17 +3333,24 @@ func (s *PostgresStore) RenameResourceCollectionForUser(ctx context.Context, inp
 	if name == "" {
 		return domain.ResourceCollectionRecord{}, ErrNotFound
 	}
-	return scanCollection(s.pool.QueryRow(ctx, `
-UPDATE control_resource_collections AS c
-SET name = @name, updated_at = @updated_at
-WHERE c.collection_id = @collection_id AND c.status = 'active' AND `+collectionOwnedSQL+`
-RETURNING `+collectionColumns, pgx.StrictNamedArgs{
-		"name":          name,
-		"updated_at":    timestamptz(timeOr(input.UpdatedAt, domain.Now())),
-		"collection_id": strings.TrimSpace(input.CollectionID),
-		"user_id":       strings.TrimSpace(input.UserID),
-		"org_id":        strings.TrimSpace(input.OrgID),
-	}))
+	var collection domain.ResourceCollectionRecord
+	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
+		collection, err = lockActiveCollectionTx(ctx, tx, input.CollectionID, input.UserID, input.OrgID)
+		if err != nil || collection.Name == name {
+			return err
+		}
+		change := domain.AppendResourceEventInput{
+			EventType: "resource.collection_renamed", ActorUserID: input.UserID, ActorOrgID: input.OrgID,
+			TS: timeOr(input.UpdatedAt, domain.Now()), Metadata: domain.JSONMap{"previous_name": collection.Name},
+		}
+		collection.Name = name
+		collection, err = changeCollectionTx(ctx, tx, collection, change)
+		return err
+	})
+	if err != nil {
+		return domain.ResourceCollectionRecord{}, err
+	}
+	return collection, nil
 }
 
 func (s *PostgresStore) ListResourceCollectionsForUser(ctx context.Context, input domain.ResourceCollectionListInput) (domain.ResourceCollectionListPage, error) {
@@ -3389,9 +3385,6 @@ LIMIT @limit OFFSET @offset`, args)
 }
 
 func (s *PostgresStore) SoftDeleteResourceCollectionForUser(ctx context.Context, collectionID string, userID string, orgID string, deletedAt time.Time) (domain.ResourceCollectionRecord, error) {
-	if deletedAt.IsZero() {
-		deletedAt = domain.Now()
-	}
 	var collection domain.ResourceCollectionRecord
 	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
 		collection, err = lockCollectionTx(ctx, tx, collectionID, userID, orgID)
@@ -3413,11 +3406,10 @@ SELECT EXISTS (
 		if hasActiveChildren {
 			return fmt.Errorf("%w: collection has active subfolders", ErrConflict)
 		}
-		collection, err = scanCollection(tx.QueryRow(ctx, `
-UPDATE control_resource_collections AS c
-SET status = 'deleted', updated_at = $2
-WHERE c.collection_id = $1
-RETURNING `+collectionColumns, collection.CollectionID, deletedAt.UTC()))
+		collection.Status = "deleted"
+		collection, err = changeCollectionTx(ctx, tx, collection, domain.AppendResourceEventInput{
+			EventType: "resource.collection_deleted", ActorUserID: userID, ActorOrgID: orgID, TS: timeOr(deletedAt, domain.Now()),
+		})
 		return err
 	})
 	if err != nil {
@@ -3427,16 +3419,22 @@ RETURNING `+collectionColumns, collection.CollectionID, deletedAt.UTC()))
 }
 
 func (s *PostgresStore) RestoreResourceCollectionForUser(ctx context.Context, collectionID string, userID string, orgID string, restoredAt time.Time) (domain.ResourceCollectionRecord, error) {
-	return scanCollection(s.pool.QueryRow(ctx, `
-UPDATE control_resource_collections AS c
-SET status = 'active', updated_at = @updated_at
-WHERE c.collection_id = @collection_id AND `+collectionOwnedSQL+`
-RETURNING `+collectionColumns, pgx.StrictNamedArgs{
-		"updated_at":    timestamptz(timeOr(restoredAt, domain.Now())),
-		"collection_id": strings.TrimSpace(collectionID),
-		"user_id":       strings.TrimSpace(userID),
-		"org_id":        strings.TrimSpace(orgID),
-	}))
+	var collection domain.ResourceCollectionRecord
+	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
+		collection, err = lockCollectionTx(ctx, tx, collectionID, userID, orgID)
+		if err != nil || collection.Status == "active" {
+			return err
+		}
+		collection.Status = "active"
+		collection, err = changeCollectionTx(ctx, tx, collection, domain.AppendResourceEventInput{
+			EventType: "resource.collection_restored", ActorUserID: userID, ActorOrgID: orgID, TS: timeOr(restoredAt, domain.Now()),
+		})
+		return err
+	})
+	if err != nil {
+		return domain.ResourceCollectionRecord{}, err
+	}
+	return collection, nil
 }
 
 // lockCollectionTx returns a folder of the owner, whatever its status, and keeps it from changing until the
@@ -3458,6 +3456,28 @@ func lockActiveCollectionTx(ctx context.Context, tx pgx.Tx, collectionID string,
 		return domain.ResourceCollectionRecord{}, ErrNotFound
 	}
 	return collection, err
+}
+
+// changeCollectionTx stores the new name and status of a folder, and tells the history of its files about the change.
+func changeCollectionTx(ctx context.Context, tx pgx.Tx, collection domain.ResourceCollectionRecord, change domain.AppendResourceEventInput) (domain.ResourceCollectionRecord, error) {
+	collection, err := scanCollection(tx.QueryRow(ctx, `
+UPDATE control_resource_collections AS c
+SET name = $2, status = $3, updated_at = $4
+WHERE c.collection_id = $1
+RETURNING `+collectionColumns, collection.CollectionID, collection.Name, collection.Status, timestamptz(change.TS)))
+	if err != nil {
+		return domain.ResourceCollectionRecord{}, err
+	}
+	rows, _ := tx.Query(ctx, `
+SELECT m.resource_id
+FROM control_resource_collection_members m
+JOIN control_resources r ON r.resource_id = m.resource_id
+WHERE m.collection_id = $1 AND r.status = 'active'`, collection.CollectionID)
+	files, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return domain.ResourceCollectionRecord{}, err
+	}
+	return collection, createResourceEventsTx(ctx, tx, folderEvents(change, collection, files))
 }
 
 // touchCollectionTx returns a folder as it is after a change of its files, and moves it up in the lists. A change at
@@ -3530,10 +3550,12 @@ ORDER BY asked.number`, collection.CollectionID, resourceIDs)
 		if err != nil {
 			return err
 		}
-		return createResourceEventsTx(ctx, tx, shareEvents(
+		return createResourceEventsTx(ctx, tx, append(folderEvents(domain.AppendResourceEventInput{
+			EventType: "resource.collection_added", ActorUserID: input.OwnerUserID, ActorOrgID: input.OwnerOrgID, TS: addedAt,
+		}, collection, added), shareEvents(
 			"resource.shared", input.OwnerUserID, input.OwnerOrgID, addedAt,
 			&viaFolder{collection, "resource_collection_share_inherited"}, result.InheritedShareGrants...,
-		))
+		)...))
 	})
 	if err != nil {
 		return domain.AddResourcesToCollectionResult{}, err
@@ -3583,10 +3605,12 @@ ORDER BY m.position, m.added_at, m.resource_id`, collection.CollectionID, resour
 		if err != nil {
 			return err
 		}
-		return createResourceEventsTx(ctx, tx, shareEvents(
+		return createResourceEventsTx(ctx, tx, append(folderEvents(domain.AppendResourceEventInput{
+			EventType: "resource.collection_removed", ActorUserID: input.OwnerUserID, ActorOrgID: input.OwnerOrgID, TS: removedAt,
+		}, collection, filesOf(result.Memberships)), shareEvents(
 			"resource.share_revoked", input.OwnerUserID, input.OwnerOrgID, removedAt,
 			&viaFolder{collection, "resource_collection_membership"}, lost...,
-		))
+		)...))
 	})
 	if err != nil {
 		return domain.RemoveResourcesFromCollectionResult{}, err
@@ -3819,10 +3843,6 @@ func (s *PostgresStore) ResourceStorageStats(ctx context.Context) (domain.Resour
 		TotalResources: int(row.TotalResources),
 		TotalBytes:     row.TotalBytes,
 	}, nil
-}
-
-func (s *PostgresStore) CreateResourceEvent(ctx context.Context, input domain.AppendResourceEventInput) (domain.ResourceEventRecord, error) {
-	return createResourceEvent(ctx, s.queries, input)
 }
 
 func createResourceEvent(ctx context.Context, queries *sqlc.Queries, input domain.AppendResourceEventInput) (domain.ResourceEventRecord, error) {
@@ -4350,6 +4370,17 @@ func scanResourceGrant(row scanner) (domain.ResourceShareGrantRecord, error) {
 }
 
 const organizationColumns = `org_id, name, status, created_at, updated_at, metadata`
+
+type scanner interface {
+	Scan(dest ...any) error
+}
+
+// queryRecords returns the records that a query finds, read by scan.
+func queryRecords[T any](ctx context.Context, db sqlc.DBTX, scan func(scanner) (T, error), sql string, args ...any) ([]T, error) {
+	rows, _ := db.Query(ctx, sql, args...) // rows gives the error again
+	records, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (T, error) { return scan(row) })
+	return records, mapPgError(err)
+}
 
 func scanOrganization(row scanner) (domain.Organization, error) {
 	var org domain.Organization

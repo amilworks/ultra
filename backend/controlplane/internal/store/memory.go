@@ -2373,24 +2373,20 @@ func (s *MemoryStore) RenameResourceCollectionForUser(ctx context.Context, input
 	_ = ctx
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	collectionID := strings.TrimSpace(input.CollectionID)
-	collection, ok := s.collections[collectionID]
-	if !ok || !collectionVisibleToOwner(collection, input.UserID, input.OrgID) || strings.TrimSpace(collection.Status) != "active" {
-		return domain.ResourceCollectionRecord{}, ErrNotFound
-	}
 	name := strings.TrimSpace(input.Name)
 	if name == "" {
 		return domain.ResourceCollectionRecord{}, ErrNotFound
 	}
-	updatedAt := input.UpdatedAt
-	if updatedAt.IsZero() {
-		updatedAt = domain.Now()
+	collection, err := s.ownActiveCollectionLocked(input.CollectionID, input.UserID, input.OrgID)
+	if err != nil || collection.Name == name {
+		return collection, err
+	}
+	change := domain.AppendResourceEventInput{
+		EventType: "resource.collection_renamed", ActorUserID: input.UserID, ActorOrgID: input.OrgID,
+		TS: timeOr(input.UpdatedAt, domain.Now()), Metadata: domain.JSONMap{"previous_name": collection.Name},
 	}
 	collection.Name = name
-	collection.UpdatedAt = updatedAt.UTC()
-	collection.ResourceCount = s.collectionResourceCountLocked(collection.CollectionID)
-	s.collections[collection.CollectionID] = collection
-	return collection, nil
+	return s.changeCollectionLocked(collection, change)
 }
 
 func (s *MemoryStore) ListResourceCollectionsForUser(ctx context.Context, input domain.ResourceCollectionListInput) (domain.ResourceCollectionListPage, error) {
@@ -2441,8 +2437,11 @@ func (s *MemoryStore) SoftDeleteResourceCollectionForUser(ctx context.Context, c
 	_ = ctx
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	collection, ok := s.collections[strings.TrimSpace(collectionID)]
-	if !ok || !collectionVisibleToOwner(collection, userID, orgID) || strings.TrimSpace(collection.Status) == "deleted" {
+	collection, err := s.ownCollectionLocked(collectionID, userID, orgID)
+	if err != nil {
+		return domain.ResourceCollectionRecord{}, err
+	}
+	if collection.Status == "deleted" {
 		return domain.ResourceCollectionRecord{}, ErrNotFound
 	}
 	// Mirror Postgres: a folder with active subfolders must not soft-delete.
@@ -2451,30 +2450,33 @@ func (s *MemoryStore) SoftDeleteResourceCollectionForUser(ctx context.Context, c
 			return domain.ResourceCollectionRecord{}, fmt.Errorf("%w: collection has active subfolders", ErrConflict)
 		}
 	}
-	if deletedAt.IsZero() {
-		deletedAt = domain.Now()
-	}
 	collection.Status = "deleted"
-	collection.UpdatedAt = deletedAt.UTC()
-	collection.ResourceCount = s.collectionResourceCountLocked(collection.CollectionID)
-	s.collections[collection.CollectionID] = collection
-	return collection, nil
+	return s.changeCollectionLocked(collection, domain.AppendResourceEventInput{
+		EventType: "resource.collection_deleted", ActorUserID: userID, ActorOrgID: orgID, TS: timeOr(deletedAt, domain.Now()),
+	})
 }
 
 func (s *MemoryStore) RestoreResourceCollectionForUser(ctx context.Context, collectionID string, userID string, orgID string, restoredAt time.Time) (domain.ResourceCollectionRecord, error) {
 	_ = ctx
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	collection, ok := s.collections[strings.TrimSpace(collectionID)]
-	if !ok || !collectionVisibleToOwner(collection, userID, orgID) {
-		return domain.ResourceCollectionRecord{}, ErrNotFound
-	}
-	if restoredAt.IsZero() {
-		restoredAt = domain.Now()
+	collection, err := s.ownCollectionLocked(collectionID, userID, orgID)
+	if err != nil || collection.Status == "active" {
+		return collection, err
 	}
 	collection.Status = "active"
-	collection.UpdatedAt = restoredAt.UTC()
-	collection.ResourceCount = s.collectionResourceCountLocked(collection.CollectionID)
+	return s.changeCollectionLocked(collection, domain.AppendResourceEventInput{
+		EventType: "resource.collection_restored", ActorUserID: userID, ActorOrgID: orgID, TS: timeOr(restoredAt, domain.Now()),
+	})
+}
+
+// changeCollectionLocked stores a changed folder, and tells the history of its files about the change.
+func (s *MemoryStore) changeCollectionLocked(collection domain.ResourceCollectionRecord, change domain.AppendResourceEventInput) (domain.ResourceCollectionRecord, error) {
+	files := s.activeCollectionFilesLocked(collection.CollectionID)
+	if err := s.createResourceEventsLocked(folderEvents(change, collection, files)); err != nil {
+		return domain.ResourceCollectionRecord{}, err
+	}
+	collection.UpdatedAt = change.TS
 	s.collections[collection.CollectionID] = collection
 	return collection, nil
 }
@@ -2497,6 +2499,7 @@ func (s *MemoryStore) AddResourcesToCollection(ctx context.Context, input domain
 	addedAt := timeOr(input.AddedAt, domain.Now())
 	nextPosition := s.nextCollectionPositionLocked(collection.CollectionID)
 	result := domain.AddResourcesToCollectionResult{Memberships: make([]domain.ResourceCollectionMembershipRecord, 0, len(resourceIDs))}
+	var added []string
 	for _, resourceID := range resourceIDs {
 		key := collectionMemberKey(collection.CollectionID, resourceID)
 		member, ok := s.collectionMembers[key]
@@ -2511,7 +2514,7 @@ func (s *MemoryStore) AddResourcesToCollection(ctx context.Context, input domain
 			}
 			s.collectionMembers[key] = member
 			nextPosition++
-			result.AddedCount++
+			added = append(added, resourceID)
 			for _, share := range s.activeCollectionShareGrantsLocked(collection.CollectionID) {
 				grant, err := s.shareCollectionFileLocked(share, s.resources[resourceID], addedAt, "resource_collection_share_inherited")
 				if err != nil {
@@ -2522,14 +2525,17 @@ func (s *MemoryStore) AddResourcesToCollection(ctx context.Context, input domain
 		}
 		result.Memberships = append(result.Memberships, member)
 	}
+	result.AddedCount = len(added)
 	collection.UpdatedAt = addedAt
 	collection.ResourceCount = s.collectionResourceCountLocked(collection.CollectionID)
 	s.collections[collection.CollectionID] = collection
 	result.Collection = collection
-	return result, s.createResourceEventsLocked(shareEvents(
+	return result, s.createResourceEventsLocked(append(folderEvents(domain.AppendResourceEventInput{
+		EventType: "resource.collection_added", ActorUserID: input.OwnerUserID, ActorOrgID: input.OwnerOrgID, TS: addedAt,
+	}, collection, added), shareEvents(
 		"resource.shared", input.OwnerUserID, input.OwnerOrgID, addedAt,
 		&viaFolder{collection, "resource_collection_share_inherited"}, result.InheritedShareGrants...,
-	))
+	)...))
 }
 
 func (s *MemoryStore) RemoveResourcesFromCollection(ctx context.Context, input domain.RemoveResourcesFromCollectionInput) (domain.RemoveResourcesFromCollectionResult, error) {
@@ -2564,10 +2570,12 @@ func (s *MemoryStore) RemoveResourcesFromCollection(ctx context.Context, input d
 	collection.ResourceCount = s.collectionResourceCountLocked(collection.CollectionID)
 	s.collections[collection.CollectionID] = collection
 	result.Collection = collection
-	return result, s.createResourceEventsLocked(shareEvents(
+	return result, s.createResourceEventsLocked(append(folderEvents(domain.AppendResourceEventInput{
+		EventType: "resource.collection_removed", ActorUserID: input.OwnerUserID, ActorOrgID: input.OwnerOrgID, TS: removedAt,
+	}, collection, filesOf(result.Memberships)), shareEvents(
 		"resource.share_revoked", input.OwnerUserID, input.OwnerOrgID, removedAt,
 		&viaFolder{collection, "resource_collection_membership"}, lost...,
-	))
+	)...))
 }
 
 func (s *MemoryStore) CreateResourceCollectionShareGrant(ctx context.Context, input domain.CreateResourceCollectionShareGrantInput) (domain.CreateResourceCollectionShareGrantResult, error) {
@@ -3119,13 +3127,6 @@ func (s *MemoryStore) PurgeClaimedResource(ctx context.Context, resourceID strin
 	return true, nil
 }
 
-func (s *MemoryStore) CreateResourceEvent(ctx context.Context, input domain.AppendResourceEventInput) (domain.ResourceEventRecord, error) {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.createResourceEventLocked(input)
-}
-
 func (s *MemoryStore) createResourceEventLocked(input domain.AppendResourceEventInput) (domain.ResourceEventRecord, error) {
 	if _, ok := s.resources[strings.TrimSpace(input.ResourceID)]; !ok {
 		return domain.ResourceEventRecord{}, ErrNotFound
@@ -3243,6 +3244,7 @@ func (s *MemoryStore) ownCollectionLocked(collectionID string, userID string, or
 	if !ok || !collectionVisibleToOwner(collection, userID, orgID) {
 		return domain.ResourceCollectionRecord{}, ErrNotFound
 	}
+	collection.ResourceCount = s.collectionResourceCountLocked(collection.CollectionID)
 	return collection, nil
 }
 
@@ -3492,16 +3494,17 @@ func resourceCollectionMatchesQuery(collection domain.ResourceCollectionRecord, 
 }
 
 func (s *MemoryStore) collectionResourceCountLocked(collectionID string) int {
-	count := 0
+	return len(s.activeCollectionFilesLocked(collectionID))
+}
+
+func (s *MemoryStore) activeCollectionFilesLocked(collectionID string) []string {
+	var files []string
 	for _, member := range s.collectionMembers {
-		if member.CollectionID != collectionID {
-			continue
-		}
-		if resource, ok := s.resources[member.ResourceID]; ok && strings.TrimSpace(resource.Status) == "active" {
-			count++
+		if member.CollectionID == collectionID && s.resources[member.ResourceID].Status == domain.ResourceStatusActive {
+			files = append(files, member.ResourceID)
 		}
 	}
-	return count
+	return files
 }
 
 func (s *MemoryStore) nextCollectionPositionLocked(collectionID string) int64 {

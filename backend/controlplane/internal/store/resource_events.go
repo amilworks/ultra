@@ -1,10 +1,32 @@
 package store
 
 import (
+	"maps"
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 )
+
+// folderEvents tell the history of files what happened to the folder they are in. The change says what, by whom and when.
+func folderEvents(change domain.AppendResourceEventInput, folder domain.ResourceCollectionRecord, resourceIDs []string) []domain.AppendResourceEventInput {
+	data := domain.JSONMap{"collection_id": folder.CollectionID, "collection_name": folder.Name, "collection_type": folder.CollectionType}
+	maps.Copy(data, change.Metadata)
+	change.Metadata = data
+	events := make([]domain.AppendResourceEventInput, len(resourceIDs))
+	for index, resourceID := range resourceIDs {
+		events[index] = change
+		events[index].EventID, events[index].ResourceID = domain.NewID("resource_event"), resourceID
+	}
+	return events
+}
+
+func filesOf(members []domain.ResourceCollectionMembershipRecord) []string {
+	resourceIDs := make([]string, len(members))
+	for index, member := range members {
+		resourceIDs[index] = member.ResourceID
+	}
+	return resourceIDs
+}
 
 // viaFolder says that files are shared, or no longer shared, because of the folder they are in.
 type viaFolder struct {

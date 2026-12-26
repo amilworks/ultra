@@ -3716,46 +3716,16 @@ func (deps ServerDeps) handlePatchResourceCollection(w http.ResponseWriter, r *h
 		return
 	}
 	principal := principalFromRequest(r)
-	existing, err := deps.Store.GetResourceCollectionForUser(r.Context(), collectionID, principal.UserID, principal.OrgID)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	if existing.Name == name {
-		writeJSON(w, http.StatusOK, resourceCollectionResponse{Collection: existing})
-		return
-	}
-	now := domain.Now()
 	collection, err := deps.Store.RenameResourceCollectionForUser(r.Context(), domain.RenameResourceCollectionInput{
 		CollectionID: collectionID,
 		UserID:       principal.UserID,
 		OrgID:        principal.OrgID,
 		Name:         name,
-		UpdatedAt:    now,
+		UpdatedAt:    domain.Now(),
 	})
 	if err != nil {
 		writeStoreError(w, err)
 		return
-	}
-	members, err := deps.Store.ListResourcesForCollectionForUser(r.Context(), domain.ResourceCollectionResourceListInput{
-		CollectionID: collection.CollectionID,
-		UserID:       principal.UserID,
-		OrgID:        principal.OrgID,
-		Limit:        uploadSessionMaxFilesPerBatch,
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	for _, resource := range members.Resources {
-		deps.recordResourceEvent(r.Context(), resource.ResourceID, principal, "resource.collection_renamed", domain.JSONMap{
-			"collection_id":   collection.CollectionID,
-			"previous_name":   existing.Name,
-			"collection_name": collection.Name,
-			"collection_type": collection.CollectionType,
-			"updated_at":      now.UTC().Format(time.RFC3339Nano),
-			"source":          "resource_collection_patch",
-		})
 	}
 	writeJSON(w, http.StatusOK, resourceCollectionResponse{Collection: collection})
 }
@@ -3767,32 +3737,10 @@ func (deps ServerDeps) handleDeleteResourceCollection(w http.ResponseWriter, r *
 		writeError(w, http.StatusBadRequest, errors.New("collection id is required"))
 		return
 	}
-	members, err := deps.Store.ListResourcesForCollectionForUser(r.Context(), domain.ResourceCollectionResourceListInput{
-		CollectionID: collectionID,
-		UserID:       principal.UserID,
-		OrgID:        principal.OrgID,
-		Limit:        uploadSessionMaxFilesPerBatch,
-	})
+	collection, err := deps.Store.SoftDeleteResourceCollectionForUser(r.Context(), collectionID, principal.UserID, principal.OrgID, domain.Now())
 	if err != nil {
 		writeStoreError(w, err)
 		return
-	}
-	deletedAt := domain.Now()
-	collection, err := deps.Store.SoftDeleteResourceCollectionForUser(r.Context(), collectionID, principal.UserID, principal.OrgID, deletedAt)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	for _, resource := range members.Resources {
-		deps.recordResourceEvent(r.Context(), resource.ResourceID, principal, "resource.collection_deleted", domain.JSONMap{
-			"collection_id":   collection.CollectionID,
-			"collection_name": collection.Name,
-			"collection_type": collection.CollectionType,
-			"deleted_at":      deletedAt.UTC().Format(time.RFC3339Nano),
-			"resource_count":  collection.ResourceCount,
-			"audited_count":   len(members.Resources),
-			"source":          "resource_collection_lifecycle",
-		})
 	}
 	writeJSON(w, http.StatusOK, resourceCollectionResponse{Collection: collection})
 }
@@ -3804,32 +3752,10 @@ func (deps ServerDeps) handleRestoreResourceCollection(w http.ResponseWriter, r 
 		writeError(w, http.StatusBadRequest, errors.New("collection id is required"))
 		return
 	}
-	restoredAt := domain.Now()
-	collection, err := deps.Store.RestoreResourceCollectionForUser(r.Context(), collectionID, principal.UserID, principal.OrgID, restoredAt)
+	collection, err := deps.Store.RestoreResourceCollectionForUser(r.Context(), collectionID, principal.UserID, principal.OrgID, domain.Now())
 	if err != nil {
 		writeStoreError(w, err)
 		return
-	}
-	members, err := deps.Store.ListResourcesForCollectionForUser(r.Context(), domain.ResourceCollectionResourceListInput{
-		CollectionID: collection.CollectionID,
-		UserID:       principal.UserID,
-		OrgID:        principal.OrgID,
-		Limit:        uploadSessionMaxFilesPerBatch,
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	for _, resource := range members.Resources {
-		deps.recordResourceEvent(r.Context(), resource.ResourceID, principal, "resource.collection_restored", domain.JSONMap{
-			"collection_id":   collection.CollectionID,
-			"collection_name": collection.Name,
-			"collection_type": collection.CollectionType,
-			"restored_at":     restoredAt.UTC().Format(time.RFC3339Nano),
-			"resource_count":  collection.ResourceCount,
-			"audited_count":   len(members.Resources),
-			"source":          "resource_collection_lifecycle",
-		})
 	}
 	writeJSON(w, http.StatusOK, resourceCollectionResponse{Collection: collection})
 }
@@ -3901,13 +3827,6 @@ func (deps ServerDeps) handleAddResourcesToCollection(w http.ResponseWriter, r *
 		writeStoreError(w, err)
 		return
 	}
-	for _, resourceID := range resourceIDs {
-		deps.recordResourceEvent(r.Context(), resourceID, principal, "resource.collection_added", domain.JSONMap{
-			"collection_id":   result.Collection.CollectionID,
-			"collection_name": result.Collection.Name,
-			"collection_type": result.Collection.CollectionType,
-		})
-	}
 	writeJSON(w, http.StatusOK, addResourcesToCollectionResponse{
 		Collection:  result.Collection,
 		AddedCount:  result.AddedCount,
@@ -3923,28 +3842,16 @@ func (deps ServerDeps) handleRemoveResourceFromCollection(w http.ResponseWriter,
 		return
 	}
 	principal := principalFromRequest(r)
-	removedAt := domain.Now()
 	result, err := deps.Store.RemoveResourcesFromCollection(r.Context(), domain.RemoveResourcesFromCollectionInput{
-		CollectionID:    collectionID,
-		OwnerUserID:     principal.UserID,
-		OwnerOrgID:      principal.OrgID,
-		ResourceIDs:     []string{resourceID},
-		RemovedByUserID: principal.UserID,
-		RemovedAt:       removedAt,
+		CollectionID: collectionID,
+		OwnerUserID:  principal.UserID,
+		OwnerOrgID:   principal.OrgID,
+		ResourceIDs:  []string{resourceID},
+		RemovedAt:    domain.Now(),
 	})
 	if err != nil {
 		writeStoreError(w, err)
 		return
-	}
-	for _, member := range result.Memberships {
-		deps.recordResourceEvent(r.Context(), member.ResourceID, principal, "resource.collection_removed", domain.JSONMap{
-			"collection_id":      result.Collection.CollectionID,
-			"collection_name":    result.Collection.Name,
-			"collection_type":    result.Collection.CollectionType,
-			"removed_at":         removedAt.UTC().Format(time.RFC3339Nano),
-			"removed_by_user_id": principal.UserID,
-			"source":             "resource_collection_membership",
-		})
 	}
 	writeJSON(w, http.StatusOK, removeResourcesFromCollectionResponse{
 		Collection:   result.Collection,
@@ -7215,16 +7122,6 @@ func intsAsJSONNumbers(values []int) []any {
 		out = append(out, float64(value))
 	}
 	return out
-}
-
-func (deps ServerDeps) recordResourceEvent(ctx context.Context, resourceID string, principal requestPrincipal, eventType string, metadata domain.JSONMap) {
-	_, _ = deps.Store.CreateResourceEvent(ctx, domain.AppendResourceEventInput{
-		ResourceID:  resourceID,
-		ActorUserID: principal.UserID,
-		ActorOrgID:  principal.OrgID,
-		EventType:   eventType,
-		Metadata:    metadata,
-	})
 }
 
 func (deps ServerDeps) recordUploadSessionEvent(ctx context.Context, session domain.UploadSessionRecord, principal requestPrincipal, eventType string, metadata domain.JSONMap) {

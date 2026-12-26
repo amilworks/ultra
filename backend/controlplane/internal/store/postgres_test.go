@@ -14,6 +14,7 @@ import (
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/testdb"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func newPostgresTestStore(t testing.TB) *PostgresStore {
@@ -25,22 +26,41 @@ func newPostgresTestStore(t testing.TB) *PostgresStore {
 	return NewPostgresStore(pool)
 }
 
+// newPostgresTestStoreWith returns a store whose connections find these objects before those of the same name that all others use.
+func newPostgresTestStoreWith(t *testing.T, objects string) *PostgresStore {
+	t.Helper()
+	ctx, pool, schema := context.Background(), newPostgresTestStore(t).pool, domain.NewID("own")
+	if _, err := pool.Exec(ctx, `CREATE SCHEMA `+schema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := pool.Exec(ctx, `DROP SCHEMA `+schema+` CASCADE`); err != nil {
+			t.Error(err)
+		}
+	})
+	config := pool.Config()
+	config.ConnConfig.RuntimeParams["search_path"] = schema + ", pg_catalog, public"
+	own, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(own.Close)
+	if _, err := own.Exec(ctx, objects); err != nil {
+		t.Fatal(err)
+	}
+	return NewPostgresStore(own)
+}
+
 func TestPostgresResourceLifecycleMutationRollsBackWithoutAuditEvent(t *testing.T) {
 	ctx := context.Background()
 	store := newPostgresTestStore(t)
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	resourceID := "pg-lifecycle-atomic-" + suffix
 	ownerID := "pg-lifecycle-owner-" + suffix
-	if _, err := store.UpsertResource(ctx, domain.UpsertResourceInput{
-		ResourceID: resourceID, OwnerUserID: ownerID, OwnerOrgID: "org-lifecycle",
-		Status: domain.ResourceStatusActive,
-	}); err != nil {
-		t.Fatal(err)
-	}
 	duplicateEventID := "resource-event-lifecycle-conflict-" + suffix
-	if _, err := store.CreateResourceEvent(ctx, domain.AppendResourceEventInput{
-		EventID: duplicateEventID, ResourceID: resourceID, ActorUserID: ownerID,
-		ActorOrgID: "org-lifecycle", EventType: "resource.seeded",
+	if _, err := store.AdoptResource(ctx, domain.AdoptResourceInput{
+		Resource: domain.UpsertResourceInput{ResourceID: resourceID, OwnerUserID: ownerID, OwnerOrgID: "org-lifecycle"},
+		Event:    domain.AppendResourceEventInput{EventID: duplicateEventID, EventType: "resource.uploaded"},
 	}); err != nil {
 		t.Fatal(err)
 	}

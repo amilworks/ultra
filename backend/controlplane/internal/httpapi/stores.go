@@ -53,7 +53,6 @@ type fileStore interface {
 	ListResources(ctx context.Context, limit, offset int) ([]domain.ResourceRecord, error)
 	ListResourcesForUser(context.Context, domain.ResourceListInput) (domain.ResourceListPage, error)
 	UpdateResourceForUser(context.Context, domain.UpdateResourceInput) (domain.ResourceRecord, error)
-	CreateResourceEvent(context.Context, domain.AppendResourceEventInput) (domain.ResourceEventRecord, error)
 	ListResourceShareGrantsForResource(context.Context, domain.ListResourceShareGrantsInput) ([]domain.ResourceShareGrantRecord, error)
 	RetentionBacklog(context.Context, time.Time) (domain.ResourceRetentionBacklog, error)
 }

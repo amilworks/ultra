@@ -513,12 +513,11 @@ type AddResourcesToCollectionResult struct {
 }
 
 type RemoveResourcesFromCollectionInput struct {
-	CollectionID    string
-	OwnerUserID     string
-	OwnerOrgID      string
-	ResourceIDs     []string
-	RemovedByUserID string
-	RemovedAt       time.Time
+	CollectionID string
+	OwnerUserID  string
+	OwnerOrgID   string
+	ResourceIDs  []string
+	RemovedAt    time.Time
 }
 
 type RemoveResourcesFromCollectionResult struct {

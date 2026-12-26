@@ -70,9 +70,7 @@ func (c contract) takeOut(folder domain.ResourceCollectionRecord, files ...strin
 // losses returns when somebody could no longer read a file, as its history tells it.
 func (c contract) losses(file domain.ResourceRecord) []domain.ResourceEventRecord {
 	c.Helper()
-	events, err := c.store.ListResourceEvents(c.Context(), file.ResourceID, 100)
-	c.must(err)
-	return slices.DeleteFunc(events, func(event domain.ResourceEventRecord) bool { return event.EventType != "resource.share_revoked" })
+	return slices.DeleteFunc(c.history(file), func(event domain.ResourceEventRecord) bool { return event.EventType != "resource.share_revoked" })
 }
 
 // sharedFolders returns folders that hold a file and are shared with a reader, and these shares.

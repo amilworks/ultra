@@ -438,7 +438,8 @@ func TestAFileRemembersWhoCouldReadIt(t *testing.T) {
 				t.Fatalf("step %d: %v", step, err)
 			}
 			events, err := store.ListResourceEvents(ctx, id, 100)
-			if err != nil || len(events) != step+2 {
+			events = slices.DeleteFunc(events, func(event domain.ResourceEventRecord) bool { return event.Metadata["grantee_user_id"] == nil })
+			if err != nil || len(events) != step+1 {
 				t.Fatalf("step %d: events = %+v, %v, want one more", step, events, err)
 			}
 			event := events[0]

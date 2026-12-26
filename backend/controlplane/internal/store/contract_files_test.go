@@ -2,7 +2,9 @@ package store
 
 import (
 	"fmt"
+	"maps"
 	"slices"
+	"testing"
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
@@ -494,6 +496,53 @@ var fileContract = []contractCase{
 
 func collectionID(folder domain.ResourceCollectionRecord) string { return folder.CollectionID }
 
+// folderChange is something that the files of a folder remember.
+type folderChange struct {
+	event string
+	do    func(at time.Time) error
+}
+
+// folderChanges are all changes of a folder and of a file in it, in an order that works.
+func (c contract) folderChanges(folder domain.ResourceCollectionRecord, file domain.ResourceRecord) []folderChange {
+	id, userID, orgID, files := folder.CollectionID, folder.OwnerUserID, folder.OwnerOrgID, []string{file.ResourceID}
+	return []folderChange{
+		{"resource.collection_added", func(at time.Time) error {
+			_, err := c.store.AddResourcesToCollection(c.Context(), domain.AddResourcesToCollectionInput{
+				CollectionID: id, OwnerUserID: userID, OwnerOrgID: orgID, ResourceIDs: files, AddedAt: at,
+			})
+			return err
+		}},
+		{"resource.collection_renamed", func(at time.Time) error {
+			_, err := c.store.RenameResourceCollectionForUser(c.Context(), domain.RenameResourceCollectionInput{
+				CollectionID: id, UserID: userID, OrgID: orgID, Name: "Atlas", UpdatedAt: at,
+			})
+			return err
+		}},
+		{"resource.collection_deleted", func(at time.Time) error {
+			_, err := c.store.SoftDeleteResourceCollectionForUser(c.Context(), id, userID, orgID, at)
+			return err
+		}},
+		{"resource.collection_restored", func(at time.Time) error {
+			_, err := c.store.RestoreResourceCollectionForUser(c.Context(), id, userID, orgID, at)
+			return err
+		}},
+		{"resource.collection_removed", func(at time.Time) error {
+			_, err := c.store.RemoveResourcesFromCollection(c.Context(), domain.RemoveResourcesFromCollectionInput{
+				CollectionID: id, OwnerUserID: userID, OwnerOrgID: orgID, ResourceIDs: files, RemovedAt: at,
+			})
+			return err
+		}},
+	}
+}
+
+// history returns what a file remembers, from the newest.
+func (c contract) history(file domain.ResourceRecord) []domain.ResourceEventRecord {
+	c.Helper()
+	events, err := c.store.ListResourceEvents(c.Context(), file.ResourceID, 100)
+	c.must(err)
+	return events
+}
+
 // inFolder returns the ids of the files that somebody sees in a folder, in the order of the list.
 func (c contract) inFolder(folder domain.ResourceCollectionRecord, reader someone, input domain.ResourceCollectionResourceListInput) []string {
 	c.Helper()
@@ -573,6 +622,36 @@ var folderContract = []contractCase{
 			if result.RemovedCount != step.removed || len(result.Memberships) != step.removed || !result.Collection.UpdatedAt.Equal(step.updatedAt) {
 				c.Fatalf("removed %s: %+v, want %d at %s", step.file, result, step.removed, step.updatedAt)
 			}
+		}
+	}},
+
+	{"a file remembers each change of its folder once", func(c contract) {
+		owner := newSomeone()
+		folder := c.newFolder(owner, domain.CreateResourceCollectionInput{Name: "Maps", CollectionType: "dataset"})
+		file, deleted, outside := c.newFile(owner, domain.UpsertResourceInput{}), c.newFile(owner, domain.UpsertResourceInput{}), c.newFile(owner, domain.UpsertResourceInput{})
+		c.addFiles(folder, deleted.ResourceID)
+		c.deleteFile(deleted, time.Now())
+		before, at, name := len(c.history(deleted)), domain.Now(), "Maps"
+		for step, change := range c.folderChanges(folder, file) {
+			at = at.Add(time.Minute)
+			c.must(change.do(at))
+			// The same again changes nothing: a deleted folder is not found, and the others are left as they are.
+			if err := change.do(at.Add(time.Second)); err != nil {
+				c.refuses(err, ErrNotFound)
+			}
+			want := domain.JSONMap{"collection_id": folder.CollectionID, "collection_type": "dataset"}
+			if change.event == "resource.collection_renamed" {
+				want["previous_name"], name = name, "Atlas"
+			}
+			want["collection_name"] = name
+			events := c.history(file)
+			if len(events) != step+1 || events[0].EventType != change.event || !events[0].TS.Equal(at) ||
+				events[0].ActorUserID != owner.userID || events[0].ActorOrgID != owner.orgID || !maps.Equal(events[0].Metadata, want) {
+				c.Fatalf("history after %s = %+v, want one more entry with %v", change.event, events, want)
+			}
+		}
+		if len(c.history(deleted)) != before || len(c.history(outside)) != 0 {
+			c.Fatal("a file that is deleted or outside of the folder has entries of it")
 		}
 	}},
 
@@ -703,4 +782,22 @@ var folderContract = []contractCase{
 		c.lists(c.folders(bob, domain.ResourceCollectionListInput{Status: "deleted"}))
 		c.lists(c.folders(alice, domain.ResourceCollectionListInput{Status: "deleted"}), folder.CollectionID)
 	}},
+}
+
+func TestPostgresChangesNoFolderWithoutItsHistory(t *testing.T) {
+	c := contract{T: t, store: newPostgresTestStore(t)}
+	owner := newSomeone()
+	folder, file := c.newFolder(owner, domain.CreateResourceCollectionInput{}), c.newFile(owner, domain.UpsertResourceInput{})
+	// The connections of this store find a history that takes no entries.
+	refused := contract{T: t, store: newPostgresTestStoreWith(t, `CREATE TABLE control_resource_events ()`)}.folderChanges(folder, file)
+	for step, change := range c.folderChanges(folder, file) {
+		if err := refused[step].do(time.Now()); err == nil {
+			t.Errorf("%s was not refused", change.event)
+		}
+		// If it had been done nevertheless, doing it now would leave no trace.
+		c.must(change.do(time.Now()))
+		if events := c.history(file); len(events) != step+1 || events[0].EventType != change.event {
+			t.Fatalf("history after %s = %+v", change.event, events)
+		}
+	}
 }

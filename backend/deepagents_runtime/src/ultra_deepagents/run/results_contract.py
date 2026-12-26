@@ -14,7 +14,6 @@ from typing import Any
 from ultra_deepagents.agent.rigor import is_rigor_intelligence, looks_dynamical_system_rigor_goal
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.run.turn import TurnResult
-from ultra_deepagents.schemas import RunJobEnvelope
 
 _DURATION_RE = re.compile(
     r"\b(durations?|observation durations?|measurement windows?|periods?)\b",
@@ -80,11 +79,7 @@ _DISCRIMINATOR_AGREEMENT_RE = re.compile(
 
 
 def missing_rigor_kinds(
-    context: AgentRunContext,
-    job: RunJobEnvelope,
-    attempt_result: TurnResult,
-    *,
-    artifact_events: list[dict[str, Any]] | None = None,
+    context: AgentRunContext, turn: TurnResult, outputs: list[dict[str, Any]]
 ) -> list[str]:
     """Results-contract evidence missing from a rigor-tier final answer.
 
@@ -99,14 +94,11 @@ def missing_rigor_kinds(
         return []
     if not looks_dynamical_system_rigor_goal(context.goal):
         return []
-    response_text = attempt_result.written_text
+    response_text = turn.written_text
     if not response_text.strip():
         # The plain missing-response check owns this case.
         return []
-    return _validate_quantitative_rigor_contract(
-        response_text,
-        artifact_events=artifact_events or [],
-    ).missing_kinds
+    return _validate_quantitative_rigor_contract(response_text, outputs).missing_kinds
 
 
 @dataclass(frozen=True)
@@ -140,13 +132,8 @@ class QuantitativeRigorValidation:
 
 
 def _validate_quantitative_rigor_contract(
-    response_text: str,
-    *,
-    artifact_events: list[dict[str, Any]],
+    response_text: str, outputs: list[dict[str, Any]]
 ) -> QuantitativeRigorValidation:
-    has_artifact_references = True
-    if artifact_events:
-        has_artifact_references = _response_references_artifacts(response_text, artifact_events)
     return QuantitativeRigorValidation(
         has_uncertainty=_has_decision_uncertainty(response_text),
         has_sampling=_has_sampling_basis(response_text),
@@ -154,7 +141,7 @@ def _validate_quantitative_rigor_contract(
         has_decision_rule=_has_decision_rule(response_text),
         has_discriminator_agreement=_has_discriminator_agreement(response_text),
         has_limitations=bool(_LIMITATIONS_RE.search(response_text)),
-        has_artifact_references=has_artifact_references,
+        has_artifact_references=not outputs or _names_an_output(response_text, outputs),
     )
 
 
@@ -276,20 +263,6 @@ def _has_discriminator_agreement(response_text: str) -> bool:
     return bool(_DISCRIMINATOR_AGREEMENT_RE.search(response_text))
 
 
-def _response_references_artifacts(
-    response_text: str,
-    artifact_events: list[dict[str, Any]],
-) -> bool:
+def _names_an_output(response_text: str, outputs: list[dict[str, Any]]) -> bool:
     lowered = response_text.lower()
-    for event in artifact_events:
-        payload = event.get("payload")
-        if not isinstance(payload, dict):
-            continue
-        path = str(payload.get("path") or payload.get("relative_path") or "").strip()
-        if not path:
-            continue
-        path_lower = path.lower()
-        name_lower = Path(path).name.lower()
-        if path_lower in lowered or name_lower in lowered:
-            return True
-    return False
+    return any(Path(output["payload"]["path"]).name.lower() in lowered for output in outputs)

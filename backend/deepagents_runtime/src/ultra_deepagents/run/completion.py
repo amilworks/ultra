@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Any
 
 from ultra_deepagents.run.request import needs_answer, request_text
+from ultra_deepagents.run.results_contract import missing_rigor_kinds
+from ultra_deepagents.run.setup import Run
 from ultra_deepagents.run.turn import TurnResult
 from ultra_deepagents.run_outputs import has_render_proof
 from ultra_deepagents.schemas import RunJobEnvelope
@@ -54,15 +56,22 @@ _DELEGATION_FALLBACK_RE = re.compile(
 )
 
 
-def missing_artifacts(
-    job: RunJobEnvelope,
-    artifact_events: list[dict[str, Any]],
-) -> list[str]:
-    requested = requested_artifact_kinds(request_text(job))
-    if not requested:
-        return []
-    present = _present_artifact_kinds(artifact_events)
-    return [kind for kind in requested if kind not in present]
+def missing_kinds(run: Run, turn: TurnResult, outputs: list[dict[str, Any]]) -> list[str]:
+    """All that is missing after this turn. It reads files, so it belongs in a thread."""
+    return [
+        *_missing_files(run.job, outputs),
+        *_missing_answer(run.job, turn),
+        *missing_render_proof(
+            run.settings, outputs, workspace_dir=run.workspace_dir, artifact_dir=run.artifact_dir
+        ),
+        *_missing_honesty(turn),
+        *missing_rigor_kinds(run.context, turn, outputs),
+    ]
+
+
+def _missing_files(job: RunJobEnvelope, outputs: list[dict[str, Any]]) -> list[str]:
+    present = {output["payload"]["kind"] for output in outputs}
+    return [kind for kind in requested_artifact_kinds(request_text(job)) if kind not in present]
 
 
 def requested_artifact_kinds(text: str) -> list[str]:
@@ -77,25 +86,13 @@ def requested_artifact_kinds(text: str) -> list[str]:
     return requested
 
 
-def _present_artifact_kinds(artifact_events: list[dict[str, Any]]) -> set[str]:
-    present: set[str] = set()
-    for event in artifact_events:
-        payload = event.get("payload")
-        if not isinstance(payload, dict):
-            continue
-        kind = str(payload.get("kind") or "").strip()
-        if kind:
-            present.add(kind)
-    return present
-
-
-def missing_answer(job: RunJobEnvelope, turn: TurnResult) -> list[str]:
+def _missing_answer(job: RunJobEnvelope, turn: TurnResult) -> list[str]:
     return ["response"] if needs_answer(job) and not turn.has_answer else []
 
 
 def missing_render_proof(
     settings: RuntimeSettings,
-    artifact_events: list[dict[str, Any]],
+    outputs: list[dict[str, Any]],
     *,
     workspace_dir: Path,
     artifact_dir: Path,
@@ -107,50 +104,17 @@ def missing_render_proof(
     internet) had goals that respectively did and did not say "interactive"."""
     if not settings.render_proof_required:
         return []
-    html_paths = _html_artifact_paths(artifact_events)
-    if not html_paths:
-        return []
-    if has_render_proof(workspace_dir, artifact_dir, html_paths):
+    paths = [output["payload"]["path"] for output in outputs]
+    pages = [path for path in paths if Path(path).suffix.lower() in _HTML_SUFFIXES]
+    if not pages or has_render_proof(workspace_dir, artifact_dir, pages):
         return []
     return ["render_proof"]
 
 
-def _html_artifact_paths(artifact_events: list[dict[str, Any]]) -> list[str]:
-    paths: list[str] = []
-    for event in artifact_events:
-        payload = event.get("payload")
-        if not isinstance(payload, dict):
-            continue
-        raw = str(payload.get("path") or payload.get("relative_path") or "").strip()
-        if raw and Path(raw).suffix.lower() in _HTML_SUFFIXES:
-            paths.append(raw)
-    return paths
-
-
-def missing_delegation_evidence(turn: TurnResult) -> list[str]:
+def _missing_honesty(turn: TurnResult) -> list[str]:
     """An answer must not claim the work of a subagent when none did its work."""
     if not turn.delegation_failed or not _DELEGATED_CLAIM_RE.search(turn.written_text):
         return []
     if _DELEGATION_FALLBACK_RE.search(turn.written_text):
         return []
     return ["delegation:failed_task_fallback"]
-
-
-def artifact_signature_of(
-    artifact_events: list[dict[str, Any]],
-) -> frozenset[tuple[str, str]]:
-    """Stable (path, kind) fingerprint of the produced artifacts.
-
-    Used by the completion guard to detect a no-progress continuation — same
-    missing kinds AND same artifacts as the prior round means re-prompting cannot
-    help, so it stops instead of looping to ``completion_max_continuations``.
-    """
-    signature: set[tuple[str, str]] = set()
-    for event in artifact_events:
-        payload = event.get("payload")
-        if not isinstance(payload, dict):
-            continue
-        path = str(payload.get("path") or payload.get("relative_path") or "")
-        kind = str(payload.get("kind") or "")
-        signature.add((path, kind))
-    return frozenset(signature)

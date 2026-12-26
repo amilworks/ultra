@@ -13,12 +13,14 @@ import asyncio
 import pathlib
 import time
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
 
 import pytest
+from fake_agent import FakeAgent, Published, run_of
 from langgraph.graph.message import add_messages
+from ultra_deepagents.run.late_steers import LateSteer, take_late_steers
 from ultra_deepagents.run.request import request_text, starting_messages
-from ultra_deepagents.runner import _steer_barrier_continuation
 from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.steering import (
@@ -233,101 +235,46 @@ class TestSeedNormalization:
         assert "Make a 3D model" not in text
 
 
-class TestBarrierContinuation:
-    def run_barrier(
-        self,
-        inbox: FakeInbox | None,
-        messages: list[dict[str, Any]],
-        rounds_used: int = 0,
-        prior_answer_parts: list[str] | None = None,
-    ) -> bool:
-        from ultra_deepagents.context import AgentRunContext
-        from ultra_deepagents.run.events import RunEventSequencer
-        from ultra_deepagents.run.turn import TurnResult
+class TestLateSteers:
+    def take(self, inbox: FakeInbox | None, *messages: dict[str, Any]) -> list[LateSteer]:
+        run = replace(run_of(FakeAgent(), Published()), steering=inbox)
+        return asyncio.run(take_late_steers(run, list(messages)))
 
-        events: list[dict[str, Any]] = []
+    def test_a_run_without_steering_has_none(self) -> None:
+        assert self.take(None) == []
 
-        async def publish(event: dict[str, Any]) -> None:
-            events.append(event)
-
-        context = AgentRunContext(
-            assistant_id="a", org_id="o", user_id="u", project_id="p",
-            thread_id="t_1", run_id="run_test", goal="g",
-        )
-        result = asyncio.run(
-            _steer_barrier_continuation(
-                inbox,
-                settings=RuntimeSettings(
-                    openai_base_url="http://model.local/v1",
-                    openai_model="test-model",
-                ),
-                messages=messages,
-                attempt_result=TurnResult(
-                    final_text="The answer.",
-                    streamed_text="",
-                    text_after_tools="",
-                ),
-                artifact_events=[],
-                context=context,
-                sequencer=RunEventSequencer("run_test"),
-                publish_event=publish,
-                rounds_used=rounds_used,
-                prior_answer_parts=prior_answer_parts,
-            )
-        )
-        self.events = events
-        return result
-
-    def test_none_inbox_is_a_no_op(self) -> None:
-        assert self.run_barrier(None, []) is False
-
-    def test_fresh_pending_steers_append_and_continue(self) -> None:
+    def test_a_steer_that_the_agent_has_not_read(self) -> None:
         inbox = FakeInbox([], barrier=[steer("steer_a", "msg_a", "Last thing.")])
-        messages = [{"role": "user", "content": "original"}]
-        assert self.run_barrier(inbox, messages) is True
-        assert messages[-1] == {
-            "role": "user",
-            "content": steer_agent_content("Last thing."),
-            "id": "msg_a",
-        }
-        # The prior answer stays in the conversation the steer responds to.
-        assert any(m.get("role") == "assistant" for m in messages)
-        # Visible on the event stream — no silent application.
-        assert any(e.get("event_kind") == "trace.message.delta" for e in self.events)
+        content = steer_agent_content("Last thing.")
+        assert self.take(inbox, {"role": "user", "content": "original"}) == [
+            LateSteer(
+                steer_id="steer_a",
+                text="Last thing.",
+                message={"role": "user", "content": content, "id": "msg_a"},
+            )
+        ]
+        assert inbox.acked == []  # the agent confirms it when it reads it
 
-    def test_already_present_steers_reack_without_looping(self) -> None:
+    def test_a_steer_that_the_agent_has_read_is_only_confirmed(self) -> None:
         inbox = FakeInbox([], barrier=[steer("steer_a", "msg_a", "Seen already.")])
-        messages = [{"role": "user", "content": "Seen already.", "id": "msg_a"}]
-        assert self.run_barrier(inbox, messages) is False
+        seen = {"role": "user", "content": "Seen already.", "id": "msg_a"}
+        assert self.take(inbox, seen) == []
         assert inbox.acked == ["steer_a"]
 
-    def test_round_cap_stops_the_loop(self) -> None:
-        inbox = FakeInbox([], barrier=[steer("steer_a", "msg_a", "Again.")])
-        assert self.run_barrier(inbox, [], rounds_used=3) is False
-        assert inbox.barrier_calls == 0  # cap short-circuits before HTTP
-
-    def test_barrier_failure_finishes_run_without_steers(self) -> None:
-        inbox = FakeInbox([], barrier=None)  # close_barrier -> None (unreachable)
-        assert self.run_barrier(inbox, []) is False
-
-    def test_prior_answer_is_kept_for_stitching(self) -> None:
-        # The continuation's reply is usually just the steer delta; the
-        # published answer must keep the pre-steer response.
-        from ultra_deepagents.run.answer import stitch_answers
-
-        inbox = FakeInbox([], barrier=[steer("steer_a", "msg_a", "Add a title.")])
-        messages = [{"role": "user", "content": "original"}]
-        parts: list[str] = []
-        assert self.run_barrier(inbox, messages, prior_answer_parts=parts) is True
-        assert parts == ["The answer."]
-        stitched = stitch_answers(parts, "Done — added the title.")
-        assert stitched == "The answer.\n\nDone — added the title."
-        # A model that re-emitted the full answer wins without duplication.
-        assert (
-            stitch_answers(parts, "The answer. And the title.")
-            == "The answer. And the title."
+    def test_only_the_new_ones_of_several(self) -> None:
+        inbox = FakeInbox(
+            [], barrier=[steer("steer_a", "msg_a", "Seen."), steer("steer_b", "msg_b", "New.")]
         )
-        assert stitch_answers([], "unchanged") == "unchanged"
+        late = self.take(inbox, {"role": "user", "content": "Seen.", "id": "msg_a"})
+        assert [steer.steer_id for steer in late] == ["steer_b"]
+
+    def test_a_steer_without_an_id_is_not_given_to_the_agent(self) -> None:
+        inbox = FakeInbox([], barrier=[steer("steer_a", "", "Which one am I?")])
+        assert self.take(inbox) == []
+        assert inbox.acked == ["steer_a"]
+
+    def test_none_when_the_control_plane_is_away(self) -> None:
+        assert self.take(FakeInbox([], barrier=None)) == []
 
 
 class TestInboxGating:

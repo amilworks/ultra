@@ -11,7 +11,7 @@ from ultra_deepagents.run.turn import TurnResult
 _CODE_SPAN_RE = re.compile(r"(?<!`)`([^`\n]+)`(?!`)")
 
 
-def choose_answer(turn: TurnResult, artifact_events: list[dict[str, Any]]) -> str:
+def choose_answer(turn: TurnResult, outputs: list[dict[str, Any]]) -> str:
     """The text of a turn that answers the user."""
     final = turn.final_text.strip()
     post_tool = turn.text_after_tools.strip()
@@ -31,108 +31,52 @@ def choose_answer(turn: TurnResult, artifact_events: list[dict[str, Any]]) -> st
         return turn.final_text
     if post_tool:
         return turn.text_after_tools
-    artifact_fallback = _answer_from_artifacts(artifact_events)
-    if artifact_fallback.strip():
-        return artifact_fallback
-    return turn.streamed_text
+    return _list_of_outputs(outputs) if outputs else turn.streamed_text
 
 
 def _whitespace_collapsed(text: str) -> str:
     return " ".join(text.split())
 
 
-def _answer_from_artifacts(artifact_events: list[dict[str, Any]]) -> str:
-    if not artifact_events:
-        return ""
-    lines = ["Saved durable outputs:"]
-    for event in artifact_events:
-        payload = event.get("payload")
-        if not isinstance(payload, dict):
-            continue
-        title = str(payload.get("title") or event.get("message") or "Output").strip()
-        kind = str(payload.get("kind") or "artifact").strip()
-        path = str(payload.get("path") or payload.get("relative_path") or "").strip()
-        label = f"{kind.title()}: {title}" if title else kind.title()
-        lines.append(f"- {label}{f' (`{path}`)' if path else ''}")
-    return "\n".join(lines)
+def _list_of_outputs(outputs: list[dict[str, Any]]) -> str:
+    files = [output["payload"] for output in outputs]
+    lines = [f"- {file['kind'].title()}: {file['title']} (`{file['path']}`)" for file in files]
+    return "\n".join(["Saved durable outputs:", *lines])
 
 
-def stitch_answers(parts: list[str], final_text: str) -> str:
-    """Publish the FULL answer after continuation attempts.
+def stitch_answers(earlier: list[str], last: str) -> str:
+    """The answers of all turns. A turn that only adds something does not replace the others."""
+    missing_in_last = [text.strip() for text in earlier if text.strip() not in last]
+    return "\n\n".join(text for text in [*missing_in_last, last] if text)
 
-    A continuation — steer barrier or completion guard — typically replies
-    with an incremental addendum; the durable response must keep every
-    earlier answer part it does not already contain (a model that re-emitted
-    the whole thing wins).
+
+def link_artifact_paths(response_text: str, outputs: list[dict[str, Any]]) -> str:
+    """Turn the files that the answer names in code spans into links for the download.
+
+    The model writes its answer before its files get their IDs, so it can only name paths.
     """
-    if not parts:
-        return final_text
-    stitched: list[str] = []
-    for part in parts:
-        text = part.strip()
-        if text and text not in final_text:
-            stitched.append(text)
-    stitched.append(final_text)
-    return "\n\n".join(piece for piece in stitched if piece)
-
-
-def link_artifact_paths(
-    response_text: str,
-    artifact_events: list[dict[str, Any]],
-) -> str:
-    """Turn referenced collected-file paths into durable download links.
-
-    The model writes its answer before the output collector assigns artifact
-    IDs, so it can only cite workspace paths. At terminal assembly the IDs are
-    known and deterministic; linking exact inline-code path references here
-    gives the user real downloads without asking the model to guess URLs.
-    """
-
-    aliases: dict[str, str | None] = {}
-
-    def register(alias: str, artifact_id: str) -> None:
-        normalized = alias.strip()
-        if not normalized:
-            return
-        if normalized not in aliases:
-            aliases[normalized] = artifact_id
-        elif aliases[normalized] != artifact_id:
-            aliases[normalized] = None
-
-    for event in artifact_events:
-        payload = event.get("payload")
-        if not isinstance(payload, dict):
-            continue
-        artifact_id = str(payload.get("artifact_id") or "").strip()
-        path = str(payload.get("path") or payload.get("relative_path") or "").strip()
-        if not artifact_id or not path:
-            continue
-        path = path.removeprefix("./")
-        register(path, artifact_id)
-        register(f"/{path}", artifact_id)
-        if path.startswith("outputs/"):
-            relative_output = path.removeprefix("outputs/")
-            register(relative_output, artifact_id)
-            register(f"/outputs/{relative_output}", artifact_id)
-            register(f"/workspace/outputs/{relative_output}", artifact_id)
-        else:
-            register(f"outputs/{path}", artifact_id)
-            register(f"/outputs/{path}", artifact_id)
-            register(f"/workspace/outputs/{path}", artifact_id)
-        register(Path(path).name, artifact_id)
-
-    def replace(match: re.Match[str]) -> str:
-        # Preserve an explicit link the model already supplied.
-        if (
-            match.start() > 0
-            and response_text[match.start() - 1] == "["
-            and response_text[match.end() :].startswith("](")
+    ids_by_name: dict[str, set[str]] = {}
+    for output in outputs:
+        path = output["payload"]["path"]
+        bare = path.removeprefix("outputs/")
+        for name in (
+            path,
+            f"/{path}",
+            bare,
+            f"outputs/{bare}",
+            f"/outputs/{bare}",
+            f"/workspace/outputs/{bare}",
+            Path(path).name,
         ):
-            return match.group(0)
-        label = match.group(1)
-        artifact_id = aliases.get(label.strip())
-        if not artifact_id:
-            return match.group(0)
-        return f"[`{label}`](/v2/artifacts/{artifact_id}/download)"
+            ids_by_name.setdefault(name.strip(), set()).add(output["payload"]["artifact_id"])
 
-    return _CODE_SPAN_RE.sub(replace, response_text)
+    def link(span: re.Match[str]) -> str:
+        ids = ids_by_name.get(span[1].strip(), set())
+        has_link = response_text.endswith("[", 0, span.start()) and response_text.startswith(
+            "](", span.end()
+        )
+        if has_link or len(ids) != 1:  # a name that two files have could lead to the wrong one
+            return span[0]
+        return f"[{span[0]}](/v2/artifacts/{min(ids)}/download)"
+
+    return _CODE_SPAN_RE.sub(link, response_text)

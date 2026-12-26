@@ -26,7 +26,7 @@ from langchain_core.messages import (
     SystemMessage,
     ToolMessage,
 )
-from ultra_deepagents.run.answer import choose_answer
+from ultra_deepagents.run.answer import choose_answer, link_artifact_paths, stitch_answers
 from ultra_deepagents.run.stream_events import closing_text_of, new_text
 from ultra_deepagents.run.turn import TurnResult
 from ultra_deepagents.runner import run_job
@@ -158,6 +158,42 @@ def test_choose_response_empty_final_falls_back_in_priority_order():
         TurnResult(final_text="", streamed_text="full stream", text_after_tools=""), []
     )
     assert chosen == "full stream"
+
+
+def test_the_answers_of_all_turns_are_kept():
+    assert stitch_answers([], "The answer.") == "The answer."
+    assert stitch_answers(["The answer."], "Done: it has a title.") == (
+        "The answer.\n\nDone: it has a title."
+    )
+    # The last turn often repeats what an earlier one said.
+    assert stitch_answers(["The answer.", "A note."], "The answer. It has a title.") == (
+        "A note.\n\nThe answer. It has a title."
+    )
+    assert stitch_answers(["The answer."], "") == "The answer."
+
+
+def test_the_files_that_an_answer_names_become_links():
+    answer_text = (
+        "Download `/outputs/results/report.md` and `predictions.jsonl`; "
+        "leave `/outputs/results/` as a directory reference and `report.md` ambiguous. "
+        "[`predictions.jsonl`](https://example.test) is a link."
+    )
+    paths = {
+        "artifact-run-report": "results/report.md",
+        "artifact-run-predictions": "outputs/results/predictions.jsonl",
+        "artifact-run-report-2": "other/report.md",
+    }
+    outputs = [
+        {"payload": {"artifact_id": artifact_id, "path": path}}
+        for artifact_id, path in paths.items()
+    ]
+
+    assert link_artifact_paths(answer_text, outputs) == (
+        "Download [`/outputs/results/report.md`](/v2/artifacts/artifact-run-report/download) and "
+        "[`predictions.jsonl`](/v2/artifacts/artifact-run-predictions/download); "
+        "leave `/outputs/results/` as a directory reference and `report.md` ambiguous. "
+        "[`predictions.jsonl`](https://example.test) is a link."
+    )
 
 
 def test_run_job_persists_report_across_trailing_write_todos(tmp_path: Path):

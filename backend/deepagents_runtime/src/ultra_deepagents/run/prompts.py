@@ -1,4 +1,4 @@
-"""What the runner tells the model when a turn did not finish the run."""
+"""What a run tells the model when a turn has not finished it."""
 
 from __future__ import annotations
 
@@ -61,11 +61,7 @@ _RENDER_PROOF_PROMPT = (
 )
 
 
-def completion_prompt(
-    *,
-    missing_kinds: list[str],
-    artifact_events: list[dict[str, Any]],
-) -> str:
+def completion_prompt(missing_kinds: list[str], outputs: list[dict[str, Any]]) -> str:
     rigor_kinds = [kind for kind in missing_kinds if kind.startswith("rigor:")]
     delegation_kinds = [kind for kind in missing_kinds if kind.startswith("delegation:")]
     delivery_kinds = [
@@ -81,8 +77,6 @@ def completion_prompt(
             prompts.append(_rigor_prompt(rigor_kinds))
         return "\n\n".join(prompt for prompt in prompts if prompt)
 
-    current_outputs = _current_output_summary(artifact_events)
-    current_outputs_text = "\n".join(current_outputs) if current_outputs else "- none yet"
     missing = ", ".join(delivery_kinds)
     if delivery_kinds == ["response"]:
         intro = "The previous attempt ended with a missing requested final response."
@@ -103,8 +97,7 @@ def completion_prompt(
         "write the requested final answer now, including the requested explain, "
         "summary, comparison, interpretation, or limitations text based only on the "
         "verified outputs.\n"
-        "Current durable outputs detected:\n"
-        f"{current_outputs_text}"
+        f"{_outputs_so_far(outputs)}"
     )
     if "render_proof" in delivery_kinds:
         prompt += "\n" + _RENDER_PROOF_PROMPT
@@ -142,13 +135,7 @@ def _rigor_prompt(rigor_kinds: list[str]) -> str:
     )
 
 
-def idle_prompt(
-    *,
-    timeout_seconds: float,
-    artifact_events: list[dict[str, Any]],
-) -> str:
-    current_outputs = _current_output_summary(artifact_events)
-    current_outputs_text = "\n".join(current_outputs) if current_outputs else "- none yet"
+def idle_prompt(timeout_seconds: float, outputs: list[dict[str, Any]]) -> str:
     return (
         "The previous Deep Agents model stream went idle after "
         f"{timeout_seconds:g}s with no new events while no tool call was active. "
@@ -162,17 +149,11 @@ def idle_prompt(
         "re-running steps inline. Then either continue the next genuinely-new step "
         "or, if no further distinct approach remains, finalize the requested answer "
         "honestly with the current results and state clearly what did not converge.\n"
-        "Current durable outputs detected:\n"
-        f"{current_outputs_text}"
+        f"{_outputs_so_far(outputs)}"
     )
 
 
-def disconnect_prompt(
-    *,
-    artifact_events: list[dict[str, Any]],
-) -> str:
-    current_outputs = _current_output_summary(artifact_events)
-    current_outputs_text = "\n".join(current_outputs) if current_outputs else "- none yet"
+def disconnect_prompt(outputs: list[dict[str, Any]]) -> str:
     return (
         "The previous Deep Agents model stream was cut off by a transient provider "
         "connection drop; the turn's partial output was discarded. Continue "
@@ -180,17 +161,11 @@ def disconnect_prompt(
         "do NOT re-run a step whose output already exists. Resume from the last "
         "confirmed tool result and durable workspace state, complete the remaining "
         "genuinely-new steps, and return one complete final answer.\n"
-        "Current durable outputs detected:\n"
-        f"{current_outputs_text}"
+        f"{_outputs_so_far(outputs)}"
     )
 
 
-def degeneration_prompt(
-    *,
-    artifact_events: list[dict[str, Any]],
-) -> str:
-    current_outputs = _current_output_summary(artifact_events)
-    current_outputs_text = "\n".join(current_outputs) if current_outputs else "- none yet"
+def degeneration_prompt(outputs: list[dict[str, Any]]) -> str:
     return (
         "The previous provider turn was stopped because its generated reasoning entered "
         "a malformed repetitive token loop. Discard that turn's reasoning and restart "
@@ -200,17 +175,11 @@ def degeneration_prompt(
         "remaining analysis and return one complete, coherent final answer. If a valid "
         "answer cannot be produced from verified results, say exactly what remains "
         "unresolved instead of emitting partial reasoning.\n"
-        "Current durable outputs detected:\n"
-        f"{current_outputs_text}"
+        f"{_outputs_so_far(outputs)}"
     )
 
 
-def protocol_leak_prompt(
-    *,
-    artifact_events: list[dict[str, Any]],
-) -> str:
-    current_outputs = _current_output_summary(artifact_events)
-    current_outputs_text = "\n".join(current_outputs) if current_outputs else "- none yet"
+def protocol_leak_prompt(outputs: list[dict[str, Any]]) -> str:
     return (
         "The previous provider turn was stopped because malformed internal tool protocol "
         "escaped into its visible response. Discard that entire response: do not quote, "
@@ -220,18 +189,11 @@ def protocol_leak_prompt(
         "calculations, conclusions, and links to relevant durable outputs; do not mention this "
         "recovery or emit provider control syntax. If the verified state is insufficient, state "
         "the exact limitation in a normal user-facing answer instead of returning protocol text.\n"
-        "Current durable outputs detected:\n"
-        f"{current_outputs_text}"
+        f"{_outputs_so_far(outputs)}"
     )
 
 
-def stall_prompt(
-    *,
-    verdict: ProgressStallVerdict,
-    artifact_events: list[dict[str, Any]],
-) -> str:
-    current_outputs = _current_output_summary(artifact_events)
-    current_outputs_text = "\n".join(current_outputs) if current_outputs else "- none yet"
+def stall_prompt(verdict: ProgressStallVerdict, outputs: list[dict[str, Any]]) -> str:
     scope_clause = f" (in {verdict.scope})" if verdict.scope else ""
     repeated_lines = (
         "\n".join(f"- {repeats}x: {command}" for command, repeats in verdict.repeated_commands)
@@ -250,8 +212,7 @@ def stall_prompt(
         "honestly with the current results and state clearly what did not converge and why.\n"
         "Do not re-run any repeated command unless you changed the code, inputs, or "
         "environment first.\n"
-        "Current durable outputs detected:\n"
-        f"{current_outputs_text}"
+        f"{_outputs_so_far(outputs)}"
     )
 
 
@@ -264,17 +225,7 @@ def stall_exhausted_notice(verdict: ProgressStallVerdict) -> str:
     )
 
 
-def _current_output_summary(artifact_events: list[dict[str, Any]]) -> list[str]:
-    lines: list[str] = []
-    for event in artifact_events:
-        payload = event.get("payload")
-        if not isinstance(payload, dict):
-            continue
-        kind = str(payload.get("kind") or "artifact").strip()
-        path = str(payload.get("path") or payload.get("relative_path") or "").strip()
-        title = str(payload.get("title") or event.get("message") or path or "output").strip()
-        if path:
-            lines.append(f"- {kind}: {title} ({path})")
-        else:
-            lines.append(f"- {kind}: {title}")
-    return lines
+def _outputs_so_far(outputs: list[dict[str, Any]]) -> str:
+    files = [output["payload"] for output in outputs]
+    lines = [f"- {file['kind']}: {file['title']} ({file['path']})" for file in files]
+    return "\n".join(["Current durable outputs detected:", *(lines or ["- none yet"])])

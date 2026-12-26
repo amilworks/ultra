@@ -18,12 +18,10 @@ from ultra_deepagents.code_execution.cleanup import (
     cleanup_expired_code_workspaces,
 )
 from ultra_deepagents.code_execution.docker import resolve_docker_image_id
-from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.model import (
     arm_thinking_fallback,
     build_chat_model,
     reset_thinking_fallback,
-    thinking_fallback_armed,
 )
 from ultra_deepagents.notes.access import note_access_from_selection_context
 from ultra_deepagents.progress_guard import (
@@ -32,56 +30,29 @@ from ultra_deepagents.progress_guard import (
     attempt_ledger_path,
 )
 from ultra_deepagents.prompt_trace import PromptTrace
-from ultra_deepagents.reasoning_stream import (
-    ReasoningDegenerationError,
-)
 from ultra_deepagents.run import events
 from ultra_deepagents.run.answer import (
     choose_answer,
     link_artifact_paths,
     stitch_answers,
 )
-from ultra_deepagents.run.completion import (
-    artifact_signature_of,
-    missing_answer,
-    missing_artifacts,
-    missing_delegation_evidence,
-    missing_render_proof,
-)
+from ultra_deepagents.run.completion import missing_kinds
 from ultra_deepagents.run.errors import (
     AgentEmptyResponseError,
-    AgentProgressStalledError,
-    AgentStreamIdleTimeoutError,
     CheckpointReconciliationPendingError,
-    ModelProtocolLeakError,
-    ModelStreamDisconnectedError,
-    ModelTurnError,
 )
 from ultra_deepagents.run.events import PublishEvent, RunEmitter, RunEventSequencer
+from ultra_deepagents.run.late_steers import take_late_steers
 from ultra_deepagents.run.papers import load_arxiv_papers, load_uploads
-from ultra_deepagents.run.prompts import (
-    completion_prompt,
-    degeneration_prompt,
-    disconnect_prompt,
-    idle_prompt,
-    protocol_leak_prompt,
-    stall_exhausted_notice,
-    stall_prompt,
-)
+from ultra_deepagents.run.recovery import Fail, Finish, RunState, gives_up, next_step
 from ultra_deepagents.run.request import needs_answer, starting_messages
-from ultra_deepagents.run.results_contract import missing_rigor_kinds
 from ultra_deepagents.run.setup import Run
 from ultra_deepagents.run.turn import TurnResult, take_turn
 from ultra_deepagents.run.usage import TokenUsage
 from ultra_deepagents.run_outputs import collect_output_artifacts
 from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.settings import RuntimeSettings
-from ultra_deepagents.steering import (
-    build_steering_inbox,
-    steer_ids_in_messages,
-    steer_injection_content,
-    steer_message_id,
-)
+from ultra_deepagents.steering import build_steering_inbox
 from ultra_deepagents.title_generation import (
     resolve_conversation_title_task,
     start_conversation_title_task,
@@ -308,31 +279,9 @@ async def run_job(
 
         if resume_from_checkpoint:
             await emit.send(events.run_resumed())
-        artifact_events: list[dict[str, Any]] = []
-        attempt_result = TurnResult()
-        completion_continuations_used = 0
-        model_stream_recoveries_used = 0
-        model_protocol_recoveries_used = 0
-        progress_stall_recoveries_used = 0
         # Escalation state is strictly run-scoped: a prior run's collapse must
         # never bleed thinking-off into a fresh run on a reused worker task.
         reset_thinking_fallback()
-        steer_barrier_rounds_used = 0
-        # Answers produced BEFORE a continuation attempt (steer barrier or
-        # completion guard). The continuation's model reply is typically just
-        # the delta ("I've added the labels" / "Added the requested figure");
-        # the published answer must keep the full earlier response
-        # (review-critical: terminal assembly otherwise REPLACED a complete
-        # report with the delta of the last attempt).
-        continuation_answer_parts: list[str] = []
-        previous_missing_kinds: set[str] | None = None
-        previous_artifact_signature: frozenset[tuple[str, str]] | None = None
-        run_usage = TokenUsage.read(prior_usage)
-        # Within-turn anti-livelock guard + durable attempt ledger (progress_guard).
-        # Job-scoped on purpose: seen-command/output state carries across recovery
-        # attempts, so a model that ignores the corrective prompt and resumes the
-        # same churn re-trips the guard after one fresh window, bounded overall by
-        # progress_stall_max_recoveries.
         run = Run(
             job=job,
             settings=settings,
@@ -348,287 +297,14 @@ async def run_job(
             agent_configuration=agent_configuration,
         )
 
-        while True:
-            attempt_result = await take_turn(run, None if resume_from_checkpoint else messages)
-            # Only the first attempt of a redelivered run resumes from the
-            # checkpoint; continuation passes feed fresh messages.
-            resume_from_checkpoint = False
-            exc = attempt_result.error
-            if isinstance(exc, ModelTurnError):
-                run_usage += attempt_result.usage
-                visible_response_observed = bool(attempt_result.written_text.strip())
-                reasoning_degenerated = isinstance(exc, ReasoningDegenerationError)
-                protocol_leaked = isinstance(exc, ModelProtocolLeakError)
-                if protocol_leaked:
-                    output_classification = "invalid_protocol"
-                elif visible_response_observed:
-                    output_classification = "partial_response"
-                elif attempt_result.tool_was_running:
-                    output_classification = "tool_wait"
-                elif attempt_result.reasoning_chars > 0:
-                    output_classification = "reasoning_only"
-                else:
-                    output_classification = "empty"
-                recovery_index = (
-                    model_protocol_recoveries_used + 1
-                    if protocol_leaked
-                    else model_stream_recoveries_used + 1
-                )
-                recoveries_exhausted = (
-                    model_protocol_recoveries_used >= settings.model_protocol_max_recoveries
-                    if protocol_leaked
-                    else model_stream_recoveries_used >= settings.model_stream_idle_max_recoveries
-                )
-                stall_payload: dict[str, Any] = {
-                    "idle_scope": exc.scope,
-                    "output_classification": output_classification,
-                    "reasoning_observed": attempt_result.reasoning_chars > 0,
-                    "reasoning_char_count": attempt_result.reasoning_chars,
-                    "visible_response_observed": visible_response_observed,
-                    "active_tool_call": attempt_result.tool_was_running,
-                    "recovery_index": recovery_index,
-                    "recoveries_exhausted": recoveries_exhausted,
-                    **exc.details,
-                }
-                await emit.send(events.model_stalled(stall_payload))
-                if recoveries_exhausted:
-                    raise exc
-                if protocol_leaked:
-                    model_protocol_recoveries_used += 1
-                else:
-                    model_stream_recoveries_used += 1
-                artifact_events = await asyncio.to_thread(
-                    collect_output_artifacts,
-                    context,
-                    workspace_dir,
-                    artifact_dir,
-                    answer_text=attempt_result.written_text,
-                )
-                current_response_text = choose_answer(attempt_result, artifact_events)
-                if protocol_leaked:
-                    recovery_prompt = protocol_leak_prompt(
-                        artifact_events=artifact_events,
-                    )
-                    recovery_reason = "model_protocol_leak"
-                    recovery_node_name = "model_protocol_recovery"
-                    recovery_index = model_protocol_recoveries_used
-                elif reasoning_degenerated:
-                    recovery_prompt = degeneration_prompt(
-                        artifact_events=artifact_events,
-                    )
-                    recovery_reason = "reasoning_degeneration"
-                    recovery_node_name = "reasoning_degeneration"
-                    recovery_index = model_stream_recoveries_used
-                elif isinstance(exc, ModelStreamDisconnectedError):
-                    recovery_prompt = disconnect_prompt(
-                        artifact_events=artifact_events,
-                    )
-                    recovery_reason = "model_stream_disconnect"
-                    recovery_node_name = "model_stream_recovery"
-                    recovery_index = model_stream_recoveries_used
-                else:
-                    recovery_prompt = idle_prompt(
-                        timeout_seconds=exc.details["timeout_seconds"],
-                        artifact_events=artifact_events,
-                    )
-                    recovery_reason = "model_stream_idle"
-                    recovery_node_name = "model_stream_recovery"
-                    recovery_index = model_stream_recoveries_used
-                if (
-                    (protocol_leaked or reasoning_degenerated)
-                    and settings.degeneration_thinking_fallback
-                    and not thinking_fallback_armed()
-                ):
-                    # Both signals are thinking-path collapses; retrying in
-                    # thinking mode mostly re-rolls the same failure. Escalate
-                    # the retry (and the rest of this run) to thinking-off.
-                    arm_thinking_fallback()
-                recovery_payload: dict[str, Any] = {
-                    "reason": recovery_reason,
-                    "recovery_index": recovery_index,
-                    "thinking_fallback_armed": thinking_fallback_armed(),
-                }
-                if isinstance(exc, AgentStreamIdleTimeoutError):
-                    recovery_payload["timeout_seconds"] = exc.timeout_seconds
-                await emit.send(
-                    events.notice(
-                        recovery_node_name, recovery_prompt, level="warning", **recovery_payload
-                    )
-                )
-                if current_response_text.strip() and not protocol_leaked:
-                    messages.append({"role": "assistant", "content": current_response_text})
-                    if attempt_result.has_answer:
-                        continuation_answer_parts.append(current_response_text)
-                messages.append({"role": "user", "content": recovery_prompt})
-                continue
-            if isinstance(exc, AgentProgressStalledError):
-                # Within-turn livelock (progress_guard): the model kept re-running
-                # already-seen commands whose output never changed. End the TURN with
-                # everything produced so far and either re-prompt (capped) or fall
-                # through to finalize honestly with the partial results — never fail
-                # the run for stalling.
-                artifact_events = await asyncio.to_thread(
-                    collect_output_artifacts,
-                    context,
-                    workspace_dir,
-                    artifact_dir,
-                    answer_text=attempt_result.written_text,
-                )
-                exhausted = progress_stall_recoveries_used >= settings.progress_stall_max_recoveries
-                stall_notice = (
-                    stall_exhausted_notice(exc.verdict)
-                    if exhausted
-                    else stall_prompt(
-                        verdict=exc.verdict,
-                        artifact_events=artifact_events,
-                    )
-                )
-                await emit.send(
-                    events.notice(
-                        "progress_stall_recovery",
-                        stall_notice,
-                        level="warning",
-                        reason="progress_stall",
-                        recovery_index=progress_stall_recoveries_used + 1,
-                        recoveries_exhausted=exhausted,
-                        stall_count=exc.verdict.stall_count,
-                        scope=exc.verdict.scope,
-                        repeated_commands=[
-                            {"command": command, "repeats": repeats}
-                            for command, repeats in exc.verdict.repeated_commands
-                        ],
-                    )
-                )
-                if exhausted:
-                    # Fall through: the code below folds this attempt's usage once,
-                    # collects artifacts, and runs the (bounded) completion guard so
-                    # the run still delivers what exists.
-                    pass
-                else:
-                    progress_stall_recoveries_used += 1
-                    # This attempt never reaches the fold below - account for it here.
-                    run_usage += attempt_result.usage
-                    current_response_text = choose_answer(attempt_result, artifact_events)
-                    if current_response_text.strip():
-                        messages.append({"role": "assistant", "content": current_response_text})
-                    messages.append({"role": "user", "content": stall_notice})
-                    continue
-
-            # Fold this attempt's token usage into the run-level total so the
-            # terminal event reports the full spend across continuations.
-            run_usage += attempt_result.usage
-
-            artifact_events = await asyncio.to_thread(
-                collect_output_artifacts,
-                context,
-                workspace_dir,
-                artifact_dir,
-                answer_text=attempt_result.written_text,
-            )
-            missing_kinds = [
-                *missing_artifacts(job, artifact_events),
-                *missing_answer(job, attempt_result),
-                *await asyncio.to_thread(
-                    missing_render_proof,
-                    settings,
-                    artifact_events,
-                    workspace_dir=workspace_dir,
-                    artifact_dir=artifact_dir,
-                ),
-                *missing_delegation_evidence(attempt_result),
-                *missing_rigor_kinds(
-                    context,
-                    job,
-                    attempt_result,
-                    artifact_events=artifact_events,
-                ),
-            ]
-            if (
-                not missing_kinds
-                or completion_continuations_used >= settings.completion_max_continuations
-            ):
-                # Finalization steer barrier: atomically stop accepting steers
-                # and apply any that arrived too late for the in-loop
-                # middleware. An accepted steer either reaches the model here
-                # or was already injected — it can never silently miss the run.
-                if await _steer_barrier_continuation(
-                    steering_inbox,
-                    settings=settings,
-                    messages=messages,
-                    attempt_result=attempt_result,
-                    artifact_events=artifact_events,
-                    context=context,
-                    sequencer=sequencer,
-                    publish_event=publish_event,
-                    rounds_used=steer_barrier_rounds_used,
-                    prior_answer_parts=continuation_answer_parts,
-                ):
-                    steer_barrier_rounds_used += 1
-                    continue
-                break
-
-            # No-progress guard: if this continuation could not change the set of
-            # missing deliverables AND produced no new/changed artifact, re-prompting
-            # again cannot help — the model has already done what it can (e.g. it saved
-            # the plots but the presence check does not recognize the format). Stop
-            # rather than burn continuations re-sending an ever-growing context to
-            # re-issue an unsatisfiable demand (the PDF-figure completion-loop bug).
-            artifact_signature = artifact_signature_of(artifact_events)
-            if (
-                previous_missing_kinds is not None
-                and set(missing_kinds) == previous_missing_kinds
-                and artifact_signature == previous_artifact_signature
-            ):
-                if await _steer_barrier_continuation(
-                    steering_inbox,
-                    settings=settings,
-                    messages=messages,
-                    attempt_result=attempt_result,
-                    artifact_events=artifact_events,
-                    context=context,
-                    sequencer=sequencer,
-                    publish_event=publish_event,
-                    rounds_used=steer_barrier_rounds_used,
-                    prior_answer_parts=continuation_answer_parts,
-                ):
-                    steer_barrier_rounds_used += 1
-                    continue
-                break
-            previous_missing_kinds = set(missing_kinds)
-            previous_artifact_signature = artifact_signature
-
-            current_response_text = choose_answer(attempt_result, artifact_events)
-            continuation_prompt = completion_prompt(
-                missing_kinds=missing_kinds,
-                artifact_events=artifact_events,
-            )
-            await emit.send(
-                events.notice(
-                    "completion_guard",
-                    continuation_prompt,
-                    level="info",
-                    missing_artifact_kinds=missing_kinds,
-                    continuation_index=completion_continuations_used + 1,
-                )
-            )
-            if current_response_text.strip():
-                messages.append({"role": "assistant", "content": current_response_text})
-                # The continuation attempt usually answers with just the delta
-                # for the missing deliverable; terminal assembly must keep this
-                # attempt's full answer, not only the last attempt's. Only a
-                # substantive answer qualifies — when the attempt produced no
-                # final/post-tool text, current_response_text is the artifact
-                # fallback or raw streamed narration, and the guard is asking
-                # for the real response precisely because this one is missing.
-                if attempt_result.has_answer:
-                    continuation_answer_parts.append(current_response_text)
-            messages.append({"role": "user", "content": continuation_prompt})
-            completion_continuations_used += 1
-
-        response_text = choose_answer(attempt_result, artifact_events)
-        response_text = stitch_answers(continuation_answer_parts, response_text)
-        response_text = link_artifact_paths(response_text, artifact_events)
-        for artifact_event in artifact_events:
+        state = RunState(
+            messages, from_checkpoint=resume_from_checkpoint, usage=TokenUsage.read(prior_usage)
+        )
+        last_turn = await _take_turns(run, state)
+        response_text = choose_answer(last_turn, state.outputs)
+        response_text = stitch_answers(state.earlier_answers, response_text)
+        response_text = link_artifact_paths(response_text, state.outputs)
+        for artifact_event in state.outputs:
             await emit.send(artifact_event)
         if needs_answer(job) and not response_text.strip():
             raise AgentEmptyResponseError()
@@ -657,7 +333,7 @@ async def run_job(
         # second model request or a sidebar title that outlives the source
         # Note. Notes-enabled turns keep title generation request-only.
         response_text="" if notes_content_boundary else response_text,
-        artifact_events=[] if notes_content_boundary else artifact_events,
+        artifact_events=[] if notes_content_boundary else state.outputs,
         model_factory=title_model_factory or build_chat_model,
     )
     await emit.send(
@@ -665,101 +341,53 @@ async def run_job(
             response_text,
             conversation_title=title_result.title,
             title_generation=title_result.to_payload(),
-            usage=run_usage,
+            usage=state.usage,
         )
     )
     return response_text
 
 
+async def _take_turns(run: Run, state: RunState) -> TurnResult:
+    """Let the agent work until the run has all that was asked for, or may not go on."""
+    while True:
+        turn = await take_turn(run, None if state.from_checkpoint else state.messages)
+        state.usage += turn.usage
+        if not gives_up(state, turn, run.settings):
+            await _look_at_outputs(run, state, turn)
+        step = next_step(state, turn, run.settings)
+        if isinstance(step, Finish):
+            state.late_steers = await take_late_steers(run, state.messages)
+            step = next_step(state, turn, run.settings)
+        for notice in step.notices:
+            await run.emit.send(notice)
+        if isinstance(step, Fail):
+            raise step.error
+        if isinstance(step, Finish):
+            if state.late_steers:
+                logger.error(
+                    "Steer barrier rounds exhausted; finishing with steers still pending.",
+                    extra={"run_id": run.context.run_id, "count": len(state.late_steers)},
+                )
+            return turn
+        if step.thinking_off:
+            arm_thinking_fallback()
+        state.go_on(step)
+
+
+async def _look_at_outputs(run: Run, state: RunState, turn: TurnResult) -> None:
+    state.outputs = await asyncio.to_thread(
+        collect_output_artifacts,
+        run.context,
+        run.workspace_dir,
+        run.artifact_dir,
+        answer_text=turn.written_text,
+    )
+    state.missing = await asyncio.to_thread(missing_kinds, run, turn, state.outputs)
+
+
 def _cancel_title_task(task: asyncio.Task | None) -> None:
     if task is not None and not task.done():
         task.cancel()
-
-
-_STEER_BARRIER_MAX_ROUNDS = 3
-
-
-async def _steer_barrier_continuation(
-    steering_inbox: Any | None,
-    *,
-    settings: RuntimeSettings,
-    messages: list[dict[str, Any]],
-    attempt_result: TurnResult,
-    artifact_events: list[dict[str, Any]],
-    context: AgentRunContext,
-    sequencer: RunEventSequencer,
-    publish_event: PublishEvent,
-    rounds_used: int,
-    prior_answer_parts: list[str] | None = None,
-) -> bool:
-    """Close the steer barrier; feed still-unseen steers into one more pass.
-
-    True means steers were appended to ``messages`` and the caller should
-    ``continue`` the attempt loop so the model responds to them before the
-    terminal event. The appended dicts carry the steer's message_id as the
-    message id, so ``add_messages`` collapses them with any copy the in-loop
-    middleware already injected. Bounded by ``_STEER_BARRIER_MAX_ROUNDS`` —
-    an ack that can never land must not keep a run alive forever (leftovers
-    surface loudly via the control plane's terminal steer.missed sweep).
-    """
-    if steering_inbox is None:
-        return False
-    if rounds_used >= _STEER_BARRIER_MAX_ROUNDS:
-        logger.error(
-            "Steer barrier rounds exhausted; finishing with steers still pending.",
-            extra={"run_id": context.run_id},
-        )
-        return False
-    pending = await steering_inbox.close_barrier()
-    if not pending:
-        return False
-    present = steer_ids_in_messages(messages)
-    fresh = [
-        steer
-        for steer in pending
-        if steer_message_id(steer) and steer_message_id(steer) not in present
-    ]
-    if not fresh:
-        # Already in the conversation (middleware injected them; only the ack
-        # was lost). Re-ack rather than re-run: the model has seen them.
-        for steer in pending:
-            await steering_inbox.ack(str(steer.get("steer_id") or ""))
-        return False
-    notice_lines = [steer.get("content", "") for steer in fresh]
-    notice = "Applying steering update(s) received at completion: " + " | ".join(
-        line.strip()[:120] for line in notice_lines if str(line).strip()
-    )
-    await RunEmitter(context, sequencer, publish_event).send(
-        events.notice(
-            "steering_barrier",
-            notice,
-            level="info",
-            steer_ids=[str(steer.get("steer_id") or "") for steer in fresh],
-            barrier_round=rounds_used + 1,
-        )
-    )
-    current_response_text = choose_answer(attempt_result, artifact_events)
-    if current_response_text.strip():
-        messages.append({"role": "assistant", "content": current_response_text})
-        if prior_answer_parts is not None:
-            # The published answer must keep this — the continuation's reply
-            # is usually just the steer delta.
-            prior_answer_parts.append(current_response_text)
-    for steer in fresh:
-        content = await asyncio.to_thread(
-            steer_injection_content,
-            steer,
-            context=context,
-            upload_roots=settings.rarespot_upload_roots,
-        )
-        messages.append(
-            {
-                "role": "user",
-                "content": content,
-                "id": steer_message_id(steer),
-            }
-        )
-    return True
 
 
 _PROFILE_MEMORY_FIELDS = (

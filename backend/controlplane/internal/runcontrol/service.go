@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -331,10 +332,14 @@ func (s *Service) CreateRun(ctx context.Context, req CreateRunRequest) (domain.R
 		metadata["internal"] = true
 		metadata["visible_in_thread"] = false
 	}
-	messagesToAppend := assignPriorAssistantRunIDs(
-		transcriptSuffixToAppend(existingMessages, req.Messages),
-		thread.LatestRunID,
-	)
+	kept := commonTranscriptPrefixLen(existingMessages, req.Messages)
+	if removed := existingMessages[kept:]; len(removed) > 0 {
+		metadata[removedMessagesKey] = domain.JSONMap{
+			"first": removed[0].MessageID,
+			"last":  removed[len(removed)-1].MessageID,
+		}
+	}
+	messagesToAppend := assignPriorAssistantRunIDs(copyMessages(req.Messages[kept:]), thread.LatestRunID)
 	if internalRun {
 		messagesToAppend = nil
 	}
@@ -452,11 +457,11 @@ func (s *Service) recoverQueuedRunDispatch(ctx context.Context, run domain.RunRe
 			return domain.RunRecord{}, err
 		}
 	}
-	messages, err := s.store.ListThreadMessages(ctx, run.ThreadID)
+	messages, err := s.conversation(ctx, run)
 	if err != nil {
 		return domain.RunRecord{}, err
 	}
-	job := jobForRun(run, messagesForRunRequeue(messages, run), "", nil)
+	job := jobForRun(run, messages, "", nil)
 	if err := s.publishRunJob(ctx, job); err != nil {
 		return s.markRunDispatchFailed(ctx, run, err)
 	}
@@ -813,7 +818,7 @@ func (s *Service) RequeueRun(ctx context.Context, req RequeueRunRequest) (domain
 	if isTerminalRunStatus(run.Status) {
 		return domain.RunRecord{}, store.ErrConflict
 	}
-	messages, err := s.store.ListThreadMessages(ctx, run.ThreadID)
+	messages, err := s.conversation(ctx, run)
 	if err != nil {
 		return domain.RunRecord{}, err
 	}
@@ -825,7 +830,7 @@ func (s *Service) RequeueRun(ctx context.Context, req RequeueRunRequest) (domain
 	additions := withoutReservedMetadata(req.Metadata)
 	additions["requeue_reason"] = reason
 	additions["requeue_dispatch_id"] = dispatchID
-	job := jobForRun(run, messagesForRunRequeue(messages, run), dispatchID, additions)
+	job := jobForRun(run, messages, dispatchID, additions)
 	// A fresh attempt accepts steers again: the previous attempt may have
 	// closed the finalization barrier moments before it died.
 	if err := s.store.OpenRunSteerBarrier(ctx, run.RunID); err != nil {
@@ -1825,6 +1830,7 @@ var reservedMetadataKeys = []string{
 	"bisque_session_id",
 	"internal",
 	"job_dispatched_at",
+	removedMessagesKey,
 	"requeue_dispatch_id",
 	"requeue_reason",
 	"runtime_facts",
@@ -2059,20 +2065,33 @@ func metadataJSONMap(value any) domain.JSONMap {
 	}
 }
 
-func messagesForRunRequeue(messages []domain.ThreadMessage, run domain.RunRecord) []domain.ThreadMessage {
-	if len(messages) == 0 {
-		return nil
+// removedMessagesKey names, in the metadata of a run, the first and the last of those messages
+// of its thread that were not in the chat any more when the run was created. A person can
+// remove a message, change it or ask again, and the thread keeps all of it.
+const removedMessagesKey = "removed_messages"
+
+// conversation returns the messages that belong to a run: those of its thread up to the last
+// one of the run, without the removed ones.
+func (s *Service) conversation(ctx context.Context, run domain.RunRecord) ([]domain.ThreadMessage, error) {
+	messages, err := s.store.ListThreadMessages(ctx, run.ThreadID)
+	if err != nil {
+		return nil, err
 	}
-	lastRunMessage := -1
+	end := len(messages)
 	for index, message := range messages {
-		if strings.TrimSpace(message.RunID) == run.RunID {
-			lastRunMessage = index
+		if message.RunID == run.RunID {
+			end = index + 1
 		}
 	}
-	if lastRunMessage >= 0 {
-		return copyMessages(messages[:lastRunMessage+1])
+	messages = messages[:end]
+	removed := metadataJSONMap(run.Metadata[removedMessagesKey])
+	position := func(id any) int {
+		return slices.IndexFunc(messages, func(message domain.ThreadMessage) bool { return message.MessageID == id })
 	}
-	return copyMessages(messages)
+	if first, last := position(removed["first"]), position(removed["last"]); first >= 0 && last >= first {
+		messages = slices.Delete(messages, first, last+1)
+	}
+	return messages, nil
 }
 
 func anyString(value any) string {
@@ -2099,20 +2118,6 @@ func copyJSONMaps(values []domain.JSONMap) []domain.JSONMap {
 		out = append(out, cloneMap(value))
 	}
 	return out
-}
-
-func transcriptSuffixToAppend(existing []domain.ThreadMessage, incoming []domain.ThreadMessage) []domain.ThreadMessage {
-	if len(incoming) == 0 || len(existing) == 0 {
-		return copyMessages(incoming)
-	}
-	prefixLen := commonTranscriptPrefixLen(existing, incoming)
-	if prefixLen == len(incoming) {
-		return nil
-	}
-	if prefixLen == 0 {
-		return copyMessages(incoming)
-	}
-	return copyMessages(incoming[prefixLen:])
 }
 
 func assignPriorAssistantRunIDs(messages []domain.ThreadMessage, priorRunID string) []domain.ThreadMessage {

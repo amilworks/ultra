@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
@@ -14,7 +15,7 @@ import (
 
 // The jobs of a run say what the run stores, the first one as well as a repeated one.
 func TestEveryJobOfARunHasTheInputsOfTheRun(t *testing.T) {
-	test := func(t *testing.T, db Store) {
+	onEachStore(t, func(t *testing.T, db Store) {
 		ctx := context.Background()
 		bus := eventbus.NewMemoryBus()
 		service := NewService(db, bus)
@@ -84,7 +85,60 @@ func TestEveryJobOfARunHasTheInputsOfTheRun(t *testing.T) {
 		if !reflect.DeepEqual(first, repeated) {
 			t.Errorf("first job    %v\nrepeated job %v", first, repeated)
 		}
-	}
+	})
+}
+
+// The first job of a run holds the chat as it was sent, a later one is built from the thread.
+func TestARepeatedJobHoldsTheChatThatWasSent(t *testing.T) {
+	onEachStore(t, func(t *testing.T, db Store) {
+		ctx := t.Context()
+		bus := eventbus.NewMemoryBus()
+		service := NewService(db, bus)
+		owner := domain.NewID("owner")
+		thread, err := service.CreateThread(ctx, CreateThreadRequest{UserID: owner, Title: "Cells"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, chat := range [][]string{ // a question and an answer in turn
+			{"one"},
+			{"one", "answer to one", "two"},
+			{"one", "answer to one", "three"}, // "two" was changed
+			{"one", "answer to one", "three", "answer to three", "four"},
+			{"one", "answer to one", "three", "answer to three", "four"},   // asked again
+			{"three", "answer to three", "four", "answer to four", "five"}, // the first question was removed
+		} {
+			question := chat[len(chat)-1]
+			var messages []domain.ThreadMessage
+			for index, text := range chat {
+				messages = append(messages, domain.ThreadMessage{Role: []string{"user", "assistant"}[index%2], Content: text})
+			}
+			run, err := service.CreateRun(ctx, CreateRunRequest{ThreadID: thread.ThreadID, UserID: owner, Goal: question, Messages: messages})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := service.RequeueRun(ctx, RequeueRunRequest{RunID: run.RunID}); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"first", "repeated"} {
+				var got []string
+				for _, message := range (<-bus.Jobs()).Messages {
+					got = append(got, message.Content)
+				}
+				if !slices.Equal(got, chat) {
+					t.Errorf("%s job of %q holds %q", name, chat, got)
+				}
+			}
+			if _, err := service.IngestRunEvent(ctx, domain.AppendRunEventInput{
+				RunID: run.RunID, ThreadID: thread.ThreadID, EventKind: domain.EventRunCompleted,
+				Payload: domain.JSONMap{"response_text": "answer to " + question},
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+}
+
+func onEachStore(t *testing.T, test func(*testing.T, Store)) {
 	t.Run("memory", func(t *testing.T) { test(t, store.NewMemoryStore()) })
 	t.Run("postgres", func(t *testing.T) {
 		pool := testdb.Pool(t)

@@ -47,6 +47,10 @@ part of the change.
 A new input is therefore stored by `buildRunMetadata`, and its key is listed in
 `reservedMetadataKeys`, so that only the typed request field can set it.
 
+The first job holds the chat as the request sent it, a repeated one takes it from the
+thread. The thread also keeps what the person has removed from the chat since; the run
+names those messages (`removed_messages`), and `conversation` leaves them out.
+
 Dispatch IDs distinguish deliberate requeues from a duplicate publish:
 
 - Jobs: `job:<run_id>[:<dispatch_id>]`.

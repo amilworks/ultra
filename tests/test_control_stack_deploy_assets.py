@@ -284,6 +284,11 @@ def _release_builder_fixture(tmp_path: Path) -> tuple[Path, str]:
     frontend = tmp_path / "frontend/dist/index.html"
     frontend.parent.mkdir(parents=True)
     frontend.write_text("<main>fixture</main>\n", encoding="utf-8")
+    # The script stops before it needs Go, but first it asks whether Go is there.
+    go = tmp_path / "bin/go"
+    go.parent.mkdir()
+    go.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    go.chmod(0o755)
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     subprocess.run(
         ["git", "-C", str(tmp_path), "config", "user.email", "release@example.com"],
@@ -301,19 +306,25 @@ def _release_builder_fixture(tmp_path: Path) -> tuple[Path, str]:
     return script, head
 
 
+def _build_release(script: Path, release_sha: str) -> subprocess.CompletedProcess[str]:
+    root = script.parents[1]
+    path = f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}"
+    return subprocess.run(
+        [str(script)],
+        cwd=root,
+        env={**os.environ, "PATH": path, "RELEASE_SHA": release_sha},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
 def test_release_builder_rejects_release_sha_different_from_clean_head(
     tmp_path: Path,
 ) -> None:
     script, head = _release_builder_fixture(tmp_path)
     wrong = "0" * 40 if head != "0" * 40 else "1" * 40
-    process = subprocess.run(
-        [str(script)],
-        cwd=tmp_path,
-        env={**os.environ, "RELEASE_SHA": wrong},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    process = _build_release(script, wrong)
     assert process.returncode != 0
     assert "RELEASE_SHA must equal the checked-out HEAD" in process.stderr
 
@@ -321,14 +332,7 @@ def test_release_builder_rejects_release_sha_different_from_clean_head(
 def test_release_builder_rejects_untracked_files_at_head(tmp_path: Path) -> None:
     script, head = _release_builder_fixture(tmp_path)
     (tmp_path / "untracked.txt").write_text("not releasable\n", encoding="utf-8")
-    process = subprocess.run(
-        [str(script)],
-        cwd=tmp_path,
-        env={**os.environ, "RELEASE_SHA": head},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    process = _build_release(script, head)
     assert process.returncode != 0
     assert "dirty or untracked worktree" in process.stderr
 
@@ -344,10 +348,15 @@ def test_pr_ci_workflow_covers_release_gates() -> None:
     assert "pnpm --dir frontend build" in workflow
     assert "pnpm --dir frontend bundle:check" in workflow
     assert "pnpm --dir frontend test:smoke" in workflow
-    assert "make control-lint" in workflow
-    assert "make control-test" in workflow
-    assert "make deepagents-test" in workflow
-    assert "make deepagents-autonomy-test" in workflow
+    for target in (
+        "control-lint",
+        "control-test",
+        "deepagents-test",
+        "deepagents-autonomy-test",
+        "test",
+        "quality",
+    ):
+        assert f"run: make {target}\n" in workflow
 
 
 def test_main_release_workflow_builds_uploadable_release_artifact() -> None:

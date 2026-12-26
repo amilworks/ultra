@@ -4,6 +4,7 @@
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+extend-exclude = ["third_party"]
 show-fixes = true
 
 [tool.ruff.lint]
@@ -14,7 +15,9 @@ ignore = ["E501"]
 docstring-code-format = true
 
 [tool.mypy]
+files = ["backend/deepagents_runtime/src"]
 python_version = "3.11"
+platform = "linux"
 warn_return_any = true
 warn_unused_configs = true
 

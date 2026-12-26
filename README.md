@@ -357,6 +357,7 @@ pnpm --dir frontend install --frozen-lockfile
 make quality
 make test
 make deepagents-test
+make deepagents-autonomy-test
 make control-lint
 make control-test
 pnpm --dir frontend lint
@@ -367,6 +368,8 @@ pnpm --dir frontend bundle:check
 pnpm --dir frontend test:smoke
 ./scripts/release_codescan.sh
 ```
+
+`make quality` counts long files and functions, Ruff and mypy errors, and unformatted files, and fails when a count exceeds `quality-budget.json`. `make quality ARGS="--list mypy"` shows every place behind one count, and `make quality ARGS=--write` lowers the budget after a clean-up.
 
 `./scripts/release_codescan.sh` is the public-release hygiene pass. It scans first-party repo surfaces for secrets, internal-style hostnames, operator-specific storage roots, and other values that should stay in private runbooks instead of the public tree.
 

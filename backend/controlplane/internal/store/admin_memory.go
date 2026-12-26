@@ -119,6 +119,57 @@ func (o adminOwners) add(owner string, bytes int64) {
 	o[owner] = stats
 }
 
+// AdminUploadsByHour counts the files that arrived since a time, hour by hour.
+func (s *MemoryStore) AdminUploadsByHour(ctx context.Context, since time.Time) ([]domain.AdminHourCount, error) {
+	_ = ctx
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	counts := map[time.Time]int{}
+	for _, resource := range s.resources {
+		if !resource.CreatedAt.Before(since) {
+			counts[resource.CreatedAt.UTC().Truncate(time.Hour)]++
+		}
+	}
+	hours := []domain.AdminHourCount{}
+	for _, hour := range slices.SortedFunc(maps.Keys(counts), time.Time.Compare) {
+		hours = append(hours, domain.AdminHourCount{Hour: hour, Count: counts[hour]})
+	}
+	return hours, nil
+}
+
+// AdminToolUsage counts, for each tool, the runs that called it since a time. The most
+// used comes first.
+func (s *MemoryStore) AdminToolUsage(ctx context.Context, since time.Time) ([]domain.AdminToolUsage, error) {
+	_ = ctx
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	tools := map[string]domain.AdminToolUsage{}
+	for runID, events := range s.events {
+		called := map[string]bool{}
+		for _, event := range events {
+			name, _ := event.Payload["tool_name"].(string)
+			if name != "" && event.EventKind == "tool_call.started" && !event.TS.Before(since) {
+				called[name] = true
+			}
+		}
+		for name := range called {
+			tool := tools[name]
+			tool.ToolName = name
+			tool.Runs++
+			switch s.runs[runID].Status {
+			case domain.RunStatusSucceeded:
+				tool.Succeeded++
+			case domain.RunStatusFailed:
+				tool.Failed++
+			}
+			tools[name] = tool
+		}
+	}
+	return slices.SortedFunc(maps.Values(tools), func(a, b domain.AdminToolUsage) int {
+		return cmp.Or(cmp.Compare(b.Runs, a.Runs), cmp.Compare(a.ToolName, b.ToolName))
+	}), nil
+}
+
 // AdminMetrics computes the numbers of the value screen. A run is useful when it succeeded
 // and made an artifact; a user is active when they start a run or write a message.
 func (s *MemoryStore) AdminMetrics(ctx context.Context, p domain.AdminMetricsParams) (domain.AdminMetrics, error) {

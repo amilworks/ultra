@@ -26,6 +26,8 @@ type adminTestStore interface {
 	AdminUserMessageStats(ctx context.Context, since24h, since7d, since30d time.Time) ([]domain.AdminUserMessageStats, error)
 	AdminUserEventStats(ctx context.Context, since24h, since7d, since30d time.Time) ([]domain.AdminUserEventStats, error)
 	AdminResourceStats(context.Context) (domain.AdminResourceStats, error)
+	AdminUploadsByHour(ctx context.Context, since time.Time) ([]domain.AdminHourCount, error)
+	AdminToolUsage(ctx context.Context, since time.Time) ([]domain.AdminToolUsage, error)
 	AdminMetrics(context.Context, domain.AdminMetricsParams) (domain.AdminMetrics, error)
 }
 
@@ -77,7 +79,7 @@ func testAdminStats(t *testing.T, store adminTestStore, setUserCreated, setRunCr
 	for user, signedUp := range map[string]time.Time{
 		"ada": at(time.June, 2, 9),
 		"ben": at(time.June, 16, 9),
-		"cyd": at(time.June, 23, 9), // and wrote two weeks before
+		"cyd": at(time.June, 23, 9), // and wrote a week before
 		"dan": at(time.January, 2, 9),
 	} {
 		_, err := store.CreateUser(ctx, domain.CreateUserInput{UserID: user})
@@ -94,7 +96,7 @@ func testAdminStats(t *testing.T, store adminTestStore, setUserCreated, setRunCr
 		{"ada", "user", at(time.June, 10, 9)},
 		{"ada", "assistant", at(time.June, 10, 10)},
 		{"ben", "user", at(time.June, 24, 9)},
-		{"cyd", "user", at(time.June, 10, 9)},
+		{"cyd", "user", at(time.June, 16, 9)},
 		{"dan", "user", at(time.June, 16, 9)},
 		{"dan", "assistant", at(time.June, 16, 10)},
 		{"dan", "user", at(time.May, 10, 9)},
@@ -116,8 +118,9 @@ func testAdminStats(t *testing.T, store adminTestStore, setUserCreated, setRunCr
 		{"ada", at(time.June, 3, 9), domain.RunStatusSucceeded, true, []string{"python"}, "large", 60},
 		{"ada", at(time.June, 24, 9), domain.RunStatusSucceeded, true, []string{"execute", "execute", "python"}, "large", 120},
 		{"ben", at(time.June, 17, 9), domain.RunStatusFailed, true, nil, "small", 15},
-		{"ben", at(time.June, 24, 9), domain.RunStatusSucceeded, true, nil, "", 0},
+		{"ben", at(time.June, 24, 9), domain.RunStatusSucceeded, true, []string{"python"}, "", 0},
 		{"dan", at(time.June, 10, 9), domain.RunStatusSucceeded, false, nil, "", 0},
+		{"dan", at(time.June, 20, 9), domain.RunStatusFailed, false, []string{"python"}, "", 0},
 		{"dan", at(time.January, 15, 9), domain.RunStatusSucceeded, true, []string{"archive"}, "large", 900},
 	} {
 		run, err := store.CreateRun(ctx, domain.CreateRunInput{ThreadID: threads[seed.user], UserID: seed.user, Goal: "count"})
@@ -148,10 +151,10 @@ func testAdminStats(t *testing.T, store adminTestStore, setUserCreated, setRunCr
 		must(err)
 	}
 	for _, resource := range []domain.UpsertResourceInput{
-		{ResourceID: "a", OwnerUserID: "ada", OwnerOrgID: "lab", ProjectID: "cells", SizeBytes: 1000},
-		{ResourceID: "b", OwnerUserID: "ada", SizeBytes: 2000},
-		{ResourceID: "c", OwnerUserID: "ben", OwnerOrgID: "lab", SizeBytes: 4000},
-		{ResourceID: "d", OwnerUserID: "ben", OwnerOrgID: "lab", SizeBytes: 8000, Status: "deleted"},
+		{ResourceID: "a", OwnerUserID: "ada", OwnerOrgID: "lab", ProjectID: "cells", SizeBytes: 1000, CreatedAt: at(time.June, 24, 9)},
+		{ResourceID: "b", OwnerUserID: "ada", SizeBytes: 2000, CreatedAt: at(time.June, 2, 9)},
+		{ResourceID: "c", OwnerUserID: "ben", OwnerOrgID: "lab", SizeBytes: 4000, CreatedAt: at(time.June, 24, 9).Add(59 * time.Minute)},
+		{ResourceID: "d", OwnerUserID: "ben", OwnerOrgID: "lab", SizeBytes: 8000, CreatedAt: at(time.June, 24, 11), Status: "deleted"},
 	} {
 		resource.OriginalName = resource.ResourceID + ".tif"
 		_, err := store.UpsertResource(ctx, resource)
@@ -186,8 +189,14 @@ func testAdminStats(t *testing.T, store adminTestStore, setUserCreated, setRunCr
 	slices.SortFunc(events, func(a, b domain.AdminUserEventStats) int { return cmp.Compare(a.UserID, b.UserID) })
 	check("events", events, err, []domain.AdminUserEventStats{
 		{UserID: "ada", ToolCalls: domain.AdminWindowCounts{Total: 4, Last24h: 3, Last7d: 3, Last30d: 4}, Artifacts: domain.AdminWindowCounts{Total: 2, Last24h: 1, Last7d: 1, Last30d: 2}},
-		{UserID: "ben", Artifacts: domain.AdminWindowCounts{Total: 2, Last24h: 1, Last7d: 1, Last30d: 2}},
-		{UserID: "dan", ToolCalls: domain.AdminWindowCounts{Total: 1}, Artifacts: domain.AdminWindowCounts{Total: 1}},
+		{UserID: "ben", ToolCalls: day, Artifacts: domain.AdminWindowCounts{Total: 2, Last24h: 1, Last7d: 1, Last30d: 2}},
+		{UserID: "dan", ToolCalls: domain.AdminWindowCounts{Total: 2, Last7d: 1, Last30d: 1}, Artifacts: domain.AdminWindowCounts{Total: 1}},
+	})
+
+	tools, err := store.AdminToolUsage(ctx, since7d)
+	check("tools", tools, err, []domain.AdminToolUsage{
+		{ToolName: "python", Runs: 3, Succeeded: 2, Failed: 1},
+		{ToolName: "execute", Runs: 1, Succeeded: 1},
 	})
 
 	resources, err := store.AdminResourceStats(ctx)
@@ -199,6 +208,9 @@ func testAdminStats(t *testing.T, store adminTestStore, setUserCreated, setRunCr
 		Projects: []domain.AdminResourceOwnerStats{{Owner: "cells", Uploads: 1, StorageBytes: 1000}},
 	})
 
+	uploads, err := store.AdminUploadsByHour(ctx, now.Add(-23*time.Hour))
+	check("uploads by hour", uploads, err, []domain.AdminHourCount{{Hour: at(time.June, 24, 9), Count: 2}, {Hour: at(time.June, 24, 11), Count: 1}})
+
 	metrics, err := store.AdminMetrics(ctx, domain.AdminMetricsParams{
 		Now: now, RangeStart: now.AddDate(0, 0, -90), CohortMaxPeriods: 4, ActivationWindowDays: 7,
 		PowerUserWindowDays: 28, PowerUserThreshold: 3, CostSince: now.AddDate(0, 0, -10),
@@ -206,16 +218,16 @@ func testAdminStats(t *testing.T, store adminTestStore, setUserCreated, setRunCr
 	june := func(day int) time.Time { return at(time.June, day, 0) }
 	check("metrics", metrics, err, domain.AdminMetrics{
 		NorthStar: domain.AdminNorthStar{Weekly: []domain.AdminWeekPoint{{WeekStart: june(1), Value: 1}, {WeekStart: june(22), Value: 2}}},
-		WAU:       2, MAU: 4, NewUsers: 3,
+		WAU:       3, MAU: 4, NewUsers: 3,
 		ActivationActivated: 1, ActivationCohort: 2, ActivationWindowDays: 7,
 		RetentionCohorts: []domain.AdminRetentionCohort{
 			{CohortStart: june(1), Size: 1, Retained: []int{1, 1, 0, 1}},
 			{CohortStart: june(15), Size: 1, Retained: []int{1, 1, 0, 0}},
 			{CohortStart: june(22), Size: 1, Retained: []int{0, 0, 0, 0}},
 		},
-		PowerUserCurve: powerUserCurve(28, 3, map[int]int{1: 1, 2: 2, 3: 1}),
+		PowerUserCurve: powerUserCurve(28, 3, map[int]int{1: 1, 2: 1, 3: 2}),
 		Funnel:         activationFunnel(3, 2, 2, 2),
-		UsefulRuns:     3, TotalRuns: 5,
+		UsefulRuns:     3, TotalRuns: 6,
 		TokensByModel: []domain.AdminModelTokens{
 			{Model: "large", InputTokens: 170, OutputTokens: 10, TotalTokens: 180, Runs: 2},
 			{Model: "small", InputTokens: 10, OutputTokens: 5, TotalTokens: 15, Runs: 1},

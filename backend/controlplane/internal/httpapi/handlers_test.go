@@ -2582,6 +2582,7 @@ func TestV2AdminOverviewIncludesPeriodizedActivityMetrics(t *testing.T) {
 			Runs              int    `json:"runs"`
 			Artifacts         int    `json:"artifacts"`
 		} `json:"activity"`
+		ToolUsage7d []adminToolUsageRecord `json:"tool_usage_7d"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("decode admin overview: %v", err)
@@ -2616,6 +2617,9 @@ func TestV2AdminOverviewIncludesPeriodizedActivityMetrics(t *testing.T) {
 	}
 	if total := activity["Total"]; total.Window != "all" || total.Messages != 6 || total.ToolCalls != 4 || total.ActiveUsers != 2 || total.Artifacts != 2 {
 		t.Fatalf("total activity = %+v, want all-time metrics", total)
+	}
+	if want := []adminToolUsageRecord{{ToolName: "execute", Count: 1}, {ToolName: "python", Count: 1}}; !slices.Equal(payload.ToolUsage7d, want) {
+		t.Fatalf("tool usage = %+v, want the tools called in the last 7 days %+v", payload.ToolUsage7d, want)
 	}
 }
 

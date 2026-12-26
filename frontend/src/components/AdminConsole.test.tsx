@@ -605,35 +605,28 @@ describe("AdminConsole", () => {
     openOperations();
 
     expect(screen.getByText("No runs or uploads in the last 24 hours")).toBeInTheDocument();
-    expect(screen.getByText("No run has had a tool chosen for it")).toBeInTheDocument();
+    expect(screen.getByText("No run has called a tool in the last 7 days")).toBeInTheDocument();
     expect(screen.getByText("No running runs")).toBeInTheDocument();
     expect(document.querySelector("[data-slot='chart']")).toBeNull();
   });
 
-  it("draws a day by the hour only when the server counted the hours", () => {
-    const name = "Runs and uploads, last 24 hours";
-    const { rerender } = renderConsole({ overview: { ...emptyOverview, usage_last_24h: hours(3) } });
+  it("draws a day by the hour", () => {
+    renderConsole({ overview: { ...emptyOverview, usage_last_24h: hours(3) } });
     openOperations();
-    expect(within(cardNamed(name)).queryByText(/^No runs/)).not.toBeInTheDocument();
-
-    // One bucket holds every upload there is, whenever it came.
-    const whole = { ...emptyOverview, usage_last_24h: hours(1203).slice(0, 1) };
-    rerender(<AdminConsole {...baseProps()} overview={whole} />);
-    expect(screen.queryByRole("heading", { name })).not.toBeInTheDocument();
-    expect(screen.getByText("Runs in 24 hours")).toBeInTheDocument();
+    const card = cardNamed("Runs and uploads, last 24 hours");
+    expect(within(card).queryByText(/^No runs/)).not.toBeInTheDocument();
   });
 
-  it("says what the tool counts are: runs, of all time", () => {
+  it("says what the tool counts are: runs, of a week", () => {
     renderConsole({
       overview: { ...emptyOverview, tool_usage_7d: [{ tool_name: "execute", count: 812, succeeded: 781, failed: 31 }] },
       runs: [staleRun],
       activeRunEventRunId: "run_stale",
     });
     openOperations();
-    const card = cardNamed("Tools chosen for runs");
-    expect(card).toHaveTextContent("All runs that had each tool, and how many of those runs failed.");
+    const card = cardNamed("Tools used, last 7 days");
+    expect(card).toHaveTextContent("Runs that called each tool, and how many of those runs failed.");
     expect(card).toHaveTextContent("812 31 failed");
-    expect(card).not.toHaveTextContent(/7 days|Calls/);
     expect(fact(cardNamed("Runs"), "Tools chosen")).toBe("execute");
   });
 

@@ -8059,6 +8059,31 @@ type adminStatsStore interface {
 	AdminUserMessageStats(ctx context.Context, since24h, since7d, since30d time.Time) ([]domain.AdminUserMessageStats, error)
 	AdminUserEventStats(ctx context.Context, since24h, since7d, since30d time.Time) ([]domain.AdminUserEventStats, error)
 	AdminResourceStats(ctx context.Context) (domain.AdminResourceStats, error)
+	AdminUploadsByHour(ctx context.Context, since time.Time) ([]domain.AdminHourCount, error)
+	AdminToolUsage(ctx context.Context, since time.Time) ([]domain.AdminToolUsage, error)
+}
+
+// adminUsageHours counts hour by hour: the current one and the 23 before it.
+type adminUsageHours struct {
+	first   time.Time
+	buckets [24]adminUsageBucket
+}
+
+func newAdminUsageHours(now time.Time) *adminUsageHours {
+	hours := &adminUsageHours{first: now.UTC().Truncate(time.Hour).Add(-23 * time.Hour)}
+	for i := range hours.buckets {
+		hours.buckets[i].BucketStart = hours.first.Add(time.Duration(i) * time.Hour).Format(time.RFC3339)
+	}
+	return hours
+}
+
+// at returns the hour a time falls in, or nil when it is none of these.
+func (h *adminUsageHours) at(ts time.Time) *adminUsageBucket {
+	i := int(ts.Sub(h.first) / time.Hour)
+	if ts.Before(h.first) || i >= len(h.buckets) {
+		return nil
+	}
+	return &h.buckets[i]
 }
 
 func (deps ServerDeps) adminStats() (adminStatsStore, error) {
@@ -8118,6 +8143,20 @@ func (deps ServerDeps) computeAdminSnapshot(ctx context.Context) (adminSnapshot,
 	if err != nil {
 		return adminSnapshot{}, err
 	}
+	hours := newAdminUsageHours(now)
+	uploadsByHour, err := counts.AdminUploadsByHour(ctx, hours.first)
+	if err != nil {
+		return adminSnapshot{}, err
+	}
+	for _, uploads := range uploadsByHour {
+		if hour := hours.at(uploads.Hour); hour != nil {
+			hour.Uploads = uploads.Count
+		}
+	}
+	toolUsage, err := counts.AdminToolUsage(ctx, since7d)
+	if err != nil {
+		return adminSnapshot{}, err
+	}
 	uploadSessionMetrics := domain.UploadSessionOperationalMetrics{}
 	if metricsStore, ok := deps.Store.(uploadSessionOperationalMetricsStore); ok {
 		uploadSessionMetrics, err = metricsStore.UploadSessionOperationalMetrics(ctx)
@@ -8143,6 +8182,9 @@ func (deps ServerDeps) computeAdminSnapshot(ctx context.Context) (adminSnapshot,
 		for _, record := range records {
 			summary := adminUser(users, record.UserID)
 			applyAccountToAdminUser(summary, record)
+			if hour := hours.at(record.CreatedAt); hour != nil {
+				hour.NewUsers++
+			}
 		}
 	}
 	userSeen24h := map[string]bool{}
@@ -8182,7 +8224,6 @@ func (deps ServerDeps) computeAdminSnapshot(ctx context.Context) (adminSnapshot,
 	runsFailed24h := 0
 	runningRuns := 0
 	staleRunningRuns := 0
-	toolUsage := map[string]*adminToolUsageRecord{}
 	issues := []adminIssueRecord{}
 	for _, run := range runs {
 		user := adminUser(users, run.UserID)
@@ -8239,6 +8280,15 @@ func (deps ServerDeps) computeAdminSnapshot(ctx context.Context) (adminSnapshot,
 				runsFailed24h++
 			}
 		}
+		if hour := hours.at(run.CreatedAt); hour != nil {
+			hour.RunsTotal++
+			switch run.Status {
+			case domain.RunStatusSucceeded:
+				hour.RunsSucceeded++
+			case domain.RunStatusFailed:
+				hour.RunsFailed++
+			}
+		}
 		if run.Status == domain.RunStatusFailed {
 			issues = append(issues, adminIssueRecord{
 				IssueType:      "failed_run",
@@ -8250,20 +8300,6 @@ func (deps ServerDeps) computeAdminSnapshot(ctx context.Context) (adminSnapshot,
 				OccurredAt:     run.UpdatedAt.UTC().Format(time.RFC3339Nano),
 				Metadata:       domain.JSONMap{"status": string(run.Status)},
 			})
-		}
-		for _, toolName := range metadataStringSlice(run.Metadata["selected_tool_names"]) {
-			record := toolUsage[toolName]
-			if record == nil {
-				record = &adminToolUsageRecord{ToolName: toolName}
-				toolUsage[toolName] = record
-			}
-			record.Count++
-			if run.Status == domain.RunStatusSucceeded {
-				record.Succeeded++
-			}
-			if run.Status == domain.RunStatusFailed {
-				record.Failed++
-			}
 		}
 	}
 
@@ -8285,12 +8321,11 @@ func (deps ServerDeps) computeAdminSnapshot(ctx context.Context) (adminSnapshot,
 		return issueList[i].OccurredAt > issueList[j].OccurredAt
 	})
 	toolList := make([]adminToolUsageRecord, 0, len(toolUsage))
-	for _, record := range toolUsage {
-		toolList = append(toolList, *record)
+	for _, tool := range toolUsage {
+		toolList = append(toolList, adminToolUsageRecord{
+			ToolName: tool.ToolName, Count: tool.Runs, Succeeded: tool.Succeeded, Failed: tool.Failed,
+		})
 	}
-	sort.Slice(toolList, func(i, j int) bool {
-		return toolList[i].Count > toolList[j].Count
-	})
 	successRate := 0.0
 	if runs24h > 0 {
 		successRate = float64(runsSucceeded24h) / float64(runs24h)
@@ -8321,16 +8356,9 @@ func (deps ServerDeps) computeAdminSnapshot(ctx context.Context) (adminSnapshot,
 			TotalStorageBytes:          resourceStats.ActiveBytes,
 			AvgMessagesPerConversation: avgMessages,
 		},
-		UploadSessions: uploadSessionMetrics,
-		Activity:       activity.periods(),
-		UsageLast24h: []adminUsageBucket{{
-			BucketStart:   since.UTC().Format(time.RFC3339Nano),
-			RunsTotal:     runs24h,
-			RunsSucceeded: runsSucceeded24h,
-			RunsFailed:    runsFailed24h,
-			Uploads:       resourceStats.ActiveResources,
-			NewUsers:      len(userSeen24h),
-		}},
+		UploadSessions:   uploadSessionMetrics,
+		Activity:         activity.periods(),
+		UsageLast24h:     hours.buckets[:],
 		ToolUsage7d:      toolList,
 		Workers:          workers,
 		Users:            userList,

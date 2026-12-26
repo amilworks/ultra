@@ -5412,6 +5412,7 @@ components:
         avg_messages_per_conversation: { type: number }
     V2AdminUsageBucket:
       type: object
+      description: One hour in UTC. The list has the current hour and the 23 before it, the oldest first.
       additionalProperties: true
       properties:
         bucket_start: { type: string }
@@ -5422,6 +5423,7 @@ components:
         new_users: { type: integer }
     V2AdminToolUsageRecord:
       type: object
+      description: The runs that called this tool in the last 7 days, and how these runs ended.
       additionalProperties: true
       properties:
         tool_name: { type: string }

@@ -2319,6 +2319,58 @@ FROM control_resources WHERE status = 'active' AND trim(COALESCE(project_id, '')
 	return stats, rows.Err()
 }
 
+// AdminUploadsByHour counts the files that arrived since a time, hour by hour.
+func (s *PostgresStore) AdminUploadsByHour(ctx context.Context, since time.Time) ([]domain.AdminHourCount, error) {
+	rows, err := s.pool.Query(ctx, `
+SELECT date_trunc('hour', created_at AT TIME ZONE 'UTC') AS hour, count(*)::int
+FROM control_resources WHERE created_at >= $1 GROUP BY 1 ORDER BY 1
+`, timestamptz(since))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	hours := []domain.AdminHourCount{}
+	for rows.Next() {
+		var hour domain.AdminHourCount
+		if err := rows.Scan(&hour.Hour, &hour.Count); err != nil {
+			return nil, err
+		}
+		hours = append(hours, hour)
+	}
+	return hours, rows.Err()
+}
+
+// AdminToolUsage counts, for each tool, the runs that called it since a time. The most
+// used comes first.
+func (s *PostgresStore) AdminToolUsage(ctx context.Context, since time.Time) ([]domain.AdminToolUsage, error) {
+	rows, err := s.pool.Query(ctx, `
+SELECT called.tool, count(*)::int,
+  count(*) FILTER (WHERE r.status = 'succeeded')::int,
+  count(*) FILTER (WHERE r.status = 'failed')::int
+FROM (
+  SELECT DISTINCT run_id, payload->>'tool_name' AS tool
+  FROM control_run_events
+  WHERE event_kind = 'tool_call.started' AND ts >= $1
+) called
+JOIN control_runs r ON r.run_id = called.run_id
+WHERE called.tool <> ''
+GROUP BY called.tool ORDER BY 2 DESC, 1
+`, timestamptz(since))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	tools := []domain.AdminToolUsage{}
+	for rows.Next() {
+		var tool domain.AdminToolUsage
+		if err := rows.Scan(&tool.ToolName, &tool.Runs, &tool.Succeeded, &tool.Failed); err != nil {
+			return nil, err
+		}
+		tools = append(tools, tool)
+	}
+	return tools, rows.Err()
+}
+
 // AdminMetrics computes the value-proving ("platform value") metric set from
 // existing run/message/token/artifact data. A "useful run" is a succeeded run
 // that produced at least one artifact; user activity counts runs created plus

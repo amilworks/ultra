@@ -652,6 +652,20 @@ type AdminResourceStats struct {
 	Projects             []AdminResourceOwnerStats
 }
 
+// AdminHourCount counts what happened in the hour that began at Hour.
+type AdminHourCount struct {
+	Hour  time.Time
+	Count int
+}
+
+// AdminToolUsage counts the runs that called a tool, and how these runs ended.
+type AdminToolUsage struct {
+	ToolName  string
+	Runs      int
+	Succeeded int
+	Failed    int
+}
+
 type UploadSessionOperationalMetrics struct {
 	Total          int   `json:"total"`
 	Active         int   `json:"active"`

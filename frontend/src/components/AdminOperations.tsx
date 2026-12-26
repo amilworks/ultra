@@ -214,16 +214,12 @@ const eventDetail = (event: RunEvent): string | null => {
   return null;
 };
 
-/** By the hour. A server that sends the whole day as one amount has nothing to draw: the figures below say it. */
 function UsageCard({ buckets }: { buckets: AdminUsageBucket[] }) {
   const series = useMemo(
     () => buckets.map((bucket) => ({ ...bucket, hour: formatHour(bucket.bucket_start) })),
     [buckets]
   );
   const busy = series.some((row) => USAGE_SERIES.some((key) => row[key] > 0));
-  if (series.length < 2) {
-    return null;
-  }
   return (
     <AdminCard title="Runs and uploads, last 24 hours" note="Counted by the hour they started.">
       {busy ? (
@@ -695,7 +691,7 @@ function ActivityCard({ activity }: { activity: AdminActivityPeriod[] }) {
 function ToolsCard({ tools }: { tools: AdminOverviewResponse["tool_usage_7d"] }) {
   const most = Math.max(0, ...tools.map((tool) => tool.count));
   return (
-    <AdminCard title="Tools chosen for runs" note="All runs that had each tool, and how many of those runs failed.">
+    <AdminCard title="Tools used, last 7 days" note="Runs that called each tool, and how many of those runs failed.">
       {most > 0 ? (
         <AdminBars
           bars={tools.map((tool) => ({
@@ -707,7 +703,7 @@ function ToolsCard({ tools }: { tools: AdminOverviewResponse["tool_usage_7d"] })
           }))}
         />
       ) : (
-        <NoData className="h-24">No run has had a tool chosen for it</NoData>
+        <NoData className="h-24">No run has called a tool in the last 7 days</NoData>
       )}
     </AdminCard>
   );

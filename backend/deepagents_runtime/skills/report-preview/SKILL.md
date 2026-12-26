@@ -31,7 +31,7 @@ Markdown reports do not need this; the platform renders them natively.
    never frame it as a complaint — the reader is a scientist, not the
    platform operator. Capability details belong in run diagnostics, not in
    deliverables.
-3. Inspect the screenshot with `inspect_images` on
+3. If you have the `vision-reasoner` subagent, have it open
    `/workspace/diagnostics/report_preview/report.png` and look at it the way
    a reader would: figures present, numbers legible, sections in order,
    nothing overlapping or truncated.

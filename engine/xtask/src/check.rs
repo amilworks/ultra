@@ -4,7 +4,7 @@ use std::process::Command;
 
 use anyhow::{Result, bail, ensure};
 
-use crate::{contract, ignored, layers, shipped, wasm::MODULES};
+use crate::{contract, ignored, kept, layers, shipped, wasm::MODULES};
 
 /// A name, and what returns an error if something is wrong.
 type Check = (&'static str, fn() -> Result<()>);
@@ -15,6 +15,7 @@ const QUICK: &[Check] = &[
     ("layers", layers::check),
     ("contract", contract::check),
     ("ignored files", ignored::check),
+    ("kept sources", kept::check),
     ("modules", shipped::verify),
 ];
 const LINTS: &[Check] = &[

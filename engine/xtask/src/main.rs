@@ -5,6 +5,7 @@
 mod check;
 mod contract;
 mod ignored;
+mod kept;
 mod layers;
 mod notices;
 mod shipped;

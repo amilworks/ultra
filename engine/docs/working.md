@@ -4,7 +4,7 @@
 
 ```sh
 cargo xtask build-wasm  # first, if anything that reaches the browser has changed
-cargo xtask check       # format, lints (also for browsers), links in comments, layers, contract, ignored files, modules, tests
+cargo xtask check       # format, lints (also for browsers), links in comments, layers, contract, ignored files, kept sources, modules, tests
 pnpm --dir ../frontend verify:lens  # after that: pictures, accidents and the interface in real browsers
 ```
 

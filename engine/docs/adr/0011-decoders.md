@@ -65,6 +65,15 @@ We compared the whole with the C libraries in `numcodecs` 0.17:
   memory is full, has no `unsafe` and no dependencies. Speed and size did not decide. It is
   pinned. Read what has changed before you raise it. Only `zstd.rs`, `deflate.rs`, `lz4.rs`
   and the tables in `mod.rs` know it.
+- One author can also take a crate away that few others use. Nobody could build the modules then.
+  So `engine/vendor/` keeps `blosc-decode` as crates.io hands it out. Cargo does not use it, and
+  `cargo xtask check` compares it with `Cargo.lock`. If the crate is gone, or needs a repair that
+  its author does not make:
+  1. `tar -xzf vendor/blosc-decode-0.3.1.crate -C vendor`
+  2. In `engine/Cargo.toml`, add `exclude = ["vendor"]` to `[workspace]`, and
+     `blosc-decode = { path = "vendor/blosc-decode-0.3.1" }` under `[patch.crates-io]`.
+  3. Take its name out of `KEPT` in `xtask/src/kept.rs`, delete the packed file, and run
+     `cargo xtask build-wasm`.
 - If it has to go, `zrip-decode` 0.8.27, `zlib-rs` 0.6.10 and `lz4_flex` 0.14.2 can take
   its place. They went through the same tests. They add 34 kB and are slower with labels
   and LZ4. The first two stop the module when memory is full, and LZ4 blocks need a limit

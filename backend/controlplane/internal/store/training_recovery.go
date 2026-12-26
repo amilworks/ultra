@@ -63,50 +63,48 @@ func planTrainingRecovery(job domain.TrainingJobRecord, lease domain.Lease, star
 // RecoverTrainingJob puts an open job that has lost its worker back in the
 // queue, or fails it. It reports false for a job that needs nothing.
 func (s *PostgresStore) RecoverTrainingJob(ctx context.Context, input domain.RecoverTrainingJobInput) (domain.TrainingJobRecord, bool, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return domain.TrainingJobRecord{}, false, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	// Whoever has locked the job looks after it: its worker or another control
-	// plane, whose decision this one then finds in the row.
-	job, err := scanTrainingJobRow(tx.QueryRow(ctx, `
+	var job domain.TrainingJobRecord
+	recovered := false
+	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
+		// Whoever has locked the job looks after it: its worker or another control
+		// plane, whose decision this one then finds in the row.
+		job, err = scanTrainingJobRow(tx.QueryRow(ctx, `
 SELECT `+trainingJobSelectColumns+`
 FROM control_training_jobs
 WHERE job_id = $1 AND status IN ('queued', 'running')
 FOR UPDATE SKIP LOCKED`, strings.TrimSpace(input.JobID)))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.TrainingJobRecord{}, false, nil
-	}
-	if err != nil {
-		return domain.TrainingJobRecord{}, false, mapPgError(err)
-	}
-	lease, err := trainingJobLeases.read(ctx, tx, job.JobID, input.Now)
-	if err != nil {
-		return domain.TrainingJobRecord{}, false, err
-	}
-	var starts int
-	if err := tx.QueryRow(ctx, `
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		lease, err := trainingJobLeases.read(ctx, tx, job.JobID, input.Now)
+		if err != nil {
+			return err
+		}
+		var starts int
+		if err := tx.QueryRow(ctx, `
 SELECT count(*)
 FROM control_training_job_events
 WHERE job_id = $1 AND event_type = 'training.job.leased'`, job.JobID).Scan(&starts); err != nil {
-		return domain.TrainingJobRecord{}, false, mapPgError(err)
-	}
-	update, event, due := planTrainingRecovery(job, lease, starts, input)
-	if !due {
-		return domain.TrainingJobRecord{}, false, nil
-	}
-	if job, err = setTrainingJobStatusTx(ctx, tx, job, update, lease.ReadAt); err != nil {
-		return domain.TrainingJobRecord{}, false, err
-	}
-	if err := trainingJobLeases.remove(ctx, tx, job.JobID); err != nil {
-		return domain.TrainingJobRecord{}, false, err
-	}
-	if _, err := appendTrainingJobEventTx(ctx, tx, event); err != nil {
-		return domain.TrainingJobRecord{}, false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+		update, event, due := planTrainingRecovery(job, lease, starts, input)
+		if !due {
+			return nil
+		}
+		if job, err = setTrainingJobStatusTx(ctx, tx, job, update, lease.ReadAt); err != nil {
+			return err
+		}
+		if err := trainingJobLeases.remove(ctx, tx, job.JobID); err != nil {
+			return err
+		}
+		recovered = true
+		_, err = appendTrainingJobEventTx(ctx, tx, event)
+		return err
+	})
+	if err != nil || !recovered {
 		return domain.TrainingJobRecord{}, false, err
 	}
 	return job, true, nil

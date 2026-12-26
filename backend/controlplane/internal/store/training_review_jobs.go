@@ -281,14 +281,14 @@ func applyTrainingResultTx(ctx context.Context, tx pgx.Tx, j domain.TrainingJobR
 	if in.Status == "succeeded" && j.JobType == "training.assemble" && j.Params["review_pool_digest"] != nil {
 		var lineage, hash string
 		if err = tx.QueryRow(ctx, reviewCandidateLineageSQL, active, j.ModelKey).Scan(&lineage, &hash); err != nil {
-			return mapPgError(err)
+			return err
 		}
 		v, e := reviewCandidate(j, in, lineage, hash)
 		if e != nil {
 			return e
 		}
 		if _, e = tx.Exec(ctx, `INSERT INTO control_training_model_versions (version_id,lineage_id,model_key,status,is_frozen,weights_uri,source_job_id,metrics,metadata,created_at,updated_at) VALUES($1,$2,$3,'candidate',false,$4,$5,'{}',$6,$7,$7)`, v.VersionID, v.LineageID, v.ModelKey, v.WeightsURI, v.SourceJobID, jsonBytes(v.Metadata), v.CreatedAt); e != nil {
-			return mapPgError(e)
+			return e
 		}
 	}
 	for _, f := range updates {

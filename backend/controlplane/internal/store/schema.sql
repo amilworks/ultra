@@ -1003,6 +1003,10 @@ CREATE INDEX IF NOT EXISTS control_artifacts_sha_idx ON control_artifacts(sha256
 CREATE INDEX IF NOT EXISTS control_resources_owner_status_created_idx ON control_resources(owner_user_id, status, created_at DESC);
 CREATE INDEX IF NOT EXISTS control_resources_owner_org_status_idx ON control_resources(owner_user_id, owner_org_id, status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS control_resources_project_status_idx ON control_resources(project_id, status, updated_at DESC);
+-- What an organization keeps is added up from this index, without its files.
+CREATE INDEX IF NOT EXISTS control_resources_org_active_idx
+  ON control_resources(owner_org_id) INCLUDE (size_bytes)
+  WHERE status = 'active';
 CREATE INDEX IF NOT EXISTS control_resources_retention_expiry_idx
   ON control_resources(retention_expires_at, resource_id)
   WHERE status = 'deleted' AND retention_expires_at IS NOT NULL;

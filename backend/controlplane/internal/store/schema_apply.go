@@ -13,7 +13,7 @@ var postgresControlSchemaSQL string
 
 // SchemaVersion counts the changes of schema.sql. Raise it with every change of
 // that file: `serve` refuses a database with a lower version.
-const SchemaVersion = 6
+const SchemaVersion = 7
 
 // After a rollback an older program runs `migrate` on a newer database, so the
 // recorded version never goes down.

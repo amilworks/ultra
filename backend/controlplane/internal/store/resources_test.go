@@ -8,9 +8,12 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/testdb"
@@ -256,6 +259,33 @@ func TestResourceLimitsCountActiveFilesOfTheirScope(t *testing.T) {
 			})
 		}
 	})
+}
+
+// Every upload of an organization with a limit adds up what the organization keeps. That must not read all files.
+func TestPostgresAddsUpAnOrganizationFromAnIndex(t *testing.T) {
+	t.Parallel()
+
+	store := newPostgresTestStore(t)
+	tx, err := store.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+	// So few files are read fastest without any index.
+	if _, err := tx.Exec(t.Context(), `SET LOCAL enable_seqscan = off`); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := tx.Query(t.Context(), `EXPLAIN `+resourcesKeptSQL(resourceScopeColumns["org"]), "lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := strings.Join(plan, "\n"); !strings.Contains(text, "Index Only Scan using control_resources_org_active_idx") {
+		t.Fatalf("plan:\n%s", text)
+	}
 }
 
 func TestARestoredFileHasToFit(t *testing.T) {

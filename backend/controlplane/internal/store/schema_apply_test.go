@@ -35,7 +35,7 @@ func TestApplyPostgresSchemaExecutesCurrentControlSchema(t *testing.T) {
 func TestSchemaVersionMovesWithTheSchema(t *testing.T) {
 	t.Parallel()
 
-	const version, digest = 6, "2130d86f23b3311df35ec4750f07aac54667590a4d28f473508a633ed5ecf4be"
+	const version, digest = 7, "c69c67a8793d3a6706c19f431441f2d275f93984be7b2084d0df2d9bf8995f86"
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(postgresControlSchemaSQL)))
 	if SchemaVersion != version || got != digest {
 		t.Fatalf("schema.sql or SchemaVersion has changed: raise SchemaVersion, then record it here with digest %s", got)

@@ -107,6 +107,14 @@ func (s *PostgresStore) CheckResourceLimits(ctx context.Context, limits []domain
 	return checkResourceLimits(ctx, s.pool, limits, request)
 }
 
+// resourcesKeptSQL adds up the files of one owner, organization or project.
+func resourcesKeptSQL(column string) string {
+	return `
+SELECT count(*), COALESCE(sum(size_bytes), 0)::bigint
+FROM control_resources
+WHERE status = 'active' AND ` + column + ` = $1`
+}
+
 func checkResourceLimits(ctx context.Context, db sqlc.DBTX, limits []domain.ResourceLimit, request domain.ResourceRequest) error {
 	for _, limit := range limits {
 		column, ok := resourceScopeColumns[limit.ScopeType]
@@ -115,10 +123,7 @@ func checkResourceLimits(ctx context.Context, db sqlc.DBTX, limits []domain.Reso
 		}
 		var resources int
 		var bytes int64
-		if err := db.QueryRow(ctx, `
-SELECT count(*), COALESCE(sum(size_bytes), 0)::bigint
-FROM control_resources
-WHERE status = 'active' AND `+column+` = $1`, limit.ScopeID).Scan(&resources, &bytes); err != nil {
+		if err := db.QueryRow(ctx, resourcesKeptSQL(column), limit.ScopeID).Scan(&resources, &bytes); err != nil {
 			return mapPgError(err)
 		}
 		if err := limit.Check(resources, bytes, request); err != nil {

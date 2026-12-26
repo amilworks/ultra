@@ -141,7 +141,7 @@ def extract_table(
         context,
         paper_id=paper_id,
         page=spec.page,
-        cache_root=Path(settings.memory_root) / "papers",
+        cache_root=settings.paper_library,
     )
     request = _request(spec, page)
     region = _cut_region(_page_png(files, page), spec, settings.qwen_vlm_client_max_edge)

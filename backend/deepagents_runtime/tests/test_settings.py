@@ -188,6 +188,13 @@ def test_the_folders_of_uploads_can_come_from_older_variables(variables, folders
     assert from_env(**variables).rarespot_upload_roots == folders
 
 
+def test_the_paper_library_is_in_the_memory_folder(monkeypatch):
+    monkeypatch.setenv("HOME", "/home/ultra")
+
+    assert RuntimeSettings(memory_root="/srv").paper_library == Path("/srv/papers")
+    assert RuntimeSettings(memory_root="~/srv").paper_library == Path("/home/ultra/srv/papers")
+
+
 def test_the_hosts_of_repositories_can_be_written_with_commas_or_spaces():
     settings = from_env(
         ULTRA_DEEPAGENTS_GIT_STAGING_ALLOWED_HOSTS="GitHub.com, gitlab.com git.test"

@@ -89,7 +89,7 @@ async def make_folders(job: RunJobEnvelope, settings: RuntimeSettings) -> tuple[
         await asyncio.to_thread(
             cleanup_expired_code_workspaces,
             root_dir=workspaces,
-            other_roots=(artifacts, _paper_cache(settings)),
+            other_roots=(artifacts, settings.paper_library),
             retention_seconds=settings.workspace_retention_seconds,
         )
     except Exception:
@@ -144,12 +144,12 @@ async def set_up(
     image_digest = await asyncio.to_thread(resolve_docker_image_id, settings.sandbox_image)
     steering = None
     if not private:  # An agent that reads Notes has no tool for papers and files.
-        cache = _paper_cache(settings)
+        library = settings.paper_library
         context = await asyncio.to_thread(
-            load_arxiv_papers, context, goal=job.goal, messages=messages, cache_root=cache
+            load_arxiv_papers, context, goal=job.goal, messages=messages, cache_root=library
         )
         context = await asyncio.to_thread(
-            load_uploads, context, upload_roots=settings.rarespot_upload_roots, cache_root=cache
+            load_uploads, context, upload_roots=settings.rarespot_upload_roots, cache_root=library
         )
         steering = build_steering_inbox(settings, run_id=context.run_id)
     if steering is not None:
@@ -203,7 +203,3 @@ async def has_begun(run: Run, checkpointer: DurableCheckpointer) -> bool:
             "completed checkpoint is awaiting terminal reconciliation"
         )
     return state is CheckpointRunState.PENDING
-
-
-def _paper_cache(settings: RuntimeSettings) -> Path:
-    return Path(settings.memory_root).expanduser() / "papers"

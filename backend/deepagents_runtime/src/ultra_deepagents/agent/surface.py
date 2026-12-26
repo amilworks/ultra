@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 from ultra_deepagents.agent.routing import (
@@ -45,7 +44,7 @@ def build_tools(context: AgentRunContext, settings: RuntimeSettings) -> dict[str
     tools = {"context": build_context_tools(upload_roots=upload_roots)}
     if needs_papers(context):
         tools["papers"] = build_paper_tools(
-            upload_roots=upload_roots, cache_root=Path(settings.memory_root) / "papers"
+            upload_roots=upload_roots, cache_root=settings.paper_library
         )
     if needs_bisque(context):
         tools["bisque"] = build_bisque_tools(settings, context=context)

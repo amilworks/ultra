@@ -341,6 +341,11 @@ class RuntimeSettings(QueueSettings):
         ("data/uploads",), "ULTRA_RARESPOT_UPLOAD_ROOTS", "ULTRA_UPLOAD_ROOTS", min_length=1
     )
 
+    @property
+    def paper_library(self) -> Path:
+        """The papers that runs have indexed, for later runs: ``<org>/<user>/<paper>`` in here."""
+        return Path(self.memory_root).expanduser() / "papers"
+
     @model_validator(mode="before")
     @classmethod
     def _fall_back(cls, given: dict[str, Any]) -> dict[str, Any]:

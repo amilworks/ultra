@@ -20,6 +20,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
 
 // writeUint16Nifti writes a NIfTI-1 file with the given dimension counts. ndim
@@ -787,7 +789,7 @@ func TestNiftiRescaleSlopeScalesPhysicalRange(t *testing.T) {
 
 func TestNiftiViewerManifestEmitsOrientationAndRescale(t *testing.T) {
 	uploadRoot := t.TempDir()
-	router := NewRouter(ServerDeps{Version: "test", UploadRoot: uploadRoot})
+	router := NewRouter(ServerDeps{Version: "test", Store: store.NewMemoryStore(), UploadRoot: uploadRoot})
 	header := buildNiftiTestHeader(niftiTestHeader{
 		w: 2, h: 2, d: 2, sformCode: 1, sclSlope: 1, sclInter: -1024, xyztUnits: 2,
 		srow: [12]float32{2, 0, 0, -90, 0, 2, 0, -126, 0, 0, 2, -72},

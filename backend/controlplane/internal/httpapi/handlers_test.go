@@ -3522,7 +3522,7 @@ func TestLegacyUploadResourceThumbnailMetadataIsConservative(t *testing.T) {
 	if err := os.WriteFile(pngPath, testPNGBytes(t, 10, 5), 0o600); err != nil {
 		t.Fatalf("write legacy PNG: %v", err)
 	}
-	pngRecord, err := uploadResourceFromPath(root, pngPath)
+	pngRecord, err := uploadResourceFromPathWithDeps(ServerDeps{}, root, pngPath)
 	if err != nil {
 		t.Fatalf("legacy PNG metadata: %v", err)
 	}
@@ -3533,7 +3533,7 @@ func TestLegacyUploadResourceThumbnailMetadataIsConservative(t *testing.T) {
 	if err := os.WriteFile(pdfPath, []byte("%PDF"), 0o600); err != nil {
 		t.Fatalf("write legacy PDF: %v", err)
 	}
-	pdfRecord, err := uploadResourceFromPath(root, pdfPath)
+	pdfRecord, err := uploadResourceFromPathWithDeps(ServerDeps{}, root, pdfPath)
 	if err != nil {
 		t.Fatalf("legacy PDF metadata: %v", err)
 	}
@@ -5338,11 +5338,7 @@ func TestV2UploadRejectsResourceQuotaAndCleansBlob(t *testing.T) {
 			if page.TotalCount != 1 || len(page.Resources) != 1 || page.Resources[0].ResourceID != tc.existing.ResourceID {
 				t.Fatalf("catalog resources = %+v, want only pre-existing resource", page)
 			}
-			files, err := listUploadResources(uploadRoot)
-			if err != nil {
-				t.Fatalf("list upload root after quota failure: %v", err)
-			}
-			if len(files) != 0 {
+			if files := filesInFolder(t, uploadRoot); len(files) != 0 {
 				t.Fatalf("upload root resources after quota failure = %+v, want cleaned root", files)
 			}
 		})
@@ -5432,12 +5428,13 @@ func TestV2UploadRetainsDurableReconciliationIntentOnUnknownCatalogOutcome(t *te
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("upload status = %d body=%s, want ambiguous 500", rec.Code, rec.Body.String())
 	}
-	resources, err := listUploadResources(uploadRoot)
-	if err != nil || len(resources) != 1 {
-		t.Fatalf("retained upload resources = %+v err=%v, want one", resources, err)
+	files := filesInFolder(t, uploadRoot)
+	if len(files) != 1 {
+		t.Fatalf("retained files = %v, want one", files)
 	}
-	retained := resources[0]
-	source := filepath.Join(uploadRoot, retained.FileID+"__"+retained.OriginalName)
+	retained := resourceRecord{}
+	retained.FileID, retained.OriginalName = uploadNameParts(files[0])
+	source := filepath.Join(uploadRoot, files[0])
 	for _, path := range []string{
 		source,
 		uploadMetadataPath(uploadRoot, retained.FileID),
@@ -6764,12 +6761,8 @@ func TestV2UploadSessionDeduplicatesExistingResourceByChecksum(t *testing.T) {
 	if secondComplete.Resource.FileID != firstComplete.Resource.FileID {
 		t.Fatalf("duplicate upload returned file_id %q, want existing %q", secondComplete.Resource.FileID, firstComplete.Resource.FileID)
 	}
-	resources, err := listUploadResources(uploadRoot)
-	if err != nil {
-		t.Fatalf("list upload resources: %v", err)
-	}
-	if len(resources) != 1 {
-		t.Fatalf("upload root resources = %+v, want one committed blob after dedupe", resources)
+	if files := filesInFolder(t, uploadRoot); len(files) != 1 {
+		t.Fatalf("upload root files = %v, want one committed blob after dedupe", files)
 	}
 }
 
@@ -7166,12 +7159,8 @@ func TestV2UploadSessionRejectsTamperedVerifiedChunkBeforeCommit(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "chunk checksum mismatch") {
 		t.Fatalf("tampered complete body = %s, want chunk checksum mismatch", rec.Body.String())
 	}
-	resources, err := listUploadResources(uploadRoot)
-	if err != nil {
-		t.Fatalf("list upload resources: %v", err)
-	}
-	if len(resources) != 0 {
-		t.Fatalf("resources after tampered commit = %+v, want none", resources)
+	if files := filesInFolder(t, uploadRoot); len(files) != 0 {
+		t.Fatalf("files after tampered commit = %v, want none", files)
 	}
 }
 
@@ -7758,10 +7747,7 @@ func TestUploadCatalogMigrationSmokeExistingRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve smoke upload root: %v", err)
 	}
-	before, err := listUploadResources(absRoot)
-	if err != nil {
-		t.Fatalf("list existing upload root before migration: %v", err)
-	}
+	before := filesInFolder(t, absRoot)
 	mem := store.NewMemoryStore()
 	deps := ServerDeps{
 		Version:    "test-version",
@@ -9339,6 +9325,7 @@ func TestOmeTiffUploadViewerKeepsScientificMetadata(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 	})
 	fileID := writeTestUploadFile(
@@ -9358,7 +9345,7 @@ func TestOmeTiffUploadViewerKeepsScientificMetadata(t *testing.T) {
 	if err != nil || len(matches) != 1 {
 		t.Fatalf("uploaded OME-TIFF matches = %v err=%v, want one file", matches, err)
 	}
-	record, err := uploadResourceFromPath(uploadRoot, matches[0])
+	record, err := uploadResourceFromPathWithDeps(ServerDeps{}, uploadRoot, matches[0])
 	if err != nil {
 		t.Fatalf("parse uploaded OME-TIFF resource: %v", err)
 	}
@@ -9376,17 +9363,6 @@ func TestOmeTiffUploadViewerKeepsScientificMetadata(t *testing.T) {
 	}
 	if record.ContentType != "image/tiff" || record.ResourceKind != "image" {
 		t.Fatalf("parsed OME-TIFF record = %+v, want image/tiff image", record)
-	}
-	resources, err := listUploadResources(uploadRoot)
-	if err != nil || len(resources) != 1 {
-		t.Fatalf("listUploadResources = %v err=%v, want one resource", resources, err)
-	}
-	principal := requestPrincipal{UserID: "test-user", OrgID: "test-org", Role: "researcher"}
-	if !resourceVisibleToPrincipal(resources[0], principal) {
-		t.Fatalf("resource %+v should be visible to fixture principal %+v", resources[0], principal)
-	}
-	if !resourceMatchesQuery(resources[0], "ome") {
-		t.Fatalf("resource %+v should match q=ome", resources[0])
 	}
 
 	listReq := httptest.NewRequest(http.MethodGet, "/v2/resources?limit=20&kind=image&q=ome", nil)
@@ -9537,6 +9513,7 @@ func TestNiftiUploadViewerServesScalarVolume(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 	})
 	values := []uint16{
@@ -9695,6 +9672,7 @@ func TestNiftiUploadViewerServesFloat32ScalarVolume(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 	})
 	values := []float32{-1.5, 0.5, 2.5, 4.5}
@@ -9775,6 +9753,7 @@ func TestNiftiUploadViewerUsesCTLikeVolumeDefaults(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 	})
 	values := []float32{-1024, -700, 40, 1200}
@@ -9828,6 +9807,7 @@ func TestNiftiUploadViewerServesSignedInt16ScalarVolume(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 	})
 	values := []int16{-1024, -256, 0, 512}
@@ -9908,6 +9888,7 @@ func TestNiftiUploadHistogramServesSignedInt16ScalarVolume(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 	})
 	values := []int16{-1024, -256, 0, 512}
@@ -9976,6 +9957,7 @@ func TestNiftiUploadViewerServesSelectedScalarTimepoint(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 	})
 	// A 2-volume series: the NIfTI 4th dimension is time, so this is two
@@ -10094,7 +10076,7 @@ func TestNiftiUploadSliceServesExactMPRPlanesAndTimeAliases(t *testing.T) {
 	t.Parallel()
 
 	uploadRoot := t.TempDir()
-	router := NewRouter(ServerDeps{Version: "test-version", UploadRoot: uploadRoot})
+	router := NewRouter(ServerDeps{Version: "test-version", Store: store.NewMemoryStore(), UploadRoot: uploadRoot})
 	values := []uint16{
 		0, 10, 20, 30, 40, 50,
 		60, 70, 80, 90, 100, 110,
@@ -10148,7 +10130,7 @@ func TestNiftiUploadSliceRejectsInexactMPRSelectors(t *testing.T) {
 	t.Parallel()
 
 	uploadRoot := t.TempDir()
-	router := NewRouter(ServerDeps{Version: "test-version", UploadRoot: uploadRoot})
+	router := NewRouter(ServerDeps{Version: "test-version", Store: store.NewMemoryStore(), UploadRoot: uploadRoot})
 	values := make([]uint16, 3*2*2*2)
 	fileID := writeTestUploadFile(t, uploadRoot, "strict-mpr.nii", testNifti1Uint16TimeBytes(t, 3, 2, 2, 2, values))
 
@@ -10190,6 +10172,7 @@ func TestNiftiUploadViewerServesSelectedScalarChannel(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 	})
 	// A genuine multi-component volume uses the NIfTI 5th dimension for channels
@@ -10286,6 +10269,7 @@ func TestOmeTiffDisplayAutoWindowsSixteenBitPreview(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 	})
 	fileID := writeTestUploadFile(
@@ -10323,6 +10307,7 @@ func TestOmeTiffDisplayHonorsRequestedWindow(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 	})
 	fileID := writeTestUploadFile(
@@ -10364,6 +10349,7 @@ func TestUploadedImageDisplayCanSelectRGBChannel(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 	})
 	fileID := writeTestUploadFile(
@@ -10404,6 +10390,7 @@ func TestOmeTiffUploadHistogramPreservesSixteenBitValues(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 	})
 	fileID := writeTestUploadFile(
@@ -10476,6 +10463,7 @@ func TestUploadHistogramPreservesCompositeChannelSelection(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 	})
 	fileID := writeTestUploadFile(
@@ -10528,6 +10516,7 @@ func TestV2ResourcesUseBisqueSessionCookiePrincipal(t *testing.T) {
 	credentialStore := NewBisqueCredentialStore()
 	router := NewRouter(ServerDeps{
 		Version:           "test-version",
+		Store:             store.NewMemoryStore(),
 		UploadRoot:        uploadRoot,
 		BisqueCredentials: credentialStore,
 	})
@@ -10619,18 +10608,6 @@ func TestV2ResourcesUseBisqueSessionCookiePrincipal(t *testing.T) {
 	router.ServeHTTP(otherDisplayRec, otherDisplayReq)
 	if otherDisplayRec.Code != http.StatusNotFound {
 		t.Fatalf("other display status = %d body=%s, want 404", otherDisplayRec.Code, otherDisplayRec.Body.String())
-	}
-}
-
-func TestResourceWithoutOwnerIsOnlyVisibleToLocalDevPrincipal(t *testing.T) {
-	t.Parallel()
-
-	resource := resourceRecord{FileID: "legacy_file", OriginalName: "legacy.png"}
-	if !resourceVisibleToPrincipal(resource, requestPrincipal{UserID: "local-user", OrgID: "local-org"}) {
-		t.Fatalf("legacy resource should remain visible to local dev principal")
-	}
-	if resourceVisibleToPrincipal(resource, requestPrincipal{UserID: "bisque:amil", OrgID: "local-org"}) {
-		t.Fatalf("legacy resource without owner sidecar should not be visible to linked BisQue users")
 	}
 }
 
@@ -12609,11 +12586,11 @@ func TestV2BisqueImportDownloadsResourceIntoUploadStore(t *testing.T) {
 	if body.Imports[0].ClientViewURL == "" || body.Imports[0].ImageServiceURL == "" {
 		t.Fatalf("import links missing: %+v", body.Imports[0])
 	}
-	_, path, err := findUploadResource(uploadRoot, body.Uploaded[0].FileID)
-	if err != nil {
-		t.Fatalf("find imported upload: %v", err)
+	files := filesInFolder(t, uploadRoot)
+	if len(files) != 1 || !strings.HasPrefix(files[0], body.Uploaded[0].FileID+"__") {
+		t.Fatalf("stored files = %v, want the imported one", files)
 	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(filepath.Join(uploadRoot, files[0]))
 	if err != nil {
 		t.Fatalf("read imported upload: %v", err)
 	}
@@ -12677,6 +12654,7 @@ func TestV2BisqueUploadPostsLocalUploadToBisque(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 		Bisque: NewBisqueService(BisqueServiceConfig{
 			RootURL:       bisque.URL,
@@ -12764,6 +12742,7 @@ func TestV2BisqueUploadParsesBQAPIUploadedWrapper(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 		Bisque: NewBisqueService(BisqueServiceConfig{
 			RootURL:       bisque.URL,
@@ -13414,6 +13393,22 @@ func sliceContains(values []string, target string) bool {
 		}
 	}
 	return false
+}
+
+// filesInFolder names the files that stand directly in a folder.
+func filesInFolder(t testing.TB, folder string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := []string{}
+	for _, entry := range entries {
+		if entry.Type().IsRegular() {
+			files = append(files, entry.Name())
+		}
+	}
+	return files
 }
 
 func writeTestUploadFile(t *testing.T, uploadRoot string, originalName string, data []byte) string {

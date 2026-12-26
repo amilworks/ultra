@@ -1087,66 +1087,6 @@ func TestRemoveUploadedFileUsesExactSourceAndDerivativeIdentity(t *testing.T) {
 	}
 }
 
-func TestUncatalogedDeletionFailureRemainsAuthorizedAndRetryable(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	const resourceID = "file_retry_delete"
-	principal := requestPrincipal{UserID: "owner", OrgID: "org"}
-	source := filepath.Join(root, resourceID+"__cells.tif")
-	if err := os.WriteFile(source, []byte("source"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeUploadMetadata(root, resourceID, principal); err != nil {
-		t.Fatal(err)
-	}
-	blockedDerivative := filepath.Join(root, resourceDerivedDir, derivedPyramidName(resourceID))
-	if err := os.MkdirAll(filepath.Join(blockedDerivative, "unexpected-child"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeUploadDeletionIntent(root, resourceID, source, principal.record()); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := removeUploadedFile(context.Background(), root, resourceID, source); err == nil {
-		t.Fatal("cleanup unexpectedly accepted a directory in the file-only derivative namespace")
-	}
-	if _, err := os.Stat(filepath.Join(root, resourceTombstoneDir, resourceFilesystemTombstoneName(resourceID))); err != nil {
-		t.Fatalf("retryable cleanup did not preserve its permanent publication fence: %v", err)
-	}
-	for _, path := range []string{
-		source,
-		uploadMetadataPath(root, resourceID),
-		filepath.Join(root, resourceMetaDir, resourceDeletionIntentName(resourceID)),
-	} {
-		if _, err := os.Stat(path); err != nil {
-			t.Fatalf("retry authority %q did not survive partial cleanup: %v", path, err)
-		}
-	}
-	if _, err := pendingUploadDeletionSourceForRequest(root, resourceID, requestPrincipal{UserID: "other", OrgID: "org"}); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("foreign retry err = %v, want ErrNotFound", err)
-	}
-	retrySource, err := pendingUploadDeletionSourceForRequest(root, resourceID, principal)
-	if err != nil || retrySource != source {
-		t.Fatalf("owner retry source = %q err=%v, want %q", retrySource, err, source)
-	}
-
-	if err := os.RemoveAll(blockedDerivative); err != nil {
-		t.Fatal(err)
-	}
-	if err := removeUploadedFile(context.Background(), root, resourceID, retrySource); err != nil {
-		t.Fatalf("retry cleanup: %v", err)
-	}
-	for _, path := range []string{
-		source,
-		uploadMetadataPath(root, resourceID),
-		filepath.Join(root, resourceMetaDir, resourceDeletionIntentName(resourceID)),
-	} {
-		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("owned path survived successful retry %q: %v", path, err)
-		}
-	}
-}
-
 func TestRemoveUploadedFileRejectsSymlinkedSource(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -1172,35 +1112,6 @@ func TestRemoveUploadedFileRejectsSymlinkedSource(t *testing.T) {
 		if _, err := os.Lstat(path); err != nil {
 			t.Fatalf("retry authority %q changed: %v", path, err)
 		}
-	}
-}
-
-func TestUploadDeletionIntentRejectsSymlinkedAuthority(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	const resourceID = "file_symlink_intent"
-	source := filepath.Join(root, resourceID+"__source.tif")
-	if err := os.WriteFile(source, []byte("source"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	meta := filepath.Join(root, resourceMetaDir)
-	if err := os.MkdirAll(meta, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	authority := filepath.Join(meta, "authority.json")
-	if err := os.WriteFile(authority, []byte("do not trust through a link"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	intentPath := filepath.Join(meta, resourceDeletionIntentName(resourceID))
-	if err := os.Symlink(filepath.Base(authority), intentPath); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
-	}
-
-	if err := writeUploadDeletionIntent(root, resourceID, source, principalRecord{UserID: "owner"}); err == nil {
-		t.Fatal("symlinked deletion authority was accepted")
-	}
-	if payload, err := os.ReadFile(authority); err != nil || string(payload) != "do not trust through a link" {
-		t.Fatalf("symlink target changed: %q err=%v", payload, err)
 	}
 }
 

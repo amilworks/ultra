@@ -2825,12 +2825,12 @@ func TestLegacyResourceThumbnailCapabilityMatchesImmediateEndpoint(t *testing.T)
 	if err := os.WriteFile(filepath.Join(root, "file_unready__stack.ome.tiff"), stack, 0o600); err != nil {
 		t.Fatalf("write unready scientific source: %v", err)
 	}
-	readyRecord, err := uploadResourceFromPath(root, readySourcePath)
+	readyRecord, err := uploadResourceFromPathWithDeps(ServerDeps{}, root, readySourcePath)
 	if err != nil {
 		t.Fatalf("shape ready scientific resource: %v", err)
 	}
 	artifactPath := writeCommittedThumbnailDerivativeForTest(t, root, readySourcePath, readyRecord)
-	router := NewRouter(ServerDeps{Version: "test-version", UploadRoot: root, ImageServiceURL: imageService.URL})
+	router := NewRouter(ServerDeps{Version: "test-version", Store: store.NewMemoryStore(), UploadRoot: root, ImageServiceURL: imageService.URL})
 
 	listRequest := httptest.NewRequest(http.MethodGet, "/v2/resources", nil)
 	listResponse := httptest.NewRecorder()
@@ -2902,12 +2902,12 @@ func TestResourceThumbnailLargeRasterFallsThroughOnlyToReadyDerivative(t *testin
 	if err := source.Close(); err != nil {
 		t.Fatalf("close large raster: %v", err)
 	}
-	record, err := uploadResourceFromPath(root, sourcePath)
+	record, err := uploadResourceFromPathWithDeps(ServerDeps{}, root, sourcePath)
 	if err != nil {
 		t.Fatalf("shape large raster resource: %v", err)
 	}
 	artifactPath := writeCommittedThumbnailDerivativeForTest(t, root, sourcePath, record)
-	router := NewRouter(ServerDeps{Version: "test-version", UploadRoot: root, ImageServiceURL: imageService.URL})
+	router := NewRouter(ServerDeps{Version: "test-version", Store: store.NewMemoryStore(), UploadRoot: root, ImageServiceURL: imageService.URL})
 	request := httptest.NewRequest(http.MethodGet, "/v2/resources/file_large/thumbnail", nil)
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, request)

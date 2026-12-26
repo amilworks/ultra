@@ -352,24 +352,6 @@ func TestScalarVolumeResponseHeadersAreRequired(t *testing.T) {
 			}
 		}
 	}
-
-	// oapi-codegen honors required response headers as non-pointer fields and
-	// writes them unconditionally. Keep this assertion so generator upgrades
-	// cannot silently weaken the renderer's boundary contract.
-	generated, err := os.ReadFile("generated.gen.go")
-	if err != nil {
-		t.Fatalf("read generated client: %v", err)
-	}
-	for _, declaration := range []string{
-		"type GetUploadScalarVolume200ResponseHeaders struct {",
-		"type GetUploadHdf5ScalarVolume200ResponseHeaders struct {",
-		"XVolumeSclSlope      float32",
-		"XVolumeSclInter      float32",
-	} {
-		if !strings.Contains(string(generated), declaration) {
-			t.Fatalf("generated response contract changed: missing %q", declaration)
-		}
-	}
 }
 
 func TestFrontendV2RoutesAreDocumented(t *testing.T) {

@@ -234,7 +234,7 @@ control-run: ## Run Go control plane API
 control-tidy: ## Tidy Go control plane module
 	$(MAKE) -C backend/controlplane tidy
 
-control-generate: ## Regenerate Go control plane OpenAPI and sqlc code
+control-generate: ## Regenerate Go control plane sqlc code
 	$(MAKE) -C backend/controlplane generate
 
 deepagents-worker-lock: ## Regenerate the hash-locked production Deep Agents worker closure

@@ -54,7 +54,9 @@ The NATS integration gate also verifies deterministic `Nats-Msg-Id` retry dedupl
 
 ## Contract
 
-The public contract lives in `api/openapi.yaml`. Regenerate Go types and sqlc queries with:
+The public contract lives in `api/openapi.yaml`. It is written by hand; the tests in `internal/openapi` check it.
+
+Regenerate the sqlc queries after a change of `internal/store/schema.sql` or `internal/store/queries.sql` with:
 
 ```bash
 make control-generate

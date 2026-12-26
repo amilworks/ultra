@@ -1,7 +1,6 @@
-package openapi
+package openapi_test
 
 import (
-	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -83,97 +82,6 @@ func TestBisqueCountOpenAPIPathsMatchImplementedAuthorityContracts(t *testing.T)
 		if !strings.Contains(document, required) {
 			t.Errorf("OpenAPI BisQue count contract missing %q", required)
 		}
-	}
-}
-
-func TestGeneratedBisqueCountContractsRoundTrip(t *testing.T) {
-	t.Parallel()
-	dataset := "00-dataset"
-	image := "00-image"
-	limit := 25
-	offset := 2
-	maxImages := 100
-
-	memberRequest := V2BisqueDatasetMembersRequest{
-		DatasetUniq: &dataset,
-		Limit:       &limit,
-		Offset:      &offset,
-	}
-	memberPayload, err := json.Marshal(memberRequest)
-	if err != nil {
-		t.Fatalf("marshal generated member request: %v", err)
-	}
-	var decodedMember V2BisqueDatasetMembersRequest
-	if err := json.Unmarshal(memberPayload, &decodedMember); err != nil {
-		t.Fatalf("unmarshal generated member request: %v", err)
-	}
-	if decodedMember.DatasetUniq == nil || *decodedMember.DatasetUniq != dataset ||
-		decodedMember.Limit == nil || *decodedMember.Limit != limit ||
-		decodedMember.Offset == nil || *decodedMember.Offset != offset {
-		t.Fatalf("generated member request round trip = %#v", decodedMember)
-	}
-
-	imageRequest := V2BisqueImageAnnotationsRequest{ImageUniq: &image}
-	if _, err := json.Marshal(imageRequest); err != nil {
-		t.Fatalf("marshal generated image annotation request: %v", err)
-	}
-	datasetRequest := V2BisqueDatasetAnnotationsRequest{
-		DatasetUniq: &dataset,
-		MaxImages:   &maxImages,
-	}
-	if _, err := json.Marshal(datasetRequest); err != nil {
-		t.Fatalf("marshal generated dataset annotation request: %v", err)
-	}
-
-	labelCounts := map[string]int{"precipitate": 3}
-	memberResponse := V2BisqueDatasetMembersResponse{
-		DatasetUniq: dataset,
-		MemberCount: 1,
-		Offset:      0,
-		Members: []V2BisqueResource{{
-			ResourceUri:  "https://bisque.example/data_service/image/" + image,
-			ResourceUniq: &image,
-		}},
-	}
-	imageResponse := V2BisqueImageAnnotationsResponse{
-		ImageUniq:       image,
-		AnnotationCount: 3,
-		LabelCounts:     &labelCounts,
-	}
-	datasetResponse := V2BisqueDatasetAnnotationsResponse{
-		DatasetUniq:           dataset,
-		MemberCount:           1,
-		ImagesChecked:         1,
-		ImagesWithAnnotations: 1,
-		TotalAnnotations:      3,
-		Inaccessible:          0,
-		Truncated:             false,
-		AnnotatedImages: []V2BisqueAnnotatedImage{{
-			ResourceUniq:    image,
-			AnnotationCount: 3,
-			LabelCounts:     &labelCounts,
-		}},
-	}
-	for name, response := range map[string]any{
-		"members":             memberResponse,
-		"image annotations":   imageResponse,
-		"dataset annotations": datasetResponse,
-	} {
-		if _, err := json.Marshal(response); err != nil {
-			t.Fatalf("marshal generated %s response: %v", name, err)
-		}
-	}
-
-	runID := ConditionalUltraWorkerRunID("run-1")
-	workerID := ConditionalUltraWorkerID("worker-1")
-	leaseToken := ConditionalUltraRunLeaseToken("lease-secret")
-	params := GetBisqueDatasetMembersParams{
-		XUltraRunId:         &runID,
-		XUltraWorkerId:      &workerID,
-		XUltraRunLeaseToken: &leaseToken,
-	}
-	if params.XUltraRunId == nil || params.XUltraWorkerId == nil || params.XUltraRunLeaseToken == nil {
-		t.Fatalf("generated worker authority parameters = %#v", params)
 	}
 }
 

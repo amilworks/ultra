@@ -1,4 +1,4 @@
-package openapi
+package openapi_test
 
 import "testing"
 
@@ -8,11 +8,8 @@ import "testing"
 // the worker authenticates with the worker-token security scheme.
 func TestTrainingWorkerStatusContractMatchesTheServer(t *testing.T) {
 	t.Parallel()
-	swagger, err := GetSwagger()
-	if err != nil {
-		t.Fatalf("GetSwagger: %v", err)
-	}
-	path := swagger.Paths.Find("/v2/training/jobs/{job_id}/status")
+	document := apiDocument(t)
+	path := document.Paths.Find("/v2/training/jobs/{job_id}/status")
 	if path == nil || path.Patch == nil {
 		t.Fatal("PATCH /v2/training/jobs/{job_id}/status is not documented")
 	}
@@ -32,7 +29,7 @@ func TestTrainingWorkerStatusContractMatchesTheServer(t *testing.T) {
 			t.Fatalf("status receipt response %s is not documented", code)
 		}
 	}
-	dispatch := swagger.Components.Schemas["V2TrainingReviewPoolDispatch"]
+	dispatch := document.Components.Schemas["V2TrainingReviewPoolDispatch"]
 	if dispatch == nil {
 		t.Fatal("V2TrainingReviewPoolDispatch is missing")
 	}

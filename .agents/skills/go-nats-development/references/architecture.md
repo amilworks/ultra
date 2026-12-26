@@ -1,8 +1,8 @@
 # Control plane architecture & conventions
 
 Module `github.com/amilworks/bisque-ultra/backend/controlplane`, Go 1.25.0.
-Deps: chi/v5, pgx/v5, nats.go v1.52.0, oapi-codegen runtime, kin-openapi, workos-go/v8,
-x/sync (singleflight). Pure Go, `CGO_ENABLED=0`.
+Deps: chi/v5, pgx/v5, nats.go v1.52.0, workos-go/v8, x/sync (singleflight), kin-openapi
+(tests only). Pure Go, `CGO_ENABLED=0`.
 
 Historical implementation map from 2026-07-04. Resolve symbols in current code
 before relying on a default, line number, or claim about what is absent. Package
@@ -19,7 +19,7 @@ internal/store (+store/sqlc generated) → domain, pgx
 internal/eventbus          → domain only
 internal/domain            → stdlib only
 internal/latency           → stdlib only (SLO constants, asserted by tests)
-internal/openapi           → generated; imported by NOTHING in production (tests only)
+internal/openapi           → tests only: the contract checks of api/openapi.yaml
 internal/worker            → StubWorker (local-memory mode) + in-process DataAgentWorker
 ```
 
@@ -95,7 +95,7 @@ headers/cookie → `"local-user"`.
   + type assertion (`deps.Store.(accountStore)` pattern — httpapi declares dozens).
 - sqlc: schema `internal/store/schema.sql`, queries `internal/store/queries.sql`,
   output `internal/store/sqlc` (committed). Regenerate with `make control-generate`
-  (sqlc v1.31.1 + oapi-codegen v2.7.0 pinned via `go run ...@version`). Query naming
+  (sqlc v1.31.1 pinned via `go run ...@version`). Query naming
   `-- name: X :one|:many|:exec`; tenant variants suffixed `ForUser`/`ForOwner`.
   Usage is mixed: `s.queries.X(...)` for simple queries; newer/complex SQL inline via
   `s.pool.QueryRow/Exec` with `pgx.CollectOneRow(rows, pgx.RowToStructByName[...])`;
@@ -121,12 +121,10 @@ headers/cookie → `"local-user"`.
 ## OpenAPI — NOT spec-first
 
 Handlers and routes are 100% hand-written in httpapi. `api/openapi.yaml` is
-documentation-as-contract, enforced by tests: `openapi_test.go` requires every
-frontend-used `/v2` path (parsed from `frontend/src/lib/api.ts`) to be documented,
-plus a required list of paths/`V2Xxx` schema names. `internal/openapi/generated.gen.go`
-is generated (`chi-server: true, strict-server: true, embedded-spec: true`) and
-committed but imported only by its own test — keep it compiling via
-`make control-generate` after spec edits.
+documentation-as-contract, also written by hand, and enforced by the tests in
+`internal/openapi`: `openapi_test.go` requires every frontend-used `/v2` path
+(parsed from `frontend/src/lib/api.ts`) to be documented, plus a required list of
+paths/`V2Xxx` schema names. Nothing is generated from it.
 
 ## Config
 

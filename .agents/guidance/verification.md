@@ -16,7 +16,8 @@ The Makefile, package scripts, and CI remain the executable authority.
 | Python runtime | In `backend/deepagents_runtime`: `uv run --frozen --python 3.11 --extra dev python -m pytest <paths>` | `make deepagents-test` |
 | Worker transport, leases, recovery | `make deepagents-worker-test` and relevant Go packages | Real PostgreSQL/NATS tests plus `make autonomy-gate` |
 | Go | In `backend/controlplane`: `go test ./internal/<package>`; formatting check on changed Go files | `make control-test`, `go vet ./...`; real integration for storage/transport semantics |
-| OpenAPI/schema/sqlc | `make control-generate`; inspect generated diff | Relevant API/store tests, real PostgreSQL for DDL/transaction changes |
+| OpenAPI contract | In `backend/controlplane`: `go test ./internal/openapi` | Relevant API and frontend tests |
+| Schema/sqlc | `make control-generate`; inspect generated diff | Relevant store tests, real PostgreSQL for DDL/transaction changes |
 | React/component behavior | In `frontend`: `pnpm test:unit <paths>` | `make frontend-quality` |
 | Layout/theme/interaction | Isolated browser fixture, affected states and viewports | `make frontend-test-smoke` |
 | App shell, typography, chunking | `pnpm --dir frontend build` and `pnpm --dir frontend bundle:check` | Browser smoke and relevant performance checks |

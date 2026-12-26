@@ -456,7 +456,7 @@ func TestModelNoteReadCursorIsBoundToNoteIdentity(t *testing.T) {
 	}
 }
 
-func TestModelNotesRejectUnknownProtectedProfileAndMissingLease(t *testing.T) {
+func TestModelNotesRejectMissingLease(t *testing.T) {
 	t.Parallel()
 	h := newModelNotesHarness(t, domain.NoteAccessModeSearch)
 	if _, _, err := h.store.ClearRunLease(context.Background(), h.run.RunID); err != nil {
@@ -464,32 +464,6 @@ func TestModelNotesRejectUnknownProtectedProfileAndMissingLease(t *testing.T) {
 	}
 	if rec := h.workerRequest(http.MethodPost, "/v2/runs/"+h.run.RunID+"/note-read", `{"note_id":"note_primary"}`); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("read without active lease = %d, want 401", rec.Code)
-	}
-
-	ctx := context.Background()
-	mem := store.NewMemoryStore()
-	runs := runcontrol.NewService(mem, eventbus.NewMemoryBus())
-	thread, _ := runs.CreateThread(ctx, runcontrol.CreateThreadRequest{UserID: "ada", Title: "protected"})
-	note, _ := mem.CreateNote(ctx, domain.NoteRecord{NoteID: "note_protected", UserID: "ada", Title: "private", BodyMarkdown: "body", EditorMode: domain.NoteEditorModeMarkdown, CreatedAt: domain.Now()})
-	metadata := metadataWithPrincipal(nil, requestPrincipal{UserID: "ada", OrgID: "local-org", Role: "researcher"})
-	metadata[domain.EvaluationProfileMetadataKey] = "unknown_profile"
-	metadata["selection_context"] = domain.CanonicalNoteAccessSelection(nil, domain.NoteAccessScope{Mode: domain.NoteAccessModeSearch, Notes: []domain.NoteReference{{NoteID: note.NoteID, Revision: note.Revision}}})
-	run, err := mem.CreateRun(ctx, domain.CreateRunInput{ThreadID: thread.ThreadID, UserID: "ada", Goal: "protected", Metadata: metadata})
-	if err != nil {
-		t.Fatalf("create malformed stored run: %v", err)
-	}
-	lease, err := mem.AcquireRunLease(ctx, domain.AcquireRunLeaseInput{RunID: run.RunID, WorkerID: "worker-notes", TTL: time.Minute, Now: domain.Now()})
-	if err != nil {
-		t.Fatalf("lease malformed run: %v", err)
-	}
-	protected := modelNotesHarness{store: mem, run: run, lease: lease, router: NewRouter(ServerDeps{
-		Runs: runs, Store: mem, WorkerToken: "worker-secret",
-		noteModelFeatures: noteModelFeatureConfig{
-			initialized: true, readEnabled: true, proposalEnabled: true, requireExpectedRevision: true,
-		},
-	})}
-	if rec := protected.workerRequest(http.MethodPost, "/v2/runs/"+run.RunID+"/note-read", fmt.Sprintf(`{"note_id":%q}`, note.NoteID)); rec.Code != http.StatusForbidden {
-		t.Fatalf("unknown protected profile read = %d body=%s, want 403", rec.Code, rec.Body.String())
 	}
 }
 

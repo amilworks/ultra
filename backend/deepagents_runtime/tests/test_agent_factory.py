@@ -3124,15 +3124,15 @@ def test_build_research_agent_with_real_sandbox_backend_builds_with_and_without_
     assert _build_real_research_agent(tmp_path / "without", without_skills) is not None
 
 
-def test_ultra_resource_guidance_is_gated_like_the_catalog_tools(monkeypatch):
+def test_ultra_resource_guidance_is_gated_like_the_catalog_tools():
     """The Lens-link contract rides with search_resources: present for an
-    authenticated, non-cleanroom run; absent for anonymous runs (no catalog to
-    search, so no phantom tool) and for cleanroom runs (no catalog at all)."""
+    authenticated run; absent for anonymous runs (no catalog to search, so no
+    phantom tool)."""
     import ultra_deepagents.agent as agent_module
 
     settings = _settings_factory()
 
-    def context_for(user_id: str, *, profile: str = "") -> AgentRunContext:
+    def context_for(user_id: str) -> AgentRunContext:
         return AgentRunContext(
             assistant_id="a",
             org_id="o",
@@ -3141,7 +3141,6 @@ def test_ultra_resource_guidance_is_gated_like_the_catalog_tools(monkeypatch):
             thread_id="t",
             run_id="r-resources",
             goal="list my files",
-            evaluation_profile=profile,
         )
 
     prompt = build_system_prompt(settings, context_for("researcher-1")).lower()
@@ -3165,18 +3164,6 @@ def test_ultra_resource_guidance_is_gated_like_the_catalog_tools(monkeypatch):
     assert "copy it verbatim" not in anonymous
     assert "lens_url" not in anonymous
 
-    # No cleanroom profile is registered in this tree, so the gate is exercised
-    # through the same predicate build_system_prompt consults.
-    monkeypatch.setattr(
-        agent_module,
-        "is_cleanroom_evaluation_profile",
-        lambda value: value == "cleanroom-test",
-    )
-    cleanroom = build_system_prompt(
-        settings, context_for("researcher-1", profile="cleanroom-test")
-    ).lower()
-    assert "copy it verbatim" not in cleanroom
-    assert "lens_url" not in cleanroom
     # A None context (static prefix build) still advertises the catalog contract,
     # matching how BISQUE_GUIDANCE and PAPER_REVIEW_GUIDANCE treat None.
     assert "copy it verbatim" in build_system_prompt(settings, None).lower()

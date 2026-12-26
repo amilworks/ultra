@@ -2066,7 +2066,6 @@ type upsertThreadRequest struct {
 type createRunRequest struct {
 	UserID                string                 `json:"user_id"`
 	Goal                  string                 `json:"goal"`
-	EvaluationProfile     string                 `json:"evaluation_profile"`
 	RemoteMutationIntents []string               `json:"remote_mutation_intents"`
 	Messages              []domain.ThreadMessage `json:"messages"`
 	FileIDs               []string               `json:"file_ids"`
@@ -3499,22 +3498,9 @@ func (deps ServerDeps) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	principal := deps.principalFromRequest(r, req.UserID)
-	evaluationProfile, valid := domain.ParseEvaluationProfile(req.EvaluationProfile)
-	if !valid {
-		writeError(w, http.StatusBadRequest, errors.New("evaluation_profile is not a supported protected profile"))
-		return
-	}
 	remoteMutationIntents, valid := domain.ParseRemoteMutationIntents(req.RemoteMutationIntents)
 	if !valid {
 		writeError(w, http.StatusBadRequest, errors.New("remote_mutation_intents contains an unsupported operation"))
-		return
-	}
-	if evaluationProfile != "" && len(remoteMutationIntents) > 0 {
-		writeError(w, http.StatusBadRequest, errors.New("protected evaluation profiles forbid remote mutations"))
-		return
-	}
-	if evaluationProfile != "" && !strings.EqualFold(strings.TrimSpace(principal.Role), "admin") {
-		writeError(w, http.StatusForbidden, errors.New("admin role required for protected evaluation profile"))
 		return
 	}
 	threadID := chi.URLParam(r, "thread_id")
@@ -3551,10 +3537,6 @@ func (deps ServerDeps) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 			selectionContext = domain.CanonicalNoteAccessSelection(rawSelectionContext, storedScope)
 			idempotentNoteReplay = true
 		}
-	}
-	if noteAccessPresent && evaluationProfile != "" {
-		writeError(w, http.StatusBadRequest, errors.New("protected evaluation profiles forbid Notes access"))
-		return
 	}
 	if noteAccessPresent {
 		if fields := incompatibleNoteAccessSelections(req); len(fields) > 0 {
@@ -3611,7 +3593,6 @@ func (deps ServerDeps) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	// Free-form request metadata cannot mint alternate file bindings.
 	delete(runMetadata, "file_ids")
 	delete(runMetadata, "resource_descriptors")
-	delete(runMetadata, domain.EvaluationProfileMetadataKey)
 	delete(runMetadata, domain.RemoteMutationIntentsMetadataKey)
 	delete(runMetadata, domain.BisqueAccountBindingMetadataKey)
 	delete(runMetadata, domain.NotePrivacyLineageMetadataKey)
@@ -3635,7 +3616,6 @@ func (deps ServerDeps) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 		ThreadID:                   threadID,
 		UserID:                     principal.UserID,
 		Goal:                       req.Goal,
-		EvaluationProfile:          evaluationProfile,
 		RemoteMutationIntents:      remoteMutationIntents,
 		Messages:                   req.Messages,
 		FileIDs:                    req.FileIDs,

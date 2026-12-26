@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -27,7 +26,6 @@ from ultra_deepagents.agent import (
 from ultra_deepagents.async_delegation import async_subagent_context_payload
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
-from ultra_deepagents.evaluation_profiles import EvaluationProfilePolicy
 from ultra_deepagents.notes.access import note_access_from_selection_context
 from ultra_deepagents.notes.tools import (
     NOTE_TOOL_NAMES,
@@ -73,7 +71,6 @@ def _context(
     mode: str = "search",
     goal: str = "Find my calibration note and add this result to the note.",
     notes: list[dict] | None = None,
-    evaluation_profile: str = "",
     allow_append_proposal: bool = True,
     proposal_feature_enabled: bool = True,
 ) -> AgentRunContext:
@@ -85,7 +82,6 @@ def _context(
         thread_id="thread-1",
         run_id="run-1",
         goal=goal,
-        evaluation_profile=evaluation_profile,
         selection_context={
             "source": "chat",
             "note_access": {
@@ -187,20 +183,7 @@ def test_note_access_parser_is_typed_bounded_and_fail_closed():
     ).enabled
 
 
-def test_job_normalizes_note_scope_and_cleanroom_strips_it(monkeypatch, tmp_path: Path):
-    import ultra_deepagents.evaluation_profiles as evaluation_profiles
-
-    monkeypatch.setitem(
-        evaluation_profiles._SUPPORTED_PROFILES,
-        "test_cleanroom",
-        EvaluationProfilePolicy(
-            name="test_cleanroom",
-            disabled_capabilities=("notes",),
-            goal_only_messages=True,
-            run_scoped_memory=True,
-            run_scoped_workspace=True,
-        ),
-    )
+def test_job_normalizes_note_scope():
     job = RunJobEnvelope.from_dict(
         {
             "run_id": "run-1",
@@ -222,23 +205,6 @@ def test_job_normalizes_note_scope_and_cleanroom_strips_it(monkeypatch, tmp_path
         "notes": [{"note_id": "note-a", "revision": 7}],
         "allow_append_proposal": True,
     }
-
-    cleanroom = RunJobEnvelope.from_dict(
-        {
-            "run_id": "run-clean",
-            "thread_id": "thread-clean",
-            "user_id": "user-1",
-            "goal": "Evaluate the goal only.",
-            "evaluation_profile": "test_cleanroom",
-            "selection_context": job.selection_context,
-        }
-    ).to_context(
-        artifact_root=str(tmp_path / "artifacts"),
-        workspace_root=str(tmp_path / "workspace"),
-        run_lease_worker_id="worker-1",
-        run_lease_token="lease-secret",
-    )
-    assert cleanroom.selection_context == {}
 
 
 def test_search_notes_posts_exact_lease_headers_and_bounds_results(monkeypatch):
@@ -1342,21 +1308,8 @@ def test_notes_agent_dynamic_brief_never_advertises_absent_mixed_context_tools()
     assert "I can't access Ultra Notes in this message" in unavailable
 
 
-def test_agent_omits_notes_without_scope_lease_or_outside_cleanroom(monkeypatch):
+def test_agent_omits_notes_without_scope_or_lease(monkeypatch):
     import ultra_deepagents.agent as agent_module
-    import ultra_deepagents.evaluation_profiles as evaluation_profiles
-
-    monkeypatch.setitem(
-        evaluation_profiles._SUPPORTED_PROFILES,
-        "test_cleanroom",
-        EvaluationProfilePolicy(
-            name="test_cleanroom",
-            disabled_capabilities=("notes",),
-            goal_only_messages=True,
-            run_scoped_memory=True,
-            run_scoped_workspace=True,
-        ),
-    )
 
     def compiled_surface(context: AgentRunContext) -> dict:
         captured: dict = {}
@@ -1390,20 +1343,16 @@ def test_agent_omits_notes_without_scope_lease_or_outside_cleanroom(monkeypatch)
             "selection_context": _context().selection_context,
         }
     )
-    for degraded_context in (
-        missing_lease,
-        _context(evaluation_profile="test_cleanroom"),
-    ):
-        surface = compiled_surface(degraded_context)
-        assert not (NOTE_TOOL_NAMES & tool_names(surface))
-        assert "## Ultra Notes unavailable" in surface["system_prompt"]
-        assert "I can't access Ultra Notes" in surface["system_prompt"]
-        notes_middleware = surface["middleware"][0]
-        dynamic_brief = notes_middleware._brief(
-            SimpleNamespace(runtime=SimpleNamespace(context=degraded_context))
-        )
-        assert "Notes access for this run" not in dynamic_brief
-        assert "Ultra Notes tools are unavailable" in dynamic_brief
+    surface = compiled_surface(missing_lease)
+    assert not (NOTE_TOOL_NAMES & tool_names(surface))
+    assert "## Ultra Notes unavailable" in surface["system_prompt"]
+    assert "I can't access Ultra Notes" in surface["system_prompt"]
+    notes_middleware = surface["middleware"][0]
+    dynamic_brief = notes_middleware._brief(
+        SimpleNamespace(runtime=SimpleNamespace(context=missing_lease))
+    )
+    assert "Notes access for this run" not in dynamic_brief
+    assert "Ultra Notes tools are unavailable" in dynamic_brief
 
 
 def test_async_delegation_strips_note_scope_and_lease_authority():

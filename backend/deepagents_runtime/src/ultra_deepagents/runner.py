@@ -42,19 +42,6 @@ from ultra_deepagents.code_execution.progress import (
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.context_tools import authorize_steer_files, stage_uploaded_files
-from ultra_deepagents.evaluation_profiles import (
-    EVALUATION_PROFILE_EVENT_KIND,
-    EVALUATION_SURFACE_EVENT_KIND,
-    EvaluationProfileError,
-    build_evaluation_profile_attestation,
-    build_evaluation_surface_attestation,
-    evaluation_artifact_dir,
-    evaluation_profile_policy,
-    evaluation_workspace_dir,
-    goal_only_messages,
-    materialize_evaluation_profile_attestation,
-    materialize_evaluation_surface_attestation,
-)
 from ultra_deepagents.events import (
     RunEvent,
     normalize_artifact_created,
@@ -655,29 +642,11 @@ async def run_job(
     on_event_emission_ready: Callable[[], None] | None = None,
 ) -> str:
     workspace_root = Path(settings.workspace_root).expanduser()
-    evaluation_policy = evaluation_profile_policy(job.evaluation_profile)
     effective_messages, quarantined_history_message_count = (
         _effective_job_messages_with_diagnostics(job)
     )
-    workspace_dir = (
-        evaluation_workspace_dir(
-            workspace_root,
-            evaluation_policy.name,
-            job.run_id,
-        )
-        if evaluation_policy is not None
-        else workspace_root / job.run_id
-    )
-    artifact_root = Path(settings.artifact_root).expanduser()
-    artifact_dir = (
-        evaluation_artifact_dir(
-            artifact_root,
-            evaluation_policy.name,
-            job.run_id,
-        )
-        if evaluation_policy is not None
-        else artifact_root / job.run_id
-    )
+    workspace_dir = workspace_root / job.run_id
+    artifact_dir = Path(settings.artifact_root).expanduser() / job.run_id
     # Opportunistically reclaim expired scratch workspaces before creating this
     # run's. Best-effort: never fail a run because retention GC could not run.
     if settings.workspace_retention_seconds > 0:
@@ -689,23 +658,6 @@ async def run_job(
             )
         except Exception:
             pass
-    evaluation_attestation: dict[str, Any] | None = None
-    if evaluation_policy is not None:
-        evaluation_attestation = build_evaluation_profile_attestation(
-            profile=evaluation_policy.name,
-            run_id=job.run_id,
-            thread_id=job.thread_id,
-            user_id=job.user_id,
-            goal=effective_messages[0]["content"],
-            provided_message_count=len(job.messages),
-        )
-        await asyncio.to_thread(
-            materialize_evaluation_profile_attestation,
-            memory_root=settings.memory_root,
-            workspace_dir=workspace_dir,
-            artifact_dir=artifact_dir,
-            attestation=evaluation_attestation,
-        )
     workspace_dir.mkdir(parents=True, exist_ok=True)
     artifact_dir.mkdir(parents=True, exist_ok=True)
     context = job.to_context(
@@ -729,11 +681,10 @@ async def run_job(
         sequencer = RunEventSequencer(context.run_id, start=sequence_floor)
     # Mirror the user's self-described profile into app-owned durable memory.
     # Best-effort: never fail a run because profile seeding could not write.
-    if evaluation_policy is None:
-        _seed_user_profile_memory(
-            resolve_user_memory_root(settings, context.user_id, thread_id=context.thread_id),
-            user_profile,
-        )
+    _seed_user_profile_memory(
+        resolve_user_memory_root(settings, context.user_id, thread_id=context.thread_id),
+        user_profile,
+    )
 
     # A restored completed graph must be classified before publishing any new
     # source-sequenced event. During terminal ingest lag the control plane's
@@ -764,23 +715,6 @@ async def run_job(
         if run_prelude_published:
             return
         _write_workspace_lease(context, status="running")
-        if evaluation_attestation is not None:
-            await publish_event(
-                sequencer.stamp(
-                    RunEvent(
-                        run_id=context.run_id,
-                        thread_id=context.thread_id,
-                        event_kind=EVALUATION_PROFILE_EVENT_KIND,
-                        event_type="run",
-                        node_name="worker",
-                        agent_role="worker",
-                        level="info",
-                        message="Worker enforced the trusted evaluation profile.",
-                        payload=evaluation_attestation,
-                    ).to_dict()
-                )
-            )
-
         if quarantined_history_message_count > 0:
             await publish_event(
                 sequencer.stamp(
@@ -837,29 +771,24 @@ async def run_job(
             resolve_docker_image_id,
             settings.sandbox_image,
         )
-        if evaluation_policy is None:
-            context = await asyncio.to_thread(
-                _preload_arxiv_papers_for_context,
-                context,
-                goal=job.goal,
-                messages=messages,
-                cache_root=Path(settings.memory_root).expanduser() / "papers",
-            )
-            context = await asyncio.to_thread(
-                _preload_uploaded_pdf_papers_for_context,
-                context,
-                upload_roots=settings.rarespot_upload_roots,
-                cache_root=Path(settings.memory_root).expanduser() / "papers",
-            )
-        evaluation_surface: dict[str, str] = {}
+        context = await asyncio.to_thread(
+            _preload_arxiv_papers_for_context,
+            context,
+            goal=job.goal,
+            messages=messages,
+            cache_root=Path(settings.memory_root).expanduser() / "papers",
+        )
+        context = await asyncio.to_thread(
+            _preload_uploaded_pdf_papers_for_context,
+            context,
+            upload_roots=settings.rarespot_upload_roots,
+            cache_root=Path(settings.memory_root).expanduser() / "papers",
+        )
         trace_surface: dict[str, Any] = {}
-        surface_attestation: dict[str, Any] | None = None
-        # Mid-run steering: cleanroom evaluation profiles run with a sealed
-        # surface, so they never grow a steering channel.
         steering_inbox = (
-            build_steering_inbox(settings, run_id=context.run_id)
-            if evaluation_policy is None and not notes_content_boundary
-            else None
+            None
+            if notes_content_boundary
+            else build_steering_inbox(settings, run_id=context.run_id)
         )
         if steering_inbox is not None:
             # A fresh attempt accepts steers again: a JetStream redelivery
@@ -873,31 +802,11 @@ async def run_job(
             artifact_dir=artifact_dir,
             context=context,
             checkpointer=checkpointer,
-            surface_attestation_sink=evaluation_surface.update,
             trace_surface_sink=(
                 trace_surface.update if settings.trace_lens_inputs_enabled else None
             ),
             steering_inbox=steering_inbox,
         )
-        if evaluation_policy is not None and not evaluation_surface:
-            if agent_factory is build_research_agent:
-                raise EvaluationProfileError(
-                    "production evaluation agent omitted its surface attestation"
-                )
-        elif evaluation_attestation is not None:
-            surface_attestation = build_evaluation_surface_attestation(
-                profile_attestation=evaluation_attestation,
-                runtime_image_digest=sandbox_image_digest,
-                surface=evaluation_surface,
-                model_id=settings.openai_model,
-                provider_id=settings.model_provider_id,
-            )
-            await asyncio.to_thread(
-                materialize_evaluation_surface_attestation,
-                memory_root=settings.memory_root,
-                profile_attestation=evaluation_attestation,
-                surface_attestation=surface_attestation,
-            )
         run_config = run_graph_config(
             context.run_id, recursion_limit=settings.langgraph_recursion_limit
         )
@@ -943,23 +852,6 @@ async def run_job(
         # that reconciliation window instead of regressing it back to running.
         signal_event_emission_ready()
         await publish_run_prelude()
-
-        if surface_attestation is not None:
-            await publish_event(
-                sequencer.stamp(
-                    RunEvent(
-                        run_id=context.run_id,
-                        thread_id=context.thread_id,
-                        event_kind=EVALUATION_SURFACE_EVENT_KIND,
-                        event_type="run",
-                        node_name="worker",
-                        agent_role="worker",
-                        level="info",
-                        message="Worker sealed the constructed evaluation surface.",
-                        payload=surface_attestation,
-                    ).to_dict()
-                )
-            )
 
         # The sidebar title depends only on the request, so its model call runs
         # concurrently with the agent instead of extending the run; it is joined
@@ -1645,7 +1537,6 @@ def _build_agent_with_optional_checkpointer(
     artifact_dir: Any,
     context: AgentRunContext,
     checkpointer: Any | None,
-    surface_attestation_sink: Callable[[dict[str, str]], None] | None = None,
     trace_surface_sink: Callable[[dict[str, Any]], None] | None = None,
     steering_inbox: Any | None = None,
 ) -> Any:
@@ -1666,10 +1557,6 @@ def _build_agent_with_optional_checkpointer(
     if checkpointer is not None:
         if "checkpointer" in parameters or accepts_var_kwargs:
             kwargs["checkpointer"] = checkpointer
-    if surface_attestation_sink is not None and (
-        "surface_attestation_sink" in parameters or accepts_var_kwargs
-    ):
-        kwargs["surface_attestation_sink"] = surface_attestation_sink
     if trace_surface_sink is not None and (
         "trace_surface_sink" in parameters or accepts_var_kwargs
     ):
@@ -3488,8 +3375,6 @@ def _is_steering_seed_message(message: dict[str, Any]) -> bool:
 
 
 def _run_request_text(job: RunJobEnvelope) -> str:
-    if evaluation_profile_policy(job.evaluation_profile) is not None:
-        return job.goal
     parts = [job.goal]
     # The request = the last NON-steering user message. A requeue-seeded
     # steer ("also label the axes") must not become the whole request and
@@ -3517,9 +3402,6 @@ def _run_request_text(job: RunJobEnvelope) -> str:
 def _effective_job_messages_with_diagnostics(
     job: RunJobEnvelope,
 ) -> tuple[list[dict[str, Any]], int]:
-    policy = evaluation_profile_policy(job.evaluation_profile)
-    if policy is not None:
-        return list(goal_only_messages(policy.name, job.goal)), 0
     messages = list(job.messages or [{"role": "user", "content": job.goal}])
     # Requeue-seeded steering rows carry their thread message_id as the graph
     # message id, unifying the add_messages id-dedup invariant with the

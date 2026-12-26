@@ -6845,7 +6845,7 @@ components:
             Explicit authenticated current-turn authorization for bounded
             worker-side external mutations. The control plane validates and
             persists this field as immutable run capability metadata; copies
-            in metadata are ignored. Protected evaluation profiles forbid it.
+            in metadata are ignored.
         knowledge_context:
           nullable: true
           $ref: "#/components/schemas/JsonObject"

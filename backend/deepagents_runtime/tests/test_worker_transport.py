@@ -184,6 +184,20 @@ def test_run_job_envelope_fails_closed_for_malformed_remote_mutation_scope(raw_s
     assert job.remote_mutation_intents == ()
 
 
+def test_run_job_envelope_ignores_fields_it_does_not_know():
+    payload = {
+        "run_id": "run-1",
+        "thread_id": "thread-1",
+        "user_id": "researcher-1",
+        "goal": "Train a model.",
+    }
+
+    # Jobs queued by an older control plane can still carry a retired field.
+    older = {**payload, "evaluation_profile": "materials_cleanroom_v1"}
+
+    assert RunJobEnvelope.from_dict(older) == RunJobEnvelope.from_dict(payload)
+
+
 class FakeStreamingAgent:
     async def astream_events(self, payload, *, context=None, version=None):
         assert version == "v3"

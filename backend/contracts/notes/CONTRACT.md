@@ -36,7 +36,7 @@ The browser may place one reserved object in `selection_context`:
   datasets, knowledge context, workflow hints, or selected tools. The control
   plane rejects those combinations instead of letting a narrow Notes runtime
   silently ignore user selections. Ordinary message text remains supported.
-- Cleanroom/protected runs and delegated agents have no Notes authority.
+- Delegated agents have no Notes authority.
 
 New Notes-scoped runs are rejected with `503` while the model Notes read gate is
 disabled. A matching idempotent replay of an existing run remains available

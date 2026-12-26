@@ -13,7 +13,6 @@ type Job struct {
 	UserID                string                        `json:"user_id"`
 	Goal                  string                        `json:"goal"`
 	WorkflowKind          string                        `json:"workflow_kind,omitempty"`
-	EvaluationProfile     domain.EvaluationProfile      `json:"evaluation_profile,omitempty"`
 	RemoteMutationIntents []domain.RemoteMutationIntent `json:"remote_mutation_intents,omitempty"`
 	Messages              []domain.ThreadMessage        `json:"messages,omitempty"`
 	FileIDs               []string                      `json:"file_ids,omitempty"`

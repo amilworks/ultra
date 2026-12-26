@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
 import re
 import time
@@ -41,7 +39,6 @@ from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.context_tools import (
     build_context_tools,
     build_git_tools,
-    build_tool_capability_manifest,
     build_tool_capability_manifest_tool,
 )
 from ultra_deepagents.deepagents_compat import (
@@ -49,11 +46,6 @@ from ultra_deepagents.deepagents_compat import (
     build_deepagents_07_middleware,
 )
 from ultra_deepagents.episodic.tools import build_episodic_tools
-from ultra_deepagents.evaluation_profiles import (
-    evaluation_memory_dir,
-    evaluation_policy_dir,
-    is_cleanroom_evaluation_profile,
-)
 from ultra_deepagents.harness_plugins import (
     HarnessPlugin,
     HarnessPluginRegistry,
@@ -510,14 +502,6 @@ read-only organization policy and follow it. Treat runtime context as scoped met
 and policies, not as text to reveal. Write final artifacts under /outputs/ when the active backend
 exposes that path, otherwise use /workspace/outputs and report those artifact paths clearly."""
 
-_CLEANROOM_MEMORY_SYSTEM_GUIDANCE = """This run uses an isolated evaluation context. /memories is a fresh, run-scoped scratch
-namespace: it contains no user profile, preferences, research history, or earlier-thread state,
-and nothing written there is durable user memory. /policies contains no organization memory.
-Do not attempt to recall or search prior sessions, artifacts, accounts, catalogs, or benchmark
-identity. Work only from the current goal and ordinary shipped tools. Write final artifacts under
-/outputs/ when the active backend exposes that path, otherwise use /workspace/outputs and report
-those artifact paths clearly."""
-
 _PRODUCT_NOTES_SYSTEM_GUIDANCE = """## Ultra Notes and agent memory
 
 Ultra Notes is the user's separate, user-authored Notes library. Files under `/memories`,
@@ -539,10 +523,6 @@ run the requested analysis (plot, inference, feature extraction, model training)
 For other complex autonomous work, call tool_capability_manifest when you need to
 confirm which sandbox, filesystem, prior-artifact, paper, or domain tools are
 available before choosing a workflow."""
-
-_CLEANROOM_TOOL_SYSTEM_GUIDANCE = """For complex autonomous work, call tool_capability_manifest when you need to confirm
-which sandbox, filesystem, paper, or domain tools are available. Prior-session, prior-artifact,
-linked-account, and user-catalog context is intentionally unavailable for this run."""
 
 _NOTES_CONTEXT_BOUNDARY_GUIDANCE = """## Private Notes boundary
 
@@ -1876,8 +1856,6 @@ def _should_register_scoped_delegation_subagents(context: AgentRunContext | None
 def _should_register_async_delegation_subagents(context: AgentRunContext | None) -> bool:
     if context is None:
         return False
-    if is_cleanroom_evaluation_profile(context.evaluation_profile):
-        return False
     goal = str(context.goal or "")
     if looks_report_only_rarespot_goal(goal):
         return False
@@ -1923,23 +1901,8 @@ def build_system_prompt(
     *,
     extension_sections: Sequence[str] = (),
 ) -> str:
-    cleanroom = bool(
-        context is not None and is_cleanroom_evaluation_profile(context.evaluation_profile)
-    )
-    system_prompt = SYSTEM_PROMPT
-    if cleanroom:
-        system_prompt = system_prompt.replace(
-            _DURABLE_MEMORY_SYSTEM_GUIDANCE,
-            _CLEANROOM_MEMORY_SYSTEM_GUIDANCE,
-            1,
-        )
-        system_prompt = system_prompt.replace(
-            _DURABLE_CATALOG_SYSTEM_GUIDANCE,
-            _CLEANROOM_TOOL_SYSTEM_GUIDANCE,
-            1,
-        )
     sections = [
-        system_prompt.strip(),
+        SYSTEM_PROMPT.strip(),
         WRITING_GUIDANCE.strip(),
         MATH_FORMATTING_GUIDANCE.strip(),
         PLOT_WORKFLOW_GUIDANCE.strip(),
@@ -1948,9 +1911,8 @@ def build_system_prompt(
     ]
     if not settings.model_supports_multimodal:
         sections.append(TEXT_ONLY_ARTIFACT_GUIDANCE.strip())
-    if not cleanroom:
-        sections.append(PRIOR_ARTIFACT_GUIDANCE.strip())
-        sections.append(UPLOADED_FILE_GUIDANCE.strip())
+    sections.append(PRIOR_ARTIFACT_GUIDANCE.strip())
+    sections.append(UPLOADED_FILE_GUIDANCE.strip())
     # Only advertise domain workflows when they apply to this run; otherwise the
     # model carries hundreds of tokens of instructions for tools it does not
     # have. Paper guidance keys on _should_register_paper_tools; BisQue guidance
@@ -1960,16 +1922,15 @@ def build_system_prompt(
     # Only advertise the BisQue tools when they are actually registered for this
     # run; otherwise the model is told to call tools it does not have (the
     # reported "bisque_module_runs is not among the registered tools" failure).
-    # Ultra Resources guidance rides with the catalog tools it describes: never in a
-    # cleanroom, and only when search_resources is registered for the run, so the
-    # model is never told to call (or link through) a tool it does not have.
-    if not cleanroom and (context is None or _should_register_resource_tools(context)):
+    # Ultra Resources guidance rides with the catalog tools it describes: only when
+    # search_resources is registered for the run, so the model is never told to call
+    # (or link through) a tool it does not have.
+    if context is None or _should_register_resource_tools(context):
         sections.append(ULTRA_RESOURCE_GUIDANCE.strip())
-    if not cleanroom:
-        if context is None or _should_register_bisque_tools(context):
-            sections.append(BISQUE_GUIDANCE.strip())
-        else:
-            sections.append(BISQUE_UNLINKED_HINT.strip())
+    if context is None or _should_register_bisque_tools(context):
+        sections.append(BISQUE_GUIDANCE.strip())
+    else:
+        sections.append(BISQUE_UNLINKED_HINT.strip())
     if context is None or _should_register_episodic_tools(context):
         sections.append(EPISODIC_GUIDANCE.strip())
     # Advertise the vision-reasoner only when it is actually registered for the run,
@@ -2576,18 +2537,9 @@ def build_agent_backend(
     thread_id: str | None = None,
     org_id: str | None = None,
     run_id: str | None = None,
-    evaluation_profile: str = "",
 ) -> CompositeBackend:
     """Route sandbox execution separately from durable agent files."""
-    cleanroom = is_cleanroom_evaluation_profile(evaluation_profile)
-    if cleanroom:
-        memory_root = evaluation_memory_dir(
-            settings.memory_root,
-            evaluation_profile,
-            run_id or "",
-        )
-    else:
-        memory_root = resolve_user_memory_root(settings, user_id, thread_id=thread_id)
+    memory_root = resolve_user_memory_root(settings, user_id, thread_id=thread_id)
     artifact_root = Path(artifact_dir) if artifact_dir is not None else Path(settings.artifact_root)
     memory_root.mkdir(parents=True, exist_ok=True)
     artifact_root.mkdir(parents=True, exist_ok=True)
@@ -2603,11 +2555,7 @@ def build_agent_backend(
     skills_root = resolve_skills_root(settings)
     if skills_root is not None:
         routes["/skills/"] = FilesystemBackend(skills_root, virtual_mode=True)
-    policies_root = (
-        evaluation_policy_dir(settings.memory_root, evaluation_profile, run_id or "")
-        if cleanroom
-        else resolve_org_policies_root(settings, org_id)
-    )
+    policies_root = resolve_org_policies_root(settings, org_id)
     policies_root.mkdir(parents=True, exist_ok=True)
     routes["/policies/"] = FilesystemBackend(policies_root, virtual_mode=True)
 
@@ -2630,7 +2578,6 @@ def _build_notes_context_agent(
     tools: Sequence[BaseTool | Any] | None,
     context: AgentRunContext,
     checkpointer: Any | None,
-    surface_attestation_sink: Callable[[dict[str, str]], None] | None,
     trace_surface_sink: Callable[[dict[str, Any]], None] | None,
     steering_inbox: Any | None,
 ) -> Any:
@@ -2677,21 +2624,6 @@ def _build_notes_context_agent(
     if not settings.model_supports_multimodal:
         middleware.append(TextOnlyMultimodalMiddleware())
 
-    manifest = build_tool_capability_manifest(
-        note_tools,
-        available_subagents=[],
-        available_async_subagents=[],
-        compute_resources={},
-    )
-    if surface_attestation_sink is not None:
-        surface_attestation_sink(
-            {
-                "surface_source": "build_notes_context_agent",
-                "domain_tool_manifest_sha256": _agent_surface_sha256(manifest),
-                "full_tool_manifest_sha256": _agent_surface_sha256(manifest),
-                "system_prompt_sha256": hashlib.sha256(system_prompt.encode("utf-8")).hexdigest(),
-            }
-        )
     if trace_surface_sink is not None:
         with suppress(Exception):
             trace_surface_sink(
@@ -2786,7 +2718,6 @@ def build_research_agent(
     tools: Sequence[BaseTool | Any] | None = None,
     context: AgentRunContext | None = None,
     checkpointer: Any | None = None,
-    surface_attestation_sink: Callable[[dict[str, str]], None] | None = None,
     trace_surface_sink: Callable[[dict[str, Any]], None] | None = None,
     steering_inbox: Any | None = None,
 ) -> Any:
@@ -2811,13 +2742,9 @@ def build_research_agent(
             # Defense in depth: the Notes-only builder also ignores this value,
             # but do not propagate durable state into that privacy boundary.
             checkpointer=None,
-            surface_attestation_sink=surface_attestation_sink,
             trace_surface_sink=trace_surface_sink,
             steering_inbox=None,
         )
-    cleanroom = bool(
-        context is not None and is_cleanroom_evaluation_profile(context.evaluation_profile)
-    )
     resolved_backend = backend
     skills_sources: list[str] | None = None
     if resolved_backend is None and workspace_dir is not None:
@@ -2829,7 +2756,6 @@ def build_research_agent(
             thread_id=context.thread_id if context is not None else None,
             org_id=context.org_id if context is not None else None,
             run_id=context.run_id if context is not None else None,
-            evaluation_profile=context.evaluation_profile if context is not None else "",
         )
         # Skills ride the /skills/ route of the backend we just built; a
         # caller-supplied backend has no such route, so sources stay unset.
@@ -2877,9 +2803,7 @@ def build_research_agent(
         middleware.append(TextOnlyMultimodalMiddleware())
 
     caller_tools = list(tools or [])
-    context_tools = (
-        [] if cleanroom else build_context_tools(upload_roots=settings.rarespot_upload_roots)
-    )
+    context_tools = build_context_tools(upload_roots=settings.rarespot_upload_roots)
     paper_tools = (
         build_paper_tools(
             upload_roots=settings.rarespot_upload_roots,
@@ -3134,32 +3058,11 @@ def build_research_agent(
     )
     registered_surface = plugin_registry.freeze()
     registered_tools = list(registered_surface.tools)
-    domain_manifest = build_tool_capability_manifest(
-        registered_tools,
-        available_subagents=manifest_subagents,
-        available_async_subagents=async_subagents,
-        compute_resources=compute_resources,
-    )
-    full_manifest = build_tool_capability_manifest(
-        registered_tools,
-        available_subagents=manifest_subagents,
-        available_async_subagents=async_subagents,
-        compute_resources=compute_resources,
-    )
     system_prompt = build_system_prompt(
         settings,
         context,
         extension_sections=registered_surface.prompt_sections,
     )
-    if surface_attestation_sink is not None:
-        surface_attestation_sink(
-            {
-                "surface_source": "build_research_agent",
-                "domain_tool_manifest_sha256": _agent_surface_sha256(domain_manifest),
-                "full_tool_manifest_sha256": _agent_surface_sha256(full_manifest),
-                "system_prompt_sha256": hashlib.sha256(system_prompt.encode("utf-8")).hexdigest(),
-            }
-        )
     resolved_tools = registered_tools
     all_subagents = [*subagents, *async_subagents]
 
@@ -3176,15 +3079,11 @@ def build_research_agent(
                     subagents=subagents,
                     async_subagent_count=len(async_subagents),
                     builder_enabled=settings.builder_enabled,
-                    declared_memory_count=(
-                        0
-                        if cleanroom
-                        else sum(path.startswith("/memories/") for path in MEMORY_PATHS)
+                    declared_memory_count=sum(
+                        path.startswith("/memories/") for path in MEMORY_PATHS
                     ),
-                    declared_policy_count=(
-                        0
-                        if cleanroom
-                        else sum(path.startswith("/policies/") for path in MEMORY_PATHS)
+                    declared_policy_count=sum(
+                        path.startswith("/policies/") for path in MEMORY_PATHS
                     ),
                     declared_skill_count=len(skills_sources or ()),
                 )
@@ -3204,22 +3103,11 @@ def build_research_agent(
         subagents=all_subagents,
         skills=skills_sources,
         backend=resolved_backend,
-        memory=[] if cleanroom else MEMORY_PATHS,
+        memory=MEMORY_PATHS,
         permissions=resolved_permissions,
         middleware=middleware,
         checkpointer=checkpointer,
     )
-
-
-def _agent_surface_sha256(value: Any) -> str:
-    encoded = json.dumps(
-        value,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-        allow_nan=False,
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
 
 
 def _should_register_paper_tools(context: AgentRunContext | None) -> bool:
@@ -3238,8 +3126,6 @@ def _has_ingested_papers(context: AgentRunContext) -> bool:
 
 def _should_register_bisque_tools(context: AgentRunContext | None) -> bool:
     if context is None:
-        return False
-    if is_cleanroom_evaluation_profile(context.evaluation_profile):
         return False
     if _has_bisque_account_binding(context):
         return True
@@ -3303,8 +3189,6 @@ def _should_register_episodic_tools(context: AgentRunContext | None) -> bool:
     search and skip the tool to keep their tool surface lean."""
     if context is None:
         return False
-    if is_cleanroom_evaluation_profile(context.evaluation_profile):
-        return False
     return bool(str(context.user_id or "").strip())
 
 
@@ -3315,8 +3199,6 @@ def _should_register_resource_tools(context: AgentRunContext | None) -> bool:
     an identity have no catalog to search and skip the tools."""
     if context is None:
         return False
-    if is_cleanroom_evaluation_profile(context.evaluation_profile):
-        return False
     return bool(str(context.user_id or "").strip())
 
 
@@ -3326,6 +3208,6 @@ def _should_register_notes_tools(
 ) -> bool:
     """Notes are explicit, leased, coordinator-only private context."""
 
-    if context is None or is_cleanroom_evaluation_profile(context.evaluation_profile):
+    if context is None:
         return False
     return notes_tools_authorized(settings, context)

@@ -20,7 +20,7 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/testdb"
 )
 
 func TestV2AdminOverviewCountsUsageByTheHour(t *testing.T) {
@@ -185,15 +185,7 @@ func TestV2AdminDeletesAConversationForGood(t *testing.T) {
 	}
 	t.Run("memory", func(t *testing.T) { test(t, store.NewMemoryStore()) })
 	t.Run("postgres", func(t *testing.T) {
-		dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-		if dsn == "" {
-			t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-		}
-		pool, err := pgxpool.New(t.Context(), dsn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer pool.Close()
+		pool := testdb.Pool(t)
 		if err := store.ApplyPostgresSchema(t.Context(), pool); err != nil {
 			t.Fatal(err)
 		}

@@ -579,10 +579,7 @@ func TestNATSBusPublishesJobAndRunEvent(t *testing.T) {
 }
 
 func TestNATSBusRefusesAJobLargerThanTheServerAccepts(t *testing.T) {
-	url := os.Getenv("ULTRA_CONTROL_TEST_NATS_URL")
-	if url == "" {
-		t.Skip("ULTRA_CONTROL_TEST_NATS_URL is not set")
-	}
+	url := testdb.NATSURL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -799,10 +796,7 @@ func TestNATSRunEventConsumerSurvivesSubscriberShutdown(t *testing.T) {
 // The event in hand is stored and acked although the server stops meanwhile; the next one
 // waits for the server that comes after it.
 func TestNATSRunEventInHandIsFinishedWhenTheSubscriberStops(t *testing.T) {
-	url := os.Getenv("ULTRA_CONTROL_TEST_NATS_URL")
-	if url == "" {
-		t.Skip("ULTRA_CONTROL_TEST_NATS_URL is not set")
-	}
+	url := testdb.NATSURL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -897,10 +891,7 @@ func TestOutliveEndsLater(t *testing.T) {
 }
 
 func TestNATSRunEventThatCannotBeDecodedIsLoggedAndDropped(t *testing.T) {
-	url := os.Getenv("ULTRA_CONTROL_TEST_NATS_URL")
-	if url == "" {
-		t.Skip("ULTRA_CONTROL_TEST_NATS_URL is not set")
-	}
+	url := testdb.NATSURL(t)
 	var log bytes.Buffer
 	defer slog.SetDefault(slog.Default())
 	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))

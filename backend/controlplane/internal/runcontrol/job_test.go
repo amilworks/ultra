@@ -3,15 +3,13 @@ package runcontrol
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"reflect"
 	"testing"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/testdb"
 )
 
 // The jobs of a run say what the run stores, the first one as well as a repeated one.
@@ -89,15 +87,7 @@ func TestEveryJobOfARunHasTheInputsOfTheRun(t *testing.T) {
 	}
 	t.Run("memory", func(t *testing.T) { test(t, store.NewMemoryStore()) })
 	t.Run("postgres", func(t *testing.T) {
-		dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-		if dsn == "" {
-			t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-		}
-		pool, err := pgxpool.New(context.Background(), dsn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer pool.Close()
+		pool := testdb.Pool(t)
 		if err := store.ApplyPostgresSchema(context.Background(), pool); err != nil {
 			t.Fatal(err)
 		}

@@ -277,6 +277,24 @@ SELECT $1 || '-run-' || i, $1 || '-chat-' || i, $1, 'count', 'failed', 'deep_age
 	}
 }
 
+// noBacklogStore cannot sum up the storage of deleted files.
+type noBacklogStore struct{ *store.MemoryStore }
+
+func (noBacklogStore) RetentionBacklog(context.Context, time.Time) (domain.ResourceRetentionBacklog, error) {
+	return domain.ResourceRetentionBacklog{}, errors.New("no answer from the database")
+}
+
+func TestV2AdminOverviewFailsWithoutTheStorageBacklog(t *testing.T) {
+	t.Parallel()
+	mem := store.NewMemoryStore()
+	router := NewRouter(ServerDeps{Runs: runcontrol.NewService(mem, eventbus.NewMemoryBus()), Store: noBacklogStore{mem}})
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v2/admin/overview", nil))
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("overview = %d %s, want 500", rec.Code, rec.Body)
+	}
+}
+
 func TestV2AdminRunsFindsOlderRunsOfAUser(t *testing.T) {
 	t.Parallel()
 

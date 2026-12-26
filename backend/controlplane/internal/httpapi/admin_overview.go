@@ -221,6 +221,11 @@ func (deps ServerDeps) handleAdminOverview(w http.ResponseWriter, r *http.Reques
 		writeStoreError(w, err)
 		return
 	}
+	backlog, err := deps.adminRetentionBacklog(r.Context())
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	topUsers := take(data.Users, clampLimit(parseLimitParam(r, "top_users", 8), 500))
 	recentIssues := take(data.Issues, clampLimit(parseLimitParam(r, "issue_limit", 12), maxAdminIssues))
 	writeJSON(w, http.StatusOK, adminOverviewResponse{
@@ -229,7 +234,7 @@ func (deps ServerDeps) handleAdminOverview(w http.ResponseWriter, r *http.Reques
 		Queue:            deps.adminQueueDiagnostics(r.Context()),
 		Database:         deps.adminDatabaseDiagnostics(r.Context()),
 		ImageCache:       deps.adminImageCacheStats(),
-		RetentionBacklog: deps.adminRetentionBacklog(r.Context()),
+		RetentionBacklog: backlog,
 		KPIs:             data.KPIs,
 		UploadSessions:   data.UploadSessions,
 		Activity:         data.Activity,
@@ -286,10 +291,10 @@ func (deps ServerDeps) adminImageCacheStats() adminImageCacheStats {
 // adminRetentionBacklog reports the storage held by soft-deleted resources past their
 // undelete window — the reclaimable backlog an operator watches to decide whether to
 // enable the retention GC. Read-only; never deletes.
-func (deps ServerDeps) adminRetentionBacklog(ctx context.Context) adminRetentionBacklog {
+func (deps ServerDeps) adminRetentionBacklog(ctx context.Context) (adminRetentionBacklog, error) {
 	backlog, err := deps.Store.RetentionBacklog(ctx, time.Now())
 	if err != nil {
-		return adminRetentionBacklog{}
+		return adminRetentionBacklog{}, err
 	}
 	return adminRetentionBacklog{
 		ExpiredResources: backlog.Count,
@@ -298,7 +303,7 @@ func (deps ServerDeps) adminRetentionBacklog(ctx context.Context) adminRetention
 		BlockedBytes:     backlog.BlockedBytes,
 		PurgingResources: backlog.PurgingCount,
 		PurgingBytes:     backlog.PurgingBytes,
-	}
+	}, nil
 }
 
 func (deps ServerDeps) adminQueueDiagnostics(ctx context.Context) adminQueueDiagnostics {

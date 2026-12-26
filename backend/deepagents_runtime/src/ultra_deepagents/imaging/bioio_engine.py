@@ -40,7 +40,6 @@ from ultra_deepagents.imaging.engine_api import (
     ScalarPlan,
     View,
     _BoundedDict,
-    _engine_cache_entries,
     check_index,
     check_view,
     shown_plane,
@@ -780,9 +779,9 @@ class BioioEngine(Engine):
         # Only a few, because each holds a descriptor and up to hundreds of MB of page tables.
         self._max_sources = max(1, min(cache_size, 8))
         self._sources: dict[tuple[str, FileIdentity], _Plane] = {}
-        self._windows = _BoundedDict(_engine_cache_entries())
-        self._signal_scores = _BoundedDict(_engine_cache_entries())
-        self._profiles = _BoundedDict(_engine_cache_entries())
+        self._windows = _BoundedDict()
+        self._signal_scores = _BoundedDict()
+        self._profiles = _BoundedDict()
 
     def _source(self, path: str) -> _Plane:
         identity = _identity(path)

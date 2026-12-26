@@ -6,9 +6,9 @@ There is no route for a whole volume, so it offers no 3D view.
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
+from ultra_deepagents.environment import env_int
 from ultra_deepagents.imaging.constants import MAX_COMPOSITE_CHANNELS, MAX_TILE_EDGE
 from ultra_deepagents.imaging.view_facts import (
     ViewFacts,
@@ -23,12 +23,8 @@ __all__ = ["build_ngff_viewer_info", "build_ngff_tile_scheme"]
 # Above this long-edge (level 0), advertise a multiscale tile_scheme so Lens uses the bounded
 # DeepZoom /tile path instead of reading a whole (gigapixel) plane via /slice. Smaller images
 # (e.g. a 1848 px time-lapse) stay on the simpler, proven direct/slice path.
-_TILE_THRESHOLD = int(os.environ.get("ULTRA_NGFF_TILE_THRESHOLD", "2048"))
-try:
-    _CONFIGURED_TILE_SIZE = int(os.environ.get("ULTRA_NGFF_TILE_SIZE", "256"))
-except ValueError:
-    _CONFIGURED_TILE_SIZE = 256
-_TILE_SIZE = max(1, min(MAX_TILE_EDGE, _CONFIGURED_TILE_SIZE))
+_TILE_THRESHOLD = env_int("ULTRA_NGFF_TILE_THRESHOLD", 2048)
+_TILE_SIZE = env_int("ULTRA_NGFF_TILE_SIZE", 256, minimum=1, maximum=MAX_TILE_EDGE)
 
 
 def build_ngff_viewer_info(img: NgffImage) -> dict[str, Any]:

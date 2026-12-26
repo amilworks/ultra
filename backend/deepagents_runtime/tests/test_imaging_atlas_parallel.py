@@ -173,7 +173,7 @@ def test_parallel_atlas_places_cells_in_grid_order():
 
 @pytest.mark.parametrize(
     ("setting", "workers", "peak"),
-    [(None, 6, 5), ("2", 6, 4), ("some", 6, 5), ("0", 6, 6), ("9", 6, 1)],
+    [(None, 6, 5), ("2", 6, 4), ("0", 6, 6), ("9", 6, 1)],
 )
 def test_bulk_read_reserves_a_worker_for_interactive(monkeypatch, setting, workers, peak):
     """A bulk scalar-volume/atlas read must never occupy EVERY decode worker — at

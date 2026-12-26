@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from ultra_deepagents.derivatives.errors import TransientDerivativeError, log_program_failure
+from ultra_deepagents.environment import env_int
 
 __all__ = [
     "RAD_BUILDER_REVISION",
@@ -43,9 +44,9 @@ RAD_BUILDER_REVISION = "spark-build-lod-2.1.0-f22236f"
 RAD_HEADER_NAME = "scene-lod.rad"
 _RAD_CHUNK_RE = re.compile(r"^scene-lod-(0|[1-9][0-9]*)\.radc$")
 _DEFAULT_EXECUTABLE = "spark-build-lod"
-_DEFAULT_TIMEOUT_SECONDS = 60 * 60
-_MIN_TIMEOUT_SECONDS = 60
-_MAX_TIMEOUT_SECONDS = 4 * 60 * 60
+_TIMEOUT_SECONDS = env_int(
+    "ULTRA_SCENE3D_BUILD_LOD_TIMEOUT_SECONDS", 60 * 60, minimum=60, maximum=4 * 60 * 60
+)
 _COPY_BLOCK_BYTES = 16 * 1024 * 1024
 
 
@@ -87,17 +88,6 @@ def is_rad_artifact_name(name: str) -> bool:
     """True only for the fixed header or a canonical, numeric RAD chunk name."""
 
     return name == RAD_HEADER_NAME or _RAD_CHUNK_RE.fullmatch(name) is not None
-
-
-def _timeout_seconds() -> int:
-    raw = os.environ.get("ULTRA_SCENE3D_BUILD_LOD_TIMEOUT_SECONDS", "").strip()
-    if not raw:
-        return _DEFAULT_TIMEOUT_SECONDS
-    try:
-        parsed = int(raw)
-    except ValueError:
-        return _DEFAULT_TIMEOUT_SECONDS
-    return min(_MAX_TIMEOUT_SECONDS, max(_MIN_TIMEOUT_SECONDS, parsed))
 
 
 def _regular_artifact(path: Path) -> RadArtifact:
@@ -195,7 +185,7 @@ def build_paged_rad(
                 stderr=subprocess.STDOUT,
                 text=True,
                 errors="replace",
-                timeout=_timeout_seconds(),
+                timeout=_TIMEOUT_SECONDS,
                 check=False,
             )
         except subprocess.TimeoutExpired as exc:

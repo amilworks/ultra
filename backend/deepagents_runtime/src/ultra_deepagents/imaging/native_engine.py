@@ -30,7 +30,6 @@ from ultra_deepagents.imaging.engine_api import (
     ScalarPlan,
     View,
     _BoundedDict,
-    _engine_cache_entries,
     check_view,
     shown_plane,
 )
@@ -216,7 +215,7 @@ class LibBioImageEngine(Engine):
         self._bim = bim
         self._cache = bim.Cache(size=cache_size)
         # Keyed by (path, mtime, channels).
-        self._display_window_cache = _BoundedDict(_engine_cache_entries())
+        self._display_window_cache = _BoundedDict()
 
     def meta(self, path: str) -> dict[str, Any]:
         with decoding(path):

@@ -5,7 +5,6 @@ cross the worker pool with them. Planes, times, levels and channels count from z
 from __future__ import annotations
 
 import math
-import os
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -14,6 +13,7 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from ultra_deepagents.derivatives.files import FileIdentity
+from ultra_deepagents.environment import env_int
 from ultra_deepagents.imaging.errors import ImageRequestError
 from ultra_deepagents.imaging.pixels import RGB, Window
 
@@ -35,6 +35,8 @@ __all__ = [
 # Long edge in pixels of a picture that is shown only while somebody moves through a stack: still
 # sharp in a usual window, and far less to decode and send than a whole plane.
 SCRUB_MAX_DIMENSION = 1024
+# So many display windows, scores and value profiles does a worker keep.
+_REMEMBERED_FILES = env_int("ULTRA_IMAGE_ENGINE_CACHE_ENTRIES", 256, minimum=1)
 
 # The number types that the browser reads; everything else is sent as float32.
 _WIRE_DTYPES = {"uint8": "u1", "uint16": "<u2", "int16": "<i2", "float32": "<f4"}
@@ -236,27 +238,11 @@ def wire_dtype(dtype: Any) -> str:
     return name if name in _WIRE_DTYPES else "float32"
 
 
-def _engine_cache_entries() -> int:
-    """Max entries for the per-worker metadata caches (env-overridable)."""
-    try:
-        value = int(os.environ.get("ULTRA_IMAGE_ENGINE_CACHE_ENTRIES", "256") or "256")
-    except ValueError:
-        return 256
-    return value if value > 0 else 256
-
-
-class _BoundedDict(dict):
-    """A dict that evicts its oldest entry once it exceeds ``max_size`` (insertion
-    order). Keeps a worker's metadata caches from growing without bound across many
-    distinct files; the per-file working set is tiny, so eviction never thrashes."""
-
-    def __init__(self, max_size: int) -> None:
-        super().__init__()
-        self._max = max(1, max_size)
+class _BoundedDict(dict[Any, Any]):
+    """What a worker remembers about files. When it is full, the oldest entry goes."""
 
     def __setitem__(self, key: Any, value: Any) -> None:
-        if key in self:
-            super().__delitem__(key)
+        self.pop(key, None)  # it becomes the newest one
         super().__setitem__(key, value)
-        while len(self) > self._max:
-            super().__delitem__(next(iter(self)))
+        if len(self) > _REMEMBERED_FILES:
+            del self[next(iter(self))]

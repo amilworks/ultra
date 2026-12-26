@@ -17,6 +17,8 @@ import os
 from concurrent.futures import BrokenExecutor, ProcessPoolExecutor
 from typing import Any, Protocol
 
+from ultra_deepagents.environment import env_int
+
 __all__ = ["ImagePool", "InlineRunner", "Runner", "bulk_slots", "default_workers"]
 
 logger = logging.getLogger("ultra_deepagents.imaging.pool")
@@ -45,10 +47,7 @@ def bulk_slots(workers: int) -> asyncio.Semaphore:
     Such a read takes seconds and would like all of them. A few are kept free, so that a slice or
     a tile that is asked for meanwhile does not have to wait for its end.
     """
-    try:
-        reserve = max(0, int(os.getenv("ULTRA_IMAGE_INTERACTIVE_RESERVE", "") or "1"))
-    except ValueError:
-        reserve = 1
+    reserve = env_int("ULTRA_IMAGE_INTERACTIVE_RESERVE", 1)
     return asyncio.Semaphore(max(1, workers - reserve))
 
 
@@ -95,13 +94,10 @@ class ImagePool:
         self._cache_size = cache_size
         # Far more than any tile, slice, atlas or volume needs: it only ends a call that hangs.
         # It starts when a worker takes the call, so waiting in line does not count.
+        # 0 turns it off.
         if call_timeout is None:
-            raw = os.getenv("ULTRA_IMAGE_CALL_TIMEOUT_S", "").strip()
-            try:
-                call_timeout = float(raw) if raw else 180.0
-            except ValueError:
-                call_timeout = 180.0
-        self.call_timeout = call_timeout if call_timeout and call_timeout > 0 else None
+            call_timeout = env_int("ULTRA_IMAGE_CALL_TIMEOUT_S", 180)
+        self.call_timeout = call_timeout or None
         # Last in, first out: the worker that was used last has the caches of the open image.
         self._idle: asyncio.LifoQueue[ProcessPoolExecutor] = asyncio.LifoQueue()
         for _ in range(self.workers):

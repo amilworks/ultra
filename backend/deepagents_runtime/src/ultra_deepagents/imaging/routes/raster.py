@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import os
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import FiniteFloat
 from starlette.types import Receive, Scope, Send
 
+from ultra_deepagents.environment import env_int
 from ultra_deepagents.imaging import video
 from ultra_deepagents.imaging.atlas import assemble_atlas, assemble_scalar_volume
 from ultra_deepagents.imaging.engine_api import ScalarPlan, ScalarVolume, View
@@ -29,7 +29,6 @@ router = APIRouter()
 
 # A volume is in memory about three times: as planes, as one block, and as the answer.
 _COPIES_OF_A_VOLUME = 3
-_DEFAULT_VOLUME_MEMORY = 1024 * 1024 * 1024
 
 
 class VolumeMemory:
@@ -40,12 +39,7 @@ class VolumeMemory:
     """
 
     def __init__(self) -> None:
-        raw = os.environ.get("ULTRA_IMGSVC_SCALAR_VOLUME_INFLIGHT_BYTES", "").strip()
-        try:
-            capacity = int(raw)
-        except ValueError:
-            capacity = 0
-        self.capacity = capacity if capacity > 0 else _DEFAULT_VOLUME_MEMORY
+        self.capacity = env_int("ULTRA_IMGSVC_SCALAR_VOLUME_INFLIGHT_BYTES", 1024**3, minimum=1)
         self._used = 0
 
     def take(self, size: int) -> bool:

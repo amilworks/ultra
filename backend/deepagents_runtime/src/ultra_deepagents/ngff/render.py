@@ -9,11 +9,11 @@ napari/vizarr render OME-Zarr.
 from __future__ import annotations
 
 import io
-import os
 from typing import TYPE_CHECKING, cast
 
 import numpy as np
 
+from ultra_deepagents.environment import env_int
 from ultra_deepagents.imaging.constants import MAX_COMPOSITE_CHANNELS
 from ultra_deepagents.imaging.engine_api import shown_plane
 from ultra_deepagents.imaging.errors import ImageRequestError, SourceTooLargeError
@@ -28,9 +28,7 @@ __all__ = ["render_slice_png", "render_thumbnail_png", "render_tile_png"]
 
 # The source planes, float working buffers, and RGB accumulator coexist during a full-plane
 # composite. Keep that aggregate bounded; large images use the tile path instead.
-_MAX_FULL_RENDER_WORKING_BYTES = int(
-    os.environ.get("ULTRA_NGFF_MAX_FULL_RENDER_BYTES", str(256 * 1024 * 1024))
-)
+_MAX_FULL_RENDER_WORKING_BYTES = env_int("ULTRA_NGFF_MAX_FULL_RENDER_BYTES", 256 * 1024 * 1024)
 _FULL_RENDER_INTERMEDIATE_BYTES_PER_PIXEL = 32
 
 

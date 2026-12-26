@@ -24,6 +24,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from ultra_deepagents.derivatives.files import FileIdentity, fsync_directory, same_open_file
+from ultra_deepagents.environment import env_int
 from ultra_deepagents.imaging.constants import is_ultra_owned_pyramid
 
 __all__ = ["localize_pyramid", "localize_pyramid_async"]
@@ -36,6 +37,7 @@ _PYRAMID_CACHE_ENABLED = os.environ.get(
 _PYRAMID_CACHE_DIR = os.environ.get(
     "ULTRA_IMGSVC_LOCAL_PYRAMID_CACHE_DIR", ""
 ).strip() or os.path.join(tempfile.gettempdir(), "ultra-pyramid-cache")
+_PYRAMID_CACHE_BYTES = env_int("ULTRA_IMGSVC_LOCAL_PYRAMID_CACHE_BYTES", 64 * 1024**3)
 # One copy per pyramid, however many requests wait for it, and only a few at once: they all
 # share one network link.
 _PYRAMID_COPIES_AT_ONCE = 4
@@ -45,16 +47,6 @@ _pyramid_copies_lock = threading.Lock()
 # Bytes that the running copies will add to the cache.
 _pyramid_bytes_arriving = 0
 _pyramid_space = threading.Condition()
-
-
-def _pyramid_cache_budget_bytes() -> int:
-    raw = os.environ.get("ULTRA_IMGSVC_LOCAL_PYRAMID_CACHE_BYTES", "").strip()
-    if raw:
-        try:
-            return int(raw)
-        except ValueError:
-            pass
-    return 64 * 1024 * 1024 * 1024  # 64 GiB
 
 
 def _pyramid_access_marker(path: str) -> str:
@@ -74,10 +66,7 @@ def _pyramid_cache_slot(path: str) -> tuple[str, FileIdentity] | None:
     except OSError:
         return None
     identity = FileIdentity.of(info)
-    if (
-        not stat.S_ISREG(info.st_mode)
-        or not 0 < identity.size_bytes <= _pyramid_cache_budget_bytes()
-    ):
+    if not stat.S_ISREG(info.st_mode) or not 0 < identity.size_bytes <= _PYRAMID_CACHE_BYTES:
         return None
     key = hashlib.sha256(f"{path}|{identity}".encode()).hexdigest()
     return os.path.join(_PYRAMID_CACHE_DIR, "derived", f"{key}__pyramid.tif"), identity
@@ -95,10 +84,12 @@ def _cached_pyramid_ready(path: str, expected_size: int) -> bool:
 def _pyramid_cache_space(size: int) -> Iterator[None]:
     """Room for one more copy, which waits if the cache cannot hold all that are running."""
     global _pyramid_bytes_arriving
-    budget = _pyramid_cache_budget_bytes()
     with _pyramid_space:
         _pyramid_space.wait_for(
-            lambda: not _pyramid_bytes_arriving or _pyramid_bytes_arriving + size <= budget
+            lambda: (
+                not _pyramid_bytes_arriving
+                or _pyramid_bytes_arriving + size <= _PYRAMID_CACHE_BYTES
+            )
         )
         _pyramid_bytes_arriving += size
         _evict_pyramid_cache(_pyramid_bytes_arriving)
@@ -160,7 +151,6 @@ def _touch_pyramid_access_marker(path: str) -> None:
 def _evict_pyramid_cache(incoming: int) -> None:
     """LRU-evict cached pyramids by access time to keep the cache under budget."""
     try:
-        budget = _pyramid_cache_budget_bytes()
         entries: list[tuple[float, int, str]] = []
         total = 0
         cache_directories = (
@@ -187,7 +177,7 @@ def _evict_pyramid_cache(incoming: int) -> None:
                 entries.append((recency, s.st_size, fp))
                 total += s.st_size
         entries.sort()  # least-recently-accessed first
-        while total + incoming > budget and entries:
+        while total + incoming > _PYRAMID_CACHE_BYTES and entries:
             _, sz, fp = entries.pop(0)
             try:
                 os.remove(fp)

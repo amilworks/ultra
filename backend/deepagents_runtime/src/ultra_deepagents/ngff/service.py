@@ -18,6 +18,7 @@ from typing import Any
 from fastapi import FastAPI, Response
 from starlette.concurrency import run_in_threadpool
 
+from ultra_deepagents.environment import env_int
 from ultra_deepagents.imaging.engine_api import SCRUB_MAX_DIMENSION
 from ultra_deepagents.imaging.web import (
     Fusion,
@@ -32,7 +33,7 @@ from ultra_deepagents.ngff.render import render_slice_png, render_thumbnail_png,
 from ultra_deepagents.ngff.viewerinfo import build_ngff_viewer_info
 
 # How many opened images (parsed metadata + window cache + zarr handles) to keep warm.
-_OPEN_CACHE_MAX = int(os.environ.get("ULTRA_NGFF_OPEN_CACHE", "64"))
+_OPEN_CACHE_MAX = env_int("ULTRA_NGFF_OPEN_CACHE", 64)
 
 _open_cache: OrderedDict[tuple[str, float], NgffImage] = OrderedDict()
 _open_lock = threading.Lock()

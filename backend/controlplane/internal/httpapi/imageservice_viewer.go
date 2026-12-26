@@ -1753,7 +1753,7 @@ func renderBoundedRasterThumbnailPNG(path string, budget *byteAdmissionBudget) (
 	target := image.NewRGBA(image.Rect(0, 0, targetWidth, targetHeight))
 	xdraw.ApproxBiLinear.Scale(target, target.Bounds(), source, bounds, xdraw.Src, nil)
 	var encoded bytes.Buffer
-	if err := png.Encode(&encoded, target); err != nil {
+	if err := png.Encode(&encoded, uprightPhoto(target, path)); err != nil {
 		return nil, err
 	}
 	body := encoded.Bytes()

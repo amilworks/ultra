@@ -12707,7 +12707,7 @@ func serveUploadAsPNG(w http.ResponseWriter, path string, transform uploadPrevie
 	defer release()
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "private, max-age=3600")
-	return png.Encode(w, browserPreviewImage(img, transform))
+	return png.Encode(w, browserPreviewImage(uprightPhoto(img, path), transform))
 }
 
 func decodeUploadPreviewImage(path string, transform uploadPreviewTransform, request ...*http.Request) (image.Image, func(), error) {

@@ -283,7 +283,7 @@ async def _handle(
         derived_path = result.get("derived_path")
         if derived_path:
             try:
-                from ultra_deepagents.imaging.service import localize_pyramid
+                from ultra_deepagents.imaging.pyramid_cache import localize_pyramid
 
                 await asyncio.to_thread(localize_pyramid, str(derived_path))
             except Exception:

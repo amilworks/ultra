@@ -188,15 +188,15 @@ def _reader_for_planes(path):
 
 
 def test_localized_owned_pyramid_retains_native_libbioimage_routing(tmp_path, monkeypatch):
-    from ultra_deepagents.imaging import service as service_module
+    from ultra_deepagents.imaging import pyramid_cache
 
     derived = tmp_path / "uploads" / "derived"
     derived.mkdir(parents=True)
     source = derived / "sample__pyramid.tif"
     source.write_bytes(b"owned pyramid")
-    monkeypatch.setattr(service_module, "_PYRAMID_CACHE_ENABLED", True)
-    monkeypatch.setattr(service_module, "_PYRAMID_CACHE_DIR", str(tmp_path / "local-cache"))
-    localized = service_module.localize_pyramid(str(source))
+    monkeypatch.setattr(pyramid_cache, "_PYRAMID_CACHE_ENABLED", True)
+    monkeypatch.setattr(pyramid_cache, "_PYRAMID_CACHE_DIR", str(tmp_path / "local-cache"))
+    localized = pyramid_cache.localize_pyramid(str(source))
 
     assert localized != str(source)
     assert _reader_for_planes(localized) == "native"
@@ -206,7 +206,7 @@ def test_strict_digest_pyramid_localizes_and_retains_native_libbioimage_routing(
     tmp_path,
     monkeypatch,
 ):
-    from ultra_deepagents.imaging import service as service_module
+    from ultra_deepagents.imaging import pyramid_cache
 
     source = tmp_path / "source.ome.tif"
     source_bytes = b"strict source generation"
@@ -243,9 +243,9 @@ def test_strict_digest_pyramid_localizes_and_retains_native_libbioimage_routing(
     artifact_path = result["derived_path"]
     assert "__pyramid.sha256-" in artifact_path
 
-    monkeypatch.setattr(service_module, "_PYRAMID_CACHE_ENABLED", True)
-    monkeypatch.setattr(service_module, "_PYRAMID_CACHE_DIR", str(tmp_path / "local-cache"))
-    localized = service_module.localize_pyramid(artifact_path)
+    monkeypatch.setattr(pyramid_cache, "_PYRAMID_CACHE_ENABLED", True)
+    monkeypatch.setattr(pyramid_cache, "_PYRAMID_CACHE_DIR", str(tmp_path / "local-cache"))
+    localized = pyramid_cache.localize_pyramid(artifact_path)
 
     assert localized != artifact_path
     assert _reader_for_planes(localized) == "native"

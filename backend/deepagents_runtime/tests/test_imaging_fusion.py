@@ -158,7 +158,7 @@ def test_service_rejects_invalid_channel_colors_before_localization(monkeypatch,
         localization_calls.append(path)
         return path
 
-    monkeypatch.setattr(imaging_service, "_localize_pyramid_async", record_localization)
+    monkeypatch.setattr(imaging_service, "localize_pyramid_async", record_localization)
     client = TestClient(imaging_service.create_app(InlineRunner(prefer_real=False)))
 
     response = client.get(
@@ -219,7 +219,7 @@ def test_service_rejects_over_limit_before_localization(monkeypatch, route, incl
         localization_calls.append(path)
         return path
 
-    monkeypatch.setattr(imaging_service, "_localize_pyramid_async", record_localization)
+    monkeypatch.setattr(imaging_service, "localize_pyramid_async", record_localization)
     app = imaging_service.create_app(InlineRunner(prefer_real=False))
     client = TestClient(app)
     params = {
@@ -260,7 +260,7 @@ def test_service_rejects_invalid_selection_before_localization_or_runner(
         localization_calls.append(path)
         return path
 
-    monkeypatch.setattr(imaging_service, "_localize_pyramid_async", record_localization)
+    monkeypatch.setattr(imaging_service, "localize_pyramid_async", record_localization)
     client = TestClient(imaging_service.create_app(RecordingRunner()))
 
     response = client.get(route, params={"path": "stub://multichannel-2", "channels": channels})
@@ -293,7 +293,7 @@ def test_service_rejects_repeated_scientific_selectors_before_localization(
         localized.append(path)
         return path
 
-    monkeypatch.setattr(imaging_service, "_localize_pyramid_async", record_localization)
+    monkeypatch.setattr(imaging_service, "localize_pyramid_async", record_localization)
     client = TestClient(imaging_service.create_app(InlineRunner(prefer_real=False)))
     params = [("path", "stub://multichannel-2"), (selector, "0"), (selector, "1")]
 
@@ -357,7 +357,7 @@ def test_libbio_service_rejects_unbounded_tile_size_before_localization(monkeypa
         localization_calls.append(path)
         return path
 
-    monkeypatch.setattr(imaging_service, "_localize_pyramid_async", record_localization)
+    monkeypatch.setattr(imaging_service, "localize_pyramid_async", record_localization)
     client = TestClient(imaging_service.create_app(InlineRunner(prefer_real=False)))
 
     response = client.get("/tile", params={"path": "stub://image", "size": size})
@@ -378,7 +378,7 @@ def test_libbio_service_range_checks_explicit_channels_before_pixel_operation(mo
         localized.append(path)
         return "/localized/source.czi"
 
-    monkeypatch.setattr(imaging_service, "_localize_pyramid_async", record_localization)
+    monkeypatch.setattr(imaging_service, "localize_pyramid_async", record_localization)
     runner = InlineRunner(engine=LibBioImageEngine())
     client = TestClient(imaging_service.create_app(runner))
 

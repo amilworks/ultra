@@ -21,13 +21,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
   && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/ultra-control /usr/local/bin/ultra-control
 
-# Apply the embedded schema (idempotent; retries until Postgres accepts), then serve.
+# Apply the embedded schema (idempotent; retries until it is applied), then serve.
 COPY <<'EOF' /usr/local/bin/entrypoint.sh
 #!/bin/sh
 set -e
 echo "[control] applying schema (idempotent)..."
 until ultra-control migrate; do
-  echo "[control] database not ready, retrying in 2s..."
+  echo "[control] schema not applied, retrying in 2s..."
   sleep 2
 done
 echo "[control] starting API on ${ULTRA_CONTROL_HTTP_ADDR:-0.0.0.0:8000}"

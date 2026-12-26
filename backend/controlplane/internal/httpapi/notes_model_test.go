@@ -672,26 +672,23 @@ func TestModelNoteProposalRequiresPerRunProposalAuthority(t *testing.T) {
 	}
 }
 
-func TestNotesFeatureFlagsDefaultOffAndRejectTypos(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name, raw    string
-		exists, want bool
-	}{
-		{name: "absent", exists: false, want: false},
-		{name: "empty", raw: "", exists: true, want: false},
-		{name: "true", raw: "true", exists: true, want: true},
-		{name: "one", raw: "1", exists: true, want: true},
-		{name: "enabled", raw: "enabled", exists: true, want: true},
-		{name: "false", raw: "false", exists: true, want: false},
-		{name: "typo", raw: "treu", exists: true, want: false},
-	} {
-		test := test
-		t.Run(test.name, func(t *testing.T) {
-			if got := featureSettingEnabled(test.raw, test.exists); got != test.want {
-				t.Fatalf("featureSettingEnabled(%q, %t) = %t, want %t", test.raw, test.exists, got, test.want)
-			}
-		})
+func TestNotesFeatureFlagsAreOffUntilTheyAreTurnedOn(t *testing.T) {
+	flags := map[string]func(noteModelFeatureConfig) bool{
+		"ULTRA_CONTROL_MODEL_NOTES_READ_ENABLED":        func(f noteModelFeatureConfig) bool { return f.readEnabled },
+		"ULTRA_CONTROL_MODEL_NOTES_PROPOSALS_ENABLED":   func(f noteModelFeatureConfig) bool { return f.proposalEnabled },
+		"ULTRA_CONTROL_NOTES_REQUIRE_EXPECTED_REVISION": func(f noteModelFeatureConfig) bool { return f.requireExpectedRevision },
+	}
+	for name := range flags {
+		t.Setenv(name, "")
+	}
+	for name, isOn := range flags {
+		if isOn(newNoteModelFeatureConfigFromEnv()) {
+			t.Errorf("%s is on without a value", name)
+		}
+		t.Setenv(name, "enabled")
+		if !isOn(newNoteModelFeatureConfigFromEnv()) {
+			t.Errorf("%s=enabled does not turn it on", name)
+		}
 	}
 }
 

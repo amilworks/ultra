@@ -37,11 +37,6 @@ type NATSConfig struct {
 	// Zero applies the default.
 	EventPartitions int
 	ConsumerTargets []QueueConsumerTarget
-	// EventIngestConcurrency is how many run-event ingest workers process
-	// events in parallel. Events are partitioned by run ID, so events of the
-	// same run are always processed serially and in delivery order; the
-	// parallelism applies across runs. Zero applies the default.
-	EventIngestConcurrency int
 	// IngestErrorClassifier maps a handler error to a retry class so the
 	// ingest worker can pick the right budget (transient store outages must
 	// never terminate real events; deterministic poison must not wedge the
@@ -423,9 +418,6 @@ func (b *NATSBus) PublishRunEvent(ctx context.Context, event domain.RunEventReco
 	subject := runEventPartitionSubject(b.cfg.EventsSubject, event.RunID, runEventPartitionCount(b.cfg))
 	return b.publish(ctx, subject, event, natsMessageIDForRunEvent(event))
 }
-
-const defaultRunEventIngestConcurrency = 4
-const maxRunEventIngestConcurrency = 64
 
 // runEventIngestNakDelay spaces out in-place retries of events whose ingest
 // failed (e.g. the store is briefly down). Strict partition consumers keep the

@@ -3,15 +3,15 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"errors"
 	"math"
 	"net/http"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/config"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 )
 
@@ -46,19 +46,17 @@ type ModelPrice struct {
 	OutputPerMTok float64 `json:"output_per_mtok"`
 }
 
-// loadModelPricesFromEnv parses ULTRA_CONTROL_MODEL_PRICES, a JSON object of
+// loadModelPricesFromEnv reads ULTRA_CONTROL_MODEL_PRICES. Without prices the cost
+// panel reports token volume only — never a wrong dollar.
+var loadModelPricesFromEnv = config.Setting(modelPricesEnv, map[string]ModelPrice{}, parseModelPrices)
+
+// parseModelPrices reads a JSON object of
 // {"model": {"input_per_mtok": 0.27, "output_per_mtok": 1.10}}. Keys are
-// normalized (lower-cased, trimmed). A parse error logs and yields no prices,
-// which makes the cost panel report token volume only — never a wrong dollar.
-func loadModelPricesFromEnv() map[string]ModelPrice {
-	raw := strings.TrimSpace(os.Getenv(modelPricesEnv))
-	if raw == "" {
-		return map[string]ModelPrice{}
-	}
+// normalized (lower-cased, trimmed).
+func parseModelPrices(raw string) (map[string]ModelPrice, error) {
 	parsed := map[string]ModelPrice{}
 	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
-		log.Printf("admin metrics: ignoring invalid %s: %v", modelPricesEnv, err)
-		return map[string]ModelPrice{}
+		return nil, errors.New("must be a JSON object with the prices of each model (in a file that a shell reads: in single quotes)")
 	}
 	prices := make(map[string]ModelPrice, len(parsed))
 	for model, price := range parsed {
@@ -68,7 +66,7 @@ func loadModelPricesFromEnv() map[string]ModelPrice {
 		}
 		prices[key] = price
 	}
-	return prices
+	return prices, nil
 }
 
 func normalizeModelKey(model string) string {

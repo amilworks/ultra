@@ -3,7 +3,6 @@ package config
 import (
 	"errors"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -33,7 +32,6 @@ type Config struct {
 	NATSEventPartitions        int
 	NATSStreamMaxAge           time.Duration
 	NATSStreamMaxBytes         int64
-	NATSEventIngestConcurrency int
 	NATSWorkerDurable          string
 	NATSTrainingJobsSubject    string
 	NATSTrainingWorkerDurable  string
@@ -72,10 +70,35 @@ type Config struct {
 	RetentionGCBatch          int
 	RunEventDeltaRetention    time.Duration
 	WorkerToken               string
+	// unreadable says what is wrong with each variable that has a value Load cannot read.
+	unreadable []string
 }
 
+// Load reads the environment. A variable that is not set or empty has its default. Validate
+// reports the ones with a value that cannot be read.
 func Load() Config {
-	return Config{
+	var unreadable []string
+	note := func(err error) {
+		if err != nil {
+			unreadable = append(unreadable, err.Error())
+		}
+	}
+	envInt := func(key string, fallback int) int {
+		value, err := read(key, fallback, AtLeast(min(fallback, 1))) // 0 only where it is the default
+		note(err)
+		return value
+	}
+	envDurationSeconds := func(key string, fallback int) time.Duration {
+		value, err := read(key, time.Duration(fallback)*time.Second, Seconds(0))
+		note(err)
+		return value
+	}
+	envBool := func(key string, fallback bool) bool {
+		value, err := read(key, fallback, Switch)
+		note(err)
+		return value
+	}
+	cfg := Config{
 		AppName:     envString("ULTRA_CONTROL_APP_NAME", "BisQue Ultra Control Plane"),
 		AppVersion:  envString("ULTRA_CONTROL_APP_VERSION", "dev"),
 		Environment: strings.ToLower(envString("ULTRA_CONTROL_ENVIRONMENT", envString("ENVIRONMENT", "development"))),
@@ -111,8 +134,7 @@ func Load() Config {
 		// ULTRA_NATS_EVENT_PARTITIONS first, then ULTRA_CONTROL_NATS_EVENT_PARTITIONS;
 		// mirror that precedence exactly so a single shared var keeps both sides
 		// in agreement.
-		NATSEventPartitions:        envInt("ULTRA_NATS_EVENT_PARTITIONS", envInt("ULTRA_CONTROL_NATS_EVENT_PARTITIONS", 64)),
-		NATSEventIngestConcurrency: envInt("ULTRA_CONTROL_NATS_EVENT_INGEST_CONCURRENCY", 4),
+		NATSEventPartitions: envInt("ULTRA_NATS_EVENT_PARTITIONS", envInt("ULTRA_CONTROL_NATS_EVENT_PARTITIONS", 64)),
 		// Retention bounds for the JetStream stream (events are archived in
 		// Postgres; the stream is transport). MaxAge is clamped to >= the 24h
 		// duplicate window in eventbus.
@@ -155,9 +177,18 @@ func Load() Config {
 		RunEventDeltaRetention: envDurationSeconds("ULTRA_CONTROL_RUN_EVENT_DELTA_TTL_SECONDS", 0),
 		WorkerToken:            envString("ULTRA_CONTROL_WORKER_TOKEN", ""),
 	}
+	for _, check := range settings {
+		note(check())
+	}
+	cfg.unreadable = unreadable
+	return cfg
 }
 
+// Validate refuses settings that cannot be read, and in production settings that are missing.
 func (c Config) Validate() error {
+	if len(c.unreadable) > 0 {
+		return errors.New("cannot read the settings: " + strings.Join(c.unreadable, "; "))
+	}
 	if c.Environment != "production" {
 		return nil
 	}
@@ -217,40 +248,4 @@ func envStringList(key string) []string {
 		}
 	}
 	return values
-}
-
-func envDurationSeconds(key string, fallback int) time.Duration {
-	raw := os.Getenv(key)
-	if raw == "" {
-		return time.Duration(fallback) * time.Second
-	}
-	value, err := strconv.Atoi(raw)
-	if err != nil || value < 0 {
-		return time.Duration(fallback) * time.Second
-	}
-	return time.Duration(value) * time.Second
-}
-
-func envBool(key string, fallback bool) bool {
-	raw := strings.TrimSpace(os.Getenv(key))
-	if raw == "" {
-		return fallback
-	}
-	value, err := strconv.ParseBool(raw)
-	if err != nil {
-		return fallback
-	}
-	return value
-}
-
-func envInt(key string, fallback int) int {
-	raw := strings.TrimSpace(os.Getenv(key))
-	if raw == "" {
-		return fallback
-	}
-	value, err := strconv.Atoi(raw)
-	if err != nil || value <= 0 {
-		return fallback
-	}
-	return value
 }

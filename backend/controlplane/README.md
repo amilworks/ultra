@@ -8,6 +8,8 @@ This service is the new Go run-control spine for BisQue Ultra.
 make control-run
 ```
 
+Settings come from the environment. A variable that is empty or not set has its default. `ultra-control migrate` and `ultra-control serve` do not start with a number or a switch that they cannot read; one message names every such variable.
+
 ## Test
 
 ```bash
@@ -27,7 +29,7 @@ The control plane also runs an enabled-by-default expired-lease recovery loop. C
 
 Once an hour the server removes the pieces of uploads that are over: finished, cancelled, or without activity for a week. An upload that rested that long is cancelled first, so a browser that comes back starts it anew. One pass handles at most 1,000 uploads and takes at most ten minutes.
 
-Notes rollout is deliberately fail-closed. All three gates default to `false` when absent: `ULTRA_CONTROL_NOTES_REQUIRE_EXPECTED_REVISION` makes browser PATCH require the revision it read, `ULTRA_CONTROL_MODEL_NOTES_READ_ENABLED` enables bounded run-scoped search/read, and `ULTRA_CONTROL_MODEL_NOTES_PROPOSALS_ENABLED` enables proposal review surfaces. Proposal creation and commit additionally require strict revision enforcement even if the proposal flag is accidentally enabled early. Values are read at control-plane startup and only explicit `true`, `1`, `on`, `yes`, or `enabled` turns a gate on.
+Notes rollout is deliberately fail-closed. All three gates default to `false` when absent: `ULTRA_CONTROL_NOTES_REQUIRE_EXPECTED_REVISION` makes browser PATCH require the revision it read, `ULTRA_CONTROL_MODEL_NOTES_READ_ENABLED` enables bounded run-scoped search/read, and `ULTRA_CONTROL_MODEL_NOTES_PROPOSALS_ENABLED` enables proposal review surfaces. Proposal creation and commit additionally require strict revision enforcement even if the proposal flag is accidentally enabled early. Values are read at control-plane startup: `true`, `1`, `on`, `yes`, or `enabled` turns a gate on, and the server does not start with a word it does not know.
 
 Both model gates are exposed read-only as `features.model_notes_read` and `features.model_notes_proposals` from `/v1/config/public` and `/v2/config/public`; proposal availability is reported only when strict revision enforcement is active. Creating a new run with `selection_context.note_access` returns `503` while model reads are disabled. A matching idempotent replay of an already-created Notes run remains available during rollback or a kill-switch event and is reconciled against its stored canonical Note revisions instead of rereading mutable or deleted Notes. Notes access is a dedicated private-context run mode and cannot currently be combined with selected files, resources, datasets, knowledge, workflows, or tools. `allow_append_proposal` only lets the model create a browser-review proposal; it is never write authority by itself.
 

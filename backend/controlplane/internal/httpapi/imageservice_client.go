@@ -12,11 +12,11 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
+
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/config"
 )
 
 // imageServiceClient asks one of the two services that read the files Go cannot: the image service (libbioimage)
@@ -46,13 +46,10 @@ func (client imageServiceClient) configured() bool { return client.base != "" }
 //     than piling decode work onto the engine. Sized by ULTRA_CONTROL_IMAGE_SERVICE_MAX_CONNS.
 var imageServiceHTTPClient = newImageServiceHTTPClient()
 
+var imageServiceMaxConns = config.Setting("ULTRA_CONTROL_IMAGE_SERVICE_MAX_CONNS", 32, config.AtLeast(1))
+
 func newImageServiceHTTPClient() *http.Client {
-	maxConns := 32
-	if raw := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_IMAGE_SERVICE_MAX_CONNS")); raw != "" {
-		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
-			maxConns = v
-		}
-	}
+	maxConns := imageServiceMaxConns()
 	return &http.Client{
 		Timeout: 60 * time.Second,
 		Transport: &http.Transport{

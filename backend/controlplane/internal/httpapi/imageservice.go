@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/config"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
@@ -487,10 +488,7 @@ func checkedNonNegativeProduct(a, b int64) (int64, bool) {
 
 // byteAdmissionBudgetFromEnv reads the size of a budget in bytes. 0 turns off what the budget is for.
 func byteAdmissionBudgetFromEnv(name string, fallback int64) *byteAdmissionBudget {
-	if parsed, err := strconv.ParseInt(strings.TrimSpace(os.Getenv(name)), 10, 64); err == nil && parsed >= 0 {
-		return newByteAdmissionBudget(parsed)
-	}
-	return newByteAdmissionBudget(fallback)
+	return newByteAdmissionBudget(config.Setting(name, fallback, config.AtLeast[int64](0))())
 }
 
 var (

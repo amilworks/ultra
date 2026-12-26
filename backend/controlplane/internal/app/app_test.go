@@ -294,6 +294,21 @@ func TestAppStartRecoversTrainingJobs(t *testing.T) {
 	}
 }
 
+func TestSettingsThatCannotBeReadStopServeAndMigrate(t *testing.T) {
+	t.Setenv("ULTRA_CONTROL_IDLE_TIMEOUT_SECONDS", "soon")
+	cfg := config.Load()
+	cfg.DatabaseURL = "postgres://127.0.0.1:1/nobody_listens"
+
+	_, serveErr := New(cfg)
+	migrateErr := MigratePostgres(context.Background(), cfg)
+
+	for command, err := range map[string]error{"serve": serveErr, "migrate": migrateErr} {
+		if err == nil || !strings.Contains(err.Error(), "ULTRA_CONTROL_IDLE_TIMEOUT_SECONDS") {
+			t.Errorf("%s: %v, want the name of the setting", command, err)
+		}
+	}
+}
+
 func TestMigratePostgresRequiresDatabaseURL(t *testing.T) {
 	t.Parallel()
 

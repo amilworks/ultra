@@ -1516,14 +1516,13 @@ func TestNATSBusPartitionedIngestPreservesPerRunOrder(t *testing.T) {
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	stream := "ULTRA_TEST_PARTITION_" + suffix
 	bus, err := NewNATSBus(ctx, NATSConfig{
-		URL:                    url,
-		Stream:                 stream,
-		JobsSubject:            "ultra.test." + suffix + ".jobs",
-		EventsSubject:          "ultra.test." + suffix + ".events",
-		CancelSubject:          "ultra.test." + suffix + ".cancel",
-		ImageJobsSubject:       "ultra.test." + suffix + ".image.jobs",
-		EventConsumer:          "ingest-" + suffix,
-		EventIngestConcurrency: 4,
+		URL:              url,
+		Stream:           stream,
+		JobsSubject:      "ultra.test." + suffix + ".jobs",
+		EventsSubject:    "ultra.test." + suffix + ".events",
+		CancelSubject:    "ultra.test." + suffix + ".cancel",
+		ImageJobsSubject: "ultra.test." + suffix + ".image.jobs",
+		EventConsumer:    "ingest-" + suffix,
 	})
 	if err != nil {
 		t.Fatalf("NewNATSBus: %v", err)

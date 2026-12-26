@@ -138,12 +138,13 @@ generated from it.
 
 Single `config.Load()` reading env at startup; no files/flags. Prefix
 `ULTRA_CONTROL_*` with legacy fallbacks chained (e.g. DatabaseURL ← `RUN_STORE_PATH`).
-Helpers `envString/envStringList/envDurationSeconds/envBool/envInt` — envInt rejects
-≤0, envDurationSeconds rejects negatives, both silently fall back to default.
-Durations are `*_SECONDS`/`*_HOURS` integers. `Config.Validate()` (called at top of
-`app.New`) enforces production prerequisites. Subsystem-local httpapi knobs use the
-`newXFromEnv()` constructor pattern inside httpapi instead (image caches, VLM
-captioning, NIfTI decompress, etc.).
+Durations are `*_SECONDS`/`*_HOURS` integers. An empty variable has its default. A number
+or a switch that cannot be read stops the start: `Config.Validate()` (first thing in
+`app.New` and `MigratePostgres`) names all of them in one message, and enforces the
+production prerequisites. Subsystem-local httpapi knobs (image caches, VLM captioning,
+NIfTI decompress, etc.) are package variables next to their use instead,
+`config.Setting(name, default, config.Switch)`; `Load` checks these too. Do not parse
+`os.Getenv` by hand.
 
 Key defaults: HTTP `127.0.0.1:8088` (container: `0.0.0.0:8000`); stream `ULTRA_RUNS`;
 subjects `ultra.runs.jobs` / `ultra.runs.events` / `ultra.runs.cancel` /

@@ -33,6 +33,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/config"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/cifti"
@@ -10585,15 +10586,11 @@ var (
 	niftiDecompressSem     chan struct{}
 )
 
+var niftiDecompressConcurrency = config.Setting("ULTRA_CONTROL_NIFTI_DECOMPRESS_CONCURRENCY", 3, config.AtLeast(1))
+
 func niftiDecompressSemaphore() chan struct{} {
 	niftiDecompressSemOnce.Do(func() {
-		n := 3
-		if raw := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_NIFTI_DECOMPRESS_CONCURRENCY")); raw != "" {
-			if v, err := strconv.Atoi(raw); err == nil && v > 0 {
-				n = v
-			}
-		}
-		niftiDecompressSem = make(chan struct{}, n)
+		niftiDecompressSem = make(chan struct{}, niftiDecompressConcurrency())
 	})
 	return niftiDecompressSem
 }
@@ -10601,24 +10598,9 @@ func niftiDecompressSemaphore() chan struct{} {
 // niftiDecompressTimeout caps a single sidecar build so a corrupt/truncated gzip (or a
 // stuck disk) can't leak a goroutine + open file handle forever. Generous (a 10GB+
 // decompress is legitimate); only a genuine hang trips it.
-func niftiDecompressTimeout() time.Duration {
-	if raw := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_NIFTI_DECOMPRESS_TIMEOUT_S")); raw != "" {
-		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
-			return time.Duration(v) * time.Second
-		}
-	}
-	return 30 * time.Minute
-}
+var niftiDecompressTimeout = config.Setting("ULTRA_CONTROL_NIFTI_DECOMPRESS_TIMEOUT_S", 30*time.Minute, config.Seconds(1))
 
-func niftiDecompressCacheEnabled() bool {
-	if raw, ok := os.LookupEnv("ULTRA_CONTROL_NIFTI_DECOMPRESS_CACHE"); ok {
-		switch strings.ToLower(strings.TrimSpace(raw)) {
-		case "0", "false", "no", "off":
-			return false
-		}
-	}
-	return true
-}
+var niftiDecompressCacheEnabled = config.Setting("ULTRA_CONTROL_NIFTI_DECOMPRESS_CACHE", true, config.Switch)
 
 type niftiDecompressedSidecarIdentity struct {
 	root         string

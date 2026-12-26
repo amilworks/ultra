@@ -116,7 +116,47 @@ def test_recipes_of_the_control_plane_keep_their_identity() -> None:
     assert cases
     for case in cases:
         recipe = case["recipe"]
-        assert video_export._validate_recipe(recipe, case["render_id"], recipe["resource_id"]) == recipe
+        assert (
+            video_export._validate_recipe(recipe, case["render_id"], recipe["resource_id"])
+            == recipe
+        )
+
+
+def _frames(count: int) -> dict[str, Any]:
+    return {
+        "axes": {"T": 2, "C": 3, "Z": count},
+        "source_frame_count": count,
+        "frame_indices": list(range(count)),
+    }
+
+
+def _channels(count: int) -> dict[str, Any]:
+    axes = {"T": 2, "C": count, "Z": 4}
+    return {"axes": axes, "channels": list(range(count)), "channel_colors": []}
+
+
+@pytest.mark.parametrize(
+    ("within", "beyond", "code"),
+    [
+        (_frames(1200), _frames(1201), "invalid_video_recipe"),
+        (_channels(8), _channels(9), "invalid_video_recipe"),
+        ({"enhancement": "x" * 128}, {"enhancement": "x" * 129}, "invalid_video_recipe"),
+        ({"fps": 24}, {"fps": 25}, "unsupported_video_recipe"),
+        ({"max_frame_edge": 1024}, {"max_frame_edge": 2048}, "unsupported_video_recipe"),
+    ],
+)
+def test_a_recipe_stays_within_the_limits(
+    within: dict[str, Any], beyond: dict[str, Any], code: str
+) -> None:
+    def validate(change: dict[str, Any]) -> None:
+        recipe = _recipe("file_stack", "a" * 64, 10) | change
+        written = json.dumps(recipe, separators=(",", ":")).encode()
+        video_export._validate_recipe(recipe, hashlib.sha256(written).hexdigest(), "file_stack")
+
+    validate(within)
+    with pytest.raises(DeterministicDerivativeError) as refused:
+        validate(beyond)
+    assert refused.value.code == code
 
 
 def test_frame_url_freezes_selected_channels_time_and_depth() -> None:

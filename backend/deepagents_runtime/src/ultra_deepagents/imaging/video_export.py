@@ -42,6 +42,8 @@ from ultra_deepagents.derivatives.files import (
     write_atomic,
 )
 from ultra_deepagents.derivatives.locks import DerivativeTarget, publication_lock, work_lock
+from ultra_deepagents.imaging.constants import MAX_COMPOSITE_CHANNELS
+from ultra_deepagents.imaging.engine_api import SCRUB_MAX_DIMENSION
 
 VIDEO_MANIFEST_SCHEMA = "ultra.image-video-export-manifest.v1"
 VIDEO_RECIPE_SCHEMA = "ultra.image-video-export-recipe.v1"
@@ -49,6 +51,17 @@ VIDEO_RENDERER_REVISION = "ultra.slice-video-renderer.v1"
 VIDEO_STATUS_SCHEMA = "ultra.image-video-export-status.v1"
 MAX_FRAME_BYTES = 64 << 20
 MAX_MARKER_BYTES = 1 << 20
+
+# The control plane writes its recipes within the same limits: backend/shared/imaging_limits.json.
+FRAMES_PER_SECOND = 24
+MAX_FRAMES = 1200
+MAX_ENHANCEMENT_LENGTH = 128
+# x264 takes no larger picture.
+MAX_ENCODED_EDGE = 16_384
+# The control plane starts a video again that shows no progress for ten minutes.
+FRAME_TIMEOUT_SECONDS = 180
+ENCODER_TIMEOUT_SECONDS = 300
+
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _RESOURCE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
@@ -151,14 +164,14 @@ def _validate_recipe(recipe: dict[str, Any], render_id: str, resource_id: str) -
         "complete",
     }:
         raise DeterministicDerivativeError("invalid_video_recipe")
-    if _strict_int(ordered["fps"], minimum=1, field="fps") != 24:
+    if _strict_int(ordered["fps"], minimum=1, field="fps") != FRAMES_PER_SECOND:
         raise DeterministicDerivativeError("unsupported_video_recipe")
     source_count = _strict_int(ordered["source_frame_count"], minimum=2, field="source_frame_count")
     expected_source_count = axes["Z"] if ordered["mode"] == "z_sweep" else axes["T"]
     if source_count != expected_source_count:
         raise DeterministicDerivativeError("invalid_video_recipe")
     raw_indices = ordered["frame_indices"]
-    if not isinstance(raw_indices, list) or not raw_indices or len(raw_indices) > 1200:
+    if not isinstance(raw_indices, list) or not 1 <= len(raw_indices) <= MAX_FRAMES:
         raise DeterministicDerivativeError("invalid_video_recipe")
     indices = [_strict_int(value, field="frame_indices") for value in raw_indices]
     if indices != sorted(set(indices)) or indices[0] != 0 or indices[-1] != source_count - 1:
@@ -170,7 +183,7 @@ def _validate_recipe(recipe: dict[str, Any], render_id: str, resource_id: str) -
     if fixed_z >= axes["Z"] or fixed_t >= axes["T"]:
         raise DeterministicDerivativeError("invalid_video_recipe")
     channels = ordered["channels"]
-    if not isinstance(channels, list) or not (1 <= len(channels) <= 8):
+    if not isinstance(channels, list) or not 1 <= len(channels) <= MAX_COMPOSITE_CHANNELS:
         raise DeterministicDerivativeError("invalid_video_recipe")
     normalized_channels = [_strict_int(value, field="channels") for value in channels]
     if len(set(normalized_channels)) != len(normalized_channels) or any(
@@ -188,11 +201,14 @@ def _validate_recipe(recipe: dict[str, Any], render_id: str, resource_id: str) -
         raise DeterministicDerivativeError("invalid_video_recipe")
     if ordered["strict_scalar_slice"] and len(normalized_channels) != 1:
         raise DeterministicDerivativeError("invalid_video_recipe")
-    if not isinstance(ordered["enhancement"], str) or len(ordered["enhancement"]) > 128:
+    enhancement = ordered["enhancement"]
+    if not isinstance(enhancement, str) or len(enhancement) > MAX_ENHANCEMENT_LENGTH:
         raise DeterministicDerivativeError("invalid_video_recipe")
     if not isinstance(ordered["negative"], bool) or ordered["full_resolution"] is not False:
         raise DeterministicDerivativeError("invalid_video_recipe")
-    if _strict_int(ordered["max_frame_edge"], minimum=1, field="max_frame_edge") != 1024:
+    # Frames are asked for without their full resolution, and then have this size at most.
+    frame_edge = _strict_int(ordered["max_frame_edge"], minimum=1, field="max_frame_edge")
+    if frame_edge != SCRUB_MAX_DIMENSION:
         raise DeterministicDerivativeError("unsupported_video_recipe")
     mode = ordered["scalar_render_mode"]
     if mode not in {"intensity", "mask"}:
@@ -305,7 +321,7 @@ def _png_dimensions(data: bytes) -> tuple[int, int]:
         raise DeterministicDerivativeError("invalid_video_frame")
     width = int.from_bytes(data[16:20], "big")
     height = int.from_bytes(data[20:24], "big")
-    if width < 1 or height < 1 or width > 16384 or height > 16384:
+    if not (1 <= width <= MAX_ENCODED_EDGE and 1 <= height <= MAX_ENCODED_EDGE):
         raise DeterministicDerivativeError("invalid_video_frame")
     return width, height
 
@@ -365,7 +381,7 @@ def _fetch_frame(
         method="GET",
     )
     try:
-        with urllib.request.urlopen(request, timeout=180) as response:
+        with urllib.request.urlopen(request, timeout=FRAME_TIMEOUT_SECONDS) as response:
             content_type = response.headers.get_content_type()
             data = response.read(MAX_FRAME_BYTES + 1)
     except urllib.error.HTTPError as exc:
@@ -546,7 +562,8 @@ class _Encoder:
         """Wait until the video is complete."""
         try:
             self._frames.close()
-            complete = self._process.wait(timeout=300) == 0 and self._output.stat().st_size > 0
+            finished = self._process.wait(timeout=ENCODER_TIMEOUT_SECONDS) == 0
+            complete = finished and self._output.stat().st_size > 0
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise self._failure() from exc
         if not complete:

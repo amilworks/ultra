@@ -4,6 +4,9 @@
   "max_composite_channels": 8,
   "max_scalar_volume_bytes": 268435456,
   "max_video_frames": 1200,
+  "video_frames_per_second": 24,
+  "max_video_frame_edge": 1024,
+  "max_video_enhancement_length": 128,
   "max_feature_ids": 64,
   "max_feature_ids_bytes": 1024,
   "bioio_extensions": [".czi", ".dv", ".lif", ".nd2", ".r3d"]

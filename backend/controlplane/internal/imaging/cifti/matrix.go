@@ -205,14 +205,14 @@ func Connectivity(mat *Matrix, m Meta, nodes int) (map[string]any, error) {
 		}
 		labels = structureLabelsForRows(m.Rows.Structures, mat.physRows, idx)
 	}
-	lo, hi := float32(math.Inf(1)), float32(math.Inf(-1))
+	lo, hi := float32(math.MaxFloat32), float32(-math.MaxFloat32)
 	for _, v := range conn {
-		if v < lo {
-			lo = v
+		if v >= -math.MaxFloat32 && v <= math.MaxFloat32 {
+			lo, hi = min(lo, v), max(hi, v)
 		}
-		if v > hi {
-			hi = v
-		}
+	}
+	if lo > hi { // JSON has no infinity to say that there is no finite value
+		lo, hi = 0, 0
 	}
 	buf := make([]byte, len(conn)*4)
 	for i, v := range conn {

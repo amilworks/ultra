@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"image/color"
 	"image/png"
 	"math"
@@ -470,6 +471,41 @@ func TestCarpetAndConnectivityWithAMissingValue(t *testing.T) {
 	r := decodeFloat32(t, connectivity["data"].(string), 9)
 	if r[0] != 1 || math.Abs(float64(r[1])+1) > 1e-6 || r[2] == r[2] || r[5] == r[5] || r[8] != 1 {
 		t.Errorf("correlations = %v", r)
+	}
+}
+
+// Correlations on Fisher's scale are infinite on the diagonal.
+func TestConnectivityWithInfiniteValues(t *testing.T) {
+	t.Parallel()
+	inf := float32(math.Inf(1))
+	for name, test := range map[string]struct {
+		values   [2][2]float32
+		min, max float32
+	}{
+		"diagonal": {[2][2]float32{{inf, 0.5}, {-0.25, inf}}, -0.25, 0.5},
+		"all":      {[2][2]float32{{inf, inf}, {inf, inf}}, 0, 0},
+	} {
+		path, _ := imagingtest.WriteCiftiWithOptions(t, "z.pconn.nii", 2, 2, imagingtest.CiftiOptions{RowRole: "parcels", ColRole: "parcels"},
+			func(row, col int) float32 { return test.values[row][col] })
+		meta, err := ReadMeta(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mat, err := OpenMatrix(path, meta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		connectivity, err := Connectivity(mat, meta, ConnectivityMaxNodes)
+		mat.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := json.Marshal(connectivity); err != nil || connectivity["min"] != test.min || connectivity["max"] != test.max {
+			t.Errorf("%s: min = %v, max = %v, error %v", name, connectivity["min"], connectivity["max"], err)
+		}
+		if r := decodeFloat32(t, connectivity["data"].(string), 4); r[0] != inf || r[1] != test.values[0][1] {
+			t.Errorf("%s: values = %v", name, r)
+		}
 	}
 }
 

@@ -322,6 +322,36 @@ def test_an_output_is_written_in_place_of_what_has_its_name(folders: Path) -> No
     assert other.read_text() == "another file"
 
 
+def test_an_output_that_is_written_once_is_never_replaced(folders: Path) -> None:
+    paths = _paths(folders)
+    file = paths.write_output("evidence.json", b"sealed", once=True)
+    before = file.stat()
+
+    assert paths.write_output("evidence.json", b"sealed", once=True) == file
+    after = file.stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+    for other in (b"other", b"sealed and more", b""):
+        with pytest.raises(ToolFailure) as failure:
+            paths.write_output("evidence.json", other, once=True)
+        assert failure.value.code == "file_exists"
+        assert str(folders) not in str(failure.value)
+    assert file.read_bytes() == b"sealed"
+
+
+@pytest.mark.parametrize("change", [_link_the_file, _make_a_pipe, _make_a_folder])
+def test_only_a_file_counts_as_written_before(folders: Path, change) -> None:
+    paths = _paths(folders)
+    file = paths.write_output("evidence.json", b"sealed", once=True)
+    other = _write(folders / "outputs" / "other.json", "sealed")
+    change(file, other)
+
+    with pytest.raises(ToolFailure):
+        paths.write_output("evidence.json", b"sealed", once=True)
+
+    assert other.read_text() == "sealed"
+
+
 def test_an_output_is_not_written_through_a_linked_folder(folders: Path) -> None:
     (folders / "outputs/pages").symlink_to(folders / "elsewhere")
 

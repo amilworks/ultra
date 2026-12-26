@@ -9,10 +9,13 @@ from typing import Any
 import pytest
 import ultra_deepagents.papers.table_evidence as table_evidence
 from ultra_deepagents.papers.table_evidence import (
+    DEPLOYMENT_ATTESTATION_SCHEMA,
     PAPER_TABLE_EVIDENCE_SCHEMA,
     PROMPT_INJECTION_NEUTRALITY,
     ObservationStatus,
     PaperTableEvidenceValidationError,
+    canonical_json_bytes,
+    parse_deployment_attestation,
     seal_paper_table_evidence,
 )
 
@@ -689,3 +692,60 @@ def test_effective_model_input_pixels_are_enforced_per_cell() -> None:
     payload["inference"]["model_input_width_px"] = 67
     payload["inference"]["model_input_height_px"] = 100
     _expect_error(payload, "insufficient_effective_cell_resolution")
+
+
+_ATTESTATION = {
+    "schema": DEPLOYMENT_ATTESTATION_SCHEMA,
+    "authority": "science-platform-ci",
+    "request_model_id": "vision",
+    "model_id": "Qwen/Qwen3.6-27B-Instruct",
+    "model_revision": "release-2026-07-01.4f9c2d1",
+    "runtime_identity": "sha256:" + "c" * 64,
+    "response_system_fingerprint": "fp_1",
+}
+
+
+@pytest.mark.parametrize("fingerprint", ["fp_1", None])
+def test_an_attestation_is_read_as_it_was_written(fingerprint: str | None) -> None:
+    attestation = {**_ATTESTATION, "response_system_fingerprint": fingerprint}
+    assert parse_deployment_attestation(canonical_json_bytes(attestation)) == attestation
+
+
+@pytest.mark.parametrize(
+    ("change", "code", "path"),
+    [
+        ({"schema": "ultra.qwen-vlm-deployment-attestation.v2"}, "unsupported_schema", "$.schema"),
+        ({"authority": "somebody at the lab"}, "invalid_identifier", "$.authority"),
+        ({"request_model_id": " "}, "invalid_text", "$.request_model_id"),
+        ({"model_id": "llama-4"}, "non_qwen_model", "$.model_id"),
+        ({"model_revision": "Latest"}, "mutable_revision", "$.model_revision"),
+        ({"runtime_identity": "vllm:0.12"}, "invalid_runtime_identity", "$.runtime_identity"),
+        ({"response_system_fingerprint": ""}, "invalid_text", "$.response_system_fingerprint"),
+        ({"note": "one key more"}, "unexpected_keys", "$"),
+    ],
+)
+def test_an_attestation_must_name_an_unchanging_deployment(
+    change: dict[str, Any], code: str, path: str
+) -> None:
+    with pytest.raises(PaperTableEvidenceValidationError) as error:
+        parse_deployment_attestation(canonical_json_bytes({**_ATTESTATION, **change}))
+    assert (error.value.code, error.value.path) == (code, path)
+
+
+@pytest.mark.parametrize(
+    ("payload", "code"),
+    [
+        (b"", "invalid_attestation"),
+        (b"\xff", "invalid_attestation"),
+        (b"[]", "invalid_object"),
+        (b"{}", "missing_keys"),
+        (json.dumps(_ATTESTATION).encode(), "noncanonical_json"),
+        (canonical_json_bytes(_ATTESTATION) + b"\n", "noncanonical_json"),
+        (b'{"authority":"somebody",' + canonical_json_bytes(_ATTESTATION)[1:], "noncanonical_json"),
+    ],
+    ids=["empty", "no text", "a list", "no keys", "spaces", "a line end", "a key given twice"],
+)
+def test_an_attestation_has_only_one_form(payload: bytes, code: str) -> None:
+    with pytest.raises(PaperTableEvidenceValidationError) as error:
+        parse_deployment_attestation(payload)
+    assert error.value.code == code

@@ -1,4 +1,4 @@
-"""What the tests of the agent's tools share: a control plane, and a call as the agent makes it."""
+"""What the tests of the agent's tools share: the servers they ask, and a call as the agent makes it."""
 
 from __future__ import annotations
 
@@ -10,7 +10,10 @@ import httpx
 import pytest
 from langchain.tools import ToolRuntime
 from langchain_core.tools import BaseTool
+from langchain_openai import ChatOpenAI
+from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
+from ultra_deepagents.model import build_vision_chat_model
 
 
 class FakeControlPlane:
@@ -36,10 +39,37 @@ class FakeControlPlane:
         answer = self.answers[request.url.path]
         if callable(answer):
             answer = answer(json.loads(request.content))
-        if isinstance(answer, Exception):
-            raise answer
-        status, body = answer if isinstance(answer, tuple) else (200, answer)
-        return httpx.Response(status, json=body)
+        return _response(answer)
+
+
+def fake_vision_endpoint(monkeypatch: pytest.MonkeyPatch, *answers: Any) -> list[httpx.Request]:
+    """Let the real client of the vision model get ``answers``, the last of them again and again.
+
+    An answer is ``(status, JSON value)`` or an exception of the network. Returns the list of the
+    requests, which grows with each call.
+    """
+    requests: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return _response(answers[min(len(requests), len(answers)) - 1])
+
+    def build(settings: RuntimeSettings) -> ChatOpenAI:
+        model = build_vision_chat_model(settings)
+        model.root_client._client = httpx.Client(
+            transport=httpx.MockTransport(answer), base_url=settings.qwen_vlm_base_url
+        )
+        return model
+
+    monkeypatch.setattr("ultra_deepagents.vision.client.build_vision_chat_model", build)
+    return requests
+
+
+def _response(answer: Any) -> httpx.Response:
+    if isinstance(answer, Exception):
+        raise answer
+    status, body = answer if isinstance(answer, tuple) else (200, answer)
+    return httpx.Response(status, json=body)
 
 
 def call_tool(

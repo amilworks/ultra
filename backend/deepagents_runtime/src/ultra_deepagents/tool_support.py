@@ -167,22 +167,36 @@ class RunPaths:
             os.close(descriptor)
         raise _no_such_file(file.name)
 
-    def write_output(self, name: str, data: bytes) -> Path:
-        """Write ``/outputs/<name>``, in place of a file or a link that has this name."""
+    def write_output(self, name: str, data: bytes, *, once: bool = False) -> Path:
+        """Write ``/outputs/<name>``, in place of a file or a link that has this name.
+
+        With ``once`` nothing is replaced: what has this name must be a file with the same bytes.
+        """
         if self._outputs is None:
             raise ToolFailure("no_output_folder", "This run has no /outputs folder.")
+        path = self._outputs / name
         *folders, leaf = name.split("/")
         self._outputs.mkdir(parents=True, exist_ok=True)
         with open_directory_chain_no_follow(
             self._outputs, folders, create=True, mode=0o777
         ) as folder:
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(leaf, dir_fd=folder)
+            if not once:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(leaf, dir_fd=folder)
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC
-            descriptor = os.open(leaf, flags, 0o666, dir_fd=folder)
+            try:
+                descriptor = os.open(leaf, flags, 0o666, dir_fd=folder)
+            except FileExistsError:
+                with self.open(path) as stream:
+                    if stream.read(len(data) + 1) == data:
+                        return path
+                raise ToolFailure("file_exists", f"There is another /outputs/{name}.") from None
         with os.fdopen(descriptor, "wb") as stream:
             stream.write(data)
-        return self._outputs / name
+            if once:
+                stream.flush()
+                os.fsync(descriptor)
+        return path
 
     def _candidates(self, path: str) -> list[Path]:
         """Where the file may be. What is saved in /workspace/outputs is collected into

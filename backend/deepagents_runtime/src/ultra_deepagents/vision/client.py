@@ -1,20 +1,29 @@
 """The one way to ask the vision model: with a deadline, bounded concurrency and retries.
 
-Its address and its key stay on this host; the code sandbox never sees them.
+Its address and its key stay on this host. The code sandbox never sees them, and no failure
+that a tool shows to the agent names them.
 """
 
 from __future__ import annotations
 
+import logging
 import os
 import threading
-import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
-from langchain_core.messages import HumanMessage
+import openai
+from langchain_core.messages import AIMessage, HumanMessage
 
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.model import build_vision_chat_model
+from ultra_deepagents.tool_support import ToolFailure
+
+logger = logging.getLogger(__name__)
+
+_FAST_MAX_TOKENS = 768  # triage budget: a quick label needs no long CoT
+_MAX_REASON_CHARS = 300
 
 
 def _resolve_max_inflight_vlm_workers() -> int:
@@ -85,90 +94,116 @@ def _invoke_with_deadline(call: Any, *, timeout: float) -> Any:
     return box.get("value")
 
 
-_FAST_MAX_TOKENS = 768  # triage budget: a quick label needs no long CoT
+@dataclass(frozen=True, slots=True)
+class VlmReply:
+    """What the model wrote, how it was sampled, and what the endpoint says about itself."""
+
+    text: str  # exactly as written, with the whitespace around it
+    reasoning: str
+    finish_reason: str
+    usage: dict[str, Any]
+    sampling: dict[str, Any]
+    model_id: str
+    system_fingerprint: str | None
 
 
-def _mode_max_tokens(mode: str, default_max_tokens: int) -> int:
-    return (
-        min(default_max_tokens, _FAST_MAX_TOKENS)
-        if str(mode).lower() == "fast"
-        else default_max_tokens
-    )
+class VisionClient:
+    """The vision model of one run. Tools ask it from several threads at once."""
+
+    def __init__(self, settings: RuntimeSettings) -> None:
+        self._model = build_vision_chat_model(settings)
+        self._max_tokens = settings.qwen_vlm_max_tokens
+        self._largest_budget = settings.qwen_vlm_max_input_tokens - 4000
+        # An analysis of a hundred images fans out into many calls. No more of them are sent at a
+        # time than the server works on at once (its max-num-seqs).
+        self._permits = threading.Semaphore(settings.qwen_vlm_max_concurrency)
+        # The model answers well within the request timeout, 1.5x is headroom. That timeout runs
+        # between two bytes, so only this deadline guarantees that a call returns.
+        self._deadline = settings.qwen_vlm_request_timeout_seconds * 1.5
+
+    def ask(
+        self,
+        images: Sequence[str],
+        question: str,
+        mode: str,
+        *,
+        response_format: dict[str, str] | None = None,
+    ) -> VlmReply:
+        """Ask one question about ``images``, which are data URLs. Without an answer it raises.
+
+        A model that spends its whole budget before the first word of the answer is asked again with
+        twice the budget, up to three times in all.
+        """
+        message = HumanMessage(
+            content=[
+                {"type": "text", "text": question},
+                *({"type": "image_url", "image_url": {"url": url}} for url in images),
+            ]
+        )
+        mode = mode.lower()
+        budget = min(self._max_tokens, _FAST_MAX_TOKENS) if mode == "fast" else self._max_tokens
+        for _ in range(3):
+            sampling = _sampling(mode, budget)
+            options = {"response_format": response_format} if response_format else {}
+            reply = _reply(self._invoke(message, {**sampling, **options}), sampling)
+            if reply.text.strip():
+                return reply
+            larger = min(budget * 2, self._largest_budget)
+            if reply.finish_reason != "length" or larger <= budget:
+                break
+            budget = larger
+        raise ToolFailure(
+            "vision_model_no_answer",
+            f"The vision model returned no answer (finish_reason={reply.finish_reason or 'unknown'}, "
+            f"tokens in={reply.usage.get('input_tokens')}/out={reply.usage.get('output_tokens')}, "
+            f"budget={reply.sampling['max_tokens']}). Treat as uncertain; retry with a tighter "
+            "question or fewer/smaller images.",
+        )
+
+    def _invoke(self, message: HumanMessage, options: dict[str, Any]) -> AIMessage:
+        model = self._model.bind(**options)
+        # The permit is taken here and not in the thread that has the deadline: a call that hangs
+        # would never give it back, and every other call of the run would wait for it.
+        with self._permits:
+            try:
+                answer: AIMessage = _invoke_with_deadline(
+                    lambda: model.invoke([message]), timeout=self._deadline
+                )
+            except Exception as error:
+                failure = _failure(error)
+                cause: BaseException = error
+                while cause.__cause__:
+                    cause = cause.__cause__
+                # An endpoint may repeat the whole request in its refusal, hence the limits.
+                logger.warning("%s: %.500r from %.500r", failure.code, error, cause)
+                raise failure from None
+        return answer
 
 
-def _message_text(resp: Any) -> str:
-    """Extract text from an AIMessage whose content may be a str OR a list of content
-    blocks (some vLLM response shapes) — str(list) would otherwise emit a Python repr."""
-    content = getattr(resp, "content", "")
-    if isinstance(content, str):
-        return content.strip()
-    if isinstance(content, list):
-        out: list[str] = []
-        for block in content:
-            if isinstance(block, str):
-                out.append(block)
-            elif isinstance(block, dict) and block.get("type") == "text" and block.get("text"):
-                out.append(str(block["text"]))
-        return " ".join(out).strip()
-    return str(content).strip()
+def _failure(error: Exception) -> ToolFailure:
+    """What the agent is told. The exception's own text may hold an address, so it is left out.
 
-
-def _message_exact_text(resp: Any) -> str | None:
-    """Return the exact text carried by one model content field.
-
-    Ordinary vision responses intentionally use :func:`_message_text` for convenient
-    normalization. Durable paper evidence must instead hash the exact ``AIMessage``
-    text, including leading/trailing whitespace. A structured response with multiple
-    content blocks has no single lossless text representation, so refuse it rather
-    than inventing separators and calling the result raw provenance.
+    None of these is worth another call. The model's client has repeated what it could, and a
+    connection that hangs would only bind another thread.
     """
-
-    content = getattr(resp, "content", "")
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list) and len(content) == 1:
-        block = content[0]
-        if isinstance(block, str):
-            return block
-        if isinstance(block, dict) and block.get("type") == "text":
-            text = block.get("text")
-            if isinstance(text, str):
-                return text
-    return None
-
-
-def _message_reasoning(resp: Any) -> str:
-    """The non-streamed response may carry the CoT under 'reasoning' OR 'reasoning_content'."""
-    ak = getattr(resp, "additional_kwargs", {}) or {}
-    return str(ak.get("reasoning_content") or ak.get("reasoning") or "").strip()
+    if isinstance(error, (_VlmDeadlineError, openai.APITimeoutError)):
+        code, reason = "vision_model_timeout", "The vision model did not respond in time."
+    elif isinstance(error, _VlmCapacityError):
+        code, reason = "vision_model_saturated", "Too many calls to the vision model are stalled."
+    elif isinstance(error, openai.APIStatusError) and error.status_code < 500:
+        code = "vision_model_refused"
+        reason = f"The vision model refused the request (HTTP {error.status_code})."
+        if isinstance(error.body, dict) and error.body.get("message"):
+            reason += f' It says: "{str(error.body["message"])[:_MAX_REASON_CHARS]}".'
+    elif isinstance(error, openai.APIError):
+        code, reason = "vision_model_unavailable", "The vision model is unavailable."
+    else:
+        code, reason = "vision_model_failed", "The answer of the vision model could not be read."
+    return ToolFailure(code, f"{reason} Proceed without the second opinion.")
 
 
-def _message_response_identity(resp: Any) -> tuple[str | None, str | None]:
-    """Return endpoint-reported identity metadata without inventing missing values."""
-
-    metadata = getattr(resp, "response_metadata", {}) or {}
-    if not isinstance(metadata, dict):
-        return None, None
-    model_values = {
-        str(metadata[key]).strip()
-        for key in ("model_name", "model", "model_id")
-        if isinstance(metadata.get(key), str) and str(metadata[key]).strip()
-    }
-    if len(model_values) > 1:
-        raise ValueError("endpoint returned conflicting model identity fields")
-    model_id = next(iter(model_values), None)
-    fingerprint_raw = metadata.get("system_fingerprint")
-    fingerprint = (
-        str(fingerprint_raw).strip()
-        if isinstance(fingerprint_raw, str) and str(fingerprint_raw).strip()
-        else None
-    )
-    return model_id, fingerprint
-
-
-def _sampling_preset(mode: str, max_tokens: int) -> dict[str, Any]:
-    """Per-request sampling. Modes, all with ``top_k`` + ``chat_template_kwargs``
-    via ``extra_body`` (vLLM extensions):
+def _sampling(mode: str, max_tokens: int) -> dict[str, Any]:
+    """The request parameters of a mode; ``extra_body`` holds what only vLLM knows.
       - fast: thinking OFF, low (768) budget — quick triage/classification of MANY images.
       - grounded (default): thinking OFF, full budget — a careful descriptive/diagnostic
         read of ONE image that stays anchored to the pixels.
@@ -184,151 +219,29 @@ def _sampling_preset(mode: str, max_tokens: int) -> dict[str, Any]:
     thinking is a liability, not an asset; reserve it (reasoning/precise) for a narrow, specific
     check (a single detection crop, an exact figure/number) where a verifiable target backstops it.
     """
-    mode = str(mode).lower()
-    if mode == "fast":
-        return {
-            "max_tokens": max_tokens,
-            "temperature": 0.7,
-            "top_p": 0.8,
-            "extra_body": {"top_k": 20, "chat_template_kwargs": {"enable_thinking": False}},
-        }
-    if mode == "grounded":
-        # thinking OFF (no confabulation) but the FULL output budget, unlike fast's 768 cap —
-        # a thorough grounded read, the validated default for descriptive/diagnostic judgment.
-        return {
-            "max_tokens": max_tokens,
-            "temperature": 0.7,
-            "top_p": 0.8,
-            "extra_body": {"top_k": 20, "chat_template_kwargs": {"enable_thinking": False}},
-        }
-    base: dict[str, Any] = {
+    thinks = mode not in {"fast", "grounded"}
+    sampling: dict[str, Any] = {
         "max_tokens": max_tokens,
-        "top_p": 0.95,
-        "extra_body": {"top_k": 20, "chat_template_kwargs": {"enable_thinking": True}},
+        "temperature": 0.7,
+        "top_p": 0.8,
+        "extra_body": {"top_k": 20, "chat_template_kwargs": {"enable_thinking": thinks}},
     }
     if mode == "precise":
-        return {**base, "temperature": 0.6}
-    return {**base, "temperature": 1.0, "presence_penalty": 0.0}
+        sampling.update(temperature=0.6, top_p=0.95)
+    elif thinks:
+        sampling.update(temperature=1.0, top_p=0.95, presence_penalty=0.0)
+    return sampling
 
 
-class VisionClient:
-    def __init__(self, settings: RuntimeSettings) -> None:
-        self._settings = settings
-        self._model = build_vision_chat_model(settings)
-        # Shared across every inspect_images call this run: when the agent fans out many
-        # parallel image inspections (a 100-image analysis), this caps how many actually
-        # hit the VLM at once so we never exceed the server's max-num-seqs. langgraph runs
-        # sync tools in a thread pool, so a threading.Semaphore bounds them correctly.
-        self._semaphore = threading.Semaphore(max(1, int(settings.qwen_vlm_max_concurrency)))
-        # Hard wall-clock cap on a single VLM HTTP call. The VLM answers well within the
-        # request timeout; 1.5x is headroom. httpx's inter-byte read timeout cannot bound a
-        # dribbling half-dead connection, so this is the real guarantee the call returns.
-        self._wall_clock_cap = max(1.0, float(settings.qwen_vlm_request_timeout_seconds) * 1.5)
-
-    def ask(
-        self,
-        images: Sequence[str],
-        question: str,
-        mode: str,
-        *,
-        response_format: dict[str, str] | None = None,
-    ) -> dict[str, Any]:
-        """Ask one question about ``images`` (data URLs) with the mode's preset, bounded
-        concurrency, transient-error backoff (3 attempts), and a monotonic budget-doubling
-        retry on mid-<think> truncation. Returns {content, reasoning, finish, usage, ...}
-        or {error}."""
-        message = HumanMessage(
-            content=[
-                {"type": "text", "text": question},
-                *({"type": "image_url", "image_url": {"url": url}} for url in images),
-            ]
-        )
-        max_tokens = _mode_max_tokens(mode, int(self._settings.qwen_vlm_max_tokens))
-        content = reasoning = finish = ""
-        response_model_id: str | None = None
-        response_system_fingerprint: str | None = None
-        usage: dict[str, Any] = {}
-        for attempt in range(3):
-            transient: Exception | None = None
-            bind_kwargs = _sampling_preset(mode, max_tokens)
-            if response_format is not None:
-                bind_kwargs["response_format"] = dict(response_format)
-            # Acquire OUTSIDE the deadline-bounded call so the permit is always released
-            # in this (surviving) thread — never in an abandoned worker thread (which
-            # would leak the permit and starve every other vision call, as it did live).
-            self._semaphore.acquire()  # bound concurrent VLM calls to the server's capacity
-            try:
-                resp = _invoke_with_deadline(
-                    lambda: self._model.bind(**bind_kwargs).invoke([message]),
-                    timeout=self._wall_clock_cap,
-                )
-            except _VlmDeadlineError:
-                # A stalled/half-dead connection httpx's inter-byte timeout cannot catch.
-                # Fail fast — retrying re-hits the dead connection and leaks another thread.
-                return {
-                    "error": (
-                        f"ERROR: vision model did not respond within {self._wall_clock_cap:.0f}s "
-                        "(connection stalled). Proceed without the second opinion."
-                    )
-                }
-            except _VlmCapacityError:
-                return {
-                    "error": (
-                        "ERROR: vision model call capacity is occupied by stalled requests; "
-                        "no additional worker thread was created. Proceed without the second opinion."
-                    )
-                }
-            except (TimeoutError, ConnectionError, OSError) as exc:
-                transient = exc  # backoff + retry happens after the semaphore is released
-            except Exception as exc:  # noqa: BLE001 - any other model error -> structured, never raise
-                return {
-                    "error": (
-                        f"ERROR: vision model call failed ({type(exc).__name__}: {str(exc)[:160]}). "
-                        "Proceed without the second opinion."
-                    )
-                }
-            finally:
-                self._semaphore.release()
-            if transient is not None:
-                if attempt < 2:
-                    time.sleep(1.0 * (attempt + 1))  # brief backoff on a transient endpoint blip
-                    continue
-                return {
-                    "error": (
-                        f"ERROR: vision model unavailable after retries ({type(transient).__name__}: "
-                        f"{str(transient)[:160]}). Proceed without the second opinion."
-                    )
-                }
-            content = _message_text(resp)
-            exact_content = _message_exact_text(resp)
-            reasoning = _message_reasoning(resp)
-            try:
-                response_model_id, response_system_fingerprint = _message_response_identity(resp)
-            except ValueError as exc:
-                return {
-                    "error": (
-                        f"ERROR: vision model response identity was invalid ({exc}). "
-                        "Proceed without the second opinion."
-                    )
-                }
-            finish = str((resp.response_metadata or {}).get("finish_reason") or "")
-            usage = resp.usage_metadata or {}
-            if not content and finish == "length" and attempt < 2:
-                grown = min(max_tokens * 2, self._settings.qwen_vlm_max_input_tokens - 4000)
-                if (
-                    grown > max_tokens
-                ):  # only retry if the budget can actually grow within the window
-                    max_tokens = grown
-                    continue
-            break
-        return {
-            "content": content,
-            "exact_content": exact_content,
-            "reasoning": reasoning,
-            "finish": finish,
-            "usage": usage,
-            "budget": max_tokens,
-            "sampling": _sampling_preset(mode, max_tokens),
-            "response_model_id": response_model_id,
-            "response_system_fingerprint": response_system_fingerprint,
-        }
+def _reply(message: AIMessage, sampling: dict[str, Any]) -> VlmReply:
+    metadata, extra = message.response_metadata, message.additional_kwargs
+    return VlmReply(
+        text=str(message.text),
+        # Servers differ in the name of this field.
+        reasoning=str(extra.get("reasoning_content") or extra.get("reasoning") or "").strip(),
+        finish_reason=str(metadata.get("finish_reason") or ""),
+        usage=dict(message.usage_metadata or {}),
+        sampling=sampling,
+        model_id=str(metadata.get("model_name") or ""),
+        system_fingerprint=metadata.get("system_fingerprint") or None,
+    )

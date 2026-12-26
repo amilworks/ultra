@@ -5,7 +5,7 @@ import {
   ViewerMetadataGroup,
 } from "@/components/viewer/ViewerMetadata";
 import type { Anatomy, SourceChannel, Vec3 } from "../engine/protocol";
-import { plain } from "../model/numbers";
+import { grouped, plain } from "../model/numbers";
 import { placeName } from "../model/plate";
 import { fullValue } from "../model/reading";
 import { AXES, axesOf, channelName, toWorld, type Axis, type LensFile } from "../model/source";
@@ -50,7 +50,7 @@ export function Metadata({ name }: { name: string }) {
   const { timeAxis, noData, channels, levels } = info;
   const axes = axesOf(file);
   const samples = (size: Vec3) => {
-    const lengths = axes.map((axis) => size[axis].toLocaleString());
+    const lengths = axes.map((axis) => grouped(size[axis]));
     return `${lengths.join(" × ")} ${file.hasDepth ? "vox" : "px"}`;
   };
   const spacing = axes
@@ -81,7 +81,7 @@ export function Metadata({ name }: { name: string }) {
             { label: "Size", value: samples(file.size) },
             file.isCalibrated && { label: "Spacing", value: `${spacing} ${units.length}` },
             file.isPatient && { label: "Orientation", value: orientationOf(file) },
-            hasTime && { label: "Time points", value: info.times.toLocaleString() },
+            hasTime && { label: "Time points", value: grouped(info.times) },
             hasTime &&
               timeAxis !== null && {
                 label: "Time step",

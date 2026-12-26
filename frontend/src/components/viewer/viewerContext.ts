@@ -13,9 +13,12 @@ const joined = (parts: ReadonlyArray<string | null | undefined | false>): string
 const size = (file: UploadedFileRecord): string | null =>
   Number.isFinite(file.size_bytes) && file.size_bytes > 0 ? formatBytes(file.size_bytes) : null;
 
+/** `2,048`, whatever the browser writes elsewhere: here a point is for decimals, as in 4.1 MB. */
+const grouped = (count: number): string => count.toLocaleString("en-US");
+
 /** "Image · 512 × 512 px": what the engine found, with the grid it is measured on. */
 const gridContext = (kind: "Image" | "Stack" | "Volume", samples: readonly number[]): string => {
-  const grid = samples.map((value) => value.toLocaleString()).join(" × ");
+  const grid = samples.map(grouped).join(" × ");
   return joined([kind, `${grid} ${samples.length > 2 ? "vox" : "px"}`]);
 };
 
@@ -73,7 +76,7 @@ export const describeViewerFile = (
     return joined([
       "CIFTI-2",
       type ?? "connectivity",
-      Boolean(rows && cols) && `${rows?.toLocaleString()} × ${cols?.toLocaleString()}`,
+      rows && cols ? `${grouped(rows)} × ${grouped(cols)}` : null,
     ]);
   }
   if (info.kind === "scene3d") {

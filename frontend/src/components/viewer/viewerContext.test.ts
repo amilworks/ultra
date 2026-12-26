@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { formatBytes } from "@/lib/format";
 import type { UploadedFileRecord, UploadViewerInfo } from "@/types";
@@ -57,6 +57,24 @@ describe("describeViewerFile", () => {
     expect(says(null)).toBe(describeViewerFile(file("cell.tiff")));
     expect(says([1600, 900])).toBe("Image · 1,600 × 900 px");
     expect(says([512, 512, 40])).toBe("Volume · 512 × 512 × 40 vox");
+  });
+
+  it("has a comma between thousands, also in a browser that writes points there", () => {
+    const written = Number.prototype.toLocaleString;
+    const german = vi.spyOn(Number.prototype, "toLocaleString").mockImplementation(function (
+      this: number,
+      language?: Intl.LocalesArgument
+    ) {
+      return written.call(this, language ?? "de-DE");
+    });
+    const cifti = info({ kind: "cifti", cifti: { cifti_type: "dconn", rows: 91282, cols: 91282 } });
+    const says = [
+      (2048).toLocaleString(),
+      describeViewerFile(file("cell.tiff"), { samples: [2048, 1536] }),
+      describeViewerFile(file("rest.dconn.nii"), { info: cifti }),
+    ];
+    german.mockRestore();
+    expect(says).toEqual(["2.048", "Image · 2,048 × 1,536 px", "CIFTI-2 · dconn · 91,282 × 91,282"]);
   });
 
   it("names the documents and the data files", () => {

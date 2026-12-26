@@ -30,6 +30,10 @@ export const plain = (value: number, digits = 12): string => {
 /** A whole number as it is, any other one with six digits. */
 export const short = (value: number): string => plain(value, 6);
 
+/** `1,024`, whatever the browser writes elsewhere: with German habits 1.024 pixels would look like
+ * one. */
+export const grouped = (count: number): string => count.toLocaleString("en-US");
+
 /** A round step, a power of ten, that divides `range` into at least `parts` parts. */
 export const roundStep = (range: number, parts: number): number =>
   range > 0 && Number.isFinite(range)

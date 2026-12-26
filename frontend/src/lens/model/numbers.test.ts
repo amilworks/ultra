@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { digitsFor, fixed, parseNumber, plain, roundStep, short, toStep } from "./numbers";
+import { describe, expect, it, vi } from "vitest";
+import { digitsFor, fixed, grouped, parseNumber, plain, roundStep, short, toStep } from "./numbers";
 
 /** How the positions of neighbouring samples read. */
 const positions = (start: number, step: number, count: number): string[] =>
@@ -96,6 +96,20 @@ describe("a value that is not whole has six digits", () => {
 it("writes a whole value with all its digits", () => {
   expect([short(37), short(-1024), short(4294967295)]).toEqual(["37", "-1024", "4294967295"]);
   expect(short(2 ** 53)).toBe("9007199254740992");
+});
+
+describe("a count", () => {
+  it("has a comma between its thousands, also in a browser that writes points there", () => {
+    const written = Number.prototype.toLocaleString;
+    const german = vi.spyOn(Number.prototype, "toLocaleString").mockImplementation(function (
+      this: number,
+      language?: Intl.LocalesArgument,
+    ) {
+      return written.call(this, language ?? "de-DE");
+    });
+    expect([(1024).toLocaleString(), grouped(1024), grouped(12)]).toEqual(["1.024", "1,024", "12"]);
+    german.mockRestore();
+  });
 });
 
 describe("a round step", () => {

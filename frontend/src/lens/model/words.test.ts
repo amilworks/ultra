@@ -329,6 +329,48 @@ describe("small spots may be missing", () => {
   });
 });
 
+describe("of a mask it is said", () => {
+  /** The first channels as masks. */
+  const masked = (like: FileLike, ...thresholds: number[]) => {
+    const { channels } = firstState(fileLike(like));
+    const looks = channels.map((look, channel) => {
+      const threshold = thresholds[channel];
+      return threshold === undefined ? look : { ...look, isMask: true, threshold };
+    });
+    return { channels: looks };
+  };
+  const IN_VOLUME = { view: "volume" } as const;
+
+  it("that small spots may be missing wherever averages are compared, also in one slice", () => {
+    const mask = masked(SCAN, 100);
+    expect(saidOf(SCAN, mask, COARSE)).toBe("Small spots may be missing");
+    expect(saidOf(SCAN, { ...mask, thickness: 20, projection: "mean" }, COARSE)).toBe(
+      "Small spots may be missing",
+    );
+    expect(saidOf(SCAN, { ...mask, ...IN_VOLUME }, COARSE)).toBe(
+      "Small spots may be missing · Full detail",
+    );
+    expect(saidOf(SCAN, mask, {})).toBeNull();
+    // Where the file has kept the largest sample, a spot above the threshold is there.
+    const kept: Difference = { detail: { ...COARSE.detail, reduction: "maximum" } };
+    expect(saidOf(SCAN, mask, kept)).toBeNull();
+  });
+
+  it("that a volume is empty because nothing is above the threshold", () => {
+    const seen = (most: number): Difference => ({ channel: { range: [0, most] } });
+    const mask = { ...masked(SCAN, 4012), ...IN_VOLUME };
+    expect(saidOf(SCAN, mask, seen(3900))).toBe("Nothing here is above 3900. Lower “Threshold”");
+    expect(saidOf(SCAN, mask, seen(4012))).toBe("Nothing here is above 4012. Lower “Threshold”");
+    expect(saidOf(SCAN, mask, seen(4013))).toBeNull();
+    // There is no one number for several of them.
+    const three = { ...masked(CELLS, 500, 600, 700), ...IN_VOLUME };
+    expect(saidOf(CELLS, three, seen(400))).toBe(
+      "Nothing here is above its threshold. Lower “Threshold”",
+    );
+    expect(saidOf(CELLS, three, seen(501))).toBeNull();
+  });
+});
+
 describe("nothing in a volume reaches its threshold", () => {
   const WHOLE = { low: 0, high: 65_535 };
   /** Samples that use a small part of what 16 bits hold. */

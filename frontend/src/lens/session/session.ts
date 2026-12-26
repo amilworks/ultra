@@ -40,6 +40,7 @@ import { slicesIn, toView, type Convention } from "../model/view";
 import { isEnd } from "../model/words";
 import { createStore, isAlike, type Store } from "../store";
 import { Beginning } from "./beginning";
+import { Masks, type MaskStore } from "./masks";
 import { Notices } from "./notices";
 import { patiently } from "./patience";
 import { Readings, type Place, type Reader } from "./readings";
@@ -55,6 +56,7 @@ export type SessionEngine = Pick<
   | "measure"
   | "contrast"
   | "contrastInSight"
+  | "otsu"
   | "capture"
 >;
 
@@ -92,6 +94,7 @@ export class LensSession {
   readonly report: Store<Report | null> = createStore<Report | null>(null);
   readonly tiles: Store<Tile[]> = createStore<Tile[]>([]);
   readonly windows: Windows;
+  readonly masks: Masks;
   readonly readings: Readings;
   readonly notices: Notices;
 
@@ -116,10 +119,12 @@ export class LensSession {
   constructor(
     readonly file: LensFile,
     private readonly engine: SessionEngine,
-    { state, cameras, findings, isNew, convention }: {
+    { state, cameras, findings, masks = null, isNew, convention }: {
       state: LensState;
       cameras: KeptCamera[];
       findings?: ChannelFindings[];
+      /** Where the masks of the picture are saved. */
+      masks?: MaskStore | null;
       /** Whether it has not been open before. */
       isNew: boolean;
       convention: Convention;
@@ -128,7 +133,10 @@ export class LensSession {
     this.convention = convention;
     this.state = createStore(state);
     this.notices = new Notices(file);
-    const source: Pick<SessionEngine, "probe" | "measure" | "contrast" | "contrastInSight"> = {
+    const source: Pick<
+      SessionEngine,
+      "probe" | "measure" | "contrast" | "contrastInSight" | "otsu"
+    > = {
       probe: (time, index, channels, signal) =>
         this.hear((until) => engine.probe(time, index, channels, until), signal),
       measure: (channel, question, signal) =>
@@ -137,10 +145,16 @@ export class LensSession {
         this.hear((until) => engine.contrast(channel, question, until), signal),
       contrastInSight: (channel, sight, signal) =>
         this.hear((until) => engine.contrastInSight(channel, sight, until), signal),
+      otsu: (time, channel, signal) =>
+        this.hear((until) => engine.otsu(time, channel, until), signal),
     };
     const apply = (edit: Edit) => this.apply(edit);
     const sights = () => this.sights();
     this.windows = new Windows(file, source, this.state, apply, sights, findings);
+    const load: MaskStore["load"] = (signal) =>
+      this.hear((until) => (masks ? masks.load(until) : Promise.resolve([])), signal);
+    const store = masks && { ...masks, load };
+    this.masks = new Masks(file, source, this.state, apply, store);
     this.beginning = isNew ? new Beginning(this) : null;
     this.windows.findings.subscribe(() => this.beginning?.update());
     this.readings = new Readings(source);
@@ -174,6 +188,7 @@ export class LensSession {
     this.state.set(state);
     this.arrange();
     this.windows.onEdit();
+    this.masks.onEdit();
     this.beginning?.update();
     this.refreshNotices();
     this.readAtPlace();
@@ -326,6 +341,7 @@ export class LensSession {
     this.end.abort();
     cancelAnimationFrame(this.frame);
     this.windows.close();
+    this.masks.close();
     this.readings.close();
     this.notices.close();
   }

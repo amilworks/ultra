@@ -6,6 +6,7 @@ import { FILM } from "./interface/film.mjs";
 import { KEYS } from "./interface/keys.mjs";
 import { LEAVING } from "./interface/leaving.mjs";
 import { LOOKS } from "./interface/looks.mjs";
+import { MASKS } from "./interface/masks.mjs";
 import { MENUS } from "./interface/menus.mjs";
 import { MOVES } from "./interface/moves.mjs";
 import { NUMBERS } from "./interface/numbers.mjs";
@@ -20,6 +21,7 @@ export const INTERFACE = [
   ...FILM,
   ...NUMBERS,
   ...LOOKS,
+  ...MASKS,
   ...MOVES,
   ...VOLUME,
   ...COPIES,

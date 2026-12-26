@@ -10,6 +10,7 @@ import type { Viewpoint, VolumeMode } from "../../engine/protocol";
 import { THRESHOLDS } from "../../model/contrast";
 import { VOLUME } from "../../model/layout";
 import { thresholdLine } from "../../model/lines";
+import { isAllMasks } from "../../model/mask";
 import { plain } from "../../model/numbers";
 import { shortValue } from "../../model/reading";
 import { viewportOf } from "../../model/overlay";
@@ -42,19 +43,22 @@ export function Volume() {
   const { session, portal } = useLens();
   const { isLabels, isRgb, opened } = session.file;
   const first = opened.view.volume;
-  const { view, mode, light, density } = useStore(session.state, ({ view, volume }) => ({
-    view,
-    mode: volume.mode,
-    light: volume.light,
-    density: volume.density / first.density,
+  const { view, mode, light, density, isMask } = useStore(session.state, (state) => ({
+    view: state.view,
+    mode: state.volume.mode,
+    light: state.volume.light,
+    density: state.volume.density / first.density,
+    isMask: !isLabels && isAllMasks(state),
   }));
   if (view !== "volume") return null;
-  const isSolid = !isLabels && mode === "composite";
-  const isSurface = !isLabels && mode === "surface";
+  // Labels are solid, and a mask is seen from outside. There is nothing to choose.
+  const isBody = isLabels || isMask;
+  const isSolid = !isBody && mode === "composite";
+  const isSurface = !isBody && mode === "surface";
   return (
     <ViewerPanelGroup title="Volume">
       <ViewFrom />
-      {isLabels ? null : (
+      {isBody ? null : (
         <ViewerPanelSelect
           label="Projection"
           value={mode}
@@ -78,7 +82,7 @@ export function Volume() {
         </>
       ) : null}
       {isSurface ? <ThresholdSlider {...THRESHOLDS.surface} /> : null}
-      {isSolid || isSurface || isLabels ? (
+      {isSolid || isSurface || isBody ? (
         <ViewerSlider
           label="Light"
           value={light}

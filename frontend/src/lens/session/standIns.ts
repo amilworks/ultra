@@ -65,6 +65,7 @@ export class StandInEngine implements Pick<LensEngine, keyof LensEngine> {
   measure = () => new Promise<never>(() => {});
   contrast = () => new Promise<never>(() => {});
   contrastInSight = () => new Promise<never>(() => {});
+  otsu = () => new Promise<never>(() => {});
   capture = () => new Promise<never>(() => {});
 
   // --- What the test says ---

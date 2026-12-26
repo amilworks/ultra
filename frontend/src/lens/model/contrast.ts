@@ -86,7 +86,7 @@ export const commonWindow = (windows: (DisplayWindow | null)[]): DisplayWindow |
 
 /** The smallest and the largest number that a type can hold. Of floats that would be no use. By
  * custom they run from 0 to 1. */
-const limitsOf = (dataType: string): Vec2 => {
+export const limitsOf = (dataType: string): Vec2 => {
   const [, unsigned, bits] = /^(u?)int(\d+)$/.exec(dataType) ?? [];
   if (!bits) return [0, 1];
   return unsigned ? [0, 2 ** +bits - 1] : [-(2 ** (+bits - 1)), 2 ** (+bits - 1) - 1];

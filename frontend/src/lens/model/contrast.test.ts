@@ -308,6 +308,8 @@ const look = (window: DisplayWindow | null, gamma = 1, invert = false): ChannelL
   isProvisional: false,
   isChosen: false,
   color: { map: "gray" },
+  isMask: false,
+  threshold: null,
 });
 
 describe("the brightness of a value", () => {

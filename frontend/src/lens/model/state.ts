@@ -14,6 +14,7 @@ import type {
   View,
   VolumeMode,
 } from "../engine/protocol";
+import type { SavedMask } from "./savedMasks";
 import { AXES, isSameGrid, nearestSample, sampleAt, type Axis, type LensFile } from "./source";
 
 /** The ways to look at the data. */
@@ -30,6 +31,11 @@ export interface ChannelLook {
   gamma: number;
   invert: boolean;
   color: ChannelView["color"];
+  /** Whether it is seen as a mask: only what lies above the threshold, all of it equally bright. */
+  isMask: boolean;
+  /** That of the mask, a value of the file. It stays when somebody goes back to all values. "saved"
+   * follows what is saved with the file. `null` until there is one. */
+  threshold: number | "saved" | null;
 }
 
 /** From which brightness on something is there, in a volume. */
@@ -92,6 +98,8 @@ export interface LensState {
   volume: VolumeLook;
   isMeasuring: boolean;
   line: MeasuredLine | null;
+  /** What is saved with the file about masks. */
+  saved: SavedMask[];
 }
 
 /** A place that somebody points at in a slice. */

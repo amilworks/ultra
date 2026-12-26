@@ -1,16 +1,19 @@
 /** Opens one file after the other in one engine, and keeps what was set for each. */
 import { reloadOnceForChunkError } from "@/lib/client-diagnostics";
-import { LensRefusedError, type EngineEvents } from "../engine/client";
+import { LensDataError, LensRefusedError, type EngineEvents } from "../engine/client";
 import { LensDocumentError, loadDocument } from "../engine/document";
 import { pause } from "../engine/http";
-import type { LensDocument } from "../engine/protocol";
+import type { Failure, LensDocument } from "../engine/protocol";
 import { firstState } from "../model/first";
+import { lookWithThreshold, openSaved } from "../model/mask";
+import type { SavedMask } from "../model/savedMasks";
 import { describeFile, isSameGrid, type LensFile } from "../model/source";
 import { continueFrom, isSameKind, type LensState } from "../model/state";
 import { kindsOf, toneOf, withTones } from "../model/tone";
 import { refusedPicture } from "../model/words";
 import { preferences } from "../preferences";
 import { createStore, type Store } from "../store";
+import type { MaskStore } from "./masks";
 import type { CommonContrast, Meaning, Memory } from "./memory";
 import { Seat } from "./park";
 import { LensSession, type Kept } from "./session";
@@ -30,6 +33,8 @@ export interface FileRequest {
   url: string;
   /** For every request, such as an API key. */
   headers: Record<string, string>;
+  /** Saves what is said about masks with the file. */
+  saveMasks?: MaskStore["save"];
 }
 
 /** Why there is no picture at all. */
@@ -64,6 +69,8 @@ interface Facts {
     semantics?: Meaning;
     /** Is there while the server still unpacks the file. */
     preparing?: { progress: number };
+    /** Is not there if nothing is saved and whoever is signed in may not change that. */
+    masks?: { source_sha256: string; may_save: boolean; saved: SavedMask[] };
   };
 }
 
@@ -104,6 +111,13 @@ const isPageThere = (): Promise<boolean> =>
     ({ ok, type }) => ok || type === "opaqueredirect",
     () => false,
   );
+
+/** What it means for whoever looks at a file that its description does not come any more. */
+const lossOf = (error: unknown): Failure => {
+  const problem = error instanceof LensDocumentError ? error.problem : null;
+  if (problem === "signed-out") return problem;
+  return problem === "not-found" ? "not-allowed" : "server";
+};
 
 /** Under this name the meaning of the numbers in a picture is remembered. */
 const nameOf = (key: string, { image = "" }: Facts): string => JSON.stringify([key, image]);
@@ -297,7 +311,7 @@ export class LensController {
       if (session.windows.isSettled(channel)) {
         // A file with several channels says nothing about the colour of a single one.
         const before = common.tones.get(kind);
-        const tone = toneOf(file, state.channels[channel]);
+        const tone = toneOf(file, lookWithThreshold(file, state, channel));
         common.tones.set(kind, { ...before, ...tone });
       }
     }
@@ -395,7 +409,8 @@ export class LensController {
     const kept = this.memory.kept.get(names.kept);
     const own = kept && isSameKind(kept.file, file) ? kept : undefined;
     const near = [...this.memory.kept.values()].reverse().find((one) => isSameGrid(one.file, file));
-    const first = own?.state ?? firstState(file);
+    const saved = facts.ultra?.masks?.saved ?? [];
+    const first = openSaved(saved)(own?.state ?? firstState(file), file);
     const placed = near ? continueFrom(near)(first, file) : first;
     const common = file.hasContrast ? this.commonOf(row) : null;
     const session = new LensSession(file, engine, {
@@ -403,6 +418,7 @@ export class LensController {
       cameras: near?.cameras ?? [],
       findings: own?.version === version ? own.findings : undefined,
       isNew: !own,
+      masks: this.storeOf(facts, file),
       convention: preferences.get().convention,
     });
     const shown = { session, key, common, own: common && first, names, version };
@@ -439,6 +455,31 @@ export class LensController {
     );
     const alone = aloneIn(session.file, others.map(({ file }) => file));
     this.common.set({ isOn: common !== null, alone });
+  }
+
+  /** Where the masks of a picture are saved. */
+  private storeOf(facts: Facts, file: LensFile): MaskStore | null {
+    const { request } = this;
+    const { masks, semantics } = facts.ultra ?? {};
+    if (!request?.saveMasks || !masks) return null;
+    const { image = "", store } = facts;
+    const { images } = file.opened;
+    const isFirst = images.length < 2 || images[0].path === image;
+    const url = addressOf(request.url, { ...(image && { image }), semantics });
+    return {
+      source: { sha256: masks.source_sha256, image: isFirst ? undefined : image },
+      maySave: masks.may_save,
+      save: request.saveMasks,
+      load: async (signal = new AbortController().signal) => {
+        const how = { headers: request.headers, signal, onPreparing: () => {} };
+        const document = await loadDocument(url, how).catch((error: unknown) => {
+          throw new LensDataError(lossOf(error), "what is saved could not be loaded");
+        });
+        const now = factsOf(document);
+        if (now.store !== store) throw new LensDataError("changed", "the file has changed");
+        return now.ultra?.masks?.saved ?? [];
+      },
+    };
   }
 
   private fail(error: unknown): void {

@@ -329,6 +329,8 @@ describe("a question", () => {
         engine.measure(wrong, { bins: 64 }),
         engine.measure(0, { bins: wrong }),
         engine.contrast(wrong),
+        engine.otsu(wrong, 0),
+        engine.otsu(0, wrong),
       ]) {
         await expect(question).rejects.toBeInstanceOf(RangeError);
       }
@@ -435,6 +437,22 @@ describe("a question", () => {
     await expect(answer).resolves.toBeNull();
     const broken = world.engine.contrastInSight(1, { ...sight, from: [0, 0, -1] });
     await expect(broken).rejects.toThrow("not whole numbers");
+  });
+
+  it("about the threshold of a channel goes where the others about it go", async () => {
+    const world = build();
+    await settle();
+    await show(world);
+    const answers = [2, 3].map((time) => world.engine.otsu(time, 1));
+    const asked = world.datas[1].all("otsu");
+    expect(asked.map(({ time, channel }) => [time, channel])).toEqual([
+      [2, 1],
+      [3, 1],
+    ]);
+    const otsu = { code: 1310, samples: 9, planes: [0, 4], isExact: true, isUsual: true };
+    world.datas[1].say({ kind: "otsu", id: asked[1].id, otsu: null });
+    world.datas[1].say({ kind: "otsu", id: asked[0].id, otsu });
+    expect(await Promise.all(answers)).toEqual([otsu, null]);
   });
 
   it("is asked again when a data worker stops, but not for ever", async () => {

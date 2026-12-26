@@ -36,7 +36,8 @@ export const expectPrevious = async (visitor, ...more) => {
 const PANEL = [
   ["Position", "XY", "XZ", "YZ", "Slice", "/10", "Time", "0.0 s", "/4"],
   ["Channels", "Nuclei", "Actin", "Tubulin"],
-  ["Contrast", "Nuclei", "Darkest", "Brightest", "Auto", "Full", "In view", "As in the file"],
+  ["Contrast", "Nuclei", "Darkest", "Brightest"],
+  ["Auto", "Full", "In view", "As in the file", "Mask"],
   ["More contrast", "More", "Measure"],
 ];
 

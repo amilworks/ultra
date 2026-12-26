@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
+import { json } from "node:stream/consumers";
 import { setTimeout as pause } from "node:timers/promises";
 
 import { APP, FRONTEND, RECORDS_FILE } from "../places.mjs";
@@ -72,8 +73,8 @@ const askMock = (request, response) => {
 const send = (response, type, body, cache = "no-store") =>
   response.writeHead(200, { "Content-Type": type, "Cache-Control": cache }).end(body);
 
-/** Answers for a file as the real server does. `part` is `viewer`, `lens` or a path in the store.
- * `changes` are for the answer about viewers. */
+/** Answers for a file as the real server does. `part` is `viewer`, `lens` or a path in the store,
+ * and `metadata` when somebody changes that. `changes` are for the answer about viewers. */
 const answerFor = async ({ file, part, request, response }, changes) => {
   if (part === "viewer") {
     const info = await fetch(new URL(request.url, mock)).then((answer) => answer.json());
@@ -82,6 +83,8 @@ const answerFor = async ({ file, part, request, response }, changes) => {
   } else if (part === "lens") {
     const { searchParams } = new URL(request.url, "http://localhost");
     send(response, "application/json", file.document(searchParams.get("semantics")));
+  } else if (part === "metadata") {
+    askMock(request, response);
   } else {
     const kept = "private, max-age=604800, immutable";
     send(response, "application/octet-stream", file.chunk(part), kept);
@@ -89,6 +92,7 @@ const answerFor = async ({ file, part, request, response }, changes) => {
 };
 
 const PARTS = /^\/v2\/uploads\/([^/]+)\/(?:(viewer|lens)|lens\/store\/[^/]+\/(.+))$/;
+const RESOURCE = /^\/v2\/resources\/([^/]+)$/;
 
 /** An answer for one: that of a server that has this status instead of the samples of some channels. */
 export const loseChannels =
@@ -99,14 +103,48 @@ export const loseChannels =
     return isLost ? response.writeHead(status).end() : give();
   };
 
+/** The answers of a server that keeps thresholds with the files: `engine/docs/wire.md`, section 6.
+ * Whoever asks may save them. */
+export const keepMasks = () => {
+  const kept = {};
+  const key = "ultra_viewer_calibration_v1";
+  const digest = "ab".repeat(32);
+  return async ({ file, part, request, response, give }) => {
+    const saved = (kept[file.id] ??= {});
+    const answer = (status, body) =>
+      response.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));
+    if (part === "lens") {
+      const { searchParams } = new URL(request.url, "http://localhost");
+      const document = JSON.parse(file.document(searchParams.get("semantics")));
+      document.ultra.masks = {
+        source_sha256: digest,
+        may_save: true,
+        saved: Object.values(saved),
+      };
+      return answer(200, document);
+    }
+    if (part !== "metadata") return give();
+    const { selections } = (await json(request)).metadata[key];
+    const entries = Object.entries(selections);
+    const isLate = ([name, { expected_revision: seen }]) => seen !== (saved[name]?.revision ?? 0);
+    if (entries.some(isLate)) return answer(409, { error: "somebody else was faster" });
+    for (const [name, { expected_revision: seen, ...entry }] of entries) {
+      saved[name] = { ...entry, revision: seen + 1 };
+    }
+    const metadata = { [key]: { version: 1, source_sha256: digest, selections: saved } };
+    return answer(200, { resource: { file_id: file.id, metadata } });
+  };
+};
+
 /** A server for one check. `answer({ file, part, request, response, give })` decides what becomes
  * of a request for a file of ours. */
 export const serveApp = async (answer) => {
   const server = http.createServer(async (request, response) => {
     const { pathname } = new URL(request.url, "http://localhost");
     const [, id, what, inStore] = PARTS.exec(pathname) ?? [];
-    const file = FILES.find((one) => one.id === id);
-    const part = what ?? inStore;
+    const [, changed] = (request.method === "PATCH" && RESOURCE.exec(pathname)) || [];
+    const file = FILES.find((one) => one.id === (id ?? changed));
+    const part = what ?? inStore ?? (changed && "metadata");
     if (file && part) {
       const asked = { file, part, request, response };
       await answer({ ...asked, give: (changes) => answerFor(asked, changes) });

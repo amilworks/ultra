@@ -1,7 +1,8 @@
 import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { PlaneReport, Vec2 } from "../../engine/protocol";
-import { setMeasuring, setSlice } from "../../model/state";
+import { setThreshold } from "../../model/mask";
+import { setMeasuring, setSlice, setWindow } from "../../model/state";
 import { CELLS, PHOTO, reportOn, SCAN, sessionFor, SURFACE } from "../../testing";
 import { at, click, showStage, standInForBrowser, tileOf } from "./testing";
 
@@ -225,6 +226,24 @@ describe("the key C", () => {
     expect(isContrast(stage)).toBe(true);
     fireEvent.keyUp(document.body, C);
     expect(isContrast(stage)).toBe(false);
+  });
+
+  it("moves the threshold of a mask. Up is brighter there, too, so more is above it", () => {
+    const { session } = showStage(SCAN);
+    act(() => {
+      session.apply(setWindow(0, { low: 0, high: 1000 }));
+      session.apply(setThreshold(0, 400));
+    });
+    fireEvent.keyDown(document.body, C);
+    fireEvent.pointerDown(tileOf(), at([100, 100]));
+    fireEvent.pointerMove(tileOf(), at([300, 80]));
+    fireEvent.pointerUp(tileOf(), at([300, 80]));
+    fireEvent.keyUp(document.body, C);
+    expect(session.state.get().channels[0]).toMatchObject({
+      isMask: true,
+      threshold: 300,
+      window: { low: 0, high: 1000 },
+    });
   });
 
   it("is let go with ⌘, or when the window is left, because then nobody tells of it", () => {

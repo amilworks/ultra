@@ -10,6 +10,7 @@ import {
 } from "@/components/viewer/ViewerPanel";
 import type { Projection } from "../../engine/protocol";
 import { VOLUME } from "../../model/layout";
+import { hasMask } from "../../model/mask";
 import { viewportOf } from "../../model/overlay";
 import { isThick, thicknessLine, thicknessText } from "../../model/position";
 import { setDrawing, setVolume, type LensState } from "../../model/state";
@@ -37,6 +38,8 @@ export function More() {
     const camera = viewportOf(report, VOLUME)?.camera;
     return camera?.kind === "volume" && camera.fieldOfView !== null;
   });
+  // No sample has a value between inside and outside of a mask.
+  const isMasked = useStore(session.state, hasMask);
   const { view, isSmooth, hasCrosshair, mixing, isFullDetail, isMixed, summary } = useStore(
     session.state,
     (state) => ({
@@ -50,7 +53,7 @@ export function More() {
     }),
   );
   const isVolume = view === "volume";
-  const hasSmooth = !isVolume && !file.isLabels;
+  const hasSmooth = !isVolume && !file.isLabels && !isMasked;
   const hasOverlap = isMixed && !file.isRgb;
   const hasSides = !isVolume && file.isPatient;
   const hasThickness = !isVolume && file.hasDepth && !file.isLabels;

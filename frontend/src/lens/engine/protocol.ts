@@ -580,6 +580,7 @@ export type DataCommand =
   | { kind: "contrast"; id: number; channel: number; isGlance: boolean }
   /** The answer is that of `contrast`. */
   | { kind: "contrastInSight"; id: number; channel: number; sight: InSight }
+  | { kind: "otsu"; id: number; time: number; channel: number }
   | { kind: "cancel"; id: number };
 
 export type DataEvent =
@@ -588,6 +589,7 @@ export type DataEvent =
   | { kind: "values"; id: number; values: SampleValue[] }
   | { kind: "histogram"; id: number; histogram: Histogram | null }
   | { kind: "contrast"; id: number; contrast: Contrast | null }
+  | { kind: "otsu"; id: number; otsu: Otsu | null }
   | { kind: "failed"; id: number; failure: Failure; message: string }
   | { kind: "stopped"; message: string };
 

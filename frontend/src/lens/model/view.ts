@@ -2,6 +2,7 @@
 import type { Vec2, Vec3, View } from "../engine/protocol";
 import { AXES, type LensFile } from "./source";
 import { hasNoWidth, thresholdIn } from "./contrast";
+import { asDrawn, hasMask } from "./mask";
 import type { LensState } from "./state";
 
 export type Convention = NonNullable<View["convention"]>;
@@ -14,8 +15,9 @@ export const slicesIn = ({ size, spacing }: LensFile, thickness: number): Vec3 =
     Math.min(Math.max(Math.round(thickness / spacing[axis] + 1e-6), 1), size[axis]),
   ) as Vec3;
 
-export const toView = (file: LensFile, state: LensState, convention: Convention): View => {
+export const toView = (file: LensFile, wanted: LensState, convention: Convention): View => {
   const { size, isRgb, opened } = file;
+  const state = asDrawn(file, wanted);
   const { channels, shown, active, volume } = state;
   const hasMarks = state.hasMarks && !hasNoWidth(channels[active].window);
   /** One channel at a time: nobody could tell of two of them whose marks they are. */
@@ -49,7 +51,7 @@ export const toView = (file: LensFile, state: LensState, convention: Convention)
       ) as [Vec2, Vec2, Vec2],
       cutFaces: true,
       detail: volume.isFullDetail ? "full" : "screen",
-      interpolation: "linear",
+      interpolation: hasMask(state) ? "nearest" : "linear",
     },
     crosshair: state.view === "slices" && state.hasCrosshair,
   };

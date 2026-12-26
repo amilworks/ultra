@@ -6,6 +6,7 @@ import type { ApiClient } from "@/lib/api";
 import { LensRefusedError } from "./engine/client";
 import type { Surface } from "./model/layout";
 import { LensViewer } from "./LensViewer";
+import type { MaskMessage } from "./model/savedMasks";
 import { createMemory } from "./session/memory";
 import { StandInEngine, StandInServer } from "./session/standIns";
 import {
@@ -13,9 +14,11 @@ import {
   openedLike,
   PHOTO,
   reportOn,
+  savedMask,
   SCAN,
   sessionFor,
   STAINS,
+  SHA,
   SURFACE,
   type FileLike,
 } from "./testing";
@@ -65,6 +68,7 @@ const mount = (given: Partial<Props> = {}, around = (viewer: ReactNode) => viewe
     onRefused: vi.fn(),
     onNoGpu: vi.fn(),
     onUsePrevious: vi.fn(),
+    onMasksSaved: vi.fn(),
     ...given,
   };
   const { rerender } = render(around(<LensViewer {...props} />));
@@ -868,5 +872,36 @@ describe("full screen", () => {
     press("f");
     expect(hide).not.toBeInTheDocument();
     expect(screen.getByRole("application")).toHaveFocus();
+  });
+});
+
+describe("a threshold", () => {
+  it("is saved with the file, and the workspace learns it for the previous viewer", async () => {
+    const patchResourceMetadata = vi.fn(async (_: string, metadata: Record<string, unknown>) => {
+      const { selections, ...message } = metadata.ultra_viewer_calibration_v1 as MaskMessage;
+      const { expected_revision, ...entry } = selections["c0:t0"];
+      const next = { ...entry, revision: expected_revision + 1 };
+      const kept = { ...message, selections: { "c0:t0": next } };
+      return { resource: { metadata: { ultra_viewer_calibration_v1: kept } } };
+    });
+    const client = { ...apiClient, patchResourceMetadata } as unknown as ApiClient;
+    const { props } = mount({ apiClient: client });
+    const channels = [{ window: { low: 0, high: 2000 } }];
+    const saved = [savedMask(1310, { revision: 4 })];
+    const masks = { source_sha256: SHA, may_save: true, saved };
+    await answer({ ...SCAN, channels }, { ultra: { masks } });
+    report({ ...SCAN, channels });
+    const field = screen.getByRole("textbox", { name: "Threshold" });
+    fireEvent.change(field, { target: { value: "900" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    await act(async () => screen.getByRole("button", { name: "Replace it" }).click());
+    expect(screen.getByRole("button", { name: "Remove the saved threshold" })).toBeInTheDocument();
+    expect(patchResourceMetadata).toHaveBeenCalledTimes(1);
+    const replaced = { render_mode: "mask", threshold_value: 900, revision: 5 };
+    expect(props.onMasksSaved).toHaveBeenCalledExactlyOnceWith("scan", {
+      version: 1,
+      source_sha256: SHA,
+      selections: { "c0:t0": expect.objectContaining(replaced) },
+    });
   });
 });

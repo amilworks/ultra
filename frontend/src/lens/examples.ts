@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import type { Opened, SourceChannel, SourceInfo, Vec3 } from "./engine/protocol";
 import { initSync, LensReader } from "./engine/wasm/data";
 import type { Surface } from "./model/layout";
+import { entriesToSave, provenanceOf, type SavedMask } from "./model/savedMasks";
 import { describeFile, type LensFile } from "./model/source";
 
 // The real engine: how a file is shown at first is its choice, and the interface goes by it.
@@ -150,6 +151,19 @@ export const STAINS: FileLike = {
   spacing: [0.5, 0.5, 1],
   unit: "µm",
   channels: Array.from({ length: 44 }, (_, channel) => ({ name: `CD${channel + 3}` })),
+};
+
+/** The digest of a file with which something is saved. */
+export const SHA = "ab".repeat(32);
+interface Saving {
+  t?: number;
+  revision?: number;
+}
+/** A threshold that is saved with a file, for its first channel. */
+export const savedMask = (code: number, { t = 0, revision = 1 }: Saving = {}): SavedMask => {
+  const otsu = { code: 77, samples: 9, planes: [0], isExact: true, isUsual: true };
+  const provenance = provenanceOf(otsu, { channel: 0, t, sha256: SHA });
+  return { ...entriesToSave([], code, provenance, undefined)[0], revision };
 };
 
 /** The stage in a window of 1440 × 900, on a screen with a pixel ratio of 2. */

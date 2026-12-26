@@ -1,5 +1,6 @@
 /** The quiet lines under the names of closed groups of the panel. */
 import type { Projection } from "../engine/protocol";
+import { hasMask } from "./mask";
 import { isThick, thicknessText } from "./position";
 import type { LensFile } from "./source";
 import type { LensState } from "./state";
@@ -45,7 +46,7 @@ export const moreSummary = (
   }
   const length = thicknessText(file, state);
   return joined([
-    !isLabels && isSmooth !== isPatient && (isSmooth ? "Smooth" : "Not smooth"),
+    !isLabels && !hasMask(state) && isSmooth !== isPatient && (isSmooth ? "Smooth" : "Not smooth"),
     view === "slices" && !hasCrosshair && "No crosshair",
     overlap,
     isPatient && SIDES[convention],

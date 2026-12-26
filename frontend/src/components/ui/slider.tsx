@@ -23,6 +23,7 @@ function Slider({
   max = 100,
   thumbLabels,
   valueText,
+  fillsAbove = false,
   onValueChange,
   onPointerDown,
   onPointerMove,
@@ -38,6 +39,8 @@ function Slider({
   thumbLabels?: string[]
   /** What is read out for a handle when its bare number is not what the screen shows. */
   valueText?: (value: number, index: number) => string
+  /** Whether what lies above the only handle is what counts, and not what lies below it. */
+  fillsAbove?: boolean
 }) {
   const _values = React.useMemo(
     () =>
@@ -117,10 +120,18 @@ function Slider({
         data-slot="slider-track"
         className="relative -mx-2.5 h-1 grow overflow-hidden rounded-pill bg-(--fill-3)"
       >
-        <SliderPrimitive.Range
-          data-slot="slider-range"
-          className="absolute h-full bg-primary"
-        />
+        {fillsAbove ? (
+          <span
+            data-slot="slider-range"
+            className="absolute right-0 h-full bg-primary"
+            style={{ left: `${percentAt(_values[0], min, max)}%` }}
+          />
+        ) : (
+          <SliderPrimitive.Range
+            data-slot="slider-range"
+            className="absolute h-full bg-primary"
+          />
+        )}
       </SliderPrimitive.Track>
       {_values.map((ownValue, index) => (
         <SliderPrimitive.Thumb

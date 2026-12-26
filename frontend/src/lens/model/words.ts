@@ -2,6 +2,7 @@
 import type { ChannelReport, Failure, Report, ViewportReport } from "../engine/protocol";
 import { mostBrightness, THRESHOLDS, thresholdChannel, thresholdIn } from "./contrast";
 import { VOLUME } from "./layout";
+import { asDrawn, hasMask, isAllMasks } from "./mask";
 import { fullValue, shortValue } from "./reading";
 import { channelName, EDGE, isWhole, type Axis, type LensFile } from "./source";
 import { isCut as isCutOpen, type LensState } from "./state";
@@ -70,10 +71,13 @@ export const isCoarse = (report: Report | null): boolean =>
  * the file, mostly for their average. */
 const mayMissSpots = (
   file: LensFile,
-  { volume, thickness, projection }: LensState,
+  state: LensState,
   { id, detail }: ViewportReport,
 ): boolean => {
+  const { volume, thickness, projection } = state;
   if (file.isLabels || file.isRgb || detail.level === 0) return false;
+  // The average of a spot and what is around it may lie below the threshold.
+  if (hasMask(state)) return detail.reduction !== "maximum";
   if (id === VOLUME) return volume.mode === "maximum" && detail.reduction !== "maximum";
   if (slicesIn(file, thickness)[id as Axis] === 1 || projection === "mean") return false;
   return projection !== detail.reduction;
@@ -174,10 +178,12 @@ const unreached = (
   if (onlyValue(file, parts)) return null;
   const channel = thresholdChannel(file, state);
   const values = parts.flatMap(({ range }) => range ?? []);
+  const largest = channel === null ? null : shortValue(file, channel, Math.max(...values));
+  if (isAllMasks(state)) {
+    return `Nothing ${place} is above ${largest ?? "its threshold"}. Lower “Threshold”`;
+  }
   const limit =
-    channel === null
-      ? `brighter than ${Math.ceil(most * 100 - 1e-6)}%`
-      : `above ${shortValue(file, channel, Math.max(...values))}`;
+    largest === null ? `brighter than ${Math.ceil(most * 100 - 1e-6)}%` : `above ${largest}`;
   // The threshold cannot go below the window. If all values do, only another window helps.
   const advice = most > 0 ? `Lower “${label}”` : "Change the contrast";
   return `Nothing ${place} is ${limit}. ${advice}`;
@@ -198,10 +204,11 @@ export interface Circumstances {
  * it has been empty, or coarser than it should be, for long enough. */
 export const noticeAbout = (
   file: LensFile,
-  state: LensState,
+  wanted: LensState,
   report: Report | null,
   { emptyMs, coarseMs, hasNetwork, preparing }: Circumstances,
 ): Notice | null => {
+  const state = asDrawn(file, wanted);
   const viewports = report?.viewports ?? [];
   const parts = viewports.flatMap(({ channels }) => channels);
   const problem = report?.problem;

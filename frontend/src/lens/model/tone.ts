@@ -1,5 +1,6 @@
 /** What the group "Contrast" sets for a channel, and which channels of several files can have it in
  * common, so that what is brighter in a file looks brighter. */
+import { canBeMask } from "./mask";
 import { nameInFile, type LensFile } from "./source";
 import type { ChannelLook, Edit } from "./state";
 
@@ -32,7 +33,9 @@ export const withTones =
     const kinds = kindsOf(file);
     const channels = state.channels.map((look, channel) => {
       const tone = tones.get(kinds[channel]);
-      return tone ? { ...look, ...toneOf(file, { ...look, ...tone }) } : look;
+      if (!tone) return look;
+      const isMask = tone.isMask && canBeMask(file, channel);
+      return { ...look, ...toneOf(file, { ...look, ...tone, isMask }) };
     });
     return { ...state, channels, hasMarks };
   };

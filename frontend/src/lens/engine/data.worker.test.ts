@@ -42,6 +42,7 @@ const standIn = () => {
     measure = note("measure");
     contrast = note("contrast");
     contrastInSight = note("contrastInSight");
+    otsu = note("otsu");
     cancel = note("cancel");
     free = note("free");
   }
@@ -210,6 +211,7 @@ describe("the data worker", () => {
     const sight = { time: 9, level: 1, from: [1, 2, 3], to: [4, 5, 6] } satisfies InSight;
     say({ kind: "contrastInSight", id: 7, channel: 2, sight });
     say({ kind: "cancel", id: 6 });
+    say({ kind: "otsu", id: 7, time: 9, channel: 2 });
     await settle();
     expect(calls).toEqual([
       ["probe", jobOf(2), 9, 1, 2, 3, Uint32Array.of(4, 5)],
@@ -218,6 +220,7 @@ describe("the data worker", () => {
       ["contrast", jobOf(6), 2, true],
       ["contrastInSight", jobOf(7), 2, 9, 1, Uint32Array.of(1, 2, 3, 4, 5, 6)],
       ["cancel", jobOf(6)],
+      ["otsu", jobOf(7), 9, 2],
     ]);
     const values = [{ code: "42", physical: 42 }];
     const histogram = { low: -5, high: 7, counts: [1, 2] };
@@ -228,17 +231,20 @@ describe("the data worker", () => {
       middle: null,
       outside: null,
     };
+    const otsu = { code: 1310, samples: 9, planes: [0, 4], isExact: true, isUsual: true };
     await speak(
       worker,
       { kind: "values", job: jobOf(2), values },
       { kind: "histogram", job: jobOf(3), histogram },
       { kind: "contrast", job: jobOf(5), contrast },
+      { kind: "otsu", job: jobOf(7), otsu },
       { kind: "failed", job: jobOf(4), failure: "offline", message: "0/c/0" },
     );
     expect(posted).toEqual([
       { kind: "values", id: 2, values },
       { kind: "histogram", id: 3, histogram },
       { kind: "contrast", id: 5, contrast },
+      { kind: "otsu", id: 7, otsu },
       { kind: "failed", id: 4, failure: "offline", message: "0/c/0" },
     ]);
   });

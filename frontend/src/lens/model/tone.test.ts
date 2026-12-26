@@ -56,6 +56,8 @@ describe("a tone", () => {
     isChosen: true,
     gamma: 2,
     invert: true,
+    isMask: false,
+    threshold: null,
     color: { map: "magma" },
   };
   const given = (like: FileLike) => {

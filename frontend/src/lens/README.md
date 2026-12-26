@@ -124,13 +124,15 @@ In the volume view.
 | Control | When |
 |---|---|
 | View from: four buttons, Tilted, Front, Top, Side. The one in use is marked until the volume is turned by hand | Always |
-| Projection: Maximum, Average, Solid, Surface | Not for labels. Colour pictures have Average and Solid |
+| Projection: Maximum, Average, Solid, Surface | Not for labels, and not if only masks are shown. Colour pictures have Average and Solid |
 | Density, Hide below | Solid, not for labels |
-| Surface at | Surface |
-| Light | Solid, Surface, labels |
+| Surface at | Surface, not for masks |
+| Light | Solid, Surface, labels, masks |
 
 The largest red, green and blue on a line of sight lie in different places and together are the
 colour of nothing, and a surface has the colour of one channel. So colour pictures have neither.
+A volume of which only masks are shown is their surface. Beside other channels a mask is one, too:
+every sample of it is as dark or as bright as it can be.
 
 Density is relative to where it starts, `×2`. Hide below and Surface at are values of the
 file while one channel or a colour picture is shown, `300`, and parts of the brightness with
@@ -177,12 +179,15 @@ off, the first in the picture takes its place.
   window as two handles on it. It changes only with the window, not with the slice or the
   time. The line shows the window and half its width on either side, as far as there are
   samples, so both handles can always be taken hold of; it takes its new scale when a handle
-  is let go. The bars are logarithms of the counts, and an empty bin has none.
+  is let go. The bars are logarithms of the counts, and an empty bin has none. A mask has one
+  handle, its threshold, and what lies above it is marked on the line.
 - **Two fields** under it, each with its name beside it: Darkest and Brightest. If one is
   moved past the other, the other goes along. Where the windows of CT are offered they are
   Level and Width instead. They share a line only if the longest number of the channel can be
   seen whole there: a number that is cut off reads as another one. In what is typed, a comma
-  before three digits separates thousands, and any other one decimals.
+  before three digits separates thousands, and any other one decimals. A mask has one field,
+  Threshold, and beside it the button Otsu, for the threshold that divides the samples of the
+  present time point best. It is marked while the mask has that one.
 - **Named windows,** of which the one in use is marked, and of two that are the same the one
   that was pressed, else the first: "Auto", which a first look at the samples gives; "Full",
   from the smallest to the largest sample seen so far, those on screen included, which is another
@@ -198,6 +203,16 @@ off, the first in the picture takes its place.
   same samples are on screen, so that it can be pressed again anywhere else. If all of them have one
   value, it cannot be pressed. CT does not have it, because its own windows say the same for every
   scan.
+- **Mask,** the last of them, though it is no window: only what lies above a threshold is seen, all
+  of it as bright as it can be. A sample belongs to it if its stored number is larger than the
+  threshold. The first time that is Otsu's, and later the one from before. The button is marked at
+  once, and the picture changes when the threshold has been found. If that takes more than 2 s,
+  "Looking for a threshold" stands below. If there is none, because the file is in parts that are
+  too large to look into, it is the middle of the window. Pressed again, or with a window in its
+  place, all values are back as they were. Labels, colour pictures and channels whose values fall
+  while the stored numbers rise have no masks.
+- **What is saved with the file,** in one line under them, and only for a mask, so that everybody
+  sees the same one. The table is below.
 - **Same for all files,** a switch that is off at first, if several files that may be pictures are
   open together. In a store with several pictures, and no other file beside it, it is called "Same
   for all pictures". What this group sets then holds for all of them, so that what is brighter in
@@ -210,21 +225,45 @@ off, the first in the picture takes its place.
   file so far is like this one" for a colour picture, which goes with colour pictures only. Files
   that were open before it was switched on count as well, and where the switch speaks of pictures,
   so does the line. The colours of a single channel go along. Those of several stay with each file,
-  because they tell its channels apart. When it is switched off, nothing on screen changes either,
-  and every other file has its own contrast back.
+  because they tell its channels apart. A mask goes along with its threshold. What is saved with a
+  file is saved with that one only. When it is switched off, nothing on screen changes either, and
+  every other file has its own contrast back.
 - **More contrast,** closed at first: Gamma, Negative, "Mark values outside", and for a file with a
   single channel its colours, Gray and the colour maps. For whole numbers one of them is Labels: a
   colour for each number, never smoothed, never averaged. A file that says it holds labels starts
   with it, and then this choice is all that is left of the group: it is the way back to numbers, and
   leaves the group open. Colours repeat, so the number in the reading decides. A single channel that
-  has a colour of its own in the file starts with that one.
+  has a colour of its own in the file starts with that one. A mask has a colour, too, but neither
+  Gamma nor Negative.
 - **Mark values outside** shows in 2D and Slices what the window cuts off. Samples below it are
   light blue and samples above it pink, whatever colour the channel has, and a line under the switch
   says so: "Blue is too low, pink is too high". While the group is closed, that line stands under
   its name. The marks are about the channel of this group, or about all three colours of a picture,
   for which the switch stands in this group itself. They are part of a saved picture. There is no
-  such switch in Volume, where a pixel stands for a whole line of samples, nor for a window without
-  width, outside of which nearly everything lies.
+  such switch in Volume, where a pixel stands for a whole line of samples, nor for a mask or
+  a window without width, because nothing is outside of a threshold.
+
+| Mask | Line |
+|---|---|
+| Nothing is saved, and the file is one's own | A button: Save with the file |
+| It has the threshold that is saved | Saved with the file · Remove |
+| Another one is saved | Saved: 1310 · Use it · Replace it |
+| Somebody else's file, or Otsu's threshold cannot be found | Saved with the file, or: Saved: 1310 · Use it. Nothing if nothing is saved |
+| It is being done | Saving…, or Removing…, in place of the button that was pressed |
+| Somebody else was faster | Below it: Somebody else has changed it meanwhile. Their threshold is the saved one now, and the mask keeps its own |
+| It went wrong otherwise | Below it: The threshold couldn’t be saved |
+| It went wrong, and another channel, view or file is in sight by then, or no panel | A message: Couldn’t save the threshold of cells.tif. Try again |
+
+What stands below it goes with the next change of the threshold. Otsu's threshold of the present
+time point belongs to what is saved. If somebody leaves the file while that is still being looked
+for, nothing is saved, and the message says so.
+
+The mask stays when what is saved is removed, so that it can be saved again. The button to save and
+the one to remove stand in the same place, so a press within half a second after the last one does
+not count: a double click saves, and does not take away again. "Saved with the file" and "Removed
+from the file" are said to screen readers. "Use it" is gone once it has been pressed, and the focus
+is on the words "Saved with the file" then. A threshold is saved for the present time point and for
+all others that have one.
 
 ### More
 In every view, closed at first. While it is closed, a line under its name says what is not
@@ -232,7 +271,7 @@ as usual, such as `10 slices, Maximum`, and for patients which side is left.
 
 | Control | When |
 |---|---|
-| Smooth | 2D and Slices, not for labels |
+| Smooth | 2D and Slices, not for labels, and not while a mask is shown: no sample is half inside |
 | Crosshair | Slices. On at first |
 | Overlap: Add, Brightest | More than one channel |
 | Left and right: Neurological, Radiological, As stored | 2D and Slices, patients |
@@ -323,7 +362,7 @@ slice is narrower than 300, it stands at the bottom left with the words about wh
 | Pinch, Ctrl or ⌘ + wheel | Zoom where the pointer is | The same. The other slices zoom around the point | Zoom |
 | Click, tap | Put the point there | Put the point there. Another slice moves only if the point would be out of sight | – |
 | Double click | At Fit: closer there, to 100% or twice as large, whichever is more. Else Fit | Open the slice in 2D | Fit. The angle stays |
-| Hold C and drag | Contrast: right is wider, up is brighter, in the steps of the handles | The same | The same |
+| Hold C and drag | Contrast: right is wider, up is brighter, in the steps of the handles. Of a mask, up lowers the threshold | The same | The same |
 | Right click, long press, menu key | The menu | The menu | The menu |
 
 A double click takes back what its first click did. In Slices a double click on the volume
@@ -419,9 +458,9 @@ they come once and stay (`hooks/use-long-wait`).
 | A part or a channel in sight is still empty after 2 s | Loading |
 | Coarser data is shown for more than 2 s | Loading detail |
 | Not all of it fits into memory, and the file has nothing coarser | Only the middle is shown. The rest doesn’t fit into memory |
-| A volume is empty, because nothing in it is above Surface at or Hide below | Nothing here is above 4012. Lower “Surface at”. With several channels: Nothing here is brighter than 12%. Of coarser data, which may miss what is small: Nothing at this detail is above 4012. If the contrast begins above all of it: Nothing here is above 4012. Change the contrast |
+| A volume is empty, because nothing in it is above Surface at or Hide below | Nothing here is above 4012. Lower “Surface at”. Of a mask: Nothing here is above 3900. Lower “Threshold”. Of several: Nothing here is above its threshold. Lower “Threshold”. With several channels: Nothing here is brighter than 12%. Of coarser data, which may miss what is small: Nothing at this detail is above 4012. If the contrast begins above all of it: Nothing here is above 4012. Change the contrast |
 | The finest fitting level does not fit into memory | Shown at 1/4 detail. If only the pixels are fewer than the screen has: Shown at less than full detail |
-| A largest or smallest value is taken from averages | Small spots may be missing · Full detail |
+| A largest or smallest value is taken from averages, or a mask is made of them | Small spots may be missing · Full detail |
 | The file has no data for anything in sight | The file has no data here. Of coarser data: The file has no data at this detail · Full detail |
 | Some samples in a slice have no value, such as NaN, in none of the channels. It is flat grey there (section 2) | Flat gray areas have no data. Of coarser data: Flat gray areas have no data at this detail |
 | Everything in sight has arrived and has one value | Every sample here is 0. If samples that differ a little can look the same with the 32 bits of the picture: Every sample here is about 100000.5. Of coarser data: Everything at this detail is 0 · Full detail. Nothing is said of a label that the engine may hold under another number: one of 32 bits below 0, or one of 64 bits other than 0 |
@@ -518,9 +557,14 @@ Notes about a file, such as an assumed position of coarser levels, are in Metada
    whole range of the type, and from the first difference in sight on the range that was seen so
    far. It grows with everything brighter or darker that comes into sight, until somebody sets a
    window.
-5. **Smooth:** on for patients. Off otherwise: a sample becomes a square when it is larger
-   than a pixel, and smaller ones are averaged. A volume is always smooth, except labels.
-6. **Volume:** Solid for patients and colour pictures, Maximum otherwise. But where half of the
+5. **Masks:** a channel opens as a mask if a threshold is saved for it with the file. Each holds
+   until the next time point that has one, and the first one for those before it, too, until
+   somebody sets another threshold. Which channels are shown does not depend on it. A file with
+   only two numbers is black and white as it is, and is no mask until somebody presses the button.
+6. **Smooth:** on for patients. Off otherwise: a sample becomes a square when it is larger
+   than a pixel, and smaller ones are averaged. A volume is always smooth, except labels and
+   masks.
+7. **Volume:** Solid for patients and colour pictures, Maximum otherwise. But where half of the
    samples at the outer faces of the data are in the brightest quarter of the window, as around
    stained tissue on white, they would hide what is within. Such a volume starts with Average.
 
@@ -530,12 +574,13 @@ slice, time, direction or channel, and before something has been in sight in 2D,
 Average comes when the volume is first in sight, unless somebody has chosen a projection.
 
 What was set for a file is kept while the page is open, also when another file of the row is chosen
-in between. It is forgotten when somebody else signs in. Files and pictures of the same size and
-spacing share the view, the point, the time, the direction, the cutaway, the zoom and the angle, so
-that a segmentation can be judged against its picture. If all files have one contrast (section 3),
-the next one is seen in it from its first picture on. That is kept while the page is open, for the
-files that were open together when it was switched on and for every file that is opened beside one
-of them. Another row of files begins without it, and can have one of its own.
+in between, and counts for more than what is saved with it. It is forgotten when somebody else signs
+in. Files and pictures of the same size and spacing share the view, the point, the time, the
+direction, the cutaway, the zoom and the angle, so that a segmentation can be judged against its
+picture. If all files have one contrast (section 3), the next one is seen in it from its first
+picture on. That is kept while the page is open, for the files that were open together when it was
+switched on and for every file that is opened beside one of them. Another row of files begins
+without it, and can have one of its own.
 
 ## 8. Which viewer opens a file
 
@@ -547,8 +592,9 @@ several pictures only the first one decides that.
 
 "Use the previous viewer" is remembered in this browser. For files that both can show, a
 line above the picture then offers "Use the new viewer". The previous viewer keeps what
-this one does not have yet: videos through the slices or the time points, and masks by a
-threshold that is saved with the file.
+this one does not have yet: videos through the slices or the time points. A threshold that was
+saved in one of them is there in the other one. The previous viewer knows masks only of the first
+picture in a TIFF with depth, and shows a saved one only at its own time point.
 
 ## 9. How it is built
 
@@ -577,6 +623,7 @@ session/        One open file. No React
   commands.ts     What a person can do. Keys, buttons, the menu and the pointer all come here
   beginning.ts    Puts right how a file is first seen, where that shows nothing
   windows.ts      Finds the windows of the channels and the lines of their histograms
+  masks.ts        Finds the thresholds of masks and saves them with the file
   readings.ts     Asks for the values under the pointer
   patience.ts     Asks again while the server has trouble
   notices.ts      What is missing now, once it has been missing for long enough, or what happened
@@ -593,6 +640,8 @@ model/          What the screen knows. Pure functions, no React, no browser
   inSight.ts      Which samples of the file are on screen
   input.ts        Wheel and keys → what they mean
   contrast.ts     Windows, presets, fields, the line of the histogram, thresholds
+  mask.ts         The threshold of a mask, and how it is drawn
+  savedMasks.ts   What is saved with a file about its masks, in the format of both viewers
   tone.ts         What the group Contrast sets, and which channels of several files belong together
   lines.ts        How the lines of the panel lie on values: the sliders and the histogram
   colors.ts       The colours on offer for a channel, and the colour maps
@@ -666,4 +715,4 @@ whichever viewer is open: if that breaks, the row of files, the title and the ap
 ## 11. Not yet
 
 - A play button for time.
-- Videos through the slices or the time points, and masks by a threshold.
+- Videos through the slices or the time points.

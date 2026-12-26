@@ -19,6 +19,7 @@ import {
   widened,
   type ChannelFindings,
 } from "../model/contrast";
+import { thresholdOf } from "../model/mask";
 import type { LensFile } from "../model/source";
 import {
   awaitsWindow,
@@ -303,7 +304,7 @@ export class Windows {
   refreshLine(): void {
     if (this.end.signal.aborted || this.isHeld || !this.isLineWanted || !this.hasPicture) return;
     const { active } = this.state.get();
-    const present = this.windowOf(active);
+    const present = this.onLine(active);
     if (!present || this.isAwaited(active)) {
       this.line.set(null);
       return;
@@ -339,6 +340,15 @@ export class Windows {
 
   private windowOf(channel: number): DisplayWindow | null {
     return this.state.get().channels[channel]?.window ?? null;
+  }
+
+  /** What the line of a channel holds: its window, and the threshold of a mask, too. */
+  private onLine(channel: number): DisplayWindow | null {
+    const state = this.state.get();
+    const window = this.windowOf(channel);
+    if (!window || !state.channels[channel].isMask) return window;
+    const threshold = thresholdOf(this.file, state, channel);
+    return threshold === null ? window : hullOf(window, { low: threshold, high: threshold });
   }
 
   private isAwaited(channel: number): boolean {

@@ -7,9 +7,9 @@ import { useStore } from "../../store";
 import { useLens } from "../context";
 import { Swatch } from "./Swatch";
 
-/** In a volume a pixel stands for a whole line of samples. */
+/** In a volume a pixel stands for a whole line of samples. Nothing is outside of a threshold. */
 const canMark = ({ view, channels, active }: LensState): boolean =>
-  view !== "volume" && !hasNoWidth(channels[active].window);
+  view !== "volume" && !channels[active].isMask && !hasNoWidth(channels[active].window);
 
 export function Marks() {
   const { session } = useLens();

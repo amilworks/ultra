@@ -3,6 +3,8 @@ import { LensDataError, LensRefusedError } from "../engine/client";
 import type { Vec2, View } from "../engine/protocol";
 import { NOTHING_FOUND } from "../model/contrast";
 import type { Surface } from "../model/layout";
+import { leaveMask, savedValue, setThreshold } from "../model/mask";
+import type { SavedMask } from "../model/savedMasks";
 import {
   putPoint,
   setDrawing,
@@ -20,8 +22,10 @@ import {
   openedLike,
   PHOTO,
   reportOn,
+  savedMask,
   SCAN,
   sessionFor,
+  SHA,
   SURFACE,
   type FileLike,
 } from "../testing";
@@ -85,6 +89,12 @@ const openFile = (controller: LensController, key: string, like: FileLike, facts
   controller.open(requestFor(key));
   return answer(controller, like, facts);
 };
+
+const withMasks = (saved: SavedMask[], change: object = {}) => ({
+  store: "store/1/",
+  ultra: { masks: { source_sha256: SHA, may_save: true, saved } },
+  ...change,
+});
 
 /** Moves the camera of the slices, as the engine reports it. */
 const zoomTo = (session: LensSession, scale: number) => {
@@ -412,6 +422,29 @@ describe("one contrast for all files", () => {
     controller.setCommon(false);
     expect(windowIn(second)).toEqual(WINDOW);
     expect(controller.common.get()).toEqual({ isOn: false, alone: [] });
+  });
+
+  it("takes a mask along with its threshold, and not what is saved with a file", async () => {
+    const controller = mounted();
+    const openMasked = async (key: string, code: number) => {
+      controller.open(requestFor(key, ROW));
+      return answer(controller, SCAN, withMasks([savedMask(code)]));
+    };
+    (await openMasked("a", 1310)).apply(setWindow(0, WINDOW));
+    controller.setCommon(true);
+    const second = await openMasked("b", 900);
+    const { channels } = second.state.get();
+    expect(channels[0]).toMatchObject({ isMask: true, threshold: 1310 });
+    const saved = savedValue(second.file, second.state.get(), 0);
+    expect(saved).toEqual({ value: 900, isInUse: false });
+    second.apply(leaveMask(0));
+    const first = await openMasked("a", 1310);
+    expect(first.state.get().channels[0].isMask).toBe(false);
+    controller.setCommon(false);
+    expect((await openMasked("b", 900)).state.get().channels[0]).toMatchObject({
+      isMask: true,
+      threshold: "saved",
+    });
   });
 
   it("gives every other file its own back when it ends", async () => {
@@ -1338,4 +1371,58 @@ it("leaves neither timers nor listeners behind", async () => {
   vi.advanceTimersByTime(60_000);
   expect(vi.getTimerCount()).toBe(0);
   expect(engine().isOver).toBe(true);
+});
+
+describe("the masks of a file", () => {
+  const lookOf = (session: LensSession) => session.state.get().channels[0];
+
+  it("are seen when it is opened, and again as somebody has left them", async () => {
+    const controller = mounted();
+    const session = await openFile(controller, "scan", SCAN, withMasks([savedMask(1310)]));
+    expect(lookOf(session)).toMatchObject({ isMask: true, threshold: "saved" });
+    session.apply(leaveMask(0));
+    await openFile(controller, "cells", CELLS);
+    const again = await openFile(controller, "scan", SCAN, withMasks([savedMask(1310)]));
+    expect(lookOf(again).isMask).toBe(false);
+  });
+
+  it("are asked for again, for the same picture, if somebody else was faster", async () => {
+    const controller = mounted();
+    const saveMasks = vi.fn().mockRejectedValue(Object.assign(new Error(""), { status: 409 }));
+    controller.open({ ...requestFor("scan"), saveMasks });
+    const images = [{ path: "0" }, { path: "1" }] as FileLike["images"];
+    const facts = withMasks([savedMask(1310)], { image: "1" });
+    const session = await answer(controller, { ...SCAN, images }, facts);
+    session.apply(setThreshold(0, 500));
+    const done = session.masks.save(0);
+    await settled();
+    // It is not the first picture of the file, and what is saved says so.
+    expect(Object.keys(saveMasks.mock.calls[0][0].selections)).toEqual(["c0:t0:1"]);
+    expect(server.last.url).toBe("/files/scan?image=1");
+    server.last.answer(200, withMasks([savedMask(900, { revision: 2 })], { image: "1" }));
+    expect(await done).toBe(false);
+    const saved = savedValue(session.file, session.state.get(), 0);
+    expect(saved).toEqual({ value: 900, isInUse: false });
+    expect(session.masks.saving.get()?.kind).toBe("overtaken");
+  });
+
+  it("are not saved into a file that was replaced. Then it has to be opened again", async () => {
+    const controller = mounted();
+    const saveMasks = vi.fn().mockRejectedValue(Object.assign(new Error(""), { status: 400 }));
+    controller.open({ ...requestFor("scan"), saveMasks });
+    const session = await answer(controller, SCAN, withMasks([savedMask(1310)]));
+    session.apply(setThreshold(0, 500));
+    const done = session.masks.save(0);
+    await settled();
+    server.last.answer(200, withMasks([], { store: "store/2/" }));
+    await done;
+    session.onReport(reportOn(session));
+    expect(session.notices.notice.get()?.text).toBe("This view is out of date");
+  });
+
+  it("have no place where the server says nothing about them", async () => {
+    const controller = mounted();
+    controller.open({ ...requestFor("scan"), saveMasks: vi.fn() });
+    expect((await answer(controller, SCAN)).masks.store).toBeNull();
+  });
 });

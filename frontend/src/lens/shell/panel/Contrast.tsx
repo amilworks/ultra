@@ -19,7 +19,9 @@ import { Marks } from "./Marks";
 import { MoreContrast } from "./MoreContrast";
 import { NamedWindows } from "./NamedWindows";
 import { SameForAll } from "./SameForAll";
+import { SavedThreshold } from "./SavedThreshold";
 import { Swatch } from "./Swatch";
+import { ThresholdField } from "./ThresholdField";
 import { WindowFields } from "./WindowFields";
 import { WindowLine } from "./WindowLine";
 
@@ -27,6 +29,7 @@ export function Contrast() {
   const { session } = useLens();
   const { isLabels, isRgb, hasContrast } = session.file;
   const channel = useStore(session.state, ({ active }) => active);
+  const isMask = useStore(session.state, ({ channels, active }) => channels[active].isMask);
   // Not in the fold itself, which is gone while the numbers are taken for labels.
   const [isMoreOpen, setMoreOpen] = useState(false);
   // Labels have a single look. What is left is the way back to numbers. Then the colours are in the
@@ -36,8 +39,9 @@ export function Contrast() {
   return (
     <ViewerPanelGroup title="Contrast" action={isRgb ? null : <OfChannel />}>
       <WindowLine channel={channel} />
-      <WindowFields channel={channel} />
+      {isMask ? <ThresholdField channel={channel} /> : <WindowFields channel={channel} />}
       <NamedWindows channel={channel} />
+      {isMask ? <SavedThreshold channel={channel} /> : null}
       <SameForAll channel={channel} />
       {isRgb ? (
         <Marks />

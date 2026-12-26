@@ -25,6 +25,7 @@ import type {
   InSight,
   LensDocument,
   Opened,
+  Otsu,
   RenderCommand,
   RenderEvent,
   RenderStop,
@@ -278,6 +279,18 @@ export class LensEngine {
     );
   }
 
+  /** Otsu's threshold of a channel at one time point: the same that the previous viewer finds.
+   * `null` where there is no contrast, and where a single chunk is too large to be read only for
+   * this. */
+  otsu(time: number, channel: number, signal?: AbortSignal): Promise<Otsu | null> {
+    return this.ask(
+      (id) => ({ kind: "otsu", id, time, channel }),
+      [time, channel],
+      signal,
+      this.turnOf(channel),
+    );
+  }
+
   /** The canvas as pixels, after everything that was said before. It is the exact picture, as
    * soon as that is at rest, and the last report is then about it. After `withinMs` it is the
    * picture as it is, marked as unfinished. Fails if there is nothing to show, if `capture` is
@@ -518,6 +531,9 @@ export class LensEngine {
         break;
       case "contrast":
         this.settle(this.questions, event.id, ({ resolve }) => resolve(event.contrast));
+        break;
+      case "otsu":
+        this.settle(this.questions, event.id, ({ resolve }) => resolve(event.otsu));
         break;
       case "failed":
         this.settle(this.questions, event.id, ({ reject }) =>

@@ -700,6 +700,21 @@ export function UploadViewerWorkspace({
     }));
   };
 
+  // Whichever of the viewers has saved them, the other one begins with them, too.
+  const takeViewerCalibrations = (
+    fileId: string,
+    calibrations: UploadViewerInfo["viewer_calibrations"]
+  ): void => {
+    setViewerInfoById((previous) => {
+      const current = previous[fileId];
+      if (!current || !calibrations) {
+        return previous;
+      }
+      const merged = mergeViewerCalibrations(current.viewer_calibrations, calibrations);
+      return { ...previous, [fileId]: { ...current, viewer_calibrations: merged } };
+    });
+  };
+
   const cacheDatasetSummary = useCallback((summary: Hdf5DatasetSummary): void => {
     const cacheKey = `${summary.file_id}:${summary.dataset_path}`;
     setViewerHdf5DatasetSummaryByKey((previous) => ({ ...previous, [cacheKey]: summary }));
@@ -803,6 +818,7 @@ export function UploadViewerWorkspace({
           }
           onNoGpu={() => setHasGpu(false)}
           onUsePrevious={onUsePrevious}
+          onMasksSaved={takeViewerCalibrations}
         />
       );
     }
@@ -900,26 +916,9 @@ export function UploadViewerWorkspace({
             zAxisSize={zAxisSize}
             tAxisSize={tAxisSize}
             setSelectedIndex={setSelectedIndex}
-            onViewerCalibrationsChange={(calibrations) => {
-              if (!calibrations) {
-                return;
-              }
-              setViewerInfoById((previous) => {
-                const current = previous[selectedFileId];
-                return current
-                  ? {
-                      ...previous,
-                      [selectedFileId]: {
-                        ...current,
-                        viewer_calibrations: mergeViewerCalibrations(
-                          current.viewer_calibrations,
-                          calibrations
-                        ),
-                      },
-                    }
-                  : previous;
-              });
-            }}
+            onViewerCalibrationsChange={(calibrations) =>
+              takeViewerCalibrations(selectedFileId, calibrations)
+            }
             selectedCaption=""
             captionLoading={false}
           />

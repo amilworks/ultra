@@ -33,6 +33,8 @@ export const firstState = (file: LensFile): LensState => {
       gamma,
       invert,
       color,
+      isMask: false,
+      threshold: null,
     }),
   );
   return {
@@ -63,6 +65,7 @@ export const firstState = (file: LensFile): LensState => {
     },
     isMeasuring: false,
     line: null,
+    saved: [],
   };
 };
 

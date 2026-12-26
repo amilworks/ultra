@@ -3,6 +3,7 @@ import { act, fireEvent, screen, within } from "@testing-library/react";
 import { vi } from "vitest";
 import type { Report, Vec2 } from "../../engine/protocol";
 import type { Edit, LensState } from "../../model/state";
+import type { MaskStore } from "../../session/masks";
 import { renderInLens, reportOn, sessionFor, type FileLike } from "../../testing";
 import { Panel } from "./Panel";
 
@@ -15,9 +16,9 @@ Element.prototype.scrollIntoView = () => {};
 export const openPanel = (
   like: FileLike,
   change?: Partial<LensState>,
-  options?: { picture?: string; hasOthers?: boolean },
+  options?: { picture?: string; hasOthers?: boolean; masks?: MaskStore },
 ) => {
-  const all = sessionFor(like, change);
+  const all = sessionFor(like, change, undefined, { masks: options?.masks });
   const { session, engine } = all;
   const report = (next: Report) => act(() => session.onReport(next));
   return {

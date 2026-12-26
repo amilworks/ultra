@@ -144,6 +144,9 @@ const finish = (
     case "contrast":
       post({ kind: "contrast", id, contrast: event.contrast });
       break;
+    case "otsu":
+      post({ kind: "otsu", id, otsu: event.otsu });
+      break;
     case "failed":
       if (id >= 0) {
         post({ kind: "failed", id, failure: event.failure, message: event.message });
@@ -354,6 +357,9 @@ const handle = (command: DataCommand) => {
       file.reader.contrastInSight(job, command.channel, time, level, ends);
       break;
     }
+    case "otsu":
+      file.reader.otsu(job, command.time, command.channel);
+      break;
     case "cancel":
       file.reader.cancel(job);
       break;

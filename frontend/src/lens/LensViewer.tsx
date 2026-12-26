@@ -5,6 +5,9 @@ import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { focusCameFromKeyboard } from "@/lib/focusSource";
 import type { ApiClient } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { normalizeViewerCalibrations } from "@/lib/viewerManifest";
+import type { UploadViewerInfo } from "@/types";
+import type { MaskMessage } from "./model/savedMasks";
 import { axesOf, hasPanel } from "./model/source";
 import { chooseView, type LensState, type LensView } from "./model/state";
 import { LensController, type Status } from "./session/controller";
@@ -47,6 +50,8 @@ export interface LensViewerProps {
   onNoGpu: () => void;
   /** `null` if there is no other viewer for the file. */
   onUsePrevious: (() => void) | null;
+  /** A threshold was saved with the file, or taken away from it. This is what the file has now. */
+  onMasksSaved: (fileId: string, saved: UploadViewerInfo["viewer_calibrations"]) => void;
 }
 
 const NOTHING: Store<LensState | null> = createStore<LensState | null>(null);
@@ -59,7 +64,7 @@ const tabOf = (state: LensState | null): LensView | "metadata" | "" => {
 
 export function LensViewer(props: LensViewerProps) {
   const { fileId, row, name, isFolder, context, apiClient, memory } = props;
-  const { onOpened, onRefused, onNoGpu, onUsePrevious } = props;
+  const { onOpened, onRefused, onNoGpu, onUsePrevious, onMasksSaved } = props;
   const [controller] = useState(() => new LensController(memory));
   const [speech] = useState(createSpeech);
   const [shell, setShell] = useState<HTMLElement | null>(null);
@@ -118,9 +123,19 @@ export function LensViewer(props: LensViewerProps) {
     controller.attach(host.current);
     return () => controller.detach();
   }, [controller]);
+  const onSaved = useEffectEvent(onMasksSaved);
   const openFile = useEffectEvent(() => {
-    if (fileId === null) controller.close();
-    else controller.open({ key: fileId, row, ...apiClient.lensDocument(fileId) });
+    if (fileId === null) {
+      controller.close();
+      return;
+    }
+    const saveMasks = async (message: MaskMessage) => {
+      const patch = { ultra_viewer_calibration_v1: message };
+      const { resource } = await apiClient.patchResourceMetadata(fileId, patch);
+      const saved = resource.metadata?.ultra_viewer_calibration_v1;
+      onSaved(fileId, normalizeViewerCalibrations(saved, message.source_sha256));
+    };
+    controller.open({ key: fileId, row, ...apiClient.lensDocument(fileId), saveMasks });
   });
   // Another row alone opens nothing.
   useLayoutEffect(() => openFile(), [controller, apiClient, fileId]);
@@ -172,7 +187,7 @@ export function LensViewer(props: LensViewerProps) {
   };
   return (
     <LensProvider
-      value={last && { ...last, controller, hasOthers: row.length > 1, portal: shell, say }}
+      value={last && { ...last, name, controller, hasOthers: row.length > 1, portal: shell, say }}
     >
       <section
         ref={setShell}

@@ -12,10 +12,10 @@ import {
 } from "../../model/contrast";
 import { parseNumber } from "../../model/numbers";
 import { shortValue } from "../../model/reading";
-import { isWhole } from "../../model/source";
 import { setWindow } from "../../model/state";
 import { useStore } from "../../store";
 import { useLens } from "../context";
+import { digitsOf } from "./digits";
 
 interface WindowField {
   name: string;
@@ -34,9 +34,6 @@ const LEVEL_AND_WIDTH: WindowField[] = [
   { name: "Width", of: widthOf, change: withWidth },
 ];
 
-/** Most fractions are written with as many characters, as in -1.97132. */
-const FRACTION = 8;
-
 export function WindowFields({ channel }: { channel: number }) {
   const { session } = useLens();
   const write = (value: number) => shortValue(session.file, channel, value);
@@ -44,18 +41,17 @@ export function WindowFields({ channel }: { channel: number }) {
   const found = useStore(session.windows.findings, (findings) => findings[channel]);
   const fields = offersCtWindows(session.file, found) ? LEVEL_AND_WIDTH : ENDS;
   // The ends of all samples count as well, so that the fields stay where they are while a handle
-  // moves. So does a fraction, before any of these is known.
-  const lengths = [window, found.seen].flatMap((some) =>
-    some ? fields.map(({ of }) => write(of(some)).length) : [],
+  // moves.
+  const values = [window, found.seen].flatMap((some) =>
+    some ? fields.map(({ of }) => of(some)) : [],
   );
-  const least = isWhole(session.file, channel) ? 0 : FRACTION;
   return (
     <ViewerPanelNumbers>
       {fields.map(({ name, of, change }) => (
         <ViewerPanelNumber
           key={name}
           label={name}
-          digits={Math.max(least, ...lengths)}
+          digits={digitsOf(session.file, channel, values)}
           disabled={!window}
           value={window ? write(of(window)) : ""}
           onEnter={(typed) => {

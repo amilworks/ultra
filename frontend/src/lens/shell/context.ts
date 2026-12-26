@@ -7,6 +7,8 @@ import type { Say } from "./Spoken";
 export interface Lens {
   /** The open file. */
   session: LensSession;
+  /** What the file is called. */
+  name: string;
   /** The path of the picture that is open, in a store that holds several. */
   picture: string;
   /** Whether other files are open together with this one. */

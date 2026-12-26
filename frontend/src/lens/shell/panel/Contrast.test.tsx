@@ -247,7 +247,7 @@ describe("the line", () => {
 describe("the named windows", () => {
   it("are marked while they are in use", async () => {
     const { state } = await openSeen(SCAN, [0, 1000], { low: 20, high: 700 });
-    expect(namesOf("radio", "Contrast")).toEqual(["Auto", "Full", "In view"]);
+    expect(namesOf("radio", "Contrast")).toEqual(["Auto", "Full", "In view", "Mask"]);
     expect(marked("Window")).toEqual(["Auto"]);
     click("radio", "Full");
     expect(state().channels[0].window).toEqual({ low: 0, high: 1000 });
@@ -267,7 +267,13 @@ describe("the named windows", () => {
 
   it("have the one of the file if it has one, and those of CT for a CT", async () => {
     const { unmount } = openPanel(CELLS);
-    expect(namesOf("radio", "Contrast")).toEqual(["Auto", "Full", "In view", "As in the file"]);
+    expect(namesOf("radio", "Contrast")).toEqual([
+      "Auto",
+      "Full",
+      "In view",
+      "As in the file",
+      "Mask",
+    ]);
     expect(marked("Window")).toEqual(["As in the file"]);
     unmount();
     await openSeen(SCAN, [-1000, 1500]);
@@ -580,10 +586,9 @@ describe("the colours of labels", () => {
     const { session: labels, controller, unmount } = openLabels();
     unmount();
     const { session: numbers } = sessionFor({ ...ORGANS, semantics: "intensity" });
+    const file = { name: "", picture: "", hasOthers: false };
     const panelOf = (session: LensSession) => (
-      <LensProvider
-        value={{ session, picture: "", hasOthers: false, controller, portal: null, say: () => {} }}
-      >
+      <LensProvider value={{ ...file, session, controller, portal: null, say: () => {} }}>
         <Panel isWaiting={false} />
       </LensProvider>
     );

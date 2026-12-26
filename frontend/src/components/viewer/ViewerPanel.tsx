@@ -536,6 +536,10 @@ export const histogramShape = (counts: readonly number[]): string => {
   return `M0 1${bars.join("")}V1Z`;
 };
 
+/** Where on a line a value lies, in percent. */
+const percentOf = (value: number, min: number, max: number) =>
+  Math.min(Math.max((value - min) / (max - min), 0), 1) * 100;
+
 /** A histogram with a range on it: two handles on the line that the bars stand on. */
 export function ViewerHistogramRange({
   label,
@@ -576,22 +580,9 @@ export function ViewerHistogramRange({
     [startTick, start],
   ]);
   const valueAt = (tick: number) => present.get(tick) ?? tickToValue(tick, min, max, step);
-  const percentAt = (value: number) => Math.min(Math.max((value - min) / (max - min), 0), 1) * 100;
   return (
     <div className={cn("relative h-14 min-w-0", className)} {...props}>
-      {bins ? (
-        // As wide as the way that the middle of a handle can go.
-        <div role="img" aria-label={label} className="absolute inset-x-2.5 top-0 h-11">
-          <HistogramBars bins={bins} min={min} max={max} className="text-(--mark-faint)" />
-          <HistogramBars
-            bins={bins}
-            min={min}
-            max={max}
-            className="text-(--mark)"
-            style={{ clipPath: `inset(0 ${100 - percentAt(end)}% 0 ${percentAt(start)}%)` }}
-          />
-        </div>
-      ) : null}
+      <HistogramWith label={label} bins={bins} min={min} max={max} start={start} end={end} />
       <Slider
         thumbLabels={[startName, endName]}
         className="h-full pt-9"
@@ -600,6 +591,88 @@ export function ViewerHistogramRange({
         valueText={(_, index) => valueText(index === 0 ? start : end)}
         onValueChange={([nextStart, nextEnd]) => onRangeChange(valueAt(nextStart), valueAt(nextEnd))}
         {...editingHandlers({ onEditStart, onEditEnd })}
+      />
+    </div>
+  );
+}
+
+/** A histogram with one handle on it: what lies above it is what counts. */
+export function ViewerHistogramThreshold({
+  label,
+  name,
+  bins,
+  value,
+  start,
+  min,
+  max,
+  step,
+  valueText,
+  onValueChange,
+  onEditStart,
+  onEditEnd,
+  className,
+  ...props
+}: Omit<ComponentProps<"div">, "children"> &
+  SliderEditing & {
+    label: string;
+    /** What the handle is called. */
+    name: string;
+    /** As for a range. */
+    bins: ViewerHistogramBins | null;
+    value: number;
+    /** Where the bars above it begin. The samples that have this value itself are not above it. */
+    start: number;
+    min: number;
+    max: number;
+    step: number;
+    valueText: (value: number) => string;
+    onValueChange: (value: number) => void;
+  }) {
+  return (
+    <div className={cn("relative h-14 min-w-0", className)} {...props}>
+      <HistogramWith label={label} bins={bins} min={min} max={max} start={start} end={max} />
+      <Slider
+        aria-label={name}
+        fillsAbove
+        className="h-full pt-9"
+        {...tickRange(min, max, step)}
+        value={[valueToTick(value, min, max, step)]}
+        valueText={() => valueText(value)}
+        onValueChange={([tick]) => onValueChange(tickToValue(tick, min, max, step))}
+        {...editingHandlers({ onEditStart, onEditEnd })}
+      />
+    </div>
+  );
+}
+
+/** The bars, and those from one value to another more clearly. */
+function HistogramWith({
+  label,
+  bins,
+  min,
+  max,
+  start,
+  end,
+}: {
+  label: string;
+  bins: ViewerHistogramBins | null;
+  min: number;
+  max: number;
+  start: number;
+  end: number;
+}) {
+  if (!bins) return null;
+  const [before, after] = [percentOf(start, min, max), 100 - percentOf(end, min, max)];
+  return (
+    // As wide as the way that the middle of a handle can go.
+    <div role="img" aria-label={label} className="absolute inset-x-2.5 top-0 h-11">
+      <HistogramBars bins={bins} min={min} max={max} className="text-(--mark-faint)" />
+      <HistogramBars
+        bins={bins}
+        min={min}
+        max={max}
+        className="text-(--mark)"
+        style={{ clipPath: `inset(0 ${after}% 0 ${before}%)` }}
       />
     </div>
   );

@@ -1,8 +1,9 @@
 /** What goes on while a hand moves over the stage with a button or a finger down. */
 import type { Vec2, Vec3 } from "../../engine/protocol";
-import { draggedWindow, inSteps } from "../../model/contrast";
+import { draggedWindow, inSteps, levelOf } from "../../model/contrast";
 import { FINGER_PIXELS_PER_SLICE } from "../../model/input";
 import type { Tile } from "../../model/layout";
+import { setThreshold, thresholdOf } from "../../model/mask";
 import { isOnTile, pixelOf } from "../../model/overlay";
 import { measuredText } from "../../model/position";
 import { AXES, nearestSample } from "../../model/source";
@@ -183,6 +184,7 @@ export const settingContrast = (session: LensSession, [fromX, fromY]: Vec2): Dra
   const first = channels[active]?.window;
   if (!first || !file.hasContrast) return null;
   const seen = windows.findings.get()[active]?.seen ?? null;
+  const threshold = channels[active].isMask ? thresholdOf(file, state.get(), active) : null;
   const letGo = () => {
     windows.letGo();
     return null;
@@ -191,6 +193,12 @@ export const settingContrast = (session: LensSession, [fromX, fromY]: Vec2): Dra
   return {
     move: ([[x, y]]) => {
       const by = { right: x - fromX, up: fromY - y };
+      if (threshold !== null) {
+        // Up is brighter, as for a window: more lies above a lower threshold.
+        const moved = levelOf(draggedWindow(first, seen, { ...by, right: 0 })) - levelOf(first);
+        session.apply(setThreshold(active, threshold + moved));
+        return;
+      }
       session.apply(setWindow(active, inSteps(file, active, draggedWindow(first, seen, by))));
     },
     end: letGo,

@@ -10,6 +10,7 @@ import type {
   Gesture,
   Histogram,
   InSight,
+  Otsu,
   Report,
   SampleValue,
   Stage,
@@ -24,6 +25,7 @@ import { axisOf, type Tile } from "./model/layout";
 import type { LensFile } from "./model/source";
 import type { LensState } from "./model/state";
 import { LensController } from "./session/controller";
+import type { MaskStore } from "./session/masks";
 import { createMemory } from "./session/memory";
 import { LensSession, type SessionEngine } from "./session/session";
 import { LensProvider } from "./shell/context";
@@ -70,6 +72,7 @@ export class RecordingEngine implements SessionEngine {
   })[] = [];
   readonly contrasts: (Question<Contrast> & { channel: number; isGlance: boolean })[] = [];
   readonly contrastsInSight: (Question<Contrast> & { channel: number; sight: InSight })[] = [];
+  readonly otsus: (Question<Otsu | null> & { time: number; channel: number })[] = [];
 
   setStage(stage: Stage): void {
     this.told.push({ stage });
@@ -103,6 +106,10 @@ export class RecordingEngine implements SessionEngine {
   contrastInSight(channel: number, sight: InSight, signal?: AbortSignal) {
     return ask(this.contrastsInSight, signal, { channel, sight });
   }
+
+  otsu(time: number, channel: number, signal?: AbortSignal) {
+    return ask(this.otsus, signal, { time, channel });
+  }
   capture() {
     return Promise.resolve({
       width: 1,
@@ -125,7 +132,7 @@ export const sessionFor = (
   like: FileLike,
   change: Partial<LensState> = {},
   findings?: ChannelFindings[],
-  { isNew = true }: { isNew?: boolean } = {},
+  { isNew = true, masks }: { isNew?: boolean; masks?: MaskStore } = {},
 ): { session: LensSession; engine: RecordingEngine; file: LensFile } => {
   const file = fileLike(like);
   const engine = new RecordingEngine();
@@ -134,6 +141,7 @@ export const sessionFor = (
     cameras: [],
     findings,
     isNew,
+    masks,
     convention: "neurological",
   });
   sessions.push(session);
@@ -237,9 +245,10 @@ export const renderInLens = (
   const said: string[] = [];
   const controller = new LensController(createMemory());
   const say = (text: string) => said.push(text);
+  const file = { session, name: "cells.tif", picture, hasOthers };
   const result = render(part, {
     wrapper: ({ children }: { children: ReactNode }) => (
-      <LensProvider value={{ session, picture, hasOthers, controller, portal: document.body, say }}>
+      <LensProvider value={{ ...file, controller, portal: document.body, say }}>
         {children}
       </LensProvider>
     ),

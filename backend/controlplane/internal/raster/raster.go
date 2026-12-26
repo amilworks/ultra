@@ -74,7 +74,7 @@ func (picture *Picture) Bytes() int64 {
 }
 
 // Work is about the most memory that Decode takes, with what it returns. That is one to four times
-// Bytes, and up to nine times for a few kinds of files: progressive JPEG, interlaced PNG, and PNG
+// Bytes, and up to ten times for a few kinds of files: progressive JPEG, interlaced PNG, and PNG
 // with grey that is not opaque.
 func (picture *Picture) Work() int64 {
 	return picture.work

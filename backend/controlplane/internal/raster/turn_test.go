@@ -20,7 +20,7 @@ func TestEverySampleIsSeenInItsPlace(t *testing.T) {
 		8: {3, 6, 2, 5, 1, 4},
 	} {
 		planes := []byte{1, 2, 3, 4, 5, 6, 11, 12, 13, 14, 15, 16}
-		turn(planes, nil, 3, 2, orientation)
+		turn(planes, nil, 3, 2, 1, orientation)
 		for i, number := range want {
 			if planes[i] != number || planes[6+i] != number+10 {
 				t.Errorf("orientation %d: got %v, want %v twice", orientation, planes, want)
@@ -43,7 +43,7 @@ func TestWideAndHighPicturesAreTurnedWhole(t *testing.T) {
 			turned = quarterTurn(turned, []int{width, height}[quarter%2], []int{height, width}[quarter%2])
 			got := bytes.Clone(stored)
 			// What the decoder leaves is often larger, and full of other numbers.
-			turn(got, bytes.Repeat([]byte{99}, width*height+quarter), width, height, orientation)
+			turn(got, bytes.Repeat([]byte{99}, width*height+quarter), width, height, 1, orientation)
 			if !bytes.Equal(got, turned) {
 				t.Errorf("%d x %d, orientation %d is not %d quarter turns", width, height, orientation, quarter+1)
 			}

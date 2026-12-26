@@ -402,6 +402,8 @@ func TestDecodingTakesNoMoreMemoryThanItSays(t *testing.T) {
 		"colours of 16 bits":                  {filePNG(header(side, side, 16, pngColour, 0), rows(zeros(side+6*size))), 7. / 3},
 		"colours, interlaced":                 {filePNG(header(side, side, 8, pngColour, 1), rows(zeros(interlacedRows+3*size))), 11. / 3},
 		"grey with alpha, interlaced":         {filePNG(header(side, side, 8, pngGreyAlpha, 1), rows(zeros(interlacedRows+2*size))), 9},
+		"a PNG of an upright phone":           {filePNG(header(side, side, 8, pngColour, 0), held(6), rows(zeros(side+3*size))), 8. / 3},
+		"a grey PNG of an upright phone":      {filePNG(header(side, side, 8, pngGrey, 0), held(6), rows(zeros(side+size))), 2},
 		"a photo":                             {photo.String(), 3. / 2},
 		"a photo of an upright phone":         {with(jpegExif, exif(6), photo.String()), 3. / 2},
 		"a grey photo of an upright phone":    {with(jpegExif, exif(6), grey.String()), 2},

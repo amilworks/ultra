@@ -3,6 +3,7 @@ package raster
 import (
 	"bufio"
 	"encoding/binary"
+	"hash/crc32"
 	"io"
 	"slices"
 	"strings"
@@ -74,4 +75,45 @@ func (filter *chunkFilter) next() error {
 		}
 	}
 	return io.EOF
+}
+
+const (
+	// mostChunks is more than any program writes before the samples, and mostExif as much as a JPEG has room for.
+	mostChunks = 1000
+	mostExif   = 64 << 10
+)
+
+// readPNGOrientation finds out how the camera was held. As in browsers, only Exif data before the samples count, the
+// first ones if there are several, and none whose checksum is wrong.
+func readPNGOrientation(file io.Reader) (int, error) {
+	in := bufio.NewReader(file)
+	if _, err := in.Discard(len(pngSignature)); err != nil {
+		return upright, err
+	}
+	for range mostChunks {
+		head, err := in.Peek(8)
+		if err == io.EOF {
+			break // Whoever decodes the samples finds out that there are none.
+		} else if err != nil {
+			return upright, err
+		}
+		size, name := int64(binary.BigEndian.Uint32(head)), string(head[4:])
+		if name == "IDAT" || name == "eXIf" && size > mostExif {
+			break
+		}
+		if name == "eXIf" {
+			chunk := make([]byte, 8+size+4)
+			if _, err := io.ReadFull(in, chunk); err != nil {
+				return upright, err
+			}
+			if crc32.ChecksumIEEE(chunk[4:8+size]) != binary.BigEndian.Uint32(chunk[8+size:]) {
+				break
+			}
+			return readOrientation(chunk[8 : 8+size]), nil
+		}
+		if _, err := io.CopyN(io.Discard, in, size+12); err != nil && err != io.EOF {
+			return upright, err
+		}
+	}
+	return upright, nil
 }

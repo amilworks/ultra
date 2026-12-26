@@ -368,7 +368,7 @@ What is above one of these limits is `415` with `no_coarse_level`, unless there 
 | The smallest level in a file | 512 MiB |
 | A strip or tile that can only be unpacked as a whole | 128 MiB |
 | All strips and tiles together from which a few rows of a computed level are made. For a stack with one strip per page those are several whole pages | 128 MiB, because they would be unpacked again for the next rows |
-| A PNG or JPEG when it is decoded | 320 MiB, and 448 MiB for all that its decoder needs. So a grey one with 8 bits may have 335 million pixels. A JPEG in colour may have 104 million if four of them share a colour, and 78 million if none do. If it is progressive, it may have 44 and 26 million. A PNG in colour may have 67 million, and 33 million with 16 bits |
+| A PNG or JPEG when it is decoded | 320 MiB, and 448 MiB for all that its decoder needs. So a grey one with 8 bits may have 335 million pixels. A JPEG in colour may have 104 million if four of them share a colour, and 78 million if none do. If it is progressive, it may have 44 and 26 million. A PNG in colour may have 67 million, and 33 million with 16 bits. If it is turned by its Exif data, a grey one may have 234 million, and a PNG in colour 58 million, or 29 million with 16 bits |
 
 If a TIFF holds several pictures and the first or the largest one is above a limit, the whole file
 is refused. A label or an overview is never shown in place of the slide.
@@ -508,7 +508,8 @@ with `preparing`.
   exactly. The limits above count the size that is sent.
 - Pixels of a JPEG that share their colours get them mixed from the nearest two, across and down,
   as in libjpeg. It makes no difference whether the JPEG is a file or a tile in a TIFF.
-- A photo is turned the way its Exif data says.
+- A photo is turned the way its Exif data says. In a PNG only the chunk `eXIf` before the samples
+  counts, and the first one if there are several, as in browsers.
 
 ### Converted copies
 

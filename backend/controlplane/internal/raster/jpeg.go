@@ -98,6 +98,6 @@ func (file *jpegFile) decode(ctx context.Context) (planes []byte, transparent bo
 	default:
 		return nil, false, unsupported(fmt.Sprintf("a decoded picture of type %T", picture))
 	}
-	turn(planes, spare, size.X, size.Y, file.orientation)
+	turn(planes, spare, size.X, size.Y, 1, file.orientation)
 	return planes, false, nil
 }

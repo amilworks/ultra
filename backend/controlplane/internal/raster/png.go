@@ -39,6 +39,7 @@ type pngFile struct {
 	depth, colourType uint8
 	channels          int
 	palette           *palette
+	orientation       int
 }
 
 func openPNG(content *io.SectionReader) (*Picture, error) {
@@ -61,6 +62,11 @@ func openPNG(content *io.SectionReader) (*Picture, error) {
 		return nil, damaged("the header claims more samples than the file can hold")
 	}
 
+	in = newInput(context.Background(), content)
+	var err error
+	if file.orientation, err = readPNGOrientation(in); err != nil {
+		return nil, in.explain(err)
+	}
 	in = newInput(context.Background(), content)
 	chunks := newChunkFilter(in, file.colourType)
 	config, err := png.DecodeConfig(chunks)
@@ -89,10 +95,14 @@ func openPNG(content *io.SectionReader) (*Picture, error) {
 			file.channels = 3
 		}
 	}
+	width, height := int64(config.Width), int64(config.Height)
+	if file.orientation >= sideways {
+		width, height = height, width
+	}
 	picture := &Picture{
-		Width:    int64(config.Width),
-		Height:   int64(config.Height),
-		IsPlain:  isOpaque && file.depth >= 8,
+		Width:    width,
+		Height:   height,
+		IsPlain:  isOpaque && file.depth >= 8 && file.orientation == upright,
 		Channels: int64(file.channels),
 		Number:   samples.Uint8,
 		decoder:  file,
@@ -110,6 +120,9 @@ func openPNG(content *io.SectionReader) (*Picture, error) {
 	if decoded > 1 || file.palette != nil && !file.palette.fitsInPlace() {
 		picture.work += picture.Bytes()
 	}
+	if file.orientation != upright {
+		picture.work += width * height * picture.Number.Bytes()
+	}
 	return picture, nil
 }
 
@@ -126,7 +139,9 @@ func (file *pngFile) decode(ctx context.Context) (planes []byte, transparent boo
 		planes = picture.Pix
 		swapBytes(planes)
 	case *image.Paletted:
-		return file.palette.planes(picture.Pix, file.channels)
+		if planes, transparent, err = file.palette.planes(picture.Pix, file.channels); err != nil {
+			return nil, false, err
+		}
 	case *image.RGBA:
 		planes, transparent = fromRGBA(picture.Pix, file.channels)
 	case *image.NRGBA:
@@ -138,12 +153,14 @@ func (file *pngFile) decode(ctx context.Context) (planes []byte, transparent boo
 	default:
 		return nil, false, unsupported(fmt.Sprintf("a decoded picture of type %T", picture))
 	}
-	if file.depth < 8 {
+	if file.depth < 8 && file.palette == nil {
 		// The decoder repeats the bits of a small number until there are eight. The first ones
 		// are the number itself.
 		for i := range planes {
 			planes[i] >>= 8 - file.depth
 		}
 	}
+	size := picture.Bounds().Size()
+	turn(planes, nil, size.X, size.Y, max(int(file.depth)/8, 1), file.orientation)
 	return planes, transparent, nil
 }

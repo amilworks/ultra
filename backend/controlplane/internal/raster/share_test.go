@@ -73,8 +73,8 @@ func TestSeveralProcessorsMakeTheSamePicture(t *testing.T) {
 		"pixels of 16 bits":  func() result { a, b := fromRGBA64(deep, 3); return result{a, b} },
 		"opaque pixels":      func() result { a, b := fromRGBA(opaque, 3); return result{a, b} },
 		"one that is not":    func() result { a, b := fromRGBA(almost, 3); return result{a, b} },
-		"on its left side":   func() result { a := bytes.Clone(plane); turn(a, nil, width, height, 8); return result{a, false} },
-		"with the head down": func() result { a := bytes.Clone(plane); turn(a, nil, width, height, 3); return result{a, false} },
+		"on its left side":   func() result { a := bytes.Clone(plane); turn(a, nil, width, height, 1, 8); return result{a, false} },
+		"with the head down": func() result { a := bytes.Clone(plane); turn(a, nil, width, height, 1, 3); return result{a, false} },
 	}
 	for name, maker := range makers {
 		alone := func() result {

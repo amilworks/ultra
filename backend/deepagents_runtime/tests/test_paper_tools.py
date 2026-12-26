@@ -4,11 +4,18 @@ import hashlib
 import io
 import json
 import time
+from dataclasses import replace
+from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
+import fitz
+import httpx
 import pytest
 import ultra_deepagents.papers.tools as paper_tools
 from PIL import Image, ImageDraw
+from tool_harness import call_tool
 from ultra_deepagents.agent import build_research_agent
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
@@ -16,17 +23,18 @@ from ultra_deepagents.papers.tools import (
     PAPER_PAGE_TEXT_SCHEMA,
     PAPER_TEXT_CHUNK_SCHEMA,
     PAPER_TEXT_LITERAL_BINDING_SCHEMA,
-    PaperTextEvidenceError,
-    _ingest_pdf_resource,
+    PaperError,
     bind_paper_text_literal_from_cache,
     build_paper_tools,
     ingest_arxiv_pdf,
     ingest_pdf_file,
     normalize_arxiv_id,
+    paper_manifest_cache,
     read_paper_pages_from_cache,
     render_paper_page_from_cache,
     search_paper_cache,
 )
+from ultra_deepagents.tool_support import RunPaths
 
 
 def _context(tmp_path: Path) -> AgentRunContext:
@@ -42,9 +50,12 @@ def _context(tmp_path: Path) -> AgentRunContext:
     )
 
 
-def _write_fixture_pdf(path: Path) -> None:
-    import fitz
+def _call(name: str, context: AgentRunContext, /, **arguments: Any) -> dict[str, Any]:
+    uploads = Path(context.workspace_root).parent / "uploads"
+    return json.loads(call_tool(build_paper_tools((uploads,)), name, context, **arguments))
 
+
+def _write_fixture_pdf(path: Path) -> None:
     doc = fitz.open()
     page1 = doc.new_page(width=400, height=400)
     page1.insert_text(
@@ -68,8 +79,6 @@ def _write_fixture_pdf(path: Path) -> None:
 
 
 def _write_image_only_pdf(path: Path) -> None:
-    import fitz
-
     image_bytes = io.BytesIO()
     image = Image.new("RGB", (320, 180), color=(245, 245, 245))
     drawing = ImageDraw.Draw(image)
@@ -86,8 +95,6 @@ def _write_image_only_pdf(path: Path) -> None:
 
 
 def _write_born_digital_table_pdf(path: Path) -> None:
-    import fitz
-
     doc = fitz.open()
     page = doc.new_page(width=612, height=792)
     page.insert_text((54, 72), "Synthetic CALPHAD-style table benchmark", fontsize=18)
@@ -105,8 +112,6 @@ def _write_born_digital_table_pdf(path: Path) -> None:
 
 
 def _write_numeric_ambiguity_pdf(path: Path) -> None:
-    import fitz
-
     doc = fitz.open()
     page = doc.new_page(width=612, height=792)
     lines = [
@@ -139,7 +144,7 @@ def test_normalize_arxiv_id_accepts_valid_forms_and_rejects_non_arxiv_urls() -> 
 
 
 def test_ingest_pdf_file_stores_manifest_pages_and_chunks(tmp_path: Path) -> None:
-    source_pdf = tmp_path / "source" / "attention.pdf"
+    source_pdf = tmp_path / "workspace" / "attention.pdf"
     _write_fixture_pdf(source_pdf)
     context = _context(tmp_path)
 
@@ -178,7 +183,7 @@ def test_pdf_byte_cap_rejects_before_copy_or_text_extraction(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    source_pdf = tmp_path / "source" / "oversized.pdf"
+    source_pdf = tmp_path / "workspace" / "oversized.pdf"
     source_pdf.parent.mkdir(parents=True)
     with source_pdf.open("wb") as stream:
         stream.truncate(65)
@@ -215,57 +220,127 @@ def test_bounded_pdf_reader_accepts_exact_limit_and_rejects_one_byte_over(
         paper_tools._read_bounded_pdf_bytes(oversized)
 
 
-def test_arxiv_stream_enforces_pdf_cap_and_removes_partial_download(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+def test_a_pdf_that_changes_while_it_is_read_is_not_ingested(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import httpx
+    growing = tmp_path / "growing.pdf"
+    growing.write_bytes(b"%PDF12345")
+    monkeypatch.setattr(paper_tools.os, "fstat", lambda _: SimpleNamespace(st_size=8))
 
-    class FakeResponse:
-        headers = {"content-type": "application/pdf"}
+    with pytest.raises(PaperError) as raised:
+        paper_tools._read_bounded_pdf_bytes(growing)
 
-        def __enter__(self) -> FakeResponse:
-            return self
+    assert raised.value.code == "pdf_changed"
+    assert raised.value.retryable is True
 
-        def __exit__(self, *_args: object) -> None:
-            return None
 
-        def raise_for_status(self) -> None:
-            return None
+def test_a_paper_counts_as_ingested_once_it_is_complete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source_pdf = tmp_path / "workspace" / "attention.pdf"
+    _write_fixture_pdf(source_pdf)
+    context = _context(tmp_path)
 
-        def iter_bytes(self):
-            yield b"%PDF"
-            yield b"12345"
+    def disk_is_full(*_: object) -> None:
+        raise OSError("No space left on device")
 
-    class FakeClient:
-        def __init__(self, **_kwargs: object) -> None:
-            pass
+    with monkeypatch.context() as patch:
+        patch.setattr(paper_tools, "_write_jsonl", disk_is_full)
+        with pytest.raises(OSError):
+            ingest_pdf_file(context, source_pdf)
+    assert paper_manifest_cache(context)["papers"] == []
 
-        def __enter__(self) -> FakeClient:
-            return self
+    ingest_pdf_file(context, source_pdf)
+    assert [paper["paper_id"] for paper in paper_manifest_cache(context)["papers"]] == ["attention"]
 
-        def __exit__(self, *_args: object) -> None:
-            return None
 
-        def stream(self, method: str, url: str) -> FakeResponse:
-            assert method == "GET"
-            assert url.endswith("1706.03762.pdf")
-            return FakeResponse()
+def _answer_for_arxiv(
+    monkeypatch: pytest.MonkeyPatch, answer: httpx.Response | Exception
+) -> list[str]:
+    """Let arXiv give this answer, and return the list of the addresses that are asked for."""
+    asked: list[str] = []
 
+    def arxiv(request: httpx.Request) -> httpx.Response:
+        asked.append(str(request.url))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    client = partial(httpx.Client, transport=httpx.MockTransport(arxiv))
+    monkeypatch.setattr(httpx, "Client", client)
+    return asked
+
+
+def test_an_arxiv_paper_is_downloaded_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pdf = tmp_path / "workspace" / "attention.pdf"
+    _write_fixture_pdf(pdf)
+    asked = _answer_for_arxiv(monkeypatch, httpx.Response(200, content=pdf.read_bytes()))
+    context = _context(tmp_path)
+
+    first = _call("ingest_arxiv_paper", context, arxiv_id_or_url="https://arxiv.org/abs/1706.03762")
+    second = _call("ingest_arxiv_paper", context, arxiv_id_or_url="1706.03762")
+
+    assert asked == ["https://arxiv.org/pdf/1706.03762.pdf"]
+    assert first["paper_id"] == "arxiv_1706.03762"
+    assert first["sha256"] == hashlib.sha256(pdf.read_bytes()).hexdigest()
+    assert second == {
+        "ok": True,
+        "cached": True,
+        "paper_id": "arxiv_1706.03762",
+        "paper_dir": first["paper_dir"],
+        "page_count": 2,
+        "chunk_count": 2,
+        "extraction_status": "ok",
+    }
+
+
+def test_an_arxiv_pdf_over_the_limit_leaves_nothing_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(paper_tools, "MAX_PDF_BYTES", 8)
-    monkeypatch.setattr(httpx, "Client", FakeClient)
+    _answer_for_arxiv(monkeypatch, httpx.Response(200, content=b"%PDF12345"))
     context = _context(tmp_path)
 
     with pytest.raises(ValueError, match="8-byte local processing limit"):
         ingest_arxiv_pdf(context, "1706.03762")
 
-    paper_dir = paper_tools._paper_dir(context, "arxiv_1706.03762")
-    assert not (paper_dir / "download.pdf.partial").exists()
-    assert not (paper_dir / "download.pdf").exists()
+    assert not paper_tools._paper_dir(context, "arxiv_1706.03762").exists()
+
+
+@pytest.mark.parametrize(
+    ("answer", "code", "message", "retryable"),
+    [
+        (httpx.Response(400), "arxiv_unavailable", "HTTP 400", False),
+        (httpx.Response(403), "arxiv_unavailable", "HTTP 403", False),
+        (httpx.Response(404), "arxiv_paper_not_found", "no PDF for this identifier", False),
+        (httpx.Response(409), "arxiv_unavailable", "HTTP 409", False),
+        (httpx.Response(429), "arxiv_unavailable", "HTTP 429", True),
+        (httpx.Response(500), "arxiv_unavailable", "HTTP 500", True),
+        (httpx.ReadTimeout("10.0.0.1 is slow"), "arxiv_unavailable", "ReadTimeout", True),
+        (httpx.ConnectError("10.0.0.1 refused"), "arxiv_unavailable", "ConnectError", True),
+        (httpx.Response(200, html="<p>Busy</p>"), "not_a_pdf", "not a PDF", False),
+    ],
+)
+def test_the_model_reads_why_there_is_no_arxiv_paper_but_no_address(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: httpx.Response | Exception,
+    code: str,
+    message: str,
+    retryable: bool,
+) -> None:
+    _answer_for_arxiv(monkeypatch, answer)
+
+    failure = _call("ingest_arxiv_paper", _context(tmp_path), arxiv_id_or_url="1706.03762")
+
+    assert (failure["ok"], failure["error"], failure["retryable"]) == (False, code, retryable)
+    assert message in failure["message"]
+    assert "arxiv.org" not in failure["message"]
+    assert "10.0.0.1" not in failure["message"]
 
 
 def test_search_and_read_paper_cache_are_page_grounded(tmp_path: Path) -> None:
-    source_pdf = tmp_path / "source" / "attention.pdf"
+    source_pdf = tmp_path / "workspace" / "attention.pdf"
     _write_fixture_pdf(source_pdf)
     context = _context(tmp_path)
     ingest_pdf_file(context, source_pdf, paper_id="attention")
@@ -288,9 +363,68 @@ def test_search_and_read_paper_cache_are_page_grounded(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="out of range"):
         read_paper_pages_from_cache(context, paper_id="attention", pages="3")
 
+    section = _call(
+        "read_paper_section", context, paper_id="attention", section_query="encoder", max_chunks=1
+    )
+    assert section["section_query"] == "encoder"
+    assert [match["page"] for match in section["matches"]] == [2]
+
+
+@pytest.mark.parametrize(
+    ("pages", "expected"),
+    [
+        (" 2, 1-2 ,", [2, 1]),
+        ("1-1", [1]),
+        ("", "invalid_pages"),
+        ("first", "invalid_pages"),
+        ("1-", "invalid_pages"),
+        ("-1", "invalid_pages"),
+        ("1, 2-1", "invalid_pages"),
+        ("0", "page_out_of_range"),
+        ("2-3", "page_out_of_range"),
+        ("1-99999999999999", "page_out_of_range"),
+    ],
+)
+def test_pages_are_numbers_and_ranges_of_the_paper(
+    tmp_path: Path, pages: str, expected: list[int] | str
+) -> None:
+    source_pdf = tmp_path / "workspace" / "attention.pdf"
+    _write_fixture_pdf(source_pdf)
+    context = _context(tmp_path)
+    ingest_pdf_file(context, source_pdf)
+
+    answer = _call("read_paper_pages", context, paper_id="attention", pages=pages)
+
+    if isinstance(expected, list):
+        assert [page["page"] for page in answer["pages"]] == expected
+    else:
+        assert answer["error"] == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "arguments"),
+    [
+        ("search_paper", {"query": "attention"}),
+        ("read_paper_pages", {"pages": "1"}),
+        ("read_paper_section", {"section_query": "Methods"}),
+        ("bind_paper_text_literal", {"page": 1, "exact_text": "9.1"}),
+        ("render_paper_page", {"page": 1}),
+    ],
+)
+def test_a_paper_has_to_be_ingested_first(
+    tmp_path: Path, name: str, arguments: dict[str, Any]
+) -> None:
+    failure = _call(name, _context(tmp_path), paper_id="attention", **arguments)
+
+    assert failure["error"] == "paper_not_ingested"
+    assert "'attention'" in failure["message"]
+    assert _call(name, _context(tmp_path), paper_id="..", **arguments)["error"] == (
+        "invalid_paper_id"
+    )
+
 
 def test_paper_cache_tools_accept_pdf_suffixed_paper_id_alias(tmp_path: Path) -> None:
-    source_pdf = tmp_path / "source" / "attention.pdf"
+    source_pdf = tmp_path / "workspace" / "attention.pdf"
     _write_fixture_pdf(source_pdf)
     context = _context(tmp_path)
     ingest_pdf_file(context, source_pdf, paper_id="attention")
@@ -307,7 +441,7 @@ def test_paper_cache_tools_accept_pdf_suffixed_paper_id_alias(tmp_path: Path) ->
 
 
 def test_render_paper_page_writes_downloadable_artifact_candidate(tmp_path: Path) -> None:
-    source_pdf = tmp_path / "source" / "attention.pdf"
+    source_pdf = tmp_path / "workspace" / "attention.pdf"
     _write_fixture_pdf(source_pdf)
     context = _context(tmp_path)
     ingested = ingest_pdf_file(context, source_pdf, paper_id="attention")
@@ -331,33 +465,57 @@ def test_render_paper_page_writes_downloadable_artifact_candidate(tmp_path: Path
 def test_render_paper_page_re_render_preserves_source_lineage_and_binds_pixels(
     tmp_path: Path,
 ) -> None:
-    source_pdf = tmp_path / "source" / "attention.pdf"
+    source_pdf = tmp_path / "workspace" / "attention.pdf"
     _write_fixture_pdf(source_pdf)
     context = _context(tmp_path)
     ingested = ingest_pdf_file(context, source_pdf, paper_id="attention")
 
-    first = render_paper_page_from_cache(context, paper_id="attention", page=1, zoom=1.0)
-    second = render_paper_page_from_cache(context, paper_id="attention", page=1, zoom=2.0)
-    repeated = render_paper_page_from_cache(context, paper_id="attention", page=1, zoom=2.0)
+    first = render_paper_page_from_cache(context, paper_id="attention", page=1)
+    second = render_paper_page_from_cache(context, paper_id="attention", page=2)
+    repeated = render_paper_page_from_cache(context, paper_id="attention", page=1)
 
-    manifest = json.loads((Path(ingested["paper_dir"]) / "manifest.json").read_text())
-    assert first["source_pdf_sha256"] == manifest["sha256"]
-    assert second["source_pdf_sha256"] == manifest["sha256"]
-    assert first["page"] == second["page"] == 1
-    assert second["render_width_px"] == first["render_width_px"] * 2
-    assert second["render_height_px"] == first["render_height_px"] * 2
+    assert first["source_pdf_sha256"] == second["source_pdf_sha256"] == ingested["sha256"]
+    assert (first["render_width_px"], first["render_height_px"]) == (800, 800)
     assert first["rendered_png_sha256"] != second["rendered_png_sha256"]
-    assert repeated["rendered_png_sha256"] == second["rendered_png_sha256"]
-    assert repeated["render_width_px"] == second["render_width_px"]
-    assert repeated["render_height_px"] == second["render_height_px"]
-    assert (
-        second["rendered_png_sha256"]
-        == hashlib.sha256(Path(second["path"]).read_bytes()).hexdigest()
+    assert repeated == first
+    assert first["rendered_png_sha256"] == (
+        hashlib.sha256(Path(first["path"]).read_bytes()).hexdigest()
     )
 
 
+@pytest.mark.parametrize("page", [0, 3])
+def test_a_page_that_the_paper_does_not_have_is_not_rendered(tmp_path: Path, page: int) -> None:
+    source_pdf = tmp_path / "workspace" / "attention.pdf"
+    _write_fixture_pdf(source_pdf)
+    context = _context(tmp_path)
+    ingest_pdf_file(context, source_pdf)
+
+    failure = _call("render_paper_page", context, paper_id="attention", page=page)
+
+    assert failure["error"] == "page_out_of_range"
+    assert failure["message"] == f"Page {page} out of range for attention with 2 pages."
+
+
+def test_a_rendered_page_takes_the_place_of_a_link(tmp_path: Path) -> None:
+    source_pdf = tmp_path / "workspace" / "attention.pdf"
+    _write_fixture_pdf(source_pdf)
+    context = _context(tmp_path)
+    ingest_pdf_file(context, source_pdf)
+    other = tmp_path / "other.png"
+    other.write_bytes(b"not a file of this run")
+    page = Path(context.artifact_root) / "paper_pages" / "attention_page_001.png"
+    page.parent.mkdir(parents=True)
+    page.symlink_to(other)
+
+    rendered = _call("render_paper_page", context, paper_id="attention", page=1)
+
+    assert rendered["ok"] is True
+    assert hashlib.sha256(page.read_bytes()).hexdigest() == rendered["rendered_png_sha256"]
+    assert other.read_bytes() == b"not a file of this run"
+
+
 def test_render_paper_page_rejects_mutated_cached_pdf(tmp_path: Path) -> None:
-    source_pdf = tmp_path / "source" / "attention.pdf"
+    source_pdf = tmp_path / "workspace" / "attention.pdf"
     _write_fixture_pdf(source_pdf)
     context = _context(tmp_path)
     ingested = ingest_pdf_file(context, source_pdf, paper_id="attention")
@@ -368,10 +526,23 @@ def test_render_paper_page_rejects_mutated_cached_pdf(tmp_path: Path) -> None:
         render_paper_page_from_cache(context, paper_id="attention", page=1)
 
 
+def test_a_page_is_not_rendered_when_the_manifest_counts_other_pages(tmp_path: Path) -> None:
+    source_pdf = tmp_path / "workspace" / "attention.pdf"
+    _write_fixture_pdf(source_pdf)
+    context = _context(tmp_path)
+    manifest_path = Path(ingest_pdf_file(context, source_pdf)["paper_dir"]) / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest_path.write_text(json.dumps({**manifest, "page_count": 3}))
+
+    failure = _call("render_paper_page", context, paper_id="attention", page=1)
+
+    assert failure["error"] == "cached_pdf_page_count_mismatch"
+
+
 def test_image_only_paper_is_renderable_but_not_represented_as_extracted_text(
     tmp_path: Path,
 ) -> None:
-    source_pdf = tmp_path / "source" / "raster-table.pdf"
+    source_pdf = tmp_path / "workspace" / "raster-table.pdf"
     _write_image_only_pdf(source_pdf)
     context = _context(tmp_path)
 
@@ -391,6 +562,9 @@ def test_image_only_paper_is_renderable_but_not_represented_as_extracted_text(
     assert pages[0]["page_text_sha256"] == hashlib.sha256(b"").hexdigest()
     assert (paper_dir / "chunks.jsonl").read_text() == ""
 
+    search = _call("search_paper", context, paper_id="raster-table", query="Solidus")
+    assert search["error"] == "paper_has_no_text"
+
     rendered = render_paper_page_from_cache(context, paper_id="raster-table", page=1)
     assert Path(rendered["path"]).is_file()
     assert rendered["source_pdf_sha256"] == manifest["sha256"]
@@ -403,7 +577,7 @@ def test_image_only_paper_is_renderable_but_not_represented_as_extracted_text(
 def test_table_1_exact_numeric_literal_binds_to_replayed_page_text_span(
     tmp_path: Path,
 ) -> None:
-    source_pdf = tmp_path / "source" / "synthetic-calphad-tables.pdf"
+    source_pdf = tmp_path / "workspace" / "synthetic-calphad-tables.pdf"
     _write_born_digital_table_pdf(source_pdf)
     context = _context(tmp_path)
     ingest_pdf_file(context, source_pdf, paper_id="synthetic-calphad-tables")
@@ -447,12 +621,12 @@ def test_table_1_exact_numeric_literal_binds_to_replayed_page_text_span(
 
 
 def test_repeated_table_literal_requires_exact_disambiguation_anchors(tmp_path: Path) -> None:
-    source_pdf = tmp_path / "source" / "synthetic-calphad-tables.pdf"
+    source_pdf = tmp_path / "workspace" / "synthetic-calphad-tables.pdf"
     _write_born_digital_table_pdf(source_pdf)
     context = _context(tmp_path)
     ingest_pdf_file(context, source_pdf, paper_id="synthetic-calphad-tables")
 
-    with pytest.raises(PaperTextEvidenceError) as ambiguous:
+    with pytest.raises(PaperError) as ambiguous:
         bind_paper_text_literal_from_cache(
             context,
             paper_id="synthetic-calphad-tables",
@@ -475,7 +649,7 @@ def test_repeated_table_literal_requires_exact_disambiguation_anchors(tmp_path: 
     assert anchored["numeric_value_decimal"] == "9.0"
     assert anchored["match_count"] == 1
 
-    with pytest.raises(PaperTextEvidenceError) as missing:
+    with pytest.raises(PaperError) as missing:
         bind_paper_text_literal_from_cache(
             context,
             paper_id="synthetic-calphad-tables",
@@ -484,10 +658,11 @@ def test_repeated_table_literal_requires_exact_disambiguation_anchors(tmp_path: 
             numeric_binding=True,
         )
     assert missing.value.code == "paper_text_literal_missing"
+    assert missing.value.message.startswith("$.exact_text: the exact case- and whitespace-")
 
 
 def test_exact_literal_replay_and_response_stay_bounded(tmp_path: Path) -> None:
-    source_pdf = tmp_path / "source" / "synthetic-calphad-tables.pdf"
+    source_pdf = tmp_path / "workspace" / "synthetic-calphad-tables.pdf"
     _write_born_digital_table_pdf(source_pdf)
     context = _context(tmp_path)
     ingest_pdf_file(context, source_pdf, paper_id="synthetic-calphad-tables")
@@ -512,7 +687,7 @@ def test_exact_literal_replay_and_response_stay_bounded(tmp_path: Path) -> None:
 
 
 def test_literal_binding_reextracts_pdf_and_rejects_forged_page_cache(tmp_path: Path) -> None:
-    source_pdf = tmp_path / "source" / "synthetic-calphad-tables.pdf"
+    source_pdf = tmp_path / "workspace" / "synthetic-calphad-tables.pdf"
     _write_born_digital_table_pdf(source_pdf)
     context = _context(tmp_path)
     ingested = ingest_pdf_file(context, source_pdf, paper_id="synthetic-calphad-tables")
@@ -523,7 +698,7 @@ def test_literal_binding_reextracts_pdf_and_rejects_forged_page_cache(tmp_path: 
     pages[0]["char_count"] = len(pages[0]["text"])
     pages_path.write_text("".join(json.dumps(page, sort_keys=True) + "\n" for page in pages))
 
-    with pytest.raises(PaperTextEvidenceError) as caught:
+    with pytest.raises(PaperError) as caught:
         bind_paper_text_literal_from_cache(
             context,
             paper_id="synthetic-calphad-tables",
@@ -552,12 +727,12 @@ def test_numeric_binding_refuses_ranges_inequalities_uncertainty_and_approximati
     exact_suffix: str,
     expected_code: str,
 ) -> None:
-    source_pdf = tmp_path / "source" / "numeric-ambiguity.pdf"
+    source_pdf = tmp_path / "workspace" / "numeric-ambiguity.pdf"
     _write_numeric_ambiguity_pdf(source_pdf)
     context = _context(tmp_path)
     ingest_pdf_file(context, source_pdf, paper_id="numeric-ambiguity")
 
-    with pytest.raises(PaperTextEvidenceError) as caught:
+    with pytest.raises(PaperError) as caught:
         bind_paper_text_literal_from_cache(
             context,
             paper_id="numeric-ambiguity",
@@ -572,22 +747,10 @@ def test_numeric_binding_refuses_ranges_inequalities_uncertainty_and_approximati
 
 
 def test_ingest_pdf_resource_can_index_selected_uploaded_pdf(tmp_path: Path) -> None:
-    upload_root = tmp_path / "uploads"
-    source_pdf = upload_root / "file-paper__file_abcd1234__attention.pdf"
-    _write_fixture_pdf(source_pdf)
-    context = AgentRunContext(
-        assistant_id="ultra-research-agent",
-        org_id="local-org",
-        user_id="user-1",
-        project_id="local-project",
-        thread_id="thread-1",
-        run_id="run-1",
-        workspace_root=str(tmp_path / "workspace"),
-        artifact_root=str(tmp_path / "artifacts" / "run-1"),
-        selected_file_ids=("file-paper",),
-    )
+    _write_fixture_pdf(tmp_path / "uploads" / "file-paper__file_abcd1234__attention.pdf")
+    context = replace(_context(tmp_path), selected_file_ids=("file-paper",))
 
-    result = _ingest_pdf_resource(context, path_or_uri="", upload_roots=(upload_root,))
+    result = _call("ingest_pdf_resource", context)
 
     assert result["ok"] is True
     assert result["ingested"][0]["paper_id"] == "attention"
@@ -595,10 +758,103 @@ def test_ingest_pdf_resource_can_index_selected_uploaded_pdf(tmp_path: Path) -> 
         (Path(context.workspace_root) / "papers" / "attention" / "manifest.json").read_text()
     )
     assert manifest["page_count"] == 2
+    assert manifest["title"] == "file_abcd1234__attention.pdf"
+
+
+@pytest.mark.parametrize(
+    "path", ["/workspace/attention.pdf", "attention.pdf", "file:///workspace/attention.pdf"]
+)
+def test_ingest_pdf_resource_can_index_a_pdf_of_the_run(tmp_path: Path, path: str) -> None:
+    _write_fixture_pdf(tmp_path / "workspace" / "attention.pdf")
+
+    result = _call("ingest_pdf_resource", _context(tmp_path), path_or_uri=path)
+
+    assert (result["paper_id"], result["page_count"]) == ("attention", 2)
+
+
+def _protected_pdf() -> bytes:
+    document = fitz.open()
+    document.new_page()
+    return document.tobytes(encryption=fitz.PDF_ENCRYPT_AES_256, user_pw="user", owner_pw="owner")
+
+
+@pytest.mark.parametrize(
+    ("path", "code", "message"),
+    [
+        ("https://example.org/a.pdf", "unsupported_url", "Only arXiv links"),
+        ("http://example.org/a.pdf", "unsupported_url", "Only arXiv links"),
+        ("/workspace/gone.pdf", "file_not_found", "/workspace/gone.pdf"),
+        ("/workspace/../other.pdf", "file_not_found", "/workspace/../other.pdf"),
+        ("/workspace/linked.pdf", "file_not_found", "/workspace/linked.pdf"),
+        ("/workspace/notes.txt", "not_a_pdf", "Expected a PDF file, got 'notes.txt'."),
+        ("/workspace/damaged.pdf", "unreadable_pdf", "The file is damaged or not a PDF."),
+        ("/workspace/empty.pdf", "unreadable_pdf", "The file is damaged or not a PDF."),
+        ("/workspace/protected.pdf", "unreadable_pdf", "The PDF is protected with a password."),
+    ],
+)
+def test_the_model_reads_why_a_file_is_not_ingested(
+    tmp_path: Path, path: str, code: str, message: str
+) -> None:
+    workspace = tmp_path / "workspace"
+    _write_fixture_pdf(tmp_path / "other.pdf")
+    workspace.mkdir()
+    (workspace / "linked.pdf").symlink_to(tmp_path / "other.pdf")
+    (workspace / "notes.txt").write_text("notes")
+    (workspace / "damaged.pdf").write_bytes(b"not a PDF")
+    (workspace / "empty.pdf").write_bytes(b"")
+    (workspace / "protected.pdf").write_bytes(_protected_pdf())
+
+    failure = _call("ingest_pdf_resource", _context(tmp_path), path_or_uri=path)
+
+    assert (failure["ok"], failure["error"]) == (False, code)
+    assert message in failure["message"]
+    assert str(tmp_path) not in failure["message"]
+    assert not (workspace / "papers").exists()
+
+
+def test_only_the_file_that_was_found_is_ingested(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_fixture_pdf(tmp_path / "workspace" / "attention.pdf")
+    find = RunPaths.find
+
+    def find_before_it_is_replaced(self: RunPaths, path: str) -> Path:
+        file = find(self, path)
+        file.rename(tmp_path / "other.pdf")
+        file.symlink_to(tmp_path / "other.pdf")
+        return file
+
+    monkeypatch.setattr(RunPaths, "find", find_before_it_is_replaced)
+
+    failure = _call("ingest_pdf_resource", _context(tmp_path), path_or_uri="attention.pdf")
+
+    assert failure["error"] == "file_not_found"
+
+
+def test_the_model_reads_why_no_upload_is_ingested(tmp_path: Path) -> None:
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    (uploads / "file_table__table.csv").write_text("a,b")
+    context = _context(tmp_path)
+
+    def failure(**arguments: Any) -> dict[str, Any]:
+        selected = replace(context, selected_file_ids=("file_table", "file_gone"))
+        return _call("ingest_pdf_resource", selected, **arguments)
+
+    assert failure() == {
+        "ok": False,
+        "error": "no_selected_pdf_uploads",
+        "message": "not a PDF: file_table; no longer in the upload store: file_gone",
+        "retryable": False,
+    }
+    other = "not selected for this run: file_other"
+    assert failure(path_or_uri="file_other")["message"] == other
+    assert failure(file_ids=["file_other"])["message"] == other
+    assert _call("ingest_pdf_resource", context)["message"] == "No upload is selected."
 
 
 def test_paper_cache_can_be_reused_across_followup_run_contexts(tmp_path: Path) -> None:
-    source_pdf = tmp_path / "source" / "attention.pdf"
+    source_pdf = tmp_path / "workspace" / "attention.pdf"
     _write_fixture_pdf(source_pdf)
     cache_root = tmp_path / "paper-cache"
     first_context = _context(tmp_path)

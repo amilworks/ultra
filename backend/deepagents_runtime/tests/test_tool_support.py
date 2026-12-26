@@ -121,19 +121,6 @@ def test_the_graph_and_a_cancellation_can_leave_a_tool(way_out: BaseException) -
         _Tools(way_out).look_up()
 
 
-@pytest.fixture
-def folders(tmp_path: Path) -> Path:
-    # The real path: on macOS the temporary folder itself is behind a link.
-    root = tmp_path.resolve()
-    for name in ("workspace", "outputs", "uploads", "elsewhere"):
-        (root / name).mkdir()
-    return root
-
-
-def _paths(folders: Path) -> RunPaths:
-    return RunPaths(folders / "workspace", folders / "outputs", [folders / "uploads"])
-
-
 @pytest.mark.parametrize(
     ("value", "items"),
     [
@@ -154,6 +141,19 @@ def test_a_list_may_be_separated() -> None:
     assert string_list("a, b,, c ", separator=",") == ["a", "b", "c"]
     assert string_list('["a", "b"]', separator=",") == ["a", "b"]
     assert string_list(["a, b"], separator=",") == ["a, b"]
+
+
+@pytest.fixture
+def folders(tmp_path: Path) -> Path:
+    # The real path: on macOS the temporary folder itself is behind a link.
+    root = tmp_path.resolve()
+    for name in ("workspace", "outputs", "uploads", "elsewhere"):
+        (root / name).mkdir()
+    return root
+
+
+def _paths(folders: Path) -> RunPaths:
+    return RunPaths(folders / "workspace", folders / "outputs", [folders / "uploads"])
 
 
 def _write(file: Path, text: str = "content") -> Path:
@@ -304,6 +304,37 @@ def test_only_the_file_that_was_found_is_opened(folders: Path, change) -> None:
     assert raised.value.code == "file_not_found"
     assert str(folders) not in str(raised.value)
     assert len(os.listdir("/dev/fd")) == open_before
+
+
+def test_an_output_is_written_in_place_of_what_has_its_name(folders: Path) -> None:
+    paths = _paths(folders)
+    shutil.rmtree(folders / "outputs")
+
+    first = paths.write_output("pages/one/page.png", b"first")
+    assert first == folders / "outputs/pages/one/page.png"
+    assert first.read_bytes() == b"first"
+    assert paths.write_output("pages/one/page.png", b"second").read_bytes() == b"second"
+
+    other = _write(folders / "elsewhere/page.png", "another file")
+    _link_the_file(first, other)
+    assert paths.write_output("pages/one/page.png", b"third").read_bytes() == b"third"
+    assert not first.is_symlink()
+    assert other.read_text() == "another file"
+
+
+def test_an_output_is_not_written_through_a_linked_folder(folders: Path) -> None:
+    (folders / "outputs/pages").symlink_to(folders / "elsewhere")
+
+    with pytest.raises(OSError):
+        _paths(folders).write_output("pages/page.png", b"page")
+
+    assert not (folders / "elsewhere/page.png").exists()
+
+
+def test_a_run_without_an_output_folder_writes_nothing(folders: Path) -> None:
+    with pytest.raises(ToolFailure) as raised:
+        RunPaths(folders / "workspace", None).write_output("page.png", b"page")
+    assert raised.value.code == "no_output_folder"
 
 
 def test_a_file_outside_the_run_is_not_opened(folders: Path) -> None:

@@ -9,21 +9,35 @@ bearing ones: the guard must NEVER fire on genuinely progressing long work
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any, cast
 
+import pytest
+from fake_agent import (
+    AgentCall,
+    FakeAgent,
+    TitleModel,
+    text_delta,
+    tool_failed,
+    tool_started,
+)
 from langchain.agents.middleware import ModelRequest
 from langchain.agents.middleware.types import ModelResponse
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, SystemMessage
 from ultra_deepagents.agent.middleware import UltraAttemptLedgerMiddleware
+from ultra_deepagents.code_execution.cleanup import remove_run_folders
+from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.progress_guard import (
     AttemptLedger,
     ProgressStallDetector,
     attempt_ledger_path,
     read_attempt_ledger_digest,
 )
+from ultra_deepagents.runner import run_job
+from ultra_deepagents.schemas import RunJobEnvelope
 
 
 def _exec_pair(
@@ -281,7 +295,7 @@ def test_exec_without_any_input_stays_neutral() -> None:
 
 
 def test_ledger_records_and_digest_aggregates(tmp_path: Path) -> None:
-    ledger = AttemptLedger(tmp_path / ".ultra" / "attempt_ledger.jsonl")
+    ledger = AttemptLedger(attempt_ledger_path(tmp_path / "run-1"))
     for _ in range(7):
         ledger.record(
             scope="code-runner",
@@ -318,8 +332,59 @@ def test_ledger_write_failure_never_raises(tmp_path: Path) -> None:
     ledger.record(scope="", command_preview="cmd", kind="error", detail="")  # no raise
 
 
+def test_ledger_does_not_bring_back_the_folder_of_a_deleted_run(tmp_path: Path) -> None:
+    ledger = AttemptLedger(attempt_ledger_path(tmp_path / "run-1"))
+    assert remove_run_folders("run-1", tmp_path) == []
+
+    ledger.record(scope="", command_preview="cmd", kind="error", detail="")
+
+    assert not ledger.path.parent.exists()
+
+
+def test_a_run_that_starts_again_is_told_what_failed_before(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspaces" / "run-1"
+    digests: list[str] = []
+
+    async def fail_and_crash(_call: AgentCall):
+        digests.append(read_attempt_ledger_digest(attempt_ledger_path(workspace)))
+        yield tool_started("execute", "call-1", {"command": "python count.py"})
+        yield tool_failed("call-1", "No module named cells")
+        raise ConnectionError("the worker is gone")
+
+    async def answer(_call: AgentCall):
+        digests.append(read_attempt_ledger_digest(attempt_ledger_path(workspace)))
+        yield text_delta("There are 12 cells.")
+
+    async def publish(_event: dict[str, Any]) -> None:
+        pass
+
+    async def attempt(turn) -> str:
+        return await run_job(
+            RunJobEnvelope(
+                run_id="run-1", thread_id="thread-1", user_id="researcher-1", goal="Count the cells."
+            ),
+            RuntimeSettings(
+                openai_base_url="http://example.test/v1",
+                openai_model="deepseek_v4",
+                workspace_root=str(workspace.parent),
+                artifact_root=str(tmp_path / "artifacts"),
+            ),
+            publish_event=publish,
+            agent_factory=lambda *_args, **_kwargs: FakeAgent(turn),
+            title_model_factory=lambda _settings: TitleModel(),
+        )
+
+    with pytest.raises(ConnectionError):
+        asyncio.run(attempt(fail_and_crash))
+    asyncio.run(attempt(answer))
+
+    assert digests[0] == ""
+    assert "- 1x: python count.py  [last: No module named cells]" in digests[1]
+    assert list(workspace.iterdir()) == []
+
+
 def test_middleware_appends_digest_to_system_message(tmp_path: Path) -> None:
-    ledger_path = attempt_ledger_path(tmp_path)
+    ledger_path = attempt_ledger_path(tmp_path / "run-1")
     AttemptLedger(ledger_path).record(
         scope="",
         command_preview="python run_experiment.py",
@@ -347,7 +412,7 @@ def test_middleware_appends_digest_to_system_message(tmp_path: Path) -> None:
 
 
 def test_middleware_no_ledger_no_prompt_change(tmp_path: Path) -> None:
-    middleware = UltraAttemptLedgerMiddleware(attempt_ledger_path(tmp_path))
+    middleware = UltraAttemptLedgerMiddleware(attempt_ledger_path(tmp_path / "run-1"))
     captured: list[Any] = []
 
     def handler(request: ModelRequest) -> ModelResponse:
@@ -365,7 +430,7 @@ def test_middleware_no_ledger_no_prompt_change(tmp_path: Path) -> None:
 
 
 def test_middleware_digest_cache_refreshes_on_write(tmp_path: Path) -> None:
-    ledger_path = attempt_ledger_path(tmp_path)
+    ledger_path = attempt_ledger_path(tmp_path / "run-1")
     ledger = AttemptLedger(ledger_path)
     ledger.record(scope="", command_preview="cmd-a", kind="error", detail="")
     middleware = UltraAttemptLedgerMiddleware(ledger_path)

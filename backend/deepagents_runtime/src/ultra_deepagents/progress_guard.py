@@ -45,6 +45,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ultra_deepagents.run_folders import private_run_folder
+
 logger = logging.getLogger(__name__)
 
 # The sandbox execution tool (live event histograms confirm the name). Repeats of
@@ -215,7 +217,7 @@ class AttemptLedger:
             "detail": detail[:_ERROR_PREVIEW_CHARS],
         }
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
+            # Without making the folder: it is gone when the run was deleted meanwhile.
             with self._path.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
             self._entries_written += 1
@@ -224,10 +226,12 @@ class AttemptLedger:
 
 
 def attempt_ledger_path(workspace_dir: Path) -> Path:
-    """Single source of truth for the per-run ledger location (runner writes it,
-    the middleware reads it). Lives under a dot-directory so the non-recursive
-    workspace artifact sweep can never promote it to a run deliverable."""
-    return workspace_dir / ".ultra" / "attempt_ledger.jsonl"
+    """Where the runner writes the ledger and the middleware reads it.
+
+    Every attempt of a run finds the same file. It is the worker's own: the sandbox
+    does not see it, and it is no output of the run.
+    """
+    return private_run_folder(workspace_dir) / "attempt_ledger.jsonl"
 
 
 def read_attempt_ledger_digest(path: Path, *, max_commands: int = _DIGEST_MAX_COMMANDS) -> str:

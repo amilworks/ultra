@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 
@@ -62,3 +63,22 @@ def test_autonomy_gate_workflow_installs_frontend_dependencies():
     assert "pnpm --dir frontend install --frozen-lockfile" in text
     assert '"frontend/src/features/chat/**"' in text
     assert '"frontend/src/App.tsx"' in text
+
+
+def test_autonomy_gate_gives_the_runtime_tests_their_servers():
+    """A test that misses its server is only skipped."""
+    root = Path(__file__).resolve().parents[1]
+    workflow = (root / ".github" / "workflows" / "autonomy-gate.yml").read_text(encoding="utf-8")
+    makefile = (root / "Makefile").read_text(encoding="utf-8")
+    target = makefile.split("\ndeepagents-worker-test:", 1)[1].split("\n\n", 1)[0]
+    patterns = re.findall(r"tests/test_\S+\.py", target)
+
+    asked = {
+        (name, path)
+        for path in (root / "backend" / "deepagents_runtime" / "tests").rglob("*.py")
+        for name in re.findall(r"ULTRA_[A-Z]+_TEST_[A-Z]+_URL", path.read_text(encoding="utf-8"))
+    }
+    assert asked
+    for name, path in asked:
+        assert f" {name}: " in workflow
+        assert any(path.match(pattern) for pattern in patterns), path

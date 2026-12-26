@@ -283,8 +283,8 @@ deepagents-worker-env-check: ## Prove the hash-locked worker closure and local b
 deepagents-test: ## Run Python Deep Agents runtime tests
 	cd backend/deepagents_runtime && uv run --frozen --python 3.11 --extra dev pytest -q
 
-deepagents-worker-test: ## Run Deep Agents worker transport, lease, and redelivery tests
-	cd backend/deepagents_runtime && uv run --frozen --python 3.11 --extra dev pytest -q tests/test_worker_*.py tests/test_run_control.py tests/test_run_events.py
+deepagents-worker-test: ## Run Deep Agents worker transport, lease, redelivery, and resume tests
+	cd backend/deepagents_runtime && uv run --frozen --python 3.11 --extra dev pytest -q tests/test_worker_*.py tests/test_run_control.py tests/test_run_events.py tests/test_checkpoint_resume.py
 
 deepagents-autonomy-test: ## Run deterministic Deep Agents autonomy quality and routing tests
 	cd backend/deepagents_runtime && uv run --frozen --python 3.11 --extra dev pytest -q \

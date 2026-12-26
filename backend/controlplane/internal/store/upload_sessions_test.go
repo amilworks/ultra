@@ -56,6 +56,49 @@ func checkUploadSessionsByID(t *testing.T, sessions interface {
 	}
 }
 
+func TestMemoryStoreCreatesAnUploadSessionWithItsFiles(t *testing.T) {
+	t.Parallel()
+	checkUploadSessionComesWithItsFiles(t, NewMemoryStore())
+}
+
+func TestPostgresStoreCreatesAnUploadSessionWithItsFilesOrNotAtAll(t *testing.T) {
+	sessions := appendEventTestStore(t)
+	checkUploadSessionComesWithItsFiles(t, sessions)
+
+	ctx := context.Background()
+	key := domain.NewID("key")
+	if _, _, err := sessions.CreateUploadSessionWithFiles(ctx, domain.CreateUploadSessionInput{OwnerUserID: "u", IdempotencyKey: key},
+		[]domain.UpsertUploadSessionFileInput{
+			{FileToken: "0", OriginalName: "0", Status: "pending"},
+			{FileToken: "1", OriginalName: "a name that PostgreSQL refuses\x00", Status: "pending"},
+		}); err == nil {
+		t.Fatal("a file that cannot be written was accepted")
+	}
+	if session, err := sessions.GetUploadSessionByIdempotencyKeyForUser(ctx, key, "u", ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("session without its files = %+v err=%v, want none", session, err)
+	}
+}
+
+func checkUploadSessionComesWithItsFiles(t *testing.T, sessions interface {
+	CreateUploadSessionWithFiles(context.Context, domain.CreateUploadSessionInput, []domain.UpsertUploadSessionFileInput) (domain.UploadSessionRecord, []domain.UploadSessionFileRecord, error)
+	ListUploadSessionFiles(context.Context, string) ([]domain.UploadSessionFileRecord, error)
+}) {
+	t.Helper()
+	ctx := context.Background()
+	session, files, err := sessions.CreateUploadSessionWithFiles(ctx, domain.CreateUploadSessionInput{OwnerUserID: "u", TotalBytes: 5},
+		[]domain.UpsertUploadSessionFileInput{
+			{FileToken: "1", OriginalName: "b", SizeBytes: 3, Status: "pending"},
+			{FileToken: "0", OriginalName: "a", SizeBytes: 2, Status: "pending"},
+		})
+	if err != nil || len(files) != 2 || files[0].FileToken != "1" || files[0].SessionID != session.SessionID {
+		t.Fatalf("created session %q with %+v err=%v, want its two files as they were given", session.SessionID, files, err)
+	}
+	listed, err := sessions.ListUploadSessionFiles(ctx, session.SessionID)
+	if err != nil || len(listed) != 2 || listed[0].OriginalName != "a" || listed[1].OriginalName != "b" {
+		t.Fatalf("listed files = %+v err=%v, want both", listed, err)
+	}
+}
+
 func TestMemoryStoreKeepsACompletedUploadFile(t *testing.T) {
 	t.Parallel()
 	checkCompletedUploadFileStays(t, NewMemoryStore())
@@ -68,7 +111,6 @@ func TestPostgresStoreKeepsACompletedUploadFile(t *testing.T) {
 func checkCompletedUploadFileStays(t *testing.T, sessions interface {
 	CreateUploadSession(context.Context, domain.CreateUploadSessionInput) (domain.UploadSessionRecord, error)
 	UpsertUploadSessionFile(context.Context, domain.UpsertUploadSessionFileInput) (domain.UploadSessionFileRecord, error)
-	CreateUploadSessionFiles(context.Context, []domain.UpsertUploadSessionFileInput) ([]domain.UploadSessionFileRecord, error)
 	ListUploadSessionFiles(context.Context, string) ([]domain.UploadSessionFileRecord, error)
 	UploadSessionsByID(context.Context, []string) (map[string]domain.UploadSessionRecord, error)
 }) {
@@ -92,9 +134,6 @@ func checkCompletedUploadFileStays(t *testing.T, sessions interface {
 
 	if err := upsert("uploading", ""); !errors.Is(err, ErrConflict) {
 		t.Fatalf("taking back the completed file: %v, want ErrConflict", err)
-	}
-	if _, err := sessions.CreateUploadSessionFiles(ctx, []domain.UpsertUploadSessionFileInput{file}); !errors.Is(err, ErrConflict) {
-		t.Fatalf("creating the completed file again: %v, want ErrConflict", err)
 	}
 	files, err := sessions.ListUploadSessionFiles(ctx, sessionID)
 	if err != nil || len(files) != 1 || files[0].Status != "completed" || files[0].ResourceID != "file_2" {

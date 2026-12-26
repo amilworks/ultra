@@ -533,7 +533,8 @@ type resourceDedupeStore interface {
 }
 
 type uploadSessionStore interface {
-	CreateUploadSession(context.Context, domain.CreateUploadSessionInput) (domain.UploadSessionRecord, error)
+	// CreateUploadSessionWithFiles writes a session and its files, or nothing.
+	CreateUploadSessionWithFiles(context.Context, domain.CreateUploadSessionInput, []domain.UpsertUploadSessionFileInput) (domain.UploadSessionRecord, []domain.UploadSessionFileRecord, error)
 	GetUploadSessionForUser(context.Context, string, string, string) (domain.UploadSessionRecord, error)
 	GetUploadSessionByIdempotencyKeyForUser(context.Context, string, string, string) (domain.UploadSessionRecord, error)
 	// ClearUploadSessionIdempotencyKey frees a session's idempotency-key slot (set to
@@ -545,10 +546,6 @@ type uploadSessionStore interface {
 	ListUploadSessionFiles(context.Context, string) ([]domain.UploadSessionFileRecord, error)
 	UpsertUploadChunk(context.Context, domain.UpsertUploadChunkInput) (domain.UploadChunkRecord, error)
 	ListUploadChunks(context.Context, string, string) ([]domain.UploadChunkRecord, error)
-}
-
-type uploadSessionFileBatchStore interface {
-	CreateUploadSessionFiles(context.Context, []domain.UpsertUploadSessionFileInput) ([]domain.UploadSessionFileRecord, error)
 }
 
 type uploadSessionFileLookupStore interface {
@@ -3880,12 +3877,14 @@ func (deps ServerDeps) handleCreateUploadSession(w http.ResponseWriter, r *http.
 			// is re-uploading a file they finished and then deleted (or a canceled attempt),
 			// which must start a FRESH upload — not 409 against the dead session (the
 			// reported "upload session is completed" bug).
-			if !uploadSessionTerminal(existing.Status) || deps.terminalUploadSessionReplayable(r.Context(), sessions, existing) {
-				existingFiles, err := sessions.ListUploadSessionFiles(r.Context(), existing.SessionID)
-				if err != nil {
-					writeStoreError(w, err)
-					return
-				}
+			existingFiles, err := sessions.ListUploadSessionFiles(r.Context(), existing.SessionID)
+			if err != nil {
+				writeStoreError(w, err)
+				return
+			}
+			// Earlier versions could stop between a session and its files. Nobody can go on with such a one.
+			if len(existingFiles) > 0 &&
+				(!uploadSessionTerminal(existing.Status) || deps.terminalUploadSessionReplayable(r.Context(), sessions, existing)) {
 				if !uploadSessionManifestMatches(existing, existingFiles, fileInputs, totalBytes, strings.TrimSpace(req.ProjectID)) {
 					writeStoreError(w, fmt.Errorf("%w: upload session idempotency replay does not match original manifest", store.ErrConflict))
 					return
@@ -3898,8 +3897,8 @@ func (deps ServerDeps) handleCreateUploadSession(w http.ResponseWriter, r *http.
 				writeJSON(w, http.StatusOK, response)
 				return
 			}
-			// Supersede the dead terminal session: free its idempotency-key slot so the
-			// fresh session below can claim it (the partial unique index ignores empty keys).
+			// Supersede the dead session: free its idempotency-key slot so the fresh session
+			// below can claim it (the partial unique index ignores empty keys).
 			if err := sessions.ClearUploadSessionIdempotencyKey(r.Context(), existing.SessionID); err != nil {
 				writeStoreError(w, err)
 				return
@@ -3909,7 +3908,7 @@ func (deps ServerDeps) handleCreateUploadSession(w http.ResponseWriter, r *http.
 			return
 		}
 	}
-	session, err := sessions.CreateUploadSession(r.Context(), domain.CreateUploadSessionInput{
+	session, files, err := sessions.CreateUploadSessionWithFiles(r.Context(), domain.CreateUploadSessionInput{
 		OwnerUserID:        principal.UserID,
 		OwnerOrgID:         principal.OrgID,
 		OwnerRole:          principal.Role,
@@ -3922,7 +3921,7 @@ func (deps ServerDeps) handleCreateUploadSession(w http.ResponseWriter, r *http.
 		CreatedAt:          now,
 		UpdatedAt:          now,
 		Metadata:           sessionMetadata,
-	})
+	}, fileInputs)
 	if err != nil {
 		// Collision-tolerant: a concurrent create with the same idempotency key (two
 		// tabs, a double-submit, a retry after a lost response) may have won the partial
@@ -3939,14 +3938,6 @@ func (deps ServerDeps) handleCreateUploadSession(w http.ResponseWriter, r *http.
 				return
 			}
 		}
-		writeStoreError(w, err)
-		return
-	}
-	for index := range fileInputs {
-		fileInputs[index].SessionID = session.SessionID
-	}
-	files, err := createUploadSessionFiles(r.Context(), sessions, fileInputs)
-	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
@@ -4833,21 +4824,6 @@ func uploadSessionState(ctx context.Context, sessions uploadSessionStore, sessio
 		}
 	}
 	return uploadSessionResponse{Session: session, Files: files, Chunks: chunks, Events: events, Limits: defaultUploadSessionLimits()}, nil
-}
-
-func createUploadSessionFiles(ctx context.Context, sessions uploadSessionStore, inputs []domain.UpsertUploadSessionFileInput) ([]domain.UploadSessionFileRecord, error) {
-	if batchStore, ok := sessions.(uploadSessionFileBatchStore); ok {
-		return batchStore.CreateUploadSessionFiles(ctx, inputs)
-	}
-	files := make([]domain.UploadSessionFileRecord, 0, len(inputs))
-	for _, input := range inputs {
-		file, err := sessions.UpsertUploadSessionFile(ctx, input)
-		if err != nil {
-			return nil, err
-		}
-		files = append(files, file)
-	}
-	return files, nil
 }
 
 func defaultUploadSessionLimits() uploadSessionLimits {

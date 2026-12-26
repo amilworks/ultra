@@ -126,6 +126,26 @@ func TestReuploadOfActiveFileDedups(t *testing.T) {
 	}
 }
 
+// TestASessionWithoutItsFilesIsStartedAnew: an earlier version could stop between the two, and nobody can go
+// on with what it left.
+func TestASessionWithoutItsFilesIsStartedAnew(t *testing.T) {
+	t.Parallel()
+	memory := store.NewMemoryStore()
+	router, _ := chunkTestRouter(t, memory)
+	left, err := memory.CreateUploadSession(context.Background(), uploadSessionInputForTest(chunkTestUser, chunkTestOrg, "folder"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := folderUploadBody(t, "folder", map[string]string{"signals.zarr/a/0": "0123", "signals.zarr/a/1": "4567"})
+	started := createUploadSessionForTest(t, router, body, chunkTestUser, chunkTestOrg, http.StatusCreated)
+	if started.Session.SessionID == left.SessionID || len(started.Files) != 2 {
+		t.Fatalf("session %s with %d files, want a new one with both", started.Session.SessionID, len(started.Files))
+	}
+	if again := createUploadSessionForTest(t, router, body, chunkTestUser, chunkTestOrg, http.StatusOK); again.Session.SessionID != started.Session.SessionID {
+		t.Fatalf("the folder sent again = session %s, want %s", again.Session.SessionID, started.Session.SessionID)
+	}
+}
+
 // TestClearUploadSessionIdempotencyKeyFreesTheSlot: after clearing, the key no longer
 // resolves a session and a new session can take the key.
 func TestClearUploadSessionIdempotencyKeyFreesTheSlot(t *testing.T) {

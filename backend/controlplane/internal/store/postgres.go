@@ -3172,6 +3172,13 @@ func (s *PostgresStore) GetArtifactForUser(ctx context.Context, artifactID strin
 }
 
 func (s *PostgresStore) CreateUploadSession(ctx context.Context, input domain.CreateUploadSessionInput) (domain.UploadSessionRecord, error) {
+	session, _, err := s.CreateUploadSessionWithFiles(ctx, input, nil)
+	return session, err
+}
+
+// CreateUploadSessionWithFiles writes a session and its files, or nothing. A session without its files would
+// hold its idempotency key, and nobody could go on with it.
+func (s *PostgresStore) CreateUploadSessionWithFiles(ctx context.Context, input domain.CreateUploadSessionInput, files []domain.UpsertUploadSessionFileInput) (domain.UploadSessionRecord, []domain.UploadSessionFileRecord, error) {
 	sessionID := strings.TrimSpace(input.SessionID)
 	if sessionID == "" {
 		sessionID = domain.NewID("upload_session")
@@ -3197,7 +3204,12 @@ func (s *PostgresStore) CreateUploadSession(ctx context.Context, input domain.Cr
 	if updatedAt.IsZero() {
 		updatedAt = now
 	}
-	row, err := s.queries.CreateUploadSession(ctx, sqlc.CreateUploadSessionParams{
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return domain.UploadSessionRecord{}, nil, mapPgError(err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	row, err := s.queries.WithTx(tx).CreateUploadSession(ctx, sqlc.CreateUploadSessionParams{
 		SessionID:          sessionID,
 		OwnerUserID:        ownerUserID,
 		OwnerOrgID:         nullableText(input.OwnerOrgID),
@@ -3218,9 +3230,16 @@ func (s *PostgresStore) CreateUploadSession(ctx context.Context, input domain.Cr
 		Metadata:           jsonBytes(input.Metadata),
 	})
 	if err != nil {
-		return domain.UploadSessionRecord{}, mapPgError(err)
+		return domain.UploadSessionRecord{}, nil, mapPgError(err)
 	}
-	return uploadSessionFromRow(row), nil
+	records, err := createUploadSessionFiles(ctx, tx, sessionID, files)
+	if err != nil {
+		return domain.UploadSessionRecord{}, nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return domain.UploadSessionRecord{}, nil, mapPgError(err)
+	}
+	return uploadSessionFromRow(row), records, nil
 }
 
 func (s *PostgresStore) GetUploadSessionForUser(ctx context.Context, sessionID string, userID string, orgID string) (domain.UploadSessionRecord, error) {
@@ -3707,15 +3726,10 @@ RETURNING session_id, file_token, resource_id, original_name, relative_path, con
           size_bytes, declared_sha256, computed_sha256, status, error, created_at, updated_at,
           completed_at, metadata`
 
-func (s *PostgresStore) CreateUploadSessionFiles(ctx context.Context, inputs []domain.UpsertUploadSessionFileInput) ([]domain.UploadSessionFileRecord, error) {
+func createUploadSessionFiles(ctx context.Context, tx pgx.Tx, sessionID string, inputs []domain.UpsertUploadSessionFileInput) ([]domain.UploadSessionFileRecord, error) {
 	if len(inputs) == 0 {
 		return []domain.UploadSessionFileRecord{}, nil
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return nil, mapPgError(err)
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck
 	batch := &pgx.Batch{}
 	for _, input := range inputs {
 		createdAt := input.CreatedAt
@@ -3732,7 +3746,7 @@ func (s *PostgresStore) CreateUploadSessionFiles(ctx context.Context, inputs []d
 		}
 		batch.Queue(
 			postgresUpsertUploadSessionFileSQL,
-			strings.TrimSpace(input.SessionID),
+			sessionID,
 			strings.TrimSpace(input.FileToken),
 			nullableText(input.ResourceID),
 			strings.TrimSpace(input.OriginalName),
@@ -3760,9 +3774,6 @@ func (s *PostgresStore) CreateUploadSessionFiles(ctx context.Context, inputs []d
 		files = append(files, file)
 	}
 	if err := results.Close(); err != nil {
-		return nil, mapPgError(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return nil, mapPgError(err)
 	}
 	return files, nil

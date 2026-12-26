@@ -2175,6 +2175,12 @@ func (s *MemoryStore) GetArtifactForUser(ctx context.Context, artifactID string,
 }
 
 func (s *MemoryStore) CreateUploadSession(ctx context.Context, input domain.CreateUploadSessionInput) (domain.UploadSessionRecord, error) {
+	session, _, err := s.CreateUploadSessionWithFiles(ctx, input, nil)
+	return session, err
+}
+
+// CreateUploadSessionWithFiles writes a session and its files, or nothing.
+func (s *MemoryStore) CreateUploadSessionWithFiles(ctx context.Context, input domain.CreateUploadSessionInput, files []domain.UpsertUploadSessionFileInput) (domain.UploadSessionRecord, []domain.UploadSessionFileRecord, error) {
 	_ = ctx
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2183,7 +2189,7 @@ func (s *MemoryStore) CreateUploadSession(ctx context.Context, input domain.Crea
 		sessionID = domain.NewID("upload_session")
 	}
 	if _, exists := s.uploadSessions[sessionID]; exists {
-		return domain.UploadSessionRecord{}, ErrConflict
+		return domain.UploadSessionRecord{}, nil, ErrConflict
 	}
 	now := domain.Now()
 	createdAt := input.CreatedAt
@@ -2230,7 +2236,16 @@ func (s *MemoryStore) CreateUploadSession(ctx context.Context, input domain.Crea
 	if _, ok := s.uploadSessionStats[session.SessionID]; !ok {
 		s.uploadSessionStats[session.SessionID] = uploadSessionStats{}
 	}
-	return session, nil
+	records := make([]domain.UploadSessionFileRecord, 0, len(files))
+	for _, file := range files {
+		file.SessionID = session.SessionID
+		record, err := s.upsertUploadSessionFileLocked(file)
+		if err != nil {
+			return domain.UploadSessionRecord{}, nil, err
+		}
+		records = append(records, record)
+	}
+	return session, records, nil
 }
 
 func (s *MemoryStore) GetUploadSessionForUser(ctx context.Context, sessionID string, userID string, orgID string) (domain.UploadSessionRecord, error) {
@@ -2333,21 +2348,6 @@ func (s *MemoryStore) UpsertUploadSessionFile(ctx context.Context, input domain.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.upsertUploadSessionFileLocked(input)
-}
-
-func (s *MemoryStore) CreateUploadSessionFiles(ctx context.Context, inputs []domain.UpsertUploadSessionFileInput) ([]domain.UploadSessionFileRecord, error) {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	files := make([]domain.UploadSessionFileRecord, 0, len(inputs))
-	for _, input := range inputs {
-		file, err := s.upsertUploadSessionFileLocked(input)
-		if err != nil {
-			return nil, err
-		}
-		files = append(files, file)
-	}
-	return files, nil
 }
 
 func (s *MemoryStore) upsertUploadSessionFileLocked(input domain.UpsertUploadSessionFileInput) (domain.UploadSessionFileRecord, error) {

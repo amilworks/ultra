@@ -60,6 +60,20 @@ def cleanup_expired_code_workspaces(
     return removed
 
 
+def remove_run_folders(run_id: str, *roots: str | Path) -> list[OSError]:
+    """Remove everything that the worker has kept about a run. Returns what could not be removed."""
+    failed: list[OSError] = []
+    for root in roots:
+        for folder in (Path(root), Path(root) / PRIVATE_FOLDER):
+            try:
+                shutil.rmtree(folder.expanduser() / run_id)
+            except FileNotFoundError:
+                continue
+            except OSError as error:
+                failed.append(error)
+    return failed
+
+
 def reap_orphaned_sandbox_containers(
     *,
     default_cap_seconds: int,

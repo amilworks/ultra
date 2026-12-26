@@ -20,6 +20,7 @@ from nats.js.api import AckPolicy, ConsumerConfig
 from ultra_deepagents.code_execution.cleanup import (
     kill_sandbox_containers_for_run,
     reap_orphaned_sandbox_containers,
+    remove_run_folders,
 )
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context_tools import clear_steer_file_authorizations
@@ -695,10 +696,24 @@ class NATSDeepAgentsWorker:
         try:
             await self._release_run_lease(lease, self.settings)
         except Exception as error:
+            if isinstance(error, ControlPlaneError) and error.status == 404 and error.body:
+                await self._remove_files(lease.run_id)
+                return
             logger.warning(
                 "The lease of a run was not released. It will run out.",
                 extra={"run_id": lease.run_id, "error": str(error)},
             )
+
+    async def _remove_files(self, run_id: str) -> None:
+        """Its chat was deleted while this worker had the run. The control plane has removed the
+        files that were there, so what the worker has written since is left for it to remove."""
+        failed = await asyncio.to_thread(
+            remove_run_folders, run_id, self.settings.workspace_root, self.settings.artifact_root
+        )
+        logger.info(
+            "The files of a deleted run were removed.",
+            extra={"run_id": run_id, "failed": [str(error) for error in failed]},
+        )
 
     async def _load_user_profile(self, run_id: str) -> dict[str, Any] | None:
         """Best-effort fetch of the run owner's profile for memory seeding."""

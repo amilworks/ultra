@@ -3836,6 +3836,53 @@ def test_worker_without_a_control_plane_does_not_start_a_run_without_its_chat(tm
     assert (started, events, message.acked, message.naked) == ([], [], 0, 1)
 
 
+@pytest.mark.parametrize(
+    ("answer", "deleted"),
+    [
+        ((404, {"error": "not found"}), True),
+        ((404, None), False),  # not from the control plane, which gives a reason
+        ((503, {"error": "the store is not ready"}), False),
+        ((200, {"released": True}), False),
+    ],
+)
+def test_worker_with_the_lease_removes_the_files_of_a_deleted_run(
+    tmp_path: Path, answer: tuple[int, Any], deleted: bool
+):
+    workspaces, artifacts = tmp_path / "workspaces", tmp_path / "artifacts"
+    folders = [
+        root / each for root in (workspaces, artifacts) for each in ("run-1", ".private/run-1")
+    ]
+    of_another_run = workspaces / "run-2" / "notes.txt"
+
+    async def run_job(*_args: Any, **_kwargs: Any) -> str:
+        for file in (*(folder / "figure.png" for folder in folders), of_another_run):
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(b"content")
+        return "ok"
+
+    with ControlPlane() as control:
+        control.plan("DELETE", "/v2/runs/run-1/lease", answer)
+        worker = NATSDeepAgentsWorker(
+            RuntimeSettings(
+                openai_base_url="http://example.test/v1",
+                openai_model="deepseek_v4",
+                control_base_url=control.url,
+                workspace_root=str(workspaces),
+                artifact_root=str(artifacts),
+                worker_id="worker-1",
+            ),
+            run_job_func=run_job,
+        )
+        message = FakeNATSMessage(
+            b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"Draw it."}'
+        )
+        asyncio.run(_deliver(worker, message, CapturingJetStream()))
+
+    assert message.answers == ["ack"]
+    assert [folder.exists() for folder in folders] == [not deleted] * 4
+    assert of_another_run.exists()
+
+
 def test_worker_claims_and_releases_control_plane_run_lease_around_compute(tmp_path: Path):
     calls: list[tuple[str, str]] = []
     run_job_kwargs: dict[str, Any] = {}

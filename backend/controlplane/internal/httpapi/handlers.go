@@ -39,6 +39,7 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/cifti"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/nifti"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/rasterhead"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/scene3d"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/tiffmeta"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
@@ -5788,7 +5789,7 @@ func (deps ServerDeps) handlePatchResource(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		record := deps.resourceRecordFromCatalog(root, resource)
-		info, isScene := scene3dPeek(record, sourcePath)
+		info, isScene := scene3d.Peek(record.OriginalName, sourcePath)
 		if !isScene || !scene3dCanDerive(record, info) {
 			writeError(w, http.StatusUnprocessableEntity, errors.New("3D scene calibration is unsupported for this source"))
 			return

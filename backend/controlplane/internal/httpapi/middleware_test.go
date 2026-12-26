@@ -22,6 +22,7 @@ import (
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/imagingtest"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
@@ -198,7 +199,7 @@ func TestPathParametersCannotNameAFileElsewhere(t *testing.T) {
 		UploadRoot:   filepath.Join(root, "uploads"),
 		ArtifactRoot: filepath.Join(root, "artifacts"),
 	})
-	scene := uploadNamedFileForProxyTest(t, router, "scene.ply", splatFixtureBytes(6))
+	scene := uploadNamedFileForProxyTest(t, router, "scene.ply", imagingtest.Splat(6))
 	chunk := "a chunk"
 	session := createUploadSessionForTest(t, router,
 		uploadSessionCreateBody("key", "file-1", "notes.txt", "text/plain", []byte(chunk), ""),

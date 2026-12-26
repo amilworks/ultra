@@ -119,7 +119,7 @@ func TestImagesAreReadByTheReadersInTheTable(t *testing.T) {
 		formatNifti:      {"brain.nii", testNifti1Int16Bytes(t, 2, 2, 2, make([]int16, 8))},
 		formatCifti:      {"rest.dtseries.nii", matrix},
 		formatOMEZarr:    {"scan.ome.zarr", []byte("content")},
-		formatScene:      {"room.ply", pointCloudFixtureBytes(5)},
+		formatScene:      {"room.ply", imagingtest.PointCloud(5)},
 		formatVideo:      {"clip.mp4", []byte("content")},
 		formatOther:      {"grains.h5", []byte("content")},
 		formatNone:       {"table.csv", []byte("content")},

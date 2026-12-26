@@ -32,6 +32,7 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/cifti"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/nifti"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/rasterhead"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/scene3d"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 	"github.com/go-chi/chi/v5"
 	_ "golang.org/x/image/bmp"
@@ -532,7 +533,7 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 	// pixel geometry, so the engine can only 415 it and the undecodable path would
 	// then enqueue a pointless imgcnv transcode of a multi-gigabyte scene. See scene3d.go.
 	if source.format == formatScene {
-		info, _ := scene3dPeek(record, path)
+		info, _ := scene3d.Peek(record.OriginalName, path)
 		if scene3dCanDerive(record, info) {
 			deps.enqueueScene3dDerivation(r.Context(), root, record, path, "view")
 		}

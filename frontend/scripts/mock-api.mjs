@@ -19,7 +19,6 @@ const loadCiftiDump = (name) => {
 const ciftiCarpetDump = loadCiftiDump("carpet.json");
 const ciftiConnDump = loadCiftiDump("connectivity.json");
 const ciftiPconnDump = loadCiftiDump("pconn_connectivity.json");
-const guestCookieName = "bisque_ultra_session";
 const bisqueRoot = "https://bisque2.ece.ucsb.edu";
 
 const navLinks = {
@@ -121,18 +120,6 @@ const resourceFixtures = [
       subject_age: 64,
       label: "NPH",
       scientific_descriptors: ["ventriculomegaly", "shunt review"],
-      data_agent: {
-        caption_resources: {
-          status: "succeeded",
-          caption: "NPH under-70 NIfTI volume with shunt-review metadata.",
-          completed_at: nowIso,
-        },
-        extract_metadata: {
-          status: "succeeded",
-          completed_at: nowIso,
-          descriptors: ["Evans index high", "lateral ventricle enlargement"],
-        },
-      },
     },
     share_summary: {
       share_status: "private",
@@ -157,13 +144,6 @@ const resourceFixtures = [
       subject_age: 68,
       label: "NPH",
       scientific_descriptors: ["ventriculomegaly", "training candidate"],
-      data_agent: {
-        extract_metadata: {
-          status: "succeeded",
-          completed_at: nowIso,
-          descriptors: ["Evans index high", "NIfTI volume"],
-        },
-      },
     },
     share_summary: {
       share_status: "private",
@@ -909,24 +889,6 @@ const descriptorValuesForResource = (resource) => [
   resource.metadata?.modality,
   resource.metadata?.organism,
   resource.metadata?.species,
-  resource.metadata?.data_agent?.caption_resources?.caption,
-  resource.metadata?.data_agent?.caption_resources?.summary,
-  resource.metadata?.data_agent?.extract_metadata?.caption,
-  resource.metadata?.data_agent?.extract_metadata?.summary,
-  resource.metadata?.data_agent?.extract_metadata?.label,
-  ...(Array.isArray(resource.metadata?.data_agent?.extract_metadata?.labels)
-    ? resource.metadata.data_agent.extract_metadata.labels
-    : []),
-  resource.metadata?.data_agent?.extract_metadata?.descriptor,
-  ...(Array.isArray(resource.metadata?.data_agent?.extract_metadata?.descriptors)
-    ? resource.metadata.data_agent.extract_metadata.descriptors
-    : []),
-  resource.metadata?.data_agent?.extract_metadata?.scientific_descriptor,
-  ...(Array.isArray(resource.metadata?.data_agent?.extract_metadata?.scientific_descriptors)
-    ? resource.metadata.data_agent.extract_metadata.scientific_descriptors
-    : []),
-  resource.metadata?.data_agent?.quality_check_resources?.summary,
-  resource.metadata?.data_agent?.organize_resources?.summary,
 ].filter((value) => String(value || "").trim());
 
 const descriptorFiltersFromQuery = (queryInput = {}) => {
@@ -1403,25 +1365,6 @@ const sendJson = (response, statusCode, payload, headers = {}) => {
   response.end(JSON.stringify(payload));
 };
 
-const browserLogoutRedirectUrl = (value) => {
-  const candidate = String(value || "").trim();
-  if (!candidate) {
-    return "/";
-  }
-  try {
-    const parsed = new URL(candidate, "http://localhost");
-    if (
-      ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname) ||
-      candidate.startsWith("/")
-    ) {
-      return candidate;
-    }
-  } catch {
-    // Fall through to local app root.
-  }
-  return "/";
-};
-
 const workosSession = () => ({
   authenticated: true,
   provider: "workos",
@@ -1569,25 +1512,6 @@ const server = http.createServer(async (request, response) => {
     sendJson(response, 200, {
       service: "ultra-mobile-smoke-mock",
       nonce: smokeRunNonce,
-    });
-    return;
-  }
-
-  if (request.method === "GET" && url.pathname === "/v1/health") {
-    sendJson(response, 200, { status: "ok", ts: new Date().toISOString() });
-    return;
-  }
-
-  if (request.method === "GET" && url.pathname === "/v1/config/public") {
-    sendJson(response, 200, {
-      bisque_root: bisqueRoot,
-      bisque_browser_url: navLinks.images,
-      bisque_urls: navLinks,
-      bisque_auth_enabled: true,
-      bisque_guest_enabled: true,
-      auth_provider: "local",
-      admin_enabled: false,
-      features: { model_notes_read: true },
     });
     return;
   }
@@ -3153,44 +3077,6 @@ const server = http.createServer(async (request, response) => {
           updated_at: nowIso,
         },
       ],
-    });
-    return;
-  }
-
-  if (request.method === "GET" && url.pathname === "/v1/auth/logout/browser") {
-    response.writeHead(302, {
-      Location: browserLogoutRedirectUrl(url.searchParams.get("next")),
-      "Set-Cookie": `${guestCookieName}=; Path=/; Max-Age=0; SameSite=Lax`,
-    });
-    response.end();
-    return;
-  }
-
-  if (request.method === "GET" && url.pathname === "/v1/resources") {
-    sendJson(response, 200, { count: 0, resources: [] });
-    return;
-  }
-
-  if (request.method === "GET" && url.pathname === "/v1/conversations") {
-    sendJson(response, 200, {
-      count: 0,
-      conversations: [],
-      offset: 0,
-      limit: 50,
-      has_more: false,
-      next_offset: null,
-    });
-    return;
-  }
-
-  if (request.method === "GET" && url.pathname === "/v1/fun/weather/santa-barbara") {
-    sendJson(response, 200, {
-      success: false,
-      location: "Santa Barbara, CA",
-      micro_location: "Campus Point",
-      blip: "Weather is unavailable in smoke mode.",
-      summary: "Weather is unavailable in smoke mode.",
-      source: "mock",
     });
     return;
   }

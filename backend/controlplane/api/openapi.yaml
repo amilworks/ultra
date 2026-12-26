@@ -5445,7 +5445,7 @@ components:
         nats_configured: { type: boolean }
         nats_stream: { type: string }
         nats_jobs_subject: { type: string }
-        nats_data_agent_jobs_subject: { type: string }
+        nats_image_jobs_subject: { type: string }
         nats_events_subject: { type: string }
         nats_cancel_subject: { type: string }
         nats_event_consumer: { type: string }

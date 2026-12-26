@@ -74,6 +74,7 @@ func New(cfg config.Config) (*App, error) {
 	var runEvents eventbus.RunEventSource
 	var imageJobs eventbus.ImageJobPublisher
 	var trainingJobs eventbus.TrainingJobPublisher
+	var queueDiagnostics eventbus.QueueDiagnosticsProvider
 	var natsBus *eventbus.NATSBus
 	runtime := httpapi.RuntimeSummary{
 		AppVersion:              cfg.AppVersion,
@@ -109,6 +110,7 @@ func New(cfg config.Config) (*App, error) {
 		runEvents = localEvents
 		imageJobs = natsBus
 		trainingJobs = natsBus
+		queueDiagnostics = natsBus
 		runtime.DispatchMode = "nats_jetstream"
 		runtime.JobTransport = "nats_jetstream"
 		runtime.EventTransport = "nats_jetstream_to_local_fanout"
@@ -247,7 +249,7 @@ func New(cfg config.Config) (*App, error) {
 		NgffServiceURL:      cfg.NgffServiceURL,
 		DevAdminEnabled:     cfg.DevAdminEnabled,
 		Runtime:             runtime,
-		QueueDiagnostics:    natsBus,
+		QueueDiagnostics:    queueDiagnostics,
 		ImageJobs:           imageJobs,
 		TrainingJobs:        trainingJobs,
 		Bisque:              bisqueService,

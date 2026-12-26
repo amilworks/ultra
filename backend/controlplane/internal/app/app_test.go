@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -29,6 +30,28 @@ func TestNewAppServesHealth(t *testing.T) {
 	application.Handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+}
+
+func TestAdminOverviewWorksWithoutNATS(t *testing.T) {
+	t.Parallel()
+	application, err := New(config.Config{})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	application.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v2/admin/overview", nil))
+	var overview struct {
+		Queue struct {
+			Available bool   `json:"available"`
+			Mode      string `json:"mode"`
+		} `json:"queue"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &overview); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("overview = %d %s, want 200", rec.Code, rec.Body)
+	}
+	if overview.Queue.Available || overview.Queue.Mode != "local_memory" {
+		t.Fatalf("queue = %+v, want none, in local memory", overview.Queue)
 	}
 }
 

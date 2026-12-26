@@ -100,9 +100,10 @@ handedness flip twice is exactly as broken as never applying it.
 
 ## 4. Chunk wire formats
 
-`UPC1` is the production point-cloud path. `USX1` remains the bounded legacy/preview
-path and a fixture-tested fallback, but production Gaussian uploads use the native RAD
-tree in §5.1. A raw uniform subset is not appearance-preserving for Gaussian splats.
+`UPC1` carries point clouds. Gaussian splats are delivered as the native RAD tree in
+§5.1, because a raw uniform subset is not appearance-preserving for splats. `USX1` is
+read only: earlier releases published splats that way, and the viewer still opens those
+scenes. Nothing writes it any more.
 
 Two formats, both **planar** (not interleaved) so the browser constructs typed-array
 views with zero copying and zero per-element JS. Both use a 64-byte header, which keeps
@@ -125,7 +126,7 @@ every following array 4- and 8-byte aligned.
 `origin` is the world-space translation to apply to the whole chunk. Coordinates inside
 the chunk are **chunk-local**. See §5.
 
-### 4.2 `USX1` — splats, Spark `ExtSplats` layout
+### 4.2 `USX1` — splats, Spark `ExtSplats` layout (read only)
 
 Payload is literally what Spark's `encodeExtSplat` writes, so the browser hands the
 buffers straight to `new ExtSplats({ extArrays: [a, b], numSplats })`.
@@ -149,12 +150,11 @@ extB[2] = half(ln scaleY)| half(ln scaleZ) << 16
 extB[3] = encodeQuatOctXy1010R12(x,y,z,w)         <- unit quat, xyzw
 ```
 
-**We target `ExtSplats`, not `PackedSplats`.** `PackedSplats` is 16 B/splat but stores
+**The layout is `ExtSplats`, not `PackedSplats`.** `PackedSplats` is 16 B/splat but stores
 centres as float16; measured against the real 14.5M-splat file, 97.4% of splats would be
 displaced by more than their own thin-axis extent — the surface-normal direction — which
 detaches splats from the surfaces they represent. `ExtSplats` costs 2× the bytes and
-keeps centres exact. `PackedSplats` may later be offered as an explicit, labelled
-"performance" mode; it is not the default and never silently substituted.
+keeps centres exact.
 
 Splat colour is **display-referred and NOT linearised**: `0.5 + C0*f_dc`, with
 `C0 = 0.28209479177387814`. Components outside [0,1] remain representable in float16 and
@@ -174,8 +174,6 @@ fraction is counted and reported; raster outputs clamp only at the final display
 > rasterizer. Linearising here would render every splat too dark — 0.5 would arrive as
 > 0.214. Points go the other way (§4.3) because they are consumed by three.js's own
 > `PointsMaterial` vertex-colour path, which assumes the linear working space.
->
-> A regression test asserts our encoder reproduces `PlyReader`'s value bit-for-bit.
 
 ### 4.3 `UPC1` — point clouds
 
@@ -219,7 +217,7 @@ coefficient is view-dependent signal. A source with a non-finite coordinate fail
 before the native builder because Ultra cannot otherwise prove which rows the external
 tree contains.
 
-### 5.2 Points and the explicit legacy preview: additive density tiers
+### 5.2 Points: additive density tiers
 
 The derive makes bounded sequential passes over PLY or COLMAP `points3D`: one to validate
 the declared record count, measure exact/robust bounds, and choose a deterministic
@@ -229,11 +227,9 @@ memory is bounded by one source block plus `tier_count × max_splats_per_chunk`;
 materializes a whole-scene float64 table, duplicate float32 table, or octree. Production
 chunks contain at most **50,000** elements.
 
-For point clouds (and only for an explicitly requested legacy splat preview), every
-finite source record is assigned exactly once to an additive density tier by a
+Every finite source record is assigned exactly once to an additive density tier by a
 stable SplitMix64 hash of its source row. Tier 0 is a deterministic, uniform sample of
-the whole source (target 100k splats or 280k points), not the first N records or one
-spatial corner. Later tiers refine it; the union of all tiers is the full finite source.
+the whole source (target 280k points), not the first N records or one spatial corner. Later tiers refine it; the union of all tiers is the full finite source.
 Non-finite coordinates are counted and reported because they cannot be placed in space.
 
 `tiers[k]` lists the chunks added at level `k`. The browser loads only a **complete
@@ -391,10 +387,11 @@ Mirrors `image.derive_pyramid` exactly, on the same worker node.
 
 - subject `ultra.image.jobs`, type `scene.derive`
 - payload `{resource_id, src_path, dst_dir, source_sha256, source_size_bytes,
-  splat_delivery, max_splats_per_chunk, tier_count, preview_splats, preview_points}`
-- production splat output: `{dst_dir}/manifest.json` + `scene-lod.rad` +
-  `scene-lod-N.radc` + `poster.png`
-- point/legacy output: `{dst_dir}/manifest.json` + `chunk_{n:05d}.bin` + `poster.png`
+  splat_delivery, max_splats_per_chunk, tier_count, preview_points}`; `splat_delivery`
+  is required and must be `spark-rad-v1`
+- splat output: `{dst_dir}/manifest.json` + `scene-lod.rad` + `scene-lod-N.radc` +
+  `poster.png`
+- point output: `{dst_dir}/manifest.json` + `chunk_{n:05d}.bin` + `poster.png`
 - permanent failure writes `{dst_dir}.failed`; the control plane honours it as backoff
 - redelivery capped by the existing `max_deliver`
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import struct
 import sys
 import zipfile
@@ -28,11 +29,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 import numpy as np
 import pytest
 from PIL import Image
+from test_scene3d_job import derive_scene, stub_rad_builder
 from test_scene3d_ply import write_postshot_splats
 from ultra_deepagents.imaging.derivative_manifest import DeterministicDerivativeError
 from ultra_deepagents.scene3d import colmap
 from ultra_deepagents.scene3d import job as scene3d_job
-from ultra_deepagents.scene3d.job import MANIFEST_NAME, POSTER_NAME, run_scene3d_derive_job
+from ultra_deepagents.scene3d.job import POSTER_NAME
 
 # ---------------------------------------------------------------------------
 # fixture writers — the real binary and text layouts, nothing derived from memory
@@ -163,6 +165,12 @@ def write_model(directory, *, cameras=None, images=None, points=None, text=False
         writer = write_points3d_txt if text else write_points3d_bin
         writer(directory / f"points3D{suffix}", points)
     return directory
+
+
+def read_points(model_dir):
+    """The whole points table; only a test may hold one."""
+    blocks = list(colmap.iter_points3d(model_dir))
+    return np.concatenate([xyz for xyz, _ in blocks]), np.concatenate([rgb for _, rgb in blocks])
 
 
 def sample_images(count=4, camera_id=1):
@@ -346,7 +354,7 @@ def test_a_declared_count_the_file_cannot_hold_is_rejected_before_allocating(tmp
     )
 
     with pytest.raises(colmap.ColmapFormatError) as caught:
-        colmap.read_points3d(tmp_path)
+        read_points(tmp_path)
 
     assert "declares" in str(caught.value)
 
@@ -369,22 +377,10 @@ def test_points_stream_into_arrays_with_variable_length_tracks(tmp_path):
     points = sample_points(300)
     write_model(tmp_path / "sparse", points=points)
 
-    xyz, rgb = colmap.read_points3d(tmp_path / "sparse")
+    xyz, rgb = read_points(tmp_path / "sparse")
 
     assert xyz.shape == (300, 3) and xyz.dtype == np.float64
     assert rgb.shape == (300, 3) and rgb.dtype == np.uint8
-    assert np.array_equal(xyz, np.asarray([point[1] for point in points], dtype=np.float64))
-    assert np.array_equal(rgb, np.asarray([point[2] for point in points], dtype=np.uint8))
-
-
-def test_points_cross_the_flush_block_boundary_intact(tmp_path, monkeypatch):
-    """The bounded unpack buffer must not lose or reorder a point when it flushes."""
-    monkeypatch.setattr(colmap, "_POINT_BLOCK", 7)
-    points = sample_points(50, seed=9)
-    write_model(tmp_path / "sparse", points=points)
-
-    xyz, rgb = colmap.read_points3d(tmp_path / "sparse")
-
     assert np.array_equal(xyz, np.asarray([point[1] for point in points], dtype=np.float64))
     assert np.array_equal(rgb, np.asarray([point[2] for point in points], dtype=np.uint8))
 
@@ -422,8 +418,8 @@ def test_txt_variants_parse_identically_to_bin(tmp_path):
 
     assert colmap.read_cameras(text) == colmap.read_cameras(binary)
     assert colmap.read_images(text) == colmap.read_images(binary)
-    text_xyz, text_rgb = colmap.read_points3d(text)
-    bin_xyz, bin_rgb = colmap.read_points3d(binary)
+    text_xyz, text_rgb = read_points(text)
+    bin_xyz, bin_rgb = read_points(binary)
     assert np.array_equal(text_xyz, bin_xyz)
     assert np.array_equal(text_rgb, bin_rgb)
     assert colmap.camera_layer_json(
@@ -446,66 +442,8 @@ def test_an_image_with_no_observations_keeps_its_empty_second_line(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# discovery
+# model files
 # ---------------------------------------------------------------------------
-
-
-def test_detect_model_dir_finds_sparse_0_from_a_parent(tmp_path):
-    root = tmp_path / "reconstruction"
-    (root / "images").mkdir(parents=True)
-    (root / "images" / "IMG_0001.JPG").write_bytes(b"not a model")
-    write_model(
-        root / "sparse" / "0",
-        cameras=[PINHOLE_CAMERA],
-        images=sample_images(2),
-        points=sample_points(4),
-    )
-
-    assert colmap.detect_model_dir(root) == str(root / "sparse" / "0")
-    assert colmap.detect_model_dir(root / "sparse" / "0") == str(root / "sparse" / "0")
-
-
-def test_detect_model_dir_accepts_sparse_and_dense_sparse(tmp_path):
-    flat = tmp_path / "flat"
-    write_model(
-        flat / "sparse",
-        cameras=[PINHOLE_CAMERA],
-        images=sample_images(2),
-        points=sample_points(4),
-    )
-    dense = tmp_path / "dense-run"
-    write_model(
-        dense / "dense" / "sparse",
-        cameras=[PINHOLE_CAMERA],
-        images=sample_images(2),
-        points=sample_points(4),
-    )
-
-    assert colmap.detect_model_dir(flat) == str(flat / "sparse")
-    assert colmap.detect_model_dir(dense) == str(dense / "dense" / "sparse")
-
-
-def test_detect_model_dir_refuses_multiple_reconstructions(tmp_path):
-    root = tmp_path / "both"
-    write_model(
-        root / "sparse" / "0",
-        cameras=[PINHOLE_CAMERA],
-        images=sample_images(2),
-        points=sample_points(4),
-        text=True,
-    )
-    write_model(
-        root / "dense" / "sparse",
-        cameras=[PINHOLE_CAMERA],
-        images=sample_images(2),
-        points=sample_points(4),
-    )
-
-    assert colmap.detect_model_dirs(root) == (
-        str(root / "sparse" / "0"),
-        str(root / "dense" / "sparse"),
-    )
-    assert colmap.detect_model_dir(root) is None
 
 
 def test_model_files_prefers_bin_when_both_flavours_sit_together(tmp_path):
@@ -518,51 +456,6 @@ def test_model_files_prefers_bin_when_both_flavours_sit_together(tmp_path):
     assert files.cameras.endswith("cameras.bin")
     assert files.images.endswith("images.bin")
     assert files.is_binary is True
-
-
-def test_detect_model_dir_returns_none_for_anything_that_is_not_a_model(tmp_path):
-    plain = tmp_path / "plain"
-    plain.mkdir()
-    (plain / "notes.txt").write_text("hello")
-    (plain / "scene.ply").write_bytes(b"ply\nformat binary_little_endian 1.0\n")
-    calibration_only = tmp_path / "calibration"
-    write_model(calibration_only, cameras=[PINHOLE_CAMERA])
-    points_only = tmp_path / "points-only"
-    write_model(points_only, points=sample_points(4))
-
-    assert colmap.detect_model_dir(plain) is None
-    assert colmap.detect_model_dir(plain / "scene.ply") is None
-    assert colmap.detect_model_dir(tmp_path / "absent") is None
-    # cameras alone is a calibration, not a scene.
-    assert colmap.detect_model_dir(calibration_only) is None
-    # A points table alone does not prove a complete COLMAP reconstruction.
-    assert colmap.detect_model_dir(points_only) is None
-
-
-def test_detect_model_dir_accepts_a_path_to_one_of_the_model_files(tmp_path):
-    model_dir = write_model(
-        tmp_path / "sparse" / "0",
-        cameras=[PINHOLE_CAMERA],
-        images=sample_images(2),
-        points=sample_points(4),
-    )
-
-    assert colmap.detect_model_dir(model_dir / "points3D.bin") == str(model_dir)
-
-
-def test_a_ply_named_after_a_colmap_table_is_not_redirected_at_the_model(tmp_path):
-    """`points3D.ply` beside a model is still a PLY; deriving the model instead would
-    hand the caller a scene it did not ask for."""
-    model_dir = write_model(
-        tmp_path / "sparse",
-        cameras=[PINHOLE_CAMERA],
-        images=sample_images(2),
-        points=sample_points(4),
-    )
-    decoy = model_dir / "points3D.ply"
-    decoy.write_bytes(b"ply\nformat binary_little_endian 1.0\nend_header\n")
-
-    assert colmap.detect_model_dir(decoy) is None
 
 
 def test_a_model_carrying_rigs_and_frames_still_parses(tmp_path):
@@ -578,11 +471,10 @@ def test_a_model_carrying_rigs_and_frames_still_parses(tmp_path):
 
     files = colmap.model_files(model_dir)
 
-    assert colmap.detect_model_dir(tmp_path) == str(model_dir)
     assert files.has_rig_metadata is True
     assert len(colmap.read_images(model_dir)) == 3
     assert len(colmap.read_cameras(model_dir)) == 1
-    assert colmap.read_points3d(model_dir)[0].shape == (16, 3)
+    assert read_points(model_dir)[0].shape == (16, 3)
     # A legacy model has neither file and is not treated as deficient.
     legacy = write_model(
         tmp_path / "legacy",
@@ -689,13 +581,16 @@ def test_camera_centers_invert_the_pose_the_way_the_contract_states():
 # ---------------------------------------------------------------------------
 
 
-def _derive(tmp_path, src, **options):
-    dst = tmp_path / "derived"
-    result = run_scene3d_derive_job(
-        {"resource_id": "file-9", "src_path": str(src), "dst_dir": str(dst), **options}
-    )
-    document = json.loads((dst / MANIFEST_NAME).read_text())
-    return result, document, dst
+def zip_tree(root, archive_path):
+    """``root`` as the archive a user uploads; member names are relative to it."""
+    with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(path for path in root.rglob("*") if path.is_file()):
+            archive.write(path, path.relative_to(root).as_posix())
+    return archive_path
+
+
+def derive_model(tmp_path, root, **options):
+    return derive_scene(tmp_path, zip_tree(root, tmp_path / "model.zip"), **options)
 
 
 def _layer(document, layer_type):
@@ -703,7 +598,7 @@ def _layer(document, layer_type):
 
 
 def _write_reconstruction_bundle(tmp_path, *, duplicate_geometry=False):
-    model_dir = write_model(
+    write_model(
         tmp_path / "bundle-source" / "sparse" / "0",
         cameras=[PINHOLE_CAMERA],
         images=[(1, (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 2.0), 1, "images/frame.jpg", 0)],
@@ -713,27 +608,18 @@ def _write_reconstruction_bundle(tmp_path, *, duplicate_geometry=False):
     photograph = tmp_path / "bundle-source" / "images" / "frame.jpg"
     photograph.parent.mkdir(parents=True, exist_ok=True)
     Image.new("RGB", (48, 32), (19, 97, 173)).save(photograph, format="JPEG")
-    archive_path = tmp_path / "reconstruction.zip"
-    with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for record in sorted(model_dir.iterdir()):
-            archive.write(record, f"sparse/0/{record.name}")
-        archive.write(geometry, "geometry.ply")
-        if duplicate_geometry:
-            archive.write(geometry, "alternate.ply")
-        archive.write(photograph, "images/frame.jpg")
-    return archive_path
+    if duplicate_geometry:
+        shutil.copy(geometry, geometry.with_name("alternate.ply"))
+    return zip_tree(tmp_path / "bundle-source", tmp_path / "reconstruction.zip")
 
 
-def test_reconstruction_bundle_keeps_splats_cameras_and_unique_source_preview_together(tmp_path):
+def test_reconstruction_bundle_keeps_splats_cameras_and_unique_source_preview_together(
+    tmp_path, monkeypatch
+):
+    stub_rad_builder(monkeypatch)
     archive_path = _write_reconstruction_bundle(tmp_path)
 
-    result, document, dst = _derive(
-        tmp_path,
-        archive_path,
-        max_splats_per_chunk=32,
-        tier_count=2,
-        preview_splats=48,
-    )
+    result, document, dst = derive_scene(tmp_path, archive_path)
 
     assert result["scene_kind"] == "reconstruction"
     assert result["camera_count"] == 1
@@ -816,13 +702,40 @@ def test_reconstruction_bundle_refuses_ambiguous_primary_geometry(tmp_path):
     archive_path = _write_reconstruction_bundle(tmp_path, duplicate_geometry=True)
 
     with pytest.raises(DeterministicDerivativeError) as caught:
-        _derive(tmp_path, archive_path)
+        derive_scene(tmp_path, archive_path)
 
     assert caught.value.code == "ambiguous_reconstruction_geometry"
 
 
+@pytest.mark.parametrize("root", ["", "sparse", "sparse/0", "dense/sparse", "My scan/sparse/0"])
+def test_a_model_is_found_wherever_the_archive_keeps_it(tmp_path, root):
+    write_model(
+        tmp_path / "scan" / root,
+        cameras=[PINHOLE_CAMERA],
+        images=sample_images(2),
+        points=sample_points(4),
+    )
+
+    result, _document, _dst = derive_model(tmp_path, tmp_path / "scan")
+
+    assert result["scene_kind"] == "colmap"
+    assert result["total"] == 4
+
+
+@pytest.mark.parametrize(
+    "tables",
+    [{"cameras": [PINHOLE_CAMERA]}, {"points": [(1, (0.0, 0.0, 0.0), (1, 2, 3), 0.1, [])]}],
+)
+def test_an_archive_without_a_complete_model_is_unsupported(tmp_path, tables):
+    """Cameras alone are a calibration, and points alone are not a reconstruction."""
+    write_model(tmp_path / "scan" / "sparse", **tables)
+
+    with pytest.raises(DeterministicDerivativeError, match="unsupported_scene_source"):
+        derive_model(tmp_path, tmp_path / "scan")
+
+
 def test_a_colmap_model_derives_points_plus_a_cameras_layer(tmp_path):
-    points = sample_points(400)
+    points = sample_points(800)
     images = sample_images(5)
     root = tmp_path / "scan"
     write_model(
@@ -832,16 +745,16 @@ def test_a_colmap_model_derives_points_plus_a_cameras_layer(tmp_path):
         points=points,
     )
 
-    result, document, dst = _derive(tmp_path, root, max_splats_per_chunk=64, tier_count=2)
+    result, document, dst = derive_model(tmp_path, root, max_splats_per_chunk=256, tier_count=2)
 
     assert result["status"] == "succeeded"
     assert result["scene_kind"] == "colmap"
-    assert result["total"] == 400
+    assert result["total"] == 800
     assert result["camera_count"] == 6
     assert document["schema"] == "ultra.scene3d.v1"
     assert document["scene_kind"] == "colmap"
     assert document["source"]["format"] == "colmap"
-    assert document["source"]["vertex_count"] == 400
+    assert document["source"]["vertex_count"] == 800
     assert document["source"]["stride_bytes"] == 0  # COLMAP records are variable-width
     assert document["world"]["frame"] == "source"
     assert [layer["type"] for layer in document["layers"]] == ["points", "cameras"]
@@ -849,8 +762,8 @@ def test_a_colmap_model_derives_points_plus_a_cameras_layer(tmp_path):
     point_layer = _layer(document, "points")
     assert point_layer["encoding"] == "upc-v1"
     assert point_layer["source_frame"] == "source"
-    assert sum(chunk["count"] for chunk in point_layer["chunks"]) == 400
-    assert len(point_layer["chunks"]) > 1  # actually chunked, not one blob
+    assert sum(chunk["count"] for chunk in point_layer["chunks"]) == 800
+    assert len(point_layer["chunks"]) > 2  # chunked within a tier, not one blob per tier
 
     camera_layer = _layer(document, "cameras")
     assert camera_layer["encoding"] == "json"
@@ -877,47 +790,32 @@ def test_a_colmap_model_derives_points_plus_a_cameras_layer(tmp_path):
 
 
 def test_zipped_colmap_manifest_identity_uses_the_archive_bytes(tmp_path):
-    model_dir = write_model(
+    write_model(
         tmp_path / "archive-source" / "sparse" / "0",
         cameras=[PINHOLE_CAMERA],
         images=sample_images(2),
         points=sample_points(12),
     )
-    archive_path = tmp_path / "sparse-model.zip"
-    with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for record in sorted(model_dir.iterdir()):
-            archive.write(record, f"sparse/0/{record.name}")
+    archive_path = zip_tree(tmp_path / "archive-source", tmp_path / "sparse-model.zip")
 
-    result, document, _dst = _derive(tmp_path, archive_path)
+    result, document, _dst = derive_scene(tmp_path, archive_path)
 
     assert result["source_bytes"] == archive_path.stat().st_size
     assert document["source"]["bytes"] == archive_path.stat().st_size
     assert document["source"]["format"] == "colmap"
 
 
-def test_colmap_derivation_never_materializes_the_complete_point_table(tmp_path, monkeypatch):
-    """Both scan and emission must stay on the bounded iterator path."""
-
-    points = sample_points(257, seed=19)
-    model_dir = write_model(
-        tmp_path / "sparse",
+def test_points_read_in_many_blocks_are_all_emitted_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(colmap, "_POINT_BLOCK", 7)
+    write_model(
+        tmp_path / "scan" / "sparse",
         cameras=[PINHOLE_CAMERA],
         images=sample_images(2),
-        points=points,
+        points=sample_points(257, seed=19),
     )
 
-    def whole_scene_allocation(*_args, **_kwargs):
-        raise AssertionError("whole COLMAP point table was materialized")
-
-    monkeypatch.setattr(colmap, "read_points3d", whole_scene_allocation)
-    monkeypatch.setattr(colmap, "_POINT_BLOCK", 7)
-
-    result, document, _dst = _derive(
-        tmp_path,
-        model_dir,
-        max_splats_per_chunk=16,
-        tier_count=3,
-        preview_points=40,
+    result, document, _dst = derive_model(
+        tmp_path, tmp_path / "scan", tier_count=3, preview_points=40
     )
 
     layer = _layer(document, "points")
@@ -929,13 +827,13 @@ def test_colmap_derivation_never_materializes_the_complete_point_table(tmp_path,
 
 def test_the_cameras_chunk_comes_after_every_point_chunk_and_decodes_as_json(tmp_path):
     """Point chunk indices must not move because a model happens to have cameras."""
-    points = sample_points(300)
+    points = sample_points(600)
     images = sample_images(4)
-    model_dir = write_model(
-        tmp_path / "sparse", cameras=[PINHOLE_CAMERA], images=images, points=points
-    )
+    write_model(tmp_path / "scan", cameras=[PINHOLE_CAMERA], images=images, points=points)
 
-    _result, document, dst = _derive(tmp_path, model_dir, max_splats_per_chunk=64, tier_count=2)
+    _result, document, dst = derive_model(
+        tmp_path, tmp_path / "scan", max_splats_per_chunk=256, tier_count=2
+    )
 
     point_indices = [chunk["index"] for chunk in _layer(document, "points")["chunks"]]
     camera_chunk = _layer(document, "cameras")["chunks"][0]
@@ -954,11 +852,11 @@ def test_the_cameras_chunk_comes_after_every_point_chunk_and_decodes_as_json(tmp
 def test_the_derived_camera_chunk_holds_the_source_pose_verbatim(tmp_path):
     """End-to-end: the numbers on the wire are the numbers in images.bin."""
     images = sample_images(3)
-    model_dir = write_model(
-        tmp_path / "sparse", cameras=[PINHOLE_CAMERA], images=images, points=sample_points(32)
+    write_model(
+        tmp_path / "scan", cameras=[PINHOLE_CAMERA], images=images, points=sample_points(32)
     )
 
-    _result, document, dst = _derive(tmp_path, model_dir)
+    _result, document, dst = derive_model(tmp_path, tmp_path / "scan")
 
     camera_chunk = _layer(document, "cameras")["chunks"][0]
     payload = json.loads((dst / f"chunk_{camera_chunk['index']:05d}.bin").read_bytes().decode())
@@ -973,9 +871,9 @@ def test_the_derived_camera_chunk_holds_the_source_pose_verbatim(tmp_path):
 def test_a_model_with_images_but_no_points_still_derives(tmp_path):
     """A cameras-only scene: no point layer, bounds and poster from the camera centres."""
     images = sample_images(6)
-    model_dir = write_model(tmp_path / "sparse", cameras=[PINHOLE_CAMERA], images=images)
+    model_dir = write_model(tmp_path / "scan", cameras=[PINHOLE_CAMERA], images=images)
 
-    result, document, dst = _derive(tmp_path, model_dir)
+    result, document, dst = derive_model(tmp_path, model_dir)
 
     assert result["status"] == "succeeded"
     assert result["total"] == 0
@@ -1008,7 +906,7 @@ def test_limitations_state_the_frame_the_distortion_and_the_dropped_images(tmp_p
     )
     (model_dir / "rigs.bin").write_bytes(struct.pack("<Q", 0))
 
-    _result, document, _dst = _derive(tmp_path, model_dir)
+    _result, document, _dst = derive_model(tmp_path, model_dir)
 
     joined = " ".join(document["limitations"])
     assert "world-to-camera" in joined
@@ -1027,12 +925,7 @@ def test_limitations_state_the_frame_the_distortion_and_the_dropped_images(tmp_p
 
 
 def test_points_with_non_finite_coordinates_are_dropped_and_declared(tmp_path):
-    """A NaN coordinate is not merely useless — it never terminates the octree.
-
-    The subdivision splits on midpoints, and every comparison against NaN is False, so a
-    NaN point stays in the same child cell forever while the cell is still too large.
-    The derive drops those rows before planning, counts them, and says so.
-    """
+    """A point that cannot be placed is dropped, counted, and named in the manifest."""
     points = sample_points(64, seed=8)
     broken = [
         (900, (float("nan"), 0.0, 0.0), (255, 0, 0), 0.1, []),
@@ -1045,7 +938,7 @@ def test_points_with_non_finite_coordinates_are_dropped_and_declared(tmp_path):
         points=[*points, *broken],
     )
 
-    result, document, _dst = _derive(tmp_path, model_dir, max_splats_per_chunk=16)
+    result, document, _dst = derive_model(tmp_path, model_dir)
 
     assert result["total"] == 64  # the 64 finite points, nothing else
     assert document["source"]["vertex_count"] == 66  # what the file declared
@@ -1059,7 +952,7 @@ def test_an_empty_model_fails_deterministically(tmp_path):
     model_dir = write_model(tmp_path / "sparse", cameras=[PINHOLE_CAMERA], images=[], points=[])
 
     with pytest.raises(DeterministicDerivativeError) as caught:
-        run_scene3d_derive_job(str(model_dir), str(tmp_path / "derived"), resource_id="f")
+        derive_model(tmp_path, model_dir)
 
     assert caught.value.code == "empty_scene_source"
 
@@ -1074,7 +967,7 @@ def test_a_corrupt_model_fails_deterministically_not_transiently(tmp_path):
     (model_dir / "points3D.bin").write_bytes(struct.pack("<Q", 4) + b"\x01" * 9)
 
     with pytest.raises(DeterministicDerivativeError) as caught:
-        run_scene3d_derive_job(str(model_dir), str(tmp_path / "derived"), resource_id="f")
+        derive_model(tmp_path, model_dir)
 
     assert caught.value.code == "unsupported_scene_source"
 
@@ -1086,8 +979,10 @@ def test_a_text_model_derives_the_same_manifest_as_its_binary_twin(tmp_path):
     binary = write_model(tmp_path / "bin", cameras=cameras, images=images, points=points)
     text = write_model(tmp_path / "txt", cameras=cameras, images=images, points=points, text=True)
 
-    _one, binary_doc, binary_dst = _derive(tmp_path / "a", binary, max_splats_per_chunk=32)
-    _two, text_doc, text_dst = _derive(tmp_path / "b", text, max_splats_per_chunk=32)
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    _one, binary_doc, binary_dst = derive_model(tmp_path / "a", binary)
+    _two, text_doc, text_dst = derive_model(tmp_path / "b", text)
 
     assert binary_doc["layers"] == text_doc["layers"]
     assert binary_doc["world"] == text_doc["world"]

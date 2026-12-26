@@ -92,7 +92,6 @@ const (
 	// control plane requests.
 	scene3dMaxSplatsPerChunk = 50_000
 	scene3dTierCount         = 4
-	scene3dPreviewSplats     = 100_000
 	scene3dPreviewPoints     = 280_000
 
 	defaultScene3dChunkInFlightBytes = int64(256 << 20)
@@ -1055,7 +1054,6 @@ func (deps ServerDeps) enqueueScene3dDerivation(ctx context.Context, root string
 			"dst_dir":              derivedScene3dDir(root, record.FileID, record.SHA256),
 			"max_splats_per_chunk": scene3dMaxSplatsPerChunk,
 			"tier_count":           scene3dTierCount,
-			"preview_splats":       scene3dPreviewSplats,
 			"preview_points":       scene3dPreviewPoints,
 			"splat_delivery":       "spark-rad-v1",
 			"source_sha256":        strings.ToLower(record.SHA256),

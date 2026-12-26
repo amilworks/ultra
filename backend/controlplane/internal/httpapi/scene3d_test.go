@@ -932,7 +932,6 @@ func TestScene3dViewerDescriptorFromBothDispatchArms(t *testing.T) {
 					sceneJobs++
 					if job.Metadata["max_splats_per_chunk"] != scene3dMaxSplatsPerChunk ||
 						job.Metadata["tier_count"] != scene3dTierCount ||
-						job.Metadata["preview_splats"] != scene3dPreviewSplats ||
 						job.Metadata["preview_points"] != scene3dPreviewPoints ||
 						job.Metadata["splat_delivery"] != "spark-rad-v1" ||
 						job.Metadata["source_sha256"] != sourceSHA256 ||

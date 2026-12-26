@@ -2,9 +2,9 @@
 
 ``limitations`` is the CIFTI honesty field: plain sentences, rendered verbatim in the
 provenance panel, stating what the viewer is *not* doing. Everything the derive throws
-away — empty SH bands, view-dependent bands it cannot carry, out-of-gamut colour, quantized
-rotation, the poster's fake render — earns a sentence here. A limitation that is only
-true sometimes is emitted only when it is true; a permanently-true one is unconditional.
+away — empty SH bands, camera distortion, the poster's fake render — earns a sentence
+here. A limitation that is only true sometimes is emitted only when it is true; a
+permanently-true one is unconditional.
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ __all__ = [
     "build_manifest",
     "camera_limitations",
     "infer_up_axis",
-    "splat_limitations",
 ]
 
 SCHEMA = "ultra.scene3d.v1"
@@ -73,63 +72,6 @@ def build_layer(
         "source_frame": source_frame,
         "quantization": quantization,
     }
-
-
-def _percent(fraction: float) -> str:
-    """A percentage that never reads as 0% when something non-zero happened."""
-    if fraction <= 0.0:
-        return "0%"
-    if fraction < 0.0001:
-        return "<0.01%"
-    return f"{fraction * 100.0:.2f}%"
-
-
-def splat_limitations(
-    *,
-    declared_sh_degree: int,
-    measured_sh_degree: int,
-    sh_sample: int,
-    out_of_range_color_fraction: float,
-    position_error: float = 0.0,
-) -> list[str]:
-    """The splat-specific honesty sentences."""
-    sentences: list[str] = []
-    if measured_sh_degree < declared_sh_degree:
-        sentences.append(
-            f"The source declares spherical-harmonic degree {declared_sh_degree}, but every "
-            f"f_rest coefficient above degree {measured_sh_degree} is exactly zero in "
-            f"{sh_sample:,} sampled splats, so this scene is served at its measured degree "
-            f"{measured_sh_degree} and the empty bands are not transmitted."
-        )
-    if measured_sh_degree > 0:
-        sentences.append(
-            f"Only the degree-0 (DC) colour is transmitted. The {measured_sh_degree} "
-            "view-dependent spherical-harmonic band(s) present in the source are dropped, so "
-            "highlights do not shift as you orbit."
-        )
-    sentences.append(
-        "Splat colour is served display-referred, as 0.5 + C0*f_dc, exactly as the reference "
-        "3D Gaussian Splatting renderer stores it. No transfer function is applied in either "
-        "the derive or the renderer."
-    )
-    sentences.append(
-        f"{_percent(out_of_range_color_fraction)} of degree-0 colour components fall outside "
-        "[0,1] after 0.5 + C0*f_dc. They remain preserved as float16 for Gaussian "
-        "compositing and are clipped only at the final display output."
-    )
-    if position_error > 0.0:
-        sentences.append(
-            "Source splat centres were wider than float32 and were converted for the GPU; the "
-            f"largest absolute coordinate change was {position_error:.9g} source units. Scale "
-            "and colour are stored as float16 (~0.05% relative) and rotation as a 10-10-12 "
-            "octahedral quaternion (~0.1 degree)."
-        )
-    else:
-        sentences.append(
-            "Splat centres are exact float32. Scale and colour are stored as float16 (~0.05% "
-            "relative) and rotation as a 10-10-12 octahedral quaternion (~0.1 degree)."
-        )
-    return sentences
 
 
 def camera_limitations(
@@ -192,6 +134,7 @@ def build_manifest(
     resource_id: str,
     scene_kind: str,
     source_format: str,
+    source_sha256: str,
     writer: str | None,
     vertex_count: int,
     source_bytes: int,
@@ -205,7 +148,6 @@ def build_manifest(
     layers: list[dict[str, Any]],
     limitations: list[str],
     units: str = "arbitrary",
-    source_sha256: str | None = None,
     property_provenance: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble the §6 manifest.
@@ -222,9 +164,8 @@ def build_manifest(
         "declared_sh_degree": int(declared_sh_degree),
         "measured_sh_degree": int(measured_sh_degree),
         "stride_bytes": int(stride_bytes),
+        "sha256": source_sha256,
     }
-    if source_sha256 is not None:
-        source["sha256"] = source_sha256
     if property_provenance is not None:
         source["property_provenance"] = property_provenance
     return {

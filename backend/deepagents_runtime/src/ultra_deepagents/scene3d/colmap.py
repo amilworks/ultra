@@ -15,8 +15,8 @@ Three properties of the binary layout drive every decision here:
    :func:`read_images` steps over them with ``seek``; it never reads them.
 3. **The point record's fixed part is 51 bytes and is not 8-byte aligned** (``u64`` id,
    3x ``f64`` xyz, 3x ``u8`` rgb, ``f64`` error). A typed-array view over the file is
-   therefore wrong at every record; fields are unpacked individually and accumulated in
-   bounded blocks, so a 20M-point model costs its two output arrays and nothing else.
+   therefore wrong at every record; fields are unpacked individually and yielded in
+   bounded blocks, so a 20M-point model never materializes as a whole.
 
 **The frame convention is the thing that must not be got wrong** (contract §2).
 ``qvec``/``tvec`` are **world-to-camera** and ``qvec`` is ``(w, x, y, z)``. The camera
@@ -35,9 +35,7 @@ cameras. Its output is never written to the wire.
 from __future__ import annotations
 
 import os
-import re
 import struct
-from array import array
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, BinaryIO
@@ -54,15 +52,11 @@ __all__ = [
     "ColmapModelFiles",
     "camera_centers",
     "camera_layer_json",
-    "detect_model_dir",
-    "detect_model_dirs",
     "has_distortion",
     "iter_points3d",
-    "model_bytes",
     "model_files",
     "read_cameras",
     "read_images",
-    "read_points3d",
 ]
 
 
@@ -181,20 +175,8 @@ class ColmapModelFiles:
         """
         return bool(self.rigs or self.frames)
 
-    @property
-    def paths(self) -> tuple[str, ...]:
-        return tuple(
-            path for path in (self.cameras, self.images, self.points3d) if path is not None
-        )
 
-
-_STEMS = ("cameras", "images", "points3d")
 _SUFFIXES = (".bin", ".txt")
-# Candidate subdirectories of a parent that holds the model rather than being it. COLMAP
-# writes `sparse/0` from `mapper`, `sparse` from some GUI runs, and `dense/sparse` after
-# `image_undistorter`.
-_SUBDIR_PATTERNS = ("sparse", os.path.join("dense", "sparse"))
-_NUMERIC = re.compile(r"^\d+$")
 
 # Binary record geometry. Every constant here is a wire fact, not a guess.
 _U64 = struct.Struct("<Q")
@@ -211,14 +193,13 @@ _POINT_MIN_BYTES = _POINT_HEAD.size
 # Names are file paths; anything past this is a misparse, not a filename.
 _MAX_NAME_BYTES = 4096
 _NAME_BLOCK = 128
-# Points flushed from the unpack buffer into the output arrays at a time. Bounded, so a
-# 20M-point model never materialises a Python list of 20M tuples.
+# Points per yielded block.
 _POINT_BLOCK = 65_536
 _READ_BUFFER = 1 << 20
 
 
 # ---------------------------------------------------------------------------
-# discovery
+# model files
 # ---------------------------------------------------------------------------
 
 
@@ -260,73 +241,6 @@ def model_files(directory: str | os.PathLike[str]) -> ColmapModelFiles:
         rigs=pick("rigs"),
         frames=pick("frames"),
     )
-
-
-def _candidate_dirs(root: str) -> list[str]:
-    """``root`` first, then the conventional model subdirectories, most specific first."""
-    candidates = [root]
-    for pattern in _SUBDIR_PATTERNS:
-        base = os.path.join(root, pattern)
-        if not os.path.isdir(base):
-            continue
-        # `sparse/0`, `sparse/1`, ... are separate reconstructions. Preserve every
-        # candidate so the caller can refuse ambiguity rather than silently taking 0.
-        try:
-            numbered = sorted((name for name in os.listdir(base) if _NUMERIC.match(name)), key=int)
-        except OSError:
-            numbered = []
-        candidates.extend(os.path.join(base, name) for name in numbered)
-        candidates.append(base)
-    return candidates
-
-
-def detect_model_dirs(path: str | os.PathLike[str]) -> tuple[str, ...]:
-    """Every directory that independently holds a COLMAP model.
-
-    Accepts the model directory itself, a parent containing ``sparse/0``, ``sparse/`` or
-    ``dense/sparse/``, or a path to one of the model files. The result is stable and
-    preserves the candidate order, but it never assigns scientific priority to one
-    reconstruction over another.
-
-    Returns an empty tuple for anything that is not a COLMAP model, so the caller can fall
-    through to the PLY path without catching an exception.
-    """
-    root = os.fspath(path)
-    if os.path.isfile(root):
-        stem, suffix = os.path.splitext(os.path.basename(root))
-        # Both halves must match: a file called `points3D.ply` is a PLY that happens to
-        # be named after a COLMAP table, and redirecting it at a model that shares its
-        # directory would derive something the caller did not ask for.
-        if stem.lower() not in _STEMS or suffix.lower() not in _SUFFIXES:
-            return ()
-        root = os.path.dirname(root) or "."
-    if not os.path.isdir(root):
-        return ()
-    return tuple(
-        candidate for candidate in _candidate_dirs(root) if model_files(candidate).is_model
-    )
-
-
-def detect_model_dir(path: str | os.PathLike[str]) -> str | None:
-    """Return a model directory only when discovery is unambiguous.
-
-    Multiple submodels commonly mean distinct reconstructions. Returning ``None``
-    forces the derive boundary to handle that state explicitly instead of choosing
-    the shallowest or lowest-numbered model on the scientist's behalf.
-    """
-    models = detect_model_dirs(path)
-    return models[0] if len(models) == 1 else None
-
-
-def model_bytes(directory: str | os.PathLike[str]) -> int:
-    """Total size of the model files we actually read."""
-    total = 0
-    for path in model_files(directory).paths:
-        try:
-            total += os.path.getsize(path)
-        except OSError:  # pragma: no cover - raced deletion; the reader reports it
-            continue
-    return total
 
 
 def _require(directory: str | os.PathLike[str], stem: str) -> str:
@@ -586,31 +500,14 @@ def _read_images_txt(path: str) -> list[ColmapImage]:
 # ---------------------------------------------------------------------------
 
 
-def read_points3d(model_dir: str | os.PathLike[str]) -> tuple[np.ndarray, np.ndarray]:
-    """``(xyz float64 (n, 3), rgb uint8 (n, 3))`` for the model's 3D points.
-
-    Streamed. The binary reader preallocates both outputs from the declared count and
-    fills them from a bounded unpack buffer, so a 20M-point model costs its two arrays
-    (480 MB + 60 MB) and a 64k-point staging block — not a 20M-entry Python list.
-    Per-point ``error`` and the observation tracks are read past and dropped.
-    """
-    path = _require(model_dir, "points3d")
-    if path.endswith(".txt"):
-        return _read_points3d_txt(path)
-    limit = os.path.getsize(path)
-    with open(path, "rb", buffering=_READ_BUFFER) as stream:
-        return _read_points3d_bin(stream, limit)
-
-
 def iter_points3d(
     model_dir: str | os.PathLike[str], *, block_size: int | None = None
 ) -> Iterator[tuple[np.ndarray, np.ndarray]]:
     """Yield bounded ``(xyz float64, rgb uint8)`` point blocks in source order.
 
-    This is the production path for large reconstructions.  It never allocates an
-    array proportional to the complete model; callers that need a complete table may
-    still use :func:`read_points3d` explicitly.  A fresh call opens a fresh stream, so
-    the scene derive can make one exact scan pass and one deterministic emission pass.
+    Never allocates an array proportional to the complete model. Per-point ``error`` and
+    the observation tracks are read past and dropped. A fresh call opens a fresh stream,
+    so the scene derive can make one exact scan pass and one deterministic emission pass.
     """
 
     size = _POINT_BLOCK if block_size is None else int(block_size)
@@ -649,65 +546,13 @@ def _iter_points3d_bin(
         raise ColmapFormatError(f"COLMAP points3D declared {count} points, read {read}")
 
 
-def _read_points3d_bin(stream: BinaryIO, limit: int) -> tuple[np.ndarray, np.ndarray]:
-    count = _read_count(stream, limit, _POINT_MIN_BYTES, "points3D")
-    xyz = np.empty((count, 3), dtype=np.float64)
-    rgb = np.empty((count, 3), dtype=np.uint8)
-    block_xyz = array("d")
-    block_rgb = array("B")
-    filled = 0
-
-    def flush() -> None:
-        nonlocal filled
-        rows = len(block_rgb) // 3
-        if rows == 0:
-            return
-        xyz[filled : filled + rows] = np.frombuffer(block_xyz, dtype=np.float64).reshape(rows, 3)
-        rgb[filled : filled + rows] = np.frombuffer(block_rgb, dtype=np.uint8).reshape(rows, 3)
-        filled += rows
-        del block_xyz[:]
-        del block_rgb[:]
-
-    for _ in range(count):
-        fields = _POINT_HEAD.unpack(_read_exact(stream, _POINT_HEAD.size, "points3D"))
-        block_xyz.extend(fields[1:4])
-        block_rgb.extend(fields[4:7])
-        _skip(stream, int(fields[8]) * _TRACK_ENTRY_BYTES, limit, "points3D (track)")
-        if len(block_rgb) >= _POINT_BLOCK * 3:
-            flush()
-    flush()
-    if filled != count:  # pragma: no cover - guarded by _read_exact above
-        raise ColmapFormatError(f"COLMAP points3D declared {count} points, read {filled}")
-    return xyz, rgb
-
-
 def _byte(values: Sequence[str]) -> tuple[int, ...]:
-    """Colour channels as bytes, clamped into range."""
+    """Colour channels as bytes, clamped into range.
+
+    Clamped rather than masked: a channel outside [0,255] is a broken export, and wrapping
+    it would turn 300 into 44, a plausible-looking wrong colour.
+    """
     return tuple(min(255, max(0, int(value))) for value in values)
-
-
-def _read_points3d_txt(path: str) -> tuple[np.ndarray, np.ndarray]:
-    """Text points have no count header, so the arrays grow instead of preallocating."""
-    block_xyz = array("d")
-    block_rgb = array("B")
-    for line in _text_lines(path):
-        # POINT3D_ID X Y Z R G B ERROR TRACK[] — everything past ERROR is the track.
-        parts = line.split(maxsplit=8)
-        if len(parts) < 8:
-            raise ColmapFormatError(f"malformed COLMAP points3D.txt line: {line!r}")
-        try:
-            block_xyz.extend((float(parts[1]), float(parts[2]), float(parts[3])))
-            # Clamped rather than masked: a channel outside [0,255] is a broken export,
-            # and wrapping it would turn 300 into 44 — a plausible-looking wrong colour.
-            block_rgb.extend(_byte(parts[4:7]))
-        except ValueError as exc:
-            raise ColmapFormatError(f"malformed COLMAP points3D.txt line: {line!r}") from exc
-    rows = len(block_rgb) // 3
-    if rows == 0:
-        return np.zeros((0, 3), dtype=np.float64), np.zeros((0, 3), dtype=np.uint8)
-    xyz = np.frombuffer(block_xyz, dtype=np.float64).reshape(rows, 3).copy()
-    rgb = np.frombuffer(block_rgb, dtype=np.uint8).reshape(rows, 3).copy()
-    return xyz, rgb
 
 
 def _iter_points3d_txt(path: str, block_size: int) -> Iterator[tuple[np.ndarray, np.ndarray]]:

@@ -229,8 +229,7 @@ def test_measured_sh_degree_is_zero_when_45_declared_coefficients_are_all_zero(t
     header = ply.read_header(path)
 
     assert ply.declared_sh_degree(header) == 3  # the header claims the full layout
-    assert ply.measured_sh_degree(path, header, 1000) == 0
-    assert ply.measured_sh_degree(path, header, 100000) == 0  # full-scan path too
+    assert ply.measured_sh_degree(path, header) == 0
 
 
 @pytest.mark.parametrize(
@@ -250,18 +249,18 @@ def test_measured_sh_degree_reports_the_highest_populated_band(tmp_path, populat
     path = write_postshot_splats(tmp_path / f"sh{expected}.ply", count=count, f_rest=f_rest)
     header = ply.read_header(path)
 
-    assert ply.measured_sh_degree(path, header, 200) == expected
+    assert ply.measured_sh_degree(path, header) == expected
 
 
-def test_measured_sh_degree_samples_randomly_not_the_prefix(tmp_path):
-    """A file whose higher bands only appear late must not measure as degree 0."""
+def test_measured_sh_degree_reads_every_row(tmp_path):
+    """A band with one coefficient, in the last row, must not measure as empty."""
     count = 20000
     f_rest = np.zeros((count, 45), np.float32)
-    f_rest[count - 200 :, 8] = 1.0  # band 3, only in the tail
+    f_rest[-1, 8] = 1.0  # band 3
     path = write_postshot_splats(tmp_path / "tail.ply", count=count, f_rest=f_rest)
     header = ply.read_header(path)
 
-    assert ply.measured_sh_degree(path, header, 8000) == 3
+    assert ply.measured_sh_degree(path, header) == 3
 
 
 def test_scene_kind_requires_the_whole_splat_parameter_set(tmp_path):

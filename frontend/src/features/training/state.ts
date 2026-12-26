@@ -126,6 +126,16 @@ const verdictOnCurrentGold = (
   return guardrails;
 };
 
+// The verdict on a version that is not in use yet also has to compare it with the one that is.
+const verdictOnCurrentVersion = (
+  version: TrainingModelVersionRecord | null,
+  status: TrainingModelStatus
+): GateGuardrailsWire | null => {
+  const guardrails = verdictOnCurrentGold(version, status);
+  const baseline = guardrails?.baseline_version_id;
+  return baseline && baseline !== status.active_model_version ? null : guardrails;
+};
+
 const soakHoursElapsed = (soakStartedAt: string, now: Date): number => {
   const started = new Date(soakStartedAt).getTime();
   if (!Number.isFinite(started)) {
@@ -152,8 +162,8 @@ export const deriveTrainingPhase = (snapshot: TrainingSnapshot, now: Date = new 
     ["queued", "running", "paused"].includes(row.status)
   );
 
-  const candidateVerdict = verdictOnCurrentGold(candidate, status);
-  const canaryVerdict = verdictOnCurrentGold(canary, status);
+  const candidateVerdict = verdictOnCurrentVersion(candidate, status);
+  const canaryVerdict = verdictOnCurrentVersion(canary, status);
   const heldOutPending = gold?.held_out_state === "pending_new_survey";
   const servesBuiltInOnly = status.serves_promoted_versions === false;
 
@@ -247,7 +257,9 @@ export const deriveTrainingPhase = (snapshot: TrainingSnapshot, now: Date = new 
     if (gateReady) {
       noteDemotion("gate-ready", "Enough new data has accrued for another retrain - available after the canary resolves.");
     }
-    return build("canary-soaking", "attention", null);
+    // A trial ends only with a verdict that still counts.
+    const compareAgain = !canaryVerdict && hasCapability(model, "BENCHMARK");
+    return build("canary-soaking", "attention", compareAgain ? "run-benchmark" : null);
   }
 
   // --- Priority tier 3: attention (2 > 4 > 7 > 5-ready) ---------------------

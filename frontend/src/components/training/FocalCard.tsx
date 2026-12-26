@@ -210,6 +210,7 @@ export function FocalCard({
       const canary = status.canary;
       const guardrails = (state.canary?.metadata?.guardrails ?? null) as GateGuardrailsWire | null;
       const trialDone = state.primary === "promote-active";
+      const compareAgain = state.primary === "run-benchmark";
       title = state.servesBuiltInOnly ? "The live trial is waiting" : "Live trial in progress";
       body = state.servesBuiltInOnly ? (
         "New versions aren’t used on this server yet. Detection still runs on the model Ultra came with."
@@ -222,11 +223,13 @@ export function FocalCard({
             The current one answers the rest.
           </p>
           {canary?.drift_note ? <p>{canary.drift_note}</p> : null}
+          {compareAgain ? <p>The comparison it passed is out of date. Compare it with the current one again.</p> : null}
           {trialDone && !isAdmin ? <p>An admin can now switch everyone to it.</p> : null}
         </>
       );
       running = !state.servesBuiltInOnly;
       if (trialDone && isAdmin) actions = primary("Use it for everyone", onPromoteActive);
+      if (compareAgain) actions = primary("Compare versions", onRunBenchmark);
       extra = (
         <>
           {canary ? (

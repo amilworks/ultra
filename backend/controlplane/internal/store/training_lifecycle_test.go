@@ -90,17 +90,20 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 		}
 		return model
 	}
-	pass := func(t *testing.T, gold domain.TrainingGoldSetRecord, version string) {
+	// pass stores a verdict that lets the version replace the baseline. Verdicts
+	// from before the baseline was kept have none.
+	pass := func(t *testing.T, gold domain.TrainingGoldSetRecord, version, baseline string) {
 		t.Helper()
 		if _, err := storeTrainingResult(t, s, gold.ModelKey, domain.StoreTrainingResultInput{Benchmark: &domain.TrainingBenchmarkResult{
 			Run:            domain.TrainingBenchmarkRunInput{ModelVersionID: version, GoldSetID: gold.GoldSetID, GoldSetContentHash: gold.ContentHash, GuardrailsPassed: true},
 			VersionMetrics: domain.JSONMap{"promotion_benchmark_ready": true},
+			Guardrails:     domain.JSONMap{"baseline_version_id": baseline},
 		}}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// passed adds versions that passed the gate, as candidates or in a live trial.
-	passed := func(t *testing.T, model, status string, count int) []string {
+	passed := func(t *testing.T, model, status, baseline string, count int) []string {
 		t.Helper()
 		gold := freezeGoldSet(t, s, model, "gold of "+model)
 		versions := make([]string, count)
@@ -109,7 +112,7 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 			if _, err := s.CreateTrainingModelVersion(ctx, domain.CreateTrainingModelVersionInput{VersionID: versions[i], LineageID: model + "-shared", ModelKey: model, Status: status}); err != nil {
 				t.Fatal(err)
 			}
-			pass(t, gold, versions[i])
+			pass(t, gold, versions[i], baseline)
 		}
 		return versions
 	}
@@ -154,7 +157,7 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 	t.Run("promotions and rollbacks at the same time leave one active version", func(t *testing.T) {
 		model := newModel(t)
 		var changes sync.WaitGroup
-		for _, version := range passed(t, model, "canary", 20) {
+		for _, version := range passed(t, model, "canary", "", 20) {
 			changes.Go(func() {
 				if _, err := s.PromoteTrainingModelVersion(ctx, domain.PromoteTrainingModelVersionInput{VersionID: version, ActorUserID: "admin"}); err != nil {
 					t.Errorf("promote %s: %v", version, err)
@@ -202,7 +205,7 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 
 	t.Run("one version of a model is in a live trial at a time", func(t *testing.T) {
 		model := newModel(t)
-		candidates := passed(t, model, "candidate", 11)
+		candidates := passed(t, model, "candidate", "", 11)
 		promote := func(version string) error {
 			_, err := s.PromoteTrainingModelVersion(ctx, domain.PromoteTrainingModelVersionInput{VersionID: version, ActorUserID: "admin"})
 			return err
@@ -242,7 +245,7 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 		model := newModel(t)
 		setAside(t, model+"-canary")
 		gold, version := freezeGoldSet(t, s, model, "gold of "+model), model+"-candidate"
-		pass(t, gold, version)
+		pass(t, gold, version, model+"-active")
 		start := domain.Now().Add(-time.Hour).Truncate(time.Microsecond)
 		promote := func(after time.Duration) (domain.TrainingModelVersionRecord, error) {
 			return s.PromoteTrainingModelVersion(ctx, domain.PromoteTrainingModelVersionInput{
@@ -274,12 +277,62 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 		refused(24*time.Hour, "1 of 2 runs and 24 of 24 hours")
 		finished("run-2", 2)
 		// Another measurement does not start the trial again.
-		pass(t, gold, version)
+		pass(t, gold, version, model+"-active")
 		refused(24*time.Hour-time.Second, "2 of 2 runs and 23 of 24 hours")
 		if got, err := promote(24 * time.Hour); err != nil || got.Status != "active" {
 			t.Fatalf("the end of the trial = %+v (err %v)", got, err)
 		}
 		requireActive(t, model, version)
+	})
+
+	t.Run("a verdict counts against the version that is in use", func(t *testing.T) {
+		model := newModel(t)
+		gold := freezeGoldSet(t, s, model, "gold of "+model)
+		first, second, active := model+"-canary", model+"-candidate", model+"-active"
+		pass(t, gold, first, active)
+		pass(t, gold, second, active)
+		promote := func(version, want string) {
+			t.Helper()
+			got, err := s.PromoteTrainingModelVersion(ctx, domain.PromoteTrainingModelVersionInput{VersionID: version, ActorUserID: "admin"})
+			if err != nil || got.Status != want {
+				t.Fatalf("%s is %q (err %v), want %s", version, got.Status, err, want)
+			}
+		}
+		refused := func(baseline, inUse string) {
+			t.Helper()
+			var gate *domain.TrainingGateFailedError
+			want := []string{fmt.Sprintf("%s was compared with %s, and %s is in use now: compare it again", second, baseline, inUse)}
+			if _, err := s.PromoteTrainingModelVersion(ctx, domain.PromoteTrainingModelVersionInput{VersionID: second, ActorUserID: "admin"}); !errors.As(err, &gate) || !slices.Equal(gate.Reasons, want) {
+				t.Fatalf("err = %v, want %v", err, want)
+			}
+		}
+		promote(first, "active")
+		refused(active, first)
+		pass(t, gold, second, first)
+		promote(second, "canary")
+		if _, err := s.RollbackTrainingModelVersion(ctx, domain.RollbackTrainingModelVersionInput{VersionID: first, TargetVersionID: active, ActorUserID: "admin"}); err != nil {
+			t.Fatal(err)
+		}
+		refused(first, active)
+		pass(t, gold, second, active)
+		promote(second, "active")
+	})
+
+	t.Run("a version is replaced by one of those that were compared with it", func(t *testing.T) {
+		model := newModel(t)
+		var promotions sync.WaitGroup
+		var promoted atomic.Int32
+		for _, version := range passed(t, model, "canary", model+"-active", 10) {
+			promotions.Go(func() {
+				if _, err := s.PromoteTrainingModelVersion(ctx, domain.PromoteTrainingModelVersionInput{VersionID: version, ActorUserID: "admin"}); err == nil {
+					promoted.Add(1)
+				}
+			})
+		}
+		promotions.Wait()
+		if count := promoted.Load(); count != 1 {
+			t.Fatalf("%d versions were promoted, want one", count)
+		}
 	})
 
 	t.Run("a version is set aside in the status that was decided on", func(t *testing.T) {
@@ -321,7 +374,7 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 	t.Run("a version is promoted or set aside, never both", func(t *testing.T) {
 		model := newModel(t)
 		var decisions sync.WaitGroup
-		for _, version := range passed(t, model, "canary", 20) {
+		for _, version := range passed(t, model, "canary", "", 20) {
 			var done atomic.Int32
 			decide := func(step func() error) {
 				if err := step(); err == nil {

@@ -166,6 +166,7 @@ describe("training dashboard versions tab", () => {
       listLineageVersions: vi.fn(async () => ({ count: versions.length, versions })),
       rollbackTrainingModelVersion: vi.fn(),
       promoteTrainingModelVersion: vi.fn(),
+      runTrainingBenchmark: vi.fn(),
     });
     const active = version("v2", "active", { activated_at: "2026-12-01T12:00:00Z" });
 
@@ -265,6 +266,20 @@ describe("training dashboard versions tab", () => {
       selectTab("Training & versions");
       expect(await screen.findByText(words)).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: button })).not.toBeInTheDocument();
+    });
+
+    it("compares a version in its live trial again when another one is in use by then", async () => {
+      const api = withVersions(
+        () => ({ ...status(50), active_model_version: "v2", canary: { runs_observed: 20, min_soak_runs: 20, min_soak_hours: 0, soak_started_at: "2026-01-01T00:00:00Z" } }),
+        [version("v3", "canary", { metadata: { guardrails: { passed: true, reasons: [], baseline_version_id: "v1" } } }), active],
+      );
+      const model = { key: MODEL, default_config: { capabilities: ["BENCHMARK"] } };
+      api.listTrainingModels.mockResolvedValue({ count: 1, models: [model as never] });
+      renderDashboard(api);
+      selectTab("Training & versions");
+      fireEvent.click(await screen.findByRole("button", { name: "Compare versions" }));
+      expect(api.runTrainingBenchmark).toHaveBeenCalledWith(MODEL, { mode: "promotion_packet", version_id: "v3" });
+      expect(screen.queryByRole("button", { name: "Use it for everyone" })).not.toBeInTheDocument();
     });
 
     it("says where runs keep to the built-in model that new versions aren’t used yet", async () => {

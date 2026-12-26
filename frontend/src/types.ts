@@ -513,6 +513,8 @@ export type GateGuardrailsWire = {
   reasons?: string[];
   clauses?: GateClauseWire[];
   benchmarked_at?: string | null;
+  // The version that was in use then, and that it was compared with.
+  baseline_version_id?: string;
   gold_set_version?: number | null;
   gold_set_content_hash?: string | null;
   report_uri?: string | null;

@@ -25,7 +25,8 @@ func (s *PostgresStore) PromoteTrainingModelVersion(ctx context.Context, input d
 	}
 	var version domain.TrainingModelVersionRecord
 	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
-		if err := lockTrainingLineageTx(ctx, tx, versionID); err != nil {
+		activeID, err := lockTrainingLineageTx(ctx, tx, versionID)
+		if err != nil {
 			return err
 		}
 		if version, err = lockTrainingVersionTx(ctx, tx, versionID); err != nil {
@@ -72,6 +73,7 @@ func (s *PostgresStore) PromoteTrainingModelVersion(ctx context.Context, input d
 				}
 			}
 		}
+		reasons = append(reasons, trainingVerdictOutdated(version, activeID)...)
 		if toStatus == "active" {
 			runs, err := countTrainingTrialRuns(ctx, tx, versionID)
 			if err != nil {
@@ -145,7 +147,7 @@ func (s *PostgresStore) RollbackTrainingModelVersion(ctx context.Context, input 
 	activeID := strings.TrimSpace(input.VersionID)
 	var target domain.TrainingModelVersionRecord
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		if err := lockTrainingLineageTx(ctx, tx, activeID); err != nil {
+		if _, err := lockTrainingLineageTx(ctx, tx, activeID); err != nil {
 			return err
 		}
 		active, err := lockTrainingVersionTx(ctx, tx, activeID)
@@ -233,16 +235,16 @@ RETURNING version_id, lineage_id, model_key, status, is_frozen, COALESCE(weights
 // --- tx helpers ---------------------------------------------------------------
 
 // lockTrainingLineageTx keeps every other change of the active version waiting
-// until the transaction ends. A change takes it before it reads anything, so it
-// sees what the change before it has done.
-func lockTrainingLineageTx(ctx context.Context, tx pgx.Tx, versionID string) error {
-	_, err := tx.Exec(ctx, `
-SELECT 1
+// until the transaction ends, and says which one is active. A change takes it
+// before it reads anything, so it sees what the change before it has done.
+func lockTrainingLineageTx(ctx context.Context, tx pgx.Tx, versionID string) (activeID string, err error) {
+	err = tx.QueryRow(ctx, `
+SELECT COALESCE(l.active_version_id, '')
 FROM control_training_lineages l
 JOIN control_training_model_versions v USING (model_key)
 WHERE v.version_id = $1 AND l.scope = 'shared'
-FOR NO KEY UPDATE OF l`, versionID)
-	return err
+FOR NO KEY UPDATE OF l`, versionID).Scan(&activeID)
+	return activeID, err
 }
 
 // repointTrainingLineageTx names the active version where it is read: in the

@@ -1014,6 +1014,7 @@ func (deps ServerDeps) judgeTrainingBenchmark(ctx context.Context, modelKey stri
 			"reasons":               verdict.Reasons,
 			"clauses":               verdict.Clauses,
 			"benchmarked_at":        time.Now().UTC().Format(time.RFC3339),
+			"baseline_version_id":   baselineVersionID,
 			"gold_set_version":      goldVersion,
 			"gold_set_content_hash": run.GoldSetContentHash,
 			"report_uri":            run.ReportURI,

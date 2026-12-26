@@ -332,6 +332,41 @@ func TestTrainingPromoteVetoOverrideAndRollback(t *testing.T) {
 	}
 }
 
+func TestAVersionIsComparedAgainWhenAnotherOneIsInUse(t *testing.T) {
+	endTrialsAtOnce(t)
+	router, _, _ := newTrainingTestRouter(t)
+	goldSetID, goldHash := freezeGoldViaAPI(t, router, "yolov5_rarespot", "populated")
+	compare := func(version string) {
+		t.Helper()
+		postBenchmarkResult(t, router, "yolov5_rarespot", version, goldSetID, goldHash, passingDetectionMetrics(0.84))
+	}
+	promote := func(version string, want int) map[string]any {
+		t.Helper()
+		rec, answer := doJSON(t, router, http.MethodPost, "/v2/training/model-versions/"+version+"/promote", nil)
+		if rec.Code != want {
+			t.Fatalf("promote %s = %d body=%s, want %d", version, rec.Code, rec.Body, want)
+		}
+		return answer
+	}
+	compare("yolov5_rarespot-v0")
+	for _, version := range []string{"yolov5_rarespot-v1", "yolov5_rarespot-v2"} {
+		if rec, _ := doJSON(t, router, http.MethodPost, "/v2/training/models/yolov5_rarespot/versions", map[string]any{
+			"version_id": version, "weights_uri": "store:/x.pt", "provenance": map[string]any{"src": "test"},
+		}); rec.Code != http.StatusCreated {
+			t.Fatalf("register = %d body=%s", rec.Code, rec.Body)
+		}
+		compare(version)
+	}
+	promote("yolov5_rarespot-v1", http.StatusOK)
+	promote("yolov5_rarespot-v1", http.StatusOK)
+	const want = "yolov5_rarespot-v2 was compared with yolov5_rarespot-v0, and yolov5_rarespot-v1 is in use now: compare it again"
+	if refusal := promote("yolov5_rarespot-v2", http.StatusConflict); refusal["message"] != want {
+		t.Fatalf("message = %v, want %s", refusal["message"], want)
+	}
+	compare("yolov5_rarespot-v2")
+	promote("yolov5_rarespot-v2", http.StatusOK)
+}
+
 // TestTrainingStaleGoldHashCannotPromote: re-checking the HASH inside the
 // transaction defends against a stale-passing candidate after gold changed.
 func TestTrainingStaleGoldHashCannotPromote(t *testing.T) {

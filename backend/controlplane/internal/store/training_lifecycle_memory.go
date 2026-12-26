@@ -40,6 +40,7 @@ func (s *MemoryStore) PromoteTrainingModelVersion(ctx context.Context, input dom
 	}
 	gold, goldOK := s.currentFrozenGoldLocked(version.ModelKey)
 	reasons := s.promoteGateReasonsLocked(version, gold, goldOK, input)
+	reasons = append(reasons, trainingVerdictOutdated(version, s.training.statuses[version.ModelKey].ActiveModelVersion)...)
 	heldOutPending := goldOK && goldHeldOutState(gold) == "pending_new_survey"
 	if toStatus == "active" {
 		reasons = append(reasons, trainingTrialShortfall(version, s.countTrainingTrialRunsLocked(versionID), now, input)...)
@@ -81,6 +82,18 @@ func (s *MemoryStore) PromoteTrainingModelVersion(ctx context.Context, input dom
 	}
 	s.appendTrainingVersionEventLocked(versionID, eventType, input.ActorUserID, fromStatus, toStatus, strings.TrimSpace(input.OverrideReason), now)
 	return cloneTrainingVersion(version), nil
+}
+
+// trainingVerdictOutdated is the reason to measure a version again: its verdict
+// compares it with a version that is no longer in use. Verdicts from before the
+// baseline was kept have none, and count.
+func trainingVerdictOutdated(version domain.TrainingModelVersionRecord, activeID string) []string {
+	guardrails, _ := version.Metadata["guardrails"].(map[string]any)
+	baseline, _ := guardrails["baseline_version_id"].(string)
+	if baseline == "" || baseline == activeID {
+		return nil
+	}
+	return []string{fmt.Sprintf("%s was compared with %s, and %s is in use now: compare it again", version.VersionID, baseline, activeID)}
 }
 
 // trainingTrialTaken is the reason to wait while another version of the model is

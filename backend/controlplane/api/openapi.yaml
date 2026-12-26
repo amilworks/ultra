@@ -5235,7 +5235,7 @@ paths:
               schema: { $ref: "#/components/schemas/V2TrainingModelVersionRecord" }
         "403": { description: "With WorkOS sign-in only an admin promotes a version" }
         "404": { description: Version not found }
-        "409": { description: "The version cannot be promoted yet. reasons lists the failed checks, such as a live trial that is too short or another version that is in one, and message has them as one text" }
+        "409": { description: "The version cannot be promoted yet. reasons lists the failed checks, such as a live trial that is too short, another version that is in one, or a comparison with a version that is no longer in use, and message has them as one text" }
   /v2/training/model-versions/{version_id}/rollback:
     post:
       operationId: rollbackV2TrainingModelVersion

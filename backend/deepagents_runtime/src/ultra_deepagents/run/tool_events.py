@@ -82,11 +82,12 @@ def tool_event_of(
 
 
 def _call_payload(tool_name: str, status: str, data: dict[str, Any]) -> dict[str, Any]:
-    payload: dict[str, Any] = {"tool_call_id": data["tool_call_id"]}
+    payload: dict[str, Any] = {}
     tool_input, output = data.get("input"), data.get("output")
     if tool_input is not None:
         payload.update(compact_mapping(tool_input))
         payload["input"] = compact_value(tool_input)
+    payload["tool_call_id"] = data["tool_call_id"]
     if output is not None:
         payload["output_preview"] = shortened(output)
         payload["output_size_chars"] = len(str(output))
@@ -162,7 +163,7 @@ def with_subagent(
         **event,
         "node_name": f"{subagent_name}:{node_name}",
         "agent_role": subagent_name,
-        "payload": {**scope, **event["payload"]},
+        "payload": {**event["payload"], **scope},
     }
 
 

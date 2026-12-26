@@ -172,7 +172,8 @@ def subagent_message_delta(
 def tool_call(tool_name: str, status: str, payload: dict[str, Any]) -> dict[str, Any]:
     return _event(
         EventKind(f"tool_call.{status}"),
-        {"tool_name": tool_name, "status": status, **_json_safe(payload)},
+        # The payload can hold arguments of the tool that have the same names.
+        {**_json_safe(payload), "tool_name": tool_name, "status": status},
         event_type="tool_call",
         node_name=f"tool:{tool_name}",
         agent_role="tool",

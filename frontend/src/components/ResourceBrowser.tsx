@@ -2236,7 +2236,12 @@ export function ResourceBrowser({
           ...current,
           [shareSheetResource.file_id]: [
             grant,
-            ...existing.filter((item) => item.grant_id !== grant.grant_id),
+            // The list names a person once. They may have had the file through a folder.
+            ...existing.filter(
+              (item) =>
+                item.grantee_user_id !== grant.grantee_user_id ||
+                item.grantee_org_id !== grant.grantee_org_id
+            ),
           ],
         };
       });

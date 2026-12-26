@@ -270,6 +270,7 @@ type ControlResourceShareGrant struct {
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
 	RevokedAt       pgtype.Timestamptz `json:"revoked_at"`
 	Metadata        []byte             `json:"metadata"`
+	SourceGrantID   pgtype.Text        `json:"source_grant_id"`
 }
 
 type ControlRun struct {

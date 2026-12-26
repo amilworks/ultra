@@ -25,7 +25,8 @@ func TestStoreContract(t *testing.T) {
 		t.Run(kind.name, func(t *testing.T) {
 			store := kind.open(t)
 			for _, cases := range [][]contractCase{
-				accountContract, threadContract, runContract, eventContract, fileContract, filterContract, folderContract, uploadContract,
+				accountContract, threadContract, runContract, eventContract, fileContract, filterContract, folderContract, shareContract,
+				uploadContract,
 			} {
 				for _, test := range cases {
 					t.Run(test.name, func(t *testing.T) { test.run(contract{T: t, store: store}) })
@@ -95,7 +96,9 @@ type contractStore interface {
 	GetWorkerHeartbeat(context.Context, string) (domain.WorkerHeartbeatRecord, bool, error)
 	HardDeleteThreadForUser(context.Context, string, string) ([]string, error)
 	ListOrganizations(context.Context, int, string) ([]domain.Organization, error)
+	ListResourceCollectionShareGrantsForCollection(context.Context, string, string, string) ([]domain.ResourceCollectionShareGrantRecord, error)
 	ListResourceCollectionsForUser(context.Context, domain.ResourceCollectionListInput) (domain.ResourceCollectionListPage, error)
+	ListResourceEvents(context.Context, string, int) ([]domain.ResourceEventRecord, error)
 	ListResourceIDsForOwner(context.Context, string, string, []string) (map[string]bool, error)
 	ListResourceLifecycleFenceCandidates(context.Context, string, int) ([]domain.ResourceRecord, error)
 	ListResourceShareGrantsForResource(context.Context, domain.ListResourceShareGrantsInput) ([]domain.ResourceShareGrantRecord, error)

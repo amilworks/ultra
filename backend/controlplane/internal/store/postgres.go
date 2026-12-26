@@ -1,7 +1,6 @@
 package store
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,6 +19,22 @@ import (
 type PostgresStore struct {
 	pool    *pgxpool.Pool
 	queries *sqlc.Queries
+}
+
+// inTx runs change in a transaction: everything that it writes is kept, or nothing.
+func (s *PostgresStore) inTx(ctx context.Context, change func(tx pgx.Tx) error) error {
+	return mapPgError(pgx.BeginFunc(ctx, s.pool, change))
+}
+
+type scanner interface {
+	Scan(dest ...any) error
+}
+
+// queryRecords returns the records that a query finds, read by scan.
+func queryRecords[T any](ctx context.Context, db sqlc.DBTX, scan func(scanner) (T, error), sql string, args ...any) ([]T, error) {
+	rows, _ := db.Query(ctx, sql, args...) // rows gives the error again
+	records, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (T, error) { return scan(row) })
+	return records, mapPgError(err)
 }
 
 const resourceLifecycleAdvisorySeed int64 = 0x554c545241
@@ -4207,7 +4222,7 @@ RETURNING collection_id, owner_user_id, COALESCE(owner_org_id, ''), COALESCE(own
 		updatedAt.UTC(),
 		jsonBytes(input.Metadata),
 	)
-	collection, err := scanResourceCollectionRow(row)
+	collection, err := scanCollection(row)
 	if err != nil {
 		return domain.ResourceCollectionRecord{}, mapPgError(err)
 	}
@@ -4215,7 +4230,7 @@ RETURNING collection_id, owner_user_id, COALESCE(owner_org_id, ''), COALESCE(own
 }
 
 func (s *PostgresStore) GetResourceCollectionForUser(ctx context.Context, collectionID string, userID string, orgID string) (domain.ResourceCollectionRecord, error) {
-	collection, err := scanResourceCollectionRow(s.pool.QueryRow(ctx, `
+	collection, err := scanCollection(s.pool.QueryRow(ctx, `
 SELECT c.collection_id, c.owner_user_id, COALESCE(c.owner_org_id, ''), COALESCE(c.owner_role, ''),
        COALESCE(c.project_id, ''), COALESCE(c.parent_collection_id, ''), c.name,
        COALESCE(c.description, ''), c.collection_type, c.status,
@@ -4261,7 +4276,7 @@ func (s *PostgresStore) RenameResourceCollectionForUser(ctx context.Context, inp
 	if updatedAt.IsZero() {
 		updatedAt = domain.Now()
 	}
-	collection, err := scanResourceCollectionRow(s.pool.QueryRow(ctx, `
+	collection, err := scanCollection(s.pool.QueryRow(ctx, `
 UPDATE control_resource_collections c
 SET name = $4,
     updated_at = $5
@@ -4414,7 +4429,7 @@ func (s *PostgresStore) SoftDeleteResourceCollectionForUser(ctx context.Context,
 	if hasActiveChildren {
 		return domain.ResourceCollectionRecord{}, fmt.Errorf("%w: collection has active subfolders", ErrConflict)
 	}
-	collection, err := scanResourceCollectionRow(s.pool.QueryRow(ctx, `
+	collection, err := scanCollection(s.pool.QueryRow(ctx, `
 	UPDATE control_resource_collections c
 	SET status = 'deleted',
 	    updated_at = $4
@@ -4447,7 +4462,7 @@ func (s *PostgresStore) RestoreResourceCollectionForUser(ctx context.Context, co
 	if restoredAt.IsZero() {
 		restoredAt = domain.Now()
 	}
-	collection, err := scanResourceCollectionRow(s.pool.QueryRow(ctx, `
+	collection, err := scanCollection(s.pool.QueryRow(ctx, `
 	UPDATE control_resource_collections c
 	SET status = 'active',
 	    updated_at = $4
@@ -4475,441 +4490,209 @@ func (s *PostgresStore) RestoreResourceCollectionForUser(ctx context.Context, co
 	return collection, nil
 }
 
+// lockCollectionTx returns a folder of the owner, whatever its status, and keeps it from changing until the
+// transaction ends. Whoever changes the files, the shares or the status of a folder starts here, because each of these
+// changes depends on the others.
+func lockCollectionTx(ctx context.Context, tx pgx.Tx, collectionID string, userID string, orgID string) (domain.ResourceCollectionRecord, error) {
+	return scanCollection(tx.QueryRow(ctx, `
+SELECT `+collectionColumns+`
+FROM control_resource_collections c
+WHERE c.collection_id = @collection_id AND `+collectionOwnedSQL+`
+FOR UPDATE`, pgx.StrictNamedArgs{
+		"collection_id": strings.TrimSpace(collectionID), "user_id": strings.TrimSpace(userID), "org_id": strings.TrimSpace(orgID),
+	}))
+}
+
+func lockActiveCollectionTx(ctx context.Context, tx pgx.Tx, collectionID string, userID string, orgID string) (domain.ResourceCollectionRecord, error) {
+	collection, err := lockCollectionTx(ctx, tx, collectionID, userID, orgID)
+	if err == nil && collection.Status != "active" {
+		return domain.ResourceCollectionRecord{}, ErrNotFound
+	}
+	return collection, err
+}
+
+// touchCollectionTx returns a folder as it is after a change of its files, and moves it up in the lists. A change at
+// the zero time was none.
+func touchCollectionTx(ctx context.Context, tx pgx.Tx, collectionID string, changedAt time.Time) (domain.ResourceCollectionRecord, error) {
+	return scanCollection(tx.QueryRow(ctx, `
+UPDATE control_resource_collections AS c
+SET updated_at = COALESCE($2, c.updated_at)
+WHERE c.collection_id = $1
+RETURNING `+collectionColumns, collectionID, nullableTimestamptz(changedAt)))
+}
+
+// requireOwnResourcesTx refuses files that are not all there and all the owner's.
+func requireOwnResourcesTx(ctx context.Context, tx pgx.Tx, resourceIDs []string, userID string, orgID string, onlyActive bool) error {
+	var found int
+	err := tx.QueryRow(ctx, `
+SELECT count(*)
+FROM control_resources r
+WHERE r.resource_id = ANY(@resource_ids) AND `+resourceOwnedSQL+` AND (r.status = 'active' OR NOT @only_active)`, pgx.StrictNamedArgs{
+		"resource_ids": resourceIDs, "user_id": strings.TrimSpace(userID), "org_id": strings.TrimSpace(orgID), "only_active": onlyActive,
+	}).Scan(&found)
+	if err == nil && found != len(resourceIDs) {
+		return ErrNotFound
+	}
+	return err
+}
+
 func (s *PostgresStore) AddResourcesToCollection(ctx context.Context, input domain.AddResourcesToCollectionInput) (domain.AddResourcesToCollectionResult, error) {
 	resourceIDs := uniqueTrimmedStrings(input.ResourceIDs)
-	if len(resourceIDs) == 0 {
-		return domain.AddResourcesToCollectionResult{}, nil
-	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return domain.AddResourcesToCollectionResult{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	collection, err := scanResourceCollectionRow(tx.QueryRow(ctx, `
-SELECT c.collection_id, c.owner_user_id, COALESCE(c.owner_org_id, ''), COALESCE(c.owner_role, ''),
-       COALESCE(c.project_id, ''), COALESCE(c.parent_collection_id, ''), c.name,
-       COALESCE(c.description, ''), c.collection_type, c.status,
-       COUNT(m.resource_id) FILTER (WHERE r.status = 'active')::bigint AS resource_count,
-       c.created_at, c.updated_at, c.metadata
-FROM control_resource_collections c
-LEFT JOIN control_resource_collection_members m ON m.collection_id = c.collection_id
-LEFT JOIN control_resources r ON r.resource_id = m.resource_id
-WHERE c.collection_id = $1
-  AND c.owner_user_id = $2
-  AND (COALESCE(c.owner_org_id, '') = '' OR c.owner_org_id = $3)
-  AND c.status = 'active'
-GROUP BY c.collection_id`,
-		strings.TrimSpace(input.CollectionID),
-		strings.TrimSpace(input.OwnerUserID),
-		strings.TrimSpace(input.OwnerOrgID),
-	))
-	if err != nil {
-		return domain.AddResourcesToCollectionResult{}, mapPgError(err)
-	}
-	resourceRows, err := tx.Query(ctx, `
-SELECT resource_id
-FROM control_resources
-WHERE resource_id = ANY($1::text[])
-  AND owner_user_id = $2
-  AND (COALESCE(owner_org_id, '') = '' OR owner_org_id = $3)
-  AND status = 'active'`,
-		resourceIDs,
-		strings.TrimSpace(input.OwnerUserID),
-		strings.TrimSpace(input.OwnerOrgID),
-	)
-	if err != nil {
-		return domain.AddResourcesToCollectionResult{}, mapPgError(err)
-	}
-	found := map[string]struct{}{}
-	for resourceRows.Next() {
-		var resourceID string
-		if err := resourceRows.Scan(&resourceID); err != nil {
-			resourceRows.Close()
-			return domain.AddResourcesToCollectionResult{}, err
-		}
-		found[resourceID] = struct{}{}
-	}
-	if err := resourceRows.Err(); err != nil {
-		resourceRows.Close()
-		return domain.AddResourcesToCollectionResult{}, err
-	}
-	resourceRows.Close()
-	if len(found) != len(resourceIDs) {
-		return domain.AddResourcesToCollectionResult{}, ErrNotFound
-	}
-	var nextPosition int64
-	if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(position), -1) + 1 FROM control_resource_collection_members WHERE collection_id = $1`, collection.CollectionID).Scan(&nextPosition); err != nil {
-		return domain.AddResourcesToCollectionResult{}, mapPgError(err)
-	}
-	addedAt := input.AddedAt
-	if addedAt.IsZero() {
-		addedAt = domain.Now()
-	}
-	collectionGrants, err := activeResourceCollectionShareGrantsTx(ctx, tx, collection.CollectionID)
-	if err != nil {
-		return domain.AddResourcesToCollectionResult{}, err
-	}
-	memberships := make([]domain.ResourceCollectionMembershipRecord, 0, len(resourceIDs))
-	inheritedShareGrants := make([]domain.ResourceShareGrantRecord, 0)
-	addedCount := 0
-	for _, resourceID := range resourceIDs {
-		member, inserted, err := upsertCollectionMemberTx(ctx, tx, collection.CollectionID, resourceID, nextPosition, strings.TrimSpace(input.AddedByUserID), addedAt, input.Metadata)
+	addedAt := timeOr(input.AddedAt, domain.Now())
+	var result domain.AddResourcesToCollectionResult
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		collection, err := lockActiveCollectionTx(ctx, tx, input.CollectionID, input.OwnerUserID, input.OwnerOrgID)
 		if err != nil {
-			return domain.AddResourcesToCollectionResult{}, err
+			return err
 		}
-		if inserted {
-			nextPosition++
-			addedCount++
-			for _, collectionGrant := range collectionGrants {
-				grant, err := createInheritedResourceShareGrantTx(ctx, tx, resourceID, collectionGrant, addedAt, "resource_collection_share_inherited")
-				if err != nil {
-					return domain.AddResourcesToCollectionResult{}, err
-				}
-				inheritedShareGrants = append(inheritedShareGrants, grant)
-			}
+		if err := requireOwnResourcesTx(ctx, tx, resourceIDs, input.OwnerUserID, input.OwnerOrgID, true); err != nil {
+			return err
 		}
-		memberships = append(memberships, member)
-	}
-	if _, err := tx.Exec(ctx, `UPDATE control_resource_collections SET updated_at = $2 WHERE collection_id = $1`, collection.CollectionID, addedAt.UTC()); err != nil {
-		return domain.AddResourcesToCollectionResult{}, mapPgError(err)
-	}
-	updated, err := scanResourceCollectionRow(tx.QueryRow(ctx, `
-SELECT c.collection_id, c.owner_user_id, COALESCE(c.owner_org_id, ''), COALESCE(c.owner_role, ''),
-       COALESCE(c.project_id, ''), COALESCE(c.parent_collection_id, ''), c.name,
-       COALESCE(c.description, ''), c.collection_type, c.status,
-       COUNT(m.resource_id) FILTER (WHERE r.status = 'active')::bigint AS resource_count,
-       c.created_at, c.updated_at, c.metadata
-FROM control_resource_collections c
-LEFT JOIN control_resource_collection_members m ON m.collection_id = c.collection_id
-LEFT JOIN control_resources r ON r.resource_id = m.resource_id
-WHERE c.collection_id = $1
-GROUP BY c.collection_id`, collection.CollectionID))
+		rows, _ := tx.Query(ctx, `
+INSERT INTO control_resource_collection_members (collection_id, resource_id, position, added_by_user_id, added_at, metadata)
+SELECT $1, asked.resource_id, last.position + row_number() OVER (ORDER BY asked.number), NULLIF($3, ''), $4, $5
+FROM unnest($2::text[]) WITH ORDINALITY AS asked(resource_id, number),
+  (SELECT COALESCE(max(position), -1) AS position FROM control_resource_collection_members WHERE collection_id = $1) last
+WHERE NOT EXISTS (
+  SELECT 1 FROM control_resource_collection_members m WHERE m.collection_id = $1 AND m.resource_id = asked.resource_id
+)
+RETURNING resource_id`, collection.CollectionID, resourceIDs, strings.TrimSpace(input.AddedByUserID), timestamptz(addedAt), jsonBytes(input.Metadata))
+		added, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		result.AddedCount = len(added)
+		result.Memberships, err = queryRecords(ctx, tx, scanCollectionMember, `
+SELECT `+collectionMemberColumns+`
+FROM unnest($2::text[]) WITH ORDINALITY AS asked(resource_id, number)
+JOIN control_resource_collection_members m ON m.collection_id = $1 AND m.resource_id = asked.resource_id
+ORDER BY asked.number`, collection.CollectionID, resourceIDs)
+		if err != nil {
+			return err
+		}
+		result.InheritedShareGrants, err = shareCollectionFilesTx(ctx, tx, `m.resource_id = ANY(@added)`, pgx.StrictNamedArgs{
+			"added": added, "source": "resource_collection_share_inherited", "created_at": timestamptz(addedAt),
+			"collection_id": collection.CollectionID, "user_id": strings.TrimSpace(input.OwnerUserID), "org_id": strings.TrimSpace(input.OwnerOrgID),
+		})
+		if err != nil {
+			return err
+		}
+		result.Collection, err = touchCollectionTx(ctx, tx, collection.CollectionID, addedAt)
+		if err != nil {
+			return err
+		}
+		return createResourceEventsTx(ctx, tx, shareEvents(
+			"resource.shared", input.OwnerUserID, input.OwnerOrgID, addedAt,
+			&viaFolder{collection, "resource_collection_share_inherited"}, result.InheritedShareGrants...,
+		))
+	})
 	if err != nil {
-		return domain.AddResourcesToCollectionResult{}, mapPgError(err)
-	}
-	if err := createResourceEventsTx(ctx, tx, shareEvents(
-		"resource.shared", input.OwnerUserID, input.OwnerOrgID, addedAt,
-		&viaFolder{collection, "resource_collection_share_inherited"}, inheritedShareGrants...,
-	)); err != nil {
 		return domain.AddResourcesToCollectionResult{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return domain.AddResourcesToCollectionResult{}, err
-	}
-	return domain.AddResourcesToCollectionResult{
-		Collection:           updated,
-		AddedCount:           addedCount,
-		Memberships:          memberships,
-		InheritedShareGrants: inheritedShareGrants,
-	}, nil
+	return result, nil
 }
 
 func (s *PostgresStore) RemoveResourcesFromCollection(ctx context.Context, input domain.RemoveResourcesFromCollectionInput) (domain.RemoveResourcesFromCollectionResult, error) {
 	resourceIDs := uniqueTrimmedStrings(input.ResourceIDs)
-	if len(resourceIDs) == 0 {
-		return domain.RemoveResourcesFromCollectionResult{}, nil
-	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return domain.RemoveResourcesFromCollectionResult{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	collection, err := scanResourceCollectionRow(tx.QueryRow(ctx, `
-SELECT c.collection_id, c.owner_user_id, COALESCE(c.owner_org_id, ''), COALESCE(c.owner_role, ''),
-       COALESCE(c.project_id, ''), COALESCE(c.parent_collection_id, ''), c.name,
-       COALESCE(c.description, ''), c.collection_type, c.status,
-       COUNT(m.resource_id) FILTER (WHERE r.status = 'active')::bigint AS resource_count,
-       c.created_at, c.updated_at, c.metadata
-FROM control_resource_collections c
-LEFT JOIN control_resource_collection_members m ON m.collection_id = c.collection_id
-LEFT JOIN control_resources r ON r.resource_id = m.resource_id
-WHERE c.collection_id = $1
-  AND c.owner_user_id = $2
-  AND (COALESCE(c.owner_org_id, '') = '' OR c.owner_org_id = $3)
-  AND c.status = 'active'
-GROUP BY c.collection_id`,
-		strings.TrimSpace(input.CollectionID),
-		strings.TrimSpace(input.OwnerUserID),
-		strings.TrimSpace(input.OwnerOrgID),
-	))
-	if err != nil {
-		return domain.RemoveResourcesFromCollectionResult{}, mapPgError(err)
-	}
-	resourceRows, err := tx.Query(ctx, `
-SELECT resource_id
-FROM control_resources
-WHERE resource_id = ANY($1::text[])
-  AND owner_user_id = $2
-  AND (COALESCE(owner_org_id, '') = '' OR owner_org_id = $3)`,
-		resourceIDs,
-		strings.TrimSpace(input.OwnerUserID),
-		strings.TrimSpace(input.OwnerOrgID),
-	)
-	if err != nil {
-		return domain.RemoveResourcesFromCollectionResult{}, mapPgError(err)
-	}
-	found := map[string]struct{}{}
-	for resourceRows.Next() {
-		var resourceID string
-		if err := resourceRows.Scan(&resourceID); err != nil {
-			resourceRows.Close()
-			return domain.RemoveResourcesFromCollectionResult{}, err
-		}
-		found[resourceID] = struct{}{}
-	}
-	if err := resourceRows.Err(); err != nil {
-		resourceRows.Close()
-		return domain.RemoveResourcesFromCollectionResult{}, err
-	}
-	resourceRows.Close()
-	if len(found) != len(resourceIDs) {
-		return domain.RemoveResourcesFromCollectionResult{}, ErrNotFound
-	}
-	removedAt := input.RemovedAt
-	if removedAt.IsZero() {
-		removedAt = domain.Now()
-	}
-	rows, err := tx.Query(ctx, `
-DELETE FROM control_resource_collection_members
-WHERE collection_id = $1
-  AND resource_id = ANY($2::text[])
-RETURNING collection_id, resource_id, position, COALESCE(added_by_user_id, ''), added_at, metadata`,
-		collection.CollectionID,
-		resourceIDs,
-	)
-	if err != nil {
-		return domain.RemoveResourcesFromCollectionResult{}, mapPgError(err)
-	}
-	memberships := make([]domain.ResourceCollectionMembershipRecord, 0, len(resourceIDs))
-	removedResourceIDs := make([]string, 0, len(resourceIDs))
-	for rows.Next() {
-		var member domain.ResourceCollectionMembershipRecord
-		var metadata []byte
-		if err := rows.Scan(&member.CollectionID, &member.ResourceID, &member.Position, &member.AddedByUserID, &member.AddedAt, &metadata); err != nil {
-			rows.Close()
-			return domain.RemoveResourcesFromCollectionResult{}, err
-		}
-		member.AddedAt = member.AddedAt.UTC()
-		member.Metadata = jsonMap(metadata)
-		memberships = append(memberships, member)
-		removedResourceIDs = append(removedResourceIDs, member.ResourceID)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return domain.RemoveResourcesFromCollectionResult{}, err
-	}
-	rows.Close()
-	revokedShareGrants := make([]domain.ResourceShareGrantRecord, 0)
-	if len(removedResourceIDs) > 0 {
-		revokedRows, err := tx.Query(ctx, `
-UPDATE control_resource_share_grants AS g
-SET status = 'revoked',
-    revoked_at = $3,
-    updated_at = $3
-FROM control_resource_collection_share_grants AS cg
-WHERE g.resource_id = ANY($1::text[])
-  AND cg.collection_id = $2
-  AND g.status = 'active'
-  AND g.metadata->>'collection_share_grant_id' = cg.grant_id
-RETURNING g.grant_id, g.resource_id, g.owner_user_id, COALESCE(g.owner_org_id, ''), COALESCE(g.owner_role, ''),
-          COALESCE(g.grantee_user_id, ''), COALESCE(g.grantee_org_id, ''), g.role, g.status,
-          COALESCE(g.created_by_user_id, ''), g.created_at, g.updated_at, g.revoked_at, g.metadata`,
-			removedResourceIDs,
-			collection.CollectionID,
-			timestamptz(removedAt),
-		)
+	removedAt := timeOr(input.RemovedAt, domain.Now())
+	var result domain.RemoveResourcesFromCollectionResult
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		collection, err := lockActiveCollectionTx(ctx, tx, input.CollectionID, input.OwnerUserID, input.OwnerOrgID)
 		if err != nil {
-			return domain.RemoveResourcesFromCollectionResult{}, mapPgError(err)
+			return err
 		}
-		for revokedRows.Next() {
-			grant, err := scanResourceShareGrantRow(revokedRows)
-			if err != nil {
-				revokedRows.Close()
-				return domain.RemoveResourcesFromCollectionResult{}, err
-			}
-			revokedShareGrants = append(revokedShareGrants, grant)
+		if err := requireOwnResourcesTx(ctx, tx, resourceIDs, input.OwnerUserID, input.OwnerOrgID, false); err != nil {
+			return err
 		}
-		if err := revokedRows.Err(); err != nil {
-			revokedRows.Close()
-			return domain.RemoveResourcesFromCollectionResult{}, err
+		result.Memberships, err = queryRecords(ctx, tx, scanCollectionMember, `
+WITH m AS (
+  DELETE FROM control_resource_collection_members m
+  WHERE m.collection_id = $1 AND m.resource_id = ANY($2)
+  RETURNING m.*
+)
+SELECT `+collectionMemberColumns+`
+FROM m
+ORDER BY m.position, m.added_at, m.resource_id`, collection.CollectionID, resourceIDs)
+		if err != nil {
+			return err
 		}
-		revokedRows.Close()
-		if _, err := tx.Exec(ctx, `UPDATE control_resource_collections SET updated_at = $2 WHERE collection_id = $1`, collection.CollectionID, removedAt.UTC()); err != nil {
-			return domain.RemoveResourcesFromCollectionResult{}, mapPgError(err)
+		result.RemovedCount = len(result.Memberships)
+		lost, err := revokeResourceGrantsTx(ctx, tx, `
+    g.resource_id = ANY(@resource_ids) AND g.source_grant_id IN (
+      SELECT share.grant_id FROM control_resource_collection_share_grants share WHERE share.collection_id = @collection_id
+    )`, pgx.StrictNamedArgs{
+			"revoked_at": timestamptz(removedAt), "resource_ids": resourceIDs, "collection_id": collection.CollectionID,
+		})
+		if err != nil {
+			return err
 		}
-	}
-	updated, err := scanResourceCollectionRow(tx.QueryRow(ctx, `
-SELECT c.collection_id, c.owner_user_id, COALESCE(c.owner_org_id, ''), COALESCE(c.owner_role, ''),
-       COALESCE(c.project_id, ''), COALESCE(c.parent_collection_id, ''), c.name,
-       COALESCE(c.description, ''), c.collection_type, c.status,
-       COUNT(m.resource_id) FILTER (WHERE r.status = 'active')::bigint AS resource_count,
-       c.created_at, c.updated_at, c.metadata
-FROM control_resource_collections c
-LEFT JOIN control_resource_collection_members m ON m.collection_id = c.collection_id
-LEFT JOIN control_resources r ON r.resource_id = m.resource_id
-WHERE c.collection_id = $1
-GROUP BY c.collection_id`, collection.CollectionID))
+		changedAt := removedAt
+		if result.RemovedCount == 0 {
+			changedAt = time.Time{}
+		}
+		result.Collection, err = touchCollectionTx(ctx, tx, collection.CollectionID, changedAt)
+		if err != nil {
+			return err
+		}
+		return createResourceEventsTx(ctx, tx, shareEvents(
+			"resource.share_revoked", input.OwnerUserID, input.OwnerOrgID, removedAt,
+			&viaFolder{collection, "resource_collection_membership"}, lost...,
+		))
+	})
 	if err != nil {
-		return domain.RemoveResourcesFromCollectionResult{}, mapPgError(err)
-	}
-	if err := createResourceEventsTx(ctx, tx, shareEvents(
-		"resource.share_revoked", input.OwnerUserID, input.OwnerOrgID, removedAt,
-		&viaFolder{collection, "resource_collection_membership"}, revokedShareGrants...,
-	)); err != nil {
 		return domain.RemoveResourcesFromCollectionResult{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return domain.RemoveResourcesFromCollectionResult{}, err
-	}
-	return domain.RemoveResourcesFromCollectionResult{
-		Collection:   updated,
-		RemovedCount: len(memberships),
-		Memberships:  memberships,
-	}, nil
+	return result, nil
 }
 
 func (s *PostgresStore) CreateResourceCollectionShareGrant(ctx context.Context, input domain.CreateResourceCollectionShareGrantInput) (domain.CreateResourceCollectionShareGrantResult, error) {
-	collectionID := strings.TrimSpace(input.CollectionID)
-	ownerUserID := strings.TrimSpace(input.OwnerUserID)
-	ownerOrgID := strings.TrimSpace(input.OwnerOrgID)
-	granteeUserID := strings.TrimSpace(input.GranteeUserID)
-	granteeOrgID := strings.TrimSpace(input.GranteeOrgID)
-	if input.Public {
-		granteeUserID = domain.PublicResourceGranteeUserID
-		granteeOrgID = ""
-	}
-	if granteeUserID == "" && granteeOrgID == "" {
-		return domain.CreateResourceCollectionShareGrantResult{}, ErrNotFound
-	}
-	grantID := strings.TrimSpace(input.GrantID)
-	if grantID == "" {
-		grantID = domain.NewID("collection_grant")
-	}
-	role := strings.TrimSpace(input.Role)
-	if role == "" {
-		role = "read"
-	}
-	status := strings.TrimSpace(input.Status)
-	if status == "" {
-		status = "active"
-	}
-	createdAt := input.CreatedAt
-	if createdAt.IsZero() {
-		createdAt = domain.Now()
-	}
-	updatedAt := input.UpdatedAt
-	if updatedAt.IsZero() {
-		updatedAt = createdAt
-	}
-	createdByUserID := strings.TrimSpace(input.CreatedByUserID)
-	if createdByUserID == "" {
-		createdByUserID = ownerUserID
-	}
-	tx, err := s.pool.Begin(ctx)
+	grant, err := newCollectionGrant(input)
 	if err != nil {
 		return domain.CreateResourceCollectionShareGrantResult{}, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	collection, err := scanResourceCollectionRow(tx.QueryRow(ctx, `
-SELECT c.collection_id, c.owner_user_id, COALESCE(c.owner_org_id, ''), COALESCE(c.owner_role, ''),
-       COALESCE(c.project_id, ''), COALESCE(c.parent_collection_id, ''), c.name,
-       COALESCE(c.description, ''), c.collection_type, c.status,
-       COUNT(m.resource_id) FILTER (WHERE r.status = 'active')::bigint AS resource_count,
-       c.created_at, c.updated_at, c.metadata
-FROM control_resource_collections c
-LEFT JOIN control_resource_collection_members m ON m.collection_id = c.collection_id
-LEFT JOIN control_resources r ON r.resource_id = m.resource_id
-WHERE c.collection_id = $1
-  AND c.owner_user_id = $2
-  AND (COALESCE(c.owner_org_id, '') = '' OR c.owner_org_id = $3)
-  AND c.status = 'active'
-GROUP BY c.collection_id`,
-		collectionID,
-		ownerUserID,
-		ownerOrgID,
-	))
-	if err != nil {
-		return domain.CreateResourceCollectionShareGrantResult{}, mapPgError(err)
-	}
-	grant, err := scanResourceCollectionShareGrantRow(tx.QueryRow(ctx, `
-INSERT INTO control_resource_collection_share_grants (
-  grant_id, collection_id, owner_user_id, owner_org_id, owner_role,
-  grantee_user_id, grantee_org_id, role, status, created_by_user_id,
-  created_at, updated_at, metadata
+	var result domain.CreateResourceCollectionShareGrantResult
+	err = s.inTx(ctx, func(tx pgx.Tx) error {
+		collection, err := lockActiveCollectionTx(ctx, tx, input.CollectionID, input.OwnerUserID, input.OwnerOrgID)
+		if err != nil {
+			return err
+		}
+		result.Grant, err = scanCollectionGrant(tx.QueryRow(ctx, `
+SELECT `+collectionGrantColumns+`
+FROM control_resource_collection_share_grants g
+WHERE g.collection_id = $1 AND g.status = 'active' AND COALESCE(g.grantee_user_id, '') = $2 AND COALESCE(g.grantee_org_id, '') = $3
+ORDER BY g.created_at, g.grant_id
+LIMIT 1`, collection.CollectionID, grant.GranteeUserID, grant.GranteeOrgID))
+		if errors.Is(err, ErrNotFound) {
+			result.Grant, err = scanCollectionGrant(tx.QueryRow(ctx, `
+INSERT INTO control_resource_collection_share_grants AS g (
+  grant_id, collection_id, owner_user_id, owner_org_id, owner_role, grantee_user_id, grantee_org_id,
+  role, status, created_by_user_id, created_at, updated_at, metadata
 )
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-RETURNING grant_id, collection_id, owner_user_id, COALESCE(owner_org_id, ''), COALESCE(owner_role, ''),
-          COALESCE(grantee_user_id, ''), COALESCE(grantee_org_id, ''), role, status,
-          COALESCE(created_by_user_id, ''), created_at, updated_at, revoked_at, metadata`,
-		grantID,
-		collection.CollectionID,
-		collection.OwnerUserID,
-		nullableText(collection.OwnerOrgID),
-		nullableText(collection.OwnerRole),
-		nullableText(granteeUserID),
-		nullableText(granteeOrgID),
-		role,
-		status,
-		nullableText(createdByUserID),
-		timestamptz(createdAt),
-		timestamptz(updatedAt),
-		jsonBytes(input.Metadata),
-	))
-	if err != nil {
-		return domain.CreateResourceCollectionShareGrantResult{}, mapPgError(err)
-	}
-	rows, err := tx.Query(ctx, `
-SELECT r.resource_id
-FROM control_resource_collection_members m
-JOIN control_resources r ON r.resource_id = m.resource_id
-LEFT JOIN control_resource_search_documents sd ON sd.resource_id = r.resource_id
-WHERE m.collection_id = $1
-  AND r.owner_user_id = $2
-  AND (COALESCE(r.owner_org_id, '') = '' OR r.owner_org_id = $3)
-  AND r.status = 'active'
-ORDER BY m.position ASC, m.added_at ASC, m.resource_id ASC`,
-		collection.CollectionID,
-		collection.OwnerUserID,
-		collection.OwnerOrgID,
-	)
-	if err != nil {
-		return domain.CreateResourceCollectionShareGrantResult{}, mapPgError(err)
-	}
-	resourceIDs := make([]string, 0)
-	for rows.Next() {
-		var resourceID string
-		if err := rows.Scan(&resourceID); err != nil {
-			rows.Close()
-			return domain.CreateResourceCollectionShareGrantResult{}, err
+RETURNING `+collectionGrantColumns,
+				grant.GrantID, collection.CollectionID, collection.OwnerUserID, nullableText(collection.OwnerOrgID), nullableText(collection.OwnerRole),
+				nullableText(grant.GranteeUserID), nullableText(grant.GranteeOrgID), grant.Role, grant.Status, nullableText(grant.CreatedByUserID),
+				timestamptz(grant.CreatedAt), timestamptz(grant.UpdatedAt), jsonBytes(grant.Metadata)))
 		}
-		resourceIDs = append(resourceIDs, resourceID)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return domain.CreateResourceCollectionShareGrantResult{}, err
-	}
-	rows.Close()
-	resourceGrants := make([]domain.ResourceShareGrantRecord, 0, len(resourceIDs))
-	for _, resourceID := range resourceIDs {
-		resourceGrant, err := createInheritedResourceShareGrantTx(ctx, tx, resourceID, grant, createdAt, "resource_collection_share")
 		if err != nil {
-			return domain.CreateResourceCollectionShareGrantResult{}, err
+			return err
 		}
-		resourceGrants = append(resourceGrants, resourceGrant)
-	}
-	if err := createResourceEventsTx(ctx, tx, shareEvents(
-		"resource.shared", ownerUserID, ownerOrgID, createdAt,
-		&viaFolder{collection, "resource_collection_share"}, resourceGrants...,
-	)); err != nil {
+		result.ResourceGrants, err = shareCollectionFilesTx(ctx, tx, `share.grant_id = @grant_id`, pgx.StrictNamedArgs{
+			"grant_id": result.Grant.GrantID, "source": "resource_collection_share", "created_at": timestamptz(grant.CreatedAt),
+			"collection_id": collection.CollectionID, "user_id": strings.TrimSpace(input.OwnerUserID), "org_id": strings.TrimSpace(input.OwnerOrgID),
+		})
+		if err != nil {
+			return err
+		}
+		return createResourceEventsTx(ctx, tx, shareEvents(
+			"resource.shared", input.OwnerUserID, input.OwnerOrgID, grant.CreatedAt,
+			&viaFolder{collection, "resource_collection_share"}, result.ResourceGrants...,
+		))
+	})
+	if err != nil {
 		return domain.CreateResourceCollectionShareGrantResult{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return domain.CreateResourceCollectionShareGrantResult{}, err
-	}
-	return domain.CreateResourceCollectionShareGrantResult{
-		Grant:          grant,
-		ResourceGrants: resourceGrants,
-	}, nil
+	return result, nil
 }
 
 func (s *PostgresStore) ListResourcesForCollectionForUser(ctx context.Context, input domain.ResourceCollectionResourceListInput) (domain.ResourceListPage, error) {
@@ -5124,217 +4907,160 @@ func createResourceEvent(ctx context.Context, queries *sqlc.Queries, input domai
 }
 
 func (s *PostgresStore) CreateResourceShareGrant(ctx context.Context, input domain.CreateResourceShareGrantInput) (domain.ResourceShareGrantRecord, error) {
-	tx, err := s.pool.Begin(ctx)
+	grant, err := newResourceGrant(input)
 	if err != nil {
 		return domain.ResourceShareGrantRecord{}, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	grant, err := createResourceShareGrantTx(ctx, tx, input)
+	sharedAt := grant.CreatedAt
+	err = s.inTx(ctx, func(tx pgx.Tx) (err error) {
+		grant, err = scanResourceGrant(tx.QueryRow(ctx, insertResourceGrantsSQL+`
+SELECT @grant_id, r.resource_id, r.owner_user_id, r.owner_org_id, r.owner_role, @grantee_user_id::text, @grantee_org_id::text,
+  @role, @status, @created_by_user_id::text, @created_at::timestamptz, @updated_at::timestamptz, @metadata::jsonb
+FROM control_resources r
+WHERE r.resource_id = @resource_id AND r.status = 'active' AND `+resourceOwnedSQL+onActiveGrantSQL+`
+RETURNING `+resourceGrantColumns, pgx.StrictNamedArgs{
+			"grant_id": grant.GrantID, "resource_id": grant.ResourceID,
+			"user_id": strings.TrimSpace(input.OwnerUserID), "org_id": strings.TrimSpace(input.OwnerOrgID),
+			"grantee_user_id": nullableText(grant.GranteeUserID), "grantee_org_id": nullableText(grant.GranteeOrgID),
+			"role": grant.Role, "status": grant.Status, "created_by_user_id": nullableText(grant.CreatedByUserID),
+			"created_at": timestamptz(grant.CreatedAt), "updated_at": timestamptz(grant.UpdatedAt), "metadata": jsonBytes(grant.Metadata),
+		}))
+		if err != nil {
+			return err
+		}
+		return createResourceEventsTx(ctx, tx, shareEvents("resource.shared", input.OwnerUserID, input.OwnerOrgID, sharedAt, nil, grant))
+	})
 	if err != nil {
-		return domain.ResourceShareGrantRecord{}, err
-	}
-	if err := createResourceEventsTx(ctx, tx, shareEvents(
-		"resource.shared", input.OwnerUserID, input.OwnerOrgID, cmp.Or(input.CreatedAt, domain.Now()), nil, grant,
-	)); err != nil {
-		return domain.ResourceShareGrantRecord{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return domain.ResourceShareGrantRecord{}, err
 	}
 	return grant, nil
 }
 
-func createResourceShareGrantTx(ctx context.Context, tx pgx.Tx, input domain.CreateResourceShareGrantInput) (domain.ResourceShareGrantRecord, error) {
-	resourceID := strings.TrimSpace(input.ResourceID)
-	ownerUserID := strings.TrimSpace(input.OwnerUserID)
-	ownerOrgID := strings.TrimSpace(input.OwnerOrgID)
-	granteeUserID := strings.TrimSpace(input.GranteeUserID)
-	granteeOrgID := strings.TrimSpace(input.GranteeOrgID)
-	if input.Public {
-		granteeUserID = domain.PublicResourceGranteeUserID
-		granteeOrgID = ""
-	}
-	if granteeUserID == "" && granteeOrgID == "" {
-		return domain.ResourceShareGrantRecord{}, ErrNotFound
-	}
-	grantID := strings.TrimSpace(input.GrantID)
-	if grantID == "" {
-		grantID = domain.NewID("resource_grant")
-	}
-	role := strings.TrimSpace(input.Role)
-	if role == "" {
-		role = "read"
-	}
-	status := strings.TrimSpace(input.Status)
-	if status == "" {
-		status = "active"
-	}
-	createdAt := input.CreatedAt
-	if createdAt.IsZero() {
-		createdAt = domain.Now()
-	}
-	updatedAt := input.UpdatedAt
-	if updatedAt.IsZero() {
-		updatedAt = createdAt
-	}
-	createdByUserID := strings.TrimSpace(input.CreatedByUserID)
-	if createdByUserID == "" {
-		createdByUserID = ownerUserID
-	}
-
-	var canonicalOwnerUserID string
-	var canonicalOwnerOrgID string
-	var canonicalOwnerRole string
-	if err := tx.QueryRow(ctx, `
-SELECT owner_user_id, COALESCE(owner_org_id, ''), COALESCE(owner_role, '')
-FROM control_resources
-WHERE resource_id = $1
-  AND owner_user_id = $2
-  AND (COALESCE(owner_org_id, '') = '' OR owner_org_id = $3)
-  AND status = 'active'
-FOR UPDATE`, resourceID, ownerUserID, ownerOrgID).Scan(&canonicalOwnerUserID, &canonicalOwnerOrgID, &canonicalOwnerRole); err != nil {
-		return domain.ResourceShareGrantRecord{}, mapPgError(err)
-	}
-
-	// Idempotent share: re-sharing with the same grantee returns the existing
-	// active grant instead of stacking duplicates (the table has no unique
-	// constraint, and duplicates make "People with access" lie).
-	existing, existingErr := scanResourceShareGrantRow(tx.QueryRow(ctx, `
-SELECT grant_id, resource_id, owner_user_id, COALESCE(owner_org_id, ''), COALESCE(owner_role, ''),
-       COALESCE(grantee_user_id, ''), COALESCE(grantee_org_id, ''), role, status,
-       COALESCE(created_by_user_id, ''), created_at, updated_at, revoked_at, metadata
-FROM control_resource_share_grants
-WHERE resource_id = $1 AND status = 'active'
-  AND COALESCE(grantee_user_id, '') = $2 AND COALESCE(grantee_org_id, '') = $3
-ORDER BY created_at ASC, grant_id ASC
-LIMIT 1`, resourceID, granteeUserID, granteeOrgID))
-	if existingErr == nil {
-		return existing, nil
-	}
-	if !errors.Is(mapPgError(existingErr), ErrNotFound) {
-		return domain.ResourceShareGrantRecord{}, mapPgError(existingErr)
-	}
-	grant, err := scanResourceShareGrantRow(tx.QueryRow(ctx, `
-INSERT INTO control_resource_share_grants (
-  grant_id, resource_id, owner_user_id, owner_org_id, owner_role,
-  grantee_user_id, grantee_org_id, role, status, created_by_user_id,
-  created_at, updated_at, metadata
+// g is a grant for a file. A person has one active grant per file and source: whoever shares again gets the one that is
+// there.
+const (
+	insertResourceGrantsSQL = `
+INSERT INTO control_resource_share_grants AS g (
+  grant_id, resource_id, owner_user_id, owner_org_id, owner_role, grantee_user_id, grantee_org_id,
+  role, status, created_by_user_id, created_at, updated_at, metadata
+)`
+	onActiveGrantSQL = `
+ON CONFLICT (resource_id, COALESCE(grantee_user_id, ''), COALESCE(grantee_org_id, ''), COALESCE(source_grant_id, '')) WHERE status = 'active'
+DO UPDATE SET status = g.status`
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-RETURNING grant_id, resource_id, owner_user_id, COALESCE(owner_org_id, ''), COALESCE(owner_role, ''),
-          COALESCE(grantee_user_id, ''), COALESCE(grantee_org_id, ''), role, status,
-          COALESCE(created_by_user_id, ''), created_at, updated_at, revoked_at, metadata`,
-		grantID,
-		resourceID,
-		canonicalOwnerUserID,
-		nullableText(canonicalOwnerOrgID),
-		nullableText(canonicalOwnerRole),
-		nullableText(granteeUserID),
-		nullableText(granteeOrgID),
-		role,
-		status,
-		nullableText(createdByUserID),
-		timestamptz(createdAt),
-		timestamptz(updatedAt),
-		jsonBytes(input.Metadata),
-	))
-	if err != nil {
-		return domain.ResourceShareGrantRecord{}, mapPgError(err)
-	}
-	return grant, nil
+
+// shareCollectionFilesTx gives everybody with whom a folder is shared a grant for those of its files that the condition
+// picks, and returns these grants in the order of the folder. In the condition, share is a share of the folder and m one
+// of its files.
+func shareCollectionFilesTx(ctx context.Context, tx pgx.Tx, condition string, args pgx.StrictNamedArgs) ([]domain.ResourceShareGrantRecord, error) {
+	return queryRecords(ctx, tx, scanResourceGrant, `
+WITH g AS (`+insertResourceGrantsSQL+`
+  SELECT 'resource_grant_' || replace(gen_random_uuid()::text, '-', ''), r.resource_id, r.owner_user_id, r.owner_org_id, r.owner_role,
+    share.grantee_user_id, share.grantee_org_id, share.role, 'active', share.created_by_user_id, @created_at::timestamptz, @created_at,
+    share.metadata || jsonb_build_object('collection_id', share.collection_id, '`+sourceGrantKey+`', share.grant_id, 'source', @source::text)
+  FROM control_resource_collection_share_grants share
+  JOIN control_resource_collection_members m ON m.collection_id = share.collection_id
+  JOIN control_resources r ON r.resource_id = m.resource_id
+  WHERE share.collection_id = @collection_id AND share.status = 'active' AND r.status = 'active' AND `+resourceOwnedSQL+`
+    AND `+condition+`
+  ORDER BY r.resource_id`+onActiveGrantSQL+`
+  RETURNING g.*
+)
+SELECT `+resourceGrantColumns+`
+FROM g
+JOIN control_resource_collection_members m ON m.collection_id = @collection_id AND m.resource_id = g.resource_id
+ORDER BY m.position, m.added_at, m.resource_id, g.source_grant_id`, args)
 }
 
+// revokeResourceGrantsTx ends the active grants for files that the condition picks. It returns one for each person who
+// can no longer read a file, because all of their grants for it end: in the numbering, those that stay come first. Until
+// the transaction ends, it holds every grant for these files. Of two that end at the same moment, the later one then
+// knows that it is the last.
+func revokeResourceGrantsTx(ctx context.Context, tx pgx.Tx, condition string, args pgx.StrictNamedArgs) ([]domain.ResourceShareGrantRecord, error) {
+	return queryRecords(ctx, tx, scanResourceGrant, `
+WITH held AS (
+  SELECT g.grant_id, g.resource_id, g.grantee_user_id, g.grantee_org_id, (`+condition+`) IS TRUE AS ends
+  FROM control_resource_share_grants g
+  WHERE g.status = 'active' AND g.resource_id IN (
+    SELECT g.resource_id FROM control_resource_share_grants g WHERE g.status = 'active' AND `+condition+`
+  )
+  ORDER BY g.resource_id, g.grant_id
+  FOR UPDATE
+), g AS (
+  UPDATE control_resource_share_grants g
+  SET status = 'revoked', revoked_at = @revoked_at, updated_at = @revoked_at
+  FROM (
+    SELECT grant_id, ends, row_number() OVER (
+      PARTITION BY resource_id, COALESCE(grantee_user_id, ''), COALESCE(grantee_org_id, '') ORDER BY ends, grant_id
+    ) AS number
+    FROM held
+  ) held
+  WHERE held.grant_id = g.grant_id AND held.ends
+  RETURNING g.*, held.number
+)
+SELECT `+resourceGrantColumns+`
+FROM g
+WHERE g.number = 1`, args)
+}
+
+// ListResourceShareGrantsForResource returns one grant for each person, as onePerPerson picks it.
 func (s *PostgresStore) ListResourceShareGrantsForResource(ctx context.Context, input domain.ListResourceShareGrantsInput) ([]domain.ResourceShareGrantRecord, error) {
 	resourceID := strings.TrimSpace(input.ResourceID)
-	ownerUserID := strings.TrimSpace(input.OwnerUserID)
-	ownerOrgID := strings.TrimSpace(input.OwnerOrgID)
-	status := strings.TrimSpace(input.Status)
-	var exists int
+	var shareable bool
 	if err := s.pool.QueryRow(ctx, `
-SELECT 1
-FROM control_resources
-WHERE resource_id = $1
-  AND owner_user_id = $2
-  AND (COALESCE(owner_org_id, '') = '' OR owner_org_id = $3)
-  AND status = 'active'`, resourceID, ownerUserID, ownerOrgID).Scan(&exists); err != nil {
+SELECT EXISTS (
+  SELECT 1 FROM control_resources r WHERE r.resource_id = @resource_id AND r.status = 'active' AND `+resourceOwnedSQL+`
+)`, pgx.StrictNamedArgs{
+		"resource_id": resourceID, "user_id": strings.TrimSpace(input.OwnerUserID), "org_id": strings.TrimSpace(input.OwnerOrgID),
+	}).Scan(&shareable); err != nil {
 		return nil, mapPgError(err)
 	}
-	rows, err := s.pool.Query(ctx, `
-SELECT g.grant_id, g.resource_id, g.owner_user_id, COALESCE(g.owner_org_id, ''), COALESCE(g.owner_role, ''),
-       COALESCE(g.grantee_user_id, ''), COALESCE(g.grantee_org_id, ''), g.role, g.status,
-       COALESCE(g.created_by_user_id, ''), g.created_at, g.updated_at, g.revoked_at, g.metadata
-FROM control_resource_share_grants g
-JOIN control_resources r ON r.resource_id = g.resource_id
-WHERE g.resource_id = $1
-  AND r.owner_user_id = $2
-  AND (COALESCE(r.owner_org_id, '') = '' OR r.owner_org_id = $3)
-  AND r.status = 'active'
-  AND ($4::text = '' OR g.status = $4)
-ORDER BY g.created_at DESC, g.grant_id ASC
-LIMIT $5`, resourceID, ownerUserID, ownerOrgID, status, limit32(input.Limit, 200))
-	if err != nil {
-		return nil, mapPgError(err)
+	if !shareable {
+		return nil, ErrNotFound
 	}
-	defer rows.Close()
-	grants := make([]domain.ResourceShareGrantRecord, 0)
-	for rows.Next() {
-		grant, err := scanResourceShareGrantRow(rows)
-		if err != nil {
-			return nil, err
-		}
-		grants = append(grants, grant)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, mapPgError(err)
-	}
-	return grants, nil
+	return queryRecords(ctx, s.pool, scanResourceGrant, `
+SELECT `+resourceGrantColumns+`
+FROM (
+  SELECT DISTINCT ON (COALESCE(g.grantee_user_id, ''), COALESCE(g.grantee_org_id, '')) g.*
+  FROM control_resource_share_grants g
+  WHERE g.resource_id = $1 AND ($2 = '' OR g.status = $2)
+  ORDER BY COALESCE(g.grantee_user_id, ''), COALESCE(g.grantee_org_id, ''),
+    g.status, g.revoked_at DESC, g.source_grant_id IS NOT NULL, g.created_at, g.grant_id
+) g
+ORDER BY g.created_at DESC, g.grant_id
+LIMIT $3`, resourceID, strings.TrimSpace(input.Status), limit32(input.Limit, resourcePageSize))
 }
 
+// RevokeResourceShareGrant ends all of a person's access to a file, whether it comes from the file or from its folders.
 func (s *PostgresStore) RevokeResourceShareGrant(ctx context.Context, input domain.RevokeResourceShareGrantInput) (domain.ResourceShareGrantRecord, error) {
-	resourceID := strings.TrimSpace(input.ResourceID)
-	ownerUserID := strings.TrimSpace(input.OwnerUserID)
-	ownerOrgID := strings.TrimSpace(input.OwnerOrgID)
-	grantID := strings.TrimSpace(input.GrantID)
-	revokedAt := input.RevokedAt
-	if revokedAt.IsZero() {
-		revokedAt = domain.Now()
-	}
-	tx, err := s.pool.Begin(ctx)
+	revokedAt := timeOr(input.RevokedAt, domain.Now())
+	var grant domain.ResourceShareGrantRecord
+	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
+		grant, err = scanResourceGrant(tx.QueryRow(ctx, `
+SELECT `+resourceGrantColumns+`
+FROM control_resource_share_grants g
+JOIN control_resources r ON r.resource_id = g.resource_id
+WHERE g.grant_id = @grant_id AND g.resource_id = @resource_id AND g.status = 'active' AND r.status = 'active' AND `+resourceOwnedSQL, pgx.StrictNamedArgs{
+			"grant_id": strings.TrimSpace(input.GrantID), "resource_id": strings.TrimSpace(input.ResourceID),
+			"user_id": strings.TrimSpace(input.OwnerUserID), "org_id": strings.TrimSpace(input.OwnerOrgID),
+		}))
+		if err != nil {
+			return err
+		}
+		lost, err := revokeResourceGrantsTx(ctx, tx, `
+    g.resource_id = @resource_id AND COALESCE(g.grantee_user_id, '') = @grantee_user_id AND COALESCE(g.grantee_org_id, '') = @grantee_org_id`, pgx.StrictNamedArgs{
+			"revoked_at": timestamptz(revokedAt), "resource_id": grant.ResourceID, "grantee_user_id": grant.GranteeUserID, "grantee_org_id": grant.GranteeOrgID,
+		})
+		if err != nil {
+			return err
+		}
+		if len(lost) == 0 {
+			return ErrNotFound
+		}
+		grant.Status, grant.RevokedAt, grant.UpdatedAt = lost[0].Status, lost[0].RevokedAt, lost[0].UpdatedAt
+		return createResourceEventsTx(ctx, tx, shareEvents("resource.share_revoked", input.OwnerUserID, input.OwnerOrgID, revokedAt, nil, grant))
+	})
 	if err != nil {
-		return domain.ResourceShareGrantRecord{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	grant, err := scanResourceShareGrantRow(tx.QueryRow(ctx, `
-UPDATE control_resource_share_grants AS g
-SET status = 'revoked',
-    revoked_at = $5,
-    updated_at = $5
-FROM control_resources r
-WHERE g.resource_id = r.resource_id
-  AND g.grant_id = $1
-  AND g.resource_id = $2
-  AND r.owner_user_id = $3
-  AND (COALESCE(r.owner_org_id, '') = '' OR r.owner_org_id = $4)
-  AND r.status = 'active'
-  AND g.status = 'active'
-RETURNING g.grant_id, g.resource_id, g.owner_user_id, COALESCE(g.owner_org_id, ''), COALESCE(g.owner_role, ''),
-          COALESCE(g.grantee_user_id, ''), COALESCE(g.grantee_org_id, ''), g.role, g.status,
-          COALESCE(g.created_by_user_id, ''), g.created_at, g.updated_at, g.revoked_at, g.metadata`,
-		grantID,
-		resourceID,
-		ownerUserID,
-		ownerOrgID,
-		timestamptz(revokedAt),
-	))
-	if err != nil {
-		return domain.ResourceShareGrantRecord{}, mapPgError(err)
-	}
-	if err := createResourceEventsTx(ctx, tx, shareEvents(
-		"resource.share_revoked", ownerUserID, ownerOrgID, revokedAt, nil, grant,
-	)); err != nil {
-		return domain.ResourceShareGrantRecord{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return domain.ResourceShareGrantRecord{}, err
 	}
 	return grant, nil
@@ -5602,11 +5328,26 @@ func uploadChunkFromRow(row sqlc.ControlUploadChunk) domain.UploadChunkRecord {
 	}
 }
 
-type resourceCollectionScanner interface {
-	Scan(dest ...any) error
-}
+const (
+	// c is a folder. Its count leaves out the files that are deleted.
+	collectionColumns = `c.collection_id, c.owner_user_id, COALESCE(c.owner_org_id, ''), COALESCE(c.owner_role, ''),
+  COALESCE(c.project_id, ''), COALESCE(c.parent_collection_id, ''), c.name, COALESCE(c.description, ''), c.collection_type, c.status, (
+    SELECT count(*)
+    FROM control_resource_collection_members m
+    JOIN control_resources r ON r.resource_id = m.resource_id
+    WHERE m.collection_id = c.collection_id AND r.status = 'active'
+  ), c.created_at, c.updated_at, c.metadata`
+	// m is a file in a folder.
+	collectionMemberColumns = `m.collection_id, m.resource_id, m.position, COALESCE(m.added_by_user_id, ''), m.added_at, m.metadata`
+	// g is a share of a folder, or the grant for a file.
+	collectionGrantColumns = `g.grant_id, g.collection_id, ` + grantColumns
+	resourceGrantColumns   = `g.grant_id, g.resource_id, ` + grantColumns
+	grantColumns           = `g.owner_user_id, COALESCE(g.owner_org_id, ''), COALESCE(g.owner_role, ''),
+  COALESCE(g.grantee_user_id, ''), COALESCE(g.grantee_org_id, ''), g.role, g.status, COALESCE(g.created_by_user_id, ''),
+  g.created_at, g.updated_at, g.revoked_at, g.metadata`
+)
 
-func scanResourceCollectionRow(row resourceCollectionScanner) (domain.ResourceCollectionRecord, error) {
+func scanCollection(row scanner) (domain.ResourceCollectionRecord, error) {
 	var collection domain.ResourceCollectionRecord
 	var resourceCount int64
 	var metadata []byte
@@ -5626,7 +5367,7 @@ func scanResourceCollectionRow(row resourceCollectionScanner) (domain.ResourceCo
 		&collection.UpdatedAt,
 		&metadata,
 	); err != nil {
-		return domain.ResourceCollectionRecord{}, err
+		return domain.ResourceCollectionRecord{}, mapPgError(err)
 	}
 	collection.ResourceCount = int(resourceCount)
 	collection.CreatedAt = collection.CreatedAt.UTC()
@@ -5635,10 +5376,21 @@ func scanResourceCollectionRow(row resourceCollectionScanner) (domain.ResourceCo
 	return collection, nil
 }
 
+func scanCollectionMember(row scanner) (domain.ResourceCollectionMembershipRecord, error) {
+	var member domain.ResourceCollectionMembershipRecord
+	var metadata []byte
+	if err := row.Scan(&member.CollectionID, &member.ResourceID, &member.Position, &member.AddedByUserID, &member.AddedAt, &metadata); err != nil {
+		return domain.ResourceCollectionMembershipRecord{}, mapPgError(err)
+	}
+	member.AddedAt = member.AddedAt.UTC()
+	member.Metadata = jsonMap(metadata)
+	return member, nil
+}
+
 func scanResourceCollectionRows(rows pgx.Rows) ([]domain.ResourceCollectionRecord, error) {
 	collections := []domain.ResourceCollectionRecord{}
 	for rows.Next() {
-		collection, err := scanResourceCollectionRow(rows)
+		collection, err := scanCollection(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -5648,89 +5400,6 @@ func scanResourceCollectionRows(rows pgx.Rows) ([]domain.ResourceCollectionRecor
 		return nil, err
 	}
 	return collections, nil
-}
-
-func upsertCollectionMemberTx(ctx context.Context, tx pgx.Tx, collectionID string, resourceID string, position int64, addedByUserID string, addedAt time.Time, metadata domain.JSONMap) (domain.ResourceCollectionMembershipRecord, bool, error) {
-	var member domain.ResourceCollectionMembershipRecord
-	var metadataBytes []byte
-	err := tx.QueryRow(ctx, `
-INSERT INTO control_resource_collection_members (collection_id, resource_id, position, added_by_user_id, added_at, metadata)
-VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6)
-ON CONFLICT (collection_id, resource_id) DO NOTHING
-RETURNING collection_id, resource_id, position, COALESCE(added_by_user_id, ''), added_at, metadata`,
-		collectionID,
-		resourceID,
-		position,
-		addedByUserID,
-		addedAt.UTC(),
-		jsonBytes(metadata),
-	).Scan(&member.CollectionID, &member.ResourceID, &member.Position, &member.AddedByUserID, &member.AddedAt, &metadataBytes)
-	if err == nil {
-		member.AddedAt = member.AddedAt.UTC()
-		member.Metadata = jsonMap(metadataBytes)
-		return member, true, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return domain.ResourceCollectionMembershipRecord{}, false, mapPgError(err)
-	}
-	err = tx.QueryRow(ctx, `
-SELECT collection_id, resource_id, position, COALESCE(added_by_user_id, ''), added_at, metadata
-FROM control_resource_collection_members
-WHERE collection_id = $1 AND resource_id = $2`, collectionID, resourceID).
-		Scan(&member.CollectionID, &member.ResourceID, &member.Position, &member.AddedByUserID, &member.AddedAt, &metadataBytes)
-	if err != nil {
-		return domain.ResourceCollectionMembershipRecord{}, false, mapPgError(err)
-	}
-	member.AddedAt = member.AddedAt.UTC()
-	member.Metadata = jsonMap(metadataBytes)
-	return member, false, nil
-}
-
-func activeResourceCollectionShareGrantsTx(ctx context.Context, tx pgx.Tx, collectionID string) ([]domain.ResourceCollectionShareGrantRecord, error) {
-	rows, err := tx.Query(ctx, `
-SELECT grant_id, collection_id, owner_user_id, COALESCE(owner_org_id, ''), COALESCE(owner_role, ''),
-       COALESCE(grantee_user_id, ''), COALESCE(grantee_org_id, ''), role, status,
-       COALESCE(created_by_user_id, ''), created_at, updated_at, revoked_at, metadata
-FROM control_resource_collection_share_grants
-WHERE collection_id = $1
-  AND status = 'active'
-ORDER BY created_at ASC, grant_id ASC`, strings.TrimSpace(collectionID))
-	if err != nil {
-		return nil, mapPgError(err)
-	}
-	defer rows.Close()
-	grants := make([]domain.ResourceCollectionShareGrantRecord, 0)
-	for rows.Next() {
-		grant, err := scanResourceCollectionShareGrantRow(rows)
-		if err != nil {
-			return nil, err
-		}
-		grants = append(grants, grant)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return grants, nil
-}
-
-func createInheritedResourceShareGrantTx(ctx context.Context, tx pgx.Tx, resourceID string, collectionGrant domain.ResourceCollectionShareGrantRecord, createdAt time.Time, source string) (domain.ResourceShareGrantRecord, error) {
-	metadata := cloneJSONMap(collectionGrant.Metadata)
-	metadata["collection_id"] = collectionGrant.CollectionID
-	metadata["collection_share_grant_id"] = collectionGrant.GrantID
-	metadata["source"] = source
-	return createResourceShareGrantTx(ctx, tx, domain.CreateResourceShareGrantInput{
-		ResourceID:      resourceID,
-		OwnerUserID:     collectionGrant.OwnerUserID,
-		OwnerOrgID:      collectionGrant.OwnerOrgID,
-		OwnerRole:       collectionGrant.OwnerRole,
-		GranteeUserID:   collectionGrant.GranteeUserID,
-		GranteeOrgID:    collectionGrant.GranteeOrgID,
-		Role:            collectionGrant.Role,
-		Status:          "active",
-		CreatedByUserID: collectionGrant.CreatedByUserID,
-		CreatedAt:       createdAt,
-		Metadata:        metadata,
-	})
 }
 
 func resourceEventFromRow(row sqlc.ControlResourceEvent) domain.ResourceEventRecord {
@@ -5763,7 +5432,7 @@ func scanResourceEventRow(row scanner) (domain.ResourceEventRecord, error) {
 	return event, nil
 }
 
-func scanResourceCollectionShareGrantRow(row scanner) (domain.ResourceCollectionShareGrantRecord, error) {
+func scanCollectionGrant(row scanner) (domain.ResourceCollectionShareGrantRecord, error) {
 	var grant domain.ResourceCollectionShareGrantRecord
 	var revokedAt pgtype.Timestamptz
 	var metadata []byte
@@ -5792,7 +5461,7 @@ func scanResourceCollectionShareGrantRow(row scanner) (domain.ResourceCollection
 	return grant, nil
 }
 
-func scanResourceShareGrantRow(row scanner) (domain.ResourceShareGrantRecord, error) {
+func scanResourceGrant(row scanner) (domain.ResourceShareGrantRecord, error) {
 	var grant domain.ResourceShareGrantRecord
 	var revokedAt pgtype.Timestamptz
 	var metadata []byte
@@ -5819,10 +5488,6 @@ func scanResourceShareGrantRow(row scanner) (domain.ResourceShareGrantRecord, er
 	grant.RevokedAt = timeValue(revokedAt)
 	grant.Metadata = jsonMap(metadata)
 	return grant, nil
-}
-
-type scanner interface {
-	Scan(dest ...any) error
 }
 
 func scanOrganization(row scanner) (domain.Organization, error) {
@@ -6047,110 +5712,71 @@ func offset32(offset int) int32 {
 	return int32(offset)
 }
 
-// ListResourceCollectionShareGrantsForCollection returns the owner's active
-// and revoked collection-level grants — the missing half of folder sharing:
-// without it a folder share could be created but never seen or undone.
+// ListResourceCollectionShareGrantsForCollection returns the active and the revoked shares of a folder.
 func (s *PostgresStore) ListResourceCollectionShareGrantsForCollection(ctx context.Context, collectionID string, ownerUserID string, ownerOrgID string) ([]domain.ResourceCollectionShareGrantRecord, error) {
-	rows, err := s.pool.Query(ctx, `
-SELECT g.grant_id, g.collection_id, g.owner_user_id, COALESCE(g.owner_org_id, ''), COALESCE(g.owner_role, ''),
-       COALESCE(g.grantee_user_id, ''), COALESCE(g.grantee_org_id, ''), g.role, g.status,
-       COALESCE(g.created_by_user_id, ''), g.created_at, g.updated_at, g.revoked_at, g.metadata
-FROM control_resource_collection_share_grants g
-JOIN control_resource_collections c ON c.collection_id = g.collection_id
-WHERE g.collection_id = $1
-  AND c.owner_user_id = $2
-  AND (COALESCE(c.owner_org_id, '') = '' OR c.owner_org_id = $3)
-ORDER BY g.created_at DESC, g.grant_id ASC`,
-		strings.TrimSpace(collectionID),
-		strings.TrimSpace(ownerUserID),
-		strings.TrimSpace(ownerOrgID),
-	)
-	if err != nil {
+	collectionID = strings.TrimSpace(collectionID)
+	var owned bool
+	if err := s.pool.QueryRow(ctx, `
+SELECT EXISTS (SELECT 1 FROM control_resource_collections c WHERE c.collection_id = @collection_id AND `+collectionOwnedSQL+`)`, pgx.StrictNamedArgs{
+		"collection_id": collectionID, "user_id": strings.TrimSpace(ownerUserID), "org_id": strings.TrimSpace(ownerOrgID),
+	}).Scan(&owned); err != nil {
 		return nil, mapPgError(err)
 	}
-	defer rows.Close()
-	grants := []domain.ResourceCollectionShareGrantRecord{}
-	for rows.Next() {
-		grant, err := scanResourceCollectionShareGrantRow(rows)
-		if err != nil {
-			return nil, err
-		}
-		grants = append(grants, grant)
+	if !owned {
+		return nil, ErrNotFound
 	}
-	return grants, rows.Err()
+	return queryRecords(ctx, s.pool, scanCollectionGrant, `
+SELECT `+collectionGrantColumns+`
+FROM control_resource_collection_share_grants g
+WHERE g.collection_id = $1
+ORDER BY g.created_at DESC, g.grant_id`, collectionID)
 }
 
-// RevokeResourceCollectionShareGrant flips a collection grant to revoked and
-// cascades to every inherited per-resource grant carrying its back-pointer —
-// one call fully un-shares a folder, however many members it fanned out to.
+// RevokeResourceCollectionShareGrant ends a person's access to a folder together with what its files have from it. They
+// may have several shares of it: earlier releases add one each time that a folder is shared again.
 func (s *PostgresStore) RevokeResourceCollectionShareGrant(ctx context.Context, collectionID string, grantID string, ownerUserID string, ownerOrgID string, revokedAt time.Time) (domain.ResourceCollectionShareGrantRecord, error) {
-	if revokedAt.IsZero() {
-		revokedAt = domain.Now()
-	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return domain.ResourceCollectionShareGrantRecord{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	grant, err := scanResourceCollectionShareGrantRow(tx.QueryRow(ctx, `
-UPDATE control_resource_collection_share_grants g
-SET status = 'revoked',
-    revoked_at = $5,
-    updated_at = $5
-FROM control_resource_collections c
-WHERE g.grant_id = $2
-  AND g.collection_id = $1
-  AND g.collection_id = c.collection_id
-  AND c.owner_user_id = $3
-  AND (COALESCE(c.owner_org_id, '') = '' OR c.owner_org_id = $4)
-  AND g.status = 'active'
-RETURNING g.grant_id, g.collection_id, g.owner_user_id, COALESCE(g.owner_org_id, ''), COALESCE(g.owner_role, ''),
-          COALESCE(g.grantee_user_id, ''), COALESCE(g.grantee_org_id, ''), g.role, g.status,
-          COALESCE(g.created_by_user_id, ''), g.created_at, g.updated_at, g.revoked_at, g.metadata`,
-		strings.TrimSpace(collectionID),
-		strings.TrimSpace(grantID),
-		strings.TrimSpace(ownerUserID),
-		strings.TrimSpace(ownerOrgID),
-		timestamptz(revokedAt),
-	))
-	if err != nil {
-		return domain.ResourceCollectionShareGrantRecord{}, mapPgError(err)
-	}
-	rows, err := tx.Query(ctx, `
-UPDATE control_resource_share_grants
-SET status = 'revoked',
-    revoked_at = $2,
-    updated_at = $2
-WHERE status = 'active'
-  AND metadata->>'collection_share_grant_id' = $1
-RETURNING grant_id, resource_id, owner_user_id, COALESCE(owner_org_id, ''), COALESCE(owner_role, ''),
-          COALESCE(grantee_user_id, ''), COALESCE(grantee_org_id, ''), role, status,
-          COALESCE(created_by_user_id, ''), created_at, updated_at, revoked_at, metadata`,
-		grant.GrantID,
-		timestamptz(revokedAt),
-	)
-	if err != nil {
-		return domain.ResourceCollectionShareGrantRecord{}, mapPgError(err)
-	}
-	revoked, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.ResourceShareGrantRecord, error) {
-		return scanResourceShareGrantRow(row)
+	grantID = strings.TrimSpace(grantID)
+	revokedAt = timeOr(revokedAt, domain.Now())
+	var share domain.ResourceCollectionShareGrantRecord
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		collection, err := lockCollectionTx(ctx, tx, collectionID, ownerUserID, ownerOrgID)
+		if err != nil {
+			return err
+		}
+		ended, err := queryRecords(ctx, tx, scanCollectionGrant, `
+UPDATE control_resource_collection_share_grants AS g
+SET status = 'revoked', revoked_at = $3, updated_at = $3
+FROM control_resource_collection_share_grants named
+WHERE named.grant_id = $1 AND named.collection_id = $2 AND named.status = 'active'
+  AND g.collection_id = $2 AND g.status = 'active'
+  AND COALESCE(g.grantee_user_id, '') = COALESCE(named.grantee_user_id, '')
+  AND COALESCE(g.grantee_org_id, '') = COALESCE(named.grantee_org_id, '')
+RETURNING `+collectionGrantColumns, grantID, collection.CollectionID, timestamptz(revokedAt))
+		if err != nil {
+			return err
+		}
+		sources := make([]string, 0, len(ended))
+		for _, grant := range ended {
+			sources = append(sources, grant.GrantID)
+			if grant.GrantID == grantID {
+				share = grant
+			}
+		}
+		if len(sources) == 0 {
+			return ErrNotFound
+		}
+		lost, err := revokeResourceGrantsTx(ctx, tx, `g.source_grant_id = ANY(@sources)`, pgx.StrictNamedArgs{
+			"revoked_at": timestamptz(revokedAt), "sources": sources,
+		})
+		if err != nil {
+			return err
+		}
+		return createResourceEventsTx(ctx, tx, shareEvents(
+			"resource.share_revoked", ownerUserID, ownerOrgID, revokedAt, &viaFolder{collection, "resource_collection_share"}, lost...,
+		))
 	})
 	if err != nil {
-		return domain.ResourceCollectionShareGrantRecord{}, mapPgError(err)
-	}
-	folder := domain.ResourceCollectionRecord{CollectionID: grant.CollectionID}
-	if err := tx.QueryRow(ctx, `SELECT name, collection_type FROM control_resource_collections WHERE collection_id = $1`, grant.CollectionID).
-		Scan(&folder.Name, &folder.CollectionType); err != nil {
-		return domain.ResourceCollectionShareGrantRecord{}, mapPgError(err)
-	}
-	if err := createResourceEventsTx(ctx, tx, shareEvents(
-		"resource.share_revoked", ownerUserID, ownerOrgID, revokedAt,
-		&viaFolder{folder, "resource_collection_share"}, revoked...,
-	)); err != nil {
 		return domain.ResourceCollectionShareGrantRecord{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return domain.ResourceCollectionShareGrantRecord{}, err
-	}
-	return grant, nil
+	return share, nil
 }

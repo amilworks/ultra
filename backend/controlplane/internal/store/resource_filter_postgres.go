@@ -34,7 +34,7 @@ const (
     WHERE g.collection_id = c.collection_id AND g.status = 'active' AND g.role = 'read' AND (` + grantPublicSQL + ` OR ` + grantToReaderSQL + `)
   )`
 
-	// The owner learns of every active share of a file, everybody else only of those that concern them.
+	// The owner learns of everybody with whom a file is shared, and everybody else only of those shares that concern them.
 	resourceShareSummarySQL = `SELECT
     CASE
       WHEN grants.public > 0 THEN 'public'
@@ -52,8 +52,11 @@ const (
     SELECT count(*) AS active,
       count(*) FILTER (WHERE ` + grantPublicSQL + `) AS public,
       count(*) FILTER (WHERE ` + grantToReaderSQL + `) AS to_reader
-    FROM control_resource_share_grants g
-    WHERE g.resource_id = r.resource_id AND g.status = 'active'
+    FROM (
+      SELECT DISTINCT COALESCE(g.grantee_user_id, '') AS grantee_user_id, COALESCE(g.grantee_org_id, '') AS grantee_org_id
+      FROM control_resource_share_grants g
+      WHERE g.resource_id = r.resource_id AND g.status = 'active'
+    ) g
   ) grants`
 
 	resourceColumns = `r.resource_id, r.owner_user_id, COALESCE(r.owner_org_id, ''), COALESCE(r.owner_role, ''),

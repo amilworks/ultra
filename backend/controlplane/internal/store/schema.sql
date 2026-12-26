@@ -767,6 +767,10 @@ CREATE TABLE IF NOT EXISTS control_resource_events (
   metadata jsonb NOT NULL DEFAULT '{}'
 );
 
+-- Whoever reads a shared folder has a grant for each of its files. It names the
+-- folder's share in source_grant_id and ends with it; a file shared on its own
+-- has none. The column follows the metadata, so that grants written by releases
+-- that do not know the column have their source as well.
 CREATE TABLE IF NOT EXISTS control_resource_share_grants (
   grant_id text PRIMARY KEY,
   resource_id text NOT NULL REFERENCES control_resources(resource_id) ON DELETE CASCADE,
@@ -781,7 +785,8 @@ CREATE TABLE IF NOT EXISTS control_resource_share_grants (
   created_at timestamptz NOT NULL,
   updated_at timestamptz NOT NULL,
   revoked_at timestamptz,
-  metadata jsonb NOT NULL DEFAULT '{}'
+  metadata jsonb NOT NULL DEFAULT '{}',
+  source_grant_id text GENERATED ALWAYS AS (metadata->>'collection_share_grant_id') STORED
 );
 
 CREATE TABLE IF NOT EXISTS control_resource_collections (
@@ -826,6 +831,54 @@ CREATE TABLE IF NOT EXISTS control_resource_collection_members (
   metadata jsonb NOT NULL DEFAULT '{}',
   PRIMARY KEY (collection_id, resource_id)
 );
+
+-- Databases that predate source_grant_id kept one grant per file and person,
+-- whatever the number of shares behind it. Once, together with the column: end
+-- all but the oldest of several equal grants, and add those that the other
+-- folders give. Only people who read a file already get one, and none for a
+-- folder whose grant for the file has been revoked.
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_name = 'control_resource_share_grants' AND column_name = 'source_grant_id'
+  ) THEN
+    ALTER TABLE control_resource_share_grants
+      ADD COLUMN source_grant_id text GENERATED ALWAYS AS (metadata->>'collection_share_grant_id') STORED;
+    UPDATE control_resource_share_grants g
+    SET status = 'revoked', revoked_at = now(), updated_at = now()
+    FROM (
+      SELECT grant_id, row_number() OVER (
+        PARTITION BY resource_id, COALESCE(grantee_user_id, ''), COALESCE(grantee_org_id, ''), COALESCE(source_grant_id, '')
+        ORDER BY created_at, grant_id
+      ) AS number
+      FROM control_resource_share_grants
+      WHERE status = 'active'
+    ) equal
+    WHERE equal.grant_id = g.grant_id AND equal.number > 1;
+    INSERT INTO control_resource_share_grants (
+      grant_id, resource_id, owner_user_id, owner_org_id, owner_role, grantee_user_id, grantee_org_id,
+      role, status, created_by_user_id, created_at, updated_at, metadata
+    )
+    SELECT 'resource_grant_' || replace(gen_random_uuid()::text, '-', ''),
+      r.resource_id, r.owner_user_id, r.owner_org_id, r.owner_role, share.grantee_user_id, share.grantee_org_id,
+      share.role, 'active', share.created_by_user_id, now(), now(), share.metadata || jsonb_build_object(
+        'collection_id', share.collection_id, 'collection_share_grant_id', share.grant_id, 'source', 'resource_collection_share'
+      )
+    FROM control_resource_collection_share_grants share
+    JOIN control_resource_collection_members m ON m.collection_id = share.collection_id
+    JOIN control_resources r ON r.resource_id = m.resource_id AND r.owner_user_id = share.owner_user_id
+    WHERE share.status = 'active' AND r.status = 'active' AND EXISTS (
+      SELECT 1 FROM control_resource_share_grants g
+      WHERE g.resource_id = r.resource_id AND g.status = 'active'
+        AND COALESCE(g.grantee_user_id, '') = COALESCE(share.grantee_user_id, '')
+        AND COALESCE(g.grantee_org_id, '') = COALESCE(share.grantee_org_id, '')
+    ) AND NOT EXISTS (
+      SELECT 1 FROM control_resource_share_grants g
+      WHERE g.resource_id = r.resource_id AND g.source_grant_id = share.grant_id
+    );
+  END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS control_upload_sessions (
   session_id text PRIMARY KEY,
@@ -997,6 +1050,8 @@ CREATE INDEX IF NOT EXISTS control_resource_events_type_ts_idx ON control_resour
 CREATE INDEX IF NOT EXISTS control_resource_share_grants_resource_status_idx ON control_resource_share_grants(resource_id, status);
 CREATE INDEX IF NOT EXISTS control_resource_share_grants_grantee_user_idx ON control_resource_share_grants(grantee_user_id, status);
 CREATE INDEX IF NOT EXISTS control_resource_share_grants_grantee_org_idx ON control_resource_share_grants(grantee_org_id, status);
+CREATE INDEX IF NOT EXISTS control_resource_share_grants_source_idx ON control_resource_share_grants(source_grant_id) WHERE status = 'active';
+CREATE UNIQUE INDEX IF NOT EXISTS control_resource_share_grants_active_unique_idx ON control_resource_share_grants(resource_id, COALESCE(grantee_user_id, ''), COALESCE(grantee_org_id, ''), COALESCE(source_grant_id, '')) WHERE status = 'active';
 CREATE INDEX IF NOT EXISTS control_resource_collections_owner_type_idx ON control_resource_collections(owner_user_id, owner_org_id, collection_type, status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS control_resource_collections_project_idx ON control_resource_collections(project_id, status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS control_resource_collections_parent_idx ON control_resource_collections(parent_collection_id, status);

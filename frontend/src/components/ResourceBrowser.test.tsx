@@ -2791,6 +2791,30 @@ describe("ResourceBrowser", () => {
     expect(await screen.findByText("Revoked")).toBeInTheDocument();
   });
 
+  it("names a person once who already had the file through a folder", async () => {
+    render(
+      <ResourceBrowser
+        {...baseProps}
+        onLoadResourceShareGrants={vi.fn().mockResolvedValue([activeShareGrant, charlieShareGrant])}
+        onCreateResourceShareGrant={vi
+          .fn()
+          .mockResolvedValue({ ...activeShareGrant, grant_id: "resource_grant_bob_file" })}
+        onRevokeResourceShareGrant={vi.fn()}
+      />
+    );
+
+    fireEvent.contextMenu(screen.getByLabelText("Resource prairie-cell-image.png"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Share" }));
+    await screen.findByRole("button", { name: "Revoke read access for bob" });
+    const person = screen.getByLabelText("Person or user ID");
+    fireEvent.change(person, { target: { value: "bob" } });
+    fireEvent.click(screen.getByRole("button", { name: "Share" }));
+
+    await waitFor(() => expect(person).toHaveValue(""));
+    expect(screen.getAllByRole("button", { name: "Revoke read access for bob" })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Revoke read access for charlie" })).toBeInTheDocument();
+  });
+
   it("grants read access to selected resources from the bulk toolbar", async () => {
     const volumeShareGrant: ResourceShareGrantRecord = {
       ...charlieShareGrant,

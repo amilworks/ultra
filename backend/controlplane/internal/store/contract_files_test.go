@@ -535,9 +535,12 @@ var folderContract = []contractCase{
 		if added.AddedCount != 2 || len(added.Memberships) != 2 || added.Collection.ResourceCount != 2 {
 			c.Fatalf("added = %+v", added)
 		}
-		if again := c.addFiles(folder, ids[2], ids[1]); again.AddedCount != 1 || len(again.Memberships) != 2 || again.Collection.ResourceCount != 3 {
+		again := c.addFiles(folder, ids[2], ids[1])
+		if again.AddedCount != 1 || again.Collection.ResourceCount != 3 {
 			c.Fatalf("added again = %+v", again)
 		}
+		member := func(record domain.ResourceCollectionMembershipRecord) string { return record.ResourceID }
+		c.lists(idsOf(again.Memberships, member), ids[2], ids[1])
 		c.lists(c.inFolder(folder, owner, domain.ResourceCollectionResourceListInput{}), ids[0], ids[2], ids[1])
 		c.lists(c.inFolder(folder, owner, domain.ResourceCollectionResourceListInput{Limit: 1, Offset: 1}), ids[2])
 
@@ -559,6 +562,7 @@ var folderContract = []contractCase{
 		if found.ResourceCount != 2 {
 			c.Fatalf("folder = %+v", found)
 		}
+		c.lists(idsOf(c.takeOut(folder, ids[1], ids[2], ids[0]).Memberships, member), ids[0], ids[2], ids[1])
 	}},
 
 	{"taking files out moves a folder up only when there was one", func(c contract) {

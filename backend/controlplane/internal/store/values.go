@@ -27,6 +27,20 @@ func uniqueTrimmedStrings(values []string) []string {
 	return out
 }
 
+func textOr(value string, fallback string) string {
+	if value = strings.TrimSpace(value); value != "" {
+		return value
+	}
+	return strings.TrimSpace(fallback)
+}
+
+func timeOr(value time.Time, fallback time.Time) time.Time {
+	if value.IsZero() {
+		return fallback.UTC()
+	}
+	return value.UTC()
+}
+
 // firstRunes cuts text to at most count characters, never inside one.
 func firstRunes(text string, count int) string {
 	for index := range text {

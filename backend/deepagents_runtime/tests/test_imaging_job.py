@@ -1,4 +1,4 @@
-"""Unit tests for the image.derive_pyramid job runner (no engine binary needed)."""
+"""Unit tests for the image.derive_pyramid job (no engine binary needed)."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
 from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
@@ -26,8 +27,8 @@ from ultra_deepagents.derivatives.errors import (
 from ultra_deepagents.derivatives.locks import DerivativeTarget, publication_lock
 from ultra_deepagents.imaging import derivative_manifest
 from ultra_deepagents.imaging.convert import ConvertResult
-from ultra_deepagents.imaging.job import DerivePyramidJob, run_derive_pyramid_job
-from ultra_deepagents.imaging.transcode import TranscodeResult
+from ultra_deepagents.imaging.job import run_derive_pyramid_job
+from ultra_deepagents.imaging.transcode import TranscodedScene
 from ultra_deepagents.imaging.worker import extract_derive_pyramid_payload
 
 
@@ -73,6 +74,44 @@ def _writing_convert(calls):
         return ConvertResult(src, dst, 0, "", "")
 
     return convert
+
+
+def _derive(tmp_path, steps, *, name="source.ome.tif", axes=None, meta=None, **job):
+    """Run a job for a small source called ``name``. ``steps`` gets what was asked and written.
+
+    ``meta`` is what libbioimage says about the source, or the error it ends with.
+    """
+    src = tmp_path / name
+    src.write_bytes(b"source")
+    sizes = {"T": 1, "C": 1, "Z": 1, "Y": 8, "X": 16, **(axes or {})}
+    info = _viewer_info(names=[f"Channel {index}" for index in range(sizes["C"])])
+    info["axis_sizes"] = sizes
+
+    def native_meta(path):
+        steps.append(f"meta of {Path(path).name}")
+        if isinstance(meta, Exception):
+            raise meta
+        return meta
+
+    def transcode(source, destination):
+        steps.append(f"transcode {Path(source).name}")
+        Path(destination).write_bytes(b"intermediate")
+        return TranscodedScene(series_count=1, series_index=0, series_name="scene-0")
+
+    def convert(source, destination, *, spec):
+        steps.append(f"convert {Path(source).name}")
+        steps.append(asdict(spec))
+        return _writing_convert([])(source, destination, spec=spec)
+
+    dst = tmp_path / "derived" / "file-1__pyramid.tif"
+    return run_derive_pyramid_job(
+        {**_strict_job(src, dst), "fmt": "auto", **job},
+        convert_fn=convert,
+        transcode_fn=transcode,
+        meta_fn=None if meta is None else native_meta,
+        viewer_info_fn=lambda _path: info,
+        source_viewer_info_fn=lambda _path: info,
+    )
 
 
 def _assert_valid_manifest_artifact_pair(manifest_path):
@@ -481,7 +520,7 @@ def test_cross_process_derivation_lock_runs_converter_once(tmp_path):
     script = r"""
 import hashlib, os, pathlib, sys, time
 sys.path.insert(0, sys.argv[1])
-from ultra_deepagents.imaging.derivative_manifest import run_strict_publication
+from ultra_deepagents.imaging.job import run_derive_pyramid_job
 src, dst, counter, start = map(pathlib.Path, sys.argv[2:])
 while not start.exists():
     time.sleep(0.005)
@@ -503,29 +542,22 @@ def viewer(_path):
         },
         "tile_scheme": {"levels": [{"level": 0, "width": 16, "height": 8}]},
     }
-def produce(path):
+def convert(_source, path, *, spec):
     descriptor = os.open(counter, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
     os.write(descriptor, b"call\n")
     os.close(descriptor)
     time.sleep(0.1)
     pathlib.Path(path).write_bytes(b"strict pyramid bytes")
-    return {}
-run_strict_publication(
-    resource_id="file-1",
-    src_path=str(src),
-    dst_path=str(dst),
-    source_sha256=hashlib.sha256(payload).hexdigest(),
-    source_size_bytes=len(payload),
-    viewer_info_fn=viewer,
-    source_viewer_info_fn=None,
-    source_reader="libbioimage",
-    conversion_spec={
-        "tile_size": 512,
-        "compression": "lzw",
-        "layout": "topdirs",
-        "fmt": "bigtiff",
+run_derive_pyramid_job(
+    {
+        "resource_id": "file-1",
+        "src_path": str(src),
+        "dst_path": str(dst),
+        "source_sha256": hashlib.sha256(payload).hexdigest(),
+        "source_size_bytes": len(payload),
     },
-    produce_fn=produce,
+    convert_fn=convert,
+    viewer_info_fn=viewer,
 )
 """
     processes = [
@@ -690,7 +722,7 @@ def test_strict_publication_preserves_old_manifest_when_source_swaps_during_deri
 
     with pytest.raises(StaleDerivativeJobError) as excinfo:
         run_derive_pyramid_job(
-            {**base_job, "force": True},
+            {**base_job, "force": True, "force_id": "again"},
             convert_fn=_writing_convert([]),
             meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
             viewer_info_fn=swapping_derived_viewer,
@@ -744,7 +776,7 @@ def test_final_manifest_commit_recovers_equal_size_artifact_swap_and_preserves_v
     original_replace = derivative_manifest.os.replace
     swapped = False
 
-    def swap_artifact_at_commit(source, target):
+    def swap_artifact_at_commit(source, target, **folders):
         nonlocal swapped
         if os.fspath(target) == os.fspath(manifest_path) and not swapped:
             swapped = True
@@ -753,13 +785,13 @@ def test_final_manifest_commit_recovers_equal_size_artifact_swap_and_preserves_v
             replacement.write_bytes(b"mutant pyramid bytes")
             os.utime(replacement, ns=(current.st_atime_ns, current.st_mtime_ns))
             original_replace(replacement, artifact_path)
-        return original_replace(source, target)
+        return original_replace(source, target, **folders)
 
     monkeypatch.setattr(derivative_manifest.os, "replace", swap_artifact_at_commit)
 
     with pytest.raises(TransientDerivativeError) as excinfo:
         run_derive_pyramid_job(
-            {**job, "force": True},
+            {**job, "force": True, "force_id": "again"},
             convert_fn=_writing_convert([]),
             meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
             viewer_info_fn=lambda _path: _viewer_info(),
@@ -850,7 +882,7 @@ def test_failed_commit_does_not_restore_manifest_with_invalid_prior_referent(mon
 
     with pytest.raises(TransientDerivativeError) as excinfo:
         run_derive_pyramid_job(
-            {**job, "force": True},
+            {**job, "force": True, "force_id": "again"},
             convert_fn=write_second_generation,
             meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
             viewer_info_fn=lambda _path: _viewer_info(),
@@ -876,9 +908,9 @@ def test_final_manifest_commit_rolls_back_when_source_becomes_symlink(monkeypatc
     original_replace = derivative_manifest.os.replace
     swapped = False
 
-    def swap_source_after_commit(source, target):
+    def swap_source_after_commit(source, target, **folders):
         nonlocal swapped
-        result = original_replace(source, target)
+        result = original_replace(source, target, **folders)
         if os.fspath(target) == os.fspath(manifest_path) and not swapped:
             swapped = True
             replacement = tmp_path / "replacement-source"
@@ -891,7 +923,7 @@ def test_final_manifest_commit_rolls_back_when_source_becomes_symlink(monkeypatc
 
     with pytest.raises(StaleDerivativeJobError) as excinfo:
         run_derive_pyramid_job(
-            {**job, "force": True},
+            {**job, "force": True, "force_id": "again"},
             convert_fn=_writing_convert([]),
             meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
             viewer_info_fn=lambda _path: _viewer_info(),
@@ -1023,7 +1055,7 @@ def test_strict_replay_is_invalidated_by_spec_change_and_force(tmp_path):
     assert manifest["conversion_spec"]["requested"]["tile_size"] == 256
     assert manifest["conversion_spec"]["effective"]["tile_size"] == 256
 
-    forced = run_derive_pyramid_job({**changed, "force": True}, **kwargs)
+    forced = run_derive_pyramid_job({**changed, "force": True, "force_id": "again"}, **kwargs)
     assert forced["status"] == "succeeded"
     assert len(calls) == 3
 
@@ -1059,7 +1091,6 @@ def test_forced_envelope_redelivery_replays_once_and_reclaims_previous_digest(tm
         "convert_fn": convert,
         "meta_fn": lambda _path: {"image_num_x": 16, "image_num_y": 8},
         "viewer_info_fn": lambda _path: _viewer_info(),
-        "require_manifest": True,
     }
     first_job = extract_derive_pyramid_payload(envelope("derive-request-1"))
     assert first_job is not None and first_job["force_id"] == "derive-request-1"
@@ -1104,7 +1135,6 @@ def test_forced_redelivery_repairs_private_record_from_durable_journal(monkeypat
         "convert_fn": _writing_convert(calls),
         "meta_fn": lambda _path: {"image_num_x": 16, "image_num_y": 8},
         "viewer_info_fn": lambda _path: _viewer_info(),
-        "require_manifest": True,
     }
     original_cleanup = derivative_manifest._cleanup_publication_workspace
     original_write_force_record = derivative_manifest._write_force_record
@@ -1163,7 +1193,6 @@ def test_transient_force_record_read_failure_retries_without_conversion(monkeypa
         "convert_fn": _writing_convert(calls),
         "meta_fn": lambda _path: {"image_num_x": 16, "image_num_y": 8},
         "viewer_info_fn": lambda _path: _viewer_info(),
-        "require_manifest": True,
     }
     first = run_derive_pyramid_job(job, **kwargs)
     assert first["status"] == "succeeded"
@@ -1349,28 +1378,6 @@ def test_equal_size_in_place_artifact_mutation_after_commit_is_rejected(monkeypa
     assert not list(dst.parent.glob("file-1__pyramid.sha256-*.tif"))
 
 
-def test_strict_auto_format_records_requested_and_effective_specs(tmp_path):
-    src = tmp_path / "source.ome.tif"
-    src.write_bytes(b"source-generation-one")
-    dst = tmp_path / "derived" / "file-1__pyramid.tif"
-
-    run_derive_pyramid_job(
-        {**_strict_job(src, dst), "fmt": "auto"},
-        convert_fn=_writing_convert([]),
-        meta_fn=lambda _path: {
-            "image_num_x": 16,
-            "image_num_y": 8,
-            "image_num_z": 3,
-            "image_num_t": 2,
-        },
-        viewer_info_fn=lambda _path: _viewer_info(),
-    )
-
-    conversion = json.loads(dst.with_suffix(".manifest.json").read_text())["conversion_spec"]
-    assert conversion["requested"]["fmt"] == "auto"
-    assert conversion["effective"]["fmt"] == "ome-bigtiff"
-
-
 @pytest.mark.parametrize(("channel_count", "admitted"), [(9000, False), (400, True)])
 def test_manifest_size_admission_precedes_conversion(tmp_path, channel_count, admitted):
     src = tmp_path / "source.ome.tif"
@@ -1412,21 +1419,10 @@ def test_strict_preferred_reader_binds_czi_scene_provenance(tmp_path):
     source_info = _viewer_info(scene="Scene0")
     source_info["metadata"].update({"reader": "bioio", "scene_count": 3, "selected_scene_index": 0})
 
-    def transcode(source, destination, **kwargs):
-        assert kwargs["prefer"] == "first"
+    def transcode(source, destination):
         with open(destination, "wb") as stream:
             stream.write(b"intermediate")
-        return TranscodeResult(
-            path=destination,
-            series_count=3,
-            series_index=0,
-            series_name="Scene0",
-            num_c=2,
-            num_z=3,
-            dtype="uint16",
-            series_names=["Scene0", "Scene1", "Scene2"],
-            num_t=2,
-        )
+        return TranscodedScene(series_count=3, series_index=0, series_name="Scene0")
 
     run_derive_pyramid_job(
         _strict_job(src, dst),
@@ -1615,128 +1611,89 @@ def test_strict_derivative_rejects_wrong_catalog_sha_before_conversion(tmp_path)
     assert calls == []
 
 
-def test_job_from_dict_defaults_and_spec():
-    job = DerivePyramidJob.from_dict(
-        {"resource_id": "r1", "src_path": "/a.czi", "dst_path": "/d.tif"}
-    )
-    assert job.tile_size == 512 and job.layout == "topdirs" and job.fmt == "bigtiff"
-    assert job.spec().options() == "compression lzw tiles 512 pyramid topdirs"
+@pytest.mark.parametrize("missing", ["source_sha256", "source_size_bytes"])
+def test_a_job_that_does_not_name_a_generation_of_its_source_is_refused(tmp_path, missing):
+    src = tmp_path / "source.ome.tif"
+    src.write_bytes(b"source")
+    job = _strict_job(src, tmp_path / "derived" / "file-1__pyramid.tif")
+    del job[missing]
+
+    with pytest.raises(KeyError, match=missing):
+        run_derive_pyramid_job(job, viewer_info_fn=lambda _path: _viewer_info())
 
 
-def test_runner_converts_and_reports_metadata():
-    seen: dict = {}
+@pytest.mark.parametrize(
+    ("name", "axes", "requested", "effective"),
+    [
+        ("slide.svs", {"C": 3}, "auto", "bigtiff"),
+        ("stack.tif", {"Z": 40}, "auto", "ome-bigtiff"),
+        ("movie.tif", {"T": 40}, "auto", "ome-bigtiff"),
+        ("flat.czi", {}, "auto", "bigtiff"),
+        ("channels.czi", {"C": 2}, "auto", "ome-bigtiff"),
+        ("channels.czi", {"C": 2}, "bigtiff", "ome-bigtiff"),
+        ("stack.tif", {"Z": 40}, "bigtiff", "bigtiff"),
+    ],
+)
+def test_the_format_of_a_pyramid_keeps_every_plane_of_the_source(
+    tmp_path, name, axes, requested, effective
+):
+    steps = []
+    # libbioimage may count the planes of a file in another way than the viewer does.
+    _derive(tmp_path, steps, name=name, axes=axes, meta={"image_num_x": 16}, fmt=requested)
 
-    def fake_convert(src, dst, *, spec):
-        seen["src"], seen["dst"], seen["spec"] = src, dst, spec
-        return ConvertResult(src, dst, 0, "", "")
-
-    def fake_meta(path):
-        if path == "/a.lsm":
-            # source: decodable, not a native tiled pyramid -> proceed to convert
-            return {"image_num_x": 2048, "image_num_y": 2048}
-        assert path == "/d.tif"
-        return {
-            "image_num_resolution_levels": 5,
-            "image_res_l_scales": "1,0.5,0.25,0.125,0.0625",
-            "image_num_x": 2048,
-            "image_num_y": 2048,
-        }
-
-    out = run_derive_pyramid_job(
-        {"resource_id": "r1", "src_path": "/a.lsm", "dst_path": "/d.tif", "tile_size": 256},
-        convert_fn=fake_convert,
-        meta_fn=fake_meta,
-    )
-    assert out["status"] == "succeeded"
-    assert out["resource_id"] == "r1"
-    assert out["derived_path"] == "/d.tif"
-    assert out["levels"] == 5
-    assert out["num_x"] == 2048
-    assert seen["src"] == "/a.lsm"
-    assert seen["spec"].tile_size == 256
+    manifest = json.loads((tmp_path / "derived" / "file-1__pyramid.manifest.json").read_text())
+    assert manifest["conversion_spec"]["requested"]["fmt"] == requested
+    assert manifest["conversion_spec"]["effective"]["fmt"] == effective
+    assert steps[-1] == manifest["conversion_spec"]["effective"]
 
 
-def test_auto_fmt_volume_derives_ome_bigtiff():
-    # A z-stack source must derive to OME-BigTIFF so its Z planes survive (plain
-    # BigTIFF flattens a multichannel OME hyperstack to a single plane).
-    seen = {}
+@pytest.mark.parametrize("name", ["scene.czi", "stage.nd2", "scan.lif", "scan.lif_15", "cell.r3d"])
+def test_a_microscopy_file_is_converted_from_what_bioio_wrote(tmp_path, name):
+    steps = []
+    result = _derive(tmp_path, steps, name=name, meta=AssertionError("libbioimage was asked"))
 
-    def fake_convert(src, dst, *, spec):
-        seen["fmt"] = spec.fmt
-        return ConvertResult(src, dst, 0, "", "")
-
-    out = run_derive_pyramid_job(
-        {"resource_id": "r", "src_path": "/v.ome.tiff", "dst_path": "/d.tif", "fmt": "auto"},
-        convert_fn=fake_convert,
-        meta_fn=lambda _p: {
-            "image_num_x": 4096,
-            "image_num_y": 4096,
-            "image_num_z": 80,
-            "image_num_c": 7,
-        },
-    )
-    assert seen["fmt"] == "ome-bigtiff" and out["fmt"] == "ome-bigtiff"
+    assert result["status"] == "succeeded"
+    assert steps[:-1] == [f"transcode {name}", "convert artifact.tif.transcode.ome.tif"]
+    # The intermediate file is as large as the source, so it does not stay.
+    assert [path.name for path in (tmp_path / ".staging").rglob("*") if path.is_file()] == [
+        "request.json"
+    ]
 
 
-def test_auto_fmt_flat_2d_derives_bigtiff():
-    # A flat 2D slide stays BigTIFF (tile-addressable; OME wrapper breaks -tile).
-    seen = {}
-
-    def fake_convert(src, dst, *, spec):
-        seen["fmt"] = spec.fmt
-        return ConvertResult(src, dst, 0, "", "")
-
-    run_derive_pyramid_job(
-        {"resource_id": "r", "src_path": "/big.svs", "dst_path": "/d.tif", "fmt": "auto"},
-        convert_fn=fake_convert,
-        meta_fn=lambda _p: {
-            "image_num_x": 50000,
-            "image_num_y": 40000,
-            "image_num_z": 1,
-            "image_num_c": 3,
-        },
-    )
-    assert seen["fmt"] == "bigtiff"
+@pytest.mark.parametrize(
+    "meta",
+    [
+        {"image_num_x": 8000, "image_num_resolution_levels": 6},  # its levels have no tiles
+        {"image_num_x": 8000, "image_num_resolution_levels": 1, "tile_num_x": 256},
+        RuntimeError("the metadata cannot be read"),
+        None,  # without libbioimage's Python binding
+    ],
+)
+def test_any_other_file_is_converted_itself(tmp_path, meta):
+    steps = []
+    assert _derive(tmp_path, steps, meta=meta)["status"] == "succeeded"
+    assert steps[-2] == "convert source.ome.tif"
+    assert not any(str(step).startswith("transcode") for step in steps)
 
 
-def test_auto_fmt_paged_zstack_derives_ome_bigtiff():
-    seen = {}
+def test_a_source_that_is_a_tiled_pyramid_needs_no_other(tmp_path):
+    steps = []
+    result = _derive(tmp_path, steps, meta={"image_num_resolution_levels": 8, "tile_num_x": 256})
 
-    def fake_convert(src, dst, *, spec):
-        seen["fmt"] = spec.fmt
-        return ConvertResult(src, dst, 0, "", "")
-
-    run_derive_pyramid_job(
-        {"resource_id": "r", "src_path": "/pages.tif", "dst_path": "/d.tif", "fmt": "auto"},
-        convert_fn=fake_convert,
-        meta_fn=lambda _p: {
-            "image_num_x": 1024,
-            "image_num_y": 1024,
-            "image_num_z": 1,
-            "image_num_c": 1,
-            "image_num_p": 40,
-        },
-    )
-    assert seen["fmt"] == "ome-bigtiff"
+    assert result == {
+        "resource_id": "file-1",
+        "derived_path": None,
+        "status": "skipped_native_pyramid_no_manifest",
+    }
+    assert steps == ["meta of source.ome.tif"]
+    assert list((tmp_path / "derived").iterdir()) == []
 
 
-def test_native_tiled_pyramid_source_skips_convert():
-    # A source already exposing a tiled multi-resolution pyramid (e.g. a COG/orthomosaic)
-    # is served tile-by-tile directly, so the potentially huge convert is skipped.
-    called = {"convert": False}
-
-    def fake_convert(src, dst, *, spec):
-        called["convert"] = True
-        return ConvertResult(src, dst, 0, "", "")
-
-    out = run_derive_pyramid_job(
-        {"resource_id": "r", "src_path": "/ortho.tif", "dst_path": "/d.tif", "fmt": "auto"},
-        convert_fn=fake_convert,
-        meta_fn=lambda _p: {"image_num_resolution_levels": 8, "tile_num_x": 256},
-    )
-    assert out["status"] == "skipped_native_pyramid_no_manifest"
-    assert out["derived_path"] is None
-    assert called["convert"] is False
+def test_a_source_that_libbioimage_only_recognizes_is_refused_before_the_conversion(tmp_path):
+    steps = []
+    with pytest.raises(DeterministicDerivativeError, match="^unsupported_source$"):
+        _derive(tmp_path, steps, meta={"format": "Leica"})
+    assert steps == ["meta of source.ome.tif"]
 
 
 def test_strict_native_pyramid_terminal_is_fenced_to_source_generation(tmp_path):
@@ -1775,7 +1732,6 @@ def test_strict_missing_viewer_info_dependency_is_retryable_before_convert(tmp_p
             convert_fn=_writing_convert(calls),
             meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
             viewer_info_fn=None,
-            require_manifest=True,
         )
 
     assert excinfo.value.code == "viewer_info_unavailable"
@@ -1885,203 +1841,6 @@ def test_strict_missing_bioio_dependency_is_retryable(tmp_path):
     assert excinfo.value.code == "transcode_unavailable"
 
 
-def test_pyramidal_but_untiled_source_still_converts():
-    # Multi-resolution but NOT tiled (no tile grid) -> -tile needs a derived tiled pyramid.
-    called = {"convert": False}
-
-    def fake_convert(src, dst, *, spec):
-        called["convert"] = True
-        return ConvertResult(src, dst, 0, "", "")
-
-    out = run_derive_pyramid_job(
-        {"resource_id": "r", "src_path": "/striped.tif", "dst_path": "/d.tif", "fmt": "auto"},
-        convert_fn=fake_convert,
-        meta_fn=lambda _p: {
-            "image_num_x": 8000,
-            "image_num_y": 8000,
-            "image_num_resolution_levels": 6,
-        },  # no tile_num_x
-    )
-    assert called["convert"] is True and out["status"] == "succeeded"
-
-
-def test_auto_fmt_without_engine_falls_back_to_bigtiff():
-    # No meta_fn (native engine absent) keeps the tile-serving default.
-    seen = {}
-
-    def fake_convert(src, dst, *, spec):
-        seen["fmt"] = spec.fmt
-        return ConvertResult(src, dst, 0, "", "")
-
-    run_derive_pyramid_job(
-        {"resource_id": "r", "src_path": "/x.tif", "dst_path": "/d.tif", "fmt": "auto"},
-        convert_fn=fake_convert,
-        meta_fn=None,
-    )
-    assert seen["fmt"] == "bigtiff"
-
-
-def test_undecodable_source_transcodes_via_bioio(tmp_path):
-    # libbioimage can't decode the source (empty meta) -> bioio transcodes it to an
-    # intermediate OME-TIFF, and the pyramid is built from THAT (not the original).
-    src = str(tmp_path / "scan.lif")
-    dst = str(tmp_path / "d.tif")
-    intermediate = dst + ".transcode.ome.tif"
-    seen: dict = {}
-
-    def fake_meta(path):
-        if path.endswith(".transcode.ome.tif"):
-            return {"image_num_x": 3000, "image_num_y": 3000, "image_num_z": 2, "image_num_c": 2}
-        return {}  # source: undecodable by libbioimage
-
-    def fake_transcode(s, d, **_kw):
-        open(d, "w").close()  # create the intermediate so the cleanup has a real file
-        return TranscodeResult(
-            path=d,
-            series_count=16,
-            series_index=4,
-            series_name="Series005",
-            num_c=2,
-            num_z=2,
-            dtype="uint8",
-            series_names=[f"S{i}" for i in range(16)],
-        )
-
-    def fake_convert(s, d, *, spec):
-        seen["convert_src"] = s
-        seen["fmt"] = spec.fmt
-        seen["intermediate_present_at_convert"] = os.path.exists(intermediate)
-        return ConvertResult(s, d, 0, "", "")
-
-    out = run_derive_pyramid_job(
-        {"resource_id": "r", "src_path": src, "dst_path": dst, "fmt": "auto"},
-        convert_fn=fake_convert,
-        meta_fn=fake_meta,
-        transcode_fn=fake_transcode,
-    )
-    assert out["status"] == "succeeded"
-    assert out["transcoded"] is True and out["source_reader"] == "bioio"
-    assert (
-        out["series_count"] == 16 and out["series_index"] == 4 and out["series_name"] == "Series005"
-    )
-    # The pyramid is derived from the transcoded intermediate, not the .lif.
-    assert seen["convert_src"] == intermediate
-    # Multichannel/volume series must stay OME-BigTIFF (preserve channels + z planes).
-    assert seen["fmt"] == "ome-bigtiff"
-    assert seen["intermediate_present_at_convert"] is True
-    # The redundant intermediate is reclaimed after the pyramid exists.
-    assert not os.path.exists(intermediate)
-
-
-def test_decodable_source_does_not_transcode():
-    # A source libbioimage CAN read must never invoke the bioio fallback.
-    called = {"transcode": False}
-
-    def fake_transcode(s, d, **_kw):
-        called["transcode"] = True
-        raise AssertionError("transcode must not run for a decodable source")
-
-    out = run_derive_pyramid_job(
-        {"resource_id": "r", "src_path": "/a.tif", "dst_path": "/d.tif", "fmt": "auto"},
-        convert_fn=lambda s, d, *, spec: ConvertResult(s, d, 0, "", ""),
-        meta_fn=lambda _p: {
-            "image_num_x": 2048,
-            "image_num_y": 2048,
-            "image_num_z": 1,
-            "image_num_c": 1,
-        },
-        transcode_fn=fake_transcode,
-    )
-    assert called["transcode"] is False
-    assert out.get("transcoded") is None
-
-
-def test_prefer_bioio_extension_forces_transcode(tmp_path):
-    # .czi is in PREFER_BIOIO_EXTENSIONS -> route through bioio even though libbioimage
-    # COULD decode it; the pyramid is built from the bioio transcode (Zeiss mosaics read
-    # correctly there). meta_fn(source) is not even consulted for the routing decision.
-    src = str(tmp_path / "scene.czi")
-    dst = str(tmp_path / "d.tif")
-    seen: dict = {}
-
-    def fake_meta(path):
-        # libbioimage CAN read the czi (real geometry), but prefer-bioio overrides it.
-        if path.endswith(".transcode.ome.tif"):
-            return {"image_num_x": 5913, "image_num_y": 5679, "image_num_z": 1, "image_num_c": 2}
-        return {"image_num_x": 5913, "image_num_y": 5679, "image_num_z": 1, "image_num_c": 2}
-
-    def fake_transcode(s, d, **_kw):
-        open(d, "w").close()
-        return TranscodeResult(
-            path=d,
-            series_count=1,
-            series_index=0,
-            series_name="Scene0",
-            num_c=2,
-            num_z=1,
-            dtype="uint16",
-            series_names=["Scene0"],
-        )
-
-    def fake_convert(s, d, *, spec):
-        seen["convert_src"] = s
-        seen["fmt"] = spec.fmt
-        return ConvertResult(s, d, 0, "", "")
-
-    out = run_derive_pyramid_job(
-        {"resource_id": "r", "src_path": src, "dst_path": dst, "fmt": "auto"},
-        convert_fn=fake_convert,
-        meta_fn=fake_meta,
-        transcode_fn=fake_transcode,
-    )
-    assert out["transcoded"] is True and out["source_reader"] == "bioio"
-    assert seen["convert_src"].endswith(".transcode.ome.tif")  # built from bioio, not the czi
-    assert seen["fmt"] == "ome-bigtiff"  # 2 channels -> keep them
-
-
-def test_prefer_bioio_soft_falls_back_to_libbioimage(tmp_path):
-    # If bioio cannot read a prefer-bioio source, fall back to a normal libbioimage
-    # convert of the source — don't discard a working native render.
-    from ultra_deepagents.imaging.transcode import TranscodeInputError
-
-    src = str(tmp_path / "scene.czi")
-    dst = str(tmp_path / "d.tif")
-    seen: dict = {}
-
-    def fake_meta(_path):
-        return {"image_num_x": 4000, "image_num_y": 4000, "image_num_z": 1, "image_num_c": 1}
-
-    def failing_transcode(s, d, **_kw):
-        raise TranscodeInputError("bioio cannot read this czi variant")
-
-    def fake_convert(s, d, *, spec):
-        seen["convert_src"] = s
-        seen["fmt"] = spec.fmt
-        return ConvertResult(s, d, 0, "", "")
-
-    out = run_derive_pyramid_job(
-        {"resource_id": "r", "src_path": src, "dst_path": dst, "fmt": "auto"},
-        convert_fn=fake_convert,
-        meta_fn=fake_meta,
-        transcode_fn=failing_transcode,
-    )
-    assert out["status"] == "succeeded"
-    assert out.get("transcoded") is None  # bioio failed -> libbioimage path taken
-    assert seen["convert_src"] == src  # converted the original czi, no intermediate
-    assert seen["fmt"] == "bigtiff"  # flat single-channel 2D -> bigtiff
-    assert not os.path.exists(dst + ".transcode.ome.tif")  # intermediate cleaned up
-
-
-def test_runner_propagates_convert_failure():
-    def failing(src, dst, *, spec):
-        raise RuntimeError("imgcnv conversion failed")
-
-    with pytest.raises(RuntimeError, match="imgcnv conversion failed"):
-        run_derive_pyramid_job(
-            {"resource_id": "r", "src_path": "/a", "dst_path": "/d"}, convert_fn=failing
-        )
-
-
 def test_extract_payload_from_image_job_envelope():
     env = {
         "job_id": "derive-request-7",
@@ -2112,22 +1871,6 @@ def test_extract_payload_accepts_direct_job_dict():
     assert extract_derive_pyramid_payload(direct) == direct
 
 
-def test_runner_metadata_is_best_effort():
-    def ok_convert(src, dst, *, spec):
-        return ConvertResult(src, dst, 0, "", "")
-
-    def bad_meta(path):
-        raise ValueError("cannot read meta")
-
-    out = run_derive_pyramid_job(
-        {"resource_id": "r", "src_path": "/a", "dst_path": "/d"},
-        convert_fn=ok_convert,
-        meta_fn=bad_meta,
-    )
-    assert out["status"] == "succeeded"
-    assert "meta_warning" in out
-
-
 def test_prefer_bioio_default_set_covers_proprietary_microscopy_formats():
     # The baked-in default routes the proprietary microscopy formats (that libbioimage
     # reads poorly or not at all) through bioio deterministically, and does NOT include
@@ -2152,42 +1895,3 @@ def test_prefer_bioio_env_override_replaces_default():
             del os.environ["ULTRA_IMGSVC_PREFER_BIOIO_EXTS"]
         else:
             os.environ["ULTRA_IMGSVC_PREFER_BIOIO_EXTS"] = prev
-
-
-def test_nd2_routes_through_bioio_transcode(tmp_path):
-    # A Nikon .nd2 (no libbioimage reader) must go straight to the bioio transcode lane —
-    # meta_fn(source) is never consulted for the routing decision.
-    src = str(tmp_path / "acquisition.nd2")
-    dst = str(tmp_path / "d.tif")
-    seen: dict = {}
-
-    def fake_meta(path):
-        if path.endswith(".transcode.ome.tif"):
-            return {"image_num_x": 2048, "image_num_y": 2048, "image_num_z": 1, "image_num_c": 3}
-        raise AssertionError("meta_fn must NOT be called on the .nd2 source (prefer-bioio)")
-
-    def fake_transcode(s, d, **_kw):
-        open(d, "w").close()
-        return TranscodeResult(
-            path=d,
-            series_count=1,
-            series_index=0,
-            series_name="XYPos0",
-            num_c=3,
-            num_z=1,
-            dtype="uint16",
-            series_names=["XYPos0"],
-        )
-
-    def fake_convert(s, d, *, spec):
-        seen["convert_src"] = s
-        return ConvertResult(s, d, 0, "", "")
-
-    out = run_derive_pyramid_job(
-        {"resource_id": "r", "src_path": src, "dst_path": dst, "fmt": "auto"},
-        convert_fn=fake_convert,
-        meta_fn=fake_meta,
-        transcode_fn=fake_transcode,
-    )
-    assert out["transcoded"] is True and out["source_reader"] == "bioio"
-    assert seen["convert_src"].endswith(".transcode.ome.tif")

@@ -265,7 +265,6 @@ async def _handle(
                 meta_fn=meta_fn,
                 viewer_info_fn=viewer_info_fn,
                 source_viewer_info_fn=source_viewer_info_fn,
-                require_manifest=True,
             )
     except Exception as exc:
         return await _settle_failure(job_type, job, exc, delivery.attempt, max_deliver)

@@ -40,6 +40,7 @@ from ultra_deepagents.derivatives.files import (
     write_new,
 )
 from ultra_deepagents.derivatives.locks import DerivativeTarget, publication_lock, work_lock
+from ultra_deepagents.imaging.convert import PyramidSpec
 from ultra_deepagents.safe_storage import open_directory_chain_no_follow
 
 SCHEMA_V1 = "ultra.image-derived-pyramid-manifest.v1"
@@ -64,7 +65,9 @@ _PYRAMID_LAYOUTS = frozenset({"subdirs", "topdirs"})
 _PYRAMID_FORMATS = frozenset({"bigtiff", "ome-bigtiff"})
 
 ViewerInfoFn = Callable[[str], dict[str, Any]]
-ProduceFn = Callable[[str], dict[str, Any]]
+# Writes the pyramid of the source to a path. Gives what it knows about the scene it took, in the
+# words of the manifest's ``producer``, or None if the source is a tiled pyramid itself.
+ProduceFn = Callable[[str, PyramidSpec], dict[str, Any] | None]
 
 
 def _strict_int(value: Any, *, field: str, minimum: int = 0) -> int:
@@ -1076,6 +1079,12 @@ def _restore_manifest_snapshot_quick(
 def _effective_pyramid_spec(
     requested: dict[str, Any], semantics: dict[str, Any], reader: str
 ) -> dict[str, Any]:
+    """The requested spec with the format that keeps every plane of the source.
+
+    In a plain BigTIFF ``imgcnv`` keeps a single plane of a stack, of a time series, and of the
+    channels that bioio wrote to an OME-TIFF. Every other picture stays a plain BigTIFF, because
+    the tiles of an OME-BigTIFF cannot be read one by one.
+    """
     effective = dict(requested)
     axes = semantics["axis_sizes"]
     multidimensional = axes["T"] > 1 or axes["Z"] > 1
@@ -1271,32 +1280,17 @@ def _run_strict_publication(
     artifact_published = False
     publication_succeeded = False
     try:
-        result = produce_fn(str(temp_path))
-        if result.get("status") == "skipped_native_pyramid_no_manifest":
+        scene = produce_fn(str(temp_path), PyramidSpec(**conversion_spec["effective"]))
+        if scene is None:
             with publication_lock(target):
                 target.require_unchanged(source_stat)
-                return result
-        if result.get("source_reader") not in (None, producer["reader"]):
-            raise DeterministicDerivativeError("producer_reader_mismatch")
-        for result_key, producer_key in (
-            ("series_count", "series_count"),
-            ("series_index", "series_index"),
-            ("series_name", "series_name"),
-        ):
-            if result_key in result and result[result_key] != producer[producer_key]:
-                raise DeterministicDerivativeError("producer_scene_mismatch")
-        effective_result = {
-            key: result.get(key, conversion_spec["effective"][key])
-            for key in ("tile_size", "compression", "layout", "fmt")
-        }
-        if (
-            _pyramid_spec(
-                effective_result,
-                field="conversion_spec.effective",
-            )
-            != conversion_spec["effective"]
-        ):
-            raise DeterministicDerivativeError("effective_conversion_spec_mismatch")
+                return {
+                    "resource_id": target.resource_id,
+                    "derived_path": None,
+                    "status": "skipped_native_pyramid_no_manifest",
+                }
+        if any(producer[key] != value for key, value in scene.items()):
+            raise DeterministicDerivativeError("producer_scene_mismatch")
 
         # Publication is fenced to the exact source generation observed before work.
         target.require_unchanged(source_stat)
@@ -1497,14 +1491,12 @@ def _run_strict_publication(
 
         _cleanup_publication_workspace(destination)
 
-        result.update(
-            {
-                "derived_path": str(artifact_path),
-                "manifest_path": str(manifest_path),
-                "status": "succeeded",
-            }
-        )
-        return result
+        return {
+            "resource_id": target.resource_id,
+            "derived_path": str(artifact_path),
+            "manifest_path": str(manifest_path),
+            "status": "succeeded",
+        }
     finally:
         rollback_error: BaseException | None = None
         if publication_locked and publication_guard is not None:

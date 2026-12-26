@@ -32,7 +32,7 @@ from ultra_deepagents.imaging import bioio_engine, worker
 from ultra_deepagents.imaging import engine as imaging_engine
 from ultra_deepagents.imaging.convert import ConvertResult
 from ultra_deepagents.imaging.job import run_derive_pyramid_job
-from ultra_deepagents.imaging.transcode import TranscodeResult
+from ultra_deepagents.imaging.transcode import TranscodedScene
 from ultra_deepagents.worker.loop import WorkerLoop
 from worker_stand_ins import NATS, Message, settle, until
 
@@ -138,21 +138,10 @@ def test_generic_metadata_only_bioio_scene_zero_publishes_through_worker_resolve
     derived = json.loads(json.dumps(strict))
     derived["display_defaults"] = {"channels": [1]}
 
-    def transcode(_src, dst, *, prefer):
-        assert prefer == "first"
+    def transcode(_src, dst):
         with open(dst, "wb") as stream:
             stream.write(b"intermediate")
-        return TranscodeResult(
-            dst,
-            2,
-            0,
-            "Scene:0",
-            num_c=2,
-            num_z=1,
-            num_t=1,
-            dtype="uint16",
-            series_names=["Scene:0", "Scene:1"],
-        )
+        return TranscodedScene(series_count=2, series_index=0, series_name="Scene:0")
 
     def convert(src, dst, *, spec):
         assert src.endswith(".transcode.ome.tif")
@@ -176,7 +165,6 @@ def test_generic_metadata_only_bioio_scene_zero_publishes_through_worker_resolve
         transcode_fn=transcode,
         viewer_info_fn=lambda _path: derived,
         source_viewer_info_fn=source_resolver,
-        require_manifest=True,
     )
 
     manifest = json.loads(destination.with_suffix(".manifest.json").read_text())
@@ -589,7 +577,6 @@ def test_ack_happens_only_after_manifest_commit(monkeypatch, tmp_path):
             super()._answer(answer)
 
     def _publish(job, **kwargs):
-        assert kwargs["require_manifest"] is True
         manifest.write_text("{}")
         return {
             "resource_id": "res_1",

@@ -139,21 +139,30 @@ func reviewResults(j domain.TrainingJobRecord, input *domain.UpdateTrainingJobSt
 	return updates, nil
 }
 
-// checkTrainingLease fences a status receipt. A review job always needs the
-// current lease token; any other job is checked when the worker sends one. A
-// queued job may still be failed without a lease (the publish failed).
+var errTrainingLeaseLost = Conflictf("the training job lease is no longer held")
+
+// checkTrainingJobUpdate is the rule for every report about a job.
 //
-// The token alone decides, matching RenewTrainingJobLease: a worker whose
-// lease expired while nobody else took the job is still the current holder
-// (acquiring an expired lease rotates the token, so a replaced holder fails).
-func checkTrainingLease(j domain.TrainingJobRecord, in domain.UpdateTrainingJobStatusInput, token string) error {
-	if j.Status == "queued" && in.Status == "failed" && in.LeaseToken == "" {
-		return nil
+// A finished job stays finished: the same status again is a repeat that
+// changes nothing, any other status is a conflict. An open job changes only
+// with the token of the lease that is held on it. The token alone decides,
+// matching RenewTrainingJobLease: a worker whose lease expired while nobody
+// else took the job is still the current holder (acquiring an expired lease
+// rotates the token, so a replaced holder fails). Where no lease is held there
+// is no token to send, and a review job can then only fail before its start
+// (the publish failed).
+func checkTrainingJobUpdate(j domain.TrainingJobRecord, in domain.UpdateTrainingJobStatusInput, heldToken string) (repeated bool, err error) {
+	if trainingJobStatusIsTerminal(j.Status) {
+		if j.Status == in.Status {
+			return true, nil
+		}
+		return false, ErrConflict
 	}
-	if (j.Params["review_pool_digest"] != nil || in.LeaseToken != "") && (in.LeaseToken == "" || token != in.LeaseToken) {
-		return Conflictf("the training job lease is no longer held")
+	needsLease := j.Params["review_pool_digest"] != nil && !(j.Status == "queued" && in.Status == "failed")
+	if in.LeaseToken != heldToken || (needsLease && heldToken == "") {
+		return false, errTrainingLeaseLost
 	}
-	return nil
+	return false, nil
 }
 
 // reviewCandidateLineageSQL reads the warm-start lineage and the newest frozen
@@ -186,10 +195,6 @@ func reviewCandidate(j domain.TrainingJobRecord, in *domain.UpdateTrainingJobSta
 }
 
 func (s *MemoryStore) applyTrainingResultLocked(j domain.TrainingJobRecord, in *domain.UpdateTrainingJobStatusInput) error {
-	lease := s.training.jobLeases[j.JobID]
-	if err := checkTrainingLease(j, *in, lease.LeaseToken); err != nil {
-		return err
-	}
 	updates, err := reviewResults(j, in, s.training.statuses[j.ModelKey].ActiveModelVersion, func(id string) (domain.TrainingReviewFrame, error) {
 		f, ok := s.training.reviewFrames[id]
 		if !ok || !s.reviewAccessibleLocked(f, j.OwnerUserID) || s.reviewGoldLocked(f) {
@@ -231,16 +236,7 @@ func (s *MemoryStore) applyTrainingResultLocked(j domain.TrainingJobRecord, in *
 }
 
 func applyTrainingResultTx(ctx context.Context, tx pgx.Tx, j domain.TrainingJobRecord, in *domain.UpdateTrainingJobStatusInput) error {
-	var token, active string
-	if j.Params["review_pool_digest"] != nil || in.LeaseToken != "" {
-		err := tx.QueryRow(ctx, `SELECT lease_token FROM control_training_job_leases WHERE job_id=$1 FOR UPDATE`, j.JobID).Scan(&token)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		if err = checkTrainingLease(j, *in, token); err != nil {
-			return err
-		}
-	}
+	var active string
 	if j.Params["review_pool_digest"] != nil && in.Status == "succeeded" {
 		if err := tx.QueryRow(ctx, `SELECT COALESCE(active_model_version,'') FROM control_training_model_status WHERE model_key=$1 FOR SHARE`, j.ModelKey).Scan(&active); err != nil {
 			return err

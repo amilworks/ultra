@@ -331,7 +331,7 @@ func TestTrainingJobLeaseLifecycle(t *testing.T) {
 	}
 
 	// Release: wrong token conflicts, right token releases, repeat is a no-op,
-	// and renewing a released lease is the authoritative not-found.
+	// and renewing a released lease is the conflict on which a trainer stops.
 	if err := memory.ReleaseTrainingJobLease(ctx, domain.ReleaseTrainingJobLeaseInput{
 		JobID: job.JobID, LeaseToken: lease.LeaseToken,
 	}); !errors.Is(err, ErrConflict) {
@@ -349,8 +349,8 @@ func TestTrainingJobLeaseLifecycle(t *testing.T) {
 	}
 	if _, err := memory.RenewTrainingJobLease(ctx, domain.RenewTrainingJobLeaseInput{
 		JobID: job.JobID, LeaseToken: lease2.LeaseToken, TTL: time.Minute,
-	}); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("renew with no lease: err = %v, want ErrNotFound", err)
+	}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("renew with no lease: err = %v, want ErrConflict", err)
 	}
 
 	// Terminal jobs never lease.

@@ -4894,9 +4894,9 @@ paths:
           required: false
           description: >-
             The lease token returned by POST /v2/training/jobs/{job_id}/lease.
-            Required for review-pool jobs. Optional for other jobs, but when sent
-            it must equal the current lease token. A queued job may be failed
-            without it (a publish or adapter failure before any lease exists).
+            As long as a lease is held on the job, only its token is accepted.
+            Review-pool jobs always need one. A queued job may be failed without
+            it (a publish or adapter failure before any lease exists).
           schema: { type: string }
       requestBody:
         required: true
@@ -4931,7 +4931,7 @@ paths:
         "400": { description: Invalid status or a malformed review receipt (for example a non-hex digest or an out-of-bounds box) }
         "401": { description: Worker credentials required }
         "404": { description: Job not found }
-        "409": { description: "Stale lease, changed active model or snapshot, or a conflicting terminal status" }
+        "409": { description: "Stale or missing lease token, changed active model or snapshot, or a conflicting terminal status" }
   /v2/training/jobs/{job_id}/benchmark-result:
     parameters:
       - { name: job_id, in: path, required: true, schema: { type: string } }

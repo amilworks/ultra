@@ -337,13 +337,14 @@ func (s *MemoryStore) UpdateTrainingJobStatus(ctx context.Context, input domain.
 	if !ok {
 		return domain.TrainingJobRecord{}, ErrNotFound
 	}
-	if trainingJobStatusIsTerminal(job.Status) {
-		if job.Status == status {
-			return cloneTrainingJob(job), nil
-		}
-		return domain.TrainingJobRecord{}, ErrConflict
-	}
 	input.Status = status
+	repeated, err := checkTrainingJobUpdate(job, input, s.training.jobLeases[job.JobID].LeaseToken)
+	if err != nil {
+		return domain.TrainingJobRecord{}, err
+	}
+	if repeated {
+		return cloneTrainingJob(job), nil
+	}
 	if err := s.applyTrainingResultLocked(job, &input); err != nil {
 		return domain.TrainingJobRecord{}, err
 	}
@@ -454,17 +455,14 @@ func (s *MemoryStore) RenewTrainingJobLease(ctx context.Context, input domain.Re
 	if trainingJobStatusIsTerminal(job.Status) {
 		return domain.TrainingJobLeaseRecord{}, ErrConflict
 	}
-	lease, ok := s.training.jobLeases[job.JobID]
-	if !ok {
-		return domain.TrainingJobLeaseRecord{}, ErrNotFound
-	}
 	// Token match alone authorizes renewal — even of an EXPIRED lease (the
 	// run-lease revival rule): a trainer that survived a control-plane outage
-	// must be able to revive its lease and keep its GPU-hours computation. If
-	// the lease row was removed (release/recovery), the lookup above misses
-	// and the worker gets the authoritative not-found instead.
-	if lease.LeaseToken != strings.TrimSpace(input.LeaseToken) {
-		return domain.TrainingJobLeaseRecord{}, ErrConflict
+	// must be able to revive its lease and keep its GPU-hours computation. A
+	// lease that was taken away is a conflict like a replaced one: that is the
+	// answer on which the trainer stops.
+	lease, held := s.training.jobLeases[job.JobID]
+	if !held || lease.LeaseToken != strings.TrimSpace(input.LeaseToken) {
+		return domain.TrainingJobLeaseRecord{}, errTrainingLeaseLost
 	}
 	now := leaseNow(input.Now)
 	lease.LeaseExpiresAt = now.Add(positiveLeaseTTL(input.TTL))

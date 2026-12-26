@@ -503,13 +503,18 @@ FOR UPDATE`, strings.TrimSpace(input.JobID)))
 	if err != nil {
 		return domain.TrainingJobRecord{}, mapPgError(err)
 	}
-	if trainingJobStatusIsTerminal(existing.Status) {
-		if existing.Status == status {
-			return cloneTrainingJob(existing), nil
-		}
-		return domain.TrainingJobRecord{}, ErrConflict
+	lease, err := trainingJobLeaseTx(ctx, tx, existing.JobID)
+	if err != nil {
+		return domain.TrainingJobRecord{}, err
 	}
 	input.Status = status
+	repeated, err := checkTrainingJobUpdate(existing, input, lease.LeaseToken)
+	if err != nil {
+		return domain.TrainingJobRecord{}, err
+	}
+	if repeated {
+		return existing, nil
+	}
 	if err := applyTrainingResultTx(ctx, tx, existing, &input); err != nil {
 		return domain.TrainingJobRecord{}, err
 	}
@@ -600,6 +605,32 @@ LIMIT $2`,
 	return records, nil
 }
 
+// trainingLeaseNowTx is the time that leases are measured with. Several control
+// planes write and compare them, so it is the database's own, unless the caller
+// names a time.
+func trainingLeaseNowTx(ctx context.Context, tx pgx.Tx, named time.Time) (time.Time, error) {
+	if !named.IsZero() {
+		return named.UTC(), nil
+	}
+	var now time.Time
+	err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now)
+	return now.UTC(), mapPgError(err)
+}
+
+// trainingJobLeaseTx reads the lease on a job, live or expired. The zero value
+// says that nobody holds the job.
+func trainingJobLeaseTx(ctx context.Context, tx pgx.Tx, jobID string) (domain.TrainingJobLeaseRecord, error) {
+	lease, err := scanTrainingJobLeaseRow(tx.QueryRow(ctx, `
+SELECT job_id, worker_id, lease_token, lease_expires_at, created_at, updated_at
+FROM control_training_job_leases
+WHERE job_id = $1
+FOR UPDATE`, jobID))
+	if errors.Is(err, ErrNotFound) {
+		return domain.TrainingJobLeaseRecord{}, nil
+	}
+	return lease, err
+}
+
 func (s *PostgresStore) AcquireTrainingJobLease(ctx context.Context, input domain.AcquireTrainingJobLeaseInput) (domain.TrainingJobLeaseRecord, domain.TrainingJobRecord, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -618,19 +649,18 @@ FOR UPDATE`, strings.TrimSpace(input.JobID)))
 	if trainingJobStatusIsTerminal(job.Status) {
 		return domain.TrainingJobLeaseRecord{}, domain.TrainingJobRecord{}, ErrConflict
 	}
-	now := leaseNow(input.Now)
-	existingLease, err := scanTrainingJobLeaseRow(tx.QueryRow(ctx, `
-SELECT job_id, worker_id, lease_token, lease_expires_at, created_at, updated_at
-FROM control_training_job_leases
-WHERE job_id = $1
-FOR UPDATE`, job.JobID))
-	if err == nil && existingLease.LeaseExpiresAt.After(now) {
-		return domain.TrainingJobLeaseRecord{}, domain.TrainingJobRecord{}, ErrConflict
-	}
-	if err != nil && !errors.Is(err, ErrNotFound) {
+	now, err := trainingLeaseNowTx(ctx, tx, input.Now)
+	if err != nil {
 		return domain.TrainingJobLeaseRecord{}, domain.TrainingJobRecord{}, err
 	}
-	lease, err := scanTrainingJobLeaseRow(tx.QueryRow(ctx, `
+	lease, err := trainingJobLeaseTx(ctx, tx, job.JobID)
+	if err != nil {
+		return domain.TrainingJobLeaseRecord{}, domain.TrainingJobRecord{}, err
+	}
+	if lease.LeaseExpiresAt.After(now) {
+		return domain.TrainingJobLeaseRecord{}, domain.TrainingJobRecord{}, ErrConflict
+	}
+	lease, err = scanTrainingJobLeaseRow(tx.QueryRow(ctx, `
 INSERT INTO control_training_job_leases (job_id, worker_id, lease_token, lease_expires_at, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, $5)
 ON CONFLICT (job_id) DO UPDATE
@@ -697,24 +727,23 @@ FOR UPDATE`, strings.TrimSpace(input.JobID)).Scan(&status); err != nil {
 	if trainingJobStatusIsTerminal(status) {
 		return domain.TrainingJobLeaseRecord{}, ErrConflict
 	}
-	existing, err := scanTrainingJobLeaseRow(tx.QueryRow(ctx, `
-SELECT job_id, worker_id, lease_token, lease_expires_at, created_at, updated_at
-FROM control_training_job_leases
-WHERE job_id = $1
-FOR UPDATE`, strings.TrimSpace(input.JobID)))
+	lease, err := trainingJobLeaseTx(ctx, tx, strings.TrimSpace(input.JobID))
 	if err != nil {
 		return domain.TrainingJobLeaseRecord{}, err
 	}
 	// Token match alone authorizes renewal — even of an EXPIRED lease (the
 	// run-lease revival rule): a trainer that survived a control-plane outage
 	// must be able to revive its lease and keep its (expensive, GPU-hours)
-	// computation. If release/recovery already removed the lease row, the
-	// lookup above returns the authoritative not-found instead.
-	if existing.LeaseToken != strings.TrimSpace(input.LeaseToken) {
-		return domain.TrainingJobLeaseRecord{}, ErrConflict
+	// computation. A lease that was taken away is a conflict like a replaced
+	// one: that is the answer on which the trainer stops.
+	if lease.LeaseToken == "" || lease.LeaseToken != strings.TrimSpace(input.LeaseToken) {
+		return domain.TrainingJobLeaseRecord{}, errTrainingLeaseLost
 	}
-	now := leaseNow(input.Now)
-	lease, err := scanTrainingJobLeaseRow(tx.QueryRow(ctx, `
+	now, err := trainingLeaseNowTx(ctx, tx, input.Now)
+	if err != nil {
+		return domain.TrainingJobLeaseRecord{}, err
+	}
+	lease, err = scanTrainingJobLeaseRow(tx.QueryRow(ctx, `
 UPDATE control_training_job_leases
 SET lease_expires_at = $3,
     updated_at = $4

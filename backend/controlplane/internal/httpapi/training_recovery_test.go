@@ -78,25 +78,18 @@ type trainingQueueStandIn struct {
 	refuses     string // a job id
 }
 
-func (q trainingQueueStandIn) TrainingJobsWaiting(ctx context.Context) (bool, error) {
+func (q trainingQueueStandIn) TrainingJobsWaiting(context.Context) (bool, error) {
 	if q.unreachable {
 		return false, errors.New("nats unavailable")
 	}
-	return q.waiting, requireDeadline(ctx)
+	return q.waiting, nil
 }
 
 func (q trainingQueueStandIn) PublishTrainingJob(ctx context.Context, job eventbus.TrainingJob) error {
 	if job.JobID == q.refuses {
 		return errors.New("nats unavailable")
 	}
-	return errors.Join(requireDeadline(ctx), q.MemoryBus.PublishTrainingJob(ctx, job))
-}
-
-func requireDeadline(ctx context.Context) error {
-	if _, ok := ctx.Deadline(); !ok {
-		return errors.New("NATS can keep a caller without a deadline waiting for good")
-	}
-	return nil
+	return q.MemoryBus.PublishTrainingJob(ctx, job)
 }
 
 func TestRecoverTrainingJobsGoesOnWhenOneCannotBeSent(t *testing.T) {

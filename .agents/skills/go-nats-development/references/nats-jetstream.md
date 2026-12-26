@@ -70,6 +70,12 @@ Requeues mint a fresh `domain.NewID("dispatch")` so deliberate requeues survive
 dedup while double-publishes of the same dispatch dedupe. Keep these formats in
 lock-step with the Python worker (see worker-contract.md §Msg-Ids).
 
+A call to NATS waits at most `natsAnswerTimeout` (10 s), less when the caller has less
+time. A message without an answer may still be stored: the client keeps it and sends it
+when the connection is back. So a run whose first message was not confirmed stays queued,
+and the recovery loop sends it two minutes later; a training job fails, and its caller
+is told.
+
 A message must fit the server's `max_payload` (8 MB, `deploy/nats/nats-server.conf`),
 and a job carries the whole conversation. Above it `publish` returns
 `ErrMessageTooLarge`: the run fails at once with a text for the person, HTTP answers

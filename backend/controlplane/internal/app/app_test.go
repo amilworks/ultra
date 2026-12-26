@@ -124,14 +124,14 @@ func TestNATSBusConfigClassifiesPredecessorPending(t *testing.T) {
 	t.Parallel()
 
 	cfg := natsBusConfig(config.Config{
-		NATSURL:                  "nats://127.0.0.1:4222",
-		NATSStream:               "ULTRA_TEST",
-		NATSJobsSubject:          "ultra.test.jobs",
-		NATSDataAgentJobsSubject: "ultra.test.data_agent.jobs",
-		NATSEventsSubject:        "ultra.test.events",
-		NATSCancelSubject:        "ultra.test.cancel",
-		NATSEventConsumer:        "ultra-test-event-ingest",
-		NATSWorkerDurable:        "ultra-test-worker",
+		NATSURL:              "nats://127.0.0.1:4222",
+		NATSStream:           "ULTRA_TEST",
+		NATSJobsSubject:      "ultra.test.jobs",
+		NATSImageJobsSubject: "ultra.test.image.jobs",
+		NATSEventsSubject:    "ultra.test.events",
+		NATSCancelSubject:    "ultra.test.cancel",
+		NATSEventConsumer:    "ultra-test-event-ingest",
+		NATSWorkerDurable:    "ultra-test-worker",
 	})
 
 	if cfg.IngestErrorClassifier == nil {

@@ -26,12 +26,12 @@ type imagingTest struct {
 	router http.Handler
 	store  *store.MemoryStore
 	root   string
-	jobs   *recordingDataAgentJobPublisher
+	jobs   *recordingImageJobPublisher
 }
 
 func newImagingTest(t *testing.T, imageServiceURL, ngffServiceURL string) imagingTest {
 	t.Helper()
-	test := imagingTest{store: store.NewMemoryStore(), root: t.TempDir(), jobs: &recordingDataAgentJobPublisher{}}
+	test := imagingTest{store: store.NewMemoryStore(), root: t.TempDir(), jobs: &recordingImageJobPublisher{}}
 	test.router = NewRouter(ServerDeps{
 		Version:         "test-version",
 		Runs:            runcontrol.NewService(test.store, eventbus.NewMemoryBus()),
@@ -39,7 +39,7 @@ func newImagingTest(t *testing.T, imageServiceURL, ngffServiceURL string) imagin
 		UploadRoot:      test.root,
 		ImageServiceURL: imageServiceURL,
 		NgffServiceURL:  ngffServiceURL,
-		DataAgentJobs:   test.jobs,
+		ImageJobs:       test.jobs,
 	})
 	return test
 }

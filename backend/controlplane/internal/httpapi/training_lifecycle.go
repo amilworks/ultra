@@ -960,9 +960,7 @@ func (deps ServerDeps) handleReleaseTrainingJobLease(w http.ResponseWriter, r *h
 
 func trainingLeaseTTL(seconds float64) time.Duration {
 	if seconds <= 0 {
-		// Training runs are HOURS long; the default sits far above the
-		// data-agent 300/600s defaults (section 9.2) and the OS-thread
-		// keepalive renews at TTL/3 regardless.
+		// Training runs are HOURS long; the OS-thread keepalive renews at TTL/3.
 		return 30 * time.Minute
 	}
 	return time.Duration(seconds * float64(time.Second))

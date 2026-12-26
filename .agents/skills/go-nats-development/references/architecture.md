@@ -139,8 +139,8 @@ captioning, NIfTI decompress, etc.).
 
 Key defaults: HTTP `127.0.0.1:8088` (container: `0.0.0.0:8000`); stream `ULTRA_RUNS`;
 subjects `ultra.runs.jobs` / `ultra.runs.events` / `ultra.runs.cancel` /
-`ultra.data_agent.jobs`; ingest consumer `ultra-control-event-ingest`; worker durable
-`ultra-deepagents-worker`; partitions 64 (env chain
+`ultra.data_agent.jobs` (image jobs) / `ultra.training.jobs`; ingest consumer
+`ultra-control-event-ingest`; worker durable `ultra-deepagents-worker`; partitions 64 (env chain
 `ULTRA_NATS_EVENT_PARTITIONS` → `ULTRA_CONTROL_NATS_EVENT_PARTITIONS` — deliberately
 mirrors the Python worker so one var keeps both sides agreeing); retention 72h/8GiB;
 DB pool max 8; run recovery on (30s interval); retention GC OFF by default (deletes

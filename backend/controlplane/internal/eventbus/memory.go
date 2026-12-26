@@ -10,7 +10,7 @@ import (
 
 type MemoryBus struct {
 	jobs          chan Job
-	dataAgentJobs chan DataAgentJob
+	imageJobs     chan ImageJob
 	trainingJobs  []TrainingJob
 	cancellations chan CancelSignal
 	events        chan domain.RunEventRecord
@@ -27,7 +27,7 @@ type memoryRunEventSubscriber struct {
 const (
 	runEventSubscriberBuffer = 4096
 	jobBufferSize            = 4096
-	dataAgentJobBufferSize   = 4096
+	imageJobBufferSize       = 4096
 	cancelBufferSize         = 4096
 	legacyEventBufferSize    = 1024
 )
@@ -35,7 +35,7 @@ const (
 func NewMemoryBus() *MemoryBus {
 	return &MemoryBus{
 		jobs:          make(chan Job, jobBufferSize),
-		dataAgentJobs: make(chan DataAgentJob, dataAgentJobBufferSize),
+		imageJobs:     make(chan ImageJob, imageJobBufferSize),
 		cancellations: make(chan CancelSignal, cancelBufferSize),
 		events:        make(chan domain.RunEventRecord, legacyEventBufferSize),
 		subscribers:   map[int64]memoryRunEventSubscriber{},
@@ -56,8 +56,8 @@ func (b *MemoryBus) PublishJob(_ context.Context, job Job) error {
 	return offer(b.jobs, job)
 }
 
-func (b *MemoryBus) PublishDataAgentJob(_ context.Context, job DataAgentJob) error {
-	return offer(b.dataAgentJobs, job)
+func (b *MemoryBus) PublishImageJob(_ context.Context, job ImageJob) error {
+	return offer(b.imageJobs, job)
 }
 
 func (b *MemoryBus) PublishCancel(_ context.Context, cancel CancelSignal) error {
@@ -89,8 +89,8 @@ func (b *MemoryBus) Jobs() <-chan Job {
 	return b.jobs
 }
 
-func (b *MemoryBus) DataAgentJobs() <-chan DataAgentJob {
-	return b.dataAgentJobs
+func (b *MemoryBus) ImageJobs() <-chan ImageJob {
+	return b.imageJobs
 }
 
 func (b *MemoryBus) Cancellations() <-chan CancelSignal {

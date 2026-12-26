@@ -72,27 +72,27 @@ func New(cfg config.Config) (*App, error) {
 
 	var bus eventbus.Bus
 	var runEvents eventbus.RunEventSource
-	var dataAgentJobs eventbus.DataAgentJobPublisher
+	var imageJobs eventbus.ImageJobPublisher
 	var trainingJobs eventbus.TrainingJobPublisher
 	var natsBus *eventbus.NATSBus
 	runtime := httpapi.RuntimeSummary{
-		AppVersion:               cfg.AppVersion,
-		StoreBackend:             storeBackend,
-		DispatchMode:             "local_memory",
-		JobTransport:             "local_memory",
-		EventTransport:           "local_memory",
-		NATSConfigured:           false,
-		NATSStream:               cfg.NATSStream,
-		NATSJobsSubject:          cfg.NATSJobsSubject,
-		NATSDataAgentJobsSubject: cfg.NATSDataAgentJobsSubject,
-		NATSEventsSubject:        cfg.NATSEventsSubject,
-		NATSCancelSubject:        cfg.NATSCancelSubject,
-		NATSEventConsumer:        cfg.NATSEventConsumer,
-		ArtifactRoot:             cfg.ArtifactRoot,
-		UploadRoot:               cfg.UploadRoot,
-		RunRecoveryEnabled:       cfg.RunRecoveryEnabled,
-		RunRecoveryIntervalSecs:  cfg.RunRecoveryInterval.Seconds(),
-		RunRecoveryBatchLimit:    cfg.RunRecoveryBatchLimit,
+		AppVersion:              cfg.AppVersion,
+		StoreBackend:            storeBackend,
+		DispatchMode:            "local_memory",
+		JobTransport:            "local_memory",
+		EventTransport:          "local_memory",
+		NATSConfigured:          false,
+		NATSStream:              cfg.NATSStream,
+		NATSJobsSubject:         cfg.NATSJobsSubject,
+		NATSImageJobsSubject:    cfg.NATSImageJobsSubject,
+		NATSEventsSubject:       cfg.NATSEventsSubject,
+		NATSCancelSubject:       cfg.NATSCancelSubject,
+		NATSEventConsumer:       cfg.NATSEventConsumer,
+		ArtifactRoot:            cfg.ArtifactRoot,
+		UploadRoot:              cfg.UploadRoot,
+		RunRecoveryEnabled:      cfg.RunRecoveryEnabled,
+		RunRecoveryIntervalSecs: cfg.RunRecoveryInterval.Seconds(),
+		RunRecoveryBatchLimit:   cfg.RunRecoveryBatchLimit,
 	}
 	if cfg.NATSURL != "" {
 		var err error
@@ -107,7 +107,7 @@ func New(cfg config.Config) (*App, error) {
 		localEvents := eventbus.NewMemoryBus()
 		bus = eventbus.NewSplitBus(natsBus, localEvents)
 		runEvents = localEvents
-		dataAgentJobs = natsBus
+		imageJobs = natsBus
 		trainingJobs = natsBus
 		runtime.DispatchMode = "nats_jetstream"
 		runtime.JobTransport = "nats_jetstream"
@@ -117,7 +117,7 @@ func New(cfg config.Config) (*App, error) {
 		memBus := eventbus.NewMemoryBus()
 		bus = memBus
 		runEvents = memBus
-		dataAgentJobs = memBus
+		imageJobs = memBus
 		trainingJobs = memBus
 	}
 
@@ -259,7 +259,7 @@ func New(cfg config.Config) (*App, error) {
 		DevAdminEnabled:     cfg.DevAdminEnabled,
 		Runtime:             runtime,
 		QueueDiagnostics:    natsBus,
-		DataAgentJobs:       dataAgentJobs,
+		ImageJobs:           imageJobs,
 		TrainingJobs:        trainingJobs,
 		Bisque:              bisqueService,
 		BisqueCredentials:   bisqueCredentialStore,
@@ -303,7 +303,7 @@ func natsBusConfig(cfg config.Config) eventbus.NATSConfig {
 		URL:                    cfg.NATSURL,
 		Stream:                 cfg.NATSStream,
 		JobsSubject:            cfg.NATSJobsSubject,
-		DataAgentJobsSubject:   cfg.NATSDataAgentJobsSubject,
+		ImageJobsSubject:       cfg.NATSImageJobsSubject,
 		TrainingJobsSubject:    cfg.NATSTrainingJobsSubject,
 		EventsSubject:          cfg.NATSEventsSubject,
 		CancelSubject:          cfg.NATSCancelSubject,

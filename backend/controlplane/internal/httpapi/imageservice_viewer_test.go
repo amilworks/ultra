@@ -1858,14 +1858,14 @@ func TestConvertOnUploadEnqueuesPyramidForMicroscopy(t *testing.T) {
 		Runs:            runcontrol.NewService(mem, bus),
 		Store:           mem,
 		UploadRoot:      t.TempDir(),
-		DataAgentJobs:   bus,
+		ImageJobs:       bus,
 		ImageServiceURL: "http://image-service.invalid", // only presence matters for the gate
 	})
 
 	fileID := uploadNamedFileForProxyTest(t, router, "cells.czi", testPNGBytes(t, 4, 4))
 
 	select {
-	case job := <-bus.DataAgentJobs():
+	case job := <-bus.ImageJobs():
 		if job.JobType != "image.derive_pyramid" {
 			t.Fatalf("auto job type = %q, want image.derive_pyramid", job.JobType)
 		}
@@ -1893,14 +1893,14 @@ func TestConvertOnUploadSkipsSmallPlainImage(t *testing.T) {
 		Runs:            runcontrol.NewService(mem, bus),
 		Store:           mem,
 		UploadRoot:      t.TempDir(),
-		DataAgentJobs:   bus,
+		ImageJobs:       bus,
 		ImageServiceURL: "http://image-service.invalid",
 	})
 
 	_ = uploadNamedFileForProxyTest(t, router, "thumb.png", testPNGBytes(t, 4, 4))
 
 	select {
-	case job := <-bus.DataAgentJobs():
+	case job := <-bus.ImageJobs():
 		t.Fatalf("small plain PNG should not auto-derive a pyramid, but enqueued %q", job.JobType)
 	default:
 		// expected: no job
@@ -2157,8 +2157,8 @@ func TestEnsurePyramidDerivationSelfHeals(t *testing.T) {
 	}
 
 	t.Run("enqueues once then throttles", func(t *testing.T) {
-		pub := &recordingDataAgentJobPublisher{}
-		deps := ServerDeps{DataAgentJobs: pub, ImageServiceURL: "http://image-service.invalid"}
+		pub := &recordingImageJobPublisher{}
+		deps := ServerDeps{ImageJobs: pub, ImageServiceURL: "http://image-service.invalid"}
 		rec := newRec("scan.ome.tiff")
 		deps.ensurePyramidDerivation(context.Background(), t.TempDir(), rec, "/data/scan.ome.tiff", "view")
 		deps.ensurePyramidDerivation(context.Background(), t.TempDir(), rec, "/data/scan.ome.tiff", "view")
@@ -2178,8 +2178,8 @@ func TestEnsurePyramidDerivationSelfHeals(t *testing.T) {
 	})
 
 	t.Run("legacy raw artifact does not suppress strict derivation", func(t *testing.T) {
-		pub := &recordingDataAgentJobPublisher{}
-		deps := ServerDeps{DataAgentJobs: pub, ImageServiceURL: "http://image-service.invalid"}
+		pub := &recordingImageJobPublisher{}
+		deps := ServerDeps{ImageJobs: pub, ImageServiceURL: "http://image-service.invalid"}
 		rec := newRec("scan.ome.tiff")
 		root := t.TempDir()
 		if err := os.MkdirAll(filepath.Join(root, "derived"), 0o755); err != nil {
@@ -2195,8 +2195,8 @@ func TestEnsurePyramidDerivationSelfHeals(t *testing.T) {
 	})
 
 	t.Run("skips a non-eligible resource", func(t *testing.T) {
-		pub := &recordingDataAgentJobPublisher{}
-		deps := ServerDeps{DataAgentJobs: pub, ImageServiceURL: "http://image-service.invalid"}
+		pub := &recordingImageJobPublisher{}
+		deps := ServerDeps{ImageJobs: pub, ImageServiceURL: "http://image-service.invalid"}
 		rec := newRec("note.txt")
 		rec.ContentType = "text/plain"
 		deps.ensurePyramidDerivation(context.Background(), t.TempDir(), rec, "/data/note.txt", "view")
@@ -2206,8 +2206,8 @@ func TestEnsurePyramidDerivationSelfHeals(t *testing.T) {
 	})
 
 	t.Run("survives a publish failure without panic", func(t *testing.T) {
-		pub := &recordingDataAgentJobPublisher{err: context.DeadlineExceeded}
-		deps := ServerDeps{DataAgentJobs: pub, ImageServiceURL: "http://image-service.invalid"}
+		pub := &recordingImageJobPublisher{err: context.DeadlineExceeded}
+		deps := ServerDeps{ImageJobs: pub, ImageServiceURL: "http://image-service.invalid"}
 		rec := newRec("scan.ome.tiff")
 		deps.ensurePyramidDerivation(context.Background(), t.TempDir(), rec, "/data/scan.ome.tiff", "view")
 		// No assertion beyond not panicking: the publish errored, the image stays

@@ -86,7 +86,7 @@ func TestCreateUploadVideoExportPublishesSourceBoundRecipe(t *testing.T) {
 		Store:           mem,
 		UploadRoot:      uploadRoot,
 		ImageServiceURL: imageService.URL,
-		DataAgentJobs:   bus,
+		ImageJobs:       bus,
 	})
 	fileID := uploadNamedFileForProxyTest(t, router, "stack.ome.tiff", []byte("source-generation"))
 	req := httptest.NewRequest(
@@ -108,10 +108,10 @@ func TestCreateUploadVideoExportPublishesSourceBoundRecipe(t *testing.T) {
 	if !videoExportRenderIDPattern.MatchString(response.RenderID) || response.FramesTotal != 12 || response.SourceFrames != 12 || response.Sampled {
 		t.Fatalf("response = %+v", response)
 	}
-	var videoJob *eventbus.DataAgentJob
+	var videoJob *eventbus.ImageJob
 	for {
 		select {
-		case job := <-bus.DataAgentJobs():
+		case job := <-bus.ImageJobs():
 			if job.JobType == "image.render_video" {
 				videoJob = &job
 			}

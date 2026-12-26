@@ -3443,7 +3443,7 @@ func (deps ServerDeps) ensurePyramidDerivation(ctx context.Context, root string,
 // not list — e.g. a series-suffixed ".lif_15"), since the engine has already proven it
 // recognized-but-couldn't-decode the image.
 func (deps ServerDeps) enqueuePyramidDerivation(ctx context.Context, root string, record resourceRecord, path, trigger string) {
-	if deps.DataAgentJobs == nil || !deps.imageServiceConfigured() {
+	if deps.ImageJobs == nil || !deps.imageServiceConfigured() {
 		return
 	}
 	if !lowercaseSHA256Pattern.MatchString(strings.ToLower(strings.TrimSpace(record.SHA256))) || record.SizeBytes < 0 {
@@ -3463,13 +3463,12 @@ func (deps ServerDeps) enqueuePyramidDerivation(ctx context.Context, root string
 		return // enqueued recently; assume a convert is already in flight
 	}
 	dst := filepath.Join(root, "derived", derivedPyramidName(record.FileID))
-	if err := deps.DataAgentJobs.PublishDataAgentJob(ctx, eventbus.DataAgentJob{
-		JobID:         domain.NewID("imgjob"),
-		OwnerUserID:   record.Principal.UserID,
-		OwnerOrgID:    record.Principal.OrgID,
-		JobType:       "image.derive_pyramid",
-		ResourceIDs:   []string{record.FileID},
-		ResourceCount: 1,
+	if err := deps.ImageJobs.PublishImageJob(ctx, eventbus.ImageJob{
+		JobID:       domain.NewID("imgjob"),
+		OwnerUserID: record.Principal.UserID,
+		OwnerOrgID:  record.Principal.OrgID,
+		JobType:     "image.derive_pyramid",
+		ResourceIDs: []string{record.FileID},
 		Metadata: domain.JSONMap{
 			"resource_id":       record.FileID,
 			"src_path":          path,

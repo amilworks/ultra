@@ -24,8 +24,8 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.ReadHeaderTimeout <= 0 {
 		t.Fatalf("ReadHeaderTimeout must have a positive default")
 	}
-	if cfg.NATSDataAgentJobsSubject != "ultra.data_agent.jobs" {
-		t.Fatalf("NATSDataAgentJobsSubject = %q, want Data Agent subject", cfg.NATSDataAgentJobsSubject)
+	if cfg.NATSImageJobsSubject != "ultra.data_agent.jobs" {
+		t.Fatalf("NATSImageJobsSubject = %q, want ultra.data_agent.jobs", cfg.NATSImageJobsSubject)
 	}
 	if cfg.NATSCancelSubject != "ultra.runs.cancel" {
 		t.Fatalf("NATSCancelSubject = %q, want cancel subject", cfg.NATSCancelSubject)

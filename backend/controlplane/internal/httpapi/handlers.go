@@ -58,7 +58,7 @@ type ServerDeps struct {
 	DevAdminEnabled   bool
 	Runtime           RuntimeSummary
 	QueueDiagnostics  eventbus.QueueDiagnosticsProvider
-	DataAgentJobs     eventbus.DataAgentJobPublisher
+	ImageJobs         eventbus.ImageJobPublisher
 	TrainingJobs      eventbus.TrainingJobPublisher
 	Bisque            *BisqueService
 	BisqueCredentials *BisqueCredentialStore
@@ -2237,23 +2237,23 @@ type adminPlatformKPIs struct {
 }
 
 type RuntimeSummary struct {
-	AppVersion               string  `json:"app_version,omitempty"`
-	StoreBackend             string  `json:"store_backend"`
-	DispatchMode             string  `json:"dispatch_mode"`
-	JobTransport             string  `json:"job_transport"`
-	EventTransport           string  `json:"event_transport"`
-	NATSConfigured           bool    `json:"nats_configured"`
-	NATSStream               string  `json:"nats_stream,omitempty"`
-	NATSJobsSubject          string  `json:"nats_jobs_subject,omitempty"`
-	NATSDataAgentJobsSubject string  `json:"nats_data_agent_jobs_subject,omitempty"`
-	NATSEventsSubject        string  `json:"nats_events_subject,omitempty"`
-	NATSCancelSubject        string  `json:"nats_cancel_subject,omitempty"`
-	NATSEventConsumer        string  `json:"nats_event_consumer,omitempty"`
-	ArtifactRoot             string  `json:"artifact_root,omitempty"`
-	UploadRoot               string  `json:"upload_root,omitempty"`
-	RunRecoveryEnabled       bool    `json:"run_recovery_enabled"`
-	RunRecoveryIntervalSecs  float64 `json:"run_recovery_interval_seconds,omitempty"`
-	RunRecoveryBatchLimit    int     `json:"run_recovery_batch_limit,omitempty"`
+	AppVersion              string  `json:"app_version,omitempty"`
+	StoreBackend            string  `json:"store_backend"`
+	DispatchMode            string  `json:"dispatch_mode"`
+	JobTransport            string  `json:"job_transport"`
+	EventTransport          string  `json:"event_transport"`
+	NATSConfigured          bool    `json:"nats_configured"`
+	NATSStream              string  `json:"nats_stream,omitempty"`
+	NATSJobsSubject         string  `json:"nats_jobs_subject,omitempty"`
+	NATSImageJobsSubject    string  `json:"nats_image_jobs_subject,omitempty"`
+	NATSEventsSubject       string  `json:"nats_events_subject,omitempty"`
+	NATSCancelSubject       string  `json:"nats_cancel_subject,omitempty"`
+	NATSEventConsumer       string  `json:"nats_event_consumer,omitempty"`
+	ArtifactRoot            string  `json:"artifact_root,omitempty"`
+	UploadRoot              string  `json:"upload_root,omitempty"`
+	RunRecoveryEnabled      bool    `json:"run_recovery_enabled"`
+	RunRecoveryIntervalSecs float64 `json:"run_recovery_interval_seconds,omitempty"`
+	RunRecoveryBatchLimit   int     `json:"run_recovery_batch_limit,omitempty"`
 }
 
 type adminQueueDiagnostics struct {

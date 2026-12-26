@@ -81,42 +81,34 @@ func TestJobJSONMatchesPythonWorkerEnvelope(t *testing.T) {
 	}
 }
 
-func TestDataAgentJobJSONMatchesQueueEnvelope(t *testing.T) {
+func TestImageJobJSONMatchesQueueEnvelope(t *testing.T) {
 	t.Parallel()
 
-	payload, err := json.Marshal(DataAgentJob{
-		JobID:         "data_agent_job_1",
-		DispatchID:    "dispatch-1",
-		OwnerUserID:   "user-1",
-		OwnerOrgID:    "org-1",
-		ProjectID:     "nph-study",
-		JobType:       "caption_resources",
-		ResourceIDs:   []string{"file-a", "file-b"},
-		ResourceCount: 2,
-		InputSelector: domain.JSONMap{"label": "NPH"},
-		Metadata:      domain.JSONMap{"requested_from": "resources_page"},
+	payload, err := json.Marshal(ImageJob{
+		JobID:       "imgjob_1",
+		OwnerUserID: "user-1",
+		OwnerOrgID:  "org-1",
+		JobType:     "image.derive_pyramid",
+		ResourceIDs: []string{"file-a"},
+		Metadata:    domain.JSONMap{"src_path": "/uploads/file-a"},
 	})
 	if err != nil {
-		t.Fatalf("Marshal DataAgentJob: %v", err)
+		t.Fatalf("Marshal ImageJob: %v", err)
 	}
 	var decoded map[string]any
 	if err := json.Unmarshal(payload, &decoded); err != nil {
-		t.Fatalf("Unmarshal DataAgentJob: %v", err)
+		t.Fatalf("Unmarshal ImageJob: %v", err)
 	}
 	for _, key := range []string{
 		"job_id",
-		"dispatch_id",
 		"owner_user_id",
 		"owner_org_id",
-		"project_id",
 		"job_type",
 		"resource_ids",
-		"resource_count",
-		"input_selector",
 		"metadata",
 	} {
 		if _, ok := decoded[key]; !ok {
-			t.Fatalf("data-agent job JSON missing %q in %s", key, payload)
+			t.Fatalf("image job JSON missing %q in %s", key, payload)
 		}
 	}
 }
@@ -271,34 +263,24 @@ func TestNATSMessageIDForExplicitRequeueUsesDispatchID(t *testing.T) {
 	}
 }
 
-func TestNATSMessageIDForDataAgentJobUsesJobID(t *testing.T) {
+func TestNATSMessageIDForImageJobUsesJobID(t *testing.T) {
 	t.Parallel()
 
-	got := natsMessageIDForDataAgentJob(DataAgentJob{JobID: "data_agent_job_abc", JobType: "caption_resources"})
+	got := natsMessageIDForImageJob(ImageJob{JobID: "imgjob_abc", JobType: "image.derive_pyramid"})
 
-	if got != "data-agent-job:data_agent_job_abc" {
-		t.Fatalf("natsMessageIDForDataAgentJob() = %q, want data-agent-job:data_agent_job_abc", got)
+	if got != "image-job:imgjob_abc" {
+		t.Fatalf("natsMessageIDForImageJob() = %q, want image-job:imgjob_abc", got)
 	}
 }
 
-func TestNATSMessageIDForRetriedDataAgentJobUsesDispatchID(t *testing.T) {
-	t.Parallel()
-
-	got := natsMessageIDForDataAgentJob(DataAgentJob{JobID: "data_agent_job_abc", DispatchID: "dispatch-2"})
-
-	if got != "data-agent-job:data_agent_job_abc:dispatch-2" {
-		t.Fatalf("natsMessageIDForDataAgentJob() = %q, want data-agent-job:data_agent_job_abc:dispatch-2", got)
-	}
-}
-
-func TestNATSBusPublishDataAgentJobRequiresConfiguredSubject(t *testing.T) {
+func TestNATSBusPublishImageJobRequiresConfiguredSubject(t *testing.T) {
 	t.Parallel()
 
 	bus := &NATSBus{}
 
-	err := bus.PublishDataAgentJob(context.Background(), DataAgentJob{JobID: "data_agent_job_abc"})
+	err := bus.PublishImageJob(context.Background(), ImageJob{JobID: "imgjob_abc"})
 	if err == nil {
-		t.Fatal("PublishDataAgentJob error = nil, want configuration error")
+		t.Fatal("PublishImageJob error = nil, want configuration error")
 	}
 }
 
@@ -343,7 +325,7 @@ func TestNATSStreamSubjectsDoNotInventDataAgentSubject(t *testing.T) {
 
 	for _, subject := range subjects {
 		if subject == "ultra.data_agent.jobs" {
-			t.Fatalf("subjects = %v, want no default data-agent subject for a bus that did not configure one", subjects)
+			t.Fatalf("subjects = %v, want no default image subject for a bus that did not configure one", subjects)
 		}
 	}
 }
@@ -523,7 +505,7 @@ func TestEnsureNATSStreamPreservesExistingSubjectsWhenUpdatingStream(t *testing.
 		info: &nats.StreamInfo{Config: nats.StreamConfig{
 			Name:        "ULTRA_TEST",
 			Description: "operator-managed stream",
-			Subjects:    []string{"ultra.test.jobs", "ultra.test.events", "ultra.test.cancel", "ultra.test.data_agent.jobs"},
+			Subjects:    []string{"ultra.test.jobs", "ultra.test.events", "ultra.test.cancel", "ultra.test.image.jobs"},
 			MaxAge:      2 * time.Hour,
 			MaxMsgs:     10_000,
 			Storage:     nats.MemoryStorage,
@@ -541,7 +523,7 @@ func TestEnsureNATSStreamPreservesExistingSubjectsWhenUpdatingStream(t *testing.
 	if manager.updated == nil {
 		t.Fatalf("updated stream config = nil, want merged subjects")
 	}
-	want := []string{"ultra.test.jobs", "ultra.test.events", "ultra.test.cancel", "ultra.test.data_agent.jobs"}
+	want := []string{"ultra.test.jobs", "ultra.test.events", "ultra.test.cancel", "ultra.test.image.jobs"}
 	if got := manager.updated.Subjects; !stringSlicesEqual(got, want) {
 		t.Fatalf("updated subjects = %v, want %v", got, want)
 	}
@@ -590,14 +572,14 @@ func TestNATSBusPublishesJobAndRunEvent(t *testing.T) {
 	jobsSubject := "ultra.test." + suffix + ".jobs"
 	eventsSubject := "ultra.test." + suffix + ".events"
 	cancelSubject := "ultra.test." + suffix + ".cancel"
-	dataAgentJobsSubject := "ultra.test." + suffix + ".data_agent.jobs"
+	imageJobsSubject := "ultra.test." + suffix + ".image.jobs"
 	bus, err := NewNATSBus(ctx, NATSConfig{
-		URL:                  url,
-		Stream:               stream,
-		JobsSubject:          jobsSubject,
-		EventsSubject:        eventsSubject,
-		CancelSubject:        cancelSubject,
-		DataAgentJobsSubject: dataAgentJobsSubject,
+		URL:              url,
+		Stream:           stream,
+		JobsSubject:      jobsSubject,
+		EventsSubject:    eventsSubject,
+		CancelSubject:    cancelSubject,
+		ImageJobsSubject: imageJobsSubject,
 	})
 	if err != nil {
 		t.Fatalf("NewNATSBus: %v", err)
@@ -625,14 +607,14 @@ func TestNATSBusPreservesExistingStreamSubjectsWhenSecondaryProducerOmitsDataAge
 	jobsSubject := "ultra.test." + suffix + ".jobs"
 	eventsSubject := "ultra.test." + suffix + ".events"
 	cancelSubject := "ultra.test." + suffix + ".cancel"
-	dataAgentJobsSubject := "ultra.test." + suffix + ".data_agent.jobs"
+	imageJobsSubject := "ultra.test." + suffix + ".image.jobs"
 	fullBus, err := NewNATSBus(ctx, NATSConfig{
-		URL:                  url,
-		Stream:               stream,
-		JobsSubject:          jobsSubject,
-		EventsSubject:        eventsSubject,
-		CancelSubject:        cancelSubject,
-		DataAgentJobsSubject: dataAgentJobsSubject,
+		URL:              url,
+		Stream:           stream,
+		JobsSubject:      jobsSubject,
+		EventsSubject:    eventsSubject,
+		CancelSubject:    cancelSubject,
+		ImageJobsSubject: imageJobsSubject,
 	})
 	if err != nil {
 		t.Fatalf("NewNATSBus full: %v", err)
@@ -658,11 +640,11 @@ func TestNATSBusPreservesExistingStreamSubjectsWhenSecondaryProducerOmitsDataAge
 	if err != nil {
 		t.Fatalf("StreamInfo: %v", err)
 	}
-	if !containsString(info.Config.Subjects, dataAgentJobsSubject) {
-		t.Fatalf("stream subjects = %v, want preserved data-agent subject %q", info.Config.Subjects, dataAgentJobsSubject)
+	if !containsString(info.Config.Subjects, imageJobsSubject) {
+		t.Fatalf("stream subjects = %v, want preserved image subject %q", info.Config.Subjects, imageJobsSubject)
 	}
-	if err := fullBus.PublishDataAgentJob(ctx, DataAgentJob{JobID: "data-agent-job-preserved"}); err != nil {
-		t.Fatalf("PublishDataAgentJob after secondary bus startup: %v", err)
+	if err := fullBus.PublishImageJob(ctx, ImageJob{JobID: "imgjob-preserved"}); err != nil {
+		t.Fatalf("PublishImageJob after secondary bus startup: %v", err)
 	}
 }
 
@@ -676,14 +658,14 @@ func TestNATSBusDeduplicatesPublishRetriesByDeterministicMessageID(t *testing.T)
 	jobsSubject := "ultra.test." + suffix + ".jobs"
 	eventsSubject := "ultra.test." + suffix + ".events"
 	cancelSubject := "ultra.test." + suffix + ".cancel"
-	dataAgentJobsSubject := "ultra.test." + suffix + ".data_agent.jobs"
+	imageJobsSubject := "ultra.test." + suffix + ".image.jobs"
 	bus, err := NewNATSBus(ctx, NATSConfig{
-		URL:                  url,
-		Stream:               stream,
-		JobsSubject:          jobsSubject,
-		EventsSubject:        eventsSubject,
-		CancelSubject:        cancelSubject,
-		DataAgentJobsSubject: dataAgentJobsSubject,
+		URL:              url,
+		Stream:           stream,
+		JobsSubject:      jobsSubject,
+		EventsSubject:    eventsSubject,
+		CancelSubject:    cancelSubject,
+		ImageJobsSubject: imageJobsSubject,
 	})
 	if err != nil {
 		t.Fatalf("NewNATSBus: %v", err)
@@ -731,16 +713,16 @@ func TestNATSRunEventConsumerSurvivesSubscriberShutdown(t *testing.T) {
 	jobsSubject := "ultra.test." + suffix + ".jobs"
 	eventsSubject := "ultra.test." + suffix + ".events"
 	cancelSubject := "ultra.test." + suffix + ".cancel"
-	dataAgentJobsSubject := "ultra.test." + suffix + ".data_agent.jobs"
+	imageJobsSubject := "ultra.test." + suffix + ".image.jobs"
 	consumer := "ultra-test-event-consumer-" + suffix
 	bus, err := NewNATSBus(ctx, NATSConfig{
-		URL:                  url,
-		Stream:               stream,
-		JobsSubject:          jobsSubject,
-		EventsSubject:        eventsSubject,
-		CancelSubject:        cancelSubject,
-		DataAgentJobsSubject: dataAgentJobsSubject,
-		EventConsumer:        consumer,
+		URL:              url,
+		Stream:           stream,
+		JobsSubject:      jobsSubject,
+		EventsSubject:    eventsSubject,
+		CancelSubject:    cancelSubject,
+		ImageJobsSubject: imageJobsSubject,
+		EventConsumer:    consumer,
 	})
 	if err != nil {
 		t.Fatalf("NewNATSBus: %v", err)
@@ -793,13 +775,13 @@ func TestNATSSubscribeRunEventsCloseRaceDoesNotPanic(t *testing.T) {
 	stream := "ULTRA_TEST_EVENT_CLOSE_RACE_" + suffix
 	eventsSubject := "ultra.test." + suffix + ".events"
 	bus, err := NewNATSBus(ctx, NATSConfig{
-		URL:                  url,
-		Stream:               stream,
-		JobsSubject:          "ultra.test." + suffix + ".jobs",
-		EventsSubject:        eventsSubject,
-		CancelSubject:        "ultra.test." + suffix + ".cancel",
-		DataAgentJobsSubject: "ultra.test." + suffix + ".data_agent.jobs",
-		EventConsumer:        "ultra-test-event-close-race-" + suffix,
+		URL:              url,
+		Stream:           stream,
+		JobsSubject:      "ultra.test." + suffix + ".jobs",
+		EventsSubject:    eventsSubject,
+		CancelSubject:    "ultra.test." + suffix + ".cancel",
+		ImageJobsSubject: "ultra.test." + suffix + ".image.jobs",
+		EventConsumer:    "ultra-test-event-close-race-" + suffix,
 	})
 	if err != nil {
 		t.Fatalf("NewNATSBus: %v", err)
@@ -845,16 +827,16 @@ func TestNATSRunEventConsumerReconcilesExistingUnsafeDefaults(t *testing.T) {
 	jobsSubject := "ultra.test." + suffix + ".jobs"
 	eventsSubject := "ultra.test." + suffix + ".events"
 	cancelSubject := "ultra.test." + suffix + ".cancel"
-	dataAgentJobsSubject := "ultra.test." + suffix + ".data_agent.jobs"
+	imageJobsSubject := "ultra.test." + suffix + ".image.jobs"
 	consumer := "ultra-test-event-reconcile-" + suffix
 	bus, err := NewNATSBus(ctx, NATSConfig{
-		URL:                  url,
-		Stream:               stream,
-		JobsSubject:          jobsSubject,
-		EventsSubject:        eventsSubject,
-		CancelSubject:        cancelSubject,
-		DataAgentJobsSubject: dataAgentJobsSubject,
-		EventConsumer:        consumer,
+		URL:              url,
+		Stream:           stream,
+		JobsSubject:      jobsSubject,
+		EventsSubject:    eventsSubject,
+		CancelSubject:    cancelSubject,
+		ImageJobsSubject: imageJobsSubject,
+		EventConsumer:    consumer,
 	})
 	if err != nil {
 		t.Fatalf("NewNATSBus: %v", err)
@@ -905,16 +887,16 @@ func TestNATSRunEventConsumerSupportsMultipleControlPlaneSubscribers(t *testing.
 	jobsSubject := "ultra.test." + suffix + ".jobs"
 	eventsSubject := "ultra.test." + suffix + ".events"
 	cancelSubject := "ultra.test." + suffix + ".cancel"
-	dataAgentJobsSubject := "ultra.test." + suffix + ".data_agent.jobs"
+	imageJobsSubject := "ultra.test." + suffix + ".image.jobs"
 	consumer := "ultra-test-event-multi-" + suffix
 	cfg := NATSConfig{
-		URL:                  url,
-		Stream:               stream,
-		JobsSubject:          jobsSubject,
-		EventsSubject:        eventsSubject,
-		CancelSubject:        cancelSubject,
-		DataAgentJobsSubject: dataAgentJobsSubject,
-		EventConsumer:        consumer,
+		URL:              url,
+		Stream:           stream,
+		JobsSubject:      jobsSubject,
+		EventsSubject:    eventsSubject,
+		CancelSubject:    cancelSubject,
+		ImageJobsSubject: imageJobsSubject,
+		EventConsumer:    consumer,
 	}
 	busA, err := NewNATSBus(ctx, cfg)
 	if err != nil {
@@ -976,13 +958,13 @@ func TestNATSRunEventConsumerPreservesSameRunOrderAcrossControlPlaneSubscribers(
 	eventsSubject := "ultra.test." + suffix + ".events"
 	consumer := "ultra-test-event-cross-replica-order-" + suffix
 	cfg := NATSConfig{
-		URL:                  url,
-		Stream:               stream,
-		JobsSubject:          "ultra.test." + suffix + ".jobs",
-		EventsSubject:        eventsSubject,
-		CancelSubject:        "ultra.test." + suffix + ".cancel",
-		DataAgentJobsSubject: "ultra.test." + suffix + ".data_agent.jobs",
-		EventConsumer:        consumer,
+		URL:              url,
+		Stream:           stream,
+		JobsSubject:      "ultra.test." + suffix + ".jobs",
+		EventsSubject:    eventsSubject,
+		CancelSubject:    "ultra.test." + suffix + ".cancel",
+		ImageJobsSubject: "ultra.test." + suffix + ".image.jobs",
+		EventConsumer:    consumer,
 	}
 	busA, err := NewNATSBus(ctx, cfg)
 	if err != nil {
@@ -1205,31 +1187,30 @@ func TestMemoryBusPublishReportsAFullQueue(t *testing.T) {
 	}
 }
 
-func TestMemoryBusPublishesDataAgentJobs(t *testing.T) {
+func TestMemoryBusPublishesImageJobs(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
 	bus := NewMemoryBus()
-	job := DataAgentJob{
-		JobID:         "data_agent_job_memory",
-		OwnerUserID:   "user-1",
-		OwnerOrgID:    "org-1",
-		JobType:       "extract_metadata",
-		ResourceIDs:   []string{"file-a"},
-		ResourceCount: 1,
+	job := ImageJob{
+		JobID:       "imgjob_memory",
+		OwnerUserID: "user-1",
+		OwnerOrgID:  "org-1",
+		JobType:     "image.derive_pyramid",
+		ResourceIDs: []string{"file-a"},
 	}
 
-	if err := bus.PublishDataAgentJob(ctx, job); err != nil {
-		t.Fatalf("PublishDataAgentJob: %v", err)
+	if err := bus.PublishImageJob(ctx, job); err != nil {
+		t.Fatalf("PublishImageJob: %v", err)
 	}
 
 	select {
-	case got := <-bus.DataAgentJobs():
+	case got := <-bus.ImageJobs():
 		if got.JobID != job.JobID || got.JobType != job.JobType || got.OwnerUserID != job.OwnerUserID {
-			t.Fatalf("data-agent job = %+v, want %+v", got, job)
+			t.Fatalf("image job = %+v, want %+v", got, job)
 		}
 	case <-time.After(time.Second):
-		t.Fatalf("expected published data-agent job")
+		t.Fatalf("expected published image job")
 	}
 }
 
@@ -1289,12 +1270,12 @@ func TestNATSBusConnectionSurvivesOutagesAndDrainsOnClose(t *testing.T) {
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	stream := "ULTRA_TEST_RESILIENCE_" + suffix
 	bus, err := NewNATSBus(ctx, NATSConfig{
-		URL:                  url,
-		Stream:               stream,
-		JobsSubject:          "ultra.test." + suffix + ".jobs",
-		EventsSubject:        "ultra.test." + suffix + ".events",
-		CancelSubject:        "ultra.test." + suffix + ".cancel",
-		DataAgentJobsSubject: "ultra.test." + suffix + ".data_agent.jobs",
+		URL:              url,
+		Stream:           stream,
+		JobsSubject:      "ultra.test." + suffix + ".jobs",
+		EventsSubject:    "ultra.test." + suffix + ".events",
+		CancelSubject:    "ultra.test." + suffix + ".cancel",
+		ImageJobsSubject: "ultra.test." + suffix + ".image.jobs",
 	})
 	if err != nil {
 		t.Fatalf("NewNATSBus: %v", err)
@@ -1347,7 +1328,7 @@ func TestNATSBusPartitionedIngestPreservesPerRunOrder(t *testing.T) {
 		JobsSubject:            "ultra.test." + suffix + ".jobs",
 		EventsSubject:          "ultra.test." + suffix + ".events",
 		CancelSubject:          "ultra.test." + suffix + ".cancel",
-		DataAgentJobsSubject:   "ultra.test." + suffix + ".data_agent.jobs",
+		ImageJobsSubject:       "ultra.test." + suffix + ".image.jobs",
 		EventConsumer:          "ingest-" + suffix,
 		EventIngestConcurrency: 4,
 	})
@@ -1427,13 +1408,13 @@ func TestNATSBusRunEventIngestPreservesProducerSequence(t *testing.T) {
 	stream := "ULTRA_TEST_EVENT_SOURCE_SEQUENCE_" + suffix
 	consumer := "ultra-test-event-source-sequence-" + suffix
 	bus, err := NewNATSBus(ctx, NATSConfig{
-		URL:                  url,
-		Stream:               stream,
-		JobsSubject:          "ultra.test." + suffix + ".jobs",
-		EventsSubject:        "ultra.test." + suffix + ".events",
-		CancelSubject:        "ultra.test." + suffix + ".cancel",
-		DataAgentJobsSubject: "ultra.test." + suffix + ".data_agent.jobs",
-		EventConsumer:        consumer,
+		URL:              url,
+		Stream:           stream,
+		JobsSubject:      "ultra.test." + suffix + ".jobs",
+		EventsSubject:    "ultra.test." + suffix + ".events",
+		CancelSubject:    "ultra.test." + suffix + ".cancel",
+		ImageJobsSubject: "ultra.test." + suffix + ".image.jobs",
+		EventConsumer:    consumer,
 	})
 	if err != nil {
 		t.Fatalf("NewNATSBus: %v", err)
@@ -1479,14 +1460,14 @@ func TestNATSRunEventConsumerDoesNotLetFullHotPartitionBlockColdRun(t *testing.T
 	stream := "ULTRA_TEST_EVENT_FAIRNESS_" + suffix
 	consumer := "ultra-test-event-fairness-" + suffix
 	bus, err := NewNATSBus(ctx, NATSConfig{
-		URL:                  url,
-		Stream:               stream,
-		JobsSubject:          "ultra.test." + suffix + ".jobs",
-		EventsSubject:        "ultra.test." + suffix + ".events",
-		CancelSubject:        "ultra.test." + suffix + ".cancel",
-		DataAgentJobsSubject: "ultra.test." + suffix + ".data_agent.jobs",
-		EventConsumer:        consumer,
-		EventPartitions:      2,
+		URL:              url,
+		Stream:           stream,
+		JobsSubject:      "ultra.test." + suffix + ".jobs",
+		EventsSubject:    "ultra.test." + suffix + ".events",
+		CancelSubject:    "ultra.test." + suffix + ".cancel",
+		ImageJobsSubject: "ultra.test." + suffix + ".image.jobs",
+		EventConsumer:    consumer,
+		EventPartitions:  2,
 	})
 	if err != nil {
 		t.Fatalf("NewNATSBus: %v", err)
@@ -1587,14 +1568,14 @@ func BenchmarkNATSPartitionedRunEventIngestColdRunsWhileHotPartitionBlocked(b *t
 		consumer := "ultra-bench-event-partition-" + suffix
 		const partitions = 16
 		cfg := NATSConfig{
-			URL:                  url,
-			Stream:               stream,
-			JobsSubject:          "ultra.bench." + suffix + ".jobs",
-			EventsSubject:        "ultra.bench." + suffix + ".events",
-			CancelSubject:        "ultra.bench." + suffix + ".cancel",
-			DataAgentJobsSubject: "ultra.bench." + suffix + ".data_agent.jobs",
-			EventConsumer:        consumer,
-			EventPartitions:      partitions,
+			URL:              url,
+			Stream:           stream,
+			JobsSubject:      "ultra.bench." + suffix + ".jobs",
+			EventsSubject:    "ultra.bench." + suffix + ".events",
+			CancelSubject:    "ultra.bench." + suffix + ".cancel",
+			ImageJobsSubject: "ultra.bench." + suffix + ".image.jobs",
+			EventConsumer:    consumer,
+			EventPartitions:  partitions,
 		}
 		busA, err := NewNATSBus(ctx, cfg)
 		if err != nil {
@@ -1788,14 +1769,14 @@ func TestNATSBusPartitionResumesAfterPoisonEvent(t *testing.T) {
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	stream := "ULTRA_TEST_POISON_" + suffix
 	bus, err := NewNATSBus(ctx, NATSConfig{
-		URL:                  url,
-		Stream:               stream,
-		JobsSubject:          "ultra.test." + suffix + ".jobs",
-		EventsSubject:        "ultra.test." + suffix + ".events",
-		CancelSubject:        "ultra.test." + suffix + ".cancel",
-		DataAgentJobsSubject: "ultra.test." + suffix + ".data_agent.jobs",
-		EventConsumer:        "ingest-" + suffix,
-		EventPartitions:      4,
+		URL:              url,
+		Stream:           stream,
+		JobsSubject:      "ultra.test." + suffix + ".jobs",
+		EventsSubject:    "ultra.test." + suffix + ".events",
+		CancelSubject:    "ultra.test." + suffix + ".cancel",
+		ImageJobsSubject: "ultra.test." + suffix + ".image.jobs",
+		EventConsumer:    "ingest-" + suffix,
+		EventPartitions:  4,
 	})
 	if err != nil {
 		t.Fatalf("NewNATSBus: %v", err)
@@ -1932,14 +1913,14 @@ func TestNATSBusTransientIngestErrorNeverTerminates(t *testing.T) {
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	stream := "ULTRA_TEST_TRANSIENT_" + suffix
 	bus, err := NewNATSBus(ctx, NATSConfig{
-		URL:                  url,
-		Stream:               stream,
-		JobsSubject:          "ultra.test." + suffix + ".jobs",
-		EventsSubject:        "ultra.test." + suffix + ".events",
-		CancelSubject:        "ultra.test." + suffix + ".cancel",
-		DataAgentJobsSubject: "ultra.test." + suffix + ".data_agent.jobs",
-		EventConsumer:        "ingest-" + suffix,
-		EventPartitions:      2,
+		URL:              url,
+		Stream:           stream,
+		JobsSubject:      "ultra.test." + suffix + ".jobs",
+		EventsSubject:    "ultra.test." + suffix + ".events",
+		CancelSubject:    "ultra.test." + suffix + ".cancel",
+		ImageJobsSubject: "ultra.test." + suffix + ".image.jobs",
+		EventConsumer:    "ingest-" + suffix,
+		EventPartitions:  2,
 		IngestErrorClassifier: func(error) IngestErrorClass {
 			return IngestErrorTransient
 		},
@@ -1999,14 +1980,14 @@ func TestNATSBusPredecessorPendingBypassesGateAfterBudget(t *testing.T) {
 	stream := "ULTRA_TEST_BYPASS_" + suffix
 	pendingErr := errors.New("predecessor pending")
 	bus, err := NewNATSBus(ctx, NATSConfig{
-		URL:                  url,
-		Stream:               stream,
-		JobsSubject:          "ultra.test." + suffix + ".jobs",
-		EventsSubject:        "ultra.test." + suffix + ".events",
-		CancelSubject:        "ultra.test." + suffix + ".cancel",
-		DataAgentJobsSubject: "ultra.test." + suffix + ".data_agent.jobs",
-		EventConsumer:        "ingest-" + suffix,
-		EventPartitions:      2,
+		URL:              url,
+		Stream:           stream,
+		JobsSubject:      "ultra.test." + suffix + ".jobs",
+		EventsSubject:    "ultra.test." + suffix + ".events",
+		CancelSubject:    "ultra.test." + suffix + ".cancel",
+		ImageJobsSubject: "ultra.test." + suffix + ".image.jobs",
+		EventConsumer:    "ingest-" + suffix,
+		EventPartitions:  2,
 		IngestErrorClassifier: func(err error) IngestErrorClass {
 			if errors.Is(err, pendingErr) {
 				return IngestErrorPredecessorPending

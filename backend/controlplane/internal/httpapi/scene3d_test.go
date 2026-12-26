@@ -819,18 +819,18 @@ func TestResourceIsScene3dCoversPlyAndColmap(t *testing.T) {
 	}
 }
 
-func newScene3dTestRouter(t *testing.T, imageServiceURL string) (http.Handler, *store.MemoryStore, string, *recordingDataAgentJobPublisher) {
+func newScene3dTestRouter(t *testing.T, imageServiceURL string) (http.Handler, *store.MemoryStore, string, *recordingImageJobPublisher) {
 	t.Helper()
 	mem := store.NewMemoryStore()
 	root := t.TempDir()
-	publisher := &recordingDataAgentJobPublisher{}
+	publisher := &recordingImageJobPublisher{}
 	router := NewRouter(ServerDeps{
 		Version:         "test-version",
 		Runs:            runcontrol.NewService(mem, eventbus.NewMemoryBus()),
 		Store:           mem,
 		UploadRoot:      root,
 		ImageServiceURL: imageServiceURL,
-		DataAgentJobs:   publisher,
+		ImageJobs:       publisher,
 	})
 	return router, mem, root, publisher
 }

@@ -59,12 +59,12 @@ func (p fakeDatabaseDiagnosticsProvider) DatabaseDiagnostics(context.Context, in
 	return p.diagnostics, p.err
 }
 
-type recordingDataAgentJobPublisher struct {
-	jobs []eventbus.DataAgentJob
+type recordingImageJobPublisher struct {
+	jobs []eventbus.ImageJob
 	err  error
 }
 
-func (p *recordingDataAgentJobPublisher) PublishDataAgentJob(ctx context.Context, job eventbus.DataAgentJob) error {
+func (p *recordingImageJobPublisher) PublishImageJob(ctx context.Context, job eventbus.ImageJob) error {
 	_ = ctx
 	if p.err != nil {
 		return p.err

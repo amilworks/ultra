@@ -9,7 +9,7 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 )
 
-// GoldGate training STORE layer (M1): jobs/leases/events (data-agent clone),
+// GoldGate training STORE layer (M1): jobs/leases/events,
 // gold-set freeze lifecycle, versions + audit, retrain requests, benchmark
 // runs, status upsert, and the seeded gate-policy/guardrail-clause reads.
 

@@ -16,14 +16,14 @@ import (
 )
 
 type NATSConfig struct {
-	URL                  string
-	Stream               string
-	JobsSubject          string
-	DataAgentJobsSubject string
-	TrainingJobsSubject  string
-	EventsSubject        string
-	CancelSubject        string
-	EventConsumer        string
+	URL                 string
+	Stream              string
+	JobsSubject         string
+	ImageJobsSubject    string
+	TrainingJobsSubject string
+	EventsSubject       string
+	CancelSubject       string
+	EventConsumer       string
 	// StreamMaxAge / StreamMaxBytes bound the JetStream stream (0 applies the
 	// defaults). MaxAge is clamped to at least the duplicate window.
 	StreamMaxAge   time.Duration
@@ -183,7 +183,7 @@ func natsStreamSubjects(cfg NATSConfig) []string {
 		cfg.EventsSubject,
 		runEventPartitionWildcard(cfg.EventsSubject),
 		cfg.CancelSubject,
-		cfg.DataAgentJobsSubject,
+		cfg.ImageJobsSubject,
 		cfg.TrainingJobsSubject,
 	} {
 		if strings.TrimSpace(subject) != "" {
@@ -272,12 +272,12 @@ func (b *NATSBus) PublishJob(ctx context.Context, job Job) error {
 	return b.publish(ctx, b.cfg.JobsSubject, job, natsMessageIDForJob(job))
 }
 
-func (b *NATSBus) PublishDataAgentJob(ctx context.Context, job DataAgentJob) error {
-	subject := strings.TrimSpace(b.cfg.DataAgentJobsSubject)
+func (b *NATSBus) PublishImageJob(ctx context.Context, job ImageJob) error {
+	subject := strings.TrimSpace(b.cfg.ImageJobsSubject)
 	if subject == "" {
-		return errors.New("nats data-agent jobs subject is not configured")
+		return errors.New("nats image jobs subject is not configured")
 	}
-	return b.publish(ctx, subject, job, natsMessageIDForDataAgentJob(job))
+	return b.publish(ctx, subject, job, natsMessageIDForImageJob(job))
 }
 
 func (b *NATSBus) QueueDiagnostics(ctx context.Context) (QueueDiagnostics, error) {
@@ -897,16 +897,12 @@ func natsMessageIDForJob(job Job) string {
 	return "job:" + runID
 }
 
-func natsMessageIDForDataAgentJob(job DataAgentJob) string {
+func natsMessageIDForImageJob(job ImageJob) string {
 	jobID := strings.TrimSpace(job.JobID)
 	if jobID == "" {
 		return ""
 	}
-	dispatchID := strings.TrimSpace(job.DispatchID)
-	if dispatchID != "" {
-		return "data-agent-job:" + jobID + ":" + dispatchID
-	}
-	return "data-agent-job:" + jobID
+	return "image-job:" + jobID
 }
 
 func natsMessageIDForRunEvent(event domain.RunEventRecord) string {

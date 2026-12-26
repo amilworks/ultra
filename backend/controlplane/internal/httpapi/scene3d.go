@@ -1026,7 +1026,7 @@ func scene3dDeriveStatus(root, fileID, sourceSHA256 string, now time.Time) strin
 // unconfigured viewer path is exactly where this modality has to keep working.
 // A failed publish is logged, not silent: continued viewing retries it.
 func (deps ServerDeps) enqueueScene3dDerivation(ctx context.Context, root string, record resourceRecord, path, trigger string) {
-	if deps.DataAgentJobs == nil {
+	if deps.ImageJobs == nil {
 		return
 	}
 	if !isSHA256Hex(strings.ToLower(strings.TrimSpace(record.SHA256))) || record.SizeBytes < 0 {
@@ -1041,13 +1041,12 @@ func (deps ServerDeps) enqueueScene3dDerivation(ctx context.Context, root string
 	if !scene3dDerivationThrottle.reserve(record.FileID, now) {
 		return // enqueued recently; assume a derive is already in flight
 	}
-	if err := deps.DataAgentJobs.PublishDataAgentJob(ctx, eventbus.DataAgentJob{
-		JobID:         domain.NewID("imgjob"),
-		OwnerUserID:   record.Principal.UserID,
-		OwnerOrgID:    record.Principal.OrgID,
-		JobType:       "scene.derive",
-		ResourceIDs:   []string{record.FileID},
-		ResourceCount: 1,
+	if err := deps.ImageJobs.PublishImageJob(ctx, eventbus.ImageJob{
+		JobID:       domain.NewID("imgjob"),
+		OwnerUserID: record.Principal.UserID,
+		OwnerOrgID:  record.Principal.OrgID,
+		JobType:     "scene.derive",
+		ResourceIDs: []string{record.FileID},
 		Metadata: domain.JSONMap{
 			"resource_id":          record.FileID,
 			"src_path":             path,

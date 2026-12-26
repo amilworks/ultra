@@ -12,7 +12,7 @@ resolve symbols and current constants before relying on line numbers or defaults
 `app.New` with `ULTRA_CONTROL_NATS_URL` set builds
 `bus = SplitBus(jobs: NATSBus, events: MemoryBus)`:
 
-- Go publishes **jobs, data-agent jobs, cancels** to JetStream.
+- Go publishes **run, image and training jobs, cancels** to JetStream.
 - Go **never publishes run events to NATS** in production. `SplitBus.PublishRunEvent`
   goes to the local MemoryBus (4096-buffered, drop-on-full per subscriber), which
   feeds SSE **after** Postgres ingest. The ONLY NATS run-event producer is the
@@ -25,9 +25,10 @@ resolve symbols and current constants before relying on line numbers or defaults
 
 One stream, default `ULTRA_RUNS`. Subjects: `ultra.runs.jobs`, `ultra.runs.events`
 (legacy base), `ultra.runs.events.p.*` (partition wildcard), `ultra.runs.cancel`,
-`ultra.data_agent.jobs`. FileStorage; `Duplicates` 24h; `MaxAge` default 72h;
-`MaxBytes` default 8 GiB; Replicas/Retention/Discard left at server defaults (R1,
-LimitsPolicy, DiscardOld). Rationale (comment nats.go:146-151): **Postgres is the
+`ultra.data_agent.jobs` (image jobs), `ultra.training.jobs`. FileStorage;
+`Duplicates` 24h; `MaxAge` default 72h; `MaxBytes` default 8 GiB;
+Replicas/Retention/Discard left at server defaults (R1, LimitsPolicy,
+DiscardOld). Rationale (comment nats.go:146-151): **Postgres is the
 archive; the stream is transport** — retention only needs to exceed control-plane
 downtime.
 
@@ -59,7 +60,8 @@ Deterministic `Nats-Msg-Id` per payload type (24h broker dedup window):
 | Payload | Msg-Id |
 |---|---|
 | Job | `job:<run_id>` or `job:<run_id>:<dispatch_id>` |
-| Data-agent job | `data-agent-job:<job_id>[:<dispatch_id>]` |
+| Image job | `image-job:<job_id>` |
+| Training job | `training-job:<job_id>[:<dispatch_id>]` |
 | Run event | `event:<event_id>` |
 | Cancel | `cancel:<run_id>[:<reason>]` |
 

@@ -546,7 +546,7 @@ func (deps ServerDeps) handleCreateUploadVideoExport(w http.ResponseWriter, r *h
 	if !ok {
 		return
 	}
-	if deps.DataAgentJobs == nil {
+	if deps.ImageJobs == nil {
 		deps.handleNotConfigured("video export requires the background image job queue")(w, r)
 		return
 	}
@@ -623,13 +623,12 @@ func (deps ServerDeps) handleCreateUploadVideoExport(w http.ResponseWriter, r *h
 	}
 	principal := deps.principalFromRequest(r, "")
 	jobID := domain.NewID("vidjob")
-	envelope := eventbus.DataAgentJob{
-		JobID:         jobID,
-		OwnerUserID:   principal.UserID,
-		OwnerOrgID:    principal.OrgID,
-		JobType:       "image.render_video",
-		ResourceIDs:   []string{authorization.record.FileID},
-		ResourceCount: 1,
+	envelope := eventbus.ImageJob{
+		JobID:       jobID,
+		OwnerUserID: principal.UserID,
+		OwnerOrgID:  principal.OrgID,
+		JobType:     "image.render_video",
+		ResourceIDs: []string{authorization.record.FileID},
 		Metadata: domain.JSONMap{
 			"resource_id":       authorization.record.FileID,
 			"src_path":          sourcePath,
@@ -645,7 +644,7 @@ func (deps ServerDeps) handleCreateUploadVideoExport(w http.ResponseWriter, r *h
 			"owner_role":        principal.Role,
 		},
 	}
-	if err := deps.DataAgentJobs.PublishDataAgentJob(r.Context(), envelope); err != nil {
+	if err := deps.ImageJobs.PublishImageJob(r.Context(), envelope); err != nil {
 		_ = os.Remove(queuedPath)
 		writeError(w, http.StatusBadGateway, &publicError{text: "failed to enqueue video export", cause: err})
 		return

@@ -26,7 +26,7 @@ type Config struct {
 	NATSURL                    string
 	NATSStream                 string
 	NATSJobsSubject            string
-	NATSDataAgentJobsSubject   string
+	NATSImageJobsSubject       string
 	NATSEventsSubject          string
 	NATSCancelSubject          string
 	NATSEventConsumer          string
@@ -100,10 +100,11 @@ func Load() Config {
 		NATSURL:                  envString("ULTRA_CONTROL_NATS_URL", ""),
 		NATSStream:               envString("ULTRA_CONTROL_NATS_STREAM", "ULTRA_RUNS"),
 		NATSJobsSubject:          envString("ULTRA_CONTROL_NATS_JOBS_SUBJECT", "ultra.runs.jobs"),
-		NATSDataAgentJobsSubject: envString("ULTRA_CONTROL_NATS_DATA_AGENT_JOBS_SUBJECT", "ultra.data_agent.jobs"),
-		NATSEventsSubject:        envString("ULTRA_CONTROL_NATS_EVENTS_SUBJECT", "ultra.runs.events"),
-		NATSCancelSubject:        envString("ULTRA_CONTROL_NATS_CANCEL_SUBJECT", "ultra.runs.cancel"),
-		NATSEventConsumer:        envString("ULTRA_CONTROL_NATS_EVENT_CONSUMER", "ultra-control-event-ingest"),
+		// The variable and the subject keep their old names because hosts set them.
+		NATSImageJobsSubject: envString("ULTRA_CONTROL_NATS_DATA_AGENT_JOBS_SUBJECT", "ultra.data_agent.jobs"),
+		NATSEventsSubject:    envString("ULTRA_CONTROL_NATS_EVENTS_SUBJECT", "ultra.runs.events"),
+		NATSCancelSubject:    envString("ULTRA_CONTROL_NATS_CANCEL_SUBJECT", "ultra.runs.cancel"),
+		NATSEventConsumer:    envString("ULTRA_CONTROL_NATS_EVENT_CONSUMER", "ultra-control-event-ingest"),
 		// Must match the worker's partition count, or events published to a
 		// partition the control plane has no consumer for are stored but never
 		// ingested (runs look hung). The worker (config.py) reads

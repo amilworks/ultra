@@ -29,17 +29,15 @@ type Job struct {
 	Metadata              domain.JSONMap                `json:"metadata,omitempty"`
 }
 
-type DataAgentJob struct {
-	JobID         string         `json:"job_id"`
-	DispatchID    string         `json:"dispatch_id,omitempty"`
-	OwnerUserID   string         `json:"owner_user_id"`
-	OwnerOrgID    string         `json:"owner_org_id,omitempty"`
-	ProjectID     string         `json:"project_id,omitempty"`
-	JobType       string         `json:"job_type"`
-	ResourceIDs   []string       `json:"resource_ids,omitempty"`
-	ResourceCount int            `json:"resource_count"`
-	InputSelector domain.JSONMap `json:"input_selector,omitempty"`
-	Metadata      domain.JSONMap `json:"metadata,omitempty"`
+// ImageJob asks the image worker for a derived file: a pyramid, a 3D scene or a
+// video. It has no database row; the published file is the result.
+type ImageJob struct {
+	JobID       string         `json:"job_id"`
+	OwnerUserID string         `json:"owner_user_id"`
+	OwnerOrgID  string         `json:"owner_org_id,omitempty"`
+	JobType     string         `json:"job_type"`
+	ResourceIDs []string       `json:"resource_ids,omitempty"`
+	Metadata    domain.JSONMap `json:"metadata,omitempty"`
 }
 
 type CancelSignal struct {
@@ -90,8 +88,8 @@ type QueueDiagnosticsProvider interface {
 	QueueDiagnostics(ctx context.Context) (QueueDiagnostics, error)
 }
 
-type DataAgentJobPublisher interface {
-	PublishDataAgentJob(ctx context.Context, job DataAgentJob) error
+type ImageJobPublisher interface {
+	PublishImageJob(ctx context.Context, job ImageJob) error
 }
 
 type Bus interface {

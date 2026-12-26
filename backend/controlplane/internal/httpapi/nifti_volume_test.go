@@ -845,6 +845,32 @@ func TestNiftiViewerManifestEmitsOrientationAndRescale(t *testing.T) {
 	}
 }
 
+func TestNiftiHistogramCountsTheRequestedTimepoint(t *testing.T) {
+	t.Parallel()
+	control := newImagingTest(t, "", "")
+	path := filepath.Join(t.TempDir(), "series.nii")
+	writeUint16Nifti(t, path, 4, 2, 1, 1, 3, 1, []uint16{1, 2, 10, 20, 100, 200}, false)
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileID := uploadNamedFileForProxyTest(t, control.router, "series.nii", content)
+	for time, want := range map[string]uploadHistogramPayload{
+		"0": {Min: 1, Max: 2, TimeIndex: 0}, "1": {Min: 10, Max: 20, TimeIndex: 1}, "2": {Min: 100, Max: 200, TimeIndex: 2},
+		"9": {Min: 100, Max: 200, TimeIndex: 2}, // the last one, as for slices
+	} {
+		answer := getAsOwner(t, control.router, "/v2/uploads/"+fileID+"/histogram?t="+time, nil)
+		var histogram uploadHistogramResponse
+		if err := json.Unmarshal(answer.Body.Bytes(), &histogram); err != nil {
+			t.Fatalf("t=%s: status = %d, body = %s", time, answer.Code, answer.Body)
+		}
+		if got := histogram.Histogram; got.Min != want.Min || got.Max != want.Max || got.TimeIndex != want.TimeIndex {
+			t.Errorf("t=%s: histogram of time %d from %g to %g, want time %d from %g to %g",
+				time, got.TimeIndex, got.Min, got.Max, want.TimeIndex, want.Min, want.Max)
+		}
+	}
+}
+
 // A volume that is larger than all volumes in flight may be together never fits. The header says so before a voxel is
 // read: one of these files ends after its header.
 func TestAVolumeAboveTheBudgetIsShownAsSlicesOnly(t *testing.T) {

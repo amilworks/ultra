@@ -7005,14 +7005,14 @@ func (deps ServerDeps) handleGetUploadHistogram(w http.ResponseWriter, r *http.R
 	if isNiftiUpload(record.OriginalName, record.ContentType) {
 		binCount := parseUploadHistogramBins(r)
 		channelIndex := parseUploadScalarChannelIndex(r)
-		volume, err := loadNiftiScalarVolumeAt(path, 0, channelIndex, niftiDecompressedSidecarIdentity{
+		volume, err := loadNiftiScalarVolumeAt(path, parseUploadHistogramTimeIndex(r), channelIndex, niftiDecompressedSidecarIdentity{
 			root: root, resourceID: record.FileID, sourceSHA256: record.SHA256,
 		})
 		if err != nil {
 			writeError(w, http.StatusUnsupportedMediaType, err)
 			return
 		}
-		result, err := histogramForNiftiScalarVolume(volume, binCount, parseUploadHistogramTimeIndex(r))
+		result, err := histogramForNiftiScalarVolume(volume, binCount)
 		if err != nil {
 			writeError(w, http.StatusUnsupportedMediaType, err)
 			return
@@ -14614,7 +14614,7 @@ func histogramForUploadImage(img image.Image, binCount int, channelIndices []int
 	}, nil
 }
 
-func histogramForNiftiScalarVolume(volume niftiScalarVolume, binCount int, timeIndex int) (uploadHistogramResponse, error) {
+func histogramForNiftiScalarVolume(volume niftiScalarVolume, binCount int) (uploadHistogramResponse, error) {
 	if binCount < uploadHistogramMinBins {
 		binCount = uploadHistogramMinBins
 	}
@@ -14663,7 +14663,7 @@ func histogramForNiftiScalarVolume(volume niftiScalarVolume, binCount int, timeI
 			Min:            volume.RawMin,
 			Max:            volume.RawMax,
 			ChannelIndices: channels,
-			TimeIndex:      timeIndex,
+			TimeIndex:      volume.TimeIndex,
 		},
 	}, nil
 }

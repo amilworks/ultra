@@ -64,7 +64,13 @@ FROM control_thread_messages m
 JOIN control_threads t ON t.thread_id = m.thread_id
 WHERE m.thread_id = $1
   AND t.user_id = $2
+  AND m.removed_at IS NULL
 ORDER BY m.created_at ASC;
+
+-- name: RemoveThreadMessages :exec
+UPDATE control_thread_messages
+SET removed_at = @removed_at
+WHERE thread_id = @thread_id AND message_id = ANY(@message_ids::text[]) AND removed_at IS NULL;
 
 -- name: CreateRun :one
 INSERT INTO control_runs (run_id, thread_id, user_id, goal, status, workflow_kind, mode, created_at, updated_at, metadata)

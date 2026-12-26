@@ -315,13 +315,13 @@ func (s *Service) CreateRun(ctx context.Context, req CreateRunRequest) (domain.R
 	if err != nil {
 		return domain.RunRecord{}, err
 	}
-	existingMessages, err := s.store.ListThreadMessages(ctx, req.ThreadID)
+	stored, err := s.store.ListThreadMessages(ctx, req.ThreadID)
 	if err != nil {
 		return domain.RunRecord{}, err
 	}
-	priorResourceDescriptors, err := s.priorArtifactResourceDescriptors(
-		ctx, req.UserID, existingMessages,
-	)
+	stored = slices.DeleteFunc(stored, func(message domain.ThreadMessage) bool { return !message.RemovedAt.IsZero() })
+	chat := compareChat(stored, req.Messages)
+	priorResourceDescriptors, err := s.priorArtifactResourceDescriptors(ctx, req.UserID, chat.kept)
 	if err != nil {
 		return domain.RunRecord{}, err
 	}
@@ -334,26 +334,20 @@ func (s *Service) CreateRun(ctx context.Context, req CreateRunRequest) (domain.R
 		metadata["internal"] = true
 		metadata["visible_in_thread"] = false
 	}
-	kept := commonTranscriptPrefixLen(existingMessages, req.Messages)
-	if removed := existingMessages[kept:]; len(removed) > 0 {
-		metadata[removedMessagesKey] = domain.JSONMap{
-			"first": removed[0].MessageID,
-			"last":  removed[len(removed)-1].MessageID,
-		}
-	}
-	messagesToAppend := assignPriorAssistantRunIDs(copyMessages(req.Messages[kept:]), thread.LatestRunID)
+	messagesToAppend, removedMessageIDs := assignPriorAssistantRunIDs(copyMessages(chat.added), thread.LatestRunID), chat.removed
 	if internalRun {
-		messagesToAppend = nil
+		messagesToAppend, removedMessageIDs = nil, nil
 	}
 	run, err := s.store.CreateRun(ctx, domain.CreateRunInput{
-		ThreadID:     req.ThreadID,
-		UserID:       req.UserID,
-		Goal:         req.Goal,
-		WorkflowKind: workflowKind,
-		Mode:         "durable",
-		Messages:     messagesToAppend,
-		Metadata:     metadata,
-		Internal:     internalRun,
+		ThreadID:          req.ThreadID,
+		UserID:            req.UserID,
+		Goal:              req.Goal,
+		WorkflowKind:      workflowKind,
+		Mode:              "durable",
+		Messages:          messagesToAppend,
+		RemovedMessageIDs: removedMessageIDs,
+		Metadata:          metadata,
+		Internal:          internalRun,
 	})
 	if err != nil {
 		if idempotencyKey != "" && errors.Is(err, store.ErrConflict) {
@@ -1837,7 +1831,6 @@ var reservedMetadataKeys = []string{
 	"bisque_session_id",
 	"internal",
 	"job_dispatched_at",
-	removedMessagesKey,
 	"requeue_dispatch_id",
 	"requeue_reason",
 	"runtime_facts",
@@ -2072,33 +2065,55 @@ func metadataJSONMap(value any) domain.JSONMap {
 	}
 }
 
-// removedMessagesKey names, in the metadata of a run, the first and the last of those messages
-// of its thread that were not in the chat any more when the run was created. A person can
-// remove a message, change it or ask again, and the thread keeps all of it.
-const removedMessagesKey = "removed_messages"
-
-// conversation returns the messages that belong to a run: those of its thread up to the last
-// one of the run, without the removed ones.
+// conversation returns the messages that belong to a run: the chat as it was when the run was created, up to the
+// last message of the run.
 func (s *Service) conversation(ctx context.Context, run domain.RunRecord) ([]domain.ThreadMessage, error) {
-	messages, err := s.store.ListThreadMessages(ctx, run.ThreadID)
+	stored, err := s.store.ListThreadMessages(ctx, run.ThreadID)
 	if err != nil {
 		return nil, err
 	}
-	end := len(messages)
-	for index, message := range messages {
+	end := len(stored)
+	for index, message := range stored {
 		if message.RunID == run.RunID {
 			end = index + 1
 		}
 	}
-	messages = messages[:end]
-	removed := metadataJSONMap(run.Metadata[removedMessagesKey])
-	position := func(id any) int {
-		return slices.IndexFunc(messages, func(message domain.ThreadMessage) bool { return message.MessageID == id })
+	return slices.DeleteFunc(stored[:end], func(message domain.ThreadMessage) bool {
+		return !message.RemovedAt.IsZero() && !message.RemovedAt.After(run.CreatedAt)
+	}), nil
+}
+
+// chatChange is what a request makes of the stored chat.
+type chatChange struct {
+	kept    []domain.ThreadMessage
+	removed []string // ids
+	added   []domain.ThreadMessage
+}
+
+// compareChat finds the stored messages that a request leaves out, and the ones it adds. A request brings the whole
+// chat. The person may have changed or removed messages in one place before writing the new one.
+func compareChat(stored []domain.ThreadMessage, sent []domain.ThreadMessage) chatChange {
+	if len(sent) == 0 {
+		return chatChange{kept: stored}
 	}
-	if first, last := position(removed["first"]), position(removed["last"]); first >= 0 && last >= first {
-		messages = slices.Delete(messages, first, last+1)
+	first := 0
+	for first < min(len(stored), len(sent)) && sameTranscriptMessage(stored[first], sent[first]) {
+		first++
 	}
-	return messages, nil
+	next := first
+	for !startsWith(sent[first:], stored[next:]) {
+		next++
+	}
+	change := chatChange{kept: slices.Concat(stored[:first], stored[next:])}
+	for _, message := range stored[first:next] {
+		change.removed = append(change.removed, message.MessageID)
+	}
+	change.added = sent[len(change.kept):]
+	return change
+}
+
+func startsWith(chat []domain.ThreadMessage, start []domain.ThreadMessage) bool {
+	return len(start) <= len(chat) && slices.EqualFunc(chat[:len(start)], start, sameTranscriptMessage)
 }
 
 func anyString(value any) string {
@@ -2140,18 +2155,6 @@ func assignPriorAssistantRunIDs(messages []domain.ThreadMessage, priorRunID stri
 		}
 	}
 	return messages
-}
-
-func commonTranscriptPrefixLen(existing []domain.ThreadMessage, incoming []domain.ThreadMessage) int {
-	limit := len(existing)
-	if len(incoming) < limit {
-		limit = len(incoming)
-	}
-	index := 0
-	for index < limit && sameTranscriptMessage(existing[index], incoming[index]) {
-		index++
-	}
-	return index
 }
 
 func sameTranscriptMessage(left domain.ThreadMessage, right domain.ThreadMessage) bool {

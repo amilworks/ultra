@@ -958,7 +958,7 @@ func (q *Queries) GetUploadSessionTotals(ctx context.Context, sessionID string) 
 const insertThreadMessage = `-- name: InsertThreadMessage :one
 INSERT INTO control_thread_messages (message_id, thread_id, role, content, created_at, metadata, run_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING message_id, thread_id, role, content, created_at, metadata, run_id
+RETURNING message_id, thread_id, role, content, created_at, metadata, run_id, removed_at
 `
 
 type InsertThreadMessageParams struct {
@@ -990,6 +990,7 @@ func (q *Queries) InsertThreadMessage(ctx context.Context, arg InsertThreadMessa
 		&i.CreatedAt,
 		&i.Metadata,
 		&i.RunID,
+		&i.RemovedAt,
 	)
 	return i, err
 }
@@ -1267,7 +1268,7 @@ func (q *Queries) ListRuns(ctx context.Context, arg ListRunsParams) ([]ControlRu
 }
 
 const listThreadMessages = `-- name: ListThreadMessages :many
-SELECT message_id, thread_id, role, content, created_at, metadata, run_id FROM control_thread_messages WHERE thread_id = $1 ORDER BY created_at ASC
+SELECT message_id, thread_id, role, content, created_at, metadata, run_id, removed_at FROM control_thread_messages WHERE thread_id = $1 ORDER BY created_at ASC
 `
 
 func (q *Queries) ListThreadMessages(ctx context.Context, threadID string) ([]ControlThreadMessage, error) {
@@ -1287,6 +1288,7 @@ func (q *Queries) ListThreadMessages(ctx context.Context, threadID string) ([]Co
 			&i.CreatedAt,
 			&i.Metadata,
 			&i.RunID,
+			&i.RemovedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1299,11 +1301,12 @@ func (q *Queries) ListThreadMessages(ctx context.Context, threadID string) ([]Co
 }
 
 const listThreadMessagesForUser = `-- name: ListThreadMessagesForUser :many
-SELECT m.message_id, m.thread_id, m.role, m.content, m.created_at, m.metadata, m.run_id
+SELECT m.message_id, m.thread_id, m.role, m.content, m.created_at, m.metadata, m.run_id, m.removed_at
 FROM control_thread_messages m
 JOIN control_threads t ON t.thread_id = m.thread_id
 WHERE m.thread_id = $1
   AND t.user_id = $2
+  AND m.removed_at IS NULL
 ORDER BY m.created_at ASC
 `
 
@@ -1329,6 +1332,7 @@ func (q *Queries) ListThreadMessagesForUser(ctx context.Context, arg ListThreadM
 			&i.CreatedAt,
 			&i.Metadata,
 			&i.RunID,
+			&i.RemovedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1659,6 +1663,23 @@ func (q *Queries) LockThread(ctx context.Context, threadID string) (ControlThrea
 		&i.Metadata,
 	)
 	return i, err
+}
+
+const removeThreadMessages = `-- name: RemoveThreadMessages :exec
+UPDATE control_thread_messages
+SET removed_at = $1
+WHERE thread_id = $2 AND message_id = ANY($3::text[]) AND removed_at IS NULL
+`
+
+type RemoveThreadMessagesParams struct {
+	RemovedAt  pgtype.Timestamptz `json:"removed_at"`
+	ThreadID   string             `json:"thread_id"`
+	MessageIds []string           `json:"message_ids"`
+}
+
+func (q *Queries) RemoveThreadMessages(ctx context.Context, arg RemoveThreadMessagesParams) error {
+	_, err := q.db.Exec(ctx, removeThreadMessages, arg.RemovedAt, arg.ThreadID, arg.MessageIds)
+	return err
 }
 
 const resourceStorageStats = `-- name: ResourceStorageStats :one

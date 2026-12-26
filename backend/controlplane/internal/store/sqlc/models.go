@@ -396,6 +396,7 @@ type ControlThreadMessage struct {
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 	Metadata  []byte             `json:"metadata"`
 	RunID     pgtype.Text        `json:"run_id"`
+	RemovedAt pgtype.Timestamptz `json:"removed_at"`
 }
 
 type ControlTrainingBenchmarkRun struct {

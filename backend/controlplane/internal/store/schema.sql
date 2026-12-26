@@ -93,8 +93,11 @@ CREATE TABLE IF NOT EXISTS control_thread_messages (
   content text NOT NULL,
   created_at timestamptz NOT NULL,
   metadata jsonb NOT NULL DEFAULT '{}',
-  run_id text
+  run_id text,
+  removed_at timestamptz
 );
+
+ALTER TABLE control_thread_messages ADD COLUMN IF NOT EXISTS removed_at timestamptz;
 
 CREATE TABLE IF NOT EXISTS control_runs (
   run_id text PRIMARY KEY,

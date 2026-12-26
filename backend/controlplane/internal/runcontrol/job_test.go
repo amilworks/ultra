@@ -106,6 +106,7 @@ func TestARepeatedJobHoldsTheChatThatWasSent(t *testing.T) {
 			{"one", "answer to one", "three", "answer to three", "four"},
 			{"one", "answer to one", "three", "answer to three", "four"},   // asked again
 			{"three", "answer to three", "four", "answer to four", "five"}, // the first question was removed
+			{"three", "answer to three", "four", "answer to four", "five", "answer to five", "six"},
 		} {
 			question := chat[len(chat)-1]
 			var messages []domain.ThreadMessage
@@ -120,11 +121,7 @@ func TestARepeatedJobHoldsTheChatThatWasSent(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, name := range []string{"first", "repeated"} {
-				var got []string
-				for _, message := range (<-bus.Jobs()).Messages {
-					got = append(got, message.Content)
-				}
-				if !slices.Equal(got, chat) {
+				if got := contents((<-bus.Jobs()).Messages); !slices.Equal(got, chat) {
 					t.Errorf("%s job of %q holds %q", name, chat, got)
 				}
 			}
@@ -134,8 +131,33 @@ func TestARepeatedJobHoldsTheChatThatWasSent(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
+			current, err := db.ListThreadMessagesForUser(ctx, thread.ThreadID, owner)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := contents(current), append(chat, "answer to "+question); !slices.Equal(got, want) {
+				t.Errorf("the thread lists %q after %q", got, want)
+			}
+		}
+		stored, err := db.ListThreadMessages(ctx, thread.ThreadID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := contents(stored), []string{
+			"one", "answer to one", "two", "answer to two", "three", "answer to three", "four", "answer to four",
+			"answer to four", "five", "answer to five", "six", "answer to six",
+		}; !slices.Equal(got, want) {
+			t.Errorf("the thread keeps %q, want everything that was said once: %q", got, want)
 		}
 	})
+}
+
+func contents(messages []domain.ThreadMessage) []string {
+	texts := make([]string, 0, len(messages))
+	for _, message := range messages {
+		texts = append(texts, message.Content)
+	}
+	return texts
 }
 
 func onEachStore(t *testing.T, test func(*testing.T, Store)) {

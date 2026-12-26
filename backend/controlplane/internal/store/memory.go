@@ -925,7 +925,13 @@ func (s *MemoryStore) ListThreadMessagesForUser(ctx context.Context, threadID st
 	if !ok || thread.UserID != userID || !threadVisibleForUserRead(thread) {
 		return nil, ErrNotFound
 	}
-	return append([]domain.ThreadMessage{}, s.messages[threadID]...), nil
+	messages := []domain.ThreadMessage{}
+	for _, message := range s.messages[threadID] {
+		if message.RemovedAt.IsZero() {
+			messages = append(messages, message)
+		}
+	}
+	return messages, nil
 }
 
 // ListThreadMessagePageForUser returns a "load earlier" page of a thread's messages (most-recent
@@ -1010,7 +1016,13 @@ func (s *MemoryStore) CreateRun(ctx context.Context, input domain.CreateRunInput
 		thread.LatestRunID = run.RunID
 		thread.UpdatedAt = now
 		s.threads[input.ThreadID] = thread
-		s.messages[input.ThreadID] = append(s.messages[input.ThreadID], newThreadMessages(input.ThreadID, run.RunID, input.Messages, now)...)
+		messages := s.messages[input.ThreadID]
+		for index := range messages {
+			if message := &messages[index]; message.RemovedAt.IsZero() && slices.Contains(input.RemovedMessageIDs, message.MessageID) {
+				message.RemovedAt = now
+			}
+		}
+		s.messages[input.ThreadID] = append(messages, newThreadMessages(input.ThreadID, run.RunID, input.Messages, now)...)
 	}
 	return run, nil
 }

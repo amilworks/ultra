@@ -1205,6 +1205,13 @@ SELECT EXISTS (
 		}); err != nil {
 			return err
 		}
+		if err := q.RemoveThreadMessages(ctx, sqlc.RemoveThreadMessagesParams{
+			RemovedAt:  timestamptz(now),
+			ThreadID:   input.ThreadID,
+			MessageIds: input.RemovedMessageIDs,
+		}); err != nil {
+			return err
+		}
 		return insertThreadMessages(ctx, q, newThreadMessages(input.ThreadID, row.RunID, input.Messages, now))
 	})
 	if err != nil {
@@ -4068,6 +4075,7 @@ func threadMessageFromRow(row sqlc.ControlThreadMessage) domain.ThreadMessage {
 		CreatedAt: timeValue(row.CreatedAt),
 		Metadata:  jsonMap(row.Metadata),
 		RunID:     textValue(row.RunID),
+		RemovedAt: timeValue(row.RemovedAt),
 	}
 }
 

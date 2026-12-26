@@ -42,6 +42,9 @@ type ThreadMessage struct {
 	CreatedAt time.Time `json:"created_at,omitempty"`
 	Metadata  JSONMap   `json:"metadata,omitempty"`
 	RunID     string    `json:"run_id,omitempty"`
+	// RemovedAt is when the message was no longer in the chat, or zero. A person can remove a message, change it or
+	// ask again. The runs from before that time keep it.
+	RemovedAt time.Time `json:"-"`
 }
 
 type ThreadRecord struct {
@@ -1211,9 +1214,12 @@ type CreateRunInput struct {
 	Goal         string
 	WorkflowKind string
 	Mode         string
-	Messages     []ThreadMessage
-	Metadata     JSONMap
-	Internal     bool
+	// Messages are the ones that the chat did not have yet.
+	Messages []ThreadMessage
+	// RemovedMessageIDs are the stored messages that the chat no longer has.
+	RemovedMessageIDs []string
+	Metadata          JSONMap
+	Internal          bool
 }
 
 // RunListInput selects runs, the latest change first. An empty field selects them all.

@@ -208,7 +208,7 @@ paths:
           schema: { type: string }
       responses:
         "200":
-          description: Thread messages
+          description: The messages that are in the chat now, the oldest first
           content:
             application/json:
               schema:
@@ -6473,6 +6473,9 @@ components:
         goal: { type: string, nullable: true }
         messages:
           type: array
+          description: >-
+            The whole chat, from its first message to the new one. A stored
+            message that is not among them is no longer in the chat.
           items:
             $ref: "#/components/schemas/V2ThreadMessage"
         file_ids:

@@ -1374,7 +1374,7 @@ func (s *MemoryStore) AppendRunEvent(ctx context.Context, input domain.AppendRun
 	return s.appendRunEventLocked(input)
 }
 
-// AppendRunEventIfRunActive mirrors the Postgres fast path: a duplicate
+// AppendRunEventIfRunActive mirrors the Postgres statement: a duplicate
 // event ID returns the stored record (checked before the live-run gate so
 // redelivered terminal events still replay), a missing or terminal run drops
 // the event, and otherwise the event is appended.

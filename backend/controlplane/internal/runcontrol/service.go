@@ -50,8 +50,12 @@ type Store interface {
 	RenewRunLease(context.Context, domain.RenewRunLeaseInput) (domain.RunLeaseRecord, error)
 	ReleaseRunLease(context.Context, domain.ReleaseRunLeaseInput) error
 	ClearRunLease(context.Context, string) (domain.RunLeaseRecord, bool, error)
+	GetWorkerHeartbeat(context.Context, string) (domain.WorkerHeartbeatRecord, bool, error)
+	MarkRunDispatched(context.Context, string, time.Time) (domain.RunRecord, error)
 	AppendRunEvent(context.Context, domain.AppendRunEventInput) (domain.RunEventRecord, error)
+	AppendRunEventIfRunActive(context.Context, domain.AppendRunEventInput) (domain.RunEventRecord, store.RunEventAppendOutcome, error)
 	GetRunEvent(context.Context, string) (domain.RunEventRecord, bool, error)
+	GetRunEventBySourceSequence(context.Context, string, int64) (domain.RunEventRecord, bool, error)
 	ListRunEvents(context.Context, string, int) ([]domain.RunEventRecord, error)
 	ListRunEventsForUser(context.Context, string, string, int) ([]domain.RunEventRecord, error)
 	ListRunEventsAfter(context.Context, string, int64, int) ([]domain.RunEventRecord, error)
@@ -59,22 +63,6 @@ type Store interface {
 	CreateArtifact(context.Context, domain.CreateArtifactInput) (domain.ArtifactRecord, error)
 	ListRunArtifactsForUser(context.Context, string, string, int) ([]domain.ArtifactRecord, error)
 	GetArtifactForUser(context.Context, string, string) (domain.ArtifactRecord, error)
-}
-
-type runDispatchMarker interface {
-	MarkRunDispatched(context.Context, string, time.Time) (domain.RunRecord, error)
-}
-
-// activeRunEventAppender is the single-statement ingest fast path: dedupe by
-// event ID (returning the stored record), append when the run is live, or
-// drop when it is missing or terminal. Stores that do not implement it fall
-// back to the read-then-append legacy path.
-type activeRunEventAppender interface {
-	AppendRunEventIfRunActive(context.Context, domain.AppendRunEventInput) (domain.RunEventRecord, store.RunEventAppendOutcome, error)
-}
-
-type runEventSourceSequenceReader interface {
-	GetRunEventBySourceSequence(context.Context, string, int64) (domain.RunEventRecord, bool, error)
 }
 
 var ErrRunEventPredecessorPending = errors.New("run event predecessor pending")
@@ -91,10 +79,6 @@ var ErrConversationTooLong = errors.New("this conversation is too long to send t
 // event to the local fanout bus. The event is durably in the store, so the
 // retry is cheap (dedup replays it) and the failure is transient by nature.
 var ErrRunEventFanoutUnavailable = errors.New("run event fanout unavailable")
-
-type workerHeartbeatReader interface {
-	GetWorkerHeartbeat(context.Context, string) (domain.WorkerHeartbeatRecord, bool, error)
-}
 
 // heartbeatStatusWriteInterval bounds how often a run.heartbeat event is
 // allowed to write run status to the store. Heartbeats only reassert
@@ -537,11 +521,7 @@ func runJobDispatched(run domain.RunRecord) bool {
 }
 
 func (s *Service) markRunJobDispatched(ctx context.Context, run domain.RunRecord) domain.RunRecord {
-	marker, ok := s.store.(runDispatchMarker)
-	if !ok {
-		return run
-	}
-	marked, err := marker.MarkRunDispatched(ctx, run.RunID, domain.Now())
+	marked, err := s.store.MarkRunDispatched(ctx, run.RunID, domain.Now())
 	if err != nil {
 		return run
 	}
@@ -917,7 +897,6 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 	if workerHeartbeatStaleAfter <= 0 {
 		workerHeartbeatStaleAfter = defaultWorkerHeartbeatStaleAfter
 	}
-	heartbeatReader, canReadWorkerHeartbeats := s.store.(workerHeartbeatReader)
 	result := RecoverExpiredRunLeasesResult{Checked: len(runs)}
 	// A run that fails here must not hold up the runs behind it.
 	var failures []error
@@ -989,16 +968,7 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 			continue
 		}
 		if lease.LeaseExpiresAt.After(now) {
-			if !canReadWorkerHeartbeats {
-				continue
-			}
-			heartbeat, stale, err := staleRunLeaseOwnerHeartbeat(
-				ctx,
-				heartbeatReader,
-				lease,
-				now,
-				workerHeartbeatStaleAfter,
-			)
+			heartbeat, stale, err := s.staleRunLeaseOwnerHeartbeat(ctx, lease, now, workerHeartbeatStaleAfter)
 			if err != nil {
 				failed(run, err)
 				continue
@@ -1117,9 +1087,8 @@ func isWorkerProgressRunEvent(eventKind string) bool {
 	}
 }
 
-func staleRunLeaseOwnerHeartbeat(
+func (s *Service) staleRunLeaseOwnerHeartbeat(
 	ctx context.Context,
-	reader workerHeartbeatReader,
 	lease domain.RunLeaseRecord,
 	now time.Time,
 	staleAfter time.Duration,
@@ -1130,7 +1099,7 @@ func staleRunLeaseOwnerHeartbeat(
 	if now.Sub(lease.UpdatedAt) < staleAfter {
 		return domain.WorkerHeartbeatRecord{}, false, nil
 	}
-	heartbeat, found, err := reader.GetWorkerHeartbeat(ctx, lease.WorkerID)
+	heartbeat, found, err := s.store.GetWorkerHeartbeat(ctx, lease.WorkerID)
 	if err != nil {
 		return domain.WorkerHeartbeatRecord{}, false, err
 	}
@@ -1234,19 +1203,47 @@ func (s *Service) ReleaseRunLease(ctx context.Context, req ReleaseRunLeaseReques
 	})
 }
 
+// IngestRunEvent stores an event of a run once and applies its effects. The append
+// is one statement: it deduplicates by event ID (returning the stored record so a
+// mutated redelivery can never win), enforces "run exists and is live" (dropping
+// late events), and assigns the sequence. Duplicates replay side effects and
+// fanout, because a crash between append and side effects redelivers the message.
 func (s *Service) IngestRunEvent(ctx context.Context, input domain.AppendRunEventInput) (domain.RunEventRecord, error) {
-	normalized, err := s.normalizeEmptyVisibleRunCompletion(ctx, input)
+	input, err := s.normalizeEmptyVisibleRunCompletion(ctx, input)
 	if err != nil {
 		return domain.RunEventRecord{}, err
 	}
-	input = normalized
 	if err := s.ensureRunEventSourcePredecessor(ctx, input); err != nil {
 		return domain.RunEventRecord{}, err
 	}
-	if appender, ok := s.store.(activeRunEventAppender); ok {
-		return s.ingestRunEventFast(ctx, appender, input)
+	if input.EventID != "" {
+		lock := s.eventIDLock(input.EventID)
+		lock.Lock()
+		defer lock.Unlock()
 	}
-	return s.ingestRunEventLegacy(ctx, input)
+	event, outcome, err := s.store.AppendRunEventIfRunActive(ctx, input)
+	if err != nil {
+		event, outcome, err = s.resolveIngestConflict(ctx, input, err)
+		if err != nil {
+			return domain.RunEventRecord{}, err
+		}
+	}
+	switch outcome {
+	case store.RunEventAppendOutcomeAppended:
+		if err := s.applyRunEventSideEffects(ctx, input); err != nil {
+			return domain.RunEventRecord{}, err
+		}
+	case store.RunEventAppendOutcomeDuplicate:
+		if err := s.applyRunEventSideEffects(ctx, appendInputFromEventRecord(event)); err != nil {
+			return domain.RunEventRecord{}, err
+		}
+	default:
+		return droppedRunEvent(input), nil
+	}
+	if err := s.bus.PublishRunEvent(ctx, event); err != nil {
+		return domain.RunEventRecord{}, fmt.Errorf("%w: %v", ErrRunEventFanoutUnavailable, err)
+	}
+	return event, nil
 }
 
 // normalizeEmptyVisibleRunCompletion turns an invalid worker success into a
@@ -1296,11 +1293,7 @@ func (s *Service) ensureRunEventSourcePredecessor(ctx context.Context, input dom
 			return nil
 		}
 	}
-	reader, ok := s.store.(runEventSourceSequenceReader)
-	if !ok {
-		return nil
-	}
-	_, found, err := reader.GetRunEventBySourceSequence(ctx, input.RunID, input.SourceSequence-1)
+	_, found, err := s.store.GetRunEventBySourceSequence(ctx, input.RunID, input.SourceSequence-1)
 	if err != nil {
 		return err
 	}
@@ -1324,44 +1317,6 @@ func (s *Service) ensureRunEventSourcePredecessor(ctx context.Context, input dom
 		return nil
 	}
 	return ErrRunEventPredecessorPending
-}
-
-// ingestRunEventFast is one store round trip on the happy path: the append
-// statement itself deduplicates by event ID (returning the stored record so
-// a mutated redelivery can never win), enforces "run exists and is live"
-// (dropping late events), and assigns the sequence. Duplicates replay side
-// effects and fanout, because a crash between append and side effects
-// redelivers the message.
-func (s *Service) ingestRunEventFast(ctx context.Context, appender activeRunEventAppender, input domain.AppendRunEventInput) (domain.RunEventRecord, error) {
-	if input.EventID != "" {
-		lock := s.eventIDLock(input.EventID)
-		lock.Lock()
-		defer lock.Unlock()
-	}
-	event, outcome, err := appender.AppendRunEventIfRunActive(ctx, input)
-	if err != nil {
-		resolved, resolvedOutcome, resolveErr := s.resolveIngestConflict(ctx, input, err)
-		if resolveErr != nil {
-			return domain.RunEventRecord{}, resolveErr
-		}
-		event, outcome = resolved, resolvedOutcome
-	}
-	switch outcome {
-	case store.RunEventAppendOutcomeAppended:
-		if err := s.applyRunEventSideEffects(ctx, input); err != nil {
-			return domain.RunEventRecord{}, err
-		}
-	case store.RunEventAppendOutcomeDuplicate:
-		if err := s.applyRunEventSideEffects(ctx, appendInputFromEventRecord(event)); err != nil {
-			return domain.RunEventRecord{}, err
-		}
-	default:
-		return droppedRunEvent(input), nil
-	}
-	if err := s.bus.PublishRunEvent(ctx, event); err != nil {
-		return domain.RunEventRecord{}, fmt.Errorf("%w: %v", ErrRunEventFanoutUnavailable, err)
-	}
-	return event, nil
 }
 
 // resolveIngestConflict turns a conflicting append into a definite outcome so
@@ -1388,8 +1343,8 @@ func (s *Service) resolveIngestConflict(ctx context.Context, input domain.Append
 			return existing, store.RunEventAppendOutcomeDuplicate, nil
 		}
 	}
-	if reader, ok := s.store.(runEventSourceSequenceReader); ok && input.SourceSequence > 0 {
-		existing, found, err := reader.GetRunEventBySourceSequence(ctx, input.RunID, input.SourceSequence)
+	if input.SourceSequence > 0 {
+		existing, found, err := s.store.GetRunEventBySourceSequence(ctx, input.RunID, input.SourceSequence)
 		if err != nil {
 			return domain.RunEventRecord{}, store.RunEventAppendOutcomeDropped, err
 		}
@@ -1403,68 +1358,6 @@ func (s *Service) resolveIngestConflict(ctx context.Context, input domain.Append
 		}
 	}
 	return domain.RunEventRecord{}, store.RunEventAppendOutcomeDropped, cause
-}
-
-func (s *Service) ingestRunEventLegacy(ctx context.Context, input domain.AppendRunEventInput) (domain.RunEventRecord, error) {
-	run, err := s.store.GetRun(ctx, input.RunID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return droppedRunEvent(input), nil
-		}
-		return domain.RunEventRecord{}, err
-	}
-	if input.EventID != "" {
-		existing, found, err := s.store.GetRunEvent(ctx, input.EventID)
-		if err != nil {
-			return domain.RunEventRecord{}, err
-		}
-		if found {
-			if err := s.applyRunEventSideEffects(ctx, appendInputFromEventRecord(existing)); err != nil {
-				return domain.RunEventRecord{}, err
-			}
-			if err := s.bus.PublishRunEvent(ctx, existing); err != nil {
-				return domain.RunEventRecord{}, err
-			}
-			return existing, nil
-		}
-		lock := s.eventIDLock(input.EventID)
-		lock.Lock()
-		defer lock.Unlock()
-		existing, found, err = s.store.GetRunEvent(ctx, input.EventID)
-		if err != nil {
-			return domain.RunEventRecord{}, err
-		}
-		if found {
-			if err := s.applyRunEventSideEffects(ctx, appendInputFromEventRecord(existing)); err != nil {
-				return domain.RunEventRecord{}, err
-			}
-			if err := s.bus.PublishRunEvent(ctx, existing); err != nil {
-				return domain.RunEventRecord{}, err
-			}
-			return existing, nil
-		}
-		run, err = s.store.GetRun(ctx, input.RunID)
-		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				return droppedRunEvent(input), nil
-			}
-			return domain.RunEventRecord{}, err
-		}
-	}
-	if isTerminalRunStatus(run.Status) {
-		return droppedRunEvent(input), nil
-	}
-	event, err := s.store.AppendRunEvent(ctx, input)
-	if err != nil {
-		return domain.RunEventRecord{}, err
-	}
-	if err := s.applyRunEventSideEffects(ctx, input); err != nil {
-		return domain.RunEventRecord{}, err
-	}
-	if err := s.bus.PublishRunEvent(ctx, event); err != nil {
-		return domain.RunEventRecord{}, err
-	}
-	return event, nil
 }
 
 func (s *Service) applyRunEventSideEffects(ctx context.Context, input domain.AppendRunEventInput) error {

@@ -21,7 +21,7 @@ partition wedged. Live impact: 4 wedged partitions, one run stuck 7h.
 **Guards:** producer — single shared `RunEventSequencer` (heartbeats call
 `run_sequencer.next_sequence()`, nats_worker.py:848; resume floor seeded before
 heartbeats matter). Consumer backstop — `resolveIngestConflict`
-(runcontrol/service.go:1035-1063) resolves an ErrConflict to a definite outcome
+(runcontrol/service.go) resolves an ErrConflict to a definite outcome
 (duplicate-replay or log+drop) whenever the stored conflicting row is visible; an
 unresolvable conflict propagates into the BOUNDED retry budget (L2) — never an
 unbounded retry loop.
@@ -50,8 +50,8 @@ wedges the partition; Term loses the event.
 **Guard:** bounded wait → `bypassGate=true` → handler re-run under
 `domain.WithRunEventGateBypass(ctx)` (nats.go:600-617; domain/runeventgate.go).
 Gate also short-circuits when the run is terminal/missing — a dead run will never
-send the predecessor (service.go:967-983). Wait-elapsed honors event-timestamp age
-so a redelivered old event doesn't re-wait.
+send the predecessor (`ensureRunEventSourcePredecessor`). Wait-elapsed honors
+event-timestamp age so a redelivered old event doesn't re-wait.
 **Rule:** store-with-gap beats lose. Any new ordering constraint needs BOTH a
 terminal-run short-circuit and a bounded-wait bypass. (Gaps are harmless because
 readers order by store-assigned sequence_number.)
@@ -130,8 +130,8 @@ expires_at passed; ClearRunLease-then-409 is the ONLY kill signal a worker trust
 
 ## L11 — Ingest side effects re-run on duplicates: they must be idempotent
 
-`ingestRunEventFast` is single-statement dedupe-or-append; a crash between append
-and side effects is covered by redelivery, so duplicates deliberately RE-RUN
+`IngestRunEvent` appends with a single-statement dedupe-or-append; a crash between
+append and side effects is covered by redelivery, so duplicates deliberately RE-RUN
 `applyRunEventSideEffects` + fanout from the STORED record (a mutated redelivery
 can never win — duplicate check precedes the live-run gate).
 **Guard:** per-run sequence allocator locks counter-row first, events-table second;

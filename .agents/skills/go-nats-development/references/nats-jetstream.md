@@ -126,34 +126,34 @@ Wiring: `natsBus.SubscribeAllRunEvents(ctx, runService.IngestRunEvent)` (app.go:
      waits for it. If the handler fails now, return WITHOUT consuming budget; the
      unacked message redelivers after AckWait and event-id dedup makes it safe.
    Retry logging: first failure, then every 12th attempt (~1/min).
-3. **Service** `IngestRunEvent` (service.go:929-937): predecessor gate → fast path.
+3. **Service** `IngestRunEvent` (runcontrol/service.go): predecessor gate → append.
    No batching — one event per store round trip; the consumer is serial per
    partition, so ingest latency IS partition throughput.
-4. **Predecessor gate** `ensureRunEventSourcePredecessor` (service.go:939-984):
+4. **Predecessor gate** `ensureRunEventSourcePredecessor`:
    skipped when bypassed / SourceSequence ≤ 1 / already stored. Missing predecessor
    on a LIVE run → `ErrRunEventPredecessorPending`; terminal/missing run → fall
    through (a dead run will never send the predecessor — never wedge waiting on it).
-5. **Fast path** `ingestRunEventFast` (service.go:986-1022): per-event-id striped
-   mutex (128) → single-statement `AppendRunEventIfRunActive`: dedupe-or-append-or-
-   drop atomically. Duplicate check by event_id happens BEFORE the live-run gate
+5. **Append** in `IngestRunEvent`: per-event-id striped mutex (128) →
+   single-statement `AppendRunEventIfRunActive`: dedupe-or-append-or-drop
+   atomically. Duplicate check by event_id happens BEFORE the live-run gate
    (a mutated redelivery can never win; terminal-event duplicates still replay
    side effects). `sequence_number` allocated from `control_run_event_sequences`
    with row lock + `GREATEST(counter, MAX(sequence_number))` self-heal; lock order
    is counter-row → events-table everywhere (declared in schema in that order;
    deviation = deadlock). `UNIQUE(run_id, sequence_number)` is the final guard,
    collision retried ≤3.
-6. **Conflict backstop** `resolveIngestConflict` (service.go:1024-1063): event_id
-   PK race → re-read, treat as duplicate; `(run_id, source_sequence)` claimed by a
-   DIFFERENT event → log + drop (ack) — defense against uncoordinated producer
-   counters. Every conflict resolves to a definite outcome; never retry a
-   deterministic conflict on a MaxAckPending=1 consumer.
+6. **Conflict backstop** `resolveIngestConflict`: event_id PK race → re-read, treat
+   as duplicate; `(run_id, source_sequence)` claimed by a DIFFERENT event → log +
+   drop (ack) — defense against uncoordinated producer counters. Every conflict
+   resolves to a definite outcome; never retry a deterministic conflict on a
+   MaxAckPending=1 consumer.
 7. **Outcomes**: Appended → `applyRunEventSideEffects` → fanout (local MemoryBus).
    Duplicate → REPLAY side effects + fanout from the stored record (a crash between
    append and side effects is covered by redelivery — so side effects MUST be
    idempotent). Dropped → silent ack. Fanout failure wraps
    `ErrRunEventFanoutUnavailable` → transient → whole ingest retried safely.
 
-Side effects by kind (service.go:1127+): `run.started`/`run.heartbeat` → status
+Side effects by kind (`applyRunEventSideEffects`): `run.started`/`run.heartbeat` → status
 running (heartbeat rate-limited); `run.token_usage` → ledger deduped on
 `usage_event_id`; `run.completed` → CompleteRun + finalize usage + thread title;
 `run.failed`/`run.canceled` → status; `artifact.created` → CreateArtifact;

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2135,12 +2136,7 @@ func TestServiceIngestRunEventSerializesConcurrentDuplicateEventIDs(t *testing.T
 	ctx := context.Background()
 	base := store.NewMemoryStore()
 	bus := eventbus.NewMemoryBus()
-	serviceStore := &duplicateEventRaceStore{
-		MemoryStore: base,
-		targetID:    "evt-concurrent-duplicate",
-		ready:       make(chan struct{}),
-		release:     make(chan struct{}),
-	}
+	serviceStore := &duplicateEventRaceStore{MemoryStore: base, targetID: "evt-concurrent-duplicate"}
 	service := NewService(serviceStore, bus)
 
 	thread, err := service.CreateThread(ctx, CreateThreadRequest{UserID: "user-1", Title: "duplicate race"})
@@ -2173,18 +2169,15 @@ func TestServiceIngestRunEventSerializesConcurrentDuplicateEventIDs(t *testing.T
 			errs <- err
 		}()
 	}
-	select {
-	case <-serviceStore.ready:
-	case <-time.After(time.Second):
-		t.Fatalf("duplicate ingest calls did not reach the race barrier")
-	}
-	close(serviceStore.release)
 	wg.Wait()
 	close(errs)
 	for err := range errs {
 		if err != nil {
 			t.Fatalf("IngestRunEvent concurrent duplicate: %v", err)
 		}
+	}
+	if serviceStore.overlapped.Load() {
+		t.Fatal("two deliveries of one event were stored at the same time")
 	}
 
 	events, err := base.ListRunEvents(ctx, run.RunID, 20)
@@ -4590,38 +4583,23 @@ func (s *failOnceAppendEventStore) AppendRunEvent(ctx context.Context, input dom
 	return s.MemoryStore.AppendRunEvent(ctx, input)
 }
 
+// duplicateEventRaceStore notices when the target event is appended twice at once.
 type duplicateEventRaceStore struct {
 	*store.MemoryStore
-	targetID string
-	ready    chan struct{}
-	release  chan struct{}
-	once     sync.Once
-	calls    int
-	mu       sync.Mutex
+	targetID   string
+	inAppend   atomic.Int32
+	overlapped atomic.Bool
 }
 
-// AppendRunEventIfRunActive shadows the promoted fast-path method with an
-// incompatible signature so this fixture does not satisfy
-// activeRunEventAppender: the test exercises the legacy read-then-append
-// path, whose check-then-act race is what the event-ID locks guard against.
-func (s *duplicateEventRaceStore) AppendRunEventIfRunActive() {}
-
-func (s *duplicateEventRaceStore) GetRunEvent(ctx context.Context, eventID string) (domain.RunEventRecord, bool, error) {
-	if eventID != s.targetID {
-		return s.MemoryStore.GetRunEvent(ctx, eventID)
+func (s *duplicateEventRaceStore) AppendRunEventIfRunActive(ctx context.Context, input domain.AppendRunEventInput) (domain.RunEventRecord, store.RunEventAppendOutcome, error) {
+	if input.EventID == s.targetID {
+		if s.inAppend.Add(1) > 1 {
+			s.overlapped.Store(true)
+		}
+		defer s.inAppend.Add(-1)
+		time.Sleep(20 * time.Millisecond) // the second delivery has time to arrive
 	}
-	s.mu.Lock()
-	s.calls++
-	call := s.calls
-	if call == 2 {
-		s.once.Do(func() { close(s.ready) })
-	}
-	s.mu.Unlock()
-	if call <= 2 {
-		<-s.release
-		return domain.RunEventRecord{}, false, nil
-	}
-	return s.MemoryStore.GetRunEvent(ctx, eventID)
+	return s.MemoryStore.AppendRunEventIfRunActive(ctx, input)
 }
 
 type failOnceRunEventBus struct {
@@ -4850,28 +4828,28 @@ func (b *failingRunEventBus) PublishRunEvent(ctx context.Context, event domain.R
 	return b.eventErr
 }
 
-func TestServiceIngestRunEventFastPathDeduplicatesConcurrentDuplicates(t *testing.T) {
+func TestServiceIngestRunEventGivesConcurrentDuplicatesOneSequence(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	mem := store.NewMemoryStore()
 	bus := eventbus.NewMemoryBus()
 	service := NewService(mem, bus)
 
-	thread, err := service.CreateThread(ctx, CreateThreadRequest{UserID: "user-1", Title: "fast path duplicates"})
+	thread, err := service.CreateThread(ctx, CreateThreadRequest{UserID: "user-1", Title: "concurrent duplicates"})
 	if err != nil {
 		t.Fatalf("CreateThread: %v", err)
 	}
 	run, err := service.CreateRun(ctx, CreateRunRequest{
 		ThreadID: thread.ThreadID,
 		UserID:   "user-1",
-		Goal:     "fast path duplicates",
+		Goal:     "concurrent duplicates",
 	})
 	if err != nil {
 		t.Fatalf("CreateRun: %v", err)
 	}
 
 	input := domain.AppendRunEventInput{
-		EventID:   "evt-fast-path-duplicate",
+		EventID:   "evt-concurrent-duplicate",
 		RunID:     run.RunID,
 		ThreadID:  thread.ThreadID,
 		EventKind: "message.delta",

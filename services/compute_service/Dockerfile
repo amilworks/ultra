@@ -43,9 +43,7 @@ RUN python3.10 -m pip install --upgrade pip setuptools wheel && \
 # nats, ...). Its import chain is torch/PIL/numpy only — verified in the build test.
 COPY backend/deepagents_runtime/src/ultra_deepagents /opt/ultra/ultra_deepagents
 
-# The BN-patched yolov5 fork, baked once at /opt/rarespot/yolov5.
 COPY third_party/yolov5 /opt/rarespot/yolov5
-RUN python3.10 -c "from ultra_deepagents.training.rarespot.finetune import apply_bn_freeze_patch; from pathlib import Path; apply_bn_freeze_patch(Path('/opt/rarespot/yolov5/train.py')); print('BN-freeze patch applied')"
 
 # Seed Arial.ttf from matplotlib's DejaVuSans so yolov5's check_font never attempts
 # its offline-404 download (kept out of the eval path too via _seed_yolov5_font).

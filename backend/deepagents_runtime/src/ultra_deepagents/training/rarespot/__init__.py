@@ -17,6 +17,6 @@ The five hooks and the modules that hold them:
   ``assemble_detection_metrics`` emits the detection.v1 blob with the five mandatory
   conventions.
 - ``smoke_test`` (``evaluate``) — names/nc assertion + one real detect pass (plan 6.2).
-- ``train`` (``finetune``) — the M3 command builder (``build_finetune_command``) +
-  BN-freeze patch source; the GPU work itself runs on the compute service.
+- ``train`` (``finetune``) — the M3 command builder (``build_finetune_command``);
+  the GPU work itself runs on the compute service.
 """

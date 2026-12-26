@@ -9,6 +9,7 @@ with synthetic inputs.
 
 from __future__ import annotations
 
+import ast
 import base64
 import hashlib
 import json
@@ -17,7 +18,10 @@ import threading
 import xml.etree.ElementTree as ET
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import takewhile
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 import yaml
@@ -31,7 +35,6 @@ from ultra_deepagents.training.rarespot.adapter import RareSpotAdapter
 from ultra_deepagents.training.rarespot.finetune import (
     HYP_PATH,
     assemble_finetune_dataset,
-    bn_freeze_patch_source,
     build_finetune_command,
 )
 from ultra_deepagents.training.rarespot.frames import (
@@ -947,12 +950,57 @@ def test_evaluate_falls_through_to_local_when_service_unconfigured(monkeypatch) 
     assert out == {"schema": "detection.v1"}
 
 
-def test_bn_freeze_patch_source_freezes_batchnorm() -> None:
-    source = bn_freeze_patch_source()
-    assert "_module.eval()" in source
-    assert "track_running_stats = False" in source
-    assert "range(10)" in source  # layers 0-9, matching --freeze 10
-    compile(source, "<bn-freeze-patch>", "exec")  # must be valid Python
+class _BatchNorm:
+    training = True
+
+    def eval(self) -> None:
+        self.training = False
+
+
+class _Model:
+    """What the start of an epoch needs of a YOLOv5 model: twelve layers with BatchNorm."""
+
+    def __init__(self) -> None:
+        self.batchnorm = {f"model.{index}.bn": _BatchNorm() for index in range(12)}
+
+    def named_modules(self):
+        return [("", self), *self.batchnorm.items()]
+
+    def train(self) -> None:
+        for module in self.batchnorm.values():
+            module.training = True
+
+
+def test_frozen_batchnorm_keeps_its_statistics_in_every_epoch() -> None:
+    """Runs the lines of YOLOv5's own train.py, in their order, on stand-in
+    modules: torch is not installed here."""
+    source = (REPO_ROOT / "third_party" / "yolov5" / "train.py").read_text(encoding="utf-8")
+    train = next(n for n in ast.parse(source).body if getattr(n, "name", "") == "train")
+    layers = next(n for n in train.body if ast.unparse(n).startswith("freeze = "))
+    [epochs] = [
+        n for n in ast.walk(train) if isinstance(n, ast.For) and ast.unparse(n.target) == "epoch"
+    ]
+    start_of_epoch = list(takewhile(lambda n: "image_weights" not in ast.unparse(n), epochs.body))
+
+    command = build_finetune_command(
+        {"weights_uri": "/w.pt", "data_yaml": "/d.yaml", "run_dir": "/r"}
+    )
+    model = _Model()
+    scope = {
+        "freeze": [int(command[command.index("--freeze") + 1])],
+        "model": model,
+        "de_parallel": lambda model: model,
+        "callbacks": mock.Mock(),
+        "nn": SimpleNamespace(
+            modules=SimpleNamespace(batchnorm=SimpleNamespace(_BatchNorm=_BatchNorm))
+        ),
+    }
+    exec(compile(ast.Module([layers], type_ignores=[]), "train.py", "exec"), scope)
+    for _ in range(2):
+        exec(compile(ast.Module(start_of_epoch, type_ignores=[]), "train.py", "exec"), scope)
+        assert [name for name, module in model.batchnorm.items() if not module.training] == [
+            f"model.{index}.bn" for index in range(10)
+        ]
 
 
 def test_hyp_file_matches_the_plan_recipe() -> None:

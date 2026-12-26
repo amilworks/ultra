@@ -919,7 +919,6 @@ func TestNATSRunEventThatCannotBeDecodedIsLoggedAndDropped(t *testing.T) {
 		t.Fatalf("NewNATSBus: %v", err)
 	}
 	defer bus.Close()
-	defer func() { _ = bus.js.DeleteStream(bus.cfg.Stream) }()
 
 	handled := make(chan string, 2)
 	if err := bus.SubscribeAllRunEvents(ctx, func(_ context.Context, input domain.AppendRunEventInput) error {
@@ -945,7 +944,12 @@ func TestNATSRunEventThatCannotBeDecodedIsLoggedAndDropped(t *testing.T) {
 		t.Fatal("the broken event holds up the next one")
 	}
 
-	bus.Close() // the log is complete
+	// Close waits for the event in hand, so the log is complete. The stream goes before it: a
+	// closed connection deletes nothing.
+	if err := bus.js.DeleteStream(bus.cfg.Stream); err != nil {
+		t.Fatalf("DeleteStream: %v", err)
+	}
+	bus.Close()
 	want := fmt.Sprintf(`level=ERROR msg="dropped a run event that cannot be decoded" subject=%s bytes=%d`, subject, len(broken))
 	if got := log.String(); !strings.Contains(got, want) || strings.Contains(got, "private") {
 		t.Fatalf("log = %s, want %s and nothing of the content", got, want)

@@ -32,23 +32,23 @@ func TestSQLCThreadListContractIncludesPaginationAndCount(t *testing.T) {
 	}{
 		{
 			name:   "thread count query",
-			source: "-- name: CountThreads :one",
-			gen:    "func (q *Queries) CountThreads",
+			source: "-- name: CountThreadsForUser :one",
+			gen:    "func (q *Queries) CountThreadsForUser",
 		},
 		{
 			name:   "status filter",
-			source: "WHERE ($1::text = '' OR status = $1)",
-			gen:    "WHERE ($1::text = '' OR status = $1)",
+			source: "AND ($2::text = '' OR status = $2)",
+			gen:    "AND ($2::text = '' OR status = $2)",
 		},
 		{
 			name:   "paged list query",
-			source: "LIMIT $2 OFFSET $3",
-			gen:    "LIMIT $2 OFFSET $3",
+			source: "LIMIT $3 OFFSET $4",
+			gen:    "LIMIT $3 OFFSET $4",
 		},
 		{
 			name:   "list params",
-			source: "-- name: ListThreads :many",
-			gen:    "type ListThreadsParams struct",
+			source: "-- name: ListThreadsForUser :many",
+			gen:    "type ListThreadsForUserParams struct",
 		},
 		{
 			name:   "tenant thread list query",

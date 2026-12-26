@@ -26,7 +26,6 @@ type Store interface {
 	ApplyGeneratedThreadTitle(context.Context, domain.ApplyGeneratedThreadTitleInput) (domain.ThreadRecord, error)
 	GetThread(context.Context, string) (domain.ThreadRecord, error)
 	GetThreadForUser(context.Context, string, string) (domain.ThreadRecord, error)
-	ListThreads(context.Context, int, int, string) (domain.ThreadListPage, error)
 	ListThreadsForUser(context.Context, string, int, int, string) (domain.ThreadListPage, error)
 	ListThreadMessages(context.Context, string) ([]domain.ThreadMessage, error)
 	ListThreadMessagesForUser(context.Context, string, string) ([]domain.ThreadMessage, error)

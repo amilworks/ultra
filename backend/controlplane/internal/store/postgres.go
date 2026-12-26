@@ -997,34 +997,6 @@ func (s *PostgresStore) ApplyGeneratedThreadTitle(ctx context.Context, input dom
 	return thread, nil
 }
 
-func (s *PostgresStore) ListThreads(ctx context.Context, limit int, offset int, status string) (domain.ThreadListPage, error) {
-	resolvedLimit := limit32(limit, threadPageSize)
-	resolvedOffset := max(offset, 0)
-	resolvedStatus := strings.TrimSpace(status)
-	totalCount, err := s.queries.CountThreads(ctx, resolvedStatus)
-	if err != nil {
-		return domain.ThreadListPage{}, err
-	}
-	rows, err := s.queries.ListThreads(ctx, sqlc.ListThreadsParams{
-		Column1: resolvedStatus,
-		Limit:   resolvedLimit,
-		Offset:  int32(resolvedOffset),
-	})
-	if err != nil {
-		return domain.ThreadListPage{}, err
-	}
-	threads := make([]domain.ThreadRecord, 0, len(rows))
-	for _, row := range rows {
-		threads = append(threads, threadFromRow(row))
-	}
-	return domain.ThreadListPage{
-		Threads:    threads,
-		TotalCount: int(totalCount),
-		Limit:      int(resolvedLimit),
-		Offset:     resolvedOffset,
-	}, nil
-}
-
 func (s *PostgresStore) ListThreadsForUser(ctx context.Context, userID string, limit int, offset int, status string) (domain.ThreadListPage, error) {
 	resolvedLimit := limit32(limit, threadPageSize)
 	resolvedOffset := max(offset, 0)

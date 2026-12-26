@@ -100,18 +100,6 @@ func (q *Queries) CompleteRun(ctx context.Context, arg CompleteRunParams) (Contr
 	return i, err
 }
 
-const countThreads = `-- name: CountThreads :one
-SELECT COUNT(*) FROM control_threads
-WHERE ($1::text = '' OR status = $1)
-`
-
-func (q *Queries) CountThreads(ctx context.Context, dollar_1 string) (int64, error) {
-	row := q.db.QueryRow(ctx, countThreads, dollar_1)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countThreadsForUser = `-- name: CountThreadsForUser :one
 SELECT COUNT(*) FROM control_threads
 WHERE user_id = $1
@@ -1336,50 +1324,6 @@ func (q *Queries) ListThreadMessagesForUser(ctx context.Context, arg ListThreadM
 			&i.Metadata,
 			&i.RunID,
 			&i.RemovedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listThreads = `-- name: ListThreads :many
-SELECT thread_id, user_id, title, status, created_at, updated_at, latest_run_id, checkpoint_id, summary, metadata FROM control_threads
-WHERE ($1::text = '' OR status = $1)
-ORDER BY updated_at DESC, thread_id ASC
-LIMIT $2 OFFSET $3
-`
-
-type ListThreadsParams struct {
-	Column1 string `json:"column_1"`
-	Limit   int32  `json:"limit"`
-	Offset  int32  `json:"offset"`
-}
-
-func (q *Queries) ListThreads(ctx context.Context, arg ListThreadsParams) ([]ControlThread, error) {
-	rows, err := q.db.Query(ctx, listThreads, arg.Column1, arg.Limit, arg.Offset)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ControlThread
-	for rows.Next() {
-		var i ControlThread
-		if err := rows.Scan(
-			&i.ThreadID,
-			&i.UserID,
-			&i.Title,
-			&i.Status,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.LatestRunID,
-			&i.CheckpointID,
-			&i.Summary,
-			&i.Metadata,
 		); err != nil {
 			return nil, err
 		}

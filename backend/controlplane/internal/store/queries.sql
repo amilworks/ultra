@@ -9,20 +9,10 @@ SELECT * FROM control_threads WHERE thread_id = $1;
 -- name: GetThreadForUser :one
 SELECT * FROM control_threads WHERE thread_id = $1 AND user_id = $2;
 
--- name: CountThreads :one
-SELECT COUNT(*) FROM control_threads
-WHERE ($1::text = '' OR status = $1);
-
 -- name: CountThreadsForUser :one
 SELECT COUNT(*) FROM control_threads
 WHERE user_id = $1
   AND ($2::text = '' OR status = $2);
-
--- name: ListThreads :many
-SELECT * FROM control_threads
-WHERE ($1::text = '' OR status = $1)
-ORDER BY updated_at DESC, thread_id ASC
-LIMIT $2 OFFSET $3;
 
 -- name: ListThreadsForUser :many
 SELECT * FROM control_threads

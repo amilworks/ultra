@@ -881,23 +881,14 @@ func (s *MemoryStore) ApplyGeneratedThreadTitle(ctx context.Context, input domai
 	return thread, nil
 }
 
-func (s *MemoryStore) ListThreads(ctx context.Context, limit int, offset int, status string) (domain.ThreadListPage, error) {
-	_ = ctx
-	return s.threadPage(limit, offset, status, func(domain.ThreadRecord) bool { return true }), nil
-}
-
 func (s *MemoryStore) ListThreadsForUser(ctx context.Context, userID string, limit int, offset int, status string) (domain.ThreadListPage, error) {
 	_ = ctx
-	return s.threadPage(limit, offset, status, func(thread domain.ThreadRecord) bool { return thread.UserID == userID }), nil
-}
-
-func (s *MemoryStore) threadPage(limit int, offset int, status string, include func(domain.ThreadRecord) bool) domain.ThreadListPage {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	status = strings.TrimSpace(status)
 	threads := make([]domain.ThreadRecord, 0, len(s.threads))
 	for _, thread := range s.threads {
-		if include(thread) && (status == "" || string(thread.Status) == status) {
+		if thread.UserID == userID && (status == "" || string(thread.Status) == status) {
 			threads = append(threads, thread)
 		}
 	}
@@ -907,7 +898,7 @@ func (s *MemoryStore) threadPage(limit int, offset int, status string, include f
 		TotalCount: len(threads),
 		Limit:      int(limit32(limit, threadPageSize)),
 		Offset:     max(offset, 0),
-	}
+	}, nil
 }
 
 func (s *MemoryStore) ListThreadMessages(ctx context.Context, threadID string) ([]domain.ThreadMessage, error) {

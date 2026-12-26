@@ -43,6 +43,13 @@ func (s *MemoryStore) PromoteTrainingModelVersion(ctx context.Context, input dom
 	heldOutPending := goldOK && goldHeldOutState(gold) == "pending_new_survey"
 	if toStatus == "active" {
 		reasons = append(reasons, trainingTrialShortfall(version, s.countTrainingTrialRunsLocked(versionID), now, input)...)
+	} else {
+		for _, other := range s.training.versions {
+			if other.ModelKey == version.ModelKey && other.Status == "canary" {
+				reasons = append(reasons, trainingTrialTaken)
+				break
+			}
+		}
 	}
 	if toStatus == "active" && heldOutPending && strings.TrimSpace(input.OverrideReason) == "" {
 		reasons = append(reasons,
@@ -75,6 +82,10 @@ func (s *MemoryStore) PromoteTrainingModelVersion(ctx context.Context, input dom
 	s.appendTrainingVersionEventLocked(versionID, eventType, input.ActorUserID, fromStatus, toStatus, strings.TrimSpace(input.OverrideReason), now)
 	return cloneTrainingVersion(version), nil
 }
+
+// trainingTrialTaken is the reason to wait while another version of the model is
+// in a live trial: requests are shared between two versions, never three.
+const trainingTrialTaken = "another version is in a live trial: finish that trial before you start a new one"
 
 // trainingTrialShortfall is the reason to wait while a live trial is too short.
 func trainingTrialShortfall(version domain.TrainingModelVersionRecord, runs int, now time.Time, input domain.PromoteTrainingModelVersionInput) []string {

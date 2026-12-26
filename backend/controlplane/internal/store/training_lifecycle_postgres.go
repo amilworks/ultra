@@ -78,6 +78,14 @@ func (s *PostgresStore) PromoteTrainingModelVersion(ctx context.Context, input d
 				return err
 			}
 			reasons = append(reasons, trainingTrialShortfall(version, runs, now, input)...)
+		} else {
+			var onTrial bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM control_training_model_versions WHERE model_key = $1 AND status = 'canary')`, version.ModelKey).Scan(&onTrial); err != nil {
+				return err
+			}
+			if onTrial {
+				reasons = append(reasons, trainingTrialTaken)
+			}
 		}
 		if toStatus == "active" && heldOutPending && strings.TrimSpace(input.OverrideReason) == "" {
 			reasons = append(reasons,

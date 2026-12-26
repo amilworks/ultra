@@ -99,19 +99,25 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 			t.Fatal(err)
 		}
 	}
-	// onTrial adds versions that passed the gate and are in their live trial.
-	onTrial := func(t *testing.T, model string, count int) []string {
+	// passed adds versions that passed the gate, as candidates or in a live trial.
+	passed := func(t *testing.T, model, status string, count int) []string {
 		t.Helper()
 		gold := freezeGoldSet(t, s, model, "gold of "+model)
 		versions := make([]string, count)
 		for i := range versions {
-			versions[i] = fmt.Sprintf("%s-trial-%d", model, i)
-			if _, err := s.CreateTrainingModelVersion(ctx, domain.CreateTrainingModelVersionInput{VersionID: versions[i], LineageID: model + "-shared", ModelKey: model, Status: "canary"}); err != nil {
+			versions[i] = fmt.Sprintf("%s-passed-%d", model, i)
+			if _, err := s.CreateTrainingModelVersion(ctx, domain.CreateTrainingModelVersionInput{VersionID: versions[i], LineageID: model + "-shared", ModelKey: model, Status: status}); err != nil {
 				t.Fatal(err)
 			}
 			pass(t, gold, versions[i])
 		}
 		return versions
+	}
+	setAside := func(t *testing.T, version string) {
+		t.Helper()
+		if _, err := s.RejectTrainingModelVersion(ctx, domain.RejectTrainingModelVersionInput{VersionID: version, FromStatus: "canary", ActorUserID: "admin"}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	requireActive := func(t *testing.T, model, versionID string) {
 		t.Helper()
@@ -148,7 +154,7 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 	t.Run("promotions and rollbacks at the same time leave one active version", func(t *testing.T) {
 		model := newModel(t)
 		var changes sync.WaitGroup
-		for _, version := range onTrial(t, model, 20) {
+		for _, version := range passed(t, model, "canary", 20) {
 			changes.Go(func() {
 				if _, err := s.PromoteTrainingModelVersion(ctx, domain.PromoteTrainingModelVersionInput{VersionID: version, ActorUserID: "admin"}); err != nil {
 					t.Errorf("promote %s: %v", version, err)
@@ -194,8 +200,47 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 		requireActive(t, model, served[0])
 	})
 
+	t.Run("one version of a model is in a live trial at a time", func(t *testing.T) {
+		model := newModel(t)
+		candidates := passed(t, model, "candidate", 11)
+		promote := func(version string) error {
+			_, err := s.PromoteTrainingModelVersion(ctx, domain.PromoteTrainingModelVersionInput{VersionID: version, ActorUserID: "admin"})
+			return err
+		}
+		taken := func(err error) bool {
+			var gate *domain.TrainingGateFailedError
+			return errors.As(err, &gate) && slices.Equal(gate.Reasons, []string{trainingTrialTaken})
+		}
+		if err := promote(candidates[0]); !taken(err) {
+			t.Fatalf("a second trial: err = %v, want it to wait", err)
+		}
+		setAside(t, model+"-canary")
+
+		var starts sync.WaitGroup
+		var started atomic.Pointer[string]
+		for _, version := range candidates[1:] {
+			starts.Go(func() {
+				if err := promote(version); err == nil {
+					if other := started.Swap(&version); other != nil {
+						t.Errorf("%s and %s are both in a live trial", *other, version)
+					}
+				} else if !taken(err) {
+					t.Errorf("%s: %v", version, err)
+				}
+			})
+		}
+		starts.Wait()
+		if started.Load() == nil {
+			t.Fatal("no trial was started")
+		}
+		if err := errors.Join(promote(*started.Load()), promote(candidates[0])); err != nil {
+			t.Fatalf("the next trial after the end of the last one: %v", err)
+		}
+	})
+
 	t.Run("a live trial lasts as long as asked", func(t *testing.T) {
 		model := newModel(t)
+		setAside(t, model+"-canary")
 		gold, version := freezeGoldSet(t, s, model, "gold of "+model), model+"-candidate"
 		pass(t, gold, version)
 		start := domain.Now().Add(-time.Hour).Truncate(time.Microsecond)
@@ -276,7 +321,7 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 	t.Run("a version is promoted or set aside, never both", func(t *testing.T) {
 		model := newModel(t)
 		var decisions sync.WaitGroup
-		for _, version := range onTrial(t, model, 20) {
+		for _, version := range passed(t, model, "canary", 20) {
 			var done atomic.Int32
 			decide := func(step func() error) {
 				if err := step(); err == nil {

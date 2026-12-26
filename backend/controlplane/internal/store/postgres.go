@@ -5022,7 +5022,13 @@ func (s *PostgresStore) RestoreResourceForUserWithEvent(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	resourceID := strings.TrimSpace(input.ResourceID)
+	if err := lockResourceScopesTx(ctx, tx, strings.TrimSpace(input.OwnerUserID), input.Limits); err != nil {
+		return domain.ResourceLifecycleMutationResult{}, err
+	}
 	if err := lockResourceLifecycleTx(ctx, tx, resourceID); err != nil {
+		return domain.ResourceLifecycleMutationResult{}, err
+	}
+	if err := s.checkRoomToRestoreTx(ctx, tx, input); err != nil {
 		return domain.ResourceLifecycleMutationResult{}, err
 	}
 	queries := s.queries.WithTx(tx)

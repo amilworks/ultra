@@ -281,6 +281,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2UploadFilesResponse"
+        "413":
+          $ref: "#/components/responses/ResourceQuotaExceeded"
   /v2/upload-sessions:
     post:
       operationId: createV2UploadSession
@@ -303,6 +305,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2UploadSessionResponse"
+        "413":
+          $ref: "#/components/responses/ResourceQuotaExceeded"
   /v2/upload-sessions/{session_id}:
     get:
       operationId: getV2UploadSession
@@ -361,6 +365,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2UploadSessionFileCompleteResponse"
+        "413":
+          $ref: "#/components/responses/ResourceQuotaExceeded"
   /v2/upload-sessions/{session_id}/finalize-bundle:
     post:
       operationId: finalizeV2UploadBundle
@@ -373,6 +379,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2UploadBundleFinalizeResponse"
+        "413":
+          $ref: "#/components/responses/ResourceQuotaExceeded"
   /v2/upload-sessions/{session_id}/cancel:
     post:
       operationId: cancelV2UploadSession
@@ -2481,6 +2489,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2BisqueImportResponse"
+        "413":
+          $ref: "#/components/responses/ResourceQuotaExceeded"
         "501":
           description: BisQue resource import is not configured
           content:
@@ -3411,6 +3421,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2ResourceBulkLifecycleResponse"
+        "413":
+          $ref: "#/components/responses/ResourceQuotaExceeded"
         "503":
           description: A publication currently owns one of the requested resource lifecycle locks; retry the request
           headers:
@@ -3544,6 +3556,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2ResourceResponse"
+        "413":
+          $ref: "#/components/responses/ResourceQuotaExceeded"
         "503":
           description: A publication currently owns the resource lifecycle lock; retry the request
           headers:
@@ -5138,6 +5152,29 @@ paths:
         "404": { description: "Version not found, or there is none to go back to" }
         "409": { description: The version is not the active one }
 components:
+  responses:
+    ResourceQuotaExceeded:
+      description: The files do not fit into what the person, the organization or the project may keep
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error, quota]
+            properties:
+              error: { type: string, enum: [resource_quota_exceeded] }
+              quota:
+                type: object
+                description: The limit that refused the files. Only the limit that counted is given.
+                required: [scope_type, scope_id, current_resources, current_bytes, requested_bytes]
+                properties:
+                  scope_type: { type: string, enum: [user, org, project] }
+                  scope_id: { type: string }
+                  project_id: { type: string }
+                  limit_resources: { type: integer }
+                  current_resources: { type: integer }
+                  limit_bytes: { type: integer, format: int64 }
+                  current_bytes: { type: integer, format: int64 }
+                  requested_bytes: { type: integer, format: int64 }
   parameters:
     ReviewModelKey:
       name: model_key

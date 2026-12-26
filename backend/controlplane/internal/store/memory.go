@@ -3154,6 +3154,11 @@ func (s *MemoryStore) RestoreResourceForUserWithEvent(
 		resource.RetentionExpiresAt.IsZero() || !resource.RetentionExpiresAt.After(domain.Now()) {
 		return domain.ResourceLifecycleMutationResult{}, ErrNotFound
 	}
+	if err := s.checkResourceLimitsLocked(input.Limits, domain.ResourceRequest{
+		ProjectID: resource.ProjectID, Resources: 1, Bytes: resource.SizeBytes,
+	}); err != nil {
+		return domain.ResourceLifecycleMutationResult{}, err
+	}
 	ts := input.TS
 	if ts.IsZero() {
 		ts = domain.Now()

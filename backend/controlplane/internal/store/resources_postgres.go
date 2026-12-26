@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
@@ -84,6 +85,21 @@ func (s *PostgresStore) adoptResourceTx(ctx context.Context, tx pgx.Tx, input do
 	event.ResourceID = record.ResourceID
 	_, err = createResourceEvent(ctx, queries, event)
 	return domain.AdoptResourceResult{Resource: record}, err
+}
+
+// checkRoomToRestoreTx refuses a deleted file that no longer fits.
+func (s *PostgresStore) checkRoomToRestoreTx(ctx context.Context, tx pgx.Tx, input domain.ResourceLifecycleMutationInput) error {
+	deleted, err := s.queries.WithTx(tx).GetResourceForOwner(ctx, sqlc.GetResourceForOwnerParams{
+		ResourceID:  strings.TrimSpace(input.ResourceID),
+		OwnerUserID: strings.TrimSpace(input.OwnerUserID),
+		OwnerOrgID:  nullableText(input.OwnerOrgID),
+	})
+	if err != nil {
+		return mapPgError(err)
+	}
+	return checkResourceLimits(ctx, tx, input.Limits, domain.ResourceRequest{
+		ProjectID: deleted.ProjectID.String, Resources: 1, Bytes: deleted.SizeBytes,
+	})
 }
 
 // CheckResourceLimits refuses files that do not fit into one of the limits now.

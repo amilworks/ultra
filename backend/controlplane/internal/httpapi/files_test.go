@@ -18,6 +18,27 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
 
+// asAda sends a request of the person that the tests here are about.
+func asAda(router http.Handler, method, path, body string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(method, path, strings.NewReader(body))
+	request.Header.Set("X-Ultra-User-Id", "ada")
+	request.Header.Set("X-Ultra-Org-Id", "lab")
+	answer := httptest.NewRecorder()
+	router.ServeHTTP(answer, request)
+	return answer
+}
+
+// putFile enters a file of ada in the catalog. There is nothing on the disk.
+func putFile(t *testing.T, mem *store.MemoryStore, id string) {
+	t.Helper()
+	if _, err := mem.UpsertResource(t.Context(), domain.UpsertResourceInput{
+		ResourceID: id, OriginalName: id + ".txt", SizeBytes: 1, SHA256: "sha-" + id, SourceType: "upload", ResourceKind: "file",
+		OwnerUserID: "ada", OwnerOrgID: "lab", Status: domain.ResourceStatusActive,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAFileKeepsWhatItsSenderSays(t *testing.T) {
 	t.Parallel()
 	const bisque = "https://bisque.example.org"
@@ -129,11 +150,7 @@ func TestABisqueImportThatIsRefusedLeavesNothing(t *testing.T) {
 		{"no room is left", "small", nil, http.StatusRequestEntityTooLarge, "resource_quota_exceeded"},
 	} {
 		catalog.err = test.refusal
-		request := httptest.NewRequest(http.MethodPost, "/v2/uploads/from-bisque", strings.NewReader(`{"resources":["`+bisque.URL+"/data_service/"+test.id+`"]}`))
-		request.Header.Set("X-Ultra-User-Id", "ada")
-		request.Header.Set("X-Ultra-Org-Id", "lab")
-		answer := httptest.NewRecorder()
-		router.ServeHTTP(answer, request)
+		answer := asAda(router, http.MethodPost, "/v2/uploads/from-bisque", `{"resources":["`+bisque.URL+"/data_service/"+test.id+`"]}`)
 		if answer.Code != test.status || !strings.Contains(answer.Body.String(), test.answer) {
 			t.Fatalf("%s: %d %s", test.name, answer.Code, answer.Body.String())
 		}
@@ -151,4 +168,31 @@ func TestABisqueImportThatIsRefusedLeavesNothing(t *testing.T) {
 			t.Fatalf("%s: %d files in the catalog, %v, want %d", test.name, page.TotalCount, err, kept)
 		}
 	}
+}
+
+func TestARestoredFileHasToFit(t *testing.T) {
+	t.Parallel()
+	mem := store.NewMemoryStore()
+	if _, err := mem.CreateUser(t.Context(), domain.CreateUserInput{
+		UserID: "ada", Email: "ada@example.org", Metadata: domain.JSONMap{"resource_quota_count": 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	router := NewRouter(ServerDeps{Store: mem, UploadRoot: t.TempDir()})
+	putFile(t, mem, "file_old")
+	putFile(t, mem, "file_new")
+	expect := func(status int, method, path, body string) {
+		t.Helper()
+		answer := asAda(router, method, path, body)
+		refused := strings.Contains(answer.Body.String(), "resource_quota_exceeded")
+		if answer.Code != status || refused != (status == http.StatusRequestEntityTooLarge) {
+			t.Fatalf("%s %s = %d %s, want %d", method, path, answer.Code, answer.Body.String(), status)
+		}
+	}
+	expect(http.StatusOK, http.MethodDelete, "/v2/resources/file_old", "")
+	expect(http.StatusRequestEntityTooLarge, http.MethodPost, "/v2/resources/file_old/restore", "")
+	expect(http.StatusRequestEntityTooLarge, http.MethodPost, "/v2/resources/restore/bulk", `{"resource_ids":["file_old"]}`)
+	expect(http.StatusOK, http.MethodDelete, "/v2/resources/file_new", "")
+	expect(http.StatusOK, http.MethodPost, "/v2/resources/file_old/restore", "")
+	expect(http.StatusRequestEntityTooLarge, http.MethodPost, "/v2/resources/restore/bulk", `{"resource_ids":["file_old","file_new"]}`)
 }

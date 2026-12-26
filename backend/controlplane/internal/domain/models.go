@@ -271,6 +271,7 @@ type ResourceLifecycleMutationInput struct {
 	EventID     string
 	TS          time.Time
 	Metadata    JSONMap
+	Limits      []ResourceLimit // a restored file counts again, so it has to fit
 }
 
 type ResourceLifecycleMutationResult struct {

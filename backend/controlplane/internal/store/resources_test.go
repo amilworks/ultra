@@ -25,6 +25,7 @@ type resourceStore interface {
 	CheckResourceLimits(context.Context, []domain.ResourceLimit, domain.ResourceRequest) error
 	GetResourceForOwner(context.Context, string, string, string) (domain.ResourceRecord, error)
 	SoftDeleteResourceForUser(context.Context, string, string, string, time.Time) (domain.ResourceRecord, error)
+	RestoreResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
 	ListResourceEvents(context.Context, string, int) ([]domain.ResourceEventRecord, error)
 }
 
@@ -242,46 +243,116 @@ func TestResourceLimitsCountActiveFilesOfTheirScope(t *testing.T) {
 	})
 }
 
+func TestARestoredFileHasToFit(t *testing.T) {
+	eachResourceStore(t, func(t *testing.T, store resourceStore) {
+		ctx := context.Background()
+		owner, project := domain.NewID("user"), domain.NewID("project")
+		deleted, kept := newFile(owner, "123456"), newFile(owner, "1234")
+		deleted.Resource.ProjectID = project
+		for _, input := range []domain.AdoptResourceInput{deleted, kept} {
+			if _, err := store.AdoptResource(ctx, input); err != nil {
+				t.Fatal(err)
+			}
+		}
+		id := deleted.Resource.ResourceID
+		if _, err := store.SoftDeleteResourceForUser(ctx, id, owner, "", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		restore := func(maxBytes int64) error {
+			_, err := store.RestoreResourceForUserWithEvent(ctx, domain.ResourceLifecycleMutationInput{
+				ResourceID: id, OwnerUserID: owner, Limits: []domain.ResourceLimit{{ScopeType: "user", ScopeID: owner, MaxBytes: maxBytes}},
+			})
+			return err
+		}
+		want := domain.ResourceQuotaError{
+			ScopeType: "user", ScopeID: owner, ProjectID: project, CurrentResources: 1, LimitBytes: 9, CurrentBytes: 4, RequestedBytes: 6,
+		}
+		var refusal *domain.ResourceQuotaError
+		if err := restore(9); !errors.As(err, &refusal) || *refusal != want {
+			t.Fatalf("a file that does not fit = %+v, want %+v", err, want)
+		}
+		if file, err := store.GetResourceForOwner(ctx, id, owner, ""); err != nil || file.Status != domain.ResourceStatusDeleted {
+			t.Fatalf("the refused file = %+v, %v, want it deleted", file, err)
+		}
+		if err := restore(10); err != nil {
+			t.Fatalf("a file that just fits: %v", err)
+		}
+		if types := eventTypes(t, store, id); !slices.Equal(types, []string{"resource.restored", "resource.uploaded"}) {
+			t.Fatalf("events = %v, want one for the restored file", types)
+		}
+	})
+}
+
 func TestFilesThatFinishTogether(t *testing.T) {
 	const files = 8
-	together := func(store resourceStore, input func(int) domain.AdoptResourceInput) (results []domain.AdoptResourceResult, errs []error) {
-		results, errs = make([]domain.AdoptResourceResult, files), make([]error, files)
+	together := func(change func(index int) error) []error {
+		errs := make([]error, files)
 		var wait sync.WaitGroup
 		for index := range files {
-			wait.Go(func() { results[index], errs[index] = store.AdoptResource(context.Background(), input(index)) })
+			wait.Go(func() { errs[index] = change(index) })
 		}
 		wait.Wait()
-		return results, errs
+		return errs
+	}
+	accepted := func(t *testing.T, errs []error) (count int) {
+		t.Helper()
+		for _, err := range errs {
+			var refusal *domain.ResourceQuotaError
+			if err == nil {
+				count++
+			} else if !errors.As(err, &refusal) {
+				t.Fatal(err)
+			}
+		}
+		return count
 	}
 	eachResourceStore(t, func(t *testing.T, store resourceStore) {
+		ctx := context.Background()
 		t.Run("cannot pass a limit", func(t *testing.T) {
+			// The files belong to different people, so only the project makes them wait for each other.
 			project := domain.NewID("project")
-			_, errs := together(store, func(index int) domain.AdoptResourceInput {
-				// The files belong to different people, so only the project makes them wait for each other.
-				input := newFile(domain.NewID("user"), strconv.Itoa(index))
-				input.Resource.ProjectID = project
-				input.Limits = []domain.ResourceLimit{{ScopeType: "project", ScopeID: project, MaxResources: 3}}
-				return input
-			})
-			entered := 0
-			for _, err := range errs {
-				var refusal *domain.ResourceQuotaError
-				if err == nil {
-					entered++
-				} else if !errors.As(err, &refusal) {
+			limits := []domain.ResourceLimit{{ScopeType: "project", ScopeID: project, MaxResources: 3}}
+			inputs := make([]domain.AdoptResourceInput, files)
+			for index := range inputs {
+				inputs[index] = newFile(domain.NewID("user"), strconv.Itoa(index))
+				inputs[index].Resource.ProjectID = project
+			}
+			entered := accepted(t, together(func(index int) error {
+				input := inputs[index]
+				input.Limits = limits
+				_, err := store.AdoptResource(ctx, input)
+				return err
+			}))
+			if entered != 3 {
+				t.Fatalf("%d files were entered, the limit is 3", entered)
+			}
+
+			for _, input := range inputs {
+				if _, err := store.AdoptResource(ctx, input); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := store.SoftDeleteResourceForUser(ctx, input.Resource.ResourceID, input.Resource.OwnerUserID, "", time.Now()); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if entered != 3 {
-				t.Fatalf("%d files were entered, the limit is 3", entered)
+			restored := accepted(t, together(func(index int) error {
+				_, err := store.RestoreResourceForUserWithEvent(ctx, domain.ResourceLifecycleMutationInput{
+					ResourceID: inputs[index].Resource.ResourceID, OwnerUserID: inputs[index].Resource.OwnerUserID, Limits: limits,
+				})
+				return err
+			}))
+			if restored != 3 {
+				t.Fatalf("%d files were restored, the limit is 3", restored)
 			}
 		})
 		t.Run("do not become duplicates", func(t *testing.T) {
 			owner := domain.NewID("user")
-			results, errs := together(store, func(int) domain.AdoptResourceInput {
+			results := make([]domain.AdoptResourceResult, files)
+			errs := together(func(index int) (err error) {
 				input := newFile(owner, "the same")
 				input.DuplicateEvent = &domain.AppendResourceEventInput{EventType: "resource.upload_deduplicated"}
-				return input
+				results[index], err = store.AdoptResource(ctx, input)
+				return err
 			})
 			for index, result := range results {
 				if errs[index] != nil || result.Resource.ResourceID != results[0].Resource.ResourceID {

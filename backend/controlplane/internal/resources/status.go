@@ -177,6 +177,10 @@ func (s *Service) Restore(ctx context.Context, input domain.ResourceLifecycleMut
 		return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, store.ErrNotFound
 	}
 
+	input.Limits, err = s.limits(ctx, Owner{UserID: current.OwnerUserID, OrgID: current.OwnerOrgID}, current.ProjectID)
+	if err != nil {
+		return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, err
+	}
 	result, transitionErr := s.store.RestoreResourceForUserWithEvent(ctx, input)
 	if transitionErr == nil {
 		if err := removeResourceFilesystemDeleteFence(root, resourceID); err != nil {

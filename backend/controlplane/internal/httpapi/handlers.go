@@ -13928,6 +13928,14 @@ func uploadArrayLayout(height int, width int, channelCount int) (string, []int) 
 	return "YXC", []int{height, width, channelCount}
 }
 
+// A description claims any size with a few characters, and each channel and each plane takes memory here.
+// No real file has so many channels. The planes above the limit are found by the order of the axes, see
+// omeIFDForSelection.
+const (
+	omeMaxChannels = 1 << 16
+	omeMaxPlanes   = 1 << 20
+)
+
 func omeTIFFMetadataForPath(path string) (*omeTIFFMetadata, error) {
 	description, err := tiffImageDescription(path)
 	if err != nil {
@@ -13947,6 +13955,9 @@ func omeTIFFMetadataForPath(path string) (*omeTIFFMetadata, error) {
 	pixels := imageMeta.Pixels
 	if pixels.SizeX <= 0 || pixels.SizeY <= 0 {
 		return nil, errors.New("OME metadata has invalid pixel dimensions")
+	}
+	if pixels.SizeC > omeMaxChannels {
+		return nil, errors.New("OME metadata claims too many channels")
 	}
 	meta := &omeTIFFMetadata{
 		DimensionOrder:  strings.ToUpper(strings.TrimSpace(pixels.DimensionOrder)),
@@ -13998,8 +14009,10 @@ func omeTIFFMetadataForPath(path string) (*omeTIFFMetadata, error) {
 			Color: omeColorToHex("", index),
 		})
 	}
+	planes := 0
 	for _, entry := range pixels.TiffData {
-		planeCount := positiveIntOr(entry.PlaneCount, 1)
+		planeCount := min(positiveIntOr(entry.PlaneCount, 1), omeMaxPlanes-planes)
+		planes += planeCount
 		for offset := 0; offset < planeCount; offset++ {
 			t, z, c := omePlaneCoordinatesForOffset(meta, entry.FirstT, entry.FirstZ, entry.FirstC, offset)
 			if t >= 0 && t < meta.SizeT && z >= 0 && z < meta.SizeZ && c >= 0 && c < meta.SizeC {

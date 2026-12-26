@@ -159,6 +159,7 @@ def test_docker_sandbox_command_enforces_isolation_and_limits(tmp_path: Path):
     command = backend.build_docker_command("python analysis.py")
 
     assert command[:3] == ["docker", "run", "--rm"]
+    assert command[command.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
     assert "--network" in command
     assert command[command.index("--network") + 1] == "none"
     assert "--cpus" in command
@@ -184,6 +185,7 @@ def test_docker_sandbox_command_enforces_isolation_and_limits(tmp_path: Path):
     # /workspace mount (rootfs is read-only; /tmp is a small RAM-backed tmpfs).
     assert "--env" in command
     assert "HOME=/workspace" in command
+    assert "USER=ultra" in command
     assert "TMPDIR=/workspace/.tmp" in command
     assert "NUMBA_CACHE_DIR=/workspace/.cache/numba" in command
     assert (tmp_path / "workspace" / ".tmp").is_dir()

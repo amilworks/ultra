@@ -275,6 +275,10 @@ class DockerSandboxBackend(BaseSandbox):
             "ultra.sandbox=1",
             "--label",
             f"ultra.sandbox.cap={timeout_seconds}",
+            # The code runs as the user of the worker: each of them can change and remove the
+            # files of the other, and the code may do nothing that the worker may not do.
+            "--user",
+            f"{os.getuid()}:{os.getgid()}",
             "--network",
             self.config.network,
             "--cap-drop",
@@ -294,11 +298,13 @@ class DockerSandboxBackend(BaseSandbox):
             "NUMBA_CACHE_DIR=/workspace/.cache/numba",
             "--env",
             "XDG_CACHE_HOME=/workspace/.cache",
-            # HOME defaults to read-only /root on this rootfs, which breaks libraries
-            # that write to ~ directly (astropy, numba, fontconfig, torch hub). Point it
-            # and TMPDIR at the writable, disk-backed /workspace bind mount.
+            # The image knows neither a home folder nor a name for this user. Libraries write
+            # to ~ (astropy, numba, fontconfig, torch hub) and ask for the name (torch, while
+            # it is imported). Point HOME and TMPDIR at the writable, disk-backed /workspace.
             "--env",
             "HOME=/workspace",
+            "--env",
+            "USER=ultra",
             "--env",
             "TMPDIR=/workspace/.tmp",
         ]

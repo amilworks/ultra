@@ -43,9 +43,7 @@ from longhorizon_invariants import (
     summary_calls,
     turn_calls,
 )
-
-from ultra_deepagents.agent import attempt_ledger_path
-from ultra_deepagents.progress_guard import read_attempt_ledger_digest
+from ultra_deepagents.progress_guard import attempt_ledger_path, read_attempt_ledger_digest
 
 
 def _chunky_output(command: str, nth: int) -> ExecuteResponse:

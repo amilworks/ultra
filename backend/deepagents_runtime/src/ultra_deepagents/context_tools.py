@@ -4,7 +4,7 @@ import json
 import math
 import re
 import shutil
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -21,7 +21,6 @@ from ultra_deepagents.code_execution.git_staging import (
     validate_ref,
 )
 from ultra_deepagents.context import AgentRunContext
-from ultra_deepagents.deepagents_compat import DEEPAGENTS_WRITE_FILE_DESCRIPTION
 
 # Uploads a mid-run steer attached, keyed by run id. AgentRunContext is frozen
 # at run start, so files that arrive later need a second authority source —
@@ -401,178 +400,6 @@ def build_git_tools(config: GitStagingConfig) -> list[Any]:
         )
 
     return [stage_git_repo_for_analysis]
-
-
-def build_tool_capability_manifest(
-    registered_tools: Iterable[Any],
-    *,
-    available_subagents: Iterable[dict[str, Any]] = (),
-    map_task_targets: Sequence[str] = (),
-    compute_resources: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Build the model-visible manifest for the active Deep Agents tool surface.
-
-    ``available_subagents`` are the helpers that ``task`` starts. ``map_task`` accepts more names,
-    and the manifest lists them apart, so that neither tool is called with a name it refuses.
-    """
-    registered_tool_names = sorted(
-        {
-            str(getattr(tool_obj, "name", "") or "").strip()
-            for tool_obj in registered_tools
-            if str(getattr(tool_obj, "name", "") or "").strip()
-        }
-    )
-    subagent_descriptors = _public_subagent_descriptors(available_subagents)
-    builtin_tools = [
-        {
-            "name": "execute",
-            "category": "sandbox",
-            "purpose": "Run shell or Python commands in the per-run /workspace sandbox.",
-        },
-        {
-            "name": "write_file",
-            "category": "filesystem",
-            "purpose": DEEPAGENTS_WRITE_FILE_DESCRIPTION,
-        },
-        {
-            "name": "read_file",
-            "category": "filesystem",
-            "purpose": "Read text files from /workspace, /outputs, /memories, or staged artifacts.",
-        },
-        {
-            "name": "edit_file",
-            "category": "filesystem",
-            "purpose": "Patch existing text files without rewriting them from scratch.",
-        },
-        {
-            "name": "ls",
-            "category": "filesystem",
-            "purpose": "Inspect directory contents under the active backend routes.",
-        },
-        {
-            "name": "glob",
-            "category": "filesystem",
-            "purpose": "Find files by pattern under the active backend routes.",
-        },
-        {
-            "name": "grep",
-            "category": "filesystem",
-            "purpose": "Search text files under the active backend routes.",
-        },
-        {
-            "name": "write_todos",
-            "category": "planning",
-            "purpose": "Track multi-step task progress during autonomous work.",
-        },
-    ]
-    if subagent_descriptors:
-        builtin_tools.append(
-            {
-                "name": "task",
-                "category": "delegation",
-                "purpose": (
-                    "Launch one of the available scoped subagents for isolated, "
-                    "multi-step work and reconcile its final report."
-                ),
-            }
-        )
-    manifest: dict[str, Any] = {
-        "deepagents_builtin_tools": builtin_tools,
-        "registered_tools": registered_tool_names,
-        "available_subagents": subagent_descriptors,
-        "map_task_targets": list(map_task_targets),
-        "selected_tool_names": (
-            "The current run may include selected_tool_names in runtime context. "
-            "Use domain tools only when they are relevant to the user goal."
-        ),
-        "storage": {
-            "workspace": "/workspace",
-            "outputs": "/outputs",
-            "memories": "/memories",
-            "staged_uploads": "/workspace/staged_uploads",
-            "staged_artifacts": "/workspace/staged_artifacts",
-            "staged_repos": "/workspace/staged_repos",
-            "staged_resources": "/workspace/staged_resources",
-        },
-    }
-    if compute_resources:
-        manifest["compute_resources"] = compute_resources
-    return manifest
-
-
-def _public_subagent_descriptors(
-    subagents: Iterable[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    descriptors: list[dict[str, Any]] = []
-    for subagent in subagents:
-        name = str(subagent.get("name") or "").strip()
-        description = str(subagent.get("description") or "").strip()
-        if not name or not description:
-            continue
-        descriptor = {"name": name, "description": description}
-        tool_names = sorted(
-            {
-                str(getattr(tool_obj, "name", "") or "").strip()
-                for tool_obj in subagent.get("tools") or []
-                if str(getattr(tool_obj, "name", "") or "").strip()
-            }
-        )
-        if tool_names:
-            descriptor["tool_names"] = tool_names
-        response_format = _public_response_format_descriptor(subagent.get("response_format"))
-        if response_format:
-            descriptor["response_format"] = response_format
-        descriptors.append(descriptor)
-    return descriptors
-
-
-def _public_response_format_descriptor(response_format: Any) -> dict[str, Any]:
-    if not isinstance(response_format, dict):
-        return {}
-    schema_type = str(response_format.get("type") or "").strip()
-    raw_required = response_format.get("required")
-    required = [
-        str(item).strip()
-        for item in (raw_required if isinstance(raw_required, list | tuple) else [])
-        if str(item).strip()
-    ]
-    properties = response_format.get("properties")
-    property_names = (
-        sorted(str(key).strip() for key in properties if str(key).strip())
-        if isinstance(properties, dict)
-        else []
-    )
-    descriptor: dict[str, Any] = {}
-    if schema_type:
-        descriptor["type"] = schema_type
-    if required:
-        descriptor["required"] = required
-    if property_names:
-        descriptor["properties"] = property_names
-    return descriptor
-
-
-def build_tool_capability_manifest_tool(
-    registered_tools: Iterable[Any],
-    *,
-    available_subagents: Iterable[dict[str, Any]] = (),
-    map_task_targets: Sequence[str] = (),
-    compute_resources: dict[str, Any] | None = None,
-) -> Any:
-    """Expose a compact, model-visible manifest of the active tool surface."""
-    manifest = build_tool_capability_manifest(
-        registered_tools,
-        available_subagents=available_subagents,
-        map_task_targets=map_task_targets,
-        compute_resources=compute_resources,
-    )
-
-    @tool
-    def tool_capability_manifest() -> str:
-        """Return the active Deep Agents tool categories, storage paths, and registered app tools."""
-        return json.dumps(manifest, indent=2, sort_keys=True)
-
-    return tool_capability_manifest
 
 
 def _find_artifact_descriptor(

@@ -8,7 +8,7 @@ it did not know.
 Two consumers depend on this file, so keep it accurate:
 
 1. **The assistant's system prompt.** A condensed identity block in
-   `backend/deepagents_runtime/src/ultra_deepagents/agent.py` (`PRODUCT_IDENTITY_GUIDANCE`)
+   `backend/deepagents_runtime/src/ultra_deepagents/agent/prompts.py` (`PRODUCT_IDENTITY_GUIDANCE`)
    carries these facts into every run. If you change a fact here, change it there too —
    `test_product_identity.py` fails if the two disagree.
 2. **People.** This is the short answer to "what is this and who do I contact?"

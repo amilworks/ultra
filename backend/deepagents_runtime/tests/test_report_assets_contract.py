@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from ultra_deepagents.agent.prompts import SANDBOX_VERIFICATION_TOOLCHAIN_GUIDANCE
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DOCKERFILE = REPO_ROOT / "deploy" / "docker" / "deepagents-sandbox.Dockerfile"
 SKILL = (
@@ -21,15 +23,6 @@ SKILL = (
     / "scientific-reporting"
     / "SKILL.md"
 )
-AGENT = (
-    REPO_ROOT
-    / "backend"
-    / "deepagents_runtime"
-    / "src"
-    / "ultra_deepagents"
-    / "agent.py"
-)
-
 VENDORED_ASSETS = (
     "/opt/report-assets/three.iife.min.js",
     "/opt/report-assets/chart.iife.min.js",
@@ -54,10 +47,9 @@ def test_dockerfile_builds_and_ships_every_promised_asset() -> None:
 
 def test_skill_and_prompt_teach_every_shipped_asset() -> None:
     skill = SKILL.read_text()
-    agent = AGENT.read_text()
     for asset in VENDORED_ASSETS:
         assert asset in skill, f"SKILL.md never mentions {asset}"
-        assert asset in agent, f"agent.py prompt never mentions {asset}"
+        assert asset in SANDBOX_VERIFICATION_TOOLCHAIN_GUIDANCE, f"the prompt never mentions {asset}"
     # The consumption contract is inline-the-file-contents; a path/src
     # reference is a dead tag under the reading canvas CSP.
     assert "FILE CONTENTS" in skill

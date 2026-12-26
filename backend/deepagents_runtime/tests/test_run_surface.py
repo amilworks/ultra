@@ -18,7 +18,6 @@ from deepagents import create_deep_agent
 from fake_agent import ScriptedModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import StructuredTool
-from ultra_deepagents import agent as agent_module
 from ultra_deepagents.agent import build_research_agent
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
@@ -175,8 +174,8 @@ def _build(run: Run, folder: Path) -> BuiltRun:
         return create_deep_agent(**kwargs)
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(agent_module, "build_vision_tools", vision_tools)
-        patch.setattr(agent_module, "create_deep_agent", keep_helpers)
+        patch.setattr("ultra_deepagents.agent.build.build_vision_tools", vision_tools)
+        patch.setattr("ultra_deepagents.agent.build.create_deep_agent", keep_helpers)
         agent = build_research_agent(
             settings,
             model=model,

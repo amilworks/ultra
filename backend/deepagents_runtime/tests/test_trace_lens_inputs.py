@@ -283,7 +283,7 @@ def test_agent_configuration_is_honest_bounded_and_content_free() -> None:
 
 def test_agent_construction_isolates_a_raising_trace_sink(monkeypatch) -> None:
     monkeypatch.setattr(
-        "ultra_deepagents.agent.create_deep_agent",
+        "ultra_deepagents.agent.build.create_deep_agent",
         lambda **_kwargs: "compiled-agent",
     )
 

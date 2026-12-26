@@ -924,7 +924,7 @@ def test_literature_reviewer_subagent_has_narrow_paper_tools(monkeypatch) -> Non
         captured.update(kwargs)
         return "compiled-agent"
 
-    monkeypatch.setattr("ultra_deepagents.agent.create_deep_agent", fake_create_deep_agent)
+    monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
     settings = RuntimeSettings(
         openai_base_url="http://127.0.0.1:8003/v1",
         openai_model="deepseek_v4",

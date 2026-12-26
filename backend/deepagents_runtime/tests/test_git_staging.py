@@ -4,7 +4,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from ultra_deepagents.agent import _should_register_git_tools, git_staging_config
+from ultra_deepagents.agent.routing import needs_git
+from ultra_deepagents.agent.surface import git_staging_config
 from ultra_deepagents.code_execution.git_staging import (
     GitStageError,
     GitStagingConfig,
@@ -301,7 +302,7 @@ def test_should_register_git_tools_gates_on_goal(goal, expected, tmp_path):
         assistant_id="a", org_id="o", user_id="u", project_id="p",
         thread_id="t", run_id="r", goal=goal, workspace_root=str(tmp_path),
     )
-    assert _should_register_git_tools(ctx, _settings()) is expected
+    assert needs_git(ctx, _settings()) is expected
 
 
 def test_should_register_git_tools_respects_disable_flag(tmp_path):
@@ -310,7 +311,7 @@ def test_should_register_git_tools_respects_disable_flag(tmp_path):
         thread_id="t", run_id="r", goal="clone https://github.com/o/r",
         workspace_root=str(tmp_path),
     )
-    assert _should_register_git_tools(ctx, _settings(git_staging_enabled=False)) is False
+    assert needs_git(ctx, _settings(git_staging_enabled=False)) is False
 
 
 def test_git_staging_config_from_settings():

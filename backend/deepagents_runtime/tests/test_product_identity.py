@@ -15,11 +15,10 @@ import re
 from pathlib import Path
 
 import pytest
-
-from ultra_deepagents.agent import (
+from ultra_deepagents.agent.prompts import (
+    GROUNDING_GUIDANCE,
     PRODUCT_IDENTITY_GUIDANCE,
     SYSTEM_PROMPT,
-    _GROUNDING_SYSTEM_GUIDANCE,
 )
 
 # tests/ -> deepagents_runtime/ -> backend/ -> repo root
@@ -107,7 +106,7 @@ def test_grounding_guidance_covers_people_not_only_data() -> None:
     That scoping is precisely why naming a person slipped through: the model was not
     describing an attached resource, so none of the rules felt applicable.
     """
-    lowered = _GROUNDING_SYSTEM_GUIDANCE.lower()
+    lowered = GROUNDING_GUIDANCE.lower()
     assert "person's name" in lowered, (
         "Grounding guidance no longer names people explicitly. Without that, "
         "provenance questions fall outside every rule in the block and the "
@@ -119,6 +118,6 @@ def test_grounding_guidance_covers_people_not_only_data() -> None:
 
 def test_grounding_guidance_still_covers_resources() -> None:
     """Guard against a future edit trading data grounding for people grounding."""
-    lowered = _GROUNDING_SYSTEM_GUIDANCE.lower()
+    lowered = GROUNDING_GUIDANCE.lower()
     for concept in ("image", "dataset", "file"):
         assert concept in lowered

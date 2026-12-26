@@ -13,14 +13,9 @@ from typing import Any
 from langchain_core.messages import AIMessage
 from openai import APIConnectionError
 
-from ultra_deepagents.agent import (
-    attempt_ledger_path,
-    build_research_agent,
-    is_rigor_intelligence,
-    looks_dynamical_system_rigor_goal,
-    request_classification_text,
-    resolve_user_memory_root,
-)
+from ultra_deepagents.agent import build_research_agent
+from ultra_deepagents.agent.backends import resolve_user_memory_root
+from ultra_deepagents.agent.rigor import is_rigor_intelligence, looks_dynamical_system_rigor_goal
 from ultra_deepagents.checkpointing import (
     CheckpointRunState,
     CheckpointStateUnavailableError,
@@ -54,6 +49,7 @@ from ultra_deepagents.progress_guard import (
     AttemptLedger,
     ProgressStallDetector,
     ProgressStallVerdict,
+    attempt_ledger_path,
 )
 from ultra_deepagents.prompt_trace import PromptTrace
 from ultra_deepagents.reasoning_stream import (
@@ -110,6 +106,7 @@ from ultra_deepagents.trace_lens_inputs import (
     TraceLensInputCallback,
     attach_trace_lens_metadata,
 )
+from ultra_deepagents.words import request_classification_text
 
 logger = logging.getLogger(__name__)
 

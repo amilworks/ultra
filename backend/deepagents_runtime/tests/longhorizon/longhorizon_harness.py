@@ -53,7 +53,6 @@ from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langchain_core.runnables import Runnable
 from langchain_core.utils.function_calling import convert_to_openai_tool
-
 from ultra_deepagents.agent import build_research_agent
 from ultra_deepagents.checkpointing import DurableCheckpointer, InMemoryCheckpointStateStore
 from ultra_deepagents.config import RuntimeSettings
@@ -472,7 +471,7 @@ class LongHorizonWorld:
             goal=goal,
         )
         with mock.patch(
-            "ultra_deepagents.agent.build_sandbox_backend",
+            "ultra_deepagents.agent.backends.build_sandbox_backend",
             return_value=self.sandbox,
         ):
             try:

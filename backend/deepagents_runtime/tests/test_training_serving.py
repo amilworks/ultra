@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 from PIL import Image
-from ultra_deepagents.agent import build_sandbox_backend
+from ultra_deepagents.agent.backends import build_sandbox_backend
 from ultra_deepagents.code_execution import docker
 from ultra_deepagents.code_execution.docker import DockerSandboxBackend, DockerSandboxConfig
 from ultra_deepagents.config import RuntimeSettings
@@ -89,7 +89,9 @@ def test_a_run_asks_only_when_promoted_versions_are_switched_on(monkeypatch, tmp
         return _answer("data/models/RareSpotWeights.pt", is_baked=True)
 
     monkeypatch.setattr("ultra_deepagents.training.serving.ServingWeightsResolver.resolve", resolve)
-    monkeypatch.setattr("ultra_deepagents.agent.resolve_docker_image_id", lambda _image: "")
+    monkeypatch.setattr(
+        "ultra_deepagents.agent.backends.resolve_docker_image_id", lambda _image: ""
+    )
     settings = RuntimeSettings(openai_base_url="http://model.test/v1", openai_model="m")
 
     def docker_command() -> list[str]:

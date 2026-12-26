@@ -10,7 +10,9 @@ import pytest
 from fake_agent import agent_arguments
 from langchain_core.tools import BaseTool
 from tool_harness import FakeControlPlane, call_tool
-from ultra_deepagents.agent import RunSurface, build_research_agent, build_run_context_brief
+from ultra_deepagents.agent import build_research_agent
+from ultra_deepagents.agent.run_context import build_run_context_brief
+from ultra_deepagents.agent.surface import RunSurface
 from ultra_deepagents.bisque.tools import _metadata_filter_list, build_bisque_tools
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
@@ -108,7 +110,7 @@ def test_research_agent_registers_bisque_tools_for_selected_resource_context(mon
         captured.update(kwargs)
         return "compiled-agent"
 
-    monkeypatch.setattr("ultra_deepagents.agent.create_deep_agent", fake_create_deep_agent)
+    monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
     settings = RuntimeSettings(
         openai_base_url="http://127.0.0.1:8003/v1",
         openai_model="deepseek_v4",
@@ -152,7 +154,7 @@ def test_research_agent_omits_bisque_mutation_tools_without_exact_run_scope(monk
         captured.update(kwargs)
         return "compiled-agent"
 
-    monkeypatch.setattr("ultra_deepagents.agent.create_deep_agent", fake_create_deep_agent)
+    monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
     settings = RuntimeSettings(
         openai_base_url="http://127.0.0.1:8003/v1",
         openai_model="deepseek_v4",
@@ -187,7 +189,7 @@ def test_research_agent_registers_bisque_tools_for_linked_account_followup(monke
         captured.update(kwargs)
         return "compiled-agent"
 
-    monkeypatch.setattr("ultra_deepagents.agent.create_deep_agent", fake_create_deep_agent)
+    monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
     settings = RuntimeSettings(
         openai_base_url="http://127.0.0.1:8003/v1",
         openai_model="deepseek_v4",

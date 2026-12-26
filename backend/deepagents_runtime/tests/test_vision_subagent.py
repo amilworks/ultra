@@ -24,7 +24,8 @@ from langchain_core.messages import AIMessage
 from PIL import Image, ImageDraw
 from tool_harness import fake_vision_endpoint
 from ultra_deepagents import vision as vision_pkg
-from ultra_deepagents.agent import (
+from ultra_deepagents.agent.prompts import VISION_DELEGATION_GUIDANCE
+from ultra_deepagents.agent.subagents import (
     SCOPED_DELEGATION_RESPONSE_FORMAT,
     VISION_REASONER,
     build_subagents,
@@ -1644,8 +1645,6 @@ def test_part_a_vision_two_pass_contract_replaces_per_image_loop():
     """Part A: the vision-reasoner must screen-first for >~3-4 images then bound deep reads,
     not loop reasoning-mode inspect_images per slice (the 26-min NPH defect), and the
     50-100 screen gate the medical case never crossed must be gone."""
-    from ultra_deepagents.agent import VISION_DELEGATION_GUIDANCE
-
     sp = " ".join(VISION_REASONER.system_prompt.lower().split())
     assert "more than ~3-4 images/slices you must screen first" in sp
     assert "never loop deep inspect_images over a whole stack" in sp

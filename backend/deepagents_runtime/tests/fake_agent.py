@@ -34,7 +34,8 @@ def agent_arguments(
     arguments: dict[str, Any] = {}
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(
-            "ultra_deepagents.agent.create_deep_agent", lambda **kwargs: arguments.update(kwargs)
+            "ultra_deepagents.agent.build.create_deep_agent",
+            lambda **kwargs: arguments.update(kwargs),
         )
         build_research_agent(settings, model=object(), backend=StateBackend(), context=context)
     return arguments

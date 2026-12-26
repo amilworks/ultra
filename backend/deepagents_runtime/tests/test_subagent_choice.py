@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 
 import pytest
-from ultra_deepagents.agent import select_subagents
+from ultra_deepagents.agent.routing import select_subagents
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.schemas import RunJobEnvelope
 
@@ -157,7 +157,7 @@ def test_pages_and_tables_are_looked_at_in_an_ingested_paper() -> None:
     [{"qwen_vlm_base_url": ""}, {"qwen_vlm_api_key": ""}, {"qwen_vlm_api_key": "EMPTY"}],
 )
 def test_a_vision_model_without_its_settings_is_reported_once(overrides, caplog) -> None:
-    with caplog.at_level(logging.WARNING, logger="ultra_deepagents.agent"):
+    with caplog.at_level(logging.WARNING, logger="ultra_deepagents.agent.routing"):
         chosen = _chosen("Write a script for this image.", settings=_settings(**overrides))
 
     assert chosen == ["code-runner"]

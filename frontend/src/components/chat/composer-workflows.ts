@@ -50,7 +50,7 @@ const makeWorkflowHint = (
 // to "bisque" turns on the full BisQue toolset (search/download/upload/dataset/
 // module-runs). The model then picks the right tool, steered by the prompt below.
 // We deliberately do NOT pass per-action tool names — the backend has no such
-// gate, so they were decorative. See _should_register_bisque_tools in agent.py.
+// gate, so they were decorative. See needs_bisque in the runtime's agent/routing.py.
 const BISQUE_TOOL_PACK = ["bisque"];
 
 export const COMPOSER_WORKFLOWS: ComposerWorkflowDefinition[] = [

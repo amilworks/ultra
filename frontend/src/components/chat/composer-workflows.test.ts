@@ -23,7 +23,7 @@ import {
 } from "@/lib/notesAccess";
 
 // The only tool pack the BisQue backend actually gates on is the literal "bisque"
-// (see _should_register_bisque_tools in agent.py). Per-action names like
+// (see needs_bisque in the runtime's agent/routing.py). Per-action names like
 // "search_bisque_resources" were decorative and several pointed at tools that do
 // not exist. These guards keep the curated menu honest: every command maps to a
 // real backend capability.

@@ -14,9 +14,9 @@ from deepagents.middleware.filesystem import _check_fs_permission
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
 from pydantic import Field
-from ultra_deepagents.agent import (
+from ultra_deepagents.agent import build_research_agent
+from ultra_deepagents.agent.backends import (
     MEMORY_PERMISSIONS,
-    build_research_agent,
     resolve_org_policies_root,
     resolve_user_memory_root,
 )

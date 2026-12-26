@@ -30,7 +30,7 @@ results — mirroring the proven model-stream idle recovery arm.
 
 The ``AttemptLedger`` is the durable, compaction-proof memory of what already
 failed: the runner appends an entry whenever an execute errors or repeats with
-unchanged output, and ``UltraAttemptLedgerMiddleware`` (agent.py) re-derives a
+unchanged output, and ``UltraAttemptLedgerMiddleware`` (agent/middleware.py) re-derives a
 compact digest into the system prompt on every model call. Advisory by design —
 a previously failing command may succeed after the environment changes, so
 nothing is ever blocked; the model is only reminded of what it already tried.
@@ -221,6 +221,13 @@ class AttemptLedger:
             self._entries_written += 1
         except OSError:
             logger.debug("attempt ledger write failed (ignored)", exc_info=True)
+
+
+def attempt_ledger_path(workspace_dir: Path) -> Path:
+    """Single source of truth for the per-run ledger location (runner writes it,
+    the middleware reads it). Lives under a dot-directory so the non-recursive
+    workspace artifact sweep can never promote it to a run deliverable."""
+    return workspace_dir / ".ultra" / "attempt_ledger.jsonl"
 
 
 def read_attempt_ledger_digest(path: Path, *, max_commands: int = _DIGEST_MAX_COMMANDS) -> str:

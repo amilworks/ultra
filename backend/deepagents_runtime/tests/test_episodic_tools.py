@@ -106,7 +106,7 @@ def test_agent_registers_episodic_tool_for_authenticated_user(monkeypatch):
         captured.update(kwargs)
         return "compiled-agent"
 
-    monkeypatch.setattr("ultra_deepagents.agent.create_deep_agent", fake_create_deep_agent)
+    monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
     build_research_agent(_settings(), model=object(), backend=object(), context=_context())
 
     tool_names = {getattr(t, "name", "") for t in captured["tools"]}
@@ -121,7 +121,7 @@ def test_agent_omits_episodic_tool_for_anonymous_context(monkeypatch):
         captured.update(kwargs)
         return "compiled-agent"
 
-    monkeypatch.setattr("ultra_deepagents.agent.create_deep_agent", fake_create_deep_agent)
+    monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
     build_research_agent(
         _settings(), model=object(), backend=object(), context=_context(user_id="")
     )

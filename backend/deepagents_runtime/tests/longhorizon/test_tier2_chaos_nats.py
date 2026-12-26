@@ -71,7 +71,7 @@ def _staged_policy(world: ChaosWorld, rounds: int, final_answer: str):
 
 def _sandbox_patch(world: ChaosWorld):
     return mock.patch(
-        "ultra_deepagents.agent.build_sandbox_backend",
+        "ultra_deepagents.agent.backends.build_sandbox_backend",
         return_value=world.sandbox,
     )
 

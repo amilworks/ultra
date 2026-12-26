@@ -19,13 +19,14 @@ from langchain_core.language_models.fake_chat_models import FakeMessagesListChat
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from pydantic import Field
 from tool_harness import FakeControlPlane, call_tool
-from ultra_deepagents.agent import (
-    RunSurface,
-    UltraRunContextPromptMiddleware,
+from ultra_deepagents.agent import build_research_agent
+from ultra_deepagents.agent.middleware import UltraRunContextPromptMiddleware
+from ultra_deepagents.agent.notes import goal_requests_notes_access
+from ultra_deepagents.agent.run_context import (
     build_notes_run_context_brief,
-    build_research_agent,
     build_run_context_brief,
 )
+from ultra_deepagents.agent.surface import RunSurface
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.notes.access import note_access_from_selection_context
@@ -749,18 +750,14 @@ def test_proposal_goal_gate_allows_concrete_requests_and_rejects_questions_or_ne
 
 
 def test_agent_registers_only_scoped_leased_coordinator_note_tools(monkeypatch):
-    import ultra_deepagents.agent as agent_module
-
     captured: dict = {}
 
     monkeypatch.setattr(
-        agent_module,
-        "create_agent",
+        "ultra_deepagents.agent.notes.create_agent",
         lambda **kwargs: captured.update(kwargs) or "compiled",
     )
     monkeypatch.setattr(
-        agent_module,
-        "create_deep_agent",
+        "ultra_deepagents.agent.build.create_deep_agent",
         lambda **kwargs: pytest.fail("Notes-enabled runs must not build a Deep Agent surface"),
     )
     result = build_research_agent(
@@ -853,17 +850,13 @@ def test_ordinary_notes_unavailable_guard_is_reinjected_after_message_compaction
 
 
 def test_notes_request_without_typed_scope_gets_a_zero_tool_fail_closed_agent(monkeypatch):
-    import ultra_deepagents.agent as agent_module
-
     captured: dict = {}
     monkeypatch.setattr(
-        agent_module,
-        "create_agent",
+        "ultra_deepagents.agent.notes.create_agent",
         lambda **kwargs: captured.update(kwargs) or "compiled",
     )
     monkeypatch.setattr(
-        agent_module,
-        "create_deep_agent",
+        "ultra_deepagents.agent.build.create_deep_agent",
         lambda **kwargs: pytest.fail(
             "A Notes request without typed scope must not inherit ordinary corpora or tools"
         ),
@@ -910,9 +903,7 @@ def test_notes_request_without_typed_scope_gets_a_zero_tool_fail_closed_agent(mo
     ),
 )
 def test_notes_no_scope_fallback_recognizes_high_confidence_content_requests(goal):
-    import ultra_deepagents.agent as agent_module
-
-    assert agent_module._goal_requests_product_notes_access(goal)
+    assert goal_requests_notes_access(goal)
 
 
 @pytest.mark.parametrize(
@@ -948,23 +939,17 @@ def test_notes_no_scope_fallback_recognizes_high_confidence_content_requests(goa
     ),
 )
 def test_notes_no_scope_fallback_leaves_non_content_or_contextual_requests_ordinary(goal):
-    import ultra_deepagents.agent as agent_module
-
-    assert not agent_module._goal_requests_product_notes_access(goal)
+    assert not goal_requests_notes_access(goal)
 
 
 def test_contextual_notes_request_without_scope_keeps_the_ordinary_agent(monkeypatch):
-    import ultra_deepagents.agent as agent_module
-
     captured: dict = {}
     monkeypatch.setattr(
-        agent_module,
-        "create_deep_agent",
+        "ultra_deepagents.agent.build.create_deep_agent",
         lambda **kwargs: captured.update(kwargs) or "compiled",
     )
     monkeypatch.setattr(
-        agent_module,
-        "create_agent",
+        "ultra_deepagents.agent.notes.create_agent",
         lambda **kwargs: pytest.fail("Document notes are not an Ultra Notes content run"),
     )
     context = AgentRunContext(
@@ -984,17 +969,13 @@ def test_contextual_notes_request_without_scope_keeps_the_ordinary_agent(monkeyp
 
 
 def test_notes_product_privacy_question_does_not_masquerade_as_content_access(monkeypatch):
-    import ultra_deepagents.agent as agent_module
-
     captured: dict = {}
     monkeypatch.setattr(
-        agent_module,
-        "create_deep_agent",
+        "ultra_deepagents.agent.build.create_deep_agent",
         lambda **kwargs: captured.update(kwargs) or "compiled",
     )
     monkeypatch.setattr(
-        agent_module,
-        "create_agent",
+        "ultra_deepagents.agent.notes.create_agent",
         lambda **kwargs: pytest.fail("A product privacy question is not a Notes content run"),
     )
     context = AgentRunContext(
@@ -1017,17 +998,13 @@ def test_notes_agent_does_not_construct_a_durable_backend_or_inherit_caller_tool
     monkeypatch,
     tmp_path,
 ):
-    import ultra_deepagents.agent as agent_module
-
     captured: dict = {}
     monkeypatch.setattr(
-        agent_module,
-        "create_agent",
+        "ultra_deepagents.agent.notes.create_agent",
         lambda **kwargs: captured.update(kwargs) or "compiled",
     )
     monkeypatch.setattr(
-        agent_module,
-        "build_agent_backend",
+        "ultra_deepagents.agent.build.build_agent_backend",
         lambda *args, **kwargs: pytest.fail("Notes runs must not mount durable agent storage"),
     )
 
@@ -1140,8 +1117,6 @@ def test_notes_agent_dynamic_brief_never_advertises_absent_mixed_context_tools()
 
 
 def test_agent_omits_notes_without_scope_or_lease(monkeypatch):
-    import ultra_deepagents.agent as agent_module
-
     def compiled_surface(context: AgentRunContext) -> dict:
         captured: dict = {}
 
@@ -1149,8 +1124,8 @@ def test_agent_omits_notes_without_scope_or_lease(monkeypatch):
             captured.update(kwargs)
             return "compiled"
 
-        monkeypatch.setattr(agent_module, "create_deep_agent", compiler)
-        monkeypatch.setattr(agent_module, "create_agent", compiler)
+        monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", compiler)
+        monkeypatch.setattr("ultra_deepagents.agent.notes.create_agent", compiler)
         build_research_agent(_settings(), model=object(), backend=object(), context=context)
         return captured
 

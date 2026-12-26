@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 import pytest
+from fake_agent import agent_arguments
 from tool_harness import FakeControlPlane, call_tool
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
@@ -367,8 +368,6 @@ def test_stage_catalog_resources_rejects_unsafe_resource_id_before_glob(tmp_path
 
 
 def test_resource_tools_registered_only_for_authenticated_runs(tmp_path):
-    import ultra_deepagents.agent as agent_module
-
     settings = RuntimeSettings(
         openai_base_url="http://127.0.0.1:9/v1",
         openai_model="deepseek_v4",
@@ -378,27 +377,16 @@ def test_resource_tools_registered_only_for_authenticated_runs(tmp_path):
     )
 
     def names_for(user_id: str) -> set[str]:
-        captured: dict = {}
-        orig = agent_module.create_deep_agent
-        agent_module.create_deep_agent = lambda **k: captured.update(k) or "x"
-        try:
-            agent_module.build_research_agent(
-                settings,
-                model=object(),
-                workspace_dir=tmp_path / "ws" / "r",
-                context=AgentRunContext(
-                    assistant_id="a",
-                    org_id="o",
-                    user_id=user_id,
-                    project_id="p",
-                    thread_id="t",
-                    run_id="r",
-                    goal="analyze my data",
-                ),
-            )
-        finally:
-            agent_module.create_deep_agent = orig
-        return {getattr(t, "name", "") for t in captured["tools"]}
+        context = AgentRunContext(
+            assistant_id="a",
+            org_id="o",
+            user_id=user_id,
+            project_id="p",
+            thread_id="t",
+            run_id="r",
+            goal="analyze my data",
+        )
+        return {tool.name for tool in agent_arguments(settings, context)["tools"]}
 
     authed = names_for("researcher-1")
     assert "search_resources" in authed

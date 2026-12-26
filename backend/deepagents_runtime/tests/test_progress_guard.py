@@ -17,11 +17,11 @@ from langchain.agents.middleware import ModelRequest
 from langchain.agents.middleware.types import ModelResponse
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, SystemMessage
-
-from ultra_deepagents.agent import UltraAttemptLedgerMiddleware, attempt_ledger_path
+from ultra_deepagents.agent.middleware import UltraAttemptLedgerMiddleware
 from ultra_deepagents.progress_guard import (
     AttemptLedger,
     ProgressStallDetector,
+    attempt_ledger_path,
     read_attempt_ledger_digest,
 )
 

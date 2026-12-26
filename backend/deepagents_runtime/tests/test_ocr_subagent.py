@@ -11,13 +11,9 @@ from types import SimpleNamespace
 from deepagents.backends import StateBackend
 from fake_agent import agent_arguments
 from langchain_core.messages import ToolMessage
-from ultra_deepagents.agent import (
-    OCR_DELEGATION_GUIDANCE,
-    OCR_READER,
-    VISION_REASONER,
-    build_subagents,
-    select_subagents,
-)
+from ultra_deepagents.agent.prompts import OCR_DELEGATION_GUIDANCE
+from ultra_deepagents.agent.routing import select_subagents
+from ultra_deepagents.agent.subagents import OCR_READER, VISION_REASONER, build_subagents
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.subagent_resilience import SubagentFailureIsolationMiddleware

@@ -12,26 +12,33 @@ from langchain_core.language_models.fake_chat_models import FakeMessagesListChat
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import Field
-from ultra_deepagents.agent import (
+from ultra_deepagents.agent import build_research_agent
+from ultra_deepagents.agent.backends import (
     SKILLS_SOURCES,
-    RunSurface,
     build_agent_backend,
-    build_research_agent,
-    build_run_context_brief,
-    build_runtime_prompt_suffix,
     build_sandbox_backend,
-    build_sandbox_resources_guidance,
     resolve_memory_permissions,
     resolve_skills_root,
     resolve_user_memory_root,
+)
+from ultra_deepagents.agent.manifest import (
+    build_tool_capability_manifest,
     sandbox_compute_resources,
 )
+from ultra_deepagents.agent.prompts import ULTRA_RESOURCE_GUIDANCE, build_sandbox_resources_guidance
+from ultra_deepagents.agent.rigor import is_rigor_intelligence, looks_dynamical_system_rigor_goal
+from ultra_deepagents.agent.run_context import build_run_context_brief, build_runtime_prompt_suffix
+from ultra_deepagents.agent.subagents import (
+    CODE_RUNNER,
+    QWEN_CODE_RUNNER,
+    SCOPED_DELEGATION_RESPONSE_FORMAT,
+)
+from ultra_deepagents.agent.surface import RunSurface
 from ultra_deepagents.code_execution.docker import DockerSandboxBackend
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.context_tools import (
     artifact_manifest_text,
-    build_tool_capability_manifest,
     stage_artifact,
     stage_artifact_for_analysis_text,
     stage_uploaded_files,
@@ -116,7 +123,7 @@ def test_build_research_agent_passes_current_deepagents_contract(monkeypatch):
         captured.update(kwargs)
         return "compiled-agent"
 
-    monkeypatch.setattr("ultra_deepagents.agent.create_deep_agent", fake_create_deep_agent)
+    monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
     settings = RuntimeSettings(
         openai_base_url="http://127.0.0.1:8003/v1",
         openai_model="deepseek_v4",
@@ -203,9 +210,11 @@ def test_notes_agent_omits_checkpoint_and_steering_while_general_agent_retains_t
         general_captured.update(kwargs)
         return "general-agent"
 
-    monkeypatch.setattr("ultra_deepagents.agent.create_agent", fake_create_agent)
-    monkeypatch.setattr("ultra_deepagents.agent.create_deep_agent", fake_create_deep_agent)
-    monkeypatch.setattr("ultra_deepagents.agent.build_notes_tools", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr("ultra_deepagents.agent.notes.create_agent", fake_create_agent)
+    monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
+    monkeypatch.setattr(
+        "ultra_deepagents.agent.notes.build_notes_tools", lambda *_args, **_kwargs: []
+    )
 
     settings = RuntimeSettings(
         openai_base_url="http://127.0.0.1:8003/v1",
@@ -275,7 +284,7 @@ def test_coordinator_restores_todos_and_restricts_filesystem_middleware(monkeypa
         captured.update(kwargs)
         return "compiled-agent"
 
-    monkeypatch.setattr("ultra_deepagents.agent.create_deep_agent", fake_create_deep_agent)
+    monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
     settings = RuntimeSettings(
         openai_base_url="http://127.0.0.1:8003/v1",
         openai_model="deepseek_v4",
@@ -306,7 +315,7 @@ def test_each_local_declarative_subagent_gets_fresh_local_middleware(
         captured.update(kwargs)
         return "compiled-agent"
 
-    monkeypatch.setattr("ultra_deepagents.agent.create_deep_agent", fake_create_deep_agent)
+    monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
     settings = RuntimeSettings(
         openai_base_url="http://127.0.0.1:8003/v1",
         openai_model="deepseek_v4",
@@ -680,7 +689,7 @@ def test_build_sandbox_backend_uses_runtime_settings(
 ):
     image_id = "sha256:" + "a" * 64
     monkeypatch.setattr(
-        "ultra_deepagents.agent.resolve_docker_image_id",
+        "ultra_deepagents.agent.backends.resolve_docker_image_id",
         lambda _image_ref: image_id,
     )
     settings = RuntimeSettings(
@@ -759,7 +768,7 @@ def test_build_research_agent_skips_text_only_sanitizer_for_multimodal_model(mon
         captured.update(kwargs)
         return "compiled-agent"
 
-    monkeypatch.setattr("ultra_deepagents.agent.create_deep_agent", fake_create_deep_agent)
+    monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
     settings = RuntimeSettings(
         openai_base_url="http://127.0.0.1:8003/v1",
         openai_model="gpt-4o",
@@ -783,7 +792,7 @@ def test_research_agent_registers_scoped_subagents_for_code_execution_context(mo
         captured.update(kwargs)
         return "compiled-agent"
 
-    monkeypatch.setattr("ultra_deepagents.agent.create_deep_agent", fake_create_deep_agent)
+    monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
     settings = RuntimeSettings(
         openai_base_url="http://127.0.0.1:8003/v1",
         openai_model="deepseek_v4",
@@ -904,9 +913,9 @@ def test_research_agent_registers_qwen_code_runner_alongside_code_runner(monkeyp
         return "compiled-agent"
 
     qwen_model = object()
-    monkeypatch.setattr("ultra_deepagents.agent.create_deep_agent", fake_create_deep_agent)
+    monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
     monkeypatch.setattr(
-        "ultra_deepagents.agent.build_vision_chat_model",
+        "ultra_deepagents.agent.subagents.build_vision_chat_model",
         lambda settings: qwen_model,
         raising=False,
     )
@@ -1216,7 +1225,7 @@ def test_research_agent_registers_prior_artifact_context_tools(monkeypatch):
         captured.update(kwargs)
         return "compiled-agent"
 
-    monkeypatch.setattr("ultra_deepagents.agent.create_deep_agent", fake_create_deep_agent)
+    monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
     settings = RuntimeSettings(
         openai_base_url="http://127.0.0.1:8003/v1",
         openai_model="deepseek_v4",
@@ -1237,7 +1246,7 @@ def test_research_agent_narrows_tools_for_rarespot_report_only_context(monkeypat
         captured.update(kwargs)
         return "compiled-agent"
 
-    monkeypatch.setattr("ultra_deepagents.agent.create_deep_agent", fake_create_deep_agent)
+    monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
     settings = RuntimeSettings(
         openai_base_url="http://127.0.0.1:8003/v1",
         openai_model="deepseek_v4",
@@ -1274,7 +1283,7 @@ def test_research_agent_keeps_paper_tools_when_paper_context_exists(monkeypatch)
         captured.update(kwargs)
         return "compiled-agent"
 
-    monkeypatch.setattr("ultra_deepagents.agent.create_deep_agent", fake_create_deep_agent)
+    monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
     settings = RuntimeSettings(
         openai_base_url="http://127.0.0.1:8003/v1",
         openai_model="deepseek_v4",
@@ -1672,7 +1681,7 @@ def test_research_agent_wires_skills_with_built_backend(monkeypatch, tmp_path: P
         captured.update(kwargs)
         return "compiled-agent"
 
-    monkeypatch.setattr("ultra_deepagents.agent.create_deep_agent", fake_create_deep_agent)
+    monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
     settings = RuntimeSettings(
         openai_base_url="http://127.0.0.1:8003/v1",
         openai_model="deepseek_v4",
@@ -1702,7 +1711,7 @@ def test_research_agent_skips_skills_with_caller_backend(monkeypatch):
         captured.update(kwargs)
         return "compiled-agent"
 
-    monkeypatch.setattr("ultra_deepagents.agent.create_deep_agent", fake_create_deep_agent)
+    monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
     settings = RuntimeSettings(
         openai_base_url="http://127.0.0.1:8003/v1",
         openai_model="deepseek_v4",
@@ -1746,8 +1755,6 @@ def test_shipped_skill_files_have_valid_frontmatter():
 
 
 def test_is_rigor_intelligence_maps_pro_mode_hint():
-    from ultra_deepagents.agent import is_rigor_intelligence
-
     pro = replace(_code_execution_context(), workflow_hint={"id": "pro_mode"})
     assert is_rigor_intelligence(pro) is True
 
@@ -1891,8 +1898,6 @@ def test_is_rigor_intelligence_maps_pro_mode_hint():
     ],
 )
 def test_dynamical_system_rigor_goal_accepts_explicit_regime_studies(goal: str):
-    from ultra_deepagents.agent import looks_dynamical_system_rigor_goal
-
     assert looks_dynamical_system_rigor_goal(goal) is True
 
 
@@ -2051,14 +2056,10 @@ def test_dynamical_system_rigor_goal_accepts_explicit_regime_studies(goal: str):
     ],
 )
 def test_dynamical_system_rigor_goal_rejects_non_dynamics_science(goal: str):
-    from ultra_deepagents.agent import looks_dynamical_system_rigor_goal
-
     assert looks_dynamical_system_rigor_goal(goal) is False
 
 
 def test_runtime_prompt_suffix_appends_contract_only_for_pro_intelligence():
-    from ultra_deepagents.agent import build_runtime_prompt_suffix
-
     base = _code_execution_context()
     dynamics_goal = (
         "Compute Lyapunov exponents for the logistic map and classify its dynamical regimes."
@@ -2215,8 +2216,6 @@ def test_runtime_prompt_suffix_appends_contract_only_for_pro_intelligence():
     ],
 )
 def test_runtime_prompt_suffix_does_not_contract_source_interpretation(goal: str):
-    from ultra_deepagents.agent import build_runtime_prompt_suffix
-
     context = replace(_code_execution_context(), goal=goal, workflow_hint={"id": "pro_mode"})
 
     suffix = build_runtime_prompt_suffix(context, NO_TOOLS, elapsed_seconds=5)
@@ -2241,8 +2240,6 @@ def test_runtime_prompt_suffix_does_not_contract_source_interpretation(goal: str
 def test_runtime_prompt_suffix_contracts_affirmative_work_after_negated_contrast(
     goal: str,
 ):
-    from ultra_deepagents.agent import build_runtime_prompt_suffix
-
     context = replace(_code_execution_context(), goal=goal, workflow_hint={"id": "pro_mode"})
 
     suffix = build_runtime_prompt_suffix(context, NO_TOOLS, elapsed_seconds=5)
@@ -2293,8 +2290,6 @@ def test_runtime_prompt_suffix_contracts_affirmative_work_after_negated_contrast
     ],
 )
 def test_runtime_prompt_suffix_contracts_coordinated_dynamics_evidence(goal: str):
-    from ultra_deepagents.agent import build_runtime_prompt_suffix
-
     context = replace(_code_execution_context(), goal=goal, workflow_hint={"id": "pro_mode"})
 
     suffix = build_runtime_prompt_suffix(context, NO_TOOLS, elapsed_seconds=5)
@@ -2304,12 +2299,6 @@ def test_runtime_prompt_suffix_contracts_coordinated_dynamics_evidence(goal: str
 
 
 def test_generic_computational_delegates_do_not_impose_dynamics_confidence_rules():
-    from ultra_deepagents.agent import (
-        CODE_RUNNER,
-        QWEN_CODE_RUNNER,
-        SCOPED_DELEGATION_RESPONSE_FORMAT,
-    )
-
     texts = [
         SCOPED_DELEGATION_RESPONSE_FORMAT["properties"]["confidence"]["description"],
         CODE_RUNNER.system_prompt,
@@ -2402,7 +2391,7 @@ def test_literature_reviewer_subagent_does_not_carry_skills(monkeypatch, tmp_pat
         captured.update(kwargs)
         return "compiled-agent"
 
-    monkeypatch.setattr("ultra_deepagents.agent.create_deep_agent", fake_create_deep_agent)
+    monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
     settings = RuntimeSettings(
         openai_base_url="http://127.0.0.1:8003/v1",
         openai_model="deepseek_v4",
@@ -2446,7 +2435,7 @@ def test_subagents_never_set_permissions_so_they_inherit_parent_denies(monkeypat
         captured.update(kwargs)
         return "compiled-agent"
 
-    monkeypatch.setattr("ultra_deepagents.agent.create_deep_agent", fake_create_deep_agent)
+    monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
     settings = RuntimeSettings(
         openai_base_url="http://127.0.0.1:8003/v1",
         openai_model="deepseek_v4",
@@ -2559,8 +2548,6 @@ def test_ultra_resource_guidance_is_gated_like_the_catalog_tools():
     """The Lens-link contract rides with search_resources: present for an
     authenticated run; absent for anonymous runs (no catalog to search, so no
     phantom tool)."""
-    import ultra_deepagents.agent as agent_module
-
     settings = _settings_factory()
 
     def context_for(user_id: str, goal: str = "list my files") -> AgentRunContext:
@@ -2586,8 +2573,8 @@ def test_ultra_resource_guidance_is_gated_like_the_catalog_tools():
     # backtick rule it amends.
     assert "backticks inside link text suppress the viewer link" in prompt
     # No host detail or absolute origin is baked into the guidance.
-    assert "http://" not in agent_module.ULTRA_RESOURCE_GUIDANCE
-    assert "https://" not in agent_module.ULTRA_RESOURCE_GUIDANCE
+    assert "http://" not in ULTRA_RESOURCE_GUIDANCE
+    assert "https://" not in ULTRA_RESOURCE_GUIDANCE
 
     anonymous = _system_prompt(settings, context_for("")).lower()
     assert "copy it verbatim" not in anonymous

@@ -1705,6 +1705,95 @@ func TestReclaimPurgeFailureKeepsPurgingFence(t *testing.T) {
 	}
 }
 
+// interruptedStore lets a test step in while a pass runs.
+type interruptedStore struct {
+	*store.MemoryStore
+	nextPage func() error
+	claims   int
+}
+
+func (s *interruptedStore) ClaimResourcesPastRetention(ctx context.Context, lease time.Duration, limit int) ([]domain.ResourceRecord, error) {
+	if s.claims++; s.claims > 1 {
+		return nil, s.nextPage()
+	}
+	return s.MemoryStore.ClaimResourcesPastRetention(ctx, lease, limit)
+}
+
+func TestAnInterruptedPassLeavesItsResourcesToALaterOne(t *testing.T) {
+	t.Parallel()
+	for name, interrupt := range map[string]func(stop context.CancelFunc) error{
+		"the catalog does not answer": func(context.CancelFunc) error { return errors.New("catalog unavailable") },
+		"the server stops":            func(stop context.CancelFunc) error { stop(); return nil },
+	} {
+		ctx, stop := context.WithCancel(t.Context())
+		root, mem := t.TempDir(), store.NewMemoryStore()
+		source := filepath.Join(root, "file_here__scan.tif")
+		if err := os.WriteFile(source, []byte("source"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// The second resource cannot be reclaimed, so the pass asks for another page while it holds the first.
+		for id, uri := range map[string]string{"file_here": StorageURI(source), "file_elsewhere": "s3://bucket/scan.tif"} {
+			if _, err := mem.UpsertResource(t.Context(), domain.UpsertResourceInput{
+				ResourceID: id, StorageURI: uri, SizeBytes: 6, OwnerUserID: "u", OwnerOrgID: "o", Status: domain.ResourceStatusActive,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := mem.SoftDeleteResourceForUser(t.Context(), id, "u", "o", time.Now().Add(-31*24*time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		interrupted := New(root, &interruptedStore{MemoryStore: mem, nextPage: func() error { return interrupt(stop) }}, nil)
+		if reclaimed, _, err := interrupted.reclaimBatch(ctx, 2, nil); err == nil || reclaimed != 0 {
+			t.Fatalf("%s: reclaimed %d, %v", name, reclaimed, err)
+		}
+		if _, err := os.Stat(source); err != nil {
+			t.Fatalf("%s: the content is gone: %v", name, err)
+		}
+		if _, err := os.Stat(filepath.Join(root, resourceLockDir, resourceLifecycleLockName("file_here"))); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s: the lock stayed: %v", name, err)
+		}
+		if reclaimed, _, err := New(root, mem, nil).reclaimBatch(t.Context(), 2, nil); err != nil || reclaimed != 1 {
+			t.Fatalf("%s: a later pass reclaimed %d, %v, want the resource", name, reclaimed, err)
+		}
+		stop()
+	}
+}
+
+// overtakenStore belongs to a process that loses its claim right before the purge.
+type overtakenStore struct{ *store.MemoryStore }
+
+func (s overtakenStore) PurgeClaimedResource(ctx context.Context, resourceID string, claimedAt time.Time) (bool, error) {
+	if _, renewed, err := s.RenewResourceRetentionClaim(ctx, resourceID, claimedAt); err != nil || !renewed {
+		return false, fmt.Errorf("the claim cannot be taken over: %v %w", renewed, err)
+	}
+	return s.MemoryStore.PurgeClaimedResource(ctx, resourceID, claimedAt)
+}
+
+func TestAPassThatLosesItsClaimReclaimsNothing(t *testing.T) {
+	t.Parallel()
+	ctx, root, mem := t.Context(), t.TempDir(), store.NewMemoryStore()
+	source := filepath.Join(root, "file_taken__scan.tif")
+	if err := os.WriteFile(source, []byte("source"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.UpsertResource(ctx, domain.UpsertResourceInput{
+		ResourceID: "file_taken", StorageURI: StorageURI(source), SizeBytes: 6, OwnerUserID: "u", OwnerOrgID: "o", Status: domain.ResourceStatusActive,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.SoftDeleteResourceForUser(ctx, "file_taken", "u", "o", time.Now().Add(-31*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	reclaimed, bytes, err := New(root, overtakenStore{mem}, nil).reclaimBatch(ctx, 1, nil)
+	if err != nil || reclaimed != 0 || bytes != 0 {
+		t.Fatalf("reclaimed %d resources and %d bytes, %v", reclaimed, bytes, err)
+	}
+	if backlog, err := mem.RetentionBacklog(ctx, time.Now()); err != nil || backlog.PurgingCount != 1 {
+		t.Fatalf("backlog = %+v, %v, want the resource of the other process", backlog, err)
+	}
+}
+
 func TestReclaimRejectsSymlinkedManagedSource(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

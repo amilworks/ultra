@@ -558,6 +558,67 @@ func (s *Service) reconcileFences(ctx context.Context, batch int) (int, error) {
 	}
 }
 
+// expiredResource is a resource whose undelete window has elapsed, while this process removes it: claimed in the catalog
+// and locked on the disk.
+type expiredResource struct {
+	domain.ResourceRecord
+	source string // its content, relative to the upload folder
+	lock   *Lock
+	claim  *resourceRetentionClaimGuard
+}
+
+// keep ends the work on resources that were not removed. A later pass takes them up again.
+func (s *Service) keep(ctx context.Context, expired ...expiredResource) {
+	for _, resource := range expired {
+		token, lost, err := resource.claim.stop()
+		if err != nil {
+			slog.WarnContext(ctx, "retention gc: claim heartbeat failed", "resource_id", resource.ResourceID, "error", err)
+		}
+		if !lost {
+			s.releaseRetentionClaim(ctx, resource.ResourceID, token)
+		}
+		_ = resource.lock.drop()
+	}
+}
+
+func (s *Service) releaseRetentionClaim(ctx context.Context, resourceID string, token time.Time) {
+	released, err := s.store.ReleaseResourceRetentionClaim(ctx, resourceID, token)
+	if err != nil {
+		slog.WarnContext(ctx, "retention gc: failed to release resource claim", "resource_id", resourceID, "error", err)
+	} else if !released {
+		slog.WarnContext(ctx, "retention gc: resource claim was no longer current", "resource_id", resourceID)
+	}
+}
+
+// removeExpired deletes the content of a resource, then its row. The tombstone comes first, so that nobody writes into
+// the namespace again. After an error a later pass tries once more.
+func (s *Service) removeExpired(ctx context.Context, uploadRoot *os.Root, resource expiredResource, derivatives []string) (freed int64, err error) {
+	if err := ensureResourceFilesystemTombstone(uploadRoot, resource.ResourceID); err != nil {
+		return 0, fmt.Errorf("publish resource tombstone: %w", err)
+	}
+	if err := removeResourceFilesystemDeleteFence(uploadRoot, resource.ResourceID); err != nil {
+		return 0, fmt.Errorf("retire reversible delete fence: %w", err)
+	}
+	freed, err = removeOwnedResourceNamespaceFromInventory(
+		uploadRoot, resource.ResourceID, resource.source, derivatives, resource.SizeBytes,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("remove resource namespace: %w", err)
+	}
+	token, lost, err := resource.claim.stop()
+	if lost {
+		return 0, errors.Join(errors.New("claim was lost during filesystem cleanup"), err)
+	}
+	purged, err := s.store.PurgeClaimedResource(ctx, resource.ResourceID, token)
+	if err != nil {
+		return 0, fmt.Errorf("purge resource row: %w", err)
+	}
+	if !purged {
+		return 0, errors.New("claim was lost before the purge")
+	}
+	return freed, nil
+}
+
 // reclaimBatch permanently removes resources whose undelete window has elapsed.
 // One GC replica first claims each row, then holds the same cross-process lifecycle lock as
 // derivative publishers from filesystem cleanup through conditional catalog purge.
@@ -567,39 +628,12 @@ func (s *Service) reclaimBatch(ctx context.Context, batch int, processed *int) (
 		return 0, 0, err
 	}
 	defer uploadRoot.Close()
-	type cleanupTarget struct {
-		resource       domain.ResourceRecord
-		sourceRelative string
-		lock           *Lock
-		claim          *resourceRetentionClaimGuard
-	}
-	releaseTargetClaim := func(target cleanupTarget) {
-		token, lost, renewErr := target.claim.stop()
-		if renewErr != nil {
-			slog.WarnContext(ctx, "retention gc: claim heartbeat failed",
-				"resource_id", target.resource.ResourceID, "error", renewErr)
-		}
-		if lost {
-			return
-		}
-		if released, releaseErr := s.store.ReleaseResourceRetentionClaim(ctx, target.resource.ResourceID, token); releaseErr != nil {
-			slog.WarnContext(ctx, "retention gc: failed to release resource claim",
-				"resource_id", target.resource.ResourceID, "error", releaseErr)
-		} else if !released {
-			slog.WarnContext(ctx, "retention gc: resource claim was no longer current",
-				"resource_id", target.resource.ResourceID)
-		}
-	}
-	targets := make([]cleanupTarget, 0, batch)
+	targets := make([]expiredResource, 0, batch)
 	for page := 0; page < resourceRetentionClassificationPages && len(targets) < batch; page++ {
 		claimLimit := batch - len(targets)
 		claimed, claimErr := s.store.ClaimResourcesPastRetention(ctx, resourceRetentionClaimLease, claimLimit)
 		if claimErr != nil {
-			for _, target := range targets {
-				releaseTargetClaim(target)
-				_ = target.lock.removePath()
-				_ = target.lock.Release()
-			}
+			s.keep(ctx, targets...)
 			return 0, 0, claimErr
 		}
 		if len(claimed) == 0 {
@@ -608,15 +642,6 @@ func (s *Service) reclaimBatch(ctx context.Context, batch int, processed *int) (
 		madeProgress := false
 		for _, resource := range claimed {
 			claimedAt := resource.UpdatedAt
-			releaseUnmodifiedClaim := func() {
-				if released, releaseErr := s.store.ReleaseResourceRetentionClaim(ctx, resource.ResourceID, claimedAt); releaseErr != nil {
-					slog.WarnContext(ctx, "retention gc: failed to release resource claim",
-						"resource_id", resource.ResourceID, "error", releaseErr)
-				} else if !released {
-					slog.WarnContext(ctx, "retention gc: resource claim was no longer current",
-						"resource_id", resource.ResourceID)
-				}
-			}
 			blockClaim := func(reason error) {
 				blocked, blockErr := s.store.BlockResourceRetentionClaim(ctx, resource.ResourceID, claimedAt)
 				if blockErr != nil {
@@ -642,16 +667,15 @@ func (s *Service) reclaimBatch(ctx context.Context, batch int, processed *int) (
 					if lockErr != nil {
 						slog.WarnContext(ctx, "retention gc: failed to fence blocked resource",
 							"resource_id", resource.ResourceID, "reason", reason, "error", lockErr)
-						releaseUnmodifiedClaim()
+						s.releaseRetentionClaim(ctx, resource.ResourceID, claimedAt)
 						return
 					}
 				}
 				if tombstoneErr := ensureResourceFilesystemTombstone(uploadRoot, resource.ResourceID); tombstoneErr != nil {
 					slog.WarnContext(ctx, "retention gc: failed to publish blocked-resource tombstone",
 						"resource_id", resource.ResourceID, "reason", reason, "error", tombstoneErr)
-					releaseUnmodifiedClaim()
-					_ = lock.removePath()
-					_ = lock.Release()
+					s.releaseRetentionClaim(ctx, resource.ResourceID, claimedAt)
+					_ = lock.drop()
 					return
 				}
 				// The permanent marker is durable before the catalog becomes terminal,
@@ -662,13 +686,9 @@ func (s *Service) reclaimBatch(ctx context.Context, batch int, processed *int) (
 					slog.WarnContext(ctx, "retention gc: failed to retire blocked-resource delete fence",
 						"resource_id", resource.ResourceID, "error", fenceErr)
 				}
-				if unlinkErr := lock.removePath(); unlinkErr != nil {
+				if dropErr := lock.drop(); dropErr != nil {
 					slog.WarnContext(ctx, "retention gc: failed to remove blocked-resource lifecycle lock",
-						"resource_id", resource.ResourceID, "error", unlinkErr)
-				}
-				if releaseErr := lock.Release(); releaseErr != nil {
-					slog.WarnContext(ctx, "retention gc: failed to release blocked-resource lifecycle lock",
-						"resource_id", resource.ResourceID, "error", releaseErr)
+						"resource_id", resource.ResourceID, "error", dropErr)
 				}
 			}
 			if !domain.IsCanonicalResourceID(resource.ResourceID) {
@@ -694,7 +714,7 @@ func (s *Service) reclaimBatch(ctx context.Context, batch int, processed *int) (
 			if lockErr != nil {
 				slog.WarnContext(ctx, "retention gc: failed to acquire resource lifecycle lock",
 					"resource_id", resource.ResourceID, "error", lockErr)
-				releaseUnmodifiedClaim()
+				s.releaseRetentionClaim(ctx, resource.ResourceID, claimedAt)
 				continue
 			}
 			if sourceErr := ValidateSourcePath(uploadRoot, sourceRelative, true); sourceErr != nil {
@@ -703,16 +723,11 @@ func (s *Service) reclaimBatch(ctx context.Context, batch int, processed *int) (
 				blockClaimWithPermanentFence(sourceErr, lock)
 				continue
 			}
-			targets = append(targets, cleanupTarget{
-				resource:       resource,
-				sourceRelative: sourceRelative,
+			targets = append(targets, expiredResource{
+				ResourceRecord: resource,
+				source:         sourceRelative,
 				lock:           lock,
-				claim: startResourceRetentionClaimGuard(
-					ctx,
-					s.store,
-					resource.ResourceID,
-					claimedAt,
-				),
+				claim:          startResourceRetentionClaimGuard(ctx, s.store, resource.ResourceID, claimedAt),
 			})
 			madeProgress = true
 		}
@@ -721,11 +736,7 @@ func (s *Service) reclaimBatch(ctx context.Context, batch int, processed *int) (
 		}
 	}
 	if ctx.Err() != nil {
-		for _, target := range targets {
-			releaseTargetClaim(target)
-			_ = target.lock.removePath()
-			_ = target.lock.Release()
-		}
+		s.keep(ctx, targets...)
 		return 0, 0, ctx.Err()
 	}
 	if len(targets) == 0 {
@@ -733,86 +744,24 @@ func (s *Service) reclaimBatch(ctx context.Context, batch int, processed *int) (
 	}
 	resourceIDs := make([]string, 0, len(targets))
 	for _, target := range targets {
-		resourceIDs = append(resourceIDs, target.resource.ResourceID)
+		resourceIDs = append(resourceIDs, target.ResourceID)
 	}
 	derivativesByResource, inventoryErr := scanOwnedDerivativeNamesForResources(uploadRoot, resourceIDs)
 	if inventoryErr != nil {
-		for _, target := range targets {
-			releaseTargetClaim(target)
-			_ = target.lock.removePath()
-			_ = target.lock.Release()
-		}
+		s.keep(ctx, targets...)
 		return 0, 0, fmt.Errorf("inventory claimed derivative namespaces: %w", inventoryErr)
 	}
 	for _, target := range targets {
-		resource := target.resource
-		lock := target.lock
-		if tombstoneErr := ensureResourceFilesystemTombstone(uploadRoot, resource.ResourceID); tombstoneErr != nil {
-			slog.WarnContext(ctx, "retention gc: failed to publish resource tombstone",
-				"resource_id", resource.ResourceID, "error", tombstoneErr)
-			releaseTargetClaim(target)
-			_ = lock.removePath()
-			_ = lock.Release()
+		freed, removeErr := s.removeExpired(ctx, uploadRoot, target, derivativesByResource[target.ResourceID])
+		if removeErr != nil {
+			slog.WarnContext(ctx, "retention gc: failed to reclaim expired resource",
+				"resource_id", target.ResourceID, "error", removeErr)
+			s.keep(ctx, target)
 			continue
 		}
-		if fenceErr := removeResourceFilesystemDeleteFence(uploadRoot, resource.ResourceID); fenceErr != nil {
-			slog.WarnContext(ctx, "retention gc: failed to retire reversible delete fence",
-				"resource_id", resource.ResourceID, "error", fenceErr)
-			releaseTargetClaim(target)
-			_ = lock.removePath()
-			_ = lock.Release()
-			continue
-		}
-		freed, cleanupErr := removeOwnedResourceNamespaceFromInventory(
-			uploadRoot,
-			resource.ResourceID,
-			target.sourceRelative,
-			derivativesByResource[resource.ResourceID],
-			resource.SizeBytes,
-		)
-		if cleanupErr != nil {
-			slog.WarnContext(ctx, "retention gc: failed to remove resource namespace",
-				"resource_id", resource.ResourceID, "error", cleanupErr)
-			releaseTargetClaim(target)
-			_ = lock.removePath()
-			_ = lock.Release()
-			continue
-		}
-		claimedAt, claimLost, renewErr := target.claim.stop()
-		if renewErr != nil {
-			slog.WarnContext(ctx, "retention gc: claim heartbeat failed during cleanup",
-				"resource_id", resource.ResourceID, "error", renewErr)
-		}
-		if claimLost {
-			slog.WarnContext(ctx, "retention gc: claim changed during filesystem cleanup",
-				"resource_id", resource.ResourceID)
-			_ = lock.removePath()
-			_ = lock.Release()
-			continue
-		}
-		purged, purgeErr := s.store.PurgeClaimedResource(ctx, resource.ResourceID, claimedAt)
-		if purgeErr != nil {
-			slog.WarnContext(ctx, "retention gc: failed to purge resource row",
-				"resource_id", resource.ResourceID, "error", purgeErr)
-			_, _ = s.store.ReleaseResourceRetentionClaim(ctx, resource.ResourceID, claimedAt)
-			_ = lock.removePath()
-			_ = lock.Release()
-			continue
-		}
-		if !purged {
-			slog.WarnContext(ctx, "retention gc: resource claim changed before purge",
-				"resource_id", resource.ResourceID)
-			_ = lock.removePath()
-			_ = lock.Release()
-			continue
-		}
-		if unlinkErr := lock.removePath(); unlinkErr != nil {
+		if dropErr := target.lock.drop(); dropErr != nil {
 			slog.WarnContext(ctx, "retention gc: purged resource but failed to remove lifecycle lock",
-				"resource_id", resource.ResourceID, "error", unlinkErr)
-		}
-		if releaseErr := lock.Release(); releaseErr != nil {
-			slog.WarnContext(ctx, "retention gc: failed to release resource lifecycle lock",
-				"resource_id", resource.ResourceID, "error", releaseErr)
+				"resource_id", target.ResourceID, "error", dropErr)
 		}
 		reclaimed++
 		if processed != nil {
@@ -820,7 +769,7 @@ func (s *Service) reclaimBatch(ctx context.Context, batch int, processed *int) (
 		}
 		bytes += freed
 		slog.InfoContext(ctx, "retention gc: reclaimed expired resource",
-			"resource_id", resource.ResourceID, "bytes_freed", freed)
+			"resource_id", target.ResourceID, "bytes_freed", freed)
 	}
 	return reclaimed, bytes, nil
 }

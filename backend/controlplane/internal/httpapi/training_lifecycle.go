@@ -673,7 +673,7 @@ func (deps ServerDeps) handleResolveTrainingServingWeights(w http.ResponseWriter
 			isCanary = true
 		}
 	}
-	provenance, _ := jsonMapValue(serve.Metadata["provenance"])
+	provenance, _ := jsonObject(serve.Metadata["provenance"])
 	writeJSON(w, http.StatusOK, map[string]any{
 		"model_key":      modelKey,
 		"weights_uri":    serve.WeightsURI,

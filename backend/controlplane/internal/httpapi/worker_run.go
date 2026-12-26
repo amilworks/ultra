@@ -68,7 +68,7 @@ func (deps ServerDeps) handleGetRunJob(w http.ResponseWriter, r *http.Request) {
 
 // runPrincipal returns the person that a run works for, as the server recorded it when the run was created.
 func runPrincipal(run domain.RunRecord) (requestPrincipal, bool) {
-	recorded, _ := jsonMapValue(run.Metadata["principal"])
+	recorded, _ := jsonObject(run.Metadata["principal"])
 	role, _ := safeMetadataString(recorded["role"], 128)
 	if role == "" {
 		role, _ = safeMetadataString(run.Metadata["principal_role"], 128)

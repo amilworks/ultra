@@ -135,7 +135,7 @@ func metadataJSONMaps(value any) []domain.JSONMap {
 		}
 	case []any:
 		for _, item := range typed {
-			if mapped, ok := jsonMapValue(item); ok {
+			if mapped, ok := jsonObject(item); ok {
 				values = append(values, mapped)
 			}
 		}

@@ -57,6 +57,8 @@ func newLensTestServer(t *testing.T, changes ...func(*ServerDeps)) *lensTestServ
 		lens:              newLensEngine(),
 		bundleArchives:    &bundleArchives{},
 	}
+	// The tests do not depend on how full the disk of this computer is.
+	deps.lens.unpacker.diskFree = func(string) (int64, error) { return 1 << 40, nil }
 	for _, change := range changes {
 		change(&deps)
 	}
@@ -159,7 +161,12 @@ func (server *lensTestServer) document(id string) lensDocument {
 
 func (server *lensTestServer) picture(id, path string) lensDocument {
 	server.t.Helper()
-	answer := server.get(id, path)
+	return server.documentIn(path, server.get(id, path))
+}
+
+// documentIn reads the document in the answer to a request.
+func (server *lensTestServer) documentIn(path string, answer *httptest.ResponseRecorder) lensDocument {
+	server.t.Helper()
 	if answer.Code != http.StatusOK {
 		server.t.Fatalf("GET %s = %d %s, want 200", path, answer.Code, answer.Body)
 	}

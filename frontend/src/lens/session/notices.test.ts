@@ -33,6 +33,44 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("a file that the server still unpacks", () => {
+  const part = (failed: number) => {
+    const whole = reportOn(session);
+    const [first, ...rest] = whole.viewports;
+    const channels = first.channels.map((channel) => ({ ...channel, failed }));
+    session.onReport({ ...whole, viewports: [{ ...first, channels }, ...rest] });
+  };
+
+  it("says at once how far it is, and nothing when it is done", () => {
+    report("complete");
+    session.notices.setPreparing({ progress: 0.42 });
+    expect(session.notices.notice.get()).toEqual({
+      text: "Preparing this file · 42%",
+      spoken: "Preparing this file",
+      action: null,
+      isWaiting: true,
+    });
+    session.notices.setPreparing({ progress: null });
+    expect(said()).toBe("Preparing this file");
+    session.notices.setPreparing(null);
+    expect(said()).toBeNull();
+  });
+
+  it("explains why something has not arrived, but not what nobody else can repair", () => {
+    session.notices.setPreparing({ progress: 0.5 });
+    report("loading");
+    vi.advanceTimersByTime(5000);
+    expect(said()).toBe("Preparing this file · 50%");
+    part(3);
+    expect(said()).toBe("Preparing this file · 50%");
+    report("complete", { problem: "signed-out" });
+    expect(said()).toBe("Your session has ended");
+    part(3);
+    session.notices.setPreparing(null);
+    expect(said()).toBe("Some parts couldn’t be loaded");
+  });
+});
+
 describe("the stage waits without words", () => {
   it("for two seconds, also if the engine says nothing at all", () => {
     vi.advanceTimersByTime(1999);

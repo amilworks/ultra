@@ -33,7 +33,8 @@ The control plane reads NIfTI, FreeSurfer, TIFF, PNG and JPEG itself, in pure Go
   used after all, and a note says so.
 - **No level is written to the disk.** Decoded and computed parts stay in a cache in memory of
   fixed size. The addresses never change their content, so the browser keeps what it got. Only a
-  `.nii.gz` is unpacked into the derivative cache, as the previous viewer does it.
+  packed volume, such as a `.nii.gz`, is unpacked into the derivative cache, as the previous viewer does
+  it. These copies have a limit together, and can always be made again.
 - **What takes too long is refused**, and the previous viewer opens it: volumes of more than
   4 GiB, or 1 GiB if they are in a packed TIFF, and stacks whose strips would have to be unpacked
   again and again. `docs/wire.md` has all the limits.
@@ -44,8 +45,8 @@ The control plane reads NIfTI, FreeSurfer, TIFF, PNG and JPEG itself, in pure Go
 
 ## Consequences
 
-- An upload can be opened the moment it is there. There is no queue to wait for, nothing to
-  clean up, and nothing to repair after an error.
+- An upload can be opened the moment it is there. There is no queue to wait for, and nothing to repair
+  after an error. Only the copies of packed volumes have to be cleaned up.
 - The server needs processor time for each first look at a file. A chunk of the smallest level
   costs as much as reading the volume once. At most as many requests as there are processors
   work at the same time; the others wait, except for parts that lie ready.

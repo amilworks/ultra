@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"io/fs"
 	"math"
@@ -28,6 +29,8 @@ type lensVolume struct {
 	channel lensChannel
 	// behind is how much may follow the samples that says something about them, too.
 	behind int64
+	// isUnpacked says that the samples are read from an uncompressed copy.
+	isUnpacked bool
 }
 
 // readLensVolume reads the header of a file. What says something behind the samples is not read by
@@ -162,6 +165,10 @@ func lensVolumeOf(format string, file *os.File, info fs.FileInfo) (*os.File, len
 // it is being written.
 func (engine *lensEngine) openVolumeFile(source *lensSource) (*lensFile, error) {
 	file, volume, err := engine.openVolume(source)
+	var preparing lensPreparing
+	if errors.As(err, &preparing) {
+		return openPreparing(source, preparing.job)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -179,8 +186,24 @@ func (engine *lensEngine) openVolumeFile(source *lensSource) (*lensFile, error) 
 		return nil, err
 	}
 	return &lensFile{
-		digest: source.digest, version: lensVersion(source.digest, info),
+		digest: source.digest, version: lensVersion(source.digest, info, volume.isUnpacked),
 		pictures: []*lensPicture{picture}, close: file.Close,
+	}, nil
+}
+
+// openPreparing opens a series of which only the first time points are there.
+func openPreparing(source *lensSource, job *lensUnpackJob) (*lensFile, error) {
+	file, err := job.openStage(source)
+	if err != nil {
+		return nil, err
+	}
+	picture, err := job.volume.picture(lensGrowing{file, job})
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return &lensFile{
+		digest: source.digest, pictures: []*lensPicture{picture}, close: file.Close, job: job,
 	}, nil
 }
 

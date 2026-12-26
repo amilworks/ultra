@@ -46,6 +46,17 @@ describe("the words for what is missing", () => {
     ]);
   });
 
+  it("say once that the file is being prepared, and not each time how far it is", () => {
+    const { said, draw, session } = showStage(SCAN);
+    draw();
+    for (const progress of [0.42, 0.43, 0.44]) {
+      act(() => session.notices.setPreparing({ progress }));
+    }
+    expect(screen.getByText("Preparing this file · 44%")).toBeInTheDocument();
+    act(() => session.notices.setPreparing(null));
+    expect(said).toEqual(["Preparing this file", "Loaded"]);
+  });
+
   it("are said once, also if they are there before the picture", () => {
     const { said, draw } = showStage(SCAN, { projection: "maximum", thickness: 10 });
     const coarse = reportOn(sessionFor(SCAN).session).viewports[0].detail;

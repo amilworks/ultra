@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"archive/zip"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -41,6 +40,7 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 	"github.com/go-chi/chi/v5"
+	"github.com/klauspost/compress/gzip"
 	"golang.org/x/image/tiff"
 	"golang.org/x/sync/singleflight"
 )
@@ -15422,21 +15422,22 @@ func loadNiftiScalarVolumeAt(
 	sidecarIdentity ...niftiDecompressedSidecarIdentity,
 ) (niftiScalarVolume, error) {
 	gzipped := strings.HasSuffix(strings.ToLower(path), ".gz")
-	if gzipped && len(sidecarIdentity) > 0 {
-		// A one-time decompressed sidecar (when ready) turns every timepoint
-		// into an O(1) random read; until then, stream the gzip and stop at the
-		// requested slab.
-		if sidecar := readyDecompressedNiftiSidecar(sidecarIdentity[0]); sidecar != "" {
-			path = sidecar
-			gzipped = false
-		}
-	}
 	var (
 		geom niftiGeometry
 		slab []byte
-		err  error
+		err  = os.ErrNotExist
 	)
-	if gzipped {
+	if gzipped && len(sidecarIdentity) > 0 {
+		// A one-time decompressed sidecar (when ready) turns every timepoint
+		// into an O(1) random read; until then, and if it has just been removed,
+		// stream the gzip and stop at the requested slab.
+		if sidecar := readyDecompressedNiftiSidecar(sidecarIdentity[0]); sidecar != "" {
+			geom, slab, err = readNiftiSlabRandomAccess(sidecar, timeIndex, channelIndex)
+		}
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		// The sidecar has given an answer.
+	} else if gzipped {
 		geom, slab, err = readNiftiSlabStreaming(path, timeIndex, channelIndex)
 	} else {
 		geom, slab, err = readNiftiSlabRandomAccess(path, timeIndex, channelIndex)
@@ -15656,10 +15657,18 @@ func readyDecompressedNiftiSidecar(identity niftiDecompressedSidecarIdentity) st
 		return ""
 	}
 	defer derived.Close()
-	if info, err := derived.Lstat(filepath.Base(dst)); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
-		return dst
+	name := filepath.Base(dst)
+	info, err := derived.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return ""
 	}
-	return ""
+	// The copies that nobody has used for the longest time go first, see unpacked_copies.go.
+	if now := time.Now(); now.Sub(info.ModTime()) > unpackedCopyUse {
+		if err := derived.Chtimes(name, now, now); errors.Is(err, os.ErrNotExist) {
+			return ""
+		}
+	}
+	return dst
 }
 
 // maybeDecompressNiftiSidecar kicks off a one-time background decompression of a
@@ -15715,6 +15724,16 @@ func maybeDecompressNiftiSidecar(
 		// only forgoes the random-access speedup and must not surface or leak.
 		ctx, cancel := context.WithTimeout(context.Background(), niftiDecompressTimeout())
 		defer cancel()
+		// The header says how large the copy becomes, apart from what may follow the samples: they end
+		// where one more channel would begin.
+		geometry, err := readNiftiHeaderGeometry(srcPath)
+		if err != nil {
+			return
+		}
+		size := geometry.volumeOffset(0, geometry.channelCount)
+		if limitUnpackedCopies(ctx, root, size, 0, diskFree) != nil {
+			return
+		}
 		_ = buildAndPublishDecompressedNiftiSidecar(
 			ctx, root, resourceID, sourceSHA256, srcPath, dst,
 		)

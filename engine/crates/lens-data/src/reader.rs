@@ -254,8 +254,9 @@ impl Reader {
             Extent::Glance => GLANCE_RANK,
             Extent::Full => LOOK_RANK,
         };
+        let there = self.dataset.times_there;
         self.look_at(job, rank, channel, Answer::Contrast(None), |grids| {
-            let (chunks, survey) = Survey::new(grids, channel, extent)?;
+            let (chunks, survey) = Survey::new(grids, channel, extent, there)?;
             Some((chunks, Goal::Contrast(survey)))
         });
     }
@@ -265,7 +266,7 @@ impl Reader {
     /// `None` for all values that are found. There is none where there is no window.
     pub fn measure(&mut self, job: u64, channel: u32, bins: usize, range: Option<Window>) {
         self.look_at(job, LOOK_RANK, channel, Answer::Histogram(None), |grids| {
-            let (chunks, look) = overview(grids, channel, Extent::Full)?;
+            let (chunks, look) = overview(grids, channel, Extent::Full, u32::MAX)?;
             Some((chunks, Goal::Histogram(Distribution { channel, look, bins, range })))
         });
     }

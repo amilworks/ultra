@@ -376,8 +376,8 @@ they come once and stay (`hooks/use-long-wait`).
 | The file is no longer shared, or was deleted | You no longer have access to this file |
 | The connection is gone | You’re offline. Parts that were loaded stay visible |
 | There is a connection, but no answer, or a proxy says that it does not reach the server | The server doesn’t answer. Parts that were loaded stay visible |
-| The file is being unpacked on the server | Preparing this file · 42%. Without the number while it is not known |
 | Something in the file cannot be read | Some parts of this file are damaged, or: Some parts of GFP are damaged |
+| The file is being unpacked on the server. A series is open meanwhile, as soon as its first time points are there | Preparing this file · 42%. Without the number while it is not known |
 | Something could not be loaded after several tries | Some parts couldn’t be loaded · Try again. If it is not in every channel: Some parts of GFP couldn’t be loaded |
 | A part or a channel in sight is still empty after 2 s | Loading |
 | Coarser data is shown for more than 2 s | Loading detail |
@@ -397,6 +397,12 @@ way. As long as nobody can be reached, that try goes on.
 The two lines about the connection come once a second try has failed, about a second after the
 first, and only while something in sight is missing. The engine asks again by itself, at the latest
 every five seconds.
+
+While the server unpacks a series that is open, the number is asked for every second and changes in
+its place. A screen reader hears "Preparing this file" once, and "Loaded" when all of it is there. A
+time point that is not there yet arrives by itself. Whether a packed file is damaged is only known at
+its end. If it is, nothing of it stays on the screen, and what follows is the same as for every other
+damaged file.
 
 Of coarser data it is only said what is so "at this detail". Averages and the most frequent labels
 may all be 0 where a mask has a thousand small cells, and an average has no value where most of its
@@ -464,7 +470,9 @@ Notes about a file, such as an assumed position of coarser levels, are in Metada
    If there is no window after 1 s, the slice is shown from its smallest to its largest value
    until there is one. After the full look the window stays, if that has found a difference. While
    the server has trouble, that look is asked for again, as the picture is. If it fails for good,
-   the window is the one from the glance, or the range in sight.
+   the window is the one from the glance, or the range in sight. While the server still unpacks a
+   series, the glance is content with the time points that are there, and the full look waits for all
+   of them.
    The look can miss every cell of a large mask. If it has found no difference, the window is the
    whole range of the type, and from the first difference in sight on the range that was seen so
    far. It grows with everything brighter or darker that comes into sight, until somebody sets a

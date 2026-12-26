@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 
 import { endGpuProcess } from "../harm.mjs";
 import { compare } from "../pictures.mjs";
-import { expectSoon, goTo, heldBack } from "./app.mjs";
+import { expectSoon, goTo, heldBack, until } from "./app.mjs";
 import { copyPicture } from "./copies.mjs";
 import { CELLS } from "./files.mjs";
 import { chooseView, open, pointAt, type } from "./hands.mjs";
+import { expectPrevious } from "./opening.mjs";
 import { expectSight, linesIn, stageOn } from "./screen.mjs";
 import { loseChannels } from "./server.mjs";
 import { firstSight } from "./sight.mjs";
@@ -72,6 +73,49 @@ export const TROUBLE = [
       sight = { ...sight, time: 3 };
       await expectSight(visitor, `${this.name}, back`, sight);
       await away.waitFor({ state: "detached" });
+    },
+  },
+  {
+    name: "a series is seen while the server unpacks it, and no longer if it is damaged in the end",
+    isOnce: true,
+    complaints: /Failed to load resource|422|LensRefusedError/,
+    async run(visitor) {
+      const says = visitor.page.locator(".lens-stage").getByText("Preparing this file · 42%");
+      const json = { "Content-Type": "application/json" };
+      let refused = 0;
+      const unpack = ({ file, part, response, give }) => {
+        if (part === "lens") {
+          const { ultra, ...document } = JSON.parse(file.document());
+          const preparing = { progress: 0.42, times: 3 };
+          const body = JSON.stringify({ ...document, ultra: { ...ultra, preparing } });
+          return response.writeHead(200, json).end(body);
+        }
+        // The last time point is not there yet.
+        if (part.split("/")[2] !== "3") return give();
+        refused += 1;
+        const headers = { "Retry-After": "1", "X-Ultra-Lens": "preparing" };
+        return response.writeHead(503, headers).end();
+      };
+      visitor.answer = unpack;
+      await goTo(visitor, CELLS);
+      const sight = firstSight(CELLS);
+      await expectSight(visitor, this.name, sight);
+      await says.waitFor();
+      await type(visitor, "Time", 4);
+      // One question for each channel, and later all of them again.
+      const isAskedAgain = await until(visitor, async () => refused > 3, Boolean);
+      assert.ok(isAskedAgain, "nobody asks for the last time point again");
+      await says.waitFor();
+      visitor.answer = null;
+      await expectSight(visitor, `${this.name}, unpacked`, { ...sight, time: 3 });
+      await says.waitFor({ state: "detached" });
+      visitor.answer = unpack;
+      await goTo(visitor, CELLS);
+      await expectSight(visitor, `${this.name}, once more`, sight);
+      const broken = JSON.stringify({ error: "lens_unreadable", reason: "damaged" });
+      visitor.answer = (asked) =>
+        asked.part === "lens" ? asked.response.writeHead(422, json).end(broken) : unpack(asked);
+      await expectPrevious(visitor, "This file is damaged and may not be shown correctly.");
     },
   },
   {

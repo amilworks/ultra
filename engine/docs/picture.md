@@ -204,7 +204,8 @@ second or more. So the reader also answers sooner: it takes the same steps with 
 the overview, and does not look closer at a chunk above 2 MiB. Such a window is shown until the
 full look is over, which begins when the slices on screen have arrived. If a full look would
 need no more chunks, the glance is one, and nothing changes afterwards. That is so for most
-files.
+files. While the server still unpacks a series, the glance is content with the time points that are
+there already. The full look waits for the others, so the window it finds is the same as always.
 
 Samples without a value do not count. If both ends are the same, the range of all codes takes
 their place. In an RGB source the window begins at 0, even if nothing is that dark. There is no

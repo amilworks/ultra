@@ -29,7 +29,7 @@ const (
 	lensReasonDamaged   = "damaged"   // the content is not valid, such as data that cannot be unpacked
 	lensReasonMetadata  = "metadata"  // metadata of a store is missing, not JSON or wrong
 	lensReasonTooLarge  = "too_large" // a metadata file or the document is over its limit
-	lensReasonPreparing = "preparing" // writing the uncompressed copy failed
+	lensReasonPreparing = "preparing" // writing the uncompressed copy failed, or the disk has no room for it
 )
 
 // lensRefusal is the error for a file the engine does not show.
@@ -74,6 +74,14 @@ type lensFacts struct {
 	NoData *float64    `json:"no_data,omitempty"`
 	Images []lensImage `json:"images,omitempty"`
 	Notes  []string    `json:"notes,omitempty"`
+	// Preparing is there while the server unpacks a series of which the first time points can be shown.
+	Preparing *lensProgress `json:"preparing,omitempty"`
+}
+
+type lensProgress struct {
+	// Progress goes from 0 to 1. Times is how many time points are there.
+	Progress float64 `json:"progress"`
+	Times    int64   `json:"times"`
 }
 
 type lensSpace struct {

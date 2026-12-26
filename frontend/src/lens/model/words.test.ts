@@ -56,7 +56,7 @@ const saidOf = (like: FileLike, set: Partial<LensState>, different: Difference):
       Object.assign(part, channel, isLast(line, count) && own.channel),
     );
   });
-  const times = { emptyMs: waited, coarseMs: waited, hasNetwork };
+  const times = { emptyMs: waited, coarseMs: waited, hasNetwork, preparing: null };
   const notice = noticeAbout(file, { ...session.state.get(), ...next }, report, times);
   return notice && [notice.text, ...(notice.action ? [ACTIONS[notice.action]] : [])].join(" · ");
 };
@@ -152,7 +152,7 @@ describe("if something is missing of a part of the channels only, they are named
     for (const part of report.viewports[0].channels) {
       part.failed = Number(failed.includes(part.channel));
     }
-    const times = { emptyMs: 0, coarseMs: 0, hasNetwork: true };
+    const times = { emptyMs: 0, coarseMs: 0, hasNetwork: true, preparing: null };
     return noticeAbout(file, session.state.get(), report, times)?.text;
   };
 
@@ -278,7 +278,9 @@ describe("the stage waits without words", () => {
     const { session, file } = sessionFor(CELLS);
     session.close();
     const after = (emptyMs: number) =>
-      noticeAbout(file, session.state.get(), null, { emptyMs, coarseMs: 0, hasNetwork: true });
+      noticeAbout(file, session.state.get(), null, {
+        emptyMs, coarseMs: 0, hasNetwork: true, preparing: null,
+      });
     expect([after(1999), after(2000)?.text]).toEqual([null, "Loading"]);
   });
 });

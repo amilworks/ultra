@@ -30,6 +30,9 @@ const post = serve<DataCommand, DataEvent>((command) => receive(command));
 const SLICE_MS = 6;
 /** So long a server may say that it has no time. The renderer has more patience than that. */
 const PATIENCE_MS = 20_000;
+/** Whether the server still unpacks the file, and has not come to this part yet. */
+const isPreparing = (response: Response): boolean =>
+  response.headers.get("X-Ultra-Lens") === "preparing";
 /** Requests of the main thread are counted from here, those of the renderer from 1. */
 const MAIN_THREAD_JOBS = 2 ** 31;
 
@@ -179,11 +182,13 @@ const failureOf = (response: Response): Failure => {
 
 /** Asks until the server has time. `seen` is how long it then took to begin with its answer. */
 const request = async (address: URL, options: RequestInit & { signal: AbortSignal }) => {
-  const since = performance.now();
+  let since = performance.now();
   for (;;) {
     const asked = performance.now();
     const response = await inTime(fetch(address, options), SILENCE_MS);
     const now = performance.now();
+    // It does have time, and will come to this part.
+    if (isPreparing(response)) since = now;
     const wait = retryAfter(response);
     if (!isBusy(response) || now - since + wait > PATIENCE_MS) {
       return { response, seen: now - asked };

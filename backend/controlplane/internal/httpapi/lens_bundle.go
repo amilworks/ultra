@@ -37,7 +37,7 @@ func (engine *lensEngine) serveBundleFile(
 	if err := bundle.checkSize(path, info.Size()); err != nil {
 		return err
 	}
-	return serveLensObject(w, r, file)
+	return serveLensObject(w, r, file, lensImmutable)
 }
 
 // answerMissing tells a chunk the store never had, because it holds only the fill value,

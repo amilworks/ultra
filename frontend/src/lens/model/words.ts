@@ -13,6 +13,8 @@ export interface Notice {
   action: "open-again" | "sign-in" | "retry" | "full-detail" | null;
   /** Whether it is about something that has not arrived, but still may. */
   isWaiting: boolean;
+  /** What a screen reader says instead, if the text changes all the time. */
+  spoken?: string;
 }
 
 /** The words of an action. */
@@ -170,13 +172,24 @@ const unreached = (
   return `Nothing ${place} is ${limit}. ${advice}`;
 };
 
+/** What a notice needs to know that is not in the report. */
+export interface Circumstances {
+  /** So long the picture has been empty, and coarser than it should be. */
+  emptyMs: number;
+  coarseMs: number;
+  hasNetwork: boolean;
+  /** Is there while the server still unpacks the file: how far it is, or `null` if it does not say
+   * so. */
+  preparing: { progress: number | null } | null;
+}
+
 /** The one thing to say about the picture now, if there is any. Two of them are only said once
  * it has been empty, or coarser than it should be, for long enough. */
 export const noticeAbout = (
   file: LensFile,
   state: LensState,
   report: Report | null,
-  { emptyMs, coarseMs, hasNetwork }: { emptyMs: number; coarseMs: number; hasNetwork: boolean },
+  { emptyMs, coarseMs, hasNetwork, preparing }: Circumstances,
 ): Notice | null => {
   const viewports = report?.viewports ?? [];
   const parts = viewports.flatMap(({ channels }) => channels);
@@ -186,6 +199,10 @@ export const noticeAbout = (
   if (problem === "offline") return offline(hasNetwork);
   const failed = failedIn(file, parts);
   if (problem === "damaged") return say(`Some parts of ${failed ?? "this file"} are damaged`);
+  // The rest is asked for again when it is there.
+  if (preparing) {
+    return { ...wait(preparingText(preparing.progress)), spoken: preparingText(null) };
+  }
   // As long as the engine still tries, nothing is said.
   if (parts.some((part) => part.failed > 0)) {
     return wait(`Some parts ${failed ? `of ${failed} ` : ""}couldn’t be loaded`, "retry");

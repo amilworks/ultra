@@ -33,6 +33,9 @@ type lensFile struct {
 	digest, version string
 	pictures        []*lensPicture
 	close           func() error
+	// job is writing the uncompressed copy that is shown. It is nil if the copy is whole, or if there
+	// is none.
+	job *lensUnpackJob
 }
 
 // openFile opens an upload that is no OME-Zarr store.
@@ -99,6 +102,10 @@ func (engine *lensEngine) describeFile(
 ) (lensDocument, error) {
 	file, err := engine.openFile(ctx, source)
 	var preparing lensPreparing
+	if err == nil && file.job != nil {
+		_ = file.close()
+		preparing, err = lensPreparing{file.job}, lensPreparing{file.job}
+	}
 	if errors.As(err, &preparing) && preparing.wait(ctx, engine.patience) {
 		file, err = engine.openFile(ctx, source)
 	}
@@ -138,6 +145,9 @@ func (engine *lensEngine) describeFile(
 			facts.Images = append(facts.Images, lensImage{Path: strconv.Itoa(i), Name: other.facts.Name})
 		}
 	}
+	if file.job != nil {
+		facts.Preparing = &lensProgress{Progress: file.job.progress(), Times: file.job.times()}
+	}
 	return lensDocument{
 		Store: lensStoreAddress(file.digest), Image: image, Metadata: metadata, Ultra: &facts,
 	}, nil
@@ -147,50 +157,55 @@ func (engine *lensEngine) describeFile(
 func (engine *lensEngine) serveFileObject(
 	w http.ResponseWriter, r *http.Request, source *lensSource, content, path string,
 ) error {
-	text, samples, err := engine.readFileObject(r.Context(), source, content, path)
+	text, samples, caching, err := engine.readFileObject(r.Context(), source, content, path)
 	switch {
 	case errors.Is(err, errLensAbsent):
 		answerAbsent(w)
 	case err != nil:
 		return err
 	case samples != nil:
-		return engine.serveSamples(w, r, samples)
+		return engine.serveSamples(w, r, samples, caching)
 	default:
-		return serveLensObject(w, r, strings.NewReader(text))
+		return serveLensObject(w, r, strings.NewReader(text), caching)
 	}
 	return nil
 }
 
-// readFileObject returns the text of a metadata file or the samples of a chunk. When it returns,
-// the file is closed and the memory for the work is given back: to send the answer takes as long
-// as the other side likes.
+// readFileObject returns the text of a metadata file or the samples of a chunk, and how long a browser
+// may keep them. When it returns, the file is closed and the memory for the work is given back: to send
+// the answer takes as long as the other side likes.
 func (engine *lensEngine) readFileObject(
 	ctx context.Context, source *lensSource, content, path string,
-) (text string, samples []byte, err error) {
+) (text string, samples []byte, caching string, err error) {
 	source.content = content
 	file, err := engine.openFile(ctx, source)
 	if err != nil {
-		return "", nil, err
+		return "", nil, "", err
 	}
 	defer file.close()
+	caching = lensImmutable
+	if file.job != nil {
+		caching = lensUnproven
+	}
 	if content != lensContent(file.digest) {
-		return "", nil, errLensSuperseded
+		return "", nil, "", errLensSuperseded
 	}
 	if path == lensGroupFile && len(file.pictures) > 1 {
-		return lensCollection, nil, nil
+		return lensCollection, nil, caching, nil
 	}
 	picture, inPicture, err := file.locate(path)
 	if err != nil {
-		return "", nil, err
+		return "", nil, "", err
 	}
 	if text, err := picture.metadataFile(inPicture); err != nil || text != "" {
-		return text, nil, err
+		return text, nil, caching, err
 	}
 	level, index, ok := picture.findChunk(inPicture)
 	if !ok {
-		return "", nil, fs.ErrNotExist
+		return "", nil, "", fs.ErrNotExist
 	}
-	if level.factor != nil {
+	// What was made of an unproven file is not kept here either.
+	if level.factor != nil && file.job == nil {
 		samples, err = engine.computeChunk(ctx, lensPartKey{version: file.version, path: path}, picture, level, index)
 	} else {
 		samples, err = engine.withProcessor(ctx, picture.memory(level), func(ctx context.Context) ([]byte, error) {
@@ -201,7 +216,7 @@ func (engine *lensEngine) readFileObject(
 	if errors.As(err, &refusal) {
 		err = errLensPart // The rest of the file may be all right.
 	}
-	return "", samples, err
+	return "", samples, caching, err
 }
 
 // lensRuleFor chooses how samples become one in a coarser level.

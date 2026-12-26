@@ -62,7 +62,8 @@ below is `400`.
     "time": { "step": 0.8, "unit": "second" },
     "no_data": -9999,
     "images": [{ "path": "0", "name": "Overview" }],
-    "notes": ["space:sform"]
+    "notes": ["space:sform"],
+    "preparing": { "progress": 0.42, "times": 12 }
   }
 }
 ```
@@ -82,6 +83,7 @@ below is `400`.
 | `no_data` | A stored code, not a physical value. The server sends the one that GDAL writes into a TIFF |
 | `images` | The pictures in a file that holds several. `GET …/lens?image={path}` opens another one |
 | `notes` | Facts the interface discloses, as stable codes. The list is in section 4 |
+| `preparing` | Is there while the server unpacks a series of which the first time points can be shown already: how many `times` those are, and the `progress` of the whole file, from 0 to 1. The document has to be asked for again, about once a second, until this is gone. Only then is it known that the file is not damaged |
 
 A reader ignores a fact that it does not know. One that changes what the numbers mean needs a new
 `version`.
@@ -91,7 +93,7 @@ A reader ignores a fact that it does not know. One that changes what the numbers
 | Status | Meaning |
 |---|---|
 | `200` | The document |
-| `202` | `{"status": "preparing", "progress": 0.42}` with `Retry-After`. A derivative is being written. `progress` runs from 0 to 1 and is left out while it is unknown |
+| `202` | `{"status": "preparing", "progress": 0.42}` with `Retry-After`. The file is being unpacked, and nothing of it can be shown yet. `progress` runs from 0 to 1 and is left out while it is unknown |
 | `400` | `semantics` has another value than the three |
 | `401` | Not signed in |
 | `404` | Unknown file, or not the caller's. Nothing tells the two apart. Also an unknown `image` |
@@ -117,7 +119,7 @@ If the picture is one of several in a file, the interface goes back to the one f
 | `damaged` | The content is not valid, for example packed data that cannot be unpacked. Also a stored file that no longer has the size of the upload. A TIFF is not read as a whole: if only a strip or tile of it is damaged or cut off, the document is `200` and that part `422` |
 | `metadata` | Metadata of a store is missing, or is not what OME-Zarr asks for |
 | `too_large` | A metadata file or the document is over its limit |
-| `preparing` | Writing the uncompressed copy failed |
+| `preparing` | Writing the uncompressed copy failed, or the disk has no room for it |
 
 **Limits.** 16 levels, 1 MiB for each metadata file, 4 MiB for the document. Of a longer
 list only the first 16 levels are used, with the note `level:ignored:16`. A larger file is
@@ -145,7 +147,9 @@ one for a file that is not shown any more, because somebody has switched its for
 copy is gone.
 
 Since the content of a URL never changes, a response carries
-`Cache-Control: private, max-age=604800, immutable`.
+`Cache-Control: private, max-age=604800, immutable`. Only while the server still unpacks the file it
+is `no-store`: what comes from a file whose checksum has not been compared may be wrong, and nobody
+is to keep it.
 
 | Case | Response |
 |---|---|
@@ -154,7 +158,8 @@ Since the content of a URL never changes, a response carries
 | The file, or this part of it, cannot be decoded | `422`. If it is a part, the rest may be all right |
 | Another `{content}`, or a file that is not shown any more | `404` with `X-Ultra-Lens: superseded`. The document has to be loaded again |
 | The file was deleted, or is not shared with the caller any more | `404` with the reason in JSON |
-| Not now | `503` with `Retry-After`: more than 256 MiB are in memory for chunks that are computed or sent, or the uncompressed copy of the file is being written again |
+| Not now | `503` with `Retry-After`: more than 256 MiB are in memory for chunks that are computed or sent |
+| The server unpacks the file and has not come to this part yet | `503` with `Retry-After` and `X-Ultra-Lens: preparing`. It will be there, so the reader waits for as long as the server says so |
 | Anything else | `401`, `416`, `429`, `5xx`. An error. It never turns into black pixels |
 
 A server that says nothing for 30 seconds, before or in the middle of an answer, counts as a
@@ -337,10 +342,25 @@ samples in a FreeSurfer file. gzip compares its checksum only at the end of its 
 the last sample is unpacked too and thrown away, up to 1 GiB. With more than that the file counts as
 damaged. After the end there may be anything.
 
-One file is unpacked once at a time, and at most two files at the same time. The document waits
-up to two seconds for the copy and then answers `202`. The previous viewer uses the same
-copy. If the cache is switched off (`ULTRA_CONTROL_NIFTI_DECOMPRESS_CACHE=0`), a packed
-volume is `415` with `disabled`.
+One file is unpacked once at a time, and at most two files at the same time. The document waits up to
+two seconds for the whole copy. After half a second the first time point of a NIfTI series is enough,
+and then the answer is `200` with `preparing`. If there is neither, it is `202`. A chunk is sent as soon
+as everything that it is made of has been unpacked. Coarser levels never mix time points, so they are
+there as early as level 0. In a file with several channels, which lie one after the other, a time point
+is there once the last channel has it. A single volume is not shown before all of it is there: people
+look at its middle first, which takes half of the time at best, and the other directions would have
+holes until the end. If the checksum turns out to be wrong, every answer about the file is `422`. A
+failure is remembered for a minute, and whoever asks after that has the file tried again.
+
+If the cache is switched off (`ULTRA_CONTROL_NIFTI_DECOMPRESS_CACHE=0`), a packed volume is `415` with
+`disabled`. The previous viewer uses the same copy of a NIfTI file.
+
+All copies together may take as many bytes as `ULTRA_CONTROL_NIFTI_DECOMPRESS_CACHE_MAX_BYTES` says,
+or, if nobody has set it, a quarter of what would be free on the disk without them. Those that nobody
+has used for the longest time go first, and none that was used within the last hour. Whoever reads a
+copy that goes can finish. The next one who asks has it written again, which is `202` or `503` as at
+the first time. A new copy leaves 1 GiB free for everything else. If it cannot, the document is `422`
+with `preparing`.
 
 ### TIFF, PNG and JPEG facts
 

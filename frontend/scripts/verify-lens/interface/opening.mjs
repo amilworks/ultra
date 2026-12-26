@@ -24,7 +24,7 @@ const SAME = { limit: 1, outliers: 0, mean: 1 };
 const wordsOn = (visitor) => linesIn(visitor, ".viewer-workspace");
 
 /** Waits until the previous viewer has opened the first file. */
-const expectPrevious = async (visitor, ...more) => {
+export const expectPrevious = async (visitor, ...more) => {
   // The letters of its axes stand on its picture, and "Fit" once that is there.
   const isLetter = (words) => /^-?[XY]$/.test(words);
   const find = async () => (await wordsOn(visitor)).filter((words) => !isLetter(words));

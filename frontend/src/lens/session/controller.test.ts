@@ -925,6 +925,82 @@ describe("what goes wrong", () => {
     await answer(controller, SCAN);
   });
 
+  describe("while the server still unpacks the file that is shown", () => {
+    const facts = (progress: number) => ({ ultra: { preparing: { progress, times: 2 } } });
+    const words = (session: LensSession) => session.notices.notice.get()?.text ?? null;
+    const second = () => vi.advanceTimersByTimeAsync(1000);
+    /** The first time points of a series are there. */
+    const openEarly = async () => {
+      const controller = mounted();
+      const session = await openFile(controller, "a", CELLS, facts(0.3));
+      session.onReport(reportOn(session));
+      return { controller, session };
+    };
+
+    it("asks every second how far it is, and stops when it is done", async () => {
+      const { controller, session } = await openEarly();
+      await vi.advanceTimersByTimeAsync(999);
+      expect(server.requests).toHaveLength(1);
+      expect(words(session)).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      server.last.answer(200, facts(0.42));
+      await settled();
+      expect(words(session)).toBe("Preparing this file · 42%");
+      await second();
+      server.last.answer(200);
+      await settled();
+      expect(words(session)).toBeNull();
+      // What the engine has given up meanwhile is there now.
+      expect(engine().told).toContainEqual({ retry: true });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(addresses()).toEqual(["/files/a", "/files/a", "/files/a"]);
+      expect(sessionOf(controller)).toBe(session);
+    });
+
+    it("shows nothing of it any more if it turns out to be damaged", async () => {
+      const { controller } = await openEarly();
+      const close = vi.spyOn(engine(), "close");
+      await second();
+      server.last.answer(422, { error: "lens_unreadable", reason: "damaged" });
+      await settled();
+      expect(close).toHaveBeenCalled();
+      expect(controller.status.get()).toEqual({ kind: "refused", isDamaged: true });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(server.requests).toHaveLength(2);
+    });
+
+    it("keeps the picture when the server is started again", async () => {
+      const { controller, session } = await openEarly();
+      await second();
+      server.last.answer(503);
+      await settled();
+      await second();
+      server.last.answer(202, { progress: 0.01 });
+      await settled();
+      expect(words(session)).toBe("Preparing this file · 1%");
+      await second();
+      server.last.answer(200);
+      await settled();
+      expect(words(session)).toBeNull();
+      expect(sessionOf(controller)).toBe(session);
+    });
+
+    it("asks no more once another file is open", async () => {
+      const { controller } = await openEarly();
+      await openFile(controller, "b", SCAN);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(addresses()).toEqual(["/files/a", "/files/b"]);
+    });
+
+    it("asks about what somebody has said that its numbers are", async () => {
+      const { controller } = await openEarly();
+      controller.setMeaning("labels");
+      await answer(controller, CELLS, facts(0.4));
+      await second();
+      expect(addresses().slice(1)).toEqual(["/files/a?semantics=labels", "/files/a?semantics=labels"]);
+    });
+  });
+
   it("does not say of a file how far the server is with the one before", async () => {
     ignoreAborts();
     const controller = mounted();

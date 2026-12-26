@@ -18,7 +18,7 @@ import (
 var lensRange = regexp.MustCompile(`^bytes=(?:(\d{1,18})-(\d{1,18})|-0*[1-9]\d{0,17})$`)
 
 // serveLensObject sends the bytes as they are stored, or the one range that was asked for.
-func serveLensObject(w http.ResponseWriter, r *http.Request, content io.ReadSeeker) error {
+func serveLensObject(w http.ResponseWriter, r *http.Request, content io.ReadSeeker, caching string) error {
 	size, err := content.Seek(0, io.SeekEnd)
 	if err != nil {
 		return err
@@ -29,7 +29,7 @@ func serveLensObject(w http.ResponseWriter, r *http.Request, content io.ReadSeek
 			errors.New("a range is bytes=a-b or bytes=-n, and begins inside the object"))
 		return nil
 	}
-	setLensObjectHeaders(w)
+	setLensObjectHeaders(w, caching)
 	// A browser keeps a part of an object only if the answer has a tag. The address names the
 	// content, so the same one does for all.
 	w.Header().Set("ETag", `"1"`)
@@ -51,10 +51,10 @@ func hasLensRange(asked string, size int64) bool {
 	return first <= last && first < size
 }
 
-func setLensObjectHeaders(w http.ResponseWriter) {
+func setLensObjectHeaders(w http.ResponseWriter, caching string) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", lensImmutable)
+	w.Header().Set("Cache-Control", caching)
 }
 
 // lensPackers are kept, because each of them has large tables.
@@ -66,7 +66,9 @@ var lensPackers = sync.Pool{New: func() any {
 // serveSamples sends samples as they come from a file. Scans travel at about half their size, and
 // the browser unpacks them itself. Only what is sent counts as memory, so that those who read slowly
 // leave room for others.
-func (engine *lensEngine) serveSamples(w http.ResponseWriter, r *http.Request, samples []byte) error {
+func (engine *lensEngine) serveSamples(
+	w http.ResponseWriter, r *http.Request, samples []byte, caching string,
+) error {
 	answer, encoding := samples, ""
 	if r.Header.Get("Range") == "" && acceptsGzip(r.Header.Get("Accept-Encoding")) {
 		if packed := packLensSamples(samples); len(packed) < len(samples) {
@@ -80,9 +82,9 @@ func (engine *lensEngine) serveSamples(w http.ResponseWriter, r *http.Request, s
 	defer engine.memory.release(held)
 	w.Header().Add("Vary", "Accept-Encoding")
 	if encoding == "" {
-		return serveLensObject(w, r, bytes.NewReader(answer))
+		return serveLensObject(w, r, bytes.NewReader(answer), caching)
 	}
-	setLensObjectHeaders(w)
+	setLensObjectHeaders(w, caching)
 	w.Header().Set("Content-Encoding", encoding)
 	w.Header().Set("Content-Length", strconv.Itoa(len(answer)))
 	_, _ = w.Write(answer)

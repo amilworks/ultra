@@ -2681,7 +2681,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/LensDocument" }
         "202":
-          description: An uncompressed copy of the file is being written
+          description: The file is being unpacked, and nothing of it can be shown yet
           headers:
             Retry-After:
               required: true
@@ -2764,6 +2764,7 @@ paths:
           headers:
             Cache-Control:
               required: true
+              description: It is no-store as long as the server still unpacks the file.
               schema: { type: string, example: "private, max-age=604800, immutable" }
             X-Content-Type-Options:
               required: true
@@ -2785,6 +2786,7 @@ paths:
           headers:
             Cache-Control:
               required: true
+              description: It is no-store as long as the server still unpacks the file.
               schema: { type: string, example: "private, max-age=604800, immutable" }
             Content-Range:
               required: true
@@ -2838,11 +2840,16 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
         "503":
-          description: Too much is in memory at the moment, or an uncompressed copy is being written
+          description: Too much is in memory at the moment, or the file is being unpacked
           headers:
             Retry-After:
               required: true
               schema: { type: integer, minimum: 1 }
+            X-Ultra-Lens:
+              description: >-
+                preparing if the server unpacks the file and has not come to this object yet. It will
+                be there, however long that takes.
+              schema: { type: string, enum: [preparing] }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
@@ -7724,6 +7731,26 @@ components:
           type: array
           description: Codes for what the interface discloses, such as space:sform.
           items: { type: string }
+        preparing:
+          type: object
+          description: >-
+            Is there while the server unpacks a series of which the first time points can be shown
+            already. The document has to be asked for again until this is gone. Only then is it known that
+            the file is not damaged.
+          additionalProperties: false
+          required: [progress, times]
+          properties:
+            progress:
+              type: number
+              format: double
+              minimum: 0
+              maximum: 1
+              description: How much of the whole file is unpacked.
+            times:
+              type: integer
+              format: int64
+              minimum: 1
+              description: How many time points can be read, from the first one on.
     V2APIErrorResponse:
       type: object
       additionalProperties: false

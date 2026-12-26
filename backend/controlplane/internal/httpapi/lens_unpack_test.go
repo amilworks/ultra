@@ -61,12 +61,16 @@ func (server *lensTestServer) holdUnpacking(id string) (release func()) {
 	return release
 }
 
-// waitForDocument asks again while the copy is written, as a browser does.
+// waitForDocument asks again until the copy is whole, as a browser does.
 func (server *lensTestServer) waitForDocument(id string) lensDocument {
 	server.t.Helper()
 	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
-		if server.get(id, "lens").Code != http.StatusAccepted {
-			return server.document(id)
+		answer := server.get(id, "lens")
+		if answer.Code == http.StatusAccepted {
+			continue
+		}
+		if document := server.documentIn("lens", answer); document.Ultra.Preparing == nil {
+			return document
 		}
 	}
 	server.t.Fatal("the copy was not written")
@@ -273,7 +277,7 @@ func TestLensAnswersWhileACopyIsWritten(t *testing.T) {
 	}
 	address := lensContent(uploadedResourceRecordForTest(t, server.memory, id).SHA256)
 	chunk := server.get(id, "lens/store/"+address+"/0/c/0/0/0/0/0")
-	if chunk.Code != http.StatusServiceUnavailable || chunk.Header().Get("Retry-After") != "1" || chunk.Header().Get("X-Ultra-Lens") != "" {
+	if chunk.Code != http.StatusServiceUnavailable || chunk.Header().Get("Retry-After") != "1" || chunk.Header().Get("X-Ultra-Lens") != "preparing" {
 		t.Errorf("chunk = %d, Retry-After %q, want 503 and 1", chunk.Code, chunk.Header().Get("Retry-After"))
 	}
 

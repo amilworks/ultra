@@ -1140,6 +1140,36 @@ fn a_glance_at_little_is_final() {
     }
 }
 
+/// While the server unpacks a series, its first time points can be seen already. A glance does not wait
+/// for the others, and is not the last word on them.
+#[test]
+fn a_glance_looks_only_at_what_is_there() {
+    let bright = |t: u64| if t < 2 { 500.0 } else { 3000.0 };
+    let samples =
+        (0..6).flat_map(|t| Slice::new(100.0, 10.0).cells(45, bright(t)).samples).collect();
+    let level = [Level { shape: [[6, 1, 512, 512], [1, 1, 512, 512]], samples }];
+    for (there, times, high) in [
+        (0, vec![0], [500.0, 700.0]),
+        (1, vec![0], [500.0, 700.0]),
+        (2, vec![0, 1], [500.0, 700.0]),
+        (6, vec![0, 2, 5], [3000.0, 4000.0]),
+    ] {
+        let facts = json!({"preparing": {"progress": 0.2, "times": there}});
+        let mut host = host(&level, "uint16", facts);
+        host.reader =
+            Reader::new(host.reader.dataset, ReaderLimits { cache_bytes: 1 << 23, ..LIMITS });
+        let glance = look(&mut host, Extent::Glance);
+        assert_window(&format!("{there} are there"), glance, [55.0, 90.0], high);
+        assert!(!glance.unwrap().is_final);
+        let paths: Vec<_> = host.fetches.iter().map(|fetch| fetch.path.clone()).collect();
+        assert_eq!(paths, times.iter().map(|t| format!("0/c/{t}/0/0/0")).collect::<Vec<_>>());
+        let all = contrast(&mut host);
+        assert_window("all", all, [55.0, 90.0], [3000.0, 4000.0]);
+        assert!(all.unwrap().is_final);
+        assert_eq!(host.fetches.len(), 6, "the full look waits for the others");
+    }
+}
+
 /// If level 0 has large chunks, the averages have to do at first.
 #[test]
 fn a_glance_does_not_wait_for_a_large_chunk() {

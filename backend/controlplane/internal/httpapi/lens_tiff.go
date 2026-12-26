@@ -35,7 +35,7 @@ func (engine *lensEngine) openTIFF(ctx context.Context, source *lensSource) (*le
 	if err != nil {
 		return nil, err
 	}
-	version := lensVersion(source.digest, info)
+	version := lensVersion(source.digest, info, false)
 	content, err := engine.layouts.find(ctx, version, func(ctx context.Context) (*tiff.File, error) {
 		return tiff.Open(ctx, file, info.Size())
 	})
@@ -58,7 +58,7 @@ func (engine *lensEngine) describeTIFF(ctx context.Context, source *lensSource) 
 		return nil, err
 	}
 	defer file.Close()
-	version := lensVersion(source.digest, info) + ":described"
+	version := lensVersion(source.digest, info, false) + ":described"
 	return engine.layouts.find(ctx, version, func(ctx context.Context) (*tiff.File, error) {
 		content, err := tiff.Describe(ctx, file, info.Size())
 		if errors.Is(err, tiff.ErrDamaged) || errors.Is(err, tiff.ErrUnsupported) {

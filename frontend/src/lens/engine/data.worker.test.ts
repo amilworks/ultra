@@ -363,6 +363,19 @@ describe("the objects of a file", () => {
     }
   });
 
+  it("are waited for as long as the server says that it unpacks the file", async () => {
+    const worker = await startWithFile();
+    const notYet = () =>
+      new Response("?", { status: 503, headers: { "Retry-After": "1", "X-Ultra-Lens": "preparing" } });
+    fetching.mockImplementation(async () => notYet());
+    await speak(worker, chunk);
+    await pass(300_000);
+    expect(worker.calls).toEqual([]);
+    fetching.mockResolvedValue(new Response(Uint8Array.of(7)));
+    await pass(1000);
+    expect(worker.calls).toEqual([["fetched", 5, [7]]]);
+  });
+
   it("are asked for again while the server is busy, but not for ever", async () => {
     const worker = await startWithFile();
     const busy = () => new Response("?", { status: 503, headers: { "Retry-After": "2" } });

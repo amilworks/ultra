@@ -2,6 +2,7 @@
 import { reloadOnceForChunkError } from "@/lib/client-diagnostics";
 import { LensRefusedError, type EngineEvents } from "../engine/client";
 import { LensDocumentError, loadDocument } from "../engine/document";
+import { pause } from "../engine/http";
 import type { LensDocument } from "../engine/protocol";
 import { firstState } from "../model/first";
 import { describeFile, isSameGrid } from "../model/source";
@@ -16,6 +17,8 @@ import { followSurface, type SurfaceWatch } from "./surface";
 
 /** So many pictures are remembered. */
 const MOST_KEPT = 200;
+/** How often the server is asked how far it is with a file that it still unpacks. */
+const FOLLOW_MS = 1000;
 
 export interface FileRequest {
   /** Names the file. What was set is kept under this name. */
@@ -53,8 +56,12 @@ interface Facts {
   store?: string;
   /** The path of the picture. */
   image?: string;
-  /** `semantics` is not there if the engine decides what the numbers are. */
-  ultra?: { semantics?: Meaning };
+  ultra?: {
+    /** Is not there if the engine decides what the numbers are. */
+    semantics?: Meaning;
+    /** Is there while the server still unpacks the file. */
+    preparing?: { progress: number };
+  };
 }
 
 /** The open file, and what is needed to remember it. */
@@ -254,7 +261,10 @@ export class LensController {
         headers: request.headers,
         signal,
         onPreparing: (progress) => {
-          if (!signal.aborted) this.status.set({ kind: "opening", preparing: { progress } });
+          if (signal.aborted) return;
+          // A server that was started again begins anew. What is shown stays.
+          if (this.shown) this.shown.session.notices.setPreparing({ progress });
+          else this.status.set({ kind: "opening", preparing: { progress } });
         },
       });
       signal.throwIfAborted();
@@ -266,14 +276,40 @@ export class LensController {
       // Only the answer says which picture it is, if nobody has chosen one.
       const remembered = this.memory.meanings.get(nameOf(request.key, facts));
       const isKnown = remembered === undefined || remembered === meaning;
-      if (!isKnown && remembered !== facts.ultra?.semantics) document = await ask(remembered);
+      const chosen = isKnown || remembered === facts.ultra?.semantics ? meaning : remembered;
+      if (chosen !== meaning) document = await ask(chosen);
       await this.show(document, request, signal);
       // One that could not be opened is not asked for again when the file returns.
       if (picture === undefined) this.memory.pictures.delete(request.key);
       else this.memory.pictures.set(request.key, picture);
+      if (factsOf(document).ultra?.preparing) await this.follow(() => ask(chosen), signal);
     } catch (error) {
-      if (!signal.aborted) this.fail(error);
+      if (signal.aborted) return;
+      if (this.shown) this.leaveFile();
+      this.fail(error);
     }
+  }
+
+  /** The server still unpacks the file that is shown. It is asked how far it is, until it is done.
+   * Only then is it known that the file is not damaged, so this fails if it is. */
+  private async follow(ask: () => Promise<LensDocument>, signal: AbortSignal): Promise<void> {
+    const session = this.shown?.session;
+    if (!session) return;
+    for (;;) {
+      await pause(FOLLOW_MS, signal);
+      const document = await ask().catch((error: unknown) => {
+        const problem = error instanceof LensDocumentError ? error.problem : null;
+        // Then the picture says why nothing more arrives, and somebody can do something about it.
+        if (problem === "unavailable" || problem === "signed-out") return null;
+        throw error;
+      });
+      if (!document) continue;
+      const { preparing = null } = factsOf(document).ultra ?? {};
+      session.notices.setPreparing(preparing);
+      if (!preparing) break;
+    }
+    // The renderer has given up what took too long.
+    session.retry();
   }
 
   private async show(

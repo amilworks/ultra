@@ -109,10 +109,14 @@ pub(crate) struct Survey {
 
 /// The first look at a channel, and the chunks it needs. `None` if they are too large to be
 /// read only for this. The interface draws its histogram from the samples of a full one.
+///
+/// While the server unpacks a file, only so many time points are `there`. A glance is content with
+/// them, because somebody waits for it. A full look waits for the rest.
 pub(crate) fn overview(
     grids: &[Grid],
     channel: u32,
     extent: Extent,
+    there: u32,
 ) -> Option<(BTreeSet<ChunkId>, Look)> {
     let is_enough = |grid: &&Grid| grid.all(0, channel).samples() >= ENOUGH;
     let grid = grids.iter().rfind(is_enough).or(grids.first())?;
@@ -125,6 +129,10 @@ pub(crate) fn overview(
     let at_once = u64::try_from(at_once).unwrap_or(u64::MAX).max(1);
     let whole = chunks / at_once;
     let ([times, ..], [together, ..]) = (grid.size, grid.chunk);
+    let times = match extent {
+        Extent::Glance => times.min(there),
+        Extent::Full => times,
+    };
     // What is there only for a moment is found the sooner, the more time points are looked at.
     // There are three, or as many as can be seen as a whole. If all chunks are needed anyway,
     // more time points cost nothing.
@@ -156,10 +164,11 @@ impl Survey {
         grids: &[Grid],
         channel: u32,
         extent: Extent,
+        there: u32,
     ) -> Option<(BTreeSet<ChunkId>, Self)> {
-        let (needed, look) = overview(grids, channel, extent)?;
-        // With as many chunks, a glance looks at the same samples.
-        let is_full = needed.len() == overview(grids, channel, Extent::Full)?.0.len();
+        let (needed, look) = overview(grids, channel, extent, there)?;
+        // With the same chunks, a glance looks at the same samples.
+        let is_full = needed == overview(grids, channel, Extent::Full, there)?.0;
         let goes_closer = |extent| closer(grids, &look, extent).is_some();
         let is_final = is_full && goes_closer(extent) == goes_closer(Extent::Full);
         let level = look.level();

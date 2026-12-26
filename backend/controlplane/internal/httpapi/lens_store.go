@@ -27,11 +27,15 @@ const lensPresentation = 8
 // lensImmutable is safe because another content gets another address.
 const lensImmutable = "private, max-age=604800, immutable"
 
-// lensStateHeader tells the two kinds of 404 apart that are not errors.
+// lensUnproven is for what comes from a file whose checksum has not been compared yet.
+const lensUnproven = "no-store"
+
+// lensStateHeader says why there is no such object, or not yet, although nothing is wrong.
 const (
 	lensStateHeader     = "X-Ultra-Lens"
 	lensStateAbsent     = "absent"
 	lensStateSuperseded = "superseded"
+	lensStatePreparing  = "preparing"
 )
 
 var (
@@ -165,9 +169,12 @@ func (source *lensSource) open() (*os.File, fs.FileInfo, error) {
 
 // lensVersion names the bytes that a stored file has now. Nothing changes a file after its upload, but
 // a broken disk or a restored backup can. Then what was kept of the old bytes must not be mixed with
-// the new ones.
-func lensVersion(digest string, info fs.FileInfo) string {
+// the new ones. The times of an uncompressed copy say when it was used, and count for nothing.
+func lensVersion(digest string, info fs.FileInfo, isUnpacked bool) string {
 	generation, _ := fileGeneration(info)
+	if isUnpacked {
+		generation.MtimeNS, generation.CtimeNS = 0, 0
+	}
 	return generationCacheKey(digest, generation)
 }
 
@@ -231,7 +238,10 @@ func writeLensStoreError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusNotFound, errLensSuperseded)
 	case errors.Is(err, errLensPath), errors.Is(err, fs.ErrNotExist), errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, errors.New("the store has no such object"))
-	case errors.Is(err, errLensBusy), errors.As(err, &preparing):
+	case errors.As(err, &preparing):
+		w.Header().Set(lensStateHeader, lensStatePreparing)
+		writeLensBusy(w, err)
+	case errors.Is(err, errLensBusy):
 		writeLensBusy(w, err)
 	default:
 		writeLensFailure(w, r, err)

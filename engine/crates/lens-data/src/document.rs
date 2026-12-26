@@ -51,6 +51,18 @@ pub struct Facts {
     pub images: Vec<ImageRef>,
     /// Facts the interface discloses.
     pub notes: Vec<String>,
+    /// Is there while the server still unpacks the file.
+    pub preparing: Option<Preparing>,
+}
+
+/// How far the server is with a file that it unpacks.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Preparing {
+    /// How much of it is done, from 0 to 1.
+    pub progress: f64,
+    /// So many time points can be read, from the first one on. The server makes everybody wait who
+    /// asks for another.
+    pub times: u32,
 }
 
 /// Physical space.

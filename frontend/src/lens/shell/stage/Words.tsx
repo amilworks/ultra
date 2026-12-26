@@ -36,9 +36,10 @@ export function Words({ session }: { session: LensSession }) {
   const isLoaded = useStore(session.report, isComplete);
   /** Of this file it was said that something is missing. So it is also said when it has arrived. */
   const waiting = useRef<LensSession | null>(null);
+  const spoken = notice && (notice.spoken ?? notice.text);
   useEffect(() => {
-    if (notice) say(notice.text);
-  }, [notice, say]);
+    if (spoken) say(spoken);
+  }, [spoken, say]);
   useEffect(() => {
     if (notice) {
       waiting.current = notice.isWaiting ? session : null;

@@ -3,16 +3,18 @@ package httpapi
 import (
 	"bufio"
 	"bytes"
-	"compress/gzip"
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/klauspost/compress/gzip" // unpacks about twice as fast as compress/gzip
 )
 
 const (
@@ -22,21 +24,28 @@ const (
 	lensFailureMemory = time.Minute
 	// lensMostBehind is how much may follow the last sample in its part of a gzip file.
 	lensMostBehind = 1 << 30
+	// lensMoment is how long a document waits for the whole copy, although some of the file could be
+	// shown. Most copies are whole by then, and nobody hears that they were being written.
+	lensMoment = 500 * time.Millisecond
 )
 
 // lensUnpacker writes uncompressed copies of gzip files into the derivative cache, where
 // every chunk is one read. A file is unpacked once at a time, whoever asks for it.
 type lensUnpacker struct {
 	slots chan struct{}
-	mu    sync.Mutex
+	// diskFree is how many bytes the disk has left. room is held while a job makes room for its copy.
+	diskFree func(path string) (int64, error)
+	room     sync.Mutex
+	mu       sync.Mutex
 	// jobs are running or failed a short time ago, by the path of the copy.
 	jobs map[string]*lensUnpackJob
 }
 
 func newLensUnpacker() *lensUnpacker {
 	return &lensUnpacker{
-		slots: make(chan struct{}, lensUnpacksAtOnce),
-		jobs:  map[string]*lensUnpackJob{},
+		slots:    make(chan struct{}, lensUnpacksAtOnce),
+		diskFree: diskFree,
+		jobs:     map[string]*lensUnpackJob{},
 	}
 }
 
@@ -45,7 +54,12 @@ type lensUnpackJob struct {
 	// file says behind it.
 	volume  lensVolume
 	written atomic.Int64
-	done    chan struct{}
+	// stage is the file that is being written. some is closed when there is a time point in it.
+	stage      atomic.Pointer[fs.FileInfo]
+	some, done chan struct{}
+	hasSome    bool // only for the goroutine that writes
+	// hasRoom is set when the disk has room for the copy. It is guarded by the unpacker.
+	hasRoom bool
 	// failure and failedAt are guarded by the unpacker and set before done is closed.
 	failure  error
 	failedAt time.Time
@@ -58,25 +72,98 @@ func (lensPreparing) Error() string {
 	return "an uncompressed copy of the file is being written"
 }
 
-// wait reports whether the work ended within the time.
+// wait returns when the copy is whole. After a moment it is enough if there is something to show,
+// and when the patience is over it reports that there is nothing.
 func (preparing lensPreparing) wait(ctx context.Context, patience time.Duration) bool {
-	timer := time.NewTimer(patience)
-	defer timer.Stop()
+	moment, end := time.NewTimer(min(lensMoment, patience)), time.NewTimer(patience)
+	defer moment.Stop()
+	defer end.Stop()
 	select {
 	case <-preparing.job.done:
 		return true
-	case <-timer.C:
+	case <-moment.C:
+	case <-ctx.Done():
+		return false
+	}
+	select {
+	case <-preparing.job.done:
+		return true
+	case <-preparing.job.some:
+		return true
+	case <-end.C:
 	case <-ctx.Done():
 	}
-	return false
+	return preparing.job.times() > 0
 }
 
 func (preparing lensPreparing) answer() map[string]any {
 	answer := map[string]any{"status": "preparing"}
-	if written := preparing.job.written.Load(); written > 0 {
-		answer["progress"] = float64(written) / float64(preparing.job.volume.end)
+	if preparing.job.written.Load() > 0 {
+		answer["progress"] = preparing.job.progress()
 	}
 	return answer
+}
+
+// progress is how much of the copy is written, from 0 to 1. It is not 1 before the job has ended,
+// because its last step compares the checksum.
+func (job *lensUnpackJob) progress() float64 {
+	return min(float64(job.written.Load())/float64(job.volume.end), 0.99)
+}
+
+// times is how many time points of a series can be shown already. A file has all time points of one
+// channel before those of the next. If it says something behind its samples, it has to be there whole.
+func (job *lensUnpackJob) times() int64 {
+	if job.stage.Load() == nil || job.volume.shape[0] < 2 || job.volume.behind > 0 {
+		return 0
+	}
+	volumes := (job.written.Load() - job.volume.start) / job.volume.volumeBytes
+	return max(volumes-(job.volume.shape[1]-1)*job.volume.shape[0], 0)
+}
+
+// Write counts what is written to the copy.
+func (job *lensUnpackJob) Write(part []byte) (int, error) {
+	job.written.Add(int64(len(part)))
+	if !job.hasSome && job.times() > 0 {
+		job.hasSome = true
+		close(job.some)
+	}
+	return len(part), nil
+}
+
+// lensGrowing is a copy that is still being written. A part that is not there yet is lensPreparing.
+type lensGrowing struct {
+	file io.ReaderAt
+	job  *lensUnpackJob
+}
+
+func (growing lensGrowing) ReadAt(into []byte, at int64) (int, error) {
+	if at+int64(len(into)) > growing.job.written.Load() {
+		return 0, lensPreparing{growing.job}
+	}
+	return growing.file.ReadAt(into, at)
+}
+
+// openStage opens the copy that a job is writing, if there is something to show in it. Its name
+// belongs to the upload and not to the job, so it may be the file of another one.
+func (job *lensUnpackJob) openStage(source *lensSource) (*os.File, error) {
+	if job.times() == 0 {
+		return nil, lensPreparing{job}
+	}
+	name, err := niftiSidecarStageName(source.record.FileID)
+	if err != nil {
+		return nil, err
+	}
+	file, info, err := openLensFile(source.uploads, resourceDerivedDir+"/"+name)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, lensPreparing{job}
+	case err != nil:
+		return nil, err
+	case !os.SameFile(info, *job.stage.Load()):
+		_ = file.Close()
+		return nil, lensPreparing{job}
+	}
+	return file, nil
 }
 
 // lensIsCompressed goes by the content, because names are often wrong.
@@ -100,10 +187,15 @@ func (engine *lensEngine) openUnpacked(
 	}
 	if ready := readyDecompressedNiftiSidecar(identity); ready != "" {
 		file, info, err := openLensFile(source.uploads, resourceDerivedDir+"/"+filepath.Base(ready))
-		if err != nil {
+		if err == nil {
+			file, volume, err := lensVolumeOf(source.format, file, info)
+			volume.isUnpacked = true
+			return file, volume, err
+		}
+		// It may have been removed a moment ago, and is then written again.
+		if !errors.Is(err, fs.ErrNotExist) {
 			return nil, lensVolume{}, err
 		}
-		return lensVolumeOf(source.format, file, info)
 	}
 	announced, err := readLensAnnouncement(source.format, compressed)
 	if err != nil {
@@ -144,7 +236,7 @@ func (unpacker *lensUnpacker) unpack(
 	}
 	job, ok := unpacker.jobs[target]
 	if !ok {
-		job = &lensUnpackJob{volume: volume, done: make(chan struct{})}
+		job = &lensUnpackJob{volume: volume, some: make(chan struct{}), done: make(chan struct{})}
 		unpacker.jobs[target] = job
 		// The work does not belong to the request: the next one finds the copy, even if
 		// this one is given up.
@@ -167,9 +259,37 @@ func (unpacker *lensUnpacker) run(
 	defer func() { <-unpacker.slots }()
 	ctx, cancel := context.WithTimeout(context.Background(), niftiDecompressTimeout())
 	defer cancel()
+	if readyDecompressedNiftiSidecar(identity) != "" {
+		return nil // Another job has finished in between, and nobody needs room.
+	}
+	if err := unpacker.makeRoom(ctx, identity.root, job); err != nil {
+		return err
+	}
 	return buildAndPublishDecompressedNiftiSidecarWithCopy(
 		ctx, identity.root, identity.resourceID, identity.sourceSHA256, sourcePath, target, job.copy,
 	)
+}
+
+// makeRoom removes old copies if there is no room for the one of a job, which counts as taken from then
+// on.
+func (unpacker *lensUnpacker) makeRoom(ctx context.Context, root string, job *lensUnpackJob) error {
+	unpacker.room.Lock()
+	defer unpacker.room.Unlock()
+	coming := int64(0)
+	unpacker.mu.Lock()
+	for _, other := range unpacker.jobs {
+		if other.hasRoom && other.failure == nil {
+			coming += max(other.volume.end-other.written.Load(), 0)
+		}
+	}
+	unpacker.mu.Unlock()
+	if err := limitUnpackedCopies(ctx, root, job.volume.end, coming, unpacker.diskFree); err != nil {
+		return err
+	}
+	unpacker.mu.Lock()
+	defer unpacker.mu.Unlock()
+	job.hasRoom = true
+	return nil
 }
 
 func (unpacker *lensUnpacker) finish(
@@ -195,7 +315,12 @@ func (unpacker *lensUnpacker) finish(
 // more, because a gigabyte of zeros packs into a megabyte. A gzip file may have several parts, one after
 // the other. Those after the last sample are not looked at: they need not even be gzip data.
 func (job *lensUnpackJob) copy(target io.Writer, packed io.Reader) (int64, error) {
-	target = io.MultiWriter(target, lensProgress{&job.written})
+	if file, ok := target.(*os.File); ok {
+		if info, err := file.Stat(); err == nil {
+			job.stage.Store(&info)
+		}
+	}
+	target = io.MultiWriter(target, job)
 	source := bufio.NewReader(packed)
 	part := new(gzip.Reader)
 	written := int64(0)
@@ -244,12 +369,4 @@ func lensGzipError(err error) error {
 		return lensUnreadable(lensReasonTruncated)
 	}
 	return lensContentError(err, lensReasonDamaged)
-}
-
-// lensProgress counts what is written through it.
-type lensProgress struct{ written *atomic.Int64 }
-
-func (progress lensProgress) Write(part []byte) (int, error) {
-	progress.written.Add(int64(len(part)))
-	return len(part), nil
 }

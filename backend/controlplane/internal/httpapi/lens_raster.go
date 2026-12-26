@@ -57,7 +57,7 @@ func (engine *lensEngine) openRaster(ctx context.Context, source *lensSource) (*
 			_ = copied.close()
 		}
 	}
-	version := lensVersion(source.digest, info)
+	version := lensVersion(source.digest, info, false)
 	if refusal, ok := engine.refusals.get(version); ok {
 		return nil, refusal
 	}

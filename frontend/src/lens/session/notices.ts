@@ -13,6 +13,7 @@ export class Notices {
   /** What has happened. As long as it is said, what is missing waits. */
   private news: Notice | null = null;
   private newsSince: number | null = null;
+  private preparing: { progress: number | null } | null = null;
   private emptySince: number | null = null;
   private coarseSince: number | null = null;
   /** Looks at the same again, because time has passed or something around it has changed. */
@@ -35,6 +36,12 @@ export class Notices {
     this.again();
   }
 
+  /** The server still unpacks the file, and may say how far it is. `null` when it is done. */
+  setPreparing(preparing: { progress: number | null } | null): void {
+    this.preparing = preparing;
+    this.again();
+  }
+
   update(state: LensState, report: Report | null): void {
     this.again = () => this.update(state, report);
     const now = performance.now();
@@ -51,6 +58,7 @@ export class Notices {
         emptyMs: waited(this.emptySince),
         coarseMs: waited(this.coarseSince),
         hasNetwork: navigator.onLine,
+        preparing: this.preparing,
       });
     if (!isAlike(notice, this.notice.get())) this.notice.set(notice);
     // Nothing else may happen before the time is up.

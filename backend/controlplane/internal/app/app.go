@@ -195,6 +195,15 @@ func New(cfg config.Config) (*App, error) {
 			})
 		})
 	}
+	// Uncompressed copies of packed volumes can always be made again, so this needs no switch.
+	startFns = append(startFns, func(ctx context.Context) error {
+		root, err := retentionGCUploadRoot(cfg.UploadRoot)
+		if err != nil {
+			return err
+		}
+		go httpapi.RunUnpackedCopyLimit(ctx, root)
+		return nil
+	})
 	if cfg.RunRecoveryEnabled {
 		startFns = append(startFns, func(ctx context.Context) error {
 			startRunRecoveryLoop(ctx, runService, cfg.RunRecoveryInterval, cfg.RunRecoveryBatchLimit, cfg.RunRecoveryFirstPassDelay)

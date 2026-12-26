@@ -81,6 +81,8 @@ pub struct Dataset {
     notes: Vec<String>,
     images: Vec<ImageRef>,
     pub(crate) levels: Vec<LevelArray>,
+    /// How many time points could be read when the document was made.
+    pub(crate) times_there: u32,
 }
 
 /// Chunks above this size are refused: a browser tab could not hold a few of them.
@@ -190,6 +192,7 @@ impl Dataset {
             notes,
             images: facts.images.clone(),
             levels: arrays,
+            times_there: facts.preparing.map_or(u32::MAX, |preparing| preparing.times.max(1)),
         })
     }
 

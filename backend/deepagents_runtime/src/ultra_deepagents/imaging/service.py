@@ -697,7 +697,7 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
     # The Go control plane resolves file_id -> path + forwards dataset_path (+ the
     # per-endpoint params). Response shapes are the frozen FE wire contract
     # (frontend/src/types.ts Hdf5* types). Heavy reads run in the pool (runner.call), bounded +
-    # downsampled inside imaging/hdf5.py.
+    # downsampled inside imaging/hdf5/.
     @app.get("/hdf5/dataset")
     async def hdf5_dataset(path: str, dataset_path: str, file_id: str = ""):
         return await runner.call("hdf5_dataset_summary", path, dataset_path, file_id=file_id)

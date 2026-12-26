@@ -267,7 +267,7 @@ def test_a_valid_file_over_a_limit_is_too_large(
     ],
 )
 def test_an_hdf5_view_over_a_limit_is_too_large(ask, monkeypatch, route, status):
-    monkeypatch.setattr(hdf5, "READ_MAX_BYTES", 1)
+    monkeypatch.setattr(hdf5.reading, "READ_MAX_BYTES", 1)
     dataset_path = "/table" if route.endswith("table") else "/volume"
     assert ask("image", route, "data.h5", dataset_path=dataset_path).status_code == status
 

@@ -40,7 +40,7 @@ imaging = [
     "lxml>=5.0.0,<6",
     "fastapi>=0.110.0,<1",
     "uvicorn>=0.29.0,<1",
-    # HDF5 data viewer (imaging/hdf5.py): h5py-backed dataset/slice/atlas/
+    # HDF5 data viewer (imaging/hdf5/): h5py-backed dataset/slice/atlas/
     # scalar-volume/histogram/table endpoints + kind:"hdf5" viewerinfo detection. Ships
     # a prebuilt manylinux/macos wheel bundling libhdf5, so no system HDF5 dev headers
     # are needed at build time. 3.11+ has firm numpy-2 wheels (the imaging extra resolves

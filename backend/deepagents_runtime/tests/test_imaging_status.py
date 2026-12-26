@@ -15,7 +15,13 @@ zarr = pytest.importorskip("zarr")
 pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
-from ultra_deepagents.imaging import atlas, bioio_engine, engine, scalar_semantics  # noqa: E402
+from ultra_deepagents.imaging import (  # noqa: E402
+    atlas,
+    bioio_engine,
+    engine,
+    hdf5,
+    scalar_semantics,
+)
 from ultra_deepagents.imaging.constants import MAX_COMPOSITE_CHANNELS, MAX_TILE_EDGE  # noqa: E402
 from ultra_deepagents.imaging.pool import InlineRunner  # noqa: E402
 from ultra_deepagents.imaging.service import create_app  # noqa: E402
@@ -246,6 +252,24 @@ def test_a_valid_file_over_a_limit_is_too_large(
     response = ask(service, route, STACKS[service], **params)
     assert response.status_code == status, response.text
     assert response.json()["error"] == "the image is too large for this request"
+
+
+@pytest.mark.parametrize(
+    ("route", "status"),
+    [
+        ("/hdf5/preview/slice", 413),
+        ("/hdf5/preview/atlas", 413),
+        ("/hdf5/preview/scalar-volume", 413),
+        ("/hdf5/preview/table", 413),
+        ("/thumbnail", 422),
+        ("/hdf5/dataset", 200),
+        ("/viewerinfo", 200),
+    ],
+)
+def test_an_hdf5_view_over_a_limit_is_too_large(ask, monkeypatch, route, status):
+    monkeypatch.setattr(hdf5, "READ_MAX_BYTES", 1)
+    dataset_path = "/table" if route.endswith("table") else "/volume"
+    assert ask("image", route, "data.h5", dataset_path=dataset_path).status_code == status
 
 
 def test_a_volume_that_can_never_fit_the_memory_budget_is_not_called_busy(files, monkeypatch):

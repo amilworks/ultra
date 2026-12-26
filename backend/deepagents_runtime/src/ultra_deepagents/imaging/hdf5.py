@@ -40,6 +40,7 @@ from ultra_deepagents.imaging.errors import (
     DatasetNotFoundError,
     ImageRequestError,
     SourceDecodeError,
+    SourceTooLargeError,
     decoding,
 )
 
@@ -95,14 +96,18 @@ MAX_TREE_DEPTH = 64  # guards against pathological deep nesting / cycles
 MAX_GROUP_CHILDREN = 512  # children materialized per group (rest → truncated)
 PREVIEW_MAX_PLANE = 2048  # long-edge cap (px) for a preview slice plane
 PREVIEW_MAX_VOXELS = 32_000_000  # preview grid voxel cap (~128MB float32); bounds volume+atlas
+READ_MAX_BYTES = 256 * 1024 * 1024  # what one read may bring into memory (a float64 preview volume)
+READ_MAX_CHUNKS = 65_536  # chunks one read may touch; HDF5 keeps about 8 KB for each
 SAMPLE_MAX_VALUES = 2_000_000  # values sampled for statistics + histogram
 WINDOW_SAMPLE_VALUES = 400_000  # values sampled for the robust display window
+TABLE_MAX_ROWS = 500  # rows in one table preview window
 TABLE_CHART_MAX_ROWS = 4000  # rows sampled for table preview charts
 HISTOGRAM_MAX_BINS = 256
 DISCRETE_MAX_LABELS = 64  # >this many distinct integers → treat as continuous
 LABEL_MAX_UNIQUE = 256  # unnamed integer volume with ≤this many distinct values → label_volume
 ATLAS_CELL_CAP = 256  # matches viewerinfo.ATLAS_CELL_CAP (kept local to avoid import cost)
 SAMPLE_CORNER = 4  # per-axis size of the sample_values corner block
+SAMPLE_CORNER_AXES = 4  # axes it extends along: the last ones
 MAX_ATTRS = 48  # attributes materialized per node
 MAX_ATTR_ARRAY = 32  # elements kept from an array-valued attribute
 MATERIAL_PHASE_MAX_NAMES = 256  # stored ensemble labels read by the materials probe
@@ -631,45 +636,80 @@ def _refine_preview_kind(
 
 
 # ---------------------------------------------------------------------------
+# Reading values
+# ---------------------------------------------------------------------------
+def _shape(dset: Any) -> tuple[int, ...]:
+    """The shape of a dataset; one that was stored without any value has none, like a scalar."""
+    return tuple(dset.shape or ())
+
+
+def _fits(dset: Any, selection: tuple[int | slice, ...]) -> bool:
+    """Whether one read of a selection stays within the limits above.
+
+    Shape, item size and chunks are what the file declares, whatever its own size is. HDF5
+    decodes a compressed chunk as a whole, however little of it is needed.
+    """
+    axes = [
+        range(size)[part] if isinstance(part, slice) else range(part, part + 1)
+        for size, part in zip(_shape(dset), selection, strict=True)
+    ]
+    values = math.prod(len(axis) for axis in axes)
+    chunks = 1
+    if dset.chunks and values:
+        for axis, size in zip(axes, dset.chunks, strict=True):
+            chunks *= min(len(axis), axis[-1] // size - axis[0] // size + 1)
+        if dset.id.get_create_plist().get_nfilters():
+            values = max(values, math.prod(dset.chunks))
+    return chunks <= READ_MAX_CHUNKS and values * dset.dtype.itemsize <= READ_MAX_BYTES
+
+
+def _read(dset: Any, selection: tuple[int | slice, ...] = ()) -> Any:
+    """Read part of a dataset; axes that the selection leaves out are read whole."""
+    if dset.shape is None:
+        raise SourceDecodeError(f"{dset.name} has no values")
+    selection += (slice(None),) * (len(dset.shape) - len(selection))
+    if not _fits(dset, selection):
+        raise SourceTooLargeError(f"{dset.name} is too large to be read for a preview")
+    return dset[selection]
+
+
+def _select(vol: dict[str, Any], *, z: Any, y: Any, x: Any, comp: Any) -> tuple[Any, ...]:
+    """The index of a volume's voxels in its dataset, whose layout can lack Z or components."""
+    layouts = {"hw": (y, x), "hwc": (y, x, comp), "zyx": (z, y, x), "zyxc": (z, y, x, comp)}
+    return layouts[vol["layout"]]
+
+
+def _preview_steps(vol: dict[str, Any]) -> dict[str, slice]:
+    """The strides from the native grid of a volume to its preview grid."""
+    return {axis: slice(None, None, vol[f"s{axis}"]) for axis in "zyx"}
+
+
+# ---------------------------------------------------------------------------
 # Sampling
 # ---------------------------------------------------------------------------
 def _strided_sample(dset: Any, vol: dict[str, Any] | None, comp: int, max_values: int):
     """A bounded 1-D float32 sample of a numeric dataset's values (component-selected
-    for vector layouts). Reads a strided hyperslab so even a huge dataset costs a
-    bounded number of element reads."""
+    for vector layouts), at one stride along every axis."""
     import numpy as np
 
-    shape = dset.shape
-    if vol is None:
-        # Fallback: rank 1 series or unusual numeric shape.
-        n = int(np.prod(shape)) if shape else 1
-        step = max(1, math.ceil(n / max_values)) if n > max_values else 1
-        try:
-            flat = np.asarray(dset[()]).ravel()[::step]
-        except Exception:  # noqa: BLE001
-            return np.zeros(0, dtype="float32")
-        return flat.astype("float32", copy=False)
-    z, y, x = vol["z"], vol["y"], vol["x"]
-    total = z * y * x
-    factor = (
-        max(1, math.ceil((total / max(1, max_values)) ** (1.0 / 3.0))) if total > max_values else 1
-    )
-    sz2, sy2, sx2 = factor, factor, factor
-    layout = vol["layout"]
+    shape = _shape(dset)
+    if vol is None:  # a series, or more axes than a volume has
+        total, axes = math.prod(shape), sum(size > 1 for size in shape)
+    else:
+        total, axes = vol["z"] * vol["y"] * vol["x"], 3
+    stride = math.ceil((total / max_values) ** (1.0 / axes)) if total > max_values else 1
+    while True:
+        step = slice(None, None, stride)
+        selection = (
+            (step,) * len(shape) if vol is None else _select(vol, z=step, y=step, x=step, comp=comp)
+        )
+        if _fits(dset, selection) or stride > max(shape):
+            break
+        stride *= 2
     try:
-        if layout == "zyx":
-            arr = dset[::sz2, ::sy2, ::sx2]
-        elif layout == "zyxc":
-            arr = dset[::sz2, ::sy2, ::sx2, comp]
-        elif layout == "hw":
-            arr = dset[::sy2, ::sx2]
-        elif layout == "hwc":
-            arr = dset[::sy2, ::sx2, comp]
-        else:  # pragma: no cover - defensive
-            arr = np.asarray(dset[()])
+        return np.asarray(_read(dset, selection)).ravel().astype("float32", copy=False)
     except Exception:  # noqa: BLE001
         return np.zeros(0, dtype="float32")
-    return np.asarray(arr).ravel().astype("float32", copy=False)
 
 
 def _sample_statistics(values, dt: Any) -> dict[str, Any]:
@@ -847,47 +887,17 @@ def _read_preview_plane(
     """
     import numpy as np
 
-    layout = vol["layout"]
-    sz, sy, sx = vol["sz"], vol["sy"], vol["sx"]
-    pz, py, px = vol["pz"], vol["py"], vol["px"]
-    comp = max(0, min(comp, vol["comp"] - 1))
-
-    def _clamp(i: int, n: int) -> int:
-        return max(0, min(int(i), n - 1))
-
-    if layout == "hw":
-        arr = dset[::sy, ::sx]
-    elif layout == "hwc":
-        if rgb:
-            arr = dset[::sy, ::sx, :3]
-        else:
-            arr = dset[::sy, ::sx, comp]
-    elif layout == "zyx":
-        if axis == "y":
-            iy = _clamp(index, py) * sy
-            arr = dset[:, iy, :][::sz, ::sx]
-        elif axis == "x":
-            ix = _clamp(index, px) * sx
-            arr = dset[:, :, ix][::sz, ::sy]
-        else:  # z
-            iz = _clamp(index, pz) * sz
-            arr = dset[iz][::sy, ::sx]
-    elif layout == "zyxc":
-        if axis == "y":
-            iy = _clamp(index, py) * sy
-            slab = dset[:, iy, :, :3] if rgb else dset[:, iy, :, comp]
-            arr = slab[::sz, ::sx, :] if rgb else slab[::sz, ::sx]
-        elif axis == "x":
-            ix = _clamp(index, px) * sx
-            slab = dset[:, :, ix, :3] if rgb else dset[:, :, ix, comp]
-            arr = slab[::sz, ::sy, :] if rgb else slab[::sz, ::sy]
-        else:  # z
-            iz = _clamp(index, pz) * sz
-            slab = dset[iz, :, :, :3] if rgb else dset[iz, :, :, comp]
-            arr = slab[::sy, ::sx, :] if rgb else slab[::sy, ::sx]
-    else:  # pragma: no cover - defensive
-        raise ImageRequestError("unsupported dataset layout for slicing")
-    return np.ascontiguousarray(arr)
+    parts: dict[str, Any] = _preview_steps(vol)
+    if vol["layout"].startswith("z"):  # the others are one plane
+        parts[axis] = max(0, min(int(index), vol[f"p{axis}"] - 1)) * vol[f"s{axis}"]
+    comp_part = slice(0, 3) if rgb else max(0, min(comp, vol["comp"] - 1))
+    selection = _select(vol, **parts, comp=comp_part)
+    # HDF5 is slow at picking single values, so a plane that fits is read whole and thinned here.
+    whole = tuple(slice(part.stop) if isinstance(part, slice) else part for part in selection)
+    if _fits(dset, whole):
+        thin = tuple(slice(None, None, part.step) for part in selection if isinstance(part, slice))
+        return np.ascontiguousarray(_read(dset, whole)[thin])
+    return np.ascontiguousarray(_read(dset, selection))
 
 
 def _read_preview_volume(dset: Any, vol: dict[str, Any], comp: int):
@@ -895,8 +905,6 @@ def _read_preview_volume(dset: Any, vol: dict[str, Any], comp: int):
     :data:`PREVIEW_MAX_VOXELS`. Used by the scalar-volume endpoint."""
     import numpy as np
 
-    layout = vol["layout"]
-    sz, sy, sx = vol["sz"], vol["sy"], vol["sx"]
     if isinstance(comp, bool):
         raise ImageRequestError("scalar volume channel must be an integer")
     try:
@@ -907,17 +915,8 @@ def _read_preview_volume(dset: Any, vol: dict[str, Any], comp: int):
         raise ImageRequestError(
             f"scalar volume channel {comp} is out of range for C={int(vol['comp'])}"
         )
-    if layout == "zyx":
-        arr = dset[::sz, ::sy, ::sx]
-    elif layout == "zyxc":
-        arr = dset[::sz, ::sy, ::sx, comp]
-    elif layout == "hw":
-        arr = dset[::sy, ::sx][np.newaxis, ...]
-    elif layout == "hwc":
-        arr = dset[::sy, ::sx, comp][np.newaxis, ...]
-    else:  # pragma: no cover
-        raise ImageRequestError("unsupported dataset layout for scalar volume")
-    return np.ascontiguousarray(arr, dtype="float32")
+    arr = _read(dset, _select(vol, **_preview_steps(vol), comp=comp))
+    return np.ascontiguousarray(arr.reshape(vol["pz"], vol["py"], vol["px"]), dtype="float32")
 
 
 def _atlas_component_index(value: Any, vol: dict[str, Any], kind: str) -> int:
@@ -966,7 +965,7 @@ def _bounded_geometry_vector(dset: Any) -> list[Any] | None:
         size = int(np.prod(shape)) if shape else 1
         if size < 3 or size > MAX_ATTR_ARRAY:
             return None
-        values = np.asarray(dset[...]).ravel()
+        values = np.asarray(_read(dset)).ravel()
         return [_to_jsonable(value) for value in values[:3]]
     except Exception:  # noqa: BLE001
         return None
@@ -1044,7 +1043,7 @@ def _read_bounded_phase_names(
         decoded_bytes = 0
         items_read = 0
         for index in indices:
-            raw = dset[index]
+            raw = _read(dset, index)
             items_read += 1
             if isinstance(raw, np.ndarray):
                 if raw.size != 1:
@@ -1156,7 +1155,7 @@ def _scan_feature_ids(dset: Any) -> dict[str, Any]:
         positive_ids: set[int] = set()
         has_negative = False
         for selection in _bounded_hyperslabs(shape, FEATURE_ID_SCAN_CHUNK_VALUES):
-            block = np.asarray(dset[selection])
+            block = np.asarray(_read(dset, selection))
             if block.size > FEATURE_ID_SCAN_CHUNK_VALUES:
                 return empty
             unique = np.unique(block)
@@ -2059,7 +2058,7 @@ def _walk_tree(h5: Any) -> tuple[list[dict[str, Any]], dict[str, int], bool, int
             state["datasets"] += 1
             try:
                 dt = obj.dtype
-                shape = tuple(int(s) for s in obj.shape)
+                shape = _shape(obj)
             except Exception:  # noqa: BLE001
                 dt, shape = None, ()
             kind = _classify_shallow(name, dt, shape) if dt is not None else None
@@ -2308,7 +2307,7 @@ def dataset_summary(path: str, dataset_path: str, *, file_id: str = "") -> dict[
     try:
         dset = _resolve_dataset(h5, dataset_path)
         dt = dset.dtype
-        shape = tuple(int(s) for s in dset.shape)
+        shape = _shape(dset)
         rank = len(shape)
         name = dataset_path.rsplit("/", 1)[-1] or dataset_path
         element_count = int(np.prod(shape)) if shape else 1
@@ -2667,20 +2666,15 @@ def _atlas_scheme(px: int, py: int, pz: int, *, cell_cap: int = ATLAS_CELL_CAP) 
 
 def _sample_values_excerpt(dset: Any, dt: Any, shape: tuple[int, ...]) -> Any:
     """A tiny JSON-safe corner block for the Inspector's ``<pre>`` excerpt."""
-    n = SAMPLE_CORNER
+    corner = tuple(
+        slice(0, SAMPLE_CORNER if axis >= len(shape) - SAMPLE_CORNER_AXES else 1)
+        for axis in range(len(shape))
+    )
     try:
+        values = _read(dset, corner)
         if _is_compound(dt):
-            rows = dset[: min(n, shape[0] if shape else 0)]
-            return [_compound_row_to_dict(dt, r) for r in rows]
-        if _is_string_dtype(dt):
-            if len(shape) == 0:
-                return _to_jsonable(dset[()])
-            flat = dset[tuple(slice(0, min(n, s)) for s in shape)]
-            return _to_jsonable(flat)
-        if len(shape) == 0:
-            return _to_jsonable(dset[()])
-        sl = tuple(slice(0, min(n, s)) for s in shape)
-        return _to_jsonable(dset[sl])
+            return [_compound_row_to_dict(dt, row) for row in (values if shape else [values])]
+        return _to_jsonable(values)
     except Exception:  # noqa: BLE001
         return None
 
@@ -2705,7 +2699,7 @@ def _volume_context(path: str, dataset_path: str):
     try:
         dset = _resolve_dataset(h5, dataset_path)
         dt = dset.dtype
-        shape = tuple(int(s) for s in dset.shape)
+        shape = _shape(dset)
         name = dataset_path.rsplit("/", 1)[-1] or dataset_path
         if not _is_numeric_dtype(dt):
             raise ImageRequestError(
@@ -3020,7 +3014,7 @@ def dataset_histogram(
     try:
         dset = _resolve_dataset(h5, dataset_path)
         dt = dset.dtype
-        shape = tuple(int(s) for s in dset.shape)
+        shape = _shape(dset)
         name = dataset_path.rsplit("/", 1)[-1] or dataset_path
         if not _is_numeric_dtype(dt):
             raise ImageRequestError("unsupported: cannot histogram a non-numeric dataset")
@@ -3125,12 +3119,12 @@ def table_preview(
     import numpy as np
 
     offset = max(0, int(offset))
-    limit = max(1, int(limit))
+    limit = max(1, min(int(limit), TABLE_MAX_ROWS))
     h5 = _open(path)
     try:
         dset = _resolve_dataset(h5, dataset_path)
         dt = dset.dtype
-        shape = tuple(int(s) for s in dset.shape)
+        shape = _shape(dset)
         name = dataset_path.rsplit("/", 1)[-1] or dataset_path
 
         if _is_compound(dt):
@@ -3180,7 +3174,7 @@ def _compound_table(dset, dt, offset, limit, np):
     total_rows = int(dset.shape[0]) if dset.shape else 0
     lo = min(offset, total_rows)
     hi = min(lo + limit, total_rows)
-    block = dset[lo:hi] if total_rows else np.zeros(0, dtype=dt)
+    block = _read(dset, (slice(lo, hi),)) if total_rows else np.zeros(0, dtype=dt)
     columns = []
     numeric_fields: list[str] = []
     for fname in names:
@@ -3211,7 +3205,7 @@ def _compound_charts(dset, dt, numeric_fields, total_rows, np):
         return charts
     step = max(1, math.ceil(total_rows / TABLE_CHART_MAX_ROWS))
     try:
-        block = dset[::step]
+        block = _read(dset, (slice(None, None, step),))
     except Exception:  # noqa: BLE001
         return charts
     # Histogram of the first numeric field.
@@ -3271,7 +3265,7 @@ def _string_table(dset, shape, offset, limit):
     hi = min(lo + limit, total_rows)
     rows = []
     if total_rows:
-        block = dset[lo:hi]
+        block = _read(dset, (slice(lo, hi),))
         for i, v in enumerate(block):
             text = v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v)
             rows.append({"value": text, "row_index": lo + i})
@@ -3283,7 +3277,7 @@ def _series_table(dset, name, offset, limit, np):
     total_rows = int(dset.shape[0])
     lo = min(offset, total_rows)
     hi = min(lo + limit, total_rows)
-    block = np.asarray(dset[lo:hi]) if total_rows else np.zeros(0)
+    block = np.asarray(_read(dset, (slice(lo, hi),))) if total_rows else np.zeros(0)
     key = "value"
     rows = [{key: _to_jsonable(block[i]), "row_index": lo + i} for i in range(block.shape[0])]
     columns = [
@@ -3293,7 +3287,7 @@ def _series_table(dset, name, offset, limit, np):
     charts: list[dict[str, Any]] = []
     step = max(1, math.ceil(total_rows / TABLE_CHART_MAX_ROWS)) if total_rows else 1
     try:
-        sample = np.asarray(dset[::step], dtype="float64").ravel()
+        sample = np.asarray(_read(dset, (slice(None, None, step),)), dtype="float64").ravel()
         sample = sample[np.isfinite(sample)]
         if sample.size:
             counts, edges = np.histogram(sample, bins=min(24, max(8, int(math.sqrt(sample.size)))))
@@ -3322,7 +3316,8 @@ def _matrix_table(dset, shape, offset, limit, np):
     ncols = min(total_columns, 32)  # cap displayed columns
     lo = min(offset, total_rows)
     hi = min(lo + limit, total_rows)
-    block = np.asarray(dset[lo:hi, :ncols]) if total_rows else np.zeros((0, ncols))
+    window = (slice(lo, hi), slice(ncols))
+    block = np.asarray(_read(dset, window)) if total_rows else np.zeros((0, ncols))
     columns = [
         {"key": f"c{j}", "label": f"[{j}]", "dtype": _dtype_str(dset.dtype), "numeric": True}
         for j in range(ncols)
@@ -3432,14 +3427,14 @@ def _bounded_feature_row_sample(
         step = max(1, math.ceil(available_rows / max(1, max_rows)))
         row_slice = slice(start_row, shape[0], step)
         if len(shape) == 1:
-            block = dset[row_slice]
+            block = _read(dset, (row_slice,))
         else:
             column_count = shape[1]
             if max_columns is not None:
                 column_count = min(column_count, max_columns)
             if column_count <= 0:
                 return np.asarray([], dtype="float64")
-            block = dset[row_slice, :column_count]
+            block = _read(dset, (row_slice, slice(column_count)))
         return np.asarray(block, dtype="float64")
     except Exception:  # noqa: BLE001
         return np.asarray([], dtype="float64")

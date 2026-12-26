@@ -12,6 +12,7 @@ import io
 import json
 import os
 import sys
+import tracemalloc
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
@@ -26,6 +27,7 @@ from ultra_deepagents.imaging.errors import (  # noqa: E402
     DatasetNotFoundError,
     ImageRequestError,
     SourceDecodeError,
+    SourceTooLargeError,
 )
 
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
@@ -34,6 +36,20 @@ _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+@pytest.fixture()
+def make_h5(tmp_path):
+    """Write one file from ``name=array`` or ``name=dict(<create_dataset arguments>)``."""
+
+    def make(**datasets):
+        path = tmp_path / "made.h5"
+        with h5py.File(path, "w") as f:
+            for name, data in datasets.items():
+                f.create_dataset(name, **(data if isinstance(data, dict) else {"data": data}))
+        return str(path)
+
+    return make
+
+
 @pytest.fixture()
 def general_h5(tmp_path):
     """A general HDF5 file: 2D image, 3D scalar/label/vector/rgb volumes, a compound
@@ -1790,3 +1806,104 @@ def test_dream3d_map_summary_and_slice(dream3d_h5):
     assert s["physical_spacing"]["x"] == 0.5
     assert s["measurement_policy"] == "spacing-aware"
     assert hdf5.slice_png(dream3d_h5, dp, axis="z", index=5).startswith(_PNG_MAGIC)
+
+
+# ---------------------------------------------------------------------------
+# What one answer may read
+# ---------------------------------------------------------------------------
+def _peak_mb(call):
+    tracemalloc.start()
+    try:
+        call()
+        return tracemalloc.get_traced_memory()[1] / 1e6
+    finally:
+        tracemalloc.stop()
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        {"shape": (30_000_000,), "chunks": (65_536,)},
+        {"shape": (4, 4, 64, 128, 1024), "chunks": (1, 1, 64, 128, 128)},
+        {"shape": (1, 1, 1, 1, 30_000_000), "chunks": (1, 1, 1, 1, 65_536)},
+    ],
+    ids=["one axis", "five axes", "five axes, one long"],
+)
+def test_statistics_read_a_sample_and_not_the_dataset(make_h5, declared):
+    path = make_h5(data={**declared, "dtype": "f8"})
+    dataset_mb = np.prod(declared["shape"]) * 8 / 1e6
+    assert _peak_mb(lambda: hdf5.dataset_summary(path, "/data")) < dataset_mb / 4
+    assert _peak_mb(lambda: hdf5.dataset_histogram(path, "/data")) < dataset_mb / 4
+    count = hdf5.dataset_summary(path, "/data")["sample_statistics"]["sample_count"]
+    assert 0 < count <= hdf5.SAMPLE_MAX_VALUES
+
+
+def test_a_long_series_is_sampled_at_one_step(make_h5, monkeypatch):
+    monkeypatch.setattr(hdf5, "SAMPLE_MAX_VALUES", 100)
+    values = np.random.default_rng(3).normal(size=1_234)
+    stats = hdf5.dataset_summary(make_h5(data=values), "/data")["sample_statistics"]
+    sample = values[::13].astype("f4")
+    assert stats["sample_count"] == sample.size
+    assert (stats["min"], stats["max"]) == (sample.min(), sample.max())
+    assert stats["mean"] == pytest.approx(sample.mean())
+
+
+def test_the_excerpt_of_a_dataset_with_many_axes_stays_small(make_h5):
+    values = np.arange(5**6).reshape((5,) * 6)
+    summary = hdf5.dataset_summary(make_h5(data=values), "/data")
+    assert summary["sample_shape"] == [1, 1, 4, 4, 4, 4]
+    assert summary["sample_values"] == values[:1, :1, :4, :4, :4, :4].tolist()
+
+
+def test_a_table_window_has_a_largest_size(make_h5):
+    table = hdf5.table_preview(make_h5(data=np.arange(2_000)), "/data", limit=1_000_000)
+    assert table["limit"] == len(table["rows"]) == hdf5.TABLE_MAX_ROWS
+
+
+@pytest.mark.parametrize("axis", ["z", "y", "x"])
+@pytest.mark.parametrize(
+    "shape", [(300, 260), (300, 260, 3), (9, 300, 260), (9, 300, 260, 1), (9, 300, 260, 3)]
+)
+@pytest.mark.parametrize("dtype", ["u1", "f4"])
+def test_a_plane_too_large_to_read_whole_gives_the_same_picture(
+    make_h5, monkeypatch, axis, shape, dtype
+):
+    values = np.random.default_rng(3).integers(0, 255, shape).astype(dtype)
+    path = make_h5(data={"data": values, "chunks": tuple(min(size, 64) for size in shape)})
+    monkeypatch.setattr(hdf5, "PREVIEW_MAX_PLANE", 100)
+    read_whole = hdf5.slice_png(path, "/data", axis=axis, index=1)
+    plane = values if shape[0] == 300 else values.take(1, "zyx".index(axis))
+    monkeypatch.setattr(hdf5, "READ_MAX_BYTES", plane.nbytes - 1)
+    assert hdf5.slice_png(path, "/data", axis=axis, index=1) == read_whole
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        pytest.param({"shape": (2**17, 2**17), "chunks": (64, 64)}, id="many chunks"),
+        pytest.param(
+            {"shape": (2**15, 2**14), "chunks": (2**15, 2**14), "compression": "gzip"},
+            id="one large chunk",
+        ),
+    ],
+)
+def test_what_does_not_fit_in_memory_is_refused_but_still_described(make_h5, declared):
+    path = make_h5(data={**declared, "dtype": "f8"})
+    for view in (hdf5.slice_png, hdf5.atlas_png, hdf5.scalar_volume):
+        with pytest.raises(SourceTooLargeError):
+            view(path, "/data")
+    summary = hdf5.dataset_summary(path, "/data")
+    assert summary["shape"] == list(declared["shape"])
+    assert summary["preview_kind"] == "scalar_volume"
+
+
+def test_a_dataset_without_values_is_described(make_h5):
+    path = make_h5(data=h5py.Empty("f4"))
+    summary = hdf5.dataset_summary(path, "/data")
+    assert (summary["shape"], summary["dtype"]) == ([], "float32")
+    assert summary["preview_kind"] is summary["sample_values"] is None
+    assert hdf5.dataset_histogram(path, "/data")["bins"] == []
+    with pytest.raises(ImageRequestError):
+        hdf5.table_preview(path, "/data")
+    (node,) = hdf5.build_hdf5_viewer_info(path)["hdf5"]["tree"]
+    assert (node["shape"], node["dtype"]) == ([], "float32")

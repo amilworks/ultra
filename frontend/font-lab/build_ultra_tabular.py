@@ -143,6 +143,7 @@ def fetch_source(url_name: str, local_name: str, sha256: str) -> bytes:
     cached.write_bytes(raw)
     return raw
 
+
 # Corners of normalized axis space. opsz's default equals its minimum (9), so
 # that axis is one-sided and normalizes to [0, 1]; wght spans [-1, 1].
 CORNERS = [
@@ -283,8 +284,10 @@ def drop_hvar_after_proof(font: TTFont, raw: bytes) -> None:
             if glyph.isComposite()
             else (len(glyph.getCoordinates(glyf)[0]) if glyph.numberOfContours > 0 else 0)
         )
-        tuples = {tuple(sorted((t, tuple(v)) for t, v in tv.axes.items())): tv
-                  for tv in gvar.variations.get(g, [])}
+        tuples = {
+            tuple(sorted((t, tuple(v)) for t, v in tv.axes.items())): tv
+            for tv in gvar.variations.get(g, [])
+        }
         changed = False
         for key, tv in tuples.items():
             left = tv.coordinates[-4]
@@ -319,8 +322,10 @@ def drop_hvar_after_proof(font: TTFont, raw: bytes) -> None:
                     f"phantom rebuild failed at ({uw},{uo}) {g}: "
                     f"{inst['hmtx'][g][0]} vs HVAR-true {truth[g]}"
                 )
-    print(f"    HVAR dropped; phantom advances rebuilt for {rebuilt} glyphs "
-          f"({created} tuples added), exact at all 12 masters")
+    print(
+        f"    HVAR dropped; phantom advances rebuilt for {rebuilt} glyphs "
+        f"({created} tuples added), exact at all 12 masters"
+    )
 
 
 def _pen_arrays(src_font: TTFont, glyph_name: str, xf) -> tuple[list, list, bytes, Glyph]:
@@ -396,9 +401,7 @@ def graft_greek(font: TTFont, raw: bytes, inter_path: Path, italic: bool, report
     ck = "it" if italic else "ro"
     dm_cmap = font.getBestCmap()
     inter_cmap = TTFont(io.BytesIO(inter_raw)).getBestCmap()
-    graft_cps = sorted(
-        cp for cp in inter_cmap if 0x0370 <= cp <= 0x03FF and cp not in dm_cmap
-    )
+    graft_cps = sorted(cp for cp in inter_cmap if 0x0370 <= cp <= 0x03FF and cp not in dm_cmap)
     shear = (
         math.tan(math.radians(-DM_ITALIC_ANGLE)) - math.tan(math.radians(-INTER_ITALIC_ANGLE))
         if italic
@@ -407,7 +410,9 @@ def graft_greek(font: TTFont, raw: bytes, inter_path: Path, italic: bool, report
 
     # Per master location: DM measurements, solved Inter instance, scales.
     plans = []
-    dm_default = _measures(_instance(raw, "dm" + ck, dict(zip(("wght", "opsz"), MASTER_GRID[0][1]))))
+    dm_default = _measures(
+        _instance(raw, "dm" + ck, dict(zip(("wght", "opsz"), MASTER_GRID[0][1])))
+    )
     for norm, (uw, uo) in MASTER_GRID:
         dm = _measures(_instance(raw, "dm" + ck, {"wght": uw, "opsz": uo}))
         iw, iopsz, k_lc, k_uc = solve_inter(inter_raw, dm, "in" + ck)
@@ -612,9 +617,7 @@ def _solve_inter_round_weight(
     target = _round_side_stroke(dm_instance)
     samples = []
     for weight in (100, 300, 500, 700, 900):
-        instance = _instance(
-            inter_raw, cache_key, {"wght": weight, "opsz": inter_opsz}
-        )
+        instance = _instance(inter_raw, cache_key, {"wght": weight, "opsz": inter_opsz})
         samples.append((weight, _round_side_stroke(instance) * cap_scale))
     if target <= samples[0][1]:
         return 100
@@ -622,9 +625,7 @@ def _solve_inter_round_weight(
         return 900
     for (weight_a, stroke_a), (weight_b, stroke_b) in zip(samples, samples[1:]):
         if stroke_a <= target <= stroke_b:
-            solved = weight_a + (target - stroke_a) * (weight_b - weight_a) / (
-                stroke_b - stroke_a
-            )
+            solved = weight_a + (target - stroke_a) * (weight_b - weight_a) / (stroke_b - stroke_a)
             return round(solved)
     raise SystemExit("round-cap weight solve did not bracket the target stroke")
 
@@ -656,20 +657,15 @@ def redraw_round_capitals(
     inter_raw = inter_path.read_bytes()
     cache_key = "round-it" if italic else "round-ro"
     shear = (
-        math.tan(math.radians(-DM_ITALIC_ANGLE))
-        - math.tan(math.radians(-INTER_ITALIC_ANGLE))
+        math.tan(math.radians(-DM_ITALIC_ANGLE)) - math.tan(math.radians(-INTER_ITALIC_ANGLE))
         if italic
         else 0.0
     )
     plans = []
     for norm, (weight, optical_size) in MASTER_GRID:
-        dm_instance = _instance(
-            raw, "dm-" + cache_key, {"wght": weight, "opsz": optical_size}
-        )
+        dm_instance = _instance(raw, "dm-" + cache_key, {"wght": weight, "opsz": optical_size})
         dm_measures = _measures(dm_instance)
-        _, inter_opsz, _, _ = solve_inter(
-            inter_raw, dm_measures, "inter-" + cache_key
-        )
+        _, inter_opsz, _, _ = solve_inter(inter_raw, dm_measures, "inter-" + cache_key)
         dm_round_height = glyph_height(dm_instance, "O")
         provisional_inter = _instance(
             inter_raw,
@@ -727,9 +723,7 @@ def redraw_round_capitals(
                 x, y = x * sx, y * sy
                 return x + shear * y, y
 
-            coordinates, ends, flags, _ = _pen_arrays(
-                inter_instance, inter_name, transform
-            )
+            coordinates, ends, flags, _ = _pen_arrays(inter_instance, inter_name, transform)
             if reference_ends is None:
                 reference_ends = ends
                 reference_flags = flags
@@ -741,17 +735,13 @@ def redraw_round_capitals(
             old_coordinates, _, _ = old_glyph.getCoordinates(dm_instance["glyf"])
             old_points = list(old_coordinates)
             old_center = (
-                min(point[0] for point in old_points)
-                + max(point[0] for point in old_points)
+                min(point[0] for point in old_points) + max(point[0] for point in old_points)
             ) / 2
             new_center = (
-                min(point[0] for point in coordinates)
-                + max(point[0] for point in coordinates)
+                min(point[0] for point in coordinates) + max(point[0] for point in coordinates)
             ) / 2
             center_delta = old_center - new_center
-            coordinates = [
-                (point[0] + center_delta, point[1]) for point in coordinates
-            ]
+            coordinates = [(point[0] + center_delta, point[1]) for point in coordinates]
             old_advance = dm_instance["hmtx"][dm_instance.getBestCmap()[ord(char)]][0]
             samples.append((coordinates, ends, flags, old_advance))
             center_shifts.append(0.0)
@@ -859,10 +849,13 @@ def add_slashed_zero(font: TTFont, raw: bytes, report: list[str]) -> dict[str, s
         start = 0
         for e in ends:
             seg = pts[start : e + 1]
-            a = sum(
-                seg[i][0] * seg[(i + 1) % len(seg)][1] - seg[(i + 1) % len(seg)][0] * seg[i][1]
-                for i in range(len(seg))
-            ) / 2
+            a = (
+                sum(
+                    seg[i][0] * seg[(i + 1) % len(seg)][1] - seg[(i + 1) % len(seg)][0] * seg[i][1]
+                    for i in range(len(seg))
+                )
+                / 2
+            )
             areas.append((a, start, e))
             start = e + 1
         outer = max(areas, key=lambda t: abs(t[0]))
@@ -955,7 +948,9 @@ def add_slashed_zero(font: TTFont, raw: bytes, report: list[str]) -> dict[str, s
     font.getReverseGlyphMap(rebuild=True)
     glyf.glyphOrder = order
     font["maxp"].numGlyphs = len(order)
-    report.append("    slashed zero generated (dormant `zero` feature; slash from the 0's own geometry)")
+    report.append(
+        "    slashed zero generated (dormant `zero` feature; slash from the 0's own geometry)"
+    )
     return {zero: name, tnum_name: slash_tnum}
 
 
@@ -1249,9 +1244,7 @@ def verify(path: Path, style: str) -> list[str]:
 
     def glyph_box(test_font: TTFont, char: str) -> tuple[float, float, float, float]:
         glyph_name = test_font.getBestCmap()[ord(char)]
-        coordinates, _, _ = test_font["glyf"][glyph_name].getCoordinates(
-            test_font["glyf"]
-        )
+        coordinates, _, _ = test_font["glyf"][glyph_name].getCoordinates(test_font["glyf"])
         points = list(coordinates)
         return (
             min(point[0] for point in points),
@@ -1273,9 +1266,7 @@ def verify(path: Path, style: str) -> list[str]:
         )
         base_glyph = test_font["glyf"][base_name]
         accent_glyph = test_font["glyf"][accent.glyphName]
-        return (
-            accent.x + (accent_glyph.xMin + accent_glyph.xMax) / 2
-        ) - (
+        return (accent.x + (accent_glyph.xMin + accent_glyph.xMax) / 2) - (
             base_component.x + (base_glyph.xMin + base_glyph.xMax) / 2
         )
 
@@ -1326,13 +1317,9 @@ def verify(path: Path, style: str) -> list[str]:
                     "lost the reference's vertical oval"
                 )
             if not 0.90 <= c_ratio <= 0.99:
-                problems.append(
-                    f"normal ({weight},{optical_size}): C/O width ratio {c_ratio:.3f}"
-                )
+                problems.append(f"normal ({weight},{optical_size}): C/O width ratio {c_ratio:.3f}")
             if not 0.92 <= g_ratio <= 0.99:
-                problems.append(
-                    f"normal ({weight},{optical_size}): G/O width ratio {g_ratio:.3f}"
-                )
+                problems.append(f"normal ({weight},{optical_size}): G/O width ratio {g_ratio:.3f}")
             if (weight, optical_size) == (400, 9):
                 target_aspects = {"C": 0.825, "O": 0.864, "G": 0.835}
                 for char, target in target_aspects.items():
@@ -1374,8 +1361,9 @@ def build_one(url_name: str, local_name: str, sha256: str, dst_name: str, style:
 
     assert_zero_is_widest(raw, font)
     drop_hvar_after_proof(font, raw)
-    graft_greek(font, raw, INTER_ITALIC if style == "italic" else INTER_ROMAN,
-                style == "italic", report)
+    graft_greek(
+        font, raw, INTER_ITALIC if style == "italic" else INTER_ROMAN, style == "italic", report
+    )
     redraw_round_capitals(
         font,
         raw,
@@ -1395,7 +1383,9 @@ def build_one(url_name: str, local_name: str, sha256: str, dst_name: str, style:
     out = BUILD_DIR / dst_name
     font.flavor = "woff2"
     font.save(out)
-    print(f"  {local_name} -> {out.name}  ({out.stat().st_size} bytes, {len(font.getGlyphOrder())} glyphs)")
+    print(
+        f"  {local_name} -> {out.name}  ({out.stat().st_size} bytes, {len(font.getGlyphOrder())} glyphs)"
+    )
     return out
 
 

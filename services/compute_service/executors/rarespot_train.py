@@ -131,7 +131,9 @@ class RareSpotTrainExecutor:
                     ctx._kill_processes()  # noqa: SLF001
                     return
 
-        watchdog = threading.Thread(target=_watchdog, name=f"train-watchdog-{ctx.job_id}", daemon=True)
+        watchdog = threading.Thread(
+            target=_watchdog, name=f"train-watchdog-{ctx.job_id}", daemon=True
+        )
         watchdog.start()
         try:
             with log_path.open("w", encoding="utf-8") as log:
@@ -156,7 +158,12 @@ class RareSpotTrainExecutor:
                         m95 = float(map_match.group(4))
                         best_map50 = max(best_map50, m50)
                         best_map50_95 = max(best_map50_95, m95)
-                        ctx.progress(metrics={"map50": round(best_map50, 4), "map50_95": round(best_map50_95, 4)})
+                        ctx.progress(
+                            metrics={
+                                "map50": round(best_map50, 4),
+                                "map50_95": round(best_map50_95, 4),
+                            }
+                        )
                     if ctx.cancelled:
                         break
         finally:
@@ -201,7 +208,12 @@ class RareSpotTrainExecutor:
             with contextlib.suppress(Exception):
                 shutil.copy2(log_path, dest / "train.log")
 
-        ctx.progress(completed=total_epochs, total=total_epochs, message="finetune complete", phase="finetune")
+        ctx.progress(
+            completed=total_epochs,
+            total=total_epochs,
+            message="finetune complete",
+            phase="finetune",
+        )
         return {
             "weights_uri": str(weights_out),
             "epochs": total_epochs,

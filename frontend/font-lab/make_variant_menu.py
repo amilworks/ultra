@@ -18,9 +18,6 @@ from __future__ import annotations
 
 import html
 import unicodedata
-from pathlib import Path
-
-from fontTools.ttLib import TTFont
 
 from build_ultra_sans import (
     BUILD,
@@ -28,6 +25,7 @@ from build_ultra_sans import (
     UPSTREAM,
     single_substitution_map,
 )
+from fontTools.ttLib import TTFont
 
 PANGRAM = "The quick brown fox jumped over the lazy dog."
 
@@ -35,9 +33,28 @@ PANGRAM = "The quick brown fox jumped over the lazy dog."
 # actually type. Excludes positional/technical sets (numr, dnom, sups, subs,
 # frac, ordn, case, calt, ccmp, locl) and the enclosed-glyph sets ss05/ss06.
 MENU = [
-    "cv01", "cv02", "cv03", "cv04", "cv05", "cv06", "cv07",
-    "cv08", "cv09", "cv10", "cv11", "cv12", "cv13", "cv14",
-    "ss01", "ss02", "ss03", "ss04", "ss07", "ss08", "zero", "salt",
+    "cv01",
+    "cv02",
+    "cv03",
+    "cv04",
+    "cv05",
+    "cv06",
+    "cv07",
+    "cv08",
+    "cv09",
+    "cv10",
+    "cv11",
+    "cv12",
+    "cv13",
+    "cv14",
+    "ss01",
+    "ss02",
+    "ss03",
+    "ss04",
+    "ss07",
+    "ss08",
+    "zero",
+    "salt",
 ]
 
 
@@ -78,7 +95,7 @@ def main() -> int:
         rows.append(f"""
     <div class="v" style="--f:'{tag}'">
       <div class="meta"><span class="tag">{tag}</span><span class="gloss">{html.escape(gloss)}</span>
-        <span class="count">{len(chars)} glyph{'s' if len(chars) != 1 else ''}</span></div>
+        <span class="count">{len(chars)} glyph{"s" if len(chars) != 1 else ""}</span></div>
       <div class="strip off">{html.escape(strip)}</div>
       <div class="strip on"  style="font-feature-settings:'{tag}' 1">{html.escape(strip)}</div>
       <div class="pan off">{html.escape(PANGRAM)}</div>
@@ -121,7 +138,7 @@ def main() -> int:
   <code>recipe.toml</code>. Rendered live over the stock face, so these are the exact outlines
   the transplant bakes in.</p>
   <div class="lbl"><span>Stock Inter</span><span>Feature applied</span></div>
-  {''.join(rows)}
+  {"".join(rows)}
 </div></body></html>"""
 
     out = BUILD / "variants.html"

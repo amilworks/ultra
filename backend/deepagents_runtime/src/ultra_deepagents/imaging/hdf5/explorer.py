@@ -19,8 +19,9 @@ from ultra_deepagents.imaging.hdf5.attrs import (
 )
 from ultra_deepagents.imaging.hdf5.dream3d import (
     _dataset_local_geometry,
+    _feature_evidence,
     _feature_filter_metadata,
-    _materials_probe,
+    _find_materials,
     _resolve_feature_registration,
     _semantic_role,
     _valid_geometry_vector,
@@ -41,6 +42,7 @@ from ultra_deepagents.imaging.hdf5.links import (
     _is_group,
     _object_address,
     _open,
+    _remembered,
     _resolve_dataset,
     _safe_close,
 )
@@ -180,37 +182,21 @@ def _walk_tree(h5: Any) -> tuple[list[dict[str, Any]], dict[str, int], bool, int
     )
 
 
-# Per-worker cache of the default-dataset choice, keyed on (path, mtime): the
-# tree walk is bounded but the DREAM.3D materials probe scans the full
-# FeatureIds array, and the grid z-scrub calls this once per FRAME — uncached,
-# one hover over a production-sized .dream3d card re-reads gigabytes per frame.
-_DEFAULT_DATASET_CACHE: dict[tuple, str | None] = {}
-
-
 def default_dataset_path(path: str) -> str | None:
-    """The dataset the viewer would select by default: the recommended DREAM.3D
-    map when the materials schema is detected, else the largest renderable
-    dataset from the tree walk (same policy as :func:`build_hdf5_viewer_info`)."""
-    try:
-        mtime = os.stat(path).st_mtime_ns
-    except OSError:
-        mtime = 0
-    key = (path, mtime)
-    if key in _DEFAULT_DATASET_CACHE:
-        return _DEFAULT_DATASET_CACHE[key]
-    h5 = _open(path)
-    try:
-        _tree, _kinds, _truncated, _groups, _datasets, walk_default = _walk_tree(h5)
-        probe = _materials_probe(h5)
-    finally:
-        _safe_close(h5)
-    result: str | None = walk_default
-    if probe["detected"] and probe["recommended"]:
-        result = str(probe["recommended"])
-    if len(_DEFAULT_DATASET_CACHE) > 512:
-        _DEFAULT_DATASET_CACHE.clear()
-    _DEFAULT_DATASET_CACHE[key] = result
-    return result
+    """The dataset the viewer would select by default: the recommended map of a DREAM.3D
+    file, else the largest renderable dataset from the tree walk (same policy as
+    :func:`build_hdf5_viewer_info`). The preview of a card asks for it once per frame."""
+
+    def choose() -> str | None:
+        h5 = _open(path)
+        try:
+            *_, walk_default = _walk_tree(h5)
+            materials = _find_materials(h5)
+        finally:
+            _safe_close(h5)
+        return (materials and materials.recommended) or walk_default
+
+    return _remembered(path, ("default dataset",), choose)
 
 
 def build_hdf5_viewer_info(
@@ -250,39 +236,23 @@ def build_hdf5_viewer_info(
         root_keys = [str(key) for key in _bounded_child_names(h5)]
         root_attributes = _read_attrs(h5)
         tree, dataset_kinds, truncated, group_count, dataset_count, default_path = _walk_tree(h5)
-        materials_probe = _materials_probe(h5)
-
+        materials = _find_materials(h5)
         materials_payload = None
-        if materials_probe["detected"]:
-            recommended_view = "materials" if materials_probe["maps"] else "explorer"
+        if materials is not None:
+            _table, evidence = _feature_evidence(h5, materials)
             materials_payload = {
                 "detected": True,
                 "schema": "dream3d",
-                "capabilities": materials_probe["capabilities"],
-                "roles": materials_probe["roles"],
-                "phase_names": materials_probe["phase_names"],
-                "phase_names_source": materials_probe["phase_names_source"],
-                "phase_names_provenance": materials_probe["phase_names_provenance"],
-                "feature_count": materials_probe["feature_count"],
-                "grain_count": materials_probe["grain_count"],
-                "declared_feature_tuple_count": materials_probe["declared_feature_tuple_count"],
-                "referenced_positive_feature_count": materials_probe[
-                    "referenced_positive_feature_count"
-                ],
-                "feature_id_scan_complete": materials_probe["feature_id_scan_complete"],
-                "feature_id_consistency": materials_probe["feature_id_consistency"],
-                "feature_zero_reserved": materials_probe["feature_zero_reserved"],
-                "recommended_view": recommended_view,
+                "roles": materials.roles,
+                **materials.phases,
+                **evidence,
+                "recommended_view": "materials" if materials.maps else "explorer",
             }
             top["modality"] = "materials"
 
         # Default selection: for DREAM.3D prefer the recommended map; else the largest
         # renderable dataset from the tree walk.
-        default_dataset_path = None
-        if materials_payload is not None and materials_probe["recommended"]:
-            default_dataset_path = materials_probe["recommended"]
-        elif default_path is not None:
-            default_dataset_path = default_path
+        default_dataset_path = (materials and materials.recommended) or default_path
 
         # Top-level axis_sizes for the DEFAULT dataset (preview grid — the same
         # index range the generic /slice endpoint serves), so the Resources-grid
@@ -303,8 +273,6 @@ def build_hdf5_viewer_info(
                         }
             except Exception:  # noqa: BLE001 - axis sizes are advisory
                 pass
-
-        geometry = materials_probe["geometry"]
 
         limitations: list[str] = []
         if truncated:
@@ -328,7 +296,7 @@ def build_hdf5_viewer_info(
                 "dataset_count": int(dataset_count),
                 "dataset_kinds": dataset_kinds,
                 "truncated": bool(truncated),
-                "geometry": geometry,
+                "geometry": materials and materials.geometry,
             },
             "tree": tree,
             "limitations": limitations,

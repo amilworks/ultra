@@ -232,7 +232,7 @@ def slice_png(
         elif kind == "rgb_volume":
             img = _rgb_to_uint8(plane)
         else:  # scalar_volume / vector_volume(component)
-            lo, hi = _global_window(path, dset, dataset_path, vol, component)
+            lo, hi = _global_window(dset, vol, component)
             img = _window_to_uint8(plane, lo, hi)
         if selected is not None:
             registration = _resolve_feature_registration(
@@ -288,7 +288,7 @@ def atlas_png(
         channels = 4 if selected is not None else 3
         atlas = np.zeros((cell_h * rows, cell_w * cols, channels), dtype="uint8")
         lo, hi = (
-            _global_window(path, dset, dataset_path, vol, component)
+            _global_window(dset, vol, component)
             if kind not in ("label_volume", "rgb_volume")
             else (0.0, 1.0)
         )

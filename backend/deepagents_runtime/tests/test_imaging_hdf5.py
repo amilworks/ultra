@@ -543,9 +543,7 @@ def test_default_dataset_path_prefers_materials_recommendation(general_h5, dream
 
 
 def test_default_dataset_path_is_memoized(general_h5, monkeypatch):
-    # The grid z-scrub resolves the default dataset once per FRAME; the walk +
-    # DREAM.3D materials probe (a full FeatureIds scan) must not rerun per call.
-    explorer._DEFAULT_DATASET_CACHE.clear()
+    # The grid z-scrub resolves the default dataset once per FRAME.
     opens = {"n": 0}
     real_open = links._open
 
@@ -558,6 +556,40 @@ def test_default_dataset_path_is_memoized(general_h5, monkeypatch):
     second = hdf5.default_dataset_path(general_h5)
     assert first == second
     assert opens["n"] == 1
+
+
+def test_the_cells_of_a_map_are_scanned_once_and_only_to_count_its_features(
+    dream3d_h5, monkeypatch
+):
+    scanned = []
+    scan = dream3d._scan_feature_ids
+    monkeypatch.setattr(
+        dream3d, "_scan_feature_ids", lambda dset: scanned.append(dset.name) or scan(dset)
+    )
+    hdf5.thumbnail_png(dream3d_h5)
+    assert scanned == []
+
+    materials = hdf5.build_hdf5_viewer_info(dream3d_h5)["hdf5"]["materials"]
+    overview = hdf5.materials_dashboard(dream3d_h5)["overview"]
+    assert len(scanned) == 1
+    assert materials["feature_id_scan_complete"] is overview["feature_id_scan_complete"] is True
+
+    os.utime(dream3d_h5, ns=(0, 0))  # another version of the file
+    hdf5.build_hdf5_viewer_info(dream3d_h5)
+    assert len(scanned) == 2
+
+
+def test_a_scan_that_failed_is_tried_again(dream3d_h5, monkeypatch):
+    def fail(_dset):
+        raise OSError("Input/output error")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(dream3d, "_scan_feature_ids", fail)
+        overview = hdf5.materials_dashboard(dream3d_h5)["overview"]
+        assert overview["feature_id_scan_complete"] is False
+        assert overview["grain_count"] is None
+    overview = hdf5.materials_dashboard(dream3d_h5)["overview"]
+    assert overview["feature_id_scan_complete"] is True
 
 
 def test_open_uses_locking_false_for_nfs_safety(general_h5, monkeypatch):

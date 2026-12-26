@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 import operator
-import os
 from typing import Any
 
 from ultra_deepagents.imaging.errors import ImageRequestError
@@ -21,6 +20,7 @@ from ultra_deepagents.imaging.hdf5.limits import (
     PREVIEW_MAX_VOXELS,
     WINDOW_SAMPLE_VALUES,
 )
+from ultra_deepagents.imaging.hdf5.links import _remembered
 from ultra_deepagents.imaging.hdf5.reading import _fits, _read, _shape
 
 # Volume preview kinds the frontend renders through the slice/atlas/volume surface.
@@ -355,24 +355,10 @@ def _robust_window(values) -> tuple[float, float]:
     return (lo, hi)
 
 
-# Per-worker cache of the global display window, keyed on (path, mtime, dataset, comp),
-# so a z-scrub of one dataset shares a single mapping without re-sampling every slice.
-_WINDOW_CACHE: dict[tuple, tuple[float, float]] = {}
-
-
-def _global_window(
-    path: str, dset: Any, dataset_path: str, vol: dict[str, Any] | None, comp: int
-) -> tuple[float, float]:
-    try:
-        mtime = os.stat(path).st_mtime_ns
-    except OSError:
-        mtime = 0
-    key = (path, mtime, dataset_path, comp)
-    cached = _WINDOW_CACHE.get(key)
-    if cached is not None:
-        return cached
-    win = _robust_window(_strided_sample(dset, vol, comp, WINDOW_SAMPLE_VALUES))
-    if len(_WINDOW_CACHE) > 512:
-        _WINDOW_CACHE.clear()
-    _WINDOW_CACHE[key] = win
-    return win
+def _global_window(dset: Any, vol: dict[str, Any], comp: int) -> tuple[float, float]:
+    """The display window of a whole volume, the same for each of its slices."""
+    return _remembered(
+        dset.file.filename,
+        ("window", dset.name, comp),
+        lambda: _robust_window(_strided_sample(dset, vol, comp, WINDOW_SAMPLE_VALUES)),
+    )

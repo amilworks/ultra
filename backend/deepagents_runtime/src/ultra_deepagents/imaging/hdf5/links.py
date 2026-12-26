@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import itertools
-from typing import Any
+import os
+from collections.abc import Callable
+from typing import Any, TypeGuard, TypeVar
 
 from ultra_deepagents.imaging.errors import DatasetNotFoundError, decoding
 from ultra_deepagents.imaging.hdf5.limits import MAX_GROUP_CHILDREN, MAX_TREE_DEPTH, MAX_TREE_NODES
@@ -26,13 +28,33 @@ def _safe_close(h5: Any) -> None:
         pass
 
 
-def _is_dataset(obj: Any) -> bool:
+Answer = TypeVar("Answer")
+_ANSWERS: dict[tuple[Any, ...], Any] = {}
+
+
+def _remembered(path: str, key: tuple[Any, ...], answer: Callable[[], Answer]) -> Answer:
+    """``answer()``, kept by this worker until the file at ``path`` changes."""
+    try:
+        version = os.stat(path).st_mtime_ns
+    except OSError:
+        version = 0
+    key = (path, version, *key)
+    if key not in _ANSWERS:
+        new = answer()
+        if len(_ANSWERS) >= 512:
+            del _ANSWERS[next(iter(_ANSWERS))]  # the oldest
+        _ANSWERS[key] = new
+    kept: Answer = _ANSWERS[key]
+    return kept
+
+
+def _is_dataset(obj: Any) -> TypeGuard[Any]:
     import h5py
 
     return isinstance(obj, h5py.Dataset)
 
 
-def _is_group(obj: Any) -> bool:
+def _is_group(obj: Any) -> TypeGuard[Any]:
     import h5py
 
     return isinstance(obj, h5py.Group)

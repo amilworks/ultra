@@ -5,7 +5,8 @@ from __future__ import annotations
 import itertools
 import math
 import re
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, NamedTuple
 
 from ultra_deepagents.imaging.errors import DatasetNotFoundError, ImageRequestError
 from ultra_deepagents.imaging.hdf5.attrs import (
@@ -44,10 +45,11 @@ from ultra_deepagents.imaging.hdf5.links import (
     _is_group,
     _object_address,
     _open,
+    _remembered,
     _safe_close,
     _visit_hard_objects,
 )
-from ultra_deepagents.imaging.hdf5.reading import _read
+from ultra_deepagents.imaging.hdf5.reading import _read, _shape
 from ultra_deepagents.imaging.hdf5.volume import _VOLUME_KINDS, _classify_shallow, _interpret_volume
 
 _PHASE_NAMES_PROVENANCE = (
@@ -253,64 +255,40 @@ def _bounded_hyperslabs(shape: tuple[int, ...], max_values: int):
         )
 
 
-def _scan_feature_ids(dset: Any) -> dict[str, Any]:
-    """Completely scan a valid cell FeatureIds array in bounded hyperslabs.
+@dataclass(frozen=True)
+class _FeatureIds:
+    """The identities that the cells of a map use."""
 
-    The set of distinct identities is itself capped. Crossing that cap makes the
-    relationship unverified (``complete=False``) rather than silently sampling.
+    count: int  # different positive ones
+    largest: int
+    any_negative: bool
+
+    def number(self, features: int) -> bool:
+        """Whether they are exactly 1, 2, ... ``features``."""
+        return not self.any_negative and self.count == self.largest == features
+
+
+def _scan_feature_ids(dset: Any) -> _FeatureIds | None:
+    """Read every cell of a FeatureIds array, in bounded hyperslabs.
+
+    The number of different identities is itself capped. Crossing that cap gives None, which
+    leaves the relationship unverified, rather than an answer from a sample.
     """
     import numpy as np
 
-    empty = {
-        "complete": False,
-        "positive_count": None,
-        "positive_min": None,
-        "positive_max": None,
-        "has_negative": None,
-    }
-    if not _is_dataset(dset):
-        return empty
-    try:
-        shape = tuple(int(value) for value in dset.shape)
-        itemsize = int(getattr(dset.dtype, "itemsize", 0) or 0)
-        if (
-            not shape
-            or getattr(dset.dtype, "kind", "") not in {"i", "u"}
-            or not (0 < itemsize <= 8)
-        ):
-            return empty
-        positive_ids: set[int] = set()
-        has_negative = False
-        for selection in _bounded_hyperslabs(shape, FEATURE_ID_SCAN_CHUNK_VALUES):
-            block = np.asarray(_read(dset, selection))
-            if block.size > FEATURE_ID_SCAN_CHUNK_VALUES:
-                return empty
-            unique = np.unique(block)
-            if getattr(dset.dtype, "kind", "") == "i" and unique.size:
-                has_negative = has_negative or bool(unique[0] < 0)
-            for value in unique:
-                identity = int(value)
-                if identity > 0:
-                    positive_ids.add(identity)
-                    if len(positive_ids) > FEATURE_ID_MAX_TRACKED_IDENTITIES:
-                        return empty
-        return {
-            "complete": True,
-            "positive_count": len(positive_ids),
-            "positive_min": min(positive_ids) if positive_ids else None,
-            "positive_max": max(positive_ids) if positive_ids else None,
-            "has_negative": has_negative,
-        }
-    except Exception:  # noqa: BLE001
-        return empty
+    positive = np.zeros(0, dtype=dset.dtype)
+    any_negative = False
+    for selection in _bounded_hyperslabs(dset.shape, FEATURE_ID_SCAN_CHUNK_VALUES):
+        found = np.unique(_read(dset, selection))
+        any_negative = any_negative or bool(found[0] < 0)
+        positive = np.union1d(positive, found[found > 0])
+        if positive.size > FEATURE_ID_MAX_TRACKED_IDENTITIES:
+            return None
+    return _FeatureIds(positive.size, int(positive.max(initial=0)), any_negative)
 
 
 def _feature_group_declaration(
-    h5: Any,
-    *,
-    group_path: str,
-    geometry_container: str | None,
-    geometry_dimensions: list[Any] | None,
+    h5: Any, group_path: str, geometry: dict[str, Any]
 ) -> dict[str, Any] | None:
     group = _hard_object_at_path(h5, group_path)
     if not _is_group(group):
@@ -335,16 +313,9 @@ def _feature_group_declaration(
         row_length_frequency,
         key=lambda rows: (row_length_frequency[rows], -rows),
     )
-    reserved_zero = _feature_group_has_reserved_zero(
-        h5,
-        group=group,
-        geometry_container=geometry_container,
-        geometry_dimensions=geometry_dimensions,
-        stored_rows=stored_rows,
-    )
+    reserved_zero = _feature_group_has_reserved_zero(h5, group, geometry)
     return {
         "path": group_path,
-        "stored_rows": stored_rows,
         "declared_count": max(0, stored_rows - int(reserved_zero)),
         "modal_support": row_length_frequency[stored_rows],
         "reserved_zero": reserved_zero,
@@ -384,14 +355,7 @@ def _attribute_bool(value: Any) -> bool | None:
     return None
 
 
-def _feature_group_has_reserved_zero(
-    h5: Any,
-    *,
-    group: Any,
-    geometry_container: str | None,
-    geometry_dimensions: list[Any] | None,
-    stored_rows: int,
-) -> bool:
+def _feature_group_has_reserved_zero(h5: Any, group: Any, geometry: dict[str, Any]) -> bool:
     """Require file/schema evidence before dropping per-feature tuple zero.
 
     An explicit group attribute is authoritative. Otherwise, a typed
@@ -400,8 +364,6 @@ def _feature_group_has_reserved_zero(
     reserved feature tuple. A group name alone is not sufficient evidence.
     """
 
-    if stored_rows <= 0:
-        return False
     try:
         for key, value in _iter_bounded_attrs(group):
             normalized = "".join(char for char in str(key).casefold() if char.isalnum())
@@ -411,10 +373,9 @@ def _feature_group_has_reserved_zero(
                     return declared
     except Exception:  # noqa: BLE001
         pass
-    if not geometry_container:
-        return False
+    container, dimensions = geometry["path"].rpartition("/")[0], geometry["dimensions"]
     for cell_name in ("CellData", "Cell Data", "Cell_Data"):
-        cell_group = _hard_object_at_path(h5, geometry_container.rstrip("/") + "/" + cell_name)
+        cell_group = _hard_object_at_path(h5, f"{container}/{cell_name}")
         if not _is_group(cell_group):
             continue
         for child_key in _bounded_child_names(cell_group):
@@ -430,8 +391,8 @@ def _feature_group_has_reserved_zero(
                     _is_dataset(dataset)
                     and getattr(dataset.dtype, "kind", "") in {"i", "u"}
                     and 0 < int(getattr(dataset.dtype, "itemsize", 0) or 0) <= 8
-                    and isinstance(geometry_dimensions, list)
-                    and _cell_dataset_matches_geometry(shape, geometry_dimensions)
+                    and isinstance(dimensions, list)
+                    and _cell_dataset_matches_geometry(shape, dimensions)
                 ):
                     return True
             except Exception:  # noqa: BLE001
@@ -568,20 +529,12 @@ def _find_geometry(h5: Any) -> dict[str, Any] | None:
     return found
 
 
-def _looks_like_dream3d(h5: Any) -> bool:
-    """DREAM.3D heuristic: a ``/DataContainers`` group (or ``/DataStructure`` in
-    DREAM3D-NX), plus a version root attribute or an image geometry marker."""
-    has_container = any(
-        _is_group(_hard_child(h5, key)) for key in ("DataContainers", "DataStructure")
-    )
-    if not has_container:
-        return False
+def _has_version_attribute(h5: Any) -> bool:
     try:
-        attrs = {str(k).lower() for k in itertools.islice(h5.attrs.keys(), MAX_ATTRS)}
+        names = [str(name).lower() for name in itertools.islice(h5.attrs.keys(), MAX_ATTRS)]
     except Exception:  # noqa: BLE001
-        attrs = set()
-    version_attr = any("dream" in a or "fileversion" in a or a == "version" for a in attrs)
-    return version_attr or _find_geometry(h5) is not None
+        return False
+    return any("dream" in name or "fileversion" in name or name == "version" for name in names)
 
 
 def _semantic_role(name: str, kind: str) -> str:
@@ -865,242 +818,174 @@ def _feature_filter_metadata(registration: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _materials_probe(h5: Any) -> dict[str, Any]:
-    """Detect DREAM.3D and collect the materials capabilities/roles/phase names +
-    renderable cell-data maps and relationally validated feature/grain tables.
+class _Map(NamedTuple):
+    path: str
+    name: str
+    kind: str
+    role: str
 
-    Traversal is hard-link-only. Phase labels must be typed string datasets in an
-    ensemble group belonging to the selected geometry container. Grain count is not
-    inferred from table rows: it is published only after a complete cell FeatureIds
-    scan proves that declared tuples and referenced positive identities agree.
+
+@dataclass(frozen=True)
+class _Materials:
+    """What the names, shapes and small metadata of a DREAM.3D file tell."""
+
+    geometry: dict[str, Any] | None
+    maps: list[_Map]
+    has_orientation_map: bool
+    feature_tables: list[str]
+    phase_names: list[str]
+
+    @property
+    def roles(self) -> dict[str, str]:
+        return {entry.role: entry.path for entry in self.maps}
+
+    @property
+    def recommended(self) -> str | None:
+        """The map to show first: IPF colors > feature ids > confidence/quality > any."""
+        order = ["ipf_colors", "feature_ids", "confidence_index", "image_quality"]
+        first = min(
+            self.maps,
+            key=lambda entry: order.index(entry.role) if entry.role in order else len(order),
+            default=None,
+        )
+        return first.path if first else None
+
+    @property
+    def phases(self) -> dict[str, Any]:
+        return {
+            "phase_names": self.phase_names,
+            "phase_names_source": "stored_metadata" if self.phase_names else None,
+            "phase_names_provenance": _PHASE_NAMES_PROVENANCE if self.phase_names else None,
+        }
+
+
+def _find_materials(h5: Any) -> _Materials | None:
+    """The geometry, maps, feature tables and phase names of a DREAM.3D file, else None.
+
+    A DREAM.3D file has a ``/DataContainers`` group (``/DataStructure`` in DREAM3D-NX), plus a
+    version attribute or an image geometry. Only what belongs to the container of the selected
+    geometry counts. No map is read, so this is cheap for a file of any size.
     """
-
-    detected = _looks_like_dream3d(h5)
-    result: dict[str, Any] = {
-        "detected": detected,
-        "geometry": None,
-        "phase_names": [],
-        "phase_names_source": None,
-        "phase_names_provenance": None,
-        "roles": {},
-        "capabilities": [],
-        "feature_count": None,
-        "grain_count": None,
-        "declared_feature_tuple_count": None,
-        "referenced_positive_feature_count": None,
-        "feature_id_scan_complete": False,
-        "feature_id_consistency": None,
-        "maps": [],  # list of (path, name, kind, role)
-        "feature_groups": [],  # selected relationship-backed feature group
-        "feature_group_reserved_zero": {},
-        "feature_zero_reserved": None,
-        "recommended": None,
-    }
-    if not detected:
-        return result
-    result["geometry"] = _find_geometry(h5)
-    geometry = result["geometry"]
-    geometry_container = None
-    if isinstance(geometry, dict) and isinstance(geometry.get("path"), str):
-        geometry_container = geometry["path"].rsplit("/", 1)[0]
-
-    maps: list[tuple[str, str, str, str]] = []
-    feature_group_paths: list[str] = []
-    phase_names: list[str] = []
-    phase_names_seen: set[str] = set()
+    if not any(_is_group(_hard_child(h5, key)) for key in ("DataContainers", "DataStructure")):
+        return None
+    geometry = _find_geometry(h5)
+    if geometry is None and not _has_version_attribute(h5):
+        return None
+    container = geometry["path"].rpartition("/")[0] if geometry else ""
+    maps: list[_Map] = []
+    has_orientation_map = False
+    feature_tables: list[str] = []
+    phase_names: dict[str, str] = {}  # the first spelling of each
     phase_bytes = 0
     phase_items_read = 0
-    map_orientation = False
 
-    def _visit(name: str, obj: Any) -> bool | None:
-        nonlocal phase_bytes, phase_items_read, map_orientation
-        base = name.rsplit("/", 1)[-1]
-        dataset_path = "/" + name
-        parent = "/" + name.rsplit("/", 1)[0] if "/" in name else "/"
-        in_selected_container = bool(
-            geometry_container and dataset_path.startswith(geometry_container.rstrip("/") + "/")
-        )
-
-        # Phase/material labels are accepted only from a direct, typed ensemble
-        # group inside the geometry container selected by _find_geometry.
-        if base in ("PhaseName", "MaterialName", "PhaseNames") and _is_dataset(obj):
-            ensemble_parent = parent.rsplit("/", 1)[0] if "/" in parent.rstrip("/") else "/"
-            if not (
-                in_selected_container
-                and _is_ensemble_group_path(parent)
-                and ensemble_parent == geometry_container
-            ):
-                return None
-            remaining_names = MATERIAL_PHASE_MAX_NAMES - phase_items_read
-            remaining_bytes = MATERIAL_PHASE_MAX_TOTAL_BYTES - phase_bytes
+    def _visit(name: str, obj: Any) -> None:
+        nonlocal has_orientation_map, phase_bytes, phase_items_read
+        path = "/" + name
+        parent, _, base = path.rpartition("/")
+        if not path.startswith(container + "/") or not _is_dataset(obj):
+            return
+        # Phase labels are typed strings in an ensemble group directly in the container.
+        if base in ("PhaseName", "MaterialName", "PhaseNames"):
+            if not _is_ensemble_group_path(parent) or parent.rpartition("/")[0] != container:
+                return
             stored_names, used_bytes, items_read = _read_bounded_phase_names(
-                obj, max_names=remaining_names, max_bytes=remaining_bytes
+                obj,
+                max_names=MATERIAL_PHASE_MAX_NAMES - phase_items_read,
+                max_bytes=MATERIAL_PHASE_MAX_TOTAL_BYTES - phase_bytes,
             )
             phase_bytes += used_bytes
             phase_items_read += items_read
             for text in stored_names:
-                normalized = text.casefold()
-                if (
-                    text
-                    and normalized not in ("invalid phase", "unknown phase")
-                    and normalized not in phase_names_seen
-                ):
-                    phase_names_seen.add(normalized)
-                    phase_names.append(text)
-            return None
-        if not _is_dataset(obj):
-            return None
+                if text and text.casefold() not in ("invalid phase", "unknown phase"):
+                    phase_names.setdefault(text.casefold(), text)
+            return
         try:
-            dt = obj.dtype
-            shape = tuple(int(s) for s in obj.shape)
-        except Exception:  # noqa: BLE001
-            return None
+            dt, shape = obj.dtype, _shape(obj)
+        except Exception:  # noqa: BLE001 - NumPy has no such type
+            return
         if _is_compound(dt) or _is_string_dtype(dt):
-            return None
+            return
         kind = _classify_shallow(base, dt, shape)
         # Renderable spatial maps: volumes under a *CellData* group (the per-voxel
         # spatial arrays). Match the final normalized segment so similarly named
         # per-feature/per-phase groups never leak into the map list.
-        if in_selected_container and kind in _VOLUME_KINDS and _is_cell_data_group_path(parent):
+        if kind in _VOLUME_KINDS and _is_cell_data_group_path(parent):
             vol = _interpret_volume(shape, dt)
             if vol is not None and (vol["z"] > 1 or (vol["y"] > 1 and vol["x"] > 1)):
-                role = _semantic_role(base, kind)
-                maps.append((dataset_path, base, kind, role))
-                map_orientation = map_orientation or _is_orientation_array(base, obj, shape)
+                maps.append(_Map(path, base, kind, _semantic_role(base, kind)))
+                has_orientation_map |= _is_orientation_array(base, obj, shape)
         # Per-feature arrays may use classic CellFeatureData or the real pipeline's
         # ``Grain Data`` spelling. Keep this to known final group names.
-        if in_selected_container and _is_feature_group_path(parent) and len(shape) in (1, 2):
-            grp = parent
-            if grp not in feature_group_paths:
-                feature_group_paths.append(grp)
-        return None
+        if _is_feature_group_path(parent) and len(shape) in (1, 2) and parent not in feature_tables:
+            feature_tables.append(parent)
 
-    try:
-        _visit_hard_objects(h5, _visit)
-    except Exception:  # noqa: BLE001
-        pass
-
-    geometry_dimensions = geometry.get("dimensions") if isinstance(geometry, dict) else None
-    declarations = [
-        declaration
-        for group_path in feature_group_paths
-        if (
-            declaration := _feature_group_declaration(
-                h5,
-                group_path=group_path,
-                geometry_container=geometry_container,
-                geometry_dimensions=geometry_dimensions,
-            )
-        )
-        is not None
-    ]
-    feature_id_dset = _feature_id_dataset(h5, geometry)
-    feature_id_scan = _scan_feature_ids(feature_id_dset)
-    referenced_count = feature_id_scan["positive_count"]
-
-    for declaration in declarations:
-        consistency: bool | None = None
-        declared_count = declaration["declared_count"]
-        if feature_id_scan["complete"] and referenced_count is not None:
-            consistency = bool(
-                not feature_id_scan["has_negative"]
-                and referenced_count == declared_count
-                and (
-                    (declared_count == 0 and feature_id_scan["positive_min"] is None)
-                    or (
-                        declared_count > 0
-                        and feature_id_scan["positive_min"] == 1
-                        and feature_id_scan["positive_max"] == declared_count
-                    )
-                )
-            )
-        declaration["consistency"] = consistency
-
-    selected_declaration = None
-    if declarations:
-
-        def _relationship_score(item: tuple[int, dict[str, Any]]) -> tuple[int, int, int, int]:
-            index, declaration = item
-            consistency = declaration["consistency"]
-            relationship_rank = 2 if consistency is True else (1 if consistency is False else 0)
-            difference = (
-                abs(declaration["declared_count"] - referenced_count)
-                if referenced_count is not None
-                else 0
-            )
-            # Relationship dominates; modal support resolves unverified ties. The
-            # final tie preserves bounded traversal order rather than filename sort.
-            return (
-                relationship_rank,
-                -difference,
-                declaration["modal_support"],
-                -index,
-            )
-
-        selected_declaration = max(enumerate(declarations), key=_relationship_score)[1]
-
-    feature_groups: list[str] = []
-    feature_group_reserved_zero: dict[str, bool] = {}
-    feature_zero_reserved: bool | None = None
-    declared_feature_tuple_count = None
-    feature_id_consistency = None
-    feature_count = None
-    grain_count = None
-    selected_orientation = False
-    if selected_declaration is not None:
-        selected_path = selected_declaration["path"]
-        feature_groups = [selected_path]
-        feature_zero_reserved = selected_declaration["reserved_zero"]
-        feature_group_reserved_zero[selected_path] = feature_zero_reserved
-        declared_feature_tuple_count = selected_declaration["declared_count"]
-        feature_count = declared_feature_tuple_count
-        feature_id_consistency = selected_declaration["consistency"]
-        selected_orientation = selected_declaration["orientation"]
-        if feature_id_consistency is True:
-            grain_count = referenced_count
-
-    caps: list[str] = ["maps"] if maps else []
-    if feature_groups:
-        caps.append("grain_metrics")
-    if map_orientation or selected_orientation:
-        caps.append("orientation")
-
-    roles = {role: path for (path, _n, _k, role) in maps}
-
-    # Recommended map: IPF colors > feature ids > confidence/quality > first.
-    priority = ["ipf_colors", "feature_ids", "confidence_index", "image_quality"]
-    recommended = None
-    for want in priority:
-        for path, _n, _k, role in maps:
-            if role == want:
-                recommended = path
-                break
-        if recommended is not None:
-            break
-    if recommended is None and maps:
-        recommended = maps[0][0]
-
-    result.update(
-        {
-            "phase_names": phase_names,
-            "phase_names_source": "stored_metadata" if phase_names else None,
-            "phase_names_provenance": _PHASE_NAMES_PROVENANCE if phase_names else None,
-            "roles": roles,
-            "capabilities": caps,
-            "feature_count": feature_count,
-            "grain_count": grain_count,
-            "declared_feature_tuple_count": declared_feature_tuple_count,
-            "referenced_positive_feature_count": referenced_count,
-            "feature_id_scan_complete": bool(feature_id_scan["complete"]),
-            "feature_id_consistency": feature_id_consistency,
-            "maps": maps,
-            "feature_groups": feature_groups,
-            "feature_group_reserved_zero": feature_group_reserved_zero,
-            "feature_zero_reserved": feature_zero_reserved,
-            "recommended": recommended,
-        }
+    if container:
+        try:
+            _visit_hard_objects(h5, _visit)
+        except Exception:  # noqa: BLE001 - what lies before a damaged part still counts
+            pass
+    return _Materials(
+        geometry=geometry,
+        maps=maps,
+        has_orientation_map=has_orientation_map,
+        feature_tables=feature_tables,
+        phase_names=list(phase_names.values()),
     )
-    return result
+
+
+def _feature_evidence(
+    h5: Any, materials: _Materials
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """The table that describes the features of the maps, and what the file proves about them.
+
+    The rows of a table are no grain count: that is given only after a complete scan of the
+    cells, if the identities found there are exactly those that the table declares. The scan
+    reads a whole map, so its result is kept.
+    """
+    ids: _FeatureIds | None = None
+    cells = _feature_id_dataset(h5, materials.geometry)
+    if cells is not None:
+        try:
+            ids = _remembered(
+                h5.filename, ("feature ids", cells.name), lambda: _scan_feature_ids(cells)
+            )
+        except Exception:  # noqa: BLE001 - cells that cannot be read prove nothing
+            pass
+
+    tables = [
+        table
+        for path in materials.feature_tables
+        if materials.geometry
+        and (table := _feature_group_declaration(h5, path, materials.geometry)) is not None
+    ]
+
+    def closeness(table: dict[str, Any]) -> tuple[bool, int, int]:
+        count = table["declared_count"]
+        if not ids:
+            return False, 0, table["modal_support"]
+        return ids.number(count), -abs(count - ids.count), table["modal_support"]
+
+    table = max(tables, key=closeness, default=None)  # the first of equal ones
+    declared = table["declared_count"] if table else None
+    consistent = ids.number(declared) if ids and declared is not None else None
+    capabilities = []
+    if materials.maps:
+        capabilities.append("maps")
+    if table:
+        capabilities.append("grain_metrics")
+    if materials.has_orientation_map or (table and table["orientation"]):
+        capabilities.append("orientation")
+    return table, {
+        "capabilities": capabilities,
+        "feature_count": declared,
+        "grain_count": ids.count if ids and consistent else None,
+        "declared_feature_tuple_count": declared,
+        "referenced_positive_feature_count": ids.count if ids else None,
+        "feature_id_scan_complete": ids is not None,
+        "feature_id_consistency": consistent,
+        "feature_zero_reserved": table["reserved_zero"] if table else None,
+    }
 
 
 def materials_dashboard(path: str, *, file_id: str = "") -> dict[str, Any]:
@@ -1108,67 +993,48 @@ def materials_dashboard(path: str, *, file_id: str = "") -> dict[str, Any]:
 
     h5 = _open(path)
     try:
-        probe = _materials_probe(h5)
-        if not probe["detected"]:
+        materials = _find_materials(h5)
+        if materials is None:
             raise DatasetNotFoundError("materials dashboard is only available for DREAM.3D files")
+        table, evidence = _feature_evidence(h5, materials)
 
-        geometry = probe["geometry"]
+        geometry = materials.geometry
         spacing_note = None
         if geometry and geometry.get("spacing"):
             spacing_note = f"Voxel spacing {geometry['spacing']} (from _SIMPL_GEOMETRY)."
 
-        maps = []
-        for mpath, mname, kind, role in probe["maps"]:
-            maps.append(
-                {
-                    "title": _titleize(mname),
-                    "description": None,
-                    "dataset_path": mpath,
-                    "semantic_role": role,
-                    "preview_kind": kind,
-                }
-            )
-
-        dataset_links = []
-        for mpath, mname, kind, role in probe["maps"]:
-            dataset_links.append(
-                {
-                    "label": _titleize(mname),
-                    "dataset_path": mpath,
-                    "semantic_role": role,
-                    "group": mpath.rsplit("/", 1)[0] if "/" in mpath else "/",
-                }
-            )
-
-        grain_charts = _grain_charts(h5, probe, np)
-        orientation_charts = _orientation_charts(h5, probe, np)
-        synthetic_stats: list[dict[str, Any]] = []
-
-        overview = {
-            "geometry": geometry,
-            "spacing_note": spacing_note,
-            "phase_names": probe["phase_names"],
-            "phase_names_source": probe["phase_names_source"],
-            "phase_names_provenance": probe["phase_names_provenance"],
-            "feature_count": probe["feature_count"],
-            "grain_count": probe["grain_count"],
-            "declared_feature_tuple_count": probe["declared_feature_tuple_count"],
-            "referenced_positive_feature_count": probe["referenced_positive_feature_count"],
-            "feature_id_scan_complete": probe["feature_id_scan_complete"],
-            "feature_id_consistency": probe["feature_id_consistency"],
-            "feature_zero_reserved": probe["feature_zero_reserved"],
-            "capabilities": probe["capabilities"],
-            "recommended_map_dataset_path": probe["recommended"],
-        }
         return {
             "file_id": file_id,
             "schema": "dream3d",
-            "overview": overview,
-            "maps": maps,
-            "grain_charts": grain_charts,
-            "orientation_charts": orientation_charts,
-            "synthetic_stats": synthetic_stats,
-            "dataset_links": dataset_links,
+            "overview": {
+                "geometry": geometry,
+                "spacing_note": spacing_note,
+                **materials.phases,
+                **evidence,
+                "recommended_map_dataset_path": materials.recommended,
+            },
+            "maps": [
+                {
+                    "title": _titleize(entry.name),
+                    "description": None,
+                    "dataset_path": entry.path,
+                    "semantic_role": entry.role,
+                    "preview_kind": entry.kind,
+                }
+                for entry in materials.maps
+            ],
+            "grain_charts": _grain_charts(h5, table, np) if table else [],
+            "orientation_charts": _orientation_charts(h5, table, np) if table else [],
+            "synthetic_stats": [],
+            "dataset_links": [
+                {
+                    "label": _titleize(entry.name),
+                    "dataset_path": entry.path,
+                    "semantic_role": entry.role,
+                    "group": entry.path.rpartition("/")[0],
+                }
+                for entry in materials.maps
+            ],
         }
     finally:
         _safe_close(h5)
@@ -1210,121 +1076,115 @@ def _bounded_feature_row_sample(
         return np.asarray([], dtype="float64")
 
 
-def _grain_charts(h5, probe, np) -> list[dict[str, Any]]:
+def _grain_charts(h5, table, np) -> list[dict[str, Any]]:
     """Grain-scale distributions from per-feature 1-D arrays (EquivalentDiameters,
     NumNeighbors, ...). Bounded sampling; empty list if nothing suitable."""
     charts: list[dict[str, Any]] = []
     wanted = ("equivalentdiameters", "numneighbors", "numelements", "volumes", "size")
-    for grp_path in probe["feature_groups"]:
-        reserved_zero = bool(probe["feature_group_reserved_zero"].get(grp_path, False))
-        grp = _hard_object_at_path(h5, grp_path)
-        if not _is_group(grp):
+    grp_path, reserved_zero = table["path"], table["reserved_zero"]
+    grp = _hard_object_at_path(h5, grp_path)
+    for key in _bounded_child_names(grp):
+        low = key.lower()
+        if not any(w in low for w in wanted):
             continue
-        for key in _bounded_child_names(grp):
-            low = key.lower()
-            if not any(w in low for w in wanted):
+        try:
+            d = _hard_child(grp, key)
+            if not _is_dataset(d) or not _is_numeric_dtype(d.dtype):
                 continue
-            try:
-                d = _hard_child(grp, key)
-                if not _is_dataset(d) or not _is_numeric_dtype(d.dtype):
-                    continue
-                vals = _bounded_feature_row_sample(
-                    d,
-                    np,
-                    max_rows=TABLE_CHART_MAX_ROWS,
-                    max_columns=1,
-                    reserved_zero=reserved_zero,
-                ).ravel()
-                vals = vals[np.isfinite(vals)]
-                if vals.size < 2:
-                    continue
-                counts, edges = np.histogram(vals, bins=min(24, max(8, int(math.sqrt(vals.size)))))
-                data = [
-                    {"label": _fmt_num((edges[i] + edges[i + 1]) / 2), "count": int(counts[i])}
-                    for i in range(len(counts))
-                ]
+            vals = _bounded_feature_row_sample(
+                d,
+                np,
+                max_rows=TABLE_CHART_MAX_ROWS,
+                max_columns=1,
+                reserved_zero=reserved_zero,
+            ).ravel()
+            vals = vals[np.isfinite(vals)]
+            if vals.size < 2:
+                continue
+            counts, edges = np.histogram(vals, bins=min(24, max(8, int(math.sqrt(vals.size)))))
+            data = [
+                {"label": _fmt_num((edges[i] + edges[i + 1]) / 2), "count": int(counts[i])}
+                for i in range(len(counts))
+            ]
+            charts.append(
+                {
+                    "kind": "bar",
+                    "title": f"{_titleize(key)} distribution",
+                    "description": f"{vals.size} features sampled",
+                    "x_key": "label",
+                    "y_key": "count",
+                    "data": data,
+                    "source_paths": [grp_path.rstrip("/") + "/" + key],
+                    "units_hint": _units_hint(key, d),
+                    "provenance": (
+                        "Bounded sample of per-feature values; reserved feature row 0 "
+                        "excluded by index based on selected-container FeatureIds/GrainIds "
+                        "schema evidence. Zero-valued measurements in real rows are retained."
+                        if reserved_zero
+                        else "Bounded sample of per-feature values; no reserved feature row "
+                        "was established by file/schema evidence, so row 0 is retained."
+                    ),
+                }
+            )
+        except Exception:  # noqa: BLE001
+            continue
+        if len(charts) >= 4:
+            return charts
+    return charts
+
+
+def _orientation_charts(h5, table, np) -> list[dict[str, Any]]:
+    """An orientation scatter (phi1 vs Phi) from a per-feature AvgEulerAngles array,
+    if present. Bounded to :data:`MATERIAL_ORIENTATION_MAX_ROWS` points."""
+    charts: list[dict[str, Any]] = []
+    grp_path, reserved_zero = table["path"], table["reserved_zero"]
+    grp = _hard_object_at_path(h5, grp_path)
+    for key in _bounded_child_names(grp):
+        if "euler" not in key.lower():
+            continue
+        try:
+            d = _hard_child(grp, key)
+            if not _is_dataset(d) or not _is_numeric_dtype(d.dtype):
+                continue
+            arr = _bounded_feature_row_sample(
+                d,
+                np,
+                max_rows=MATERIAL_ORIENTATION_MAX_ROWS,
+                max_columns=3,
+                reserved_zero=reserved_zero,
+            )
+            if arr.ndim != 2 or arr.shape[1] < 2:
+                continue
+            data = [
+                {"phi1": _num(arr[i, 0]), "value": _num(arr[i, 1])}
+                for i in range(arr.shape[0])
+                if math.isfinite(arr[i, 0]) and math.isfinite(arr[i, 1])
+            ]
+            if data:
                 charts.append(
                     {
-                        "kind": "bar",
-                        "title": f"{_titleize(key)} distribution",
-                        "description": f"{vals.size} features sampled",
-                        "x_key": "label",
-                        "y_key": "count",
+                        "kind": "scatter",
+                        "title": f"{_titleize(key)}: φ1 vs Φ",
+                        "description": f"{len(data)} features sampled",
+                        "x_key": "phi1",
+                        "y_key": "value",
                         "data": data,
                         "source_paths": [grp_path.rstrip("/") + "/" + key],
                         "units_hint": _units_hint(key, d),
                         "provenance": (
-                            "Bounded sample of per-feature values; reserved feature row 0 "
-                            "excluded by index based on selected-container FeatureIds/GrainIds "
-                            "schema evidence. Zero-valued measurements in real rows are retained."
+                            "Bounded sample of stored per-feature orientation angles; reserved "
+                            "feature row 0 excluded by index based on selected-container "
+                            "FeatureIds/GrainIds schema evidence."
                             if reserved_zero
-                            else "Bounded sample of per-feature values; no reserved feature row "
-                            "was established by file/schema evidence, so row 0 is retained."
+                            else "Bounded sample of stored per-feature orientation angles; no "
+                            "reserved feature row was established, so row 0 is retained."
                         ),
                     }
                 )
-            except Exception:  # noqa: BLE001
-                continue
-            if len(charts) >= 4:
-                return charts
-    return charts
-
-
-def _orientation_charts(h5, probe, np) -> list[dict[str, Any]]:
-    """An orientation scatter (phi1 vs Phi) from a per-feature AvgEulerAngles array,
-    if present. Bounded to :data:`MATERIAL_ORIENTATION_MAX_ROWS` points."""
-    charts: list[dict[str, Any]] = []
-    for grp_path in probe["feature_groups"]:
-        reserved_zero = bool(probe["feature_group_reserved_zero"].get(grp_path, False))
-        grp = _hard_object_at_path(h5, grp_path)
-        if not _is_group(grp):
+        except Exception:  # noqa: BLE001
             continue
-        for key in _bounded_child_names(grp):
-            if "euler" not in key.lower():
-                continue
-            try:
-                d = _hard_child(grp, key)
-                if not _is_dataset(d) or not _is_numeric_dtype(d.dtype):
-                    continue
-                arr = _bounded_feature_row_sample(
-                    d,
-                    np,
-                    max_rows=MATERIAL_ORIENTATION_MAX_ROWS,
-                    max_columns=3,
-                    reserved_zero=reserved_zero,
-                )
-                if arr.ndim != 2 or arr.shape[1] < 2:
-                    continue
-                data = [
-                    {"phi1": _num(arr[i, 0]), "value": _num(arr[i, 1])}
-                    for i in range(arr.shape[0])
-                    if math.isfinite(arr[i, 0]) and math.isfinite(arr[i, 1])
-                ]
-                if data:
-                    charts.append(
-                        {
-                            "kind": "scatter",
-                            "title": f"{_titleize(key)}: φ1 vs Φ",
-                            "description": f"{len(data)} features sampled",
-                            "x_key": "phi1",
-                            "y_key": "value",
-                            "data": data,
-                            "source_paths": [grp_path.rstrip("/") + "/" + key],
-                            "units_hint": _units_hint(key, d),
-                            "provenance": (
-                                "Bounded sample of stored per-feature orientation angles; reserved "
-                                "feature row 0 excluded by index based on selected-container "
-                                "FeatureIds/GrainIds schema evidence."
-                                if reserved_zero
-                                else "Bounded sample of stored per-feature orientation angles; no "
-                                "reserved feature row was established, so row 0 is retained."
-                            ),
-                        }
-                    )
-            except Exception:  # noqa: BLE001
-                continue
-            if len(charts) >= 2:
-                return charts
+        if len(charts) >= 2:
+            return charts
     return charts
 
 

@@ -200,19 +200,13 @@ func (s *Service) sweepStaged() error {
 	return errors.Join(errs...)
 }
 
-// RunUploadSweep sweeps at once and then every interval, until ctx ends.
-func (s *Service) RunUploadSweep(ctx context.Context, interval time.Duration) {
-	sweep := func() {
-		pass, cancel := context.WithTimeout(ctx, sweepMaxTime)
-		defer cancel()
-		removed, err := s.SweepUploads(pass, sweepMaxUploads)
-		if err = errors.Join(err, s.sweepStaged()); err != nil && pass.Err() == nil {
-			slog.WarnContext(ctx, "sweep of finished uploads failed", "error", err)
-		}
-		if removed > 0 {
-			slog.InfoContext(ctx, "pieces of finished uploads removed", "uploads", removed)
-		}
+// Sweep removes what uploads left behind. It ends after ten minutes or a thousand uploads; the next pass goes on.
+func (s *Service) Sweep(ctx context.Context) (removed int, err error) {
+	pass, cancel := context.WithTimeout(ctx, sweepMaxTime)
+	defer cancel()
+	removed, err = s.SweepUploads(pass, sweepMaxUploads)
+	if pass.Err() != nil {
+		err = nil
 	}
-	sweep()
-	every(ctx, interval, sweep)
+	return removed, errors.Join(err, s.sweepStaged())
 }

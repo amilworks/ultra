@@ -46,11 +46,9 @@ func main() {
 	}
 	defer application.Close()
 
-	if application.Start != nil {
-		if err := application.Start(ctx); err != nil {
-			logger.Error("application background setup failed", "error", err)
-			os.Exit(1)
-		}
+	if err := application.Start(ctx); err != nil {
+		logger.Error("application background setup failed", "error", err)
+		os.Exit(1)
 	}
 
 	server := newControlHTTPServer(cfg, application.Handler)

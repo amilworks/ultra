@@ -182,9 +182,6 @@ func TestAppStartBackfillsLegacyDeletedResourceFence(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed legacy deleted resource: %v", err)
 	}
-	if application.Start == nil {
-		t.Fatal("Start hook is nil; lifecycle backfill would not run before serving")
-	}
 	if err := application.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -210,9 +207,6 @@ func TestAppStartRecoversExpiredRunLeases(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
-	}
-	if application.Start == nil {
-		t.Fatalf("Start hook should be configured when run recovery is enabled")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

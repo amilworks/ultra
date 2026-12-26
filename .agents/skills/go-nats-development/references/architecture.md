@@ -22,10 +22,14 @@ internal/domain            → stdlib only
 internal/openapi           → tests only: the contract checks of api/openapi.yaml
 ```
 
-ALL wiring/DI happens in `app.New(cfg)` (app.go:44-294): store selection (Postgres if
+ALL wiring/DI happens in `internal/app`. `New(cfg)`: store selection (Postgres if
 `cfg.DatabaseURL` set, else memory), bus selection (NATS → `SplitBus`, else MemoryBus),
-`runcontrol.NewServiceWithOptions`, background loops (NATS ingest subscribe, run
-recovery, retention GC, delta-TTL GC), WorkOS auth, then `httpapi.NewRouter(ServerDeps{...})`.
+`runcontrol.NewServiceWithOptions`, WorkOS auth, then `httpapi.NewRouter(ServerDeps{...})`.
+`Start(ctx)`: fence backfill, NATS ingest subscribe, and the periodic work (note expiry,
+fence repair, run recovery, retention GC, delta-TTL GC). Periodic work goes through
+`loops.every` (background.go), never through a ticker of its own: a pass that fails or
+panics is logged and the next one runs. `Close` waits for all of it and then closes what
+`New` opened, the last thing first; `New` does the same when a later step fails.
 `main.go` sets a JSON `slog` default so package-level `slog.Info/Warn/Error(msg, "k", v)`
 is the logging convention everywhere — no logger injection, no metrics library.
 

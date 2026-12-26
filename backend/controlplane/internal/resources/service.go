@@ -64,17 +64,3 @@ type Service struct {
 func New(root string, store Store, formats Formats) *Service {
 	return &Service{root: root, store: store, formats: formats}
 }
-
-// every runs a pass after each interval until ctx ends.
-func every(ctx context.Context, interval time.Duration, pass func()) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			pass()
-		}
-	}
-}

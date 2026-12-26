@@ -22,6 +22,7 @@ from ultra_deepagents.rarespot.artifacts import (
 )
 from ultra_deepagents.rarespot.config import RareSpotConfig, resolve_serving_weights
 from ultra_deepagents.rarespot.geospatial import build_geospatial_summary
+from ultra_deepagents.rarespot.recipe import RECIPE
 from ultra_deepagents.rarespot.stability import run_detection_stability
 from ultra_deepagents.rarespot.tiling import (
     build_sliding_tiles,
@@ -30,7 +31,6 @@ from ultra_deepagents.rarespot.tiling import (
     yolo_line_to_xyxy,
 )
 
-CLASS_NAMES = ["prairie_dog", "burrow"]
 ProgressCallback = Callable[[dict[str, Any]], None]
 
 
@@ -145,7 +145,7 @@ def run_rarespot_inference(
     prediction_payload = {
         "run_id": run_id,
         "model_path": str(config.weights_path),
-        "class_names": CLASS_NAMES,
+        "class_names": RECIPE.class_names,
         "configuration": configuration,
         "counts_by_class": counts_by_class,
         "confidence_summary": confidence_summary,
@@ -543,7 +543,7 @@ def parse_tile_predictions(
                 line=line,
                 width=int(tile_meta["width"]),
                 height=int(tile_meta["height"]),
-                class_names=CLASS_NAMES,
+                class_names=RECIPE.class_names,
             )
             if parsed is None:
                 continue

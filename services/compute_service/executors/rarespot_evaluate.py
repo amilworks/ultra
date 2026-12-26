@@ -2,8 +2,8 @@
 
 A deliberately THIN wrapper over the adapter's ``RareSpotAdapter.evaluate`` so the
 service and the worker share ONE implementation of the ``detection.v1`` contract
-(val.py at conf 0.001 for curve metrics + the production detect path at conf 0.25
-for operating-point metrics). No logic is duplicated here; drift is impossible.
+(val.py at conf 0.001 for curve metrics + the production detect path at the recipe's
+confidence for operating-point metrics). No logic is duplicated here; drift is impossible.
 
 The worker assembles the gold eval slices (CPU) and passes the manifest by
 reference — every path in it must be readable inside this container.

@@ -17,6 +17,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+from ultra_deepagents.rarespot.recipe import BURROW, PRAIRIE_DOG
+
 EARTH_RADIUS_M = 6_371_000.0
 
 
@@ -151,8 +153,8 @@ def build_geospatial_summary(
             totals_by_class[str(class_name)] = totals_by_class.get(str(class_name), 0) + int(count)
         for label, count in point["stability_label_counts"].items():
             label_totals[label] += int(count)
-    prairie = int(totals_by_class.get("prairie_dog", 0))
-    burrow = int(totals_by_class.get("burrow", 0))
+    prairie = int(totals_by_class.get(PRAIRIE_DOG, 0))
+    burrow = int(totals_by_class.get(BURROW, 0))
     metrics = _distance_metrics(points)
     metrics["totals_by_class"] = totals_by_class
     metrics["dog_per_burrow"] = round(prairie / burrow, 3) if burrow else None

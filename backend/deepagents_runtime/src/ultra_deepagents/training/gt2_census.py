@@ -26,11 +26,14 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from ultra_deepagents.rarespot.recipe import RECIPE
+
 GT_LAYER_PRIORITY = ("gt2", "New Ground Truth")
 TILE_NAME_RE = re.compile(r"^(?P<stem>.+)_(?P<row>\d+)_(?P<col>\d+)$")
+# The recovered tiles were cut with this window. It stays when the recipe changes.
 TILE_PX = 512
 STRIDE_PX = 384
-CLASS_NAMES = {0: "prairie_dog", 1: "burrow"}
+CLASS_NAMES = dict(enumerate(RECIPE.class_names))
 MATCH_RADIUS_PX = 24.0
 
 

@@ -10,7 +10,8 @@ import re
 from pathlib import Path
 from typing import Any
 
-from ultra_deepagents.training.rarespot_adapter import CLASS_NAMES, match_operating_point
+from ultra_deepagents.rarespot.recipe import RECIPE
+from ultra_deepagents.training.rarespot_adapter import match_operating_point
 
 
 def _labels(rows: list[dict[str, Any]], width: int, height: int) -> list[dict[str, Any]]:
@@ -28,7 +29,7 @@ def _labels(rows: list[dict[str, Any]], width: int, height: int) -> list[dict[st
             raise ValueError("Expected boxes in the original image coordinates")
         result.append(
             {
-                "class_id": CLASS_NAMES.index(row["class_name"]),
+                "class_id": RECIPE.class_names.index(row["class_name"]),
                 "cx": x + w / 2,
                 "cy": y + h / 2,
                 "w": w,
@@ -77,11 +78,11 @@ def compare(rows: list[dict[str, Any]], seconds: float, seed: int) -> dict[str, 
                 continue
             truth[sha], reviews[sha] = gt, boxes
             outcome = match_operating_point(
-                gt_by_tile={sha: gt}, pred_by_tile={sha: boxes}, class_names=list(CLASS_NAMES)
+                gt_by_tile={sha: gt}, pred_by_tile={sha: boxes}, class_names=RECIPE.class_names
             )
             accurate += int(all(v["fp"] == v["fn"] == 0 for v in outcome["per_class"].values()))
         scores = match_operating_point(
-            gt_by_tile=truth, pred_by_tile=reviews, class_names=list(CLASS_NAMES)
+            gt_by_tile=truth, pred_by_tile=reviews, class_names=RECIPE.class_names
         )
         return {
             "completed": len(truth),

@@ -5,15 +5,16 @@ The five hooks:
 - ``materialize_dataset`` — BOTH purposes ('sync' and 'gold_cut'): EXIF step 1a
   BEFORE tiling, manifest-priority GT-layer selection, taxonomy reconcile with
   gray-fill ignore masking for ``prairie_dog_in_burrow``, production tiling
-  (512 / 0.25 via ``rarespot.tiling.build_sliding_tiles``), YOLO-txt labels,
-  sha256 + pHash identity, standard items.
+  (``rarespot.tiling.build_sliding_tiles``), YOLO-txt labels, sha256 + pHash
+  identity, standard items.
 - ``extra_leakage_checks`` — the manifest-declared ``aerial_geospatial_overlap``
   defense plus identity exclusion against the recovered-train-v0 inventory
   (sha-verified, kernel-pinned; fail-closed refusals raise).
 - ``evaluate`` — the two-pass eval kernel SHAPE (``yolov5_two_pass/v1``):
-  val.py at conf 0.001 for curve metrics, the production detect path at
-  conf 0.25 for operating-point metrics; pure ``assemble_detection_metrics``
-  emits the detection.v1 blob with the five mandatory conventions.
+  val.py at conf 0.001 for curve metrics, the production detect path at the
+  recipe's confidence for operating-point metrics; pure
+  ``assemble_detection_metrics`` emits the detection.v1 blob with the five
+  mandatory conventions.
 - ``smoke_test`` — names/nc assertion + one real detect pass (plan 6.2).
 - ``train`` — the M3 command builder (``build_finetune_command``) + BN-freeze
   patch source; the GPU work itself runs on the compute service.
@@ -36,7 +37,7 @@ import sys
 import tempfile
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Protocol
@@ -49,7 +50,8 @@ from PIL import Image
 from ultra_deepagents.rarespot.config import RareSpotConfig
 from ultra_deepagents.rarespot.geospatial import haversine_m, read_exif_gps
 from ultra_deepagents.rarespot.inference import run_yolov5_detect
-from ultra_deepagents.rarespot.tiling import Tile, build_sliding_tiles
+from ultra_deepagents.rarespot.recipe import BURROW, PRAIRIE_DOG, RECIPE
+from ultra_deepagents.rarespot.tiling import Tile, build_sliding_tiles, tile_stride, xyxy_iou
 from ultra_deepagents.training.adapters import (
     MaterializeContext,
     ModelAdapter,
@@ -63,14 +65,10 @@ from ultra_deepagents.training.phash import PHASH_KERNEL, hamming, phash64_file
 logger = logging.getLogger(__name__)
 
 MODEL_KEY = RARESPOT_MANIFEST.model_key
-CLASS_NAMES = ["prairie_dog", "burrow"]
-CLASS_ID_BY_NAME = {"prairie_dog": 0, "burrow": 1}
 IGNORE_CLASSES = frozenset({"prairie_dog_in_burrow"})
 # YOLOv5's letterbox gray: removes the region from BOTH loss and eval with zero
 # patches to train.py/val.py (plan 5b).
 GRAY_FILL_RGB = (114, 114, 114)
-TILE_SIZE = 512
-TILE_OVERLAP = 0.25
 JPEG_QUALITY = 95
 
 DETECTION_SCHEMA = "detection.v1"
@@ -79,10 +77,6 @@ REQUIRED_SLICES = ("prior_train", "held_out_test")
 
 # Pass-1 regime: val.py's only valid confidence (val.py itself warns above 0.001).
 CURVE_CONF = 0.001
-# Pass-2 operating point: the shipped production path (rarespot/config.py).
-OP_CONF = 0.25
-OP_IOU = 0.45
-OP_MATCH_IOU = 0.5
 
 HELD_OUT_PHASH_HAMMING = 6
 DEFAULT_GEO_RADIUS_M = 200.0
@@ -518,7 +512,7 @@ def reconcile_class(raw_name: str) -> tuple[str, str]:
     to its disposition: ``map`` (model class), ``ignore`` (gray-fill region),
     or ``dropped``. No non-model class ever feeds a positive label."""
     name = str(raw_name or "").strip()
-    if name in CLASS_ID_BY_NAME:
+    if name in RECIPE.class_names:
         return name, "map"
     if name in IGNORE_CLASSES:
         return name, "ignore"
@@ -675,7 +669,9 @@ class RareSpotAdapter(ModelAdapter):
                 "Place the checkpoint at data/models/yolo/RareSpotWeights.pt."
             )
         digest = _sha256_file(weights)
-        config = replace(RareSpotConfig.from_env(), weights_path=weights, conf=OP_CONF, iou=OP_IOU)
+        config = replace(
+            RareSpotConfig.from_env(), weights_path=weights, conf=RECIPE.conf, iou=RECIPE.iou
+        )
         paths = [Path(params["frame_source_dir"]) / f"{stem}.JPG" for stem in rows]
         with tempfile.TemporaryDirectory(dir=ctx.workdir) as directory:
             predictions, _ = predict_sources(
@@ -693,10 +689,10 @@ class RareSpotAdapter(ModelAdapter):
                 x, y, right, bottom = box["xyxy"]
                 if min(right - x, bottom - y) < 2:
                     continue
-                if box.get("class_name") not in CLASS_NAMES:
+                if box.get("class_name") not in RECIPE.class_names:
                     raise ValueError(
                         f"Unsupported RareSpot class {box.get('class_name')!r}. "
-                        "The active model must detect prairie_dog and burrow."
+                        f"The active model must detect {' and '.join(RECIPE.class_names)}."
                     )
                 proposals.append(
                     {
@@ -790,9 +786,9 @@ class RareSpotAdapter(ModelAdapter):
                 }
             ),
             "tile_spec": {
-                "tile_size": TILE_SIZE,
-                "overlap": TILE_OVERLAP,
-                "stride": max(1, round(TILE_SIZE * (1.0 - TILE_OVERLAP))),
+                "tile_size": RECIPE.tile_size,
+                "overlap": RECIPE.tile_overlap,
+                "stride": tile_stride(RECIPE.tile_size, RECIPE.tile_overlap),
             },
             "masking_spec": {
                 "fill_rgb": list(GRAY_FILL_RGB),
@@ -858,7 +854,9 @@ class RareSpotAdapter(ModelAdapter):
         for box in layer_boxes(layer):
             name, disposition = reconcile_class(box["class"])
             if disposition == "map":
-                mapped_boxes.append({**box, "class": name, "class_id": CLASS_ID_BY_NAME[name]})
+                mapped_boxes.append(
+                    {**box, "class": name, "class_id": RECIPE.class_names.index(name)}
+                )
                 continue
             bucket = unsupported.setdefault(name, {"count": 0, "disposition": disposition})
             bucket["count"] += 1
@@ -885,7 +883,10 @@ class RareSpotAdapter(ModelAdapter):
             width, height = image.size
             rgb = image.convert("RGB")
             grid = build_sliding_tiles(
-                width=width, height=height, tile_size=TILE_SIZE, overlap=TILE_OVERLAP
+                width=width,
+                height=height,
+                tile_size=RECIPE.tile_size,
+                overlap=RECIPE.tile_overlap,
             )
             for tile in grid.tiles:
                 crop = rgb.crop((tile.x0, tile.y0, tile.x1, tile.y1))
@@ -914,7 +915,7 @@ class RareSpotAdapter(ModelAdapter):
         )
         gt_label_sha256 = hashlib.sha256(label_bytes + b"\0" + ignore_json).hexdigest()
 
-        per_class_count = {name: 0 for name in CLASS_NAMES}
+        per_class_count = {name: 0 for name in RECIPE.class_names}
         for index in represented:
             per_class_count[mapped_boxes[index]["class"]] += 1
         box_count = len(represented)
@@ -1101,9 +1102,9 @@ class RareSpotAdapter(ModelAdapter):
         slice: str | None = None,  # noqa: A002 - plan-3.5 contract name
     ) -> dict[str, Any]:
         """Two-pass kernel (``yolov5_two_pass/v1``): val.py at conf 0.001 per
-        populated slice (curve metrics), the production detect path at
-        conf 0.25 over the gold tiles (operating-point metrics). Runs where torch +
-        a GPU are available (the compute service, or a GPU worker directly)."""
+        populated slice (curve metrics), the production detect path at the
+        recipe's confidence over the gold tiles (operating-point metrics). Runs where
+        torch + a GPU are available (the compute service, or a GPU worker directly)."""
         started = time.monotonic()
         weights_uri = _resolve_weights_uri(weights_uri)
         manifest = dict(gold_manifest or {})
@@ -1128,7 +1129,7 @@ class RareSpotAdapter(ModelAdapter):
                 workdir=workdir / f"val_{name}",
                 python=str(eval_params.get("python") or sys.executable),
             )
-            pass1_by_slice[name] = parse_val_output(stdout, class_names=CLASS_NAMES)
+            pass1_by_slice[name] = parse_val_output(stdout, class_names=RECIPE.class_names)
             passes += 1
 
         op_metrics = self._run_operating_point_pass(
@@ -1142,11 +1143,11 @@ class RareSpotAdapter(ModelAdapter):
             passes += 1
 
         return assemble_detection_metrics(
-            class_names=CLASS_NAMES,
+            class_names=RECIPE.class_names,
             slices=slices_spec,
             pass1_by_slice=pass1_by_slice,
             op_metrics=op_metrics,
-            operating_point={"conf": OP_CONF, "iou": OP_IOU},
+            operating_point={"conf": RECIPE.conf, "iou": RECIPE.iou},
             passes=passes,
             wall_clock_s=time.monotonic() - started,
         )
@@ -1170,7 +1171,7 @@ class RareSpotAdapter(ModelAdapter):
         python: str,
     ) -> str:
         """Pass 1: val.py at conf 0.001 — its only valid regime for mAP.
-        NEVER pass conf 0.25 to val.py (plan 7.3)."""
+        NEVER pass the recipe's confidence to val.py (plan 7.3)."""
         workdir.mkdir(parents=True, exist_ok=True)
         env = os.environ.copy()
         env["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
@@ -1189,7 +1190,7 @@ class RareSpotAdapter(ModelAdapter):
             "--data",
             data_yaml,
             "--imgsz",
-            str(TILE_SIZE),
+            str(RECIPE.tile_size),
             "--conf-thres",
             str(CURVE_CONF),
             "--iou-thres",
@@ -1228,8 +1229,8 @@ class RareSpotAdapter(ModelAdapter):
         workdir: Path,
     ) -> dict[str, Any] | None:
         """Pass 2: the actual production path (run_yolov5_detect + classwise NMS
-        at conf 0.25) plus a fresh IoU matcher — the numbers that measure the
-        shipped model."""
+        at the recipe's confidence) plus a fresh IoU matcher — the numbers that
+        measure the shipped model."""
         gt_by_tile: dict[str, list[dict[str, Any]]] = {}
         pred_by_tile: dict[str, list[dict[str, Any]]] = {}
         ran_any = False
@@ -1245,9 +1246,9 @@ class RareSpotAdapter(ModelAdapter):
                 weights_path=weights_uri,
                 yolov5_path=yolov5_path,
                 artifact_root=out_dir,
-                tile_size=TILE_SIZE,
-                conf=OP_CONF,
-                iou=OP_IOU,
+                tile_size=RECIPE.tile_size,
+                conf=RECIPE.conf,
+                iou=RECIPE.iou,
                 spectral=False,
                 stability=False,
             )
@@ -1269,8 +1270,7 @@ class RareSpotAdapter(ModelAdapter):
         return match_operating_point(
             gt_by_tile=gt_by_tile,
             pred_by_tile=pred_by_tile,
-            class_names=CLASS_NAMES,
-            iou_threshold=OP_MATCH_IOU,
+            class_names=RECIPE.class_names,
         )
 
     # -------------------------------------------------------------- smoke/train
@@ -1307,11 +1307,11 @@ class RareSpotAdapter(ModelAdapter):
         report = inspect_checkpoint(Path(weights_uri), yolov5_path)
         names = _normalize_names(report.get("model_names"))
         nc = report.get("model_nc")
-        expected = {0: "prairie_dog", 1: "burrow"}
-        if names != expected or (nc is not None and int(nc) != 2):
+        expected = dict(enumerate(RECIPE.class_names))
+        if names != expected or (nc is not None and int(nc) != len(expected)):
             raise RuntimeError(
                 f"candidate rejected: checkpoint names/nc mismatch (names={names!r}, nc={nc!r}; "
-                f"expected names={expected!r}, nc=2)"
+                f"expected names={expected!r}, nc={len(expected)})"
             )
 
         out_dir = Path(str(sample.get("workdir") or tempfile.mkdtemp(prefix="goldgate-smoke-")))
@@ -1319,9 +1319,9 @@ class RareSpotAdapter(ModelAdapter):
             weights_path=weights_uri,
             yolov5_path=yolov5_path,
             artifact_root=out_dir,
-            tile_size=TILE_SIZE,
-            conf=OP_CONF,
-            iou=OP_IOU,
+            tile_size=RECIPE.tile_size,
+            conf=RECIPE.conf,
+            iou=RECIPE.iou,
             spectral=False,
             stability=False,
         )
@@ -1333,7 +1333,10 @@ class RareSpotAdapter(ModelAdapter):
         for label_file in label_files:
             for line in label_file.read_text(encoding="utf-8", errors="ignore").splitlines():
                 if yolo_line_to_xyxy(
-                    line=line, width=TILE_SIZE, height=TILE_SIZE, class_names=CLASS_NAMES
+                    line=line,
+                    width=RECIPE.tile_size,
+                    height=RECIPE.tile_size,
+                    class_names=RECIPE.class_names,
                 ):
                     parsed_any = True
                     break
@@ -1583,6 +1586,7 @@ class RareSpotAdapter(ModelAdapter):
         # had a reader, because the fine-tune is submitted after assembly.
         staging = Path(tempfile.mkdtemp(prefix="dataset.tmp-", dir=ctx.workdir))
         os.chmod(staging, 0o755)  # mkdtemp creates 0700; the compute service reads it
+        names = "".join(f"  {index}: {name}\n" for index, name in enumerate(RECIPE.class_names))
         try:
             for split, tile, tile_label in plan:
                 image_dest = staging / "images" / split / tile.name
@@ -1596,7 +1600,7 @@ class RareSpotAdapter(ModelAdapter):
                 f"path: {dataset_dir}\n"
                 "train: images/train\n"
                 "val: images/val\n"
-                "names:\n  0: prairie_dog\n  1: burrow\nnc: 2\n",
+                f"names:\n{names}nc: {len(RECIPE.class_names)}\n",
                 encoding="utf-8",
             )
             (staging / "manifest.json").write_bytes(document)
@@ -1666,14 +1670,14 @@ def _tile_label_rows(
 
 
 def _class_presence(per_class_count: dict[str, int]) -> str:
-    has_dog = per_class_count.get("prairie_dog", 0) > 0
-    has_burrow = per_class_count.get("burrow", 0) > 0
+    has_dog = per_class_count.get(PRAIRIE_DOG, 0) > 0
+    has_burrow = per_class_count.get(BURROW, 0) > 0
     if has_dog and has_burrow:
         return "both"
     if has_dog:
-        return "prairie_dog-only"
+        return f"{PRAIRIE_DOG}-only"
     if has_burrow:
-        return "burrow-only"
+        return f"{BURROW}-only"
     return "empty"
 
 
@@ -1774,11 +1778,12 @@ def _nearest_hamming(phash: str, candidates: list[str]) -> int | None:
 # ------------------------------------------------------- two-pass pure kernel
 
 
-def parse_val_output(text: str, *, class_names: list[str]) -> dict[str, Any]:
+def parse_val_output(text: str, *, class_names: Sequence[str]) -> dict[str, Any]:
     """Parse the vendored val.py summary table (pf = '%22s' + '%11i'*2 +
     '%11.3g'*4: Class, Images, Labels, P, R, mAP@.5, mAP@.5:.95). The P/R
     columns are at val.py's floating max-F1 operating point — recorded under
-    explicit *_max_f1 names so they are never mistaken for conf-0.25 numbers."""
+    explicit *_max_f1 names so they are never mistaken for the numbers at the
+    recipe's confidence."""
     known = {"all", *class_names}
     rows: dict[str, dict[str, float]] = {}
     for line in text.splitlines():
@@ -1847,30 +1852,17 @@ def _read_yolo_rows(path: Path, *, with_conf: bool) -> list[dict[str, Any]]:
     return rows
 
 
-def _iou_cxcywh(a: dict[str, Any], b: dict[str, Any]) -> float:
-    ax0, ay0 = a["cx"] - a["w"] / 2.0, a["cy"] - a["h"] / 2.0
-    ax1, ay1 = a["cx"] + a["w"] / 2.0, a["cy"] + a["h"] / 2.0
-    bx0, by0 = b["cx"] - b["w"] / 2.0, b["cy"] - b["h"] / 2.0
-    bx1, by1 = b["cx"] + b["w"] / 2.0, b["cy"] + b["h"] / 2.0
-    inter_w = max(0.0, min(ax1, bx1) - max(ax0, bx0))
-    inter_h = max(0.0, min(ay1, by1) - max(ay0, by0))
-    inter = inter_w * inter_h
-    if inter <= 0.0:
-        return 0.0
-    union = (
-        max(0.0, ax1 - ax0) * max(0.0, ay1 - ay0)
-        + max(0.0, bx1 - bx0) * max(0.0, by1 - by0)
-        - inter
-    )
-    return inter / union if union > 0.0 else 0.0
+def _corners(box: dict[str, Any]) -> list[float]:
+    half_w, half_h = box["w"] / 2.0, box["h"] / 2.0
+    return [box["cx"] - half_w, box["cy"] - half_h, box["cx"] + half_w, box["cy"] + half_h]
 
 
 def match_operating_point(
     *,
     gt_by_tile: dict[str, list[dict[str, Any]]],
     pred_by_tile: dict[str, list[dict[str, Any]]],
-    class_names: list[str],
-    iou_threshold: float = OP_MATCH_IOU,
+    class_names: Sequence[str],
+    iou_threshold: float = RECIPE.match_iou,
 ) -> dict[str, Any]:
     """Fresh greedy IoU matcher for pass-2 operating-point metrics: per-class
     tp/fp/fn at the deployed conf, plus FP-per-empty-frame (which val.py cannot
@@ -1906,7 +1898,7 @@ def match_operating_point(
             for index, gt_row in enumerate(gt_rows):
                 if index in matched or gt_row["class_id"] != row["class_id"]:
                     continue
-                iou = _iou_cxcywh(row, gt_row)
+                iou = xyxy_iou(_corners(row), _corners(gt_row))
                 if iou >= iou_threshold and iou > best_iou:
                     best_iou, best_index = iou, index
             if best_index is not None:
@@ -1943,7 +1935,7 @@ def match_operating_point(
 
 def assemble_detection_metrics(
     *,
-    class_names: list[str],
+    class_names: Sequence[str],
     slices: dict[str, dict[str, Any]],
     pass1_by_slice: dict[str, dict[str, Any]],
     op_metrics: dict[str, Any] | None,
@@ -2078,8 +2070,9 @@ def assemble_detection_metrics(
 
 def build_finetune_command(params: dict[str, Any]) -> list[str]:
     """The exact plan-6.2 command: warm-start weights (NEVER ''), assembled
-    data yaml, the self-authored checked-in hyp, imgsz 512, 40 epochs (60 above
-    1000 new tiles), batch 16, freeze 10, patience 15, seed 0, save-period 5.
+    data yaml, the self-authored checked-in hyp, imgsz = the recipe's tile size,
+    40 epochs (60 above 1000 new tiles), batch 16, freeze 10, patience 15, seed 0,
+    save-period 5.
     Deliberately absent: --close-mosaic (the vendored train.py has no such arg)
     and --image-weights (destabilizes 2-class)."""
     weights = str(params.get("weights_uri") or "").strip()
@@ -2106,7 +2099,7 @@ def build_finetune_command(params: dict[str, Any]) -> list[str]:
         "--hyp",
         hyp_path,
         "--imgsz",
-        str(TILE_SIZE),
+        str(RECIPE.tile_size),
         "--epochs",
         str(epochs),
         "--batch-size",

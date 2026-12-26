@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from socket import gethostname
 
+from ultra_deepagents.rarespot.recipe import RECIPE
+
 DEFAULT_WORKER_MAX_CONCURRENCY = 64
 
 
@@ -229,10 +231,10 @@ class RuntimeSettings:
     rarespot_allowed_input_roots: tuple[str, ...] = ()
     rarespot_upload_roots: tuple[str, ...] = ("data/uploads",)
     rarespot_upload_database_url: str = ""
-    rarespot_tile_overlap: float = 0.25
-    rarespot_conf_threshold: float = 0.25
-    rarespot_iou_threshold: float = 0.45
-    rarespot_imgsz: int = 512
+    rarespot_tile_overlap: float = RECIPE.tile_overlap
+    rarespot_conf_threshold: float = RECIPE.conf
+    rarespot_iou_threshold: float = RECIPE.iou
+    rarespot_imgsz: int = RECIPE.tile_size
     # Host-side Git repo staging (clone a public repo into /workspace so the
     # sandbox can run it on staged data). Trust boundary lives in
     # code_execution/git_staging.py. NOTE: staging's containment assumes the sandbox
@@ -561,10 +563,16 @@ class RuntimeSettings:
                 "ULTRA_RARESPOT_UPLOAD_DATABASE_URL",
                 os.getenv("RUN_STORE_PATH", ""),
             ),
-            rarespot_tile_overlap=float(os.getenv("ULTRA_RARESPOT_TILE_OVERLAP", "0.25")),
-            rarespot_conf_threshold=float(os.getenv("PRAIRIE_FIXED_CONF_THRESHOLD", "0.25")),
-            rarespot_iou_threshold=float(os.getenv("PRAIRIE_FIXED_IOU_THRESHOLD", "0.45")),
-            rarespot_imgsz=int(os.getenv("PRAIRIE_FIXED_IMGSZ", "512")),
+            rarespot_tile_overlap=float(
+                os.getenv("ULTRA_RARESPOT_TILE_OVERLAP", str(RECIPE.tile_overlap))
+            ),
+            rarespot_conf_threshold=float(
+                os.getenv("PRAIRIE_FIXED_CONF_THRESHOLD", str(RECIPE.conf))
+            ),
+            rarespot_iou_threshold=float(
+                os.getenv("PRAIRIE_FIXED_IOU_THRESHOLD", str(RECIPE.iou))
+            ),
+            rarespot_imgsz=int(os.getenv("PRAIRIE_FIXED_IMGSZ", str(RECIPE.tile_size))),
             git_staging_enabled=_env_bool("ULTRA_DEEPAGENTS_ENABLE_GIT_STAGING", True),
             git_staging_allowed_hosts=_env_host_tuple(
                 "ULTRA_DEEPAGENTS_GIT_STAGING_ALLOWED_HOSTS",

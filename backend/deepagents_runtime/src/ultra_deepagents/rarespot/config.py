@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Any
 
 from ultra_deepagents.config import RuntimeSettings
+from ultra_deepagents.rarespot.recipe import RECIPE
+from ultra_deepagents.rarespot.tiling import tile_stride
 
 RARESPOT_MODEL_KEY = "yolov5_rarespot"
 
@@ -19,20 +21,20 @@ class RareSpotConfig:
     allowed_input_roots: tuple[Path, ...]
     upload_roots: tuple[Path, ...] = ()
     upload_database_url: str = ""
-    tile_size: int = 512
-    tile_overlap: float = 0.25
-    conf: float = 0.25
-    iou: float = 0.45
+    tile_size: int = RECIPE.tile_size
+    tile_overlap: float = RECIPE.tile_overlap
+    conf: float = RECIPE.conf
+    iou: float = RECIPE.iou
     spectral: bool = True
     # Per-detection stability (perturbation consensus): re-detect under blur/brightness/JPEG
     # perturbations and score each box by how often it survives. The ecologist-facing trust
     # signal; costs one extra detect pass over the tiles.
     stability: bool = True
-    stability_match_iou: float = 0.5
+    stability_match_iou: float = RECIPE.match_iou
 
     @property
     def stride(self) -> int:
-        return max(1, round(int(self.tile_size) * (1.0 - float(self.tile_overlap))))
+        return tile_stride(self.tile_size, self.tile_overlap)
 
     @classmethod
     def from_settings(cls, settings: RuntimeSettings | None = None) -> RareSpotConfig:
@@ -58,7 +60,9 @@ class RareSpotConfig:
             iou=float(settings.rarespot_iou_threshold),
             spectral=_env_bool("ULTRA_RARESPOT_SPECTRAL", True),
             stability=_env_bool("ULTRA_RARESPOT_STABILITY", True),
-            stability_match_iou=float(os.getenv("ULTRA_RARESPOT_STABILITY_MATCH_IOU", "0.5") or "0.5"),
+            stability_match_iou=float(
+                os.getenv("ULTRA_RARESPOT_STABILITY_MATCH_IOU") or RECIPE.match_iou
+            ),
         )
 
     @classmethod
@@ -73,13 +77,13 @@ class RareSpotConfig:
         yolov5_path: str | Path,
         artifact_root: str | Path,
         allowed_input_roots: tuple[str | Path, ...] = (),
-        tile_size: int = 512,
-        tile_overlap: float = 0.25,
-        conf: float = 0.25,
-        iou: float = 0.45,
+        tile_size: int = RECIPE.tile_size,
+        tile_overlap: float = RECIPE.tile_overlap,
+        conf: float = RECIPE.conf,
+        iou: float = RECIPE.iou,
         spectral: bool = True,
         stability: bool = True,
-        stability_match_iou: float = 0.5,
+        stability_match_iou: float = RECIPE.match_iou,
     ) -> RareSpotConfig:
         """Construct a config from explicit absolute paths, for environments where
         the repo-relative resolution (``_repo_root`` -> ``parents[5]``) does not

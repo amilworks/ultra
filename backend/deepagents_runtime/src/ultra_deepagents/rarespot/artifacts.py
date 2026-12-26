@@ -8,10 +8,11 @@ from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
 
+from ultra_deepagents.rarespot.recipe import BURROW, PRAIRIE_DOG, RECIPE
 
 CLASS_COLORS = {
-    "prairie_dog": (220, 38, 38),
-    "burrow": (37, 99, 235),
+    PRAIRIE_DOG: (220, 38, 38),
+    BURROW: (37, 99, 235),
 }
 
 
@@ -176,9 +177,9 @@ def write_report(path: Path, payload: dict[str, Any]) -> Path:
         "",
         f"- Images processed: {summary.get('image_count', 0)}",
         f"- Total detections: {summary.get('total_detections', 0)}",
-        f"- Prairie dogs: {counts.get('prairie_dog', 0)}",
-        f"- Burrows: {counts.get('burrow', 0)}",
-        f"- Tile overlap: {summary.get('tile_overlap', 0.25):.2f}",
+        f"- Prairie dogs: {counts.get(PRAIRIE_DOG, 0)}",
+        f"- Burrows: {counts.get(BURROW, 0)}",
+        f"- Tile overlap: {summary.get('tile_overlap', RECIPE.tile_overlap):.2f}",
         f"- Tile stride: {summary.get('stride', '')}",
         f"- Confidence threshold: {configuration.get('conf', '')}",
         f"- IoU threshold: {configuration.get('iou', '')}",
@@ -216,9 +217,9 @@ def write_report(path: Path, payload: dict[str, Any]) -> Path:
                 "",
                 "| Reliability | Detections | Guidance |",
                 "|---|---:|---|",
-                f"| Trusted (survives ≥75%) | {trusted} | Use with confidence |",
-                f"| Borderline (≥50%) | {borderline} | Spot-check |",
-                f"| Unstable (<50%) | {unstable} | Review — likely false positive |",
+                f"| Trusted (survives ≥{RECIPE.trusted_stability:.0%}) | {trusted} | Use with confidence |",
+                f"| Borderline (≥{RECIPE.borderline_stability:.0%}) | {borderline} | Spot-check |",
+                f"| Unstable (<{RECIPE.borderline_stability:.0%}) | {unstable} | Review — likely false positive |",
                 f"| Total | {total} | |",
             ]
         )

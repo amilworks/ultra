@@ -55,7 +55,7 @@ class RareSpotTrainExecutor:
     manifest = ExecutorManifest(
         model_key="rarespot",
         capability="train",
-        description="yolov5 warm-start finetune (BN-frozen, imgsz 512) producing best.pt",
+        description="yolov5 warm-start finetune (BN-frozen) producing best.pt",
         resource={"min_vram_gb": 12, "wall_clock_budget_s": 6 * 3600},
     )
 

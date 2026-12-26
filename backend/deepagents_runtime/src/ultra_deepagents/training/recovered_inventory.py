@@ -30,10 +30,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ultra_deepagents.rarespot.recipe import RECIPE
 from ultra_deepagents.training.phash import PHASH_KERNEL, phash64_file
 
 RUNS = ("run1_tiles", "run2_tiles", "run3_tiles")
-CLASS_NAMES = {0: "prairie_dog", 1: "burrow"}
+CLASS_NAMES = dict(enumerate(RECIPE.class_names))
 TILE_SUFFIX_RE = re.compile(r"^(?P<stem>.+)_(?P<row>\d+)_(?P<col>\d+)$")
 RUN3_BLOCK_RE = re.compile(r"^tile_(?P<a>\d+)_(?P<b>\d+)$")
 

@@ -103,10 +103,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--weights", default="/opt/rarespot/RareSpotWeights.pt")
     parser.add_argument("--yolov5", default="/opt/rarespot/yolov5")
     parser.add_argument("--out", default="/outputs/rarespot_run")
-    parser.add_argument("--tile-size", type=int, default=512)
-    parser.add_argument("--tile-overlap", type=float, default=0.25)
-    parser.add_argument("--conf", type=float, default=0.25)
-    parser.add_argument("--iou", type=float, default=0.45)
+    # Left out, these four come from the calibrated recipe (rarespot/recipe.py).
+    parser.add_argument("--tile-size", type=int)
+    parser.add_argument("--tile-overlap", type=float)
+    parser.add_argument("--conf", type=float)
+    parser.add_argument("--iou", type=float)
     parser.add_argument("--stability", dest="stability", action="store_true", default=True)
     parser.add_argument("--no-stability", dest="stability", action="store_false")
     parser.add_argument("--spectral", dest="spectral", action="store_true", default=True)
@@ -132,17 +133,19 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = Path(args.out).expanduser().resolve()
     # Allow reading staged images from anywhere under /workspace and the image dirs.
     allowed_roots = tuple({str(p.parent) for p in images} | {"/workspace"})
+    overrides = {
+        name: value
+        for name in ("tile_size", "tile_overlap", "conf", "iou")
+        if (value := getattr(args, name)) is not None
+    }
     config = RareSpotConfig.from_paths(
         weights_path=args.weights,
         yolov5_path=args.yolov5,
         artifact_root=out_dir,
         allowed_input_roots=allowed_roots,
-        tile_size=args.tile_size,
-        tile_overlap=args.tile_overlap,
-        conf=args.conf,
-        iou=args.iou,
         spectral=args.spectral,
         stability=args.stability,
+        **overrides,
     )
     result = run_rarespot_inference(
         image_paths=images,

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"slices"
 	"time"
 
@@ -285,6 +286,34 @@ var fileContract = []contractCase{
 		}
 	}},
 
+	{"tagging files adds to the tags they have", func(c contract) {
+		owner, stranger := newSomeone(), newSomeone()
+		raw := c.newFile(owner, domain.UpsertResourceInput{Tags: []string{"raw"}})
+		withoutOrg := c.newFile(someone{userID: owner.userID}, domain.UpsertResourceInput{})
+		tag := func(tags []string, files ...string) (domain.BulkTagResourcesResult, error) {
+			return c.store.BulkTagResourcesForUser(c.Context(), domain.BulkTagResourcesInput{
+				OwnerUserID: owner.userID, OwnerOrgID: owner.orgID, ResourceIDs: files, Tags: tags,
+			})
+		}
+		result, err := tag([]string{"NPH", "MRI", "nph"}, raw.ResourceID, withoutOrg.ResourceID)
+		c.must(err)
+		if result.UpdatedCount != 2 || len(result.Resources) != 2 || len(result.Events) != 2 {
+			c.Fatalf("tagged = %+v", result)
+		}
+		for index, want := range []string{"[raw NPH MRI]", "[NPH MRI]"} {
+			file, event := result.Resources[index], result.Events[index]
+			if fmt.Sprint(file.Tags) != want || event.ResourceID != file.ResourceID || event.EventType != "resource.tagged" ||
+				event.ActorUserID != owner.userID || fmt.Sprint(event.Metadata["tags_added"]) != "[NPH MRI]" {
+				c.Fatalf("tagged %+v with %+v, want %s", file, event, want)
+			}
+		}
+		foreign := c.newFile(stranger, domain.UpsertResourceInput{})
+		_, err = tag([]string{"late"}, raw.ResourceID, foreign.ResourceID)
+		c.refuses(err, ErrNotFound)
+		c.lists(c.library(owner, domain.ResourceListInput{Tags: []string{"late"}}))
+		c.lists(c.library(owner, domain.ResourceListInput{Tags: []string{"nph", "raw"}}), raw.ResourceID)
+	}},
+
 	{"a shared file can be read until the share is revoked", func(c contract) {
 		alice, bob := newSomeone(), newSomeone()
 		file := c.newFile(alice, domain.UpsertResourceInput{OriginalName: "study.nii.gz"})
@@ -335,30 +364,91 @@ var fileContract = []contractCase{
 		c.lists(grants("active"))
 	}},
 
-	{"a public file can be read by anybody until it is private again", func(c contract) {
-		owner := newSomeone()
-		file := c.newFile(owner, domain.UpsertResourceInput{OriginalName: "al-co-w.tdb"})
-		grant, err := c.store.CreateResourceShareGrant(c.Context(), domain.CreateResourceShareGrantInput{
-			ResourceID: file.ResourceID, OwnerUserID: owner.userID, OwnerOrgID: owner.orgID, Public: true, GranteeOrgID: owner.orgID,
-		})
-		c.must(err)
-		if grant.GranteeUserID != domain.PublicResourceGranteeUserID || grant.GranteeOrgID != "" {
-			c.Fatalf("public grant = %+v", grant)
+	{"a share is for a person, an organization or everybody", func(c contract) {
+		owner, member, stranger := newSomeone(), newSomeone(), newSomeone()
+		people := []struct {
+			name string
+			someone
+		}{
+			{"member", member},
+			{"colleague", someone{userID: domain.NewID("user"), orgID: member.orgID}},
+			{"member elsewhere", someone{userID: member.userID, orgID: stranger.orgID}},
+			{"member alone", someone{userID: member.userID}},
+			{"owner elsewhere", someone{userID: owner.userID, orgID: stranger.orgID}},
+			{"stranger", stranger},
 		}
-		readers := []someone{newSomeone(), {userID: domain.NewID("user")}}
-		for _, reader := range readers {
-			_, err := c.store.GetResourceForUser(c.Context(), file.ResourceID, reader.userID, reader.orgID)
+		file, inFolder := c.newFile(owner, domain.UpsertResourceInput{}), c.newFile(owner, domain.UpsertResourceInput{})
+		folder := c.addFiles(c.newFolder(owner, domain.CreateResourceCollectionInput{}), inFolder.ResourceID).Collection
+		read := func(file domain.ResourceRecord) []string {
+			var readers []string
+			for _, person := range people {
+				_, err := c.store.GetResourceForUser(c.Context(), file.ResourceID, person.userID, person.orgID)
+				if err != nil {
+					c.refuses(err, ErrNotFound)
+				} else {
+					readers = append(readers, person.name)
+				}
+				if listed := c.library(person.someone, domain.ResourceListInput{}); slices.Contains(listed, file.ResourceID) != (err == nil) {
+					c.Fatalf("library of the %s = %v, opening %s: %v", person.name, listed, file.ResourceID, err)
+				}
+			}
+			return readers
+		}
+		open := func() []string {
+			var readers []string
+			for _, person := range people {
+				_, err := c.store.ListResourcesForCollectionForUser(c.Context(), domain.ResourceCollectionResourceListInput{
+					CollectionID: folder.CollectionID, UserID: person.userID, OrgID: person.orgID,
+				})
+				if err != nil {
+					c.refuses(err, ErrNotFound)
+				} else {
+					readers = append(readers, person.name)
+				}
+				if listed := c.folders(person.someone, domain.ResourceCollectionListInput{}); slices.Contains(listed, folder.CollectionID) != (err == nil) {
+					c.Fatalf("folders of the %s = %v, opening %s: %v", person.name, listed, folder.CollectionID, err)
+				}
+			}
+			return readers
+		}
+		for _, share := range []struct {
+			userID, orgID string
+			public        bool
+			readers       []string
+		}{
+			{userID: member.userID, readers: []string{"member", "member elsewhere", "member alone"}},
+			{userID: member.userID, orgID: member.orgID, readers: []string{"member"}},
+			{orgID: member.orgID, readers: []string{"member", "colleague"}},
+			{public: true, orgID: member.orgID, readers: []string{"member", "colleague", "member elsewhere", "member alone", "owner elsewhere", "stranger"}},
+		} {
+			grant, err := c.store.CreateResourceShareGrant(c.Context(), domain.CreateResourceShareGrantInput{
+				ResourceID: file.ResourceID, OwnerUserID: owner.userID, OwnerOrgID: owner.orgID,
+				GranteeUserID: share.userID, GranteeOrgID: share.orgID, Public: share.public,
+			})
 			c.must(err)
-			c.lists(c.library(reader, domain.ResourceListInput{}), file.ResourceID)
-		}
-		_, err = c.store.RevokeResourceShareGrant(c.Context(), domain.RevokeResourceShareGrantInput{
-			ResourceID: file.ResourceID, GrantID: grant.GrantID, OwnerUserID: owner.userID, OwnerOrgID: owner.orgID,
-		})
-		c.must(err)
-		for _, reader := range readers {
-			_, err := c.store.GetResourceForUser(c.Context(), file.ResourceID, reader.userID, reader.orgID)
-			c.refuses(err, ErrNotFound)
-			c.lists(c.library(reader, domain.ResourceListInput{}))
+			if share.public && (grant.GranteeUserID != domain.PublicResourceGranteeUserID || grant.GranteeOrgID != "") {
+				c.Fatalf("public grant = %+v", grant)
+			}
+			c.lists(read(file), share.readers...)
+			c.lists(read(inFolder))
+			_, err = c.store.RevokeResourceShareGrant(c.Context(), domain.RevokeResourceShareGrantInput{
+				ResourceID: file.ResourceID, GrantID: grant.GrantID, OwnerUserID: owner.userID, OwnerOrgID: owner.orgID,
+			})
+			c.must(err)
+			c.lists(read(file))
+
+			shared, err := c.store.CreateResourceCollectionShareGrant(c.Context(), domain.CreateResourceCollectionShareGrantInput{
+				CollectionID: folder.CollectionID, OwnerUserID: owner.userID, OwnerOrgID: owner.orgID,
+				GranteeUserID: share.userID, GranteeOrgID: share.orgID, Public: share.public,
+			})
+			c.must(err)
+			c.lists(open(), share.readers...)
+			c.lists(read(inFolder), share.readers...)
+			c.lists(read(file))
+			_, err = c.store.RevokeResourceCollectionShareGrant(c.Context(), folder.CollectionID, shared.Grant.GrantID, owner.userID, owner.orgID, time.Now())
+			c.must(err)
+			c.lists(open())
+			c.lists(read(inFolder))
 		}
 	}},
 

@@ -25,7 +25,7 @@ func TestStoreContract(t *testing.T) {
 		t.Run(kind.name, func(t *testing.T) {
 			store := kind.open(t)
 			for _, cases := range [][]contractCase{
-				accountContract, threadContract, runContract, eventContract, fileContract, folderContract, uploadContract,
+				accountContract, threadContract, runContract, eventContract, fileContract, filterContract, folderContract, uploadContract,
 			} {
 				for _, test := range cases {
 					t.Run(test.name, func(t *testing.T) { test.run(contract{T: t, store: store}) })
@@ -55,6 +55,7 @@ type contractStore interface {
 	AppendRunEventIfRunActive(context.Context, domain.AppendRunEventInput) (domain.RunEventRecord, RunEventAppendOutcome, error)
 	AppendUploadSessionEvent(context.Context, domain.AppendUploadSessionEventInput) (domain.UploadSessionEventRecord, error)
 	BlockResourceRetentionClaim(context.Context, string, time.Time) (bool, error)
+	BulkTagResourcesForUser(context.Context, domain.BulkTagResourcesInput) (domain.BulkTagResourcesResult, error)
 	ClaimResourcesPastRetention(context.Context, time.Duration, int) ([]domain.ResourceRecord, error)
 	ClearRunLease(context.Context, string) (domain.RunLeaseRecord, bool, error)
 	ClearUploadSessionIdempotencyKey(context.Context, string) error
@@ -135,6 +136,7 @@ type contractStore interface {
 	RestoreResourceCollectionForUser(context.Context, string, string, string, time.Time) (domain.ResourceCollectionRecord, error)
 	RestoreResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
 	RetentionBacklog(context.Context, time.Time) (domain.ResourceRetentionBacklog, error)
+	RevokeResourceCollectionShareGrant(context.Context, string, string, string, string, time.Time) (domain.ResourceCollectionShareGrantRecord, error)
 	RevokeResourceShareGrant(context.Context, domain.RevokeResourceShareGrantInput) (domain.ResourceShareGrantRecord, error)
 	SearchRunHistoryForUser(context.Context, string, domain.RunHistorySearchOptions) ([]domain.RunHistoryHit, error)
 	SoftDeleteResourceCollectionForUser(context.Context, string, string, string, time.Time) (domain.ResourceCollectionRecord, error)

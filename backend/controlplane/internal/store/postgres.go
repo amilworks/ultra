@@ -3961,15 +3961,14 @@ RETURNING resource_id, owner_user_id, owner_org_id, owner_role, original_name, c
 }
 
 func (s *PostgresStore) GetResourceForUser(ctx context.Context, resourceID string, userID string, orgID string) (domain.ResourceRecord, error) {
-	row, err := s.queries.GetResourceForUser(ctx, sqlc.GetResourceForUserParams{
-		ResourceID:  strings.TrimSpace(resourceID),
-		OwnerUserID: strings.TrimSpace(userID),
-		OwnerOrgID:  nullableText(orgID),
-	})
-	if err != nil {
-		return domain.ResourceRecord{}, mapPgError(err)
-	}
-	return resourceFromRow(row), nil
+	return scanResource(s.pool.QueryRow(ctx, `
+SELECT `+resourceColumns+`
+FROM control_resources r
+WHERE r.resource_id = @resource_id AND r.status = 'active' AND (`+resourceOwnedSQL+` OR `+resourceSharedSQL+`)`, pgx.StrictNamedArgs{
+		"resource_id": strings.TrimSpace(resourceID),
+		"user_id":     strings.TrimSpace(userID),
+		"org_id":      strings.TrimSpace(orgID),
+	}))
 }
 
 func (s *PostgresStore) GetResourceForOwner(ctx context.Context, resourceID string, userID string, orgID string) (domain.ResourceRecord, error) {
@@ -4017,242 +4016,13 @@ WHERE owner_user_id = $1
 	return existing, nil
 }
 
-func (s *PostgresStore) resourceSearchCandidateIDs(ctx context.Context, parsed parsedResourceSearchQuery, input domain.ResourceListInput, status string) ([]string, bool, error) {
-	if !parsed.hasFactPredicates() {
-		return nil, false, nil
-	}
-	var candidates map[string]struct{}
-	intersect := func(ids []string) {
-		if candidates == nil {
-			candidates = make(map[string]struct{}, len(ids))
-			for _, id := range ids {
-				candidates[id] = struct{}{}
-			}
-			return
-		}
-		seen := make(map[string]struct{}, len(ids))
-		for _, id := range ids {
-			seen[id] = struct{}{}
-		}
-		for id := range candidates {
-			if _, ok := seen[id]; !ok {
-				delete(candidates, id)
-			}
-		}
-	}
-	for _, predicate := range parsed.NumericPredicates {
-		ids, err := s.resourceSearchCandidateIDsForNumericPredicate(ctx, predicate, input, status)
-		if err != nil {
-			return nil, true, err
-		}
-		intersect(ids)
-		if len(candidates) == 0 {
-			return []string{}, true, nil
-		}
-	}
-	for _, predicate := range parsed.TextPredicates {
-		ids, err := s.resourceSearchCandidateIDsForTextPredicate(ctx, predicate, input, status)
-		if err != nil {
-			return nil, true, err
-		}
-		intersect(ids)
-		if len(candidates) == 0 {
-			return []string{}, true, nil
-		}
-	}
-	out := make([]string, 0, len(candidates))
-	for id := range candidates {
-		out = append(out, id)
-	}
-	return out, true, nil
-}
-
-func (s *PostgresStore) resourceSearchCandidateIDsForNumericPredicate(ctx context.Context, predicate resourceSearchNumericPredicate, input domain.ResourceListInput, status string) ([]string, error) {
-	factPredicate := `
-sf.fact_key = $1
-  AND sf.fact_number IS NOT NULL
-  AND sf.fact_number = $2`
-	switch predicate.Op {
-	case "gt":
-		factPredicate = `
-sf.fact_key = $1
-  AND sf.fact_number IS NOT NULL
-  AND sf.fact_number > $2`
-	case "gte":
-		factPredicate = `
-sf.fact_key = $1
-  AND sf.fact_number IS NOT NULL
-  AND sf.fact_number >= $2`
-	case "lt":
-		factPredicate = `
-sf.fact_key = $1
-  AND sf.fact_number IS NOT NULL
-  AND sf.fact_number < $2`
-	case "lte":
-		factPredicate = `
-sf.fact_key = $1
-  AND sf.fact_number IS NOT NULL
-  AND sf.fact_number <= $2`
-	case "eq":
-	default:
-		return []string{}, nil
-	}
-	return s.resourceSearchCandidateIDsForQuery(ctx, postgresResourceSearchCandidateQuery(factPredicate), predicate.Key, predicate.Number, status, strings.TrimSpace(input.UserID), strings.TrimSpace(input.OrgID))
-}
-
-func (s *PostgresStore) resourceSearchCandidateIDsForTextPredicate(ctx context.Context, predicate resourceSearchTextPredicate, input domain.ResourceListInput, status string) ([]string, error) {
-	return s.resourceSearchCandidateIDsForQuery(ctx, postgresResourceSearchCandidateQuery(`
-sf.fact_key = $1
-  AND sf.fact_text = $2`),
-		predicate.Key,
-		predicate.Text,
-		status,
-		strings.TrimSpace(input.UserID),
-		strings.TrimSpace(input.OrgID),
-	)
-}
-
-func postgresResourceSearchCandidateQuery(factPredicate string) string {
-	return `
-SELECT DISTINCT resource_id
-FROM (
-  SELECT sf.resource_id
-  FROM control_resource_search_facts sf
-  WHERE ` + factPredicate + `
-    AND sf.status = $3
-    AND sf.owner_user_id = $4
-    AND (COALESCE(sf.owner_org_id, '') = '' OR sf.owner_org_id = $5)
-  UNION
-  SELECT sf.resource_id
-  FROM control_resource_search_facts sf
-  JOIN control_resources r ON r.resource_id = sf.resource_id
-  WHERE ` + factPredicate + `
-  ` + postgresResourceSearchSharedCandidateVisibilitySQL() + `
-) AS candidate_resources`
-}
-
-func postgresResourceSearchSharedCandidateVisibilitySQL() string {
-	return `
-AND sf.status = $3
-AND sf.status = 'active'
-AND r.status = 'active'
-AND EXISTS (
-  SELECT 1
-  FROM control_resource_share_grants g
-  WHERE g.resource_id = r.resource_id
-    AND g.status = 'active'
-    AND (
-      COALESCE(g.grantee_user_id, '') = '__public__'
-      OR (
-        COALESCE(g.grantee_user_id, '') <> ''
-        AND g.grantee_user_id = $4
-        AND (COALESCE(g.grantee_org_id, '') = '' OR g.grantee_org_id = $5)
-      )
-      OR (
-        COALESCE(g.grantee_user_id, '') = ''
-        AND COALESCE(g.grantee_org_id, '') <> ''
-        AND g.grantee_org_id = $5
-      )
-    )
-  )
-`
-}
-
-func (s *PostgresStore) resourceSearchCandidateIDsForQuery(ctx context.Context, query string, args ...any) ([]string, error) {
-	rows, err := s.pool.Query(ctx, query, args...)
-	if err != nil {
-		return nil, mapPgError(err)
-	}
-	defer rows.Close()
-	ids := make([]string, 0)
-	for rows.Next() {
-		var resourceID string
-		if err := rows.Scan(&resourceID); err != nil {
-			return nil, mapPgError(err)
-		}
-		ids = append(ids, resourceID)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, mapPgError(err)
-	}
-	return ids, nil
-}
-
 func (s *PostgresStore) ListResourcesForUser(ctx context.Context, input domain.ResourceListInput) (domain.ResourceListPage, error) {
-	status := strings.TrimSpace(input.Status)
-	if status == "" {
-		status = "active"
-	}
-	parsedQuery := parseResourceSearchQuery(input.Query)
-	candidateIDs, factFilterEnabled, err := s.resourceSearchCandidateIDs(ctx, parsedQuery, input, status)
-	if err != nil {
-		return domain.ResourceListPage{}, err
-	}
-	limit := limit32(input.Limit, 200)
-	offset := offset32(input.Offset)
-	if factFilterEnabled && len(candidateIDs) == 0 {
-		return domain.ResourceListPage{
-			Resources:  []domain.ResourceRecord{},
-			TotalCount: 0,
-			Limit:      int(limit),
-			Offset:     int(offset),
-		}, nil
-	}
-	metadataFilterSpecs := resourceMetadataFilterSpecs(input.MetadataFilters)
-	descriptorFilters := normalizeResourceDescriptors(input.Descriptors)
-	params := sqlc.ListResourcesForUserParams{
-		OwnerUserID: strings.TrimSpace(input.UserID),
-		OwnerOrgID:  nullableText(input.OrgID),
-		Status:      status,
-		Column4:     strings.TrimSpace(input.Kind),
-		Column5:     strings.TrimSpace(input.Source),
-		Column6:     strings.TrimSpace(input.ProjectID),
-		Column7:     strings.TrimSpace(parsedQuery.ResidualText),
-		Column8:     resourceTagKeys(input.Tags),
-		Column9:     metadataFilterSpecs,
-		Column10:    nullableTimestamptz(input.CreatedAfter),
-		Column11:    nullableTimestamptz(input.CreatedBefore),
-		Column12:    strings.ToLower(strings.TrimSpace(input.Sharing)),
-		Column13:    descriptorFilters,
-		Column14:    factFilterEnabled,
-		Column15:    candidateIDs,
-		Limit:       limit,
-		Offset:      offset,
-	}
-	rows, err := s.queries.ListResourcesForUser(ctx, params)
-	if err != nil {
-		return domain.ResourceListPage{}, err
-	}
-	count, err := s.queries.CountResourcesForUser(ctx, sqlc.CountResourcesForUserParams{
-		OwnerUserID: params.OwnerUserID,
-		OwnerOrgID:  params.OwnerOrgID,
-		Status:      params.Status,
-		Column4:     params.Column4,
-		Column5:     params.Column5,
-		Column6:     params.Column6,
-		Column7:     params.Column7,
-		Column8:     params.Column8,
-		Column9:     params.Column9,
-		Column10:    params.Column10,
-		Column11:    params.Column11,
-		Column12:    params.Column12,
-		Column13:    params.Column13,
-		Column14:    params.Column14,
-		Column15:    params.Column15,
-	})
-	if err != nil {
-		return domain.ResourceListPage{}, err
-	}
-	resources := make([]domain.ResourceRecord, 0, len(rows))
-	for _, row := range rows {
-		resources = append(resources, resourceFromListResourcesForUserRow(row))
-	}
-	return domain.ResourceListPage{
-		Resources:  resources,
-		TotalCount: int(count),
-		Limit:      int(params.Limit),
-		Offset:     int(params.Offset),
-	}, nil
+	return s.resourcePage(ctx, resourceList{
+		from: `control_resources r`,
+		// In two parts, because the own files and those of other people are found by different indexes.
+		parts: []string{resourceOwnedSQL, `NOT ` + resourceOwnedSQL + ` AND ` + resourceSharedSQL},
+		order: `created_at DESC, resource_id`,
+	}, input)
 }
 
 func (s *PostgresStore) BulkTagResourcesForUser(ctx context.Context, input domain.BulkTagResourcesInput) (domain.BulkTagResourcesResult, error) {
@@ -4285,34 +4055,24 @@ func (s *PostgresStore) BulkTagResourcesForUser(ctx context.Context, input domai
 	resources := make([]domain.ResourceRecord, 0, len(resourceIDs))
 	events := make([]domain.ResourceEventRecord, 0, len(resourceIDs))
 	for _, resourceID := range resourceIDs {
-		selected, err := scanControlResourceRow(tx.QueryRow(ctx, `
-SELECT resource_id, owner_user_id, owner_org_id, owner_role, original_name, content_type, size_bytes, sha256,
-       storage_uri, storage_path, source_type, resource_kind, source_uri, project_id, status, created_at,
-       updated_at, deleted_at, retention_expires_at, metadata
-FROM control_resources
-WHERE resource_id = $1
-  AND owner_user_id = $2
-  AND COALESCE(owner_org_id, '') = $3
-  AND status = 'active'
-FOR UPDATE`, resourceID, ownerUserID, ownerOrgID))
+		resource, err := scanResource(tx.QueryRow(ctx, `
+SELECT `+resourceColumns+`
+FROM control_resources r
+WHERE r.resource_id = @resource_id AND r.status = 'active' AND `+resourceOwnedSQL+`
+FOR UPDATE`, pgx.StrictNamedArgs{"resource_id": resourceID, "user_id": ownerUserID, "org_id": ownerOrgID}))
 		if err != nil {
-			return domain.BulkTagResourcesResult{}, mapPgError(err)
+			return domain.BulkTagResourcesResult{}, err
 		}
-		resource := resourceFromRow(selected)
-		resource.Tags = mergeResourceTags(tagsForResource(resource), tags)
+		resource.Tags = mergeResourceTags(resource.Tags, tags)
 		resource.Metadata = resourceMetadataWithTags(resource.Metadata, resource.Tags)
-		updated, err := scanControlResourceRow(tx.QueryRow(ctx, `
-UPDATE control_resources
-SET metadata = $2,
-    updated_at = $3
-WHERE resource_id = $1
-RETURNING resource_id, owner_user_id, owner_org_id, owner_role, original_name, content_type, size_bytes, sha256,
-          storage_uri, storage_path, source_type, resource_kind, source_uri, project_id, status, created_at,
-          updated_at, deleted_at, retention_expires_at, metadata`, resourceID, jsonBytes(resource.Metadata), timestamptz(ts)))
+		updatedResource, err := scanResource(tx.QueryRow(ctx, `
+UPDATE control_resources r
+SET metadata = $2, updated_at = $3
+WHERE r.resource_id = $1
+RETURNING `+resourceColumns, resourceID, jsonBytes(resource.Metadata), timestamptz(ts)))
 		if err != nil {
-			return domain.BulkTagResourcesResult{}, mapPgError(err)
+			return domain.BulkTagResourcesResult{}, err
 		}
-		updatedResource := resourceFromRow(updated)
 		if err := upsertResourceSearchDocumentTx(ctx, tx, updatedResource); err != nil {
 			return domain.BulkTagResourcesResult{}, mapPgError(err)
 		}
@@ -5136,346 +4896,28 @@ ORDER BY m.position ASC, m.added_at ASC, m.resource_id ASC`,
 
 func (s *PostgresStore) ListResourcesForCollectionForUser(ctx context.Context, input domain.ResourceCollectionResourceListInput) (domain.ResourceListPage, error) {
 	collectionID := strings.TrimSpace(input.CollectionID)
-	ownerUserID := strings.TrimSpace(input.UserID)
-	ownerOrgID := strings.TrimSpace(input.OrgID)
-	kind := strings.TrimSpace(input.Kind)
-	source := strings.TrimSpace(input.Source)
-	projectID := strings.TrimSpace(input.ProjectID)
-	query := strings.TrimSpace(input.Query)
-	sharing := strings.ToLower(strings.TrimSpace(input.Sharing))
-	tagKeys := resourceTagKeys(input.Tags)
-	descriptorFilters := normalizeResourceDescriptors(input.Descriptors)
-	metadataFilterSpecs := resourceMetadataFilterSpecs(input.MetadataFilters)
-	if _, err := scanResourceCollectionRow(s.pool.QueryRow(ctx, `
-SELECT c.collection_id, c.owner_user_id, COALESCE(c.owner_org_id, ''), COALESCE(c.owner_role, ''),
-       COALESCE(c.project_id, ''), COALESCE(c.parent_collection_id, ''), c.name,
-       COALESCE(c.description, ''), c.collection_type, c.status,
-       COUNT(m.resource_id) FILTER (WHERE r.status = 'active')::bigint AS resource_count,
-       c.created_at, c.updated_at, c.metadata
-FROM control_resource_collections c
-LEFT JOIN control_resource_collection_members m ON m.collection_id = c.collection_id
-LEFT JOIN control_resources r ON r.resource_id = m.resource_id
-WHERE c.collection_id = $1
-  AND c.status = 'active'
-  AND (
-    (c.owner_user_id = $2 AND (COALESCE(c.owner_org_id, '') = '' OR c.owner_org_id = $3))
-    OR EXISTS (
-      SELECT 1
-      FROM control_resource_collection_share_grants g
-      WHERE g.collection_id = c.collection_id
-        AND g.status = 'active'
-        AND g.role = 'read'
-        AND (
-          COALESCE(g.grantee_user_id, '') = '`+domain.PublicResourceGranteeUserID+`'
-          OR (COALESCE(g.grantee_user_id, '') <> '' AND g.grantee_user_id = $2 AND (COALESCE(g.grantee_org_id, '') = '' OR g.grantee_org_id = $3))
-          OR (COALESCE(g.grantee_user_id, '') = '' AND COALESCE(g.grantee_org_id, '') <> '' AND g.grantee_org_id = $3)
-        )
-    )
-  )
-GROUP BY c.collection_id`, collectionID, ownerUserID, ownerOrgID)); err != nil {
-		return domain.ResourceListPage{}, mapPgError(err)
-	}
-	var total int
+	var readable bool
 	if err := s.pool.QueryRow(ctx, `
-SELECT COUNT(*)
-FROM control_resource_collection_members m
-JOIN control_resources r ON r.resource_id = m.resource_id
-LEFT JOIN control_resource_search_documents sd ON sd.resource_id = r.resource_id
-WHERE m.collection_id = $1
-  AND (
-    (r.owner_user_id = $2 AND (COALESCE(r.owner_org_id, '') = '' OR r.owner_org_id = $3))
-    OR EXISTS (
-      SELECT 1
-      FROM control_resource_share_grants g
-      WHERE g.resource_id = r.resource_id
-        AND g.status = 'active'
-        AND g.role = 'read'
-        AND (
-          COALESCE(g.grantee_user_id, '') = '`+domain.PublicResourceGranteeUserID+`'
-          OR (COALESCE(g.grantee_user_id, '') <> '' AND g.grantee_user_id = $2 AND (COALESCE(g.grantee_org_id, '') = '' OR g.grantee_org_id = $3))
-          OR (COALESCE(g.grantee_user_id, '') = '' AND COALESCE(g.grantee_org_id, '') <> '' AND g.grantee_org_id = $3)
-        )
-    )
-  )
-  AND r.status = 'active'
-  AND ($4::text = '' OR r.resource_kind = $4)
-  AND ($5::text = '' OR r.source_type = $5)
-  AND ($6::text = '' OR r.project_id = $6)
-  AND (
-    $7::text = ''
-    OR sd.search_vector @@ plainto_tsquery('simple', $7::text)
-    OR lower(COALESCE(sd.search_text, '')) LIKE '%' || lower($7::text) || '%'
-  )
-  AND (
-    cardinality($8::text[]) = 0
-    OR COALESCE(r.metadata->'tag_keys', '[]'::jsonb) ?& $8::text[]
-  )
-	AND (
-		cardinality($10::text[]) = 0
-		OR NOT EXISTS (
-      SELECT 1
-      FROM unnest($10::text[]) AS metadata_filters(filter)
-      CROSS JOIN LATERAL (
-        SELECT split_part(metadata_filters.filter, ':', 1) AS path,
-               split_part(metadata_filters.filter, ':', 2) AS operator,
-               substring(metadata_filters.filter from '^[^:]*:[^:]*:(.*)$') AS expected
-      ) mf
-      CROSS JOIN LATERAL (
-        SELECT r.metadata #> regexp_split_to_array(mf.path, E'\\.') AS actual_json,
-               r.metadata #>> regexp_split_to_array(mf.path, E'\\.') AS actual_text
-      ) mv
-      WHERE NOT (
-        (mf.operator = 'exists' AND mv.actual_json IS NOT NULL)
-        OR (mf.operator = 'eq' AND lower(COALESCE(mv.actual_text, '')) = lower(mf.expected))
-        OR (mf.operator = 'contains' AND lower(COALESCE(mv.actual_text, mv.actual_json::text, '')) LIKE '%' || lower(mf.expected) || '%')
-        OR (mf.operator = 'lt' AND CASE WHEN mv.actual_text ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' AND mf.expected ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' THEN mv.actual_text::numeric < mf.expected::numeric ELSE false END)
-        OR (mf.operator = 'lte' AND CASE WHEN mv.actual_text ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' AND mf.expected ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' THEN mv.actual_text::numeric <= mf.expected::numeric ELSE false END)
-        OR (mf.operator = 'gt' AND CASE WHEN mv.actual_text ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' AND mf.expected ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' THEN mv.actual_text::numeric > mf.expected::numeric ELSE false END)
-        OR (mf.operator = 'gte' AND CASE WHEN mv.actual_text ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' AND mf.expected ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' THEN mv.actual_text::numeric >= mf.expected::numeric ELSE false END)
-      )
-		)
-	)
-  AND ($11::timestamptz IS NULL OR r.created_at >= $11)
-  AND ($12::timestamptz IS NULL OR r.created_at <= $12)
-`+postgresResourceDescriptorFilterSQL("$13")+`
-  AND (
-    $9::text = ''
-    OR $9::text = 'all'
-    OR ($9::text = 'private' AND NOT EXISTS (
-      SELECT 1
-      FROM control_resource_share_grants g
-      WHERE g.resource_id = r.resource_id
-        AND g.status = 'active'
-    ))
-    OR ($9::text = 'public' AND EXISTS (
-      SELECT 1
-      FROM control_resource_share_grants g
-      WHERE g.resource_id = r.resource_id
-        AND g.status = 'active'
-        AND COALESCE(g.grantee_user_id, '') = '`+domain.PublicResourceGranteeUserID+`'
-    ))
-    OR ($9::text = 'shared' AND EXISTS (
-      SELECT 1
-      FROM control_resource_share_grants g
-      WHERE g.resource_id = r.resource_id
-        AND g.status = 'active'
-    ))
-    OR ($9::text = 'shared_by_me' AND NOT EXISTS (
-      SELECT 1
-      FROM control_resource_share_grants g
-      WHERE g.resource_id = r.resource_id
-        AND g.status = 'active'
-        AND COALESCE(g.grantee_user_id, '') = '`+domain.PublicResourceGranteeUserID+`'
-    ) AND EXISTS (
-      SELECT 1
-      FROM control_resource_share_grants g
-      WHERE g.resource_id = r.resource_id
-        AND g.status = 'active'
-    ))
-  )`, collectionID, ownerUserID, ownerOrgID, kind, source, projectID, query, tagKeys, sharing, metadataFilterSpecs, nullableTimestamptz(input.CreatedAfter), nullableTimestamptz(input.CreatedBefore), descriptorFilters).Scan(&total); err != nil {
+SELECT EXISTS (
+  SELECT 1 FROM control_resource_collections c
+  WHERE c.collection_id = @collection_id AND c.status = 'active' AND (`+collectionOwnedSQL+` OR `+collectionSharedSQL+`)
+)`, pgx.StrictNamedArgs{
+		"collection_id": collectionID,
+		"user_id":       strings.TrimSpace(input.UserID),
+		"org_id":        strings.TrimSpace(input.OrgID),
+	}).Scan(&readable); err != nil {
 		return domain.ResourceListPage{}, mapPgError(err)
 	}
-	limit := limit32(input.Limit, 200)
-	offset := offset32(input.Offset)
-	rows, err := s.pool.Query(ctx, `
-SELECT r.resource_id, r.owner_user_id, COALESCE(r.owner_org_id, ''), COALESCE(r.owner_role, ''),
-       r.original_name, COALESCE(r.content_type, ''), r.size_bytes, COALESCE(r.sha256, ''),
-       COALESCE(r.storage_uri, ''), COALESCE(r.storage_path, ''), r.source_type, r.resource_kind,
-       COALESCE(r.source_uri, ''), COALESCE(r.project_id, ''), r.status, r.created_at, r.updated_at,
-       r.deleted_at, r.retention_expires_at, r.metadata,
-       CASE
-         WHEN EXISTS (
-           SELECT 1
-           FROM control_resource_share_grants g
-           WHERE g.resource_id = r.resource_id
-             AND g.status = 'active'
-             AND COALESCE(g.grantee_user_id, '') = '`+domain.PublicResourceGranteeUserID+`'
-         ) THEN 'public'
-         WHEN (r.owner_user_id = $2 AND (COALESCE(r.owner_org_id, '') = '' OR r.owner_org_id = $3)) AND EXISTS (
-           SELECT 1
-           FROM control_resource_share_grants g
-           WHERE g.resource_id = r.resource_id
-             AND g.status = 'active'
-         ) THEN 'shared_by_me'
-         WHEN NOT (r.owner_user_id = $2 AND (COALESCE(r.owner_org_id, '') = '' OR r.owner_org_id = $3)) AND EXISTS (
-           SELECT 1
-           FROM control_resource_share_grants g
-           WHERE g.resource_id = r.resource_id
-             AND g.status = 'active'
-             AND (
-               COALESCE(g.grantee_user_id, '') = '`+domain.PublicResourceGranteeUserID+`'
-               OR (COALESCE(g.grantee_user_id, '') <> '' AND g.grantee_user_id = $2 AND (COALESCE(g.grantee_org_id, '') = '' OR g.grantee_org_id = $3))
-               OR (COALESCE(g.grantee_user_id, '') = '' AND COALESCE(g.grantee_org_id, '') <> '' AND g.grantee_org_id = $3)
-             )
-         ) THEN 'shared_with_me'
-         ELSE 'private'
-       END AS share_status,
-       CASE
-         WHEN EXISTS (
-           SELECT 1
-           FROM control_resource_share_grants g
-           WHERE g.resource_id = r.resource_id
-             AND g.status = 'active'
-             AND COALESCE(g.grantee_user_id, '') = '`+domain.PublicResourceGranteeUserID+`'
-         ) THEN (
-           SELECT count(*)::bigint
-           FROM control_resource_share_grants g
-           WHERE g.resource_id = r.resource_id
-             AND g.status = 'active'
-             AND COALESCE(g.grantee_user_id, '') = '`+domain.PublicResourceGranteeUserID+`'
-         )
-         WHEN r.owner_user_id = $2 AND (COALESCE(r.owner_org_id, '') = '' OR r.owner_org_id = $3) THEN (
-           SELECT count(*)::bigint
-           FROM control_resource_share_grants g
-           WHERE g.resource_id = r.resource_id
-             AND g.status = 'active'
-         )
-         ELSE (
-           SELECT count(*)::bigint
-           FROM control_resource_share_grants g
-           WHERE g.resource_id = r.resource_id
-             AND g.status = 'active'
-             AND (
-               COALESCE(g.grantee_user_id, '') = '`+domain.PublicResourceGranteeUserID+`'
-               OR (COALESCE(g.grantee_user_id, '') <> '' AND g.grantee_user_id = $2 AND (COALESCE(g.grantee_org_id, '') = '' OR g.grantee_org_id = $3))
-               OR (COALESCE(g.grantee_user_id, '') = '' AND COALESCE(g.grantee_org_id, '') <> '' AND g.grantee_org_id = $3)
-             )
-         )
-       END AS active_grant_count,
-       NOT EXISTS (
-         SELECT 1
-         FROM control_resource_share_grants g
-         WHERE g.resource_id = r.resource_id
-           AND g.status = 'active'
-           AND COALESCE(g.grantee_user_id, '') = '`+domain.PublicResourceGranteeUserID+`'
-       ) AND (r.owner_user_id = $2 AND (COALESCE(r.owner_org_id, '') = '' OR r.owner_org_id = $3)) AND EXISTS (
-         SELECT 1
-         FROM control_resource_share_grants g
-         WHERE g.resource_id = r.resource_id
-           AND g.status = 'active'
-       ) AS shared_by_me,
-       NOT (r.owner_user_id = $2 AND (COALESCE(r.owner_org_id, '') = '' OR r.owner_org_id = $3)) AND EXISTS (
-         SELECT 1
-         FROM control_resource_share_grants g
-         WHERE g.resource_id = r.resource_id
-           AND g.status = 'active'
-           AND (
-             COALESCE(g.grantee_user_id, '') = '`+domain.PublicResourceGranteeUserID+`'
-             OR (COALESCE(g.grantee_user_id, '') <> '' AND g.grantee_user_id = $2 AND (COALESCE(g.grantee_org_id, '') = '' OR g.grantee_org_id = $3))
-             OR (COALESCE(g.grantee_user_id, '') = '' AND COALESCE(g.grantee_org_id, '') <> '' AND g.grantee_org_id = $3)
-           )
-       ) AS shared_with_me
-FROM control_resource_collection_members m
-JOIN control_resources r ON r.resource_id = m.resource_id
-LEFT JOIN control_resource_search_documents sd ON sd.resource_id = r.resource_id
-WHERE m.collection_id = $1
-  AND (
-    (r.owner_user_id = $2 AND (COALESCE(r.owner_org_id, '') = '' OR r.owner_org_id = $3))
-    OR EXISTS (
-      SELECT 1
-      FROM control_resource_share_grants g
-      WHERE g.resource_id = r.resource_id
-        AND g.status = 'active'
-        AND g.role = 'read'
-        AND (
-          COALESCE(g.grantee_user_id, '') = '`+domain.PublicResourceGranteeUserID+`'
-          OR (COALESCE(g.grantee_user_id, '') <> '' AND g.grantee_user_id = $2 AND (COALESCE(g.grantee_org_id, '') = '' OR g.grantee_org_id = $3))
-          OR (COALESCE(g.grantee_user_id, '') = '' AND COALESCE(g.grantee_org_id, '') <> '' AND g.grantee_org_id = $3)
-        )
-    )
-  )
-  AND r.status = 'active'
-  AND ($4::text = '' OR r.resource_kind = $4)
-  AND ($5::text = '' OR r.source_type = $5)
-  AND ($6::text = '' OR r.project_id = $6)
-  AND (
-    $7::text = ''
-    OR sd.search_vector @@ plainto_tsquery('simple', $7::text)
-    OR lower(COALESCE(sd.search_text, '')) LIKE '%' || lower($7::text) || '%'
-  )
-  AND (
-    cardinality($8::text[]) = 0
-    OR COALESCE(r.metadata->'tag_keys', '[]'::jsonb) ?& $8::text[]
-  )
-	AND (
-		cardinality($10::text[]) = 0
-		OR NOT EXISTS (
-      SELECT 1
-      FROM unnest($10::text[]) AS metadata_filters(filter)
-      CROSS JOIN LATERAL (
-        SELECT split_part(metadata_filters.filter, ':', 1) AS path,
-               split_part(metadata_filters.filter, ':', 2) AS operator,
-               substring(metadata_filters.filter from '^[^:]*:[^:]*:(.*)$') AS expected
-      ) mf
-      CROSS JOIN LATERAL (
-        SELECT r.metadata #> regexp_split_to_array(mf.path, E'\\.') AS actual_json,
-               r.metadata #>> regexp_split_to_array(mf.path, E'\\.') AS actual_text
-      ) mv
-      WHERE NOT (
-        (mf.operator = 'exists' AND mv.actual_json IS NOT NULL)
-        OR (mf.operator = 'eq' AND lower(COALESCE(mv.actual_text, '')) = lower(mf.expected))
-        OR (mf.operator = 'contains' AND lower(COALESCE(mv.actual_text, mv.actual_json::text, '')) LIKE '%' || lower(mf.expected) || '%')
-        OR (mf.operator = 'lt' AND CASE WHEN mv.actual_text ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' AND mf.expected ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' THEN mv.actual_text::numeric < mf.expected::numeric ELSE false END)
-        OR (mf.operator = 'lte' AND CASE WHEN mv.actual_text ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' AND mf.expected ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' THEN mv.actual_text::numeric <= mf.expected::numeric ELSE false END)
-        OR (mf.operator = 'gt' AND CASE WHEN mv.actual_text ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' AND mf.expected ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' THEN mv.actual_text::numeric > mf.expected::numeric ELSE false END)
-        OR (mf.operator = 'gte' AND CASE WHEN mv.actual_text ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' AND mf.expected ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' THEN mv.actual_text::numeric >= mf.expected::numeric ELSE false END)
-      )
-		)
-	)
-  AND ($11::timestamptz IS NULL OR r.created_at >= $11)
-  AND ($12::timestamptz IS NULL OR r.created_at <= $12)
-`+postgresResourceDescriptorFilterSQL("$13")+`
-  AND (
-    $9::text = ''
-    OR $9::text = 'all'
-    OR ($9::text = 'private' AND NOT EXISTS (
-      SELECT 1
-      FROM control_resource_share_grants g
-      WHERE g.resource_id = r.resource_id
-        AND g.status = 'active'
-    ))
-    OR ($9::text = 'public' AND EXISTS (
-      SELECT 1
-      FROM control_resource_share_grants g
-      WHERE g.resource_id = r.resource_id
-        AND g.status = 'active'
-        AND COALESCE(g.grantee_user_id, '') = '`+domain.PublicResourceGranteeUserID+`'
-    ))
-    OR ($9::text = 'shared' AND EXISTS (
-      SELECT 1
-      FROM control_resource_share_grants g
-      WHERE g.resource_id = r.resource_id
-        AND g.status = 'active'
-    ))
-    OR ($9::text = 'shared_by_me' AND NOT EXISTS (
-      SELECT 1
-      FROM control_resource_share_grants g
-      WHERE g.resource_id = r.resource_id
-        AND g.status = 'active'
-        AND COALESCE(g.grantee_user_id, '') = '`+domain.PublicResourceGranteeUserID+`'
-    ) AND EXISTS (
-      SELECT 1
-      FROM control_resource_share_grants g
-      WHERE g.resource_id = r.resource_id
-        AND g.status = 'active'
-    ))
-  )
-ORDER BY m.position ASC, m.added_at ASC, m.resource_id ASC
-LIMIT $14 OFFSET $15`, collectionID, ownerUserID, ownerOrgID, kind, source, projectID, query, tagKeys, sharing, metadataFilterSpecs, nullableTimestamptz(input.CreatedAfter), nullableTimestamptz(input.CreatedBefore), descriptorFilters, limit, offset)
-	if err != nil {
-		return domain.ResourceListPage{}, mapPgError(err)
+	if !readable {
+		return domain.ResourceListPage{}, ErrNotFound
 	}
-	defer rows.Close()
-	resources, err := scanResourceRowsWithShareSummary(rows)
-	if err != nil {
-		return domain.ResourceListPage{}, err
-	}
-	return domain.ResourceListPage{
-		Resources:  resources,
-		TotalCount: total,
-		Limit:      int(limit),
-		Offset:     int(offset),
-	}, nil
+	return s.resourcePage(ctx, resourceList{
+		from:    `control_resource_collection_members m JOIN control_resources r ON r.resource_id = m.resource_id`,
+		parts:   []string{`m.collection_id = @collection_id AND (` + resourceOwnedSQL + ` OR ` + resourceSharedSQL + `)`},
+		columns: `, m.position, m.added_at`,
+		order:   `position, added_at, resource_id`,
+		args:    pgx.StrictNamedArgs{"collection_id": collectionID},
+	}, collectionResourceFilter(input))
 }
 
 func (s *PostgresStore) SoftDeleteResourceForUser(ctx context.Context, resourceID string, userID string, orgID string, deletedAt time.Time) (domain.ResourceRecord, error) {
@@ -6022,39 +5464,6 @@ func resourceFromRow(row sqlc.ControlResource) domain.ResourceRecord {
 	return resourceWithNormalizedTags(resource)
 }
 
-func resourceFromListResourcesForUserRow(row sqlc.ListResourcesForUserRow) domain.ResourceRecord {
-	resource := domain.ResourceRecord{
-		ResourceID:         row.ResourceID,
-		OriginalName:       row.OriginalName,
-		ContentType:        textValue(row.ContentType),
-		SizeBytes:          row.SizeBytes,
-		SHA256:             textValue(row.Sha256),
-		StorageURI:         textValue(row.StorageUri),
-		StoragePath:        textValue(row.StoragePath),
-		SourceType:         row.SourceType,
-		ResourceKind:       row.ResourceKind,
-		SourceURI:          textValue(row.SourceUri),
-		ProjectID:          textValue(row.ProjectID),
-		OwnerUserID:        row.OwnerUserID,
-		OwnerOrgID:         textValue(row.OwnerOrgID),
-		OwnerRole:          textValue(row.OwnerRole),
-		Status:             row.Status,
-		CreatedAt:          timeValue(row.CreatedAt),
-		UpdatedAt:          timeValue(row.UpdatedAt),
-		DeletedAt:          timeValue(row.DeletedAt),
-		RetentionExpiresAt: timeValue(row.RetentionExpiresAt),
-		Metadata:           jsonMap(row.Metadata),
-		ShareSummary: domain.ResourceShareSummary{
-			ShareStatus:      row.ShareStatus,
-			ActiveGrantCount: int(row.ActiveGrantCount),
-			SharedByMe:       row.SharedByMe,
-			SharedWithMe:     row.SharedWithMe,
-			Public:           row.ShareStatus == "public",
-		},
-	}
-	return resourceWithNormalizedTags(resource)
-}
-
 func uploadSessionFromRow(row sqlc.ControlUploadSession) domain.UploadSessionRecord {
 	return domain.UploadSessionRecord{
 		SessionID:          row.SessionID,
@@ -6280,57 +5689,6 @@ func createInheritedResourceShareGrantTx(ctx context.Context, tx pgx.Tx, resourc
 		CreatedAt:       createdAt,
 		Metadata:        metadata,
 	})
-}
-
-func scanResourceRowsWithShareSummary(rows pgx.Rows) ([]domain.ResourceRecord, error) {
-	resources := []domain.ResourceRecord{}
-	for rows.Next() {
-		var resource domain.ResourceRecord
-		var deletedAt pgtype.Timestamptz
-		var retentionExpiresAt pgtype.Timestamptz
-		var metadata []byte
-		var activeGrantCount int64
-		if err := rows.Scan(
-			&resource.ResourceID,
-			&resource.OwnerUserID,
-			&resource.OwnerOrgID,
-			&resource.OwnerRole,
-			&resource.OriginalName,
-			&resource.ContentType,
-			&resource.SizeBytes,
-			&resource.SHA256,
-			&resource.StorageURI,
-			&resource.StoragePath,
-			&resource.SourceType,
-			&resource.ResourceKind,
-			&resource.SourceURI,
-			&resource.ProjectID,
-			&resource.Status,
-			&resource.CreatedAt,
-			&resource.UpdatedAt,
-			&deletedAt,
-			&retentionExpiresAt,
-			&metadata,
-			&resource.ShareSummary.ShareStatus,
-			&activeGrantCount,
-			&resource.ShareSummary.SharedByMe,
-			&resource.ShareSummary.SharedWithMe,
-		); err != nil {
-			return nil, err
-		}
-		resource.CreatedAt = resource.CreatedAt.UTC()
-		resource.UpdatedAt = resource.UpdatedAt.UTC()
-		resource.DeletedAt = timeValue(deletedAt)
-		resource.RetentionExpiresAt = timeValue(retentionExpiresAt)
-		resource.Metadata = jsonMap(metadata)
-		resource.ShareSummary.ActiveGrantCount = int(activeGrantCount)
-		resource.ShareSummary.Public = resource.ShareSummary.ShareStatus == "public"
-		resources = append(resources, resourceWithNormalizedTags(resource))
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return resources, nil
 }
 
 func resourceEventFromRow(row sqlc.ControlResourceEvent) domain.ResourceEventRecord {

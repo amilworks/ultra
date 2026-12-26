@@ -1,11 +1,9 @@
 package store
 
 import (
-	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 )
@@ -323,23 +321,6 @@ func mergeResourceTags(existing []string, added []string) []string {
 	return normalizeResourceTags(merged)
 }
 
-func resourceMatchesTags(resource domain.ResourceRecord, required []string) bool {
-	normalizedRequired := normalizeResourceTags(required)
-	if len(normalizedRequired) == 0 {
-		return true
-	}
-	have := map[string]bool{}
-	for _, tag := range tagsForResource(resource) {
-		have[strings.ToLower(tag)] = true
-	}
-	for _, tag := range normalizedRequired {
-		if !have[strings.ToLower(tag)] {
-			return false
-		}
-	}
-	return true
-}
-
 func resourceSearchDocument(resource domain.ResourceRecord) string {
 	parts := make([]string, 0, 16)
 	appendSearchPart := func(value string) {
@@ -413,32 +394,6 @@ func appendResourceMetadataSearchValues(value any, appendSearchPart func(string)
 	}
 }
 
-var resourceDescriptorMetadataPaths = [][]string{
-	{"label"},
-	{"labels"},
-	{"descriptor"},
-	{"descriptors"},
-	{"scientific_descriptor"},
-	{"scientific_descriptors"},
-	{"diagnosis"},
-	{"diagnoses"},
-	{"modality"},
-	{"organism"},
-	{"species"},
-	{"data_agent", "caption_resources", "caption"},
-	{"data_agent", "caption_resources", "summary"},
-	{"data_agent", "extract_metadata", "caption"},
-	{"data_agent", "extract_metadata", "summary"},
-	{"data_agent", "extract_metadata", "label"},
-	{"data_agent", "extract_metadata", "labels"},
-	{"data_agent", "extract_metadata", "descriptor"},
-	{"data_agent", "extract_metadata", "descriptors"},
-	{"data_agent", "extract_metadata", "scientific_descriptor"},
-	{"data_agent", "extract_metadata", "scientific_descriptors"},
-	{"data_agent", "quality_check_resources", "summary"},
-	{"data_agent", "organize_resources", "summary"},
-}
-
 func normalizeResourceDescriptors(descriptors []string) []string {
 	out := make([]string, 0, len(descriptors))
 	seen := map[string]bool{}
@@ -457,84 +412,6 @@ func normalizeResourceDescriptors(descriptors []string) []string {
 	return out
 }
 
-func resourceMatchesDescriptors(resource domain.ResourceRecord, required []string) bool {
-	normalizedRequired := normalizeResourceDescriptors(required)
-	if len(normalizedRequired) == 0 {
-		return true
-	}
-	values := make([]string, 0, len(resourceDescriptorMetadataPaths)+len(resource.Tags))
-	values = append(values, tagsForResource(resource)...)
-	for _, path := range resourceDescriptorMetadataPaths {
-		value, ok := metadataValueAtPath(resource.Metadata, path)
-		if !ok {
-			continue
-		}
-		appendResourceDescriptorValues(&values, value)
-	}
-	haystack := strings.ToLower(strings.Join(values, "\x00"))
-	for _, descriptor := range normalizedRequired {
-		if !strings.Contains(haystack, strings.ToLower(strings.TrimSpace(descriptor))) {
-			return false
-		}
-	}
-	return true
-}
-
-func appendResourceDescriptorValues(values *[]string, value any) {
-	switch typed := value.(type) {
-	case nil:
-		return
-	case string:
-		if strings.TrimSpace(typed) != "" {
-			*values = append(*values, typed)
-		}
-	case []string:
-		for _, item := range typed {
-			appendResourceDescriptorValues(values, item)
-		}
-	case []any:
-		for _, item := range typed {
-			appendResourceDescriptorValues(values, item)
-		}
-	case domain.JSONMap:
-		for _, item := range typed {
-			appendResourceDescriptorValues(values, item)
-		}
-	case map[string]any:
-		for _, item := range typed {
-			appendResourceDescriptorValues(values, item)
-		}
-	default:
-		text := strings.TrimSpace(fmt.Sprint(typed))
-		if text != "" {
-			*values = append(*values, text)
-		}
-	}
-}
-
-func resourceMatchesCreatedRange(resource domain.ResourceRecord, createdAfter time.Time, createdBefore time.Time) bool {
-	createdAt := resource.CreatedAt.UTC()
-	if !createdAfter.IsZero() && createdAt.Before(createdAfter.UTC()) {
-		return false
-	}
-	if !createdBefore.IsZero() && createdAt.After(createdBefore.UTC()) {
-		return false
-	}
-	return true
-}
-
-func resourceMatchesMetadataFilters(resource domain.ResourceRecord, filters []domain.ResourceMetadataFilter) bool {
-	if len(filters) == 0 {
-		return true
-	}
-	for _, filter := range filters {
-		if !resourceMatchesMetadataFilter(resource.Metadata, filter) {
-			return false
-		}
-	}
-	return true
-}
-
 func resourceMetadataFilterSpecs(filters []domain.ResourceMetadataFilter) []string {
 	specs := make([]string, 0, len(filters))
 	for _, filter := range filters {
@@ -547,149 +424,4 @@ func resourceMetadataFilterSpecs(filters []domain.ResourceMetadataFilter) []stri
 		specs = append(specs, path+":"+operator+":"+value)
 	}
 	return specs
-}
-
-func resourceMatchesMetadataFilter(metadata domain.JSONMap, filter domain.ResourceMetadataFilter) bool {
-	path := metadataFilterPath(filter.Path)
-	operator := strings.ToLower(strings.TrimSpace(filter.Operator))
-	value := strings.TrimSpace(filter.Value)
-	if len(path) == 0 || operator == "" {
-		return false
-	}
-	actual, ok := metadataValueAtPath(metadata, path)
-	switch operator {
-	case "exists":
-		return ok
-	case "eq":
-		return ok && metadataValueEquals(actual, value)
-	case "contains":
-		return ok && metadataValueContains(actual, value)
-	case "lt", "lte", "gt", "gte":
-		if !ok {
-			return false
-		}
-		actualNumber, actualOK := metadataValueFloat(actual)
-		wantNumber, wantOK := strconv.ParseFloat(value, 64)
-		if actualOK != nil || wantOK != nil {
-			return false
-		}
-		switch operator {
-		case "lt":
-			return actualNumber < wantNumber
-		case "lte":
-			return actualNumber <= wantNumber
-		case "gt":
-			return actualNumber > wantNumber
-		case "gte":
-			return actualNumber >= wantNumber
-		}
-	}
-	return false
-}
-
-func metadataFilterPath(path string) []string {
-	parts := strings.Split(strings.TrimSpace(path), ".")
-	out := make([]string, 0, len(parts))
-	for _, part := range parts {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			return nil
-		}
-		out = append(out, part)
-	}
-	return out
-}
-
-func metadataValueAtPath(metadata domain.JSONMap, path []string) (any, bool) {
-	if metadata == nil || len(path) == 0 {
-		return nil, false
-	}
-	var current any = metadata
-	for _, part := range path {
-		currentMap, ok := resourceMetadataMap(current)
-		if !ok {
-			return nil, false
-		}
-		value, ok := currentMap[part]
-		if !ok {
-			return nil, false
-		}
-		current = value
-	}
-	return current, true
-}
-
-func metadataValueEquals(value any, want string) bool {
-	switch typed := value.(type) {
-	case nil:
-		return want == ""
-	case string:
-		return strings.EqualFold(strings.TrimSpace(typed), want)
-	case bool:
-		return strings.EqualFold(strconv.FormatBool(typed), want)
-	case int:
-		return metadataNumberEquals(float64(typed), want)
-	case int64:
-		return metadataNumberEquals(float64(typed), want)
-	case float64:
-		return metadataNumberEquals(typed, want)
-	case json.Number:
-		number, err := typed.Float64()
-		return err == nil && metadataNumberEquals(number, want)
-	default:
-		return strings.EqualFold(strings.TrimSpace(fmt.Sprint(typed)), want)
-	}
-}
-
-func metadataNumberEquals(value float64, want string) bool {
-	wantNumber, err := strconv.ParseFloat(want, 64)
-	return err == nil && value == wantNumber
-}
-
-func metadataValueContains(value any, want string) bool {
-	needle := strings.ToLower(strings.TrimSpace(want))
-	if needle == "" {
-		return true
-	}
-	switch typed := value.(type) {
-	case string:
-		return strings.Contains(strings.ToLower(typed), needle)
-	case []string:
-		for _, item := range typed {
-			if strings.Contains(strings.ToLower(item), needle) {
-				return true
-			}
-		}
-		return false
-	case []any:
-		for _, item := range typed {
-			if metadataValueContains(item, needle) {
-				return true
-			}
-		}
-		return false
-	default:
-		encoded, err := json.Marshal(typed)
-		if err != nil {
-			return strings.Contains(strings.ToLower(fmt.Sprint(typed)), needle)
-		}
-		return strings.Contains(strings.ToLower(string(encoded)), needle)
-	}
-}
-
-func metadataValueFloat(value any) (float64, error) {
-	switch typed := value.(type) {
-	case int:
-		return float64(typed), nil
-	case int64:
-		return float64(typed), nil
-	case float64:
-		return typed, nil
-	case json.Number:
-		return typed.Float64()
-	case string:
-		return strconv.ParseFloat(strings.TrimSpace(typed), 64)
-	default:
-		return 0, fmt.Errorf("metadata value is not numeric")
-	}
 }

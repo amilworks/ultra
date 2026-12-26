@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -2894,122 +2896,44 @@ func (s *MemoryStore) ListResourcesForCollectionForUser(ctx context.Context, inp
 	if !ok || !s.collectionReadableByUserLocked(collection, input.UserID, input.OrgID) || strings.TrimSpace(collection.Status) != "active" {
 		return domain.ResourceListPage{}, ErrNotFound
 	}
-	query := strings.ToLower(strings.TrimSpace(input.Query))
-	kind := strings.TrimSpace(input.Kind)
-	source := strings.TrimSpace(input.Source)
-	projectID := strings.TrimSpace(input.ProjectID)
-	sharing := strings.ToLower(strings.TrimSpace(input.Sharing))
 	members := s.collectionMembersForCollectionLocked(collection.CollectionID)
-	resources := make([]domain.ResourceRecord, 0, len(members))
+	files := make([]domain.ResourceRecord, 0, len(members))
 	for _, member := range members {
-		resource, ok := s.resources[member.ResourceID]
-		if !ok || !s.resourceReadableByUserLocked(resource, input.UserID, input.OrgID) || strings.TrimSpace(resource.Status) != "active" {
+		files = append(files, s.resources[member.ResourceID])
+	}
+	return s.resourcePageLocked(files, collectionResourceFilter(input)), nil
+}
+
+// resourcePageLocked returns those of the files that the reader may see and that meet the filter, in the given order.
+func (s *MemoryStore) resourcePageLocked(files []domain.ResourceRecord, input domain.ResourceListInput) domain.ResourceListPage {
+	found := make([]domain.ResourceRecord, 0, len(files))
+	for _, resource := range files {
+		if !resourceMatchesFilter(resource, input) || !s.resourceReadableByUserLocked(resource, input.UserID, input.OrgID) {
 			continue
 		}
-		if kind != "" && resource.ResourceKind != kind {
-			continue
-		}
-		if source != "" && resource.SourceType != source {
-			continue
-		}
-		if projectID != "" && resource.ProjectID != projectID {
-			continue
-		}
-		if query != "" && !resourceRecordMatchesQuery(resource, query) {
-			continue
-		}
-		if !resourceMatchesTags(resource, input.Tags) {
-			continue
-		}
-		if !resourceMatchesDescriptors(resource, input.Descriptors) {
-			continue
-		}
-		if !resourceMatchesMetadataFilters(resource, input.MetadataFilters) {
-			continue
-		}
-		if !resourceMatchesCreatedRange(resource, input.CreatedAfter, input.CreatedBefore) {
-			continue
-		}
-		shareSummary := s.resourceShareSummaryLocked(resource, input.UserID, input.OrgID)
-		if !resourceMatchesSharingFilter(shareSummary, sharing) {
+		summary := s.resourceShareSummaryLocked(resource, input.UserID, input.OrgID)
+		if !resourceMatchesSharingFilter(summary, strings.ToLower(strings.TrimSpace(input.Sharing))) {
 			continue
 		}
 		resource = resourceWithNormalizedTags(resource)
-		resource.ShareSummary = shareSummary
-		resources = append(resources, resource)
+		resource.ShareSummary = summary
+		found = append(found, resource)
 	}
 	return domain.ResourceListPage{
-		Resources:  pageOf(resources, input.Limit, input.Offset, resourcePageSize),
-		TotalCount: len(resources),
+		Resources:  pageOf(found, input.Limit, input.Offset, resourcePageSize),
+		TotalCount: len(found),
 		Limit:      int(limit32(input.Limit, resourcePageSize)),
 		Offset:     max(input.Offset, 0),
-	}, nil
+	}
 }
 
 func (s *MemoryStore) ListResourcesForUser(ctx context.Context, input domain.ResourceListInput) (domain.ResourceListPage, error) {
 	_ = ctx
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	status := strings.TrimSpace(input.Status)
-	if status == "" {
-		status = "active"
-	}
-	query := strings.ToLower(strings.TrimSpace(input.Query))
-	kind := strings.TrimSpace(input.Kind)
-	source := strings.TrimSpace(input.Source)
-	projectID := strings.TrimSpace(input.ProjectID)
-	sharing := strings.ToLower(strings.TrimSpace(input.Sharing))
-	resources := make([]domain.ResourceRecord, 0, len(s.resources))
-	for _, resource := range s.resources {
-		if strings.TrimSpace(resource.Status) != status {
-			continue
-		}
-		if status == "active" {
-			if !s.resourceReadableByUserLocked(resource, input.UserID, input.OrgID) {
-				continue
-			}
-		} else if !resourceVisibleToOwner(resource, input.UserID, input.OrgID) {
-			continue
-		}
-		if kind != "" && resource.ResourceKind != kind {
-			continue
-		}
-		if source != "" && resource.SourceType != source {
-			continue
-		}
-		if projectID != "" && resource.ProjectID != projectID {
-			continue
-		}
-		if query != "" && !resourceRecordMatchesQuery(resource, query) {
-			continue
-		}
-		if !resourceMatchesTags(resource, input.Tags) {
-			continue
-		}
-		if !resourceMatchesDescriptors(resource, input.Descriptors) {
-			continue
-		}
-		if !resourceMatchesMetadataFilters(resource, input.MetadataFilters) {
-			continue
-		}
-		if !resourceMatchesCreatedRange(resource, input.CreatedAfter, input.CreatedBefore) {
-			continue
-		}
-		shareSummary := s.resourceShareSummaryLocked(resource, input.UserID, input.OrgID)
-		if !resourceMatchesSharingFilter(shareSummary, sharing) {
-			continue
-		}
-		resource = resourceWithNormalizedTags(resource)
-		resource.ShareSummary = shareSummary
-		resources = append(resources, resource)
-	}
-	sortResourcesNewestFirst(resources)
-	return domain.ResourceListPage{
-		Resources:  pageOf(resources, input.Limit, input.Offset, resourcePageSize),
-		TotalCount: len(resources),
-		Limit:      int(limit32(input.Limit, resourcePageSize)),
-		Offset:     max(input.Offset, 0),
-	}, nil
+	files := slices.Collect(maps.Values(s.resources))
+	sortResourcesNewestFirst(files)
+	return s.resourcePageLocked(files, input), nil
 }
 
 func (s *MemoryStore) BulkTagResourcesForUser(ctx context.Context, input domain.BulkTagResourcesInput) (domain.BulkTagResourcesResult, error) {
@@ -3738,9 +3662,13 @@ func resourceVisibleToOwner(resource domain.ResourceRecord, userID string, orgID
 	return ownerOrgID == "" || ownerOrgID == strings.TrimSpace(orgID)
 }
 
+// resourceReadableByUserLocked: a deleted file is only for its owner.
 func (s *MemoryStore) resourceReadableByUserLocked(resource domain.ResourceRecord, userID string, orgID string) bool {
 	if resourceVisibleToOwner(resource, userID, orgID) {
 		return true
+	}
+	if strings.TrimSpace(resource.Status) != "active" {
+		return false
 	}
 	resourceID := strings.TrimSpace(resource.ResourceID)
 	for _, grant := range s.resourceGrants {
@@ -3754,55 +3682,32 @@ func (s *MemoryStore) resourceReadableByUserLocked(resource domain.ResourceRecor
 	return false
 }
 
+// resourceShareSummaryLocked tells the owner of every active share of a file, everybody else only of those that
+// concern them.
 func (s *MemoryStore) resourceShareSummaryLocked(resource domain.ResourceRecord, userID string, orgID string) domain.ResourceShareSummary {
-	resourceID := strings.TrimSpace(resource.ResourceID)
-	isOwner := resourceVisibleToOwner(resource, userID, orgID)
-	activeGrantCount := 0
-	matchingGrantCount := 0
-	publicGrantCount := 0
+	active, public, personal := 0, 0, 0
 	for _, grant := range s.resourceGrants {
-		if strings.TrimSpace(grant.ResourceID) != resourceID || strings.TrimSpace(grant.Status) != "active" {
+		if grant.ResourceID != resource.ResourceID || grant.Status != "active" {
 			continue
 		}
-		if strings.TrimSpace(grant.GranteeUserID) == domain.PublicResourceGranteeUserID {
-			publicGrantCount++
-		}
-		if isOwner {
-			activeGrantCount++
-		}
-		if resourceGrantMatchesPrincipal(grant, userID, orgID) {
-			matchingGrantCount++
+		active++
+		if grant.GranteeUserID == domain.PublicResourceGranteeUserID {
+			public++
+		} else if resourceGrantMatchesPrincipal(grant, userID, orgID) {
+			personal++
 		}
 	}
-	if isOwner && activeGrantCount > 0 {
-		if publicGrantCount > 0 {
-			return domain.ResourceShareSummary{
-				ShareStatus:      "public",
-				ActiveGrantCount: publicGrantCount,
-				Public:           true,
-			}
-		}
-		return domain.ResourceShareSummary{
-			ShareStatus:      "shared_by_me",
-			ActiveGrantCount: activeGrantCount,
-			SharedByMe:       true,
-		}
+	owned := resourceVisibleToOwner(resource, userID, orgID)
+	summary := domain.ResourceShareSummary{ShareStatus: "private", SharedWithMe: !owned && personal > 0}
+	switch {
+	case public > 0:
+		summary.ShareStatus, summary.ActiveGrantCount, summary.Public = "public", public, true
+	case owned && active > 0:
+		summary.ShareStatus, summary.ActiveGrantCount, summary.SharedByMe = "shared_by_me", active, true
+	case summary.SharedWithMe:
+		summary.ShareStatus, summary.ActiveGrantCount = "shared_with_me", personal
 	}
-	if publicGrantCount > 0 {
-		return domain.ResourceShareSummary{
-			ShareStatus:      "public",
-			ActiveGrantCount: publicGrantCount,
-			Public:           true,
-		}
-	}
-	if !isOwner && matchingGrantCount > 0 {
-		return domain.ResourceShareSummary{
-			ShareStatus:      "shared_with_me",
-			ActiveGrantCount: matchingGrantCount,
-			SharedWithMe:     true,
-		}
-	}
-	return domain.ResourceShareSummary{ShareStatus: "private"}
+	return summary
 }
 
 func resourceGrantMatchesPrincipal(grant domain.ResourceShareGrantRecord, userID string, orgID string) bool {
@@ -3820,15 +3725,13 @@ func resourceGrantMatchesPrincipal(grant domain.ResourceShareGrantRecord, userID
 }
 
 func resourceMatchesSharingFilter(summary domain.ResourceShareSummary, sharing string) bool {
-	switch strings.ToLower(strings.TrimSpace(sharing)) {
+	switch sharing {
 	case "", "all":
 		return true
 	case "shared":
-		return summary.ShareStatus == "shared_by_me" || summary.ShareStatus == "shared_with_me" || summary.ShareStatus == "public"
-	case "private", "shared_by_me", "shared_with_me", "public":
-		return summary.ShareStatus == sharing
+		return summary.ShareStatus != "private"
 	default:
-		return false
+		return summary.ShareStatus == sharing
 	}
 }
 
@@ -3880,10 +3783,6 @@ func uploadChunkKey(sessionID string, fileToken string, chunkIndex int) string {
 
 func collectionMemberKey(collectionID string, resourceID string) string {
 	return strings.TrimSpace(collectionID) + "\x00" + strings.TrimSpace(resourceID)
-}
-
-func resourceRecordMatchesQuery(resource domain.ResourceRecord, query string) bool {
-	return resourceMatchesParsedSearchQuery(resource, parseResourceSearchQuery(query))
 }
 
 func resourceCollectionMatchesQuery(collection domain.ResourceCollectionRecord, query string) bool {

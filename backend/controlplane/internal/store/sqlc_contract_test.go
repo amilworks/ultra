@@ -66,11 +66,6 @@ func TestSQLCThreadListContractIncludesPaginationAndCount(t *testing.T) {
 			gen:    "func (q *Queries) UpsertResource",
 		},
 		{
-			name:   "tenant resource list query",
-			source: "-- name: ListResourcesForUser :many",
-			gen:    "func (q *Queries) ListResourcesForUser",
-		},
-		{
 			name:   "resource lifecycle fence query",
 			source: "-- name: ListResourceLifecycleFenceCandidates :many",
 			gen:    "func (q *Queries) ListResourceLifecycleFenceCandidates",
@@ -315,98 +310,12 @@ func TestSchemaHasResourceRetentionObjects(t *testing.T) {
 	}
 }
 
-func TestGetResourceForUserSQLCContractIncludesPublicShareGrants(t *testing.T) {
+func TestSchemaHasTheResourceSearchTables(t *testing.T) {
 	t.Parallel()
 
-	source, err := os.ReadFile("queries.sql")
-	if err != nil {
-		t.Fatalf("read queries.sql: %v", err)
-	}
-	generated, err := os.ReadFile("sqlc/queries.sql.go")
-	if err != nil {
-		t.Fatalf("read generated sqlc queries: %v", err)
-	}
-	publicPredicate := "COALESCE(g.grantee_user_id, '') = '__public__'"
-	for _, contract := range []struct {
-		name  string
-		text  string
-		start string
-		end   string
-	}{
-		{name: "queries.sql", text: string(source), start: "-- name: GetResourceForUser :one", end: "-- name: GetResourceForOwner :one"},
-		{name: "generated sqlc", text: string(generated), start: "const getResourceForUser = `", end: "type GetResourceForUserParams struct"},
-	} {
-		start := strings.Index(contract.text, contract.start)
-		if start < 0 {
-			t.Fatalf("%s missing %q", contract.name, contract.start)
-		}
-		endOffset := strings.Index(contract.text[start:], contract.end)
-		if endOffset < 0 {
-			t.Fatalf("%s missing %q after GetResourceForUser", contract.name, contract.end)
-		}
-		section := contract.text[start : start+endOffset]
-		if !strings.Contains(section, publicPredicate) {
-			t.Fatalf("%s GetResourceForUser omits active public grants", contract.name)
-		}
-	}
-}
-
-func TestResourceSearchQueriesUseMetadataValuesNotSerializedJSONKeys(t *testing.T) {
-	t.Parallel()
-
-	source, err := os.ReadFile("queries.sql")
-	if err != nil {
-		t.Fatalf("read queries.sql: %v", err)
-	}
-	generated, err := os.ReadFile("sqlc/queries.sql.go")
-	if err != nil {
-		t.Fatalf("read generated sqlc queries: %v", err)
-	}
-	postgres, err := os.ReadFile("postgres.go")
-	if err != nil {
-		t.Fatalf("read postgres.go: %v", err)
-	}
 	schema, err := os.ReadFile("schema.sql")
 	if err != nil {
 		t.Fatalf("read schema.sql: %v", err)
-	}
-	for _, file := range []struct {
-		name string
-		text string
-	}{
-		{name: "queries.sql", text: string(source)},
-		{name: "sqlc/queries.sql.go", text: string(generated)},
-		{name: "postgres.go", text: string(postgres)},
-	} {
-		if strings.Contains(file.text, "lower(COALESCE(r.metadata::text") {
-			t.Fatalf("%s still searches serialized resource metadata JSON keys", file.name)
-		}
-		if strings.Contains(file.text, "jsonb_path_query(r.metadata") {
-			t.Fatalf("%s still scans resource metadata JSON values at query time", file.name)
-		}
-		if !strings.Contains(file.text, "control_resource_search_documents") {
-			t.Fatalf("%s missing durable resource search-document query wiring", file.name)
-		}
-		if !strings.Contains(file.text, "search_vector @@ plainto_tsquery('simple'") {
-			t.Fatalf("%s missing indexable resource search-vector predicate", file.name)
-		}
-		if !strings.Contains(file.text, "lower(sd.search_text) LIKE") && !strings.Contains(file.text, "lower(COALESCE(sd.search_text") {
-			t.Fatalf("%s missing phrase-preserving resource search-text predicate", file.name)
-		}
-	}
-	if !strings.Contains(string(postgres), "control_resource_search_facts") {
-		t.Fatalf("postgres.go missing durable resource search-fact candidate lookup")
-	}
-	for _, file := range []struct {
-		name string
-		text string
-	}{
-		{name: "queries.sql", text: string(source)},
-		{name: "sqlc/queries.sql.go", text: string(generated)},
-	} {
-		if !strings.Contains(file.text, "r.resource_id = ANY($15::text[])") {
-			t.Fatalf("%s missing indexed fact candidate filter", file.name)
-		}
 	}
 	for _, want := range []string{
 		"CREATE TABLE IF NOT EXISTS control_resource_search_documents",
@@ -436,7 +345,6 @@ func TestSchemaDoesNotCarryRedundantSequenceIndexes(t *testing.T) {
 	for _, redundant := range []string{
 		"CREATE INDEX IF NOT EXISTS control_run_events_run_sequence_idx",
 		"CREATE INDEX IF NOT EXISTS control_run_events_run_event_idx",
-		"CREATE INDEX IF NOT EXISTS control_data_agent_job_events_job_sequence_idx",
 	} {
 		if strings.Contains(string(schema), redundant) {
 			t.Fatalf("schema.sql still creates redundant hot-path index %q", redundant)

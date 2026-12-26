@@ -3247,6 +3247,20 @@ func (s *PostgresStore) GetUploadSessionByIdempotencyKeyForUser(ctx context.Cont
 	return uploadSessionFromRow(row), nil
 }
 
+// UploadSessionsByID returns the given sessions, whoever owns them. A session that does not
+// exist is missing from the result.
+func (s *PostgresStore) UploadSessionsByID(ctx context.Context, sessionIDs []string) (map[string]domain.UploadSessionRecord, error) {
+	rows, err := s.queries.ListUploadSessionsByID(ctx, sessionIDs)
+	if err != nil {
+		return nil, mapPgError(err)
+	}
+	sessions := make(map[string]domain.UploadSessionRecord, len(rows))
+	for _, row := range rows {
+		sessions[row.SessionID] = uploadSessionFromRow(row)
+	}
+	return sessions, nil
+}
+
 // RetentionBacklog reports reclaimable and operator-blocked retention storage.
 func (s *PostgresStore) RetentionBacklog(ctx context.Context, now time.Time) (domain.ResourceRetentionBacklog, error) {
 	var backlog domain.ResourceRetentionBacklog
@@ -3640,7 +3654,7 @@ FOR UPDATE`,
 		Metadata:       jsonBytes(input.Metadata),
 	})
 	if err != nil {
-		return domain.UploadSessionFileRecord{}, mapPgError(err)
+		return domain.UploadSessionFileRecord{}, mapUploadSessionFileUpsertError(err)
 	}
 	file := uploadSessionFileFromRow(row)
 	previousCommitted := uploadSessionFileCommittedContribution(previousStatus, previousSize)
@@ -3683,6 +3697,8 @@ ON CONFLICT (session_id, file_token) DO UPDATE SET
   updated_at = EXCLUDED.updated_at,
   completed_at = EXCLUDED.completed_at,
   metadata = EXCLUDED.metadata
+WHERE control_upload_session_files.status <> 'completed'
+   OR EXCLUDED.status = 'completed'
 RETURNING session_id, file_token, resource_id, original_name, relative_path, content_type,
           size_bytes, declared_sha256, computed_sha256, status, error, created_at, updated_at,
           completed_at, metadata`
@@ -3735,7 +3751,7 @@ func (s *PostgresStore) CreateUploadSessionFiles(ctx context.Context, inputs []d
 		file, err := scanUploadSessionFileRow(results.QueryRow())
 		if err != nil {
 			_ = results.Close()
-			return nil, mapPgError(err)
+			return nil, mapUploadSessionFileUpsertError(err)
 		}
 		files = append(files, file)
 	}
@@ -3746,6 +3762,15 @@ func (s *PostgresStore) CreateUploadSessionFiles(ctx context.Context, inputs []d
 		return nil, mapPgError(err)
 	}
 	return files, nil
+}
+
+// mapUploadSessionFileUpsertError tells a refused write from a missing row: an upsert returns
+// no row only when it would have taken back a completed file.
+func mapUploadSessionFileUpsertError(err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errUploadSessionFileCompleted
+	}
+	return mapPgError(err)
 }
 
 func uploadSessionFileCommittedContribution(status string, sizeBytes int64) int64 {

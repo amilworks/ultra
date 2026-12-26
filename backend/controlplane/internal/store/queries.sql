@@ -888,6 +888,11 @@ WHERE owner_user_id = $1
 ORDER BY created_at DESC
 LIMIT 1;
 
+-- name: ListUploadSessionsByID :many
+SELECT *
+FROM control_upload_sessions
+WHERE session_id = ANY(sqlc.arg(session_ids)::text[]);
+
 -- name: UpdateUploadSession :one
 UPDATE control_upload_sessions
 SET status = $4,
@@ -922,6 +927,8 @@ ON CONFLICT (session_id, file_token) DO UPDATE SET
   updated_at = EXCLUDED.updated_at,
   completed_at = EXCLUDED.completed_at,
   metadata = EXCLUDED.metadata
+WHERE control_upload_session_files.status <> 'completed'
+   OR EXCLUDED.status = 'completed'
 RETURNING *;
 
 -- name: ListUploadSessionFiles :many
@@ -979,18 +986,16 @@ SELECT
   bytes_verified,
   bytes_committed,
   (
-    (total_bytes > 0 AND bytes_committed >= total_bytes)
-    OR (
-      total_bytes = 0
-      AND EXISTS (
-        SELECT 1 FROM control_upload_session_files
-        WHERE control_upload_session_files.session_id = s.session_id
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM control_upload_session_files
-        WHERE control_upload_session_files.session_id = s.session_id
-          AND control_upload_session_files.status <> 'completed'
-      )
+    -- The files are looked at only once all bytes are there: an empty one may still be missing.
+    bytes_committed >= total_bytes
+    AND EXISTS (
+      SELECT 1 FROM control_upload_session_files
+      WHERE control_upload_session_files.session_id = s.session_id
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM control_upload_session_files
+      WHERE control_upload_session_files.session_id = s.session_id
+        AND control_upload_session_files.status <> 'completed'
     )
   ) AS all_complete
 FROM control_upload_sessions AS s

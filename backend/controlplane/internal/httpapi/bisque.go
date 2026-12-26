@@ -684,7 +684,7 @@ func (deps ServerDeps) handleImportBisqueResources(w http.ResponseWriter, r *htt
 			"bisque_client_view_url":   imported.ClientViewURL,
 			"bisque_image_service_url": imported.ImageServiceURL,
 		}); err != nil {
-			writeError(w, http.StatusInternalServerError, err)
+			writeError(w, http.StatusInternalServerError, deps.settleFailedCatalogWrite(r.Context(), root, record, err))
 			return
 		}
 		uploaded = append(uploaded, record)
@@ -2182,48 +2182,21 @@ func saveImportedUploadFile(root string, originalName string, contentType string
 	}
 	fileID := domain.NewID("file")
 	safeName := safeOriginalFilename(originalName)
-	target := filepath.Join(root, fileID+"__"+safeName)
-	if !pathIsUnderRoot(root, target) {
-		return uploadedFileRecord{}, errUnsafeArtifactPath
-	}
-	destination, err := os.Create(target)
-	if err != nil {
-		return uploadedFileRecord{}, err
-	}
-	hasher := sha256.New()
-	size, copyErr := io.Copy(io.MultiWriter(destination, hasher), source)
-	closeErr := destination.Close()
-	if copyErr != nil {
-		_ = os.Remove(target)
-		return uploadedFileRecord{}, copyErr
-	}
-	if closeErr != nil {
-		_ = os.Remove(target)
-		return uploadedFileRecord{}, closeErr
-	}
-	info, err := os.Stat(target)
-	if err != nil {
-		_ = os.Remove(target)
-		return uploadedFileRecord{}, err
-	}
-	if info.Size() > 0 {
-		size = info.Size()
-	}
-	if err := writeUploadMetadataRecord(root, fileID, uploadMetadataRecord{
+	stored, err := storeUpload(root, fileID, safeName, source, uploadMetadataRecord{
 		Principal:  principal.record(),
 		SourceURI:  strings.TrimSpace(sourceURI),
 		SourceType: "bisque_import",
-	}); err != nil {
-		_ = os.Remove(target)
+	})
+	if err != nil {
 		return uploadedFileRecord{}, err
 	}
 	return uploadedFileRecord{
 		FileID:       fileID,
 		OriginalName: safeName,
 		ContentType:  contentTypeForUpload(safeName, contentType),
-		SizeBytes:    size,
-		SHA256:       hex.EncodeToString(hasher.Sum(nil)),
-		CreatedAt:    info.ModTime().UTC().Format(time.RFC3339Nano),
+		SizeBytes:    stored.size,
+		SHA256:       stored.sha256,
+		CreatedAt:    stored.modified.UTC().Format(time.RFC3339Nano),
 		SourceURI:    strings.TrimSpace(sourceURI),
 		PreviewURL:   "/v2/uploads/" + url.PathEscape(fileID) + "/preview",
 		Principal:    principal.record(),

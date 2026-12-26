@@ -181,3 +181,17 @@ SELECT session_id, status FROM control_upload_sessions WHERE session_id = ANY($1
 	}
 	return statuses, mapPgError(rows.Err())
 }
+
+// createResourceEventsTx writes the events of one change, however many files it touched. They have their ids and times.
+func createResourceEventsTx(ctx context.Context, tx pgx.Tx, events []domain.AppendResourceEventInput) error {
+	_, err := tx.CopyFrom(ctx, pgx.Identifier{"control_resource_events"},
+		[]string{"event_id", "resource_id", "actor_user_id", "actor_org_id", "event_type", "ts", "metadata"},
+		pgx.CopyFromSlice(len(events), func(index int) ([]any, error) {
+			event := events[index]
+			return []any{
+				event.EventID, event.ResourceID, nullableText(event.ActorUserID), nullableText(event.ActorOrgID),
+				event.EventType, timestamptz(event.TS), jsonBytes(event.Metadata),
+			}, nil
+		}))
+	return mapPgError(err)
+}

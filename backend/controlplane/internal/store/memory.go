@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -2728,6 +2729,12 @@ func (s *MemoryStore) AddResourcesToCollection(ctx context.Context, input domain
 	collection.UpdatedAt = addedAt.UTC()
 	collection.ResourceCount = s.collectionResourceCountLocked(collectionID)
 	s.collections[collectionID] = collection
+	if err := s.createResourceEventsLocked(shareEvents(
+		"resource.shared", input.OwnerUserID, input.OwnerOrgID, addedAt,
+		&viaFolder{collection, "resource_collection_share_inherited"}, inheritedShareGrants...,
+	)); err != nil {
+		return domain.AddResourcesToCollectionResult{}, err
+	}
 	return domain.AddResourcesToCollectionResult{
 		Collection:           collection,
 		AddedCount:           addedCount,
@@ -2800,11 +2807,16 @@ func (s *MemoryStore) RemoveResourcesFromCollection(ctx context.Context, input d
 	}
 	collection.ResourceCount = s.collectionResourceCountLocked(collectionID)
 	s.collections[collectionID] = collection
+	if err := s.createResourceEventsLocked(shareEvents(
+		"resource.share_revoked", input.OwnerUserID, input.OwnerOrgID, removedAt,
+		&viaFolder{collection, "resource_collection_membership"}, revokedShareGrants...,
+	)); err != nil {
+		return domain.RemoveResourcesFromCollectionResult{}, err
+	}
 	return domain.RemoveResourcesFromCollectionResult{
-		Collection:                  collection,
-		RemovedCount:                len(removed),
-		Memberships:                 removed,
-		RevokedInheritedShareGrants: revokedShareGrants,
+		Collection:   collection,
+		RemovedCount: len(removed),
+		Memberships:  removed,
 	}, nil
 }
 
@@ -2881,6 +2893,12 @@ func (s *MemoryStore) CreateResourceCollectionShareGrant(ctx context.Context, in
 			return domain.CreateResourceCollectionShareGrantResult{}, err
 		}
 		resourceGrants = append(resourceGrants, resourceGrant)
+	}
+	if err := s.createResourceEventsLocked(shareEvents(
+		"resource.shared", input.OwnerUserID, input.OwnerOrgID, createdAt,
+		&viaFolder{collection, "resource_collection_share"}, resourceGrants...,
+	)); err != nil {
+		return domain.CreateResourceCollectionShareGrantResult{}, err
 	}
 	return domain.CreateResourceCollectionShareGrantResult{
 		Grant:          grant,
@@ -3448,7 +3466,13 @@ func (s *MemoryStore) CreateResourceShareGrant(ctx context.Context, input domain
 	_ = ctx
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.createResourceShareGrantLocked(input)
+	grant, err := s.createResourceShareGrantLocked(input)
+	if err != nil {
+		return domain.ResourceShareGrantRecord{}, err
+	}
+	return grant, s.createResourceEventsLocked(shareEvents(
+		"resource.shared", input.OwnerUserID, input.OwnerOrgID, cmp.Or(input.CreatedAt, domain.Now()), nil, grant,
+	))
 }
 
 func (s *MemoryStore) createResourceShareGrantLocked(input domain.CreateResourceShareGrantInput) (domain.ResourceShareGrantRecord, error) {
@@ -3634,7 +3658,9 @@ func (s *MemoryStore) RevokeResourceShareGrant(ctx context.Context, input domain
 	grant.UpdatedAt = revokedAt.UTC()
 	grant.RevokedAt = revokedAt.UTC()
 	s.resourceGrants[grant.GrantID] = grant
-	return grant, nil
+	return grant, s.createResourceEventsLocked(shareEvents(
+		"resource.share_revoked", input.OwnerUserID, input.OwnerOrgID, revokedAt, nil, grant,
+	))
 }
 
 func (s *MemoryStore) ListResourceEvents(ctx context.Context, resourceID string, limit int) ([]domain.ResourceEventRecord, error) {
@@ -3875,6 +3901,7 @@ func (s *MemoryStore) RevokeResourceCollectionShareGrant(ctx context.Context, co
 	grant.UpdatedAt = stamp
 	s.collectionGrants[grant.GrantID] = grant
 	// Cascade to inherited per-resource grants (mirrors Postgres).
+	var revoked []domain.ResourceShareGrantRecord
 	for id, inherited := range s.resourceGrants {
 		if inherited.Status != "active" {
 			continue
@@ -3884,7 +3911,14 @@ func (s *MemoryStore) RevokeResourceCollectionShareGrant(ctx context.Context, co
 			inherited.RevokedAt = stamp
 			inherited.UpdatedAt = stamp
 			s.resourceGrants[id] = inherited
+			revoked = append(revoked, inherited)
 		}
+	}
+	if err := s.createResourceEventsLocked(shareEvents(
+		"resource.share_revoked", ownerUserID, ownerOrgID, revokedAt,
+		&viaFolder{collection, "resource_collection_share"}, revoked...,
+	)); err != nil {
+		return domain.ResourceCollectionShareGrantRecord{}, err
 	}
 	return grant, nil
 }

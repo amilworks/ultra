@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
@@ -195,4 +196,51 @@ func TestARestoredFileHasToFit(t *testing.T) {
 	expect(http.StatusOK, http.MethodDelete, "/v2/resources/file_new", "")
 	expect(http.StatusOK, http.MethodPost, "/v2/resources/file_old/restore", "")
 	expect(http.StatusRequestEntityTooLarge, http.MethodPost, "/v2/resources/restore/bulk", `{"resource_ids":["file_old","file_new"]}`)
+}
+
+func TestFilesAndFoldersAreSharedByTheSameRules(t *testing.T) {
+	t.Parallel()
+	mem := store.NewMemoryStore()
+	router := NewRouter(ServerDeps{Store: mem, UploadRoot: t.TempDir()})
+	putFile(t, mem, "file_a")
+	putFile(t, mem, "file_b")
+	folder, err := mem.CreateResourceCollection(t.Context(), domain.CreateResourceCollectionInput{OwnerUserID: "ada", OwnerOrgID: "lab", Name: "Maps"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.AddResourcesToCollection(t.Context(), domain.AddResourcesToCollectionInput{
+		CollectionID: folder.CollectionID, OwnerUserID: "ada", OwnerOrgID: "lab", ResourceIDs: []string{"file_a"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for path, files := range map[string]string{
+		"/v2/resources/file_a/shares":                                 "",
+		"/v2/resources/shares/bulk":                                   `"resource_ids":["file_a","file_b"],`,
+		"/v2/resource-collections/" + folder.CollectionID + "/shares": "",
+	} {
+		for _, test := range []struct {
+			grant  string
+			status int
+			text   string
+		}{
+			{`"grantee_user_id":"bob","role":"write"`, http.StatusBadRequest, `unsupported resource share role \"write\"`},
+			{`"grantee_user_id":" "`, http.StatusBadRequest, "grantee_user_id or grantee_org_id is required"},
+			{`"grantee_org_id":"lab"`, http.StatusCreated, `"grantee_org_id":"lab"`},
+			{`"public":true`, http.StatusCreated, `"grantee_user_id":"` + domain.PublicResourceGranteeUserID + `"`},
+		} {
+			answer := asAda(router, http.MethodPost, path, "{"+files+test.grant+"}")
+			if answer.Code != test.status || !strings.Contains(answer.Body.String(), test.text) {
+				t.Errorf("%s with %s = %d %s, want %d %s", path, test.grant, answer.Code, answer.Body.String(), test.status, test.text)
+			}
+		}
+	}
+
+	if _, err := mem.SoftDeleteResourceForUser(t.Context(), "file_a", "ada", "lab", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	answer := asAda(router, http.MethodPost, "/v2/resources/shares/bulk", `{"resource_ids":["file_b","file_a"],"grantee_user_id":"eve"}`)
+	grants, err := mem.ListResourceShareGrantsForResource(t.Context(), domain.ListResourceShareGrantsInput{ResourceID: "file_b", OwnerUserID: "ada", OwnerOrgID: "lab"})
+	if answer.Code != http.StatusNotFound || err != nil || len(grants) != 2 {
+		t.Fatalf("with a deleted file = %d %s, grants of the other = %+v, %v, want 404 and no new grant", answer.Code, answer.Body.String(), grants, err)
+	}
 }

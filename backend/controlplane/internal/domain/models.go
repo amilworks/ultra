@@ -520,10 +520,9 @@ type RemoveResourcesFromCollectionInput struct {
 }
 
 type RemoveResourcesFromCollectionResult struct {
-	Collection                  ResourceCollectionRecord
-	RemovedCount                int
-	Memberships                 []ResourceCollectionMembershipRecord
-	RevokedInheritedShareGrants []ResourceShareGrantRecord
+	Collection   ResourceCollectionRecord
+	RemovedCount int
+	Memberships  []ResourceCollectionMembershipRecord
 }
 
 type ResourceCollectionResourceListInput struct {

@@ -444,15 +444,11 @@ type resourceRenameStore interface {
 }
 
 type resourceShareGrantStore interface {
-	CreateResourceShareGrant(context.Context, domain.CreateResourceShareGrantInput) (domain.ResourceShareGrantRecord, error)
 	ListResourceShareGrantsForResource(context.Context, domain.ListResourceShareGrantsInput) ([]domain.ResourceShareGrantRecord, error)
-	RevokeResourceShareGrant(context.Context, domain.RevokeResourceShareGrantInput) (domain.ResourceShareGrantRecord, error)
 }
 
 type resourceCollectionShareGrantStore interface {
-	CreateResourceCollectionShareGrant(context.Context, domain.CreateResourceCollectionShareGrantInput) (domain.CreateResourceCollectionShareGrantResult, error)
 	ListResourceCollectionShareGrantsForCollection(ctx context.Context, collectionID string, ownerUserID string, ownerOrgID string) ([]domain.ResourceCollectionShareGrantRecord, error)
-	RevokeResourceCollectionShareGrant(ctx context.Context, collectionID string, grantID string, ownerUserID string, ownerOrgID string, revokedAt time.Time) (domain.ResourceCollectionShareGrantRecord, error)
 }
 
 type uploadSessionStore interface {
@@ -517,7 +513,7 @@ const (
 	runEventStreamCatchupEvery     = time.Second
 	uploadSessionMaxParallelFiles  = 4
 	uploadSessionMaxParallelChunks = 8 // more in-flight chunks better saturate the link for large files
-	uploadSessionMaxFilesPerBatch  = 10_000
+	uploadSessionMaxFilesPerBatch  = resources.MaxFiles
 	directUploadMaxBodyBytes       = int64(5) << 30
 )
 
@@ -2092,13 +2088,16 @@ type createResourceShareGrantRequest struct {
 	Metadata      domain.JSONMap `json:"metadata"`
 }
 
+func (request createResourceShareGrantRequest) grant() resources.Grant {
+	return resources.Grant{
+		UserID: request.GranteeUserID, OrgID: request.GranteeOrgID, Public: request.Public,
+		Role: request.Role, Metadata: request.Metadata,
+	}
+}
+
 type createResourceShareGrantsRequest struct {
-	ResourceIDs   []string       `json:"resource_ids"`
-	GranteeUserID string         `json:"grantee_user_id"`
-	GranteeOrgID  string         `json:"grantee_org_id"`
-	Public        bool           `json:"public"`
-	Role          string         `json:"role"`
-	Metadata      domain.JSONMap `json:"metadata"`
+	ResourceIDs []string `json:"resource_ids"`
+	createResourceShareGrantRequest
 }
 
 type resourceShareGrantResponse struct {
@@ -4898,23 +4897,13 @@ func (deps ServerDeps) handleListResourceCollectionShareGrants(w http.ResponseWr
 	writeJSON(w, http.StatusOK, map[string]any{"grants": grants})
 }
 
-// handleRevokeResourceCollectionShareGrant un-shares a folder in one call:
-// the collection grant flips to revoked and every inherited per-resource
-// grant cascades with it (store-side, transactional in Postgres).
 func (deps ServerDeps) handleRevokeResourceCollectionShareGrant(w http.ResponseWriter, r *http.Request) {
-	collections, ok := deps.Store.(resourceCollectionShareGrantStore)
+	files, ok := deps.files(w)
 	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "collection sharing is not configured"})
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
-	collectionID := strings.TrimSpace(chi.URLParam(r, "collection_id"))
-	grantID := strings.TrimSpace(chi.URLParam(r, "grant_id"))
-	if collectionID == "" || grantID == "" {
-		writeError(w, http.StatusBadRequest, errors.New("collection id and grant id are required"))
-		return
-	}
-	grant, err := collections.RevokeResourceCollectionShareGrant(r.Context(), collectionID, grantID, principal.UserID, principal.OrgID, domain.Now())
+	owner := resources.Owner(deps.principalFromRequest(r, ""))
+	grant, err := files.RevokeFolder(r.Context(), owner, chi.URLParam(r, "collection_id"), chi.URLParam(r, "grant_id"))
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -4923,6 +4912,10 @@ func (deps ServerDeps) handleRevokeResourceCollectionShareGrant(w http.ResponseW
 }
 
 func (deps ServerDeps) handleCreateResourceCollectionShareGrants(w http.ResponseWriter, r *http.Request) {
+	files, ok := deps.files(w)
+	if !ok {
+		return
+	}
 	root, err := deps.resolvedUploadRoot()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
@@ -4932,79 +4925,18 @@ func (deps ServerDeps) handleCreateResourceCollectionShareGrants(w http.Response
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	collections, ok := deps.resourceCollectionStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource collections are not configured"})
-		return
-	}
-	collectionShareGrants, ok := deps.Store.(resourceCollectionShareGrantStore)
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource collection sharing is not configured"})
-		return
-	}
 	var request createResourceShareGrantRequest
 	if !decodeJSON(w, r, &request) {
 		return
 	}
-	role := strings.TrimSpace(request.Role)
-	if role == "" {
-		role = "read"
-	}
-	if role != "read" {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("unsupported resource share role %q", role))
-		return
-	}
-	granteeUserID := strings.TrimSpace(request.GranteeUserID)
-	granteeOrgID := strings.TrimSpace(request.GranteeOrgID)
-	if granteeUserID == "" && granteeOrgID == "" {
-		writeError(w, http.StatusBadRequest, errors.New("grantee_user_id or grantee_org_id is required"))
-		return
-	}
-	collectionID := strings.TrimSpace(chi.URLParam(r, "collection_id"))
-	if collectionID == "" {
-		writeError(w, http.StatusBadRequest, errors.New("collection id is required"))
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	collection, err := collections.GetResourceCollectionForUser(r.Context(), collectionID, principal.UserID, principal.OrgID)
+	owner := resources.Owner(deps.principalFromRequest(r, ""))
+	folder, grants, err := files.ShareFolder(r.Context(), owner, chi.URLParam(r, "collection_id"), request.grant())
 	if err != nil {
 		writeStoreError(w, err)
 		return
-	}
-	result, err := collectionShareGrants.CreateResourceCollectionShareGrant(r.Context(), domain.CreateResourceCollectionShareGrantInput{
-		CollectionID:    collection.CollectionID,
-		OwnerUserID:     principal.UserID,
-		OwnerOrgID:      principal.OrgID,
-		OwnerRole:       principal.Role,
-		GranteeUserID:   granteeUserID,
-		GranteeOrgID:    granteeOrgID,
-		Role:            role,
-		Status:          "active",
-		CreatedByUserID: principal.UserID,
-		Metadata:        request.Metadata,
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	for _, grant := range result.ResourceGrants {
-		deps.recordResourceEvent(r.Context(), grant.ResourceID, principal, "resource.shared", domain.JSONMap{
-			"grant_id":                  grant.GrantID,
-			"collection_share_grant_id": result.Grant.GrantID,
-			"grantee_user_id":           grant.GranteeUserID,
-			"grantee_org_id":            grant.GranteeOrgID,
-			"public":                    request.Public,
-			"role":                      grant.Role,
-			"collection_id":             collection.CollectionID,
-			"collection_name":           collection.Name,
-			"collection_type":           collection.CollectionType,
-			"source":                    "resource_collection_share",
-		})
 	}
 	writeJSON(w, http.StatusCreated, resourceCollectionShareGrantsCreateResponse{
-		Count:      len(result.ResourceGrants),
-		Collection: collection,
-		Grants:     result.ResourceGrants,
+		Count: len(grants), Collection: folder, Grants: grants,
 	})
 }
 
@@ -5051,19 +4983,6 @@ func (deps ServerDeps) handleAddResourcesToCollection(w http.ResponseWriter, r *
 			"collection_id":   result.Collection.CollectionID,
 			"collection_name": result.Collection.Name,
 			"collection_type": result.Collection.CollectionType,
-		})
-	}
-	for _, grant := range result.InheritedShareGrants {
-		deps.recordResourceEvent(r.Context(), grant.ResourceID, principal, "resource.shared", domain.JSONMap{
-			"grant_id":                  grant.GrantID,
-			"collection_share_grant_id": grant.Metadata["collection_share_grant_id"],
-			"grantee_user_id":           grant.GranteeUserID,
-			"grantee_org_id":            grant.GranteeOrgID,
-			"role":                      grant.Role,
-			"collection_id":             result.Collection.CollectionID,
-			"collection_name":           result.Collection.Name,
-			"collection_type":           result.Collection.CollectionType,
-			"source":                    "resource_collection_share_inherited",
 		})
 	}
 	writeJSON(w, http.StatusOK, addResourcesToCollectionResponse{
@@ -5116,15 +5035,6 @@ func (deps ServerDeps) handleRemoveResourceFromCollection(w http.ResponseWriter,
 			"removed_at":         removedAt.UTC().Format(time.RFC3339Nano),
 			"removed_by_user_id": principal.UserID,
 			"source":             "resource_collection_membership",
-		})
-	}
-	for _, grant := range result.RevokedInheritedShareGrants {
-		deps.recordResourceEvent(r.Context(), grant.ResourceID, principal, "resource.share_revoked", domain.JSONMap{
-			"grant_id":        grant.GrantID,
-			"collection_id":   result.Collection.CollectionID,
-			"collection_name": result.Collection.Name,
-			"collection_type": result.Collection.CollectionType,
-			"source":          "resource_collection_membership",
 		})
 	}
 	writeJSON(w, http.StatusOK, removeResourcesFromCollectionResponse{
@@ -6101,142 +6011,37 @@ func (deps ServerDeps) handleBulkRestoreResources(w http.ResponseWriter, r *http
 }
 
 func (deps ServerDeps) handleCreateResourceShareGrant(w http.ResponseWriter, r *http.Request) {
-	shareGrants, ok := deps.Store.(resourceShareGrantStore)
+	files, ok := deps.files(w)
 	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource sharing is not configured"})
-		return
-	}
-	fileID := strings.TrimSpace(chi.URLParam(r, "file_id"))
-	if fileID == "" {
-		writeError(w, http.StatusBadRequest, errors.New("resource id is required"))
 		return
 	}
 	var request createResourceShareGrantRequest
 	if !decodeJSON(w, r, &request) {
 		return
 	}
-	role := strings.TrimSpace(request.Role)
-	if role == "" {
-		role = "read"
-	}
-	if role != "read" {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("unsupported resource share role %q", role))
-		return
-	}
-	granteeUserID := strings.TrimSpace(request.GranteeUserID)
-	granteeOrgID := strings.TrimSpace(request.GranteeOrgID)
-	if request.Public {
-		granteeUserID = domain.PublicResourceGranteeUserID
-		granteeOrgID = ""
-	}
-	if !request.Public && granteeUserID == "" && granteeOrgID == "" {
-		writeError(w, http.StatusBadRequest, errors.New("grantee_user_id or grantee_org_id is required"))
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	grant, err := shareGrants.CreateResourceShareGrant(r.Context(), domain.CreateResourceShareGrantInput{
-		ResourceID:      fileID,
-		OwnerUserID:     principal.UserID,
-		OwnerOrgID:      principal.OrgID,
-		OwnerRole:       principal.Role,
-		GranteeUserID:   granteeUserID,
-		GranteeOrgID:    granteeOrgID,
-		Public:          request.Public,
-		Role:            role,
-		Status:          "active",
-		CreatedByUserID: principal.UserID,
-		Metadata:        request.Metadata,
-	})
+	owner := resources.Owner(deps.principalFromRequest(r, ""))
+	grants, err := files.Share(r.Context(), owner, []string{chi.URLParam(r, "file_id")}, request.grant())
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	deps.recordResourceEvent(r.Context(), grant.ResourceID, principal, "resource.shared", domain.JSONMap{
-		"grant_id":        grant.GrantID,
-		"grantee_user_id": grant.GranteeUserID,
-		"grantee_org_id":  grant.GranteeOrgID,
-		"public":          request.Public,
-		"role":            grant.Role,
-	})
-	writeJSON(w, http.StatusCreated, resourceShareGrantResponse{Grant: grant})
+	writeJSON(w, http.StatusCreated, resourceShareGrantResponse{Grant: grants[0]})
 }
 
 func (deps ServerDeps) handleCreateResourceShareGrants(w http.ResponseWriter, r *http.Request) {
-	shareGrants, ok := deps.Store.(resourceShareGrantStore)
+	files, ok := deps.files(w)
 	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource sharing is not configured"})
 		return
 	}
 	var request createResourceShareGrantsRequest
 	if !decodeJSON(w, r, &request) {
 		return
 	}
-	resourceIDs := uniqueTrimmedStringValues(request.ResourceIDs)
-	if len(resourceIDs) == 0 {
-		writeError(w, http.StatusBadRequest, errors.New("resource_ids must include at least one resource"))
+	owner := resources.Owner(deps.principalFromRequest(r, ""))
+	grants, err := files.Share(r.Context(), owner, request.ResourceIDs, request.grant())
+	if err != nil {
+		writeStoreError(w, err)
 		return
-	}
-	if len(resourceIDs) > uploadSessionMaxFilesPerBatch {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("resource_ids cannot include more than %d resources", uploadSessionMaxFilesPerBatch))
-		return
-	}
-	role := strings.TrimSpace(request.Role)
-	if role == "" {
-		role = "read"
-	}
-	if role != "read" {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("unsupported resource share role %q", role))
-		return
-	}
-	granteeUserID := strings.TrimSpace(request.GranteeUserID)
-	granteeOrgID := strings.TrimSpace(request.GranteeOrgID)
-	if request.Public {
-		granteeUserID = domain.PublicResourceGranteeUserID
-		granteeOrgID = ""
-	}
-	if !request.Public && granteeUserID == "" && granteeOrgID == "" {
-		writeError(w, http.StatusBadRequest, errors.New("grantee_user_id or grantee_org_id is required"))
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	for _, resourceID := range resourceIDs {
-		if _, err := shareGrants.ListResourceShareGrantsForResource(r.Context(), domain.ListResourceShareGrantsInput{
-			ResourceID:  resourceID,
-			OwnerUserID: principal.UserID,
-			OwnerOrgID:  principal.OrgID,
-			Limit:       1,
-		}); err != nil {
-			writeStoreError(w, err)
-			return
-		}
-	}
-	grants := make([]domain.ResourceShareGrantRecord, 0, len(resourceIDs))
-	for _, resourceID := range resourceIDs {
-		grant, err := shareGrants.CreateResourceShareGrant(r.Context(), domain.CreateResourceShareGrantInput{
-			ResourceID:      resourceID,
-			OwnerUserID:     principal.UserID,
-			OwnerOrgID:      principal.OrgID,
-			OwnerRole:       principal.Role,
-			GranteeUserID:   granteeUserID,
-			GranteeOrgID:    granteeOrgID,
-			Public:          request.Public,
-			Role:            role,
-			Status:          "active",
-			CreatedByUserID: principal.UserID,
-			Metadata:        request.Metadata,
-		})
-		if err != nil {
-			writeStoreError(w, err)
-			return
-		}
-		grants = append(grants, grant)
-		deps.recordResourceEvent(r.Context(), grant.ResourceID, principal, "resource.shared", domain.JSONMap{
-			"grant_id":        grant.GrantID,
-			"grantee_user_id": grant.GranteeUserID,
-			"grantee_org_id":  grant.GranteeOrgID,
-			"public":          request.Public,
-			"role":            grant.Role,
-		})
 	}
 	writeJSON(w, http.StatusCreated, resourceShareGrantsCreateResponse{Count: len(grants), Grants: grants})
 }
@@ -6268,35 +6073,16 @@ func (deps ServerDeps) handleListResourceShareGrants(w http.ResponseWriter, r *h
 }
 
 func (deps ServerDeps) handleRevokeResourceShareGrant(w http.ResponseWriter, r *http.Request) {
-	shareGrants, ok := deps.Store.(resourceShareGrantStore)
+	files, ok := deps.files(w)
 	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource sharing is not configured"})
 		return
 	}
-	fileID := strings.TrimSpace(chi.URLParam(r, "file_id"))
-	grantID := strings.TrimSpace(chi.URLParam(r, "grant_id"))
-	if fileID == "" || grantID == "" {
-		writeError(w, http.StatusBadRequest, errors.New("resource id and grant id are required"))
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	grant, err := shareGrants.RevokeResourceShareGrant(r.Context(), domain.RevokeResourceShareGrantInput{
-		ResourceID:  fileID,
-		GrantID:     grantID,
-		OwnerUserID: principal.UserID,
-		OwnerOrgID:  principal.OrgID,
-		RevokedAt:   domain.Now(),
-	})
+	owner := resources.Owner(deps.principalFromRequest(r, ""))
+	grant, err := files.Revoke(r.Context(), owner, chi.URLParam(r, "file_id"), chi.URLParam(r, "grant_id"))
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	deps.recordResourceEvent(r.Context(), grant.ResourceID, principal, "resource.share_revoked", domain.JSONMap{
-		"grant_id":        grant.GrantID,
-		"grantee_user_id": grant.GranteeUserID,
-		"grantee_org_id":  grant.GranteeOrgID,
-		"role":            grant.Role,
-	})
 	writeJSON(w, http.StatusOK, resourceShareGrantResponse{Grant: grant})
 }
 

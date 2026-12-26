@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -4586,6 +4587,12 @@ GROUP BY c.collection_id`, collection.CollectionID))
 	if err != nil {
 		return domain.AddResourcesToCollectionResult{}, mapPgError(err)
 	}
+	if err := createResourceEventsTx(ctx, tx, shareEvents(
+		"resource.shared", input.OwnerUserID, input.OwnerOrgID, addedAt,
+		&viaFolder{collection, "resource_collection_share_inherited"}, inheritedShareGrants...,
+	)); err != nil {
+		return domain.AddResourcesToCollectionResult{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return domain.AddResourcesToCollectionResult{}, err
 	}
@@ -4745,14 +4752,19 @@ GROUP BY c.collection_id`, collection.CollectionID))
 	if err != nil {
 		return domain.RemoveResourcesFromCollectionResult{}, mapPgError(err)
 	}
+	if err := createResourceEventsTx(ctx, tx, shareEvents(
+		"resource.share_revoked", input.OwnerUserID, input.OwnerOrgID, removedAt,
+		&viaFolder{collection, "resource_collection_membership"}, revokedShareGrants...,
+	)); err != nil {
+		return domain.RemoveResourcesFromCollectionResult{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return domain.RemoveResourcesFromCollectionResult{}, err
 	}
 	return domain.RemoveResourcesFromCollectionResult{
-		Collection:                  updated,
-		RemovedCount:                len(memberships),
-		Memberships:                 memberships,
-		RevokedInheritedShareGrants: revokedShareGrants,
+		Collection:   updated,
+		RemovedCount: len(memberships),
+		Memberships:  memberships,
 	}, nil
 }
 
@@ -4884,6 +4896,12 @@ ORDER BY m.position ASC, m.added_at ASC, m.resource_id ASC`,
 			return domain.CreateResourceCollectionShareGrantResult{}, err
 		}
 		resourceGrants = append(resourceGrants, resourceGrant)
+	}
+	if err := createResourceEventsTx(ctx, tx, shareEvents(
+		"resource.shared", ownerUserID, ownerOrgID, createdAt,
+		&viaFolder{collection, "resource_collection_share"}, resourceGrants...,
+	)); err != nil {
+		return domain.CreateResourceCollectionShareGrantResult{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return domain.CreateResourceCollectionShareGrantResult{}, err
@@ -5115,6 +5133,11 @@ func (s *PostgresStore) CreateResourceShareGrant(ctx context.Context, input doma
 	if err != nil {
 		return domain.ResourceShareGrantRecord{}, err
 	}
+	if err := createResourceEventsTx(ctx, tx, shareEvents(
+		"resource.shared", input.OwnerUserID, input.OwnerOrgID, cmp.Or(input.CreatedAt, domain.Now()), nil, grant,
+	)); err != nil {
+		return domain.ResourceShareGrantRecord{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return domain.ResourceShareGrantRecord{}, err
 	}
@@ -5276,7 +5299,12 @@ func (s *PostgresStore) RevokeResourceShareGrant(ctx context.Context, input doma
 	if revokedAt.IsZero() {
 		revokedAt = domain.Now()
 	}
-	grant, err := scanResourceShareGrantRow(s.pool.QueryRow(ctx, `
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return domain.ResourceShareGrantRecord{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	grant, err := scanResourceShareGrantRow(tx.QueryRow(ctx, `
 UPDATE control_resource_share_grants AS g
 SET status = 'revoked',
     revoked_at = $5,
@@ -5300,6 +5328,14 @@ RETURNING g.grant_id, g.resource_id, g.owner_user_id, COALESCE(g.owner_org_id, '
 	))
 	if err != nil {
 		return domain.ResourceShareGrantRecord{}, mapPgError(err)
+	}
+	if err := createResourceEventsTx(ctx, tx, shareEvents(
+		"resource.share_revoked", ownerUserID, ownerOrgID, revokedAt, nil, grant,
+	)); err != nil {
+		return domain.ResourceShareGrantRecord{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return domain.ResourceShareGrantRecord{}, err
 	}
 	return grant, nil
 }
@@ -6080,17 +6116,38 @@ RETURNING g.grant_id, g.collection_id, g.owner_user_id, COALESCE(g.owner_org_id,
 	if err != nil {
 		return domain.ResourceCollectionShareGrantRecord{}, mapPgError(err)
 	}
-	if _, err := tx.Exec(ctx, `
+	rows, err := tx.Query(ctx, `
 UPDATE control_resource_share_grants
 SET status = 'revoked',
     revoked_at = $2,
     updated_at = $2
 WHERE status = 'active'
-  AND metadata->>'collection_share_grant_id' = $1`,
+  AND metadata->>'collection_share_grant_id' = $1
+RETURNING grant_id, resource_id, owner_user_id, COALESCE(owner_org_id, ''), COALESCE(owner_role, ''),
+          COALESCE(grantee_user_id, ''), COALESCE(grantee_org_id, ''), role, status,
+          COALESCE(created_by_user_id, ''), created_at, updated_at, revoked_at, metadata`,
 		grant.GrantID,
 		timestamptz(revokedAt),
-	); err != nil {
+	)
+	if err != nil {
 		return domain.ResourceCollectionShareGrantRecord{}, mapPgError(err)
+	}
+	revoked, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.ResourceShareGrantRecord, error) {
+		return scanResourceShareGrantRow(row)
+	})
+	if err != nil {
+		return domain.ResourceCollectionShareGrantRecord{}, mapPgError(err)
+	}
+	folder := domain.ResourceCollectionRecord{CollectionID: grant.CollectionID}
+	if err := tx.QueryRow(ctx, `SELECT name, collection_type FROM control_resource_collections WHERE collection_id = $1`, grant.CollectionID).
+		Scan(&folder.Name, &folder.CollectionType); err != nil {
+		return domain.ResourceCollectionShareGrantRecord{}, mapPgError(err)
+	}
+	if err := createResourceEventsTx(ctx, tx, shareEvents(
+		"resource.share_revoked", ownerUserID, ownerOrgID, revokedAt,
+		&viaFolder{folder, "resource_collection_share"}, revoked...,
+	)); err != nil {
+		return domain.ResourceCollectionShareGrantRecord{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return domain.ResourceCollectionShareGrantRecord{}, err

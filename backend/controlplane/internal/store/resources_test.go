@@ -27,6 +27,14 @@ type resourceStore interface {
 	SoftDeleteResourceForUser(context.Context, string, string, string, time.Time) (domain.ResourceRecord, error)
 	RestoreResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
 	ListResourceEvents(context.Context, string, int) ([]domain.ResourceEventRecord, error)
+
+	CreateResourceShareGrant(context.Context, domain.CreateResourceShareGrantInput) (domain.ResourceShareGrantRecord, error)
+	RevokeResourceShareGrant(context.Context, domain.RevokeResourceShareGrantInput) (domain.ResourceShareGrantRecord, error)
+	CreateResourceCollection(context.Context, domain.CreateResourceCollectionInput) (domain.ResourceCollectionRecord, error)
+	AddResourcesToCollection(context.Context, domain.AddResourcesToCollectionInput) (domain.AddResourcesToCollectionResult, error)
+	RemoveResourcesFromCollection(context.Context, domain.RemoveResourcesFromCollectionInput) (domain.RemoveResourcesFromCollectionResult, error)
+	CreateResourceCollectionShareGrant(context.Context, domain.CreateResourceCollectionShareGrantInput) (domain.CreateResourceCollectionShareGrantResult, error)
+	RevokeResourceCollectionShareGrant(context.Context, string, string, string, string, time.Time) (domain.ResourceCollectionShareGrantRecord, error)
 }
 
 // eachResourceStore runs a test against the in-memory store and, where a database is set, PostgreSQL.
@@ -360,5 +368,86 @@ func TestFilesThatFinishTogether(t *testing.T) {
 				}
 			}
 		})
+	})
+}
+
+func TestAFileRemembersWhoCouldReadIt(t *testing.T) {
+	eachResourceStore(t, func(t *testing.T, store resourceStore) {
+		ctx := context.Background()
+		owner := domain.NewID("user")
+		file := newFile(owner, "shared")
+		id := file.Resource.ResourceID
+		if _, err := store.AdoptResource(ctx, file); err != nil {
+			t.Fatal(err)
+		}
+		folder, err := store.CreateResourceCollection(ctx, domain.CreateResourceCollectionInput{OwnerUserID: owner, Name: "Maps"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var grant domain.ResourceShareGrantRecord
+		var folderGrant domain.ResourceCollectionShareGrantRecord
+		shareFolder := func(at time.Time) error {
+			shared, err := store.CreateResourceCollectionShareGrant(ctx, domain.CreateResourceCollectionShareGrantInput{
+				CollectionID: folder.CollectionID, OwnerUserID: owner, GranteeUserID: "eve", CreatedAt: at,
+			})
+			folderGrant = shared.Grant
+			return err
+		}
+		add := func(at time.Time) error {
+			_, err := store.AddResourcesToCollection(ctx, domain.AddResourcesToCollectionInput{
+				CollectionID: folder.CollectionID, OwnerUserID: owner, ResourceIDs: []string{id}, AddedAt: at,
+			})
+			return err
+		}
+		start := domain.Now()
+		for step, change := range []struct {
+			event, reader, source string
+			do                    func(at time.Time) error
+		}{
+			{"resource.shared", "bob", "", func(at time.Time) (err error) {
+				grant, err = store.CreateResourceShareGrant(ctx, domain.CreateResourceShareGrantInput{
+					ResourceID: id, OwnerUserID: owner, GranteeUserID: "bob", CreatedAt: at,
+				})
+				return err
+			}},
+			{"resource.share_revoked", "bob", "", func(at time.Time) error {
+				_, err := store.RevokeResourceShareGrant(ctx, domain.RevokeResourceShareGrantInput{
+					ResourceID: id, GrantID: grant.GrantID, OwnerUserID: owner, RevokedAt: at,
+				})
+				return err
+			}},
+			{"resource.shared", "eve", "resource_collection_share_inherited", func(at time.Time) error {
+				return errors.Join(shareFolder(at), add(at))
+			}},
+			{"resource.share_revoked", "eve", "resource_collection_membership", func(at time.Time) error {
+				_, err := store.RemoveResourcesFromCollection(ctx, domain.RemoveResourcesFromCollectionInput{
+					CollectionID: folder.CollectionID, OwnerUserID: owner, ResourceIDs: []string{id}, RemovedAt: at,
+				})
+				return err
+			}},
+			{"resource.shared", "eve", "resource_collection_share_inherited", add},
+			{"resource.share_revoked", "eve", "resource_collection_share", func(at time.Time) error {
+				_, err := store.RevokeResourceCollectionShareGrant(ctx, folder.CollectionID, folderGrant.GrantID, owner, "", at)
+				return err
+			}},
+			{"resource.shared", "eve", "resource_collection_share", shareFolder},
+		} {
+			at := start.Add(time.Duration(step+1) * time.Minute)
+			if err := change.do(at); err != nil {
+				t.Fatalf("step %d: %v", step, err)
+			}
+			events, err := store.ListResourceEvents(ctx, id, 100)
+			if err != nil || len(events) != step+2 {
+				t.Fatalf("step %d: events = %+v, %v, want one more", step, events, err)
+			}
+			event := events[0]
+			if event.EventType != change.event || !event.TS.Equal(at) || event.ActorUserID != owner || event.Metadata["grantee_user_id"] != change.reader {
+				t.Fatalf("step %d: event = %+v, want %+v at %v", step, event, change, at)
+			}
+			if change.source != "" && (event.Metadata["source"] != change.source || event.Metadata["collection_name"] != "Maps" ||
+				event.Metadata["collection_share_grant_id"] != folderGrant.GrantID) {
+				t.Fatalf("step %d: event = %+v, want the folder and why", step, event)
+			}
+		}
 	})
 }

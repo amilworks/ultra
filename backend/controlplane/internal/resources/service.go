@@ -22,6 +22,12 @@ type Store interface {
 	SoftDeleteResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
 	RestoreResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
 
+	GetResourceCollectionForUser(ctx context.Context, collectionID, userID, orgID string) (domain.ResourceCollectionRecord, error)
+	CreateResourceShareGrant(context.Context, domain.CreateResourceShareGrantInput) (domain.ResourceShareGrantRecord, error)
+	RevokeResourceShareGrant(context.Context, domain.RevokeResourceShareGrantInput) (domain.ResourceShareGrantRecord, error)
+	CreateResourceCollectionShareGrant(context.Context, domain.CreateResourceCollectionShareGrantInput) (domain.CreateResourceCollectionShareGrantResult, error)
+	RevokeResourceCollectionShareGrant(ctx context.Context, collectionID, grantID, ownerUserID, ownerOrgID string, revokedAt time.Time) (domain.ResourceCollectionShareGrantRecord, error)
+
 	// A stable, bounded catalog walk for restoring publication fences that predate the filesystem lifecycle contract.
 	ListResourceLifecycleFenceCandidates(ctx context.Context, afterResourceID string, limit int) ([]domain.ResourceRecord, error)
 	GetResourceLifecycleStatus(ctx context.Context, resourceID string) (status string, found bool, err error)

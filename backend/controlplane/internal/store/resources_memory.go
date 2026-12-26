@@ -121,3 +121,12 @@ func (s *MemoryStore) CloseIdleUploadSessions(_ context.Context, sessionIDs []st
 	}
 	return statuses, nil
 }
+
+func (s *MemoryStore) createResourceEventsLocked(events []domain.AppendResourceEventInput) error {
+	for _, event := range events {
+		if _, err := s.createResourceEventLocked(event); err != nil {
+			return err
+		}
+	}
+	return nil
+}

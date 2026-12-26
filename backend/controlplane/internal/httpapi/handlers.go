@@ -9377,38 +9377,6 @@ func (deps ServerDeps) migrateUploadCatalog(ctx context.Context, root string) er
 	return nil
 }
 
-func (deps ServerDeps) catalogUploadedFileWithEventMetadata(ctx context.Context, root string, record uploadedFileRecord, eventType string, eventMetadata domain.JSONMap) error {
-	resource, _, err := findUploadResourceWithDeps(deps, root, record.FileID)
-	if err != nil {
-		return err
-	}
-	if record.SourceURI != "" {
-		resource.SourceURI = record.SourceURI
-	}
-	if record.Principal.UserID != "" {
-		resource.Principal = record.Principal
-	}
-	// Preserve the content type resolved at upload time; re-deriving from the
-	// on-disk name alone can downgrade declared types to octet-stream.
-	if contentType := strings.TrimSpace(record.ContentType); contentType != "" &&
-		contentType != "application/octet-stream" {
-		resource.ContentType = contentType
-	}
-	return deps.catalogResourceRecordWithEventMetadata(ctx, root, resource, eventType, eventMetadata)
-}
-
-func (deps ServerDeps) catalogResourceRecordWithEventMetadata(ctx context.Context, root string, record resourceRecord, eventType string, eventMetadata domain.JSONMap) error {
-	if _, ok := deps.resourceCatalogStore(); !ok {
-		return nil
-	}
-	record.Principal = normalizedResourcePrincipal(record.Principal)
-	_, path, err := findUploadResourceWithDeps(deps, root, record.FileID)
-	if err != nil {
-		return err
-	}
-	return deps.catalogResourceRecordAtPathWithEventMetadata(ctx, root, path, record, eventType, eventMetadata)
-}
-
 type catalogWriteOutcomeUnknownError struct {
 	err error
 }
@@ -9846,39 +9814,6 @@ func listUploadResourceEntriesWithDeps(deps ServerDeps, root string) ([]uploadRe
 		return resources[i].CreatedAt > resources[j].CreatedAt
 	})
 	return resources, nil
-}
-
-func findUploadResourceWithDeps(deps ServerDeps, root string, fileID string) (resourceRecord, string, error) {
-	fileID = strings.TrimSpace(fileID)
-	if !safeUploadID(fileID) {
-		return resourceRecord{}, "", store.ErrNotFound
-	}
-	patterns := []string{
-		filepath.Join(root, fileID+"__*"),
-		filepath.Join(root, fileID),
-		filepath.Join(root, fileID+".*"),
-	}
-	for _, pattern := range patterns {
-		matches, err := filepath.Glob(pattern)
-		if err != nil {
-			continue
-		}
-		sort.Strings(matches)
-		for _, path := range matches {
-			resolved := filepath.Clean(path)
-			if !resources.PathIsUnderRoot(root, resolved) {
-				continue
-			}
-			record, err := uploadResourceFromPathWithDeps(deps, root, resolved)
-			if err != nil {
-				continue
-			}
-			if record.FileID == fileID {
-				return record, resolved, nil
-			}
-		}
-	}
-	return resourceRecord{}, "", store.ErrNotFound
 }
 
 func (deps ServerDeps) findUploadResourceForRequest(ctx context.Context, root string, principal requestPrincipal, fileID string) (resourceRecord, string, error) {

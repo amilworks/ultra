@@ -642,9 +642,8 @@ func (deps ServerDeps) handleImportBisqueResources(w http.ResponseWriter, r *htt
 	if !authorized {
 		return
 	}
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
+	files, ok := deps.files(w)
+	if !ok {
 		return
 	}
 	var req bisqueImportRequest
@@ -657,27 +656,15 @@ func (deps ServerDeps) handleImportBisqueResources(w http.ResponseWriter, r *htt
 		writeError(w, http.StatusBadRequest, errors.New("at least one BisQue resource URI is required"))
 		return
 	}
-	principal := authority.Principal
 	uploaded := make([]uploadedFileRecord, 0, len(resources))
 	imports := make([]BisqueImportRecord, 0, len(resources))
 	for _, resourceURI := range resources {
-		record, imported, err := deps.Bisque.ImportResource(r.Context(), root, resourceURI, principal, authority.Credentials)
+		imported, err := deps.Bisque.ImportResource(r.Context(), files, resourceURI, authority.Principal, authority.Credentials)
 		if err != nil {
 			writeBisqueError(w, err)
 			return
 		}
-		if err := deps.catalogUploadedFileWithEventMetadata(r.Context(), root, record, "resource.imported", domain.JSONMap{
-			"input_url":                imported.InputURL,
-			"import_status":            imported.Status,
-			"bisque_resource_uri":      imported.ResourceURI,
-			"bisque_resource_uniq":     imported.ResourceUniq,
-			"bisque_client_view_url":   imported.ClientViewURL,
-			"bisque_image_service_url": imported.ImageServiceURL,
-		}); err != nil {
-			writeError(w, http.StatusInternalServerError, err)
-			return
-		}
-		uploaded = append(uploaded, record)
+		uploaded = append(uploaded, imported.Uploaded)
 		imports = append(imports, imported)
 	}
 	writeJSON(w, http.StatusOK, bisqueImportResponse{FileCount: len(uploaded), Uploaded: uploaded, Imports: imports})
@@ -1581,48 +1568,58 @@ func bisqueWPublicScope(scope string) string {
 	}
 }
 
-func (service *BisqueService) ImportResource(ctx context.Context, uploadRoot string, rawURI string, principal requestPrincipal, credentials BisqueCredentials) (uploadedFileRecord, BisqueImportRecord, error) {
-	resourceURI, err := service.normalizeAllowedURL(rawURI)
+// ImportResource copies one file from BisQue into the files of a person.
+func (service *BisqueService) ImportResource(ctx context.Context, files *resources.Service, rawURI string, principal requestPrincipal, credentials BisqueCredentials) (BisqueImportRecord, error) {
+	inputURL, err := service.normalizeAllowedURL(rawURI)
 	if err != nil {
-		return uploadedFileRecord{}, BisqueImportRecord{}, err
+		return BisqueImportRecord{}, err
 	}
-	resource, err := service.fetchResource(ctx, resourceURI, credentials)
+	resource, err := service.fetchResource(ctx, inputURL, credentials)
 	if err != nil {
-		return uploadedFileRecord{}, BisqueImportRecord{}, err
+		return BisqueImportRecord{}, err
 	}
 	if resource.ResourceURI == "" {
-		resource.ResourceURI = resourceURI
+		resource.ResourceURI = inputURL
 	}
 	blobURL, err := service.blobURL(resource)
 	if err != nil {
-		return uploadedFileRecord{}, BisqueImportRecord{}, err
+		return BisqueImportRecord{}, err
 	}
-	data, contentType, err := service.fetch(ctx, http.MethodGet, blobURL, nil, "", credentials)
+	content, contentType, err := service.openWithClient(ctx, service.client, http.MethodGet, blobURL, nil, "", credentials)
 	if err != nil {
-		return uploadedFileRecord{}, BisqueImportRecord{}, err
+		return BisqueImportRecord{}, err
 	}
-	name := strings.TrimSpace(resource.Name)
-	if name == "" {
-		name = pathBaseFromURL(resourceURI)
-	}
-	if name == "" {
-		name = "bisque-resource"
-	}
-	record, err := saveImportedUploadFile(uploadRoot, name, contentType, resource.ResourceURI, bytes.NewReader(data), principal)
-	if err != nil {
-		return uploadedFileRecord{}, BisqueImportRecord{}, err
-	}
+	defer content.Close()
 	resource = service.withLinks([]BisqueResource{resource})[0]
 	imported := BisqueImportRecord{
-		InputURL:        resourceURI,
+		InputURL:        inputURL,
 		Status:          "imported",
 		ResourceURI:     resource.ResourceURI,
 		ResourceUniq:    resource.ResourceUniq,
-		Uploaded:        record,
 		ClientViewURL:   resource.ClientViewURL,
 		ImageServiceURL: resource.ImageServiceURL,
 	}
-	return record, imported, nil
+	stored, err := files.Ingest(ctx, resources.Upload{
+		Owner:       resources.Owner(principal),
+		Name:        firstNonEmpty(resource.Name, pathBaseFromURL(inputURL), "bisque-resource"),
+		ContentType: contentType,
+		SourceType:  "bisque_import",
+		SourceURI:   strings.TrimSpace(resource.ResourceURI),
+		Event:       "resource.imported",
+		EventData: domain.JSONMap{
+			"input_url":                imported.InputURL,
+			"import_status":            imported.Status,
+			"bisque_resource_uri":      imported.ResourceURI,
+			"bisque_resource_uniq":     imported.ResourceUniq,
+			"bisque_client_view_url":   imported.ClientViewURL,
+			"bisque_image_service_url": imported.ImageServiceURL,
+		},
+	}, content)
+	if err != nil {
+		return BisqueImportRecord{}, err
+	}
+	imported.Uploaded = uploadedFileRecordFromCatalog(stored)
+	return imported, nil
 }
 
 func (service *BisqueService) UploadFile(ctx context.Context, record resourceRecord, path string, credentials BisqueCredentials) (BisqueUploadRecord, error) {
@@ -1830,6 +1827,20 @@ func (service *BisqueService) fetch(ctx context.Context, method string, rawURL s
 }
 
 func (service *BisqueService) fetchWithClient(ctx context.Context, client *http.Client, method string, rawURL string, body io.Reader, contentType string, credentials BisqueCredentials) ([]byte, string, error) {
+	answer, answerType, err := service.openWithClient(ctx, client, method, rawURL, body, contentType, credentials)
+	if err != nil {
+		return nil, "", err
+	}
+	defer answer.Close()
+	data, err := io.ReadAll(answer)
+	if err != nil {
+		return nil, "", err
+	}
+	return data, answerType, nil
+}
+
+// openWithClient sends a request and gives the body of a successful answer, which the caller closes.
+func (service *BisqueService) openWithClient(ctx context.Context, client *http.Client, method string, rawURL string, body io.Reader, contentType string, credentials BisqueCredentials) (io.ReadCloser, string, error) {
 	normalized, err := service.normalizeAllowedURL(rawURL)
 	if err != nil {
 		return nil, "", err
@@ -1849,21 +1860,25 @@ func (service *BisqueService) fetchWithClient(ctx context.Context, client *http.
 	if err != nil {
 		return nil, "", err
 	}
-	defer func() {
-		_ = response.Body.Close()
-	}()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		_ = response.Body.Close()
 		return nil, "", bisqueUpstreamError{statusCode: response.StatusCode, message: "BisQue upstream returned " + response.Status}
 	}
-	limited := io.LimitReader(response.Body, service.maxImportSize+1)
-	data, err := io.ReadAll(limited)
-	if err != nil {
-		return nil, "", err
+	return &bisqueAnswer{ReadCloser: response.Body, left: service.maxImportSize}, response.Header.Get("Content-Type"), nil
+}
+
+// bisqueAnswer is the body of an answer that must not be longer than the import limit.
+type bisqueAnswer struct {
+	io.ReadCloser
+	left int64
+}
+
+func (answer *bisqueAnswer) Read(buffer []byte) (int, error) {
+	n, err := answer.ReadCloser.Read(buffer)
+	if answer.left -= int64(n); answer.left < 0 {
+		return n, bisqueClientError("BisQue response exceeded import size limit")
 	}
-	if int64(len(data)) > service.maxImportSize {
-		return nil, "", bisqueClientError("BisQue response exceeded import size limit")
-	}
-	return data, response.Header.Get("Content-Type"), nil
+	return n, err
 }
 
 func (service *BisqueService) credentialsForRequest(credentials BisqueCredentials) (string, string) {
@@ -2145,60 +2160,6 @@ func isBisqueResourceElement(name string) bool {
 	}
 }
 
-func saveImportedUploadFile(root string, originalName string, contentType string, sourceURI string, source io.Reader, principal requestPrincipal) (uploadedFileRecord, error) {
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		return uploadedFileRecord{}, err
-	}
-	fileID := domain.NewID("file")
-	safeName := resources.SafeFilename(originalName)
-	target := filepath.Join(root, fileID+"__"+safeName)
-	if !resources.PathIsUnderRoot(root, target) {
-		return uploadedFileRecord{}, errUnsafeArtifactPath
-	}
-	destination, err := os.Create(target)
-	if err != nil {
-		return uploadedFileRecord{}, err
-	}
-	hasher := sha256.New()
-	size, copyErr := io.Copy(io.MultiWriter(destination, hasher), source)
-	closeErr := destination.Close()
-	if copyErr != nil {
-		_ = os.Remove(target)
-		return uploadedFileRecord{}, copyErr
-	}
-	if closeErr != nil {
-		_ = os.Remove(target)
-		return uploadedFileRecord{}, closeErr
-	}
-	info, err := os.Stat(target)
-	if err != nil {
-		_ = os.Remove(target)
-		return uploadedFileRecord{}, err
-	}
-	if info.Size() > 0 {
-		size = info.Size()
-	}
-	if err := writeUploadMetadataRecord(root, fileID, uploadMetadataRecord{
-		Principal:  principal.record(),
-		SourceURI:  strings.TrimSpace(sourceURI),
-		SourceType: "bisque_import",
-	}); err != nil {
-		_ = os.Remove(target)
-		return uploadedFileRecord{}, err
-	}
-	return uploadedFileRecord{
-		FileID:       fileID,
-		OriginalName: safeName,
-		ContentType:  contentTypeForUpload(safeName, contentType),
-		SizeBytes:    size,
-		SHA256:       hex.EncodeToString(hasher.Sum(nil)),
-		CreatedAt:    info.ModTime().UTC().Format(time.RFC3339Nano),
-		SourceURI:    strings.TrimSpace(sourceURI),
-		PreviewURL:   "/v2/uploads/" + url.PathEscape(fileID) + "/preview",
-		Principal:    principal.record(),
-	}, nil
-}
-
 func pathBaseFromURL(raw string) string {
 	parsed, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
@@ -2275,6 +2236,6 @@ func writeBisqueError(w http.ResponseWriter, err error) {
 	case errors.As(err, new(bisqueClientError)):
 		writeError(w, http.StatusBadRequest, err)
 	default:
-		writeError(w, http.StatusInternalServerError, err)
+		writeStoreError(w, err)
 	}
 }

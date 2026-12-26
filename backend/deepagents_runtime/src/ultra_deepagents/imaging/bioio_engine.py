@@ -59,6 +59,7 @@ from ultra_deepagents.imaging.pixels import (
     centre_box,
     encode_png,
     robust_window,
+    shrink,
     signal_score,
     window_to_uint8,
 )
@@ -758,15 +759,6 @@ def _type_range(dtype: np.dtype[Any]) -> Window:
     return float(limits.min), float(limits.max)
 
 
-def _shrink(pixels: Any, max_dim: int, resampling: Image.Resampling) -> Any:
-    height, width = pixels.shape[:2]
-    scale = max_dim / max(height, width)
-    if scale >= 1:
-        return pixels
-    size = (max(1, round(width * scale)), max(1, round(height * scale)))
-    return np.asarray(Image.fromarray(pixels).resize(size, resampling))
-
-
 class BioioEngine(Engine):
     """Reads through tifffile and bioio."""
 
@@ -953,7 +945,7 @@ class BioioEngine(Engine):
             pixels = self._draw(source, view, z=z, level=_level(source, view, default))
             resampling = Image.Resampling.BILINEAR
         if not full_resolution:
-            pixels = _shrink(pixels, SCRUB_MAX_DIMENSION, resampling)
+            pixels = shrink(pixels, SCRUB_MAX_DIMENSION, resampling)
         return encode_png(pixels)
 
     def thumbnail(self, path: str, view: View, *, max_size: int) -> bytes:
@@ -963,7 +955,7 @@ class BioioEngine(Engine):
         z = shown_plane(view.z, source.z)
         level = _level(source, view, source.level_for(max_size))
         pixels = self._draw(source, view, z=z, level=level)
-        return encode_png(_shrink(pixels, max_size, Image.Resampling.BILINEAR))
+        return encode_png(shrink(pixels, max_size))
 
     def atlas_plan(self, path: str, view: View) -> AtlasPlan:
         source = self._source(path)
@@ -998,7 +990,7 @@ class BioioEngine(Engine):
             if plan.colors is None:
                 picture = source.read_colors(t=plan.t, z=z, level=plan.level)
                 if picture is not None:
-                    cells.append(fit_cell(picture, plan))
+                    cells.append(fit_cell(picture, plan.cell_width, plan.cell_height))
                     continue
             planes = [
                 source.read(t=plan.t, c=channel, z=z, level=plan.level) for channel in plan.channels

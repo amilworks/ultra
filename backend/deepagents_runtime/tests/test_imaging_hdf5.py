@@ -1100,7 +1100,7 @@ def test_dataset_summary_rejects_geometry_group_shared_across_containers(tmp_pat
 
 def test_preview_stride_selection_is_algebraic_for_huge_sparse_shapes():
     shape = (10**12, 10**12, 10**12)
-    grid = volume._interpret_volume(shape, np.dtype("u1"), exact_zyx=shape)
+    grid = volume._interpret_volume(shape, exact_zyx=shape)
     assert grid is not None
     assert grid["pz"] * grid["py"] * grid["px"] <= limits.PREVIEW_MAX_VOXELS
     assert min(grid["sz"], grid["sy"], grid["sx"]) > 1
@@ -1108,7 +1108,7 @@ def test_preview_stride_selection_is_algebraic_for_huge_sparse_shapes():
 
 def test_delivery_grid_is_bounded_to_256_per_axis_for_deep_wide_metadata():
     shape = (1000, 300, 513)
-    grid = volume._interpret_volume(shape, np.dtype("u4"), exact_zyx=shape)
+    grid = volume._interpret_volume(shape, exact_zyx=shape)
     assert grid is not None
     scheme = atlas.atlas_layout(grid["px"], grid["py"], grid["pz"])
     assert grid["sz"] >= 4

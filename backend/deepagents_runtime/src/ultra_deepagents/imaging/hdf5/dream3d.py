@@ -724,11 +724,7 @@ def _resolve_feature_registration(
         raise ImageRequestError(
             "unsupported: selected CellData map does not match native geometry ZYX"
         )
-    target_volume = _interpret_volume(
-        tuple(int(v) for v in target.shape),
-        target.dtype,
-        exact_zyx=expected_zyx,
-    )
+    target_volume = _interpret_volume(tuple(int(v) for v in target.shape), exact_zyx=expected_zyx)
     if target_volume is None or target_volume.get("layout") not in {"zyx", "zyxc"}:
         raise ImageRequestError("unsupported: selected CellData map has no exact ZYX volume layout")
     target_kind = (
@@ -764,7 +760,7 @@ def _resolve_feature_registration(
         raise ImageRequestError("unsupported: FeatureIds hard-linked ownership is ambiguous")
     identity_shape = tuple(int(value) for value in identity.shape)
     identity_zyx = _native_zyx_shape(identity)
-    identity_volume = _interpret_volume(identity_shape, identity.dtype, exact_zyx=expected_zyx)
+    identity_volume = _interpret_volume(identity_shape, exact_zyx=expected_zyx)
     if (
         getattr(identity.dtype, "kind", "") not in {"i", "u"}
         or identity_zyx != expected_zyx
@@ -911,7 +907,7 @@ def _find_materials(h5: Any) -> _Materials | None:
         # spatial arrays). Match the final normalized segment so similarly named
         # per-feature/per-phase groups never leak into the map list.
         if kind in _VOLUME_KINDS and _is_cell_data_group_path(parent):
-            vol = _interpret_volume(shape, dt)
+            vol = _interpret_volume(shape)
             if vol is not None and (vol["z"] > 1 or (vol["y"] > 1 and vol["x"] > 1)):
                 maps.append(_Map(path, base, kind, _semantic_role(base, kind)))
                 has_orientation_map |= _is_orientation_array(base, obj, shape)

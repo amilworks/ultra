@@ -18,6 +18,7 @@ __all__ = [
     "centre_box",
     "encode_png",
     "robust_window",
+    "shrink",
     "signal_score",
     "value_range",
     "window_to_uint8",
@@ -90,8 +91,21 @@ def window_to_uint8(planes: Any, windows: Sequence[Window]) -> Any:
     return pixels
 
 
-def encode_png(pixels: Any) -> bytes:
-    """(H, W) or (H, W, colours) in 8 bits as a PNG file."""
+def shrink(
+    pixels: Any, max_edge: int, resampling: Image.Resampling = Image.Resampling.BILINEAR
+) -> Any:
+    """A picture that is at most ``max_edge`` pixels high and wide."""
+    height, width = pixels.shape[:2]
+    scale = max_edge / max(height, width)
+    if scale >= 1:
+        return pixels
+    size = (max(1, round(width * scale)), max(1, round(height * scale)))
+    return np.asarray(Image.fromarray(pixels).resize(size, resampling))
+
+
+def encode_png(pixels: Any, *, compress_level: int = -1) -> bytes:
+    """(H, W) or (H, W, colours) in 8 bits as a PNG file. The level is that of zlib, from 1 for
+    speed to 9 for a small file; -1 lies between them."""
     buffer = io.BytesIO()
-    Image.fromarray(pixels).save(buffer, format="PNG")
+    Image.fromarray(pixels).save(buffer, format="PNG", compress_level=compress_level)
     return buffer.getvalue()

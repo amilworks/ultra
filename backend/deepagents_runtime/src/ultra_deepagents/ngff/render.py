@@ -8,21 +8,18 @@ napari/vizarr render OME-Zarr.
 
 from __future__ import annotations
 
-import io
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
 import numpy as np
+from PIL import Image
 
 from ultra_deepagents.environment import env_int
 from ultra_deepagents.imaging.engine_api import shown_plane
 from ultra_deepagents.imaging.errors import ImageRequestError, SourceTooLargeError
 from ultra_deepagents.imaging.fusion import hex_to_rgb
 from ultra_deepagents.imaging.limits import MAX_COMPOSITE_CHANNELS
-from ultra_deepagents.imaging.pixels import RGB
+from ultra_deepagents.imaging.pixels import RGB, encode_png
 from ultra_deepagents.ngff.reader import NgffImage
-
-if TYPE_CHECKING:
-    from PIL import Image
 
 __all__ = ["render_slice_png", "render_thumbnail_png", "render_tile_png"]
 
@@ -123,20 +120,17 @@ def _compose_channels(
     planes: dict[int, np.ndarray],
     selected: list[int],
     colors: list[RGB] | None = None,
-) -> Image.Image:
+) -> np.ndarray:
     """Composite already-read per-channel 2D arrays into a display image, using the global
     (cached) per-channel window so every plane/tile maps identically. Shared by the full-plane
     (slice/thumbnail) and bounded-region (tile) paths."""
-    from PIL import Image
-
     if colors is None:
         colors = [hex_to_rgb(img.channels[ci].color) for ci in selected]
     # A single white channel → 8-bit grayscale (matches brightfield/typical 1ch).
     if colors == [(1.0, 1.0, 1.0)]:
         ci = selected[0]
         start, end = _global_window(img, ci)
-        gray = _window_to_uint8(planes[ci], start, end)
-        return Image.fromarray(gray, mode="L")
+        return _window_to_uint8(planes[ci], start, end)
 
     # Otherwise composite the selected channels additively in RGB.
     rgb: np.ndarray | None = None
@@ -149,9 +143,9 @@ def _compose_channels(
             if color[k]:
                 rgb[:, :, k] += gray * color[k]
     if rgb is None:  # no channels at all
-        return Image.new("L", (1, 1))
+        return np.zeros((1, 1), dtype=np.uint8)
     np.clip(rgb, 0.0, 255.0, out=rgb)
-    return Image.fromarray(rgb.astype(np.uint8), mode="RGB")
+    return rgb.astype(np.uint8)
 
 
 def _render(
@@ -162,7 +156,7 @@ def _render(
     level: int,
     channels: list[int] | None,
     colors: list[RGB] | None = None,
-) -> Image.Image:
+) -> np.ndarray:
     selected = _selected_channels(img, channels)
     _validate_full_render_budget(img, level, len(selected))
     z = shown_plane(z, img.num_z)
@@ -170,10 +164,13 @@ def _render(
     return _compose_channels(img, planes, selected, colors)
 
 
-def _to_png(image) -> bytes:
-    buf = io.BytesIO()
-    image.save(buf, format="PNG", optimize=False, compress_level=1)
-    return buf.getvalue()
+def _to_png(pixels: np.ndarray, max_edge: int | None = None) -> bytes:
+    """The picture as a PNG file, at most ``max_edge`` pixels high and wide."""
+    if max_edge and max(pixels.shape[:2]) > max_edge:
+        image = Image.fromarray(pixels)
+        image.thumbnail((max_edge, max_edge), Image.Resampling.BILINEAR)
+        pixels = np.asarray(image)
+    return encode_png(pixels, compress_level=1)
 
 
 def render_slice_png(
@@ -188,12 +185,8 @@ def render_slice_png(
 ) -> bytes:
     """Render one composited 2D plane (one t/z, selected channels) to PNG. ``max_dim``
     downscales the result (bounded scrub frame) while still only reading the level."""
-    from PIL import Image
-
-    image = _render(img, t=t, z=z, level=level, channels=channels, colors=colors)
-    if max_dim and max(image.size) > max_dim:
-        image.thumbnail((max_dim, max_dim), Image.Resampling.BILINEAR)
-    return _to_png(image)
+    pixels = _render(img, t=t, z=z, level=level, channels=channels, colors=colors)
+    return _to_png(pixels, max_dim)
 
 
 def render_tile_png(
@@ -212,12 +205,10 @@ def render_tile_png(
     covering the tile's bounded region, so a gigapixel (1 TB) level-0 plane is never
     materialized whole. ``level`` maps 1:1 to the OME-Zarr multiscale dataset index
     (the tile_scheme advertises the same level list). Edge tiles return the cropped region."""
-    from PIL import Image
-
     h, w = img.level_yx(level)
     y0, x0 = int(row) * tile_size, int(col) * tile_size
     if y0 >= h or x0 >= w or y0 < 0 or x0 < 0:
-        return _to_png(Image.new("L", (1, 1)))  # out-of-range: viewer ignores
+        return _to_png(np.zeros((1, 1), dtype=np.uint8))  # out-of-range: viewer ignores
     y1, x1 = min(y0 + tile_size, h), min(x0 + tile_size, w)
     selected = _selected_channels(img, channels)
     z = shown_plane(z, img.num_z)
@@ -232,10 +223,5 @@ def render_thumbnail_png(
     img: NgffImage, *, max_size: int = 256, t: int = 0, z: int | None = None
 ) -> bytes:
     """Render a bounded thumbnail from the smallest adequate multiscale level."""
-    from PIL import Image
-
     level = img.thumbnail_level(max_size)
-    image = _render(img, t=t, z=z, level=level, channels=None)
-    if max(image.size) > max_size:
-        image.thumbnail((max_size, max_size), Image.Resampling.BILINEAR)
-    return _to_png(image)
+    return _to_png(_render(img, t=t, z=z, level=level, channels=None), max_size)

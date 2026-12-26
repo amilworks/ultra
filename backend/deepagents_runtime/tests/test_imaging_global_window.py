@@ -17,7 +17,7 @@ from imaging_stand_ins import native_library
 from PIL import Image
 from ultra_deepagents.imaging.engine_api import View
 from ultra_deepagents.imaging.native_engine import LibBioImageEngine
-from ultra_deepagents.imaging.pixels import robust_window, window_to_uint8
+from ultra_deepagents.imaging.pixels import robust_window, shrink, window_to_uint8
 
 
 def test_robust_window_is_p1_p99_and_never_degenerate():
@@ -87,3 +87,10 @@ def test_scalar_tiles_are_read_raw_and_share_the_window_of_the_whole_image(monke
     assert (first == second).all()
     assert all("32,D,F" in pipeline for pipeline in pipelines)
     assert len(pipelines) == 3  # the whole image once, and two tiles
+
+
+@pytest.mark.parametrize(
+    ("size", "shrunk"), [((100, 50, 3), (20, 10, 3)), ((4000, 3), (20, 1)), ((20, 8), (20, 8))]
+)
+def test_shrink_keeps_the_proportions_and_enlarges_nothing(size, shrunk):
+    assert shrink(np.zeros(size, dtype="uint8"), 20).shape == shrunk

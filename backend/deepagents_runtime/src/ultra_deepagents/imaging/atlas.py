@@ -31,6 +31,7 @@ __all__ = [
     "assemble_scalar_volume",
     "atlas_cell",
     "atlas_layout",
+    "compose_atlas",
     "fit_cell",
     "plan_atlas",
     "plan_scalar_mask_native",
@@ -184,7 +185,7 @@ async def assemble_atlas(runner: Runner, path: str, view: View) -> bytes:
     plan: AtlasPlan = await runner.call("atlas_plan", path, view)
     windows = await runner.call("atlas_windows", path, plan)
     cells = await _read_planes(runner, plan.depth, "atlas_cells", path, plan, windows)
-    return await asyncio.to_thread(_compose_atlas, cells, plan)
+    return await asyncio.to_thread(compose_atlas, cells, plan.columns, plan.rows)
 
 
 async def assemble_scalar_volume(runner: Runner, path: str, plan: ScalarPlan) -> ScalarVolume:
@@ -195,23 +196,24 @@ async def assemble_scalar_volume(runner: Runner, path: str, plan: ScalarPlan) ->
 
 def atlas_cell(planes: Any, plan: AtlasPlan, windows: Sequence[Window]) -> Any:
     """The channels of one plane on top of each other, or its only channel in grey."""
-    return fit_cell(composite_channels(planes, plan.colors or [_WHITE], windows=windows), plan)
+    picture = composite_channels(planes, plan.colors or [_WHITE], windows=windows)
+    return fit_cell(picture, plan.cell_width, plan.cell_height)
 
 
-def fit_cell(picture: Any, plan: AtlasPlan) -> Any:
+def fit_cell(picture: Any, width: int, height: int) -> Any:
     """The picture of a plane in exactly the announced size; with any other, the browser would cut
     the atlas in the wrong places."""
-    size = (plan.cell_width, plan.cell_height)
-    if picture.shape[1::-1] == size:
+    if picture.shape[:2] == (height, width):
         return picture
-    return np.asarray(Image.fromarray(picture).resize(size, Image.Resampling.BILINEAR))
+    return np.asarray(Image.fromarray(picture).resize((width, height), Image.Resampling.BILINEAR))
 
 
-def _compose_atlas(cells: list[Any], plan: AtlasPlan) -> bytes:
-    width, height = plan.cell_width, plan.cell_height
-    atlas = np.zeros((plan.rows * height, plan.columns * width, 3), dtype="uint8")
-    for z, cell in enumerate(cells):
-        row, column = divmod(z, plan.columns)
+def compose_atlas(cells: Sequence[Any], columns: int, rows: int) -> bytes:
+    """The cells of an atlas as one PNG. What is left of the last row stays black."""
+    height, width, colours = cells[0].shape
+    atlas = np.zeros((rows * height, columns * width, colours), dtype="uint8")
+    for index, cell in enumerate(cells):
+        row, column = divmod(index, columns)
         top, left = row * height, column * width
         atlas[top : top + height, left : left + width] = cell
     return encode_png(atlas)

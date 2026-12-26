@@ -6,6 +6,8 @@ import math
 import operator
 from typing import Any
 
+import numpy as np
+
 from ultra_deepagents.imaging.errors import ImageRequestError
 from ultra_deepagents.imaging.hdf5.attrs import (
     _is_compound,
@@ -22,6 +24,7 @@ from ultra_deepagents.imaging.hdf5.limits import (
 from ultra_deepagents.imaging.hdf5.links import _remembered
 from ultra_deepagents.imaging.hdf5.reading import _fits, _read, _shape
 from ultra_deepagents.imaging.limits import ATLAS_CELL_CAP
+from ultra_deepagents.imaging.pixels import Window, robust_window
 
 # Volume preview kinds the frontend renders through the slice/atlas/volume surface.
 _VOLUME_KINDS = frozenset({"scalar_volume", "label_volume", "rgb_volume", "vector_volume"})
@@ -86,10 +89,7 @@ def _classify_shallow(name: str, dt: Any, shape: tuple[int, ...]) -> str | None:
 
 
 def _interpret_volume(
-    shape: tuple[int, ...],
-    dt: Any,
-    *,
-    exact_zyx: tuple[int, int, int] | None = None,
+    shape: tuple[int, ...], *, exact_zyx: tuple[int, int, int] | None = None
 ) -> dict[str, Any] | None:
     """Map a numeric dataset shape onto a (Z, Y, X, C) preview volume + strides.
 
@@ -239,8 +239,6 @@ def _read_preview_plane(
     Reads a single native plane/slab, strided in the in-plane axes, so cost is bounded
     to one plane regardless of dataset depth.
     """
-    import numpy as np
-
     parts: dict[str, Any] = _preview_steps(vol)
     if vol["layout"].startswith("z"):  # the others are one plane
         parts[axis] = max(0, min(int(index), vol[f"p{axis}"] - 1)) * vol[f"s{axis}"]
@@ -257,8 +255,6 @@ def _read_preview_plane(
 def _read_preview_volume(dset: Any, vol: dict[str, Any], comp: int):
     """The full strided preview volume as float32 (Z', Y', X'). Bounded by
     :data:`PREVIEW_MAX_VOXELS`. Used by the scalar-volume endpoint."""
-    import numpy as np
-
     if isinstance(comp, bool):
         raise ImageRequestError("scalar volume channel must be an integer")
     try:
@@ -276,8 +272,6 @@ def _read_preview_volume(dset: Any, vol: dict[str, Any], comp: int):
 def _strided_sample(dset: Any, vol: dict[str, Any] | None, comp: int, max_values: int):
     """A bounded 1-D float32 sample of a numeric dataset's values (component-selected
     for vector layouts), at one stride along every axis."""
-    import numpy as np
-
     shape = _shape(dset)
     if vol is None:  # a series, or more axes than a volume has
         total, axes = math.prod(shape), sum(size > 1 for size in shape)
@@ -300,8 +294,6 @@ def _strided_sample(dset: Any, vol: dict[str, Any] | None, comp: int, max_values
 
 def _sample_statistics(values, dt: Any) -> dict[str, Any]:
     """min/max/mean + (for integers) unique count over a bounded value sample."""
-    import numpy as np
-
     values = values[np.isfinite(values)] if values.size else values
     n = int(values.size)
     stats: dict[str, Any] = {
@@ -322,23 +314,10 @@ def _sample_statistics(values, dt: Any) -> dict[str, Any]:
     return stats
 
 
-def _robust_window(values) -> tuple[float, float]:
-    """A [p1, p99] display window; guarantees hi > lo so mapping never divides by 0."""
-    import numpy as np
-
-    values = values[np.isfinite(values)] if getattr(values, "size", 0) else values
-    if getattr(values, "size", 0) == 0:
-        return (0.0, 1.0)
-    lo, hi = (float(v) for v in np.percentile(values, (1.0, 99.0)))
-    if not hi > lo:
-        hi = lo + 1.0
-    return (lo, hi)
-
-
-def _global_window(dset: Any, vol: dict[str, Any], comp: int) -> tuple[float, float]:
+def _global_window(dset: Any, vol: dict[str, Any], comp: int) -> Window:
     """The display window of a whole volume, the same for each of its slices."""
     return _remembered(
         dset.file.filename,
         ("window", dset.name, comp),
-        lambda: _robust_window(_strided_sample(dset, vol, comp, WINDOW_SAMPLE_VALUES)),
+        lambda: robust_window(_strided_sample(dset, vol, comp, WINDOW_SAMPLE_VALUES)),
     )

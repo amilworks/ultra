@@ -50,7 +50,7 @@ def dataset_histogram(
         name = dataset_path.rsplit("/", 1)[-1] or dataset_path
         if not _is_numeric_dtype(dt):
             raise ImageRequestError("unsupported: cannot histogram a non-numeric dataset")
-        vol = _interpret_volume(shape, dt) if len(shape) >= 2 else None
+        vol = _interpret_volume(shape) if len(shape) >= 2 else None
         shallow = _classify_shallow(name, dt, shape)
         if vol is not None:
             if shallow is None:

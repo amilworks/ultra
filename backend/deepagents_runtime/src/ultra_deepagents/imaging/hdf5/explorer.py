@@ -262,7 +262,7 @@ def build_hdf5_viewer_info(
             try:
                 dset = _hard_object_at_path(h5, str(default_dataset_path))
                 if dset is not None and _is_dataset(dset):
-                    vol = _interpret_volume(tuple(dset.shape), dset.dtype)
+                    vol = _interpret_volume(tuple(dset.shape))
                     if vol is not None:
                         top["axis_sizes"] = {
                             "T": 1,
@@ -378,7 +378,7 @@ def dataset_summary(path: str, dataset_path: str, *, file_id: str = "") -> dict[
                 "ipf_colors": "rgb_volume",
             }[registration["target_role"]]
         else:
-            vol = _interpret_volume(shape, dt) if shallow in _VOLUME_KINDS else None
+            vol = _interpret_volume(shape) if shallow in _VOLUME_KINDS else None
 
         attributes = _read_attrs(dset)
 

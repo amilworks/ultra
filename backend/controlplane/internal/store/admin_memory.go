@@ -12,7 +12,7 @@ import (
 )
 
 // The counts behind the admin screens. PostgresStore makes each of them with a grouped
-// query; TestAdminStatsAreTheSameInBothStores holds the two together.
+// query; admin_test.go holds the two together.
 
 // AdminUserMessageStats counts the messages in each user's threads.
 func (s *MemoryStore) AdminUserMessageStats(ctx context.Context, since24h, since7d, since30d time.Time) ([]domain.AdminUserMessageStats, error) {
@@ -207,6 +207,46 @@ func (s *MemoryStore) AdminRunsByHour(ctx context.Context, since time.Time) ([]d
 		hours[at] = hour
 	}
 	return slices.SortedFunc(maps.Values(hours), func(a, b domain.AdminHourRuns) int { return a.Hour.Compare(b.Hour) }), nil
+}
+
+// AdminRunActivity sums up the events of each of these runs.
+func (s *MemoryStore) AdminRunActivity(ctx context.Context, runIDs []string) (map[string]domain.AdminRunActivity, error) {
+	_ = ctx
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	count := func(events *int, first **time.Time, at time.Time) {
+		*events++
+		if *first == nil || at.Before(**first) {
+			*first = &at
+		}
+	}
+	runs := make(map[string]domain.AdminRunActivity, len(runIDs))
+	for _, runID := range runIDs {
+		var run domain.AdminRunActivity
+		for _, event := range s.events[runID] {
+			run.EventCount++
+			run.LastEventKind, run.LastEventAt, run.LastEventSequence = event.EventKind, &event.TS, &event.Sequence
+			switch event.EventKind {
+			case domain.EventMessageDelta:
+				count(&run.MessageDeltaCount, &run.FirstDeltaAt, event.TS)
+			case domain.EventToolCallStarted:
+				count(&run.ToolCallCount, &run.FirstToolAt, event.TS)
+			case domain.EventArtifactCreated:
+				count(&run.ArtifactCount, &run.FirstArtifactAt, event.TS)
+			case domain.EventRunHeartbeat:
+				run.HeartbeatCount++
+			}
+			if strings.HasPrefix(event.EventKind, "tool_call.") {
+				run.LastToolName, _ = event.Payload["tool_name"].(string)
+				run.LastToolAt = &event.TS
+			}
+		}
+		if lease := s.leases.read(runID, time.Time{}); lease.LeaseToken != "" {
+			run.Lease = &domain.RunLeaseRecord{RunID: runID, Lease: lease}
+		}
+		runs[runID] = run
+	}
+	return runs, nil
 }
 
 // AdminToolUsage counts, for each tool, the runs that called it since a time. The most

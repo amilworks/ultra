@@ -734,7 +734,7 @@ func stalledRunIssue(run domain.RunRecord, diagnostic adminRunDiagnostic) adminI
 		OccurredAt:     diagnostic.LastActivityAt.UTC(),
 		Metadata: domain.JSONMap{
 			"status":                    string(run.Status),
-			"last_event_kind":           valueOrEmpty(diagnostic.LastEventKind),
+			"last_event_kind":           diagnostic.LastEventKind,
 			"last_event_at":             timePtrString(diagnostic.LastEventAt),
 			"last_event_sequence":       int64PtrValue(diagnostic.LastEventSequence),
 			"last_activity_age_seconds": diagnostic.LastActivityAgeSeconds,
@@ -810,35 +810,25 @@ func adminWorkerRecords(workers []domain.WorkerHeartbeatRecord, now time.Time) [
 	return records
 }
 
-// adminRunStaleCheck is the part of the run diagnostic that says whether an unfinished run
-// is stale. It needs only the latest event, not all of them.
+// adminRunStaleCheck says whether an unfinished run is stale. That takes only its latest event,
+// not all of them.
 func (deps ServerDeps) adminRunStaleCheck(ctx context.Context, run domain.RunRecord, now time.Time) (adminRunDiagnostic, error) {
 	events, err := deps.Store.ListRunEvents(ctx, run.RunID, 1)
 	if err != nil {
 		return adminRunDiagnostic{}, err
 	}
-	diagnostic := adminRunDiagnostic{LastActivityAt: run.UpdatedAt}
-	if diagnostic.LastActivityAt.IsZero() {
-		diagnostic.LastActivityAt = run.CreatedAt
+	var activity domain.AdminRunActivity
+	for _, latest := range events {
+		activity.LastEventKind, activity.LastEventAt, activity.LastEventSequence = latest.EventKind, &latest.TS, &latest.Sequence
 	}
-	if len(events) > 0 {
-		latest := events[len(events)-1]
-		latestTS := latest.TS
-		if latestTS.IsZero() {
-			latestTS = diagnostic.LastActivityAt
-		}
-		diagnostic.LastEventKind = stringPtr(latest.EventKind)
-		diagnostic.LastEventAt = &latestTS
-		diagnostic.LastEventSequence = int64Ptr(latest.Sequence)
-		diagnostic.LastActivityAt = latestTS
-	}
-	if diagnostic.LastActivityAt.IsZero() {
-		diagnostic.LastActivityAt = now
-	}
-	if err := deps.applyAdminRunLeaseAndStaleness(ctx, run, now, &diagnostic); err != nil {
+	lease, leased, err := deps.Store.GetRunLease(ctx, run.RunID)
+	if err != nil {
 		return adminRunDiagnostic{}, err
 	}
-	return diagnostic, nil
+	if leased {
+		activity.Lease = &lease
+	}
+	return diagnoseAdminRun(run, activity, now), nil
 }
 
 func valueOrEmpty(value *string) string {

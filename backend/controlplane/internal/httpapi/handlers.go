@@ -5030,14 +5030,19 @@ func (deps ServerDeps) handleAdminRuns(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	runIDs := make([]string, 0, len(runs))
+	for _, run := range runs {
+		runIDs = append(runIDs, run.RunID)
+	}
+	activity, err := deps.Store.AdminRunActivity(r.Context(), runIDs)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	now := domain.Now()
 	records := make([]adminRunRecord, 0, len(runs))
 	for _, run := range runs {
-		diagnostic, err := deps.adminRunDiagnostic(r.Context(), run, domain.Now())
-		if err != nil {
-			writeStoreError(w, err)
-			return
-		}
-		records = append(records, adminRunFromRun(run, diagnostic))
+		records = append(records, adminRunFromRun(run, diagnoseAdminRun(run, activity[run.RunID], now)))
 	}
 	writeJSON(w, http.StatusOK, adminRunListResponse{Count: len(records), Runs: records})
 }
@@ -5139,22 +5144,9 @@ func (deps ServerDeps) handleAdminDeleteConversation(w http.ResponseWriter, r *h
 }
 
 type adminRunDiagnostic struct {
-	LastEventKind              *string
-	LastEventAt                *time.Time
-	LastEventSequence          *int64
+	domain.AdminRunActivity
 	LastActivityAt             time.Time
 	LastActivityAgeSeconds     float64
-	EventCount                 int
-	MessageDeltaCount          int
-	ToolCallCount              int
-	ArtifactCount              int
-	HeartbeatCount             int
-	LastToolName               *string
-	LastToolAt                 *time.Time
-	FirstDeltaLatency          *float64
-	FirstToolLatency           *float64
-	FirstArtifactLatency       *float64
-	Lease                      *domain.RunLeaseRecord
 	LeaseActive                bool
 	LeaseExpired               bool
 	LeaseSecondsRemaining      *float64
@@ -5163,114 +5155,33 @@ type adminRunDiagnostic struct {
 	StaleReason                string
 }
 
-func (deps ServerDeps) adminRunDiagnostic(ctx context.Context, run domain.RunRecord, now time.Time) (adminRunDiagnostic, error) {
-	events, err := deps.Store.ListRunEvents(ctx, run.RunID, 10000)
-	if err != nil {
-		return adminRunDiagnostic{}, err
+// diagnoseAdminRun says how a run is doing. It measures the lease with the clock of the store,
+// which wrote it.
+func diagnoseAdminRun(run domain.RunRecord, activity domain.AdminRunActivity, now time.Time) adminRunDiagnostic {
+	diagnostic := adminRunDiagnostic{AdminRunActivity: activity, LastActivityAt: run.UpdatedAt}
+	if activity.LastEventAt != nil {
+		diagnostic.LastActivityAt = *activity.LastEventAt
 	}
-	diagnostic := adminRunDiagnostic{
-		LastActivityAt: run.UpdatedAt,
-		EventCount:     len(events),
-	}
-	if diagnostic.LastActivityAt.IsZero() {
-		diagnostic.LastActivityAt = run.CreatedAt
-	}
-	if len(events) > 0 {
-		latest := events[len(events)-1]
-		latestTS := latest.TS
-		if latestTS.IsZero() {
-			latestTS = diagnostic.LastActivityAt
-		}
-		diagnostic.LastEventKind = stringPtr(latest.EventKind)
-		diagnostic.LastEventAt = &latestTS
-		diagnostic.LastEventSequence = int64Ptr(latest.Sequence)
-		diagnostic.LastActivityAt = latestTS
-	}
-	for _, event := range events {
-		eventTS := event.TS
-		if eventTS.IsZero() {
-			eventTS = run.CreatedAt
-		}
-		switch event.EventKind {
-		case domain.EventMessageDelta:
-			diagnostic.MessageDeltaCount++
-			if diagnostic.FirstDeltaLatency == nil {
-				diagnostic.FirstDeltaLatency = runLatencySeconds(run.CreatedAt, eventTS)
-			}
-		case domain.EventToolCallStarted:
-			diagnostic.ToolCallCount++
-			if diagnostic.FirstToolLatency == nil {
-				diagnostic.FirstToolLatency = runLatencySeconds(run.CreatedAt, eventTS)
-			}
-		case domain.EventArtifactCreated:
-			diagnostic.ArtifactCount++
-			if diagnostic.FirstArtifactLatency == nil {
-				diagnostic.FirstArtifactLatency = runLatencySeconds(run.CreatedAt, eventTS)
-			}
-		case domain.EventRunHeartbeat:
-			diagnostic.HeartbeatCount++
-		}
-		if strings.HasPrefix(event.EventKind, "tool_call.") {
-			if toolName := eventToolName(event.Payload); toolName != "" {
-				diagnostic.LastToolName = stringPtr(toolName)
-				diagnostic.LastToolAt = timePtr(eventTS)
-			}
-		}
-	}
-	if diagnostic.LastActivityAt.IsZero() {
-		diagnostic.LastActivityAt = now
-	}
-	if err := deps.applyAdminRunLeaseAndStaleness(ctx, run, now, &diagnostic); err != nil {
-		return adminRunDiagnostic{}, err
-	}
-	return diagnostic, nil
-}
-
-func (deps ServerDeps) applyAdminRunLeaseAndStaleness(ctx context.Context, run domain.RunRecord, now time.Time, diagnostic *adminRunDiagnostic) error {
-	lease, found, err := deps.Store.GetRunLease(ctx, run.RunID)
-	if err != nil {
-		return err
-	}
-	if found {
-		diagnostic.Lease = &lease
-		remaining := lease.LeaseExpiresAt.Sub(lease.ReadAt).Seconds()
-		if remaining < 0 {
-			remaining = 0
-		}
-		diagnostic.LeaseSecondsRemaining = &remaining
-		diagnostic.LeaseActive = lease.Live()
-		diagnostic.LeaseExpired = !diagnostic.LeaseActive
-		if !lease.UpdatedAt.IsZero() {
-			age := lease.ReadAt.Sub(lease.UpdatedAt).Seconds()
-			if age < 0 {
-				age = 0
-			}
-			diagnostic.LeaseLastRenewedAgeSeconds = &age
-		}
-	}
-	age := now.Sub(diagnostic.LastActivityAt)
-	if age < 0 {
-		age = 0
-	}
+	age := max(0, now.Sub(diagnostic.LastActivityAt))
 	diagnostic.LastActivityAgeSeconds = age.Seconds()
-	if !run.Status.Finished() {
-		if diagnostic.LeaseExpired && diagnostic.Lease != nil {
-			diagnostic.Stale = true
-			diagnostic.StaleReason = fmt.Sprintf(
-				"Run lease expired %s ago for worker %s.",
-				formatAdminDuration(diagnostic.Lease.ReadAt.Sub(diagnostic.Lease.LeaseExpiresAt)),
-				diagnostic.Lease.WorkerID,
-			)
-		} else if age >= adminStaleRunThreshold {
-			diagnostic.Stale = true
-			if diagnostic.LastEventKind != nil {
-				diagnostic.StaleReason = fmt.Sprintf("No worker event for %s; latest event was %s.", formatAdminDuration(age), *diagnostic.LastEventKind)
-			} else {
-				diagnostic.StaleReason = fmt.Sprintf("No worker event for %s.", formatAdminDuration(age))
-			}
-		}
+	if lease := activity.Lease; lease != nil {
+		remaining := max(0, lease.LeaseExpiresAt.Sub(lease.ReadAt).Seconds())
+		renewed := max(0, lease.ReadAt.Sub(lease.UpdatedAt).Seconds())
+		diagnostic.LeaseActive, diagnostic.LeaseExpired = lease.Live(), !lease.Live()
+		diagnostic.LeaseSecondsRemaining, diagnostic.LeaseLastRenewedAgeSeconds = &remaining, &renewed
 	}
-	return nil
+	switch {
+	case run.Status.Finished():
+	case diagnostic.LeaseExpired:
+		diagnostic.StaleReason = fmt.Sprintf("Run lease expired %s ago for worker %s.",
+			formatAdminDuration(activity.Lease.ReadAt.Sub(activity.Lease.LeaseExpiresAt)), activity.Lease.WorkerID)
+	case age >= adminStaleRunThreshold && activity.LastEventAt != nil:
+		diagnostic.StaleReason = fmt.Sprintf("No worker event for %s; latest event was %s.", formatAdminDuration(age), activity.LastEventKind)
+	case age >= adminStaleRunThreshold:
+		diagnostic.StaleReason = fmt.Sprintf("No worker event for %s.", formatAdminDuration(age))
+	}
+	diagnostic.Stale = diagnostic.StaleReason != ""
+	return diagnostic
 }
 
 func leaseTimeFields(lease *domain.RunLeaseRecord) (workerID *string, expiresAt *string, lastRenewedAt *string) {
@@ -5306,32 +5217,12 @@ func stringPtr(value string) *string {
 	return &value
 }
 
-func int64Ptr(value int64) *int64 {
-	return &value
-}
-
-func timePtr(value time.Time) *time.Time {
-	return &value
-}
-
-func runLatencySeconds(start time.Time, event time.Time) *float64 {
-	if start.IsZero() || event.IsZero() {
+func runLatencySeconds(run domain.RunRecord, event *time.Time) *float64 {
+	if event == nil {
 		return nil
 	}
-	latency := event.Sub(start).Seconds()
-	if latency < 0 {
-		latency = 0
-	}
+	latency := max(0, event.Sub(run.CreatedAt).Seconds())
 	return &latency
-}
-
-func eventToolName(payload domain.JSONMap) string {
-	for _, key := range []string{"tool_name", "name", "tool"} {
-		if value := strings.TrimSpace(toString(payload[key])); value != "" {
-			return value
-		}
-	}
-	return ""
 }
 
 func adminUserMatchesQuery(user adminUserSummary, query string) bool {
@@ -5344,23 +5235,7 @@ func adminUserMatchesQuery(user adminUserSummary, query string) bool {
 }
 
 func adminRunFromRun(run domain.RunRecord, diagnostic adminRunDiagnostic) adminRunRecord {
-	var lastEventAt *string
-	if diagnostic.LastEventAt != nil && !diagnostic.LastEventAt.IsZero() {
-		formatted := diagnostic.LastEventAt.UTC().Format(time.RFC3339Nano)
-		lastEventAt = &formatted
-	}
-	var staleReason *string
-	if strings.TrimSpace(diagnostic.StaleReason) != "" {
-		reason := diagnostic.StaleReason
-		staleReason = &reason
-	}
-	var lastToolAt *string
-	if diagnostic.LastToolAt != nil && !diagnostic.LastToolAt.IsZero() {
-		formatted := diagnostic.LastToolAt.UTC().Format(time.RFC3339Nano)
-		lastToolAt = &formatted
-	}
 	leaseWorkerID, leaseExpiresAt, leaseLastRenewedAt := leaseTimeFields(diagnostic.Lease)
-	ageSeconds := diagnostic.LastActivityAgeSeconds
 	return adminRunRecord{
 		RunID:                      run.RunID,
 		UserID:                     run.UserID,
@@ -5372,20 +5247,20 @@ func adminRunFromRun(run domain.RunRecord, diagnostic adminRunDiagnostic) adminR
 		Error:                      run.Error,
 		DurationSeconds:            runDurationSeconds(run),
 		ToolNames:                  metadataStringSlice(run.Metadata["selected_tool_names"]),
-		LastEventKind:              diagnostic.LastEventKind,
-		LastEventAt:                lastEventAt,
+		LastEventKind:              stringPtr(diagnostic.LastEventKind),
+		LastEventAt:                stringPtr(timePtrString(diagnostic.LastEventAt)),
 		LastEventSequence:          diagnostic.LastEventSequence,
-		LastActivityAgeSeconds:     &ageSeconds,
+		LastActivityAgeSeconds:     &diagnostic.LastActivityAgeSeconds,
 		EventCount:                 diagnostic.EventCount,
 		MessageDeltaCount:          diagnostic.MessageDeltaCount,
 		ToolCallCount:              diagnostic.ToolCallCount,
 		ArtifactCount:              diagnostic.ArtifactCount,
 		HeartbeatCount:             diagnostic.HeartbeatCount,
-		LastToolName:               diagnostic.LastToolName,
-		LastToolAt:                 lastToolAt,
-		FirstDeltaLatency:          diagnostic.FirstDeltaLatency,
-		FirstToolLatency:           diagnostic.FirstToolLatency,
-		FirstArtifactLatency:       diagnostic.FirstArtifactLatency,
+		LastToolName:               stringPtr(diagnostic.LastToolName),
+		LastToolAt:                 stringPtr(timePtrString(diagnostic.LastToolAt)),
+		FirstDeltaLatency:          runLatencySeconds(run, diagnostic.FirstDeltaAt),
+		FirstToolLatency:           runLatencySeconds(run, diagnostic.FirstToolAt),
+		FirstArtifactLatency:       runLatencySeconds(run, diagnostic.FirstArtifactAt),
 		LeaseWorkerID:              leaseWorkerID,
 		LeaseExpiresAt:             leaseExpiresAt,
 		LeaseActive:                diagnostic.LeaseActive,
@@ -5394,7 +5269,7 @@ func adminRunFromRun(run domain.RunRecord, diagnostic adminRunDiagnostic) adminR
 		LeaseLastRenewedAt:         leaseLastRenewedAt,
 		LeaseLastRenewedAgeSeconds: diagnostic.LeaseLastRenewedAgeSeconds,
 		Stale:                      diagnostic.Stale,
-		StaleReason:                staleReason,
+		StaleReason:                stringPtr(diagnostic.StaleReason),
 	}
 }
 

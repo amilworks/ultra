@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -21,6 +22,7 @@ type adminTestStore interface {
 	CreateRun(context.Context, domain.CreateRunInput) (domain.RunRecord, error)
 	UpdateRunStatus(ctx context.Context, runID string, status domain.RunStatus, responseText, runError string) (domain.RunRecord, error)
 	AppendRunEvent(context.Context, domain.AppendRunEventInput) (domain.RunEventRecord, error)
+	AcquireRunLease(context.Context, domain.AcquireRunLeaseInput) (domain.RunLeaseRecord, error)
 	CreateArtifact(context.Context, domain.CreateArtifactInput) (domain.ArtifactRecord, error)
 	RecordRunTokenUsage(context.Context, domain.RecordRunTokenUsageInput) (domain.RunTokenUsageRecord, bool, error)
 	UpsertResource(context.Context, domain.UpsertResourceInput) (domain.ResourceRecord, error)
@@ -33,6 +35,7 @@ type adminTestStore interface {
 	AdminResourceStats(context.Context) (domain.AdminResourceStats, error)
 	AdminRunsByHour(ctx context.Context, since time.Time) ([]domain.AdminHourRuns, error)
 	AdminUploadsByHour(ctx context.Context, since time.Time) ([]domain.AdminHourCount, error)
+	AdminRunActivity(ctx context.Context, runIDs []string) (map[string]domain.AdminRunActivity, error)
 	AdminToolUsage(ctx context.Context, since time.Time) ([]domain.AdminToolUsage, error)
 	AdminMetrics(context.Context, domain.AdminMetricsParams) (domain.AdminMetrics, error)
 }
@@ -316,8 +319,82 @@ func testAdminStats(t *testing.T, store adminTestStore, setUserCreated, setThrea
 	check("unfinished runs, the last first", listed, err, unfinished)
 }
 
+func TestAdminRunActivitySumsUpTheEventsOfEachRun(t *testing.T) {
+	eachAdminStore(t, func(t *testing.T, store adminTestStore) {
+		ctx := context.Background()
+		thread, err := store.CreateThread(ctx, domain.CreateThreadInput{UserID: "ada"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := func() string {
+			run, err := store.CreateRun(ctx, domain.CreateRunInput{ThreadID: thread.ThreadID, UserID: "ada", Goal: "count"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return run.RunID
+		}
+		at := func(second int) *time.Time {
+			ts := time.Date(2026, time.June, 24, 9, 0, second, 0, time.UTC)
+			return &ts
+		}
+		busy, short, leased, other := start(), start(), start(), start()
+		for _, event := range []struct {
+			run, kind string
+			second    int
+			tool      string
+		}{
+			{busy, "run.accepted", 1, ""},
+			{other, "message.delta", 2, ""},
+			{busy, "tool_call.started", 3, "search"},
+			{busy, "run.heartbeat", 4, ""},
+			{busy, "tool_call.completed", 5, "search"},
+			{busy, "message.delta", 7, ""},
+			{busy, "message.delta", 6, ""},
+			{busy, "artifact.created", 8, ""},
+			{busy, "tool_call.started", 9, "execute"},
+			{busy, "tool_call.progress", 10, "execute"},
+			{busy, "subagent.message.delta", 11, ""},
+			{short, "run.accepted", 12, ""},
+		} {
+			input := domain.AppendRunEventInput{RunID: event.run, ThreadID: thread.ThreadID, EventKind: event.kind, TS: *at(event.second)}
+			if event.tool != "" {
+				input.Payload = domain.JSONMap{"tool_name": event.tool}
+			}
+			if _, err := store.AppendRunEvent(ctx, input); err != nil {
+				t.Fatal(err)
+			}
+		}
+		lease, err := store.AcquireRunLease(ctx, domain.AcquireRunLeaseInput{RunID: leased, WorkerID: "worker", TTL: time.Hour})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := store.AdminRunActivity(ctx, []string{busy, short, leased})
+		if err != nil || got[leased].Lease == nil || got[leased].Lease.ReadAt.Before(lease.ReadAt) {
+			t.Fatalf("activity = %+v, %v, want the lease with the time of the reading", got, err)
+		}
+		lease.ReadAt = got[leased].Lease.ReadAt
+		tenth, first := int64(10), int64(1)
+		want := map[string]domain.AdminRunActivity{
+			busy: {
+				EventCount: 10, MessageDeltaCount: 2, ToolCallCount: 2, ArtifactCount: 1, HeartbeatCount: 1,
+				FirstDeltaAt: at(6), FirstToolAt: at(3), FirstArtifactAt: at(8),
+				LastEventKind: "subagent.message.delta", LastEventAt: at(11), LastEventSequence: &tenth,
+				LastToolName: "execute", LastToolAt: at(10),
+			},
+			short:  {EventCount: 1, LastEventKind: "run.accepted", LastEventAt: at(12), LastEventSequence: &first},
+			leased: {Lease: &lease},
+		}
+		if !reflect.DeepEqual(got, want) {
+			gotJSON, _ := json.MarshalIndent(got, "", " ")
+			wantJSON, _ := json.MarshalIndent(want, "", " ")
+			t.Errorf("activity = %s\nwant %s", gotJSON, wantJSON)
+		}
+	})
+}
+
 func TestListRunsLooksForTheUserAndTheTextInAllRuns(t *testing.T) {
-	test := func(t *testing.T, store adminTestStore) {
+	eachAdminStore(t, func(t *testing.T, store adminTestStore) {
 		ctx := context.Background()
 		start := func(user, goal string) domain.RunRecord {
 			thread, err := store.CreateThread(ctx, domain.CreateThreadInput{UserID: user})
@@ -355,7 +432,10 @@ func TestListRunsLooksForTheUserAndTheTextInAllRuns(t *testing.T) {
 				t.Errorf("ListRuns(%+v) = %+v, %v, want none", input, runs, err)
 			}
 		}
-	}
+	})
+}
+
+func eachAdminStore(t *testing.T, test func(*testing.T, adminTestStore)) {
 	t.Run("memory", func(t *testing.T) { test(t, NewMemoryStore()) })
 	t.Run("postgres", func(t *testing.T) {
 		ctx, db := freshPostgresDatabase(t)

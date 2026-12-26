@@ -173,6 +173,7 @@ type adminStore interface {
 	AdminResourceStats(ctx context.Context) (domain.AdminResourceStats, error)
 	AdminRunsByHour(ctx context.Context, since time.Time) ([]domain.AdminHourRuns, error)
 	AdminUploadsByHour(ctx context.Context, since time.Time) ([]domain.AdminHourCount, error)
+	AdminRunActivity(ctx context.Context, runIDs []string) (map[string]domain.AdminRunActivity, error)
 	AdminToolUsage(ctx context.Context, since time.Time) ([]domain.AdminToolUsage, error)
 	AdminMetrics(ctx context.Context, params domain.AdminMetricsParams) (domain.AdminMetrics, error)
 	UploadSessionOperationalMetrics(context.Context) (domain.UploadSessionOperationalMetrics, error)

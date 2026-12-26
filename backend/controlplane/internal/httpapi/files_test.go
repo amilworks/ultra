@@ -2,9 +2,11 @@ package httpapi
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -17,7 +19,9 @@ import (
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
 
@@ -430,5 +434,88 @@ func TestAFolderIsTakenCompletelyOrNotAtAll(t *testing.T) {
 		if answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), "too many resources for one request: 10001, the limit is 10000") {
 			t.Fatalf("a larger folder = %d %.300s, want a refusal", answer.Code, answer.Body.String())
 		}
+	}
+}
+
+// The agent finds files by their size and tells people about it.
+func TestAnImageHasASizeInTheCatalogOnlyWhenItIsKnown(t *testing.T) {
+	mem := store.NewMemoryStore()
+	runs := runcontrol.NewService(mem, eventbus.NewMemoryBus())
+	router := NewRouter(ServerDeps{
+		Version: "test-version", Runs: runs, Store: mem, UploadRoot: t.TempDir(), WorkerToken: "worker-secret",
+	})
+	const userID, orgID = "field-researcher", "smithsonian"
+	thread, err := runs.CreateThread(t.Context(), runcontrol.CreateThreadRequest{UserID: userID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := runs.CreateRun(t.Context(), runcontrol.CreateRunRequest{
+		ThreadID: thread.ThreadID, UserID: userID, Goal: "find images", Metadata: domain.JSONMap{"org_id": orgID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	search := func(query string) map[string]string {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPost, "/v2/runs/"+run.RunID+"/resource-search",
+			strings.NewReader(fmt.Sprintf(`{"query":%q}`, query)))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-Ultra-Worker-Token", "worker-secret")
+		answer := httptest.NewRecorder()
+		router.ServeHTTP(answer, request)
+		var found struct {
+			Resources []struct {
+				Name     string `json:"original_name"`
+				Metadata struct {
+					Header map[string]any `json:"image_header"`
+				} `json:"metadata"`
+			} `json:"resources"`
+		}
+		if err := json.Unmarshal(answer.Body.Bytes(), &found); err != nil || answer.Code != http.StatusOK {
+			t.Fatalf("search for %q: status = %d, body = %s", query, answer.Code, answer.Body)
+		}
+		sizes := map[string]string{}
+		for _, file := range found.Resources {
+			sizes[file.Name] = "unknown"
+			if header := file.Metadata.Header; header != nil {
+				sizes[file.Name] = fmt.Sprint(header["width"], " x ", header["height"], " x ", header["depth"], " ", header["array_dtype"])
+			}
+		}
+		return sizes
+	}
+
+	noRows := testJPEGBytes(t, 40, 30)
+	binary.BigEndian.PutUint16(noRows[bytes.Index(noRows, []byte{0xff, 0xc0})+5:], 0)
+	for name, content := range map[string][]byte{
+		"photo.png": testPNGBytes(t, 6, 4), "dot.png": testPNGBytes(t, 1, 1), "float.ome.tif": testFloatOmeTIFFBytes(t, 7, 5, 3),
+		"big.tif": []byte("II+\x00\x08\x00\x00\x00"), "drawing.svg": []byte("<svg/>"), "broken.png": []byte("content"), "norows.jpg": noRows,
+	} {
+		uploadNamedFileForProxyTest(t, router, name, content)
+	}
+	want := map[string]string{
+		"photo.png": "6 x 4 x 1 uint8", "dot.png": "1 x 1 x 1 uint8", "float.ome.tif": "7 x 5 x 3 float32",
+		"big.tif": "unknown", "drawing.svg": "unknown", "broken.png": "unknown", "norows.jpg": "unknown",
+	}
+	if got := search(""); !maps.Equal(got, want) {
+		t.Errorf("files = %v, want %v", got, want)
+	}
+	if got, want := search("width < 7"), map[string]string{"photo.png": want["photo.png"], "dot.png": want["dot.png"]}; !maps.Equal(got, want) {
+		t.Errorf("small images = %v, want %v", got, want)
+	}
+
+	seedRunStagingResource(t, mem, domain.ResourceRecord{
+		ResourceID: "file-older-row", OwnerUserID: userID, OwnerOrgID: orgID, OriginalName: "older.heic",
+		Metadata: domain.JSONMap{"image_header": domain.JSONMap{
+			"width": 1.0, "height": 1.0, "depth": 1.0, "warnings": []any{"image dimensions could not be decoded"},
+		}},
+	})
+	if got, want := search("older"), map[string]string{"older.heic": "unknown"}; !maps.Equal(got, want) {
+		t.Errorf("a row with a warning = %v, want %v", got, want)
+	}
+
+	folder := domain.UpsertResourceInput{OriginalName: "cells.ome.zarr", Metadata: domain.JSONMap{}}
+	fileFormats{}.Describe(t.TempDir(), &folder)
+	if folder.ResourceKind != "image" || len(folder.Metadata) > 0 {
+		t.Errorf("a store = %s with %v", folder.ResourceKind, folder.Metadata)
 	}
 }

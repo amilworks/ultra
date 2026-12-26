@@ -8723,9 +8723,9 @@ func TestOmeTiffUploadViewerKeepsScientificMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse uploaded OME-TIFF resource: %v", err)
 	}
-	descriptor := uploadImageDescriptorForPath(matches[0], record.ContentType)
-	if descriptor.OME == nil {
-		t.Fatalf("OME-TIFF descriptor = %+v, want parsed OME metadata", descriptor)
+	descriptor, err := uploadImageDescriptorForPath(matches[0], record.ContentType)
+	if err != nil || descriptor.OME == nil {
+		t.Fatalf("OME-TIFF descriptor = %+v err=%v, want parsed OME metadata", descriptor, err)
 	}
 	if record.ContentType != "image/tiff" || record.ResourceKind != "image" {
 		t.Fatalf("parsed OME-TIFF record = %+v, want image/tiff image", record)
@@ -8855,9 +8855,9 @@ func TestOmeTiffUploadViewerReadsLargeImageDescription(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	descriptor := uploadImageDescriptorForPath(path, "image/tiff")
-	if descriptor.OME == nil {
-		t.Fatalf("OME-TIFF descriptor = %+v, want parsed metadata from large ImageDescription", descriptor)
+	descriptor, err := uploadImageDescriptorForPath(path, "image/tiff")
+	if err != nil || descriptor.OME == nil {
+		t.Fatalf("OME-TIFF descriptor = %+v err=%v, want parsed metadata from large ImageDescription", descriptor, err)
 	}
 	if descriptor.ChannelCount != 2 || descriptor.Depth != 1 || descriptor.Width != 1 || descriptor.Height != 1 {
 		t.Fatalf("OME-TIFF descriptor dimensions = %+v, want 1x1 z1 c2", descriptor)
@@ -12233,6 +12233,15 @@ func testRGBPNGBytes(t *testing.T, width int, height int, pixels []color.RGBA) [
 func testOmeTIFFStackBytes(t *testing.T, width int, height int, depth int, channels int, channelNames []string, values []uint16) []byte {
 	t.Helper()
 	return testOmeTIFFStackBytesWithDescriptionPadding(t, width, height, depth, channels, channelNames, values, "")
+}
+
+// testFloatOmeTIFFBytes is a stack of samples that Go does not read.
+func testFloatOmeTIFFBytes(t *testing.T, width int, height int, depth int) []byte {
+	t.Helper()
+	content := testOmeTIFFStackBytes(t, width, height, depth, 1, []string{"A"}, make([]uint16, width*height*depth))
+	bitsPerSample := func(bits byte) []byte { return []byte{2, 1, 3, 0, 1, 0, 0, 0, bits, 0, 0, 0} }
+	content = bytes.ReplaceAll(content, bitsPerSample(16), bitsPerSample(32))
+	return bytes.Replace(content, []byte(`Type="uint16"`), []byte(`Type="float" `), 1)
 }
 
 func testOmeTIFFStackBytesWithDescriptionPadding(t *testing.T, width int, height int, depth int, channels int, channelNames []string, values []uint16, descriptionPadding string) []byte {

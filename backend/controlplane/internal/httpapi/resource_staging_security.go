@@ -249,7 +249,7 @@ func projectRunResourceMetadata(metadata domain.JSONMap) domain.JSONMap {
 	copySafeStringListKeys(out, metadata, []string{
 		"scientific_descriptors",
 	})
-	if header, ok := jsonMapValue(metadata["image_header"]); ok {
+	if header, ok := catalogImageHeader(metadata); ok {
 		if projected := projectRunImageHeader(header); len(projected) > 0 {
 			out["image_header"] = projected
 		}

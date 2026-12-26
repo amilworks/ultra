@@ -245,12 +245,13 @@ func TestTheViewerIsNotSentToAnImageThatNobodyReads(t *testing.T) {
 	}))
 	defer failing.Close()
 	files := map[string][]byte{
-		"photo.png": testPNGBytes(t, 8, 1), "page.tif": testGray16TIFFBytes(t, 8, 6, make([]uint16, 48)),
-		"broken.png": []byte("content"), "broken.tif": []byte("content"), "slide.svs": []byte("content"),
-		"clip.mp4": []byte("content"), "scan.unknown": []byte("content"),
+		"photo.png": testPNGBytes(t, 8, 1), "dot.png": testPNGBytes(t, 1, 1), "broken.png": []byte("content"),
+		"page.tif":      testGray16TIFFBytes(t, 8, 6, make([]uint16, 48)),
+		"float.ome.tif": testFloatOmeTIFFBytes(t, 8, 6, 1), "broken.tif": []byte("content"),
+		"slide.svs": []byte("content"), "clip.mp4": []byte("content"), "scan.unknown": []byte("content"),
 	}
 	for name, content := range files {
-		goReads := name == "photo.png" || name == "page.tif"
+		goReads := name == "photo.png" || name == "dot.png" || name == "page.tif"
 		for service, imageServiceURL := range map[string]string{"none": "", "failing": failing.URL} {
 			control := newImagingTest(t, imageServiceURL, "")
 			fileID := uploadNamedFileForProxyTest(t, control.router, name, content)

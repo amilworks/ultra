@@ -112,8 +112,11 @@ func TestTheHeaderOfATIFFFileIsReadWithoutItsPixels(t *testing.T) {
 		}
 	}
 	for name, read := range map[string]func() bool{
-		"catalog": func() bool { return uploadImageDescriptorForPath(path, "image/tiff").Width == 40 },
-		"check":   func() bool { return validatePreviewSource(path) == nil },
+		"catalog": func() bool {
+			descriptor, err := uploadImageDescriptorForPath(path, "image/tiff")
+			return err == nil && descriptor.Width == 40
+		},
+		"check": func() bool { return validatePreviewSource(path) == nil },
 	} {
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)

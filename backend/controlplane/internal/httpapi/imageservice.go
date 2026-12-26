@@ -196,8 +196,18 @@ func validateNiftiMPRBounds(selection niftiMPRSelection, width, height, depth, t
 	return nil
 }
 
+// catalogImageHeader is what the catalog knows from the header of an image. Older rows of images whose header could not
+// be read have a warning, and a 1 for each size that is not known.
+func catalogImageHeader(metadata domain.JSONMap) (map[string]any, bool) {
+	header, ok := jsonObject(metadata["image_header"])
+	if warnings, _ := metadataList(header["warnings"]); len(warnings) > 0 {
+		return nil, false
+	}
+	return header, ok
+}
+
 func validateCatalogNiftiMPRBounds(record resourceRecord, selection niftiMPRSelection) (bool, error) {
-	header, ok := jsonObject(record.Metadata["image_header"])
+	header, ok := catalogImageHeader(record.Metadata)
 	if !ok {
 		return false, nil
 	}
@@ -228,25 +238,13 @@ func (selectors scientificImageSelectors) present() bool {
 }
 
 func catalogImageSelectorLimits(record resourceRecord) (timeCount, channelCount, depth int, ok bool) {
-	header, ok := jsonObject(record.Metadata["image_header"])
+	header, ok := catalogImageHeader(record.Metadata)
 	if !ok {
 		return 0, 0, 0, false
 	}
 	// The plain Go reader sees only page 0 of a TIFF; its 1/1/1 is a default, not a measurement.
 	if header["reader"] == "go-image" && isTIFFUpload(record.OriginalName, record.ContentType) {
 		return 0, 0, 0, false
-	}
-	// A fallback descriptor carries warnings because the Go header reader could not
-	// recover scientific axes. Do not turn its synthetic 1/1/1 values into authority.
-	switch warnings := header["warnings"].(type) {
-	case []any:
-		if len(warnings) > 0 {
-			return 0, 0, 0, false
-		}
-	case []string:
-		if len(warnings) > 0 {
-			return 0, 0, 0, false
-		}
 	}
 	timeCount, tOK := jsonInt(header["time_count"])
 	channelCount, cOK := jsonInt(header["channel_count"])

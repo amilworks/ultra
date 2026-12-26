@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/crc32"
 	"image"
 	"image/color"
 	_ "image/gif"
@@ -32,6 +31,7 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/cifti"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/nifti"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/rasterhead"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 	"github.com/go-chi/chi/v5"
 	_ "golang.org/x/image/bmp"
@@ -47,11 +47,6 @@ const pyramidPlainImageMinBytes = 16 << 20 // 16 MiB
 const (
 	thumbnailMaxDimension    = 512
 	thumbnailMaxEncodedBytes = int64(8 << 20)
-	rasterThumbnailMaxInput  = int64(32 << 20)
-	rasterThumbnailMaxPixels = int64(32_000_000)
-	rasterThumbnailMaxAxis   = 32_768
-	rasterThumbnailHeaderCap = int64(256 << 10)
-	rasterThumbnailMaxChunks = 1_024
 
 	niftiThumbnailMaxPlaneBytes   = int64(24 << 20)
 	niftiThumbnailMaxAxis         = 16_384
@@ -1221,505 +1216,25 @@ func writeThumbnailPNG(w http.ResponseWriter, body []byte) error {
 	return nil
 }
 
-func boundedRasterThumbnailConfig(file *os.File) (image.Config, string, error) {
-	info, err := file.Stat()
-	if err != nil {
-		return image.Config{}, "", err
-	}
-	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > rasterThumbnailMaxInput {
-		return image.Config{}, "", errors.New("raster thumbnail source exceeds the 32 MiB input limit")
-	}
-	width, height, format, err := boundedRasterThumbnailDimensions(file, info.Size())
-	if err != nil {
-		return image.Config{}, "", fmt.Errorf("raster thumbnail header could not be validated: %w", err)
-	}
-	if width <= 0 || height <= 0 || width > rasterThumbnailMaxAxis || height > rasterThumbnailMaxAxis {
-		return image.Config{}, "", errors.New("raster thumbnail dimensions are invalid")
-	}
-	pixels, ok := checkedNonNegativeProduct(int64(width), int64(height))
-	if !ok || pixels > rasterThumbnailMaxPixels {
-		return image.Config{}, "", errors.New("raster thumbnail exceeds the 32 megapixel limit")
-	}
-	return image.Config{Width: width, Height: height}, format, nil
-}
-
-func boundedRasterThumbnailPreflight(path string) error {
-	file, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = file.Close() }()
-	_, _, err = boundedRasterThumbnailConfig(file)
-	return err
-}
-
-func boundedRasterThumbnailDimensions(file *os.File, size int64) (int, int, string, error) {
-	prefixSize := int(min(size, int64(12)))
-	prefix := make([]byte, prefixSize)
-	if _, err := file.ReadAt(prefix, 0); err != nil && !errors.Is(err, io.EOF) {
-		return 0, 0, "", err
-	}
-	switch {
-	case len(prefix) >= 8 && bytes.Equal(prefix[:8], []byte("\x89PNG\r\n\x1a\n")):
-		width, height, err := boundedPNGThumbnailDimensions(file, size)
-		return width, height, "png", err
-	case len(prefix) >= 2 && prefix[0] == 0xff && prefix[1] == 0xd8:
-		width, height, err := boundedJPEGThumbnailDimensions(file, size)
-		return width, height, "jpeg", err
-	case len(prefix) >= 6 && (string(prefix[:6]) == "GIF87a" || string(prefix[:6]) == "GIF89a"):
-		width, height, err := boundedGIFThumbnailDimensions(file, size)
-		return width, height, "gif", err
-	case len(prefix) >= 2 && string(prefix[:2]) == "BM":
-		width, height, err := boundedBMPThumbnailDimensions(file, size)
-		return width, height, "bmp", err
-	case len(prefix) >= 12 && string(prefix[:4]) == "RIFF" && string(prefix[8:12]) == "WEBP":
-		width, height, err := boundedWebPThumbnailDimensions(file, size)
-		return width, height, "webp", err
-	default:
-		return 0, 0, "", errors.New("unsupported raster thumbnail format")
-	}
-}
-
-func readRasterHeaderAt(file *os.File, offset int64, body []byte) error {
-	if offset < 0 || int64(len(body)) > math.MaxInt64-offset {
-		return errors.New("raster thumbnail header offset overflows")
-	}
-	if _, err := file.ReadAt(body, offset); err != nil {
-		if errors.Is(err, io.EOF) {
-			return io.ErrUnexpectedEOF
-		}
-		return err
-	}
-	return nil
-}
-
-func boundedPNGThumbnailDimensions(file *os.File, size int64) (int, int, error) {
-	const signatureSize = int64(8)
-	offset := signatureSize
-	headerBytes := signatureSize
-	sawHeader := false
-	sawImageData := false
-	width, height := 0, 0
-	for chunk := 0; chunk < rasterThumbnailMaxChunks; chunk++ {
-		if offset > size-12 || headerBytes > rasterThumbnailHeaderCap-8 {
-			return 0, 0, errors.New("PNG chunk header is truncated or exceeds the structural scan limit")
-		}
-		var header [8]byte
-		if err := readRasterHeaderAt(file, offset, header[:]); err != nil {
-			return 0, 0, err
-		}
-		headerBytes += 8
-		length := int64(binary.BigEndian.Uint32(header[0:4]))
-		if length > math.MaxInt64-offset-12 {
-			return 0, 0, errors.New("PNG chunk length overflows")
-		}
-		next := offset + 12 + length
-		if next > size {
-			return 0, 0, errors.New("PNG chunk is truncated")
-		}
-		chunkType := string(header[4:8])
-		switch chunkType {
-		case "IHDR":
-			if sawHeader || chunk != 0 || length != 13 || headerBytes > rasterThumbnailHeaderCap-17 {
-				return 0, 0, errors.New("PNG IHDR is invalid")
-			}
-			var body [13]byte
-			if err := readRasterHeaderAt(file, offset+8, body[:]); err != nil {
-				return 0, 0, err
-			}
-			var checksum [4]byte
-			if err := readRasterHeaderAt(file, offset+8+int64(len(body)), checksum[:]); err != nil {
-				return 0, 0, err
-			}
-			hash := crc32.NewIEEE()
-			_, _ = hash.Write(header[4:8])
-			_, _ = hash.Write(body[:])
-			if hash.Sum32() != binary.BigEndian.Uint32(checksum[:]) {
-				return 0, 0, errors.New("PNG IHDR checksum is invalid")
-			}
-			headerBytes += 17
-			width64 := int64(binary.BigEndian.Uint32(body[0:4]))
-			height64 := int64(binary.BigEndian.Uint32(body[4:8]))
-			if width64 <= 0 || height64 <= 0 || width64 > math.MaxInt32 || height64 > math.MaxInt32 || !validPNGHeaderFields(body) {
-				return 0, 0, errors.New("PNG IHDR fields are invalid")
-			}
-			width, height = int(width64), int(height64)
-			sawHeader = true
-		case "IDAT":
-			if !sawHeader {
-				return 0, 0, errors.New("PNG image data precedes IHDR")
-			}
-			if length > 0 {
-				sawImageData = true
-			}
-		case "IEND":
-			if length != 0 || !sawHeader || !sawImageData || next != size {
-				return 0, 0, errors.New("PNG IEND is invalid or the source is truncated")
-			}
-			var checksum [4]byte
-			if err := readRasterHeaderAt(file, offset+8, checksum[:]); err != nil {
-				return 0, 0, err
-			}
-			if crc32.ChecksumIEEE(header[4:8]) != binary.BigEndian.Uint32(checksum[:]) {
-				return 0, 0, errors.New("PNG IEND checksum is invalid")
-			}
-			return width, height, nil
-		}
-		offset = next
-	}
-	return 0, 0, errors.New("PNG has too many chunks")
-}
-
-func validPNGHeaderFields(body [13]byte) bool {
-	bitDepth := body[8]
-	colorType := body[9]
-	validDepth := false
-	switch colorType {
-	case 0:
-		validDepth = bitDepth == 1 || bitDepth == 2 || bitDepth == 4 || bitDepth == 8 || bitDepth == 16
-	case 2, 4, 6:
-		validDepth = bitDepth == 8 || bitDepth == 16
-	case 3:
-		validDepth = bitDepth == 1 || bitDepth == 2 || bitDepth == 4 || bitDepth == 8
-	}
-	return validDepth && body[10] == 0 && body[11] == 0 && body[12] <= 1
-}
-
-func boundedJPEGThumbnailDimensions(file *os.File, size int64) (int, int, error) {
-	offset := int64(2)
-	width, height := 0, 0
-	sawStartOfFrame := false
-	for markerCount := 0; markerCount < rasterThumbnailMaxChunks; markerCount++ {
-		if offset >= size || offset >= rasterThumbnailHeaderCap {
-			return 0, 0, errors.New("JPEG header is truncated or exceeds the structural scan limit")
-		}
-		var markerPrefix [1]byte
-		if err := readRasterHeaderAt(file, offset, markerPrefix[:]); err != nil {
-			return 0, 0, err
-		}
-		offset++
-		if markerPrefix[0] != 0xff {
-			return 0, 0, errors.New("JPEG marker prefix is invalid")
-		}
-		marker := byte(0xff)
-		for marker == 0xff {
-			if offset >= size || offset >= rasterThumbnailHeaderCap {
-				return 0, 0, errors.New("JPEG marker is truncated")
-			}
-			if err := readRasterHeaderAt(file, offset, markerPrefix[:]); err != nil {
-				return 0, 0, err
-			}
-			marker = markerPrefix[0]
-			offset++
-		}
-		if marker == 0x00 || marker == 0xd8 || marker == 0xd9 {
-			return 0, 0, errors.New("JPEG marker sequence is invalid")
-		}
-		if marker == 0x01 || (marker >= 0xd0 && marker <= 0xd7) {
-			continue
-		}
-		var lengthBytes [2]byte
-		if err := readRasterHeaderAt(file, offset, lengthBytes[:]); err != nil {
-			return 0, 0, err
-		}
-		segmentLength := int64(binary.BigEndian.Uint16(lengthBytes[:]))
-		if segmentLength < 2 || segmentLength > math.MaxInt64-offset {
-			return 0, 0, errors.New("JPEG segment length is invalid")
-		}
-		segmentEnd := offset + segmentLength
-		if segmentEnd > size || segmentEnd > rasterThumbnailHeaderCap {
-			return 0, 0, errors.New("JPEG segment is truncated or exceeds the structural scan limit")
-		}
-		if jpegStartOfFrameMarker(marker) {
-			if segmentLength < 8 {
-				return 0, 0, errors.New("JPEG start-of-frame segment is truncated")
-			}
-			var dimensions [5]byte
-			if err := readRasterHeaderAt(file, offset+2, dimensions[:]); err != nil {
-				return 0, 0, err
-			}
-			height = int(binary.BigEndian.Uint16(dimensions[1:3]))
-			width = int(binary.BigEndian.Uint16(dimensions[3:5]))
-			sawStartOfFrame = width > 0 && height > 0
-		}
-		if marker == 0xda {
-			if !sawStartOfFrame || segmentLength < 6 || size <= segmentEnd+2 {
-				return 0, 0, errors.New("JPEG scan header is invalid")
-			}
-			var end [2]byte
-			if err := readRasterHeaderAt(file, size-2, end[:]); err != nil {
-				return 0, 0, err
-			}
-			if end != [2]byte{0xff, 0xd9} {
-				return 0, 0, errors.New("JPEG end marker is missing")
-			}
-			return width, height, nil
-		}
-		offset = segmentEnd
-	}
-	return 0, 0, errors.New("JPEG has too many header segments")
-}
-
-func jpegStartOfFrameMarker(marker byte) bool {
-	return marker >= 0xc0 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc
-}
-
-func boundedGIFThumbnailDimensions(file *os.File, size int64) (int, int, error) {
-	if size < 14 {
-		return 0, 0, errors.New("GIF header is truncated")
-	}
-	var header [13]byte
-	if err := readRasterHeaderAt(file, 0, header[:]); err != nil {
-		return 0, 0, err
-	}
-	width := int(binary.LittleEndian.Uint16(header[6:8]))
-	height := int(binary.LittleEndian.Uint16(header[8:10]))
-	offset := int64(13)
-	if header[10]&0x80 != 0 {
-		offset += int64(3 * (1 << ((header[10] & 0x07) + 1)))
-	}
-	if offset >= size {
-		return 0, 0, errors.New("GIF color table is truncated")
-	}
-	sawImage := false
-	operations := 0
-	for operations < rasterThumbnailMaxChunks {
-		operations++
-		var introducer [1]byte
-		if err := readRasterHeaderAt(file, offset, introducer[:]); err != nil {
-			return 0, 0, err
-		}
-		offset++
-		switch introducer[0] {
-		case 0x2c:
-			var descriptor [9]byte
-			if err := readRasterHeaderAt(file, offset, descriptor[:]); err != nil {
-				return 0, 0, err
-			}
-			offset += int64(len(descriptor))
-			if descriptor[8]&0x80 != 0 {
-				offset += int64(3 * (1 << ((descriptor[8] & 0x07) + 1)))
-			}
-			if offset >= size {
-				return 0, 0, errors.New("GIF image descriptor is truncated")
-			}
-			offset++ // LZW minimum code size.
-			var err error
-			offset, operations, err = skipGIFSubBlocks(file, size, offset, operations)
-			if err != nil {
-				return 0, 0, err
-			}
-			sawImage = true
-		case 0x21:
-			if offset >= size {
-				return 0, 0, errors.New("GIF extension is truncated")
-			}
-			offset++ // Extension label.
-			var err error
-			offset, operations, err = skipGIFSubBlocks(file, size, offset, operations)
-			if err != nil {
-				return 0, 0, err
-			}
-		case 0x3b:
-			if !sawImage || offset != size {
-				return 0, 0, errors.New("GIF trailer is invalid or the source is truncated")
-			}
-			return width, height, nil
-		default:
-			return 0, 0, errors.New("GIF block introducer is invalid")
-		}
-	}
-	return 0, 0, errors.New("GIF has too many structural blocks")
-}
-
-func skipGIFSubBlocks(file *os.File, size, offset int64, operations int) (int64, int, error) {
-	for operations < rasterThumbnailMaxChunks {
-		operations++
-		var length [1]byte
-		if err := readRasterHeaderAt(file, offset, length[:]); err != nil {
-			return 0, operations, err
-		}
-		offset++
-		if length[0] == 0 {
-			return offset, operations, nil
-		}
-		if int64(length[0]) > size-offset {
-			return 0, operations, errors.New("GIF data sub-block is truncated")
-		}
-		offset += int64(length[0])
-	}
-	return 0, operations, errors.New("GIF has too many data sub-blocks")
-}
-
-func boundedBMPThumbnailDimensions(file *os.File, size int64) (int, int, error) {
-	if size < 26 || size > math.MaxUint32 {
-		return 0, 0, errors.New("BMP header is truncated")
-	}
-	var prefix [26]byte
-	if err := readRasterHeaderAt(file, 0, prefix[:]); err != nil {
-		return 0, 0, err
-	}
-	if string(prefix[0:2]) != "BM" || int64(binary.LittleEndian.Uint32(prefix[2:6])) != size {
-		return 0, 0, errors.New("BMP file-size declaration is invalid")
-	}
-	pixelOffset := int64(binary.LittleEndian.Uint32(prefix[10:14]))
-	dibSize := int64(binary.LittleEndian.Uint32(prefix[14:18]))
-	if dibSize < 12 || dibSize > rasterThumbnailHeaderCap || pixelOffset < 14+dibSize || pixelOffset >= size {
-		return 0, 0, errors.New("BMP data offset or DIB header is invalid")
-	}
-	if dibSize == 12 {
-		width := int(binary.LittleEndian.Uint16(prefix[18:20]))
-		height := int(binary.LittleEndian.Uint16(prefix[20:22]))
-		bitsPerPixel := binary.LittleEndian.Uint16(prefix[24:26])
-		if binary.LittleEndian.Uint16(prefix[22:24]) != 1 || !validBMPBitsPerPixel(bitsPerPixel) || width <= 0 || height <= 0 {
-			return 0, 0, errors.New("BMP core header is invalid")
-		}
-		return width, height, nil
-	}
-	if dibSize < 40 {
-		return 0, 0, errors.New("unsupported BMP DIB header")
-	}
-	var info [40]byte
-	if err := readRasterHeaderAt(file, 14, info[:]); err != nil {
-		return 0, 0, err
-	}
-	width64 := int64(int32(binary.LittleEndian.Uint32(info[4:8])))
-	height64 := int64(int32(binary.LittleEndian.Uint32(info[8:12])))
-	if height64 == math.MinInt32 {
-		return 0, 0, errors.New("BMP height overflows")
-	}
-	if height64 < 0 {
-		height64 = -height64
-	}
-	if width64 <= 0 || height64 <= 0 || width64 > math.MaxInt32 || height64 > math.MaxInt32 || binary.LittleEndian.Uint16(info[12:14]) != 1 || !validBMPBitsPerPixel(binary.LittleEndian.Uint16(info[14:16])) {
-		return 0, 0, errors.New("BMP info header dimensions are invalid")
-	}
-	return int(width64), int(height64), nil
-}
-
-func validBMPBitsPerPixel(bits uint16) bool {
-	switch bits {
-	case 1, 2, 4, 8, 16, 24, 32:
-		return true
-	default:
-		return false
-	}
-}
-
-func boundedWebPThumbnailDimensions(file *os.File, size int64) (int, int, error) {
-	if size < 20 || size > math.MaxUint32+8 {
-		return 0, 0, errors.New("WebP RIFF header is truncated")
-	}
-	var riff [12]byte
-	if err := readRasterHeaderAt(file, 0, riff[:]); err != nil {
-		return 0, 0, err
-	}
-	declaredSize := int64(binary.LittleEndian.Uint32(riff[4:8])) + 8
-	if string(riff[0:4]) != "RIFF" || string(riff[8:12]) != "WEBP" || declaredSize != size {
-		return 0, 0, errors.New("WebP RIFF size is invalid")
-	}
-	offset := int64(12)
-	canvasWidth, canvasHeight := 0, 0
-	imageWidth, imageHeight := 0, 0
-	for chunk := 0; chunk < rasterThumbnailMaxChunks; chunk++ {
-		if offset > size-8 || offset > rasterThumbnailHeaderCap {
-			return 0, 0, errors.New("WebP chunk header is truncated or exceeds the structural scan limit")
-		}
-		var header [8]byte
-		if err := readRasterHeaderAt(file, offset, header[:]); err != nil {
-			return 0, 0, err
-		}
-		chunkSize := int64(binary.LittleEndian.Uint32(header[4:8]))
-		dataOffset := offset + 8
-		paddedSize := chunkSize + chunkSize%2
-		if paddedSize > math.MaxInt64-dataOffset || dataOffset+paddedSize > size {
-			return 0, 0, errors.New("WebP chunk is truncated")
-		}
-		switch string(header[0:4]) {
-		case "VP8X":
-			if chunkSize < 10 {
-				return 0, 0, errors.New("WebP VP8X header is truncated")
-			}
-			var body [10]byte
-			if err := readRasterHeaderAt(file, dataOffset, body[:]); err != nil {
-				return 0, 0, err
-			}
-			if body[0]&0x02 != 0 {
-				return 0, 0, errors.New("animated WebP thumbnails require a derived raster")
-			}
-			canvasWidth = 1 + int(uint24LittleEndian(body[4:7]))
-			canvasHeight = 1 + int(uint24LittleEndian(body[7:10]))
-		case "VP8 ":
-			if chunkSize < 10 {
-				return 0, 0, errors.New("WebP VP8 header is truncated")
-			}
-			var body [10]byte
-			if err := readRasterHeaderAt(file, dataOffset, body[:]); err != nil {
-				return 0, 0, err
-			}
-			if body[3] != 0x9d || body[4] != 0x01 || body[5] != 0x2a {
-				return 0, 0, errors.New("WebP VP8 frame signature is invalid")
-			}
-			imageWidth = int(binary.LittleEndian.Uint16(body[6:8]) & 0x3fff)
-			imageHeight = int(binary.LittleEndian.Uint16(body[8:10]) & 0x3fff)
-		case "VP8L":
-			if chunkSize < 5 {
-				return 0, 0, errors.New("WebP VP8L header is truncated")
-			}
-			var body [5]byte
-			if err := readRasterHeaderAt(file, dataOffset, body[:]); err != nil {
-				return 0, 0, err
-			}
-			if body[0] != 0x2f {
-				return 0, 0, errors.New("WebP VP8L signature is invalid")
-			}
-			imageWidth = 1 + int(body[1]) + int(body[2]&0x3f)<<8
-			imageHeight = 1 + int(body[2]>>6) + int(body[3])<<2 + int(body[4]&0x0f)<<10
-		}
-		offset = dataOffset + paddedSize
-		if offset == size {
-			if imageWidth <= 0 || imageHeight <= 0 {
-				return 0, 0, errors.New("WebP image payload is missing")
-			}
-			if canvasWidth > 0 || canvasHeight > 0 {
-				if canvasWidth <= 0 || canvasHeight <= 0 || imageWidth > canvasWidth || imageHeight > canvasHeight {
-					return 0, 0, errors.New("WebP canvas dimensions are invalid")
-				}
-				return canvasWidth, canvasHeight, nil
-			}
-			return imageWidth, imageHeight, nil
-		}
-	}
-	return 0, 0, errors.New("WebP has too many chunks")
-}
-
-func uint24LittleEndian(body []byte) uint32 {
-	return uint32(body[0]) | uint32(body[1])<<8 | uint32(body[2])<<16
-}
-
 func renderBoundedRasterThumbnailPNG(path string, budget *byteAdmissionBudget) ([]byte, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = file.Close() }()
-	config, format, err := boundedRasterThumbnailConfig(file)
+	config, format, err := rasterhead.Read(file)
 	if err != nil {
 		return nil, err
 	}
-	pixels, ok := checkedNonNegativeProduct(int64(config.Width), int64(config.Height))
-	if !ok {
-		return nil, errors.New("raster thumbnail pixel count overflows")
-	}
-	reservation, ok := checkedNonNegativeProduct(pixels, decodedBytesPerPixel)
-	if !ok || !budget.tryAcquire(reservation) {
+	reservation := int64(config.Width) * int64(config.Height) * decodedBytesPerPixel
+	if !budget.tryAcquire(reservation) {
 		return nil, errThumbnailAdmission
 	}
 	defer budget.release(reservation)
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
-	source, decodedFormat, err := image.Decode(io.LimitReader(file, rasterThumbnailMaxInput+1))
+	source, decodedFormat, err := image.Decode(io.LimitReader(file, rasterhead.MaxFileBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("raster thumbnail pixels could not be decoded: %w", err)
 	}
@@ -1728,8 +1243,7 @@ func renderBoundedRasterThumbnailPNG(path string, budget *byteAdmissionBudget) (
 	}
 	bounds := source.Bounds()
 	width, height := bounds.Dx(), bounds.Dy()
-	decodedPixels, ok := checkedNonNegativeProduct(int64(width), int64(height))
-	if !ok || width <= 0 || height <= 0 || width > rasterThumbnailMaxAxis || height > rasterThumbnailMaxAxis || decodedPixels > rasterThumbnailMaxPixels {
+	if width <= 0 || height <= 0 || width > config.Width || height > config.Height {
 		return nil, errors.New("decoded raster thumbnail dimensions are invalid")
 	}
 	targetWidth, targetHeight := boundedThumbnailDimensions(width, height)

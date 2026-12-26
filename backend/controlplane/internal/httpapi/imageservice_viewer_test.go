@@ -27,6 +27,7 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/imagingtest"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/rasterhead"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
@@ -2984,7 +2985,7 @@ func TestResourceThumbnailLargeRasterFallsThroughOnlyToReadyDerivative(t *testin
 		_ = source.Close()
 		t.Fatalf("write large raster header: %v", err)
 	}
-	if err := source.Truncate(rasterThumbnailMaxInput + 1); err != nil {
+	if err := source.Truncate(rasterhead.MaxFileBytes + 1); err != nil {
 		_ = source.Close()
 		t.Fatalf("truncate large raster: %v", err)
 	}

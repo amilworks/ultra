@@ -38,6 +38,7 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/cifti"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/nifti"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/rasterhead"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/tiffmeta"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
@@ -9999,7 +10000,7 @@ func (deps ServerDeps) resourceThumbnailCapability(root string, record resourceR
 		_, err := niftiThumbnailPreflight(path)
 		ready = err == nil
 	case formatPhoto:
-		ready = boundedRasterThumbnailPreflight(path) == nil || source.standIn == readerImage && derived()
+		ready = rasterhead.Check(path) == nil || source.standIn == readerImage && derived()
 	case formatOMEZarr:
 		interaction = "z_scrub"
 	case formatVideo:

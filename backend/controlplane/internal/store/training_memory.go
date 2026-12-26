@@ -27,7 +27,7 @@ type memoryTrainingState struct {
 	retrainRequests    map[string][]domain.TrainingRetrainRequestRecord
 	jobs               map[string]domain.TrainingJobRecord
 	jobEvents          map[string][]domain.TrainingJobEventRecord
-	jobLeases          map[string]domain.TrainingJobLeaseRecord
+	jobLeases          memoryLeases
 	goldSets           map[string]domain.TrainingGoldSetRecord
 	goldItems          map[string][]domain.TrainingGoldItemRecord
 	versionEvents      map[string][]domain.TrainingModelVersionEventRecord
@@ -57,7 +57,7 @@ func newMemoryTrainingState() *memoryTrainingState {
 		retrainRequests:    map[string][]domain.TrainingRetrainRequestRecord{},
 		jobs:               map[string]domain.TrainingJobRecord{},
 		jobEvents:          map[string][]domain.TrainingJobEventRecord{},
-		jobLeases:          map[string]domain.TrainingJobLeaseRecord{},
+		jobLeases:          memoryLeases{},
 		goldSets:           map[string]domain.TrainingGoldSetRecord{},
 		goldItems:          map[string][]domain.TrainingGoldItemRecord{},
 		versionEvents:      map[string][]domain.TrainingModelVersionEventRecord{},
@@ -320,7 +320,7 @@ func (s *MemoryStore) GetHeldTrainingJob(_ context.Context, jobID string, leaseT
 	if !ok {
 		return domain.TrainingJobRecord{}, ErrNotFound
 	}
-	if err := checkTrainingJobHeld(job, leaseToken, s.training.jobLeases[job.JobID].LeaseToken); err != nil {
+	if err := checkTrainingJobHeld(job, s.training.jobLeases[job.JobID], leaseToken); err != nil {
 		return domain.TrainingJobRecord{}, err
 	}
 	return cloneTrainingJob(job), nil
@@ -364,7 +364,7 @@ func (s *MemoryStore) UpdateTrainingJobStatus(ctx context.Context, input domain.
 		return domain.TrainingJobRecord{}, ErrNotFound
 	}
 	input.Status = status
-	repeated, err := checkTrainingJobUpdate(job, input, s.training.jobLeases[job.JobID].LeaseToken)
+	repeated, err := checkTrainingJobUpdate(job, s.training.jobLeases[job.JobID], input)
 	if err != nil {
 		return domain.TrainingJobRecord{}, err
 	}
@@ -414,7 +414,7 @@ func (s *MemoryStore) AppendTrainingJobEvent(ctx context.Context, input domain.A
 	if !ok {
 		return domain.TrainingJobEventRecord{}, ErrNotFound
 	}
-	if err := checkTrainingLease(input.LeaseToken, s.training.jobLeases[job.JobID].LeaseToken); err != nil {
+	if err := checkTrainingLease(s.training.jobLeases[job.JobID], input.LeaseToken); err != nil {
 		return domain.TrainingJobEventRecord{}, err
 	}
 	return s.appendTrainingJobEventLocked(input)
@@ -431,99 +431,6 @@ func (s *MemoryStore) ListTrainingJobEvents(ctx context.Context, jobID string, l
 		records = append(records, cloneTrainingJobEvent(event))
 	}
 	return take(records, limit), nil
-}
-
-func (s *MemoryStore) AcquireTrainingJobLease(ctx context.Context, input domain.AcquireTrainingJobLeaseInput) (domain.TrainingJobLeaseRecord, domain.TrainingJobRecord, error) {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	job, ok := s.training.jobs[strings.TrimSpace(input.JobID)]
-	if !ok {
-		return domain.TrainingJobLeaseRecord{}, domain.TrainingJobRecord{}, ErrNotFound
-	}
-	if trainingJobStatusIsTerminal(job.Status) {
-		return domain.TrainingJobLeaseRecord{}, domain.TrainingJobRecord{}, ErrConflict
-	}
-	now := leaseNow(input.Now)
-	if existing, ok := s.training.jobLeases[job.JobID]; ok && existing.LeaseExpiresAt.After(now) {
-		return domain.TrainingJobLeaseRecord{}, domain.TrainingJobRecord{}, ErrConflict
-	}
-	lease := domain.TrainingJobLeaseRecord{
-		JobID:          job.JobID,
-		WorkerID:       strings.TrimSpace(input.WorkerID),
-		LeaseToken:     domain.NewID("training_lease"),
-		LeaseExpiresAt: now.Add(positiveLeaseTTL(input.TTL)),
-		CreatedAt:      now,
-		UpdatedAt:      now,
-	}
-	s.training.jobLeases[job.JobID] = lease
-	job.Status = "running"
-	job.UpdatedAt = now
-	if job.StartedAt.IsZero() {
-		job.StartedAt = now
-	}
-	s.training.jobs[job.JobID] = job
-	if _, err := s.appendTrainingJobEventLocked(domain.AppendTrainingJobEventInput{
-		JobID:     job.JobID,
-		EventType: "training.job.leased",
-		TS:        now,
-		Message:   "Training job leased.",
-		Metadata: domain.JSONMap{
-			"worker_id":        lease.WorkerID,
-			"lease_expires_at": lease.LeaseExpiresAt.UTC().Format(time.RFC3339Nano),
-		},
-	}); err != nil {
-		return domain.TrainingJobLeaseRecord{}, domain.TrainingJobRecord{}, err
-	}
-	return lease, cloneTrainingJob(job), nil
-}
-
-func (s *MemoryStore) RenewTrainingJobLease(ctx context.Context, input domain.RenewTrainingJobLeaseInput) (domain.TrainingJobLeaseRecord, error) {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	job, ok := s.training.jobs[strings.TrimSpace(input.JobID)]
-	if !ok {
-		return domain.TrainingJobLeaseRecord{}, ErrNotFound
-	}
-	if trainingJobStatusIsTerminal(job.Status) {
-		return domain.TrainingJobLeaseRecord{}, ErrConflict
-	}
-	// Token match alone authorizes renewal — even of an EXPIRED lease (the
-	// run-lease revival rule): a trainer that survived a control-plane outage
-	// must be able to revive its lease and keep its GPU-hours computation. A
-	// lease that was taken away is a conflict like a replaced one: that is the
-	// answer on which the trainer stops.
-	lease, held := s.training.jobLeases[job.JobID]
-	if !held || lease.LeaseToken != strings.TrimSpace(input.LeaseToken) {
-		return domain.TrainingJobLeaseRecord{}, errTrainingLeaseLost
-	}
-	now := leaseNow(input.Now)
-	lease.LeaseExpiresAt = now.Add(positiveLeaseTTL(input.TTL))
-	lease.UpdatedAt = now
-	s.training.jobLeases[job.JobID] = lease
-	job.UpdatedAt = now
-	s.training.jobs[job.JobID] = job
-	return lease, nil
-}
-
-func (s *MemoryStore) ReleaseTrainingJobLease(ctx context.Context, input domain.ReleaseTrainingJobLeaseInput) error {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	job, ok := s.training.jobs[strings.TrimSpace(input.JobID)]
-	if !ok {
-		return ErrNotFound
-	}
-	lease, ok := s.training.jobLeases[job.JobID]
-	if !ok {
-		return nil
-	}
-	if lease.LeaseToken != strings.TrimSpace(input.LeaseToken) {
-		return ErrConflict
-	}
-	delete(s.training.jobLeases, job.JobID)
-	return nil
 }
 
 func (s *MemoryStore) appendTrainingJobEventLocked(input domain.AppendTrainingJobEventInput) (domain.TrainingJobEventRecord, error) {

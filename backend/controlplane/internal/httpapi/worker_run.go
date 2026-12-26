@@ -17,7 +17,7 @@ func (deps ServerDeps) leasedRun(w http.ResponseWriter, r *http.Request) (domain
 	run, err := deps.Store.GetRun(r.Context(), strings.TrimSpace(r.Header.Get("X-Ultra-Run-Id")))
 	if err == nil && run.Status == domain.RunStatusRunning && workerID != "" && token != "" {
 		lease, found, err := deps.Store.GetRunLease(r.Context(), run.RunID)
-		if err == nil && found && lease.LeaseExpiresAt.After(domain.Now()) && lease.WorkerID == workerID &&
+		if err == nil && found && lease.Live() && lease.WorkerID == workerID &&
 			subtle.ConstantTimeCompare([]byte(token), []byte(lease.LeaseToken)) == 1 {
 			return run, true
 		}

@@ -165,6 +165,8 @@ type RequeueRunRequest struct {
 }
 
 type RecoverExpiredRunLeasesRequest struct {
+	// Now is the time of the pass. Zero takes the clock of this host, and for a
+	// lease the clock that it was written with.
 	Now    time.Time
 	Reason string
 	Limit  int
@@ -917,6 +919,9 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 			failed(run, err)
 			continue
 		}
+		if !req.Now.IsZero() {
+			lease.ReadAt = now
+		}
 		if !found {
 			if run.Status != domain.RunStatusQueued {
 				// Zombie check: a running/waiting run with NO lease is
@@ -972,7 +977,7 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 			result.RequeuedRuns = append(result.RequeuedRuns, requeued)
 			continue
 		}
-		if lease.LeaseExpiresAt.After(now) {
+		if lease.Live() {
 			heartbeat, stale, err := s.staleRunLeaseOwnerHeartbeat(ctx, lease, now, workerHeartbeatStaleAfter)
 			if err != nil {
 				failed(run, err)
@@ -1101,7 +1106,7 @@ func (s *Service) staleRunLeaseOwnerHeartbeat(
 	if staleAfter <= 0 {
 		staleAfter = defaultWorkerHeartbeatStaleAfter
 	}
-	if now.Sub(lease.UpdatedAt) < staleAfter {
+	if lease.ReadAt.Sub(lease.UpdatedAt) < staleAfter {
 		return domain.WorkerHeartbeatRecord{}, false, nil
 	}
 	heartbeat, found, err := s.store.GetWorkerHeartbeat(ctx, lease.WorkerID)

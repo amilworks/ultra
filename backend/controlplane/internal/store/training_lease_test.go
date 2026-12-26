@@ -98,6 +98,7 @@ func TestOnlyTheLeaseHolderReportsAboutATrainingJob(t *testing.T) {
 			t.Fatalf("event of a job that nobody has taken: %v", err)
 		}
 		refused("nobody", "", "running", "succeeded", "canceled")
+		refused("a worker whose lease was taken away", "made-up", "running", "failed", "succeeded")
 
 		start := domain.Now().Add(-time.Hour)
 		first := leaseTrainingJob(t, s, job.JobID, "first", start)
@@ -119,30 +120,6 @@ func TestOnlyTheLeaseHolderReportsAboutATrainingJob(t *testing.T) {
 		stored, err := s.GetTrainingJob(ctx, job.JobID)
 		if err != nil || stored.Status != "failed" || stored.Error != "from "+second.LeaseToken {
 			t.Fatalf("job = %s %q (err %v), want the holder's report", stored.Status, stored.Error, err)
-		}
-	})
-}
-
-// A trainer stops its work only on a conflict. For it a lease that was taken
-// away is the same as one that somebody else got.
-func TestRenewingALostTrainingLeaseIsAConflict(t *testing.T) {
-	onBothStores(t, func(t *testing.T, s trainingJobStore) {
-		ctx := context.Background()
-		job := newTrainingJob(t, s)
-		for _, token := range []string{"", "made-up"} {
-			if _, err := s.RenewTrainingJobLease(ctx, domain.RenewTrainingJobLeaseInput{JobID: job.JobID, LeaseToken: token}); !errors.Is(err, ErrConflict) {
-				t.Fatalf("renewal of a lease nobody gave out (token %q): %v, want a conflict", token, err)
-			}
-		}
-		lease := leaseTrainingJob(t, s, job.JobID, "trainer", domain.Now())
-		if err := s.ReleaseTrainingJobLease(ctx, domain.ReleaseTrainingJobLeaseInput{JobID: job.JobID, LeaseToken: lease.LeaseToken}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := s.RenewTrainingJobLease(ctx, domain.RenewTrainingJobLeaseInput{JobID: job.JobID, LeaseToken: lease.LeaseToken}); !errors.Is(err, ErrConflict) {
-			t.Fatalf("renewal of a lease that is gone: %v, want a conflict", err)
-		}
-		if _, err := s.UpdateTrainingJobStatus(ctx, domain.UpdateTrainingJobStatusInput{JobID: job.JobID, LeaseToken: lease.LeaseToken, Status: "succeeded"}); !errors.Is(err, ErrConflict) {
-			t.Fatalf("report with a lease that is gone: %v, want a conflict", err)
 		}
 	})
 }
@@ -208,49 +185,4 @@ func TestARetrainRequestEndsWithItsJob(t *testing.T) {
 			}
 		}
 	})
-}
-
-// Control planes on hosts whose clocks differ share the leases.
-func TestPostgresTrainingLeasesUseTheClockOfTheDatabase(t *testing.T) {
-	ctx := context.Background()
-	pool := trainingTestPool(t)
-	// This database is a day ahead of the host: its connections find another
-	// clock_timestamp() before the built-in one.
-	schema := domain.NewID("clock")
-	if _, err := pool.Exec(ctx, `
-CREATE SCHEMA `+schema+`;
-CREATE FUNCTION `+schema+`.clock_timestamp() RETURNS timestamptz LANGUAGE sql AS $$SELECT pg_catalog.clock_timestamp() + interval '1 day'$$`); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if _, err := pool.Exec(ctx, `DROP SCHEMA `+schema+` CASCADE`); err != nil {
-			t.Error(err)
-		}
-	})
-	config := pool.Config()
-	config.ConnConfig.RuntimeParams["search_path"] = schema + ", pg_catalog, public"
-	ahead, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(ahead.Close)
-	s := NewPostgresStore(ahead)
-
-	job := newTrainingJob(t, s)
-	lease := leaseTrainingJob(t, s, job.JobID, "trainer", time.Time{})
-	renewed, err := s.RenewTrainingJobLease(ctx, domain.RenewTrainingJobLeaseInput{JobID: job.JobID, LeaseToken: lease.LeaseToken, TTL: time.Minute})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for step, expires := range map[string]time.Time{"acquired": lease.LeaseExpiresAt, "renewed": renewed.LeaseExpiresAt} {
-		if left := time.Until(expires); left < 23*time.Hour {
-			t.Errorf("the %s lease expires in %s, measured with the host's clock", step, left)
-		}
-	}
-	// For this database a lease that starts now on the host ended a day ago.
-	old := newTrainingJob(t, s)
-	leaseTrainingJob(t, s, old.JobID, "trainer", domain.Now())
-	if _, changed := recoverTrainingJobAt(t, s, old.JobID, "again", time.Time{}); !changed {
-		t.Error("the recovery measured the lease with the host's clock")
-	}
 }

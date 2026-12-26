@@ -255,6 +255,13 @@ func TestWorkerBisqueMutationRequiresRunCapabilityAndReplaysReceipt(t *testing.T
 		t.Fatalf("arbitrary dataset member status = %d body=%s, want 404", arbitrary.Code, arbitrary.Body.String())
 	}
 
+	if _, err := memory.RenewRunLease(ctx, domain.RenewRunLeaseInput{RunID: run.RunID, LeaseToken: lease.LeaseToken, TTL: time.Minute, Now: domain.Now().Add(-time.Hour)}); err != nil {
+		t.Fatalf("RenewRunLease: %v", err)
+	}
+	expired := post("/v2/bisque/upload", `{"file_ids":["`+selectedID+`"]}`, "worker-a", lease.LeaseToken, sessionID)
+	if expired.Code != http.StatusUnauthorized {
+		t.Fatalf("expired lease status = %d body=%s, want 401", expired.Code, expired.Body.String())
+	}
 	if err := memory.ReleaseRunLease(ctx, domain.ReleaseRunLeaseInput{RunID: run.RunID, LeaseToken: lease.LeaseToken}); err != nil {
 		t.Fatalf("ReleaseRunLease: %v", err)
 	}

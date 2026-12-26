@@ -52,7 +52,7 @@ type MemoryStore struct {
 	tokenUsageLifetime      map[string]domain.UserTokenUsageStats
 	orgs                    map[string]domain.Organization
 	bisque                  map[string]domain.BisqueCredentialRecord
-	leases                  map[string]domain.RunLeaseRecord
+	leases                  memoryLeases
 	notes                   map[string]domain.NoteRecord
 	noteCreateReceipts      map[string]memoryNoteCreateReceipt
 	noteReadGrants          map[string]domain.NoteReadGrantRecord
@@ -96,7 +96,7 @@ func NewMemoryStore() *MemoryStore {
 		tokenUsageLifetime:      map[string]domain.UserTokenUsageStats{},
 		orgs:                    map[string]domain.Organization{},
 		bisque:                  map[string]domain.BisqueCredentialRecord{},
-		leases:                  map[string]domain.RunLeaseRecord{},
+		leases:                  memoryLeases{},
 		notes:                   map[string]domain.NoteRecord{},
 		noteCreateReceipts:      map[string]memoryNoteCreateReceipt{},
 		noteReadGrants:          map[string]domain.NoteReadGrantRecord{},
@@ -1173,17 +1173,6 @@ func (s *MemoryStore) SearchRunHistoryForUser(ctx context.Context, userID string
 	return pageOf(hits, limit, 0, runHistoryPageSize), nil
 }
 
-func (s *MemoryStore) GetRunLease(ctx context.Context, runID string) (domain.RunLeaseRecord, bool, error) {
-	_ = ctx
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if _, ok := s.runs[runID]; !ok {
-		return domain.RunLeaseRecord{}, false, ErrNotFound
-	}
-	lease, ok := s.leases[runID]
-	return lease, ok, nil
-}
-
 func (s *MemoryStore) UpdateRunStatus(ctx context.Context, runID string, status domain.RunStatus, responseText string, errorText string) (domain.RunRecord, error) {
 	_ = ctx
 	s.mu.Lock()
@@ -1264,105 +1253,6 @@ func (s *MemoryStore) appendCompletedAssistantMessageLocked(run domain.RunRecord
 		Metadata:  domain.JSONMap{},
 		RunID:     run.RunID,
 	})
-}
-
-func (s *MemoryStore) AcquireRunLease(ctx context.Context, input domain.AcquireRunLeaseInput) (domain.RunLeaseRecord, error) {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	run, ok := s.runs[input.RunID]
-	if !ok {
-		return domain.RunLeaseRecord{}, ErrNotFound
-	}
-	if isTerminalRunStatus(run.Status) {
-		return domain.RunLeaseRecord{}, ErrConflict
-	}
-	now := leaseNow(input.Now)
-	ttl := positiveLeaseTTL(input.TTL)
-	createdAt := now
-	if existing, ok := s.leases[input.RunID]; ok {
-		if existing.LeaseExpiresAt.After(now) {
-			return domain.RunLeaseRecord{}, ErrConflict
-		}
-		createdAt = existing.CreatedAt
-	}
-	lease := domain.RunLeaseRecord{
-		RunID:          input.RunID,
-		WorkerID:       strings.TrimSpace(input.WorkerID),
-		LeaseToken:     domain.NewID("lease"),
-		LeaseExpiresAt: now.Add(ttl),
-		CreatedAt:      createdAt,
-		UpdatedAt:      now,
-	}
-	s.leases[input.RunID] = lease
-	run.Status = domain.RunStatusRunning
-	run.UpdatedAt = now
-	if run.StartedAt == nil {
-		run.StartedAt = &now
-	}
-	s.runs[input.RunID] = run
-	return lease, nil
-}
-
-func (s *MemoryStore) RenewRunLease(ctx context.Context, input domain.RenewRunLeaseInput) (domain.RunLeaseRecord, error) {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	run, ok := s.runs[input.RunID]
-	if !ok {
-		return domain.RunLeaseRecord{}, ErrNotFound
-	}
-	if isTerminalRunStatus(run.Status) {
-		return domain.RunLeaseRecord{}, ErrConflict
-	}
-	now := leaseNow(input.Now)
-	lease, ok := s.leases[input.RunID]
-	// Token match alone authorizes renewal, even of an expired lease (see the
-	// Postgres implementation): a worker surviving a control-plane outage
-	// revives its lease; a requeued run's lease was cleared, so the token
-	// lookup misses and the worker gets the authoritative conflict.
-	if !ok || lease.LeaseToken != strings.TrimSpace(input.LeaseToken) {
-		return domain.RunLeaseRecord{}, ErrConflict
-	}
-	lease.LeaseExpiresAt = now.Add(positiveLeaseTTL(input.TTL))
-	lease.UpdatedAt = now
-	s.leases[input.RunID] = lease
-	run.UpdatedAt = now
-	s.runs[input.RunID] = run
-	return lease, nil
-}
-
-func (s *MemoryStore) ReleaseRunLease(ctx context.Context, input domain.ReleaseRunLeaseInput) error {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.runs[input.RunID]; !ok {
-		return ErrNotFound
-	}
-	lease, ok := s.leases[input.RunID]
-	if !ok {
-		return nil
-	}
-	if lease.LeaseToken != strings.TrimSpace(input.LeaseToken) {
-		return ErrConflict
-	}
-	delete(s.leases, input.RunID)
-	return nil
-}
-
-func (s *MemoryStore) ClearRunLease(ctx context.Context, runID string) (domain.RunLeaseRecord, bool, error) {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.runs[runID]; !ok {
-		return domain.RunLeaseRecord{}, false, ErrNotFound
-	}
-	lease, ok := s.leases[runID]
-	if !ok {
-		return domain.RunLeaseRecord{}, false, nil
-	}
-	delete(s.leases, runID)
-	return lease, true, nil
 }
 
 func (s *MemoryStore) AppendRunEvent(ctx context.Context, input domain.AppendRunEventInput) (domain.RunEventRecord, error) {

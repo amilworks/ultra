@@ -138,65 +138,6 @@ var runContract = []contractCase{
 		}
 	}},
 
-	{"a lease keeps other workers out until it expires", func(c contract) {
-		run := c.newRun(c.newThread(domain.NewID("user")))
-		now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-		take := func(worker string, after time.Duration) (domain.RunLeaseRecord, error) {
-			return c.store.AcquireRunLease(c.Context(), domain.AcquireRunLeaseInput{
-				RunID: run.RunID, WorkerID: worker, TTL: time.Minute, Now: now.Add(after),
-			})
-		}
-		first, err := take("worker-a", 0)
-		c.must(err)
-		if first.LeaseToken == "" || first.WorkerID != "worker-a" || !first.LeaseExpiresAt.Equal(now.Add(time.Minute)) {
-			c.Fatalf("lease = %+v", first)
-		}
-		leased, err := c.store.GetRun(c.Context(), run.RunID)
-		c.must(err)
-		if leased.Status != domain.RunStatusRunning || leased.StartedAt == nil {
-			c.Fatalf("leased run = %+v", leased)
-		}
-		_, err = take("worker-b", 30*time.Second)
-		c.refuses(err, ErrConflict)
-
-		second, err := take("worker-b", 2*time.Minute)
-		c.must(err)
-		if second.WorkerID != "worker-b" || second.LeaseToken == first.LeaseToken || !second.LeaseExpiresAt.Equal(now.Add(3*time.Minute)) {
-			c.Fatalf("second lease = %+v", second)
-		}
-		if !second.CreatedAt.Equal(first.CreatedAt) {
-			c.Fatalf("the run was first leased at %s, not %s", first.CreatedAt, second.CreatedAt)
-		}
-		_, err = c.store.RenewRunLease(c.Context(), domain.RenewRunLeaseInput{
-			RunID: run.RunID, LeaseToken: first.LeaseToken, TTL: time.Minute, Now: now.Add(2 * time.Minute),
-		})
-		c.refuses(err, ErrConflict)
-	}},
-
-	{"only its token renews and releases a lease", func(c contract) {
-		run := c.newRun(c.newThread(domain.NewID("user")))
-		now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-		lease, err := c.store.AcquireRunLease(c.Context(), domain.AcquireRunLeaseInput{RunID: run.RunID, WorkerID: "worker-a", TTL: time.Minute, Now: now})
-		c.must(err)
-		renew := func(token string, after time.Duration) (domain.RunLeaseRecord, error) {
-			return c.store.RenewRunLease(c.Context(), domain.RenewRunLeaseInput{
-				RunID: run.RunID, LeaseToken: token, TTL: time.Minute, Now: now.Add(after),
-			})
-		}
-		_, err = renew("wrong-token", 30*time.Second)
-		c.refuses(err, ErrConflict)
-		// Nobody took the run over while the control plane was away: the worker goes on.
-		renewed, err := renew(lease.LeaseToken, time.Hour)
-		c.must(err)
-		if !renewed.LeaseExpiresAt.Equal(now.Add(time.Hour + time.Minute)) {
-			c.Fatalf("renewed lease = %+v", renewed)
-		}
-		c.refuses(c.store.ReleaseRunLease(c.Context(), domain.ReleaseRunLeaseInput{RunID: run.RunID, LeaseToken: "wrong-token"}), ErrConflict)
-		c.must(c.store.ReleaseRunLease(c.Context(), domain.ReleaseRunLeaseInput{RunID: run.RunID, LeaseToken: lease.LeaseToken}))
-		_, err = c.store.AcquireRunLease(c.Context(), domain.AcquireRunLeaseInput{RunID: run.RunID, WorkerID: "worker-b", TTL: time.Minute, Now: now.Add(time.Hour)})
-		c.must(err)
-	}},
-
 	{"clearing a lease ends it for its holder", func(c contract) {
 		run := c.newRun(c.newThread(domain.NewID("user")))
 		lease, err := c.store.AcquireRunLease(c.Context(), domain.AcquireRunLeaseInput{RunID: run.RunID, WorkerID: "worker-a", TTL: time.Hour})

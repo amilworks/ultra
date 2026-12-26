@@ -4,8 +4,8 @@ import "fmt"
 
 // conflictError is an ErrConflict that reads as its reason alone. Handlers
 // still answer it with 409 (errors.Is matches ErrConflict), and the client
-// sees "the training job lease is no longer held" rather than
-// "already exists: the training job lease is no longer held".
+// sees "the lease is no longer held" rather than
+// "already exists: the lease is no longer held".
 type conflictError string
 
 func (e conflictError) Error() string { return string(e) }

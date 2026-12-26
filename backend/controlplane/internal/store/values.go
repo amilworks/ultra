@@ -87,17 +87,3 @@ func tokenUsageBucketDay(day time.Time, occurredAt time.Time) time.Time {
 	}
 	return day.UTC().Truncate(24 * time.Hour)
 }
-
-func leaseNow(now time.Time) time.Time {
-	if now.IsZero() {
-		return domain.Now()
-	}
-	return now.UTC()
-}
-
-func positiveLeaseTTL(ttl time.Duration) time.Duration {
-	if ttl <= 0 {
-		return time.Minute
-	}
-	return ttl
-}

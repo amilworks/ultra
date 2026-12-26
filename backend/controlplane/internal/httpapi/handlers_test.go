@@ -2919,6 +2919,40 @@ func TestV2AdminRunsIncludeActiveRunLeaseOwnership(t *testing.T) {
 	}
 }
 
+// aheadStore reads its leases with a clock that is a day ahead of this host.
+type aheadStore struct{ *store.MemoryStore }
+
+func (s aheadStore) GetRunLease(ctx context.Context, runID string) (domain.RunLeaseRecord, bool, error) {
+	lease, found, err := s.MemoryStore.GetRunLease(ctx, runID)
+	lease.ReadAt = lease.ReadAt.Add(24 * time.Hour)
+	return lease, found, err
+}
+
+func TestAdminMeasuresARunLeaseWithTheClockOfTheStore(t *testing.T) {
+	t.Parallel()
+	deps := ServerDeps{Store: aheadStore{store.NewMemoryStore()}}
+	thread, err := deps.Store.CreateThread(t.Context(), domain.CreateThreadInput{UserID: "user-lease"})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+	run, err := deps.Store.CreateRun(t.Context(), domain.CreateRunInput{ThreadID: thread.ThreadID, UserID: "user-lease", Goal: "long analysis"})
+	if err != nil {
+		t.Fatalf("CreateRun: %v", err)
+	}
+	if _, err := deps.Store.(aheadStore).AcquireRunLease(t.Context(), domain.AcquireRunLeaseInput{RunID: run.RunID, WorkerID: "worker-a", TTL: time.Hour}); err != nil {
+		t.Fatalf("AcquireRunLease: %v", err)
+	}
+	run.Status = domain.RunStatusRunning
+	var diagnostic adminRunDiagnostic
+	if err := deps.applyAdminRunLeaseAndStaleness(t.Context(), run, domain.Now(), &diagnostic); err != nil {
+		t.Fatalf("applyAdminRunLeaseAndStaleness: %v", err)
+	}
+	if diagnostic.LeaseActive || !diagnostic.LeaseExpired || *diagnostic.LeaseSecondsRemaining != 0 ||
+		*diagnostic.LeaseLastRenewedAgeSeconds < 24*60*60 || diagnostic.StaleReason != "Run lease expired 23.0h ago for worker worker-a." {
+		t.Fatalf("diagnostic = %+v, want a lease that ran out 23 hours ago", diagnostic)
+	}
+}
+
 func TestV2AdminRunsFlagExpiredRunLeaseAsStale(t *testing.T) {
 	t.Parallel()
 

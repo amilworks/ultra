@@ -406,7 +406,7 @@ func reviewLeaseContract(t *testing.T, s reviewContractStore) {
 	if _, err = s.CreateTrainingJob(ctx, domain.CreateTrainingJobInput{OwnerUserID: expired.OwnerUserID, ModelKey: TrainingSeedModelKey, JobType: "training.sync", Params: domain.JSONMap{"purpose": "sync", "review_pool_digest": "lease-snapshot"}}); !errors.Is(err, ErrConflict) || err.Error() != "a review job is already running for this model" {
 		t.Fatalf("second review job while one runs: %v", err)
 	}
-	if _, err = s.UpdateTrainingJobStatus(ctx, domain.UpdateTrainingJobStatusInput{JobID: expired.JobID, Status: "failed", Error: "boom"}); !errors.Is(err, ErrConflict) || err.Error() != "the training job lease is no longer held" {
+	if _, err = s.UpdateTrainingJobStatus(ctx, domain.UpdateTrainingJobStatusInput{JobID: expired.JobID, Status: "failed", Error: "boom"}); !errors.Is(err, ErrConflict) || err.Error() != "the lease is no longer held" {
 		t.Fatalf("review receipt without a lease token: %v", err)
 	}
 	// An unknown status is a request error (400), whoever holds the lease.

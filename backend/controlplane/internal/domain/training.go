@@ -199,15 +199,6 @@ type AppendTrainingJobEventInput struct {
 	Metadata    JSONMap
 }
 
-type TrainingJobLeaseRecord struct {
-	JobID          string    `json:"job_id"`
-	WorkerID       string    `json:"worker_id"`
-	LeaseToken     string    `json:"lease_token"`
-	LeaseExpiresAt time.Time `json:"lease_expires_at"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
-}
-
 type AcquireTrainingJobLeaseInput struct {
 	JobID    string
 	WorkerID string

@@ -638,6 +638,53 @@ func TestServiceRecoverExpiredRunLeasesRequeuesOnlyExpiredLeases(t *testing.T) {
 	}
 }
 
+// aheadStore reads its leases with a clock that is ahead of this host.
+type aheadStore struct {
+	*store.MemoryStore
+	by time.Duration
+}
+
+func (s aheadStore) GetRunLease(ctx context.Context, runID string) (domain.RunLeaseRecord, bool, error) {
+	lease, found, err := s.MemoryStore.GetRunLease(ctx, runID)
+	lease.ReadAt = lease.ReadAt.Add(s.by)
+	return lease, found, err
+}
+
+func TestServiceRecoverExpiredRunLeasesUsesTheClockOfTheStore(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	// The worker of these runs sends no heartbeat.
+	for ahead, want := range map[time.Duration]string{
+		0:                "",
+		30 * time.Minute: "stale_run_lease_worker_heartbeat",
+		2 * time.Hour:    "expired_run_lease",
+	} {
+		mem := aheadStore{store.NewMemoryStore(), ahead}
+		service := NewService(mem, eventbus.NewMemoryBus())
+		thread, err := service.CreateThread(ctx, CreateThreadRequest{UserID: "user-1"})
+		if err != nil {
+			t.Fatalf("CreateThread: %v", err)
+		}
+		run, err := service.CreateRun(ctx, CreateRunRequest{ThreadID: thread.ThreadID, UserID: "user-1", Goal: "long analysis"})
+		if err != nil {
+			t.Fatalf("CreateRun: %v", err)
+		}
+		if _, err := service.AcquireRunLease(ctx, AcquireRunLeaseRequest{RunID: run.RunID, WorkerID: "worker", TTL: time.Hour}); err != nil {
+			t.Fatalf("AcquireRunLease: %v", err)
+		}
+		if _, err := service.RecoverExpiredRunLeases(ctx, RecoverExpiredRunLeasesRequest{Limit: 10}); err != nil {
+			t.Fatalf("RecoverExpiredRunLeases: %v", err)
+		}
+		events, err := mem.ListRunEvents(ctx, run.RunID, 10)
+		if err != nil {
+			t.Fatalf("ListRunEvents: %v", err)
+		}
+		if got, _ := events[len(events)-1].Payload["recovery"].(string); got != want {
+			t.Errorf("recovery with a clock that is %s ahead = %q, want %q", ahead, got, want)
+		}
+	}
+}
+
 func TestServiceRecoverExpiredRunLeasesRequeuesStaleLeaseOwnerHeartbeat(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

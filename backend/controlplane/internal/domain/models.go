@@ -999,15 +999,6 @@ type Organization struct {
 	Metadata  JSONMap   `json:"metadata"`
 }
 
-type RunLeaseRecord struct {
-	RunID          string    `json:"run_id"`
-	WorkerID       string    `json:"worker_id"`
-	LeaseToken     string    `json:"lease_token"`
-	LeaseExpiresAt time.Time `json:"lease_expires_at"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
-}
-
 // Mid-run steering statuses. A steer is pending until the worker injects it
 // into the running agent loop (applied) or the run reaches a terminal state
 // without it ever being seen (missed).

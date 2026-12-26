@@ -6385,15 +6385,15 @@ func (deps ServerDeps) applyAdminRunLeaseAndStaleness(ctx context.Context, run d
 	}
 	if found {
 		diagnostic.Lease = &lease
-		remaining := lease.LeaseExpiresAt.Sub(now).Seconds()
+		remaining := lease.LeaseExpiresAt.Sub(lease.ReadAt).Seconds()
 		if remaining < 0 {
 			remaining = 0
 		}
 		diagnostic.LeaseSecondsRemaining = &remaining
-		diagnostic.LeaseActive = lease.LeaseExpiresAt.After(now)
+		diagnostic.LeaseActive = lease.Live()
 		diagnostic.LeaseExpired = !diagnostic.LeaseActive
 		if !lease.UpdatedAt.IsZero() {
-			age := now.Sub(lease.UpdatedAt).Seconds()
+			age := lease.ReadAt.Sub(lease.UpdatedAt).Seconds()
 			if age < 0 {
 				age = 0
 			}
@@ -6410,7 +6410,7 @@ func (deps ServerDeps) applyAdminRunLeaseAndStaleness(ctx context.Context, run d
 			diagnostic.Stale = true
 			diagnostic.StaleReason = fmt.Sprintf(
 				"Run lease expired %s ago for worker %s.",
-				formatAdminDuration(now.Sub(diagnostic.Lease.LeaseExpiresAt)),
+				formatAdminDuration(diagnostic.Lease.ReadAt.Sub(diagnostic.Lease.LeaseExpiresAt)),
 				diagnostic.Lease.WorkerID,
 			)
 		} else if age >= adminStaleRunThreshold {

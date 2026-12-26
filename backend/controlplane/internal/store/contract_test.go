@@ -25,7 +25,7 @@ func TestStoreContract(t *testing.T) {
 		t.Run(kind.name, func(t *testing.T) {
 			store := kind.open(t)
 			for _, cases := range [][]contractCase{
-				accountContract, threadContract, runContract, eventContract, noteContract, fileContract, filterContract, folderContract,
+				accountContract, threadContract, runContract, leaseContract, eventContract, noteContract, fileContract, filterContract, folderContract,
 				shareContract, uploadContract,
 			} {
 				for _, test := range cases {
@@ -49,6 +49,7 @@ type contract struct {
 
 // contractStore is what the cases ask of a store.
 type contractStore interface {
+	trainingJobStore
 	AcquireRunLease(context.Context, domain.AcquireRunLeaseInput) (domain.RunLeaseRecord, error)
 	AddResourcesToCollection(context.Context, domain.AddResourcesToCollectionInput) (domain.AddResourcesToCollectionResult, error)
 	AdoptResource(context.Context, domain.AdoptResourceInput) (domain.AdoptResourceResult, error)
@@ -91,6 +92,7 @@ type contractStore interface {
 	GetRunEvent(context.Context, string) (domain.RunEventRecord, bool, error)
 	GetRunEventBySourceSequence(context.Context, string, int64) (domain.RunEventRecord, bool, error)
 	GetRunForUser(context.Context, string, string) (domain.RunRecord, error)
+	GetRunLease(context.Context, string) (domain.RunLeaseRecord, bool, error)
 	GetThread(context.Context, string) (domain.ThreadRecord, error)
 	GetThreadForUser(context.Context, string, string) (domain.ThreadRecord, error)
 	GetUploadSessionByIdempotencyKeyForUser(context.Context, string, string, string) (domain.UploadSessionRecord, error)

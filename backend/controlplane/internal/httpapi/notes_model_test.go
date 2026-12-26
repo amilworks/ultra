@@ -459,12 +459,20 @@ func TestModelNoteReadCursorIsBoundToNoteIdentity(t *testing.T) {
 func TestModelNotesRejectMissingLease(t *testing.T) {
 	t.Parallel()
 	h := newModelNotesHarness(t, domain.NoteAccessModeSearch)
+	refused := func(lease string) {
+		t.Helper()
+		if rec := h.workerRequest(http.MethodPost, "/v2/runs/"+h.run.RunID+"/note-read", `{"note_id":"note_primary"}`); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("read with %s = %d, want 401", lease, rec.Code)
+		}
+	}
+	if _, err := h.store.RenewRunLease(context.Background(), domain.RenewRunLeaseInput{RunID: h.run.RunID, LeaseToken: h.lease.LeaseToken, TTL: time.Minute, Now: domain.Now().Add(-time.Hour)}); err != nil {
+		t.Fatalf("expire lease: %v", err)
+	}
+	refused("an expired lease")
 	if _, _, err := h.store.ClearRunLease(context.Background(), h.run.RunID); err != nil {
 		t.Fatalf("clear lease: %v", err)
 	}
-	if rec := h.workerRequest(http.MethodPost, "/v2/runs/"+h.run.RunID+"/note-read", `{"note_id":"note_primary"}`); rec.Code != http.StatusUnauthorized {
-		t.Fatalf("read without active lease = %d, want 401", rec.Code)
-	}
+	refused("no lease")
 }
 
 func TestModelNotesWorkerAuthorityRejectsForgedLeaseIdentity(t *testing.T) {

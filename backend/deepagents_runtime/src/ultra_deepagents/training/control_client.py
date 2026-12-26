@@ -25,8 +25,8 @@ logger = logging.getLogger(__name__)
 # A gold set can have thousands of items, and the receipt of a review job 16 frames of suggestions.
 # The control plane stores all of it before it answers.
 _RESULT_TIMEOUT_SECONDS = 30.0
-# Together 30 seconds of patience: a restart of the control plane must not cost hours of training.
-_RESULT_ATTEMPTS = 6
+# Two minutes of patience: a restart of the control plane must not cost hours of training.
+_RESULT_ATTEMPTS = 12
 _RESULT_PAUSE_SECONDS = 2.0
 
 

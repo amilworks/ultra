@@ -1,19 +1,15 @@
 """GoldGate NATS training worker (plan sections 4.6, 9.2).
 
-Takes jobs from the NATS queue and holds the lease of each while it works on it:
+Takes jobs from the queue, and holds the lease of each while it works on it:
 
 - **Five generic phase branches** ``training.{sync, assemble, finetune,
   benchmark, gold_freeze}``; each resolves the adapter from the registry by the
   envelope's ``model_key`` and hard-fails (``no adapter registered``) BEFORE
   leasing work it can't do. No model-named branches, ever.
-- **OS-thread lease+ack keepalive** (``LeaseKeepalive``): lease renewal AND
-  ``message.in_progress()`` fire from a wall-clock thread immune to event-loop
-  stalls — mandatory for multi-hour runs.
 - **Every processor step offloads via ``asyncio.to_thread``** — never a raw
-  blocking call on the loop (belt-and-suspenders next to the keepalive).
-- **SIGTERM drains until idle**: the worker takes no more jobs, in-flight jobs
-  run to their ``finally`` (kill children, release lease), then the worker
-  unsubscribes. Never SIGKILL mid-train.
+  blocking call on the loop, which extends the deadline of the job's message.
+- **SIGTERM drains until idle**: the worker takes no more jobs and lets those
+  in hand end. Never SIGKILL mid-train.
 
 Entry point: ``python -m ultra_deepagents.training.worker``.
 """
@@ -21,31 +17,23 @@ Entry point: ``python -m ultra_deepagents.training.worker``.
 from __future__ import annotations
 
 import asyncio
-import contextlib
+import functools
 import hashlib
 import json
 import logging
 import os
 import shutil
 import socket
-import subprocess
 import tempfile
-import time
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import nats
-from nats.js.api import AckPolicy, ConsumerConfig
+from nats.js.api import ConsumerConfig
 
 from ultra_deepagents.config import RuntimeSettings
-from ultra_deepagents.control_plane import Conflict, ControlPlaneError
-from ultra_deepagents.nats_worker import (
-    WorkerHeartbeatFunc,
-    fetch_job_messages,
-    post_control_plane_worker_heartbeat,
-)
+from ultra_deepagents.control_plane import Conflict, ControlPlaneError, Unavailable
 from ultra_deepagents.training.adapters import (
     MaterializeContext,
     ModelAdapter,
@@ -56,14 +44,12 @@ from ultra_deepagents.training.adapters import (
 from ultra_deepagents.training.control_client import TrainingControlClient
 from ultra_deepagents.training.envelope import TrainingJobEnvelope
 from ultra_deepagents.training.manifests import MANIFESTS, ModelManifest
+from ultra_deepagents.worker.heartbeat import Heartbeat
 from ultra_deepagents.worker.lease import LeaseKeepalive, renewal_interval
-from ultra_deepagents.worker.loop import hang_up
+from ultra_deepagents.worker.loop import Ack, Delivery, Drop, Outcome, Retry, WorkerLoop
 from ultra_deepagents.worker.process import run_worker
 
 logger = logging.getLogger(__name__)
-
-TERMINAL_TRAINING_JOB_STATUSES = {"succeeded", "failed", "canceled"}
-
 
 @dataclass(frozen=True)
 class TrainingWorkerSettings:
@@ -97,19 +83,18 @@ class TrainingWorkerSettings:
             durable=os.getenv(
                 "ULTRA_CONTROL_NATS_TRAINING_WORKER_DURABLE", "ultra-training-worker"
             ),
-            # The redelivery clock is decoupled from job length: the keepalive
-            # thread extends the ack with in_progress() every tick, so a
-            # multi-hour epoch never races AckWait. A SHORT AckWait is what
-            # bounds recovery when a worker dies un-acked — with
-            # max_ack_pending=1 a dead delivery freezes the whole queue for
-            # exactly this long (observed live: the 3600s original wedged the
-            # queue for an hour, silently).
+            # The redelivery clock is decoupled from job length: the worker
+            # loop extends the ack with in_progress(), so a multi-hour epoch
+            # never races AckWait. A SHORT AckWait is what bounds recovery
+            # when a worker dies un-acked — with max_ack_pending=1 a dead
+            # delivery freezes the whole queue for exactly this long (observed
+            # live: the 3600s original wedged the queue for an hour, silently).
             ack_wait_seconds=max(
                 1.0, float(os.getenv("ULTRA_TRAINING_NATS_ACK_WAIT_SECONDS", "300"))
             ),
-            # The lease is control-plane liveness (renewed every keepalive
-            # tick); its TTL is the crash-recovery window before another
-            # worker may take the job over.
+            # The lease is control-plane liveness (renewed all the time); its
+            # TTL is the crash-recovery window before another worker may take
+            # the job over.
             lease_ttl_seconds=max(
                 1.0, float(os.getenv("ULTRA_TRAINING_CONTROL_LEASE_TTL_SECONDS", "3600"))
             ),
@@ -130,17 +115,6 @@ class TrainingWorkerSettings:
             max_concurrency=max(1, int(os.getenv("ULTRA_TRAINING_WORKER_MAX_CONCURRENCY", "1"))),
             workdir_root=os.getenv("ULTRA_TRAINING_WORKDIR_ROOT", "").strip(),
         )
-
-
-def build_training_consumer_config(settings: TrainingWorkerSettings) -> ConsumerConfig:
-    return ConsumerConfig(
-        durable_name=settings.durable,
-        filter_subject=settings.jobs_subject,
-        ack_policy=AckPolicy.EXPLICIT,
-        ack_wait=settings.ack_wait_seconds,
-        max_deliver=settings.max_deliver,
-        max_ack_pending=settings.max_concurrency,
-    )
 
 
 def compute_gold_content_hash(items: list[dict[str, Any]]) -> str:
@@ -222,24 +196,6 @@ class TrainingJobProcessor:
     ) -> None:
         self._settings = settings
         self._client = client
-        self._children: set[Any] = set()
-
-    def register_child(self, process: Any) -> None:
-        """Adapters running long-lived subprocesses (the M3 dockerized train.py)
-        register Popen handles here so the SIGTERM drain's finally can kill them
-        instead of orphaning them (plan 9.2 worker-roll safety)."""
-        self._children.add(process)
-
-    def terminate_children(self) -> None:
-        for process in list(self._children):
-            self._children.discard(process)
-            with contextlib.suppress(Exception):
-                if process.poll() is None:
-                    process.terminate()
-                    try:
-                        process.wait(timeout=10.0)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
 
     async def process(self, job: TrainingJobEnvelope, adapter: ModelAdapter) -> dict[str, Any]:
         handlers: dict[str, Callable[..., Any]] = {
@@ -711,25 +667,43 @@ def _load_json_file(path: Path) -> dict[str, Any]:
     return data
 
 
-ClientFactory = Callable[[TrainingJobEnvelope], Any]
-
-
 class NATSTrainingWorker:
     def __init__(
         self,
         settings: TrainingWorkerSettings | None = None,
         *,
-        client_factory: ClientFactory | None = None,
-        processor_factory: Callable[[TrainingWorkerSettings, Any], TrainingJobProcessor]
-        | None = None,
-        worker_heartbeat_func: WorkerHeartbeatFunc = post_control_plane_worker_heartbeat,
+        client_factory: Callable[[TrainingJobEnvelope], Any] | None = None,
+        processor_factory: Callable[
+            [TrainingWorkerSettings, Any], TrainingJobProcessor
+        ] = TrainingJobProcessor,
     ) -> None:
         self.settings = settings or TrainingWorkerSettings.from_env()
         self._client_factory = client_factory or self._default_client_factory
-        self._processor_factory = processor_factory or TrainingJobProcessor
-        self._worker_heartbeat = worker_heartbeat_func
-        self._shutting_down = False
-        self._active_tasks: set[asyncio.Task] = set()
+        self._processor_factory = processor_factory
+        self._heartbeat = Heartbeat(
+            self.settings.runtime,
+            worker_id=self.settings.worker_id,
+            worker_kind=self.settings.worker_kind,
+            metadata=lambda: {
+                "active_tasks": self.loop.jobs_in_hand,
+                "max_concurrency": self.settings.max_concurrency,
+            },
+        )
+        self.loop = WorkerLoop(
+            self.settings.nats_url,
+            self.settings.stream,
+            ConsumerConfig(
+                durable_name=self.settings.durable,
+                filter_subject=self.settings.jobs_subject,
+                ack_wait=self.settings.ack_wait_seconds,
+                max_deliver=self.settings.max_deliver,
+                max_ack_pending=self.settings.max_concurrency,
+            ),
+            self._handle,
+            concurrency=self.settings.max_concurrency,
+            on_stop="drain",
+            on_idle=self._heartbeat.idle,
+        )
 
     def _default_client_factory(self, job: TrainingJobEnvelope) -> TrainingControlClient:
         return TrainingControlClient(
@@ -739,344 +713,120 @@ class NATSTrainingWorker:
             lease_ttl_seconds=self.settings.lease_ttl_seconds,
         )
 
-    async def run_forever(self) -> None:
-        """Take jobs until cancelled, then finish the ones in hand."""
-        nc = await nats.connect(self.settings.nats_url)
-        js = nc.jetstream()
+    async def _handle(self, delivery: Delivery) -> Outcome:
         try:
-            await self._ensure_stream(js)
-            subscription = await self._subscribe(js)
-            # Boot must be loud: a training worker that subscribes silently is
-            # indistinguishable from one that never started (observed live).
-            logger.info(
-                "Training worker %s consuming %s (stream=%s durable=%s "
-                "ack_wait=%.0fs max_deliver=%d max_ack_pending=%d).",
-                self.settings.worker_id,
-                self.settings.jobs_subject,
-                self.settings.stream,
-                self.settings.durable,
-                self.settings.ack_wait_seconds,
-                self.settings.max_deliver,
-                self.settings.max_concurrency,
-            )
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._take_jobs(subscription)
-            # Drain-until-idle: in-flight jobs finish; never cancel mid-train.
-            if self._active_tasks:
-                logger.info(
-                    "Training worker draining %d in-flight job(s) before shutdown.",
-                    len(self._active_tasks),
-                )
-                await asyncio.gather(*self._active_tasks, return_exceptions=True)
-            with contextlib.suppress(Exception):
-                await subscription.unsubscribe()
-        finally:
-            self._shutting_down = True
-            pending = {task for task in self._active_tasks if not task.done()}
-            if pending:
-                await _cancel_tasks(pending)
-            await hang_up(nc)
-
-    async def _take_jobs(self, subscription: Any) -> None:
-        max_concurrency = max(1, self.settings.max_concurrency)
-        last_idle_heartbeat_at = 0.0
-        while True:
-            self._active_tasks = _harvest_finished_tasks(self._active_tasks)
-            available = max_concurrency - len(self._active_tasks)
-            if available <= 0:
-                self._active_tasks = await _wait_for_task_capacity(self._active_tasks, timeout=0.2)
-                continue
-            messages = await fetch_job_messages(subscription, batch=available, timeout=2.0)
-            if not messages:
-                if self._active_tasks:
-                    self._active_tasks = await _wait_for_task_capacity(
-                        self._active_tasks, timeout=0.2
-                    )
-                else:
-                    last_idle_heartbeat_at = await self._maybe_post_idle_heartbeat(
-                        last_idle_heartbeat_at
-                    )
-                    await asyncio.sleep(0.2)
-                continue
-            for message in messages:
-                self._active_tasks.add(asyncio.create_task(self._process_message(message)))
-
-    async def _ensure_stream(self, js: Any) -> None:
-        try:
-            await js.add_stream(name=self.settings.stream, subjects=[self.settings.jobs_subject])
-        except Exception as exc:
-            if "stream name already in use" not in str(exc).lower():
-                raise
-
-    async def _subscribe(self, js: Any) -> Any:
-        config = build_training_consumer_config(self.settings)
-        return await js.pull_subscribe(
-            self.settings.jobs_subject,
-            durable=self.settings.durable,
-            stream=self.settings.stream,
-            config=config,
-        )
-
-    async def _process_message(self, message: Any) -> None:
-        should_ack = True
-        try:
-            payload = json.loads(message.data.decode("utf-8"))
-            job = TrainingJobEnvelope.from_dict(payload)
-        except Exception:
-            # Poison message (malformed payload or an out-of-enum job_type):
-            # terminate the delivery, never redeliver garbage.
-            logger.exception("Discarding malformed training job payload.")
-            await _terminate_message(message)
-            return
-
+            job = TrainingJobEnvelope.from_dict(delivery.payload)
+        except ValueError as error:
+            return Drop(str(error))
         client = self._client_factory(job)
 
         # Resolve the adapter BEFORE leasing work this worker can't do
         # (plan 3.5/9.2). Unknown model_key is terminal, not retryable.
         try:
             adapter = get_adapter(job.model_key)
-        except NoAdapterRegistered as exc:
-            logger.error(
-                "No adapter for training job; failing terminally.",
-                extra={"job_id": job.job_id, "model_key": job.model_key},
-            )
+        except NoAdapterRegistered as error:
             await asyncio.to_thread(
                 client.append_event,
                 "training.job.adapter_missing",
-                str(exc),
+                str(error),
                 {
                     "model_key": job.model_key,
                     "job_type": job.job_type,
                     "worker_id": self.settings.worker_id,
                 },
             )
-            with contextlib.suppress(Exception):
-                await asyncio.to_thread(client.finish_job, "failed", error=str(exc))
-            await _terminate_message(message)
-            return
+            outcome = await self._fail(job, client, str(error))
+            return outcome if isinstance(outcome, Retry) else Drop(str(error))
 
         try:
             await asyncio.to_thread(client.acquire_lease)
         except Conflict:
-            # Another worker (or a crashed worker's not-yet-expired lease)
-            # holds the job. Retrying every redelivery_delay would burn
-            # MaxDeliver in minutes while a stale lease can persist for the
-            # full TTL — space conflict retries a whole AckWait apart instead.
+            # The job is over, or the lease of a worker that died has not run
+            # out. Retrying every redelivery_delay would burn MaxDeliver in
+            # minutes while a stale lease can persist for the full TTL — space
+            # conflict retries a whole AckWait apart instead.
             logger.info(
-                "Training job lease is held elsewhere; delaying redelivery.",
-                extra={"job_id": job.job_id, "job_type": job.job_type},
+                "The lease of a training job is taken, or the job is over.", extra=_about(job)
             )
-            await _nak_message(
-                message,
-                delay_seconds=max(
-                    self.settings.redelivery_delay_seconds, self.settings.ack_wait_seconds
-                ),
+            return Retry(
+                max(self.settings.redelivery_delay_seconds, self.settings.ack_wait_seconds)
             )
-            return
-        except ControlPlaneError:
-            # Control-plane hiccup (down, timing out, 5xx). This path MUST log:
-            # a silent NAK loop here is indistinguishable from a dead worker.
+        except ControlPlaneError as error:
             logger.warning(
-                "Training job lease request failed; NAKing for redelivery.",
-                extra={"job_id": job.job_id, "job_type": job.job_type},
-                exc_info=True,
+                "The lease of a training job was not granted.",
+                extra={**_about(job), "error": str(error)},
             )
-            await _nak_message(message, delay_seconds=self.settings.redelivery_delay_seconds)
-            return
+            return Retry(self.settings.redelivery_delay_seconds)
 
-        current_task = asyncio.current_task()
-        assert current_task is not None
-        loop = asyncio.get_running_loop()
-
-        def extend_ack() -> None:
-            asyncio.run_coroutine_threadsafe(message.in_progress(), loop)
-
-        # The tick serves TWO deadlines: lease renewal (TTL) and the
-        # in_progress() ack extension (AckWait). Derive it from the tighter of
-        # the two.
+        work = asyncio.create_task(self._work(job, adapter, client))
         keepalive = LeaseKeepalive(
             job.job_id,
             client.renew_lease,
-            every=renewal_interval(
-                min(self.settings.lease_ttl_seconds, self.settings.ack_wait_seconds)
-            ),
-            on_lost=current_task.cancel,
-            each_time=extend_ack,
+            every=renewal_interval(self.settings.lease_ttl_seconds),
+            on_lost=work.cancel,
+            each_time=functools.partial(self._heartbeat.send, "busy", job.job_id),
         )
-        processor = self._processor_factory(self.settings, client)
-        await self._post_worker_heartbeat("busy", current_run_id=job.job_id, job_type=job.job_type)
         try:
-            logger.info(
-                "Training job %s (%s, model=%s) started.",
-                job.job_id,
-                job.job_type,
-                job.model_key,
-            )
-            summary = dict(await processor.process(job, adapter) or {})
-            terminal_status = str(summary.pop("terminal_status", "succeeded"))
-            if terminal_status not in TERMINAL_TRAINING_JOB_STATUSES:
-                terminal_status = "succeeded"
-            error_text = str(summary.get("error") or "") if terminal_status == "failed" else ""
-            await asyncio.to_thread(
-                client.finish_job, terminal_status, error=error_text, output_summary=summary
-            )
-            logger.info(
-                "Training job %s (%s) finished: %s%s",
-                job.job_id,
-                job.job_type,
-                terminal_status,
-                f" ({error_text})" if error_text else "",
-            )
+            return await work
         except asyncio.CancelledError:
-            if keepalive.lost:
-                # Authoritative hand-off: another worker owns the job now.
-                should_ack = False
-                await _nak_message(message, delay_seconds=self.settings.redelivery_delay_seconds)
-                return
-            if self._shutting_down:
-                should_ack = False
-                await _nak_message(message)
-                return
-            raise
-        except Exception as exc:
-            logger.warning(
-                "Training job %s (%s) failed: %s",
-                job.job_id,
-                job.job_type,
-                str(exc) or exc.__class__.__name__,
-            )
-            try:
-                await asyncio.to_thread(
-                    client.finish_job, "failed", error=str(exc) or exc.__class__.__name__
-                )
-            except Exception:
-                should_ack = False
-                await _nak_message(message)
+            if not keepalive.lost:
                 raise
+            logger.warning(
+                "A training job in hand is over, or another worker has it.", extra=_about(job)
+            )
+            return Ack()
         finally:
             await keepalive.stop()
-            await asyncio.to_thread(processor.terminate_children)
             await asyncio.to_thread(client.release_lease)
-            await self._post_worker_heartbeat("idle")
-        if should_ack:
-            await _ack_message(message)
 
-    async def _maybe_post_idle_heartbeat(self, last_posted_at: float) -> float:
-        interval_seconds = float(self.settings.runtime.worker_heartbeat_interval_seconds)
-        if interval_seconds <= 0:
-            return last_posted_at
-        now = time.monotonic()
-        if now - last_posted_at < interval_seconds:
-            return last_posted_at
-        await self._post_worker_heartbeat("idle")
-        return now
-
-    async def _post_worker_heartbeat(
-        self,
-        status: str,
-        *,
-        current_run_id: str | None = None,
-        job_type: str = "",
-    ) -> None:
-        runtime = replace(
-            self.settings.runtime,
-            worker_id=self.settings.worker_id,
-            worker_kind=self.settings.worker_kind,
-        )
-        metadata: dict[str, Any] = {"active_tasks": len(self._active_tasks)}
-        if job_type:
-            metadata["job_type"] = job_type
+    async def _work(self, job: TrainingJobEnvelope, adapter: ModelAdapter, client: Any) -> Outcome:
+        await asyncio.to_thread(self._heartbeat.send, "busy", job.job_id)
+        logger.info("A training job starts.", extra=_about(job))
         try:
-            await self._worker_heartbeat(
-                runtime,
-                status=status,
-                current_run_id=current_run_id,
-                metadata=metadata,
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception:
+            processor = self._processor_factory(self.settings, client)
+            summary = dict(await processor.process(job, adapter) or {})
+            status = summary.pop("terminal_status", "succeeded")
+            reason = str(summary.get("error") or "") if status == "failed" else ""
+            await asyncio.to_thread(client.finish_job, status, error=reason, output_summary=summary)
+        except Unavailable as error:
+            # Not a failure of the job: it runs again, and finds the work on
+            # the GPU done.
             logger.warning(
-                "Training worker heartbeat failed; keeping worker alive.",
-                extra={"worker_id": self.settings.worker_id, "status": status},
-                exc_info=True,
+                "The control plane did not take the result of a training job.",
+                extra={**_about(job), "error": str(error)},
             )
-
-
-async def _terminate_message(message: Any) -> None:
-    if hasattr(message, "term"):
-        with contextlib.suppress(Exception):
-            await message.term()
-            return
-    await _ack_message(message)
-
-
-async def _ack_message(message: Any) -> None:
-    if hasattr(message, "ack"):
-        with contextlib.suppress(Exception):
-            await message.ack()
-
-
-async def _nak_message(message: Any, *, delay_seconds: float | None = None) -> None:
-    if not hasattr(message, "nak"):
-        return
-    with contextlib.suppress(Exception):
-        if delay_seconds is None or delay_seconds <= 0:
-            await message.nak()
-        else:
-            try:
-                await message.nak(delay=delay_seconds)
-            except TypeError:
-                await message.nak()
-
-
-def _harvest_finished_tasks(tasks: set[asyncio.Task]) -> set[asyncio.Task]:
-    pending: set[asyncio.Task] = set()
-    for task in tasks:
-        if task.done():
-            _log_task_result(task)
-        else:
-            pending.add(task)
-    return pending
-
-
-async def _wait_for_task_capacity(tasks: set[asyncio.Task], *, timeout: float) -> set[asyncio.Task]:
-    if not tasks:
-        return tasks
-    done, pending = await asyncio.wait(tasks, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
-    for task in done:
-        _log_task_result(task)
-    return set(pending)
-
-
-async def _cancel_tasks(tasks: set[asyncio.Task]) -> None:
-    for task in tasks:
-        task.cancel()
-    results = await asyncio.gather(*tasks, return_exceptions=True)
-    for result in results:
-        if isinstance(result, asyncio.CancelledError):
-            continue
-        if isinstance(result, BaseException):
-            logger.error(
-                "Training worker message task failed during shutdown.",
-                exc_info=(type(result), result, result.__traceback__),
-            )
-
-
-def _log_task_result(task: asyncio.Task) -> None:
-    try:
-        task.result()
-    except asyncio.CancelledError:
-        return
-    except BaseException as exc:
-        logger.error(
-            "Training worker message task failed.",
-            exc_info=(type(exc), exc, exc.__traceback__),
+            return Retry(self.settings.redelivery_delay_seconds)
+        except Exception as error:
+            logger.warning("A training job has failed.", extra=_about(job), exc_info=True)
+            return await self._fail(job, client, str(error) or type(error).__name__)
+        logger.info(
+            "A training job has ended.", extra={**_about(job), "status": status, "reason": reason}
         )
+        return Ack()
+
+    async def _fail(self, job: TrainingJobEnvelope, client: Any, reason: str) -> Outcome:
+        """Store why the job failed. Until then it counts as running."""
+        try:
+            await asyncio.to_thread(client.finish_job, "failed", error=reason)
+        except Conflict:
+            logger.warning(
+                "A training job that failed was over, or another worker has it.", extra=_about(job)
+            )
+        except ControlPlaneError as error:
+            logger.warning(
+                "The failure of a training job was not stored.",
+                extra={**_about(job), "error": str(error)},
+            )
+            return Retry(self.settings.redelivery_delay_seconds)
+        return Ack()
+
+
+def _about(job: TrainingJobEnvelope) -> dict[str, str]:
+    return {"job_id": job.job_id, "job_type": job.job_type, "model_key": job.model_key}
 
 
 async def amain() -> None:
-    await NATSTrainingWorker().run_forever()
+    await NATSTrainingWorker().loop.run()
 
 
 def main() -> None:

@@ -13,6 +13,7 @@ import json
 import time
 from typing import Any
 
+import nats
 import pytest
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.control_plane import Conflict, ControlPlane, Refused, Unavailable
@@ -32,9 +33,11 @@ from ultra_deepagents.training.worker import (
     NATSTrainingWorker,
     TrainingJobProcessor,
     TrainingWorkerSettings,
+    amain,
     compute_gold_content_hash,
     run_generic_leakage_defenses,
 )
+from worker_stand_ins import NATS, Message, settle, until
 from worker_stand_ins import ControlPlane as ControlPlaneStandIn
 
 
@@ -42,7 +45,7 @@ def _runtime_settings(**overrides) -> RuntimeSettings:
     values = {
         "openai_base_url": "http://example.test/v1",
         "openai_model": "deepseek_v4",
-        "control_base_url": "https://control.example.test",
+        "control_base_url": "",
     }
     values.update(overrides)
     return RuntimeSettings(**values)
@@ -140,32 +143,17 @@ def test_materialize_context_validates_purpose() -> None:
 # ---------------------------------------------------------------- worker flow
 
 
-class FakeAck:
-    def __init__(self, payload: dict) -> None:
-        self.data = json.dumps(payload).encode("utf-8")
-        self.acked = 0
-        self.naked = 0
-        self.termed = 0
-        self.nak_delays: list[float | None] = []
-        self.in_progress_count = 0
-
-    async def ack(self) -> None:
-        self.acked += 1
-
-    async def nak(self, delay=None) -> None:
-        self.naked += 1
-        self.nak_delays.append(delay)
-
-    async def term(self) -> None:
-        self.termed += 1
-
-    async def in_progress(self) -> None:
-        self.in_progress_count += 1
-
-
 class FakeControlClient:
-    def __init__(self, *, lease_error: Exception | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        lease_error: Exception | None = None,
+        renewal_error: Exception | None = None,
+        finish_errors: tuple[Exception, ...] = (),
+    ) -> None:
         self.lease_error = lease_error
+        self.renewal_error = renewal_error
+        self.finish_errors = list(finish_errors)
         self.leases: list[str] = []
         self.statuses: list[tuple[str, str]] = []
         self.events: list[str] = []
@@ -180,7 +168,8 @@ class FakeControlClient:
         self.leases.append("acquired")
 
     def renew_lease(self) -> None:
-        self.leases.append("renewed")
+        if self.renewal_error is not None:
+            raise self.renewal_error
 
     def release_lease(self) -> None:
         self.leases.append("released")
@@ -189,6 +178,8 @@ class FakeControlClient:
         self.events.append(event_type)
 
     def finish_job(self, status: str, *, error: str = "", output_summary=None) -> None:
+        if self.finish_errors:
+            raise self.finish_errors.pop(0)
         self.statuses.append((status, error))
 
     def upsert_model_status(self, payload: dict) -> None:
@@ -204,15 +195,16 @@ class FakeControlClient:
         self.registered_versions.append(payload)
 
 
-async def _no_heartbeat(*_args, **_kwargs) -> None:
-    return None
-
-
-def _worker(client: FakeControlClient, **settings_overrides) -> NATSTrainingWorker:
+def _worker(
+    client: FakeControlClient,
+    *,
+    processor: type[TrainingJobProcessor] = TrainingJobProcessor,
+    **settings_overrides,
+) -> NATSTrainingWorker:
     return NATSTrainingWorker(
         settings=_worker_settings(**settings_overrides),
         client_factory=lambda job: client,
-        worker_heartbeat_func=_no_heartbeat,
+        processor_factory=processor,
     )
 
 
@@ -282,48 +274,140 @@ def _gold_items() -> list[dict]:
 def test_unknown_model_key_fails_terminally_before_lease() -> None:
     client = FakeControlClient()
     worker = _worker(client)
-    message = FakeAck(_job_payload(model_key="no_such_model"))
-    asyncio.run(worker._process_message(message))
+    message = Message(_job_payload(model_key="no_such_model"))
+    settle(worker.loop, message)
     assert client.leases == []  # hard-fail BEFORE leasing
     assert client.statuses[0][0] == "failed"
     assert "no adapter registered" in client.statuses[0][1]
     assert client.events == ["training.job.adapter_missing"]
-    assert message.termed == 1
-    assert message.acked == 0
+    assert message.answers == ["term"]
+
+
+def test_unknown_model_key_is_tried_again_until_the_failure_is_stored() -> None:
+    client = FakeControlClient(finish_errors=(Unavailable(None, "control plane down"),))
+    message = Message(_job_payload(model_key="no_such_model"))
+    settle(_worker(client).loop, message)
+    assert message.answers == ["nak 1.0"]
 
 
 def test_malformed_payload_is_terminated_not_redelivered() -> None:
     client = FakeControlClient()
     worker = _worker(client)
-    message = FakeAck(_job_payload(job_type="training.not_a_phase"))
-    asyncio.run(worker._process_message(message))
-    assert message.termed == 1
+    message = Message(_job_payload(job_type="training.not_a_phase"))
+    settle(worker.loop, message)
+    assert message.answers == ["term"]
     assert client.statuses == []
 
 
 def test_lease_conflict_naks_for_redelivery() -> None:
     client = FakeControlClient(lease_error=Conflict(409, "held elsewhere"))
     worker = _worker(client, ack_wait_seconds=120.0, redelivery_delay_seconds=1.0)
-    message = FakeAck(_job_payload())
-    asyncio.run(worker._process_message(message))
-    assert message.naked == 1
-    assert message.acked == 0
+    message = Message(_job_payload())
+    settle(worker.loop, message)
     assert client.statuses == []
     # Conflict retries are spaced a whole AckWait apart, NOT the short
     # redelivery delay: a crashed worker's stale lease persists up to the
     # lease TTL, and MaxDeliver-spaced retries must outlast it.
-    assert message.nak_delays == [120.0]
+    assert message.answers == ["nak 120.0"]
 
 
 def test_lease_unavailable_naks_with_short_delay() -> None:
     client = FakeControlClient(lease_error=Unavailable(None, "control plane down"))
     worker = _worker(client, ack_wait_seconds=120.0, redelivery_delay_seconds=1.0)
-    message = FakeAck(_job_payload())
-    asyncio.run(worker._process_message(message))
-    assert message.naked == 1
-    assert message.acked == 0
+    message = Message(_job_payload())
+    settle(worker.loop, message)
     assert client.statuses == []
-    assert message.nak_delays == [1.0]
+    assert message.answers == ["nak 1.0"]
+
+
+class EndlessProcessor(TrainingJobProcessor):
+    async def process(self, job: TrainingJobEnvelope, adapter: ModelAdapter) -> dict:
+        await asyncio.Event().wait()
+        return {}
+
+
+def test_the_work_ends_when_the_job_is_no_longer_ours() -> None:
+    client = FakeControlClient(renewal_error=Conflict(409, "the lease is no longer held"))
+    message = Message(_job_payload())
+    settle(_worker(client, processor=EndlessProcessor, lease_ttl_seconds=0.4).loop, message)
+    assert client.leases == ["acquired", "released"]
+    assert client.statuses == []
+    assert message.answers == ["ack"]
+
+
+class QuickProcessor(TrainingJobProcessor):
+    async def process(self, job: TrainingJobEnvelope, adapter: ModelAdapter) -> dict:
+        return {}
+
+
+@pytest.mark.parametrize(
+    ("errors", "statuses", "answer"),
+    [
+        # The work is done, only its result has not arrived.
+        ([Unavailable(None, "no connection")], [], "nak 1.0"),
+        ([Refused(400, "no such status")], [("failed", "no such status (HTTP 400)")], "ack"),
+        ([Refused(400, "no such status"), Refused(500, "internal error")], [], "nak 1.0"),
+        ([Conflict(409, "the job is over"), Conflict(409, "the job is over")], [], "ack"),
+    ],
+)
+def test_what_follows_when_the_end_of_a_job_is_not_stored(
+    errors: list[Exception], statuses: list[tuple[str, str]], answer: str
+) -> None:
+    client = FakeControlClient(finish_errors=tuple(errors))
+    message = Message(_job_payload())
+    settle(_worker(client, processor=QuickProcessor).loop, message)
+    assert client.statuses == statuses
+    assert message.answers == [answer]
+
+
+def test_a_worker_does_not_look_dead_during_a_long_job() -> None:
+    path = "/v2/workers/heartbeat"
+    with ControlPlaneStandIn() as control:
+
+        class Processor(TrainingJobProcessor):
+            async def process(self, job: TrainingJobEnvelope, adapter: ModelAdapter) -> dict:
+                await until(lambda: len(control.sent("POST", path)) >= 3)
+                return {}
+
+        worker = _worker(
+            FakeControlClient(),
+            processor=Processor,
+            runtime=_runtime_settings(control_base_url=control.url),
+            lease_ttl_seconds=0.4,
+        )
+        settle(worker.loop, Message(_job_payload()))
+
+    for beat in control.sent("POST", path)[:3]:
+        assert (beat["worker_id"], beat["worker_kind"]) == ("training-worker-test", "training")
+        assert (beat["status"], beat["current_run_id"]) == ("busy", "training_job_1")
+
+
+def test_the_worker_works_again_after_nats_was_away(monkeypatch) -> None:
+    async def process(self, job: TrainingJobEnvelope, adapter: ModelAdapter) -> dict:
+        return {}
+
+    server = NATS()
+    message = Message(_job_payload())
+    monkeypatch.setattr(TrainingJobProcessor, "process", process)
+    monkeypatch.setattr(nats, "connect", server.connect)
+    monkeypatch.setattr("ultra_deepagents.worker.loop._FIRST_PAUSE_SECONDS", 0.01)
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://model.test/v1")
+    monkeypatch.setenv("OPENAI_MODEL", "model")
+
+    async def scenario() -> None:
+        running = asyncio.create_task(amain())
+        await until(lambda: server.consumer)
+        server.connections[0].is_closed = True
+        server.jobs.append(message)
+        await until(lambda: message.answers)
+        running.cancel()
+        await asyncio.wait([running])
+
+    with ControlPlaneStandIn() as control:
+        monkeypatch.setenv("ULTRA_CONTROL_BASE_URL", control.url)
+        asyncio.run(scenario())
+
+    assert message.answers == ["ack"]
 
 
 def test_finetune_not_implemented_fails_cleanly_with_reason(monkeypatch) -> None:
@@ -331,13 +415,13 @@ def test_finetune_not_implemented_fails_cleanly_with_reason(monkeypatch) -> None
     monkeypatch.setitem(ADAPTERS, "yolov5_rarespot", FakeGoldAdapter(items=[]))
     client = FakeControlClient()
     worker = _worker(client)
-    message = FakeAck(_job_payload(job_type="training.finetune"))
-    asyncio.run(worker._process_message(message))
+    message = Message(_job_payload(job_type="training.finetune"))
+    settle(worker.loop, message)
     [(status, error)] = client.statuses
     assert status == "failed"
     assert "GPU-node worker deployment" in error
     assert client.leases == ["acquired", "released"]
-    assert message.acked == 1
+    assert message.answers == ["ack"]
 
 
 class SplitTrainer(FakeGoldAdapter):
@@ -363,10 +447,9 @@ def test_candidate_provenance_records_the_weights_and_the_split(monkeypatch, tmp
     monkeypatch.setitem(ADAPTERS, "yolov5_rarespot", SplitTrainer(items=[]))
     client = FakeControlClient()
     worker = _worker(client, workdir_root=str(tmp_path))
-    asyncio.run(worker._process_message(FakeAck(_job_payload(job_type="training.assemble"))))
+    settle(worker.loop, Message(_job_payload(job_type="training.assemble")))
     assert client.statuses[-1] == ("succeeded", "")
-    [(model_key, payload)] = client.registered_versions
-    assert model_key == "yolov5_rarespot"
+    [payload] = client.registered_versions
     # Without it no agent worker serves the version (training/serving.py).
     assert payload["provenance"]["weights_sha256"] == hashlib.sha256(b"trained").hexdigest()
     assert payload["provenance"]["data_manifest_sha256"] == "b" * 64
@@ -385,8 +468,8 @@ def test_gold_freeze_happy_path_finalizes_frozen(monkeypatch) -> None:
         "default_slice": "prior_train",
         "split_manifest_uri": "store:/gold/yolov5_rarespot/gs-1/manifest.json",
     }
-    message = FakeAck(_job_payload(job_type="training.gold_freeze", params=params))
-    asyncio.run(worker._process_message(message))
+    message = Message(_job_payload(job_type="training.gold_freeze", params=params))
+    settle(worker.loop, message)
 
     assert len(client.gold_payloads) == 1
     payload = client.gold_payloads[0]
@@ -401,7 +484,7 @@ def test_gold_freeze_happy_path_finalizes_frozen(monkeypatch) -> None:
     assert adapter.extra_called_with is not None
     assert adapter.extra_called_with["inventory_sha256"] == "e" * 64
     assert client.statuses[-1][0] == "succeeded"
-    assert message.acked == 1
+    assert message.answers == ["ack"]
 
 
 def test_gold_freeze_violations_fail_closed(monkeypatch) -> None:
@@ -415,8 +498,8 @@ def test_gold_freeze_violations_fail_closed(monkeypatch) -> None:
     monkeypatch.setitem(ADAPTERS, "yolov5_rarespot", adapter)
     client = FakeControlClient()
     worker = _worker(client)
-    message = FakeAck(_job_payload(job_type="training.gold_freeze", params={}))
-    asyncio.run(worker._process_message(message))
+    message = Message(_job_payload(job_type="training.gold_freeze", params={}))
+    settle(worker.loop, message)
 
     payload = client.gold_payloads[0]
     assert payload["status"] == "failed"
@@ -434,8 +517,8 @@ def test_gold_freeze_requires_phash_is_structural(monkeypatch) -> None:
     monkeypatch.setitem(ADAPTERS, "yolov5_rarespot", adapter)
     client = FakeControlClient()
     worker = _worker(client)
-    message = FakeAck(_job_payload(job_type="training.gold_freeze", params={}))
-    asyncio.run(worker._process_message(message))
+    message = Message(_job_payload(job_type="training.gold_freeze", params={}))
+    settle(worker.loop, message)
 
     payload = client.gold_payloads[0]
     assert payload["status"] == "failed"
@@ -448,8 +531,8 @@ def test_sync_phase_upserts_model_status_counts(monkeypatch) -> None:
     monkeypatch.setitem(ADAPTERS, "yolov5_rarespot", adapter)
     client = FakeControlClient()
     worker = _worker(client)
-    message = FakeAck(_job_payload(job_type="training.sync"))
-    asyncio.run(worker._process_message(message))
+    message = Message(_job_payload(job_type="training.sync"))
+    settle(worker.loop, message)
 
     assert len(client.model_status_payloads) == 1
     payload = client.model_status_payloads[0]
@@ -476,8 +559,8 @@ def test_benchmark_phase_inserts_benchmark_run(monkeypatch) -> None:
         "gold_set_id": "gs-1",
         "gold_set_content_hash": "f" * 64,
     }
-    message = FakeAck(_job_payload(job_type="training.benchmark", params=params))
-    asyncio.run(worker._process_message(message))
+    message = Message(_job_payload(job_type="training.benchmark", params=params))
+    settle(worker.loop, message)
 
     assert len(client.benchmark_payloads) == 1
     payload = client.benchmark_payloads[0]
@@ -501,7 +584,7 @@ def test_a_redelivered_benchmark_waits_for_the_same_compute_job(monkeypatch) -> 
     params = {"weights_uri": "/srv/model-store/weights/v0.pt", "gold_manifest": {"slices": {}}}
     payload = _job_payload(job_type="training.benchmark", params=params)
     for _delivery in range(2):
-        asyncio.run(_worker(FakeControlClient())._process_message(FakeAck(payload)))
+        settle(_worker(FakeControlClient()).loop, Message(payload))
 
     assert submitted[0] == submitted[1]
     assert submitted[0]["idempotency_key"] == "training_job_1:evaluate"
@@ -770,8 +853,8 @@ def test_gold_freeze_reads_the_configured_independent_survey(monkeypatch, tmp_pa
         adapter = RecordingGoldAdapter(items=_gold_items())
         monkeypatch.setitem(ADAPTERS, "yolov5_rarespot", adapter)
         client = FakeControlClient()
-        message = FakeAck(_job_payload(job_type="training.gold_freeze", params=dict(params)))
-        asyncio.run(_worker(client)._process_message(message))
+        message = Message(_job_payload(job_type="training.gold_freeze", params=dict(params)))
+        settle(_worker(client).loop, message)
         return client, adapter
 
     client, adapter = freeze()

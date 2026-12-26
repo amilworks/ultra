@@ -86,7 +86,7 @@ def settle(loop: WorkerLoop, *messages: Message) -> None:
             await until(lambda: all(m.answers for m in messages) and not loop.jobs_in_hand)
         finally:
             running.cancel()
-            await asyncio.wait([running])
+            await asyncio.wait([running], timeout=5)
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(nats, "connect", NATS(*messages).connect)

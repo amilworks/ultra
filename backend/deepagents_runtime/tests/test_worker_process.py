@@ -206,7 +206,7 @@ def training_worker_with_a_long_job() -> None:
         )
         for n in (1, 2)
     ]
-    training_worker.nats.connect = NATS(*jobs).connect
+    nats.connect = NATS(*jobs).connect
     training_worker.NATSTrainingWorker = Worker
     training_worker.main()
 
@@ -225,6 +225,21 @@ def test_the_training_worker_finishes_the_job_in_hand_when_it_is_stopped() -> No
     assert (process.returncode, out) == (0, "trained\nack\n"), err
     statuses = control.sent("PATCH", "/v2/training/jobs/job-1/status")
     assert [body["status"] for body in statuses] == ["succeeded"]
+
+
+@pytest.mark.parametrize("module", ["imaging.worker", "image_convert_worker", "training.worker"])
+def test_a_worker_without_an_agent_does_not_load_one(module: str) -> None:
+    """The agent runtime takes a second and 170 MB."""
+    code = f"import sys, ultra_deepagents.{module}; print(*sys.modules)"
+    loaded = subprocess.run(
+        [sys.executable, "-c", code],
+        env={**os.environ, "PYTHONPATH": str(SOURCES)},
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+
+    assert not {"langgraph", "langchain", "langchain_core", "deepagents"} & set(loaded)
 
 
 def worker_that_waits_for_jobs() -> None:

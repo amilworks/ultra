@@ -956,9 +956,7 @@ class _FakeComputeClient:
         self.result = result
         self.calls: list[dict] = []
 
-    def submit_and_wait(
-        self, *, executor, spec, idempotency_key=None, on_progress=None, should_cancel=None
-    ):
+    def submit_and_wait(self, *, executor, spec, idempotency_key=None, on_progress=None):
         self.calls.append({"executor": executor, "spec": spec, "idempotency_key": idempotency_key})
         if on_progress is not None:
             on_progress({"completed": 1, "total": 1, "message": "done", "metrics": {"map50": 0.7}})

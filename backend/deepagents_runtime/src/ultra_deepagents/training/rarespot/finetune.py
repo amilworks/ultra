@@ -121,7 +121,6 @@ def _run_finetune_via_service(
         spec=spec,
         idempotency_key=(f"{ctx.job_id}:finetune" if ctx.job_id else None),
         on_progress=ctx.progress_cb,
-        should_cancel=ctx.should_cancel,
     )
     best = Path(str(result.get("weights_uri") or ""))
     if not best.is_file():

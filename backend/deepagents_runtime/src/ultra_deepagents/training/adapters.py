@@ -43,12 +43,11 @@ class MaterializeContext:
 class TrainContext:
     """Context for ``train`` (the assemble/finetune phases).
 
-    ``job_id`` / ``progress_cb`` / ``should_cancel`` are optional runtime handles the
-    worker injects so an adapter that offloads GPU work to the compute service can
-    (a) key the job idempotently on the training job id — a redelivery RESUMES the
-    running service job rather than launching a duplicate; (b) forward live progress
-    back to the control plane; (c) observe run cancellation and stop the GPU job.
-    They are None for pure-local adapters and callers that don't need them.
+    ``job_id`` / ``progress_cb`` are optional runtime handles the worker injects so an
+    adapter that offloads GPU work to the compute service can (a) key the job
+    idempotently on the training job id — a redelivery RESUMES the running service job
+    rather than launching a duplicate; (b) forward live progress back to the control
+    plane. Pure-local adapters and callers that don't need them leave them out.
     """
 
     params: dict[str, Any] = field(default_factory=dict)
@@ -56,7 +55,6 @@ class TrainContext:
     settings: Any | None = None
     job_id: str = ""
     progress_cb: Callable[[dict[str, Any]], None] | None = None
-    should_cancel: Callable[[], bool] | None = None
 
 
 class ModelAdapter(abc.ABC):

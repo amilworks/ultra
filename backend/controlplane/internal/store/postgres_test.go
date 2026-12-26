@@ -64,7 +64,7 @@ func TestPostgresResourceLifecycleMutationRollsBackWithoutAuditEvent(t *testing.
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.SoftDeleteResourceForUserWithEvent(
+	if _, err := store.SoftDeleteResourceForUser(
 		ctx,
 		domain.ResourceLifecycleMutationInput{
 			ResourceID: resourceID, OwnerUserID: ownerID, OwnerOrgID: "org-lifecycle",
@@ -77,7 +77,7 @@ func TestPostgresResourceLifecycleMutationRollsBackWithoutAuditEvent(t *testing.
 	if err != nil || current.Status != domain.ResourceStatusActive {
 		t.Fatalf("failed audit append changed lifecycle state: status=%q err=%v", current.Status, err)
 	}
-	deleted, err := store.SoftDeleteResourceForUserWithEvent(
+	deleted, err := store.SoftDeleteResourceForUser(
 		ctx,
 		domain.ResourceLifecycleMutationInput{
 			ResourceID: resourceID, OwnerUserID: ownerID, OwnerOrgID: "org-lifecycle",

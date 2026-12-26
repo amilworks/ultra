@@ -20,8 +20,8 @@ type Store interface {
 	AdoptResource(context.Context, domain.AdoptResourceInput) (domain.AdoptResourceResult, error)
 
 	GetResourceForOwner(ctx context.Context, resourceID, userID, orgID string) (domain.ResourceRecord, error)
-	SoftDeleteResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
-	RestoreResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
+	SoftDeleteResourceForUser(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
+	RestoreResourceForUser(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
 
 	GetResourceCollectionForUser(ctx context.Context, collectionID, userID, orgID string) (domain.ResourceCollectionRecord, error)
 	ListResourcesForCollectionForUser(context.Context, domain.ResourceCollectionResourceListInput) (domain.ResourceListPage, error)

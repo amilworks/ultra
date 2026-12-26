@@ -3711,7 +3711,7 @@ SELECT EXISTS (
 	}, collectionResourceFilter(input))
 }
 
-func (s *PostgresStore) SoftDeleteResourceForUserWithEvent(
+func (s *PostgresStore) SoftDeleteResourceForUser(
 	ctx context.Context,
 	input domain.ResourceLifecycleMutationInput,
 ) (domain.ResourceLifecycleMutationResult, error) {
@@ -3747,7 +3747,7 @@ func (s *PostgresStore) SoftDeleteResourceForUserWithEvent(
 	return result, nil
 }
 
-func (s *PostgresStore) RestoreResourceForUserWithEvent(
+func (s *PostgresStore) RestoreResourceForUser(
 	ctx context.Context,
 	input domain.ResourceLifecycleMutationInput,
 ) (domain.ResourceLifecycleMutationResult, error) {

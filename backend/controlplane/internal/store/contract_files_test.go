@@ -75,7 +75,7 @@ var fileContract = []contractCase{
 		_, err = c.store.GetResourceForUser(c.Context(), file.ResourceID, alice.userID, alice.orgID)
 		c.refuses(err, ErrNotFound)
 
-		restored, err := c.store.RestoreResourceForUserWithEvent(c.Context(), lifecycleChange(file, now))
+		restored, err := c.store.RestoreResourceForUser(c.Context(), lifecycleChange(file, now))
 		c.must(err)
 		if restored.Resource.Status != domain.ResourceStatusActive || !restored.Resource.DeletedAt.IsZero() || !restored.Resource.RetentionExpiresAt.IsZero() {
 			c.Fatalf("restored file = %+v", restored.Resource)
@@ -96,7 +96,7 @@ var fileContract = []contractCase{
 		c.must(store(file.ResourceID, alice, "after.tif"))
 		c.deleteFile(file, time.Now())
 		c.refuses(store(file.ResourceID, alice, "resurrected.tif"), ErrConflict)
-		restored, err := c.store.RestoreResourceForUserWithEvent(c.Context(), lifecycleChange(file, time.Now()))
+		restored, err := c.store.RestoreResourceForUser(c.Context(), lifecycleChange(file, time.Now()))
 		c.must(err)
 		if restored.Resource.OriginalName != "after.tif" {
 			c.Fatalf("restored file = %+v", restored.Resource)
@@ -113,7 +113,7 @@ var fileContract = []contractCase{
 		folder := c.newFolder(owner, domain.CreateResourceCollectionInput{})
 		c.addFiles(folder, file.ResourceID, other.ResourceID)
 		c.deleteFile(file, time.Now().Add(-pastRetention))
-		_, err := c.store.RestoreResourceForUserWithEvent(c.Context(), lifecycleChange(file, time.Now()))
+		_, err := c.store.RestoreResourceForUser(c.Context(), lifecycleChange(file, time.Now()))
 		c.refuses(err, ErrNotFound)
 
 		claimed := make(chan bool, 2)
@@ -160,7 +160,7 @@ var fileContract = []contractCase{
 				c.Fatalf("an old claim %s the file: %v, %v", what, ok, err)
 			}
 		}
-		_, err = c.store.SoftDeleteResourceForUserWithEvent(c.Context(), lifecycleChange(file, time.Now()))
+		_, err = c.store.SoftDeleteResourceForUser(c.Context(), lifecycleChange(file, time.Now()))
 		c.refuses(err, ErrNotFound)
 
 		// Storing the file again fails before, during and after its removal.

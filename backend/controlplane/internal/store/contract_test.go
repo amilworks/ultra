@@ -144,13 +144,13 @@ type contractStore interface {
 	RenameResourceCollectionForUser(context.Context, domain.RenameResourceCollectionInput) (domain.ResourceCollectionRecord, error)
 	ResourceStorageStats(context.Context) (domain.ResourceStorageStats, error)
 	RestoreResourceCollectionForUser(context.Context, string, string, string, time.Time) (domain.ResourceCollectionRecord, error)
-	RestoreResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
+	RestoreResourceForUser(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
 	RetentionBacklog(context.Context, time.Time) (domain.ResourceRetentionBacklog, error)
 	RevokeResourceCollectionShareGrant(context.Context, string, string, string, string, time.Time) (domain.ResourceCollectionShareGrantRecord, error)
 	RevokeResourceShareGrant(context.Context, domain.RevokeResourceShareGrantInput) (domain.ResourceShareGrantRecord, error)
 	SearchRunHistoryForUser(context.Context, string, domain.RunHistorySearchOptions) ([]domain.RunHistoryHit, error)
 	SoftDeleteResourceCollectionForUser(context.Context, string, string, string, time.Time) (domain.ResourceCollectionRecord, error)
-	SoftDeleteResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
+	SoftDeleteResourceForUser(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
 	UpdateResourceForUser(context.Context, domain.UpdateResourceInput) (domain.ResourceRecord, error)
 	UpdateRunStatus(context.Context, string, domain.RunStatus, string, string) (domain.RunRecord, error)
 	UpdateUploadSession(context.Context, domain.UpdateUploadSessionInput) (domain.UploadSessionRecord, error)
@@ -281,7 +281,7 @@ func (c contract) newFile(owner someone, input domain.UpsertResourceInput) domai
 
 func (c contract) deleteFile(file domain.ResourceRecord, at time.Time) domain.ResourceRecord {
 	c.Helper()
-	result, err := c.store.SoftDeleteResourceForUserWithEvent(c.Context(), lifecycleChange(file, at))
+	result, err := c.store.SoftDeleteResourceForUser(c.Context(), lifecycleChange(file, at))
 	c.must(err)
 	return result.Resource
 }

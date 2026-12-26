@@ -7038,7 +7038,7 @@ type failBeforeDeleteResourceLifecycleStore struct {
 	failed         bool
 }
 
-func (s *failBeforeRestoreResourceLifecycleStore) RestoreResourceForUserWithEvent(
+func (s *failBeforeRestoreResourceLifecycleStore) RestoreResourceForUser(
 	ctx context.Context,
 	input domain.ResourceLifecycleMutationInput,
 ) (domain.ResourceLifecycleMutationResult, error) {
@@ -7051,10 +7051,10 @@ func (s *failBeforeRestoreResourceLifecycleStore) RestoreResourceForUserWithEven
 	if shouldFail {
 		return domain.ResourceLifecycleMutationResult{}, errors.New("injected restore failure before commit")
 	}
-	return s.MemoryStore.RestoreResourceForUserWithEvent(ctx, input)
+	return s.MemoryStore.RestoreResourceForUser(ctx, input)
 }
 
-func (s *failBeforeDeleteResourceLifecycleStore) SoftDeleteResourceForUserWithEvent(
+func (s *failBeforeDeleteResourceLifecycleStore) SoftDeleteResourceForUser(
 	ctx context.Context,
 	input domain.ResourceLifecycleMutationInput,
 ) (domain.ResourceLifecycleMutationResult, error) {
@@ -7067,14 +7067,14 @@ func (s *failBeforeDeleteResourceLifecycleStore) SoftDeleteResourceForUserWithEv
 	if shouldFail {
 		return domain.ResourceLifecycleMutationResult{}, errors.New("injected delete failure before commit")
 	}
-	return s.MemoryStore.SoftDeleteResourceForUserWithEvent(ctx, input)
+	return s.MemoryStore.SoftDeleteResourceForUser(ctx, input)
 }
 
-func (s *commitThenErrorResourceLifecycleStore) SoftDeleteResourceForUserWithEvent(
+func (s *commitThenErrorResourceLifecycleStore) SoftDeleteResourceForUser(
 	ctx context.Context,
 	input domain.ResourceLifecycleMutationInput,
 ) (domain.ResourceLifecycleMutationResult, error) {
-	result, err := s.MemoryStore.SoftDeleteResourceForUserWithEvent(ctx, input)
+	result, err := s.MemoryStore.SoftDeleteResourceForUser(ctx, input)
 	if err != nil {
 		return domain.ResourceLifecycleMutationResult{}, err
 	}
@@ -7088,11 +7088,11 @@ func (s *commitThenErrorResourceLifecycleStore) SoftDeleteResourceForUserWithEve
 	return result, nil
 }
 
-func (s *commitThenErrorResourceLifecycleStore) RestoreResourceForUserWithEvent(
+func (s *commitThenErrorResourceLifecycleStore) RestoreResourceForUser(
 	ctx context.Context,
 	input domain.ResourceLifecycleMutationInput,
 ) (domain.ResourceLifecycleMutationResult, error) {
-	result, err := s.MemoryStore.RestoreResourceForUserWithEvent(ctx, input)
+	result, err := s.MemoryStore.RestoreResourceForUser(ctx, input)
 	if err != nil {
 		return domain.ResourceLifecycleMutationResult{}, err
 	}

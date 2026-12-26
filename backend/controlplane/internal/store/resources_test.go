@@ -28,8 +28,8 @@ type resourceStore interface {
 	CheckResourceLimits(context.Context, []domain.ResourceLimit, domain.ResourceRequest) error
 	GetResourceForOwner(context.Context, string, string, string) (domain.ResourceRecord, error)
 	UpdateResourceForUser(context.Context, domain.UpdateResourceInput) (domain.ResourceRecord, error)
-	SoftDeleteResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
-	RestoreResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
+	SoftDeleteResourceForUser(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
+	RestoreResourceForUser(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
 	ListResourceEvents(context.Context, string, int) ([]domain.ResourceEventRecord, error)
 
 	CreateResourceShareGrant(context.Context, domain.CreateResourceShareGrantInput) (domain.ResourceShareGrantRecord, error)
@@ -89,10 +89,10 @@ func TestCloseIdleUploadSessions(t *testing.T) {
 
 // softDelete puts a file into the trash.
 func softDelete(t *testing.T, store interface {
-	SoftDeleteResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
+	SoftDeleteResourceForUser(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
 }, resourceID, owner, org string, at time.Time) {
 	t.Helper()
-	if _, err := store.SoftDeleteResourceForUserWithEvent(t.Context(), domain.ResourceLifecycleMutationInput{
+	if _, err := store.SoftDeleteResourceForUser(t.Context(), domain.ResourceLifecycleMutationInput{
 		ResourceID: resourceID, OwnerUserID: owner, OwnerOrgID: org, TS: at,
 	}); err != nil {
 		t.Fatal(err)
@@ -302,7 +302,7 @@ func TestARestoredFileHasToFit(t *testing.T) {
 		id := deleted.Resource.ResourceID
 		softDelete(t, store, id, owner, "", time.Now())
 		restore := func(maxBytes int64) error {
-			_, err := store.RestoreResourceForUserWithEvent(ctx, domain.ResourceLifecycleMutationInput{
+			_, err := store.RestoreResourceForUser(ctx, domain.ResourceLifecycleMutationInput{
 				ResourceID: id, OwnerUserID: owner, Limits: []domain.ResourceLimit{{ScopeType: "user", ScopeID: owner, MaxBytes: maxBytes}},
 			})
 			return err
@@ -377,7 +377,7 @@ func TestFilesThatFinishTogether(t *testing.T) {
 				softDelete(t, store, input.Resource.ResourceID, input.Resource.OwnerUserID, "", time.Now())
 			}
 			restored := accepted(t, together(func(index int) error {
-				_, err := store.RestoreResourceForUserWithEvent(ctx, domain.ResourceLifecycleMutationInput{
+				_, err := store.RestoreResourceForUser(ctx, domain.ResourceLifecycleMutationInput{
 					ResourceID: inputs[index].Resource.ResourceID, OwnerUserID: inputs[index].Resource.OwnerUserID, Limits: limits,
 				})
 				return err

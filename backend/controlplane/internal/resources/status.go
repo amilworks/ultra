@@ -115,9 +115,9 @@ func (s *Service) setStatus(ctx context.Context, root *os.Root, file domain.Reso
 
 	var result domain.ResourceLifecycleMutationResult
 	if status == domain.ResourceStatusDeleted {
-		result, err = s.store.SoftDeleteResourceForUserWithEvent(ctx, input)
+		result, err = s.store.SoftDeleteResourceForUser(ctx, input)
 	} else if input.Limits, err = s.limits(ctx, Owner{UserID: file.OwnerUserID, OrgID: file.OwnerOrgID}, file.ProjectID); err == nil {
-		result, err = s.store.RestoreResourceForUserWithEvent(ctx, input)
+		result, err = s.store.RestoreResourceForUser(ctx, input)
 	}
 	now := status
 	if err != nil {

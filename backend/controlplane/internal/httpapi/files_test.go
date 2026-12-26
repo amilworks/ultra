@@ -63,7 +63,7 @@ func TestASearchHasAtMostEightConditionsOfAKind(t *testing.T) {
 // softDelete puts a file into the trash.
 func softDelete(t *testing.T, mem *store.MemoryStore, resourceID, userID, orgID string, at time.Time) {
 	t.Helper()
-	if _, err := mem.SoftDeleteResourceForUserWithEvent(t.Context(), domain.ResourceLifecycleMutationInput{
+	if _, err := mem.SoftDeleteResourceForUser(t.Context(), domain.ResourceLifecycleMutationInput{
 		ResourceID: resourceID, OwnerUserID: userID, OwnerOrgID: orgID, TS: at,
 	}); err != nil {
 		t.Fatal(err)

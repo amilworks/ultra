@@ -2731,7 +2731,7 @@ func (s *MemoryStore) GetResourceLifecycleStatus(ctx context.Context, resourceID
 	return strings.TrimSpace(resource.Status), true, nil
 }
 
-func (s *MemoryStore) SoftDeleteResourceForUserWithEvent(
+func (s *MemoryStore) SoftDeleteResourceForUser(
 	ctx context.Context,
 	input domain.ResourceLifecycleMutationInput,
 ) (domain.ResourceLifecycleMutationResult, error) {
@@ -2763,7 +2763,7 @@ func (s *MemoryStore) SoftDeleteResourceForUserWithEvent(
 	return domain.ResourceLifecycleMutationResult{Resource: resourceWithNormalizedTags(resource), Event: event}, nil
 }
 
-func (s *MemoryStore) RestoreResourceForUserWithEvent(
+func (s *MemoryStore) RestoreResourceForUser(
 	ctx context.Context,
 	input domain.ResourceLifecycleMutationInput,
 ) (domain.ResourceLifecycleMutationResult, error) {

@@ -222,7 +222,7 @@ func TestReconcileResourceLifecycleFencesBackfillsLegacyCatalogStates(t *testing
 // softDelete puts a file into the trash.
 func softDelete(t *testing.T, mem *store.MemoryStore, resourceID, userID, orgID string, at time.Time) {
 	t.Helper()
-	if _, err := mem.SoftDeleteResourceForUserWithEvent(t.Context(), domain.ResourceLifecycleMutationInput{
+	if _, err := mem.SoftDeleteResourceForUser(t.Context(), domain.ResourceLifecycleMutationInput{
 		ResourceID: resourceID, OwnerUserID: userID, OwnerOrgID: orgID, TS: at,
 	}); err != nil {
 		t.Fatal(err)
@@ -285,7 +285,7 @@ func TestReconcileResourceLifecycleFencesHealsActiveSoftDeleteCrashBoundaries(t 
 				t.Fatal(err)
 			}
 			if scenario == "restore_after_catalog_commit" {
-				if _, err := mem.RestoreResourceForUserWithEvent(ctx, domain.ResourceLifecycleMutationInput{
+				if _, err := mem.RestoreResourceForUser(ctx, domain.ResourceLifecycleMutationInput{
 					ResourceID: resourceID, OwnerUserID: "u", OwnerOrgID: "o",
 				}); err != nil {
 					t.Fatal(err)
@@ -2106,7 +2106,7 @@ func (s *restoreDuringLifecycleListStore) ListResourceLifecycleFenceCandidates(c
 	if err != nil || s.restored || len(resources) == 0 {
 		return resources, err
 	}
-	if _, err := s.RestoreResourceForUserWithEvent(ctx, domain.ResourceLifecycleMutationInput{
+	if _, err := s.RestoreResourceForUser(ctx, domain.ResourceLifecycleMutationInput{
 		ResourceID: s.resourceID, OwnerUserID: "u", OwnerOrgID: "o",
 	}); err != nil {
 		return nil, err

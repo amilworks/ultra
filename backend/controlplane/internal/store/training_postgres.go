@@ -620,13 +620,14 @@ func (s *PostgresStore) AppendTrainingJobEvent(ctx context.Context, input domain
 	return event, nil
 }
 
+// ListTrainingJobEvents returns the events of a job, the newest first.
 func (s *PostgresStore) ListTrainingJobEvents(ctx context.Context, jobID string, limit int) ([]domain.TrainingJobEventRecord, error) {
 	rows, err := s.pool.Query(ctx, `
 SELECT event_id, job_id, sequence, event_type, COALESCE(actor_user_id, ''),
        COALESCE(actor_org_id, ''), ts, COALESCE(message, ''), metadata
 FROM control_training_job_events
 WHERE job_id = $1
-ORDER BY sequence ASC, event_id ASC
+ORDER BY sequence DESC
 LIMIT $2`,
 		strings.TrimSpace(jobID),
 		limit32(limit, 200),

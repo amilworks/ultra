@@ -377,9 +377,9 @@ func (deps ServerDeps) trainingStatusEchoes(
 }
 
 // runningFinetuneEcho surfaces live finetune progress on the status read: the
-// in-flight job plus the completed/total (and best mAP) from its latest
-// training.progress event. Read-time, best-effort — no progress yet simply omits
-// the fields, never fails the status read.
+// in-flight job plus the completed/total (and best mAP) from the newest
+// training.progress event of the worker that has it now. Read-time, best-effort
+// — no progress yet simply omits the fields, never fails the status read.
 func (deps ServerDeps) runningFinetuneEcho(
 	ctx context.Context, job domain.TrainingJobRecord, startedAt time.Time,
 ) map[string]any {
@@ -389,26 +389,25 @@ func (deps ServerDeps) runningFinetuneEcho(
 		"status":     job.Status,
 		"started_at": startedAt.UTC().Format(time.RFC3339),
 	}
-	events, err := deps.Store.ListTrainingJobEvents(ctx, job.JobID, 200)
+	events, err := deps.Store.ListTrainingJobEvents(ctx, job.JobID, 10)
 	if err != nil {
 		return echo
 	}
-	var latest *domain.TrainingJobEventRecord
-	for i := range events {
-		if events[i].EventType == "training.progress" {
-			if latest == nil || events[i].Sequence > latest.Sequence {
-				latest = &events[i]
+	for _, event := range events {
+		switch event.EventType {
+		case "training.progress":
+			if event.Message != "" {
+				echo["message"] = event.Message
 			}
-		}
-	}
-	if latest != nil {
-		if latest.Message != "" {
-			echo["message"] = latest.Message
-		}
-		for _, key := range []string{"completed", "total", "map50", "map50_95"} {
-			if value, ok := latest.Metadata[key]; ok {
-				echo[key] = value
+			for _, key := range []string{"completed", "total", "map50", "map50_95"} {
+				if value, ok := event.Metadata[key]; ok {
+					echo[key] = value
+				}
 			}
+			return echo
+		case "training.job.leased", "training.job.requeued":
+			// What comes before belongs to an earlier worker, and is lost.
+			return echo
 		}
 	}
 	return echo

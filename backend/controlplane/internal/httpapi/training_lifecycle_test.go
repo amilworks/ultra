@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -882,40 +883,60 @@ func TestTrainingStatusNamesThePyTorchOfTheSandboxImage(t *testing.T) {
 }
 
 // An in-flight finetune surfaces live progress (completed/total + best mAP from
-// the latest training.progress event) on the status read.
+// the newest training.progress event) on the status read.
 func TestTrainingStatusEchoesRunningFinetuneProgress(t *testing.T) {
 	t.Parallel()
 	router, mem, _ := newTrainingTestRouter(t)
-	ctx := context.Background()
-	if _, err := mem.CreateTrainingJob(ctx, domain.CreateTrainingJobInput{
-		JobID: "ft-progress-1", ModelKey: "yolov5_rarespot", JobType: "training.finetune",
-		Params: domain.JSONMap{}, OwnerUserID: "u1",
-	}); err != nil {
-		t.Fatalf("create finetune job: %v", err)
+	job, err := mem.CreateTrainingJob(t.Context(), domain.CreateTrainingJobInput{
+		ModelKey: store.TrainingSeedModelKey, JobType: "training.finetune", OwnerUserID: "u1",
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := mem.AppendTrainingJobEvent(ctx, domain.AppendTrainingJobEventInput{
-		JobID: "ft-progress-1", EventType: "training.progress", Message: "epoch 12/40",
-		Metadata: domain.JSONMap{"completed": 12, "total": 40, "map50": 0.78},
-	}); err != nil {
-		t.Fatalf("append progress event: %v", err)
+	report := func(worker http.Handler, epoch int) {
+		t.Helper()
+		rec, _ := doJSON(t, worker, http.MethodPost, "/v2/training/jobs/"+job.JobID+"/events", map[string]any{
+			"event_type": "training.progress", "message": fmt.Sprintf("epoch %d/300", epoch),
+			"metadata": map[string]any{"completed": epoch, "total": 300, "map50": 0.78},
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("event = %d body=%s", rec.Code, rec.Body)
+		}
 	}
-	_, status := doJSON(t, router, http.MethodGet, "/v2/training/models/yolov5_rarespot/status", nil)
-	rf, ok := status["running_finetune"].(map[string]any)
-	if !ok {
-		t.Fatalf("an in-flight finetune must echo running_finetune, got %v", status["running_finetune"])
+	expect := func(when string, epoch int) {
+		t.Helper()
+		_, status := doJSON(t, router, http.MethodGet, "/v2/training/models/"+store.TrainingSeedModelKey+"/status", nil)
+		echo, _ := status["running_finetune"].(map[string]any)
+		if echo["job_id"] != job.JobID {
+			t.Fatalf("%s: running_finetune = %v", when, status["running_finetune"])
+		}
+		want := []any{nil, nil, nil, nil}
+		if epoch > 0 {
+			want = []any{fmt.Sprintf("epoch %d/300", epoch), float64(epoch), 300.0, 0.78}
+		}
+		if got := []any{echo["message"], echo["completed"], echo["total"], echo["map50"]}; !slices.Equal(got, want) {
+			t.Fatalf("%s: progress = %v, want %v", when, got, want)
+		}
 	}
-	if rf["message"] != "epoch 12/40" {
-		t.Fatalf("running_finetune.message = %v want epoch 12/40", rf["message"])
+
+	first := asTrainingWorker(t, router, job.JobID)
+	expect("before the first epoch", 0)
+	for epoch := range 250 {
+		report(first, epoch+1)
 	}
-	if completed, _ := rf["completed"].(float64); completed != 12 {
-		t.Fatalf("running_finetune.completed = %v want 12", rf["completed"])
+	expect("after 250 epochs", 250)
+
+	// The first worker is lost, and the job starts from the beginning.
+	if _, changed, err := mem.RecoverTrainingJob(t.Context(), domain.RecoverTrainingJobInput{
+		JobID: job.JobID, DispatchID: "again", Now: domain.Now().Add(time.Hour),
+	}); err != nil || !changed {
+		t.Fatalf("recovery: changed %t, err %v", changed, err)
 	}
-	if total, _ := rf["total"].(float64); total != 40 {
-		t.Fatalf("running_finetune.total = %v want 40", rf["total"])
-	}
-	if mAP, _ := rf["map50"].(float64); mAP != 0.78 {
-		t.Fatalf("running_finetune.map50 = %v want 0.78", rf["map50"])
-	}
+	expect("queued again", 0)
+	second := asTrainingWorker(t, router, job.JobID)
+	expect("taken again", 0)
+	report(second, 1)
+	expect("after the first epoch of the second worker", 1)
 }
 
 func TestTrainingBenchmarkResultComesFromItsRunningJob(t *testing.T) {

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -419,21 +420,16 @@ func (s *MemoryStore) AppendTrainingJobEvent(ctx context.Context, input domain.A
 	return s.appendTrainingJobEventLocked(input)
 }
 
+// ListTrainingJobEvents returns the events of a job, the newest first.
 func (s *MemoryStore) ListTrainingJobEvents(ctx context.Context, jobID string, limit int) ([]domain.TrainingJobEventRecord, error) {
 	_ = ctx
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	events := s.training.jobEvents[strings.TrimSpace(jobID)]
 	records := make([]domain.TrainingJobEventRecord, 0, len(events))
-	for _, event := range events {
+	for _, event := range slices.Backward(events) {
 		records = append(records, cloneTrainingJobEvent(event))
 	}
-	sort.Slice(records, func(i, j int) bool {
-		if records[i].Sequence == records[j].Sequence {
-			return records[i].EventID < records[j].EventID
-		}
-		return records[i].Sequence < records[j].Sequence
-	})
 	return take(records, limit), nil
 }
 

@@ -216,15 +216,15 @@ func TestEventsOfATrainingJobAreNumberedOneByOne(t *testing.T) {
 			t.Fatalf("%d events (err %v), want the creation and %d reports", len(events), err, atOnce)
 		}
 		for i, event := range events {
-			if event.Sequence != int64(i+1) {
-				t.Fatalf("event %d has the number %d", i+1, event.Sequence)
+			if want := int64(len(events) - i); event.Sequence != want {
+				t.Fatalf("event %d has the number %d, want %d", i, event.Sequence, want)
 			}
 		}
 		if err := report(job.JobID, events[1].EventID); !errors.Is(err, ErrConflict) {
 			t.Fatalf("a second event with the same id: %v, want a conflict", err)
 		}
-		if first, err := s.ListTrainingJobEvents(ctx, job.JobID, 2); err != nil || len(first) != 2 || first[1].Sequence != 2 {
-			t.Fatalf("limit 2 = %+v (err %v), want the first two", first, err)
+		if newest, err := s.ListTrainingJobEvents(ctx, job.JobID, 2); err != nil || len(newest) != 2 || newest[1].EventID != events[1].EventID {
+			t.Fatalf("limit 2 = %+v (err %v), want the newest two", newest, err)
 		}
 	})
 }
@@ -261,7 +261,7 @@ func TestTrainingJobLeaseLifecycle(t *testing.T) {
 		t.Fatalf("acquire must flip the job to running and stamp started_at: %+v", leased)
 	}
 	events, err := memory.ListTrainingJobEvents(ctx, job.JobID, 0)
-	if err != nil || len(events) != 2 || events[1].EventType != "training.job.leased" {
+	if err != nil || len(events) != 2 || events[0].EventType != "training.job.leased" {
 		t.Fatalf("expected the leased event, got %+v (err %v)", events, err)
 	}
 

@@ -8,17 +8,15 @@ import asyncio
 from dataclasses import replace
 from types import SimpleNamespace
 
-import pytest
 from deepagents.backends import StateBackend
+from fake_agent import agent_arguments
 from langchain_core.messages import ToolMessage
 from ultra_deepagents.agent import (
     OCR_DELEGATION_GUIDANCE,
     OCR_READER,
     VISION_REASONER,
     _should_register_vision_subagent,
-    build_research_agent,
     build_subagents,
-    build_system_prompt,
 )
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.schemas import RunJobEnvelope
@@ -52,15 +50,6 @@ def _context(goal: str):
     ).to_context(artifact_root="/tmp/art", workspace_root="/tmp/ws")
 
 
-def _captured_agent(monkeypatch: pytest.MonkeyPatch, goal: str, settings: RuntimeSettings) -> dict:
-    captured: dict = {}
-    monkeypatch.setattr(
-        "ultra_deepagents.agent.create_deep_agent", lambda **kwargs: captured.update(kwargs)
-    )
-    build_research_agent(settings, model=object(), backend=StateBackend(), context=_context(goal))
-    return captured
-
-
 def test_ocr_reader_registers_alongside_vision_reasoner():
     tools = [_NamedTool("inspect_images"), _NamedTool("screen_images")]
     vision, ocr = build_subagents(
@@ -77,29 +66,27 @@ def test_ocr_reader_registers_alongside_vision_reasoner():
     assert ocr["response_format"] is not vision["response_format"]
 
 
-def test_ocr_reader_absent_without_a_vision_model(monkeypatch):
-    goal = "Transcribe the text in this screenshot for me"
+def test_ocr_reader_absent_without_a_vision_model():
+    context = _context("Transcribe the text in this screenshot for me")
     names = {
         enabled: [
             subagent["name"]
-            for subagent in _captured_agent(
-                monkeypatch, goal, _vision_settings(qwen_vlm_enabled=enabled)
-            )["subagents"]
+            for subagent in agent_arguments(_vision_settings(qwen_vlm_enabled=enabled), context)[
+                "subagents"
+            ]
         ]
         for enabled in (True, False)
     }
     assert names == {True: ["vision-reasoner", "ocr-reader"], False: []}
 
 
-def test_helpers_with_bounded_work_are_stopped_at_the_deadline(monkeypatch):
-    settings = _vision_settings(subagent_task_timeout_seconds=0.05)
-    captured = _captured_agent(
-        monkeypatch, "Write a script that runs OCR on the scanned pages", settings
+def test_helpers_with_bounded_work_are_stopped_at_the_deadline():
+    agent = agent_arguments(
+        _vision_settings(subagent_task_timeout_seconds=0.05),
+        _context("Write a script that runs OCR on the scanned pages"),
     )
     [isolation] = [
-        item
-        for item in captured["middleware"]
-        if isinstance(item, SubagentFailureIsolationMiddleware)
+        item for item in agent["middleware"] if isinstance(item, SubagentFailureIsolationMiddleware)
     ]
 
     async def slow(_request) -> ToolMessage:
@@ -112,8 +99,7 @@ def test_helpers_with_bounded_work_are_stopped_at_the_deadline(monkeypatch):
         return "deadline" if "wall-clock deadline" in message.content else message.content
 
     outcome = {
-        subagent["name"]: asyncio.run(delegate(subagent["name"]))
-        for subagent in captured["subagents"]
+        subagent["name"]: asyncio.run(delegate(subagent["name"])) for subagent in agent["subagents"]
     }
 
     assert outcome == {
@@ -156,38 +142,13 @@ def test_transcription_contract_pins_the_key_clauses():
 
 
 def test_system_prompt_advertises_ocr_reader_for_ocr_goals():
-    settings = _vision_settings()
-    prompt = build_system_prompt(settings, _context("OCR the attached scanned invoice"))
+    context = _context("OCR the attached scanned invoice")
+    prompt = agent_arguments(_vision_settings(), context)["system_prompt"]
     assert "ocr-reader" in prompt
     assert OCR_DELEGATION_GUIDANCE.strip().splitlines()[0] in prompt
 
 
 def test_generic_text_goals_do_not_pay_for_ocr_guidance():
-    settings = replace(_vision_settings(), qwen_vlm_enabled=False)
-    prompt = build_system_prompt(settings, _context("Summarize the CSV results"))
+    context = _context("Summarize the CSV results")
+    prompt = agent_arguments(_vision_settings(qwen_vlm_enabled=False), context)["system_prompt"]
     assert "ocr-reader" not in prompt
-
-
-def test_bare_run_manifest_never_contradicts_map_task():
-    """Regression for run_69c0e07d (2026-08-04): a run with zero registered
-    specialist subagents shipped a manifest saying available_subagents: []
-    while map_task sat in the tool list — the model wasted reasoning chasing
-    the contradiction. The manifest must always list the general-purpose
-    target that task and map_task can really reach."""
-    from ultra_deepagents.context_tools import build_tool_capability_manifest
-    from ultra_deepagents.map_task import (
-        GENERAL_PURPOSE_SUBAGENT_SPEC,
-        build_map_task_tool,
-    )
-
-    map_tool = build_map_task_tool([dict(GENERAL_PURPOSE_SUBAGENT_SPEC)], workspace_dir=None)
-    manifest = build_tool_capability_manifest(
-        [map_tool],
-        available_subagents=[dict(GENERAL_PURPOSE_SUBAGENT_SPEC)],
-    )
-    assert "map_task" in manifest["registered_tools"]
-    names = [entry["name"] for entry in manifest["available_subagents"]]
-    assert names == ["general-purpose"]
-    assert "task" in {tool["name"] for tool in manifest["deepagents_builtin_tools"]}
-    # And the tool's own description carries the always-available guarantee.
-    assert "ALWAYS available" in map_tool.description

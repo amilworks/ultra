@@ -1,4 +1,4 @@
-"""Deterministic composition of one run's tools and prompt sections.
+"""Deterministic composition of one run's tools.
 
 The registry is deliberately run-local: it does not mutate process globals, and
 two plugins can never claim the same tool name.
@@ -18,15 +18,6 @@ class HarnessPlugin:
     name: str
     order: int
     tools: tuple[Any, ...] = ()
-    prompt_sections: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True, slots=True)
-class HarnessSurface:
-    """Frozen, deterministic model/tool surface for one agent construction."""
-
-    tools: tuple[Any, ...]
-    prompt_sections: tuple[str, ...]
 
 
 class HarnessPluginRegistry:
@@ -54,11 +45,7 @@ class HarnessPluginRegistry:
         self._plugins[plugin.name] = plugin
         self._tool_owners = owners
 
-    def freeze(self) -> HarnessSurface:
+    def freeze(self) -> tuple[Any, ...]:
+        """The tools of all plugins, in their fixed order."""
         plugins = sorted(self._plugins.values(), key=lambda plugin: (plugin.order, plugin.name))
-        return HarnessSurface(
-            tools=tuple(tool for plugin in plugins for tool in plugin.tools),
-            prompt_sections=tuple(
-                section for plugin in plugins for section in plugin.prompt_sections
-            ),
-        )
+        return tuple(tool for plugin in plugins for tool in plugin.tools)

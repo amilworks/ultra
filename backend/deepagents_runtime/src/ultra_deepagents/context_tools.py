@@ -4,7 +4,7 @@ import json
 import math
 import re
 import shutil
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -403,9 +403,14 @@ def build_tool_capability_manifest(
     registered_tools: Iterable[Any],
     *,
     available_subagents: Iterable[dict[str, Any]] = (),
+    map_task_targets: Sequence[str] = (),
     compute_resources: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build the model-visible manifest for the active Deep Agents tool surface."""
+    """Build the model-visible manifest for the active Deep Agents tool surface.
+
+    ``available_subagents`` are the helpers that ``task`` starts. ``map_task`` accepts more names,
+    and the manifest lists them apart, so that neither tool is called with a name it refuses.
+    """
     registered_tool_names = sorted(
         {
             str(getattr(tool_obj, "name", "") or "").strip()
@@ -471,6 +476,7 @@ def build_tool_capability_manifest(
         "deepagents_builtin_tools": builtin_tools,
         "registered_tools": registered_tool_names,
         "available_subagents": subagent_descriptors,
+        "map_task_targets": list(map_task_targets),
         "selected_tool_names": (
             "The current run may include selected_tool_names in runtime context. "
             "Use domain tools only when they are relevant to the user goal."
@@ -546,12 +552,14 @@ def build_tool_capability_manifest_tool(
     registered_tools: Iterable[Any],
     *,
     available_subagents: Iterable[dict[str, Any]] = (),
+    map_task_targets: Sequence[str] = (),
     compute_resources: dict[str, Any] | None = None,
 ) -> Any:
     """Expose a compact, model-visible manifest of the active tool surface."""
     manifest = build_tool_capability_manifest(
         registered_tools,
         available_subagents=available_subagents,
+        map_task_targets=map_task_targets,
         compute_resources=compute_resources,
     )
 

@@ -7,9 +7,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fake_agent import agent_arguments
 from langchain_core.tools import BaseTool
 from tool_harness import FakeControlPlane, call_tool
-from ultra_deepagents.agent import build_research_agent, build_run_context_brief
+from ultra_deepagents.agent import RunSurface, build_research_agent, build_run_context_brief
 from ultra_deepagents.bisque.tools import _metadata_filter_list, build_bisque_tools
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
@@ -225,7 +226,10 @@ def test_run_context_brief_mentions_linked_bisque_account_without_session_id():
         run_metadata={"bisque_session_id": "bisque_session_secret"},
     )
 
-    brief = build_run_context_brief(context)
+    tools = agent_arguments(
+        RuntimeSettings(openai_base_url="http://model.test/v1", openai_model="deepseek_v4"), context
+    )["tools"]
+    brief = build_run_context_brief(context, RunSurface.of(tools))
 
     assert "linked BisQue account" in brief
     assert "bisque_search_resources" in brief

@@ -15,11 +15,29 @@ from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
+import pytest
+from deepagents.backends import StateBackend
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
+from ultra_deepagents.agent import build_research_agent
+from ultra_deepagents.config import RuntimeSettings
+from ultra_deepagents.context import AgentRunContext
 
 Event = dict[str, Any]
+
+
+def agent_arguments(
+    settings: RuntimeSettings, context: AgentRunContext | None = None
+) -> dict[str, Any]:
+    """What ``build_research_agent`` hands to Deep Agents for a run, without building the graph."""
+    arguments: dict[str, Any] = {}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            "ultra_deepagents.agent.create_deep_agent", lambda **kwargs: arguments.update(kwargs)
+        )
+        build_research_agent(settings, model=object(), backend=StateBackend(), context=context)
+    return arguments
 
 
 @dataclass(frozen=True)
@@ -180,22 +198,34 @@ def answer(text: str) -> Event:
 
 
 class ScriptedModel(BaseChatModel):
-    """Gives its answers in order, each as one streamed chunk."""
+    """Gives its answers in order, each as one streamed chunk, and keeps what it was asked."""
 
     answers: list[AIMessage]
+    tools: list[Any] = []
+    # Each call as (messages, tools).
+    calls: list[tuple[list[BaseMessage], list[Any]]] = []
 
     @property
     def _llm_type(self) -> str:
         return "scripted"
 
+    def _get_ls_params(self, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        # Deep Agents chooses Ultra's harness profile by the provider.
+        return {"ls_provider": "openai", "ls_model_name": "scripted", "ls_model_type": "chat"}
+
     def bind_tools(self, tools: Any, **_kwargs: Any) -> ScriptedModel:
-        return self
+        # The answers and the calls stay shared with the model that is bound.
+        return self.model_copy(update={"tools": list(tools)})
+
+    def _next_answer(self, messages: list[BaseMessage]) -> AIMessage:
+        self.calls.append((messages, self.tools))
+        return self.answers.pop(0)
 
     def _generate(self, messages: Any, *_args: Any, **_kwargs: Any) -> ChatResult:
-        return ChatResult(generations=[ChatGeneration(message=self.answers.pop(0))])
+        return ChatResult(generations=[ChatGeneration(message=self._next_answer(messages))])
 
     def _stream(self, messages: Any, *_args: Any, **_kwargs: Any) -> Any:
-        message = self.answers.pop(0)
+        message = self._next_answer(messages)
         calls = [
             {**call, "args": json.dumps(call["args"]), "index": index, "type": "tool_call_chunk"}
             for index, call in enumerate(message.tool_calls)

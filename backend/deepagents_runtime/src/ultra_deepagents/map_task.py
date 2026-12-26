@@ -24,9 +24,11 @@ import json
 import re
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
+from deepagents import SubAgent
 from deepagents.middleware import subagents as deepagents_subagents
+from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, Field
@@ -35,24 +37,14 @@ MAP_TASK_MAX_ITEMS = 64
 MAP_TASK_MAX_CONCURRENCY = 8
 MAP_TASK_DEFAULT_CONCURRENCY = 4
 
-# The synthetic always-available map target. Exported so the capability
-# manifest can list it truthfully: a run with zero registered specialist
-# subagents still has BOTH deepagents' built-in general-purpose (via task)
-# and this spec (via map_task) — a manifest that says available_subagents:[]
-# while map_task sits in the tool list sends the model chasing a
-# contradiction (observed live: run_69c0e07d, 2026-08-04).
-GENERAL_PURPOSE_SUBAGENT_SPEC: dict[str, object] = {
-    "name": "general-purpose",
-    "description": (
-        "General-purpose analyst for delegated items; always available to "
-        "task and map_task even when no specialist subagents are registered."
-    ),
-    "system_prompt": (
-        "You are a capable general-purpose analyst subagent. Complete the "
-        "single delegated item you are given and reply with the result, "
-        "nothing else."
-    ),
-}
+# map_task can always use this helper, so that a run without any other can still work through a
+# batch. ``task`` does not know it.
+GENERAL_PURPOSE_SUBAGENT = "general-purpose"
+_GENERAL_PURPOSE_PROMPT = (
+    "You are a capable general-purpose analyst subagent. Complete the "
+    "single delegated item you are given and reply with the result, "
+    "nothing else."
+)
 _PREVIEW_CHARS = 240
 _RESULT_MARKER = "map_task result"
 
@@ -82,21 +74,23 @@ class MapTaskSchema(BaseModel):
 
 
 def _compile_subagent_graphs(
-    subagents: Sequence[dict[str, Any]],
+    subagents: Sequence[dict[str, Any]], model: BaseChatModel
 ) -> dict[str, Any]:
     """name -> runnable for subagent specs, mirroring the task tool.
 
     Specs compile through deepagents' own ``create_sub_agent`` so map_task and
-    task can never drift in how a subagent is materialized. Callers must pass
-    ENRICHED specs (model + tools present) — the same precondition deepagents'
-    own compile path enforces.
+    task can never drift in how a subagent is materialized. It wants the model in
+    every spec, which ``create_deep_agent`` fills in for ``task``.
     """
-    graphs: dict[str, Any] = {}
-    for spec in subagents:
-        name = str(spec.get("name") or "").strip()
-        if name:
-            graphs[name] = deepagents_subagents.create_sub_agent(spec)
-    return graphs
+    general_purpose = {
+        "name": GENERAL_PURPOSE_SUBAGENT,
+        "system_prompt": _GENERAL_PURPOSE_PROMPT,
+        "tools": [],
+    }
+    return {
+        spec["name"]: deepagents_subagents.create_sub_agent(cast(SubAgent, {"model": model} | spec))
+        for spec in (*subagents, general_purpose)
+    }
 
 
 def _result_text(result: Any) -> str:
@@ -123,15 +117,19 @@ def _safe_call_slug(tool_call_id: str) -> str:
 def build_map_task_tool(
     subagents: Sequence[dict[str, Any]],
     *,
+    model: BaseChatModel,
     workspace_dir: str | Path | None,
 ) -> BaseTool:
+    targets = ", ".join(
+        f"`{name}`" for name in (*(spec["name"] for spec in subagents), GENERAL_PURPOSE_SUBAGENT)
+    )
     graphs_cache: dict[str, Any] = {}
 
     def _graphs() -> dict[str, Any]:
         # Lazy: compiling shares the run's first map_task call, and runs that
         # never map pay nothing.
         if not graphs_cache:
-            graphs_cache.update(_compile_subagent_graphs(subagents))
+            graphs_cache.update(_compile_subagent_graphs(subagents, model))
         return graphs_cache
 
     async def amap_task(
@@ -243,14 +241,16 @@ def build_map_task_tool(
         description=(
             "Deterministically fan one subagent out over MANY independent items "
             "and get one aggregated, order-preserving result. Use this instead "
-            "of serial task calls whenever you have three or more similar, "
+            "of delegating one by one whenever you have three or more similar, "
             "independent delegations (per-paper review, per-claim verification, "
             "per-image reads): it dispatches concurrently under a cap, isolates "
             "per-item failures as error entries, writes full outputs to a "
             "workspace JSONL, and returns only compact previews so the batch "
-            "never floods your context. The `general-purpose` subagent type is ALWAYS available as a map target, even when no specialist subagents are registered. Items must be self-contained prompts — "
-            "subagents share no state. For a single delegation, or steps that "
-            "depend on each other's outputs, keep using task."
+            f"never floods your context. Subagent types in this run: {targets}. "
+            f"`{GENERAL_PURPOSE_SUBAGENT}` is ALWAYS available; it has no tools and sees "
+            "only the text of its item. Items must be self-contained prompts — "
+            "subagents share no state. Not for a single delegation, or for steps "
+            "that depend on each other's outputs."
         ),
         args_schema=MapTaskSchema,
         infer_schema=False,

@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from deepagents.backends import CompositeBackend, FilesystemBackend, StateBackend
 from deepagents.middleware.filesystem import FilesystemMiddleware
+from fake_agent import agent_arguments
 from langchain.agents.middleware import TodoListMiddleware
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -13,13 +14,13 @@ from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import Field
 from ultra_deepagents.agent import (
     SKILLS_SOURCES,
+    RunSurface,
     build_agent_backend,
     build_research_agent,
     build_run_context_brief,
     build_runtime_prompt_suffix,
     build_sandbox_backend,
     build_sandbox_resources_guidance,
-    build_system_prompt,
     resolve_memory_permissions,
     resolve_skills_root,
     resolve_user_memory_root,
@@ -41,6 +42,12 @@ from ultra_deepagents.multimodal import (
     TextOnlyMultimodalMiddleware,
 )
 from ultra_deepagents.steering import SteeringInboxMiddleware
+
+NO_TOOLS = RunSurface.of(())
+
+
+def _system_prompt(settings: RuntimeSettings, context: AgentRunContext | None = None) -> str:
+    return agent_arguments(settings, context)["system_prompt"]
 
 
 class ToolCallingFakeOpenAIModel(FakeMessagesListChatModel):
@@ -166,10 +173,6 @@ def test_build_research_agent_passes_current_deepagents_contract(monkeypatch):
     assert "research_context/" in captured["system_prompt"]
     assert "token" not in captured["system_prompt"].lower()
     assert "/outputs/" in captured["system_prompt"]
-    assert "when code-runner is available" in captured["system_prompt"].lower()
-    assert "prefer delegating" in captured["system_prompt"].lower()
-    assert "code execution" in captured["system_prompt"].lower()
-    assert "data inspection" in captured["system_prompt"].lower()
     assert "sandbox execution" in captured["system_prompt"].lower()
     assert "caption immediately after each figure" in captured["system_prompt"].lower()
     assert "do not call read_file on image" in captured["system_prompt"].lower()
@@ -889,15 +892,8 @@ def test_research_agent_registers_scoped_subagents_for_code_execution_context(mo
                 "stage_uploaded_files_for_analysis",
             ],
         },
-        {
-            "name": "general-purpose",
-            "description": (
-                "General-purpose analyst for delegated items; always available "
-                "to task and map_task even when no specialist subagents are "
-                "registered."
-            ),
-        },
     ]
+    assert manifest["map_task_targets"] == ["code-runner", "general-purpose"]
 
 
 def test_research_agent_registers_qwen_code_runner_alongside_code_runner(monkeypatch):
@@ -980,7 +976,6 @@ def test_research_agent_registers_qwen_code_runner_alongside_code_runner(monkeyp
     assert [item["name"] for item in manifest["available_subagents"]] == [
         "code-runner",
         "qwen-code-runner",
-        "general-purpose",
     ]
 
 
@@ -990,7 +985,7 @@ def test_text_only_system_prompt_guides_inline_plot_captions_and_updates():
         openai_model="deepseek_v4",
     )
 
-    prompt = build_system_prompt(settings)
+    prompt = _system_prompt(settings)
 
     assert "caption immediately after each figure" in prompt.lower()
     assert "not all at the end" in prompt.lower()
@@ -1007,7 +1002,7 @@ def test_system_prompt_includes_substantial_prose_writing_guidance():
         openai_model="deepseek_v4",
     )
 
-    prompt = build_system_prompt(settings)
+    prompt = _system_prompt(settings)
 
     assert "## Writing" in prompt
     assert "For substantial prose, match the genre, audience, purpose" in prompt
@@ -1026,7 +1021,7 @@ def test_system_prompt_discourages_analysis_wall_clock_timeout_wrappers():
         openai_model="deepseek_v4",
     )
 
-    prompt = " ".join(build_system_prompt(settings).lower().split())
+    prompt = " ".join(_system_prompt(settings).lower().split())
 
     assert "do not wrap sandbox commands with shell timeout" in prompt
     # The per-call `timeout` parameter is now the sanctioned tool: shrink-only
@@ -1042,7 +1037,7 @@ def test_system_prompt_requires_long_compute_pilot_checkpoint_and_budget_gate():
         openai_model="deepseek_v4",
     )
 
-    prompt = build_system_prompt(settings)
+    prompt = _system_prompt(settings)
 
     assert "pilot timing pass" in prompt
     assert "/outputs" in prompt
@@ -1057,7 +1052,7 @@ def test_system_prompt_requires_delegation_for_complex_code_workflows():
         openai_model="deepseek_v4",
     )
 
-    prompt = " ".join(build_system_prompt(settings).lower().split())
+    prompt = " ".join(_system_prompt(settings, _code_execution_context()).lower().split())
 
     assert (
         "for complex code, simulation, model-training, or multi-file implementation work" in prompt
@@ -1069,7 +1064,8 @@ def test_system_prompt_requires_delegation_for_complex_code_workflows():
     )
     assert "run a small smoke check before any expensive cross-check" in prompt
     assert "do not expand into exhaustive convergence sweeps" in prompt
-    assert "code-runner" in prompt
+    assert "prefer delegating focused code execution, data inspection" in prompt
+    assert "to code-runner via the task tool" in prompt
     assert "before the final answer" in prompt
 
 
@@ -1079,7 +1075,8 @@ def test_system_prompt_requires_explicit_user_request_for_bisque_mutations():
         openai_model="deepseek_v4",
     )
 
-    prompt = " ".join(build_system_prompt(settings).lower().split())
+    context = replace(_code_execution_context(), goal="List my BisQue datasets")
+    prompt = " ".join(_system_prompt(settings, context).lower().split())
 
     assert "only when the user explicitly asks" in prompt
     assert "not permission to upload them to bisque" in prompt
@@ -1095,7 +1092,7 @@ def test_system_prompt_does_not_carry_retired_rarespot_dispatch():
         openai_model="deepseek_v4",
     )
 
-    prompt = " ".join(build_system_prompt(settings).lower().split())
+    prompt = " ".join(_system_prompt(settings).lower().split())
 
     assert "rarespot_ecology_inference" not in prompt
     assert "512 px tiles with 25% overlap" not in prompt
@@ -1127,9 +1124,9 @@ def test_runtime_prompt_projects_prior_artifacts_once_after_cache_stable_system_
         ),
     )
 
-    brief = build_run_context_brief(context)
-    prompt = build_system_prompt(settings, context)
-    suffix = build_runtime_prompt_suffix(context, elapsed_seconds=0)
+    brief = build_run_context_brief(context, NO_TOOLS)
+    prompt = _system_prompt(settings, context)
+    suffix = build_runtime_prompt_suffix(context, NO_TOOLS, elapsed_seconds=0)
 
     assert "Add a dashed reference line." in brief
     assert "file-prairie" in brief
@@ -1172,9 +1169,9 @@ def test_run_context_brief_surfaces_runtime_facts():
         },
     )
 
-    brief = build_run_context_brief(context)
-    prompt = build_system_prompt(settings, context)
-    suffix = build_runtime_prompt_suffix(context, elapsed_seconds=0)
+    brief = build_run_context_brief(context, NO_TOOLS)
+    prompt = _system_prompt(settings, context)
+    suffix = build_runtime_prompt_suffix(context, NO_TOOLS, elapsed_seconds=0)
 
     assert "Runtime facts:" in brief
     assert "current_datetime_utc: 2026-06-25T00:42:05.123456789Z" in brief
@@ -1201,7 +1198,7 @@ def test_run_context_brief_surfaces_runtime_budget_without_dumping_secrets():
         benchmark={"max_runtime_seconds": 2400, "private_note": "do-not-show"},
     )
 
-    brief = build_run_context_brief(context)
+    brief = build_run_context_brief(context, NO_TOOLS)
 
     assert "Runtime budgets:" in brief
     assert "budget.max_runtime_seconds: 1800" in brief
@@ -2077,7 +2074,7 @@ def test_runtime_prompt_suffix_appends_contract_only_for_pro_intelligence():
     )
 
     pro = replace(base, goal=dynamics_goal, workflow_hint={"id": "pro_mode"})
-    suffix = build_runtime_prompt_suffix(pro, elapsed_seconds=95)
+    suffix = build_runtime_prompt_suffix(pro, NO_TOOLS, elapsed_seconds=95)
     assert "Dynamical-systems results contract" in suffix
     assert "Active run context:" in suffix
     assert "1m35s" in suffix
@@ -2085,13 +2082,13 @@ def test_runtime_prompt_suffix_appends_contract_only_for_pro_intelligence():
     assert suffix.index("Dynamical-systems results contract") < suffix.index("Elapsed wall-clock")
 
     high = replace(base, goal=dynamics_goal)
-    high_suffix = build_runtime_prompt_suffix(high, elapsed_seconds=5)
+    high_suffix = build_runtime_prompt_suffix(high, NO_TOOLS, elapsed_seconds=5)
     assert "Dynamical-systems results contract" not in high_suffix
     assert "Active run context:" in high_suffix
 
     chat = replace(base, goal="Say hello.", workflow_hint={"id": "pro_mode"})
     assert "Dynamical-systems results contract" not in build_runtime_prompt_suffix(
-        chat, elapsed_seconds=5
+        chat, NO_TOOLS, elapsed_seconds=5
     )
 
     nph = replace(
@@ -2102,13 +2099,13 @@ def test_runtime_prompt_suffix_appends_contract_only_for_pro_intelligence():
         ),
         workflow_hint={"id": "pro_mode"},
     )
-    nph_suffix = build_runtime_prompt_suffix(nph, elapsed_seconds=5)
+    nph_suffix = build_runtime_prompt_suffix(nph, NO_TOOLS, elapsed_seconds=5)
     assert "Dynamical-systems results contract" not in nph_suffix
     assert "3×" not in nph_suffix
     assert "initial conditions" not in nph_suffix
     assert "Active run context:" in nph_suffix
 
-    assert build_runtime_prompt_suffix(None) == ""
+    assert build_runtime_prompt_suffix(None, NO_TOOLS) == ""
 
 
 @pytest.mark.parametrize(
@@ -2231,7 +2228,7 @@ def test_runtime_prompt_suffix_does_not_contract_source_interpretation(goal: str
 
     context = replace(_code_execution_context(), goal=goal, workflow_hint={"id": "pro_mode"})
 
-    suffix = build_runtime_prompt_suffix(context, elapsed_seconds=5)
+    suffix = build_runtime_prompt_suffix(context, NO_TOOLS, elapsed_seconds=5)
 
     assert "Dynamical-systems results contract" not in suffix
     assert "3×" not in suffix
@@ -2257,7 +2254,7 @@ def test_runtime_prompt_suffix_contracts_affirmative_work_after_negated_contrast
 
     context = replace(_code_execution_context(), goal=goal, workflow_hint={"id": "pro_mode"})
 
-    suffix = build_runtime_prompt_suffix(context, elapsed_seconds=5)
+    suffix = build_runtime_prompt_suffix(context, NO_TOOLS, elapsed_seconds=5)
 
     assert "Dynamical-systems results contract" in suffix
     assert "3×" in suffix
@@ -2309,7 +2306,7 @@ def test_runtime_prompt_suffix_contracts_coordinated_dynamics_evidence(goal: str
 
     context = replace(_code_execution_context(), goal=goal, workflow_hint={"id": "pro_mode"})
 
-    suffix = build_runtime_prompt_suffix(context, elapsed_seconds=5)
+    suffix = build_runtime_prompt_suffix(context, NO_TOOLS, elapsed_seconds=5)
 
     assert "Dynamical-systems results contract" in suffix
     assert "3×" in suffix
@@ -2374,7 +2371,7 @@ def test_domain_guidance_is_gated_to_relevant_runs():
         run_id="r1",
         goal="Explain what a Lyapunov exponent measures in 3 sentences.",
     )
-    prompt = build_system_prompt(settings, generic)
+    prompt = _system_prompt(settings, generic)
     assert "rarespot_ecology_inference" not in prompt
     assert "render_paper_page" not in prompt
     assert "search_paper" not in prompt
@@ -2388,8 +2385,8 @@ def test_domain_guidance_is_gated_to_relevant_runs():
         run_id="r2",
         goal="Summarize this https://arxiv.org/abs/1706.03762 paper.",
     )
-    assert "render_paper_page" in build_system_prompt(settings, paper_ctx)
-    assert "rarespot_ecology_inference" not in build_system_prompt(settings, paper_ctx)
+    assert "render_paper_page" in _system_prompt(settings, paper_ctx)
+    assert "rarespot_ecology_inference" not in _system_prompt(settings, paper_ctx)
 
     # A prairie-dog detection goal no longer injects rarespot dispatch guidance —
     # the prairie-dog-detection Skill owns that path via progressive disclosure.
@@ -2402,7 +2399,7 @@ def test_domain_guidance_is_gated_to_relevant_runs():
         run_id="r3",
         goal="Detect prairie dog burrows in these survey images.",
     )
-    assert "rarespot_ecology_inference" not in build_system_prompt(settings, rarespot_ctx)
+    assert "rarespot_ecology_inference" not in _system_prompt(settings, rarespot_ctx)
 
 
 def test_literature_reviewer_subagent_does_not_carry_skills(monkeypatch, tmp_path: Path):
@@ -2575,7 +2572,7 @@ def test_ultra_resource_guidance_is_gated_like_the_catalog_tools():
 
     settings = _settings_factory()
 
-    def context_for(user_id: str) -> AgentRunContext:
+    def context_for(user_id: str, goal: str = "list my files") -> AgentRunContext:
         return AgentRunContext(
             assistant_id="a",
             org_id="o",
@@ -2583,16 +2580,14 @@ def test_ultra_resource_guidance_is_gated_like_the_catalog_tools():
             project_id="p",
             thread_id="t",
             run_id="r-resources",
-            goal="list my files",
+            goal=goal,
         )
 
-    prompt = build_system_prompt(settings, context_for("researcher-1")).lower()
+    prompt = _system_prompt(settings, context_for("researcher-1")).lower()
     for phrase in ("search_resources", "lens_url", "copy it verbatim", "the resources tab"):
         assert phrase in prompt, phrase
     # Routing + presentation rules the model must carry.
     assert "my uploads" in prompt
-    assert "source=bisque_import" in prompt
-    assert "labelled groups" in prompt
     assert "catalog_unavailable" in prompt
     assert "open in lens" in prompt
     assert "/workspace path" in prompt
@@ -2603,13 +2598,15 @@ def test_ultra_resource_guidance_is_gated_like_the_catalog_tools():
     assert "http://" not in agent_module.ULTRA_RESOURCE_GUIDANCE
     assert "https://" not in agent_module.ULTRA_RESOURCE_GUIDANCE
 
-    anonymous = build_system_prompt(settings, context_for("")).lower()
+    anonymous = _system_prompt(settings, context_for("")).lower()
     assert "copy it verbatim" not in anonymous
     assert "lens_url" not in anonymous
 
-    # A None context (static prefix build) still advertises the catalog contract,
-    # matching how BISQUE_GUIDANCE and PAPER_REVIEW_GUIDANCE treat None.
-    assert "copy it verbatim" in build_system_prompt(settings, None).lower()
+    # How to tell the two libraries apart only matters to a run that has both.
+    bisque = _system_prompt(settings, context_for("researcher-1", "list my BisQue files")).lower()
+    for phrase in ("source=bisque_import", "labelled groups"):
+        assert phrase in bisque
+        assert phrase not in prompt
 
 
 def test_run_context_brief_advertises_ultra_resources_only_when_tools_register():
@@ -2622,7 +2619,9 @@ def test_run_context_brief_advertises_ultra_resources_only_when_tools_register()
         run_id="r-brief",
         goal="what files do I have?",
     )
-    brief = build_run_context_brief(authed)
+    brief = build_run_context_brief(
+        authed, RunSurface(tools=frozenset({"search_resources"}), subagents={})
+    )
     assert "Ultra Resources library (the Resources tab)" in brief
     assert "search_resources" in brief
     assert "lens_url" in brief
@@ -2640,6 +2639,6 @@ def test_run_context_brief_advertises_ultra_resources_only_when_tools_register()
         run_id="r-brief-anon",
         goal="what files do I have?",
     )
-    anon_brief = build_run_context_brief(anonymous)
+    anon_brief = build_run_context_brief(anonymous, NO_TOOLS)
     assert "search_resources" not in anon_brief
     assert "lens_url" not in anon_brief

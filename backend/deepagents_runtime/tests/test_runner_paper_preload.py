@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from ultra_deepagents.agent import build_run_context_brief
+from ultra_deepagents.agent import RunSurface, build_run_context_brief
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.runner import (
     _extract_arxiv_references,
@@ -95,7 +95,7 @@ def test_preload_loads_a_few_papers_and_names_the_others(monkeypatch, tmp_path: 
     assert (
         "2 more arXiv papers were named but not loaded: 2301.00001, 2201.00001 | "
         "load the ones the answer needs with ingest_arxiv_paper"
-    ) in build_run_context_brief(context)
+    ) in build_run_context_brief(context, RunSurface.of(()))
 
 
 def test_preload_arxiv_papers_ingests_links_and_surfaces_runtime_context(

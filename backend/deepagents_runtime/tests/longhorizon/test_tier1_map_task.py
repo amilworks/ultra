@@ -86,7 +86,7 @@ def test_map_task_beats_serial_on_turns_and_context(tmp_path) -> None:
                 return TurnDecision(
                     tool_name="task",
                     tool_args={
-                        "subagent_type": "general-purpose",
+                        "subagent_type": "code-runner",
                         "description": items[dispatched["count"] - 1],
                     },
                 )

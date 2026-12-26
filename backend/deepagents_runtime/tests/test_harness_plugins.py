@@ -19,18 +19,13 @@ def beta_lookup(query: str) -> dict[str, str]:
 
 def test_plugin_surface_is_deterministic_and_cache_stable():
     plugins = [
-        HarnessPlugin(
-            name="alpha", order=10, tools=(alpha_lookup,), prompt_sections=("Alpha guidance.",)
-        ),
-        HarnessPlugin(
-            name="beta", order=20, tools=(beta_lookup,), prompt_sections=("Beta guidance.",)
-        ),
+        HarnessPlugin(name="alpha", order=10, tools=(alpha_lookup,)),
+        HarnessPlugin(name="beta", order=20, tools=(beta_lookup,)),
     ]
 
     forward = HarnessPluginRegistry(plugins).freeze()
 
-    assert [tool.name for tool in forward.tools] == ["alpha_lookup", "beta_lookup"]
-    assert forward.prompt_sections == ("Alpha guidance.", "Beta guidance.")
+    assert [tool.name for tool in forward] == ["alpha_lookup", "beta_lookup"]
     assert HarnessPluginRegistry(reversed(plugins)).freeze() == forward
 
 

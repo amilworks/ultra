@@ -10,7 +10,7 @@ from typing import Any, cast
 
 import httpx
 import pytest
-from fake_agent import text_delta, tool_failed, tool_finished, tool_started
+from fake_agent import agent_arguments, text_delta, tool_failed, tool_finished, tool_started
 from langchain.agents.middleware import ModelRequest
 from langchain.agents.middleware.types import ModelResponse
 from langchain.tools import ToolRuntime
@@ -19,11 +19,11 @@ from langchain_core.language_models.fake_chat_models import FakeMessagesListChat
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from pydantic import Field
 from ultra_deepagents.agent import (
+    RunSurface,
     UltraRunContextPromptMiddleware,
     build_notes_run_context_brief,
     build_research_agent,
     build_run_context_brief,
-    build_system_prompt,
 )
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
@@ -961,11 +961,11 @@ def test_ordinary_agent_prompt_never_conflates_product_notes_with_internal_memor
         project_id="project-1",
         thread_id="thread-ordinary",
         run_id="run-ordinary",
-        goal="What did I write in my Ultra Notes?",
+        goal="What did I write in my lab report?",
     )
 
-    prompt = build_system_prompt(_settings(), context)
-    brief = build_run_context_brief(context)
+    prompt = agent_arguments(_settings(), context)["system_prompt"]
+    brief = build_run_context_brief(context, RunSurface.of(()))
 
     assert "Ultra Notes is the user's separate, user-authored Notes library" in prompt
     assert "are not Ultra Notes" in prompt
@@ -988,7 +988,7 @@ def test_ordinary_notes_unavailable_guard_is_reinjected_after_message_compaction
         run_id="run-ordinary",
         goal="What did I write in my Ultra Notes?",
     )
-    middleware = UltraRunContextPromptMiddleware()
+    middleware = UltraRunContextPromptMiddleware(RunSurface.of(()))
 
     def model_prompt_for(messages: list[HumanMessage]) -> str:
         captured: list[SystemMessage] = []
@@ -1285,7 +1285,9 @@ def test_notes_agent_dynamic_brief_never_advertises_absent_mixed_context_tools()
         resource_descriptors=({"type": "artifact", "artifact_id": "artifact-private"},),
     )
 
-    brief = build_notes_run_context_brief(mixed)
+    brief = build_notes_run_context_brief(
+        mixed, RunSurface.of(build_notes_tools(_settings(), context=mixed))
+    )
 
     assert "Notes access for this run: search" in brief
     assert "Ultra Notes tools are unavailable" not in brief
@@ -1297,7 +1299,7 @@ def test_notes_agent_dynamic_brief_never_advertises_absent_mixed_context_tools()
     assert "stage_" not in brief
     assert "BisQue" not in brief
 
-    unavailable = build_notes_run_context_brief(mixed, notes_tools_available=False)
+    unavailable = build_notes_run_context_brief(mixed, RunSurface.of(()))
     assert "Notes access for this run" not in unavailable
     assert "Ultra Notes tools are unavailable for this message" in unavailable
     assert "I can't access Ultra Notes in this message" in unavailable

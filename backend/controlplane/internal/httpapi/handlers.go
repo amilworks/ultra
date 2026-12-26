@@ -7280,7 +7280,8 @@ func (deps ServerDeps) handleDownloadResourceCollection(w http.ResponseWriter, r
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", archiveName+".zip"))
 	w.WriteHeader(http.StatusOK)
 	archive := zip.NewWriter(w)
-	defer archive.Close()
+	// Without its end an archive cannot be taken for a whole one, so it only gets one if everything went well.
+	breakOff := func() { panic(http.ErrAbortHandler) }
 
 	usedEntryNames := map[string]int{}
 	uniqueEntryName := func(name string) string {
@@ -7296,75 +7297,57 @@ func (deps ServerDeps) handleDownloadResourceCollection(w http.ResponseWriter, r
 		return fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(name, extension), count, extension)
 	}
 
-	skipped := 0
+	var missing []string
 	for _, member := range members.Resources {
 		resource, memberErr := catalog.GetResourceForUser(r.Context(), member.ResourceID, principal.UserID, principal.OrgID)
 		if memberErr != nil {
-			skipped++
+			missing = append(missing, bundleName(member))
 			continue
 		}
+		memberName := bundleName(resource)
 		path, pathErr := resolveCatalogResourcePath(root, resource)
 		if pathErr != nil {
-			skipped++
+			missing = append(missing, memberName)
 			continue
 		}
 		info, statErr := os.Stat(path)
 		if statErr != nil {
-			skipped++
+			missing = append(missing, memberName)
 			continue
 		}
-		memberName := strings.TrimSpace(resource.OriginalName)
-		if memberName == "" {
-			memberName = resource.ResourceID
-		}
 		if info.IsDir() {
-			base := uniqueEntryName(memberName)
-			walkErr := filepath.Walk(path, func(memberPath string, fileInfo os.FileInfo, walkErr error) error {
-				if walkErr != nil || fileInfo == nil || !fileInfo.Mode().IsRegular() {
-					return nil
-				}
-				relative, relErr := filepath.Rel(path, memberPath)
-				if relErr != nil {
-					return nil
-				}
-				file, openErr := os.Open(memberPath)
-				if openErr != nil {
-					return nil
-				}
-				defer file.Close()
-				entry, entryErr := archive.Create(base + "/" + filepath.ToSlash(relative))
-				if entryErr != nil {
-					return entryErr
-				}
-				_, copyErr := io.Copy(entry, file)
-				return copyErr
-			})
-			if walkErr != nil {
-				// Zip-writer/client write failure mid-stream: nothing more to send.
-				return
+			isWhole, bundleErr := addBundle(archive, root, resource, path, uniqueEntryName(memberName))
+			if bundleErr != nil {
+				breakOff()
+			}
+			if !isWhole {
+				missing = append(missing, memberName)
 			}
 			continue
 		}
 		file, openErr := os.Open(path)
 		if openErr != nil {
-			skipped++
+			missing = append(missing, memberName)
 			continue
 		}
-		entry, entryErr := archive.Create(uniqueEntryName(memberName))
-		if entryErr != nil {
-			file.Close()
-			return
-		}
-		if _, copyErr := io.Copy(entry, file); copyErr != nil {
-			file.Close()
-			return
+		entry, copyErr := archive.Create(uniqueEntryName(memberName))
+		if copyErr == nil {
+			_, copyErr = io.Copy(entry, file)
 		}
 		file.Close()
-	}
-	if skipped > 0 {
-		if entry, entryErr := archive.Create("SKIPPED.txt"); entryErr == nil {
-			fmt.Fprintf(entry, "%d member resource(s) could not be read and were skipped\n", skipped)
+		if copyErr != nil {
+			breakOff()
 		}
+	}
+	if len(missing) > 0 {
+		entry, entryErr := archive.Create(uniqueEntryName("SKIPPED.txt"))
+		if entryErr != nil {
+			breakOff()
+		}
+		fmt.Fprintf(entry, "These could not be read, or not as a whole:\n\n%s\n", strings.Join(missing, "\n"))
+	}
+	if err := archive.Close(); err != nil {
+		breakOff()
 	}
 }
 

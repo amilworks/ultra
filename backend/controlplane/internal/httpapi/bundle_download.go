@@ -1,9 +1,11 @@
 package httpapi
 
 import (
+	"archive/zip"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"mime"
@@ -80,6 +82,37 @@ func (deps ServerDeps) serveBundleArchive(
 		slog.ErrorContext(r.Context(), "a store could not be sent as a whole",
 			"resource_id", resource.ResourceID, "error", lensPlainError(err))
 	}
+}
+
+// addBundle writes a store into the archive of a folder of resources, and says whether all of its files were
+// there. An error is one of the archive, or of a file that broke off in it, and spoils the archive.
+func addBundle(
+	archive *zip.Writer, root string, resource domain.ResourceRecord, path, folder string,
+) (isWhole bool, err error) {
+	directory, err := openBundleDirectory(root, path)
+	if err != nil {
+		return false, nil
+	}
+	defer directory.Close()
+	files, _, err := bundleFiles(directory, strings.ToLower(resource.SHA256))
+	isWhole = err == nil
+	for _, file := range files {
+		content, info, err := openLensFile(directory, file.Name)
+		if err != nil {
+			isWhole = false
+			continue
+		}
+		isWhole = isWhole && info.Size() == file.Size
+		entry, err := archive.Create(folder + "/" + file.Name)
+		if err == nil {
+			_, err = io.Copy(entry, content)
+		}
+		_ = content.Close()
+		if err != nil {
+			return false, err
+		}
+	}
+	return isWhole, nil
 }
 
 func openBundleDirectory(root, path string) (*os.Root, error) {

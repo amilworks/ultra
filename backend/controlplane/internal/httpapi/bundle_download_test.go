@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"maps"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -173,6 +175,86 @@ func TestAStoreWithoutItsListIsLookedThrough(t *testing.T) {
 	server.lose(id, ".ultra")
 	if without, _ := unzipped(t, server.download(id).Body.Bytes()); !slices.Equal(without, names) {
 		t.Errorf("without its list the archive has %q, want %q", without, names)
+	}
+}
+
+// folderOf puts resources into a new folder, and returns the request that downloads it.
+func (server *lensTestServer) folderOf(ids ...string) *http.Request {
+	server.t.Helper()
+	post := func(path, body string) string {
+		request := httptest.NewRequest(http.MethodPost, "/v2/resource-collections"+path, strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		answer := server.send(request, lensTestUser, lensTestOrg)
+		if answer.Code >= http.StatusBadRequest {
+			server.t.Fatalf("%s = %d %s", path, answer.Code, answer.Body)
+		}
+		var folder resourceCollectionResponse
+		if err := json.Unmarshal(answer.Body.Bytes(), &folder); err != nil {
+			server.t.Fatal(err)
+		}
+		return folder.Collection.CollectionID
+	}
+	at := "/" + post("", `{"name": "Study", "collection_type": "folder"}`)
+	post(at+"/resources", `{"resource_ids": ["`+strings.Join(ids, `","`)+`"]}`)
+	return httptest.NewRequest(http.MethodGet, "/v2/resource-collections"+at+"/download", nil)
+}
+
+func TestTheArchiveOfAFolderNamesWhatIsMissingInIt(t *testing.T) {
+	server := newLensTestServer(t)
+	whole := server.uploadBundle("whole.ome.zarr", lensTestStore())
+	damaged := server.uploadBundle("damaged.ome.zarr", lensTestStore())
+	gone := server.upload("gone.png", testPNGBytes(t, 60, 45))
+	folder := server.folderOf(whole, damaged, gone)
+	names, _ := unzipped(t, server.send(folder, lensTestUser, lensTestOrg).Body.Bytes())
+	if slices.Contains(names, "SKIPPED.txt") || len(names) != 2*len(lensTestStore())+1 {
+		t.Fatalf("with everything there, the archive has %q", names)
+	}
+
+	server.lose(damaged, "0/c/1/1")
+	server.lose(gone, "")
+	names, contents := unzipped(t, server.send(folder, lensTestUser, lensTestOrg).Body.Bytes())
+	if len(names) != 2*len(lensTestStore()) || contents["whole.ome.zarr/0/c/1/1"] != lensTestStore()["0/c/1/1"] {
+		t.Errorf("the archive has %q", names)
+	}
+	list := strings.Fields(contents["SKIPPED.txt"])
+	if !slices.Contains(list, "damaged.ome.zarr") || !slices.Contains(list, "gone.png") || slices.Contains(list, "whole.ome.zarr") {
+		t.Errorf("SKIPPED.txt says %q", contents["SKIPPED.txt"])
+	}
+}
+
+// brokenWriter takes some bytes and then fails, like a disk or a connection in the middle of a file.
+type brokenWriter struct {
+	*httptest.ResponseRecorder
+	left int
+}
+
+func (writer *brokenWriter) Write(bytes []byte) (int, error) {
+	if writer.left -= len(bytes); writer.left < 0 {
+		return 0, io.ErrClosedPipe
+	}
+	return writer.ResponseRecorder.Write(bytes)
+}
+
+func TestTheArchiveOfAFolderThatBreaksOffDoesNotLookWhole(t *testing.T) {
+	server := newLensTestServer(t)
+	noise := make([]byte, 1<<20)
+	rand.NewChaCha8([32]byte{}).Read(noise)
+	for name, ids := range map[string][]string{
+		"a file":  {server.upload("noise.bin", noise)},
+		"a store": {server.uploadBundle("noise.ome.zarr", map[string]string{".zattrs": "{}", ".zgroup": "{}", "0/0": string(noise)})},
+	} {
+		folder := server.folderOf(ids...)
+		folder.Header.Set("X-Ultra-User-Id", lensTestUser)
+		folder.Header.Set("X-Ultra-Org-Id", lensTestOrg)
+		func() {
+			// The server of Go then breaks the connection, and the browser says that the download failed.
+			defer func() {
+				if got := recover(); got != http.ErrAbortHandler {
+					t.Errorf("%s: the answer ends with %v, as if it were whole", name, got)
+				}
+			}()
+			server.handler.ServeHTTP(&brokenWriter{httptest.NewRecorder(), 1 << 19}, folder)
+		}()
 	}
 }
 

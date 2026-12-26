@@ -654,9 +654,11 @@ paths:
       operationId: downloadV2ResourceCollection
       description: >-
         Stream the collection's member resources as a zip archive. Best-effort:
-        unreadable members are skipped and reported in a SKIPPED.txt entry;
-        bundle resources are included as directory trees. Direct members only —
-        child folders are separate collections.
+        members that cannot be read, or not as a whole, are named in a
+        SKIPPED.txt entry; bundle resources are included as directory trees.
+        If a file breaks off while it is sent, so does the answer, and the
+        archive has no end. Direct members only — child folders are separate
+        collections.
       parameters:
         - name: collection_id
           in: path

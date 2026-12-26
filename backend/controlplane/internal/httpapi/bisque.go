@@ -1365,7 +1365,7 @@ func (service *BisqueService) CreateDataset(ctx context.Context, name string, me
 	}
 	resources := service.withLinks(parseBisqueResources(data))
 	if len(resources) == 0 {
-		return BisqueDatasetRecord{}, bisqueServerError("BisQue dataset response did not include a resource")
+		return BisqueDatasetRecord{}, bisqueFailed("dataset response did not include a resource", errors.New("/data_service/dataset"))
 	}
 	created := resources[0]
 	datasetName := created.Name
@@ -1388,7 +1388,7 @@ func (service *BisqueService) fetchResource(ctx context.Context, resourceURI str
 	}
 	resources := service.withLinks(parseBisqueResources(data))
 	if len(resources) == 0 {
-		return BisqueResource{}, bisqueServerError("BisQue metadata response did not include a resource")
+		return BisqueResource{}, bisqueFailed("metadata response did not include a resource", errors.New(resourceURI))
 	}
 	return resources[0], nil
 }
@@ -1486,8 +1486,12 @@ func (service *BisqueService) openWithClient(ctx context.Context, client *http.C
 		request.SetBasicAuth(username, password)
 	}
 	response, err := client.Do(request)
-	if err != nil {
-		return nil, "", err
+	var file bisqueTargetError
+	switch {
+	case errors.As(err, &file): // it broke off the request, not BisQue
+		return nil, "", file
+	case err != nil:
+		return nil, "", bisqueFailed("is not reachable", err)
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		_ = response.Body.Close()
@@ -1506,6 +1510,9 @@ func (answer *bisqueAnswer) Read(buffer []byte) (int, error) {
 	n, err := answer.ReadCloser.Read(buffer)
 	if answer.left -= int64(n); answer.left < 0 {
 		return n, bisqueClientError("BisQue response exceeded import size limit")
+	}
+	if err != nil && err != io.EOF {
+		err = bisqueFailed("stopped answering", err)
 	}
 	return n, err
 }
@@ -1842,10 +1849,11 @@ func (err bisqueClientError) Error() string {
 	return string(err)
 }
 
-type bisqueServerError string
+// bisqueNoAnswer is the error for a BisQue that gave no answer that can be used.
+type bisqueNoAnswer struct{ publicError }
 
-func (err bisqueServerError) Error() string {
-	return string(err)
+func bisqueFailed(what string, cause error) *bisqueNoAnswer {
+	return &bisqueNoAnswer{serviceFailed("BisQue", what, cause)}
 }
 
 func writeBisqueNotConfigured(w http.ResponseWriter) {
@@ -1858,9 +1866,15 @@ func writeBisqueNotConfigured(w http.ResponseWriter) {
 
 func writeBisqueError(w http.ResponseWriter, err error) {
 	var upstream bisqueUpstreamError
+	var noAnswer *bisqueNoAnswer
 	switch {
 	case errors.As(err, &upstream):
+		if g, ok := w.(*guardedResponseWriter); ok {
+			g.err = err
+		}
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": upstream.Error(), "upstream_status": upstream.statusCode})
+	case errors.As(err, &noAnswer):
+		writeError(w, http.StatusBadGateway, noAnswer)
 	case errors.As(err, new(bisqueClientError)):
 		writeError(w, http.StatusBadRequest, err)
 	default:

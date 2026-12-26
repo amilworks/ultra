@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -120,9 +121,15 @@ func TestBisqueGetsNoFileThatChangesWhileItIsSent(t *testing.T) {
 		if err := os.WriteFile(path, []byte(changed), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := bisqueAt(server).upload(t.Context(), []bisqueTarget{target}, BisqueCredentials{}); !errors.Is(err, store.ErrConflict) {
+		_, err := bisqueAt(server).upload(t.Context(), []bisqueTarget{target}, BisqueCredentials{})
+		if !errors.Is(err, store.ErrConflict) || err.Error() != `resource "scan.png" is not available for push: its content is not the stored one` {
 			t.Fatalf("a file with the content %q = %v, want a conflict", changed, err)
 		}
+	}
+	target.open = func() (*os.File, error) { return os.OpenFile(path, os.O_WRONLY, 0) }
+	_, err = bisqueAt(server).upload(t.Context(), []bisqueTarget{target}, BisqueCredentials{})
+	if !errors.As(err, new(bisqueTargetError)) || !errors.As(err, new(*fs.PathError)) {
+		t.Fatalf("a file that cannot be read = %v, want what is wrong with the file", err)
 	}
 	server.Close()
 	if count := complete.Load(); count != 0 {

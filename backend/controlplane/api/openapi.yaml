@@ -87,6 +87,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AuthSessionResponse"
+        "502":
+          $ref: "#/components/responses/BisqueFailed"
   /v2/auth/logout:
     post:
       operationId: logoutV2Bisque
@@ -2514,6 +2516,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2NotConfiguredResponse"
+        "502":
+          $ref: "#/components/responses/BisqueFailed"
   /v2/bisque/search:
     post:
       operationId: searchBisqueResources
@@ -2586,6 +2590,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2NotConfiguredResponse"
+        "502":
+          $ref: "#/components/responses/BisqueFailed"
   /v2/bisque/dataset-members:
     post:
       operationId: getBisqueDatasetMembers
@@ -2647,18 +2653,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2APIErrorResponse"
-        "502":
-          description: BisQue rejected or failed the upstream request
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2APIErrorResponse"
         "501":
           description: BisQue integration is not configured
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2BisqueNotConfiguredResponse"
+        "502":
+          $ref: "#/components/responses/BisqueFailed"
   /v2/bisque/image-annotations:
     post:
       operationId: getBisqueImageAnnotations
@@ -2720,18 +2722,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2APIErrorResponse"
-        "502":
-          description: BisQue rejected or failed the upstream request
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2APIErrorResponse"
         "501":
           description: BisQue integration is not configured
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2BisqueNotConfiguredResponse"
+        "502":
+          $ref: "#/components/responses/BisqueFailed"
   /v2/bisque/dataset-annotations:
     post:
       operationId: getBisqueDatasetAnnotations
@@ -2793,18 +2791,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2APIErrorResponse"
-        "502":
-          description: BisQue rejected or failed the upstream request
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2APIErrorResponse"
         "501":
           description: BisQue integration is not configured
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2BisqueNotConfiguredResponse"
+        "502":
+          $ref: "#/components/responses/BisqueFailed"
   /v2/bisque/module-run:
     post:
       operationId: getBisqueModuleRun
@@ -2839,6 +2833,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2NotConfiguredResponse"
+        "502":
+          $ref: "#/components/responses/BisqueFailed"
   /v2/bisque/download:
     post:
       operationId: downloadBisqueResources
@@ -2871,6 +2867,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2NotConfiguredResponse"
+        "502":
+          $ref: "#/components/responses/BisqueFailed"
   /v2/bisque/upload:
     post:
       operationId: uploadBisqueOutputs
@@ -2909,6 +2907,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2NotConfiguredResponse"
+        "502":
+          $ref: "#/components/responses/BisqueFailed"
   /v2/bisque/datasets:
     post:
       operationId: createBisqueDataset
@@ -2940,6 +2940,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2NotConfiguredResponse"
+        "502":
+          $ref: "#/components/responses/BisqueFailed"
   /v2/bisque/push:
     post:
       operationId: pushResourcesToBisque
@@ -2978,6 +2980,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2NotConfiguredResponse"
+        "502":
+          $ref: "#/components/responses/BisqueFailed"
   /v2/bisque/unlink:
     post:
       operationId: unlinkBisqueAccount
@@ -5252,6 +5256,13 @@ paths:
         "409": { description: The version is not the active one }
 components:
   responses:
+    BisqueFailed:
+      description: >-
+        BisQue refused the request, which upstream_status tells, or it could not be reached or gave no answer that can
+        be used
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
     ResourceQuotaExceeded:
       description: The files do not fit into what the person, the organization or the project may keep
       content:

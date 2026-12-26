@@ -84,11 +84,15 @@ type imageServiceError struct {
 
 // failed is the error for a service that gave no answer that can be used.
 func (client imageServiceClient) failed(what string, cause error) *imageServiceError {
+	return &imageServiceError{publicError: serviceFailed(client.name, what, cause)}
+}
+
+func serviceFailed(name, what string, cause error) publicError {
 	var timeout net.Error
 	if errors.As(cause, &timeout) && timeout.Timeout() {
 		what = "timed out"
 	}
-	return &imageServiceError{publicError: publicError{text: client.name + " " + what, cause: cause}}
+	return publicError{text: name + " " + what, cause: cause}
 }
 
 // imageServiceUndecodable reports whether the service said that it cannot decode the file (415/422), a lasting

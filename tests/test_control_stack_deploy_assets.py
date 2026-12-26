@@ -1,6 +1,8 @@
+import gzip
 import os
 import re
 import subprocess
+import tarfile
 from pathlib import Path
 
 import tomllib
@@ -236,7 +238,7 @@ def _release_builder_fixture(tmp_path: Path) -> tuple[Path, str]:
     )
     script.chmod(0o755)
     frontend = tmp_path / "frontend/dist/index.html"
-    frontend.parent.mkdir(parents=True)
+    frontend.parent.mkdir(parents=True, exist_ok=True)
     frontend.write_text("<main>fixture</main>\n", encoding="utf-8")
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     subprocess.run(
@@ -595,20 +597,71 @@ def test_a_missing_script_or_module_is_never_answered_with_the_page() -> None:
         assert set(re.findall(r"try_files .*", block)) == {"try_files $uri =404;"}
 
 
-def test_webassembly_is_compressed() -> None:
-    build = read_repo_file("frontend/Dockerfile").split("FROM nginx", 1)[0]
-    compressed = build[build.index("find dist ") :]
-    for name in ("*.js", "*.wasm"):
-        assert f"-name '{name}'" in compressed
-    for tool in ("brotli", "zstd", "gzip"):
-        assert f"-exec {tool} " in compressed
-    assert "precompressed br zstd gzip" in hashed_files_block(CADDY)
-    # These serve the files as they were built.
+def test_a_release_has_compressed_files_beside_the_others(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    for path in (
+        "backend/controlplane/go.mod",
+        "backend/deepagents_runtime/requirements.worker.lock",
+        "frontend/package.json",
+        "frontend/scripts/compress-dist.mjs",
+    ):
+        (source / path).parent.mkdir(parents=True, exist_ok=True)
+        (source / path).write_text(read_repo_file(path), encoding="utf-8")
+    built = {
+        "index-1.js": b"0123456789abcdef" * 1000,
+        "render-2.wasm": b"\0asm" + bytes(range(50)) * 400,
+        "photo-3.webp": bytes(5000),
+    }
+    for name, content in built.items():
+        path = source / "frontend/dist/assets" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    script, head = _release_builder_fixture(source)
+    # Other jobs compile the server. This one only leaves an empty file behind.
+    go = tmp_path / "bin/go"
+    go.parent.mkdir()
+    go.write_text('#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && : >"$2"; shift; done\n')
+    go.chmod(0o755)
+    subprocess.run(
+        [str(script)],
+        cwd=source,
+        env={
+            **os.environ,
+            "PATH": f"{go.parent}:{os.environ['PATH']}",
+            "RELEASE_SHA": head,
+            "RELEASE_OUT_DIR": str(tmp_path / "out"),
+            "RELEASE_WORK_DIR": str(tmp_path / "work"),
+            "COPYFILE_DISABLE": "1",  # keeps the tar of macOS from adding files of its own
+        },
+        check=True,
+        capture_output=True,
+    )
+
+    with tarfile.open(tmp_path / f"out/ultra-release-{head}.tar.gz") as release:
+        names = [name for name in release.getnames() if "/frontend/dist/assets/" in name]
+        assets = {name.rsplit("/", 1)[1]: release.extractfile(name).read() for name in names}
+    packed = {f"{name}.{ending}" for name in ("index-1.js", "render-2.wasm") for ending in ("br", "gz")}
+    assert set(assets) == set(built) | packed
+    for name, content in built.items():
+        assert assets[name] == content
+        if name != "photo-3.webp":
+            assert gzip.decompress(assets[f"{name}.gz"]) == content
+
+
+def test_everybody_who_serves_the_page_sends_the_compressed_files() -> None:
+    assert "RUN node scripts/compress-dist.mjs dist\n" in read_repo_file("frontend/Dockerfile")
+    assert "gzip_static on;\n  gzip_vary on;\n" in read_repo_file("frontend/Dockerfile")
+    assert "precompressed br gzip" in hashed_files_block(CADDY)
     for path in NGINX[:2]:
-        block = hashed_files_block(path).replace("$$", "$")
-        modules = config_block(block, r"location ~ \.wasm$ {")
-        assert "gzip on;" in modules
-        assert "gzip_types application/wasm;" in modules
+        block = hashed_files_block(path)
+        outside = block.replace(config_block(block, r"location ~ \.wasm$$ {"), "")
+        assert "gzip_static on;" in outside
+        # For releases without these files.
+        assert "gzip on;" in outside
+        types = re.search(r"gzip_types (.+);", outside).group(1).split()
+        assert {"text/css", "application/javascript", "application/wasm"} <= set(types)
+        # A cache must not send compressed files to whoever did not ask for them.
+        assert "gzip_vary on;" in outside
 
 
 def test_the_lens_workflow_starts_for_every_file_that_its_jobs_read() -> None:

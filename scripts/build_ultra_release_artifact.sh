@@ -53,6 +53,7 @@ require_clean_head() {
 
 require_cmd git
 require_cmd go
+require_cmd node
 require_cmd tar
 require_cmd python3
 
@@ -90,6 +91,8 @@ echo "Embedding frontend/dist"
 rm -rf "$RELEASE_DIR/frontend/dist"
 mkdir -p "$RELEASE_DIR/frontend/dist"
 tar -C frontend/dist -cf - . | tar -C "$RELEASE_DIR/frontend/dist" -xf -
+# Whoever serves the release sends these files as they are, and compresses nothing on the way.
+node frontend/scripts/compress-dist.mjs "$RELEASE_DIR/frontend/dist"
 
 echo "Writing release manifest"
 export RELEASE_SHA RELEASE_NAME RELEASE_DIR GOOS_VALUE GOARCH_VALUE CGO_ENABLED_VALUE MANIFEST_IN_RELEASE MANIFEST_OUT

@@ -52,17 +52,19 @@ server {
     location ^~ /assets/ {
         try_files $$uri =404;
 
+        # A release has a .gz beside each file that gets smaller by it. A release from
+        # before that is compressed on the way.
+        gzip_static on;
+        gzip on;
+        gzip_types text/css text/javascript application/javascript application/json application/wasm image/svg+xml;
+        gzip_vary on;
+
         # Browsers compile WebAssembly during the download only if its type is right, and
         # an older nginx does not know it.
         location ~ \.wasm$$ {
             types {}
             default_type application/wasm;
             try_files $$uri =404;
-
-            # Less than half of it is sent then.
-            gzip on;
-            gzip_types application/wasm;
-            gzip_vary on;
         }
     }
 

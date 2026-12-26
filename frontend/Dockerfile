@@ -14,18 +14,9 @@ RUN pnpm install --frozen-lockfile --ignore-scripts
 COPY . .
 RUN pnpm run build
 
-# Precompress text and WebAssembly so the edge (Caddy file_server `precompressed`)
-# can serve .br/.zst/.gz sidecars with a real Content-Length instead of paying
-# per-request compression CPU — and gain brotli, which on-the-fly encoding
-# doesn't offer. Images/fonts are already compressed formats; skip them.
-RUN apt-get update && apt-get install -y --no-install-recommends brotli zstd \
-  && rm -rf /var/lib/apt/lists/* \
-  && find dist -type f \( -name '*.js' -o -name '*.css' -o -name '*.html' \
-       -o -name '*.svg' -o -name '*.json' -o -name '*.txt' -o -name '*.map' \
-       -o -name '*.webmanifest' -o -name '*.wasm' \) -size +1k \
-       -exec brotli -q 11 -k {} \; \
-       -exec zstd -19 -q -k {} \; \
-       -exec gzip -9 -k {} \;
+# Beside each file that gets smaller by it lies a .br and a .gz, as in a release
+# (scripts/build_ultra_release_artifact.sh). nginx below sends the .gz as it is.
+RUN node scripts/compress-dist.mjs dist
 
 FROM nginx:1.27-alpine AS runtime
 COPY --from=build /app/dist /usr/share/nginx/html
@@ -55,6 +46,7 @@ server {
   # edge's precompressed file serving. (Production also serves .br; the stock
   # nginx alpine image has no brotli module, so brotli is prod-only.)
   gzip_static on;
+  gzip_vary on;
 
   # API -> Go control plane (service name on the compose network). Streaming-
   # friendly so chat token streams and long uploads are not buffered/timed out,

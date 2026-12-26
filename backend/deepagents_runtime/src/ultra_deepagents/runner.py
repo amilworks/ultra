@@ -750,19 +750,21 @@ async def run_job(
             resolve_docker_image_id,
             settings.sandbox_image,
         )
-        context = await asyncio.to_thread(
-            _preload_arxiv_papers_for_context,
-            context,
-            goal=job.goal,
-            messages=messages,
-            cache_root=Path(settings.memory_root).expanduser() / "papers",
-        )
-        context = await asyncio.to_thread(
-            _preload_uploaded_pdf_papers_for_context,
-            context,
-            upload_roots=settings.rarespot_upload_roots,
-            cache_root=Path(settings.memory_root).expanduser() / "papers",
-        )
+        if not notes_content_boundary:  # no tool of a Notes run reads papers or files
+            paper_cache = Path(settings.memory_root).expanduser() / "papers"
+            context = await asyncio.to_thread(
+                _preload_arxiv_papers_for_context,
+                context,
+                goal=job.goal,
+                messages=messages,
+                cache_root=paper_cache,
+            )
+            context = await asyncio.to_thread(
+                _preload_uploaded_pdf_papers_for_context,
+                context,
+                upload_roots=settings.rarespot_upload_roots,
+                cache_root=paper_cache,
+            )
         trace_surface: dict[str, Any] = {}
         steering_inbox = (
             None

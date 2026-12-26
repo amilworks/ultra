@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from pathlib import Path
 
 import httpx
 import pytest
-from fake_agent import agent_arguments
+from fake_agent import FakeAgent, agent_arguments, text_delta
 from ultra_deepagents.agent import RunSurface, build_run_context_brief
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
@@ -13,7 +14,9 @@ from ultra_deepagents.runner import (
     _extract_arxiv_references,
     _preload_arxiv_papers_for_context,
     _preload_uploaded_pdf_papers_for_context,
+    run_job,
 )
+from ultra_deepagents.schemas import RunJobEnvelope
 
 
 def _context(tmp_path: Path) -> AgentRunContext:
@@ -181,6 +184,52 @@ def test_an_arxiv_paper_that_cannot_be_loaded_is_logged_and_told_to_the_model(
     [warning] = caplog.records
     assert (warning.run_id, warning.source) == ("run-1", "arXiv:2401.00001")
     assert warning.exc_info[1] is error
+
+
+@pytest.mark.parametrize(
+    ("selection_context", "loaded"),
+    [({}, ["2401.00001"]), ({"note_access": {"mode": "search"}}, [])],
+)
+def test_papers_are_loaded_only_for_runs_that_can_read_them(
+    monkeypatch, tmp_path: Path, selection_context, loaded
+) -> None:
+    asked = []
+
+    def fake_ingest(_context, arxiv_id, **_kwargs):
+        asked.append(arxiv_id)
+        raise FileNotFoundError
+
+    monkeypatch.setattr("ultra_deepagents.runner.ingest_arxiv_pdf", fake_ingest)
+    goal = "Do I have anything on arXiv:2401.00001?"
+    job = RunJobEnvelope(
+        run_id="run-1",
+        thread_id="thread-1",
+        user_id="user-1",
+        goal=goal,
+        messages=[{"role": "user", "content": goal}],
+        selection_context=selection_context,
+    )
+    settings = RuntimeSettings(
+        openai_base_url="http://example.test/v1",
+        openai_model="test-model",
+        workspace_root=str(tmp_path / "workspaces"),
+        artifact_root=str(tmp_path / "artifacts"),
+        memory_root=str(tmp_path / "memory"),
+    )
+
+    async def publish(_event) -> None:
+        return None
+
+    asyncio.run(
+        run_job(
+            job,
+            settings,
+            publish_event=publish,
+            agent_factory=lambda *_args, **_kwargs: FakeAgent([text_delta("Two notes.")]),
+        )
+    )
+
+    assert asked == loaded
 
 
 def _with_uploads(context: AgentRunContext, names: dict[str, str]) -> AgentRunContext:

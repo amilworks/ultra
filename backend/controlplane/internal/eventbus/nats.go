@@ -447,14 +447,8 @@ var runEventIngestNakDelay = 5 * time.Second
 var runEventIngestBoundedRetries = 24
 var runEventIngestUnknownRetries = 720
 
-// runEventIngestWorkerQueueInitialCapacity seeds each partition FIFO. The FIFO
-// can grow while one run is slow because blocking the NATS callback on a single
-// partition would starve unrelated runs that could otherwise ingest safely.
-// JetStream MaxAckPending still bounds how many unacked messages NATS delivers.
-const runEventIngestWorkerQueueInitialCapacity = 64
-
-type queuedRunEventMessage struct {
-	msg      *nats.Msg
+// runEventDelivery is an event that its partition is working on.
+type runEventDelivery struct {
 	input    domain.AppendRunEventInput
 	attempts int
 	// bypassGate is set after the predecessor-pending budget is exhausted:
@@ -463,75 +457,27 @@ type queuedRunEventMessage struct {
 	bypassGate bool
 }
 
-type runEventIngestQueue struct {
-	mu     sync.Mutex
-	notify chan struct{}
-	items  []queuedRunEventMessage
-}
-
-func newRunEventIngestQueue() *runEventIngestQueue {
-	return &runEventIngestQueue{
-		notify: make(chan struct{}, 1),
-		items:  make([]queuedRunEventMessage, 0, runEventIngestWorkerQueueInitialCapacity),
-	}
-}
-
-func (q *runEventIngestQueue) push(item queuedRunEventMessage) {
-	q.mu.Lock()
-	q.items = append(q.items, item)
-	q.mu.Unlock()
-	select {
-	case q.notify <- struct{}{}:
-	default:
-	}
-}
-
-func (q *runEventIngestQueue) pop(ctx context.Context) (queuedRunEventMessage, bool) {
-	for {
-		q.mu.Lock()
-		if len(q.items) > 0 {
-			item := q.items[0]
-			var zero queuedRunEventMessage
-			q.items[0] = zero
-			q.items = q.items[1:]
-			q.mu.Unlock()
-			return item, true
-		}
-		q.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return queuedRunEventMessage{}, false
-		case <-q.notify:
-		}
-	}
-}
-
-// SubscribeAllRunEvents consumes the durable run-event stream and hands each
-// event to handler. Events are decoded once, partitioned by run ID onto a
-// fixed pool of workers (per-run order preserved, cross-run parallelism),
-// and acked only after the handler finishes so redeliveries cover crashes.
+// SubscribeAllRunEvents hands every event of the durable run-event stream to
+// handler until ctx is done. Each partition has a consumer and a subscription
+// of its own, and the NATS client calls each subscription from its own
+// goroutine, one message at a time: the events of a run stay in order while
+// other partitions go on. An event is acked only after the handler finishes,
+// so redeliveries cover crashes.
+//
+// When ctx is done no new events are taken, but the handler can finish the
+// ones in hand: its context does not end with ctx, and Close waits for it.
 func (b *NATSBus) SubscribeAllRunEvents(ctx context.Context, handler func(context.Context, domain.AppendRunEventInput) error) error {
 	consumer := b.cfg.EventConsumer
 	if consumer == "" {
 		consumer = "ultra-control-event-ingest"
 	}
 	subs := make([]*nats.Subscription, 0, runEventPartitionCount(b.cfg)+1)
-	subscribe := func(consumerName string, filterSubject string, queue *runEventIngestQueue) error {
+	subscribe := func(consumerName string, filterSubject string) error {
 		if err := b.reconcileRunEventConsumer(ctx, consumerName, filterSubject); err != nil {
 			return err
 		}
 		sub, err := b.conn.QueueSubscribe(runEventSubscribeSubject(b.cfg, consumerName), consumerName, func(msg *nats.Msg) {
-			var input domain.AppendRunEventInput
-			if err := json.Unmarshal(msg.Data, &input); err != nil {
-				// Poison message: acking drops it instead of redelivering forever.
-				_ = msg.Ack()
-				return
-			}
-			if ctx.Err() != nil {
-				_ = msg.InProgress()
-				return
-			}
-			queue.push(queuedRunEventMessage{msg: msg, input: input})
+			b.ingestRunEvent(ctx, msg, handler)
 		})
 		if err != nil {
 			return err
@@ -540,140 +486,133 @@ func (b *NATSBus) SubscribeAllRunEvents(ctx context.Context, handler func(contex
 		return nil
 	}
 
-	legacyQueue := newRunEventIngestQueue()
-	go runEventIngestWorker(ctx, legacyQueue, handler, b.cfg.IngestErrorClassifier)
-	if err := subscribe(consumer, runEventBaseSubject(b.cfg.EventsSubject), legacyQueue); err != nil {
+	if err := subscribe(consumer, runEventBaseSubject(b.cfg.EventsSubject)); err != nil {
 		return err
 	}
 
 	partitions := runEventPartitionCount(b.cfg)
 	for partition := 0; partition < partitions; partition++ {
-		queue := newRunEventIngestQueue()
-		go runEventIngestWorker(ctx, queue, handler, b.cfg.IngestErrorClassifier)
 		partitionConsumer := runEventPartitionConsumerName(consumer, partition)
 		partitionSubject := runEventPartitionSubjectForIndex(b.cfg.EventsSubject, partition)
-		if err := subscribe(partitionConsumer, partitionSubject, queue); err != nil {
+		if err := subscribe(partitionConsumer, partitionSubject); err != nil {
 			for _, sub := range subs {
 				_ = sub.Unsubscribe()
 			}
 			return err
 		}
 	}
-	go func() {
-		<-ctx.Done()
+	context.AfterFunc(ctx, func() {
 		for _, sub := range subs {
-			_ = sub.Unsubscribe()
+			_ = sub.Drain()
 		}
-	}()
+	})
 	return nil
 }
 
-func runEventIngestWorker(ctx context.Context, queue *runEventIngestQueue, handler func(context.Context, domain.AppendRunEventInput) error, classify IngestErrorClassifier) {
+// ingestRunEvent hands one message to handler until its event is stored or
+// given up, and acks it.
+func (b *NATSBus) ingestRunEvent(ctx context.Context, msg *nats.Msg, handler func(context.Context, domain.AppendRunEventInput) error) {
+	var delivery runEventDelivery
+	if err := json.Unmarshal(msg.Data, &delivery.input); err != nil {
+		// Poison message: acking drops it instead of redelivering forever.
+		_ = msg.Ack()
+		return
+	}
 	for {
-		item, ok := queue.pop(ctx)
-		if !ok {
-			// Queued messages stay unacked and redeliver after AckWait; ingest
-			// deduplicates them by event ID.
+		handlerCtx := context.WithoutCancel(ctx)
+		if delivery.bypassGate {
+			handlerCtx = domain.WithRunEventGateBypass(handlerCtx)
+		}
+		action, handlerErr := runEventInputDisposition(handlerCtx, delivery.input, handler)
+		if action == runEventMessageAck {
+			_ = msg.Ack()
 			return
 		}
-		handlerCtx := ctx
-		if item.bypassGate {
-			handlerCtx = domain.WithRunEventGateBypass(ctx)
+		// Shutdown guard: an error during teardown must never consume retry
+		// budget or terminate the message. Leaving it unacked hands it to
+		// AckWait redelivery, where event-id dedup makes the retry safe.
+		if ctx.Err() != nil {
+			return
 		}
-		action, handlerErr := runEventInputDisposition(handlerCtx, item.input, handler)
-		switch action {
-		case runEventMessageNak:
-			// Shutdown guard: an error during teardown (cancelled contexts,
-			// closing pools) must never consume retry budget or terminate the
-			// message. Leaving it unacked hands it to AckWait redelivery,
-			// where event-id dedup makes the retry safe.
-			if ctx.Err() != nil {
+		delivery.attempts++
+		class := IngestErrorUnknown
+		if classify := b.cfg.IngestErrorClassifier; classify != nil {
+			class = classify(handlerErr)
+		}
+		logRunEventIngestRetry(delivery, class, handlerErr)
+		switch class {
+		case IngestErrorTransient:
+			// Unbounded: infrastructure heals; terminating loses data.
+		case IngestErrorPredecessorPending:
+			now := time.Now()
+			if runEventPredecessorPendingWaitElapsed(delivery, now) {
+				// The predecessor never arrived: a permanent producer-side
+				// gap. Bypass the ordering gate and store the event with a
+				// gap rather than losing it; reset the budget so the
+				// bypassed append gets a full retry window of its own.
+				slog.Warn("run event predecessor never arrived; bypassing ordering gate",
+					"run_id", delivery.input.RunID,
+					"event_id", delivery.input.EventID,
+					"source_sequence", delivery.input.SourceSequence,
+					"waited", runEventPredecessorPendingWait(delivery, now))
+				delivery.bypassGate = true
+				delivery.attempts = 0
+				_ = msg.InProgress()
+				continue
+			}
+		default: // IngestErrorDeterministic, IngestErrorUnknown
+			budget := runEventIngestBoundedRetries
+			if class == IngestErrorUnknown {
+				budget = runEventIngestUnknownRetries
+			}
+			if delivery.attempts >= budget {
+				// Backstop: Term() acknowledges (+TERM) and stops
+				// redelivery, freeing the partition's MaxAckPending=1
+				// slot so one poison message cannot starve every run
+				// behind it.
+				_ = msg.Term()
+				slog.Error("run event ingest gave up; terminated message to unblock partition",
+					"run_id", delivery.input.RunID,
+					"event_id", delivery.input.EventID,
+					"event_kind", delivery.input.EventKind,
+					"source_sequence", delivery.input.SourceSequence,
+					"attempts", delivery.attempts,
+					"error", handlerErr)
 				return
 			}
-			item.attempts++
-			class := IngestErrorUnknown
-			if classify != nil {
-				class = classify(handlerErr)
-			}
-			logRunEventIngestRetry(item, class, handlerErr)
-			switch class {
-			case IngestErrorTransient:
-				// Unbounded: infrastructure heals; terminating loses data.
-			case IngestErrorPredecessorPending:
-				now := time.Now()
-				if runEventPredecessorPendingWaitElapsed(item, now) {
-					// The predecessor never arrived: a permanent producer-side
-					// gap. Bypass the ordering gate and store the event with a
-					// gap rather than losing it; reset the budget so the
-					// bypassed append gets a full retry window of its own.
-					slog.Warn("run event predecessor never arrived; bypassing ordering gate",
-						"run_id", item.input.RunID,
-						"event_id", item.input.EventID,
-						"source_sequence", item.input.SourceSequence,
-						"waited", runEventPredecessorPendingWait(item, now))
-					item.bypassGate = true
-					item.attempts = 0
-					_ = item.msg.InProgress()
-					queue.push(item)
-					continue
-				}
-			default: // IngestErrorDeterministic, IngestErrorUnknown
-				budget := runEventIngestBoundedRetries
-				if class == IngestErrorUnknown {
-					budget = runEventIngestUnknownRetries
-				}
-				if item.attempts >= budget {
-					// Backstop: Term() acknowledges (+TERM) and stops
-					// redelivery, freeing the partition's MaxAckPending=1
-					// slot so one poison message cannot starve every run
-					// behind it.
-					_ = item.msg.Term()
-					slog.Error("run event ingest gave up; terminated message to unblock partition",
-						"run_id", item.input.RunID,
-						"event_id", item.input.EventID,
-						"event_kind", item.input.EventKind,
-						"source_sequence", item.input.SourceSequence,
-						"attempts", item.attempts,
-						"error", handlerErr)
-					continue
-				}
-			}
-			_ = item.msg.InProgress()
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(runEventIngestNakDelay):
-				queue.push(item)
-			}
-		default:
-			_ = item.msg.Ack()
+		}
+		_ = msg.InProgress()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(runEventIngestNakDelay):
 		}
 	}
 }
 
-func runEventPredecessorPendingWaitElapsed(item queuedRunEventMessage, now time.Time) bool {
-	if item.attempts >= runEventIngestBoundedRetries {
+func runEventPredecessorPendingWaitElapsed(delivery runEventDelivery, now time.Time) bool {
+	if delivery.attempts >= runEventIngestBoundedRetries {
 		return true
 	}
-	if item.input.TS.IsZero() {
+	if delivery.input.TS.IsZero() {
 		return false
 	}
 	requiredWait := time.Duration(runEventIngestBoundedRetries) * runEventIngestNakDelay
 	if requiredWait <= 0 {
 		return true
 	}
-	if item.input.TS.After(now) {
+	if delivery.input.TS.After(now) {
 		return false
 	}
-	return now.Sub(item.input.TS) >= requiredWait
+	return now.Sub(delivery.input.TS) >= requiredWait
 }
 
-func runEventPredecessorPendingWait(item queuedRunEventMessage, now time.Time) time.Duration {
-	attemptWait := time.Duration(item.attempts) * runEventIngestNakDelay
-	if item.input.TS.IsZero() || item.input.TS.After(now) {
+func runEventPredecessorPendingWait(delivery runEventDelivery, now time.Time) time.Duration {
+	attemptWait := time.Duration(delivery.attempts) * runEventIngestNakDelay
+	if delivery.input.TS.IsZero() || delivery.input.TS.After(now) {
 		return attemptWait
 	}
-	eventAge := now.Sub(item.input.TS)
+	eventAge := now.Sub(delivery.input.TS)
 	if eventAge > attemptWait {
 		return eventAge
 	}
@@ -682,18 +621,18 @@ func runEventPredecessorPendingWait(item queuedRunEventMessage, now time.Time) t
 
 // logRunEventIngestRetry logs the first failure immediately, then once per
 // ~minute, so a store outage is visible without flooding.
-func logRunEventIngestRetry(item queuedRunEventMessage, class IngestErrorClass, err error) {
-	if item.attempts != 1 && item.attempts%12 != 0 {
+func logRunEventIngestRetry(delivery runEventDelivery, class IngestErrorClass, err error) {
+	if delivery.attempts != 1 && delivery.attempts%12 != 0 {
 		return
 	}
 	slog.Warn("run event ingest retrying",
-		"run_id", item.input.RunID,
-		"event_id", item.input.EventID,
-		"event_kind", item.input.EventKind,
-		"source_sequence", item.input.SourceSequence,
-		"attempts", item.attempts,
+		"run_id", delivery.input.RunID,
+		"event_id", delivery.input.EventID,
+		"event_kind", delivery.input.EventKind,
+		"source_sequence", delivery.input.SourceSequence,
+		"attempts", delivery.attempts,
 		"class", class,
-		"bypass_gate", item.bypassGate,
+		"bypass_gate", delivery.bypassGate,
 		"error", err)
 }
 

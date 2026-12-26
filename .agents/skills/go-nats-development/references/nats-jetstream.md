@@ -99,12 +99,12 @@ the admin overview.
 
 Wiring: `natsBus.SubscribeAllRunEvents(ctx, runService.IngestRunEvent)` (app.go:160-167).
 
-1. **Callback** (nats.go:511-567): decode JSON once. Malformed → `msg.Ack()`
-   (drop poison — a NAK here would redeliver forever). Ctx cancelled →
-   `msg.InProgress()` and drop. Else push onto the per-partition in-memory FIFO;
-   one goroutine per partition (+1 legacy).
-2. **Worker loop** (nats.go:569-650): on handler error, classify via
-   `classifyRunEventIngestError` (app.go:331-346) and apply a retry budget.
+1. **Callback** `ingestRunEvent`: one subscription per partition (+1 legacy), and
+   the NATS client calls each from its own goroutine, one message at a time. Decode
+   JSON once. Malformed → `msg.Ack()` (drop poison — a NAK here would redeliver
+   forever).
+2. **Retry loop** in the same callback: on handler error, classify via
+   `classifyRunEventIngestError` (app.go) and apply a retry budget.
    Retries use `msg.InProgress()` + 5s spacing — **never `msg.Nak()`**. `+WPI`
    resets AckWait without consuming MaxDeliver, so the client-side budget is the
    ONLY bound (comment nats.go:433-446):
@@ -121,8 +121,10 @@ Wiring: `natsBus.SubscribeAllRunEvents(ctx, runService.IngestRunEvent)` (app.go:
    Term (+TERM) acks and stops redelivery, freeing the MaxAckPending=1 slot so one
    poison event can't starve the partition — but it is PERMANENT loss; only after
    budget exhaustion on non-transient classes.
-   - **Shutdown guard**: if ctx is done, return WITHOUT consuming budget; the
-     unacked message redelivers after AckWait and event-id dedup makes it safe.
+   - **Shutdown**: ctx done → the subscriptions drain. The handler's own ctx does
+     not end with it, so the event in hand is stored and acked; `Close` waits for it.
+     If the handler fails now, return WITHOUT consuming budget; the unacked message
+     redelivers after AckWait and event-id dedup makes it safe.
    Retry logging: first failure, then every 12th attempt (~1/min).
 3. **Service** `IngestRunEvent` (service.go:929-937): predecessor gate → fast path.
    No batching — one event per store round trip; the consumer is serial per

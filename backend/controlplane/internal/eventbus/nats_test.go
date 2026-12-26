@@ -793,6 +793,89 @@ func TestNATSRunEventConsumerSurvivesSubscriberShutdown(t *testing.T) {
 	}
 }
 
+// The event in hand is stored and acked although the server stops meanwhile; the next one
+// waits for the server that comes after it.
+func TestNATSRunEventInHandIsFinishedWhenTheSubscriberStops(t *testing.T) {
+	url := os.Getenv("ULTRA_CONTROL_TEST_NATS_URL")
+	if url == "" {
+		t.Skip("ULTRA_CONTROL_TEST_NATS_URL is not set")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	cfg := NATSConfig{
+		URL:             url,
+		Stream:          "ULTRA_TEST_EVENT_IN_HAND_" + suffix,
+		JobsSubject:     "ultra.test." + suffix + ".jobs",
+		EventsSubject:   "ultra.test." + suffix + ".events",
+		CancelSubject:   "ultra.test." + suffix + ".cancel",
+		EventConsumer:   "ingest-" + suffix,
+		EventPartitions: 1,
+	}
+	observer, err := NewNATSBus(ctx, cfg)
+	if err != nil {
+		t.Fatalf("NewNATSBus observer: %v", err)
+	}
+	defer observer.Close()
+	defer func() { _ = observer.js.DeleteStream(cfg.Stream) }()
+	partition := func() *nats.ConsumerInfo {
+		t.Helper()
+		info, err := observer.js.ConsumerInfo(cfg.Stream, runEventPartitionConsumerName(cfg.EventConsumer, 0), nats.Context(ctx))
+		if err != nil {
+			t.Fatalf("ConsumerInfo: %v", err)
+		}
+		return info
+	}
+	bus, err := NewNATSBus(ctx, cfg)
+	if err != nil {
+		t.Fatalf("NewNATSBus: %v", err)
+	}
+
+	subCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	if err := bus.SubscribeAllRunEvents(subCtx, func(handlerCtx context.Context, _ domain.AppendRunEventInput) error {
+		started <- struct{}{}
+		<-release
+		return handlerCtx.Err()
+	}); err != nil {
+		t.Fatalf("SubscribeAllRunEvents: %v", err)
+	}
+	for _, eventID := range []string{"evt-1", "evt-2"} {
+		if err := bus.PublishRunEvent(ctx, domain.RunEventRecord{EventID: eventID, RunID: "run-1", EventKind: "message.delta"}); err != nil {
+			t.Fatalf("PublishRunEvent %s: %v", eventID, err)
+		}
+	}
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("the first event was not delivered")
+	}
+
+	stop()
+	closed := make(chan struct{})
+	go func() {
+		bus.Close()
+		close(closed)
+	}()
+	for partition().PushBound {
+		time.Sleep(10 * time.Millisecond)
+	}
+	select {
+	case <-closed:
+		t.Error("Close did not wait for the event in hand")
+	default:
+	}
+	close(release)
+	<-closed
+	if info := partition(); info.AckFloor.Consumer != 1 || info.NumAckPending != 0 || info.NumPending != 1 {
+		t.Fatalf("acked %d, unacked %d, waiting %d; want the first event acked and the second waiting",
+			info.AckFloor.Consumer, info.NumAckPending, info.NumPending)
+	}
+}
+
 // TestNATSSubscribeRunEventsCloseRaceDoesNotPanic hammers the subscribe -> publish ->
 // disconnect cycle so a message dispatched on the NATS callback goroutine collides with
 // unsubscribe()'s close(ch). Before the mu/closed guard this raced to "send on closed
@@ -2073,7 +2156,7 @@ func TestRunEventPredecessorPendingWaitElapsedUsesEventAge(t *testing.T) {
 	}()
 
 	now := time.Date(2026, 7, 2, 1, 55, 0, 0, time.UTC)
-	aged := queuedRunEventMessage{
+	aged := runEventDelivery{
 		attempts: 1,
 		input: domain.AppendRunEventInput{
 			EventID:        "evt-aged-gap-successor",

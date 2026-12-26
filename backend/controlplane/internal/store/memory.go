@@ -2116,26 +2116,17 @@ func (s *MemoryStore) GetUploadSessionTotals(ctx context.Context, sessionID stri
 	if !ok {
 		return domain.UploadSessionTotals{}, ErrNotFound
 	}
+	files := s.uploadFilesBySession[session.SessionID]
+	complete := len(files) > 0
+	for key := range files {
+		complete = complete && s.uploadFiles[key].Status == "completed"
+	}
 	return domain.UploadSessionTotals{
 		BytesReceived:  session.BytesReceived,
 		BytesVerified:  session.BytesVerified,
 		BytesCommitted: session.BytesCommitted,
-		AllComplete:    s.uploadSessionCompleteLocked(session),
+		AllComplete:    complete,
 	}, nil
-}
-
-// uploadSessionCompleteLocked goes by bytes, or by files when all are empty.
-func (s *MemoryStore) uploadSessionCompleteLocked(session domain.UploadSessionRecord) bool {
-	if session.TotalBytes > 0 {
-		return session.BytesCommitted >= session.TotalBytes
-	}
-	files := s.uploadFilesBySession[session.SessionID]
-	for key := range files {
-		if s.uploadFiles[key].Status != "completed" {
-			return false
-		}
-	}
-	return len(files) > 0
 }
 
 func (s *MemoryStore) UploadSessionOperationalMetrics(ctx context.Context) (domain.UploadSessionOperationalMetrics, error) {

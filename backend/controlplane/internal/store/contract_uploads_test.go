@@ -124,14 +124,16 @@ var uploadContract = []contractCase{
 		}
 	}},
 
-	{"an upload without a size is complete when its files are", func(c contract) {
-		session := c.newUpload(newSomeone(), domain.CreateUploadSessionInput{})
-		c.uploaded(session, 0, 0, 0, false)
-		c.putUploadFile(session, "file-a", 5, "completed")
-		c.putUploadFile(session, "file-b", 7, "active")
-		c.uploaded(session, 0, 0, 5, false)
-		c.putUploadFile(session, "file-b", 7, "completed")
-		c.uploaded(session, 0, 0, 12, true)
+	{"an upload is complete when all of its files are, empty ones too", func(c contract) {
+		for _, size := range []int64{0, 5} {
+			session := c.newUpload(newSomeone(), domain.CreateUploadSessionInput{TotalBytes: 5})
+			c.uploaded(session, 0, 0, 0, false)
+			c.putUploadFile(session, "file-a", 5, "completed")
+			c.putUploadFile(session, "file-b", size, "active")
+			c.uploaded(session, 0, 0, 5, false)
+			c.putUploadFile(session, "file-b", size, "completed")
+			c.uploaded(session, 0, 0, 5+size, true)
+		}
 	}},
 
 	{"a verified piece is never replaced by other bytes", func(c contract) {

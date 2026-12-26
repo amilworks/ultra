@@ -403,21 +403,10 @@ SELECT
   bytes_received,
   bytes_verified,
   bytes_committed,
-  (
-    (total_bytes > 0 AND bytes_committed >= total_bytes)
-    OR (
-      total_bytes = 0
-      AND EXISTS (
-        SELECT 1 FROM control_upload_session_files
-        WHERE control_upload_session_files.session_id = s.session_id
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM control_upload_session_files
-        WHERE control_upload_session_files.session_id = s.session_id
-          AND control_upload_session_files.status <> 'completed'
-      )
-    )
-  ) AS all_complete
+  COALESCE((
+    SELECT bool_and(control_upload_session_files.status = 'completed') FROM control_upload_session_files
+    WHERE control_upload_session_files.session_id = s.session_id
+  ), false)::boolean AS all_complete
 FROM control_upload_sessions AS s
 WHERE s.session_id = $1;
 

@@ -3032,7 +3032,7 @@ func (s *PostgresStore) GetUploadSessionTotals(ctx context.Context, sessionID st
 		BytesReceived:  row.BytesReceived,
 		BytesVerified:  row.BytesVerified,
 		BytesCommitted: row.BytesCommitted,
-		AllComplete:    row.AllComplete.Valid && row.AllComplete.Bool,
+		AllComplete:    row.AllComplete,
 	}, nil
 }
 

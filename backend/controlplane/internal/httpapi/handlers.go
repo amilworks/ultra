@@ -3494,15 +3494,15 @@ func (deps ServerDeps) completeUploadSessionStoreState(ctx context.Context, sess
 	if err != nil {
 		return domain.UploadSessionRecord{}, domain.UploadSessionFileRecord{}, err
 	}
-	allComplete := updatedSession.TotalBytes > 0 && updatedSession.BytesCommitted >= updatedSession.TotalBytes
-	if updatedSession.TotalBytes == 0 {
-		totals, err := deps.Store.GetUploadSessionTotals(ctx, session.SessionID)
-		if err != nil {
-			return domain.UploadSessionRecord{}, domain.UploadSessionFileRecord{}, err
-		}
-		allComplete = totals.AllComplete
+	// Bytes that are missing say cheaply that the upload goes on. Empty files add none, so only the files say that it is over.
+	if updatedSession.BytesCommitted < updatedSession.TotalBytes {
+		return updatedSession, completedFile, nil
 	}
-	if !allComplete {
+	totals, err := deps.Store.GetUploadSessionTotals(ctx, session.SessionID)
+	if err != nil {
+		return domain.UploadSessionRecord{}, domain.UploadSessionFileRecord{}, err
+	}
+	if !totals.AllComplete {
 		return updatedSession, completedFile, nil
 	}
 	updatedSession, err = deps.Store.UpdateUploadSession(ctx, domain.UpdateUploadSessionInput{

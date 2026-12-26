@@ -75,6 +75,22 @@ func TestPiecesOfAnUploadAreRemovedOnceTheFileIsStored(t *testing.T) {
 	}
 }
 
+// An empty file adds no bytes, so an upload that has all of its bytes can still wait for one.
+func TestAnEmptyFileCanBeTheLastOfAnUpload(t *testing.T) {
+	t.Parallel()
+	mem := store.NewMemoryStore()
+	router := NewRouter(ServerDeps{Runs: runcontrol.NewService(mem, eventbus.NewMemoryBus()), Store: mem, UploadRoot: t.TempDir()})
+	body, files := folderUploadBody(t, "empty-last", "run", map[string]string{"data.csv": "1,2,3", "empty.txt": ""})
+	session := createUploadSessionForTest(t, router, body, "ada", "lab", http.StatusCreated).Session.SessionID
+	data, empty := files["data.csv"], files["empty.txt"]
+	uploadChunkForTest(t, router, session, data.token, 0, 0, data.payload, data.sha, "ada", "lab")
+	for _, step := range []struct{ token, wantStatus string }{{data.token, "active"}, {empty.token, "completed"}} {
+		if state := completeUploadSessionFileForTest(t, router, session, step.token, "ada", "lab", http.StatusOK).Session.Status; state != step.wantStatus {
+			t.Fatalf("upload after %s = %q, want %q", step.token, state, step.wantStatus)
+		}
+	}
+}
+
 // The upload of a folder goes on after a reload of the page: files that are already in are completed again.
 func TestCompletingAFileOfAFolderAgainAnswersTheSame(t *testing.T) {
 	t.Parallel()

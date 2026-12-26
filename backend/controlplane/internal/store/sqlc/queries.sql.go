@@ -928,30 +928,19 @@ SELECT
   bytes_received,
   bytes_verified,
   bytes_committed,
-  (
-    (total_bytes > 0 AND bytes_committed >= total_bytes)
-    OR (
-      total_bytes = 0
-      AND EXISTS (
-        SELECT 1 FROM control_upload_session_files
-        WHERE control_upload_session_files.session_id = s.session_id
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM control_upload_session_files
-        WHERE control_upload_session_files.session_id = s.session_id
-          AND control_upload_session_files.status <> 'completed'
-      )
-    )
-  ) AS all_complete
+  COALESCE((
+    SELECT bool_and(control_upload_session_files.status = 'completed') FROM control_upload_session_files
+    WHERE control_upload_session_files.session_id = s.session_id
+  ), false)::boolean AS all_complete
 FROM control_upload_sessions AS s
 WHERE s.session_id = $1
 `
 
 type GetUploadSessionTotalsRow struct {
-	BytesReceived  int64       `json:"bytes_received"`
-	BytesVerified  int64       `json:"bytes_verified"`
-	BytesCommitted int64       `json:"bytes_committed"`
-	AllComplete    pgtype.Bool `json:"all_complete"`
+	BytesReceived  int64 `json:"bytes_received"`
+	BytesVerified  int64 `json:"bytes_verified"`
+	BytesCommitted int64 `json:"bytes_committed"`
+	AllComplete    bool  `json:"all_complete"`
 }
 
 func (q *Queries) GetUploadSessionTotals(ctx context.Context, sessionID string) (GetUploadSessionTotalsRow, error) {

@@ -75,6 +75,10 @@ place.show({ view, stage: {
 `place.reports` then holds what the engine says about the picture, and `place.faults` what went
 wrong.
 
+Do not measure the memory of a page that Playwright drives: it makes Chromium keep up to 200 MB of
+answers for the page and for each worker. And `ps` counts shared memory. Ask Chromium for the
+private footprint, with `Tracing` and `memory-infra`.
+
 ## Rules of the house
 
 **Correct first.** `docs/picture.md` says what is right. If code and text differ, one of

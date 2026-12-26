@@ -71,8 +71,9 @@ const start = async () => {
   const reader = standIn();
   let arrive!: () => void;
   let fail!: (error: Error) => void;
-  const module = new Promise<void>((resolve, reject) => {
-    arrive = resolve;
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const module = new Promise<{ memory: WebAssembly.Memory }>((resolve, reject) => {
+    arrive = () => resolve({ memory });
     fail = reject;
   });
   vi.doMock("./wasm/data", () => ({ default: () => module, LensReader: reader.LensReader }));
@@ -82,7 +83,7 @@ const start = async () => {
   // It has said that it is there.
   posted.length = 0;
   const say = (command: DataCommand) => self.onmessage?.({ data: command } as MessageEvent);
-  return { ...reader, posted, say, arrive, fail };
+  return { ...reader, memory, posted, say, arrive, fail };
 };
 
 type Worker = Awaited<ReturnType<typeof start>>;
@@ -448,7 +449,7 @@ describe("the objects of a file", () => {
     respond(new Response(Uint8Array.of(7)));
     await settle();
     expect(worker.calls).toEqual([["free"], ["new", 1, 2]]);
-    expect(worker.posted).toMatchObject([{ kind: "opened", file: 2 }]);
+    expect(worker.posted).toMatchObject([{ kind: "closed" }, { kind: "opened", file: 2 }]);
   });
 });
 
@@ -582,5 +583,24 @@ describe("the blocks of a file", () => {
     worker.say(open(2));
     await settle();
     expect(worker.calls.map(([name]) => name)).toEqual(["cancel", "free", "new"]);
+  });
+});
+
+describe("the memory of the module", () => {
+  it("is told with every file that is closed, as large as it is then", async () => {
+    const { calls, memory, posted, say } = await startWithFile();
+    memory.grow(3);
+    say({ kind: "close" });
+    say(open(2));
+    await settle();
+    memory.grow(1);
+    say({ kind: "close" });
+    await settle();
+    expect(calls.map(([name]) => name)).toEqual(["free", "new", "free"]);
+    expect(posted).toMatchObject([
+      { kind: "closed", memory: 4 * 65_536 },
+      { kind: "opened", file: 2 },
+      { kind: "closed", memory: 5 * 65_536 },
+    ]);
   });
 });

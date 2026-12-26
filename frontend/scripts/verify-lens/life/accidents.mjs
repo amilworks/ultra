@@ -2,9 +2,18 @@
 import assert from "node:assert/strict";
 import { setTimeout as pause } from "node:timers/promises";
 
-import { faultsOf, forget, placeOn, renderer, workers } from "../browsers.mjs";
+import { expectCount, faultsOf, forget, placeOn, renderer, workers } from "../browsers.mjs";
 import { crash, endGpuProcess, shake } from "../harm.mjs";
-import { expectMoment, goTo, moment, moments, pictureOf, plain } from "../made.mjs";
+import {
+  documentOf,
+  expectMoment,
+  goTo,
+  moment,
+  MOMENTS,
+  moments,
+  pictureOf,
+  plain,
+} from "../made.mjs";
 import {
   difference,
   expectNoGap,
@@ -409,6 +418,48 @@ export const ACCIDENTS = [
         return [...(await place.engine.capture()).pixels];
       }, visitor.patienceMs);
       expectAt([5, 6], pixels, "the picture is not the last one that was asked for");
+    },
+  },
+  {
+    // The memory of a data worker never shrinks, so there are others for the small one.
+    name: "a small file after a large one",
+    isOnce: true,
+    async run(visitor) {
+      // Each of the two data workers gets a chunk of 32 MiB. Only a corner of it is drawn.
+      const size = [4096, 4096, 1];
+      const document = documentOf({ size, chunk: size, type: "uint16", channels: 2 });
+      const chunk = Buffer.from(new Uint16Array(4096 * 4096).map((_, i) => i % 256).buffer);
+      const large = { document: async () => document, chunk: async () => chunk };
+      const camera = { kind: "plane", normal: "z", center: [24, 24, 0], scale: 1 };
+      const openLarge = async (leave) => {
+        const first = workers(visitor, "data.worker");
+        const left = () =>
+          workers(visitor, "data.worker").filter((worker) => first.includes(worker)).length;
+        await show(visitor, { ...moment([0, 0]), camera }, publish(large));
+        await visitor.place.evaluate((place, ms) => place.rest(ms), visitor.patienceMs);
+        assert.equal(left(), 2, "somebody was replaced who has something of the open file");
+        await leave();
+        await expectCount(visitor, "data workers of the large file", 0, left);
+      };
+      await openLarge(() => visitor.place.evaluate(({ engine }) => engine.close()));
+      // The browser keeps nothing of what this server says. So what a data worker has of the small
+      // file, whose chunks hold all slices, has to last for the next slice.
+      const asked = [];
+      const answer = ({ path, give }) => {
+        asked.push(path);
+        return give();
+      };
+      await show(visitor, moment([3, 1]), publish(moments(answer, MOMENTS)));
+      await expectMoment(visitor, this.name, [3, 1]);
+      await goTo(visitor, [3, 30]);
+      await expectMoment(visitor, this.name, [3, 30]);
+      assert.equal(new Set(asked).size, asked.length, "a chunk was loaded again");
+      // The next file may also be there at once.
+      await openLarge(() => show(visitor, moment([3, 4]), publish(moments())));
+      await expectMoment(visitor, this.name, [3, 4]);
+      await goTo(visitor, [20, 30]);
+      await expectMoment(visitor, this.name, [20, 30]);
+      assert.deepEqual(await faultsOf(visitor), []);
     },
   },
 ];

@@ -40,8 +40,8 @@ let file = 0;
 /** Whether it has been given a view. Before that the engine shows one of its own, of which nobody
  * wants to hear. */
 let hasView = false;
-/** Which data worker has which request. */
-const askedAt = new Map<number, MessagePort>();
+/** The requests that have not been answered, and which data worker has them. */
+const asked = new Map<number, { port: MessagePort; command: BlockCommand }>();
 let refresh = 0;
 /** Runs while a refresh is waited for that may never come. */
 let doubt = 0;
@@ -134,12 +134,13 @@ const tick = (engine: LensRenderer) => {
   const message = JSON.parse(engine.tick(isWaitedFor)) as TickMessage;
   for (const { id, affinity, rank, request } of message.start ?? []) {
     const port = ports[owners.of(affinity)];
-    askedAt.set(id, port);
-    ask(port, { kind: "read", file, job: id, rank, request });
+    const command: BlockCommand = { kind: "read", file, job: id, rank, request };
+    asked.set(id, { port, command });
+    ask(port, command);
   }
   for (const job of message.cancel ?? []) {
-    const port = askedAt.get(job);
-    askedAt.delete(job);
+    const port = asked.get(job)?.port;
+    asked.delete(job);
     if (port) ask(port, { kind: "cancel", job });
   }
   if (message.trouble) {
@@ -244,7 +245,7 @@ const advanceCapture = (engine: LensRenderer) => {
 
 const receiveBlock = (message: BlockEvent) => {
   // An answer to a request of an earlier renderer, or one that was cancelled.
-  if (!askedAt.delete(message.job)) return;
+  if (!asked.delete(message.job)) return;
   guard((engine) => {
     if (message.kind === "block") {
       const { job, stats, samples, sent, waited } = message;
@@ -317,6 +318,19 @@ const obey = (engine: LensRenderer, command: RenderCommand) => {
     case "retry":
       engine.retry();
       break;
+    case "reader": {
+      const { index, port } = command;
+      const before = ports[index];
+      before.close();
+      ports[index] = port;
+      hear(port, receiveBlock);
+      for (const request of asked.values()) {
+        if (request.port !== before) continue;
+        request.port = port;
+        ask(port, request.command);
+      }
+      break;
+    }
     case "capture":
       // A second one replaces the first.
       replyCapture(null);

@@ -803,3 +803,111 @@ describe("the end of a LensEngine", () => {
     }
   });
 });
+
+describe("a data worker that has grown with a file", () => {
+  const MIB = 1024 * 1024;
+
+  /** An engine with a file. `leave` closes it, and its data workers then have so many MiB. */
+  const start = async (module = async () => ({}) as WebAssembly.Module) => {
+    const world = build({ module });
+    await settle();
+    await show(world);
+    const leave = async (...memory: number[]) => {
+      world.engine.close();
+      for (const [i, mib] of memory.entries()) {
+        world.datas[i].say({ kind: "closed", memory: mib * MIB });
+      }
+      await settle();
+    };
+    return { ...world, leave };
+  };
+
+  it("is replaced when that is closed, before there is another file", async () => {
+    const { engine, datas, latest, leave } = await start();
+    await leave(90, 33);
+    expect(datas).toHaveLength(4);
+    for (const index of [0, 1]) {
+      const [old, next] = [datas[index], datas[2 + index]];
+      // It asks for nothing but a word, which comes as soon as it has its module.
+      expect(next.kinds).toEqual(["init", "close"]);
+      expect(old.isTerminated).toBe(false);
+      next.say({ kind: "closed", memory: MIB });
+      expect(old.isTerminated).toBe(true);
+      expect(next.kinds).toEqual(["init", "close", "connect"]);
+      expect(latest().all("reader")[index].index).toBe(index);
+    }
+    engine.open(document_).catch(() => undefined);
+    expect(datas.map((data) => data.all("open").length)).toEqual([1, 1, 1, 1]);
+    expect(datas.map((data) => data.late)).toEqual([0, 0, 0, 0]);
+  });
+
+  it("stays if that is little", async () => {
+    const { datas, leave } = await start();
+    await leave(32, 5);
+    expect(datas).toHaveLength(2);
+  });
+
+  it("answers about the next file until the new one can, which gets the rest", async () => {
+    const { engine, datas, leave } = await start();
+    await leave(90, 5);
+    const [old, , next] = datas;
+    const promise = engine.open(document_);
+    old.say({ kind: "opened", file: fileOf(old), opened });
+    await promise;
+    const answers = [engine.probe(0, [1, 2, 3], [0]), engine.probe(0, [4, 5, 6], [0])];
+    // This one goes to the other worker.
+    engine.contrast(1).catch(() => undefined);
+    const [first, second] = old.all("probe");
+    const values = [{ code: "42", physical: 42 }];
+    old.say({ kind: "values", id: first.id, values });
+    next.say({ kind: "closed", memory: MIB });
+    expect(next.kinds).toEqual(["init", "close", "connect", "open", "probe"]);
+    expect(next.all("open")).toEqual(old.all("open").slice(-1));
+    expect(next.all("probe")).toEqual([second]);
+    // It has ended, and is not heard any more.
+    old.say({ kind: "values", id: second.id, values: [] });
+    next.say({ kind: "values", id: second.id, values });
+    await expect(Promise.all(answers)).resolves.toEqual([values, values]);
+  });
+
+  it("gets one successor, however many files are closed meanwhile", async () => {
+    const { engine, datas, leave } = await start();
+    await leave(90, 5);
+    engine.open(document_).catch(() => undefined);
+    await leave(90, 5);
+    expect(datas).toHaveLength(3);
+  });
+
+  it.each(["gets no module", "stops", "says that it has stopped"])(
+    "stays if the new one %s, until the next file is closed",
+    async (what) => {
+      const module = vi.fn(async () => ({}) as WebAssembly.Module);
+      const { engine, events, datas, leave } = await start(module);
+      if (what === "gets no module") module.mockRejectedValueOnce(new Error("503"));
+      await leave(90, 5);
+      const next = datas[2];
+      if (what === "stops") next.stop("crash", "trap");
+      if (what === "says that it has stopped") next.say({ kind: "stopped", message: "trap" });
+      expect(datas.map((data) => data.isTerminated)).toEqual([false, false, true]);
+      expect([events.onFault.mock.calls, events.onStopped.mock.calls]).toEqual([[], []]);
+      engine.open(document_).catch(() => undefined);
+      await leave(90, 5);
+      expect(datas).toHaveLength(4);
+    },
+  );
+
+  it.each(["another data worker stops", "the engine ends"])(
+    "takes the new one with it if %s",
+    async (what) => {
+      const { engine, renders, datas, leave } = await start();
+      await leave(90, 5);
+      const next = datas[2];
+      if (what === "the engine ends") engine.dispose();
+      else datas[1].stop("crash", "trap");
+      expect(next.isTerminated).toBe(true);
+      next.say({ kind: "closed", memory: MIB });
+      await settle();
+      expect(renders.flatMap((renderer) => renderer.all("reader"))).toEqual([]);
+    },
+  );
+});

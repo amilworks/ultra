@@ -118,9 +118,11 @@ never fails because a file is large. One large block may be under way on top of 
 allows, because the first parts of a picture do not wait for it.
 
 The data workers keep 256 MiB of chunks between them, on a phone 48 MiB. While one of them puts a
-large block together it needs up to 60 MiB more, and WebAssembly never gives memory back. So with
-six workers the page grew to 2.5 GB in a long session with files of up to 5 GB, and the browser's
-graphics process to 2 GB. A minute after the viewer is left, both have given it back.
+large block together it needs up to 60 MiB more, and WebAssembly never gives memory back. So a
+worker that has grown with a file is replaced as soon as that is closed. A page with the whole app
+that has shown ten files of up to 5 GB has about 700 MB, for a few seconds up to 1.3 GB, and the
+browser's graphics process up to 1.8 GB. With a small file after them the page has about 150 MB. A
+minute after the viewer is left, both have given it back.
 
 ## When something breaks
 

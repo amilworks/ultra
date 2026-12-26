@@ -21,6 +21,9 @@ import type {
 /** A port or a canvas: something that only one thread can have. */
 export class Single {
   isGone = false;
+
+  /** Of a port, the other end of its channel. */
+  constructor(readonly other: Single | null = null) {}
 }
 
 /** A worker that writes down what it is told. */
@@ -124,7 +127,7 @@ export const build = (options: Partial<Platform> = {}) => {
     "MessageChannel",
     class {
       port1 = new Single();
-      port2 = new Single();
+      port2 = new Single(this.port1);
     },
   );
   const renders: RenderThread[] = [];

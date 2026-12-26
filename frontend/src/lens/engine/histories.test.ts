@@ -1,5 +1,5 @@
-/** What no single test thinks of: files that open, are refused and closed, workers that stop,
- * modules that come late, questions and pictures, in any order. */
+/** What no single test thinks of: files that open, are refused and closed, workers that stop or
+ * grow, modules that come late, questions and pictures, in any order. */
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -13,6 +13,7 @@ import {
   reportOf,
   settle,
   shownBy,
+  type Single,
   stageOf,
   viewOf,
 } from "./standIns";
@@ -32,7 +33,8 @@ const numbers = (seed: number) => () => {
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 };
 
-/** Plays one history. Returns what is wrong, and whether the engine gave up. */
+/** Plays one history. Returns what is wrong, whether the engine gave up, and how many data workers
+ * were replaced because they had grown. */
 const play = async (seed: number) => {
   const next = numbers(seed);
   const pick = <T>(list: readonly T[]) => list[Math.floor(next() * list.length)];
@@ -60,12 +62,23 @@ const play = async (seed: number) => {
   };
   const refused = new Set<number>();
   const isAlive = (thread: { isTerminated: boolean }) => !thread.isTerminated;
-  /** Says what it has found in the file. All of them find the same. */
-  const readFile = (thread: DataThread) => {
-    const file = fileOf(thread);
-    if (file < 0) return;
-    if (refused.has(file)) thread.say({ kind: "refused", file, message: "no picture" });
-    else thread.say({ kind: "opened", file, opened });
+  /** Without a module it does not hear anything. */
+  const isReader = (thread: DataThread) => isAlive(thread) && thread.all("init").length > 0;
+  const heard = new Map<DataThread, number>();
+  /** Answers what it was told about files since the last time. All of them find the same in a file,
+   * and some have grown with it. */
+  const readOn = (thread: DataThread) => {
+    const commands = thread.commands.slice(heard.get(thread));
+    heard.set(thread, thread.commands.length);
+    for (const command of commands) {
+      if (command.kind === "close") {
+        thread.say({ kind: "closed", memory: pick([1, 100]) * 2 ** 20 });
+      } else if (command.kind === "open") {
+        const { file } = command;
+        if (refused.has(file)) thread.say({ kind: "refused", file, message: "no picture" });
+        else thread.say({ kind: "opened", file, opened });
+      }
+    }
   };
   const answerAll = () => {
     for (const thread of world.datas.filter(isAlive)) {
@@ -86,7 +99,7 @@ const play = async (seed: number) => {
   const actions: Record<string, () => unknown> = {
     open: () => {
       follow(engine.open(document_));
-      if (next() < 0.1) refused.add(fileOf(world.datas[world.datas.length - 1]));
+      if (next() < 0.1) refused.add(Math.max(...world.datas.filter(isAlive).map(fileOf)));
       another({ view: null, scale: camera.scale });
     },
     close: () => {
@@ -109,8 +122,8 @@ const play = async (seed: number) => {
       another({ scale });
     },
     read: () => {
-      const readers = world.datas.filter((thread) => isAlive(thread) && thread.all("open").length);
-      if (readers.length) readFile(pick(readers));
+      const readers = world.datas.filter(isReader);
+      if (readers.length) readOn(pick(readers));
     },
     ask: () => {
       const controller = new AbortController();
@@ -147,10 +160,21 @@ const play = async (seed: number) => {
   await late.arrive();
   const isOver = events.onStopped.mock.calls.length > 0;
   if (!isOver) {
+    // First those that have grown, and then the new ones in their place.
+    for (let i = 0; i < 2; i++) {
+      world.datas.filter(isReader).forEach(readOn);
+      await late.arrive();
+    }
     const readers = world.datas.filter(isAlive);
     check(readers.length === 2, "not two data workers");
     check(world.renders.filter(isAlive).length === 1, "not one renderer");
-    readers.forEach(readFile);
+    const [{ ports }] = world.latest().all("init");
+    for (const { index, port } of world.latest().all("reader")) ports[index] = port;
+    const ends = (ports as unknown as Single[]).map(({ other }) => other);
+    const connected = readers.map((thread) => thread.all("connect").pop()?.port as unknown);
+    const isRight = ends.every((end) => connected.includes(end));
+    check(isRight, "the renderer asks a worker that has ended");
+    readers.forEach(readOn);
     answerAll();
     await settle();
     check(waiting === 0, "somebody waits for an answer that nobody will give");
@@ -176,7 +200,8 @@ const play = async (seed: number) => {
   check(!all.some((thread) => thread.late), "a worker was told something after its end");
   check(container.children.length === 0, "a canvas is left");
   check(events.onStopped.mock.calls.length <= 1, "it stopped twice");
-  return { problems: [...problems], isOver };
+  const replaced = world.renders.flatMap((thread) => thread.all("reader")).length;
+  return { problems: [...problems], isOver, replaced };
 };
 
 describe("any order of events", () => {
@@ -186,15 +211,17 @@ describe("any order of events", () => {
   });
 
   it("ends with the picture that was asked for last, and every promise ends", async () => {
-    let over = 0;
+    let [over, allReplaced] = [0, 0];
     for (let seed = 1; seed <= HISTORIES; seed++) {
-      const { problems, isOver } = await play(seed);
+      const { problems, isOver, replaced } = await play(seed);
       expect({ seed, problems }).toEqual({ seed, problems: [] });
       if (isOver) over += 1;
+      allReplaced += replaced;
     }
     // Some engines give up, most do not.
     expect(over).toBeGreaterThan(HISTORIES / 20);
     expect(over).toBeLessThan(HISTORIES / 2);
+    expect(allReplaced).toBeGreaterThan(HISTORIES / 5);
     // It takes a second, but not on a machine that is busy with other tests.
   }, 60_000);
 });

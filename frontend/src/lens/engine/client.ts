@@ -79,6 +79,8 @@ const superseded = () => new DOMException("Not needed any more", "AbortError");
 /** Any other number would silently become one of these on its way into the reader. */
 const isIndex = (number: number) => Number.isInteger(number) && number >= 0 && number < 2 ** 32;
 
+type DataThread = Thread<DataCommand, DataEvent>;
+
 interface Waiting {
   resolve(value: unknown): void;
   reject(error: Error): void;
@@ -107,12 +109,16 @@ const CACHE_MIB = { handheld: 48, desk: 256 };
  * blocks of a slice are often in the same chunks. How many are open in all is limited by the
  * renderer, which does not ask for more blocks than it can take. */
 const FETCHES = 24;
+/** With more memory than this after a file, a data worker is replaced. */
+const GROWN_BYTES = 32 * 1024 * 1024;
 /** A finished picture takes a moment from the worker to the screen. */
 const PRESENT_MS = 500;
 
 export class LensEngine {
   private render: Thread<RenderCommand, RenderEvent> | null = null;
-  private data: Thread<DataCommand, DataEvent>[] = [];
+  private data: DataThread[] = [];
+  /** Data workers that are starting, each with the one of these whose place it takes. */
+  private readonly next = new Map<DataThread, DataThread>();
   /** Whether the workers have their modules. What was said before is said again then. */
   private canDraw = false;
   private canRead = false;
@@ -326,8 +332,7 @@ export class LensEngine {
     this.stopListening();
     this.render?.terminate();
     this.render = null;
-    for (const thread of this.data) thread.terminate();
-    this.data = [];
+    this.endData();
     this.element?.remove();
   }
 
@@ -371,7 +376,7 @@ export class LensEngine {
     return answer;
   }
 
-  private readerFor(turn: number): Thread<DataCommand, DataEvent> | undefined {
+  private readerFor(turn: number): DataThread | undefined {
     return this.data[turn % this.data.length];
   }
 
@@ -396,21 +401,10 @@ export class LensEngine {
   // --- Workers ---
 
   private startData(): void {
-    for (const thread of this.data) thread.terminate();
+    this.endData();
     this.canRead = false;
     const { machine } = this.platform;
-    this.data = Array.from({ length: machine.workers }, () => {
-      const thread = this.platform.dataThread();
-      thread.listen(
-        (event) => {
-          if (this.data.includes(thread)) this.onData(event);
-        },
-        (reason, message) => {
-          if (this.data.includes(thread)) this.recover(reason, message, "data");
-        },
-      );
-      return thread;
-    });
+    this.data = Array.from({ length: machine.workers }, () => this.dataThread());
     const threads = this.data;
     this.platform.module("data").then(
       (module) => {
@@ -418,12 +412,71 @@ export class LensEngine {
         this.canRead = true;
         for (const thread of threads) thread.post({ kind: "init", module });
         this.sendFile();
-        for (const { command, turn } of this.questions.values()) {
-          this.readerFor(turn)?.post(command);
-        }
       },
       (error: Error) => this.giveUp("download", error.message),
     );
+  }
+
+  private endData(): void {
+    for (const thread of [...this.data, ...this.next.keys()]) thread.terminate();
+    this.data = [];
+    this.next.clear();
+  }
+
+  private dataThread(): DataThread {
+    const thread = this.platform.dataThread();
+    thread.listen(
+      (event) => {
+        if (this.data.includes(thread)) this.onData(event, thread);
+        else this.onNext(event, thread);
+      },
+      (reason, message) => {
+        if (this.data.includes(thread)) this.recover(reason, message, "data");
+        else this.giveUpNext(thread);
+      },
+    );
+    return thread;
+  }
+
+  /** Puts a new data worker in the place of one whose memory has grown with a file that is closed.
+   * A module never gives memory back, only the end of its worker does. The old one answers until
+   * the new one can, and stays if that does not start. */
+  private renew(old: DataThread): void {
+    if ([...this.next.values()].includes(old)) return;
+    const thread = this.dataThread();
+    this.next.set(thread, old);
+    this.platform.module("data").then(
+      (module) => {
+        if (!this.next.has(thread)) return;
+        thread.post({ kind: "init", module });
+        // It has nothing to close, and says so as soon as it has its module.
+        thread.post({ kind: "close" });
+      },
+      () => this.giveUpNext(thread),
+    );
+  }
+
+  /** One of the new ones has its module, or has stopped before that. */
+  private onNext(event: DataEvent, thread: DataThread): void {
+    const old = this.next.get(thread);
+    if (!old) return;
+    if (event.kind !== "closed") {
+      this.giveUpNext(thread);
+      return;
+    }
+    this.next.delete(thread);
+    const index = this.data.indexOf(old);
+    this.data[index] = thread;
+    const { port1, port2 } = new MessageChannel();
+    thread.post({ kind: "connect", port: port1 }, [port1]);
+    this.render?.post({ kind: "reader", index, port: port2 }, [port2]);
+    // The next file may be open already.
+    this.sendFile([thread]);
+    old.terminate();
+  }
+
+  private giveUpNext(thread: DataThread): void {
+    if (this.next.delete(thread)) thread.terminate();
   }
 
   private startRender(): void {
@@ -500,11 +553,12 @@ export class LensEngine {
     }
   }
 
-  private sendFile(): void {
+  /** Tells data workers about the open file, and asks them what nobody has answered yet. */
+  private sendFile(threads = this.data): void {
     if (!this.file) return;
     const { handheld, workers } = this.platform.machine;
     const cache = handheld ? CACHE_MIB.handheld : CACHE_MIB.desk;
-    for (const thread of this.data) {
+    for (const thread of threads) {
       thread.post({
         kind: "open",
         file: this.file.number,
@@ -512,10 +566,13 @@ export class LensEngine {
         cacheMib: Math.floor(cache / workers),
         fetches: FETCHES,
       });
+      for (const { command, turn } of this.questions.values()) {
+        if (this.readerFor(turn) === thread) thread.post(command);
+      }
     }
   }
 
-  private onData(event: DataEvent): void {
+  private onData(event: DataEvent, thread: DataThread): void {
     switch (event.kind) {
       case "opened":
         // All of them read the document. One answer is enough.
@@ -529,6 +586,9 @@ export class LensEngine {
         if (event.file !== this.file?.number) return;
         this.opening?.reject(new LensRefusedError(event.message));
         this.opening = null;
+        break;
+      case "closed":
+        if (event.memory > GROWN_BYTES) this.renew(thread);
         break;
       case "values":
         this.settle(this.questions, event.id, ({ resolve }) => resolve(event.values));

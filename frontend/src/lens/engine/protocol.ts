@@ -538,6 +538,9 @@ export type RenderCommand =
   | { kind: "stage"; stage: Stage }
   | { kind: "gesture"; viewport: number; gesture: Gesture }
   | { kind: "retry" }
+  /** Another data worker is there in the place of the one with this number. What that has not
+   * answered is asked again. */
+  | { kind: "reader"; index: number; port: MessagePort }
   /** Takes the picture when it is at rest, and in any case after `withinMs`. */
   | { kind: "capture"; id: number; withinMs: number };
 
@@ -595,6 +598,9 @@ export type DataCommand =
 export type DataEvent =
   | { kind: "opened"; file: number; opened: Opened }
   | { kind: "refused"; file: number; message: string }
+  /** No file is open. `memory` is what the module has taken until now, in bytes. It never gives any
+   * back. */
+  | { kind: "closed"; memory: number }
   | { kind: "values"; id: number; values: SampleValue[] }
   | { kind: "histogram"; id: number; histogram: Histogram | null }
   | { kind: "contrast"; id: number; contrast: Contrast | null }

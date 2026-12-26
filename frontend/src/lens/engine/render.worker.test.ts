@@ -87,6 +87,13 @@ const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 /** Until the next refresh of the screen. */
 const frame = () => pass(16);
 
+/** The end of a channel to a data worker. */
+const port = () => ({
+  onmessage: null as ((message: { data: BlockEvent }) => void) | null,
+  postMessage: vi.fn(),
+  close: vi.fn(),
+});
+
 /** Loads the worker into this thread, with two data workers. */
 const start = async (graphics: GraphicsInterface = "webgpu", handheld = false) => {
   vi.resetModules();
@@ -111,10 +118,7 @@ const start = async (graphics: GraphicsInterface = "webgpu", handheld = false) =
 
   const gl = { OUT_OF_MEMORY: 1285, getError: vi.fn(() => 0) };
   const canvas = Object.assign(new EventTarget(), { getContext: () => gl });
-  const ports = [0, 1].map(() => ({
-    onmessage: null as ((message: { data: BlockEvent }) => void) | null,
-    postMessage: vi.fn(),
-  }));
+  const ports = [port(), port()];
   const say = (command: RenderCommand) => self.onmessage?.({ data: command } as MessageEvent);
   say({
     kind: "init",
@@ -718,5 +722,30 @@ describe("a picture to save", () => {
       { kind: "captured", id: 6, captured: null },
       { kind: "stopped", reason: "crash", message: "Array buffer allocation failed" },
     ]);
+  });
+});
+
+describe("a data worker in the place of another one", () => {
+  it("gets the requests that the one before has not answered, and all that follow", async () => {
+    const { engine, ports, say, tick } = await startWithGpu();
+    const [before, other] = ports;
+    say(openFile);
+    const request = (id: number, affinity = 7) => ({ id, affinity, rank: id, request: `${id}` });
+    await tick({ start: [request(1), request(2), request(3), request(4), request(5, 8)] });
+    await tick({ cancel: [2] });
+    const block = { stats: new Float64Array(3), samples: new Uint8Array(1), sent: 64 };
+    before.onmessage?.({ data: { kind: "block", job: 1, ...block } });
+    const next = port();
+    say({ kind: "reader", index: 0, port: next as unknown as MessagePort });
+    await tick({ start: [request(6)], cancel: [4] });
+    const read = (id: number) => ({ kind: "read", file: 3, job: id, rank: id, request: `${id}` });
+    const heard = next.postMessage.mock.calls.map(([command]) => command);
+    expect(heard).toEqual([read(3), read(4), read(6), { kind: "cancel", job: 4 }]);
+    expect(before.close).toHaveBeenCalled();
+    expect(other.close).not.toHaveBeenCalled();
+    expect(other.postMessage).toHaveBeenCalledTimes(1);
+    engine.calls.length = 0;
+    next.onmessage?.({ data: { kind: "block", job: 3, ...block } });
+    expect(engine.calls).toEqual([["blockArrived", 3, block.stats, block.samples, 64, undefined]]);
   });
 });

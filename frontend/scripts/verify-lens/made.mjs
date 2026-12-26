@@ -47,18 +47,22 @@ export const documentOf = ({ size, chunk, type, times = 1, channels = 1, levels 
 };
 
 /** A file of which every picture tells what it is: how red it is counts times, and how green it
- * is counts slices. The last bit is a pattern, because what is all the same is not stored. */
+ * is counts slices, of which each chunk holds `depth`. The last bit is a pattern, because what is
+ * all the same is not stored. */
 export const MOMENTS = 40;
 export const codeOf = (number) => 10 + 6 * number;
-export const moments = (answer) => ({
+export const moments = (answer, depth = 1) => ({
   document: async () => {
-    const size = { size: [64, 64, MOMENTS], chunk: [32, 32, 1], times: MOMENTS, channels: 2 };
+    const size = { size: [64, 64, MOMENTS], chunk: [32, 32, depth], times: MOMENTS, channels: 2 };
     return documentOf({ ...size, type: "uint8" });
   },
   chunk: async (inStore) => {
-    const [, , time, channel, slice] = inStore.split("/").map(Number);
-    const code = codeOf(channel === 0 ? time : slice);
-    return Buffer.from(Uint8Array.from({ length: 32 * 32 }, (_, i) => code + (i % 2)));
+    const [, , time, channel, z] = inStore.split("/").map(Number);
+    const samples = Array.from({ length: depth }, (_, i) => {
+      const code = codeOf(channel === 0 ? time : z * depth + i);
+      return Uint8Array.from({ length: 32 * 32 }, (_, j) => code + (j % 2));
+    });
+    return Buffer.concat(samples);
   },
   answer,
 });

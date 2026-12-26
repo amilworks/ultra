@@ -50,6 +50,8 @@ interface OpenFile {
   news: Pick<Extract<BlockEvent, { kind: "block" }>, "sent" | "waited">;
 }
 
+/** That of the module. It is there before any command is carried out. */
+let memory!: WebAssembly.Memory;
 let file: OpenFile | null = null;
 /** The last file that this worker was told to open. */
 let latest = 0;
@@ -328,6 +330,7 @@ const handle = (command: DataCommand) => {
       return;
     case "close":
       close();
+      post({ kind: "closed", memory: memory.buffer.byteLength });
       return;
     case "init":
       return;
@@ -375,7 +378,12 @@ const ready = new Promise<unknown>((resolve) => {
 const receive = (command: DataCommand) => {
   if (command.kind === "init") {
     const module = initModule({ module_or_path: command.module });
-    module.catch((error) => stop(messageOf(error)));
+    module.then(
+      (exports) => {
+        memory = exports.memory;
+      },
+      (error) => stop(messageOf(error)),
+    );
     begin(module);
   } else {
     ready.then(

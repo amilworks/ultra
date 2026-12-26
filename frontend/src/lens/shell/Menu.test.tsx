@@ -68,6 +68,7 @@ const show = (like: FileLike, given: Partial<MenuProps> = {}, change: Partial<Le
     session,
     name: "scan.nii.gz",
     downloadUrl: "/files/scan/download",
+    isFolder: false,
     fullscreen: { isOn: false, toggle: vi.fn(), leave: vi.fn() },
     onKeys: vi.fn(),
     onUsePrevious: vi.fn(),
@@ -435,6 +436,7 @@ it("from the button in the toolbar takes the picture of the stage, too", () => {
   const offered = {
     name: "scan.nii.gz",
     downloadUrl: null,
+    isFolder: false,
     fullscreen: { isOn: false, toggle: vi.fn(), leave: vi.fn() },
     onKeys: vi.fn(),
     onUsePrevious: null,

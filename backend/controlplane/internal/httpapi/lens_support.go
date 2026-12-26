@@ -54,7 +54,7 @@ const (
 type lensSupport struct {
 	Supported bool   `json:"supported"`
 	Reason    string `json:"reason,omitempty"`
-	// Format is what the engine opens the file as. A store has no single file to download.
+	// Format is what the engine opens the file as. A store is a folder, which is downloaded as one ZIP file.
 	Format string `json:"format,omitempty"`
 }
 

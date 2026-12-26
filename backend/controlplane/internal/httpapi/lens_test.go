@@ -40,6 +40,8 @@ type lensTestServer struct {
 	memory  *store.MemoryStore
 	root    string
 	engine  *lensEngine
+	// archives are the stores that were downloaded last.
+	archives *bundleArchives
 }
 
 func newLensTestServer(t *testing.T, changes ...func(*ServerDeps)) *lensTestServer {
@@ -53,12 +55,14 @@ func newLensTestServer(t *testing.T, changes ...func(*ServerDeps)) *lensTestServ
 		LensEngineEnabled: true,
 		LensEngineFormats: []string{lensFormatOMEZarr, lensFormatNIfTI},
 		lens:              newLensEngine(),
+		bundleArchives:    &bundleArchives{},
 	}
 	for _, change := range changes {
 		change(&deps)
 	}
 	server := &lensTestServer{
 		t: t, handler: NewRouter(deps), memory: memory, root: deps.UploadRoot, engine: deps.lens,
+		archives: deps.bundleArchives,
 	}
 	// Copies are written in the background, also after the last answer of a test. They have
 	// to end before the directory is removed.

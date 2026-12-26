@@ -4201,20 +4201,51 @@ paths:
   /v2/resources/{file_id}/download:
     get:
       operationId: downloadResource
+      description: >-
+        The file as it was uploaded. An OME-Zarr store, which is a folder, comes as one ZIP file that is
+        put together on the way: the folder, with its files as they are. The same store always gives the
+        same bytes. Range goes on where a download broke off.
       parameters:
         - $ref: "#/components/parameters/FileID"
       responses:
         "200":
-          description: Original committed resource bytes
+          description: Original committed resource bytes, or the ZIP file of a store
           headers:
             Content-Disposition:
               schema: { type: string }
               description: Attachment filename for the downloaded resource
+            Content-Length:
+              required: true
+              schema: { type: integer, format: int64, minimum: 0 }
+            ETag:
+              schema: { type: string }
+              description: Names the bytes of the ZIP file of a store. Left out for a file.
           content:
             application/octet-stream:
               schema:
                 type: string
                 format: binary
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        "206":
+          description: Requested byte range
+          headers:
+            Content-Range:
+              required: true
+              schema: { type: string, example: "bytes 1000-1999/5000" }
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        "416":
+          description: The range begins behind the end
   /v2/resources/{file_id}/text-head:
     get:
       operationId: getResourceTextHead

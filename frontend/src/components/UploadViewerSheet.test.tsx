@@ -664,6 +664,14 @@ describe("UploadViewerWorkspace with Lens", () => {
     expect(await screen.findByRole("link", { name: "Download original" })).toBeInTheDocument();
   });
 
+  it("offers a store that nothing can show as a zip", async () => {
+    const store = { ...scan, original_name: "scan.ome.zarr" };
+    const info = { kind: "unsupported", decodable: false, lens: { supported: false } } as const;
+    workspace([store], async () => infoAbout(store, info as Partial<UploadViewerInfo>));
+    expect(await screen.findByRole("link", { name: "Download as zip" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Download original" })).not.toBeInTheDocument();
+  });
+
   it("says how large a file is once that is known, and nothing wrong before", async () => {
     const { onFileChange } = open();
     expect(await lens()).toHaveTextContent("TIF · 4.1 MB");

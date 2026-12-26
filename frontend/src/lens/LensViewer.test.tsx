@@ -711,11 +711,12 @@ describe("Esc", () => {
 describe("the menu", () => {
   const openMenu = () => fireEvent.contextMenu(screen.getByRole("application"));
 
-  it("offers the original of a file, and not of a store, which is a folder", async () => {
+  it("offers the original of a file, and a store, which is a folder, as a ZIP file", async () => {
     const { change } = await mountOpen();
     openMenu();
     expect(screen.getByRole("menuitem", { name: "Download original" })).toBeInTheDocument();
     change({ isFolder: true });
+    expect(screen.getByRole("menuitem", { name: "Download as zip" })).toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "Download original" })).not.toBeInTheDocument();
   });
 

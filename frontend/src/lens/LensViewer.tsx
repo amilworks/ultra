@@ -159,8 +159,10 @@ export function LensViewer(props: LensViewerProps) {
   const showsPanel = session !== null && hasPanel(session.file) && !isAlone;
   // Nearly every file has one. Its place is kept, so that the words do not move when it comes.
   const keepsPlace = session === null && isWaiting && !isAlone;
-  const downloadUrl = fileId === null || isFolder ? null : apiClient.resourceDownloadUrl(fileId);
-  const offered: Offered = { name, downloadUrl, fullscreen, onKeys: showKeys, onUsePrevious };
+  const downloadUrl = fileId === null ? null : apiClient.resourceDownloadUrl(fileId);
+  const offered: Offered = {
+    name, downloadUrl, isFolder, fullscreen, onKeys: showKeys, onUsePrevious,
+  };
   const onMenuClosed = () => {
     if (shell && session) focusStage(shell, session);
   };

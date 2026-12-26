@@ -477,9 +477,9 @@ The reader adds the ones it finds itself. An unknown code is shown as it is.
 with `disabled` or `format`, the reasons of the `415` answer that the name and the type of the
 file, its first bytes and a copy tell. So the document can still refuse a file for which `/viewer`
 said yes. `format` is `ome-zarr`, `nifti`, `tiff`, `png`, `jpeg` or `converted`. A name does not tell
-it, because it can be wrong or changed. A store has no single file that could be downloaded, so the
-interface offers that only for the others. Without the field, with `false`, or after such a refusal
-the interface opens the previous viewer.
+it, because it can be wrong or changed. A store is a folder, which
+`GET /v2/resources/{id}/download` sends as one ZIP file, so there the interface says "Download as
+zip". Without the field, with `false`, or after such a refusal the interface opens the previous viewer.
 
 If the engine opens files of this kind and the previous viewer fails, `/viewer` answers `200` with
 that viewer's "unsupported" description plus this field, instead of an error. The `message` in it

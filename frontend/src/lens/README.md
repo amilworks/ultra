@@ -307,8 +307,8 @@ unequal samples count as what they are.
 
 **The menu:** Fit image to view · Measure · Copy position and value · Copy picture · Save
 picture · Download original · Show as channels · Full screen · Keys · Use the previous viewer.
-"Keys" opens the list that `?` opens; it is not there on a touch screen. "Download original" is
-not there for a store, which is a folder. "Show as channels" is there for a colour picture, and
+"Keys" opens the list that `?` opens; it is not there on a touch screen. For a store, which is a
+folder, "Download original" is "Download as zip". "Show as channels" is there for a colour picture, and
 "Show as a color picture" for three channels, unless they are a stack with more than 8 bits: those
 are stains. The menu stands where it was asked for,
 also if it was open in another place, and under a finger always inside the window.
@@ -605,5 +605,4 @@ useful to others is added there or in `components/ui`, not here.
 - One contrast for all files of a row, so that what is brighter looks brighter.
 - A play button for time.
 - Marks for pixels that are darker or brighter than the window.
-- Downloading a store as one file.
 - Videos through the slices or the time points, and masks by a threshold.

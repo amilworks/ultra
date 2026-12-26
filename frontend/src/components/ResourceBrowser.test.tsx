@@ -2250,6 +2250,17 @@ describe("ResourceBrowser", () => {
     expect(downloadItem).toHaveAttribute("download", "prairie-cell-image.png");
   });
 
+  it("offers a store, which is a folder, as a zip", async () => {
+    const store = { ...imageResource, original_name: "scan.ome.zarr" };
+    render(<ResourceBrowser {...baseProps} resources={[store]} />);
+
+    fireEvent.contextMenu(document.querySelector(TILE) as HTMLElement);
+    const downloadItem = await screen.findByRole("menuitem", { name: "Download as zip" });
+
+    expect(downloadItem).toHaveAttribute("href", "/download/file_image");
+    expect(screen.queryByRole("menuitem", { name: "Download" })).not.toBeInTheDocument();
+  });
+
   it("renames a resource through the resource context menu", async () => {
     const onRenameResource = vi.fn().mockResolvedValue(undefined);
     render(<ResourceBrowser {...baseProps} onRenameResource={onRenameResource} />);

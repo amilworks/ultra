@@ -304,12 +304,13 @@ function OpenInTab({ href }: { href: string }) {
   );
 }
 
-function DownloadOriginal({ href }: { href: string }) {
+/** `isFolder` says that the server sends a folder, as one ZIP file. */
+function DownloadOriginal({ href, isFolder }: { href: string; isFolder: boolean }) {
   return (
     <Button asChild variant="outline">
       <a href={href} download>
         <Download aria-hidden="true" />
-        Download original
+        {isFolder ? "Download as zip" : "Download original"}
       </a>
     </Button>
   );
@@ -357,16 +358,22 @@ function DownloadOnlyPanel({
   title,
   message,
   downloadUrl,
+  isFolder = false,
   ...props
 }: {
   title: string;
   message: string;
   downloadUrl: string;
+  isFolder?: boolean;
   "aria-label": string;
 }) {
   return (
     <ViewerFrame {...props}>
-      <EmptyState className="m-auto" title={title} action={<DownloadOriginal href={downloadUrl} />}>
+      <EmptyState
+        className="m-auto"
+        title={title}
+        action={<DownloadOriginal href={downloadUrl} isFolder={isFolder} />}
+      >
         {message}
       </EmptyState>
     </ViewerFrame>
@@ -601,6 +608,10 @@ export function UploadViewerWorkspace({
     !selectedViewerError;
   const [hadLens, setHadLens] = useState(false);
   const showsLens = usesLens || (hadLens && isPictureAwaited);
+  /** A store is a folder, which is downloaded as one ZIP file. */
+  const isFolder =
+    selectedViewerInfo?.lens?.format === "ome-zarr" ||
+    isDirectoryBundleName(selectedFile?.original_name ?? "");
   if (hadLens !== showsLens) {
     setHadLens(showsLens);
   }
@@ -783,10 +794,7 @@ export function UploadViewerWorkspace({
           <LensViewer
             fileId={usesLens ? selectedFileId : null}
             name={selectedFile.original_name}
-            isFolder={
-              selectedViewerInfo?.lens?.format === "ome-zarr" ||
-              isDirectoryBundleName(selectedFile.original_name)
-            }
+            isFolder={isFolder}
             context={fileContext}
             apiClient={apiClient}
             memory={presentMemory()}
@@ -809,6 +817,7 @@ export function UploadViewerWorkspace({
           title="Preview unavailable"
           message={selectedViewerInfo.message ?? "This file format can’t be previewed by the image engine yet."}
           downloadUrl={apiClient.resourceDownloadUrl(selectedViewerInfo.file_id)}
+          isFolder={isFolder}
         />
       );
     }

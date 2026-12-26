@@ -108,6 +108,8 @@ type ServerDeps struct {
 	noteModelFeatures noteModelFeatureConfig
 	// lens holds what the Lens routes share between requests. Set by NewRouter.
 	lens *lensEngine
+	// bundleArchives are the ZIP files as which stores were downloaded last. Set by NewRouter.
+	bundleArchives *bundleArchives
 }
 
 type workerAuthState int
@@ -635,6 +637,9 @@ func NewRouter(deps ServerDeps) http.Handler {
 	}
 	if deps.lens == nil {
 		deps.lens = newLensEngine()
+	}
+	if deps.bundleArchives == nil {
+		deps.bundleArchives = &bundleArchives{}
 	}
 	if unknown := deps.unknownLensFormats(); deps.LensEngineEnabled && len(unknown) > 0 {
 		slog.Warn("the settings of the Lens engine name formats that do not exist",
@@ -7391,7 +7396,11 @@ func (deps ServerDeps) handleDownloadResource(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if info.IsDir() {
-		writeStoreError(w, store.ErrNotFound)
+		if !catalogResourceIsBundleDirectory(resource) {
+			writeStoreError(w, store.ErrNotFound)
+			return
+		}
+		deps.serveBundleArchive(w, r, root, resource, path)
 		return
 	}
 	filename := strings.TrimSpace(resource.OriginalName)

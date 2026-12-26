@@ -48,8 +48,10 @@ import { pictureOf, type StagePicture } from "./picture";
 /** What is the same wherever the menu opens. */
 export interface Offered {
   name: string;
-  /** Where the original can be loaded. `null` if it is not one file. */
+  /** Where the original can be loaded. `null` as long as it is not known which file it is. */
   downloadUrl: string | null;
+  /** Whether it is a folder, which is loaded as one ZIP file. */
+  isFolder: boolean;
   fullscreen: Fullscreen;
   onKeys: () => void;
   /** `null` if there is no other viewer for the file. */
@@ -86,7 +88,8 @@ const canBeColor = ({ opened, isRgb, isLabels, hasDepth }: LensFile): boolean =>
   (opened.dataType === "uint8" || !hasDepth);
 
 export function Offers(props: OffersProps) {
-  const { session, stage, read, name, downloadUrl, fullscreen, onKeys, onUsePrevious } = props;
+  const { session, stage, read, name, downloadUrl, isFolder } = props;
+  const { fullscreen, onKeys, onUsePrevious } = props;
   const { Item, CheckboxItem, Separator } = props.lines;
   const { controller, say, picture: image } = useLens();
   const { file } = session;
@@ -162,7 +165,7 @@ export function Offers(props: OffersProps) {
       {downloadUrl ? (
         <Item onSelect={() => downloadFromUrl(downloadUrl, name)}>
           <Download aria-hidden="true" />
-          Download original
+          {isFolder ? "Download as zip" : "Download original"}
         </Item>
       ) : null}
       <Separator />

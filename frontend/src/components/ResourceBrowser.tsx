@@ -84,6 +84,7 @@ import {
   type ResourceGrantee,
 } from "./ResourceShareSheet";
 import { ResourceThumbnailPreview } from "./ResourceThumbnailPreview";
+import { isDirectoryBundleName } from "@/lib/specialFormats";
 import { classifyTextResource, fileTypeLabel, isSourceCodeName } from "@/lib/textFormat";
 import { MeridianFileIcon, MeridianSourceFileIcon } from "@/components/icons/MeridianFileIcons";
 import {
@@ -1929,9 +1930,10 @@ export function ResourceBrowser({
         </ContextMenuItem>
         {downloadUrlFor ? (
           <ContextMenuItem asChild>
+            {/* For a store, which is a folder, the server says that the name ends in .zip. */}
             <a href={downloadUrlFor(resource)} download={resourceDisplayName(resource)}>
               <Download data-icon="inline-start" />
-              Download
+              {isDirectoryBundleName(resourceDisplayName(resource)) ? "Download as zip" : "Download"}
             </a>
           </ContextMenuItem>
         ) : null}

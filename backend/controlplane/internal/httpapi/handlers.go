@@ -14838,6 +14838,10 @@ func writeStoreError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, err)
 		return
 	}
+	if errors.Is(err, runcontrol.ErrConversationTooLong) {
+		writeError(w, http.StatusRequestEntityTooLarge, runcontrol.ErrConversationTooLong)
+		return
+	}
 	writeError(w, http.StatusInternalServerError, err)
 }
 

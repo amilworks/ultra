@@ -1178,6 +1178,41 @@ func TestV2ThreadAndRunCreationDefaultsLocalDevPrincipal(t *testing.T) {
 	}
 }
 
+// queueWithSizeLimit refuses every job, as NATS does with one that is too large.
+type queueWithSizeLimit struct{ *eventbus.MemoryBus }
+
+func (queueWithSizeLimit) PublishJob(context.Context, eventbus.Job) error {
+	return fmt.Errorf("%w: 9 bytes, the server accepts 8", eventbus.ErrMessageTooLarge)
+}
+
+func TestV2CreateRunAnswersWhenTheConversationIsTooLong(t *testing.T) {
+	t.Parallel()
+
+	mem := store.NewMemoryStore()
+	bus := queueWithSizeLimit{eventbus.NewMemoryBus()}
+	service := runcontrol.NewService(mem, bus)
+	router := NewRouter(ServerDeps{Version: "test-version", Runs: service, Store: mem, Bus: bus})
+	thread, err := service.CreateThread(context.Background(), runcontrol.CreateThreadRequest{UserID: "local-user", Title: "Long chat"})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/v2/threads/"+thread.ThreadID+"/runs", strings.NewReader(`{"goal":"Go on"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	var answer struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil {
+		t.Fatalf("decode answer: %v", err)
+	}
+	if rec.Code != http.StatusRequestEntityTooLarge || answer.Error != runcontrol.ErrConversationTooLong.Error() {
+		t.Fatalf("create run = %d %q, want 413 and the reason alone", rec.Code, answer.Error)
+	}
+}
+
 func TestV2ThreadUpsertIsTenantScopedAndPersistsManualTitleState(t *testing.T) {
 	t.Parallel()
 

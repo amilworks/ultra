@@ -70,6 +70,11 @@ Requeues mint a fresh `domain.NewID("dispatch")` so deliberate requeues survive
 dedup while double-publishes of the same dispatch dedupe. Keep these formats in
 lock-step with the Python worker (see worker-contract.md §Msg-Ids).
 
+A message must fit the server's `max_payload` (8 MB, `deploy/nats/nats-server.conf`),
+and a job carries the whole conversation. Above it `publish` returns
+`ErrMessageTooLarge`: the run fails at once with a text for the person, HTTP answers
+413, and the recovery loop does not send the job again.
+
 ## Consumers
 
 **Run-event ingest (Go-owned):** per-partition durable PUSH consumers,

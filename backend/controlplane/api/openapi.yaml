@@ -243,6 +243,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2APIErrorResponse"
+        "413":
+          description: >-
+            The conversation is too large for one queue message (8 MB), or the
+            request body exceeds 16 MiB. A run whose conversation is too large
+            is stored as failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/V2APIErrorResponse"
         "503":
           description: Model Notes access is disabled for a new Notes-enabled run
           content:

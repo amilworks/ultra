@@ -2,9 +2,14 @@ package eventbus
 
 import (
 	"context"
+	"errors"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 )
+
+// ErrMessageTooLarge reports a message that exceeds the size the queue accepts.
+// Publishing it again cannot succeed.
+var ErrMessageTooLarge = errors.New("message is too large for the queue")
 
 type Job struct {
 	RunID                 string                        `json:"run_id"`

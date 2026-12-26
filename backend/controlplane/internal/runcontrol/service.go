@@ -82,6 +82,10 @@ var ErrRunEventPredecessorPending = errors.New("run event predecessor pending")
 // (empty or oversized text). Handlers map it to 400.
 var ErrInvalidSteer = errors.New("invalid steering message")
 
+// ErrConversationTooLong reports a run whose job is too large for the queue: the
+// job carries the whole conversation. Its text is meant for the person.
+var ErrConversationTooLong = errors.New("this conversation is too long to send to the agent; start a new chat")
+
 // ErrRunEventFanoutUnavailable wraps a failure to publish an already-stored
 // event to the local fanout bus. The event is durably in the store, so the
 // retry is cheap (dedup replays it) and the failure is transient by nature.
@@ -366,7 +370,7 @@ func (s *Service) CreateRun(ctx context.Context, req CreateRunRequest) (domain.R
 		return domain.RunRecord{}, err
 	}
 	job := jobForRun(run, req, resourceDescriptors)
-	if err := s.bus.PublishJob(ctx, job); err != nil {
+	if err := s.publishRunJob(ctx, job); err != nil {
 		return s.markRunDispatchFailed(ctx, run, err)
 	}
 	run = s.markRunJobDispatched(ctx, run)
@@ -484,7 +488,7 @@ func (s *Service) recoverQueuedRunDispatch(ctx context.Context, run domain.RunRe
 		cloneMap(run.Metadata),
 		"",
 	)
-	if err := s.bus.PublishJob(ctx, job); err != nil {
+	if err := s.publishRunJob(ctx, job); err != nil {
 		return s.markRunDispatchFailed(ctx, run, err)
 	}
 	run = s.markRunJobDispatched(ctx, run)
@@ -924,7 +928,7 @@ func (s *Service) RequeueRun(ctx context.Context, req RequeueRunRequest) (domain
 	if err := s.store.OpenRunSteerBarrier(ctx, run.RunID); err != nil {
 		return run, fmt.Errorf("reopen steer barrier for requeue: %w", err)
 	}
-	if err := s.bus.PublishJob(ctx, job); err != nil {
+	if err := s.publishRunJob(ctx, job); err != nil {
 		return run, fmt.Errorf("publish requeued run job: %w", err)
 	}
 	evictedLease, leaseEvicted, err := s.store.ClearRunLease(ctx, run.RunID)
@@ -960,6 +964,16 @@ func (s *Service) RequeueRun(ctx context.Context, req RequeueRunRequest) (domain
 	}
 	_ = s.bus.PublishRunEvent(ctx, event)
 	return run, nil
+}
+
+// requeueLostRun sends a run whose worker is gone again. A conversation that is too
+// long stays too long, so such a run fails now instead of on every later pass.
+func (s *Service) requeueLostRun(ctx context.Context, req RequeueRunRequest) (domain.RunRecord, error) {
+	run, err := s.RequeueRun(ctx, req)
+	if errors.Is(err, ErrConversationTooLong) {
+		return s.markRunDispatchFailed(ctx, run, err)
+	}
+	return run, err
 }
 
 func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpiredRunLeasesRequest) (RecoverExpiredRunLeasesResult, error) {
@@ -1020,7 +1034,7 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 				if s.runHasRecentWorkerProgress(ctx, run.RunID, domain.WorkerHeartbeatRecord{}, now, workerHeartbeatStaleAfter) {
 					continue
 				}
-				requeued, err := s.RequeueRun(ctx, RequeueRunRequest{
+				requeued, err := s.requeueLostRun(ctx, RequeueRunRequest{
 					RunID:  run.RunID,
 					Reason: reason,
 					Metadata: domain.JSONMap{
@@ -1043,7 +1057,7 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 			if dispatchedAt.IsZero() || now.Sub(dispatchedAt) < redispatchQueuedAfter {
 				continue
 			}
-			requeued, err := s.RequeueRun(ctx, RequeueRunRequest{
+			requeued, err := s.requeueLostRun(ctx, RequeueRunRequest{
 				RunID:  run.RunID,
 				Reason: reason,
 				Metadata: domain.JSONMap{
@@ -1092,7 +1106,7 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 				metadata["worker_status"] = heartbeat.Status
 				metadata["worker_current_run_id"] = heartbeat.CurrentRunID
 			}
-			requeued, err := s.RequeueRun(ctx, RequeueRunRequest{
+			requeued, err := s.requeueLostRun(ctx, RequeueRunRequest{
 				RunID:    run.RunID,
 				Reason:   reason,
 				Metadata: metadata,
@@ -1111,7 +1125,7 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 		if s.runHasRecentWorkerProgress(ctx, run.RunID, domain.WorkerHeartbeatRecord{}, now, workerHeartbeatStaleAfter) {
 			continue
 		}
-		requeued, err := s.RequeueRun(ctx, RequeueRunRequest{
+		requeued, err := s.requeueLostRun(ctx, RequeueRunRequest{
 			RunID:  run.RunID,
 			Reason: reason,
 			Metadata: domain.JSONMap{
@@ -1237,8 +1251,20 @@ func isRecoverableRunStatus(status domain.RunStatus) bool {
 	}
 }
 
+func (s *Service) publishRunJob(ctx context.Context, job eventbus.Job) error {
+	err := s.bus.PublishJob(ctx, job)
+	if errors.Is(err, eventbus.ErrMessageTooLarge) {
+		slog.Warn("run job refused", "run_id", job.RunID, "messages", len(job.Messages), "error", err)
+		return ErrConversationTooLong
+	}
+	return err
+}
+
 func (s *Service) markRunDispatchFailed(ctx context.Context, run domain.RunRecord, dispatchErr error) (domain.RunRecord, error) {
 	failureText := fmt.Sprintf("failed to enqueue run job: %v", dispatchErr)
+	if errors.Is(dispatchErr, ErrConversationTooLong) {
+		failureText = ErrConversationTooLong.Error()
+	}
 	failureEventInput := domain.AppendRunEventInput{
 		EventID:   failedDispatchRunEventID(run.RunID),
 		RunID:     run.RunID,

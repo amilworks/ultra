@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -571,6 +572,41 @@ func TestNATSBusPublishesJobAndRunEvent(t *testing.T) {
 	}
 	if err := bus.PublishRunEvent(ctx, domain.RunEventRecord{RunID: "run-1", EventKind: "run.accepted", Payload: domain.JSONMap{"ok": true}}); err != nil {
 		t.Fatalf("PublishRunEvent: %v", err)
+	}
+}
+
+func TestNATSBusRefusesAJobLargerThanTheServerAccepts(t *testing.T) {
+	url := os.Getenv("ULTRA_CONTROL_TEST_NATS_URL")
+	if url == "" {
+		t.Skip("ULTRA_CONTROL_TEST_NATS_URL is not set")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	stream := "ULTRA_TEST_LARGE_" + suffix
+	bus, err := NewNATSBus(ctx, NATSConfig{
+		URL:           url,
+		Stream:        stream,
+		JobsSubject:   "ultra.test." + suffix + ".jobs",
+		EventsSubject: "ultra.test." + suffix + ".events",
+		CancelSubject: "ultra.test." + suffix + ".cancel",
+	})
+	if err != nil {
+		t.Fatalf("NewNATSBus: %v", err)
+	}
+	defer bus.Close()
+	defer func() {
+		_ = bus.js.DeleteStream(stream)
+	}()
+
+	limit := int(bus.conn.MaxPayload())
+	err = bus.PublishJob(ctx, Job{RunID: "run-large", Goal: strings.Repeat("a", limit)})
+	if !errors.Is(err, ErrMessageTooLarge) || !strings.Contains(err.Error(), strconv.Itoa(limit)) {
+		t.Fatalf("PublishJob above the limit = %v, want ErrMessageTooLarge with the limit of %d bytes", err, limit)
+	}
+	if err := bus.PublishJob(ctx, Job{RunID: "run-fits", Goal: strings.Repeat("a", limit-1024)}); err != nil {
+		t.Fatalf("PublishJob below the limit: %v", err)
 	}
 }
 

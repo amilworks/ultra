@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"hash/fnv"
 	"log/slog"
 	"strconv"
@@ -869,6 +870,9 @@ func (b *NATSBus) publish(ctx context.Context, subject string, value any, messag
 		opts = append(opts, nats.MsgId(messageID))
 	}
 	_, err = b.js.Publish(subject, data, opts...)
+	if errors.Is(err, nats.ErrMaxPayload) {
+		return fmt.Errorf("%w: %d bytes, the server accepts %d", ErrMessageTooLarge, len(data), b.conn.MaxPayload())
+	}
 	return err
 }
 

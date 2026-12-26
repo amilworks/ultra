@@ -4932,7 +4932,8 @@ func uploadSessionManifestMatches(session domain.UploadSessionRecord, existingFi
 		}
 		if strings.TrimSpace(existing.OriginalName) != strings.TrimSpace(requested.OriginalName) ||
 			strings.TrimSpace(existing.RelativePath) != strings.TrimSpace(requested.RelativePath) ||
-			strings.TrimSpace(existing.ContentType) != strings.TrimSpace(requested.ContentType) ||
+			// Earlier versions had other types for files of FreeSurfer.
+			contentTypeForUpload(existing.OriginalName, existing.ContentType) != requested.ContentType ||
 			existing.SizeBytes != requested.SizeBytes ||
 			!strings.EqualFold(strings.TrimSpace(existing.DeclaredSHA256), strings.TrimSpace(requested.DeclaredSHA256)) {
 			return false
@@ -8551,6 +8552,10 @@ func (deps ServerDeps) handleGetUploadViewer(w http.ResponseWriter, r *http.Requ
 	}
 	if isNiftiUpload(record.OriginalName, record.ContentType) {
 		deps.writeNiftiUploadViewer(w, root, record, path)
+		return
+	}
+	if isFreeSurferUpload(record.OriginalName) {
+		deps.writeFreeSurferViewer(w, record, path)
 		return
 	}
 	// The same 3D-scene arm as handleGetUploadViewerService. This path runs when
@@ -16697,6 +16702,9 @@ func contentTypeForUpload(originalName string, hint string) string {
 	}
 	if isNiftiUpload(originalName, hint) {
 		return "application/x-nifti"
+	}
+	if isFreeSurferUpload(originalName) {
+		return "application/octet-stream" // Some computers take .mgz for a magazine.
 	}
 	extensionType := mime.TypeByExtension(strings.ToLower(filepath.Ext(originalName)))
 	hint = strings.TrimSpace(hint)

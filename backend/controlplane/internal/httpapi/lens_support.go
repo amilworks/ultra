@@ -19,9 +19,11 @@ import (
 const (
 	lensFormatOMEZarr = "ome-zarr"
 	lensFormatNIfTI   = "nifti"
-	lensFormatTIFF    = "tiff"
-	lensFormatPNG     = "png"
-	lensFormatJPEG    = "jpeg"
+	// lensFormatFreeSurfer stands for the volumes of FreeSurfer, .mgh and .mgz.
+	lensFormatFreeSurfer = "freesurfer"
+	lensFormatTIFF       = "tiff"
+	lensFormatPNG        = "png"
+	lensFormatJPEG       = "jpeg"
 	// lensFormatConverted stands for the copies that the platform makes. They are shown in place of
 	// files that the engine does not read, such as those from the makers of microscopes, and of
 	// those in the formats above that it refuses.
@@ -30,7 +32,8 @@ const (
 
 // lensFormats are all of them. The settings open them all as long as nobody changes the list.
 var lensFormats = []string{
-	lensFormatOMEZarr, lensFormatNIfTI, lensFormatTIFF, lensFormatPNG, lensFormatJPEG, lensFormatConverted,
+	lensFormatOMEZarr, lensFormatNIfTI, lensFormatFreeSurfer, lensFormatTIFF, lensFormatPNG, lensFormatJPEG,
+	lensFormatConverted,
 }
 
 // lensSignatures are how the files begin that often have the name of another format.
@@ -97,7 +100,8 @@ func (deps ServerDeps) lensFormat(source *lensSource) (string, error) {
 		format = lensFormatConverted
 	}
 	// A packed volume is read from its unpacked copy.
-	isPacked := format == lensFormatNIfTI && isGzipPath(path)
+	isPacked := format == lensFormatNIfTI && isGzipPath(path) ||
+		format == lensFormatFreeSurfer && !strings.EqualFold(filepath.Ext(path), ".mgh")
 	if !deps.opensLensFormat(format) || isPacked && !niftiDecompressCacheEnabled() {
 		return "", lensUnsupported(lensReasonDisabled)
 	}
@@ -141,6 +145,8 @@ func lensFormatOf(record resourceRecord, path string) string {
 	case isCiftiName(name):
 	case isNiftiUpload(name, kind):
 		return lensFormatNIfTI
+	case isFreeSurferUpload(name):
+		return lensFormatFreeSurfer
 	case isTIFFUpload(name, kind):
 		return lensFormatTIFF
 	case lensIsNamed(name, kind, "image/png", ".png"):
@@ -184,4 +190,16 @@ func (deps ServerDeps) writeViewerError(
 		message = "The server could not open this file."
 	}
 	deps.writeUndecodableViewer(w, record, path, message)
+}
+
+// writeFreeSurferViewer answers /viewer for a file of FreeSurfer. Only the Lens engine reads these, so no
+// service is asked, and nothing is converted in vain.
+func (deps ServerDeps) writeFreeSurferViewer(w http.ResponseWriter, record resourceRecord, path string) {
+	if !deps.lensSupport(record, path).Supported {
+		deps.writeUnsupportedFormatViewer(w, record, path)
+		return
+	}
+	// This is read if the engine refuses the file.
+	deps.writeUndecodableViewer(w, record, path, "This file could not be shown. It may be damaged, or hold "+
+		"something other than a picture, such as values on a surface. Download the original to open it in FreeSurfer.")
 }

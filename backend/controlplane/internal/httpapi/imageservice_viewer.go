@@ -599,6 +599,10 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 		deps.writeNiftiUploadViewer(w, root, record, path)
 		return
 	}
+	if isFreeSurferUpload(record.OriginalName) {
+		deps.writeFreeSurferViewer(w, record, path)
+		return
+	}
 	// 3D scenes (Gaussian splats / point clouds) are served from a derived, chunked
 	// stream and must be routed BEFORE the libbioimage probe below: a .ply has no
 	// pixel geometry, so the engine can only 415 it and the undecodable path would

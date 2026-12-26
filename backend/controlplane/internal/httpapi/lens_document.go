@@ -24,7 +24,7 @@ const (
 
 // Reasons why a file cannot be shown although its kind can.
 const (
-	lensReasonHeader    = "header"    // the header of a NIfTI file is not valid
+	lensReasonHeader    = "header"    // the header of a NIfTI or FreeSurfer file is not valid
 	lensReasonTruncated = "truncated" // the file ends before the samples do
 	lensReasonDamaged   = "damaged"   // the content is not valid, such as data that cannot be unpacked
 	lensReasonMetadata  = "metadata"  // metadata of a store is missing, not JSON or wrong

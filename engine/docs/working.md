@@ -180,7 +180,8 @@ made by another program, and a broken file.
 (`lens_file.go`). The name also belongs into the default of `ULTRA_CONTROL_LENS_ENGINE_FORMATS`, in
 `internal/config/config.go`, `docker-compose.yml` and the example environments, and its facts into
 section 3 of `docs/wire.md`. Whenever a file is presented in another way than before,
-`lensPresentation` in `lens_store.go` has to grow.
+`lensPresentation` in `lens_store.go` has to grow. A volume whose samples lie in the file as they are
+only needs a reader of its header, which `readLensVolume` in `lens_volume.go` then chooses.
 
 **A new field in `View`.** Give it a default, so that views without it keep working. Decide
 whether it changes the pass. If it does not, no picture is drawn again.

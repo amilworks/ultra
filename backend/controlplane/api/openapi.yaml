@@ -7607,7 +7607,7 @@ components:
           description: Either disabled or format. Left out if the engine opens the file.
         format:
           type: string
-          enum: [ome-zarr, nifti, tiff, png, jpeg, converted]
+          enum: [ome-zarr, nifti, freesurfer, tiff, png, jpeg, converted]
           description: What the engine opens the file as. Left out if it does not.
     LensRefusal:
       type: object

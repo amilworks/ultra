@@ -19,11 +19,11 @@ type lensUpright struct {
 // lensUprightOf goes by the header of a NIfTI file. What the engine cannot read, or what does not say
 // where the left side of a patient is, stays as it is stored.
 func lensUprightOf(header []byte) lensUpright {
-	volume, err := readLensVolume(bytes.NewReader(header))
+	volume, err := readNiftiVolume(bytes.NewReader(header))
 	if err != nil {
 		return lensUpright{}
 	}
-	space, _ := volume.space()
+	space := volume.facts.Space
 	if space == nil || space.Frame != "patient" {
 		return lensUpright{}
 	}

@@ -239,7 +239,7 @@ func TestLensNiftiFacts(t *testing.T) {
 					test.file.dims = []int64{2, 2, 2}
 				}
 				test.file.samples = make([]byte, 2*2*2*3*2)
-				volume, err := readLensVolume(bytes.NewReader(test.file.write(t, version)))
+				volume, err := readNiftiVolume(bytes.NewReader(test.file.write(t, version)))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -316,7 +316,7 @@ func TestLensNiftiChunkShape(t *testing.T) {
 		{"a row of 1 MiB", 10, 3, 1 << 20, 1, [3]int64{1, 1, 1 << 20}},
 		{"a row over 1 MiB", 10, 3, 300_000, 8, [3]int64{1, 1, 131_072}},
 	} {
-		got := lensNiftiChunk(test.z, test.y, test.x, test.sampleBytes)
+		got := lensVolumeChunk(test.z, test.y, test.x, test.sampleBytes)
 		if want := [5]int64{1, 1, test.want[0], test.want[1], test.want[2]}; got != want {
 			t.Errorf("%s: chunk = %v, want %v", test.name, got, want)
 		}

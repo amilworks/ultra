@@ -62,8 +62,8 @@ func (engine *lensEngine) openFile(ctx context.Context, source *lensSource) (*le
 
 func (engine *lensEngine) openFormat(ctx context.Context, source *lensSource) (*lensFile, error) {
 	switch source.format {
-	case lensFormatNIfTI:
-		return engine.openNifti(source)
+	case lensFormatNIfTI, lensFormatFreeSurfer:
+		return engine.openVolumeFile(source)
 	case lensFormatTIFF:
 		return engine.openTIFF(ctx, source)
 	case lensFormatPNG, lensFormatJPEG:

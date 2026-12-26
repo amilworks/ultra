@@ -105,15 +105,15 @@ If the picture is one of several in a file, the interface goes back to the one f
 
 | Reason with `415` | |
 |---|---|
-| `disabled` | This format, the engine as a whole, or the cache a `.nii.gz` needs is switched off on this server |
-| `format` | This kind of file is not presented yet. Also a store from the time before uploads had a digest, a NIfTI header whose samples are in a second file, a TIFF with a compression that the server does not read, an LSM file, a file that has the name of a TIFF, PNG or JPEG and begins like none of them, and a picture with more than 4096 channels or more than 16,777,216 samples along an axis |
-| `data_type` | Samples such as complex numbers, or numbers of 12 bits in a TIFF |
+| `disabled` | This format, the engine as a whole, or the cache a packed volume needs is switched off on this server |
+| `format` | This kind of file is not presented yet. Also a store from the time before uploads had a digest, a NIfTI header whose samples are in a second file, a FreeSurfer file with values on a surface, a TIFF with a compression that the server does not read, an LSM file, a file that has the name of a TIFF, PNG or JPEG and begins like none of them, and a picture with more than 4096 channels or more than 16,777,216 samples along an axis |
+| `data_type` | Samples such as complex numbers, tensors in a FreeSurfer file, or numbers of 12 bits in a TIFF |
 | `no_coarse_level` | The file has no level that is small enough to begin with, and is too large for one to be computed, or for its decoder. The limits are in section 3 |
 
 | Reason with `422` | |
 |---|---|
-| `header` | The header of a NIfTI file is not valid |
-| `truncated` | A NIfTI file ends before its samples do |
+| `header` | The header of a NIfTI or FreeSurfer file is not valid |
+| `truncated` | A NIfTI or FreeSurfer file ends before its samples do |
 | `damaged` | The content is not valid, for example packed data that cannot be unpacked. Also a stored file that no longer has the size of the upload. A TIFF is not read as a whole: if only a strip or tile of it is damaged or cut off, the document is `200` and that part `422` |
 | `metadata` | Metadata of a store is missing, or is not what OME-Zarr asks for |
 | `too_large` | A metadata file or the document is over its limit |
@@ -223,7 +223,7 @@ the platform keeps in it (`.ultra/tree-manifest.json`).
 | File | Presented as |
 |---|---|
 | OME-Zarr | Itself |
-| NIfTI | Zarr v3 with the dimensions `t c z y x`. Level 0 consists of byte ranges of the file, or of an uncompressed copy in the derivative cache if it is packed with gzip |
+| NIfTI, and the volumes of FreeSurfer, `.mgh` and `.mgz` | Zarr v3 with the dimensions `t c z y x`. Level 0 consists of byte ranges of the file, or of an uncompressed copy in the derivative cache if it is packed with gzip |
 | TIFF, OME-TIFF | The same, unpacked from strips and tiles, with the levels that the file has |
 | PNG, JPEG | The same. The file is decoded as a whole |
 | Files that the platform converted: vendor formats, every TIFF, PNG or JPEG that the server refuses, and photos of more than 192 MiB | The copy, which is a TIFF. What is known about the original goes before what the copy says |
@@ -245,9 +245,9 @@ A chunk has at most 1 MiB, and holds samples of one volume, or of the three of a
 
 - If a plane has at most 1 MiB: whole planes. One, or as many as fit into 256 KiB, but not
   more than the volume has. The first picture needs one plane and should not wait for others.
-- Otherwise, NIfTI: one plane is cut into parts of whole rows, `parts = ceil(plane / 1 MiB)`,
-  and each part has `min(ceil(rows / parts), floor(1 MiB / row))` rows. If even a row has more
-  than 1 MiB, which NIfTI-2 allows, the row is cut.
+- Otherwise, NIfTI and FreeSurfer: one plane is cut into parts of whole rows,
+  `parts = ceil(plane / 1 MiB)`, and each part has `min(ceil(rows / parts), floor(1 MiB / row))` rows.
+  If even a row has more than 1 MiB, which NIfTI-2 allows, the row is cut.
 - Otherwise, all others: tiles of at most 512 × 512, and smaller ones if those have more than
   1 MiB. They are made of whole tiles or strips of the file, unless these are larger and have
   to be cut.
@@ -288,7 +288,7 @@ What is above one of these limits is `415` with `no_coarse_level`, unless there 
 
 | What | At most |
 |---|---|
-| A volume, which is one channel at one time point, for its levels to be computed | 4 GiB, and 1 GiB for a packed TIFF. A `.nii.gz` is unpacked into the derivative cache, once, and may have 4 GiB |
+| A volume, which is one channel at one time point, for its levels to be computed | 4 GiB, and 1 GiB for a packed TIFF. A volume that is packed with gzip is unpacked into the derivative cache, and may have 4 GiB as well |
 | The smallest level in a file | 512 MiB |
 | A strip or tile that can only be unpacked as a whole | 128 MiB |
 | All strips and tiles together from which a few rows of a computed level are made. For a stack with one strip per page those are several whole pages | 128 MiB, because they would be unpacked again for the next rows |
@@ -310,17 +310,37 @@ is refused. A label or an overview is never shown in place of the slide.
 - The size computed from the header must fit into the file. Products are computed with an
   overflow check. A file that is too short is `422`.
 
-### NIfTI and gzip
+### FreeSurfer facts
+
+- The header has 284 bytes, and all numbers in the file are big-endian. The last byte of the version
+  has to be 1. Newer programs use the one before it for something else.
+- Types 0, 1, 3, 4 and 10 are presented: `uint8`, `int32`, `float32`, `int16` and `uint16`. Others
+  are `415` with `data_type`.
+- The frames are the time axis. What follows the samples begins with the time between two of them, in
+  milliseconds. Without it the steps have no length.
+- The affine is the one that FreeSurfer calls vox2ras, in millimetres and in the directions of a
+  patient: the direction of each axis times the distance of its samples, so placed that the sample
+  with the index `size / 2` lies at the centre in the header. If the flag for it is not above 0, or
+  if it makes no sense, the document has no `space`. FreeSurfer and nibabel then each assume a
+  direction, and not the same one.
+- A file holds labels if a table with their names and colours follows the samples, or if it has whole
+  numbers and one of the names that FreeSurfer gives to such files: `aseg`, `aparc`, `wmparc`, `ribbon`,
+  `samseg`, `synthseg`, or a word that ends in `labels` or `nuclei`. The table itself is not sent.
+- A file in which only one axis has more than one sample holds values on a surface and no picture:
+  `415` with `format`.
+
+### Packed volumes
 
 Compression is recognised by the first two bytes, not by the name. The header says how
-many bytes there must be, and no more are written down. gzip compares its checksum only at the
-end of its data, so what follows the last sample is unpacked too and thrown away, up to 1 GiB.
-With more than that the file counts as damaged. After the end there may be anything.
+many bytes there must be, and no more are written down, except for up to 1 MiB of what follows the
+samples in a FreeSurfer file. gzip compares its checksum only at the end of its data, so what follows
+the last sample is unpacked too and thrown away, up to 1 GiB. With more than that the file counts as
+damaged. After the end there may be anything.
 
 One file is unpacked once at a time, and at most two files at the same time. The document waits
 up to two seconds for the copy and then answers `202`. The previous viewer uses the same
-copy. If the cache is switched off (`ULTRA_CONTROL_NIFTI_DECOMPRESS_CACHE=0`), a `.nii.gz`
-is `415` with `disabled`.
+copy. If the cache is switched off (`ULTRA_CONTROL_NIFTI_DECOMPRESS_CACHE=0`), a packed
+volume is `415` with `disabled`.
 
 ### TIFF, PNG and JPEG facts
 
@@ -476,8 +496,8 @@ The reader adds the ones it finds itself. An unknown code is shown as it is.
 
 with `disabled` or `format`, the reasons of the `415` answer that the name and the type of the
 file, its first bytes and a copy tell. So the document can still refuse a file for which `/viewer`
-said yes. `format` is `ome-zarr`, `nifti`, `tiff`, `png`, `jpeg` or `converted`. A name does not tell
-it, because it can be wrong or changed. A store is a folder, which
+said yes. `format` is `ome-zarr`, `nifti`, `freesurfer`, `tiff`, `png`, `jpeg` or `converted`. A name
+does not tell it, because it can be wrong or changed. A store is a folder, which
 `GET /v2/resources/{id}/download` sends as one ZIP file, so there the interface says "Download as
 zip". Without the field, with `false`, or after such a refusal the interface opens the previous viewer.
 
@@ -491,7 +511,7 @@ Two settings of the control plane decide:
 | Setting | Meaning | Default |
 |---|---|---|
 | `ULTRA_CONTROL_LENS_ENGINE_ENABLED` | The engine as a whole | `false` |
-| `ULTRA_CONTROL_LENS_ENGINE_FORMATS` | Formats it opens, separated by commas | `ome-zarr,nifti,tiff,png,jpeg,converted` |
+| `ULTRA_CONTROL_LENS_ENGINE_FORMATS` | Formats it opens, separated by commas | `ome-zarr,nifti,freesurfer,tiff,png,jpeg,converted` |
 
 Taking a format out of the list is the way back if something is wrong with it. Pages that show
 such a file at that time learn it with the next chunk that they ask for (`superseded`), and the

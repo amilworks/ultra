@@ -41,8 +41,9 @@ func newLensUnpacker() *lensUnpacker {
 }
 
 type lensUnpackJob struct {
-	// size is what the header announces, up to the end of the last sample.
-	size    int64
+	// volume is what the header announces. The copy ends with its last sample, or with what a FreeSurfer
+	// file says behind it.
+	volume  lensVolume
 	written atomic.Int64
 	done    chan struct{}
 	// failure and failedAt are guarded by the unpacker and set before done is closed.
@@ -73,7 +74,7 @@ func (preparing lensPreparing) wait(ctx context.Context, patience time.Duration)
 func (preparing lensPreparing) answer() map[string]any {
 	answer := map[string]any{"status": "preparing"}
 	if written := preparing.job.written.Load(); written > 0 {
-		answer["progress"] = float64(written) / float64(preparing.job.size)
+		answer["progress"] = float64(written) / float64(preparing.job.volume.end)
 	}
 	return answer
 }
@@ -102,23 +103,23 @@ func (engine *lensEngine) openUnpacked(
 		if err != nil {
 			return nil, lensVolume{}, err
 		}
-		return lensVolumeOf(file, info)
+		return lensVolumeOf(source.format, file, info)
 	}
-	announced, err := readLensAnnouncement(compressed)
+	announced, err := readLensAnnouncement(source.format, compressed)
 	if err != nil {
 		return nil, lensVolume{}, err
 	}
-	return nil, lensVolume{}, engine.unpacker.unpack(identity, source.filePath(), announced.end)
+	return nil, lensVolume{}, engine.unpacker.unpack(identity, source.filePath(), announced)
 }
 
 // readLensAnnouncement reads the header of a compressed file, before anything is written.
-func readLensAnnouncement(compressed io.Reader) (lensVolume, error) {
+func readLensAnnouncement(format string, compressed io.Reader) (lensVolume, error) {
 	unpacked, err := gzip.NewReader(compressed)
 	if err != nil {
 		return lensVolume{}, lensContentError(err, lensReasonDamaged)
 	}
 	defer unpacked.Close()
-	volume, err := readLensVolume(unpacked)
+	volume, err := readLensVolume(format, unpacked)
 	if err == nil {
 		// Whatever keeps the copy from being shown is known before it is written.
 		_, err = volume.picture(nil)
@@ -128,7 +129,7 @@ func readLensAnnouncement(compressed io.Reader) (lensVolume, error) {
 
 // unpack starts the work if nobody has. The error says how far it is, or that it failed.
 func (unpacker *lensUnpacker) unpack(
-	identity niftiDecompressedSidecarIdentity, sourcePath string, size int64,
+	identity niftiDecompressedSidecarIdentity, sourcePath string, volume lensVolume,
 ) error {
 	target, ok := niftiDecompressedSidecarPath(identity)
 	if !ok {
@@ -143,7 +144,7 @@ func (unpacker *lensUnpacker) unpack(
 	}
 	job, ok := unpacker.jobs[target]
 	if !ok {
-		job = &lensUnpackJob{size: size, done: make(chan struct{})}
+		job = &lensUnpackJob{volume: volume, done: make(chan struct{})}
 		unpacker.jobs[target] = job
 		// The work does not belong to the request: the next one finds the copy, even if
 		// this one is given up.
@@ -190,22 +191,29 @@ func (unpacker *lensUnpacker) finish(
 	close(job.done)
 }
 
-// copy writes the bytes the header announces and never more, because a gigabyte of zeros
-// packs into a megabyte. A gzip file may have several parts, one after the other. Those
-// after the last sample are not looked at: they need not even be gzip data.
+// copy writes the bytes the header announces, and what a FreeSurfer file may say behind them, but never
+// more, because a gigabyte of zeros packs into a megabyte. A gzip file may have several parts, one after
+// the other. Those after the last sample are not looked at: they need not even be gzip data.
 func (job *lensUnpackJob) copy(target io.Writer, packed io.Reader) (int64, error) {
 	target = io.MultiWriter(target, lensProgress{&job.written})
 	source := bufio.NewReader(packed)
 	part := new(gzip.Reader)
 	written := int64(0)
-	for written < job.size {
+	for written < job.volume.end {
 		if err := part.Reset(source); err != nil {
 			return written, lensGzipError(err)
 		}
 		part.Multistream(false)
-		count, err := copyWithPooledBuffer(target, io.LimitReader(part, job.size-written))
+		count, err := copyWithPooledBuffer(target, io.LimitReader(part, job.volume.end-written))
 		written += count
 		if err != nil {
+			return written, lensGzipError(err)
+		}
+	}
+	if job.volume.behind > 0 {
+		count, err := io.CopyN(target, part, job.volume.behind)
+		written += count
+		if err != nil && !errors.Is(err, io.EOF) {
 			return written, lensGzipError(err)
 		}
 	}

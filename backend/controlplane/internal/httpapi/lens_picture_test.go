@@ -270,7 +270,7 @@ func TestLensReadsAnyBoxOfAFile(t *testing.T) {
 	shape[0], shape[1] = 3, 2
 	file.samples = lensTestSamples(2 * 40 * 9 * 7 * 3 * 2)
 	raw := file.write(t, 2)
-	volume, err := readLensVolume(bytes.NewReader(raw))
+	volume, err := readNiftiVolume(bytes.NewReader(raw))
 	if err != nil {
 		t.Fatal(err)
 	}

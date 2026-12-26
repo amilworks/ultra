@@ -305,7 +305,7 @@ func TestLensReportsTheProgressOfACopy(t *testing.T) {
 	if err := writer.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	job := &lensUnpackJob{size: 1000}
+	job := &lensUnpackJob{volume: lensVolume{end: 1000}}
 	source := io.MultiReader(&packed, &lensTestFailingReader{errors.New("the disk is gone")})
 	if _, err := job.copy(io.Discard, source); err == nil {
 		t.Error("the copy ended without an error")

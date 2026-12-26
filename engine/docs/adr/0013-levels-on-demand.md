@@ -19,7 +19,7 @@ enough that the conversion costs more than all requests that are ever made.
 
 ## Decision
 
-The control plane reads NIfTI, TIFF, PNG and JPEG itself, in pure Go, and computes when asked:
+The control plane reads NIfTI, FreeSurfer, TIFF, PNG and JPEG itself, in pure Go, and computes when asked:
 
 - **Level 0 has the numbers of the file.** Nothing is scaled or rounded. Only a palette becomes
   its colours, and a transparent PNG is laid over white.

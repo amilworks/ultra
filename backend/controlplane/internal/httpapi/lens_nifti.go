@@ -1,14 +1,12 @@
 package httpapi
 
 import (
-	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"math"
-	"os"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/samples"
 )
@@ -170,17 +168,8 @@ func (header lensNiftiHeader) size(dimension int64) int64 {
 	return header.dims[dimension]
 }
 
-// lensVolume is a NIfTI header with what follows from it.
-type lensVolume struct {
-	lensNiftiHeader
-	number samples.Number
-	shape  [5]int64 // t c z y x
-	// start and end enclose the samples in the file. volumeBytes are those of one channel
-	// and time point.
-	start, volumeBytes, end int64
-}
-
-func readLensVolume(source io.Reader) (lensVolume, error) {
+// readNiftiVolume reads a header, and what it says about the samples.
+func readNiftiVolume(source io.Reader) (lensVolume, error) {
 	header, err := readLensNiftiHeader(source)
 	if err != nil {
 		return lensVolume{}, err
@@ -197,206 +186,40 @@ func readLensVolume(source io.Reader) (lensVolume, error) {
 		return lensVolume{}, lensUnsupported(lensReasonDataType)
 	}
 	volume := lensVolume{
-		lensNiftiHeader: header,
-		number:          number,
-		shape:           [5]int64{header.size(4), header.size(5), header.size(3), header.size(2), header.size(1)},
-		start:           max(header.offset, header.bytes),
+		number: number,
+		order:  header.order,
+		shape:  [5]int64{header.size(4), header.size(5), header.size(3), header.size(2), header.size(1)},
+		start:  max(header.offset, header.bytes),
+		facts:  lensFacts{Time: header.timeStep()}, channel: header.channel(),
 	}
-	t, c, z, y, x := volume.shape[0], volume.shape[1], volume.shape[2], volume.shape[3], volume.shape[4]
-	volumeBytes, volumeOK := lensProduct(x, y, z, number.Bytes())
-	allBytes, allOK := lensProduct(volumeBytes, t, c)
-	if !volumeOK || !allOK || allBytes > math.MaxInt64-volume.start {
-		return lensVolume{}, lensUnreadable(lensReasonTruncated)
+	if header.intent == niftiIntentLabels {
+		volume.facts.Semantics = lensLabels
 	}
-	volume.volumeBytes = volumeBytes
-	volume.end = volume.start + allBytes
-	return volume, nil
+	if space, method := header.space(); space != nil {
+		volume.facts.Space = space
+		volume.facts.Notes = []string{"space:" + method}
+	}
+	err = volume.measure()
+	return volume, err
 }
 
-// lensNiftiChunk cuts one volume into chunks, each of which is one range of the file: whole
-// planes, or whole rows of one plane.
-func lensNiftiChunk(z, y, x, sampleBytes int64) [5]int64 {
-	row := x * sampleBytes
-	plane := y * row
-	switch {
-	case plane <= lensChunkBytes:
-		return [5]int64{1, 1, min(max(lensPlanesBytes/plane, 1), z), y, x}
-	case row <= lensChunkBytes:
-		parts := lensCeil(plane, lensChunkBytes)
-		// Rounding the rows up can lead over the limit again.
-		rows := min(lensCeil(y, parts), lensChunkBytes/row)
-		return [5]int64{1, 1, 1, rows, x}
-	default:
-		// NIfTI-2 has room for rows that are longer than a chunk.
-		return [5]int64{1, 1, 1, 1, lensChunkBytes / sampleBytes}
+// channel has the scaling and the display window, which are the same for every channel.
+func (header lensNiftiHeader) channel() (facts lensChannel) {
+	if header.slope != 0 && numberIsFinite(header.slope) && numberIsFinite(header.intercept) {
+		facts.Slope, facts.Intercept = &header.slope, &header.intercept
 	}
-}
-
-// read fills a buffer with a box of samples.
-func (volume lensVolume) read(file io.ReaderAt, first, size [5]int64, into []byte) error {
-	bytes := volume.number.Bytes()
-	row := volume.shape[4] * bytes
-	plane := volume.shape[3] * row
-	width := size[4] * bytes
-	var rows []byte
-	for t := range size[0] {
-		for c := range size[1] {
-			for z := range size[2] {
-				at := volume.start + (first[0]+t+volume.shape[0]*(first[1]+c))*volume.volumeBytes +
-					(first[2]+z)*plane + first[3]*row + first[4]*bytes
-				part := into[:size[3]*width]
-				into = into[len(part):]
-				if width == row {
-					if err := lensReadFull(file, at, part); err != nil {
-						return err
-					}
-					continue
-				}
-				if 4*width < row {
-					// So little of each row is wanted that it is read alone.
-					for y := range size[3] {
-						if err := lensReadFull(file, at+y*row, part[y*width:][:width]); err != nil {
-							return err
-						}
-					}
-					continue
-				}
-				if rows == nil {
-					rows = make([]byte, (size[3]-1)*row+width)
-				}
-				if err := lensReadFull(file, at, rows); err != nil {
-					return err
-				}
-				for y := range size[3] {
-					copy(part[y*width:][:width], rows[y*row:])
-				}
-			}
-		}
+	if numberIsFinite(header.displayMin) && numberIsFinite(header.displayMax) &&
+		header.displayMax > header.displayMin {
+		facts.Window = &[2]float64{header.displayMin, header.displayMax}
 	}
-	return nil
-}
-
-// lensReadFull reads as much as fits into the buffer.
-func lensReadFull(file io.ReaderAt, at int64, into []byte) error {
-	if read, err := file.ReadAt(into, at); read < len(into) {
-		return err
-	}
-	return nil
-}
-
-// openVolume opens the uncompressed samples of an upload. The error is lensPreparing
-// while they are being unpacked.
-func (engine *lensEngine) openVolume(source *lensSource) (*os.File, lensVolume, error) {
-	file, info, err := source.open()
-	if err != nil {
-		return nil, lensVolume{}, err
-	}
-	compressed, err := lensIsCompressed(file)
-	if err != nil {
-		_ = file.Close()
-		return nil, lensVolume{}, err
-	}
-	if compressed {
-		defer file.Close()
-		return engine.openUnpacked(source, file)
-	}
-	return lensVolumeOf(file, info)
-}
-
-// lensVolumeOf reads the header of an open file, which it closes on an error.
-func lensVolumeOf(file *os.File, info fs.FileInfo) (*os.File, lensVolume, error) {
-	volume, err := readLensVolume(io.NewSectionReader(file, 0, info.Size()))
-	if err == nil && volume.end > info.Size() {
-		err = lensUnreadable(lensReasonTruncated)
-	}
-	if err != nil {
-		_ = file.Close()
-		return nil, lensVolume{}, err
-	}
-	return file, volume, nil
-}
-
-// openNifti opens a NIfTI file as a picture. The error is lensPreparing while an uncompressed
-// copy of it is being written.
-func (engine *lensEngine) openNifti(source *lensSource) (*lensFile, error) {
-	file, volume, err := engine.openVolume(source)
-	if err != nil {
-		return nil, err
-	}
-	picture, err := volume.picture(file)
-	if err != nil {
-		_ = file.Close()
-		return nil, err
-	}
-	info, err := file.Stat()
-	if err != nil {
-		_ = file.Close()
-		return nil, err
-	}
-	return &lensFile{
-		digest: source.digest, version: lensVersion(source.digest, info),
-		pictures: []*lensPicture{picture}, close: file.Close,
-	}, nil
-}
-
-func (volume lensVolume) picture(file io.ReaderAt) (*lensPicture, error) {
-	picture := &lensPicture{
-		number:   volume.number,
-		order:    volume.order,
-		together: 1,
-		spacing:  [3]float64{1, 1, 1},
-		grids: []lensGrid{{
-			shape: volume.shape,
-			chunk: lensNiftiChunk(volume.shape[2], volume.shape[3], volume.shape[4], volume.number.Bytes()),
-		}},
-		read: func(_ context.Context, _ int, first, size [5]int64, into []byte) error {
-			return volume.read(file, first, size, into)
-		},
-		facts: lensFacts{Time: volume.timeStep()},
-	}
-	if volume.intent == niftiIntentLabels {
-		picture.facts.Semantics = lensLabels
-	}
-	if space, method := volume.space(); space != nil {
-		picture.facts.Space = space
-		picture.facts.Notes = []string{"space:" + method}
-		for column := range picture.spacing {
-			picture.spacing[column] = lensColumnLength(space.IndexToWorld, column)
-			picture.units[column] = space.Unit
-		}
-	}
-	if err := picture.check(); err != nil {
-		return nil, err
-	}
-	picture.facts.Channels = volume.channels()
-	return picture, nil
-}
-
-// channels has the scaling and the display window, which are the same for every channel.
-func (volume lensVolume) channels() []lensChannel {
-	var facts lensChannel
-	if volume.slope != 0 && numberIsFinite(volume.slope) && numberIsFinite(volume.intercept) {
-		facts.Slope, facts.Intercept = &volume.slope, &volume.intercept
-	}
-	if numberIsFinite(volume.displayMin) && numberIsFinite(volume.displayMax) &&
-		volume.displayMax > volume.displayMin {
-		facts.Window = &[2]float64{volume.displayMin, volume.displayMax}
-	}
-	if facts == (lensChannel{}) {
-		return nil
-	}
-	channels := make([]lensChannel, volume.shape[1])
-	for i := range channels {
-		channels[i] = facts
-	}
-	return channels
+	return facts
 }
 
 // timeStep is the time between the volumes of a series, if the file gives it with a unit.
-func (volume lensVolume) timeStep() *lensTime {
-	unit := lensNiftiTimes[volume.units&0x38]
-	step := volume.pixdim[4]
-	if volume.shape[0] < 2 || unit == "" || !(step > 0) || math.IsInf(step, 1) {
+func (header lensNiftiHeader) timeStep() *lensTime {
+	unit := lensNiftiTimes[header.units&0x38]
+	step := header.pixdim[4]
+	if header.size(4) < 2 || unit == "" || !(step > 0) || math.IsInf(step, 1) {
 		return nil
 	}
 	return &lensTime{Step: step, Unit: unit}
@@ -404,19 +227,19 @@ func (volume lensVolume) timeStep() *lensTime {
 
 // space finds where the samples are, by the best method the header has. It is nil if the
 // header has neither an orientation nor voxel sizes that can be used.
-func (volume lensVolume) space() (space *lensSpace, method string) {
-	space = &lensSpace{Unit: lensNiftiLengths[volume.units&0x07], Frame: "patient"}
-	if volume.sformCode > 0 && lensAffineIsUsable(volume.affine) {
-		space.IndexToWorld = volume.affine
+func (header lensNiftiHeader) space() (space *lensSpace, method string) {
+	space = &lensSpace{Unit: lensNiftiLengths[header.units&0x07], Frame: "patient"}
+	if header.sformCode > 0 && lensAffineIsUsable(header.affine) {
+		space.IndexToWorld = header.affine
 		return space, "sform"
 	}
-	sizes, ok := volume.voxelSizes()
+	sizes, ok := header.voxelSizes()
 	if !ok {
 		// The qform still says which way the axes point. Lengths can only be counted in
 		// samples, which a space without a unit means to the reader.
-		sizes, volume.shift, space.Unit = [3]float64{1, 1, 1}, [3]float64{}, ""
+		sizes, header.shift, space.Unit = [3]float64{1, 1, 1}, [3]float64{}, ""
 	}
-	if affine := volume.quaternionAffine(sizes); volume.qformCode > 0 && lensAffineIsUsable(affine) {
+	if affine := header.quaternionAffine(sizes); header.qformCode > 0 && lensAffineIsUsable(affine) {
 		space.IndexToWorld = affine
 		return space, "qform"
 	}
@@ -431,11 +254,11 @@ func (volume lensVolume) space() (space *lensSpace, method string) {
 
 // voxelSizes are the distances between samples. One along an axis with a single sample is
 // often left out, and no distance depends on it.
-func (volume lensVolume) voxelSizes() (sizes [3]float64, ok bool) {
+func (header lensNiftiHeader) voxelSizes() (sizes [3]float64, ok bool) {
 	for axis := range sizes {
-		size := volume.pixdim[axis+1]
+		size := header.pixdim[axis+1]
 		if !(size > 0) || math.IsInf(size, 1) {
-			if volume.shape[4-axis] > 1 {
+			if header.size(int64(axis)+1) > 1 {
 				return sizes, false
 			}
 			size = 1
@@ -446,8 +269,8 @@ func (volume lensVolume) voxelSizes() (sizes [3]float64, ok bool) {
 }
 
 // quaternionAffine is method 2 of the NIfTI standard.
-func (volume lensVolume) quaternionAffine(sizes [3]float64) [12]float64 {
-	b, c, d := volume.quaternion[0], volume.quaternion[1], volume.quaternion[2]
+func (header lensNiftiHeader) quaternionAffine(sizes [3]float64) [12]float64 {
+	b, c, d := header.quaternion[0], header.quaternion[1], header.quaternion[2]
 	a := 0.0
 	if square := b*b + c*c + d*d; 1-square >= 1e-7 {
 		a = math.Sqrt(1 - square)
@@ -457,13 +280,13 @@ func (volume lensVolume) quaternionAffine(sizes [3]float64) [12]float64 {
 		length := math.Sqrt(square)
 		b, c, d = b/length, c/length, d/length
 	}
-	if volume.pixdim[0] < 0 {
+	if header.pixdim[0] < 0 {
 		sizes[2] = -sizes[2]
 	}
 	return [12]float64{
-		(a*a + b*b - c*c - d*d) * sizes[0], 2 * (b*c - a*d) * sizes[1], 2 * (b*d + a*c) * sizes[2], volume.shift[0],
-		2 * (b*c + a*d) * sizes[0], (a*a + c*c - b*b - d*d) * sizes[1], 2 * (c*d - a*b) * sizes[2], volume.shift[1],
-		2 * (b*d - a*c) * sizes[0], 2 * (c*d + a*b) * sizes[1], (a*a + d*d - b*b - c*c) * sizes[2], volume.shift[2],
+		(a*a + b*b - c*c - d*d) * sizes[0], 2 * (b*c - a*d) * sizes[1], 2 * (b*d + a*c) * sizes[2], header.shift[0],
+		2 * (b*c + a*d) * sizes[0], (a*a + c*c - b*b - d*d) * sizes[1], 2 * (c*d - a*b) * sizes[2], header.shift[1],
+		2 * (b*d - a*c) * sizes[0], 2 * (c*d + a*b) * sizes[1], (a*a + d*d - b*b - c*c) * sizes[2], header.shift[2],
 	}
 }
 

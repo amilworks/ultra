@@ -949,6 +949,25 @@ func TestMemberThatIsOvertakenByTheCancelIsRefused(t *testing.T) {
 	}
 }
 
+// The page sends a chunk again after a failure of the server, but not after a refusal.
+func TestAChunkThatIsOvertakenByACancelIsRefused(t *testing.T) {
+	t.Parallel()
+	router, root := chunkTestRouter(t, store.NewMemoryStore())
+	payload := []byte("a chunk on a slow line")
+	sessionID := startChunkTestUpload(t, router, "upload", payload)
+	req := chunkRequest(sessionID, "scan", 0, 0, payload)
+	req.Body = io.NopCloser(io.MultiReader(readFunc(func([]byte) (int, error) {
+		postToUploadSession(t, router, sessionID, "cancel", http.StatusOK)
+		assertNothingStagedSoon(t, root)
+		return 0, io.EOF
+	}), req.Body))
+
+	late := httptest.NewRecorder()
+	router.ServeHTTP(late, req)
+	assertRefusedAs(t, late, "upload session is canceled")
+	assertStagedEntries(t, root, "the late chunk is refused")
+}
+
 func TestCanceledSessionStaysCanceledWhenAFileIsStillCompleted(t *testing.T) {
 	t.Parallel()
 	controlStore := &stepStore{MemoryStore: store.NewMemoryStore()}

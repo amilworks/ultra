@@ -4143,11 +4143,11 @@ func (deps ServerDeps) handleUploadSessionChunk(w http.ResponseWriter, r *http.R
 	createdTarget, err := installUploadChunkTemp(tmp, target, actualSHA, size)
 	if err != nil {
 		_ = os.Remove(tmp)
-		if errors.Is(err, store.ErrConflict) {
-			writeStoreError(w, err)
-			return
+		// A cancel takes the folder away while the body is still coming in.
+		if canceled := refuseCanceledUpload(r.Context(), sessions, session); canceled != nil {
+			err = canceled
 		}
-		writeError(w, http.StatusInternalServerError, err)
+		writeStoreError(w, err)
 		return
 	}
 

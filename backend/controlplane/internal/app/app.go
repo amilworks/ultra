@@ -187,6 +187,18 @@ func New(cfg config.Config) (*App, error) {
 			return nil
 		})
 	}
+	// Completed and canceled uploads remove their own chunks. This clears what a crash or a
+	// failed removal has left behind.
+	if chunkStore, ok := controlStore.(httpapi.UploadChunkGCStore); ok {
+		startFns = append(startFns, func(ctx context.Context) error {
+			root, err := retentionGCUploadRoot(cfg.UploadRoot)
+			if err != nil {
+				return err
+			}
+			go httpapi.RunUploadChunkGC(ctx, chunkStore, root, time.Hour, 200)
+			return nil
+		})
+	}
 	if natsBus != nil {
 		startFns = append(startFns, func(ctx context.Context) error {
 			return natsBus.SubscribeAllRunEvents(ctx, func(ctx context.Context, input domain.AppendRunEventInput) error {

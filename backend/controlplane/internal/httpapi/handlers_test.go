@@ -7045,6 +7045,7 @@ func TestV2UploadSessionCompleteFileConcurrentDoesNotDuplicate(t *testing.T) {
 	if completedEvents != 1 {
 		t.Fatalf("file_completed events = %d, want exactly 1", completedEvents)
 	}
+	assertStagedEntries(t, uploadRoot, "after concurrent completion")
 }
 
 func TestV2UploadSessionResumesAfterHandlerRestart(t *testing.T) {

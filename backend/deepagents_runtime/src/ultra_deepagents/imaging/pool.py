@@ -44,15 +44,20 @@ def _invoke(method: str, args: tuple, kwargs: dict) -> Any:
     return getattr(_ENGINE, method)(*args, **kwargs)
 
 
-class ImagePool:
-    """A process pool of engine workers, resilient to worker crashes.
+def _kill(worker: ProcessPoolExecutor) -> None:
+    """End a worker in the middle of a call (``kill_workers`` in Python 3.14)."""
+    processes = list((worker._processes or {}).values())
+    worker.shutdown(wait=False, cancel_futures=True)
+    for process in processes:
+        process.kill()
 
-    A malformed file that segfaults / OOM-kills a libbioimage worker would otherwise
-    leave the underlying ``ProcessPoolExecutor`` permanently *broken* — every
-    subsequent submit raises ``BrokenProcessPool`` and image serving dies for ALL
-    users until the service restarts. :meth:`call` detects a broken pool, rebuilds it
-    once (replacing the dead worker set), and retries — so one poison file only fails
-    its own request, not the service.
+
+class ImagePool:
+    """Engine processes that run one call each, so that a bad file costs only its own request.
+
+    A decoder can crash on a malformed file, or never come back from it. Either way only the
+    process that had the call is replaced; the others, and the requests that wait for one, are
+    not affected.
     """
 
     def __init__(
@@ -66,10 +71,8 @@ class ImagePool:
         self.workers = workers or default_workers()
         self._prefer_real = prefer_real
         self._cache_size = cache_size
-        # A per-call ceiling so a worker hung on a pathological/malformed file (an
-        # infinite decode, not a crash) is reclaimed instead of consuming a worker
-        # forever — N hangs would otherwise starve the pool. Generous (>> any
-        # legitimate tile/slice/atlas/volume op) so it only fires on a true hang.
+        # Far more than any tile, slice, atlas or volume needs: it only ends a call that hangs.
+        # It starts when a worker takes the call, so waiting in line does not count.
         if call_timeout is None:
             raw = os.getenv("ULTRA_IMAGE_CALL_TIMEOUT_S", "").strip()
             try:
@@ -77,54 +80,55 @@ class ImagePool:
             except ValueError:
                 call_timeout = 180.0
         self.call_timeout = call_timeout if call_timeout and call_timeout > 0 else None
-        self._rebuild_lock = asyncio.Lock()
-        self._ex = self._new_executor()
+        # Last in, first out: the worker that was used last has the caches of the open image.
+        self._idle: asyncio.LifoQueue[ProcessPoolExecutor] = asyncio.LifoQueue()
+        for _ in range(self.workers):
+            self._idle.put_nowait(self._start_worker())
 
-    def _new_executor(self) -> ProcessPoolExecutor:
-        return ProcessPoolExecutor(
-            max_workers=self.workers,
+    def _start_worker(self) -> ProcessPoolExecutor:
+        worker = ProcessPoolExecutor(
+            max_workers=1,
             initializer=_init_worker,
             initargs=(self._prefer_real, self._cache_size),
         )
+        worker.submit(os.getpid)  # an executor starts its process with the first task
+        return worker
 
     async def call(self, method: str, *args: Any, **kwargs: Any) -> Any:
-        # Two attempts: if a worker died (BrokenExecutor on submit OR while awaiting
-        # the result), rebuild the pool once and retry the request on fresh workers.
-        for attempt in range(2):
-            ex = self._ex
-            try:
-                fut = asyncio.wrap_future(ex.submit(_invoke, method, args, kwargs))
-                if self.call_timeout:
-                    return await asyncio.wait_for(fut, self.call_timeout)
-                return await fut
-            except BrokenExecutor:
-                if attempt == 1:
-                    raise
-                logger.warning("image worker pool broke (likely a worker crash); rebuilding")
-                await self._rebuild(ex)
-            except (asyncio.TimeoutError, TimeoutError):
-                # The worker is hung on this task; reclaim it (rebuild kills the dead
-                # worker set) and fail THIS request — do not retry a hang.
-                logger.warning("image op %r exceeded %ss; recycling the worker pool", method, self.call_timeout)
-                await self._rebuild(ex)
-                raise
-        raise RuntimeError("unreachable")  # pragma: no cover
+        try:
+            return await self._call(method, args, kwargs)
+        except BrokenExecutor:
+            # The worker may have died before it got this call, so try once more.
+            return await self._call(method, args, kwargs)
 
-    async def _rebuild(self, broken: ProcessPoolExecutor) -> None:
-        # Serialize so concurrent callers that all hit the same breakage rebuild once.
-        async with self._rebuild_lock:
-            if self._ex is broken:
-                self._ex = self._new_executor()
-                broken.shutdown(wait=False, cancel_futures=True)
+    async def _call(self, method: str, args: tuple, kwargs: dict) -> Any:
+        worker = await self._idle.get()
+        try:
+            call = asyncio.wrap_future(worker.submit(_invoke, method, args, kwargs))
+            return await asyncio.wait_for(call, self.call_timeout)
+        except (BrokenExecutor, TimeoutError, asyncio.CancelledError) as exc:
+            # The process is dead, hangs, or works on something nobody waits for any more.
+            logger.warning(
+                "replacing an image worker: %s in %s %s", type(exc).__name__, method, args
+            )
+            _kill(worker)
+            worker = self._start_worker()
+            raise
+        finally:
+            self._idle.put_nowait(worker)
 
     def shutdown(self) -> None:
-        self._ex.shutdown(wait=True)
+        """Stop the workers; no call may be running any more."""
+        while not self._idle.empty():
+            self._idle.get_nowait().shutdown(wait=True)
 
 
 class InlineRunner:
     """Runs the engine in the current process (tests / externally-managed workers)."""
 
-    def __init__(self, *, engine: Any = None, prefer_real: bool = True, cache_size: int = 4) -> None:
+    def __init__(
+        self, *, engine: Any = None, prefer_real: bool = True, cache_size: int = 4
+    ) -> None:
         if engine is None:
             from ultra_deepagents.imaging.engine import build_engine
 

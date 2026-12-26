@@ -108,8 +108,23 @@ func TestTrainingWorkerTokenBypassesWorkOSOnlyOnWorkerPaths(t *testing.T) {
 	if rec := serveTrainingWorkerRequest(router, http.MethodPost, "/v2/training/models/missing-model/versions", `{}`, worker); rec.Code != http.StatusBadRequest {
 		t.Fatalf("worker version registration under WorkOS = %d, want 400 from the handler body=%s", rec.Code, rec.Body.String())
 	}
+	// An agent worker asks which version answers a run and reports a trial run.
+	resolve := "/v2/training/models/yolov5_rarespot/resolve?run_id=run-1"
+	observations := "/v2/training/models/yolov5_rarespot/canary-observations"
+	observation := `{"run_id":"run-1","canary_version_id":"yolov5_rarespot-v1"}`
+	if rec := serveTrainingWorkerRequest(router, http.MethodGet, resolve, "", worker); rec.Code != http.StatusOK {
+		t.Fatalf("worker resolve under WorkOS = %d, want 200 body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := serveTrainingWorkerRequest(router, http.MethodPost, observations, observation, worker); rec.Code != http.StatusOK {
+		t.Fatalf("worker observation under WorkOS = %d, want 200 body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := serveTrainingWorkerRequest(router, http.MethodPost, observations, observation, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous observation under WorkOS = %d, want 401", rec.Code)
+	}
 	// A worker token is not a user session on user routes.
-	if rec := serveTrainingWorkerRequest(router, http.MethodGet, "/v2/training/models", "", worker); rec.Code != http.StatusUnauthorized {
-		t.Fatalf("worker token on a user training route under WorkOS = %d, want 401", rec.Code)
+	for _, path := range []string{"/v2/training/models", observations} {
+		if rec := serveTrainingWorkerRequest(router, http.MethodGet, path, "", worker); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("worker token on GET %s under WorkOS = %d, want 401", path, rec.Code)
+		}
 	}
 }

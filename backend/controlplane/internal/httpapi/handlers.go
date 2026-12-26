@@ -166,10 +166,14 @@ func (deps ServerDeps) workerRequestAuth(r *http.Request) workerAuthState {
 
 // Training job mutations (lease, events, status and the result writers) are
 // made only by the training worker. External version registration is also a
-// worker call. Both are worker-scoped so a valid worker token bypasses WorkOS.
+// worker call, and an agent worker asks which version answers a run and reports
+// a run of the live trial. All are worker-scoped so a valid worker token
+// bypasses WorkOS.
 var (
-	trainingWorkerPath   = regexp.MustCompile(`^/v2/training/jobs/[^/]+/(lease|events|status|benchmark-result|gold-result|status-result)$`)
-	trainingRegisterPath = regexp.MustCompile(`^/v2/training/models/[^/]+/versions$`)
+	trainingWorkerPath      = regexp.MustCompile(`^/v2/training/jobs/[^/]+/(lease|events|status|benchmark-result|gold-result|status-result)$`)
+	trainingRegisterPath    = regexp.MustCompile(`^/v2/training/models/[^/]+/versions$`)
+	trainingResolvePath     = regexp.MustCompile(`^/v2/training/models/[^/]+/resolve$`)
+	trainingObservationPath = regexp.MustCompile(`^/v2/training/models/[^/]+/canary-observations$`)
 )
 
 // isWorkerScopedEndpoint reports whether the request targets one of the
@@ -180,6 +184,10 @@ func isWorkerScopedEndpoint(r *http.Request) bool {
 	}
 	path := r.URL.Path
 	switch {
+	case r.Method == http.MethodGet && trainingResolvePath.MatchString(path):
+		return true
+	case r.Method == http.MethodPost && trainingObservationPath.MatchString(path):
+		return true
 	case r.Method == http.MethodGet && workerRunPathPattern.MatchString(path):
 		return true
 	case r.Method == http.MethodGet && workerRunEventsPathPattern.MatchString(path):

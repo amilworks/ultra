@@ -726,10 +726,12 @@ func trainingRunServesCanary(runID string) bool {
 }
 
 // handleResolveTrainingServingWeights is THE shared serving-weights resolver
-// (section 8.1): every consumer reads the lineage active pointer + the canary
-// policy from here - promote, canary, and rollback drive serving with no
-// redeploy. No active version is a 404 by design: consumers fail open to their
-// baked weights.
+// (section 8.1): agent workers read the lineage active pointer + the canary
+// policy from here before a run's first sandbox container - promote, canary,
+// and rollback drive serving with no redeploy. is_baked marks the version whose
+// weights are in the sandbox image; any other file is used only when its bytes
+// match weights_sha256. No active version is a 404 by design: consumers fail
+// open to their baked weights.
 func (deps ServerDeps) handleResolveTrainingServingWeights(w http.ResponseWriter, r *http.Request) {
 	training, ok := deps.trainingWriteStore()
 	if !ok {
@@ -766,11 +768,14 @@ func (deps ServerDeps) handleResolveTrainingServingWeights(w http.ResponseWriter
 			isCanary = true
 		}
 	}
+	provenance, _ := jsonMapValue(serve.Metadata["provenance"])
 	writeJSON(w, http.StatusOK, map[string]any{
-		"model_key":   modelKey,
-		"weights_uri": serve.WeightsURI,
-		"version_id":  serve.VersionID,
-		"is_canary":   isCanary,
+		"model_key":      modelKey,
+		"weights_uri":    serve.WeightsURI,
+		"weights_sha256": jsonMapString(provenance, "weights_sha256"),
+		"version_id":     serve.VersionID,
+		"is_canary":      isCanary,
+		"is_baked":       serve.Metadata["is_baked"] == true,
 	})
 }
 

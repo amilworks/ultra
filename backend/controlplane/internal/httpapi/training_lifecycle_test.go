@@ -483,6 +483,9 @@ func TestTrainingServingResolverAndCanaryObservations(t *testing.T) {
 	if uri, _ := resolved["weights_uri"].(string); uri == "" {
 		t.Fatalf("resolve must carry the version's weights_uri: %#v", resolved)
 	}
+	if resolved["is_baked"] != true || resolved["weights_sha256"] != "" {
+		t.Fatalf("v0 is the version built into the sandbox image: %#v", resolved)
+	}
 
 	// Unknown model 404s (consumers fail open to their baked weights).
 	rec, _ = doJSON(t, router, http.MethodGet, "/v2/training/models/nope/resolve?run_id=x", nil)
@@ -497,7 +500,7 @@ func TestTrainingServingResolverAndCanaryObservations(t *testing.T) {
 	rec, _ = doJSON(t, router, http.MethodPost, "/v2/training/models/yolov5_rarespot/versions", map[string]any{
 		"version_id":  "yolov5_rarespot-v1",
 		"weights_uri": "store:/training/weights/yolov5_rarespot/v1/weights.pt",
-		"provenance":  map[string]any{"trained_by": "resolver test"},
+		"provenance":  map[string]any{"trained_by": "resolver test", "weights_sha256": strings.Repeat("a", 64)},
 	})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("register version = %d body=%s", rec.Code, rec.Body.String())
@@ -512,6 +515,9 @@ func TestTrainingServingResolverAndCanaryObservations(t *testing.T) {
 	rec, resolved = doJSON(t, router, http.MethodGet, "/v2/training/models/yolov5_rarespot/resolve?run_id="+canaryRun, nil)
 	if rec.Code != http.StatusOK || resolved["version_id"] != "yolov5_rarespot-v1" || resolved["is_canary"] != true {
 		t.Fatalf("canary-bucket run must serve the canary: %d %#v", rec.Code, resolved)
+	}
+	if resolved["is_baked"] != false || resolved["weights_sha256"] != strings.Repeat("a", 64) {
+		t.Fatalf("a worker needs the recorded SHA-256 to check the file: %#v", resolved)
 	}
 	rec, resolved = doJSON(t, router, http.MethodGet, "/v2/training/models/yolov5_rarespot/resolve?run_id="+activeRun, nil)
 	if rec.Code != http.StatusOK || resolved["version_id"] != "yolov5_rarespot-v0" || resolved["is_canary"] != false {
@@ -557,12 +563,41 @@ func TestTrainingServingResolverAndCanaryObservations(t *testing.T) {
 		t.Fatalf("nested canary_metrics did not round-trip: %#v", metrics)
 	}
 
+	// The trial counts runs: the same run reported again changes nothing.
+	runsObserved := func() any {
+		_, status := doJSON(t, router, http.MethodGet, "/v2/training/models/yolov5_rarespot/status", nil)
+		canary, _ := status["canary"].(map[string]any)
+		return canary["runs_observed"]
+	}
+	for _, step := range []struct {
+		run  string
+		want float64
+	}{{canaryRun, 1}, {"another-run", 2}} {
+		rec, _ = doJSON(t, router, http.MethodPost, "/v2/training/models/yolov5_rarespot/canary-observations", map[string]any{
+			"run_id": step.run, "canary_version_id": "yolov5_rarespot-v1",
+		})
+		if got := runsObserved(); rec.Code != http.StatusOK || got != step.want {
+			t.Fatalf("after a report of %s (%d) the trial counts %v runs, want %v", step.run, rec.Code, got, step.want)
+		}
+	}
+
 	// Required fields are enforced (worker contract).
 	rec, _ = doJSON(t, router, http.MethodPost, "/v2/training/models/yolov5_rarespot/canary-observations", map[string]any{
 		"run_id": "run-without-canary-version",
 	})
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("missing canary_version_id must 400, got %d", rec.Code)
+	}
+}
+
+func TestTrainingStatusSaysWhetherRunsUseThePromotedVersion(t *testing.T) {
+	router, _, _ := newTrainingTestRouter(t)
+	for value, want := range map[string]bool{"": false, "false": false, "true": true, "1": true, " Yes ": true} {
+		t.Setenv("ULTRA_RARESPOT_SERVING_RESOLVER", value)
+		_, status := doJSON(t, router, http.MethodGet, "/v2/training/models/yolov5_rarespot/status", nil)
+		if status["serves_promoted_versions"] != want {
+			t.Fatalf("with the switch at %q the status says %v, want %v", value, status["serves_promoted_versions"], want)
+		}
 	}
 }
 

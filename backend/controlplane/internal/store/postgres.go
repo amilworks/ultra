@@ -3268,20 +3268,15 @@ RETURNING `+resourceColumns, resourceID, jsonBytes(resource.Metadata), timestamp
 			if len(input.Metadata) > 0 {
 				eventMetadata["request"] = cloneResourceMetadataValue(input.Metadata)
 			}
-			event, err := s.queries.WithTx(tx).CreateResourceEvent(ctx, sqlc.CreateResourceEventParams{
-				EventID:     domain.NewID("resource_event"),
-				ResourceID:  resourceID,
-				ActorUserID: nullableText(actorUserID),
-				ActorOrgID:  nullableText(actorOrgID),
-				EventType:   "resource.tagged",
-				Ts:          timestamptz(ts),
-				Metadata:    jsonBytes(eventMetadata),
+			event, err := createResourceEvent(ctx, s.queries.WithTx(tx), domain.AppendResourceEventInput{
+				ResourceID: resourceID, ActorUserID: actorUserID, ActorOrgID: actorOrgID,
+				EventType: "resource.tagged", TS: ts, Metadata: eventMetadata,
 			})
 			if err != nil {
 				return err
 			}
 			result.Resources = append(result.Resources, updatedResource)
-			result.Events = append(result.Events, resourceEventFromRow(event))
+			result.Events = append(result.Events, event)
 		}
 		return nil
 	})

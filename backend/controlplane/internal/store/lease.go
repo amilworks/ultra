@@ -190,7 +190,7 @@ func (s *PostgresStore) GetRunLease(ctx context.Context, runID string) (domain.R
 
 func (s *PostgresStore) AcquireRunLease(ctx context.Context, input domain.AcquireRunLeaseInput) (domain.RunLeaseRecord, error) {
 	record := domain.RunLeaseRecord{RunID: input.RunID}
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) (err error) {
+	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
 		record.Lease, err = runLeases.take(ctx, tx, input.RunID, input.WorkerID, input.TTL, input.Now)
 		return err
 	})
@@ -202,7 +202,7 @@ func (s *PostgresStore) AcquireRunLease(ctx context.Context, input domain.Acquir
 
 func (s *PostgresStore) RenewRunLease(ctx context.Context, input domain.RenewRunLeaseInput) (domain.RunLeaseRecord, error) {
 	record := domain.RunLeaseRecord{RunID: input.RunID}
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) (err error) {
+	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
 		record.Lease, err = runLeases.renew(ctx, tx, input.RunID, input.LeaseToken, input.TTL, input.Now)
 		return err
 	})
@@ -213,7 +213,7 @@ func (s *PostgresStore) RenewRunLease(ctx context.Context, input domain.RenewRun
 }
 
 func (s *PostgresStore) ReleaseRunLease(ctx context.Context, input domain.ReleaseRunLeaseInput) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	return s.inTx(ctx, func(tx pgx.Tx) error {
 		return runLeases.release(ctx, tx, input.RunID, input.LeaseToken)
 	})
 }
@@ -221,7 +221,7 @@ func (s *PostgresStore) ReleaseRunLease(ctx context.Context, input domain.Releas
 // ClearRunLease takes a run away from its worker and returns the lease it had.
 func (s *PostgresStore) ClearRunLease(ctx context.Context, runID string) (domain.RunLeaseRecord, bool, error) {
 	record := domain.RunLeaseRecord{RunID: runID}
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) (err error) {
+	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
 		if record.Lease, _, err = runLeases.lock(ctx, tx, runID, time.Time{}); err != nil {
 			return err
 		}
@@ -235,7 +235,7 @@ func (s *PostgresStore) ClearRunLease(ctx context.Context, runID string) (domain
 
 func (s *PostgresStore) AcquireTrainingJobLease(ctx context.Context, input domain.AcquireTrainingJobLeaseInput) (domain.TrainingJobLeaseRecord, domain.TrainingJobRecord, error) {
 	record, job := domain.TrainingJobLeaseRecord{JobID: strings.TrimSpace(input.JobID)}, domain.TrainingJobRecord{}
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) (err error) {
+	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
 		if record.Lease, err = trainingJobLeases.take(ctx, tx, record.JobID, input.WorkerID, input.TTL, input.Now); err != nil {
 			return err
 		}
@@ -253,7 +253,7 @@ func (s *PostgresStore) AcquireTrainingJobLease(ctx context.Context, input domai
 
 func (s *PostgresStore) RenewTrainingJobLease(ctx context.Context, input domain.RenewTrainingJobLeaseInput) (domain.TrainingJobLeaseRecord, error) {
 	record := domain.TrainingJobLeaseRecord{JobID: strings.TrimSpace(input.JobID)}
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) (err error) {
+	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
 		record.Lease, err = trainingJobLeases.renew(ctx, tx, record.JobID, input.LeaseToken, input.TTL, input.Now)
 		return err
 	})
@@ -264,7 +264,7 @@ func (s *PostgresStore) RenewTrainingJobLease(ctx context.Context, input domain.
 }
 
 func (s *PostgresStore) ReleaseTrainingJobLease(ctx context.Context, input domain.ReleaseTrainingJobLeaseInput) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	return s.inTx(ctx, func(tx pgx.Tx) error {
 		return trainingJobLeases.release(ctx, tx, strings.TrimSpace(input.JobID), input.LeaseToken)
 	})
 }

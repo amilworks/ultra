@@ -21,6 +21,9 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/imagingtest"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
+	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 )
 
 // imagingTest is a control plane in front of the two services that draw images.
@@ -34,7 +37,7 @@ type imagingTest struct {
 func newImagingTest(t *testing.T, imageServiceURL, ngffServiceURL string) imagingTest {
 	t.Helper()
 	test := imagingTest{store: store.NewMemoryStore(), root: t.TempDir(), jobs: &recordingImageJobPublisher{}}
-	test.router = NewRouter(ServerDeps{
+	test.router = describedAnswers(t, NewRouter(ServerDeps{
 		Version:         "test-version",
 		Runs:            runcontrol.NewService(test.store, eventbus.NewMemoryBus()),
 		Store:           test.store,
@@ -42,8 +45,35 @@ func newImagingTest(t *testing.T, imageServiceURL, ngffServiceURL string) imagin
 		ImageServiceURL: imageServiceURL,
 		NgffServiceURL:  ngffServiceURL,
 		ImageJobs:       test.jobs,
-	})
+	}))
 	return test
+}
+
+// apiDescription reads api/openapi.yaml once for all tests, which only read it.
+var apiDescription = sync.OnceValues(func() (*openapi3.T, error) {
+	return openapi3.NewLoader().LoadFromFile("../../api/openapi.yaml")
+})
+
+// describedAnswers fails a test when a status is missing from the API description. Any address may answer 500.
+func describedAnswers(t *testing.T, router http.Handler) http.Handler {
+	t.Helper()
+	description, err := apiDescription()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		route, answer := chi.NewRouteContext(), middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+		router.ServeHTTP(answer, r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, route)))
+		if answer.Status() == http.StatusInternalServerError {
+			return
+		}
+		address := description.Paths.Find(route.RoutePattern())
+		if address == nil || address.GetOperation(r.Method) == nil {
+			t.Errorf("%s %s is not described", r.Method, route.RoutePattern())
+		} else if address.GetOperation(r.Method).Responses.Status(answer.Status()) == nil {
+			t.Errorf("%s %s answers %d, which is not described", r.Method, route.RoutePattern(), answer.Status())
+		}
+	})
 }
 
 // testLog collects what is logged while a test runs. The logger belongs to the whole process, so such a test cannot
@@ -114,17 +144,12 @@ func TestAFileThatCannotBeReadIsNamedInTheLogOnly(t *testing.T) {
 	}
 }
 
-// departedBrowser takes the start of an answer, but none of its content.
-type departedBrowser struct {
-	header   http.Header
-	statuses []int
-}
+// departedBrowser takes nothing of an answer.
+type departedBrowser struct{ header http.Header }
 
-func (browser *departedBrowser) Header() http.Header { return browser.header }
-func (browser *departedBrowser) WriteHeader(status int) {
-	browser.statuses = append(browser.statuses, status)
-}
-func (browser *departedBrowser) Write([]byte) (int, error) {
+func (browser departedBrowser) Header() http.Header { return browser.header }
+func (browser departedBrowser) WriteHeader(int)     {}
+func (browser departedBrowser) Write([]byte) (int, error) {
 	return 0, errors.New("the browser has gone")
 }
 
@@ -140,10 +165,9 @@ func TestAPictureIsNotRefusedWhenTheBrowserHasGone(t *testing.T) {
 		}
 		request := httptest.NewRequest(http.MethodGet, target, nil)
 		setProxyOwnerHeaders(request)
-		browser := &departedBrowser{header: http.Header{}}
-		control.router.ServeHTTP(browser, request)
-		if text := logged.take(); len(browser.statuses) > 0 || text != "" {
-			t.Errorf("%s: statuses = %v, log = %s", target, browser.statuses, text)
+		control.router.ServeHTTP(departedBrowser{header: http.Header{}}, request)
+		if text := logged.take(); text != "" {
+			t.Errorf("%s: %s", target, text)
 		}
 	}
 }

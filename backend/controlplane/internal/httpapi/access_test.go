@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/go-chi/chi/v5"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
@@ -348,7 +347,7 @@ func TestEveryRouteSaysWhoMayCallIt(t *testing.T) {
 
 func TestTheDocumentNamesTheCallersOfEveryRoute(t *testing.T) {
 	t.Parallel()
-	document, err := openapi3.NewLoader().LoadFromFile("../../api/openapi.yaml")
+	document, err := apiDescription()
 	if err != nil {
 		t.Fatal(err)
 	}

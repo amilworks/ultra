@@ -35,10 +35,7 @@ from ultra_deepagents.notes.tools import (
     build_notes_tools,
     note_append_proposal_goal_authorized,
 )
-from ultra_deepagents.runner import (
-    _subagent_message_event_from_stream_event,
-    _tool_event_from_stream_event,
-)
+from ultra_deepagents.run.tool_events import subagent_text_event, tool_event_of
 from ultra_deepagents.schemas import RunJobEnvelope
 
 _SEARCH = "/v2/runs/run-1/note-search"
@@ -1159,10 +1156,7 @@ def test_agent_omits_notes_without_scope_or_lease(monkeypatch):
 def _tool_events(*stream_events: dict) -> list[dict]:
     """The durable events for the stream events of one run."""
     tool_names: dict[str, str] = {}
-    events = [
-        _tool_event_from_stream_event(_context(), stream_event, tool_names)
-        for stream_event in stream_events
-    ]
+    events = [tool_event_of(_context(), stream_event, tool_names) for stream_event in stream_events]
     return [event for event in events if event is not None]
 
 
@@ -1354,7 +1348,7 @@ def test_notes_enabled_run_redacts_every_non_notes_tool_event():
 
 def test_notes_enabled_run_redacts_unexpected_subagent_delta():
     sentinel = "NOTE_SENTINEL_COPIED_INTO_SUBAGENT"
-    event = _subagent_message_event_from_stream_event(
+    event = subagent_text_event(
         _context(),
         text_delta(sentinel, namespace=["general-purpose"]),
         {},

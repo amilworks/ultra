@@ -5,7 +5,7 @@ with the repository [working agreement](../../AGENTS.md).
 
 ## Load before editing
 
-- Read the [Go/NATS skill](../../.agents/skills/go-nats-development/SKILL.md) for `nats_worker.py`, `events.py`, leases, cancellation, subjects, envelopes, sequencing, retry/ACK behavior, or any Go↔Python contract. Follow only its relevant reference routes.
+- Read the [Go/NATS skill](../../.agents/skills/go-nats-development/SKILL.md) for `nats_worker.py`, `run/events.py`, leases, cancellation, subjects, envelopes, sequencing, retry/ACK behavior, or any Go↔Python contract. Follow only its relevant reference routes.
 - Use the [verification guide](../../.agents/guidance/verification.md) to choose checks. A multi-file change alone does not require an extra skill, formal plan, or exhaustive suite.
 - Skills in this directory's `skills/` ship with the product. Treat them as runtime assets, not instructions for configuring Codex.
 

@@ -18,9 +18,10 @@ from ultra_deepagents.reasoning_stream import (
     ReasoningEventStreamer,
     ReasoningQualityGuard,
 )
+from ultra_deepagents.run.command_progress import CommandProgress
 from ultra_deepagents.run.errors import AgentStreamIdleTimeoutError, ModelProtocolLeakError
 from ultra_deepagents.run.events import RunEventSequencer
-from ultra_deepagents.runner import ExecuteProgressEventStreamer, _stream_agent_attempt
+from ultra_deepagents.runner import _stream_agent_attempt
 from ultra_deepagents.trace_lens_inputs import TraceLensInputCallback
 
 
@@ -331,7 +332,7 @@ def test_execute_progress_streamer_publishes_threaded_tool_progress():
         published.append(event)
 
     async def scenario() -> None:
-        streamer = ExecuteProgressEventStreamer(
+        streamer = CommandProgress(
             context=_context(),
             sequencer=RunEventSequencer("run_reasoning_test"),
             publish_event=publish_event,
@@ -386,7 +387,7 @@ def test_execute_progress_streamer_redacts_notes_enabled_output():
         published.append(event)
 
     async def scenario() -> None:
-        streamer = ExecuteProgressEventStreamer(
+        streamer = CommandProgress(
             context=_notes_context(),
             sequencer=RunEventSequencer("run_reasoning_test"),
             publish_event=publish_event,

@@ -27,12 +27,8 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from ultra_deepagents.config import RuntimeSettings
-from ultra_deepagents.runner import (
-    _choose_response_text,
-    _response_text_from_final_state,
-    _stream_text_delta,
-    run_job,
-)
+from ultra_deepagents.run.stream_events import new_text
+from ultra_deepagents.runner import _choose_response_text, _response_text_from_final_state, run_job
 from ultra_deepagents.schemas import RunJobEnvelope
 
 REPORT = "## Results\n\nThe full report body with figure links and analysis."
@@ -107,9 +103,7 @@ def test_final_state_empty_returns_empty():
 
 def test_only_whole_assistant_messages_are_published_as_text():
     def published(message) -> str:
-        return _stream_text_delta(
-            {"method": "messages", "params": {"namespace": [], "data": (message, {})}}
-        )
+        return new_text({"method": "messages", "params": {"namespace": [], "data": (message, {})}})
 
     assert published(AIMessage("answer")) == "answer"
     for message in (

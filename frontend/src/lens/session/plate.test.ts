@@ -5,8 +5,16 @@ import { leaveMask, savedValue, setThreshold } from "../model/mask";
 import type { Plate } from "../model/plate";
 import type { SavedMask } from "../model/savedMasks";
 import { setLook, setMeasuring, setSlice, setWindow } from "../model/state";
-import { openedLike, reportOn, savedMask, SHA, SURFACE, type FileLike } from "../testing";
-import { LensController } from "./controller";
+import {
+  contrastLike,
+  openedLike,
+  reportOn,
+  savedMask,
+  SHA,
+  SURFACE,
+  type FileLike,
+} from "../testing";
+import { LensController, type FileRequest } from "./controller";
 import { createMemory } from "./memory";
 import type { LensSession } from "./session";
 import { StandInEngine, StandInServer } from "./standIns";
@@ -61,8 +69,7 @@ const answer = async (path: string, like: FileLike = STAINS) => {
   server.last.answer(200, { image: path, store: "v1", ultra: { plate, masks } });
   await settled();
   const window = found[path] ?? null;
-  const places = { middle: null, outside: null };
-  const contrast = window ? { window, range: window, isFinal: true, ...places } : NOTHING;
+  const contrast = window ? contrastLike(window) : NOTHING;
   engine().contrast = (() => Promise.resolve(contrast)) as never;
   engine().show(openedLike(like));
   await vi.advanceTimersByTimeAsync(250);
@@ -83,8 +90,15 @@ const go = async (path: string, like?: FileLike) => {
   await answer(path, like);
 };
 
+const requestFor = (key: string, row = [key]): FileRequest => ({
+  key,
+  name: "plate.zarr",
+  row,
+  url: `/files/${key}`,
+  headers: {},
+});
 const open = async (key: string, path: string, like?: FileLike) => {
-  controller.open({ key, row: ["plate", "other"], url: `/files/${key}`, headers: {} });
+  controller.open(requestFor(key, ["plate", "other"]));
   await answer(path, like);
 };
 
@@ -282,7 +296,7 @@ describe("a mask in a plate", () => {
   it("belongs to one staining, and leaves the channels of the others as they are", async () => {
     const saveMasks = vi.fn().mockRejectedValue({ status: 409 });
     saved = [savedMask(260, { field: "B/3/0", name: "DAPI" })];
-    controller.open({ key: "own", row: ["own"], url: "/files/own", headers: {}, saveMasks });
+    controller.open({ ...requestFor("own"), saveMasks });
     await answer("A/2/0");
     await go("A/2/1", NEXT_STAINS);
     expect([look().isMask, stored()]).toEqual([false, null]);
@@ -303,7 +317,7 @@ describe("a mask in a plate", () => {
   it("is saved for the plate, and says in which field Otsu's threshold was found", async () => {
     const saveMasks = vi.fn().mockResolvedValue(undefined);
     saved = [savedMask(260, { field: "B/3/0", name: "DAPI" })];
-    controller.open({ key: "own", row: ["own"], url: "/files/own", headers: {}, saveMasks });
+    controller.open({ ...requestFor("own"), saveMasks });
     await answer("A/1/0");
     // That of another field is not Otsu's threshold of this one.
     expect(session().masks.otsuOf(0, 0)).toBeUndefined();
@@ -390,7 +404,7 @@ describe("going from well to well", () => {
       acquisitions: [{ id: "1" }, { id: "2" }],
       fields: taken.map((acquisition, name) => ({ path: `${well}/${name}`, acquisition })),
     });
-    controller.open({ key: "twice", row: ["twice"], url: "/files/twice", headers: {} });
+    controller.open(requestFor("twice"));
     await describeField("A/1/0", twice("A/1", "1", "1", "2"));
     // The first one of the second acquisition.
     controller.openPicture("A/1/2");
@@ -425,7 +439,7 @@ describe("going from well to well", () => {
     };
 
     it.each([0, 100, 300])("ends at the field that was asked for last, every %i ms", async (ms) => {
-      controller.open({ key: "many", row: ["many"], url: "/files/many", headers: {} });
+      controller.open(requestFor("many"));
       await describeField("A/1/0", withFields("A/1", 0, 1, 2, 3));
       const inOpen = ["A/1/1", "A/1/2", "A/1/3"];
       await goOn(inOpen, ms, "A/1/3", withFields("A/1", 0, 1, 2, 3));
@@ -437,7 +451,7 @@ describe("going from well to well", () => {
     });
 
     it("finds this field also where it has another name", async () => {
-      controller.open({ key: "names", row: ["names"], url: "/files/names", headers: {} });
+      controller.open(requestFor("names"));
       await describeField("A/1/1", withFields("A/1", 1, 2));
       controller.openPicture("A/2/1");
       controller.openPicture("A/2/2");
@@ -504,6 +518,46 @@ describe("going from well to well", () => {
     await answer("B/3/0");
     const { text } = session().notices.notice.get()!;
     expect(text).toBe("Well A2 couldn’t be opened. It has no picture");
+  });
+
+  it("shows all wells as labels if the first one looks so and is called so", async () => {
+    const answerAs = async (path: string, semantics?: "labels") => {
+      const plate = fieldsOf(path.split("/", 2).join("/"));
+      server.last.answer(200, { image: path, ultra: { plate, semantics } });
+      await settled();
+      engine().show(openedLike({ ...STAINS, semantics, channels: [{}] }));
+      await settled();
+    };
+    const requests = () => server.requests.map(({ url }) => url.replace(/.*[?]/, ""));
+    controller.open({ ...requestFor("nuclei"), name: "nuclei_labels.zarr" });
+    const contrast = vi.spyOn(engine(), "contrast");
+    contrast.mockResolvedValue(contrastLike({ low: 0, high: 9 }, { looksLikeLabels: true }));
+    await answerAs("A/1/0");
+    await answerAs("A/1/0", "labels");
+    expect(session().file.isLabels).toBe(true);
+    controller.openPicture("A/2/0");
+    await answerAs("A/2/0");
+    expect(requests().slice(2)).toEqual([
+      "semantics=labels",
+      "image=A%2F2%2F0",
+      "image=A%2F2%2F0&semantics=labels",
+    ]);
+    expect(contrast).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows all wells in grays if the first one was, whatever they are called", async () => {
+    controller.open({ ...requestFor("nuclei"), name: "nuclei_labels.zarr" });
+    const cells = { ...STAINS, channels: [{}] };
+    await answer("A/1/0", cells);
+    controller.openPicture("A/2/0");
+    server.last.answer(200, { image: "A/2/0", ultra: { plate: fieldsOf("A/2") } });
+    await settled();
+    const contrast = vi.spyOn(engine(), "contrast");
+    engine().show(openedLike(cells));
+    await settled();
+    expect(contrast).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(session().file.isLabels).toBe(false);
   });
 
   it("takes its numbers for the same in all wells", async () => {

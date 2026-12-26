@@ -2,6 +2,7 @@
  * what the test says. */
 import type { EngineEvents, LensEngine, StopReason } from "../engine/client";
 import type {
+  Contrast,
   Gesture,
   GpuDescription,
   LensDocument,
@@ -12,6 +13,12 @@ import type {
 
 const superseded = () => new DOMException("Not needed any more", "AbortError");
 
+interface Look {
+  isGlance: boolean;
+  answer(contrast: Contrast | null): void;
+  fail(error: Error): void;
+}
+
 /** Behaves towards the outside as `LensEngine` does, and writes down what it is told. */
 export class StandInEngine implements Pick<LensEngine, keyof LensEngine> {
   /** All that were made, in this order. */
@@ -20,7 +27,12 @@ export class StandInEngine implements Pick<LensEngine, keyof LensEngine> {
   readonly documents: LensDocument[] = [];
   /** What it was told about the present file. */
   told: { stage?: Stage; view?: View; gesture?: Gesture; retry?: true }[] = [];
+  /** What it was asked about the samples of the present file, and has not answered. */
+  readonly looks: Look[] = [];
+  /** Whether the stage still has the picture of the file before. */
+  keepsPicture = false;
   isOver = false;
+  private hasFile = false;
   private opening: { resolve(opened: Opened): void; reject(error: Error): void } | null = null;
 
   constructor(
@@ -34,16 +46,20 @@ export class StandInEngine implements Pick<LensEngine, keyof LensEngine> {
 
   open(document: LensDocument): Promise<Opened> {
     if (this.isOver) return Promise.reject(superseded());
-    this.close();
+    if (this.hasFile) this.close();
+    this.hasFile = true;
     this.documents.push(document);
     return new Promise((resolve, reject) => {
       this.opening = { resolve, reject };
     });
   }
-  close(): void {
+  close({ keepsPicture = false } = {}): void {
     this.opening?.reject(superseded());
     this.opening = null;
+    for (const { fail } of this.looks.splice(0)) fail(superseded());
     this.told = [];
+    this.keepsPicture = keepsPicture && (this.hasFile || this.keepsPicture);
+    this.hasFile = false;
   }
   dispose(): void {
     this.close();
@@ -63,7 +79,20 @@ export class StandInEngine implements Pick<LensEngine, keyof LensEngine> {
   }
   probe = () => new Promise<never>(() => {});
   measure = () => new Promise<never>(() => {});
-  contrast = () => new Promise<never>(() => {});
+  contrast(
+    _channel: number,
+    { isGlance = false } = {},
+    signal?: AbortSignal,
+  ): Promise<Contrast | null> {
+    return new Promise((answer, fail) => {
+      const look = { isGlance, answer, fail };
+      this.looks.push(look);
+      signal?.addEventListener("abort", () => {
+        if (this.looks.includes(look)) this.looks.splice(this.looks.indexOf(look), 1);
+        fail(superseded());
+      });
+    });
+  }
   contrastInSight = () => new Promise<never>(() => {});
   otsu = () => new Promise<never>(() => {});
   capture = () => new Promise<never>(() => {});

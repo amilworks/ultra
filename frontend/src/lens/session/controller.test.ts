@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LensDataError, LensRefusedError } from "../engine/client";
-import type { Vec2, View } from "../engine/protocol";
+import type { Contrast, Vec2, View } from "../engine/protocol";
 import { NOTHING_FOUND } from "../model/contrast";
 import type { Surface } from "../model/layout";
 import { leaveMask, savedValue, setThreshold } from "../model/mask";
@@ -18,6 +18,7 @@ import { setPreferences } from "../preferences";
 import {
   CELLS,
   COLOR_STACK,
+  contrastLike,
   DEEP_PHOTO,
   openedLike,
   PHOTO,
@@ -68,7 +69,13 @@ const mounted = (): LensController => {
 };
 const settled = () => vi.advanceTimersByTimeAsync(0);
 const engine = (): StandInEngine => StandInEngine.all[StandInEngine.all.length - 1];
-const requestFor = (key: string, row = [key]) => ({ key, row, url: `/files/${key}`, headers: {} });
+const requestFor = (key: string, row = [key], name = "scan.tif") => ({
+  key,
+  name,
+  row,
+  url: `/files/${key}`,
+  headers: {},
+});
 const addresses = () => server.requests.map(({ url }) => url);
 
 const sessionOf = ({ status }: LensController): LensSession => {
@@ -872,6 +879,384 @@ describe("what the numbers of a picture are", () => {
     server.last.answer(200);
     await settled();
     expect(server.last.url).toBe("/files/a?semantics=labels");
+  });
+});
+
+describe("a file that is called like labels", () => {
+  /** What the engine makes of it if nobody says what its numbers are, and as labels. */
+  const NUMBERS: FileLike = { size: [512, 512, 1], channels: [{}] };
+  const LABELS: FileLike = { ...NUMBERS, semantics: "labels" };
+  const OBJECTS = contrastLike({ low: 0, high: 200 }, { looksLikeLabels: true });
+  const SAID = { ultra: { semantics: "labels" } };
+  const GRAY = { ultra: { semantics: "intensity" } };
+
+  /** The server and the engine have answered. What has been seen of the samples is still open. */
+  const begin = async (like: FileLike = NUMBERS, facts: object = {}) => {
+    server.last.answer(200, facts);
+    await settled();
+    engine().show(openedLike(like));
+    await settled();
+  };
+  const MASKS = requestFor("a", ["a"], "cells_masks.tif");
+  const openMasks = async (controller: LensController, like?: FileLike, facts?: object) => {
+    controller.open(MASKS);
+    await begin(like, facts);
+  };
+  /** Somebody goes back to it, and the server says the same as at first. */
+  const returnTo = async (controller: LensController, request = MASKS) => {
+    await openFile(controller, "between", CELLS);
+    controller.open(request);
+    server.last.answer(200);
+    await settled();
+  };
+  /** What the engine is asked about the samples, and one answer to it. */
+  const asked = () => engine().looks.map(({ isGlance }) => (isGlance ? "glance" : "full"));
+  const say = async (contrast: Contrast | null) => {
+    engine().looks.splice(0)[0].answer(contrast);
+    await settled();
+  };
+  const isOpen = ({ status }: LensController) => status.get().kind === "open";
+
+  it("opens as labels if its samples look so, and nothing of it is seen before", async () => {
+    const controller = mounted();
+    await openMasks(controller);
+    expect(asked()).toEqual(["glance"]);
+    await say(OBJECTS);
+    expect(addresses()).toEqual(["/files/a", "/files/a?semantics=labels"]);
+    expect(controller.status.get()).toEqual({ kind: "opening" });
+    expect(engine().told).toEqual([]);
+    expect((await answer(controller, LABELS, SAID)).file.isLabels).toBe(true);
+    // It is as if somebody had said so.
+    await returnTo(controller);
+    expect(addresses().slice(-2)).toEqual(["/files/a", "/files/a?semantics=labels"]);
+    await answer(controller, LABELS, SAID);
+    expect(engine().documents).toHaveLength(4);
+  });
+
+  it("opens in grays if they do not, and what was seen of them is not asked again", async () => {
+    const controller = mounted();
+    await openMasks(controller);
+    await say(contrastLike({ low: 3, high: 90 }));
+    const session = sessionOf(controller);
+    session.onReport(reportOn(session));
+    await settled();
+    expect(session.state.get().channels[0].window).toEqual({ low: 3, high: 90 });
+    expect(asked()).toEqual([]);
+    expect(addresses()).toEqual(["/files/a"]);
+  });
+
+  it("stays in grays if as labels only its middle could be seen", async () => {
+    const controller = mounted();
+    const large: FileLike = { ...NUMBERS, size: [20_000, 20_000, 1] };
+    await openMasks(controller, large);
+    await say(OBJECTS);
+    await begin({ ...large, semantics: "labels", notes: ["levels:averages"] }, SAID);
+    engine().show(openedLike(large));
+    await settled();
+    const session = sessionOf(controller);
+    expect(session.file.isLabels).toBe(false);
+    // The samples say it all the same, and are not asked again.
+    session.onReport(reportOn(session));
+    await settled();
+    expect(session.windows.findings.get()[0].looksLikeLabels).toBe(true);
+    expect(asked()).toEqual([]);
+    expect(memory.meanings.size).toBe(0);
+  });
+
+  it("is looked at because of any name that it has, and another file is not", async () => {
+    const controller = mounted();
+    await openFile(controller, "scan", NUMBERS);
+    expect(engine().looks).toEqual([]);
+    const images = [
+      { path: "0", name: "Image" },
+      { path: "1", name: "Object Identities" },
+      { path: "labels/0", name: null },
+    ];
+    for (const image of ["1", "labels/0"]) {
+      controller.open(requestFor(image));
+      await begin({ ...NUMBERS, images }, { image });
+      expect(asked()).toEqual(["glance"]);
+    }
+    await openFile(controller, "first", { ...NUMBERS, images }, { image: "0" });
+    expect(engine().looks).toEqual([]);
+    controller.open(requestFor("named"));
+    server.last.answer(200);
+    await settled();
+    engine().show({ ...openedLike(NUMBERS), name: "Cell labels" });
+    await settled();
+    expect(asked()).toEqual(["glance"]);
+  });
+
+  it("leaves the middle slice of a volume if that is empty", async () => {
+    const controller = mounted();
+    const volume: FileLike = { ...NUMBERS, size: [512, 512, 40] };
+    await openMasks(controller, volume);
+    // It takes no more than a glance to know another one.
+    await say({ ...OBJECTS, isFinal: false, middle: [200, 210, 31] });
+    const session = await answer(controller, { ...volume, semantics: "labels" }, SAID);
+    const empty = reportOn(session);
+    empty.viewports[0].channels[0].range = [0, 0];
+    session.onReport(empty);
+    expect(session.state.get().point[2]).toBe(31);
+  });
+
+  describe("is looked at in full before it is shown", () => {
+    /** A glance that leaves open what it is. */
+    const glimpse = { ...OBJECTS, isFinal: false, looksLikeLabels: null };
+
+    /** The slices are there, and whoever looks for a window begins with that. */
+    const arrive = async (controller: LensController) => {
+      const session = sessionOf(controller);
+      session.onReport(reportOn(session));
+      await settled();
+      return session;
+    };
+    const isOnOffer = ({ windows }: LensSession) => windows.findings.get()[0].looksLikeLabels;
+
+    it.each([
+      ["has seen too little to tell", glimpse],
+      ["has found no difference", null],
+    ])("if a glance %s", async (_, contrast) => {
+      const controller = mounted();
+      await openMasks(controller);
+      await say(contrast);
+      expect(asked()).toEqual(["full"]);
+      expect(isOpen(controller)).toBe(false);
+      await say(OBJECTS);
+      expect((await answer(controller, LABELS, SAID)).file.isLabels).toBe(true);
+    });
+
+    it.each<[string, Partial<Contrast>]>([
+      ["looks like labels", { looksLikeLabels: true }],
+      ["looks like a picture", { looksLikeLabels: false }],
+      ["is black and white", { range: { low: 0, high: 255 } }],
+    ])("but not if what a glance has seen %s", async (_, change) => {
+      const controller = mounted();
+      await openMasks(controller);
+      await say({ ...glimpse, ...change });
+      expect(asked()).toEqual([]);
+      expect(isOpen(controller)).toBe(!change.looksLikeLabels);
+    });
+
+    it("and gives its first picture the window for all of it", async () => {
+      const controller = mounted();
+      await openMasks(controller);
+      await say(glimpse);
+      await say(contrastLike({ low: 3, high: 90 }));
+      const session = sessionOf(controller);
+      const report = reportOn(session);
+      report.viewports[0].channels[0].pending = 2;
+      session.onReport(report);
+      await settled();
+      expect(session.state.get().channels[0].window).toEqual({ low: 3, high: 90 });
+    });
+
+    it("but black and white beside the picture, where labels may still be found", async () => {
+      const controller = mounted();
+      await openMasks(controller);
+      await say({ ...glimpse, range: { low: 0, high: 1 } });
+      const session = await arrive(controller);
+      expect(asked()).toEqual(["full"]);
+      await say(OBJECTS);
+      expect(isOnOffer(session)).toBe(true);
+    });
+
+    it("once, also if it is empty", async () => {
+      const controller = mounted();
+      await openMasks(controller);
+      await say(null);
+      await say(null);
+      await arrive(controller);
+      expect(asked()).toEqual([]);
+    });
+
+    it("again if that fails, beside the picture", async () => {
+      const controller = mounted();
+      await openMasks(controller);
+      await say(glimpse);
+      engine().looks.splice(0)[0].fail(new LensDataError("server", "502"));
+      await settled();
+      await arrive(controller);
+      expect(asked()).toEqual(["full"]);
+    });
+
+    it("but for 3 s at most, and then goes on beside the picture", async () => {
+      const controller = mounted();
+      await openMasks(controller);
+      await vi.advanceTimersByTimeAsync(2000);
+      await say(glimpse);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(isOpen(controller)).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const session = await arrive(controller);
+      // It has gone on, and nobody has begun another one.
+      expect(asked()).toEqual(["full"]);
+      await say(OBJECTS);
+      expect(isOnOffer(session)).toBe(true);
+      expect(session.file.isLabels).toBe(false);
+    });
+  });
+
+  it("does not wait for a glance either for more than 3 s", async () => {
+    const controller = mounted();
+    await openMasks(controller);
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(isOpen(controller)).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    const session = sessionOf(controller);
+    session.onReport(reportOn(session));
+    expect(asked()).toEqual(["glance"]);
+    await say(contrastLike({ low: 3, high: 90 }));
+    expect(session.state.get().channels[0].window).toEqual({ low: 3, high: 90 });
+  });
+
+  it.each<[string, () => void]>([
+    ["the server fails", () => server.last.answer(503)],
+    ["the server has no labels of it", () => server.last.answer(404)],
+    ["the server refuses it", () => server.last.answer(422)],
+  ])("stays in grays if %s when it is asked for labels", async (_, fail) => {
+    const controller = mounted();
+    await openMasks(controller);
+    await say(OBJECTS);
+    fail();
+    await settled();
+    expect(sessionOf(controller).file.isLabels).toBe(false);
+    expect(memory.meanings.size).toBe(0);
+    // The engine still has it.
+    expect(engine().documents).toHaveLength(1);
+  });
+
+  it("stays in grays if the engine cannot open it as labels", async () => {
+    const controller = mounted();
+    await openMasks(controller);
+    await say(OBJECTS);
+    server.last.answer(200, SAID);
+    await settled();
+    engine().refuse(new LensRefusedError("not such labels"));
+    await settled();
+    engine().show(openedLike(NUMBERS));
+    await settled();
+    expect(sessionOf(controller).file.isLabels).toBe(false);
+    expect(engine().documents.map(({ text }) => text)).toEqual(["{}", JSON.stringify(SAID), "{}"]);
+    expect(memory.meanings.size).toBe(0);
+  });
+
+  it("stays in grays once somebody has gone back to them", async () => {
+    const controller = mounted();
+    await openMasks(controller);
+    await say(OBJECTS);
+    await answer(controller, LABELS, SAID);
+    controller.setMeaning("intensity");
+    const { file } = await answer(controller, NUMBERS, GRAY);
+    // Nobody offers them labels.
+    expect(file.mayBeLabels).toBe(false);
+    await returnTo(controller);
+    expect(server.last.url).toBe("/files/a?semantics=intensity");
+    expect((await answer(controller, NUMBERS, GRAY)).file.isLabels).toBe(false);
+  });
+
+  it("stays as somebody has seen it, also if it could not be looked at then", async () => {
+    const controller = mounted();
+    await openMasks(controller);
+    engine().looks[0].fail(new LensDataError("server", "502"));
+    await settled();
+    expect(sessionOf(controller).file.isLabels).toBe(false);
+    await openFile(controller, "b", CELLS);
+    await openMasks(controller);
+    expect(asked()).toEqual([]);
+    expect(isOpen(controller)).toBe(true);
+  });
+
+  it.each([
+    ["the file says what its numbers are", GRAY],
+    ["a threshold is saved with it", withMasks([savedMask(1310)])],
+  ])("is not looked at if %s", async (_, facts) => {
+    const controller = mounted();
+    await openMasks(controller, NUMBERS, facts);
+    expect(asked()).toEqual([]);
+    expect(isOpen(controller)).toBe(true);
+  });
+
+  it("is shown in grays among files that somebody wants to see so, with one contrast", async () => {
+    const controller = mounted();
+    const nameless = (key: string) => requestFor(key, ["a", "b", "c"], "masks.tif");
+    controller.open(nameless("a"));
+    await begin();
+    await say(OBJECTS);
+    await answer(controller, LABELS, SAID);
+    controller.setMeaning("intensity");
+    await answer(controller, NUMBERS, GRAY);
+    // Each file is judged by itself, as long as they have nothing in common.
+    controller.open(nameless("b"));
+    await begin();
+    expect(asked()).toEqual(["glance"]);
+    await returnTo(controller, nameless("a"));
+    await answer(controller, NUMBERS, GRAY);
+    controller.setCommon(true);
+    controller.open(nameless("c"));
+    await begin();
+    expect(asked()).toEqual([]);
+    expect(isOpen(controller)).toBe(true);
+  });
+
+  it.each([
+    ["it was looked at", 0],
+    ["the server was asked for its labels", 1],
+    ["the engine opened them", 2],
+  ])("is not shown any more if it was left while %s", async (_, steps) => {
+    const controller = mounted();
+    await openMasks(controller);
+    if (steps > 0) await say(OBJECTS);
+    if (steps > 1) server.last.answer(200, SAID);
+    await settled();
+    controller.open(requestFor("b"));
+    await settled();
+    expect(controller.status.get()).toEqual({ kind: "opening" });
+    expect(server.last.url).toBe("/files/b");
+    expect(memory.meanings.size).toBe(0);
+    expect((await answer(controller, CELLS)).file.size).toEqual(CELLS.size);
+  });
+
+  describe("while the server still unpacks it", () => {
+    const facts = { ultra: { preparing: { progress: 0.3, times: 2 } } };
+    const SERIES: FileLike = { ...NUMBERS, times: 5 };
+
+    it.each([
+      ["has seen too little", { ...OBJECTS, isFinal: false, looksLikeLabels: null }],
+      ["has found nothing", null],
+    ])("does not wait for a full look if a glance %s", async (_, contrast) => {
+      const controller = mounted();
+      await openMasks(controller, SERIES, facts);
+      await say(contrast);
+      expect(isOpen(controller)).toBe(true);
+      expect(asked()).toEqual([]);
+    });
+
+    it("is asked for as labels from then on, if a glance has shown that", async () => {
+      const controller = mounted();
+      await openMasks(controller, SERIES, facts);
+      await say({ ...OBJECTS, isFinal: false });
+      await answer(controller, { ...SERIES, semantics: "labels" }, facts);
+      await vi.advanceTimersByTimeAsync(1000);
+      const labels = "/files/a?semantics=labels";
+      expect(addresses()).toEqual(["/files/a", labels, labels]);
+    });
+  });
+
+  it.each([
+    ["is still on the stage", 249, true],
+    ["is gone if that takes too long", 250, false],
+  ])("follows another one of the same store, which %s", async (_, ms, keepsPicture) => {
+    const controller = mounted();
+    const images = ["0", "1"].map((path) => ({ path, name: path === "1" ? "Labels" : null }));
+    await openFile(controller, "a", { ...SCAN, images }, { image: "0" });
+    controller.openPicture("1");
+    await begin({ ...NUMBERS, images }, { image: "1" });
+    await vi.advanceTimersByTimeAsync(ms);
+    await say(OBJECTS);
+    await begin({ ...LABELS, images }, { image: "1", ...SAID });
+    expect(engine().documents).toHaveLength(3);
+    expect(engine().keepsPicture).toBe(keepsPicture);
   });
 });
 

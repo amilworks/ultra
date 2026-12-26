@@ -20,6 +20,7 @@ import {
   type ChannelFindings,
 } from "../model/contrast";
 import { firstState } from "../model/first";
+import { isOpenToLabels } from "../model/labels";
 import { thresholdOf } from "../model/mask";
 import type { LensFile } from "../model/source";
 import {
@@ -76,6 +77,7 @@ const oneOfBoth = (one: Contrast, other: Contrast): Contrast => ({
   // White is what is bright in all colours.
   outside:
     one.outside === null || other.outside === null ? null : Math.min(one.outside, other.outside),
+  looksLikeLabels: false,
 });
 
 /** What is asked about one colour of a picture is answered for all of them together, because
@@ -195,7 +197,7 @@ export class Windows {
     // The colours of a picture share a window. What is seen of any of them counts for the first.
     const parts = isRgb ? seen.map((part) => ({ ...part, channel: 0 })) : seen;
     for (const { channel, range } of parts) {
-      if (range) this.note(channel, { low: range[0], high: range[1] });
+      if (range) this.note(channel, { seen: { low: range[0], high: range[1] } });
     }
     for (const channel of this.state.get().shown) {
       const own = parts.filter((part) => part.channel === channel);
@@ -218,6 +220,7 @@ export class Windows {
     if (!this.hasPicture && hasArrived(parts)) {
       this.hasPicture = true;
       this.refreshLine();
+      this.askForLabels().catch(() => {});
     }
   }
 
@@ -372,22 +375,22 @@ export class Windows {
 
   private note(
     channel: number,
-    range: DisplayWindow | null,
-    auto: DisplayWindow | null = null,
-    isFlat = false,
-    places: ChannelFindings["places"] = null,
+    { auto = null, seen = null, isFlat = false, places = null, looksLikeLabels = null }: Partial<
+      Omit<ChannelFindings, "wells">
+    >,
   ): void {
     const present = this.findings.get()[channel];
     if (!present) return;
     // In a colour picture nothing but black is black, however bright its darkest place is.
-    const black = range && this.file.isRgb ? { low: 0, high: 0 } : null;
+    const black = seen && this.file.isRgb ? { low: 0, high: 0 } : null;
     // What has no difference says nothing about the others.
-    const isOwn = !this.isNamed[channel] && !(isFlat && !range && !this.inSight(channel));
+    const isOwn = !this.isNamed[channel] && !(isFlat && !seen && !this.inSight(channel));
     const next = {
       auto: auto ?? present.auto,
-      seen: widened(present.seen, widened(black, range)),
+      seen: widened(present.seen, widened(black, seen)),
       isFlat: auto ? isFlat : present.isFlat,
       places: places ?? present.places,
+      looksLikeLabels: looksLikeLabels ?? present.looksLikeLabels,
       wells: this.file.plate ? widened(present.wells, isOwn ? auto : null) : null,
     };
     if (isAlike(next, present)) return;
@@ -447,7 +450,8 @@ export class Windows {
         void this.search(channel);
         return;
       }
-      this.note(channel, contrast.range, contrast.isFinal ? contrast.window : null);
+      const { range: seen, window: auto, isFinal, looksLikeLabels } = contrast;
+      this.note(channel, isFinal ? { seen, auto, looksLikeLabels } : { seen });
       const show = () => this.show(channel, contrast.window, !contrast.isFinal);
       const isQuick = performance.now() - began < QUICK_MS;
       if (isQuick && !contrast.isFinal) this.later(SOON_MS, show);
@@ -488,7 +492,8 @@ export class Windows {
   /** The window of a channel in which the look has found no difference: what was seen of it so far
    * decides. If there is no difference either, it is the whole range of the type. */
   private settleForSight(channel: number): DisplayWindow | null {
-    this.note(channel, null, this.inSight(channel) ?? wholeRange(this.file, channel), true);
+    const auto = this.inSight(channel) ?? wholeRange(this.file, channel);
+    this.note(channel, { auto, isFlat: true });
     return this.findings.get()[channel].auto;
   }
 
@@ -502,7 +507,7 @@ export class Windows {
     const isOurs = this.file.plate
       ? !this.state.get().channels[channel].isChosen
       : this.windowOf(channel) === auto;
-    this.note(channel, null, inSight, true);
+    this.note(channel, { auto: inSight, isFlat: true });
     if (isOurs) {
       this.apply(followWindow(channel, this.findings.get()[channel].wells ?? inSight));
     }
@@ -519,13 +524,30 @@ export class Windows {
     const glance = this.glances.get(channel)?.then((some) => (some?.isFinal ? some : all()));
     const look = (glance ?? all())
       .then((contrast) => {
-        const { window: auto = null, range = null, middle = null, outside = null } = contrast ?? {};
-        this.note(channel, range, auto, false, { middle, outside });
+        const { window: auto = null, range: seen = null } = contrast ?? {};
+        const { middle = null, outside = null, looksLikeLabels = false } = contrast ?? {};
+        this.note(channel, { auto, seen, places: { middle, outside }, looksLikeLabels });
         return auto;
       })
       .finally(() => this.looks.delete(channel));
     this.looks.set(channel, look);
     return look;
+  }
+
+  /** Whoever looks for a window hears whether the samples look like labels. Where the file has a
+   * window nobody looks, so this is asked for itself, once there is a picture. */
+  private async askForLabels(): Promise<void> {
+    const [{ looksLikeLabels, seen }] = this.findings.get();
+    // No object has a number below zero.
+    const isTold = looksLikeLabels !== null || (seen !== null && seen.low < 0);
+    if (isTold || this.isAwaited(0) || !isOpenToLabels(this.file, this.state.get())) return;
+    const { signal } = this.end;
+    const ask = async (isGlance: boolean) => {
+      const look = () => this.source.contrast(0, { isGlance }, signal);
+      return (await patiently(look, signal))?.looksLikeLabels;
+    };
+    // Of nearly every picture a glance says that it is none.
+    this.note(0, { looksLikeLabels: (await ask(true)) ?? (await ask(false)) ?? false });
   }
 
   private async count(line: ContrastLine): Promise<void> {

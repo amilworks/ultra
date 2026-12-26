@@ -122,7 +122,8 @@ const wordsFor = (sight, stage) => {
   const place = (under && placeUnder(sight, stage, pointer)) ?? (isMarked ? point : null);
   const valueAt = (channel) => {
     const { code, slice } = shownAt(sight, (under ?? here[0])?.across ?? 2, place, channel);
-    return file.valueText(code) + (slice === undefined ? "" : `, slice ${slice + 1}`);
+    const text = sight.isLabels ? `Label ${code}` : file.valueText(code);
+    return text + (slice === undefined ? "" : `, slice ${slice + 1}`);
   };
   return {
     tiles: stage.tiles.map(({ across }) => {

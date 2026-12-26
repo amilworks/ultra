@@ -158,7 +158,7 @@ export function LensViewer(props: LensViewerProps) {
       const saved = resource.metadata?.ultra_viewer_calibration_v1;
       onSaved(fileId, normalizeViewerCalibrations(saved, message.source_sha256));
     };
-    controller.open({ key: fileId, row, ...apiClient.lensDocument(fileId), saveMasks });
+    controller.open({ key: fileId, name, row, ...apiClient.lensDocument(fileId), saveMasks });
   });
   // Another row alone opens nothing.
   useLayoutEffect(() => openFile(), [controller, apiClient, fileId]);

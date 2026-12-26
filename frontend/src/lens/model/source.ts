@@ -31,6 +31,9 @@ export interface LensFile {
   /** Whether it lies in a patient, so that slices have names and edges have letters. */
   isPatient: boolean;
   isLabels: boolean;
+  /** Whether it may turn out to hold labels: it has whole numbers in a single channel, and nobody
+   * has said what they are. */
+  mayBeLabels: boolean;
   isRgb: boolean;
   /** Whether there is a window to choose. Labels have none, and a photo is shown as it is: one
    * colour picture of 8 bits. With more bits, or in a stack or series, the colours are measured
@@ -72,7 +75,12 @@ const hasWindows = ({ semantics, voxel, times }: SourceInfo, [, , planes]: Vec3)
   semantics === "intensity" ||
   (semantics === "rgb" && (voxel !== "u8" || planes > 1 || times > 1));
 
-export const describeFile = (opened: Opened, plate: Plate | null = null): LensFile => {
+export const describeFile = (
+  opened: Opened,
+  plate: Plate | null = null,
+  /** Whether the server or somebody has said what the numbers are. */
+  isSaid = false,
+): LensFile => {
   const { info, units, notes } = opened;
   const { size } = info.levels[0].geometry;
   const flat = ([2, 1, 0] as const).find((axis) => size[axis] === 1) ?? null;
@@ -85,6 +93,11 @@ export const describeFile = (opened: Opened, plate: Plate | null = null): LensFi
     directions: directionsOf(opened),
     isPatient: info.space.frame === "patient",
     isLabels: info.semantics === "labels",
+    mayBeLabels:
+      !isSaid &&
+      info.semantics === "intensity" &&
+      info.channels.length === 1 &&
+      isWhole({ opened }, 0),
     isRgb: info.semantics === "rgb",
     hasContrast: hasWindows(info, size),
     hasDepth: flat === null,
@@ -131,7 +144,7 @@ export const channelName = ({ opened }: LensFile, channel: number): string =>
   nameInFile(opened.info.channels[channel]) || `Channel ${channel + 1}`;
 
 /** Whether the values of a channel are whole numbers. */
-export const isWhole = ({ opened }: LensFile, channel: number): boolean => {
+export const isWhole = ({ opened }: Pick<LensFile, "opened">, channel: number): boolean => {
   const { slope, intercept } = opened.info.channels[channel].scale;
   return (
     /^(u?int|bool)/.test(opened.dataType) && Number.isInteger(slope) && Number.isInteger(intercept)

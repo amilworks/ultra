@@ -6,6 +6,7 @@ import {
   COLOR_STACK,
   DEEP_PHOTO,
   fileLike,
+  openedLike,
   ORGANS,
   PHOTO,
   SCAN,
@@ -15,6 +16,7 @@ import {
 import {
   axesOf,
   channelName,
+  describeFile,
   directionAcross,
   distance,
   hasPanel,
@@ -99,6 +101,30 @@ it("knows what a file holds", () => {
     [false, false, true, false],
     [false, false, true, true],
   ]);
+});
+
+describe("a file may turn out to hold labels", () => {
+  const LIKE: FileLike = { size: [8, 8, 1] };
+  const mayBe = (change: Partial<FileLike> = {}, isSaid = false) =>
+    describeFile(openedLike({ ...LIKE, ...change }), null, isSaid).mayBeLabels;
+
+  it.each(["uint8", "uint16", "int16", "int32"])("if a single channel is %s", (dataType) => {
+    expect(mayBe({ dataType })).toBe(true);
+  });
+
+  it("but not once somebody has said what its numbers are", () => {
+    expect(mayBe({}, true)).toBe(false);
+  });
+
+  it.each<[string, Partial<FileLike>]>([
+    ["with fractions", { dataType: "float32" }],
+    ["whose numbers stand for others", { channels: [{ scale: { slope: 0.5, intercept: 0 } }] }],
+    ["with two channels", { channels: [{}, {}] }],
+    ["with colors", { semantics: "rgb", channels: [{}, {}, {}] }],
+    ["that says that it has labels", { semantics: "labels" }],
+  ])("but not one %s", (_, change) => {
+    expect(mayBe(change)).toBe(false);
+  });
 });
 
 describe("there is a contrast to set", () => {

@@ -248,6 +248,56 @@ export const UNSTAINED = fileOf({
   codeAt: ([x, y], channel) => (channel === 0 ? STEP * (20 + ((3 * x + 5 * y) % 220)) : 0),
 });
 
+/** Round cells that a program has found, each with a number of its own, in no order. Nothing in the
+ * file says that this is more than brightness. */
+const foundCells = (names) =>
+  fileOf({
+    ...names,
+    size: [96, 72, 1],
+    steps: [0.5, 0.5, 1],
+    positionText: ([x, y]) => `${x.toFixed(1)}, ${y.toFixed(1)} µm`,
+    codeAt: ([x, y]) => {
+      const cell = 4 * Math.floor(y / 24) + Math.floor(x / 24);
+      const isWithin = Math.hypot((x % 24) - 11.5, (y % 24) - 11.5) < 7 + (cell % 4);
+      return isWithin ? 1 + ((5 * cell + 3) % 12) : 0;
+    },
+  });
+
+/** It is called like labels. */
+export const MASKS = foundCells({ id: "lens_masks", name: "cells_cp_masks.tif", channels: [{}] });
+
+/** It is not, and says how bright it is, as ImageJ writes it. */
+export const NUCLEI = foundCells({
+  id: "lens_nuclei",
+  name: "nuclei.tif",
+  channels: [{ window: [0, 12] }],
+});
+
+/** The stain in which a program has found cells, and what it has found, in one store. */
+const FOUND_IN = {
+  id: "lens_store",
+  name: "cells.ome.zarr",
+  images: [
+    { path: "0", name: "Actin" },
+    { path: "1", name: "Labels" },
+  ],
+};
+const STAIN = fileOf({
+  ...FOUND_IN,
+  size: [96, 72, 1],
+  steps: [0.5, 0.5, 1],
+  positionText: ([x, y]) => `${x.toFixed(1)}, ${y.toFixed(1)} µm`,
+  channels: [{ window: WINDOW }],
+  codeAt: ([x, y]) => STEP * (100 + ((3 * x + 5 * y) % 100)),
+});
+const FOUND = foundCells({ ...FOUND_IN, image: "1", channels: [{ window: [0, 12] }] });
+export const STORE = {
+  ...STAIN,
+  labels: FOUND,
+  document: (wanted, path) => (path === "1" ? FOUND : STAIN).document(wanted),
+  chunk: (inStore) => (inStore.startsWith("1/") ? FOUND : STAIN).chunk(inStore),
+};
+
 /** Stained tissue in a block of white. */
 export const TISSUE = fileOf({
   id: "lens_tissue",
@@ -351,7 +401,7 @@ export const DOSES = plateOf({
 
 export const FILES = [
   ...[CELLS, YEAST, MITOSIS, HEAD, PLAIN, PHOTO, DARK, HEIGHTS],
-  ...[HOLLOW, UNSTAINED, TISSUE, SCREEN, PLATE, DOSES],
+  ...[HOLLOW, UNSTAINED, MASKS, NUCLEI, STORE, TISSUE, SCREEN, PLATE, DOSES],
 ];
 
 /** As the server lists them. */

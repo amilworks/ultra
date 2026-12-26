@@ -16,6 +16,10 @@
 //!    mostly averages: thin bright structures are pale there, and with a window made from
 //!    averages alone they would burn out.
 //!
+//! Whether the samples of a file are labels can only be seen at full resolution, too. Where a few
+//! small cells lie in a large field, one chunk may hold one of them, and nobody can tell. Then the
+//! reader goes on to a few more.
+//!
 //! Nothing can be shown without a window, and on a slow line all of this takes a second or
 //! more. So there is also a glance: the same at three places. Mostly it says nearly the same,
 //! but it may miss what is rare.
@@ -26,7 +30,9 @@ use lens_core::{LevelGeometry, Semantics, SourceInfo, Window, glam::UVec3, num};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    chunk::Samples,
     grid::{ChunkId, Grid, Region},
+    labels::Neighbours,
     look::{Look, Place, Sample, hull, reach, several},
 };
 
@@ -42,11 +48,16 @@ pub struct Contrast {
     /// Whether there is nothing else to look at. Otherwise this is what a glance has shown.
     pub is_final: bool,
     /// The slices across x, y and z in the middle of all in which samples differ, at the time point
-    /// that a file shows first. `None` if there are none, and at a glance that is not final.
+    /// that a file shows first, or at the nearest one that was looked at. `None` if there are none,
+    /// and at a glance that is not final, unless it has found labels. Nobody looks at those again.
     pub middle: Option<UVec3>,
     /// The median of the samples at the outer faces of the data. `None` if most of them have no
     /// value, if none was looked at, and at a glance that is not final.
     pub outside: Option<f64>,
+    /// Whether the samples look like labels, the numbers of objects. Only those of a file with one
+    /// channel can. `None` if a glance that is not final has shown too little to tell, and for
+    /// what is in sight.
+    pub looks_like_labels: Option<bool>,
 }
 
 /// How much of a channel to look at.
@@ -105,6 +116,9 @@ const ENOUGH: u64 = 1 << 16;
 const LARGEST_FINE: u64 = 16 << 20;
 /// The same for a glance.
 const LARGEST_AT_A_GLANCE: u64 = 2 << 20;
+/// So many more chunks are read if what was seen may be labels but does not suffice to tell: first
+/// one, because that is enough for a picture, and then the others. None is larger than at a glance.
+const FURTHER: [usize; 2] = [1, 5];
 /// Samples to compare in each of the two looks.
 const SAMPLES: u64 = 1 << 19;
 /// Noise is not farther from the middle than this many times its width in a quiet place.
@@ -151,6 +165,13 @@ pub(crate) struct Survey {
     /// [`Contrast::middle`], and [`Contrast::outside`] as a code.
     middle: Option<UVec3>,
     outside: Option<f64>,
+    /// What the samples of level 0 say about [`Contrast::looks_like_labels`]. `None` if they
+    /// cannot be labels.
+    neighbours: Option<Neighbours>,
+    /// The chunks that they are from.
+    compared: BTreeSet<ChunkId>,
+    /// How many times it has gone on because they did not suffice.
+    steps: usize,
 }
 
 /// The first look at a channel, and the chunks it needs. `None` if they are too large to be
@@ -233,27 +254,44 @@ impl Survey {
             let goes_closer = |extent| closer(grids, &look, extent).is_some();
             is_full && goes_closer(extent) == goes_closer(Extent::Full)
         };
-        let level = look.level();
-        let (overview, middle, outside) = (None, None, None);
-        Some((needed, Self { channel, extent, is_final, look, level, overview, middle, outside }))
+        let can_be_labels = info.semantics == Semantics::Intensity
+            && info.channels.len() == 1
+            && !matches!(extent, Extent::Sight(_));
+        let survey = Self {
+            channel,
+            extent,
+            is_final,
+            level: look.level(),
+            look,
+            overview: None,
+            middle: None,
+            outside: None,
+            neighbours: can_be_labels.then(Neighbours::default),
+            compared: BTreeSet::new(),
+            steps: 0,
+        };
+        Some((needed, survey))
     }
 
-    pub(crate) fn look(&mut self) -> &mut Look {
-        &mut self.look
+    pub(crate) fn add(&mut self, chunk: &Samples<'_>) {
+        self.look.add(chunk);
+        if let (Some(neighbours), 0) = (&mut self.neighbours, chunk.chunk.level) {
+            neighbours.add(chunk);
+            self.compared.insert(chunk.chunk);
+        }
     }
 
-    /// Goes on to the second look, and says which chunks it needs. `None` if there is
-    /// nothing left to look at.
+    /// Goes on to the second look and beyond it, and says which chunks it needs. `None` if there
+    /// is nothing left to look at.
     pub(crate) fn go_on(&mut self, info: &SourceInfo, grids: &[Grid]) -> Option<BTreeSet<ChunkId>> {
         if self.overview.is_some() {
-            return None;
+            return self.go_further(info, grids);
         }
         let look = std::mem::take(&mut self.look);
         // The first picture waits for a glance, and does not need these.
         if self.is_final {
             let geometry = info.levels.get(self.level)?.geometry;
-            let middle = look.middle(info.initial_time);
-            self.middle = middle.map(|at| below(&geometry, info.size(), at));
+            self.middle = middle_slices(info, &look);
             let mut outside = look.outside(geometry.size);
             let all = outside.len();
             outside.retain(|code| !code.is_nan());
@@ -261,6 +299,8 @@ impl Survey {
             let is_known = 2 * outside.len() >= all;
             let half = outside.len() / 2;
             self.outside = nth(&mut outside, half).filter(|_| is_known);
+        } else if self.level == 0 && self.has_labels() {
+            self.middle = middle_slices(info, &look);
         }
         let overview = self.overview.insert(Seen::new(&look, None));
         let fine = closer(grids, &look, self.extent)?;
@@ -273,6 +313,50 @@ impl Survey {
         let (needed, look) = Look::new(fine, &region, places, SAMPLES);
         self.look = look;
         Some(needed)
+    }
+
+    /// Whether what it has seen so far looks like labels.
+    fn has_labels(&self) -> bool {
+        self.neighbours.as_ref().and_then(Neighbours::are_labels) == Some(true)
+    }
+
+    /// Goes on to the chunks of level 0 with the most places in which something begins or ends, if
+    /// it is not known yet whether there are labels. The window stays the same, and somebody waits
+    /// for that of a glance. So a glance only says that there is more to look at.
+    fn go_further(&mut self, info: &SourceInfo, grids: &[Grid]) -> Option<BTreeSet<ChunkId>> {
+        if self.neighbours.as_ref()?.are_labels().is_some() {
+            return None;
+        }
+        let most = *FURTHER.get(self.steps)?;
+        self.steps += 1;
+        let fine = grids.first().filter(|fine| fine.chunk_bytes <= LARGEST_AT_A_GLANCE)?;
+        let region = self.extent.region(info, fine, self.channel);
+        let places = self.overview.iter().flat_map(|overview| &overview.places);
+        let differ = places.filter(|place| place.range.0 < place.range.1);
+        let below = differ.filter_map(|place| {
+            // A place may be many slices deep, and a chunk only a few. What differs in the place
+            // may lie beside the one in its middle.
+            let differs = |end: &Sample| place.dark.is_some_and(|dark| dark.code < end.code);
+            let middle = (place.from + place.to) / 2;
+            let middle = [place.time, self.channel, middle.z, middle.y, middle.x];
+            let at = place.bright.filter(differs).map_or(middle, |end| end.at);
+            Some(chunk_below(info, fine, &region, self.level, at)?.0)
+        });
+        let mut below: Vec<ChunkId> = below.filter(|it| !self.compared.contains(it)).collect();
+        let mut chunks = BTreeSet::new();
+        while chunks.len() < most {
+            let places = |chunk: &&ChunkId| below.iter().filter(|other| other == chunk).count();
+            let Some(&fullest) = below.iter().max_by_key(places) else { break };
+            below.retain(|&chunk| chunk != fullest);
+            chunks.insert(fullest);
+        }
+        if self.extent != Extent::Glance {
+            return Some(chunks);
+        }
+        if !chunks.is_empty() {
+            (self.is_final, self.middle, self.outside) = (false, None, None);
+        }
+        None
     }
 
     /// `None` if there is no difference to show. Of a colour that is one where it is black
@@ -343,16 +427,29 @@ impl Survey {
         }
         let range = physical(range)?;
         let outside = self.outside.and_then(|code| scale.physical(code));
-        let (is_final, middle) = (self.is_final, self.middle);
-        let contrast = Contrast { window, range, is_final, middle, outside };
+        let is_final = self.is_final;
+        let looks_like_labels = match (self.extent, self.neighbours) {
+            (Extent::Sight(_), _) => None,
+            (_, None) => Some(false),
+            // Whoever has seen all there is to see does not leave it open.
+            (_, Some(neighbours)) => neighbours.are_labels().or(is_final.then_some(false)),
+        };
+        // Nobody looks at labels again. So a glance that has found some also says where.
+        let has_labels = looks_like_labels == Some(true);
+        let seen = || has_labels.then(|| middle_slices(info, &self.look)).flatten();
+        let middle = self.middle.or_else(seen);
+        let contrast = Contrast { window, range, is_final, middle, outside, looks_like_labels };
         (window.low < window.high).then_some(contrast)
     }
 }
 
-/// The sample of level 0 in the middle of one of a coarser level.
-fn below(geometry: &LevelGeometry, size: UVec3, at: UVec3) -> UVec3 {
+/// [`Contrast::middle`], by what a look has seen. A coarse sample stands for the slice in its
+/// middle.
+fn middle_slices(info: &SourceInfo, look: &Look) -> Option<UVec3> {
+    let geometry = info.levels.get(look.level())?.geometry;
+    let at = look.middle(info.initial_time)?;
     let middle = num::to_uvec3(num::nearest_samples(geometry.to_base(at.as_dvec3())));
-    middle.min(size.saturating_sub(UVec3::ONE))
+    Some(middle.min(info.size().saturating_sub(UVec3::ONE)))
 }
 
 /// The chunk of a finer level that holds the middle of a sample, and the time point.

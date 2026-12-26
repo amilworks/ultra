@@ -23,9 +23,9 @@ GET /v2/uploads/{id}/lens?image=1&semantics=labels
 
 Both parameters may be left out. `image` opens another picture of a file that holds several, or
 a well or a field of a plate.
-`semantics` says what the numbers are, if the user knows better than the file. It decides how
-coarser levels are made (section 3) and comes back in the document. Another value than those
-below is `400`.
+`semantics` says what the numbers are, if the user knows better than the file, or if a look at the
+samples has shown it (`picture.md`, "Numbers of objects"). It decides how coarser levels are made
+(section 3) and comes back in the document. Another value than those below is `400`.
 
 ```jsonc
 {

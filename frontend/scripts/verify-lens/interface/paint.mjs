@@ -16,6 +16,13 @@ const between = (at, edge, isSmooth) => {
   return [low, high, at - first];
 };
 
+/** The colours of label 0 and the next twelve. No file here has more. The engine has them in
+ * `lens-core/src/color/tables.rs`. */
+const LABELS = [
+  ...["#000000", "#ff4b3c", "#00ffff", "#00b400", "#ff87ff", "#0078e1", "#ffd24b"],
+  ...["#00ff5a", "#d200c3", "#877869", "#f0e1f0", "#ff8787", "#965aff"],
+].map(partsOf);
+
 /** What stands for a value below the window of a marked channel, and above it. */
 const MARKS = ["#55bbff", "#ff4488"].map(partsOf);
 /** So far outside, as a part of the window, it is only rounding. */
@@ -24,9 +31,15 @@ const ROUNDING = 1e-5;
 /** The colours along a line: those of the channels, each as bright as its window says. They are
  * added, or the brightest wins. A mark takes the place of all of them. `codesOf` has what a channel
  * holds along the line, and `columns` between which two of them a pixel is, or `null` beside the
- * picture. Where no channel has a value there is no colour either, but `NaN`. */
+ * picture. Where no channel has a value there is no colour either, but `NaN`. Of labels, each has
+ * its own. */
 export const colourLine = (sight, codesOf, columns) => {
   const colours = new Float64Array(3 * columns.length).fill(NaN);
+  if (sight.isLabels) {
+    const codes = codesOf(0);
+    columns.forEach((column, x) => column && colours.set(LABELS[codes[column[0]]], 3 * x));
+    return colours;
+  }
   const marks = columns.map(() => null);
   for (const channel of channelsIn(sight)) {
     const codes = codesOf(channel);

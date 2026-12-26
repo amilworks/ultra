@@ -278,11 +278,12 @@ mod tests {
         assert_eq!(text(None), r#"{"kind":"contrast","job":3,"contrast":null}"#);
         let (window, range) = (Window::new(2.0, 90.5), Window::new(0.0, 255.0));
         let (middle, outside) = (Some(UVec3::new(12, 30, 4)), None);
-        let found = Contrast { window, range, is_final: false, middle, outside };
+        let (is_final, looks_like_labels) = (false, None);
+        let found = Contrast { window, range, is_final, middle, outside, looks_like_labels };
         let expected = concat!(
             r#"{"kind":"contrast","job":3,"contrast":{"window":{"low":2.0,"high":90.5},"#,
             r#""range":{"low":0.0,"high":255.0},"isFinal":false,"#,
-            r#""middle":[12,30,4],"outside":null}}"#
+            r#""middle":[12,30,4],"outside":null,"looksLikeLabels":null}}"#
         );
         assert_eq!(text(Some(found)), expected);
     }

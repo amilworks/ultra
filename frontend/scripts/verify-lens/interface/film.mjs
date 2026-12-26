@@ -1,13 +1,14 @@
 /** What is seen for a moment only. */
 import assert from "node:assert/strict";
+import { setTimeout as pause } from "node:timers/promises";
 
 import { renderer } from "../browsers.mjs";
 import { compare, difference } from "../pictures.mjs";
 import { fromPng } from "../png.mjs";
-import { heldBack, until } from "./app.mjs";
-import { CELLS, MITOSIS, PHOTO, PLATE, YEAST } from "./files.mjs";
+import { goTo, heldBack, until } from "./app.mjs";
+import { CELLS, MASKS, MITOSIS, PHOTO, PLATE, STORE, YEAST } from "./files.mjs";
 import { chooseFile, open } from "./hands.mjs";
-import { correct, expectSight, stageOn } from "./screen.mjs";
+import { correct, expectSight, stageOn, windowOn } from "./screen.mjs";
 import { firstSight, pointOf } from "./sight.mjs";
 
 /** So long the stage keeps the picture of a file until the next one of it is there. */
@@ -84,6 +85,20 @@ const occupyRenderer = (visitor) =>
     });
   });
 
+/** The server does not describe any file as labels yet. `samples` are those it was asked for. */
+const holdLabels = (visitor) => {
+  const labels = { ...heldBack(), samples: [] };
+  visitor.answer = async ({ part, request, give }) => {
+    if (part.includes("/c/")) labels.samples.push(part);
+    if (request.url.includes("semantics=labels")) {
+      labels.isAsked = true;
+      await labels.wait;
+    }
+    return give();
+  };
+  return labels;
+};
+
 /** Waits until the renderer has done everything that it was told. */
 const untilFree = (visitor) =>
   renderer(visitor).evaluate(() => new Promise((resolve) => setTimeout(resolve)));
@@ -154,6 +169,15 @@ const likeness = (one, other) => {
   return product(x, y) / Math.sqrt(product(x, x) * product(y, y));
 };
 
+const isBlackIn = (pixels) => (at) => Math.max(...pixels.subarray(at, at + 3)) < 16;
+
+/** Whether cells are seen in whatever colours: between them it is black. */
+const hasCells = (actual, expected) => {
+  const pixels = Array.from({ length: expected.length / 4 }, (_, pixel) => 4 * pixel);
+  const between = pixels.filter(isBlackIn(expected));
+  return between.filter(isBlackIn(actual)).length > between.length / 2;
+};
+
 /** Whether `YEAST` is seen in whatever colours: one of the three goes up and down as the red of the
  * right picture does, or against it, or most of its place is black. That is also the ground of a
  * volume, which is not quite 0. Samples that have not arrived are gray. */
@@ -162,16 +186,16 @@ const isDrawn = (actual, expected) => {
   for (let at = 0; at < expected.length; at += 4 * 7) {
     if (expected[at] - expected[at + 2] > 8) places.push(at);
   }
-  const isBlack = (at) => Math.max(...actual.subarray(at, at + 3)) < 16;
   const right = places.map((at) => expected[at]);
   const isLike = (color) => {
     const seen = places.map((at) => actual[at + color]);
     return Math.abs(likeness(seen, right)) > 0.5;
   };
-  return places.filter(isBlack).length > places.length / 2 || [0, 1, 2].some(isLike);
+  const black = places.filter(isBlackIn(actual));
+  return black.length > places.length / 2 || [0, 1, 2].some(isLike);
 };
 
-/** Fails if a film shows `YEAST` in another way than it stays, or never. */
+/** Fails if a film shows `YEAST`, or cells as labels, in another way than it stays, or never. */
 const expectOneSight = async (visitor, title, frames, tolerance, sight = firstSight(YEAST)) => {
   const stage = await stageOn(visitor);
   const box = sliceBox(sight, stage);
@@ -179,11 +203,14 @@ const expectOneSight = async (visitor, title, frames, tolerance, sight = firstSi
   for (const frame of frames) {
     const right = { ...frame, pixels: correct(sight, stage, frame).expected };
     const [actual, expected] = [frame, right].map((one) => pixelsIn(one, box));
-    if (pictureOn(frame, box) !== YEAST && !isDrawn(actual, expected)) continue;
+    const isSeen = sight.isLabels
+      ? hasCells(actual, expected)
+      : pictureOn(frame, box) === YEAST || isDrawn(actual, expected);
+    if (!isSeen) continue;
     seen += 1;
     await compareIn(box, visitor, title, tolerance, actual, expected);
   }
-  assert.ok(seen > 0, `the film never shows ${YEAST.name}`);
+  assert.ok(seen > 0, `the film never shows ${sight.file.name}`);
 };
 
 export const FILM = [
@@ -196,6 +223,54 @@ export const FILM = [
         const frames = await film(visitor, () => open(visitor, this.name, YEAST), 4);
         await expectOneSight(visitor, this.name, frames, EXACT);
       }
+    },
+  },
+  {
+    name: "a file that is called like labels is never seen in grays, unless somebody wants them",
+    isOnce: true,
+    async run(visitor) {
+      const { page } = visitor;
+      const labels = holdLabels(visitor);
+      const sight = { ...firstSight(MASKS), isLabels: true };
+      const next = async () => {
+        await goTo(visitor, MASKS, PHOTO);
+        assert.ok(await until(visitor, () => labels.isAsked, Boolean), "nobody asks for labels");
+        // The film has what a picture of the screen shows.
+        await page.screenshot();
+        labels.release();
+        await expectSight(visitor, this.name, sight);
+      };
+      await expectOneSight(visitor, this.name, await film(visitor, next, 4), EXACT, sight);
+      // The second time they are in the cache of the browser.
+      assert.deepEqual(labels.samples, ["0/c/0/0/0/0/0"]);
+      await page.getByRole("combobox", { name: "Colors" }).click();
+      await page.getByRole("option", { name: "Gray" }).click();
+      const inGrays = async () => ({ ...firstSight(MASKS), windows: [await windowOn(visitor)] });
+      await expectSight(visitor, `${this.name}, in grays`, firstSight(MASKS), inGrays);
+      await chooseFile(visitor, PHOTO);
+      await expectSight(visitor, this.name, { ...firstSight(PHOTO), hasPanel: false });
+      await chooseFile(visitor, MASKS);
+      await expectSight(visitor, `${this.name}, back`, firstSight(MASKS), inGrays);
+    },
+  },
+  {
+    name: "the next picture of a file is not seen in grays either, if it is called like labels",
+    isOnce: true,
+    async run(visitor) {
+      const { page } = visitor;
+      const labels = holdLabels(visitor);
+      await open(visitor, this.name, STORE);
+      await page.locator("[data-tile]").focus();
+      const sight = { ...firstSight(STORE.labels), isLabels: true };
+      const next = async () => {
+        await page.keyboard.press("n");
+        assert.ok(await until(visitor, () => labels.isAsked, Boolean), "nobody asks for labels");
+        // The stage keeps the picture before for a quarter of a second.
+        await pause(600);
+        labels.release();
+        await expectSight(visitor, this.name, sight);
+      };
+      await expectOneSight(visitor, this.name, await film(visitor, next), HURRIED, sight);
     },
   },
   {

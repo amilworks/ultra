@@ -236,7 +236,8 @@ fn examples() -> Vec<(&'static str, &'static str, Json)> {
     let path = || "0/c/0".to_owned();
     let (window, range) = (Window::new(20.0, 900.0), Window::new(0.0, 4095.0));
     let (middle, outside) = (Some(UVec3::new(12, 30, 4)), Some(0.0));
-    let contrast = Contrast { window, range, is_final: true, middle, outside };
+    let (is_final, looks_like_labels) = (true, Some(true));
+    let contrast = Contrast { window, range, is_final, middle, outside, looks_like_labels };
     let planes = vec![0, 2, 4];
     let otsu = Otsu { code: 1310.0, samples: 1 << 20, planes, is_exact: false, is_usual: true };
     vec![

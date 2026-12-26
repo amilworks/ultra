@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 
 import { until } from "./app.mjs";
-import { CELLS, DARK } from "./files.mjs";
-import { chooseView, clickAt, dragFrom, open, openUnknown, type } from "./hands.mjs";
+import { CELLS, DARK, NUCLEI } from "./files.mjs";
+import { chooseView, clickAt, dragFrom, open, openUnknown, pointAt, type } from "./hands.mjs";
 import { expectSight, windowOn } from "./screen.mjs";
 
 const panelOf = ({ page }) => page.locator(".lens-panel");
@@ -170,6 +170,26 @@ export const LOOKS = [
         await expectSight(visitor, `${this.name}, ${name}`, sight);
         assert.deepEqual(await windowOn(visitor), window, name);
       }
+    },
+  },
+  {
+    name: "numbers that may be those of objects are offered as labels, until somebody has chosen",
+    isOnce: true,
+    async run(visitor) {
+      const { page } = visitor;
+      const sight = await open(visitor, this.name, NUCLEI);
+      const contrast = panelOf(visitor).getByRole("region", { name: "Contrast" });
+      const offer = contrast.getByText("These may be object numbers");
+      await offer.waitFor();
+      await contrast.getByRole("button", { name: "Show as labels" }).click();
+      const labels = { ...sight, isLabels: true };
+      await expectSight(visitor, `${this.name}, as labels`, labels);
+      const cell = await pointAt(visitor, labels, 2, [12, 36, 0]);
+      await expectSight(visitor, `${this.name}, a cell`, cell);
+      await page.getByRole("combobox", { name: "Colors" }).click();
+      await page.getByRole("option", { name: "Gray" }).click();
+      await expectSight(visitor, `${this.name}, in grays`, sight);
+      assert.equal(await offer.count(), 0, "it is offered again");
     },
   },
   {

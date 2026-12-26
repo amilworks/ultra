@@ -17,6 +17,7 @@ use crate::{
 
 mod containers;
 mod contrast;
+mod labels;
 mod otsu;
 mod scrolling;
 

@@ -255,7 +255,72 @@ samples of the overview differ, at the time point that is shown first, or at the
 looked at. Where a sample of the overview stands for several slices, it is the one in the middle of
 them. And it says what is outside: the median of the samples of the overview at the outer faces of the
 data. Those without a value do not count, and if most have none, it says nothing. Where the outside is
-bright, a volume hides what is in it.
+bright, a volume hides what is in it. A glance that has found labels names slices as well, because
+nobody looks at labels again. They are from what it has seen of level 0.
+
+**Numbers of objects.** A file may hold labels and not say so: the cells that a program has found,
+or the parts of a brain. So a look also says whether the samples look like labels, if there is a
+single channel. That changes nothing in the picture. The interface decides what follows from it,
+because labels have other coarser levels, and the document has to be asked for with them.
+
+Only samples of level 0 count, in whole chunks, and each slice by itself: the average of two numbers
+is that of a third object. Where two samples beside each other differ, there is a *border*. The
+*ground* is the number that most samples have. The samples look like labels if all of this holds:
+
+1. They are whole numbers, and none is below zero.
+2. For each border there are at most 0.04 samples that differ from all four beside them. An object
+   is many samples with one number, and a picture has noise.
+3. At least half of the borders lie between numbers that have another one between them, which was
+   seen as well. Where an object ends any other one may begin, while brightness rises and falls step
+   by step. A border between the ground and the number next to it does not count: some object has
+   that number, and it may be the largest one.
+4. In a slice, a number has at most 8 parts on average, without the ground. Samples with one number
+   that touch are one part, also at a corner. A number stands for one object, while each level of a
+   picture that has only a few of them is in many places.
+5. At most 0.3 of the borders have another one in the same line, eight samples before. If there are
+   100 upright ones, or 100 that lie, it is also enough if at most 0.2 of these do. Objects are
+   bent, but where all of them lie along an axis, such as bacteria in a channel, only their ends
+   are. What a program has drawn has straight edges, and so has a picture with noise that was
+   enlarged by repeating its samples.
+
+Fewer than 100 borders that count do not say anything. So a file with two numbers never looks like
+labels: it is black and white. If a few small cells lie in a large field, one chunk may show too
+little. A glance then leaves it open. The full look goes on to as many as six chunks of level 0 in
+which most begins or ends, none of them above 2 MiB: at first to one, which is enough for nearly
+every picture, and then to the others. In a volume, a place of the overview may be many slices deep
+and such a chunk only a few, so it is the one with the brightest sample of the place. If all of them
+are not enough either, the answer is no.
+
+The limits lie between what was measured in 3,700 tiles of 512 × 512 samples from pictures, some of
+them reduced to a few levels, and in masks of cells and organs. Each condition keeps out pictures
+that all the others would let pass, and those are in the last column:
+
+| | Limit | Masks | Pictures |
+|---|---|---|---|
+| 2. Samples that are alone, for each border | at most 0.04 | mostly up to 0.024 | 0.062 or more |
+| 3. Borders between numbers with another one between them | at least 0.5 | 0.70 or more, and 0.56 where they are numbered row by row | up to 0.06, and stripes 0.33 |
+| 4. Parts of a number | at most 8 | up to 5.5 | 20 or more, and stripes 10.5 |
+| 5. Borders in a straight line | at most 0.3 | up to 0.21, and 0.28 where they were enlarged four times | 0.34 or more |
+| 5. The same in the direction that has fewer | at most 0.2 | up to 0.14 where all lie along an axis | 0.32 or more, and less than 0.1 in flat layers |
+
+When in doubt the answer is no. These masks are not found:
+
+- A number stands for a kind of thing that is in many places, such as the nuclei of all cells.
+- Each number lies only within the one before it, such as a tumour in an organ, or a few objects lie
+  side by side in the order of their numbers, such as two chambers of a heart with the wall between
+  them in the middle.
+- The parts are a thin ribbon in coarse samples, such as those of the cortex with samples of 3 mm.
+  Then 0.05 to 0.07 of them are alone.
+- The objects are boxes, or cells with straight walls in rows, such as those of a root.
+- Fibres cross each other in many places.
+- Often those that were enlarged four times or more.
+
+The other way round, nothing in the samples tells flat areas, each with a grey of its own, from a
+mask: those of a map, of a drawing, or of layers without any noise. 27 of the tiles were taken for
+masks, 20 of them from a single picture that was reduced to a few greys. The same happens to a
+picture of single bright samples that was enlarged by repeating them, and to some pictures with
+noise that were enlarged like this and then turned. So the interface does not rely on the samples
+alone. The name of the file has to say it as well, or somebody has to.
 
 **Histogram.** It counts the samples of the full overview, in equal bins of physical values. A
 value on the edge between two bins belongs to the upper one, and the largest to the last.

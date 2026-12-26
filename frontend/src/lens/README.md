@@ -252,6 +252,10 @@ off, the first in the picture takes its place.
   while the stored numbers rise have no masks.
 - **What is saved with the file,** in one line under them, and only for a mask, so that everybody
   sees the same one. The table is below.
+- **Labels on offer,** in the same place: "These may be object numbers", and a button "Show as
+  labels". The line is there if the samples look like the numbers of objects and the file does not
+  open as labels by itself (section 7). Whoever has set anything in this group, or has gone back
+  from labels to numbers, does not see it.
 - **Same for all files,** a switch that is off at first, if several files that may be pictures are
   open together. In a store with several pictures, and no other file beside it, it is called "Same
   for all pictures". What this group sets then holds for all of them, so that what is brighter in
@@ -269,11 +273,11 @@ off, the first in the picture takes its place.
   every other file has its own contrast back.
 - **More contrast,** closed at first: Gamma, Negative, "Mark values outside", and for a file with a
   single channel its colours, Gray and the colour maps. For whole numbers one of them is Labels: a
-  colour for each number, never smoothed, never averaged. A file that says it holds labels starts
-  with it, and then this choice is all that is left of the group: it is the way back to numbers, and
-  leaves the group open. Colours repeat, so the number in the reading decides. A single channel that
-  has a colour of its own in the file starts with that one. A mask has a colour, too, but neither
-  Gamma nor Negative.
+  colour for each number, never smoothed, never averaged. A file that opens as labels (section 7)
+  starts with it, and then this choice is all that is left of the group: it is the way back to
+  numbers, and leaves the group open. Colours repeat, so the number in the reading decides. A single
+  channel that has a colour of its own in the file starts with that one. A mask has a colour, too,
+  but neither Gamma nor Negative.
 - **Mark values outside** shows in 2D and Slices what the window cuts off. Samples below it are
   light blue and samples above it pink, whatever colour the channel has, and a line under the switch
   says so: "Blue is too low, pink is too high". While the group is closed, that line stands under
@@ -633,10 +637,27 @@ Notes about a file, such as an assumed position of coarser levels, are in Metada
    until the next time point that has one, and the first one for those before it, too, until
    somebody sets another threshold. Which channels are shown does not depend on it. A file with
    only two numbers is black and white as it is, and is no mask until somebody presses the button.
-6. **Smooth:** on for patients. Off otherwise: a sample becomes a square when it is larger
+6. **Labels:** a file opens as labels if it says that it holds some. If it says nothing, it has to
+   look so and to be called so. Its samples look so if they are like the numbers of objects
+   (`engine/docs/picture.md`, "Numbers of objects"). It is called so if a word such as label, mask,
+   seg, parcellation, instances or objects stands by itself in one of its names: that of the file,
+   or that of the picture in it. `model/labels.ts` has all of them. The name alone does not say it,
+   because CellMask is a dye, and neither do the samples, because a map can be drawn in flat grays.
+   If only the samples say it, the group Contrast offers it (section 3).
+   A file that is called so is looked at before anything of it is seen, so that no grays flash up:
+   at a glance, and in full if that leaves it open. The full look is not waited for while the server
+   still unpacks a series, nor if the glance has seen nothing but black and white, because most
+   masks hold a single thing. Both looks together have 3 seconds. Then the file opens in grays, and
+   they go on beside it, so that labels may still be offered. It also opens in grays if it cannot be
+   looked at, or if its labels cannot be had. So does one whose slices have more than 4096 × 4096
+   samples if its coarser levels are averages: labels cannot use those, so only its middle might be
+   seen. And no file opens as labels by itself if somebody has seen it in grays before, if a
+   threshold is saved with it, or if all files have one contrast and somebody has gone back to grays
+   in one of them. One that has opened as labels is from then on as if somebody had chosen them.
+7. **Smooth:** on for patients. Off otherwise: a sample becomes a square when it is larger
    than a pixel, and smaller ones are averaged. A volume is always smooth, except labels and
    masks.
-7. **Volume:** Solid for patients and colour pictures, Maximum otherwise. But where half of the
+8. **Volume:** Solid for patients and colour pictures, Maximum otherwise. But where half of the
    samples at the outer faces of the data are in the brightest quarter of the window, as around
    stained tissue on white, they would hide what is within. Such a volume starts with Average.
 
@@ -658,9 +679,9 @@ without it, and can have one of its own.
 place and the zoom, the view, the channels with their colours, and whatever else was set, also the
 threshold of a mask, but not the measured line. What is saved with the file is saved for all wells,
 and so everybody sees the same mask in each of them. What somebody says that the numbers are holds
-for the whole plate, too. Pictures with other channels, such as those of the next staining, have a
-look of their own, and what is saved for a channel holds only where the channel at its place has the
-same name.
+for the whole plate, too, and if the first well opens as labels by itself, so do the others.
+Pictures with other channels, such as those of the next staining, have a look of their own, and what
+is saved for a channel holds only where the channel at its place has the same name.
 
 It also has one contrast, or an empty well would look as bright as a full one. This is the smallest
 window that holds those which the wells that have been open would have by themselves. It grows with
@@ -727,6 +748,7 @@ model/          What the screen knows. Pure functions, no React, no browser
   pictures.ts     Which picture of a store the keys N and P open
   state.ts        LensState and everything that changes it
   first.ts        The first look: a description → a LensState
+  labels.ts       Labels that do not say so: their names, and who is offered them
   view.ts         LensState → the engine's View
   layout.ts       The size of the stage → tiles → the engine's Stage
   overlay.ts      Between samples and the screen; what is hit by the pointer
@@ -774,7 +796,11 @@ of this viewer, and are compiled once per page. The render worker loads its part
 before the module is there. `lib/promptPart` mounts the viewer. A `Suspense` would do the same,
 but React leaves its fallback on screen for at least 300 ms, which is longer than many files
 take. Each part of an object that a data worker reads has an address of its own, with the range
-as its query: the browser sends requests for one address one after the other.
+as its query: the browser sends requests for one address one after the other. A file that turns out
+to hold labels is asked for again, because they have other coarser levels. The samples that were
+looked at have the same address, so they come from the cache of the browser. If the file holds no
+labels, the session takes over the looks that have begun, also those that are not over yet, and does
+not ask again.
 
 **The canvas** belongs to the engine, which replaces it when the GPU was lost. React
 renders an empty box for it and never touches it. Overlays are elements above it that
@@ -785,10 +811,12 @@ point, is `shown` in the report. The view may be ahead of that, while others loa
 one file after the other, and `session/park.ts` keeps it for a minute after its box has left
 the page, because the next file often follows. When another file is chosen, the stage is
 emptied at once and fills with the first report about that file: until then the canvas is hidden,
-because a busy engine has not cleared it yet. Between two pictures of one file the canvas keeps the
-first until there is something to see of the second in every tile, but no longer than a quarter of a
-second, and the controls change together with it. A busy engine lets it go later, so then the canvas
-is hidden until the report says that it has. A picture that is asked for in the meantime waits.
+because a busy engine has not cleared it yet. The renderer hears of a file only with the first view
+of it. Left alone it would show one of its own, while the samples may still have to say whether the
+file holds labels. Between two pictures of one file the canvas keeps the first until there is
+something to see of the second in every tile, but no longer than a quarter of a second, and the
+controls change together with it. A busy engine lets it go later, so then the canvas is hidden until
+the report says that it has. A picture that is asked for in the meantime waits.
 As soon as a file is open, the viewer makes room for
 its panel, or takes it back, and the stage is measured, before React draws the panel. So the
 engine never draws a file for a stage of another size. The box stays while Metadata covers it, and

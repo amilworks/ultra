@@ -202,9 +202,11 @@ export class LensEngine {
 
   /** What is shown of the open file. */
   setView(view: View): void {
+    const isFirst = this.view === null;
     this.view = view;
     this.expectAnother();
-    this.tell({ kind: "view", view });
+    if (isFirst) this.showFile();
+    else this.tell({ kind: "view", view });
   }
 
   /** Moves a camera. Before the engine is ready there is nothing to move, but a camera can be
@@ -260,10 +262,10 @@ export class LensEngine {
     );
   }
 
-  /** A window for a channel whose file does not state one, and the values that were seen.
-   * `null` for labels, for photos and for data without any difference. A glance is for the
-   * first picture: it looks at a few places only, and may miss what is rare. All that is in
-   * sight is loaded before the samples for a full look. */
+  /** A window for a channel whose file does not state one, the values that were seen, and
+   * whether they look like labels. `null` for labels, for photos and for data without any
+   * difference. A glance is for the first picture: it looks at a few places only, and may miss
+   * what is rare. All that is in sight is loaded before the samples for a full look. */
   contrast(
     channel: number,
     { isGlance = false }: { isGlance?: boolean } = {},
@@ -551,12 +553,14 @@ export class LensEngine {
     this.showFile();
   }
 
-  /** Tells the renderer about the open file. It forgets the view and the cameras with every
-   * file, also those that it was told while this one was being opened. */
+  /** Tells the renderer about the open file, once somebody has said what to show of it. Without a
+   * view it would show one of its own, while the samples may still have to say what the file is. It
+   * forgets the view and the cameras with every file, also those that it was told while this one
+   * was being opened. */
   private showFile(): void {
-    if (!this.file?.opened) return;
+    if (!this.file?.opened || !this.view) return;
     this.tell({ kind: "open", file: this.file.number, info: this.file.opened.info });
-    if (this.view) this.tell({ kind: "view", view: this.view });
+    this.tell({ kind: "view", view: this.view });
     // It does not matter in which viewport.
     for (const { camera, fitted } of this.cameras.values()) {
       this.tell({ kind: "gesture", viewport: 0, gesture: { kind: "place", camera, fitted } });

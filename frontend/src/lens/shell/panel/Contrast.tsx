@@ -15,6 +15,7 @@ import { chooseActive } from "../../model/state";
 import { useStore } from "../../store";
 import { useLens } from "../context";
 import { ColorSelect } from "./ColorSelect";
+import { LabelsOffer } from "./LabelsOffer";
 import { Marks } from "./Marks";
 import { MoreContrast } from "./MoreContrast";
 import { NamedWindows } from "./NamedWindows";
@@ -41,7 +42,7 @@ export function Contrast() {
       <WindowLine channel={channel} />
       {isMask ? <ThresholdField channel={channel} /> : <WindowFields channel={channel} />}
       <NamedWindows channel={channel} />
-      {isMask ? <SavedThreshold channel={channel} /> : null}
+      {isMask ? <SavedThreshold channel={channel} /> : <LabelsOffer />}
       <SameForAll channel={channel} />
       {isRgb ? (
         <Marks />

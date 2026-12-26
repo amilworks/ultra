@@ -63,6 +63,8 @@ export const firstSight = (file) => ({
   isPointSet: false,
   time: 0,
   shown: file.channels.map((_, channel) => channel).slice(0, 3),
+  /** Whether each number has a colour of its own. Then a slice is all that can be painted. */
+  isLabels: false,
   /** Channels that a server does not give. */
   lost: [],
   windows: file.windows,

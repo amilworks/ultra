@@ -259,7 +259,7 @@ impl Reader {
         let there = self.dataset.times_there;
         self.look_at(job, rank, channel, Answer::Contrast(None), |info, grids| {
             let (chunks, survey) = Survey::new(info, grids, channel, extent, there)?;
-            Some((chunks, Goal::Contrast(survey)))
+            Some((chunks, Goal::Contrast(Box::new(survey))))
         });
     }
 

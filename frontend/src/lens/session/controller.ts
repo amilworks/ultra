@@ -3,9 +3,10 @@ import { reloadOnceForChunkError } from "@/lib/client-diagnostics";
 import { LensDataError, LensRefusedError, type EngineEvents } from "../engine/client";
 import { LensDocumentError, loadDocument } from "../engine/document";
 import { pause } from "../engine/http";
-import type { Failure, LensDocument, Report, Vec3 } from "../engine/protocol";
+import type { Contrast, Failure, LensDocument, Report, Vec3 } from "../engine/protocol";
 import { NOTHING_FOUND, widened, type ChannelFindings } from "../model/contrast";
 import { firstState } from "../model/first";
+import { canBeSeenWhole, isBlackAndWhite, namesLabels } from "../model/labels";
 import { lookWithThreshold, openSaved } from "../model/mask";
 import {
   fieldFor,
@@ -31,9 +32,9 @@ import { refusedField, refusedPicture } from "../model/words";
 import { preferences } from "../preferences";
 import { createStore, type Store } from "../store";
 import type { MaskStore } from "./masks";
-import type { CommonContrast, Meaning, Memory, PlateLook } from "./memory";
+import type { CommonContrast, Meaning, Memory, PlateLook, Remembered } from "./memory";
 import { Seat } from "./park";
-import { LensSession, type Kept, type KeptCamera } from "./session";
+import { LensSession, type Kept, type KeptCamera, type Looks } from "./session";
 import { followSurface, type SurfaceWatch } from "./surface";
 
 /** So many pictures are remembered. */
@@ -43,10 +44,14 @@ const FOLLOW_MS = 1000;
 /** So long the stage keeps a picture until the next one of the same file is there. The engine has
  * the same number. */
 const HOLD_MS = 250;
+/** So long the first picture of a file that may hold labels waits until that is known. */
+const LOOK_MS = 3000;
 
 export interface FileRequest {
   /** Names the file. What was set is kept under this name. */
   key: string;
+  /** What people call it. */
+  name: string;
   /** The names of all files that are open together with it, and its own. */
   row: string[];
   /** Where its description is. */
@@ -158,6 +163,25 @@ const beginInPlate = (
   return { state: { ...state, channels }, findings };
 };
 
+/** What is known about a file before anything of it is seen. */
+interface Ahead {
+  /** What the last look at its samples has said. `undefined` if there was no answer in time. */
+  said: Contrast | null | undefined;
+  /** The looks that have begun, for whoever asks the same later. */
+  looks: Looks;
+}
+
+/** What is known of labels that open by themselves. The engine looks for no contrast in labels, but
+ * it has looked at these before anybody knew what they are. */
+const foundIn = (
+  { isLabels }: LensFile,
+  said: Ahead["said"],
+): ChannelFindings[] | undefined => {
+  if (!isLabels || !said) return undefined;
+  const { range: seen, middle, outside } = said;
+  return [{ ...NOTHING_FOUND, seen, places: { middle, outside } }];
+};
+
 /** Whether there is something to see in every part of the stage, be it a coarse level. */
 const isDrawn = ({ viewports }: Report): boolean =>
   viewports.length > 0 && viewports.every(({ state }) => state !== "loading");
@@ -199,6 +223,41 @@ const nameOf = (key: string, { image = "" }: Facts): string => JSON.stringify([k
  * one. */
 const meaningOf = (key: string, facts: Facts): string =>
   nameOf(key, facts.ultra?.plate ? {} : facts);
+
+const namesOf = (key: string, facts: Facts, { opened }: LensFile): Shown["names"] => ({
+  kept: `${nameOf(key, facts)} ${opened.info.semantics}`,
+  meaning: meaningOf(key, facts),
+});
+
+/** Looks at the samples of a file that may turn out to hold labels, before anything of it is seen.
+ * What a glance leaves open, a full look says. That takes longer, and it would wait for what the
+ * server still unpacks. So the picture does not wait for it then, nor if the glance has seen only
+ * black and white, and for both looks it waits no more than a while. They go on beside it. */
+const lookAhead = async (
+  { engine }: Seat,
+  file: LensFile,
+  { ultra }: Facts,
+  signal: AbortSignal,
+): Promise<Ahead> => {
+  const looks: Looks = {};
+  const late = pause(LOOK_MS, signal).then(() => undefined);
+  /** What a look says, if it does so in time. */
+  const look = (kind: keyof Looks): Promise<Ahead["said"]> => {
+    const answer = engine.contrast(0, { isGlance: kind === "glance" }, signal);
+    looks[kind] = answer;
+    // Whoever asks again after a failure may have more luck.
+    answer.catch(() => (looks[kind] = undefined));
+    return Promise.race([answer, late]).catch(() => undefined);
+  };
+  const glance = await look("glance");
+  const isLeftOpen =
+    glance === null || (glance?.looksLikeLabels === null && !isBlackAndWhite(file, glance));
+  if (!isLeftOpen || ultra?.preparing) return { said: glance, looks };
+  const full = await look("full");
+  // Whoever knows what is in all of it needs no glance.
+  if (full !== undefined) looks.glance = looks.full;
+  return { said: full ?? glance, looks };
+};
 
 /** Where the description of a file is, for a picture in it and for what somebody says that its
  * numbers are. The server chooses what is left out. */
@@ -472,8 +531,8 @@ export class LensController {
     this.leaveFile(isStep);
     this.takeSeat();
     // Whoever goes on meanwhile wants to see this one first.
-    const { request, wish } = this;
-    if (!request) return;
+    const { request, seat, wish } = this;
+    if (!request || !seat) return;
     const opening = new AbortController();
     this.opening = opening;
     const { signal } = opening;
@@ -492,6 +551,14 @@ export class LensController {
       signal.throwIfAborted();
       return document;
     };
+    const describe = async (document: LensDocument): Promise<LensFile> => {
+      // If the file was open as something else, the stage may still keep the picture from before.
+      seat.engine.close({ keepsPicture: this.step !== null });
+      const { plate, semantics } = factsOf(document).ultra ?? {};
+      const file = describeFile(await seat.engine.open(document), plate, semantics !== undefined);
+      signal.throwIfAborted();
+      return file;
+    };
     try {
       let document = await ask(meaning);
       let facts = factsOf(document);
@@ -507,9 +574,29 @@ export class LensController {
       // Only the answer says which picture it is, if nobody has chosen one.
       const remembered = this.memory.meanings.get(meaningOf(request.key, facts));
       const isKnown = remembered === undefined || remembered === meaning;
-      const chosen = isKnown || remembered === facts.ultra?.semantics ? meaning : remembered;
+      let chosen = isKnown || remembered === facts.ultra?.semantics ? meaning : remembered;
       if (chosen !== meaning) document = await ask(chosen);
-      await this.show(document, request, signal);
+      let file = await describe(document);
+      let ahead: Ahead | undefined;
+      if (this.mayOpenAsLabels(file, facts, request)) {
+        ahead = await lookAhead(seat, file, facts, signal);
+        signal.throwIfAborted();
+      }
+      if (ahead?.said?.looksLikeLabels) {
+        // Nobody has asked for labels. If they cannot be had, there still is the picture.
+        const orNothing = () => {
+          signal.throwIfAborted();
+          return null;
+        };
+        const asLabels = await ask("labels").catch(orNothing);
+        const labels = asLabels && (await describe(asLabels).catch(orNothing));
+        if (asLabels && labels && canBeSeenWhole(labels)) {
+          // From here on, everything is as if somebody had said so.
+          [chosen, document, file] = ["labels", asLabels, labels];
+          this.memory.meanings.set(meaningOf(request.key, facts), chosen);
+        } else if (asLabels) file = await describe(document);
+      }
+      this.show(file, factsOf(document), request, ahead);
       // One that could not be opened is not asked for again when the file returns.
       if (this.picture === undefined) this.memory.pictures.delete(request.key);
       else this.memory.pictures.set(request.key, this.picture);
@@ -549,30 +636,40 @@ export class LensController {
     this.picture = path;
   }
 
-  private async show(
-    document: LensDocument,
+  /** Whether a file is opened as labels if its samples look so: it is called so, nobody has said
+   * anything about its numbers, and nobody has seen them in grays. */
+  private mayOpenAsLabels(file: LensFile, facts: Facts, { key, name, row }: FileRequest): boolean {
+    const { opened, mayBeLabels } = file;
+    const picture = opened.images.find(({ path }) => path === facts.image);
+    const called = [name, opened.name, picture?.path, picture?.name];
+    if (!mayBeLabels || !called.some((one) => one && namesLabels(one))) return false;
+    const { kept, meanings, plates } = this.memory;
+    const isSeen = kept.has(namesOf(key, facts, file).kept) || plates.has(plateName(key, file));
+    const hasMask = (facts.ultra?.masks?.saved ?? []).length > 0;
+    // Whoever has gone back to grays, and wants them in all files, means this one as well.
+    const others = this.sharing(this.commonOf(row));
+    const areGray = others.some((other) => meanings.get(other.picture) === "intensity");
+    return !isSeen && !hasMask && !areGray;
+  }
+
+  private show(
+    file: LensFile,
+    facts: Facts,
     { key, row }: FileRequest,
-    signal: AbortSignal,
-  ): Promise<void> {
+    ahead: Ahead | undefined,
+  ): void {
     const engine = this.seat?.engine;
     if (!engine) return;
-    const facts = factsOf(document);
     const { image = "", store: version = "" } = facts;
-    const file = describeFile(await engine.open(document), facts.ultra?.plate);
-    signal.throwIfAborted();
-
-    const { images, info } = file.opened;
-    const names = {
-      kept: `${nameOf(key, facts)} ${info.semantics}`,
-      meaning: meaningOf(key, facts),
-    };
+    const { images } = file.opened;
+    const names = namesOf(key, facts, file);
     // What was set for this file holds. But the place is the one that was looked at last in a
     // file with its samples at the same places.
     const kept = this.memory.kept.get(names.kept);
     const own = kept && isSameKind(kept.file, file) ? kept : undefined;
     const isNear = file.plate ? isSameShape : isSameGrid;
     const near = [...this.memory.kept.values()].reverse().find((one) => isNear(one.file, file));
-    const known = own?.version === version ? own.findings : undefined;
+    const known = own?.version === version ? own.findings : foundIn(file, ahead?.said);
     const cameras = near?.cameras.map((camera) => inPicture(near.file, file, camera)) ?? [];
     const look = this.memory.plates.get(plateName(key, file));
     const saved = savedIn(file, facts.ultra?.masks?.saved ?? []);
@@ -586,6 +683,7 @@ export class LensController {
       ...begun,
       state: common ? withTones(common)(begun.state, file) : begun.state,
       cameras,
+      looks: ahead?.looks,
       // The next well goes on with the look of the one before, so it is no first look.
       isNew: !own && !look,
       masks: this.storeOf(facts, file),
@@ -630,13 +728,17 @@ export class LensController {
     return common;
   }
 
+  /** What is remembered of the pictures that have this contrast in common. */
+  private sharing(common: CommonContrast | null): Remembered[] {
+    const { kept, commons } = this.memory;
+    return [...kept.values()].filter(({ key }) => commons.get(key) === common);
+  }
+
   /** Says whether the open file has its contrast in common with others, and for which channels none
    * of these has one like it. Those that were open before it was switched on count as well. */
   private tellCommon({ session, common, names }: Shown): void {
-    const { kept, commons } = this.memory;
-    const others = [...kept.values()].filter(
-      ({ file, key, picture }) =>
-        file.hasContrast && picture !== names.meaning && commons.get(key) === common,
+    const others = this.sharing(common).filter(
+      ({ file, picture }) => file.hasContrast && picture !== names.meaning,
     );
     const alone = aloneIn(session.file, others.map(({ file }) => file));
     this.common.set({ isOn: common !== null, alone });

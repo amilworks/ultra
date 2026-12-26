@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LensDataError } from "../engine/client";
 import type { ChannelReport, Contrast, DisplayWindow, Vec2 } from "../engine/protocol";
+import { NOTHING_FOUND } from "../model/contrast";
 import {
   chooseActive,
   chooseView,
@@ -12,6 +13,7 @@ import {
 } from "../model/state";
 import {
   COLOR_STACK,
+  contrastLike,
   DEEP_PHOTO,
   ORGANS,
   PHOTO,
@@ -50,13 +52,8 @@ const loaded = (session: LensSession, range: Vec2 | null = [100, 900]) =>
 const failed = (session: LensSession) =>
   report(session, { failed: 4, covered: false, range: null });
 
-const found = (low: number, high: number, range = { low: 0, high: 4095 }): Contrast => ({
-  window: { low, high },
-  range,
-  isFinal: true,
-  middle: null,
-  outside: null,
-});
+const found = (low: number, high: number, range = { low: 0, high: 4095 }): Contrast =>
+  contrastLike({ low, high }, { range });
 /** What a glance says if there is more to look at. */
 const glimpse = (low: number, high: number, range = { low: 0, high: 4095 }): Contrast => ({
   ...found(low, high, range),
@@ -477,9 +474,9 @@ describe("a channel without a window in the file", () => {
 });
 
 describe("nothing is looked for", () => {
-  it("if the file has a window", async () => {
+  it("if the file has a window, and cannot hold labels", async () => {
     const window = { low: 1, high: 2 };
-    const { session, engine } = sessionFor({ ...ONE, channels: [{ window }] });
+    const { session, engine } = sessionFor({ ...DIM, channels: [{ window }, { window }] });
     loaded(session);
     await wait(5000);
     expect(engine.contrasts).toEqual([]);
@@ -499,6 +496,96 @@ describe("nothing is looked for", () => {
     expect(engine.contrasts).toEqual([]);
     expect(engine.measures).toEqual([]);
     expect(session.state.get()).toBe(before);
+  });
+});
+
+describe("whether the samples look like labels", () => {
+  const LIKE = { looksLikeLabels: true };
+  const MASK: FileLike = { ...ONE, channels: [{ window: { low: 0, high: 9 } }] };
+  const answerOf = ({ windows }: LensSession) => windows.findings.get()[0].looksLikeLabels;
+  /** Opens a file that is there as a whole, and says what the next glance has seen. */
+  const glanceAt = async (like: FileLike, contrast: Contrast) => {
+    const { session, engine } = sessionFor(like);
+    loaded(session);
+    engine.contrasts[0].answer(contrast);
+    await settled();
+    return { session, engine };
+  };
+
+  it("says the look for a window, once that is over", async () => {
+    const { session, engine } = await glanceAt(ONE, { ...glimpse(0, 9), ...LIKE });
+    expect(answerOf(session)).toBeNull();
+    expect(asked(engine, false)).toEqual([0]);
+    engine.contrasts[1].answer({ ...found(0, 9), ...LIKE });
+    await settled();
+    expect(answerOf(session)).toBe(true);
+    expect(engine.contrasts).toHaveLength(2);
+    // A glance may be all it takes.
+    const quick = sessionFor(ONE);
+    loading(quick.session);
+    quick.engine.contrasts[0].answer({ ...found(0, 9), ...LIKE });
+    await settled();
+    expect(answerOf(quick.session)).toBe(true);
+    loaded(quick.session);
+    expect(quick.engine.contrasts).toHaveLength(1);
+  });
+
+  it("is asked where the file has a window, but not before the picture is there", async () => {
+    const { session, engine } = sessionFor(MASK);
+    loading(session, [0, 9]);
+    await settled();
+    expect(engine.contrasts).toEqual([]);
+    loaded(session, [0, 9]);
+    loaded(session, [0, 9]);
+    expect(asked(engine, true)).toEqual([0]);
+    engine.contrasts[0].answer({ ...glimpse(1, 2), ...LIKE });
+    await settled();
+    expect(answerOf(session)).toBe(true);
+    expect(engine.contrasts).toHaveLength(1);
+    // Nobody has asked for a window.
+    expect(session.windows.findings.get()[0].auto).toBeNull();
+    expect(windowOf(session)).toMatchObject(final(0, 9));
+  });
+
+  it.each([
+    ["leaves it open", { ...glimpse(0, 9), looksLikeLabels: null }],
+    ["finds no difference", NONE],
+  ])("is asked in full if a glance %s", async (_, contrast) => {
+    const { session, engine } = await glanceAt(MASK, contrast);
+    expect(answerOf(session)).toBeNull();
+    expect(asked(engine, false)).toEqual([0]);
+    engine.contrasts[1].answer({ ...found(0, 9), ...LIKE });
+    await settled();
+    expect(answerOf(session)).toBe(true);
+  });
+
+  it("is no if there is no difference anywhere, and unknown if nobody can tell", async () => {
+    const { session, engine } = await glanceAt(MASK, NONE);
+    engine.contrasts[1].answer(NONE);
+    await settled();
+    expect(answerOf(session)).toBe(false);
+    const other = sessionFor(MASK);
+    loaded(other.session);
+    other.engine.contrasts[0].fail(new Error("too large"));
+    await settled();
+    expect(answerOf(other.session)).toBeNull();
+    expect(other.engine.contrasts).toHaveLength(1);
+  });
+
+  it("is not asked where there are numbers below zero, as in CT", () => {
+    const { session, engine } = sessionFor({ ...MASK, dataType: "int16" });
+    loaded(session, [-1, 9]);
+    expect(engine.contrasts).toEqual([]);
+  });
+
+  it("is not asked if somebody has chosen a look, or it is known from the last time", () => {
+    const { session, engine } = sessionFor(MASK);
+    session.apply(setLook(0, { gamma: 2 }));
+    loaded(session);
+    expect(engine.contrasts).toEqual([]);
+    const again = sessionFor(MASK, {}, [{ ...NOTHING_FOUND, looksLikeLabels: false }]);
+    loaded(again.session);
+    expect(again.engine.contrasts).toEqual([]);
   });
 });
 

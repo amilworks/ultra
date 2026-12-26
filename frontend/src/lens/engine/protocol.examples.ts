@@ -377,6 +377,7 @@ export const readerEvents: Kinds<P.ReaderEvent> = {
   "contrast": {
     "contrast": {
       "isFinal": true,
+      "looksLikeLabels": true,
       "middle": [
         12,
         30,

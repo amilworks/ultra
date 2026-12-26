@@ -9,6 +9,7 @@ import type { MaskStore } from "../../session/masks";
 import {
   CELLS,
   COLOR_STACK,
+  contrastLike,
   ORGANS,
   savedMask,
   SCAN,
@@ -38,10 +39,8 @@ const open = async (
   const panel = openPanel(like, undefined, { masks });
   panel.see(0, 1000);
   await act(async () => {
-    for (const { answer } of panel.engine.contrasts) {
-      const whole = { low: 0, high: 1000 };
-      answer({ window: whole, range: whole, isFinal: true, middle: null, outside: null });
-    }
+    const contrast = contrastLike({ low: 0, high: 1000 });
+    for (const { answer } of panel.engine.contrasts) answer(contrast);
   });
   if (entries.length > 0) panel.apply(openSaved(entries));
   return panel;

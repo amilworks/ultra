@@ -27,7 +27,7 @@ import type { LensState } from "./model/state";
 import { LensController } from "./session/controller";
 import type { MaskStore } from "./session/masks";
 import { createMemory } from "./session/memory";
-import { LensSession, type SessionEngine } from "./session/session";
+import { LensSession, type Looks, type SessionEngine } from "./session/session";
 import { LensProvider } from "./shell/context";
 
 export * from "./examples";
@@ -120,6 +120,17 @@ export class RecordingEngine implements SessionEngine {
   }
 }
 
+/** What a look at all of a channel says. */
+export const contrastLike = (window: DisplayWindow, change: Partial<Contrast> = {}): Contrast => ({
+  window,
+  range: window,
+  isFinal: true,
+  middle: null,
+  outside: null,
+  looksLikeLabels: false,
+  ...change,
+});
+
 /** A session that outlives its test has timers that go off in the next one, or when there is no
  * page any more. */
 const sessions: LensSession[] = [];
@@ -132,7 +143,11 @@ export const sessionFor = (
   like: FileLike,
   change: Partial<LensState> = {},
   findings?: ChannelFindings[],
-  { isNew = true, masks }: { isNew?: boolean; masks?: MaskStore } = {},
+  { isNew = true, masks, looks }: {
+    isNew?: boolean;
+    masks?: MaskStore;
+    looks?: Looks;
+  } = {},
 ): { session: LensSession; engine: RecordingEngine; file: LensFile } => {
   const file = fileLike(like);
   const engine = new RecordingEngine();
@@ -140,6 +155,7 @@ export const sessionFor = (
     state: { ...firstState(file), ...change },
     cameras: [],
     findings,
+    looks,
     isNew,
     masks,
     convention: "neurological",

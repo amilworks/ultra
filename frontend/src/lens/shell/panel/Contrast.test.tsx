@@ -5,6 +5,7 @@ import { chooseActive, chooseView, setSlice, setWindow, toggleChannel } from "..
 import {
   CELLS,
   COLOR_STACK,
+  contrastLike,
   DEEP_PHOTO,
   ORGANS,
   PHOTO,
@@ -38,13 +39,17 @@ const FLOATS: FileLike = { size: [512, 512, 1], dataType: "float32" };
 const DETECTOR: FileLike = { size: [512, 512, 1], dataType: "uint32" };
 
 /** Opens a file and answers what it asks about its samples. */
-const openSeen = async (like: FileLike, [low, high]: [number, number], auto?: DisplayWindow) => {
+const openSeen = async (
+  like: FileLike,
+  [low, high]: [number, number],
+  auto: DisplayWindow = { low, high },
+  looksLikeLabels = false,
+) => {
   const panel = openPanel(like);
   panel.see(low, high);
-  const range = { low, high };
   await act(async () => {
     for (const { answer } of panel.engine.contrasts) {
-      answer({ window: auto ?? range, range, isFinal: true, middle: null, outside: null });
+      answer(contrastLike(auto, { range: { low, high }, looksLikeLabels }));
     }
   });
   return panel;
@@ -338,10 +343,7 @@ describe("the named windows", () => {
     fireEvent.click(auto);
     expect(marked("Window")).toEqual(["Auto"]);
     expect(state().channels[0].window).toEqual({ low: 100, high: 2000 });
-    await act(async () => {
-      const contrast = { window: { low: 7, high: 77 }, range: { low: 0, high: 4000 } };
-      engine.contrasts[0].answer({ ...contrast, isFinal: true, middle: null, outside: null });
-    });
+    await act(async () => engine.contrasts[0].answer(contrastLike({ low: 7, high: 77 })));
     expect(state().channels[0].window).toEqual({ low: 7, high: 77 });
     expect(marked("Window")).toEqual(["Auto"]);
     expect(auto).toHaveFocus();
@@ -358,10 +360,7 @@ describe("In view", () => {
     expect(marked("Window")).toEqual(["In view"]);
     const [{ answer, sight }] = engine.contrastsInSight;
     expect(sight.from[2]).toBe(20);
-    await act(async () => {
-      const window = { low: 100, high: 300 };
-      answer({ window, range: window, isFinal: true, middle: null, outside: null });
-    });
+    await act(async () => answer(contrastLike({ low: 100, high: 300 })));
     expect(state().channels[0].window).toEqual({ low: 100, high: 300 });
     expect(marked("Window")).toEqual(["In view"]);
     apply(setSlice(2, 21));
@@ -384,9 +383,8 @@ describe("In view", () => {
       apply(chooseActive(channel));
       click("radio", "In view");
       await act(async () => {
-        const window = { low: 100, high: 300 + channel };
         const { answer } = engine.contrastsInSight[channel];
-        answer({ window, range: window, isFinal: true, middle: null, outside: null });
+        answer(contrastLike({ low: 100, high: 300 + channel }));
       });
     }
     expect(marks()).toEqual([["In view"], ["In view"]]);
@@ -413,6 +411,43 @@ describe("In view", () => {
     expect(isOff()).toBe(false);
     see(-1024, 900);
     expect(inView()).toBeNull();
+  });
+});
+
+describe("labels", () => {
+  /** Numbers of cells, about which the file says nothing. */
+  const CELLS_FOUND: FileLike = { size: [512, 512, 1], channels: [{}] };
+  const WORDS = "These may be object numbers";
+  const isOffered = () => screen.queryByText(WORDS) !== null;
+
+  it("are offered in the group if the samples look so, and one press shows them", async () => {
+    const { controller } = await openSeen(CELLS_FOUND, [0, 200], undefined, true);
+    const setMeaning = vi.spyOn(controller, "setMeaning").mockImplementation(() => {});
+    expect(screen.getByRole("region", { name: "Contrast" })).toHaveTextContent(WORDS);
+    click("button", "Show as labels");
+    expect(setMeaning.mock.calls).toEqual([["labels"]]);
+  });
+
+  it("are not offered before that is known, or if the samples do not look so", async () => {
+    const { see } = openPanel(CELLS_FOUND);
+    see(0, 200);
+    expect(isOffered()).toBe(false);
+    cleanup();
+    await openSeen(CELLS_FOUND, [0, 200]);
+    expect(isOffered()).toBe(false);
+  });
+
+  it.each<[string, () => void]>([
+    ["a window", () => click("radio", "Full")],
+    ["a number", () => enter("Brightest", "90")],
+    ["a color", () => choose("Colors", "Viridis")],
+    ["the negative", () => click("switch", "Negative")],
+  ])("are not offered any more to somebody who has chosen %s", async (_, change) => {
+    await openSeen(CELLS_FOUND, [0, 200], undefined, true);
+    click("button", "More contrast");
+    expect(isOffered()).toBe(true);
+    change();
+    expect(isOffered()).toBe(false);
   });
 });
 

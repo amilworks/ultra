@@ -231,6 +231,7 @@ describe("the data worker", () => {
       isFinal: true,
       middle: null,
       outside: null,
+      looksLikeLabels: false,
     };
     const otsu = { code: 1310, samples: 9, planes: [0, 4], isExact: true, isUsual: true };
     await speak(

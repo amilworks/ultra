@@ -189,7 +189,8 @@ const play = async (seed: number) => {
     const last = readers[0].commands
       .filter(({ kind }) => kind === "open" || kind === "close")
       .pop();
-    const isOpen = last?.kind === "open" && !refused.has(last.file);
+    // The renderer hears of a file with the first view.
+    const isOpen = last?.kind === "open" && !refused.has(last.file) && wanted.view !== null;
     check(Boolean(file) === isOpen, "a file is open that should not be, or the other way round");
   }
   engine.dispose();

@@ -37,7 +37,11 @@ impl Level {
     }
 
     /// Every chunk by its path.
-    fn store(&self, level: usize, data_type: &str) -> impl Iterator<Item = (String, Vec<u8>)> {
+    pub(super) fn store(
+        &self,
+        level: usize,
+        data_type: &str,
+    ) -> impl Iterator<Item = (String, Vec<u8>)> {
         let [size, chunk] = self.shape;
         let grid = [0, 1, 2, 3].map(|axis| size[axis] / chunk[axis]);
         positions(&grid).map(move |index| {
@@ -51,6 +55,7 @@ impl Level {
                     match data_type {
                         "uint8" => bytes.push(u8::try_from(whole).unwrap()),
                         "uint16" => bytes.extend(u16::try_from(whole).unwrap().to_le_bytes()),
+                        "uint32" => bytes.extend(u32::try_from(whole).unwrap().to_le_bytes()),
                         "int16" => bytes.extend(i16::try_from(whole).unwrap().to_le_bytes()),
                         _ => bytes.extend(num::narrow(sample).to_le_bytes()),
                     }
@@ -65,11 +70,11 @@ pub(super) fn document(levels: &[Shape], data_type: &str, ultra: serde_json::Val
     let mut metadata = BTreeMap::new();
     let mut datasets = Vec::new();
     for (i, [size, chunk]) in levels.iter().enumerate() {
-        let factor = num::count(levels[0][0][3]) / num::count(size[3]);
-        let shift = (factor - 1.0) / 2.0;
+        let factor = |axis: usize| num::count(levels[0][0][axis]) / num::count(size[axis]);
+        let factors = [1.0, factor(1), factor(3), factor(3)];
         datasets.push(json!({"path": i.to_string(), "coordinateTransformations": [
-            {"type": "scale", "scale": [1.0, 1.0, factor, factor]},
-            {"type": "translation", "translation": [0.0, 0.0, shift, shift]},
+            {"type": "scale", "scale": factors},
+            {"type": "translation", "translation": factors.map(|factor| (factor - 1.0) / 2.0)},
         ]}));
         let array = json!({
             "zarr_format": 3, "node_type": "array", "shape": size, "data_type": data_type,
@@ -94,10 +99,10 @@ pub(super) fn document(levels: &[Shape], data_type: &str, ultra: serde_json::Val
 }
 
 const TIME: &str = r#""name":"t","type":"time""#;
-const DEPTH: &str = r#""name":"z","type":"space""#;
+pub(super) const DEPTH: &str = r#""name":"z","type":"space""#;
 
 /// Turns another axis into that of the channels.
-fn make_channels(document: &mut Document, axis: &str) {
+pub(super) fn make_channels(document: &mut Document, axis: &str) {
     let group = document.metadata.get_mut("zarr.json").unwrap();
     assert!(group.contains(axis));
     *group = group.replace(axis, r#""name":"c","type":"channel""#);
@@ -109,11 +114,11 @@ pub(super) fn host(levels: &[Level], data_type: &str, ultra: serde_json::Value) 
     Host::open(&document(&shapes, data_type, ultra), store.collect(), LIMITS)
 }
 
-fn contrast(host: &mut Host) -> Option<Contrast> {
+pub(super) fn contrast(host: &mut Host) -> Option<Contrast> {
     look(host, Extent::Full)
 }
 
-fn look(host: &mut Host, extent: Extent) -> Option<Contrast> {
+pub(super) fn look(host: &mut Host, extent: Extent) -> Option<Contrast> {
     host.reader.contrast(7, 0, extent);
     host.finish();
     match host.finished.pop() {
@@ -1650,8 +1655,8 @@ fn a_window_for_all_there_is_is_the_automatic_one() {
     for chunk in [512, 128] {
         let levels = Slice::new(100.0, 10.0).tissue(200).cells(45, 9000.0).in_chunks(chunk);
         let mut host = host(&levels, "uint16", json!({}));
-        let all = contrast(&mut host);
-        assert!(all.is_some());
+        let all = contrast(&mut host).unwrap();
+        let all = Some(Contrast { looks_like_labels: None, ..all });
         assert_eq!(look(&mut host, sight(0, 0, [[0; 3], [512, 512, 1]])), all);
         assert_eq!(look(&mut host, sight(0, 0, [[0; 3], [u32::MAX; 3]])), all, "and no more");
     }

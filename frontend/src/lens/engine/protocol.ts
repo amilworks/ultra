@@ -444,11 +444,16 @@ export interface Contrast {
   /** Whether there is nothing else to look at. Otherwise this is what a glance has shown. */
   isFinal: boolean;
   /** The slices across x, y and z in the middle of all in which samples differ, at the time point
-   * that a file shows first. `null` if there are none, and at a glance that is not final. */
+   * that a file shows first, or at the nearest one that was looked at. `null` if there are none,
+   * and at a glance that is not final, unless it has found labels. Nobody looks at those again. */
   middle: Vec3 | null;
   /** The median of the samples at the outer faces of the data. `null` if most of them have no
    * value, if none was looked at, and at a glance that is not final. */
   outside: number | null;
+  /** Whether the samples look like labels, the numbers of objects. Only those of a file with one
+   * channel can. `null` if a glance that is not final has shown too little to tell, and for what is
+   * in sight. `engine/crates/lens-data/src/labels.rs` */
+  looksLikeLabels: boolean | null;
 }
 
 /** What is on screen: samples of level 0 at one time point, and the level they are drawn from. */

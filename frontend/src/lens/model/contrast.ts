@@ -17,6 +17,8 @@ export interface ChannelFindings {
   /** Where that look has found something, and what is at the outer faces of the data. `null` until
    * it is over. */
   places: Pick<Contrast, "middle" | "outside"> | null;
+  /** Whether the samples look like labels. `null` until such a look has told it. */
+  looksLikeLabels: boolean | null;
   /** Only in a plate: the smallest window that holds those of all pictures that have been open. */
   wells: DisplayWindow | null;
 }
@@ -26,6 +28,7 @@ export const NOTHING_FOUND: ChannelFindings = {
   seen: null,
   isFlat: false,
   places: null,
+  looksLikeLabels: null,
   wells: null,
 };
 

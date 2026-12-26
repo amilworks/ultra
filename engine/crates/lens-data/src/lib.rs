@@ -28,6 +28,7 @@ mod goal;
 mod grid;
 pub mod json;
 mod kept;
+mod labels;
 mod look;
 mod ngff;
 mod otsu;

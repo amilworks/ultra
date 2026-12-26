@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChannelReport, Contrast, Vec2, Vec3 } from "../engine/protocol";
+import { NOTHING_FOUND } from "../model/contrast";
 import { toStage } from "../model/layout";
 import {
   chooseView,
@@ -12,14 +13,23 @@ import {
   toggleChannel,
 } from "../model/state";
 import { toView } from "../model/view";
-import { COLOR_STACK, reportOn, sessionFor, SURFACE, type FileLike } from "../testing";
+import {
+  COLOR_STACK,
+  contrastLike,
+  ORGANS,
+  reportOn,
+  sessionFor,
+  SURFACE,
+  type FileLike,
+} from "../testing";
 import type { LensSession } from "./session";
 
 const WINDOW = { low: 0, high: 1000 };
 const SEEN = { name: "A", window: WINDOW, active: true };
 const HIDDEN = { ...SEEN, active: false };
-/** A stack that opens in slice 20, with one channel. */
-const STACK: FileLike = { size: [512, 512, 40], channels: [SEEN] };
+/** A stack that opens in slice 20, with one channel. It has fractions, so that nobody asks whether
+ * they are the numbers of objects. */
+const STACK: FileLike = { size: [512, 512, 40], dataType: "float32", channels: [SEEN] };
 /** The same without a window in the file. */
 const UNKNOWN: FileLike = { ...STACK, channels: [{ name: "A" }] };
 /** A stain, and a bright field that the file does not show at first. */
@@ -51,13 +61,8 @@ const see = async (
   await settled();
 };
 
-const found = (middle: Vec3 | null, outside: number | null = 0): Contrast => ({
-  window: WINDOW,
-  range: WINDOW,
-  isFinal: true,
-  middle,
-  outside,
-});
+const found = (middle: Vec3 | null, outside: number | null = 0): Contrast =>
+  contrastLike(WINDOW, { middle, outside });
 const NOTHING = null as unknown as Contrast;
 
 const open = (like: FileLike) => {
@@ -161,6 +166,26 @@ describe("a slice in which there is nothing", () => {
     engine.contrasts[0].answer(found([200, 210, 31]));
     await settled();
     expect(session.state.get().point[2]).toBe(after);
+  });
+});
+
+describe("a slice of labels in which there is nothing", () => {
+  const ORGAN = { low: 0, high: 5 };
+  const places = { middle: [200, 210, 31] as Vec3, outside: 0 };
+
+  it("is left if they opened by themselves, because somebody has looked at them", async () => {
+    const known = { ...NOTHING_FOUND, seen: ORGAN, places };
+    const { session, engine } = sessionFor(ORGANS, {}, [known]);
+    await see(session, EMPTY);
+    expect(session.state.get().point).toEqual([256, 256, 31]);
+    expect(engine.contrasts).toEqual([]);
+  });
+
+  it("stays if the file has said that they are labels, because nobody has", async () => {
+    const { session, engine } = sessionFor(ORGANS);
+    await see(session, EMPTY);
+    expect(session.state.get().point[2]).toBe(20);
+    expect(engine.contrasts).toEqual([]);
   });
 });
 
@@ -273,6 +298,15 @@ describe("a volume that is bright at its outer faces", () => {
     session.apply(edit);
     await say(found([1, 1, 1], 900));
     expect(state().volume.mode).toBe("composite");
+  });
+
+  it("keeps its style if it holds labels, which are solid in any", async () => {
+    const like = { ...ORGANS, channels: [{ window: { low: 0, high: 5 } }] };
+    const known = { ...NOTHING_FOUND, places: { middle: null, outside: 5 } };
+    const { session } = sessionFor(like, {}, [known]);
+    const { mode } = session.state.get().volume;
+    session.apply(chooseView("volume"));
+    expect(session.state.get().volume.mode).toBe(mode);
   });
 
   it("is judged once: another contrast does not change the style", async () => {

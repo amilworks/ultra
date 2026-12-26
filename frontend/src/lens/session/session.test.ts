@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LensDataError } from "../engine/client";
-import type { Failure, Vec2, Vec3 } from "../engine/protocol";
+import type { Contrast, Failure, Vec2, Vec3 } from "../engine/protocol";
 import { middleOf } from "../model/layout";
 import {
   chooseDirection,
@@ -14,6 +14,7 @@ import {
 } from "../model/state";
 import {
   CELLS,
+  contrastLike,
   fileLike,
   ORGANS,
   PHOTO,
@@ -64,7 +65,7 @@ describe("the engine is told", () => {
     expect(engine.told[2]).toEqual({ viewport: 0, gesture: { kind: "place", ...CLOSE } });
   });
 
-  it("everything at once when a file opens, or it would begin with a view of its own", () => {
+  it("everything at once when a file opens, because it shows nothing before", () => {
     const { engine } = sessionFor(CELLS);
     expect(kinds(engine)).toEqual(["stage", "view"]);
   });
@@ -177,6 +178,47 @@ describe("the engine is told", () => {
     expect(engine.told).toEqual([]);
     expect(engine.probes).toEqual([]);
     expect(session.state.get().point[2]).toBe(48);
+  });
+});
+
+describe("what the engine was asked before the file was shown", () => {
+  const LIKE: FileLike = { size: [64, 64, 20], channels: [{}] };
+  const WINDOW = { low: 3, high: 90 };
+  const glimpse = contrastLike({ low: 5, high: 60 }, { isFinal: false });
+  const open = async (looks: { glance?: Contrast | null; full?: Promise<Contrast | null> }) => {
+    const { glance, full } = looks;
+    const { session, engine } = sessionFor(LIKE, {}, undefined, {
+      looks: { glance: glance === undefined ? undefined : Promise.resolve(glance), full },
+    });
+    session.onReport(reportOn(session));
+    await vi.advanceTimersByTimeAsync(0);
+    const asked = () => engine.contrasts.map(({ isGlance }) => (isGlance ? "glance" : "full"));
+    return { window: () => session.state.get().channels[0].window, asked };
+  };
+
+  it("is not asked again, but what it has left open is", async () => {
+    expect((await open({})).asked()).toEqual(["glance"]);
+    const known = await open({ glance: contrastLike(WINDOW) });
+    expect([known.window(), known.asked()]).toEqual([WINDOW, []]);
+    expect((await open({ glance: glimpse })).asked()).toEqual(["full"]);
+    expect((await open({ glance: null })).asked()).toEqual(["full"]);
+  });
+
+  it("is waited for if it is still on its way", async () => {
+    let answer: (contrast: Contrast) => void = () => {};
+    const full = new Promise<Contrast>((resolve) => (answer = resolve));
+    const { window, asked } = await open({ glance: glimpse, full });
+    answer(contrastLike(WINDOW));
+    await vi.advanceTimersByTimeAsync(0);
+    expect([window(), asked()]).toEqual([WINDOW, []]);
+  });
+
+  it("is asked again if it fails", async () => {
+    const full = Promise.reject(new LensDataError("server", "502"));
+    const { asked } = await open({ glance: glimpse, full });
+    expect(asked()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(asked()).toEqual(["full"]);
   });
 });
 

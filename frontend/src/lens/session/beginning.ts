@@ -49,7 +49,8 @@ export class Beginning {
 
   /** Something was changed, or something new is known. */
   update(): void {
-    if (!this.session.file.hasContrast) return;
+    const { hasContrast, isLabels } = this.session.file;
+    if (!hasContrast && !isLabels) return;
     const { shown, point, time, across, volume } = this.session.state.get();
     const { sight } = this;
     const isSame =
@@ -60,7 +61,8 @@ export class Beginning {
     if (!isSame) this.sight = null;
     if (volume !== this.volume) this.volume = null;
     this.leaveNothing();
-    this.lookInside();
+    // Labels are solid, whatever the style.
+    if (hasContrast) this.lookInside();
   }
 
   /** The middle slice of a stack may be empty, and so may be all channels that a file shows, if a
@@ -140,12 +142,13 @@ export class Beginning {
   }
 
   /** Whether somebody has looked at all channels in the picture. Nobody has where the file has a
-   * window. Then that begins now. */
+   * window. Then that begins now. At labels one can only look before it is known what they are. */
   private areKnown(): boolean {
-    const { state, windows } = this.session;
+    const { file, state, windows } = this.session;
     const channels = this.channels();
-    if (channels.some((channel) => awaitsWindow(state.get(), channel))) return false;
     const unknown = channels.filter((channel) => !windows.findings.get()[channel].places);
+    if (file.isLabels) return unknown.length === 0;
+    if (channels.some((channel) => awaitsWindow(state.get(), channel))) return false;
     for (const channel of unknown.filter((one) => !this.asked.has(one))) {
       this.asked.add(channel);
       windows.look(channel).catch(() => {});

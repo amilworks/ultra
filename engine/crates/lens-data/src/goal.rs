@@ -108,7 +108,7 @@ pub(crate) enum Goal {
     Block(Builder),
     Values(Probe),
     Histogram(Distribution),
-    Contrast(Survey),
+    Contrast(Box<Survey>),
     Otsu(Comparison),
 }
 
@@ -127,7 +127,7 @@ impl Goal {
             }
             Self::Values(probe) => probe.add(chunk),
             Self::Histogram(distribution) => distribution.look.add(chunk),
-            Self::Contrast(survey) => survey.look().add(chunk),
+            Self::Contrast(survey) => survey.add(chunk),
             Self::Otsu(comparison) => comparison.add(chunk),
         }
     }

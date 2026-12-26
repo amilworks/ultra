@@ -11,6 +11,7 @@ import { createMemory } from "./session/memory";
 import { StandInEngine, StandInServer } from "./session/standIns";
 import {
   CELLS,
+  contrastLike,
   openedLike,
   PHOTO,
   reportOn,
@@ -158,6 +159,17 @@ describe("a file", () => {
       "Volume",
       "Metadata",
     ]);
+  });
+
+  it("that is called like labels is looked at before anything of it is seen", async () => {
+    await mountOpen({ size: [512, 512, 1] }, { name: "cells_masks.tif" });
+    expect(engine().looks).toHaveLength(1);
+    expect(panel()).toBeNull();
+    await act(async () =>
+      engine().looks[0].answer(contrastLike({ low: 0, high: 200 }, { looksLikeLabels: true })),
+    );
+    expect(server.last.url).toBe("/files/scan?semantics=labels");
+    expect(panel()).toBeNull();
   });
 
   it("without depth has two views, and one that is a flat colour picture no panel", async () => {

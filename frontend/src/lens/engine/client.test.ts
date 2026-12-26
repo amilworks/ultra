@@ -109,6 +109,7 @@ describe("the workers of a LensEngine", () => {
       isFinal: true,
       middle: null,
       outside: null,
+      looksLikeLabels: false,
     };
     world.datas[2].say({ kind: "contrast", id, contrast });
     await expect(answer).resolves.toEqual(contrast);
@@ -134,7 +135,7 @@ describe("the workers of a LensEngine", () => {
     await settle();
     await show(world);
     world.network.listeners.forEach((listener) => listener());
-    expect(world.latest().kinds).toEqual(["prepare", "init", "open", "stage", "view", "retry"]);
+    expect(world.latest().kinds).toEqual(["prepare", "init", "stage", "open", "view", "retry"]);
   });
 
   it("leave nothing behind", async () => {
@@ -161,7 +162,7 @@ describe("a file", () => {
     await settle();
     await show(world);
     world.datas[1].say({ kind: "opened", file: fileOf(world.datas[1]), opened });
-    expect(world.latest().kinds).toEqual(["prepare", "init", "open", "stage", "view"]);
+    expect(world.latest().kinds).toEqual(["prepare", "init", "stage", "open", "view"]);
     expect(world.events.onReport).toHaveBeenCalledWith(report);
   });
 
@@ -180,7 +181,33 @@ describe("a file", () => {
     expect(world.latest().kinds).toEqual(["prepare", "init", "stage"]);
     world.datas[0].say({ kind: "opened", file: fileOf(world.datas[0]), opened });
     await expect(promise).resolves.toBe(opened);
-    expect(world.latest().kinds).toEqual(["prepare", "init", "stage", "open"]);
+    world.engine.setView(view);
+    expect(world.latest().kinds).toEqual(["prepare", "init", "stage", "open", "view"]);
+  });
+
+  it("is drawn from its first view on, not in one of the renderer's own", async () => {
+    const world = build();
+    await settle();
+    const promise = world.engine.open(document_);
+    world.engine.setStage(stage);
+    const file = fileOf(world.datas[0]);
+    world.datas[0].say({ kind: "opened", file, opened });
+    await promise;
+    // Somebody may want to look at the samples first.
+    world.engine.contrast(0, { isGlance: true }).catch(() => undefined);
+    expect(world.datas[0].kinds).toContain("contrast");
+    expect(world.latest().kinds).toEqual(["prepare", "init", "stage"]);
+    // The next renderer knows no more.
+    world.latest().say(lost);
+    await settle();
+    expect(world.latest().kinds).toEqual(["prepare", "init", "stage"]);
+    world.engine.setView(view);
+    world.engine.setView(viewOf(1));
+    expect(world.latest().commands.slice(-3)).toEqual([
+      { kind: "open", file, info: opened.info },
+      { kind: "view", view },
+      { kind: "view", view: viewOf(1) },
+    ]);
   });
 
   it("is shown with what was set while it opened", async () => {
@@ -229,11 +256,16 @@ describe("a file", () => {
     const file = fileOf(world.datas[0]);
     world.datas[0].say({ kind: "opened", file, opened });
     await promise;
-    const nothing = { stage, file, view: null, cameras: {} };
-    expect(shownBy(world.latest())).toEqual(nothing);
-    world.latest().say(lost);
-    await settle();
-    expect(shownBy(world.latest())).toEqual(nothing);
+    const expectOnly = async (wanted: Partial<ReturnType<typeof shownBy>>) => {
+      const shown = { stage, file: 0, view: null, cameras: {}, ...wanted };
+      expect(shownBy(world.latest())).toEqual(shown);
+      world.latest().say(lost);
+      await settle();
+      expect(shownBy(world.latest())).toEqual(shown);
+    };
+    await expectOnly({});
+    world.engine.setView(viewOf(1));
+    await expectOnly({ file, view: viewOf(1) });
   });
 
   it("empties the canvas before the next one opens, and is not mentioned again", async () => {
@@ -425,6 +457,7 @@ describe("a question", () => {
       isFinal: true,
       middle: null,
       outside: null,
+      looksLikeLabels: false,
     };
     const [first, second] = world.datas;
     first.say({ kind: "contrast", id: asked[0][1].id, contrast: null });

@@ -11,6 +11,7 @@ import { LensDataError, type LensEngine } from "../engine/client";
 import type {
   Camera,
   CapturedPixels,
+  Contrast,
   Failure,
   Gesture,
   InSight,
@@ -77,6 +78,12 @@ export interface Kept {
   findings: ChannelFindings[];
 }
 
+/** What the engine was asked about the only channel of a file before the file was shown. */
+export interface Looks {
+  glance?: Promise<Contrast | null>;
+  full?: Promise<Contrast | null>;
+}
+
 const idsOf = (tiles: { id: number }[] = []): number[] => tiles.map(({ id }) => id);
 
 type Ask<Answer> = (signal?: AbortSignal) => Promise<Answer>;
@@ -126,10 +133,11 @@ export class LensSession {
   constructor(
     readonly file: LensFile,
     private readonly engine: SessionEngine,
-    { state, cameras, findings, masks = null, isNew, convention }: {
+    { state, cameras, findings, looks = {}, masks = null, isNew, convention }: {
       state: LensState;
       cameras: KeptCamera[];
       findings?: ChannelFindings[];
+      looks?: Looks;
       /** Where the masks of the picture are saved. */
       masks?: MaskStore | null;
       /** Whether it has not been open before. */
@@ -140,6 +148,12 @@ export class LensSession {
     this.convention = convention;
     this.state = createStore(state);
     this.notices = new Notices(file);
+    /** A look that has begun already. It is there once: if it fails, the engine is asked again. */
+    const begun = (kind: keyof Looks) => {
+      const look = looks[kind];
+      looks[kind] = undefined;
+      return look;
+    };
     const source: Pick<
       SessionEngine,
       "probe" | "measure" | "contrast" | "contrastInSight" | "otsu"
@@ -149,7 +163,10 @@ export class LensSession {
       measure: (channel, question, signal) =>
         this.hear((until) => engine.measure(channel, question, until), signal),
       contrast: (channel, question, signal) =>
-        this.hear((until) => engine.contrast(channel, question, until), signal),
+        this.hear((until) => {
+          const look = begun(question?.isGlance ? "glance" : "full");
+          return look ?? engine.contrast(channel, question, until);
+        }, signal),
       contrastInSight: (channel, sight, signal) =>
         this.hear((until) => engine.contrastInSight(channel, sight, until), signal),
       otsu: (time, channel, signal) =>
@@ -242,8 +259,8 @@ export class LensSession {
     if (surface.width < 1 || surface.height < 1) return;
     this.surface = surface;
     this.arrange();
-    // An engine that is told nothing begins with a view of its own. And the browser squeezes the
-    // picture into the new size until there is another.
+    // Without a view the engine shows nothing. And the browser squeezes the picture into the new
+    // size until there is another.
     this.flush();
   }
 

@@ -456,6 +456,25 @@ fn projections_find_extremes_of_the_physical_value() {
     }
 }
 
+/// Above 15 are half of the first slice, all of the second and nothing of the third.
+#[test]
+fn a_slab_combines_what_lies_above_a_threshold_in_each_slice() {
+    let codes = [[10.0, 90.0], [16.0, 200.0], [15.0, 0.0]];
+    let mut data = Data::new([2, 1, 3], |at| codes[at.z as usize][at.x as usize])
+        .with_spacing([1.0, 1e3, 1.0]);
+    let project = |data: &Data<_>, threshold: f64| {
+        let mut view = view(&data.info, Window::new(threshold, threshold));
+        [Projection::Maximum, Projection::Minimum, Projection::Mean].map(|projection| {
+            view.slab = Slab::of(9, projection);
+            grey(&data.draw(&view, above(0.5, 0.0, 2.0), [1, 1], 0), 0, 0).unwrap()
+        })
+    };
+    assert_eq!(project(&data, 15.0), [255, 0, 128]);
+    // With falling values, above 241 are the 10 of the first slice and the 0 of the third.
+    data.info.channels[0].scale = ValueScale::new(-1.0, 255.0).unwrap();
+    assert_eq!(project(&data, 241.0), [128, 0, 85]);
+}
+
 /// Samples of the coarse level are 2 slices thick, the last one half outside the data. The same
 /// along every axis.
 #[test]
@@ -626,6 +645,47 @@ fn a_reduced_slice_shows_the_average_of_the_area() {
         assert_eq!(row(&data.draw(&view, camera, [4, 1], 0), 0), some(&expected));
         assert_eq!(row(&data.draw(&nearest(view), camera, [4, 1], 0), 0), some(&expected));
     }
+}
+
+/// Contract C19. There are four samples under each pixel. The averages of their codes would say 1, 1, 0
+/// and 0.
+#[test]
+fn a_pixel_shows_which_part_of_it_lies_above_a_threshold() {
+    const NONE: f64 = f64::NAN;
+    let codes = [
+        [10.0, 90.0, 16.0, 99.0, 0.0, 15.0, 16.0, 0.0],
+        [15.0, 12.0, 30.0, 20.0, 15.0, 15.0, 0.0, 16.0],
+    ];
+    let mut data = Data::new([8, 2, 1], |at| codes[at.y as usize][at.x as usize]);
+    let camera = above(3.5, 0.5, 2.0);
+    // What lies on the threshold is not above it.
+    let above_15 = view(&data.info, Window::new(15.0, 15.0));
+    assert_eq!(row(&data.draw(&above_15, camera, [4, 1], 0), 0), some(&[64, 255, 0, 128]));
+    let mut dark = above_15.clone();
+    dark.channels[0].invert = true;
+    assert_eq!(row(&data.draw(&dark, camera, [4, 1], 0), 0), some(&[191, 0, 255, 128]));
+    // With these values the codes below 15 are above it.
+    data.info.channels[0].scale = ValueScale::new(-1.0, 100.0).unwrap();
+    let above_85 = view(&data.info, Window::new(85.0, 85.0));
+    assert_eq!(row(&data.draw(&above_85, camera, [4, 1], 0), 0), some(&[128, 0, 64, 128]));
+
+    // What is missing is neither above nor below.
+    let codes = [[NONE, 90.0, NONE, 90.0, NONE, 90.0], [15.0, 12.0, NONE, 90.0, NONE, NONE]];
+    let data = Data::new([6, 2, 1], |at| codes[at.y as usize][at.x as usize]);
+    let picture = data.draw(&above_15, above(2.5, 0.5, 2.0), [3, 1], 0);
+    assert_eq!(row(&picture, 0), [Some(85), Some(255), None]);
+}
+
+/// The outline of an enlarged sample is as soft as the ramp between it and the next one.
+#[test]
+fn smoothing_softens_the_outline_of_what_lies_above_a_threshold() {
+    let data = Data::new([2, 1, 1], |at| f64::from(at.x) * 100.0);
+    let view = view(&data.info, Window::new(10.0, 10.0));
+    let camera = above(0.5, 0.0, 0.25);
+    let picture = data.draw(&view, camera, [8, 1], 0);
+    assert_eq!(row(&picture, 0), some(&[0, 0, 32, 96, 159, 223, 255, 255]));
+    let picture = data.draw(&nearest(view), camera, [8, 1], 0);
+    assert_eq!(row(&picture, 0), some(&[0, 0, 0, 0, 255, 255, 255, 255]));
 }
 
 /// The middle of the pixel is ¼ of a sample beside the first centre. The pixel covers that
@@ -880,8 +940,8 @@ fn what_the_window_cuts_off_is_marked() {
     let turned = [BELOW, white, middle, black, ABOVE, PENDING.0];
     assert_eq!(shown(40.0, 60.0, true), turned);
     assert_eq!(shown(60.0, 40.0, false), turned);
-    // Only one value is in a window without width.
-    assert_eq!(shown(50.0, 50.0, false), [BELOW, BELOW, black, ABOVE, ABOVE, PENDING.0]);
+    // A threshold divides the values, and cuts none of them off.
+    assert_eq!(shown(50.0, 50.0, false), [black, black, black, white, white, PENDING.0]);
 }
 
 /// Contract C66. Averages, and what lies between two samples, count as they are drawn.

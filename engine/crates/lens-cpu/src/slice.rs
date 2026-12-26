@@ -49,9 +49,11 @@ impl<'a, S: Samples> Slice<'a, S> {
         let focus = f64::from(nearest.min(num::to_i32(base) - 1).max(0));
         let layout = info.space.layout(normal, view.convention);
         let frame = camera.frame(&info.space, extent, focus, layout);
+        let labels = info.semantics == Semantics::Labels;
+        let channels = Channels::new(info, view);
         Self {
-            channels: Channels::new(info, view),
-            labels: info.semantics == Semantics::Labels,
+            channels: if labels { channels } else { channels.that_compare() },
+            labels,
             interpolation: view.interpolation,
             projection: view.slab.projection,
             frame,
@@ -76,9 +78,10 @@ impl<'a, S: Samples> Slice<'a, S> {
         let q = self.grid.geometry.from_base(p);
         let [columns, rows] = self.in_plane.map(|axis| self.under_pixel(axis, q[axis.index()]));
         let codes = self.channels.codes(|channel| {
-            let values = self.slices.iter().map(|&(slice, overlap)| {
-                (self.average(channel.number, slice, &columns, &rows), overlap)
-            });
+            let values = self
+                .slices
+                .iter()
+                .map(|&(slice, overlap)| (self.average(channel, slice, &columns, &rows), overlap));
             self.project(channel, values)
         });
         // Step 5.
@@ -113,7 +116,7 @@ impl<'a, S: Samples> Slice<'a, S> {
     /// Step 3 for one slice.
     fn average(
         &self,
-        channel: u32,
+        channel: &Channel,
         slice: i32,
         columns: &UnderPixel,
         rows: &UnderPixel,
@@ -125,7 +128,8 @@ impl<'a, S: Samples> Slice<'a, S> {
             index[down] = row;
             for (column, width) in columns.weights() {
                 index[right] = column;
-                average.add(width * height, self.grid.code(channel, index));
+                let code = self.grid.code(channel.number, index);
+                average.add(width * height, code.map(|code| channel.counted(code)));
             }
         }
         average.finish()

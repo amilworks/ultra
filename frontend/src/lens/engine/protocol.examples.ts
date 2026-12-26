@@ -423,6 +423,21 @@ export const readerEvents: Kinds<P.ReaderEvent> = {
   "idle": {
     "kind": "idle"
   },
+  "otsu": {
+    "job": 1,
+    "kind": "otsu",
+    "otsu": {
+      "code": 1310.0,
+      "isExact": false,
+      "isUsual": true,
+      "planes": [
+        0,
+        2,
+        4
+      ],
+      "samples": 1048576
+    }
+  },
   "values": {
     "job": 1,
     "kind": "values",

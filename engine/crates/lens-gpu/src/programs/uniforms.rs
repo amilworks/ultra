@@ -64,7 +64,7 @@ pub(crate) struct Picture {
     rays: i32,
     corner: IVec2,
     marks: u32,
-    pad_1: u32,
+    thresholds: u32,
     channels: [Channel; CHANNELS],
     windows: [Window; LEVELS],
 }
@@ -194,9 +194,11 @@ pub(crate) fn uniforms(
             let axes = [layout.right.axis, layout.down.axis, layout.normal].map(Axis::index);
             let window = |window: &_| Window::new(window, IVec3::ZERO, axes);
             let sought = |channel: &frame::Channel| {
-                // The largest physical value is the smallest code if the slope is negative.
+                // The largest physical value is the smallest code if the slope is negative. Of a
+                // threshold it is 1, whatever the slope is.
                 let is_maximum = plane.projection == Projection::Maximum;
-                let turn = if is_maximum == (channel.gain >= 0.0) { 1.0 } else { -1.0 };
+                let rises = channel.compares || channel.gain >= 0.0;
+                let turn = if is_maximum == rises { 1.0 } else { -1.0 };
                 Sought { turn, ..Sought::default() }
             };
             (picture(pass, part, voxel, sought, window), Kind::Slice(slice(pass, plane)))
@@ -238,6 +240,7 @@ fn picture(
     };
     for ((bit, to), from) in (0..).zip(&mut out.channels).zip(&pass.channels) {
         out.marks |= u32::from(from.marks) << bit;
+        out.thresholds |= u32::from(from.compares) << bit;
         let (color, has_table) = match from.color {
             ChannelColor::Solid(color) => (unit(color), false),
             // Its table would give the same.
@@ -505,7 +508,7 @@ mod tests {
                 fields!(Window: first, entry, bricks, stride, steps),
                 fields!(
                     Picture: background, channel_count, pending, level_count, no_data, no_label,
-                    keeps_largest, rays, corner, marks, channels, windows
+                    keeps_largest, rays, corner, marks, thresholds, channels, windows
                 ),
             ]
         };

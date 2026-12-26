@@ -14,15 +14,17 @@ use crate::{
     probe::Number,
 };
 
+/// Nobody waits for more plain data than this, in bytes.
+pub(crate) const AFFORDABLE: u64 = 64 << 20;
+
 /// How many chunks to look at: `wanted`, but at most `most`.
 ///
 /// It takes at least nine to know what is in a level: all eight of a cube at one time point,
 /// or three at each of three. Each of a few large chunks is a large part of the picture, and
-/// what is only in the others would be missed. But nobody waits for more than 64 MiB of plain
-/// data, and if one chunk is larger than that, there is nothing to look at.
+/// what is only in the others would be missed. But all together are not larger than
+/// [`AFFORDABLE`], and if one chunk is, there is nothing to look at.
 pub(crate) fn several(grid: &Grid, wanted: u64, most: u64) -> u64 {
-    let affordable = (64 << 20) / grid.chunk_bytes.max(1);
-    wanted.max(9).min(most).min(affordable)
+    wanted.max(9).min(most).min(AFFORDABLE / grid.chunk_bytes.max(1))
 }
 
 /// About how many places a look is divided into.

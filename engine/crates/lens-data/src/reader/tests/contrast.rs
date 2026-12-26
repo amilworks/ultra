@@ -9,12 +9,12 @@ use crate::{
 };
 
 /// Samples and samples per chunk along t, z, y and x.
-type Shape = [[u64; 4]; 2];
+pub(super) type Shape = [[u64; 4]; 2];
 
 /// One level of a picture, the last axis fastest. Chunks are never partial.
-struct Level {
-    shape: Shape,
-    samples: Vec<f64>,
+pub(super) struct Level {
+    pub(super) shape: Shape,
+    pub(super) samples: Vec<f64>,
 }
 
 fn at(n: u64) -> usize {
@@ -23,7 +23,7 @@ fn at(n: u64) -> usize {
 
 impl Level {
     /// The next level: averages of 2 × 2 samples.
-    fn averaged(&self) -> Self {
+    pub(super) fn averaged(&self) -> Self {
         let [[t, z, y, x], chunk] = self.shape;
         let size = [t, z, y / 2, x / 2];
         let row = at(x);
@@ -61,7 +61,7 @@ impl Level {
     }
 }
 
-fn document(levels: &[Shape], data_type: &str, ultra: serde_json::Value) -> Document {
+pub(super) fn document(levels: &[Shape], data_type: &str, ultra: serde_json::Value) -> Document {
     let mut metadata = BTreeMap::new();
     let mut datasets = Vec::new();
     for (i, [size, chunk]) in levels.iter().enumerate() {
@@ -103,7 +103,7 @@ fn make_channels(document: &mut Document, axis: &str) {
     *group = group.replace(axis, r#""name":"c","type":"channel""#);
 }
 
-fn host(levels: &[Level], data_type: &str, ultra: serde_json::Value) -> Host {
+pub(super) fn host(levels: &[Level], data_type: &str, ultra: serde_json::Value) -> Host {
     let shapes: Vec<Shape> = levels.iter().map(|level| level.shape).collect();
     let store = levels.iter().enumerate().flat_map(|(i, level)| level.store(i, data_type));
     Host::open(&document(&shapes, data_type, ultra), store.collect(), LIMITS)

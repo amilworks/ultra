@@ -68,6 +68,9 @@ struct Picture {
   corner: vec2i,
   // Bit `i` says whether values outside of the window of channel `i` are marked.
   marks: u32,
+  // Bit `i` says whether samples of channel `i` are compared before they are averaged. Its window
+  // has no width then.
+  thresholds: u32,
   channels: array<Channel, 8>,
   windows: array<Window, 16>,
 }
@@ -86,6 +89,9 @@ struct Picture {
 // A value is the distance of a code from the nearest `f32` to the window's zero. Everything
 // up to the window is linear, so nothing is lost, and narrow windows on large codes stay
 // exact.
+//
+// Where samples are compared first, the value of one is 1 above the threshold and 0 otherwise. That
+// is the place in the window already.
 
 // Stands for a sample or an average without a value.
 const NOTHING: f32 = 3.4028234e38;
@@ -177,8 +183,15 @@ fn decode_label(texel: vec4f) -> Label {
 
 // ------------------------------------------------------------------------ from value to colour
 
+fn compares(channel: u32) -> bool {
+  return ((picture.thresholds >> channel) & 1u) != 0u;
+}
+
 // The place of a value in the window. 0 and 1 are its ends.
 fn place_in_window(channel: u32, value: f32) -> f32 {
+  if (compares(channel)) {
+    return value;
+  }
   return (value - picture.channels[channel].zero.y) * picture.channels[channel].gain;
 }
 

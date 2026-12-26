@@ -68,12 +68,18 @@ impl<'a> Scene<'a> {
             logical: rect.size.as_dvec2() / stage.pixel_ratio,
             pixel_ratio: stage.pixel_ratio,
         };
+        let compares = |channel: &ChannelView| {
+            let scale = info.channels.get(channel.channel as usize)?.scale;
+            Some(channel.tone(scale)?.window.is_threshold())
+        };
         let sight = match camera {
             Camera::Plane(camera) => {
                 let slice = moment.slices[camera.normal.index()];
                 let layout = info.space.layout(camera.normal, view.convention);
                 let frame = camera.frame(&info.space, extent, f64::from(slice), layout);
-                Sight::Plane(PlaneSight { info, layout, frame, extent, slice, slab: view.slab })
+                let compares = view.channels.iter().any(|channel| compares(channel) == Some(true));
+                let slab = view.slab;
+                Sight::Plane(PlaneSight { info, layout, frame, extent, slice, slab, compares })
             }
             Camera::Volume(camera) => {
                 Sight::Volume(VolumeSight::new(info, camera, extent, &view.volume))
@@ -318,10 +324,12 @@ impl<'a> Scene<'a> {
     }
 
     fn channel(&self, channel: &ChannelView, tone: Option<Tone>) -> Channel {
-        // So that a volume is not drawn again when they are switched on.
-        let has_marks = matches!(*self.sight, Sight::Plane(_))
+        let shown = channel_of(channel, tone);
+        // A volume is not drawn again when marks are switched on. It looks at interpolated values, and
+        // the number of a label is compared with nothing.
+        let is_slice = matches!(*self.sight, Sight::Plane(_))
             && self.subject.info.semantics != Semantics::Labels;
-        channel_of(&ChannelView { marks: channel.marks && has_marks, ..*channel }, tone)
+        Channel { marks: shown.marks && is_slice, compares: shown.compares && is_slice, ..shown }
     }
 
     fn tone(&self, channel: &ChannelView) -> Option<Tone> {
@@ -497,6 +505,7 @@ fn channel_of(channel: &ChannelView, tone: Option<Tone>) -> Channel {
         invert: tone.invert,
         color: channel.color,
         marks: channel.marks,
+        compares: tone.window.is_threshold(),
     }
 }
 

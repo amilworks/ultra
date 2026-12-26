@@ -27,6 +27,7 @@ use crate::{
     goal::{Answer, Distribution, Goal, ReadError},
     grid::{ChunkId, Grid, ObjectId, ShardIndex, most_stored},
     kept::Kept,
+    otsu::Comparison,
     probe::Probe,
     samples,
     zarr::Division,
@@ -269,6 +270,21 @@ impl Reader {
         self.look_at(job, LOOK_RANK, channel, Answer::Histogram(None), |info, grids| {
             let (chunks, look) = overview(info, grids, channel, Extent::Full, u32::MAX)?;
             Some((chunks, Goal::Histogram(Distribution { channel, look, bins, range })))
+        });
+    }
+
+    /// Asks for the threshold that divides the samples of a channel best in two, at one time point.
+    ///
+    /// There is none for labels and photographs, for a channel without any value, and for chunks
+    /// that are too large to be read only for this.
+    pub fn otsu(&mut self, job: u64, time: u32, channel: u32) {
+        let finest = self.dataset.levels.first().map(|level| level.meta.data_type);
+        let Some(data_type) = finest.filter(|_| time < self.info().times) else {
+            return self.start(job, LOOK_RANK, None);
+        };
+        self.look_at(job, LOOK_RANK, channel, Answer::Otsu(None), |_, grids| {
+            let (chunks, comparison) = Comparison::new(grids.first()?, data_type, time, channel)?;
+            Some((chunks, Goal::Otsu(comparison)))
         });
     }
 

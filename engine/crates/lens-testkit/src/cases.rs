@@ -92,9 +92,18 @@ impl Case {
                 let keeps_slices = |level: &Level| level.geometry.scale[normal.index()] <= 1.0;
                 let is_close =
                     |level: &Level| along.iter().all(|&i| pixel <= 4.0 * width(level)[i]);
-                coarsest(&|level| is_fine(level) && keeps_slices(level))
-                    .filter(|&level| is_close(&info.levels[level]))
-                    .or_else(|| coarsest(&is_fine))
+                let is_good =
+                    |level: &Level| is_fine(level) && keeps_slices(level) && is_close(level);
+                let compares = self.view.channels.iter().any(|channel| {
+                    let scale = info.channels[channel.channel as usize].scale;
+                    channel.tone(scale).is_some_and(|tone| tone.window.is_threshold())
+                });
+                let best = if compares {
+                    info.levels.iter().position(is_good)
+                } else {
+                    coarsest(&is_good)
+                };
+                best.or_else(|| coarsest(&is_fine))
             }
         };
         u32::try_from(level.unwrap_or(0)).unwrap()
@@ -271,6 +280,19 @@ mod tests {
                 let pixels = picture.pixels().iter().filter(|pixel| pixel[..3] == mark).count();
                 assert!(pixels > 20, "{}: {pixels} pixels of {mark:?}", case.name);
             }
+        }
+    }
+
+    /// Otherwise a renderer that compares averages would pass.
+    #[test]
+    fn scenes_with_thresholds_show_parts() {
+        let scenes: Vec<&Case> =
+            CASES.iter().filter(|case| case.name.starts_with("threshold-")).collect();
+        assert_eq!(scenes.len(), 5);
+        for case in scenes {
+            let picture = case.expected(case.level());
+            let parts = picture.pixels().iter().filter(|pixel| (1..255).contains(&pixel[0]));
+            assert!(parts.count() > 500, "{}", case.name);
         }
     }
 

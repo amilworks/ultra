@@ -17,6 +17,7 @@ use crate::{
 
 mod containers;
 mod contrast;
+mod otsu;
 mod scrolling;
 
 /// An array in memory whose samples are a function of their position.

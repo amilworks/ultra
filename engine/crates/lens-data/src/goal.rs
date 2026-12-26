@@ -11,6 +11,7 @@ use crate::{
     contrast::{Contrast, Survey},
     grid::{ChunkId, Grid, Region},
     look::Look,
+    otsu::{Comparison, Otsu},
     probe::{Probe, Value},
 };
 
@@ -25,6 +26,8 @@ pub enum Answer {
     Histogram(Option<Histogram>),
     /// To [`Reader::contrast`](crate::Reader::contrast).
     Contrast(Option<Contrast>),
+    /// To [`Reader::otsu`](crate::Reader::otsu).
+    Otsu(Option<Otsu>),
 }
 
 /// Why a request has no answer.
@@ -106,12 +109,13 @@ pub(crate) enum Goal {
     Values(Probe),
     Histogram(Distribution),
     Contrast(Survey),
+    Otsu(Comparison),
 }
 
 impl Goal {
     /// Whether this only looks at samples here and there.
     pub(crate) fn is_look(&self) -> bool {
-        matches!(self, Self::Histogram(_) | Self::Contrast(_))
+        matches!(self, Self::Histogram(_) | Self::Contrast(_) | Self::Otsu(_))
     }
 
     /// Takes from a chunk what it needs.
@@ -124,6 +128,7 @@ impl Goal {
             Self::Values(probe) => probe.add(chunk),
             Self::Histogram(distribution) => distribution.look.add(chunk),
             Self::Contrast(survey) => survey.look().add(chunk),
+            Self::Otsu(comparison) => comparison.add(chunk),
         }
     }
 
@@ -132,7 +137,7 @@ impl Goal {
     pub(crate) fn uses_up(&self, extent: &Region) -> bool {
         match self {
             Self::Block(builder) => builder.region().intersect(extent) == *extent,
-            Self::Values(_) | Self::Histogram(_) | Self::Contrast(_) => false,
+            Self::Values(_) | Self::Histogram(_) | Self::Contrast(_) | Self::Otsu(_) => false,
         }
     }
 
@@ -140,7 +145,7 @@ impl Goal {
     pub(crate) fn go_on(&mut self, info: &SourceInfo, grids: &[Grid]) -> Option<BTreeSet<ChunkId>> {
         match self {
             Self::Contrast(survey) => survey.go_on(info, grids),
-            Self::Block(_) | Self::Values(_) | Self::Histogram(_) => None,
+            Self::Block(_) | Self::Values(_) | Self::Histogram(_) | Self::Otsu(_) => None,
         }
     }
 
@@ -150,6 +155,7 @@ impl Goal {
             Self::Values(probe) => Answer::Values(probe.finish()),
             Self::Histogram(distribution) => Answer::Histogram(distribution.finish(info)),
             Self::Contrast(survey) => Answer::Contrast(survey.finish(info)),
+            Self::Otsu(comparison) => Answer::Otsu(comparison.finish()),
         }
     }
 }

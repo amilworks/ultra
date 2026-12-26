@@ -40,7 +40,7 @@ of a power of two on purpose: positions often are, and must not end up on the mo
   matter whose light goes on, and in the output.
 
 **Codes.** Interpolation and projection act on stored codes. The display window comes
-after them.
+after them. Only a threshold in a slice comes first.
 
 **Missing samples.** A sample is missing if it is not a finite number, if its size is
 3.4e38 or more (rounded to 32 bits), or if it equals the source's no-data code. For floats
@@ -59,8 +59,14 @@ Samples outside the grid do not exist. When samples are averaged with weights:
 negative slope needs no special case. Both are limited to ±4·10³⁷, so that `1 / (one - zero)` is
 a normal 32-bit number. A window whose low end is above its high end is put
 in order first, and the channel counts as inverted (or, if it was inverted, no longer). So
-gamma always acts from the low end of the window. A window without width is a threshold:
-`n = 1` for the values above it and 0 for all others. See `lens_core::tone`.
+gamma always acts from the low end of the window. See `lens_core::tone`.
+
+**Thresholds.** A window without width divides the values in two: `n = 1` for those above it and 0
+for all others. In a slice every sample is compared with it before anything else, and what is
+averaged, interpolated and projected are the answers, 1 and 0, in a window from 0 to 1. So a pixel
+that covers several samples shows which part of them lies above. The average of their codes would
+lie on one of the two sides and hide what is on the other. In a volume it is the value at a position
+that is compared, as in every other window.
 
 **Colour.** A channel with a colour of its own shows `n` times that colour, which is not
 rounded. A channel with a colour map looks `n` up in the map's table of 256 entries, linear
@@ -78,9 +84,9 @@ the value that a pixel shows of it, after averaging, interpolation and projectio
 show. If several channels ask, one that is above counts before one that is below. A mark tells
 where a value lies and not how bright it is: gamma, inversion and the order of the window's ends
 change nothing. A value that equals an end is inside. So 255 has no mark in a window that ends
-there: the file does not say what its detector could measure. In a window without width everything
-but its value is outside. A colour picture is marked where one of its colours is outside. Labels
-and volumes have no marks, and missing samples keep the colours they have.
+there: the file does not say what its detector could measure. With a threshold nothing is outside. A
+colour picture is marked where one of its colours is outside. Labels and volumes have no marks, and
+missing samples keep the colours they have.
 
 **Output.** `floor(255 · v + ½ + ε)` for each component, written as exactly `k / 255`.
 
@@ -316,6 +322,11 @@ Otherwise it shows the coarsest one that is fine enough. A level that has no sam
 focus slice, or at one of the slices of a slab, as in a cropped pyramid, is not used for it.
 Lengths that differ by up to 1 % count as equal here, because factors of levels are often not
 exact.
+
+If a channel is compared with a threshold, the engine shows the finest level of which a pixel is at
+most four samples wide on both axes: the samples of the others are averages, which lie on one side
+of the threshold although their parts are on both. Only what does not fit into its memory comes from
+a coarser one.
 
 ## A volume
 

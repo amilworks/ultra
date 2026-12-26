@@ -92,9 +92,18 @@ fn texel_of(page: vec2u, sample: vec3i) -> vec4f {
   return textureLoad(samples, at, 0);
 }
 
+// The value of one sample.
+fn value_of_code(channel: u32, code: f32) -> f32 {
+  let value = code - picture.channels[channel].zero.x;
+  if (!compares(channel)) {
+    return value;
+  }
+  let above = (value - picture.channels[channel].zero.y) * picture.channels[channel].gain;
+  return select(0.0, 1.0, above > 0.0);
+}
+
 // The average of one slice under a pixel.
 fn average(channel: u32, level: u32, area: Area, across: i32) -> f32 {
-  let zero = picture.channels[channel].zero.x;
   var brick = vec3i(-1);
   var page = vec2u(UNMAPPED, 0u);
   var sum = 0.0;
@@ -122,7 +131,7 @@ fn average(channel: u32, level: u32, area: Area, across: i32) -> f32 {
       let weight = sides.x * sides.y;
       total += weight;
       if (is_value(code)) {
-        sum += weight * (code - zero);
+        sum += weight * value_of_code(channel, code);
         known += weight;
       }
     }

@@ -100,18 +100,17 @@ fn level(info: &SourceInfo, view: &View, look: Look, pixel: f64) -> u32 {
     let levels = (0..).zip(info.levels.iter().map(|level| level.geometry));
     let best = match look.normal() {
         None if view.volume.detail == Detail::Full => None,
-        None => {
-            let fine = levels.filter(|(_, level)| Axis::ALL.iter().all(|&a| is_fine(level, a)));
-            fine.map(|(number, _)| (true, number)).max()
-        }
+        None => levels.filter(|(_, level)| Axis::ALL.iter().all(|&a| is_fine(level, a))).last(),
         Some(normal) => {
             let axes = normal.others();
             let last = num::to_i32(info.size()[normal.index()]) - 1;
             let slice = num::nearest_sample(view.focus[normal.index()]).min(last).max(0);
-            let fine = levels.filter(|(_, level)| {
-                level.sample_at(normal, slice.into()).is_some()
-                    && axes.iter().all(|&axis| is_fine(level, axis))
-            });
+            let fine: Vec<_> = levels
+                .filter(|(_, level)| {
+                    level.sample_at(normal, slice.into()).is_some()
+                        && axes.iter().all(|&axis| is_fine(level, axis))
+                })
+                .collect();
             let keeps_slices = |level: &LevelGeometry| {
                 level.scale[normal.index()] * EQUAL <= 1.0
                     && axes
@@ -119,10 +118,22 @@ fn level(info: &SourceInfo, view: &View, look: Look, pixel: f64) -> u32 {
                         .iter()
                         .all(|&a| width[a] * EQUAL <= 4.0 * level.scale[a])
             };
-            fine.map(|(number, level)| (keeps_slices(&level), number)).max()
+            let mut good = fine.iter().filter(|(_, level)| keeps_slices(level));
+            // The samples of coarser levels are averages, which say little about a threshold.
+            let best = if compares(info, view) { good.next() } else { good.next_back() };
+            best.or(fine.last()).copied()
         }
     };
-    best.map_or(0, |(_, number)| number)
+    best.map_or(0, |(number, _)| number)
+}
+
+/// Whether samples are compared with a threshold.
+fn compares(info: &SourceInfo, view: &View) -> bool {
+    view.channels.iter().any(|channel| {
+        let known = info.channels.get(channel.channel as usize);
+        let tone = known.and_then(|known| channel.tone(known.scale));
+        tone.is_some_and(|tone| tone.window.is_threshold())
+    })
 }
 
 /// The samples of a level. They are read when the reference asks for them, so that it says what

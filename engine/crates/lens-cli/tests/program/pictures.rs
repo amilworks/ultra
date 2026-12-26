@@ -152,6 +152,31 @@ fn the_last_slice_of_a_level_is_drawn_from_the_finer_one() {
     check(&case, &folder.path("store"), &folder.path("picture.png"), &options);
 }
 
+/// The second level is fine enough for the size of a pixel. But its samples are averages, and those
+/// say little about which samples are above a threshold.
+#[test]
+fn a_threshold_is_compared_with_the_samples_of_the_finest_level() {
+    let folder = Folder::new("threshold");
+    let recipe = Recipe {
+        size: uvec3(240, 180, 1),
+        voxel: VoxelType::U16,
+        factors: vec![uvec3(2, 2, 1)],
+        ..Recipe::default()
+    };
+    let noise =
+        Phantom::new(&recipe, |at| 60_000.0 * Dice((at.index.x + 240 * at.index.y).into()).unit());
+    noise.save(folder.path("store").as_ref());
+    let (store, picture) = (folder.path("store"), folder.path("picture.png"));
+    for (window, level) in [((30_000.5, 30_000.5), 0), ((20_000.0, 40_000.0), 1)] {
+        let channels = vec![channel(&noise, 0, window, [255; 3])];
+        let view = View { channels, ..View::first(&noise.info) };
+        let case = scene("threshold", &noise, Look::Z, view);
+        assert_eq!(case.level(), level);
+        let shown = format!("0:{}:{}:#ffffff", window.0, window.1);
+        check(&case, &store, &picture, &["--channel", &shown]);
+    }
+}
+
 /// Three channels at two time points, with three levels.
 fn series() -> Phantom {
     Phantom::shapes(&Recipe {

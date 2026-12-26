@@ -430,6 +430,7 @@ mod tests {
             invert: false,
             color,
             marks: false,
+            compares: false,
         };
         Pass {
             id: 1,

@@ -100,6 +100,10 @@ impl Scene {
         };
         for channel in &mut view.channels {
             channel.marks = dice.chance(0.3);
+            // In a volume rounding would decide on which side of it an interpolated value is.
+            if look != Look::Volume && dice.chance(0.15) {
+                channel.window = channel.window.map(|window| Window { high: window.low, ..window });
+            }
         }
         Self { phantom, view, stage, camera }
     }

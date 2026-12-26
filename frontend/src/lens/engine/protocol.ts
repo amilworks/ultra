@@ -452,6 +452,22 @@ export interface InSight {
   to: Vec3;
 }
 
+/** The threshold that divides the samples of a channel best in two, at one time point.
+ * `engine/crates/lens-data/src/otsu.rs` */
+export interface Otsu {
+  /** A stored number and not a value. What lies above it is the brighter part. */
+  code: number;
+  /** How many samples were compared. */
+  samples: number;
+  /** The slices across z that they are from, counted from 0. */
+  planes: number[];
+  /** Whether these are all samples of the time point. */
+  isExact: boolean;
+  /** Whether they are the ones that the previous viewer takes. In a very large file others are
+   * taken, or there would be too much to load. */
+  isUsual: boolean;
+}
+
 /** `engine/crates/lens-web-data/src/message.rs` */
 export type ReaderEvent =
   | {
@@ -470,6 +486,7 @@ export type ReaderEvent =
   | { kind: "values"; job: number; values: SampleValue[] }
   | { kind: "histogram"; job: number; histogram: Histogram | null }
   | { kind: "contrast"; job: number; contrast: Contrast | null }
+  | { kind: "otsu"; job: number; otsu: Otsu | null }
   | { kind: "failed"; job: number; failure: Failure; message: string }
   | { kind: "working" }
   | { kind: "idle" };

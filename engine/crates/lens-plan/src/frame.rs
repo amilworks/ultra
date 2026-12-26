@@ -209,6 +209,9 @@ pub struct Channel {
     pub color: ChannelColor,
     /// Whether a value outside of the window has the colour of a mark. Never in a volume.
     pub marks: bool,
+    /// Whether every sample is compared with the window, which has no width, before anything is
+    /// averaged: 1 above and 0 otherwise. Never in a volume.
+    pub compares: bool,
 }
 
 /// How samples are read between their centres.

@@ -130,6 +130,11 @@ impl LensReader {
         self.reader.contrast(job.into(), channel, Extent::Sight(sight));
     }
 
+    /// Asks for the threshold that divides the samples of a channel best in two, at one time point.
+    pub fn otsu(&mut self, job: u32, time: u32, channel: u32) {
+        self.reader.otsu(job.into(), time, channel);
+    }
+
     /// Gives up a request. There will be no answer.
     pub fn cancel(&mut self, job: u32) {
         self.reader.cancel(job.into());

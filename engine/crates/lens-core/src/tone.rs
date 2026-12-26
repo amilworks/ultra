@@ -11,7 +11,8 @@
 //! 7. channel mixing
 //! 8. [`quantise`]
 //!
-//! Interpolation and projection come before all of this: they act on codes.
+//! Interpolation and projection come before all of this: they act on codes. In a slice, a window
+//! without width comes before them: see [`CodeWindow::is_threshold`].
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -149,6 +150,16 @@ impl CodeWindow {
     pub fn gain(self) -> f64 {
         let width = self.one - self.zero;
         if width == 0.0 { 1e30 } else { (1.0 / width).clamp(-1e30, 1e30) }
+    }
+
+    /// Whether it has no width. Then it divides the codes in two: 1 for those above it and 0 for all
+    /// others.
+    ///
+    /// An average of codes on both sides lies on one of them, and that says nothing about how many
+    /// are on which. So slices compare every sample first and take the average of the answers.
+    #[must_use]
+    pub fn is_threshold(self) -> bool {
+        [self.zero, self.zero.next_up(), self.zero.next_down()].contains(&self.one)
     }
 
     /// Where the code lies in the window. 0 and 1 are its ends.
@@ -322,6 +333,15 @@ mod tests {
             let at = slope * 5.0;
             let window = scale.code_window(Window::new(at, at));
             assert_eq!(codes.map(|c| quantise(window.normalise(c))), [0, 0, 255]);
+        }
+    }
+
+    #[test]
+    fn only_a_window_without_width_is_a_threshold() {
+        for (slope, value) in [1.0, -0.5, 0.01].into_iter().zip([1310.5, 0.0, -4e12]) {
+            let scale = ValueScale::new(slope, 7.0).unwrap();
+            assert!(scale.code_window(Window::new(value, value)).is_threshold());
+            assert!(!scale.code_window(Window::new(value, value + 0.01)).is_threshold());
         }
     }
 

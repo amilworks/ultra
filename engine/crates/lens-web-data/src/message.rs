@@ -7,7 +7,7 @@ use lens_core::{
     view::{ChannelView, View},
 };
 use lens_data::{
-    Answer, Block, ByteRange, Contrast, Dataset, Event, FetchId, Progress, Value,
+    Answer, Block, ByteRange, Contrast, Dataset, Event, FetchId, Otsu, Progress, Value,
     document::ImageRef,
 };
 use serde::Serialize;
@@ -117,6 +117,13 @@ pub enum EventMessage {
         /// `null` if there is no difference to show.
         contrast: Option<Contrast>,
     },
+    /// The threshold that divides a channel best in two.
+    Otsu {
+        /// The number of the request.
+        job: u32,
+        /// `null` if there is none.
+        otsu: Option<Otsu>,
+    },
     /// A request has failed.
     Failed {
         /// The number of the request.
@@ -168,6 +175,7 @@ impl EventMessage {
             Event::Done { job, answer: Answer::Contrast(contrast) } => {
                 Self::Contrast { job: short(job), contrast }
             }
+            Event::Done { job, answer: Answer::Otsu(otsu) } => Self::Otsu { job: short(job), otsu },
             Event::Failed { job, error } => Self::Failed {
                 job: short(job),
                 failure: error.failure(),

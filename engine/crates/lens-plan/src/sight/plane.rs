@@ -34,6 +34,8 @@ pub(crate) struct PlaneSight<'a> {
     /// The slice, in level-0 samples.
     pub(crate) slice: i32,
     pub(crate) slab: Slab,
+    /// Whether samples are compared with a threshold before they are averaged.
+    pub(crate) compares: bool,
 }
 
 impl PlaneSight<'_> {
@@ -130,6 +132,9 @@ impl PlaneSight<'_> {
 
     /// The places in the list of levels, the best first: the coarsest level that is not
     /// blurred and has every slice, then the coarsest that is not blurred, then coarser ones.
+    ///
+    /// The samples of coarser levels are averages, and those say little about which samples are above
+    /// a threshold. For that it is the finest level that a pixel can afford, and then coarser ones.
     pub(super) fn candidates(&self, levels: &[LevelGeometry]) -> Vec<usize> {
         let axes = self.layout.axes().map(|run| run.axis.index());
         let normal = self.layout.normal.index();
@@ -143,8 +148,12 @@ impl PlaneSight<'_> {
             level.scale[normal] * NEARLY <= 1.0
                 && (self.footprint(level) * NEARLY).cmple(DVec2::splat(DETOUR)).all()
         };
-        let best = levels.iter().rposition(|level| sharp(level) && keeps_slices(level));
+        let is_good = |level: &LevelGeometry| sharp(level) && keeps_slices(level);
         let coarsest = levels.iter().rposition(sharp).unwrap_or(0);
+        if self.compares {
+            return (levels.iter().position(is_good).unwrap_or(coarsest)..levels.len()).collect();
+        }
+        let best = levels.iter().rposition(is_good);
         best.filter(|best| *best != coarsest).into_iter().chain(coarsest..levels.len()).collect()
     }
 
@@ -179,7 +188,7 @@ mod tests {
         let center = info.size().as_dvec3() / 2.0 - 0.5;
         let camera = PlaneCamera { normal: Axis::Z, center, scale };
         let frame = camera.frame(&info.space, size, 4.0, layout);
-        PlaneSight { info, layout, frame, extent: size, slice: 4, slab }
+        PlaneSight { info, layout, frame, extent: size, slice: 4, slab, compares: false }
     }
 
     #[test]
@@ -195,6 +204,19 @@ mod tests {
             [level(0.25), level(1.0), level(1.9), level(2.0), level(5.0), level(100.0)],
             [0, 0, 0, 1, 2, 3]
         );
+    }
+
+    #[test]
+    fn a_threshold_uses_the_finest_level_that_is_affordable() {
+        let info = source(UVec3::new(4096, 4096, 50), &FLAT);
+        let level = |scale, room| {
+            let plane = plane(&info, scale, extent(500.0, 500.0), Slab::default());
+            let choice = Sight::Plane(PlaneSight { compares: true, ..plane }).choose(PLANAR, room);
+            choice.levels[0].level
+        };
+        let levels = [0.25, 1.0, 2.0, 4.0, 5.0, 9.0, 100.0].map(|scale| level(scale, 400));
+        assert_eq!(levels, [0, 0, 0, 0, 1, 2, 3]);
+        assert_eq!(level(4.0, 30), 1, "level 0 needs 64 bricks");
     }
 
     #[test]
@@ -322,6 +344,7 @@ mod tests {
                 extent: size,
                 slice: 7,
                 slab: Slab::default(),
+                compares: false,
             };
             let level = info.levels[index].geometry;
             let shape = BrickShape::from_log2(4, 4, 0).unwrap();

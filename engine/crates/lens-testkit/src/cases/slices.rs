@@ -18,6 +18,7 @@ pub(super) fn cases() -> Vec<Case> {
         sample_types(),
         tones(),
         marks(),
+        thresholds(),
         holes(),
         channels(),
         zooms(),
@@ -135,6 +136,35 @@ fn marks() -> Vec<Case> {
             .with(|view| view.slab = Slab::of(44, Projection::Mean)),
         Case::slice("marks-in-colour", colour, [9000.3, 51_000.7], z, [34.6, 24.7, 4.0], 0.6)
             .with(mark),
+    ]
+}
+
+/// Windows without width where a pixel covers several samples.
+fn thresholds() -> Vec<Case> {
+    let z = Axis::Z;
+    // 21 codes, half of them above. Their averages are all near the threshold.
+    let few = random(VoxelType::U16, [250, 190, 1], [60_990.0, 61_010.0]);
+    let mut falling = Phantom::new(&recipe(VoxelType::I16, [150, 100, 1]), |at| {
+        4000.0 * rough_hills(at) - 1000.0
+    });
+    falling.info.channels[0].scale = ValueScale::new(-0.5, 700.0).unwrap();
+    let holes = Recipe { no_data: Some(0.0), ..recipe(VoxelType::U16, [150, 100, 1]) };
+    let holes = Phantom::new(&holes, |at| with_holes(at, 1.0 + 60_000.0 * noise(at)));
+    let floats = Phantom::new(&recipe(VoxelType::F32, [140, 60, 50]), rough_hills);
+    let thick = |projection| move |view: &mut View| view.slab = Slab::of(44, projection);
+    let mut thick_falling = Phantom::new(&recipe(VoxelType::I16, [140, 60, 50]), |at| {
+        4000.0 * rough_hills(at) - 1000.0
+    });
+    thick_falling.info.channels[0].scale = ValueScale::new(-0.5, 700.0).unwrap();
+    vec![
+        Case::slice("threshold-reduced", few, [61_000.5; 2], z, [124.2, 94.6, 0.0], 2.6),
+        Case::slice("threshold-falling", falling, [200.2; 2], z, [74.2, 49.3, 0.0], 1.7)
+            .with(|view| view.channels[0].gamma = 1.8),
+        Case::slice("threshold-with-holes", holes, [30_000.5; 2], z, [74.2, 49.3, 0.0], 1.7),
+        Case::slice("threshold-in-a-thick-slab", floats, [0.5; 2], z, [70.3, 30.2, 25.0], 1.4)
+            .with(thick(Projection::Mean)),
+        Case::slice("threshold-largest", thick_falling, [250.2; 2], z, [70.3, 30.2, 25.0], 1.6)
+            .with(thick(Projection::Maximum)),
     ]
 }
 

@@ -737,6 +737,26 @@ fn marks_change_slices_and_nothing_else() {
     }
 }
 
+/// A volume looks at interpolated values, and nothing is compared with the number of a label.
+#[test]
+fn samples_are_compared_first_in_slices_and_nowhere_else() {
+    for (semantics, expected) in
+        [(Semantics::Intensity, [true, false]), (Semantics::Labels, [false; 2])]
+    {
+        let mut info = stack(1, 1);
+        info.semantics = semantics;
+        let mut sim = Simulation::new(info, &[Look::Z, Look::Volume], limits(64));
+        let mut compares = |window: Window| {
+            sim.set(|view| view.channels[0].window = Some(window));
+            sim.settle();
+            let passes = sim.last.frame.passes.iter();
+            passes.map(|pass| pass.channels[0].compares).collect::<Vec<_>>()
+        };
+        assert_eq!(compares(Window::new(30.5, 30.5)), expected, "{semantics:?}");
+        assert_eq!(compares(Window::new(30.5, 90.5)), [false; 2], "{semantics:?}");
+    }
+}
+
 #[test]
 fn a_viewport_without_pixels_costs_nothing() {
     let mut sim = Simulation::new(stack(1, 1), &[Look::Z, Look::Volume], limits(64));

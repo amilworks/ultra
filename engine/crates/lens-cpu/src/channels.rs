@@ -1,7 +1,9 @@
 //! From codes to a colour: "Tone", "Colour", "Mixing" and "Extremes" in `docs/picture.md`.
 
+use std::mem;
+
 use lens_core::{
-    SourceInfo, Tone,
+    CodeWindow, SourceInfo, Tone,
     color::MARKS,
     glam::DVec3,
     num,
@@ -21,9 +23,16 @@ pub(crate) struct Channel {
     rising: bool,
     color: ChannelColor,
     marks: bool,
+    /// What every sample is compared with before anything else. Then 0 and 1 are its codes.
+    threshold: Option<CodeWindow>,
 }
 
 impl Channel {
+    /// The code that counts for a sample.
+    pub(crate) fn counted(&self, code: f64) -> f64 {
+        self.threshold.map_or(code, |window| window.normalise(code))
+    }
+
     /// The colour of a brightness.
     pub(crate) fn color(&self, n: f64) -> DVec3 {
         DVec3::from(self.color.at(n))
@@ -62,9 +71,21 @@ impl Channels {
                 rising: scale.slope() > 0.0,
                 color: shown.color,
                 marks: shown.marks,
+                threshold: None,
             })
         });
         Self { list: list.collect(), mixing: view.mixing }
+    }
+
+    /// "Thresholds": compares the samples of a channel before they are averaged, if its window has no
+    /// width.
+    pub(crate) fn that_compare(mut self) -> Self {
+        for channel in self.list.iter_mut().filter(|channel| channel.tone.window.is_threshold()) {
+            let answers = CodeWindow { zero: 0.0, one: 1.0 };
+            channel.threshold = Some(mem::replace(&mut channel.tone.window, answers));
+            channel.rising = true;
+        }
+        self
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = &Channel> {

@@ -52,6 +52,54 @@ func (q *Queries) AppendUploadSessionEvent(ctx context.Context, arg AppendUpload
 	return i, err
 }
 
+const completeRun = `-- name: CompleteRun :one
+UPDATE control_runs
+SET status = 'succeeded',
+    response_text = $2,
+    error = NULL,
+    updated_at = $3,
+    completed_at = $3
+WHERE run_id = $1
+  AND status NOT IN ('succeeded', 'failed', 'canceled')
+RETURNING run_id, thread_id, user_id, goal, status, workflow_kind, mode, current_node, parent_run_id, planner_version, agent_role, trace_group_id, checkpoint_id, checkpoint_state, budget_state, response_text, error, created_at, updated_at, started_at, completed_at, metadata
+`
+
+type CompleteRunParams struct {
+	RunID        string             `json:"run_id"`
+	ResponseText pgtype.Text        `json:"response_text"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) CompleteRun(ctx context.Context, arg CompleteRunParams) (ControlRun, error) {
+	row := q.db.QueryRow(ctx, completeRun, arg.RunID, arg.ResponseText, arg.UpdatedAt)
+	var i ControlRun
+	err := row.Scan(
+		&i.RunID,
+		&i.ThreadID,
+		&i.UserID,
+		&i.Goal,
+		&i.Status,
+		&i.WorkflowKind,
+		&i.Mode,
+		&i.CurrentNode,
+		&i.ParentRunID,
+		&i.PlannerVersion,
+		&i.AgentRole,
+		&i.TraceGroupID,
+		&i.CheckpointID,
+		&i.CheckpointState,
+		&i.BudgetState,
+		&i.ResponseText,
+		&i.Error,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.StartedAt,
+		&i.CompletedAt,
+		&i.Metadata,
+	)
+	return i, err
+}
+
 const countThreads = `-- name: CountThreads :one
 SELECT COUNT(*) FROM control_threads
 WHERE ($1::text = '' OR status = $1)
@@ -434,6 +482,51 @@ func (q *Queries) FindActiveResourceByShaForUser(ctx context.Context, arg FindAc
 		&i.UpdatedAt,
 		&i.DeletedAt,
 		&i.RetentionExpiresAt,
+		&i.Metadata,
+	)
+	return i, err
+}
+
+const findRunByIdempotencyKey = `-- name: FindRunByIdempotencyKey :one
+SELECT run_id, thread_id, user_id, goal, status, workflow_kind, mode, current_node, parent_run_id, planner_version, agent_role, trace_group_id, checkpoint_id, checkpoint_state, budget_state, response_text, error, created_at, updated_at, started_at, completed_at, metadata FROM control_runs
+WHERE thread_id = $1
+  AND user_id = $2
+  AND metadata->>'idempotency_key' = $3::text
+ORDER BY created_at ASC
+LIMIT 1
+`
+
+type FindRunByIdempotencyKeyParams struct {
+	ThreadID       string `json:"thread_id"`
+	UserID         string `json:"user_id"`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+
+func (q *Queries) FindRunByIdempotencyKey(ctx context.Context, arg FindRunByIdempotencyKeyParams) (ControlRun, error) {
+	row := q.db.QueryRow(ctx, findRunByIdempotencyKey, arg.ThreadID, arg.UserID, arg.IdempotencyKey)
+	var i ControlRun
+	err := row.Scan(
+		&i.RunID,
+		&i.ThreadID,
+		&i.UserID,
+		&i.Goal,
+		&i.Status,
+		&i.WorkflowKind,
+		&i.Mode,
+		&i.CurrentNode,
+		&i.ParentRunID,
+		&i.PlannerVersion,
+		&i.AgentRole,
+		&i.TraceGroupID,
+		&i.CheckpointID,
+		&i.CheckpointState,
+		&i.BudgetState,
+		&i.ResponseText,
+		&i.Error,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.StartedAt,
+		&i.CompletedAt,
 		&i.Metadata,
 	)
 	return i, err
@@ -1116,117 +1209,6 @@ func (q *Queries) ListRunArtifactsForUser(ctx context.Context, arg ListRunArtifa
 	return items, nil
 }
 
-const listRunEventsAfter = `-- name: ListRunEventsAfter :many
-SELECT event_id, sequence_number, source_sequence, run_id, thread_id, event_kind, event_type, node_name, task_id, checkpoint_id, scope_id, agent_role, level, ts, message, payload
-FROM control_run_events
-WHERE run_id = $1 AND sequence_number > $2
-ORDER BY sequence_number ASC
-LIMIT $3
-`
-
-type ListRunEventsAfterParams struct {
-	RunID          string `json:"run_id"`
-	SequenceNumber int64  `json:"sequence_number"`
-	Limit          int32  `json:"limit"`
-}
-
-func (q *Queries) ListRunEventsAfter(ctx context.Context, arg ListRunEventsAfterParams) ([]ControlRunEvent, error) {
-	rows, err := q.db.Query(ctx, listRunEventsAfter, arg.RunID, arg.SequenceNumber, arg.Limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ControlRunEvent
-	for rows.Next() {
-		var i ControlRunEvent
-		if err := rows.Scan(
-			&i.EventID,
-			&i.SequenceNumber,
-			&i.SourceSequence,
-			&i.RunID,
-			&i.ThreadID,
-			&i.EventKind,
-			&i.EventType,
-			&i.NodeName,
-			&i.TaskID,
-			&i.CheckpointID,
-			&i.ScopeID,
-			&i.AgentRole,
-			&i.Level,
-			&i.Ts,
-			&i.Message,
-			&i.Payload,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listRunEventsAfterForUser = `-- name: ListRunEventsAfterForUser :many
-SELECT e.event_id, e.sequence_number, e.source_sequence, e.run_id, e.thread_id, e.event_kind, e.event_type, e.node_name, e.task_id, e.checkpoint_id, e.scope_id, e.agent_role, e.level, e.ts, e.message, e.payload
-FROM control_run_events e
-JOIN control_runs r ON r.run_id = e.run_id
-WHERE e.run_id = $1
-  AND r.user_id = $2
-  AND e.sequence_number > $3
-ORDER BY e.sequence_number ASC
-LIMIT $4
-`
-
-type ListRunEventsAfterForUserParams struct {
-	RunID          string `json:"run_id"`
-	UserID         string `json:"user_id"`
-	SequenceNumber int64  `json:"sequence_number"`
-	Limit          int32  `json:"limit"`
-}
-
-func (q *Queries) ListRunEventsAfterForUser(ctx context.Context, arg ListRunEventsAfterForUserParams) ([]ControlRunEvent, error) {
-	rows, err := q.db.Query(ctx, listRunEventsAfterForUser,
-		arg.RunID,
-		arg.UserID,
-		arg.SequenceNumber,
-		arg.Limit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ControlRunEvent
-	for rows.Next() {
-		var i ControlRunEvent
-		if err := rows.Scan(
-			&i.EventID,
-			&i.SequenceNumber,
-			&i.SourceSequence,
-			&i.RunID,
-			&i.ThreadID,
-			&i.EventKind,
-			&i.EventType,
-			&i.NodeName,
-			&i.TaskID,
-			&i.CheckpointID,
-			&i.ScopeID,
-			&i.AgentRole,
-			&i.Level,
-			&i.Ts,
-			&i.Message,
-			&i.Payload,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listRuns = `-- name: ListRuns :many
 SELECT run_id, thread_id, user_id, goal, status, workflow_kind, mode, current_node, parent_run_id, planner_version, agent_role, trace_group_id, checkpoint_id, checkpoint_state, budget_state, response_text, error, created_at, updated_at, started_at, completed_at, metadata FROM control_runs
 WHERE ($1::text = '' OR user_id = $1)
@@ -1634,6 +1616,62 @@ func (q *Queries) ListUploadSessionFiles(ctx context.Context, sessionID string) 
 	return items, nil
 }
 
+const lockRun = `-- name: LockRun :one
+SELECT run_id, thread_id, user_id, goal, status, workflow_kind, mode, current_node, parent_run_id, planner_version, agent_role, trace_group_id, checkpoint_id, checkpoint_state, budget_state, response_text, error, created_at, updated_at, started_at, completed_at, metadata FROM control_runs WHERE run_id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockRun(ctx context.Context, runID string) (ControlRun, error) {
+	row := q.db.QueryRow(ctx, lockRun, runID)
+	var i ControlRun
+	err := row.Scan(
+		&i.RunID,
+		&i.ThreadID,
+		&i.UserID,
+		&i.Goal,
+		&i.Status,
+		&i.WorkflowKind,
+		&i.Mode,
+		&i.CurrentNode,
+		&i.ParentRunID,
+		&i.PlannerVersion,
+		&i.AgentRole,
+		&i.TraceGroupID,
+		&i.CheckpointID,
+		&i.CheckpointState,
+		&i.BudgetState,
+		&i.ResponseText,
+		&i.Error,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.StartedAt,
+		&i.CompletedAt,
+		&i.Metadata,
+	)
+	return i, err
+}
+
+const lockThread = `-- name: LockThread :one
+SELECT thread_id, user_id, title, status, created_at, updated_at, latest_run_id, checkpoint_id, summary, metadata FROM control_threads WHERE thread_id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockThread(ctx context.Context, threadID string) (ControlThread, error) {
+	row := q.db.QueryRow(ctx, lockThread, threadID)
+	var i ControlThread
+	err := row.Scan(
+		&i.ThreadID,
+		&i.UserID,
+		&i.Title,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LatestRunID,
+		&i.CheckpointID,
+		&i.Summary,
+		&i.Metadata,
+	)
+	return i, err
+}
+
 const resourceStorageStats = `-- name: ResourceStorageStats :one
 SELECT count(*)::bigint AS total_resources, COALESCE(sum(size_bytes), 0)::bigint AS total_bytes
 FROM control_resources
@@ -1707,6 +1745,52 @@ func (q *Queries) RestoreResourceForUser(ctx context.Context, arg RestoreResourc
 	return i, err
 }
 
+const setMissingRunResponse = `-- name: SetMissingRunResponse :one
+UPDATE control_runs
+SET response_text = $2,
+    updated_at = $3
+WHERE run_id = $1
+  AND status = 'succeeded'
+  AND COALESCE(response_text, '') = ''
+RETURNING run_id, thread_id, user_id, goal, status, workflow_kind, mode, current_node, parent_run_id, planner_version, agent_role, trace_group_id, checkpoint_id, checkpoint_state, budget_state, response_text, error, created_at, updated_at, started_at, completed_at, metadata
+`
+
+type SetMissingRunResponseParams struct {
+	RunID        string             `json:"run_id"`
+	ResponseText pgtype.Text        `json:"response_text"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) SetMissingRunResponse(ctx context.Context, arg SetMissingRunResponseParams) (ControlRun, error) {
+	row := q.db.QueryRow(ctx, setMissingRunResponse, arg.RunID, arg.ResponseText, arg.UpdatedAt)
+	var i ControlRun
+	err := row.Scan(
+		&i.RunID,
+		&i.ThreadID,
+		&i.UserID,
+		&i.Goal,
+		&i.Status,
+		&i.WorkflowKind,
+		&i.Mode,
+		&i.CurrentNode,
+		&i.ParentRunID,
+		&i.PlannerVersion,
+		&i.AgentRole,
+		&i.TraceGroupID,
+		&i.CheckpointID,
+		&i.CheckpointState,
+		&i.BudgetState,
+		&i.ResponseText,
+		&i.Error,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.StartedAt,
+		&i.CompletedAt,
+		&i.Metadata,
+	)
+	return i, err
+}
+
 const setThreadLatestRun = `-- name: SetThreadLatestRun :exec
 UPDATE control_threads SET latest_run_id = $2, updated_at = $3 WHERE thread_id = $1
 `
@@ -1720,6 +1804,43 @@ type SetThreadLatestRunParams struct {
 func (q *Queries) SetThreadLatestRun(ctx context.Context, arg SetThreadLatestRunParams) error {
 	_, err := q.db.Exec(ctx, setThreadLatestRun, arg.ThreadID, arg.LatestRunID, arg.UpdatedAt)
 	return err
+}
+
+const setThreadTitle = `-- name: SetThreadTitle :one
+UPDATE control_threads
+SET title = $2, metadata = $3, updated_at = $4
+WHERE thread_id = $1
+RETURNING thread_id, user_id, title, status, created_at, updated_at, latest_run_id, checkpoint_id, summary, metadata
+`
+
+type SetThreadTitleParams struct {
+	ThreadID  string             `json:"thread_id"`
+	Title     pgtype.Text        `json:"title"`
+	Metadata  []byte             `json:"metadata"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) SetThreadTitle(ctx context.Context, arg SetThreadTitleParams) (ControlThread, error) {
+	row := q.db.QueryRow(ctx, setThreadTitle,
+		arg.ThreadID,
+		arg.Title,
+		arg.Metadata,
+		arg.UpdatedAt,
+	)
+	var i ControlThread
+	err := row.Scan(
+		&i.ThreadID,
+		&i.UserID,
+		&i.Title,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LatestRunID,
+		&i.CheckpointID,
+		&i.Summary,
+		&i.Metadata,
+	)
+	return i, err
 }
 
 const softDeleteResourceForUser = `-- name: SoftDeleteResourceForUser :one
@@ -1829,6 +1950,49 @@ func (q *Queries) UpdateRunStatus(ctx context.Context, arg UpdateRunStatusParams
 		&i.UpdatedAt,
 		&i.StartedAt,
 		&i.CompletedAt,
+		&i.Metadata,
+	)
+	return i, err
+}
+
+const updateThreadForUser = `-- name: UpdateThreadForUser :one
+UPDATE control_threads
+SET title = COALESCE($1, title),
+    metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb,
+    updated_at = $3
+WHERE thread_id = $4
+  AND user_id = $5
+  AND status <> 'deleted'
+RETURNING thread_id, user_id, title, status, created_at, updated_at, latest_run_id, checkpoint_id, summary, metadata
+`
+
+type UpdateThreadForUserParams struct {
+	Title     pgtype.Text        `json:"title"`
+	Metadata  []byte             `json:"metadata"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+	ThreadID  string             `json:"thread_id"`
+	UserID    string             `json:"user_id"`
+}
+
+func (q *Queries) UpdateThreadForUser(ctx context.Context, arg UpdateThreadForUserParams) (ControlThread, error) {
+	row := q.db.QueryRow(ctx, updateThreadForUser,
+		arg.Title,
+		arg.Metadata,
+		arg.UpdatedAt,
+		arg.ThreadID,
+		arg.UserID,
+	)
+	var i ControlThread
+	err := row.Scan(
+		&i.ThreadID,
+		&i.UserID,
+		&i.Title,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LatestRunID,
+		&i.CheckpointID,
+		&i.Summary,
 		&i.Metadata,
 	)
 	return i, err
@@ -2123,85 +2287,6 @@ func (q *Queries) UpsertUploadChunk(ctx context.Context, arg UpsertUploadChunkPa
 		&i.ReceivedAt,
 		&i.VerifiedAt,
 		&i.Error,
-		&i.Metadata,
-	)
-	return i, err
-}
-
-const upsertUploadSessionFile = `-- name: UpsertUploadSessionFile :one
-INSERT INTO control_upload_session_files (
-  session_id, file_token, resource_id, original_name, relative_path, content_type,
-  size_bytes, declared_sha256, computed_sha256, status, error, created_at, updated_at, completed_at, metadata
-)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-ON CONFLICT (session_id, file_token) DO UPDATE SET
-  resource_id = EXCLUDED.resource_id,
-  original_name = EXCLUDED.original_name,
-  relative_path = EXCLUDED.relative_path,
-  content_type = EXCLUDED.content_type,
-  size_bytes = EXCLUDED.size_bytes,
-  declared_sha256 = EXCLUDED.declared_sha256,
-  computed_sha256 = EXCLUDED.computed_sha256,
-  status = EXCLUDED.status,
-  error = EXCLUDED.error,
-  updated_at = EXCLUDED.updated_at,
-  completed_at = EXCLUDED.completed_at,
-  metadata = EXCLUDED.metadata
-RETURNING session_id, file_token, resource_id, original_name, relative_path, content_type, size_bytes, declared_sha256, computed_sha256, status, error, created_at, updated_at, completed_at, metadata
-`
-
-type UpsertUploadSessionFileParams struct {
-	SessionID      string             `json:"session_id"`
-	FileToken      string             `json:"file_token"`
-	ResourceID     pgtype.Text        `json:"resource_id"`
-	OriginalName   string             `json:"original_name"`
-	RelativePath   pgtype.Text        `json:"relative_path"`
-	ContentType    pgtype.Text        `json:"content_type"`
-	SizeBytes      int64              `json:"size_bytes"`
-	DeclaredSha256 pgtype.Text        `json:"declared_sha256"`
-	ComputedSha256 pgtype.Text        `json:"computed_sha256"`
-	Status         string             `json:"status"`
-	Error          pgtype.Text        `json:"error"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
-	CompletedAt    pgtype.Timestamptz `json:"completed_at"`
-	Metadata       []byte             `json:"metadata"`
-}
-
-func (q *Queries) UpsertUploadSessionFile(ctx context.Context, arg UpsertUploadSessionFileParams) (ControlUploadSessionFile, error) {
-	row := q.db.QueryRow(ctx, upsertUploadSessionFile,
-		arg.SessionID,
-		arg.FileToken,
-		arg.ResourceID,
-		arg.OriginalName,
-		arg.RelativePath,
-		arg.ContentType,
-		arg.SizeBytes,
-		arg.DeclaredSha256,
-		arg.ComputedSha256,
-		arg.Status,
-		arg.Error,
-		arg.CreatedAt,
-		arg.UpdatedAt,
-		arg.CompletedAt,
-		arg.Metadata,
-	)
-	var i ControlUploadSessionFile
-	err := row.Scan(
-		&i.SessionID,
-		&i.FileToken,
-		&i.ResourceID,
-		&i.OriginalName,
-		&i.RelativePath,
-		&i.ContentType,
-		&i.SizeBytes,
-		&i.DeclaredSha256,
-		&i.ComputedSha256,
-		&i.Status,
-		&i.Error,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.CompletedAt,
 		&i.Metadata,
 	)
 	return i, err

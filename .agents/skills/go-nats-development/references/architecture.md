@@ -108,12 +108,14 @@ may reach, and `callerFromRequest(r).worker`, whether a worker asks. Priority: w
   output `internal/store/sqlc` (committed). Regenerate with `make control-generate`
   (sqlc v1.31.1 pinned via `go run ...@version`). Query naming
   `-- name: X :one|:many|:exec`; tenant variants suffixed `ForUser`/`ForOwner`.
-  Usage is mixed: `s.queries.X(...)` for simple queries; newer/complex SQL inline via
-  `s.pool.QueryRow/Exec` with `pgx.CollectOneRow(rows, pgx.RowToStructByName[...])`;
-  batched writes via `pgx.Batch` + `tx.SendBatch`.
-- Transactions: manual — `tx, err := s.pool.Begin(ctx)`; `defer tx.Rollback(ctx)`;
-  `q := s.queries.WithTx(tx)`; explicit `tx.Commit(ctx)`. Row locks via inline
-  `SELECT ... FOR UPDATE`.
+- A query that stands alone goes through sqlc: `s.queries.X(...)`, `:batchone` for many
+  rows in one trip. Queries that share a part are hand-written with the part as a
+  constant: the columns of a table (`resourceColumns` + `scanResource`), who may read
+  (`resourceOwnedSQL`, `resourceSharedSQL`), the filter of the file lists. Read lists with
+  `queryRecords`; name the arguments with `pgx.StrictNamedArgs`, which refuses a missing one.
+- Transactions: `s.inTx(ctx, func(tx pgx.Tx) error { ... })` begins, commits, rolls back
+  and translates the error; the function hands its results out through captured variables.
+  Inside it: `s.queries.WithTx(tx)`, and `SELECT ... FOR UPDATE` for row locks.
 - **Migrations: `schema.sql` is the only source of truth.** `ultra-control migrate`
   → `ApplyPostgresSchema` executes the ENTIRE embedded schema.sql under
   `pg_advisory_xact_lock(hashtext('ultra_control_schema_apply'))` (parallel appliers

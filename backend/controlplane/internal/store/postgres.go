@@ -27,6 +27,17 @@ func (s *PostgresStore) inTx(ctx context.Context, change func(tx pgx.Tx) error) 
 	return mapPgError(pgx.BeginFunc(ctx, s.pool, change))
 }
 
+type scanner interface {
+	Scan(dest ...any) error
+}
+
+// queryRecords returns the records that a query finds, read by scan.
+func queryRecords[T any](ctx context.Context, db sqlc.DBTX, scan func(scanner) (T, error), sql string, args ...any) ([]T, error) {
+	rows, _ := db.Query(ctx, sql, args...) // rows gives the error again
+	records, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (T, error) { return scan(row) })
+	return records, mapPgError(err)
+}
+
 const resourceLifecycleAdvisorySeed int64 = 0x554c545241
 
 func lockResourceLifecycleTx(ctx context.Context, tx pgx.Tx, resourceID string) error {
@@ -199,7 +210,7 @@ func (s *PostgresStore) CreateUser(ctx context.Context, input domain.CreateUserI
 	row := s.pool.QueryRow(ctx, `
 INSERT INTO control_users (user_id, email, display_name, role, status, org_id, created_at, updated_at, metadata)
 VALUES ($1, NULLIF($2, ''), NULLIF($3, ''), $4, $5, NULLIF($6, ''), $7, $8, $9)
-RETURNING user_id, COALESCE(email, ''), COALESCE(display_name, ''), role, status, COALESCE(org_id, ''), created_at, updated_at, metadata`,
+RETURNING `+userColumns,
 		userID,
 		normalizeEmail(input.Email),
 		strings.TrimSpace(input.DisplayName),
@@ -230,7 +241,7 @@ func (s *PostgresStore) CreateOrganization(ctx context.Context, input domain.Cre
 	row := s.pool.QueryRow(ctx, `
 INSERT INTO control_organizations (org_id, name, status, created_at, updated_at, metadata)
 VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING org_id, name, status, created_at, updated_at, metadata`,
+RETURNING `+organizationColumns,
 		orgID,
 		name,
 		status,
@@ -247,7 +258,7 @@ func (s *PostgresStore) GetOrganization(ctx context.Context, orgID string) (doma
 		return domain.Organization{}, false, nil
 	}
 	row := s.pool.QueryRow(ctx, `
-SELECT org_id, name, status, created_at, updated_at, metadata
+SELECT `+organizationColumns+`
 FROM control_organizations
 WHERE org_id = $1`, orgID)
 	org, err := scanOrganization(row)
@@ -261,8 +272,8 @@ WHERE org_id = $1`, orgID)
 }
 
 func (s *PostgresStore) ListOrganizations(ctx context.Context, limit int, query string) ([]domain.Organization, error) {
-	rows, err := s.pool.Query(ctx, `
-SELECT org_id, name, status, created_at, updated_at, metadata
+	return queryRecords(ctx, s.pool, scanOrganization, `
+SELECT `+organizationColumns+`
 FROM control_organizations
 WHERE $1 = ''
    OR org_id ILIKE '%' || $1 || '%'
@@ -270,27 +281,11 @@ WHERE $1 = ''
    OR status ILIKE '%' || $1 || '%'
 ORDER BY created_at DESC, org_id ASC
 LIMIT $2`, escapeLike(strings.TrimSpace(query)), limit32(limit, accountPageSize))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	orgs := []domain.Organization{}
-	for rows.Next() {
-		org, err := scanOrganization(rows)
-		if err != nil {
-			return nil, err
-		}
-		orgs = append(orgs, org)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return orgs, nil
 }
 
 func (s *PostgresStore) ListUsers(ctx context.Context, limit int, query string) ([]domain.UserAccount, error) {
-	rows, err := s.pool.Query(ctx, `
-SELECT user_id, COALESCE(email, ''), COALESCE(display_name, ''), role, status, COALESCE(org_id, ''), created_at, updated_at, metadata
+	return queryRecords(ctx, s.pool, scanUserAccount, `
+SELECT `+userColumns+`
 FROM control_users
 WHERE $1 = ''
    OR user_id ILIKE '%' || $1 || '%'
@@ -300,22 +295,6 @@ WHERE $1 = ''
    OR COALESCE(org_id, '') ILIKE '%' || $1 || '%'
 ORDER BY created_at DESC, user_id ASC
 LIMIT $2`, escapeLike(strings.TrimSpace(query)), limit32(limit, accountPageSize))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	users := []domain.UserAccount{}
-	for rows.Next() {
-		user, err := scanUserAccount(rows)
-		if err != nil {
-			return nil, err
-		}
-		users = append(users, user)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return users, nil
 }
 
 func (s *PostgresStore) GetUserByID(ctx context.Context, userID string) (domain.UserAccount, bool, error) {
@@ -324,7 +303,7 @@ func (s *PostgresStore) GetUserByID(ctx context.Context, userID string) (domain.
 		return domain.UserAccount{}, false, nil
 	}
 	row := s.pool.QueryRow(ctx, `
-SELECT user_id, COALESCE(email, ''), COALESCE(display_name, ''), role, status, COALESCE(org_id, ''), created_at, updated_at, metadata
+SELECT `+userColumns+`
 FROM control_users
 WHERE user_id = $1`, userID)
 	user, err := scanUserAccount(row)
@@ -343,7 +322,7 @@ func (s *PostgresStore) GetUserByEmail(ctx context.Context, email string) (domai
 		return domain.UserAccount{}, false, nil
 	}
 	row := s.pool.QueryRow(ctx, `
-SELECT user_id, COALESCE(email, ''), COALESCE(display_name, ''), role, status, COALESCE(org_id, ''), created_at, updated_at, metadata
+SELECT `+userColumns+`
 FROM control_users
 WHERE lower(email) = $1`, email)
 	user, err := scanUserAccount(row)
@@ -367,7 +346,7 @@ UPDATE control_users
 SET status = $2,
     updated_at = $3
 WHERE user_id = $1
-RETURNING user_id, COALESCE(email, ''), COALESCE(display_name, ''), role, status, COALESCE(org_id, ''), created_at, updated_at, metadata`,
+RETURNING `+userColumns,
 		userID,
 		status,
 		domain.Now(),
@@ -391,7 +370,7 @@ SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{profile}', $2::jsonb
     display_name = CASE WHEN $3 <> '' THEN $3 ELSE display_name END,
     updated_at = $4
 WHERE user_id = $1
-RETURNING user_id, COALESCE(email, ''), COALESCE(display_name, ''), role, status, COALESCE(org_id, ''), created_at, updated_at, metadata`,
+RETURNING `+userColumns,
 		userID,
 		profileJSON,
 		displayName,
@@ -505,12 +484,11 @@ ON CONFLICT (run_id) DO NOTHING`, runID, summary.UserID, day, timestamptz(comple
 }
 
 func insertRunTokenUsageTx(ctx context.Context, tx pgx.Tx, input domain.RecordRunTokenUsageInput) (domain.RunTokenUsageRecord, bool, error) {
-	var record domain.RunTokenUsageRecord
-	err := tx.QueryRow(ctx, `
+	record, err := scanRunTokenUsage(tx.QueryRow(ctx, `
 INSERT INTO control_run_token_usage (run_id, usage_event_id, user_id, model, day, input_tokens, output_tokens, total_tokens, occurred_at, created_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 ON CONFLICT (run_id, usage_event_id) DO NOTHING
-RETURNING run_id, usage_event_id, user_id, model, day, input_tokens, output_tokens, total_tokens, occurred_at, created_at`,
+RETURNING `+runTokenUsageColumns,
 		input.RunID,
 		input.UsageEventID,
 		input.UserID,
@@ -521,42 +499,18 @@ RETURNING run_id, usage_event_id, user_id, model, day, input_tokens, output_toke
 		input.TotalTokens,
 		timestamptz(input.OccurredAt),
 		timestamptz(input.OccurredAt),
-	).Scan(
-		&record.RunID,
-		&record.UsageEventID,
-		&record.UserID,
-		&record.Model,
-		&record.Day,
-		&record.InputTokens,
-		&record.OutputTokens,
-		&record.TotalTokens,
-		&record.OccurredAt,
-		&record.CreatedAt,
-	)
+	))
 	if err == nil {
 		return record, true, nil
 	}
-	if !errors.Is(err, pgx.ErrNoRows) {
+	if !errors.Is(err, ErrNotFound) {
 		return domain.RunTokenUsageRecord{}, false, err
 	}
-	if err := tx.QueryRow(ctx, `
-SELECT run_id, usage_event_id, user_id, model, day, input_tokens, output_tokens, total_tokens, occurred_at, created_at
+	record, err = scanRunTokenUsage(tx.QueryRow(ctx, `
+SELECT `+runTokenUsageColumns+`
 FROM control_run_token_usage
-WHERE run_id = $1 AND usage_event_id = $2`, input.RunID, input.UsageEventID).Scan(
-		&record.RunID,
-		&record.UsageEventID,
-		&record.UserID,
-		&record.Model,
-		&record.Day,
-		&record.InputTokens,
-		&record.OutputTokens,
-		&record.TotalTokens,
-		&record.OccurredAt,
-		&record.CreatedAt,
-	); err != nil {
-		return domain.RunTokenUsageRecord{}, false, err
-	}
-	return record, false, nil
+WHERE run_id = $1 AND usage_event_id = $2`, input.RunID, input.UsageEventID))
+	return record, false, err
 }
 
 func incrementUserTokenUsageTx(ctx context.Context, tx pgx.Tx, userID string, day time.Time, inputTokens int64, outputTokens int64, totalTokens int64, runCount int64, now time.Time) (int64, error) {
@@ -719,9 +673,7 @@ SET username = EXCLUDED.username,
     last_verified_at = EXCLUDED.last_verified_at,
     updated_at = EXCLUDED.updated_at,
     metadata = EXCLUDED.metadata
-RETURNING session_id, user_id, COALESCE(org_id, ''), root_url, username,
-          password_ciphertext, password_nonce, password_key_id, password_algorithm,
-          status, last_verified_at, created_at, updated_at, metadata`,
+RETURNING `+bisqueCredentialColumns,
 		sessionID,
 		userID,
 		orgID,
@@ -746,9 +698,7 @@ func (s *PostgresStore) GetBisqueCredentialBySessionID(ctx context.Context, sess
 		return domain.BisqueCredentialRecord{}, false, nil
 	}
 	row := s.pool.QueryRow(ctx, `
-SELECT session_id, user_id, COALESCE(org_id, ''), root_url, username,
-       password_ciphertext, password_nonce, password_key_id, password_algorithm,
-       status, last_verified_at, created_at, updated_at, metadata
+SELECT `+bisqueCredentialColumns+`
 FROM control_bisque_credentials
 WHERE session_id = $1 AND status <> 'deleted'`,
 		sessionID,
@@ -789,9 +739,7 @@ func (s *PostgresStore) GetActiveBisqueCredentialForUser(ctx context.Context, us
 	}
 	orgID = strings.TrimSpace(orgID)
 	row := s.pool.QueryRow(ctx, `
-SELECT session_id, user_id, COALESCE(org_id, ''), root_url, username,
-       password_ciphertext, password_nonce, password_key_id, password_algorithm,
-       status, last_verified_at, created_at, updated_at, metadata
+SELECT `+bisqueCredentialColumns+`
 FROM control_bisque_credentials
 WHERE user_id = $1 AND status = 'active'
   AND ($2 = '' OR COALESCE(org_id, '') = '' OR COALESCE(org_id, '') = $2)
@@ -850,8 +798,7 @@ SET worker_kind = EXCLUDED.worker_kind,
     last_heartbeat_at = EXCLUDED.last_heartbeat_at,
     updated_at = EXCLUDED.updated_at,
     metadata = EXCLUDED.metadata
-RETURNING worker_id, worker_kind, status, COALESCE(current_run_id, ''), COALESCE(hostname, ''), COALESCE(version, ''),
-          started_at, last_heartbeat_at, updated_at, metadata`,
+RETURNING `+workerHeartbeatColumns,
 		workerID,
 		workerKind,
 		status,
@@ -867,34 +814,16 @@ RETURNING worker_id, worker_kind, status, COALESCE(current_run_id, ''), COALESCE
 }
 
 func (s *PostgresStore) ListWorkerHeartbeats(ctx context.Context, limit int) ([]domain.WorkerHeartbeatRecord, error) {
-	rows, err := s.pool.Query(ctx, `
-SELECT worker_id, worker_kind, status, COALESCE(current_run_id, ''), COALESCE(hostname, ''), COALESCE(version, ''),
-       started_at, last_heartbeat_at, updated_at, metadata
+	return queryRecords(ctx, s.pool, scanWorkerHeartbeat, `
+SELECT `+workerHeartbeatColumns+`
 FROM control_worker_heartbeats
 ORDER BY last_heartbeat_at DESC, worker_id ASC
 LIMIT $1`, limit32(limit, accountPageSize))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	workers := []domain.WorkerHeartbeatRecord{}
-	for rows.Next() {
-		worker, err := scanWorkerHeartbeat(rows)
-		if err != nil {
-			return nil, err
-		}
-		workers = append(workers, worker)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return workers, nil
 }
 
 func (s *PostgresStore) GetWorkerHeartbeat(ctx context.Context, workerID string) (domain.WorkerHeartbeatRecord, bool, error) {
 	worker, err := scanWorkerHeartbeat(s.pool.QueryRow(ctx, `
-SELECT worker_id, worker_kind, status, COALESCE(current_run_id, ''), COALESCE(hostname, ''), COALESCE(version, ''),
-       started_at, last_heartbeat_at, updated_at, metadata
+SELECT `+workerHeartbeatColumns+`
 FROM control_worker_heartbeats
 WHERE worker_id = $1`, strings.TrimSpace(workerID)))
 	if err == nil {
@@ -959,30 +888,17 @@ func (s *PostgresStore) GetThreadForUser(ctx context.Context, threadID string, u
 }
 
 func (s *PostgresStore) UpdateThreadForUser(ctx context.Context, input domain.UpdateThreadInput) (domain.ThreadRecord, error) {
-	now := domain.Now()
-	row, err := s.pool.Query(ctx, `
-UPDATE control_threads
-SET title = COALESCE(NULLIF($3, ''), title),
-	    metadata = COALESCE(metadata, '{}'::jsonb) || $4::jsonb,
-	    updated_at = $5
-	WHERE thread_id = $1 AND user_id = $2
-	  AND status <> 'deleted'
-	RETURNING thread_id, user_id, title, status, created_at, updated_at, latest_run_id, checkpoint_id, summary, metadata`,
-		input.ThreadID,
-		input.UserID,
-		normalizedThreadTitle(input.Title),
-		jsonBytes(mapOrEmpty(input.Metadata)),
-		now,
-	)
+	row, err := s.queries.UpdateThreadForUser(ctx, sqlc.UpdateThreadForUserParams{
+		ThreadID:  input.ThreadID,
+		UserID:    input.UserID,
+		Title:     nullableText(normalizedThreadTitle(input.Title)),
+		Metadata:  jsonBytes(input.Metadata),
+		UpdatedAt: timestamptz(domain.Now()),
+	})
 	if err != nil {
 		return domain.ThreadRecord{}, mapPgError(err)
 	}
-	defer row.Close()
-	thread, err := pgx.CollectOneRow(row, pgx.RowToStructByName[sqlc.ControlThread])
-	if err != nil {
-		return domain.ThreadRecord{}, mapPgError(err)
-	}
-	return threadFromRow(thread), nil
+	return threadFromRow(row), nil
 }
 
 // HardDeleteThreadForUser permanently removes a conversation and everything
@@ -1132,7 +1048,8 @@ WHERE c.contype = 'f'
 func (s *PostgresStore) ApplyGeneratedThreadTitle(ctx context.Context, input domain.ApplyGeneratedThreadTitleInput) (domain.ThreadRecord, error) {
 	var thread domain.ThreadRecord
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		row, err := lockedControlThread(ctx, tx, input.ThreadID)
+		q := s.queries.WithTx(tx)
+		row, err := q.LockThread(ctx, input.ThreadID)
 		if err != nil {
 			return err
 		}
@@ -1142,47 +1059,22 @@ func (s *PostgresStore) ApplyGeneratedThreadTitle(ctx context.Context, input dom
 			return nil
 		}
 		now := domain.Now()
-		metadata := generatedThreadTitleMetadata(thread.Metadata, input, thread.Title, now)
-		updated, err := tx.Query(ctx, `
-UPDATE control_threads
-SET title = $2,
-    metadata = $3,
-    updated_at = $4
-WHERE thread_id = $1
-RETURNING thread_id, user_id, title, status, created_at, updated_at, latest_run_id, checkpoint_id, summary, metadata`,
-			input.ThreadID,
-			title,
-			jsonBytes(metadata),
-			now,
-		)
+		row, err = q.SetThreadTitle(ctx, sqlc.SetThreadTitleParams{
+			ThreadID:  input.ThreadID,
+			Title:     nullableText(title),
+			Metadata:  jsonBytes(generatedThreadTitleMetadata(thread.Metadata, input, thread.Title, now)),
+			UpdatedAt: timestamptz(now),
+		})
 		if err != nil {
 			return err
 		}
-		defer updated.Close()
-		updatedThread, err := pgx.CollectOneRow(updated, pgx.RowToStructByName[sqlc.ControlThread])
-		if err != nil {
-			return err
-		}
-		thread = threadFromRow(updatedThread)
+		thread = threadFromRow(row)
 		return nil
 	})
 	if err != nil {
 		return domain.ThreadRecord{}, err
 	}
 	return thread, nil
-}
-
-func lockedControlThread(ctx context.Context, tx pgx.Tx, threadID string) (sqlc.ControlThread, error) {
-	rows, err := tx.Query(ctx, `
-SELECT thread_id, user_id, title, status, created_at, updated_at, latest_run_id, checkpoint_id, summary, metadata
-FROM control_threads
-WHERE thread_id = $1
-FOR UPDATE`, threadID)
-	if err != nil {
-		return sqlc.ControlThread{}, err
-	}
-	defer rows.Close()
-	return pgx.CollectOneRow(rows, pgx.RowToStructByName[sqlc.ControlThread])
 }
 
 func (s *PostgresStore) ListThreads(ctx context.Context, limit int, offset int, status string) (domain.ThreadListPage, error) {
@@ -1402,26 +1294,18 @@ SELECT EXISTS (
 }
 
 func (s *PostgresStore) FindRunByIdempotencyKey(ctx context.Context, threadID string, userID string, idempotencyKey string) (domain.RunRecord, bool, error) {
-	row, err := s.pool.Query(ctx, `
-SELECT run_id, thread_id, user_id, goal, status, workflow_kind, mode, current_node, parent_run_id,
-       planner_version, agent_role, trace_group_id, checkpoint_id, checkpoint_state, budget_state,
-       response_text, error, created_at, updated_at, started_at, completed_at, metadata
-FROM control_runs
-WHERE thread_id = $1 AND user_id = $2 AND metadata->>'idempotency_key' = $3
-ORDER BY created_at ASC
-LIMIT 1`, threadID, userID, idempotencyKey)
-	if err != nil {
-		return domain.RunRecord{}, false, err
-	}
-	defer row.Close()
-	rows, err := pgx.CollectRows(row, pgx.RowToStructByName[sqlc.ControlRun])
-	if err != nil {
-		return domain.RunRecord{}, false, err
-	}
-	if len(rows) == 0 {
+	row, err := s.queries.FindRunByIdempotencyKey(ctx, sqlc.FindRunByIdempotencyKeyParams{
+		ThreadID:       threadID,
+		UserID:         userID,
+		IdempotencyKey: idempotencyKey,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.RunRecord{}, false, nil
 	}
-	return runFromRow(rows[0]), true, nil
+	if err != nil {
+		return domain.RunRecord{}, false, err
+	}
+	return runFromRow(row), true, nil
 }
 
 func (s *PostgresStore) MarkRunDispatched(ctx context.Context, runID string, dispatchedAt time.Time) (domain.RunRecord, error) {
@@ -1602,7 +1486,8 @@ func (s *PostgresStore) CompleteRun(ctx context.Context, input domain.CompleteRu
 	responseText := strings.TrimSpace(input.ResponseText)
 	var run domain.RunRecord
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		row, err := lockedControlRun(ctx, tx, input.RunID)
+		q := s.queries.WithTx(tx)
+		row, err := q.LockRun(ctx, input.RunID)
 		if err != nil {
 			return err
 		}
@@ -1615,9 +1500,13 @@ func (s *PostgresStore) CompleteRun(ctx context.Context, input domain.CompleteRu
 			return err
 		}
 		if !succeeded {
-			row, err = completeControlRunTx(ctx, tx, run.RunID, responseText, domain.Now())
+			row, err = q.CompleteRun(ctx, sqlc.CompleteRunParams{
+				RunID: run.RunID, ResponseText: nullableText(responseText), UpdatedAt: timestamptz(domain.Now()),
+			})
 		} else if strings.TrimSpace(run.ResponseText) == "" && responseText != "" {
-			row, err = repairSucceededRunResponseTextTx(ctx, tx, run.RunID, responseText, domain.Now())
+			row, err = q.SetMissingRunResponse(ctx, sqlc.SetMissingRunResponseParams{
+				RunID: run.RunID, ResponseText: nullableText(responseText), UpdatedAt: timestamptz(domain.Now()),
+			})
 		}
 		if err != nil {
 			return err
@@ -1629,43 +1518,6 @@ func (s *PostgresStore) CompleteRun(ctx context.Context, input domain.CompleteRu
 		return domain.RunRecord{}, err
 	}
 	return run, nil
-}
-
-func lockedControlRun(ctx context.Context, tx pgx.Tx, runID string) (sqlc.ControlRun, error) {
-	rows, err := tx.Query(ctx, `
-SELECT run_id, thread_id, user_id, goal, status, workflow_kind, mode, current_node, parent_run_id,
-       planner_version, agent_role, trace_group_id, checkpoint_id, checkpoint_state, budget_state,
-       response_text, error, created_at, updated_at, started_at, completed_at, metadata
-FROM control_runs
-WHERE run_id = $1
-FOR UPDATE`, runID)
-	if err != nil {
-		return sqlc.ControlRun{}, err
-	}
-	defer rows.Close()
-	return pgx.CollectOneRow(rows, pgx.RowToStructByName[sqlc.ControlRun])
-}
-
-func repairSucceededRunResponseTextTx(ctx context.Context, tx pgx.Tx, runID string, responseText string, now time.Time) (sqlc.ControlRun, error) {
-	rows, err := tx.Query(ctx, `
-UPDATE control_runs
-SET response_text = $2,
-    updated_at = $3
-WHERE run_id = $1
-  AND status = 'succeeded'
-  AND COALESCE(response_text, '') = ''
-RETURNING run_id, thread_id, user_id, goal, status, workflow_kind, mode, current_node, parent_run_id,
-          planner_version, agent_role, trace_group_id, checkpoint_id, checkpoint_state, budget_state,
-          response_text, error, created_at, updated_at, started_at, completed_at, metadata`,
-		runID,
-		responseText,
-		timestamptz(now),
-	)
-	if err != nil {
-		return sqlc.ControlRun{}, err
-	}
-	defer rows.Close()
-	return pgx.CollectOneRow(rows, pgx.RowToStructByName[sqlc.ControlRun])
 }
 
 func appendCompletedAssistantMessageTx(ctx context.Context, tx pgx.Tx, run domain.RunRecord, responseText string) error {
@@ -1700,29 +1552,18 @@ VALUES ($1, $2, 'assistant', $3, $4, '{}'::jsonb, $5)`,
 	return mapPgError(err)
 }
 
-func completeControlRunTx(ctx context.Context, tx pgx.Tx, runID string, responseText string, now time.Time) (sqlc.ControlRun, error) {
-	rows, err := tx.Query(ctx, `
-UPDATE control_runs
-SET status = 'succeeded',
-    response_text = NULLIF($2, ''),
-    error = NULL,
-    updated_at = $3,
-    completed_at = $3
-WHERE run_id = $1
-  AND status NOT IN ('succeeded', 'failed', 'canceled')
-RETURNING run_id, thread_id, user_id, goal, status, workflow_kind, mode, current_node, parent_run_id,
-          planner_version, agent_role, trace_group_id, checkpoint_id, checkpoint_state, budget_state,
-          response_text, error, created_at, updated_at, started_at, completed_at, metadata`,
-		runID,
-		responseText,
-		timestamptz(now),
-	)
-	if err != nil {
-		return sqlc.ControlRun{}, err
-	}
-	defer rows.Close()
-	return pgx.CollectOneRow(rows, pgx.RowToStructByName[sqlc.ControlRun])
-}
+// insertRunEventSQL needs the sequence number from a part of the statement that is called next, and these arguments:
+//
+// $1 event_id, $2 run_id, $3 thread_id, $4 event_kind, $5 event_type,
+// $6 node_name, $7 task_id, $8 checkpoint_id, $9 scope_id, $10 agent_role,
+// $11 level, $12 ts, $13 message, $14 payload, $15 source_sequence.
+const insertRunEventSQL = `
+INSERT INTO control_run_events AS e (
+  event_id, sequence_number, source_sequence, run_id, thread_id, event_kind, event_type,
+  node_name, task_id, checkpoint_id, scope_id, agent_role, level, ts, message, payload
+)
+SELECT $1, next.last_sequence, $15, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
+FROM next`
 
 // appendRunEventSQL inserts one event in a single statement. The CTE chain
 // allocates the next sequence from control_run_event_sequences: writers for
@@ -1731,10 +1572,6 @@ RETURNING run_id, thread_id, user_id, goal, status, workflow_kind, mode, current
 // against the events table's actual MAX makes the allocator self-healing if
 // the counter is ever stale (missing backfill, mixed-version writers); the
 // UNIQUE(run_id, sequence_number) constraint remains the final guard.
-//
-// $1 event_id, $2 run_id, $3 thread_id, $4 event_kind, $5 event_type,
-// $6 node_name, $7 task_id, $8 checkpoint_id, $9 scope_id, $10 agent_role,
-// $11 level, $12 ts, $13 message, $14 payload, $15 source_sequence.
 const appendRunEventSQL = `
 WITH next AS (
   INSERT INTO control_run_event_sequences AS s (run_id, last_sequence)
@@ -1745,15 +1582,8 @@ WITH next AS (
       COALESCE((SELECT MAX(e.sequence_number) FROM control_run_events e WHERE e.run_id = s.run_id), 0)
     ) + 1
   RETURNING last_sequence
-)
-INSERT INTO control_run_events (
-  event_id, sequence_number, source_sequence, run_id, thread_id, event_kind, event_type,
-  node_name, task_id, checkpoint_id, scope_id, agent_role, level, ts, message, payload
-)
-SELECT $1, next.last_sequence, $15, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
-FROM next
-RETURNING event_id, sequence_number, source_sequence, run_id, thread_id, event_kind, event_type, node_name, task_id, checkpoint_id, scope_id, agent_role, level, ts, message, payload
-`
+)` + insertRunEventSQL + `
+RETURNING ` + runEventColumns
 
 // appendRunEventIfRunActiveSQL is the single-statement ingest path. Outcome
 // is encoded in the returned row's "appended" column:
@@ -1784,22 +1614,15 @@ WITH live_run AS (
       COALESCE((SELECT MAX(e.sequence_number) FROM control_run_events e WHERE e.run_id = s.run_id), 0)
     ) + 1
   RETURNING last_sequence
-), inserted AS (
-	  INSERT INTO control_run_events (
-	    event_id, sequence_number, source_sequence, run_id, thread_id, event_kind, event_type,
-	    node_name, task_id, checkpoint_id, scope_id, agent_role, level, ts, message, payload
-	  )
-	  SELECT $1, next.last_sequence, $15, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
-	  FROM next
-	  RETURNING event_id, sequence_number, source_sequence, run_id, thread_id, event_kind, event_type, node_name, task_id, checkpoint_id, scope_id, agent_role, level, ts, message, payload
+), inserted AS (` + insertRunEventSQL + `
+  RETURNING e.*
 )
-SELECT event_id, sequence_number, source_sequence, run_id, thread_id, event_kind, event_type, node_name, task_id, checkpoint_id, scope_id, agent_role, level, ts, message, payload, true AS appended
-FROM inserted
+SELECT ` + runEventColumns + `, true AS appended
+FROM inserted e
 UNION ALL
-SELECT e.event_id, e.sequence_number, e.source_sequence, e.run_id, e.thread_id, e.event_kind, e.event_type, e.node_name, e.task_id, e.checkpoint_id, e.scope_id, e.agent_role, e.level, e.ts, e.message, e.payload, false
+SELECT ` + runEventColumns + `, false
 FROM control_run_events e
-WHERE e.event_id = $1 AND NOT EXISTS (SELECT 1 FROM inserted)
-`
+WHERE e.event_id = $1 AND NOT EXISTS (SELECT 1 FROM inserted)`
 
 func (s *PostgresStore) AppendRunEvent(ctx context.Context, input domain.AppendRunEventInput) (domain.RunEventRecord, error) {
 	// The sequence allocator makes collisions on (run_id, sequence_number)
@@ -1879,6 +1702,10 @@ func appendRunEventArgs(input domain.AppendRunEventInput) []any {
 		nullableInt8(input.SourceSequence),
 	}
 }
+
+// e is an event of a run.
+const runEventColumns = `e.event_id, e.sequence_number, e.source_sequence, e.run_id, e.thread_id, e.event_kind, e.event_type,
+  e.node_name, e.task_id, e.checkpoint_id, e.scope_id, e.agent_role, e.level, e.ts, e.message, e.payload`
 
 func runEventRowDestinations(row *sqlc.ControlRunEvent) []any {
 	return []any{
@@ -2427,11 +2254,9 @@ func (s *PostgresStore) GetRunEventBySourceSequence(ctx context.Context, runID s
 	}
 	row := sqlc.ControlRunEvent{}
 	err := s.pool.QueryRow(ctx, `
-SELECT event_id, sequence_number, source_sequence, run_id, thread_id, event_kind, event_type,
-       node_name, task_id, checkpoint_id, scope_id, agent_role, level, ts, message, payload
-FROM control_run_events
-WHERE run_id = $1 AND source_sequence = $2
-`, runID, sourceSequence).Scan(runEventRowDestinations(&row)...)
+SELECT `+runEventColumns+`
+FROM control_run_events e
+WHERE e.run_id = $1 AND e.source_sequence = $2`, runID, sourceSequence).Scan(runEventRowDestinations(&row)...)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.RunEventRecord{}, false, nil
@@ -2442,45 +2267,38 @@ WHERE run_id = $1 AND source_sequence = $2
 }
 
 const listRunEventsSQL = `
-SELECT event_id, sequence_number, source_sequence, run_id, thread_id, event_kind, event_type, node_name, task_id, checkpoint_id, scope_id, agent_role, level, ts, message, payload
+SELECT ` + runEventColumns + `
 FROM (
-  SELECT event_id, sequence_number, source_sequence, run_id, thread_id, event_kind, event_type, node_name, task_id, checkpoint_id, scope_id, agent_role, level, ts, message, payload FROM control_run_events WHERE run_id = $1 ORDER BY sequence_number DESC LIMIT $2
-) recent_events
-ORDER BY sequence_number ASC
-`
+  SELECT * FROM control_run_events WHERE run_id = $1 ORDER BY sequence_number DESC LIMIT $2
+) e
+ORDER BY e.sequence_number`
 
 const listRunEventsForUserSQL = `
-SELECT event_id, sequence_number, source_sequence, run_id, thread_id, event_kind, event_type, node_name, task_id, checkpoint_id, scope_id, agent_role, level, ts, message, payload
+SELECT ` + runEventColumns + `
 FROM (
-  SELECT e.event_id, e.sequence_number, e.source_sequence, e.run_id, e.thread_id, e.event_kind, e.event_type, e.node_name, e.task_id, e.checkpoint_id, e.scope_id, e.agent_role, e.level, e.ts, e.message, e.payload
+  SELECT e.*
   FROM control_run_events e
   JOIN control_runs r ON r.run_id = e.run_id
-  WHERE e.run_id = $1
-    AND r.user_id = $2
+  WHERE e.run_id = $1 AND r.user_id = $2
   ORDER BY e.sequence_number DESC
   LIMIT $3
-) recent_events
-ORDER BY sequence_number ASC
-`
+) e
+ORDER BY e.sequence_number`
 
 const listRunEventsAfterSQL = `
-SELECT event_id, sequence_number, source_sequence, run_id, thread_id, event_kind, event_type, node_name, task_id, checkpoint_id, scope_id, agent_role, level, ts, message, payload
-FROM control_run_events
-WHERE run_id = $1 AND sequence_number > $2
-ORDER BY sequence_number ASC
-LIMIT $3
-`
+SELECT ` + runEventColumns + `
+FROM control_run_events e
+WHERE e.run_id = $1 AND e.sequence_number > $2
+ORDER BY e.sequence_number
+LIMIT $3`
 
 const listRunEventsAfterForUserSQL = `
-SELECT e.event_id, e.sequence_number, e.source_sequence, e.run_id, e.thread_id, e.event_kind, e.event_type, e.node_name, e.task_id, e.checkpoint_id, e.scope_id, e.agent_role, e.level, e.ts, e.message, e.payload
+SELECT ` + runEventColumns + `
 FROM control_run_events e
 JOIN control_runs r ON r.run_id = e.run_id
-WHERE e.run_id = $1
-  AND r.user_id = $2
-  AND e.sequence_number > $3
-ORDER BY e.sequence_number ASC
-LIMIT $4
-`
+WHERE e.run_id = $1 AND r.user_id = $2 AND e.sequence_number > $3
+ORDER BY e.sequence_number
+LIMIT $4`
 
 // PruneRunEventDeltas deletes ephemeral token-delta events (the given event kinds) for runs that
 // reached a TERMINAL status and completed before olderThan, up to limit rows per call. It NEVER
@@ -2541,43 +2359,15 @@ func (s *PostgresStore) ListRunEventsForUser(ctx context.Context, runID string, 
 
 func (s *PostgresStore) ListRunEventsAfter(ctx context.Context, runID string, afterSequence int64, limit int) ([]domain.RunEventRecord, error) {
 	resolvedLimit := limit32(limit, runRecordPageSize)
-	if afterSequence > 0 {
-		rows, err := s.queries.ListRunEventsAfter(ctx, sqlc.ListRunEventsAfterParams{
-			RunID:          runID,
-			SequenceNumber: afterSequence,
-			Limit:          resolvedLimit,
-		})
-		if err != nil {
-			return nil, err
-		}
-		return runEventsFromRows(rows), nil
-	}
 	rows, err := s.pool.Query(ctx, listRunEventsAfterSQL, runID, afterSequence, resolvedLimit)
 	if err != nil {
 		return nil, err
 	}
-	return scanRunEventRows(rows, runEventListCapacity(resolvedLimit, true))
+	return scanRunEventRows(rows, runEventListCapacity(resolvedLimit, afterSequence <= 0))
 }
 
 func (s *PostgresStore) ListRunEventsAfterForUser(ctx context.Context, runID string, userID string, afterSequence int64, limit int) ([]domain.RunEventRecord, error) {
 	resolvedLimit := limit32(limit, runRecordPageSize)
-	if afterSequence > 0 {
-		rows, err := s.queries.ListRunEventsAfterForUser(ctx, sqlc.ListRunEventsAfterForUserParams{
-			RunID:          runID,
-			UserID:         userID,
-			SequenceNumber: afterSequence,
-			Limit:          resolvedLimit,
-		})
-		if err != nil {
-			return nil, err
-		}
-		if len(rows) == 0 {
-			if _, err := s.GetRunForUser(ctx, runID, userID); err != nil {
-				return nil, err
-			}
-		}
-		return runEventsFromRows(rows), nil
-	}
 	rows, err := s.pool.Query(ctx, listRunEventsAfterForUserSQL, runID, userID, afterSequence, resolvedLimit)
 	if err != nil {
 		return nil, err
@@ -2595,55 +2385,10 @@ func (s *PostgresStore) ListRunEventsAfterForUser(ctx context.Context, runID str
 }
 
 func scanRunEventRows(rows pgx.Rows, capacity int) ([]domain.RunEventRecord, error) {
-	if capacity < 0 {
-		capacity = 0
-	}
 	events := make([]domain.RunEventRecord, 0, capacity)
-	var event domain.RunEventRecord
-	var sourceSequence pgtype.Int8
-	var threadID pgtype.Text
-	var eventType pgtype.Text
-	var nodeName pgtype.Text
-	var taskID pgtype.Text
-	var checkpointID pgtype.Text
-	var scopeID pgtype.Text
-	var agentRole pgtype.Text
-	var level pgtype.Text
-	var ts pgtype.Timestamptz
-	var message pgtype.Text
-	var payload []byte
-	scanTargets := []any{
-		&event.EventID,
-		&event.Sequence,
-		&sourceSequence,
-		&event.RunID,
-		&threadID,
-		&event.EventKind,
-		&eventType,
-		&nodeName,
-		&taskID,
-		&checkpointID,
-		&scopeID,
-		&agentRole,
-		&level,
-		&ts,
-		&message,
-		&payload,
-	}
-	_, err := pgx.ForEachRow(rows, scanTargets, func() error {
-		event.SourceSequence = int8Value(sourceSequence)
-		event.ThreadID = textValue(threadID)
-		event.EventType = textValue(eventType)
-		event.NodeName = textValue(nodeName)
-		event.TaskID = textValue(taskID)
-		event.CheckpointID = textValue(checkpointID)
-		event.ScopeID = textValue(scopeID)
-		event.AgentRole = textValue(agentRole)
-		event.Level = textValue(level)
-		event.TS = timeValue(ts)
-		event.Message = textValue(message)
-		event.Payload = jsonMap(payload)
-		events = append(events, event)
+	var row sqlc.ControlRunEvent
+	_, err := pgx.ForEachRow(rows, runEventRowDestinations(&row), func() error {
+		events = append(events, runEventFromRow(row))
 		return nil
 	})
 	if err != nil {
@@ -2661,14 +2406,6 @@ func runEventListCapacity(limit int32, preallocate bool) int {
 		return maxPreallocatedRunEvents
 	}
 	return int(limit)
-}
-
-func runEventsFromRows(rows []sqlc.ControlRunEvent) []domain.RunEventRecord {
-	events := make([]domain.RunEventRecord, 0, len(rows))
-	for _, row := range rows {
-		events = append(events, runEventFromRow(row))
-	}
-	return events
 }
 
 func (s *PostgresStore) CreateArtifact(ctx context.Context, input domain.CreateArtifactInput) (domain.ArtifactRecord, error) {
@@ -2877,7 +2614,7 @@ func (s *PostgresStore) ClaimResourcesPastRetention(ctx context.Context, lease t
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := s.pool.Query(ctx, `
+	return queryRecords(ctx, s.pool, scanResource, `
 		WITH deleted_candidates AS MATERIALIZED (
 			SELECT resource_id,
 				COALESCE(storage_uri, '') AS storage_uri,
@@ -2956,40 +2693,11 @@ func (s *PostgresStore) ClaimResourcesPastRetention(ctx context.Context, lease t
 				resource_id ASC
 			LIMIT $2
 		)
-		UPDATE control_resources AS resource
+		UPDATE control_resources AS r
 		SET status = 'purging', updated_at = clock_timestamp()
 		FROM candidates
-		WHERE resource.resource_id = candidates.resource_id
-		RETURNING resource.resource_id,
-			COALESCE(resource.storage_uri, ''),
-			COALESCE(resource.storage_path, ''),
-			COALESCE(resource.original_name, ''),
-			resource.size_bytes,
-			resource.updated_at`, lease.Seconds(), limit)
-	if err != nil {
-		return nil, mapPgError(err)
-	}
-	defer rows.Close()
-	claimed := make([]domain.ResourceRecord, 0, limit)
-	for rows.Next() {
-		var resource domain.ResourceRecord
-		if err := rows.Scan(
-			&resource.ResourceID,
-			&resource.StorageURI,
-			&resource.StoragePath,
-			&resource.OriginalName,
-			&resource.SizeBytes,
-			&resource.UpdatedAt,
-		); err != nil {
-			return nil, mapPgError(err)
-		}
-		resource.Status = "purging"
-		claimed = append(claimed, resource)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, mapPgError(err)
-	}
-	return claimed, nil
+		WHERE r.resource_id = candidates.resource_id
+		RETURNING `+resourceColumns, lease.Seconds(), limit)
 }
 
 // RenewResourceRetentionClaim extends an exact live claim and returns its new
@@ -3104,19 +2812,6 @@ func (s *PostgresStore) UpdateUploadSession(ctx context.Context, input domain.Up
 }
 
 func (s *PostgresStore) UpsertUploadSessionFile(ctx context.Context, input domain.UpsertUploadSessionFileInput) (domain.UploadSessionFileRecord, error) {
-	now := domain.Now()
-	createdAt := input.CreatedAt
-	if createdAt.IsZero() {
-		createdAt = now
-	}
-	updatedAt := input.UpdatedAt
-	if updatedAt.IsZero() {
-		updatedAt = now
-	}
-	status := strings.TrimSpace(input.Status)
-	if status == "" {
-		status = "active"
-	}
 	var file domain.UploadSessionFileRecord
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
 		if err := lockUploadTx(ctx, tx, input.SessionID); err != nil {
@@ -3134,7 +2829,41 @@ WHERE session_id = $1 AND file_token = $2`,
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		row, err := s.queries.WithTx(tx).UpsertUploadSessionFile(ctx, sqlc.UpsertUploadSessionFileParams{
+		files, err := s.upsertUploadFilesTx(ctx, tx, []domain.UpsertUploadSessionFileInput{input})
+		if err != nil {
+			return err
+		}
+		file = files[0]
+		change := uploadFileProgress(file.Status, file.SizeBytes).minus(uploadFileProgress(previousStatus, previousSize))
+		return addUploadProgressTx(ctx, tx, file.SessionID, change, file.UpdatedAt)
+	})
+	if err != nil {
+		return domain.UploadSessionFileRecord{}, err
+	}
+	return file, nil
+}
+
+func (s *PostgresStore) CreateUploadSessionFiles(ctx context.Context, inputs []domain.UpsertUploadSessionFileInput) ([]domain.UploadSessionFileRecord, error) {
+	if len(inputs) == 0 {
+		return []domain.UploadSessionFileRecord{}, nil
+	}
+	var files []domain.UploadSessionFileRecord
+	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
+		files, err = s.upsertUploadFilesTx(ctx, tx, inputs)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return files, nil
+}
+
+// upsertUploadFilesTx sends all files at once: an upload can have thousands of them.
+func (s *PostgresStore) upsertUploadFilesTx(ctx context.Context, tx pgx.Tx, inputs []domain.UpsertUploadSessionFileInput) ([]domain.UploadSessionFileRecord, error) {
+	now := domain.Now()
+	params := make([]sqlc.UpsertUploadSessionFilesParams, 0, len(inputs))
+	for _, input := range inputs {
+		params = append(params, sqlc.UpsertUploadSessionFilesParams{
 			SessionID:      strings.TrimSpace(input.SessionID),
 			FileToken:      strings.TrimSpace(input.FileToken),
 			ResourceID:     nullableText(input.ResourceID),
@@ -3144,103 +2873,23 @@ WHERE session_id = $1 AND file_token = $2`,
 			SizeBytes:      input.SizeBytes,
 			DeclaredSha256: nullableText(input.DeclaredSHA256),
 			ComputedSha256: nullableText(input.ComputedSHA256),
-			Status:         status,
+			Status:         textOr(input.Status, "active"),
 			Error:          nullableText(input.Error),
-			CreatedAt:      timestamptz(createdAt),
-			UpdatedAt:      timestamptz(updatedAt),
+			CreatedAt:      timestamptz(timeOr(input.CreatedAt, now)),
+			UpdatedAt:      timestamptz(timeOr(input.UpdatedAt, now)),
 			CompletedAt:    nullableTimestamptz(input.CompletedAt),
 			Metadata:       jsonBytes(input.Metadata),
 		})
-		if err != nil {
-			return err
-		}
-		file = uploadSessionFileFromRow(row)
-		change := uploadFileProgress(file.Status, file.SizeBytes).minus(uploadFileProgress(previousStatus, previousSize))
-		return addUploadProgressTx(ctx, tx, file.SessionID, change, updatedAt)
-	})
-	if err != nil {
-		return domain.UploadSessionFileRecord{}, err
-	}
-	return file, nil
-}
-
-const postgresUpsertUploadSessionFileSQL = `
-INSERT INTO control_upload_session_files (
-  session_id, file_token, resource_id, original_name, relative_path, content_type,
-  size_bytes, declared_sha256, computed_sha256, status, error, created_at, updated_at, completed_at, metadata
-)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-ON CONFLICT (session_id, file_token) DO UPDATE SET
-  resource_id = EXCLUDED.resource_id,
-  original_name = EXCLUDED.original_name,
-  relative_path = EXCLUDED.relative_path,
-  content_type = EXCLUDED.content_type,
-  size_bytes = EXCLUDED.size_bytes,
-  declared_sha256 = EXCLUDED.declared_sha256,
-  computed_sha256 = EXCLUDED.computed_sha256,
-  status = EXCLUDED.status,
-  error = EXCLUDED.error,
-  updated_at = EXCLUDED.updated_at,
-  completed_at = EXCLUDED.completed_at,
-  metadata = EXCLUDED.metadata
-RETURNING session_id, file_token, resource_id, original_name, relative_path, content_type,
-          size_bytes, declared_sha256, computed_sha256, status, error, created_at, updated_at,
-          completed_at, metadata`
-
-func (s *PostgresStore) CreateUploadSessionFiles(ctx context.Context, inputs []domain.UpsertUploadSessionFileInput) ([]domain.UploadSessionFileRecord, error) {
-	if len(inputs) == 0 {
-		return []domain.UploadSessionFileRecord{}, nil
 	}
 	files := make([]domain.UploadSessionFileRecord, 0, len(inputs))
-	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		batch := &pgx.Batch{}
-		for _, input := range inputs {
-			createdAt := input.CreatedAt
-			if createdAt.IsZero() {
-				createdAt = domain.Now()
-			}
-			updatedAt := input.UpdatedAt
-			if updatedAt.IsZero() {
-				updatedAt = createdAt
-			}
-			status := strings.TrimSpace(input.Status)
-			if status == "" {
-				status = "active"
-			}
-			batch.Queue(
-				postgresUpsertUploadSessionFileSQL,
-				strings.TrimSpace(input.SessionID),
-				strings.TrimSpace(input.FileToken),
-				nullableText(input.ResourceID),
-				strings.TrimSpace(input.OriginalName),
-				nullableText(input.RelativePath),
-				nullableText(input.ContentType),
-				input.SizeBytes,
-				nullableText(input.DeclaredSHA256),
-				nullableText(input.ComputedSHA256),
-				status,
-				nullableText(input.Error),
-				timestamptz(createdAt),
-				timestamptz(updatedAt),
-				nullableTimestamptz(input.CompletedAt),
-				jsonBytes(input.Metadata),
-			)
+	var failed error
+	s.queries.WithTx(tx).UpsertUploadSessionFiles(ctx, params).QueryRow(func(_ int, row sqlc.ControlUploadSessionFile, err error) {
+		if failed == nil {
+			failed = err
 		}
-		results := tx.SendBatch(ctx, batch)
-		for range inputs {
-			file, err := scanUploadSessionFileRow(results.QueryRow())
-			if err != nil {
-				_ = results.Close()
-				return err
-			}
-			files = append(files, file)
-		}
-		return results.Close()
+		files = append(files, uploadSessionFileFromRow(row))
 	})
-	if err != nil {
-		return nil, err
-	}
-	return files, nil
+	return files, failed
 }
 
 func (s *PostgresStore) ListUploadSessionFiles(ctx context.Context, sessionID string) ([]domain.UploadSessionFileRecord, error) {
@@ -3619,23 +3268,20 @@ RETURNING `+resourceColumns, resourceID, jsonBytes(resource.Metadata), timestamp
 			if len(input.Metadata) > 0 {
 				eventMetadata["request"] = cloneResourceMetadataValue(input.Metadata)
 			}
-			eventID := domain.NewID("resource_event")
-			event, err := scanResourceEventRow(tx.QueryRow(ctx, `
-INSERT INTO control_resource_events (event_id, resource_id, actor_user_id, actor_org_id, event_type, ts, metadata)
-VALUES ($1, $2, NULLIF($3, ''), NULLIF($4, ''), 'resource.tagged', $5, $6)
-RETURNING event_id, resource_id, COALESCE(actor_user_id, ''), COALESCE(actor_org_id, ''), event_type, ts, metadata`,
-				eventID,
-				resourceID,
-				actorUserID,
-				actorOrgID,
-				ts.UTC(),
-				jsonBytes(eventMetadata),
-			))
+			event, err := s.queries.WithTx(tx).CreateResourceEvent(ctx, sqlc.CreateResourceEventParams{
+				EventID:     domain.NewID("resource_event"),
+				ResourceID:  resourceID,
+				ActorUserID: nullableText(actorUserID),
+				ActorOrgID:  nullableText(actorOrgID),
+				EventType:   "resource.tagged",
+				Ts:          timestamptz(ts),
+				Metadata:    jsonBytes(eventMetadata),
+			})
 			if err != nil {
 				return err
 			}
 			result.Resources = append(result.Resources, updatedResource)
-			result.Events = append(result.Events, event)
+			result.Events = append(result.Events, resourceEventFromRow(event))
 		}
 		return nil
 	})
@@ -3757,41 +3403,14 @@ RETURNING `+collectionColumns,
 }
 
 func (s *PostgresStore) GetResourceCollectionForUser(ctx context.Context, collectionID string, userID string, orgID string) (domain.ResourceCollectionRecord, error) {
-	collection, err := scanCollection(s.pool.QueryRow(ctx, `
-SELECT c.collection_id, c.owner_user_id, COALESCE(c.owner_org_id, ''), COALESCE(c.owner_role, ''),
-       COALESCE(c.project_id, ''), COALESCE(c.parent_collection_id, ''), c.name,
-       COALESCE(c.description, ''), c.collection_type, c.status,
-       COUNT(m.resource_id) FILTER (WHERE r.status = 'active')::bigint AS resource_count,
-       c.created_at, c.updated_at, c.metadata
+	return scanCollection(s.pool.QueryRow(ctx, `
+SELECT `+collectionColumns+`
 FROM control_resource_collections c
-LEFT JOIN control_resource_collection_members m ON m.collection_id = c.collection_id
-LEFT JOIN control_resources r ON r.resource_id = m.resource_id
-WHERE c.collection_id = $1
-  AND c.status = 'active'
-  AND (
-    (c.owner_user_id = $2 AND (COALESCE(c.owner_org_id, '') = '' OR c.owner_org_id = $3))
-    OR EXISTS (
-      SELECT 1
-      FROM control_resource_collection_share_grants g
-      WHERE g.collection_id = c.collection_id
-        AND g.status = 'active'
-        AND g.role = 'read'
-        AND (
-          COALESCE(g.grantee_user_id, '') = '`+domain.PublicResourceGranteeUserID+`'
-          OR (COALESCE(g.grantee_user_id, '') <> '' AND g.grantee_user_id = $2 AND (COALESCE(g.grantee_org_id, '') = '' OR g.grantee_org_id = $3))
-          OR (COALESCE(g.grantee_user_id, '') = '' AND COALESCE(g.grantee_org_id, '') <> '' AND g.grantee_org_id = $3)
-        )
-    )
-  )
-GROUP BY c.collection_id`,
-		strings.TrimSpace(collectionID),
-		strings.TrimSpace(userID),
-		strings.TrimSpace(orgID),
-	))
-	if err != nil {
-		return domain.ResourceCollectionRecord{}, mapPgError(err)
-	}
-	return collection, nil
+WHERE c.collection_id = @collection_id AND c.status = 'active' AND (`+collectionOwnedSQL+` OR `+collectionSharedSQL+`)`, pgx.StrictNamedArgs{
+		"collection_id": strings.TrimSpace(collectionID),
+		"user_id":       strings.TrimSpace(userID),
+		"org_id":        strings.TrimSpace(orgID),
+	}))
 }
 
 func (s *PostgresStore) RenameResourceCollectionForUser(ctx context.Context, input domain.RenameResourceCollectionInput) (domain.ResourceCollectionRecord, error) {
@@ -3799,139 +3418,48 @@ func (s *PostgresStore) RenameResourceCollectionForUser(ctx context.Context, inp
 	if name == "" {
 		return domain.ResourceCollectionRecord{}, ErrNotFound
 	}
-	updatedAt := input.UpdatedAt
-	if updatedAt.IsZero() {
-		updatedAt = domain.Now()
-	}
-	collection, err := scanCollection(s.pool.QueryRow(ctx, `
-UPDATE control_resource_collections c
-SET name = $4,
-    updated_at = $5
-WHERE c.collection_id = $1
-  AND c.owner_user_id = $2
-  AND (COALESCE(c.owner_org_id, '') = '' OR c.owner_org_id = $3)
-  AND c.status = 'active'
-RETURNING c.collection_id, c.owner_user_id, COALESCE(c.owner_org_id, ''), COALESCE(c.owner_role, ''),
-          COALESCE(c.project_id, ''), COALESCE(c.parent_collection_id, ''), c.name,
-          COALESCE(c.description, ''), c.collection_type, c.status,
-          (
-            SELECT COUNT(m.resource_id) FILTER (WHERE r.status = 'active')::bigint
-            FROM control_resource_collection_members m
-            LEFT JOIN control_resources r ON r.resource_id = m.resource_id
-            WHERE m.collection_id = c.collection_id
-          ) AS resource_count,
-          c.created_at, c.updated_at, c.metadata`,
-		strings.TrimSpace(input.CollectionID),
-		strings.TrimSpace(input.UserID),
-		strings.TrimSpace(input.OrgID),
-		name,
-		updatedAt.UTC(),
-	))
-	if err != nil {
-		return domain.ResourceCollectionRecord{}, mapPgError(err)
-	}
-	return collection, nil
+	return scanCollection(s.pool.QueryRow(ctx, `
+UPDATE control_resource_collections AS c
+SET name = @name, updated_at = @updated_at
+WHERE c.collection_id = @collection_id AND c.status = 'active' AND `+collectionOwnedSQL+`
+RETURNING `+collectionColumns, pgx.StrictNamedArgs{
+		"name":          name,
+		"updated_at":    timestamptz(timeOr(input.UpdatedAt, domain.Now())),
+		"collection_id": strings.TrimSpace(input.CollectionID),
+		"user_id":       strings.TrimSpace(input.UserID),
+		"org_id":        strings.TrimSpace(input.OrgID),
+	}))
 }
 
 func (s *PostgresStore) ListResourceCollectionsForUser(ctx context.Context, input domain.ResourceCollectionListInput) (domain.ResourceCollectionListPage, error) {
-	status := strings.TrimSpace(input.Status)
-	if status == "" {
-		status = "active"
-	}
-	ownerUserID := strings.TrimSpace(input.UserID)
-	ownerOrgID := strings.TrimSpace(input.OrgID)
-	collectionType := strings.ToLower(strings.TrimSpace(input.Type))
-	projectID := strings.TrimSpace(input.ProjectID)
-	query := escapeLike(strings.TrimSpace(input.Query))
-	limit := limit32(input.Limit, resourcePageSize)
-	offset := offset32(input.Offset)
-	countRow := s.pool.QueryRow(ctx, `
-SELECT COUNT(*)
+	const from = `
 FROM control_resource_collections c
-WHERE c.status = $3
-  AND (
-    (c.owner_user_id = $1 AND (COALESCE(c.owner_org_id, '') = '' OR c.owner_org_id = $2))
-    OR ($3::text = 'active' AND EXISTS (
-      SELECT 1
-      FROM control_resource_collection_share_grants g
-      WHERE g.collection_id = c.collection_id
-        AND g.status = 'active'
-        AND g.role = 'read'
-        AND (
-          COALESCE(g.grantee_user_id, '') = '`+domain.PublicResourceGranteeUserID+`'
-          OR (COALESCE(g.grantee_user_id, '') <> '' AND g.grantee_user_id = $1 AND (COALESCE(g.grantee_org_id, '') = '' OR g.grantee_org_id = $2))
-          OR (COALESCE(g.grantee_user_id, '') = '' AND COALESCE(g.grantee_org_id, '') <> '' AND g.grantee_org_id = $2)
-        )
-    ))
-  )
-  AND ($4::text = '' OR c.collection_type = $4)
-  AND ($5::text = '' OR COALESCE(c.project_id, '') = $5)
-  AND ($6::text = '' OR c.name ILIKE '%' || $6 || '%' OR COALESCE(c.description, '') ILIKE '%' || $6 || '%' OR c.collection_id ILIKE '%' || $6 || '%')`,
-		ownerUserID,
-		ownerOrgID,
-		status,
-		collectionType,
-		projectID,
-		query,
-	)
-	var total int
-	if err := countRow.Scan(&total); err != nil {
+WHERE c.status = @status AND (` + collectionOwnedSQL + ` OR (c.status = 'active' AND ` + collectionSharedSQL + `))
+  AND (@type::text = '' OR c.collection_type = @type)
+  AND (@project_id::text = '' OR c.project_id = @project_id)
+  AND (@query::text = '' OR c.name ILIKE '%' || @query || '%' OR c.description ILIKE '%' || @query || '%' OR c.collection_id ILIKE '%' || @query || '%')`
+	args := pgx.StrictNamedArgs{
+		"user_id":    strings.TrimSpace(input.UserID),
+		"org_id":     strings.TrimSpace(input.OrgID),
+		"status":     textOr(input.Status, "active"),
+		"type":       strings.ToLower(strings.TrimSpace(input.Type)),
+		"project_id": strings.TrimSpace(input.ProjectID),
+		"query":      escapeLike(strings.TrimSpace(input.Query)),
+	}
+	page := domain.ResourceCollectionListPage{Limit: int(limit32(input.Limit, resourcePageSize)), Offset: int(offset32(input.Offset))}
+	if err := s.pool.QueryRow(ctx, `SELECT count(*)`+from, args).Scan(&page.TotalCount); err != nil {
 		return domain.ResourceCollectionListPage{}, mapPgError(err)
 	}
-	rows, err := s.pool.Query(ctx, `
-SELECT c.collection_id, c.owner_user_id, COALESCE(c.owner_org_id, ''), COALESCE(c.owner_role, ''),
-       COALESCE(c.project_id, ''), COALESCE(c.parent_collection_id, ''), c.name,
-       COALESCE(c.description, ''), c.collection_type, c.status,
-       COUNT(m.resource_id) FILTER (WHERE r.status = 'active')::bigint AS resource_count,
-       c.created_at, c.updated_at, c.metadata
-FROM control_resource_collections c
-LEFT JOIN control_resource_collection_members m ON m.collection_id = c.collection_id
-LEFT JOIN control_resources r ON r.resource_id = m.resource_id
-WHERE c.status = $3
-  AND (
-    (c.owner_user_id = $1 AND (COALESCE(c.owner_org_id, '') = '' OR c.owner_org_id = $2))
-    OR ($3::text = 'active' AND EXISTS (
-      SELECT 1
-      FROM control_resource_collection_share_grants g
-      WHERE g.collection_id = c.collection_id
-        AND g.status = 'active'
-        AND g.role = 'read'
-        AND (
-          COALESCE(g.grantee_user_id, '') = '`+domain.PublicResourceGranteeUserID+`'
-          OR (COALESCE(g.grantee_user_id, '') <> '' AND g.grantee_user_id = $1 AND (COALESCE(g.grantee_org_id, '') = '' OR g.grantee_org_id = $2))
-          OR (COALESCE(g.grantee_user_id, '') = '' AND COALESCE(g.grantee_org_id, '') <> '' AND g.grantee_org_id = $2)
-        )
-    ))
-  )
-  AND ($4::text = '' OR c.collection_type = $4)
-  AND ($5::text = '' OR COALESCE(c.project_id, '') = $5)
-  AND ($6::text = '' OR c.name ILIKE '%' || $6 || '%' OR COALESCE(c.description, '') ILIKE '%' || $6 || '%' OR c.collection_id ILIKE '%' || $6 || '%')
-GROUP BY c.collection_id
-ORDER BY c.updated_at DESC, c.collection_id ASC
-LIMIT $7 OFFSET $8`,
-		ownerUserID,
-		ownerOrgID,
-		status,
-		collectionType,
-		projectID,
-		query,
-		limit,
-		offset,
-	)
-	if err != nil {
-		return domain.ResourceCollectionListPage{}, mapPgError(err)
-	}
-	defer rows.Close()
-	collections, err := scanResourceCollectionRows(rows)
+	args["limit"], args["offset"] = page.Limit, page.Offset
+	var err error
+	page.Collections, err = queryRecords(ctx, s.pool, scanCollection, `
+SELECT `+collectionColumns+from+`
+ORDER BY c.updated_at DESC, c.collection_id
+LIMIT @limit OFFSET @offset`, args)
 	if err != nil {
 		return domain.ResourceCollectionListPage{}, err
 	}
-	return domain.ResourceCollectionListPage{
-		Collections: collections,
-		TotalCount:  total,
-		Limit:       int(limit),
-		Offset:      int(offset),
-	}, nil
+	return page, nil
 }
 
 func (s *PostgresStore) SoftDeleteResourceCollectionForUser(ctx context.Context, collectionID string, userID string, orgID string, deletedAt time.Time) (domain.ResourceCollectionRecord, error) {
@@ -3973,35 +3501,16 @@ RETURNING `+collectionColumns, collection.CollectionID, deletedAt.UTC()))
 }
 
 func (s *PostgresStore) RestoreResourceCollectionForUser(ctx context.Context, collectionID string, userID string, orgID string, restoredAt time.Time) (domain.ResourceCollectionRecord, error) {
-	if restoredAt.IsZero() {
-		restoredAt = domain.Now()
-	}
-	collection, err := scanCollection(s.pool.QueryRow(ctx, `
-	UPDATE control_resource_collections c
-	SET status = 'active',
-	    updated_at = $4
-	WHERE c.collection_id = $1
-	  AND c.owner_user_id = $2
-	  AND (COALESCE(c.owner_org_id, '') = '' OR c.owner_org_id = $3)
-	RETURNING c.collection_id, c.owner_user_id, COALESCE(c.owner_org_id, ''), COALESCE(c.owner_role, ''),
-	          COALESCE(c.project_id, ''), COALESCE(c.parent_collection_id, ''), c.name,
-	          COALESCE(c.description, ''), c.collection_type, c.status,
-	          (
-	            SELECT COUNT(m.resource_id) FILTER (WHERE r.status = 'active')::bigint
-	            FROM control_resource_collection_members m
-	            LEFT JOIN control_resources r ON r.resource_id = m.resource_id
-	            WHERE m.collection_id = c.collection_id
-	          ) AS resource_count,
-	          c.created_at, c.updated_at, c.metadata`,
-		strings.TrimSpace(collectionID),
-		strings.TrimSpace(userID),
-		strings.TrimSpace(orgID),
-		restoredAt.UTC(),
-	))
-	if err != nil {
-		return domain.ResourceCollectionRecord{}, mapPgError(err)
-	}
-	return collection, nil
+	return scanCollection(s.pool.QueryRow(ctx, `
+UPDATE control_resource_collections AS c
+SET status = 'active', updated_at = @updated_at
+WHERE c.collection_id = @collection_id AND `+collectionOwnedSQL+`
+RETURNING `+collectionColumns, pgx.StrictNamedArgs{
+		"updated_at":    timestamptz(timeOr(restoredAt, domain.Now())),
+		"collection_id": strings.TrimSpace(collectionID),
+		"user_id":       strings.TrimSpace(userID),
+		"org_id":        strings.TrimSpace(orgID),
+	}))
 }
 
 // lockCollectionTx returns a folder of the owner, whatever its status, and keeps it from changing until the
@@ -4687,33 +4196,6 @@ func artifactFromRow(row sqlc.ControlArtifact) domain.ArtifactRecord {
 	}
 }
 
-func scanControlResourceRow(row pgx.Row) (sqlc.ControlResource, error) {
-	var resource sqlc.ControlResource
-	err := row.Scan(
-		&resource.ResourceID,
-		&resource.OwnerUserID,
-		&resource.OwnerOrgID,
-		&resource.OwnerRole,
-		&resource.OriginalName,
-		&resource.ContentType,
-		&resource.SizeBytes,
-		&resource.Sha256,
-		&resource.StorageUri,
-		&resource.StoragePath,
-		&resource.SourceType,
-		&resource.ResourceKind,
-		&resource.SourceUri,
-		&resource.ProjectID,
-		&resource.Status,
-		&resource.CreatedAt,
-		&resource.UpdatedAt,
-		&resource.DeletedAt,
-		&resource.RetentionExpiresAt,
-		&resource.Metadata,
-	)
-	return resource, err
-}
-
 func resourceFromRow(row sqlc.ControlResource) domain.ResourceRecord {
 	resource := domain.ResourceRecord{
 		ResourceID:         row.ResourceID,
@@ -4781,30 +4263,6 @@ func uploadSessionFileFromRow(row sqlc.ControlUploadSessionFile) domain.UploadSe
 		CompletedAt:    timeValue(row.CompletedAt),
 		Metadata:       jsonMap(row.Metadata),
 	}
-}
-
-func scanUploadSessionFileRow(row pgx.Row) (domain.UploadSessionFileRecord, error) {
-	var record sqlc.ControlUploadSessionFile
-	if err := row.Scan(
-		&record.SessionID,
-		&record.FileToken,
-		&record.ResourceID,
-		&record.OriginalName,
-		&record.RelativePath,
-		&record.ContentType,
-		&record.SizeBytes,
-		&record.DeclaredSha256,
-		&record.ComputedSha256,
-		&record.Status,
-		&record.Error,
-		&record.CreatedAt,
-		&record.UpdatedAt,
-		&record.CompletedAt,
-		&record.Metadata,
-	); err != nil {
-		return domain.UploadSessionFileRecord{}, err
-	}
-	return uploadSessionFileFromRow(record), nil
 }
 
 func uploadSessionEventFromRow(row sqlc.ControlUploadSessionEvent) domain.UploadSessionEventRecord {
@@ -4895,21 +4353,6 @@ func scanCollectionMember(row scanner) (domain.ResourceCollectionMembershipRecor
 	return member, nil
 }
 
-func scanResourceCollectionRows(rows pgx.Rows) ([]domain.ResourceCollectionRecord, error) {
-	collections := []domain.ResourceCollectionRecord{}
-	for rows.Next() {
-		collection, err := scanCollection(rows)
-		if err != nil {
-			return nil, err
-		}
-		collections = append(collections, collection)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return collections, nil
-}
-
 func resourceEventFromRow(row sqlc.ControlResourceEvent) domain.ResourceEventRecord {
 	return domain.ResourceEventRecord{
 		EventID:     row.EventID,
@@ -4920,24 +4363,6 @@ func resourceEventFromRow(row sqlc.ControlResourceEvent) domain.ResourceEventRec
 		TS:          timeValue(row.Ts),
 		Metadata:    jsonMap(row.Metadata),
 	}
-}
-
-func scanResourceEventRow(row scanner) (domain.ResourceEventRecord, error) {
-	var event domain.ResourceEventRecord
-	var metadata []byte
-	if err := row.Scan(
-		&event.EventID,
-		&event.ResourceID,
-		&event.ActorUserID,
-		&event.ActorOrgID,
-		&event.EventType,
-		&event.TS,
-		&metadata,
-	); err != nil {
-		return domain.ResourceEventRecord{}, mapPgError(err)
-	}
-	event.Metadata = jsonMap(metadata)
-	return event, nil
 }
 
 func scanCollectionGrant(row scanner) (domain.ResourceCollectionShareGrantRecord, error) {
@@ -4998,16 +4423,7 @@ func scanResourceGrant(row scanner) (domain.ResourceShareGrantRecord, error) {
 	return grant, nil
 }
 
-type scanner interface {
-	Scan(dest ...any) error
-}
-
-// queryRecords returns the records that a query finds, read by scan.
-func queryRecords[T any](ctx context.Context, db sqlc.DBTX, scan func(scanner) (T, error), sql string, args ...any) ([]T, error) {
-	rows, _ := db.Query(ctx, sql, args...) // rows gives the error again
-	records, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (T, error) { return scan(row) })
-	return records, mapPgError(err)
-}
+const organizationColumns = `org_id, name, status, created_at, updated_at, metadata`
 
 func scanOrganization(row scanner) (domain.Organization, error) {
 	var org domain.Organization
@@ -5027,6 +4443,8 @@ func scanOrganization(row scanner) (domain.Organization, error) {
 	org.Metadata = jsonMap(metadata)
 	return org, nil
 }
+
+const userColumns = `user_id, COALESCE(email, ''), COALESCE(display_name, ''), role, status, COALESCE(org_id, ''), created_at, updated_at, metadata`
 
 func scanUserAccount(row scanner) (domain.UserAccount, error) {
 	var user domain.UserAccount
@@ -5049,6 +4467,10 @@ func scanUserAccount(row scanner) (domain.UserAccount, error) {
 	user.Metadata = jsonMap(metadata)
 	return user, nil
 }
+
+const bisqueCredentialColumns = `session_id, user_id, COALESCE(org_id, ''), root_url, username,
+  password_ciphertext, password_nonce, password_key_id, password_algorithm,
+  status, last_verified_at, created_at, updated_at, metadata`
 
 func scanBisqueCredential(row scanner) (domain.BisqueCredentialRecord, error) {
 	var record domain.BisqueCredentialRecord
@@ -5080,6 +4502,30 @@ func scanBisqueCredential(row scanner) (domain.BisqueCredentialRecord, error) {
 	record.Metadata = jsonMap(metadata)
 	return record, nil
 }
+
+const runTokenUsageColumns = `run_id, usage_event_id, user_id, model, day, input_tokens, output_tokens, total_tokens, occurred_at, created_at`
+
+func scanRunTokenUsage(row scanner) (domain.RunTokenUsageRecord, error) {
+	var record domain.RunTokenUsageRecord
+	if err := row.Scan(
+		&record.RunID,
+		&record.UsageEventID,
+		&record.UserID,
+		&record.Model,
+		&record.Day,
+		&record.InputTokens,
+		&record.OutputTokens,
+		&record.TotalTokens,
+		&record.OccurredAt,
+		&record.CreatedAt,
+	); err != nil {
+		return domain.RunTokenUsageRecord{}, mapPgError(err)
+	}
+	return record, nil
+}
+
+const workerHeartbeatColumns = `worker_id, worker_kind, status, COALESCE(current_run_id, ''), COALESCE(hostname, ''), COALESCE(version, ''),
+  started_at, last_heartbeat_at, updated_at, metadata`
 
 func scanWorkerHeartbeat(row scanner) (domain.WorkerHeartbeatRecord, error) {
 	var worker domain.WorkerHeartbeatRecord

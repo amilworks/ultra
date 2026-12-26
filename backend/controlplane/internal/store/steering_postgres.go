@@ -177,24 +177,11 @@ func (s *PostgresStore) ListRunSteerMessages(
 	if !exists {
 		return nil, ErrNotFound
 	}
-	rows, err := s.pool.Query(ctx,
+	return queryRecords(ctx, s.pool, scanRunSteerMessage,
 		`SELECT `+runSteerMessageColumns+`
 FROM control_run_steer_messages WHERE run_id = $1 ORDER BY created_at, steer_id`,
 		runID,
 	)
-	if err != nil {
-		return nil, mapPgError(err)
-	}
-	defer rows.Close()
-	var records []domain.RunSteerMessageRecord
-	for rows.Next() {
-		record, err := scanRunSteerMessage(rows)
-		if err != nil {
-			return nil, err
-		}
-		records = append(records, record)
-	}
-	return records, rows.Err()
 }
 
 func (s *PostgresStore) MarkRunSteerMessageApplied(
@@ -290,24 +277,11 @@ func (s *PostgresStore) MarkPendingRunSteerMessagesMissed(
 	if at.IsZero() {
 		at = domain.Now()
 	}
-	rows, err := s.pool.Query(ctx, `
+	return queryRecords(ctx, s.pool, scanRunSteerMessage, `
 UPDATE control_run_steer_messages
 SET status = $3, updated_at = $4
 WHERE run_id = $1 AND status = $2
 RETURNING `+runSteerMessageColumns,
 		runID, domain.RunSteerStatusPending, domain.RunSteerStatusMissed, at,
 	)
-	if err != nil {
-		return nil, mapPgError(err)
-	}
-	defer rows.Close()
-	var changed []domain.RunSteerMessageRecord
-	for rows.Next() {
-		record, err := scanRunSteerMessage(rows)
-		if err != nil {
-			return nil, err
-		}
-		changed = append(changed, record)
-	}
-	return changed, rows.Err()
 }

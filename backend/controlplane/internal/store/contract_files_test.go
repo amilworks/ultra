@@ -131,6 +131,9 @@ var fileContract = []contractCase{
 		if claim.ResourceID == "" {
 			claim = <-claims
 		}
+		if claim.Status != domain.ResourceStatusPurging || claim.OwnerUserID != owner.userID || claim.OriginalName != file.OriginalName {
+			c.Fatalf("claimed file = %+v", claim)
+		}
 
 		renewedAt, renewed, err := c.store.RenewResourceRetentionClaim(c.Context(), file.ResourceID, claim.UpdatedAt)
 		c.must(err)

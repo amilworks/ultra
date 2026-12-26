@@ -31,6 +31,25 @@ WHERE user_id = $1
 ORDER BY updated_at DESC, thread_id ASC
 LIMIT $3 OFFSET $4;
 
+-- name: LockThread :one
+SELECT * FROM control_threads WHERE thread_id = $1 FOR UPDATE;
+
+-- name: UpdateThreadForUser :one
+UPDATE control_threads
+SET title = COALESCE(sqlc.narg(title), title),
+    metadata = COALESCE(metadata, '{}'::jsonb) || sqlc.arg(metadata)::jsonb,
+    updated_at = sqlc.arg(updated_at)
+WHERE thread_id = sqlc.arg(thread_id)
+  AND user_id = sqlc.arg(user_id)
+  AND status <> 'deleted'
+RETURNING *;
+
+-- name: SetThreadTitle :one
+UPDATE control_threads
+SET title = $2, metadata = $3, updated_at = $4
+WHERE thread_id = $1
+RETURNING *;
+
 -- name: InsertThreadMessage :one
 INSERT INTO control_thread_messages (message_id, thread_id, role, content, created_at, metadata, run_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -61,6 +80,37 @@ SELECT * FROM control_runs WHERE run_id = $1;
 -- name: GetRunForUser :one
 SELECT * FROM control_runs WHERE run_id = $1 AND user_id = $2;
 
+-- name: FindRunByIdempotencyKey :one
+SELECT * FROM control_runs
+WHERE thread_id = sqlc.arg(thread_id)
+  AND user_id = sqlc.arg(user_id)
+  AND metadata->>'idempotency_key' = sqlc.arg(idempotency_key)::text
+ORDER BY created_at ASC
+LIMIT 1;
+
+-- name: LockRun :one
+SELECT * FROM control_runs WHERE run_id = $1 FOR UPDATE;
+
+-- name: CompleteRun :one
+UPDATE control_runs
+SET status = 'succeeded',
+    response_text = $2,
+    error = NULL,
+    updated_at = $3,
+    completed_at = $3
+WHERE run_id = $1
+  AND status NOT IN ('succeeded', 'failed', 'canceled')
+RETURNING *;
+
+-- name: SetMissingRunResponse :one
+UPDATE control_runs
+SET response_text = $2,
+    updated_at = $3
+WHERE run_id = $1
+  AND status = 'succeeded'
+  AND COALESCE(response_text, '') = ''
+RETURNING *;
+
 -- name: ListRuns :many
 SELECT * FROM control_runs
 WHERE (sqlc.arg(user_id)::text = '' OR user_id = sqlc.arg(user_id))
@@ -85,23 +135,6 @@ RETURNING *;
 
 -- name: GetRunEvent :one
 SELECT * FROM control_run_events WHERE event_id = $1;
-
--- name: ListRunEventsAfter :many
-SELECT *
-FROM control_run_events
-WHERE run_id = $1 AND sequence_number > $2
-ORDER BY sequence_number ASC
-LIMIT $3;
-
--- name: ListRunEventsAfterForUser :many
-SELECT e.*
-FROM control_run_events e
-JOIN control_runs r ON r.run_id = e.run_id
-WHERE e.run_id = $1
-  AND r.user_id = $2
-  AND e.sequence_number > $3
-ORDER BY e.sequence_number ASC
-LIMIT $4;
 
 -- name: CreateArtifact :one
 INSERT INTO control_artifacts (
@@ -295,7 +328,7 @@ WHERE session_id = $1
   AND (COALESCE(owner_org_id, '') = '' OR owner_org_id = $3)
 RETURNING *;
 
--- name: UpsertUploadSessionFile :one
+-- name: UpsertUploadSessionFiles :batchone
 INSERT INTO control_upload_session_files (
   session_id, file_token, resource_id, original_name, relative_path, content_type,
   size_bytes, declared_sha256, computed_sha256, status, error, created_at, updated_at, completed_at, metadata

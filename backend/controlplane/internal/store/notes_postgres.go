@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store/sqlc"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -22,11 +23,7 @@ const (
 	noteSearchQueryTimeout  = 2 * time.Second
 )
 
-type noteQueryRower interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}
-
-func scanNote(row interface{ Scan(...any) error }) (domain.NoteRecord, error) {
+func scanNote(row scanner) (domain.NoteRecord, error) {
 	var record domain.NoteRecord
 	var orgID *string
 	if err := row.Scan(
@@ -132,10 +129,10 @@ func (s *PostgresStore) FindNoteCreateReplayForUser(ctx context.Context, userID 
 	return findNoteCreateReplay(ctx, s.pool, userID, idempotencyKey, requestDigest)
 }
 
-func findNoteCreateReplay(ctx context.Context, queryer noteQueryRower, userID string, idempotencyKey string, requestDigest string) (domain.NoteRecord, bool, error) {
+func findNoteCreateReplay(ctx context.Context, db sqlc.DBTX, userID string, idempotencyKey string, requestDigest string) (domain.NoteRecord, bool, error) {
 	var existingDigest *string
 	var existingNoteID *string
-	err := queryer.QueryRow(ctx, `
+	err := db.QueryRow(ctx, `
 SELECT request_digest, note_id
 FROM control_note_create_receipts
 WHERE user_id = $1 AND idempotency_key = $2`, userID, idempotencyKey).Scan(&existingDigest, &existingNoteID)
@@ -155,7 +152,7 @@ WHERE user_id = $1 AND idempotency_key = $2`, userID, idempotencyKey).Scan(&exis
 	if *existingDigest != requestDigest {
 		return domain.NoteRecord{}, true, ErrNoteCreateIdempotencyConflict
 	}
-	existing, err := scanNote(queryer.QueryRow(ctx,
+	existing, err := scanNote(db.QueryRow(ctx,
 		`SELECT `+noteColumns+` FROM control_notes WHERE note_id = $1 AND user_id = $2`,
 		*existingNoteID, userID,
 	))
@@ -518,16 +515,12 @@ type storedNoteDirectAppendOperation struct {
 	AppendSHA256    string
 }
 
-const noteDirectAppendOperationSelect = `
-SELECT o.operation_id, o.note_id, n.title, o.user_id, o.idempotency_key,
-       o.request_digest, o.before_revision, o.after_revision,
-       COALESCE(o.undo_revision, 0), o.appended_bytes,
-       o.before_content_digest, o.after_content_digest,
-       o.append_start_byte, o.append_sha256, o.created_at, o.undone_at
-FROM control_note_direct_append_operations o
-JOIN control_notes n ON n.note_id = o.note_id `
+// o is an append that the owner of the note asked for.
+const noteDirectAppendOperationColumns = `o.operation_id, o.note_id, (SELECT title FROM control_notes WHERE note_id = o.note_id), o.user_id,
+  o.idempotency_key, o.request_digest, o.before_revision, o.after_revision, COALESCE(o.undo_revision, 0), o.appended_bytes,
+  o.before_content_digest, o.after_content_digest, o.append_start_byte, o.append_sha256, o.created_at, o.undone_at`
 
-func scanNoteDirectAppendOperation(row interface{ Scan(...any) error }) (storedNoteDirectAppendOperation, error) {
+func scanNoteDirectAppendOperation(row scanner) (storedNoteDirectAppendOperation, error) {
 	var record storedNoteDirectAppendOperation
 	if err := row.Scan(
 		&record.OperationID, &record.NoteID, &record.NoteTitle, &record.UserID,
@@ -602,20 +595,17 @@ RETURNING `+noteColumns, note.NoteID, input.UserID, note.BodyMarkdown,
 			return err
 		}
 		stored, err := scanNoteDirectAppendOperation(tx.QueryRow(ctx, `
-INSERT INTO control_note_direct_append_operations (
+INSERT INTO control_note_direct_append_operations AS o (
   operation_id, user_id, note_id, idempotency_key, request_digest,
   before_revision, after_revision, append_start_byte, appended_bytes,
   append_sha256, before_content_digest, after_content_digest, created_at
 )
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now())
-RETURNING operation_id, note_id, $13, user_id, idempotency_key,
-  request_digest, before_revision, after_revision, COALESCE(undo_revision, 0),
-  appended_bytes, before_content_digest, after_content_digest,
-  append_start_byte, append_sha256, created_at, undone_at`,
+RETURNING `+noteDirectAppendOperationColumns,
 			input.OperationID, input.UserID, input.NoteID, input.IdempotencyKey,
 			input.RequestDigest, input.ExpectedRevision, note.Revision, startByte,
 			len(suffix), domain.NoteBodySHA256(suffix), beforeDigest,
-			note.ContentDigest, note.Title))
+			note.ContentDigest))
 		if err != nil {
 			return err
 		}
@@ -635,8 +625,10 @@ func (s *PostgresStore) FindNoteDirectAppendReplayForUser(ctx context.Context, u
 	return findNoteDirectAppendReplay(ctx, s.pool, userID, idempotencyKey, requestDigest)
 }
 
-func findNoteDirectAppendReplay(ctx context.Context, queryer noteQueryRower, userID string, idempotencyKey string, requestDigest string) (domain.NoteDirectAppendOperationRecord, bool, error) {
-	existing, err := scanNoteDirectAppendOperation(queryer.QueryRow(ctx, noteDirectAppendOperationSelect+`
+func findNoteDirectAppendReplay(ctx context.Context, db sqlc.DBTX, userID string, idempotencyKey string, requestDigest string) (domain.NoteDirectAppendOperationRecord, bool, error) {
+	existing, err := scanNoteDirectAppendOperation(db.QueryRow(ctx, `
+SELECT `+noteDirectAppendOperationColumns+`
+FROM control_note_direct_append_operations o
 WHERE o.user_id = $1 AND o.idempotency_key = $2`, userID, idempotencyKey))
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
@@ -653,8 +645,11 @@ WHERE o.user_id = $1 AND o.idempotency_key = $2`, userID, idempotencyKey))
 func (s *PostgresStore) UndoDirectNoteAppendForUser(ctx context.Context, input domain.UndoDirectNoteAppendInput) (domain.NoteDirectAppendOperationRecord, error) {
 	var operation storedNoteDirectAppendOperation
 	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
-		operation, err = scanNoteDirectAppendOperation(tx.QueryRow(ctx, noteDirectAppendOperationSelect+`
-WHERE o.operation_id = $1 AND o.user_id = $2 FOR UPDATE OF o`, input.OperationID, input.UserID))
+		operation, err = scanNoteDirectAppendOperation(tx.QueryRow(ctx, `
+SELECT `+noteDirectAppendOperationColumns+`
+FROM control_note_direct_append_operations o
+WHERE o.operation_id = $1 AND o.user_id = $2
+FOR UPDATE`, input.OperationID, input.UserID))
 		if err != nil {
 			return err
 		}
@@ -688,14 +683,10 @@ RETURNING `+noteColumns, note.NoteID, input.UserID, note.BodyMarkdown,
 			return err
 		}
 		operation, err = scanNoteDirectAppendOperation(tx.QueryRow(ctx, `
-UPDATE control_note_direct_append_operations SET undone_at = now(), undo_revision = $3
-WHERE operation_id = $1 AND user_id = $2
-RETURNING operation_id, note_id,
-  (SELECT title FROM control_notes WHERE note_id = control_note_direct_append_operations.note_id),
-  user_id, idempotency_key, request_digest, before_revision, after_revision,
-  COALESCE(undo_revision, 0), appended_bytes, before_content_digest,
-  after_content_digest, append_start_byte, append_sha256, created_at, undone_at`,
-			input.OperationID, input.UserID, note.Revision))
+UPDATE control_note_direct_append_operations AS o
+SET undone_at = now(), undo_revision = $3
+WHERE o.operation_id = $1 AND o.user_id = $2
+RETURNING `+noteDirectAppendOperationColumns, input.OperationID, input.UserID, note.Revision))
 		return err
 	})
 	if err != nil {
@@ -718,16 +709,15 @@ func (s *PostgresStore) CreateNoteAppendProposal(ctx context.Context, input doma
 			return err
 		}
 
-		var noteTitle string
 		var currentRevision int64
 		err = tx.QueryRow(ctx, `
-SELECT n.title, n.revision
+SELECT n.revision
 FROM control_note_read_grants g
 JOIN control_notes n ON n.note_id = g.note_id AND n.user_id = g.user_id
 WHERE g.token_hash = $1 AND g.run_id = $2 AND g.user_id = $3
   AND g.note_id = $4 AND g.revision = $5 AND g.expires_at > now()
 FOR UPDATE OF n`, input.ReadTokenHash, input.RunID, input.UserID,
-			input.NoteID, input.ExpectedRevision).Scan(&noteTitle, &currentRevision)
+			input.NoteID, input.ExpectedRevision).Scan(&currentRevision)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNoteReadTokenInvalid
 		}
@@ -739,20 +729,17 @@ FOR UPDATE OF n`, input.ReadTokenHash, input.RunID, input.UserID,
 		}
 
 		proposal, err = scanNoteAppendProposal(tx.QueryRow(ctx, `
-INSERT INTO control_note_append_proposals (
+INSERT INTO control_note_append_proposals AS p (
   proposal_id, run_id, user_id, note_id, base_revision, body_markdown,
   body_sha256, idempotency_key, request_digest, status, expires_at,
   created_at, updated_at
 )
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', $10, now(), now())
 ON CONFLICT DO NOTHING
-RETURNING proposal_id, run_id, note_id, $11, user_id, base_revision,
-          body_markdown, body_sha256, committed_body_sha256,
-          idempotency_key, request_digest, status, COALESCE(operation_id, ''),
-          expires_at, created_at, updated_at`,
+RETURNING `+noteAppendProposalColumns,
 			input.ProposalID, input.RunID, input.UserID, input.NoteID,
 			input.ExpectedRevision, input.BodyMarkdown, domain.NoteBodySHA256(input.BodyMarkdown),
-			input.IdempotencyKey, input.RequestDigest, input.ExpiresAt, noteTitle))
+			input.IdempotencyKey, input.RequestDigest, input.ExpiresAt))
 		if !errors.Is(err, ErrNotFound) {
 			return err
 		}
@@ -769,11 +756,15 @@ RETURNING proposal_id, run_id, note_id, $11, user_id, base_revision,
 }
 
 func findExistingNoteProposal(ctx context.Context, tx pgx.Tx, input domain.CreateNoteAppendProposalInput) (domain.NoteAppendProposalRecord, bool, error) {
-	existing, err := scanNoteAppendProposal(tx.QueryRow(ctx, noteAppendProposalSelect+`
+	existing, err := scanNoteAppendProposal(tx.QueryRow(ctx, `
+SELECT `+noteAppendProposalColumns+`
+FROM control_note_append_proposals p
 WHERE p.run_id = $1 AND p.user_id = $2 AND p.idempotency_key = $3`,
 		input.RunID, input.UserID, input.IdempotencyKey))
 	if errors.Is(err, ErrNotFound) {
-		existing, err = scanNoteAppendProposal(tx.QueryRow(ctx, noteAppendProposalSelect+`
+		existing, err = scanNoteAppendProposal(tx.QueryRow(ctx, `
+SELECT `+noteAppendProposalColumns+`
+FROM control_note_append_proposals p
 WHERE p.run_id = $1 AND p.user_id = $2 AND p.note_id = $3
   AND p.base_revision = $4 AND p.body_sha256 = $5
   AND p.status IN ('pending', 'committed')`, input.RunID,
@@ -798,7 +789,9 @@ UPDATE control_note_append_proposals SET status = 'expired', body_markdown = '',
 WHERE proposal_id = $1 AND user_id = $2 AND status = 'pending' AND expires_at <= now()`, proposalID, userID); err != nil {
 		return domain.NoteAppendProposalRecord{}, mapPgError(err)
 	}
-	return scanNoteAppendProposal(s.pool.QueryRow(ctx, noteAppendProposalSelect+`
+	return scanNoteAppendProposal(s.pool.QueryRow(ctx, `
+SELECT `+noteAppendProposalColumns+`
+FROM control_note_append_proposals p
 WHERE p.proposal_id = $1 AND p.user_id = $2`, proposalID, userID))
 }
 
@@ -826,23 +819,21 @@ WHERE p.proposal_id = expired.proposal_id`, limit)
 	return int(tag.RowsAffected()), nil
 }
 
-const noteAppendProposalSelect = `
-SELECT p.proposal_id, p.run_id, p.note_id, n.title, p.user_id, p.base_revision,
-       p.body_markdown, p.body_sha256, p.committed_body_sha256,
-       p.idempotency_key, p.request_digest, p.status, COALESCE(p.operation_id, ''),
-       p.expires_at, p.created_at, p.updated_at
-FROM control_note_append_proposals p
-JOIN control_notes n ON n.note_id = p.note_id `
+// p is an append that a run proposes to the owner of the note.
+const noteAppendProposalColumns = `p.proposal_id, p.run_id, p.note_id, (SELECT title FROM control_notes WHERE note_id = p.note_id), p.user_id,
+  p.base_revision, p.body_markdown, p.body_sha256, p.committed_body_sha256, p.idempotency_key, p.request_digest, p.status,
+  COALESCE(p.operation_id, ''), p.expires_at, p.created_at, p.updated_at`
 
-func scanNoteAppendProposal(row interface{ Scan(...any) error }) (domain.NoteAppendProposalRecord, error) {
+// scanNoteAppendProposal reads noteAppendProposalColumns, and into others what the query returns after them.
+func scanNoteAppendProposal(row scanner, others ...any) (domain.NoteAppendProposalRecord, error) {
 	var record domain.NoteAppendProposalRecord
-	if err := row.Scan(
+	if err := row.Scan(append([]any{
 		&record.ProposalID, &record.RunID, &record.NoteID, &record.NoteTitle,
 		&record.UserID, &record.BaseRevision, &record.BodyMarkdown,
 		&record.BodySHA256, &record.CommittedBodySHA256, &record.IdempotencyKey,
 		&record.RequestDigest, &record.Status, &record.OperationID,
 		&record.ExpiresAt, &record.CreatedAt, &record.UpdatedAt,
-	); err != nil {
+	}, others...)...); err != nil {
 		return domain.NoteAppendProposalRecord{}, mapPgError(err)
 	}
 	return record, nil
@@ -852,13 +843,12 @@ func (s *PostgresStore) CommitNoteAppendProposalForUser(ctx context.Context, inp
 	var operation storedNoteAppendOperation
 	expired := false
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		proposal, active, err := scanNoteAppendProposalActive(tx.QueryRow(ctx, `
-SELECT p.proposal_id, p.run_id, p.note_id, n.title, p.user_id, p.base_revision,
-       p.body_markdown, p.body_sha256, p.committed_body_sha256,
-       p.idempotency_key, p.request_digest, p.status, COALESCE(p.operation_id, ''),
-       p.expires_at, p.created_at, p.updated_at, p.expires_at > now()
-FROM control_note_append_proposals p JOIN control_notes n ON n.note_id = p.note_id
-WHERE p.proposal_id = $1 AND p.user_id = $2 FOR UPDATE OF p`, input.ProposalID, input.UserID))
+		var active bool
+		proposal, err := scanNoteAppendProposal(tx.QueryRow(ctx, `
+SELECT `+noteAppendProposalColumns+`, p.expires_at > now()
+FROM control_note_append_proposals p
+WHERE p.proposal_id = $1 AND p.user_id = $2
+FOR UPDATE`, input.ProposalID, input.UserID), &active)
 		if err != nil {
 			return err
 		}
@@ -866,7 +856,9 @@ WHERE p.proposal_id = $1 AND p.user_id = $2 FOR UPDATE OF p`, input.ProposalID, 
 			if input.BodyMarkdown != nil && domain.NoteBodySHA256(*input.BodyMarkdown) != proposal.CommittedBodySHA256 {
 				return ErrConflict
 			}
-			operation, err = scanNoteAppendOperation(tx.QueryRow(ctx, noteAppendOperationSelect+`
+			operation, err = scanNoteAppendOperation(tx.QueryRow(ctx, `
+SELECT `+noteAppendOperationColumns+`
+FROM control_note_append_operations o
 WHERE o.operation_id = $1 AND o.user_id = $2`, proposal.OperationID, input.UserID))
 			return err
 		}
@@ -915,19 +907,17 @@ RETURNING `+noteColumns, note.NoteID, input.UserID, note.BodyMarkdown,
 			return err
 		}
 		operation, err = scanNoteAppendOperation(tx.QueryRow(ctx, `
-INSERT INTO control_note_append_operations (
+INSERT INTO control_note_append_operations AS o (
   operation_id, proposal_id, run_id, user_id, note_id, before_revision,
   after_revision, append_start_byte, appended_bytes, append_sha256,
   before_content_digest, after_content_digest, created_at
 )
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now())
-RETURNING operation_id, proposal_id, run_id, note_id, $13, user_id,
-  before_revision, after_revision, COALESCE(undo_revision, 0), appended_bytes,
-  before_content_digest, after_content_digest, append_start_byte, append_sha256,
-  created_at, undone_at`, input.OperationID, proposal.ProposalID, proposal.RunID,
+RETURNING `+noteAppendOperationColumns,
+			input.OperationID, proposal.ProposalID, proposal.RunID,
 			input.UserID, proposal.NoteID, proposal.BaseRevision, note.Revision,
 			startByte, len(suffix), domain.NoteBodySHA256(suffix), beforeDigest,
-			note.ContentDigest, note.Title))
+			note.ContentDigest))
 		if err != nil {
 			return err
 		}
@@ -947,36 +937,18 @@ WHERE proposal_id = $1`, proposal.ProposalID, domain.NoteBodySHA256(body), opera
 	return operation.public(), nil
 }
 
-func scanNoteAppendProposalActive(row interface{ Scan(...any) error }) (domain.NoteAppendProposalRecord, bool, error) {
-	var record domain.NoteAppendProposalRecord
-	var active bool
-	if err := row.Scan(
-		&record.ProposalID, &record.RunID, &record.NoteID, &record.NoteTitle,
-		&record.UserID, &record.BaseRevision, &record.BodyMarkdown,
-		&record.BodySHA256, &record.CommittedBodySHA256, &record.IdempotencyKey,
-		&record.RequestDigest, &record.Status, &record.OperationID,
-		&record.ExpiresAt, &record.CreatedAt, &record.UpdatedAt, &active,
-	); err != nil {
-		return domain.NoteAppendProposalRecord{}, false, mapPgError(err)
-	}
-	return record, active, nil
-}
-
 type storedNoteAppendOperation struct {
 	domain.NoteAppendOperationRecord
 	AppendStartByte int
 	AppendSHA256    string
 }
 
-const noteAppendOperationSelect = `
-SELECT o.operation_id, o.proposal_id, o.run_id, o.note_id, n.title, o.user_id,
-       o.before_revision, o.after_revision, COALESCE(o.undo_revision, 0),
-       o.appended_bytes, o.before_content_digest, o.after_content_digest,
-       o.append_start_byte, o.append_sha256, o.created_at, o.undone_at
-FROM control_note_append_operations o
-JOIN control_notes n ON n.note_id = o.note_id `
+// o is an append that a run proposed and the owner of the note accepted.
+const noteAppendOperationColumns = `o.operation_id, o.proposal_id, o.run_id, o.note_id, (SELECT title FROM control_notes WHERE note_id = o.note_id), o.user_id,
+  o.before_revision, o.after_revision, COALESCE(o.undo_revision, 0), o.appended_bytes, o.before_content_digest, o.after_content_digest,
+  o.append_start_byte, o.append_sha256, o.created_at, o.undone_at`
 
-func scanNoteAppendOperation(row interface{ Scan(...any) error }) (storedNoteAppendOperation, error) {
+func scanNoteAppendOperation(row scanner) (storedNoteAppendOperation, error) {
 	var record storedNoteAppendOperation
 	if err := row.Scan(
 		&record.OperationID, &record.ProposalID, &record.RunID, &record.NoteID,
@@ -996,7 +968,9 @@ func (record storedNoteAppendOperation) public() domain.NoteAppendOperationRecor
 }
 
 func (s *PostgresStore) GetNoteAppendOperationForUser(ctx context.Context, operationID string, userID string) (domain.NoteAppendOperationRecord, error) {
-	record, err := scanNoteAppendOperation(s.pool.QueryRow(ctx, noteAppendOperationSelect+`
+	record, err := scanNoteAppendOperation(s.pool.QueryRow(ctx, `
+SELECT `+noteAppendOperationColumns+`
+FROM control_note_append_operations o
 WHERE o.operation_id = $1 AND o.user_id = $2`, operationID, userID))
 	return record.public(), err
 }
@@ -1004,8 +978,11 @@ WHERE o.operation_id = $1 AND o.user_id = $2`, operationID, userID))
 func (s *PostgresStore) UndoNoteAppendOperationForUser(ctx context.Context, input domain.UndoNoteAppendOperationInput) (domain.NoteAppendOperationRecord, error) {
 	var operation storedNoteAppendOperation
 	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
-		operation, err = scanNoteAppendOperation(tx.QueryRow(ctx, noteAppendOperationSelect+`
-WHERE o.operation_id = $1 AND o.user_id = $2 FOR UPDATE OF o`, input.OperationID, input.UserID))
+		operation, err = scanNoteAppendOperation(tx.QueryRow(ctx, `
+SELECT `+noteAppendOperationColumns+`
+FROM control_note_append_operations o
+WHERE o.operation_id = $1 AND o.user_id = $2
+FOR UPDATE`, input.OperationID, input.UserID))
 		if err != nil {
 			return err
 		}
@@ -1039,14 +1016,10 @@ RETURNING `+noteColumns, note.NoteID, input.UserID, note.BodyMarkdown,
 			return err
 		}
 		operation, err = scanNoteAppendOperation(tx.QueryRow(ctx, `
-UPDATE control_note_append_operations SET undone_at = now(), undo_revision = $3
-WHERE operation_id = $1 AND user_id = $2
-RETURNING operation_id, proposal_id, run_id, note_id,
-  (SELECT title FROM control_notes WHERE note_id = control_note_append_operations.note_id),
-  user_id, before_revision, after_revision, COALESCE(undo_revision, 0),
-  appended_bytes, before_content_digest, after_content_digest,
-  append_start_byte, append_sha256, created_at, undone_at`,
-			input.OperationID, input.UserID, note.Revision))
+UPDATE control_note_append_operations AS o
+SET undone_at = now(), undo_revision = $3
+WHERE o.operation_id = $1 AND o.user_id = $2
+RETURNING `+noteAppendOperationColumns, input.OperationID, input.UserID, note.Revision))
 		return err
 	})
 	if err != nil {

@@ -34,7 +34,11 @@ const (
 	videoExportPreviewFrameLimit  = 240
 	videoExportCompleteFrameLimit = 1200
 	videoExportMarkerMaxBytes     = 1 << 20
-	videoExportRequeueAfter       = 10 * time.Minute
+
+	// A marker that has not changed for this long belongs to a job that is gone. The worker writes its marker again
+	// as frames are done; its longest wait, for the encoder, is five minutes.
+	videoExportRequeueAfter = 10 * time.Minute
+	videoExportStalledCode  = "video_export_stalled"
 )
 
 var videoExportRenderIDPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -523,9 +527,12 @@ func (deps ServerDeps) videoExportStatus(root string, record resourceRecord, ren
 			return response, true
 		}
 	}
+	var stalled *videoExportResponse
 	for _, state := range []string{"failed", "progress", "queued"} {
+		path := filepath.Join(derived, videoExportMarkerName(record.FileID, renderID, state))
+		info, err := regularFileInfo(path)
 		var marker videoExportMarker
-		if readStrictVideoExportJSON(filepath.Join(derived, videoExportMarkerName(record.FileID, renderID, state)), &marker) != nil {
+		if err != nil || readStrictVideoExportJSON(path, &marker) != nil {
 			continue
 		}
 		if marker.RenderID != renderID || marker.ResourceID != record.FileID || marker.Source.SHA256 != strings.ToLower(strings.TrimSpace(record.SHA256)) || marker.Source.SizeBytes != record.SizeBytes || marker.FramesTotal < 1 || marker.SourceFrames < marker.FramesTotal {
@@ -543,14 +550,32 @@ func (deps ServerDeps) videoExportStatus(root string, record resourceRecord, ren
 			Sampled:         marker.FramesTotal < marker.SourceFrames,
 			ErrorCode:       marker.Code,
 		}
-		return response, true
+		if state == "failed" || time.Since(info.ModTime()) < videoExportRequeueAfter {
+			return response, true
+		}
+		if stalled == nil {
+			response.Status, response.ErrorCode = "failed", videoExportStalledCode
+			stalled = &response
+		}
+	}
+	if stalled != nil {
+		return *stalled, true
 	}
 	return videoExportResponse{}, false
 }
 
-func videoExportMarkerFresh(path string, now time.Time) bool {
-	info, err := regularFileInfo(path)
-	return err == nil && now.Sub(info.ModTime()) < videoExportRequeueAfter
+// answerExistingVideoExport answers with the video that is ready or on its way. One that failed can be made again.
+func (deps ServerDeps) answerExistingVideoExport(w http.ResponseWriter, authorization uploadServingAuthorization, renderID string) bool {
+	response, found := deps.videoExportStatus(authorization.root, authorization.record, renderID)
+	if !found || response.Status == "failed" {
+		return false
+	}
+	status := http.StatusAccepted
+	if response.Status == "ready" {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, response)
+	return true
 }
 
 func (deps ServerDeps) handleCreateUploadVideoExport(w http.ResponseWriter, r *http.Request) {
@@ -591,8 +616,7 @@ func (deps ServerDeps) handleCreateUploadVideoExport(w http.ResponseWriter, r *h
 		writeError(w, http.StatusUnprocessableEntity, err)
 		return
 	}
-	if response, found := deps.videoExportStatus(authorization.root, authorization.record, renderID); found && response.Status == "ready" {
-		writeJSON(w, http.StatusOK, response)
+	if deps.answerExistingVideoExport(w, authorization, renderID) {
 		return
 	}
 	rootHandle, err := os.OpenRoot(authorization.root)
@@ -607,18 +631,12 @@ func (deps ServerDeps) handleCreateUploadVideoExport(w http.ResponseWriter, r *h
 		return
 	}
 	defer lifecycleLock.release()
+	if deps.answerExistingVideoExport(w, authorization, renderID) { // the worker held the lock until it was done
+		return
+	}
 	derived := filepath.Join(authorization.root, resourceDerivedDir)
 	queuedPath := filepath.Join(derived, videoExportMarkerName(authorization.record.FileID, renderID, "queued"))
 	progressPath := filepath.Join(derived, videoExportMarkerName(authorization.record.FileID, renderID, "progress"))
-	now := time.Now().UTC()
-	if videoExportMarkerFresh(queuedPath, now) || videoExportMarkerFresh(progressPath, now) {
-		response := videoExportResponseForRecipe(renderID, "queued", recipe)
-		if existing, found := deps.videoExportStatus(authorization.root, authorization.record, renderID); found {
-			response = existing
-		}
-		writeJSON(w, http.StatusAccepted, response)
-		return
-	}
 	for _, state := range []string{"queued", "progress", "failed"} {
 		_ = os.Remove(filepath.Join(derived, videoExportMarkerName(authorization.record.FileID, renderID, state)))
 	}
@@ -631,7 +649,7 @@ func (deps ServerDeps) handleCreateUploadVideoExport(w http.ResponseWriter, r *h
 		Profile:      recipe.Profile,
 		SourceFrames: recipe.SourceFrameCount,
 		FramesTotal:  len(recipe.FrameIndices),
-		UpdatedAt:    now.Format(time.RFC3339Nano),
+		UpdatedAt:    time.Now().UTC().Format(time.RFC3339Nano),
 	}
 	if err := atomicWriteVideoExportJSON(queuedPath, marker); err != nil {
 		writeError(w, http.StatusInternalServerError, errors.New("video export queue marker could not be published"))

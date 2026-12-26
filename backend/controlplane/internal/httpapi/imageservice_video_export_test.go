@@ -150,6 +150,74 @@ func TestAVideoWithoutChannelColorsIsSentWithAnEmptyList(t *testing.T) {
 	}
 }
 
+func TestAVideoWhoseJobIsGoneIsReportedAsFailed(t *testing.T) {
+	t.Parallel()
+
+	imageService := httptest.NewServer(http.NotFoundHandler())
+	defer imageService.Close()
+	control := newImagingTest(t, imageService.URL, "")
+	fileID := uploadNamedFileForProxyTest(t, control.router, "cells.nd2", []byte("content"))
+	setAuthoritativeImageAxesForTest(t, control.store, fileID, 3, 3, 3)
+	ask := func(method, target string, body []byte) (int, videoExportResponse) {
+		request := httptest.NewRequest(method, "/v2/uploads/"+fileID+"/video-exports"+target, bytes.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		setProxyOwnerHeaders(request)
+		answer := httptest.NewRecorder()
+		control.router.ServeHTTP(answer, request)
+		var response videoExportResponse
+		if err := json.Unmarshal(answer.Body.Bytes(), &response); err != nil {
+			t.Fatalf("%s %s: %d %s", method, target, answer.Code, answer.Body)
+		}
+		return answer.Code, response
+	}
+	create := func() string {
+		code, response := ask(http.MethodPost, "", videoExportRequestBody("z_sweep", "preview"))
+		if code != http.StatusAccepted || response.Status != "queued" || response.ErrorCode != "" {
+			t.Fatalf("create: status = %d, %+v", code, response)
+		}
+		return response.RenderID
+	}
+	renderID := create()
+	published := len(control.jobs.jobs)
+	marker := func(state string) string {
+		return filepath.Join(control.root, resourceDerivedDir, videoExportMarkerName(fileID, renderID, state))
+	}
+	setAge := func(state string, age time.Duration) {
+		changed := time.Now().Add(-age)
+		if err := os.Chtimes(marker(state), changed, changed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(when, status, code string) {
+		t.Helper()
+		if _, response := ask(http.MethodGet, "/"+renderID, nil); response.Status != status || response.ErrorCode != code || response.FramesTotal != 3 {
+			t.Errorf("%s: %+v, want status %q and code %q", when, response, status, code)
+		}
+	}
+
+	const recent, old = videoExportRequeueAfter - time.Minute, videoExportRequeueAfter + time.Second
+	setAge("queued", recent)
+	expect("waiting", "queued", "")
+	if create(); len(control.jobs.jobs) != published {
+		t.Error("a video that is waiting was sent to the worker again")
+	}
+	setAge("queued", old)
+	expect("nobody took the job", "failed", "video_export_stalled")
+
+	if err := os.Rename(marker("queued"), marker("progress")); err != nil { // as the worker does
+		t.Fatal(err)
+	}
+	expect("the worker is gone", "failed", "video_export_stalled")
+	setAge("progress", recent)
+	expect("rendering", "progress", "")
+
+	setAge("progress", old)
+	if again := create(); again != renderID || len(control.jobs.jobs) != published+1 {
+		t.Errorf("a video whose worker is gone was not sent to the worker again")
+	}
+	expect("started again", "queued", "")
+}
+
 func TestCreateUploadVideoExportPublishesSourceBoundRecipe(t *testing.T) {
 	t.Parallel()
 

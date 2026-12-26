@@ -209,10 +209,14 @@ def copy_open_file(source: BufferedReader, path: Path) -> None:
 
 
 def private_run_folder(workspace: str | Path) -> Path:
-    """Where the worker keeps its own files about a run, which the run's code must not change."""
+    """Where the worker keeps its own files about a run, which the run's code must not change.
+
+    Who asks for the folder uses it, so the clean-up counts its age from then.
+    """
     path = Path(workspace)
     folder = _private_area(path) / path.name
     folder.mkdir(mode=0o700, exist_ok=True)
+    os.utime(folder)
     return folder
 
 

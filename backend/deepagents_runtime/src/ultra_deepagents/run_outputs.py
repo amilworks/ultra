@@ -52,7 +52,7 @@ _SKIP_OUTPUT_DIRS = {
     "prediction_xml",
     "yolov5",
 }
-# "lease.json": earlier workers left one in workspaces that a resumed run can still have.
+# Earlier workers left "lease.json" and "run.lock" in workspaces that a resumed run can still have.
 _SKIP_OUTPUT_FILES = {"lease.json", "run.lock", "matplotlibrc"}
 _CODE_SUFFIXES = {".py", ".ipynb", ".r", ".R", ".js", ".ts", ".tsx", ".jsx", ".jl", ".m", ".sh"}
 _TABLE_SUFFIXES = {".csv", ".tsv", ".xlsx", ".xls", ".parquet", ".jsonl"}

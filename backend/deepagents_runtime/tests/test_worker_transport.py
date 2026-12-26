@@ -5219,6 +5219,26 @@ def test_fresh_worker_initializes_checkpoint_store_after_terminal_ack_for_cleanu
     ]
 
 
+def test_the_lock_of_a_run_is_not_in_the_folder_that_its_code_can_write(tmp_path: Path):
+    settings = RuntimeSettings(
+        openai_base_url="http://example.test/v1",
+        openai_model="deepseek_v4",
+        workspace_root=str(tmp_path),
+    )
+    workspace = tmp_path / "run-1"
+    workspace.mkdir()
+
+    lock = try_acquire_run_lock(settings, "run-1")
+
+    assert lock is not None
+    assert try_acquire_run_lock(settings, "run-1") is None
+    assert list(workspace.iterdir()) == []
+    lock.release()
+    next_lock = try_acquire_run_lock(settings, "run-1")
+    assert next_lock is not None
+    next_lock.release()
+
+
 def test_worker_rechecks_control_plane_status_after_acquiring_run_lock(tmp_path: Path):
     calls = 0
     statuses = iter([None, "canceled"])

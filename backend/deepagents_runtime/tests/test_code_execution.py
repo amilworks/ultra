@@ -20,7 +20,7 @@ from ultra_deepagents.code_execution.cleanup import (
 from ultra_deepagents.code_execution.docker import DockerSandboxBackend, DockerSandboxConfig
 from ultra_deepagents.code_execution.paths import resolve_workspace_file
 from ultra_deepagents.code_execution.progress import set_execute_progress_sink
-from ultra_deepagents.run_folders import PRIVATE_FOLDER
+from ultra_deepagents.run_folders import PRIVATE_FOLDER, private_run_folder
 from worker_stand_ins import Docker, until
 
 
@@ -695,6 +695,18 @@ def test_clean_up_removes_what_a_killed_worker_had_not_finished(tmp_path: Path):
     assert removed == expired
     assert not any(folder.exists() for folder in expired)
     assert all(folder.exists() for folder in (*kept, outputs))
+
+
+def test_the_clean_up_keeps_the_private_folder_of_a_run_that_is_taken_up_again(tmp_path: Path):
+    workspace = tmp_path / "run-1"
+    workspace.mkdir()
+    folder = private_run_folder(workspace)
+    os.utime(folder, (1.0, 1.0))
+
+    private_run_folder(workspace)
+
+    assert cleanup_expired_code_workspaces(root_dir=tmp_path, retention_seconds=60) == []
+    assert folder.is_dir()
 
 
 def test_cleanup_expired_code_workspaces_disabled_when_retention_not_positive(tmp_path: Path):

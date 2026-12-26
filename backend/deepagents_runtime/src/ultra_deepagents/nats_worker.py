@@ -40,6 +40,7 @@ from ultra_deepagents.run_control import (
     renew_control_plane_run_lease,
 )
 from ultra_deepagents.run_events import EventPublishError, RunEvents, event_message, reads_notes
+from ultra_deepagents.run_folders import private_run_folder
 from ultra_deepagents.runner import run_job
 from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.worker.heartbeat import Heartbeat
@@ -146,8 +147,7 @@ def job_ack_extension_interval(settings: RuntimeSettings) -> float:
 
 def try_acquire_run_lock(settings: RuntimeSettings, run_id: str) -> RunLock | None:
     workspace_dir = Path(settings.workspace_root).expanduser() / run_id
-    workspace_dir.mkdir(parents=True, exist_ok=True)
-    handle = (workspace_dir / "run.lock").open("a+")
+    handle = (private_run_folder(workspace_dir) / "run.lock").open("a+")
     try:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError as exc:

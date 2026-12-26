@@ -1937,17 +1937,16 @@ type artifactResponse struct {
 }
 
 type uploadedFileRecord struct {
-	FileID             string          `json:"file_id"`
-	OriginalName       string          `json:"original_name"`
-	ContentType        string          `json:"content_type,omitempty"`
-	SizeBytes          int64           `json:"size_bytes"`
-	SHA256             string          `json:"sha256"`
-	CreatedAt          string          `json:"created_at"`
-	SourceURI          string          `json:"source_uri,omitempty"`
-	ProjectID          string          `json:"project_id,omitempty"`
-	PreviewURL         string          `json:"preview_url,omitempty"`
-	Principal          principalRecord `json:"principal,omitempty"`
-	TrustedSourceRunID string          `json:"-"`
+	FileID       string          `json:"file_id"`
+	OriginalName string          `json:"original_name"`
+	ContentType  string          `json:"content_type,omitempty"`
+	SizeBytes    int64           `json:"size_bytes"`
+	SHA256       string          `json:"sha256"`
+	CreatedAt    string          `json:"created_at"`
+	SourceURI    string          `json:"source_uri,omitempty"`
+	ProjectID    string          `json:"project_id,omitempty"`
+	PreviewURL   string          `json:"preview_url,omitempty"`
+	Principal    principalRecord `json:"principal,omitempty"`
 }
 
 type uploadFilesResponse struct {
@@ -2039,7 +2038,6 @@ type resourceRecord struct {
 	Tags                 []string                    `json:"tags,omitempty"`
 	Metadata             domain.JSONMap              `json:"metadata,omitempty"`
 	ShareSummary         domain.ResourceShareSummary `json:"share_summary,omitempty"`
-	TrustedSourceRunID   string                      `json:"-"`
 }
 
 type principalRecord struct {
@@ -3334,20 +3332,15 @@ func (deps ServerDeps) handleUploadFiles(w http.ResponseWriter, r *http.Request)
 	if !authorized {
 		return
 	}
+	files, ok := deps.files(w)
+	if !ok {
+		return
+	}
 	if r.ContentLength > directUploadMaxBodyBytes {
 		writeDirectUploadTooLarge(w)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, directUploadMaxBodyBytes)
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
 	if err := r.ParseMultipartForm(64 << 20); err != nil {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
@@ -3362,45 +3355,35 @@ func (deps ServerDeps) handleUploadFiles(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	principal := authority.Principal
-	projectID := strings.TrimSpace(r.FormValue("project_id"))
+	upload := resources.Upload{
+		Owner:      resources.Owner(authority.Principal),
+		ProjectID:  strings.TrimSpace(r.FormValue("project_id")),
+		SourceType: "upload",
+		Event:      "resource.uploaded",
+	}
+	if authority.Worker {
+		upload.RunID = authority.Run.RunID
+	}
 	uploaded := make([]uploadedFileRecord, 0, len(r.MultipartForm.File["files"]))
 	for _, header := range r.MultipartForm.File["files"] {
-		record, err := saveUploadedFile(root, header, principal, projectID)
+		resource, err := ingestFormFile(r.Context(), files, upload, header)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err)
-			return
-		}
-		if authority.Worker {
-			record.TrustedSourceRunID = authority.Run.RunID
-		}
-		if err := deps.resources.CheckRoom(r.Context(), resources.Owner(principal), domain.ResourceRequest{ProjectID: record.ProjectID, Resources: 1, Bytes: record.SizeBytes}); err != nil {
-			if cleanupErr := rollbackUncatalogedUpload(r.Context(), root, record); cleanupErr != nil {
-				slog.ErrorContext(r.Context(), "a refused upload was not removed",
-					"resource_id", record.FileID, "error", cleanupErr)
-				writeError(w, http.StatusInternalServerError, fmt.Errorf("quota rollback cleanup failed: %w", cleanupErr))
-				return
-			}
 			writeStoreError(w, err)
 			return
 		}
-		if err := deps.catalogUploadedFile(r.Context(), root, record, "resource.uploaded"); err != nil {
-			var unknownOutcome *catalogWriteOutcomeUnknownError
-			if errors.As(err, &unknownOutcome) {
-				if intentErr := writeUploadCatalogReconciliationIntent(root, record); intentErr != nil {
-					err = errors.Join(err, fmt.Errorf("persist catalog reconciliation intent: %w", intentErr))
-				}
-				slog.ErrorContext(r.Context(), "upload catalog outcome is ambiguous; retaining owned bytes for reconciliation",
-					"resource_id", record.FileID, "error", err)
-			} else if cleanupErr := rollbackUncatalogedUpload(r.Context(), root, record); cleanupErr != nil {
-				err = errors.Join(err, fmt.Errorf("uncataloged upload cleanup failed: %w", cleanupErr))
-			}
-			writeError(w, http.StatusInternalServerError, err)
-			return
-		}
-		uploaded = append(uploaded, record)
+		uploaded = append(uploaded, uploadedFileRecordFromCatalog(resource))
 	}
 	writeJSON(w, http.StatusOK, uploadFilesResponse{FileCount: len(uploaded), Uploaded: uploaded})
+}
+
+func ingestFormFile(ctx context.Context, files *resources.Service, upload resources.Upload, header *multipart.FileHeader) (domain.ResourceRecord, error) {
+	body, err := header.Open()
+	if err != nil {
+		return domain.ResourceRecord{}, err
+	}
+	defer body.Close()
+	upload.Name, upload.ContentType = header.Filename, header.Header.Get("Content-Type")
+	return files.Ingest(ctx, upload, body)
 }
 
 func (deps ServerDeps) handleCreateUploadSession(w http.ResponseWriter, r *http.Request) {
@@ -9394,10 +9377,6 @@ func (deps ServerDeps) migrateUploadCatalog(ctx context.Context, root string) er
 	return nil
 }
 
-func (deps ServerDeps) catalogUploadedFile(ctx context.Context, root string, record uploadedFileRecord, eventType string) error {
-	return deps.catalogUploadedFileWithEventMetadata(ctx, root, record, eventType, nil)
-}
-
 func (deps ServerDeps) catalogUploadedFileWithEventMetadata(ctx context.Context, root string, record uploadedFileRecord, eventType string, eventMetadata domain.JSONMap) error {
 	resource, _, err := findUploadResourceWithDeps(deps, root, record.FileID)
 	if err != nil {
@@ -9415,7 +9394,6 @@ func (deps ServerDeps) catalogUploadedFileWithEventMetadata(ctx context.Context,
 		contentType != "application/octet-stream" {
 		resource.ContentType = contentType
 	}
-	resource.TrustedSourceRunID = record.TrustedSourceRunID
 	return deps.catalogResourceRecordWithEventMetadata(ctx, root, resource, eventType, eventMetadata)
 }
 
@@ -9528,10 +9506,6 @@ func (deps ServerDeps) catalogResourceRecordAtPathWithEventMetadata(ctx context.
 			return err
 		}
 	}
-	if err := removeUploadCatalogReconciliationIntent(root, resource.ResourceID); err != nil {
-		slog.WarnContext(ctx, "cataloged resource retains a stale reconciliation intent",
-			"resource_id", resource.ResourceID, "error", err)
-	}
 	deps.recordResourceEvent(ctx, resource.ResourceID, requestPrincipal{
 		UserID: record.Principal.UserID,
 		OrgID:  record.Principal.OrgID,
@@ -9546,10 +9520,6 @@ func (deps ServerDeps) catalogResourceRecordAtPathWithEventMetadata(ctx context.
 func uploadCatalogMetadataForPath(path string, record resourceRecord) domain.JSONMap {
 	metadata := domain.JSONMap{
 		"source": "upload_store",
-	}
-	if sourceRunID := strings.TrimSpace(record.TrustedSourceRunID); sourceRunID != "" {
-		metadata["source_run_id"] = sourceRunID
-		metadata["source_authority"] = "trusted_worker_run"
 	}
 	if header := uploadImageHeaderMetadataForPath(path, record); len(header) > 0 {
 		metadata["image_header"] = header
@@ -9757,62 +9727,6 @@ func uploadSessionEventMetadata(session domain.UploadSessionRecord) domain.JSONM
 	return metadata
 }
 
-func saveUploadedFile(root string, header *multipart.FileHeader, principal requestPrincipal, projectID string) (uploadedFileRecord, error) {
-	source, err := header.Open()
-	if err != nil {
-		return uploadedFileRecord{}, err
-	}
-	defer source.Close()
-
-	fileID := domain.NewID("file")
-	originalName := resources.SafeFilename(header.Filename)
-	target := filepath.Join(root, fileID+"__"+originalName)
-	if !resources.PathIsUnderRoot(root, target) {
-		return uploadedFileRecord{}, errUnsafeArtifactPath
-	}
-	destination, err := os.Create(target)
-	if err != nil {
-		return uploadedFileRecord{}, err
-	}
-	hasher := sha256.New()
-	size, copyErr := io.Copy(io.MultiWriter(destination, hasher), source)
-	closeErr := destination.Close()
-	if copyErr != nil {
-		_ = os.Remove(target)
-		return uploadedFileRecord{}, copyErr
-	}
-	if closeErr != nil {
-		_ = os.Remove(target)
-		return uploadedFileRecord{}, closeErr
-	}
-	info, err := os.Stat(target)
-	if err != nil {
-		return uploadedFileRecord{}, err
-	}
-	if info.Size() > 0 {
-		size = info.Size()
-	}
-	if err := writeUploadMetadataRecord(root, fileID, uploadMetadataRecord{Principal: principal.record(), ProjectID: strings.TrimSpace(projectID)}); err != nil {
-		_ = os.Remove(target)
-		return uploadedFileRecord{}, err
-	}
-	return uploadedFileRecord{
-		FileID:       fileID,
-		OriginalName: originalName,
-		ContentType:  contentTypeForUpload(originalName, header.Header.Get("Content-Type")),
-		SizeBytes:    size,
-		SHA256:       hex.EncodeToString(hasher.Sum(nil)),
-		CreatedAt:    info.ModTime().UTC().Format(time.RFC3339Nano),
-		PreviewURL:   "/v2/uploads/" + url.PathEscape(fileID) + "/preview",
-		ProjectID:    strings.TrimSpace(projectID),
-		Principal:    principal.record(),
-	}, nil
-}
-
-func rollbackUncatalogedUpload(ctx context.Context, root string, record uploadedFileRecord) error {
-	return resources.RemoveUploadedFile(ctx, root, record.FileID, filepath.Join(root, record.FileID+"__"+record.OriginalName))
-}
-
 func uploadMetadataPath(root string, fileID string) string {
 	return filepath.Join(root, ".meta", fileID+".json")
 }
@@ -9826,163 +9740,6 @@ type uploadMetadataRecord struct {
 	SourceURI  string          `json:"source_uri,omitempty"`
 	SourceType string          `json:"source_type,omitempty"`
 	ProjectID  string          `json:"project_id,omitempty"`
-}
-
-type uploadCatalogReconciliationIntent struct {
-	ResourceID     string          `json:"resource_id"`
-	SourceRelative string          `json:"source_relative"`
-	Principal      principalRecord `json:"principal"`
-	CreatedAt      time.Time       `json:"created_at"`
-}
-
-func readUploadCatalogReconciliationIntent(root string, resourceID string) (uploadCatalogReconciliationIntent, error) {
-	if !resources.SafeID(resourceID) {
-		return uploadCatalogReconciliationIntent{}, store.ErrNotFound
-	}
-	uploadRoot, err := os.OpenRoot(root)
-	if err != nil {
-		return uploadCatalogReconciliationIntent{}, err
-	}
-	defer uploadRoot.Close()
-	intentRoot, err := uploadRoot.OpenRoot(resources.RecoveryDir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return uploadCatalogReconciliationIntent{}, store.ErrNotFound
-		}
-		return uploadCatalogReconciliationIntent{}, err
-	}
-	defer intentRoot.Close()
-	name := resources.RecoveryName(resourceID)
-	file, err := intentRoot.Open(name)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return uploadCatalogReconciliationIntent{}, store.ErrNotFound
-		}
-		return uploadCatalogReconciliationIntent{}, err
-	}
-	info, statErr := file.Stat()
-	pathInfo, pathErr := intentRoot.Lstat(name)
-	if statErr != nil || pathErr != nil || !info.Mode().IsRegular() ||
-		!pathInfo.Mode().IsRegular() || !os.SameFile(info, pathInfo) {
-		_ = file.Close()
-		return uploadCatalogReconciliationIntent{}, errors.New("invalid catalog reconciliation intent")
-	}
-	payload, readErr := io.ReadAll(io.LimitReader(file, 1<<20))
-	closeErr := file.Close()
-	if readErr != nil {
-		return uploadCatalogReconciliationIntent{}, readErr
-	}
-	if closeErr != nil {
-		return uploadCatalogReconciliationIntent{}, closeErr
-	}
-	var intent uploadCatalogReconciliationIntent
-	if err := json.Unmarshal(payload, &intent); err != nil {
-		return uploadCatalogReconciliationIntent{}, fmt.Errorf("decode catalog reconciliation intent: %w", err)
-	}
-	intent.ResourceID = strings.TrimSpace(intent.ResourceID)
-	if intent.ResourceID != resourceID {
-		return uploadCatalogReconciliationIntent{}, errors.New("catalog reconciliation intent resource mismatch")
-	}
-	intent.SourceRelative, err = resources.CleanRelativePath(intent.SourceRelative)
-	if err != nil {
-		return uploadCatalogReconciliationIntent{}, errors.New("invalid catalog reconciliation source")
-	}
-	intent.Principal = normalizedResourcePrincipal(intent.Principal)
-	return intent, nil
-}
-
-func writeUploadCatalogReconciliationIntent(root string, record uploadedFileRecord) error {
-	resourceID := strings.TrimSpace(record.FileID)
-	if !resources.SafeID(resourceID) {
-		return errors.New("unsafe catalog reconciliation id")
-	}
-	sourcePath := filepath.Join(root, resourceID+"__"+record.OriginalName)
-	sourceRelative, ok := resources.RelativePath(root, sourcePath)
-	if !ok {
-		return errUnsafeArtifactPath
-	}
-	intent := uploadCatalogReconciliationIntent{
-		ResourceID: resourceID, SourceRelative: sourceRelative,
-		Principal: normalizedResourcePrincipal(record.Principal), CreatedAt: domain.Now(),
-	}
-	payload, err := json.Marshal(intent)
-	if err != nil {
-		return err
-	}
-	uploadRoot, err := os.OpenRoot(root)
-	if err != nil {
-		return err
-	}
-	defer uploadRoot.Close()
-	if err := uploadRoot.MkdirAll(resources.RecoveryDir, 0o700); err != nil {
-		return err
-	}
-	intentRoot, err := uploadRoot.OpenRoot(resources.RecoveryDir)
-	if err != nil {
-		return err
-	}
-	defer intentRoot.Close()
-	name := resources.RecoveryName(resourceID)
-	file, err := intentRoot.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
-	if err != nil {
-		if !errors.Is(err, os.ErrExist) {
-			return err
-		}
-		existing, readErr := readUploadCatalogReconciliationIntent(root, resourceID)
-		if readErr != nil {
-			return readErr
-		}
-		if existing.ResourceID != intent.ResourceID || existing.SourceRelative != intent.SourceRelative ||
-			existing.Principal != intent.Principal {
-			return errors.New("catalog reconciliation intent conflicts with existing ownership")
-		}
-		return nil
-	}
-	created := true
-	defer func() {
-		if created {
-			_ = intentRoot.Remove(name)
-		}
-	}()
-	if _, err := file.Write(append(payload, '\n')); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	if err := resources.SyncDirectory(intentRoot); err != nil {
-		return err
-	}
-	created = false
-	return nil
-}
-
-func removeUploadCatalogReconciliationIntent(root string, resourceID string) error {
-	if !resources.SafeID(resourceID) {
-		return errors.New("unsafe catalog reconciliation id")
-	}
-	uploadRoot, err := os.OpenRoot(root)
-	if err != nil {
-		return err
-	}
-	defer uploadRoot.Close()
-	intentRoot, err := uploadRoot.OpenRoot(resources.RecoveryDir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	defer intentRoot.Close()
-	if err := intentRoot.Remove(resources.RecoveryName(resourceID)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return resources.SyncDirectory(intentRoot)
 }
 
 func writeUploadMetadataRecord(root string, fileID string, payload uploadMetadataRecord) error {

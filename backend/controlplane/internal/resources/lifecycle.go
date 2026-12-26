@@ -1354,48 +1354,6 @@ func removeOwnedResourceNamespaceCore(
 	return freed, errors.Join(errs...)
 }
 
-func RemoveUploadedFile(ctx context.Context, root string, fileID string, sourcePath string) error {
-	if !SafeID(fileID) {
-		return errors.New("unsafe upload id")
-	}
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-	defer cancel()
-	uploadRoot, err := os.OpenRoot(root)
-	if err != nil {
-		return err
-	}
-	defer uploadRoot.Close()
-	sourceRelative := ""
-	if strings.TrimSpace(sourcePath) != "" {
-		var ok bool
-		sourceRelative, ok = RelativePath(root, sourcePath)
-		if !ok {
-			return errors.New("the file is outside the upload folder")
-		}
-	}
-	if err := ValidateSourcePath(uploadRoot, sourceRelative, true); err != nil {
-		return err
-	}
-	lock, err := acquireResourceLifecycleCleanupLock(cleanupCtx, uploadRoot, fileID, "")
-	if err != nil {
-		return err
-	}
-	defer lock.Release()
-	if err := ValidateSourcePath(uploadRoot, sourceRelative, true); err != nil {
-		return err
-	}
-	if err := ensureResourceFilesystemTombstone(uploadRoot, fileID); err != nil {
-		return err
-	}
-	if err := removeResourceFilesystemDeleteFence(uploadRoot, fileID); err != nil {
-		return err
-	}
-	if _, err := removeOwnedResourceNamespace(uploadRoot, fileID, sourceRelative); err != nil {
-		return err
-	}
-	return lock.removePath()
-}
-
 func RemovePurgedFile(
 	ctx context.Context,
 	root *os.Root,

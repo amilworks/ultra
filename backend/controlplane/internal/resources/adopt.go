@@ -90,7 +90,7 @@ func (s *Service) Ingest(ctx context.Context, upload Upload, body io.Reader) (do
 
 func (s *Service) stage(name string, write func(io.Writer) error) (StagedFile, error) {
 	folder := filepath.Join(s.root, incomingFolder)
-	if err := os.MkdirAll(folder, 0o700); err != nil {
+	if err := errors.Join(os.MkdirAll(s.root, 0o755), os.MkdirAll(folder, 0o700)); err != nil {
 		return StagedFile{}, err
 	}
 	staged := StagedFile{ID: domain.NewID("file")}

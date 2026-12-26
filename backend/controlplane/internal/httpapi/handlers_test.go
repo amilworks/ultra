@@ -5434,14 +5434,7 @@ func TestV2UploadReconcilesCommitAcknowledgementLossWithoutDeletingSource(t *tes
 func TestV2UploadRetainsDurableReconciliationIntentOnUnknownCatalogOutcome(t *testing.T) {
 	t.Parallel()
 	uploadRoot := t.TempDir()
-	// Simulate a steady-state process whose one-time filesystem migration already
-	// completed. The ambiguous write must be repaired by the durable intent
-	// worker itself, not incidentally by a later list request starting migration.
-	uploadCatalogMigrations.Store(uploadRoot, &uploadCatalogMigrationState{done: true})
-	t.Cleanup(func() { uploadCatalogMigrations.Delete(uploadRoot) })
-	catalog := &unknownOutcomeUploadStore{
-		MemoryStore: store.NewMemoryStore(), failWrites: true, failLookups: true,
-	}
+	catalog := &refusingCatalog{MemoryStore: store.NewMemoryStore(), err: store.ErrOutcomeUnknown}
 	router := NewRouter(ServerDeps{
 		Version: "test-version", Runs: runcontrol.NewService(catalog, eventbus.NewMemoryBus()),
 		Store: catalog, UploadRoot: uploadRoot,
@@ -5485,52 +5478,28 @@ func TestV2UploadRetainsDurableReconciliationIntentOnUnknownCatalogOutcome(t *te
 		}
 	}
 
-	catalog.setFailures(false, false)
-	listResources := func(activeRouter http.Handler) {
-		t.Helper()
-		request := httptest.NewRequest(http.MethodGet, "/v2/resources", nil)
-		request.Header.Set("X-Ultra-User-Id", "unknown-user")
-		request.Header.Set("X-Ultra-Org-Id", "unknown-org")
-		response := httptest.NewRecorder()
-		activeRouter.ServeHTTP(response, request)
-		if response.Code != http.StatusOK {
-			t.Fatalf("resource list status = %d body=%s", response.Code, response.Body.String())
-		}
-	}
+	catalog.err = nil
 	recovery, err := NewResources(ServerDeps{Store: catalog, UploadRoot: uploadRoot})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := recovery.Recover(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	resource, err := catalog.GetResourceForUser(context.Background(), retained.FileID, "unknown-user", "unknown-org")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(uploadRoot, resource.StoragePath)); err != nil {
-		t.Fatalf("reconciled catalog row points at removed data: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(uploadRoot, resources.RecoveryDir, resources.RecoveryName(retained.FileID))); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("reconciliation intent survived successful catalog repair: %v", err)
-	}
-	if writes := catalog.successfulWriteCount(); writes != 1 {
-		t.Fatalf("successful catalog reconciliation writes = %d, want exactly one", writes)
-	}
-	// Repeated requests and a fresh process state are idempotent: neither path
-	// duplicates nor loses the repaired resource.
-	listResources(router)
-	uploadCatalogMigrations.Delete(uploadRoot)
-	restartedRouter := NewRouter(ServerDeps{
-		Version: "test-version", Runs: runcontrol.NewService(catalog, eventbus.NewMemoryBus()),
-		Store: catalog, UploadRoot: uploadRoot,
-	})
-	listResources(restartedRouter)
-	page, err := catalog.ListResourcesForUser(context.Background(), domain.ResourceListInput{
-		UserID: "unknown-user", OrgID: "unknown-org", Limit: 20,
-	})
-	if err != nil || page.TotalCount != 1 {
-		t.Fatalf("reconciled catalog after replay/restart = %+v err=%v, want one resource", page, err)
+	// The second pass finds nothing left to do.
+	for range 2 {
+		if err := recovery.Recover(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		page, err := catalog.ListResourcesForUser(context.Background(), domain.ResourceListInput{
+			UserID: "unknown-user", OrgID: "unknown-org", Limit: 20,
+		})
+		if err != nil || page.TotalCount != 1 || page.Resources[0].ResourceID != retained.FileID {
+			t.Fatalf("catalog after the recovery = %+v err=%v, want the uploaded file", page, err)
+		}
+		if _, err := os.Stat(filepath.Join(uploadRoot, page.Resources[0].StoragePath)); err != nil {
+			t.Fatalf("recovered catalog row points at removed data: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(uploadRoot, resources.RecoveryDir, resources.RecoveryName(retained.FileID))); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the recovery file survived the recovery: %v", err)
+		}
 	}
 }
 
@@ -7198,19 +7167,19 @@ type commitThenErrorUploadStore struct {
 	failOnce bool
 }
 
-func (s *commitThenErrorUploadStore) UpsertResource(ctx context.Context, input domain.UpsertResourceInput) (domain.ResourceRecord, error) {
-	resource, err := s.MemoryStore.UpsertResource(ctx, input)
+func (s *commitThenErrorUploadStore) AdoptResource(ctx context.Context, input domain.AdoptResourceInput) (domain.AdoptResourceResult, error) {
+	result, err := s.MemoryStore.AdoptResource(ctx, input)
 	if err != nil {
-		return domain.ResourceRecord{}, err
+		return domain.AdoptResourceResult{}, err
 	}
 	s.mu.Lock()
 	fail := s.failOnce
 	s.failOnce = false
 	s.mu.Unlock()
 	if fail {
-		return domain.ResourceRecord{}, errors.New("catalog commit acknowledgement lost")
+		return domain.AdoptResourceResult{}, store.ErrOutcomeUnknown
 	}
-	return resource, nil
+	return result, nil
 }
 
 type commitThenErrorResourceLifecycleStore struct {
@@ -7361,63 +7330,6 @@ func (s *commitThenErrorResourceLifecycleStore) RestoreResourceForUserWithEvent(
 		return domain.ResourceLifecycleMutationResult{}, errors.New("restore commit acknowledgement lost")
 	}
 	return result, nil
-}
-
-type unknownOutcomeUploadStore struct {
-	*store.MemoryStore
-	mu               sync.RWMutex
-	failWrites       bool
-	failLookups      bool
-	successfulWrites int
-}
-
-func (s *unknownOutcomeUploadStore) setFailures(writes bool, lookups bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.failWrites = writes
-	s.failLookups = lookups
-}
-
-func (s *unknownOutcomeUploadStore) UpsertResource(ctx context.Context, input domain.UpsertResourceInput) (domain.ResourceRecord, error) {
-	s.mu.RLock()
-	fail := s.failWrites
-	s.mu.RUnlock()
-	if fail {
-		return domain.ResourceRecord{}, errors.New("catalog write outcome unavailable")
-	}
-	record, err := s.MemoryStore.UpsertResource(ctx, input)
-	if err == nil {
-		s.mu.Lock()
-		s.successfulWrites++
-		s.mu.Unlock()
-	}
-	return record, err
-}
-
-func (s *unknownOutcomeUploadStore) AdoptResource(ctx context.Context, input domain.AdoptResourceInput) (domain.AdoptResourceResult, error) {
-	result, err := s.MemoryStore.AdoptResource(ctx, input)
-	if err == nil {
-		s.mu.Lock()
-		s.successfulWrites++
-		s.mu.Unlock()
-	}
-	return result, err
-}
-
-func (s *unknownOutcomeUploadStore) successfulWriteCount() int {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.successfulWrites
-}
-
-func (s *unknownOutcomeUploadStore) GetResourceForUser(ctx context.Context, resourceID string, userID string, orgID string) (domain.ResourceRecord, error) {
-	s.mu.RLock()
-	fail := s.failLookups
-	s.mu.RUnlock()
-	if fail {
-		return domain.ResourceRecord{}, errors.New("catalog reconciliation lookup unavailable")
-	}
-	return s.MemoryStore.GetResourceForUser(ctx, resourceID, userID, orgID)
 }
 
 type uploadFileFixture struct {

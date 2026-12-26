@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
@@ -415,7 +416,15 @@ func TestNiftiDecompressionDoesNotBlockDeletionOrPublishLate(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("NIfTI decompression did not start")
 	}
-	if err := resources.RemoveUploadedFile(context.Background(), rootPath, resourceID, filepath.Join(rootPath, sourceName)); err != nil {
+	mem := store.NewMemoryStore()
+	if _, err := mem.UpsertResource(context.Background(), domain.UpsertResourceInput{
+		ResourceID: resourceID, OwnerUserID: "nifti-user", StoragePath: sourceName,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := resources.New(rootPath, mem, nil).SoftDelete(context.Background(), domain.ResourceLifecycleMutationInput{
+		ResourceID: resourceID, OwnerUserID: "nifti-user",
+	}); err != nil {
 		t.Fatalf("deletion waited on NIfTI decompression: %v", err)
 	}
 

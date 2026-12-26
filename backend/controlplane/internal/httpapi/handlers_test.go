@@ -1656,9 +1656,7 @@ func TestV2AdminUsersIncludeResourceCatalogAccounting(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UpsertResource deleted: %v", err)
 	}
-	if _, err := mem.SoftDeleteResourceForUser(ctx, "file_deleted", account.UserID, "local-org", time.Now()); err != nil {
-		t.Fatalf("SoftDeleteResourceForUser: %v", err)
-	}
+	softDelete(t, mem, "file_deleted", account.UserID, "local-org", time.Now())
 
 	usersReq := httptest.NewRequest(http.MethodGet, "/v2/admin/users?q=researcher@example.org", nil)
 	usersRec := httptest.NewRecorder()
@@ -7117,25 +7115,6 @@ type failBeforeDeleteResourceLifecycleStore struct {
 	failed         bool
 }
 
-func (s *failBeforeRestoreResourceLifecycleStore) RestoreResourceForUser(
-	ctx context.Context,
-	resourceID string,
-	userID string,
-	orgID string,
-	restoredAt time.Time,
-) (domain.ResourceRecord, error) {
-	s.mu.Lock()
-	shouldFail := resourceID == s.failResourceID && !s.failed
-	if shouldFail {
-		s.failed = true
-	}
-	s.mu.Unlock()
-	if shouldFail {
-		return domain.ResourceRecord{}, errors.New("injected restore failure before commit")
-	}
-	return s.MemoryStore.RestoreResourceForUser(ctx, resourceID, userID, orgID, restoredAt)
-}
-
 func (s *failBeforeRestoreResourceLifecycleStore) RestoreResourceForUserWithEvent(
 	ctx context.Context,
 	input domain.ResourceLifecycleMutationInput,
@@ -7168,27 +7147,6 @@ func (s *failBeforeDeleteResourceLifecycleStore) SoftDeleteResourceForUserWithEv
 	return s.MemoryStore.SoftDeleteResourceForUserWithEvent(ctx, input)
 }
 
-func (s *commitThenErrorResourceLifecycleStore) SoftDeleteResourceForUser(
-	ctx context.Context,
-	resourceID string,
-	userID string,
-	orgID string,
-	deletedAt time.Time,
-) (domain.ResourceRecord, error) {
-	record, err := s.MemoryStore.SoftDeleteResourceForUser(ctx, resourceID, userID, orgID, deletedAt)
-	if err != nil {
-		return domain.ResourceRecord{}, err
-	}
-	s.mu.Lock()
-	fail := s.failDeleteOnce
-	s.failDeleteOnce = false
-	s.mu.Unlock()
-	if fail {
-		return domain.ResourceRecord{}, errors.New("soft-delete commit acknowledgement lost")
-	}
-	return record, nil
-}
-
 func (s *commitThenErrorResourceLifecycleStore) SoftDeleteResourceForUserWithEvent(
 	ctx context.Context,
 	input domain.ResourceLifecycleMutationInput,
@@ -7205,27 +7163,6 @@ func (s *commitThenErrorResourceLifecycleStore) SoftDeleteResourceForUserWithEve
 		return domain.ResourceLifecycleMutationResult{}, errors.New("soft-delete commit acknowledgement lost")
 	}
 	return result, nil
-}
-
-func (s *commitThenErrorResourceLifecycleStore) RestoreResourceForUser(
-	ctx context.Context,
-	resourceID string,
-	userID string,
-	orgID string,
-	restoredAt time.Time,
-) (domain.ResourceRecord, error) {
-	record, err := s.MemoryStore.RestoreResourceForUser(ctx, resourceID, userID, orgID, restoredAt)
-	if err != nil {
-		return domain.ResourceRecord{}, err
-	}
-	s.mu.Lock()
-	fail := s.failRestoreOnce
-	s.failRestoreOnce = false
-	s.mu.Unlock()
-	if fail {
-		return domain.ResourceRecord{}, errors.New("restore commit acknowledgement lost")
-	}
-	return record, nil
 }
 
 func (s *commitThenErrorResourceLifecycleStore) RestoreResourceForUserWithEvent(
@@ -8570,13 +8507,9 @@ func TestV2ResourceBulkRestoreIsAtomicAndAudited(t *testing.T) {
 		}
 	}
 	for _, resourceID := range []string{"bulk_restore_a", "bulk_restore_b"} {
-		if _, err := mem.SoftDeleteResourceForUser(context.Background(), resourceID, "alice", "org-a", now.Add(time.Minute)); err != nil {
-			t.Fatalf("SoftDeleteResourceForUser(%s): %v", resourceID, err)
-		}
+		softDelete(t, mem, resourceID, "alice", "org-a", now.Add(time.Minute))
 	}
-	if _, err := mem.SoftDeleteResourceForUser(context.Background(), "bulk_restore_foreign", "carol", "org-c", now.Add(time.Minute)); err != nil {
-		t.Fatalf("SoftDeleteResourceForUser(foreign): %v", err)
-	}
+	softDelete(t, mem, "bulk_restore_foreign", "carol", "org-c", now.Add(time.Minute))
 
 	atomicReq := httptest.NewRequest(http.MethodPost, "/v2/resources/restore/bulk", strings.NewReader(`{
 		"resource_ids":["bulk_restore_a","bulk_restore_foreign"]
@@ -8666,11 +8599,7 @@ func TestV2ResourceBulkRestoreRetryResumesWithoutDuplicateEvents(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("UpsertResource(%s): %v", resourceID, err)
 		}
-		if _, err := mem.SoftDeleteResourceForUser(
-			context.Background(), resourceID, "alice", "org-a", now.Add(time.Minute),
-		); err != nil {
-			t.Fatalf("SoftDeleteResourceForUser(%s): %v", resourceID, err)
-		}
+		softDelete(t, mem, resourceID, "alice", "org-a", now.Add(time.Minute))
 	}
 
 	requestRestore := func() *httptest.ResponseRecorder {
@@ -8773,9 +8702,7 @@ func TestV2ResourcesListDeletedStatusIsOwnerOnlyAndRestorable(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("CreateResourceShareGrant: %v", err)
 	}
-	if _, err := mem.SoftDeleteResourceForUser(context.Background(), "deleted_alice_resource", "alice", "org-a", now.Add(time.Minute)); err != nil {
-		t.Fatalf("SoftDeleteResourceForUser: %v", err)
-	}
+	softDelete(t, mem, "deleted_alice_resource", "alice", "org-a", now.Add(time.Minute))
 
 	activeReq := httptest.NewRequest(http.MethodGet, "/v2/resources?limit=20", nil)
 	activeReq.Header.Set("X-Ultra-User-Id", "alice")

@@ -2680,70 +2680,6 @@ func (s *MemoryStore) ListResourcesForUser(ctx context.Context, input domain.Res
 	return s.resourcePageLocked(files, input), nil
 }
 
-func (s *MemoryStore) BulkTagResourcesForUser(ctx context.Context, input domain.BulkTagResourcesInput) (domain.BulkTagResourcesResult, error) {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	resourceIDs := uniqueTrimmedStrings(input.ResourceIDs)
-	tags := normalizeResourceTags(input.Tags)
-	if len(resourceIDs) == 0 || len(tags) == 0 {
-		return domain.BulkTagResourcesResult{}, ErrNotFound
-	}
-	ownerUserID := strings.TrimSpace(input.OwnerUserID)
-	ownerOrgID := strings.TrimSpace(input.OwnerOrgID)
-	for _, resourceID := range resourceIDs {
-		resource, ok := s.resources[resourceID]
-		if !ok || !resourceVisibleToOwner(resource, ownerUserID, ownerOrgID) || strings.TrimSpace(resource.Status) != "active" {
-			return domain.BulkTagResourcesResult{}, ErrNotFound
-		}
-	}
-	ts := input.TS
-	if ts.IsZero() {
-		ts = domain.Now()
-	}
-	actorUserID := strings.TrimSpace(input.ActorUserID)
-	if actorUserID == "" {
-		actorUserID = ownerUserID
-	}
-	actorOrgID := strings.TrimSpace(input.ActorOrgID)
-	if actorOrgID == "" {
-		actorOrgID = ownerOrgID
-	}
-	resources := make([]domain.ResourceRecord, 0, len(resourceIDs))
-	events := make([]domain.ResourceEventRecord, 0, len(resourceIDs))
-	for _, resourceID := range resourceIDs {
-		resource := s.resources[resourceID]
-		existingTags := tagsForResource(resource)
-		resource.Tags = mergeResourceTags(existingTags, tags)
-		resource.Metadata = resourceMetadataWithTags(resource.Metadata, resource.Tags)
-		resource.UpdatedAt = ts.UTC()
-		s.resources[resourceID] = resource
-		event := domain.ResourceEventRecord{
-			EventID:     domain.NewID("resource_event"),
-			ResourceID:  resourceID,
-			ActorUserID: actorUserID,
-			ActorOrgID:  actorOrgID,
-			EventType:   "resource.tagged",
-			TS:          ts.UTC(),
-			Metadata: domain.JSONMap{
-				"tags_added": append([]string(nil), tags...),
-				"tags":       append([]string(nil), resource.Tags...),
-			},
-		}
-		if len(input.Metadata) > 0 {
-			event.Metadata["request"] = cloneResourceMetadataValue(input.Metadata)
-		}
-		s.resourceEvents = append(s.resourceEvents, event)
-		resources = append(resources, resourceWithNormalizedTags(resource))
-		events = append(events, event)
-	}
-	return domain.BulkTagResourcesResult{
-		UpdatedCount: len(resources),
-		Resources:    resources,
-		Events:       events,
-	}, nil
-}
-
 func (s *MemoryStore) ListResources(ctx context.Context, limit int, offset int) ([]domain.ResourceRecord, error) {
 	_ = ctx
 	s.mu.RLock()
@@ -2794,47 +2730,6 @@ func (s *MemoryStore) GetResourceLifecycleStatus(ctx context.Context, resourceID
 		return "", false, nil
 	}
 	return strings.TrimSpace(resource.Status), true, nil
-}
-
-func (s *MemoryStore) SoftDeleteResourceForUser(ctx context.Context, resourceID string, userID string, orgID string, deletedAt time.Time) (domain.ResourceRecord, error) {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	resource, ok := s.resources[strings.TrimSpace(resourceID)]
-	if !ok || !resourceVisibleToOwner(resource, userID, orgID) || strings.TrimSpace(resource.Status) != "active" {
-		return domain.ResourceRecord{}, ErrNotFound
-	}
-	if deletedAt.IsZero() {
-		deletedAt = domain.Now()
-	}
-	resource.Status = "deleted"
-	resource.DeletedAt = deletedAt.UTC()
-	resource.RetentionExpiresAt = resource.DeletedAt.Add(defaultResourceRetention)
-	resource.UpdatedAt = resource.DeletedAt
-	s.resources[resource.ResourceID] = resource
-	return resource, nil
-}
-
-func (s *MemoryStore) RestoreResourceForUser(ctx context.Context, resourceID string, userID string, orgID string, restoredAt time.Time) (domain.ResourceRecord, error) {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	resource, ok := s.resources[strings.TrimSpace(resourceID)]
-	if !ok || !resourceVisibleToOwner(resource, userID, orgID) ||
-		strings.TrimSpace(resource.Status) != "deleted" ||
-		resource.RetentionExpiresAt.IsZero() ||
-		!resource.RetentionExpiresAt.After(domain.Now()) {
-		return domain.ResourceRecord{}, ErrNotFound
-	}
-	if restoredAt.IsZero() {
-		restoredAt = domain.Now()
-	}
-	resource.Status = "active"
-	resource.DeletedAt = time.Time{}
-	resource.RetentionExpiresAt = time.Time{}
-	resource.UpdatedAt = restoredAt.UTC()
-	s.resources[resource.ResourceID] = resource
-	return resource, nil
 }
 
 func (s *MemoryStore) SoftDeleteResourceForUserWithEvent(

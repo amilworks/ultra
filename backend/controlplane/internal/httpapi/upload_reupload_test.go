@@ -58,10 +58,8 @@ func TestReuploadAfterDeleteStartsFreshSession(t *testing.T) {
 		t.Fatal("first upload produced no resource")
 	}
 
-	// The scientist deletes the resource (soft-delete), then re-uploads the same file.
-	if _, err := mem.SoftDeleteResourceForUser(context.Background(), resID, user, org, time.Now()); err != nil {
-		t.Fatalf("soft delete: %v", err)
-	}
+	// The scientist deletes the resource, then uploads the same file again.
+	softDelete(t, mem, resID, user, org, time.Now())
 
 	// Re-create must NOT 409 / replay the dead completed session — it must return a FRESH
 	// active session (201), because the committed resource is gone.

@@ -795,11 +795,7 @@ func TestMemoryStorePurgeClaimedResourceCascadesMutableChildren(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := resourceStore.SoftDeleteResourceForUser(
-		ctx, resourceID, "alice", "org-a", time.Now().Add(-31*24*time.Hour),
-	); err != nil {
-		t.Fatal(err)
-	}
+	softDelete(t, resourceStore, resourceID, "alice", "org-a", time.Now().Add(-31*24*time.Hour))
 	claims, err := resourceStore.ClaimResourcesPastRetention(ctx, time.Minute, 10)
 	if err != nil || len(claims) != 1 || claims[0].ResourceID != resourceID {
 		t.Fatalf("claims = %+v err=%v, want target", claims, err)
@@ -851,68 +847,5 @@ func TestMemoryStorePurgeClaimedResourceCascadesMutableChildren(t *testing.T) {
 	}
 	if _, err := resourceStore.GetResourceForUser(ctx, resourceID, "old-grantee", "org-old"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("old grantee visibility after purge err = %v, want ErrNotFound", err)
-	}
-}
-
-func TestMemoryStoreBulkTagResourcesForUserAuditsEachResource(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	store := NewMemoryStore()
-	for _, resource := range []domain.UpsertResourceInput{
-		{
-			ResourceID:   "file_batch_a",
-			OwnerUserID:  "alice",
-			OwnerOrgID:   "org-a",
-			OriginalName: "batch-a.nii.gz",
-			SourceType:   "upload",
-			ResourceKind: "file",
-			Status:       "active",
-			Tags:         []string{"raw"},
-		},
-		{
-			ResourceID:   "file_batch_b",
-			OwnerUserID:  "alice",
-			OwnerOrgID:   "org-a",
-			OriginalName: "batch-b.nii.gz",
-			SourceType:   "upload",
-			ResourceKind: "file",
-			Status:       "active",
-		},
-	} {
-		if _, err := store.UpsertResource(ctx, resource); err != nil {
-			t.Fatalf("UpsertResource(%s): %v", resource.ResourceID, err)
-		}
-	}
-
-	result, err := store.BulkTagResourcesForUser(ctx, domain.BulkTagResourcesInput{
-		OwnerUserID: "alice",
-		OwnerOrgID:  "org-a",
-		ActorUserID: "alice",
-		ActorOrgID:  "org-a",
-		ResourceIDs: []string{"file_batch_a", "file_batch_b"},
-		Tags:        []string{"NPH", "MRI", "nph"},
-	})
-	if err != nil {
-		t.Fatalf("BulkTagResourcesForUser: %v", err)
-	}
-	if result.UpdatedCount != 2 || len(result.Resources) != 2 || len(result.Events) != 2 {
-		t.Fatalf("bulk tag result = %+v, want two resources and two audit events", result)
-	}
-	expectedTags := map[string][]string{
-		"file_batch_a": []string{"raw", "NPH", "MRI"},
-		"file_batch_b": []string{"NPH", "MRI"},
-	}
-	for _, resource := range result.Resources {
-		if !reflect.DeepEqual(resource.Tags, expectedTags[resource.ResourceID]) {
-			t.Fatalf("resource %s tags = %#v, want %#v", resource.ResourceID, resource.Tags, expectedTags[resource.ResourceID])
-		}
-		events, err := store.ListResourceEvents(ctx, resource.ResourceID, 10)
-		if err != nil {
-			t.Fatalf("ListResourceEvents(%s): %v", resource.ResourceID, err)
-		}
-		if len(events) != 1 || events[0].EventType != "resource.tagged" || events[0].Metadata["tags_added"] == nil {
-			t.Fatalf("events for %s = %+v, want resource.tagged audit event", resource.ResourceID, events)
-		}
 	}
 }

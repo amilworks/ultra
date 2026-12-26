@@ -48,7 +48,6 @@ type accountStore interface {
 
 // fileStore is the catalog of people's files.
 type fileStore interface {
-	UpsertResource(context.Context, domain.UpsertResourceInput) (domain.ResourceRecord, error)
 	GetResourceForUser(ctx context.Context, resourceID, userID, orgID string) (domain.ResourceRecord, error)
 	GetResourceForOwner(ctx context.Context, resourceID, userID, orgID string) (domain.ResourceRecord, error)
 	ListResources(ctx context.Context, limit, offset int) ([]domain.ResourceRecord, error)

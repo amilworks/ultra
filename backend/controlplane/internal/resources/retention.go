@@ -364,11 +364,7 @@ func reconcileResourceLifecyclePermanentTombstoneBatch(
 	}
 	for _, target := range targets {
 		resourceID := target.resourceID
-		_, cleanupErr := finalizeOwnedResourceNamespaceFromInventory(
-			uploadRoot,
-			resourceID,
-			derivativesByResource[resourceID],
-		)
+		_, cleanupErr := removeOwnedResourceNamespace(uploadRoot, resourceID, "", derivativesByResource[resourceID], 0, true)
 		if cleanupErr == nil {
 			cleanupErr = removeResourceFilesystemTerminalCleanupMarker(uploadRoot, resourceID)
 		}
@@ -599,8 +595,8 @@ func (s *Service) removeExpired(ctx context.Context, uploadRoot *os.Root, resour
 	if err := removeResourceFilesystemDeleteFence(uploadRoot, resource.ResourceID); err != nil {
 		return 0, fmt.Errorf("retire reversible delete fence: %w", err)
 	}
-	freed, err = removeOwnedResourceNamespaceFromInventory(
-		uploadRoot, resource.ResourceID, resource.source, derivatives, resource.SizeBytes,
+	freed, err = removeOwnedResourceNamespace(
+		uploadRoot, resource.ResourceID, resource.source, derivatives, resource.SizeBytes, false,
 	)
 	if err != nil {
 		return 0, fmt.Errorf("remove resource namespace: %w", err)

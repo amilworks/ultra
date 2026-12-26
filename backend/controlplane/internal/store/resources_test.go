@@ -25,7 +25,7 @@ type resourceStore interface {
 	CheckResourceLimits(context.Context, []domain.ResourceLimit, domain.ResourceRequest) error
 	GetResourceForOwner(context.Context, string, string, string) (domain.ResourceRecord, error)
 	UpdateResourceForUser(context.Context, domain.UpdateResourceInput) (domain.ResourceRecord, error)
-	SoftDeleteResourceForUser(context.Context, string, string, string, time.Time) (domain.ResourceRecord, error)
+	SoftDeleteResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
 	RestoreResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
 	ListResourceEvents(context.Context, string, int) ([]domain.ResourceEventRecord, error)
 
@@ -84,6 +84,18 @@ func TestCloseIdleUploadSessions(t *testing.T) {
 	})
 }
 
+// softDelete puts a file into the trash.
+func softDelete(t *testing.T, store interface {
+	SoftDeleteResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
+}, resourceID, owner, org string, at time.Time) {
+	t.Helper()
+	if _, err := store.SoftDeleteResourceForUserWithEvent(t.Context(), domain.ResourceLifecycleMutationInput{
+		ResourceID: resourceID, OwnerUserID: owner, OwnerOrgID: org, TS: at,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // newFile describes a file of owner whose content is text.
 func newFile(owner, text string) domain.AdoptResourceInput {
 	id := domain.NewID("file")
@@ -136,9 +148,7 @@ func TestAdoptResourceEntersAFileOnce(t *testing.T) {
 		if _, err := store.AdoptResource(ctx, other); !errors.Is(err, ErrConflict) {
 			t.Fatalf("another owner for the same id: %v, want a conflict", err)
 		}
-		if _, err := store.SoftDeleteResourceForUser(ctx, input.Resource.ResourceID, owner, "", time.Now()); err != nil {
-			t.Fatal(err)
-		}
+		softDelete(t, store, input.Resource.ResourceID, owner, "", time.Now())
 		if _, err := store.AdoptResource(ctx, input); !errors.Is(err, ErrConflict) {
 			t.Fatalf("a deleted file: %v, want a conflict", err)
 		}
@@ -184,9 +194,7 @@ func TestAdoptResourceFindsTheSameContent(t *testing.T) {
 			t.Fatal("a file of another person was used")
 		}
 		for _, input := range []domain.AdoptResourceInput{old, first} {
-			if _, err := store.SoftDeleteResourceForUser(ctx, input.Resource.ResourceID, owner, "", time.Now()); err != nil {
-				t.Fatal(err)
-			}
+			softDelete(t, store, input.Resource.ResourceID, owner, "", time.Now())
 		}
 		if result := adopt(again(owner)); result.Existing {
 			t.Fatal("a deleted file was used")
@@ -209,9 +217,7 @@ func TestResourceLimitsCountActiveFilesOfTheirScope(t *testing.T) {
 		}
 		add(owner, "1234")
 		add(colleague, "12345")
-		if _, err := store.SoftDeleteResourceForUser(ctx, add(owner, "deleted files do not count"), owner, org, time.Now()); err != nil {
-			t.Fatal(err)
-		}
+		softDelete(t, store, add(owner, "deleted files do not count"), owner, org, time.Now())
 
 		for _, scope := range []struct {
 			name, id  string
@@ -264,9 +270,7 @@ func TestARestoredFileHasToFit(t *testing.T) {
 			}
 		}
 		id := deleted.Resource.ResourceID
-		if _, err := store.SoftDeleteResourceForUser(ctx, id, owner, "", time.Now()); err != nil {
-			t.Fatal(err)
-		}
+		softDelete(t, store, id, owner, "", time.Now())
 		restore := func(maxBytes int64) error {
 			_, err := store.RestoreResourceForUserWithEvent(ctx, domain.ResourceLifecycleMutationInput{
 				ResourceID: id, OwnerUserID: owner, Limits: []domain.ResourceLimit{{ScopeType: "user", ScopeID: owner, MaxBytes: maxBytes}},
@@ -286,7 +290,7 @@ func TestARestoredFileHasToFit(t *testing.T) {
 		if err := restore(10); err != nil {
 			t.Fatalf("a file that just fits: %v", err)
 		}
-		if types := eventTypes(t, store, id); !slices.Equal(types, []string{"resource.restored", "resource.uploaded"}) {
+		if types := eventTypes(t, store, id); !slices.Equal(types, []string{"resource.deleted", "resource.restored", "resource.uploaded"}) {
 			t.Fatalf("events = %v, want one for the restored file", types)
 		}
 	})
@@ -340,9 +344,7 @@ func TestFilesThatFinishTogether(t *testing.T) {
 				if _, err := store.AdoptResource(ctx, input); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := store.SoftDeleteResourceForUser(ctx, input.Resource.ResourceID, input.Resource.OwnerUserID, "", time.Now()); err != nil {
-					t.Fatal(err)
-				}
+				softDelete(t, store, input.Resource.ResourceID, input.Resource.OwnerUserID, "", time.Now())
 			}
 			restored := accepted(t, together(func(index int) error {
 				_, err := store.RestoreResourceForUserWithEvent(ctx, domain.ResourceLifecycleMutationInput{
@@ -512,9 +514,7 @@ func TestAnUpdatedFileRemembersWhatChanged(t *testing.T) {
 		}
 		asUpdated("the refused updates")
 
-		if _, err := store.SoftDeleteResourceForUser(ctx, id, ann, "", at); err != nil {
-			t.Fatal(err)
-		}
+		softDelete(t, store, id, ann, "", at)
 		if _, err := store.UpdateResourceForUser(ctx, domain.UpdateResourceInput{ResourceID: id, UserID: ann, OriginalName: "late.ply"}); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("an update of a deleted file = %v, want not found", err)
 		}

@@ -3143,76 +3143,6 @@ func (s *PostgresStore) ListResourcesForUser(ctx context.Context, input domain.R
 	}, input)
 }
 
-func (s *PostgresStore) BulkTagResourcesForUser(ctx context.Context, input domain.BulkTagResourcesInput) (domain.BulkTagResourcesResult, error) {
-	resourceIDs := uniqueTrimmedStrings(input.ResourceIDs)
-	tags := normalizeResourceTags(input.Tags)
-	if len(resourceIDs) == 0 || len(tags) == 0 {
-		return domain.BulkTagResourcesResult{}, ErrNotFound
-	}
-	ownerUserID := strings.TrimSpace(input.OwnerUserID)
-	ownerOrgID := strings.TrimSpace(input.OwnerOrgID)
-	ts := input.TS
-	if ts.IsZero() {
-		ts = domain.Now()
-	}
-	actorUserID := strings.TrimSpace(input.ActorUserID)
-	if actorUserID == "" {
-		actorUserID = ownerUserID
-	}
-	actorOrgID := strings.TrimSpace(input.ActorOrgID)
-	if actorOrgID == "" {
-		actorOrgID = ownerOrgID
-	}
-
-	result := domain.BulkTagResourcesResult{UpdatedCount: len(resourceIDs)}
-	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		for _, resourceID := range resourceIDs {
-			resource, err := scanResource(tx.QueryRow(ctx, `
-SELECT `+resourceColumns+`
-FROM control_resources r
-WHERE r.resource_id = @resource_id AND r.status = 'active' AND `+resourceOwnedSQL+`
-FOR UPDATE`, pgx.StrictNamedArgs{"resource_id": resourceID, "user_id": ownerUserID, "org_id": ownerOrgID}))
-			if err != nil {
-				return err
-			}
-			resource.Tags = mergeResourceTags(resource.Tags, tags)
-			resource.Metadata = resourceMetadataWithTags(resource.Metadata, resource.Tags)
-			updatedResource, err := scanResource(tx.QueryRow(ctx, `
-UPDATE control_resources r
-SET metadata = $2, updated_at = $3
-WHERE r.resource_id = $1
-RETURNING `+resourceColumns, resourceID, jsonBytes(resource.Metadata), timestamptz(ts)))
-			if err != nil {
-				return err
-			}
-			if err := upsertResourceSearchDocumentTx(ctx, tx, updatedResource); err != nil {
-				return err
-			}
-			eventMetadata := domain.JSONMap{
-				"tags_added": append([]string(nil), tags...),
-				"tags":       append([]string(nil), resource.Tags...),
-			}
-			if len(input.Metadata) > 0 {
-				eventMetadata["request"] = cloneResourceMetadataValue(input.Metadata)
-			}
-			event, err := createResourceEvent(ctx, s.queries.WithTx(tx), domain.AppendResourceEventInput{
-				ResourceID: resourceID, ActorUserID: actorUserID, ActorOrgID: actorOrgID,
-				EventType: "resource.tagged", TS: ts, Metadata: eventMetadata,
-			})
-			if err != nil {
-				return err
-			}
-			result.Resources = append(result.Resources, updatedResource)
-			result.Events = append(result.Events, event)
-		}
-		return nil
-	})
-	if err != nil {
-		return domain.BulkTagResourcesResult{}, err
-	}
-	return result, nil
-}
-
 func (s *PostgresStore) ListResources(ctx context.Context, limit int, offset int) ([]domain.ResourceRecord, error) {
 	rows, err := s.queries.ListResources(ctx, sqlc.ListResourcesParams{
 		Limit:  limit32(limit, resourceScanPageSize),
@@ -3699,39 +3629,6 @@ SELECT EXISTS (
 		order:   `position, added_at, resource_id`,
 		args:    pgx.StrictNamedArgs{"collection_id": collectionID},
 	}, collectionResourceFilter(input))
-}
-
-func (s *PostgresStore) SoftDeleteResourceForUser(ctx context.Context, resourceID string, userID string, orgID string, deletedAt time.Time) (domain.ResourceRecord, error) {
-	if deletedAt.IsZero() {
-		deletedAt = domain.Now()
-	}
-	row, err := s.queries.SoftDeleteResourceForUser(ctx, sqlc.SoftDeleteResourceForUserParams{
-		ResourceID:         strings.TrimSpace(resourceID),
-		OwnerUserID:        strings.TrimSpace(userID),
-		OwnerOrgID:         nullableText(orgID),
-		DeletedAt:          timestamptz(deletedAt),
-		RetentionExpiresAt: timestamptz(deletedAt.UTC().Add(defaultResourceRetention)),
-	})
-	if err != nil {
-		return domain.ResourceRecord{}, mapPgError(err)
-	}
-	return resourceFromRow(row), nil
-}
-
-func (s *PostgresStore) RestoreResourceForUser(ctx context.Context, resourceID string, userID string, orgID string, restoredAt time.Time) (domain.ResourceRecord, error) {
-	if restoredAt.IsZero() {
-		restoredAt = domain.Now()
-	}
-	row, err := s.queries.RestoreResourceForUser(ctx, sqlc.RestoreResourceForUserParams{
-		ResourceID:  strings.TrimSpace(resourceID),
-		OwnerUserID: strings.TrimSpace(userID),
-		OwnerOrgID:  nullableText(orgID),
-		UpdatedAt:   timestamptz(restoredAt),
-	})
-	if err != nil {
-		return domain.ResourceRecord{}, mapPgError(err)
-	}
-	return resourceFromRow(row), nil
 }
 
 func (s *PostgresStore) SoftDeleteResourceForUserWithEvent(

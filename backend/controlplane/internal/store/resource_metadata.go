@@ -304,23 +304,6 @@ func resourceWithNormalizedTags(resource domain.ResourceRecord) domain.ResourceR
 	return resource
 }
 
-func mergeResourceTags(existing []string, added []string) []string {
-	merged := append([]string(nil), existing...)
-	seen := map[string]bool{}
-	for _, tag := range normalizeResourceTags(merged) {
-		seen[strings.ToLower(tag)] = true
-	}
-	for _, tag := range normalizeResourceTags(added) {
-		key := strings.ToLower(tag)
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		merged = append(merged, tag)
-	}
-	return normalizeResourceTags(merged)
-}
-
 func resourceSearchDocument(resource domain.ResourceRecord) string {
 	parts := make([]string, 0, 16)
 	appendSearchPart := func(value string) {

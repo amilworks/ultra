@@ -32,6 +32,16 @@ func asAda(router http.Handler, method, path, body string) *httptest.ResponseRec
 }
 
 // putFile enters a file of ada in the catalog. There is nothing on the disk.
+// softDelete puts a file into the trash.
+func softDelete(t *testing.T, mem *store.MemoryStore, resourceID, userID, orgID string, at time.Time) {
+	t.Helper()
+	if _, err := mem.SoftDeleteResourceForUserWithEvent(t.Context(), domain.ResourceLifecycleMutationInput{
+		ResourceID: resourceID, OwnerUserID: userID, OwnerOrgID: orgID, TS: at,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func putFile(t *testing.T, mem *store.MemoryStore, id string) {
 	t.Helper()
 	if _, err := mem.UpsertResource(t.Context(), domain.UpsertResourceInput{
@@ -348,9 +358,7 @@ func TestFilesAndFoldersAreSharedByTheSameRules(t *testing.T) {
 		}
 	}
 
-	if _, err := mem.SoftDeleteResourceForUser(t.Context(), "file_a", "ada", "lab", time.Now()); err != nil {
-		t.Fatal(err)
-	}
+	softDelete(t, mem, "file_a", "ada", "lab", time.Now())
 	answer := asAda(router, http.MethodPost, "/v2/resources/shares/bulk", `{"resource_ids":["file_b","file_a"],"grantee_user_id":"eve"}`)
 	grants, err := mem.ListResourceShareGrantsForResource(t.Context(), domain.ListResourceShareGrantsInput{ResourceID: "file_b", OwnerUserID: "ada", OwnerOrgID: "lab"})
 	if answer.Code != http.StatusNotFound || err != nil || len(grants) != 2 {

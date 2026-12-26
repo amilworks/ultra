@@ -1101,55 +1101,13 @@ func preflightResourceNamespace(root *os.Root, sourceRelative string) error {
 
 // removeOwnedResourceNamespace removes only paths derived from trusted catalog
 // identity and the exact producer filename grammar. It never reads deletion
-// targets from a manifest. The caller must hold the resource lifecycle lock.
+// targets from a manifest. The caller must hold the resource lifecycle lock
+// since before it scanned for the derivatives.
 func removeOwnedResourceNamespace(
 	root *os.Root,
 	resourceID string,
 	sourceRelative string,
-) (int64, error) {
-	return removeOwnedResourceNamespaceCore(root, resourceID, sourceRelative, nil, false, 0, false)
-}
-
-func removeOwnedResourceNamespaceFromInventory(
-	root *os.Root,
-	resourceID string,
-	sourceRelative string,
 	ownedDerivativeNames []string,
-	sourceSizeHint int64,
-) (int64, error) {
-	return removeOwnedResourceNamespaceCore(
-		root,
-		resourceID,
-		sourceRelative,
-		ownedDerivativeNames,
-		true,
-		sourceSizeHint,
-		false,
-	)
-}
-
-func finalizeOwnedResourceNamespaceFromInventory(
-	root *os.Root,
-	resourceID string,
-	ownedDerivativeNames []string,
-) (int64, error) {
-	return removeOwnedResourceNamespaceCore(
-		root,
-		resourceID,
-		"",
-		ownedDerivativeNames,
-		true,
-		0,
-		true,
-	)
-}
-
-func removeOwnedResourceNamespaceCore(
-	root *os.Root,
-	resourceID string,
-	sourceRelative string,
-	ownedDerivativeNames []string,
-	inventoryProvided bool,
 	sourceSizeHint int64,
 	finalizeDerivation bool,
 ) (int64, error) {
@@ -1204,16 +1162,8 @@ func removeOwnedResourceNamespaceCore(
 		if syncErr := SyncDirectory(derived); syncErr != nil {
 			errs = append(errs, fmt.Errorf("sync derivative manifest removal: %w", syncErr))
 		}
-		owned := ownedDerivativeNames
-		if !inventoryProvided {
-			var scanErr error
-			owned, scanErr = scanOwnedDerivativeNames(derived, matcher)
-			if scanErr != nil {
-				errs = append(errs, fmt.Errorf("scan derivative namespace: %w", scanErr))
-			}
-		}
 		if len(errs) == 0 {
-			for _, name := range owned {
+			for _, name := range ownedDerivativeNames {
 				if name == manifestName {
 					continue
 				}
@@ -1339,45 +1289,4 @@ func removeOwnedResourceNamespaceCore(
 		}
 	}
 	return freed, errors.Join(errs...)
-}
-
-func RemovePurgedFile(
-	ctx context.Context,
-	root *os.Root,
-	resourceID string,
-	storageRelative string,
-) error {
-	// A lifecycle conflict does not necessarily mean the bytes are disposable.
-	// During the restore window the reversible delete fence protects the exact
-	// retained generation, and an identical worker replay must not remove it.
-	// Cleanup is safe only after GC has published the permanent purge tombstone.
-	permanentlyTombstoned, err := resourceFilesystemPermanentlyTombstoned(root, resourceID)
-	if err != nil {
-		return err
-	}
-	if !permanentlyTombstoned {
-		return nil
-	}
-	if err := ValidateSourcePath(root, storageRelative, true); err != nil {
-		return err
-	}
-	lock, err := acquireResourceLifecycleCleanupLock(ctx, root, resourceID, "")
-	if err != nil {
-		return err
-	}
-	defer lock.Release()
-	permanentlyTombstoned, err = resourceFilesystemPermanentlyTombstoned(root, resourceID)
-	if err != nil {
-		return err
-	}
-	if !permanentlyTombstoned {
-		return nil
-	}
-	if err := ValidateSourcePath(root, storageRelative, true); err != nil {
-		return err
-	}
-	if _, err := removeOwnedResourceNamespace(root, resourceID, storageRelative); err != nil {
-		return err
-	}
-	return lock.removePath()
 }

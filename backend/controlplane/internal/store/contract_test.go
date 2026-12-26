@@ -58,7 +58,6 @@ type contractStore interface {
 	AppendRunEventIfRunActive(context.Context, domain.AppendRunEventInput) (domain.RunEventRecord, RunEventAppendOutcome, error)
 	AppendUploadSessionEvent(context.Context, domain.AppendUploadSessionEventInput) (domain.UploadSessionEventRecord, error)
 	BlockResourceRetentionClaim(context.Context, string, time.Time) (bool, error)
-	BulkTagResourcesForUser(context.Context, domain.BulkTagResourcesInput) (domain.BulkTagResourcesResult, error)
 	ClaimResourcesPastRetention(context.Context, time.Duration, int) ([]domain.ResourceRecord, error)
 	ClearRunLease(context.Context, string) (domain.RunLeaseRecord, bool, error)
 	ClearUploadSessionIdempotencyKey(context.Context, string) error

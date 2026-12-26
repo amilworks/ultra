@@ -843,9 +843,7 @@ func TestPostgresStoreRetentionClaimIncludesStorageURI(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UpsertResource: %v", err)
 	}
-	if _, err := store.SoftDeleteResourceForUser(ctx, resourceID, "alice-"+suffix, "org-a", time.Now().Add(-31*24*time.Hour)); err != nil {
-		t.Fatalf("SoftDeleteResourceForUser: %v", err)
-	}
+	softDelete(t, store, resourceID, "alice-"+suffix, "org-a", time.Now().Add(-31*24*time.Hour))
 
 	expired, err := store.ClaimResourcesPastRetention(ctx, time.Minute, 10000)
 	if err != nil {
@@ -890,16 +888,8 @@ func TestPostgresStoreRetentionClaimPrioritizesManagedBeforeLimit(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
-	if _, err := resourceStore.SoftDeleteResourceForUser(
-		ctx, poisonID, "claim-owner-"+suffix, "org-claim", time.Date(1900, 1, 1, 0, 0, 0, 0, time.UTC),
-	); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := resourceStore.SoftDeleteResourceForUser(
-		ctx, managedID, "claim-owner-"+suffix, "org-claim", time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC),
-	); err != nil {
-		t.Fatal(err)
-	}
+	softDelete(t, resourceStore, poisonID, "claim-owner-"+suffix, "org-claim", time.Date(1900, 1, 1, 0, 0, 0, 0, time.UTC))
+	softDelete(t, resourceStore, managedID, "claim-owner-"+suffix, "org-claim", time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC))
 	claims, err := resourceStore.ClaimResourcesPastRetention(ctx, time.Minute, 1)
 	if err != nil {
 		t.Fatal(err)

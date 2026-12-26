@@ -24,7 +24,7 @@ type reviewContractStore interface {
 	ListTrainingReviewFrames(context.Context, string, string, int, int) ([]domain.TrainingReviewFrame, error)
 	UpdateTrainingReviewFrame(context.Context, domain.UpdateTrainingReviewInput) (domain.TrainingReviewReceipt, error)
 	UpsertResource(context.Context, domain.UpsertResourceInput) (domain.ResourceRecord, error)
-	SoftDeleteResourceForUser(context.Context, string, string, string, time.Time) (domain.ResourceRecord, error)
+	SoftDeleteResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
 }
 
 func TestMemoryTrainingReviewContract(t *testing.T) { trainingReviewContract(t, NewMemoryStore()) }
@@ -212,9 +212,7 @@ func trainingReviewContract(t *testing.T, s reviewContractStore) {
 		t.Fatalf("concurrent outcomes %d/%d", success, conflicts)
 	}
 	// Removing the artifact later must not destroy the annotation history.
-	if _, err = s.SoftDeleteResourceForUser(ctx, predictionID, owner, "", domain.Now()); err != nil {
-		t.Fatal(err)
-	}
+	softDelete(t, s, predictionID, owner, "", domain.Now())
 	retained, err := s.GetTrainingReviewFrame(ctx, f.FrameID, f.ModelKey, owner)
 	if err != nil || retained.PredictionSource == nil || *retained.PredictionSource != origin {
 		t.Fatalf("provenance after artifact deletion: %+v %v", retained, err)
@@ -244,9 +242,7 @@ func trainingReviewContract(t *testing.T, s reviewContractStore) {
 	if _, err = s.UpdateTrainingReviewFrame(ctx, revoked); !errors.Is(err, ErrConflict) {
 		t.Fatalf("gold write: %v", err)
 	}
-	if _, err = s.SoftDeleteResourceForUser(ctx, resource, owner, "", domain.Now()); err != nil {
-		t.Fatal(err)
-	}
+	softDelete(t, s, resource, owner, "", domain.Now())
 	if _, err = s.UpdateTrainingReviewFrame(ctx, req); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("deleted source receipt access: %v", err)
 	}

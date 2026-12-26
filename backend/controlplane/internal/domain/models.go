@@ -250,23 +250,6 @@ type UpsertResourceInput struct {
 	Metadata           JSONMap
 }
 
-type BulkTagResourcesInput struct {
-	OwnerUserID string
-	OwnerOrgID  string
-	ActorUserID string
-	ActorOrgID  string
-	ResourceIDs []string
-	Tags        []string
-	TS          time.Time
-	Metadata    JSONMap
-}
-
-type BulkTagResourcesResult struct {
-	UpdatedCount int
-	Resources    []ResourceRecord
-	Events       []ResourceEventRecord
-}
-
 // ResourceLifecycleMutationInput binds one reversible resource lifecycle
 // transition to its audit evidence. Stores commit the status change and event
 // in one transaction so a retry can never observe a transitioned resource

@@ -1,7 +1,6 @@
 package store
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 	"testing"
@@ -277,34 +276,6 @@ var fileContract = []contractCase{
 			ResourceID: inOrg.ResourceID, UserID: owner.userID, OrgID: stranger.orgID, OriginalName: "renamed.tif",
 		})
 		c.refuses(err, ErrNotFound)
-	}},
-
-	{"tagging files adds to the tags they have", func(c contract) {
-		owner, stranger := newSomeone(), newSomeone()
-		raw := c.newFile(owner, domain.UpsertResourceInput{Tags: []string{"raw"}})
-		withoutOrg := c.newFile(someone{userID: owner.userID}, domain.UpsertResourceInput{})
-		tag := func(tags []string, files ...string) (domain.BulkTagResourcesResult, error) {
-			return c.store.BulkTagResourcesForUser(c.Context(), domain.BulkTagResourcesInput{
-				OwnerUserID: owner.userID, OwnerOrgID: owner.orgID, ResourceIDs: files, Tags: tags,
-			})
-		}
-		result, err := tag([]string{"NPH", "MRI", "nph"}, raw.ResourceID, withoutOrg.ResourceID)
-		c.must(err)
-		if result.UpdatedCount != 2 || len(result.Resources) != 2 || len(result.Events) != 2 {
-			c.Fatalf("tagged = %+v", result)
-		}
-		for index, want := range []string{"[raw NPH MRI]", "[NPH MRI]"} {
-			file, event := result.Resources[index], result.Events[index]
-			if fmt.Sprint(file.Tags) != want || event.ResourceID != file.ResourceID || event.EventType != "resource.tagged" ||
-				event.ActorUserID != owner.userID || fmt.Sprint(event.Metadata["tags_added"]) != "[NPH MRI]" {
-				c.Fatalf("tagged %+v with %+v, want %s", file, event, want)
-			}
-		}
-		foreign := c.newFile(stranger, domain.UpsertResourceInput{})
-		_, err = tag([]string{"late"}, raw.ResourceID, foreign.ResourceID)
-		c.refuses(err, ErrNotFound)
-		c.lists(c.library(owner, domain.ResourceListInput{Tags: []string{"late"}}))
-		c.lists(c.library(owner, domain.ResourceListInput{Tags: []string{"nph", "raw"}}), raw.ResourceID)
 	}},
 
 	{"a shared file can be read until the share is revoked", func(c contract) {

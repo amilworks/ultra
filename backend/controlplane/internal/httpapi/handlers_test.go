@@ -15152,10 +15152,22 @@ func testOmeTIFFStackBytesWithDescriptionPadding(t *testing.T, width int, height
 		}
 	}
 	ome.WriteString(`</Pixels></Image></OME>`)
-	description := []byte(ome.String() + "\x00")
+	return testTIFFPagesBytes(t, width, height, planeCount, ome.String(), values)
+}
+
+// testTIFFPagesBytes writes uncompressed 16-bit pages one after the other. An empty text leaves the
+// first page without an ImageDescription.
+func testTIFFPagesBytes(t *testing.T, width int, height int, planeCount int, text string, values []uint16) []byte {
+	t.Helper()
+	planePixels := width * height
+	var description []byte
+	firstIFDEntries := 9
+	if text != "" {
+		description = []byte(text + "\x00")
+		firstIFDEntries = 10
+	}
 
 	const headerSize = 8
-	const firstIFDEntries = 10
 	const otherIFDEntries = 9
 	firstIFDSize := 2 + firstIFDEntries*12 + 4
 	otherIFDSize := 2 + otherIFDEntries*12 + 4
@@ -15228,7 +15240,7 @@ func testOmeTIFFStackBytesWithDescriptionPadding(t *testing.T, width int, height
 		put32(entryOffset, nextOffset)
 	}
 	for pageIndex := range ifdOffsets {
-		writeIFD(pageIndex, pageIndex == 0)
+		writeIFD(pageIndex, pageIndex == 0 && text != "")
 	}
 	for index, value := range values {
 		put16(dataOffset+index*2, int(value))

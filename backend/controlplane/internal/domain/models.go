@@ -1221,27 +1221,23 @@ type CompleteRunInput struct {
 
 type AppendRunEventInput struct {
 	EventID string `json:"event_id,omitempty"`
-	// SourceSequence is the WORKER's per-run counter stamp. Control-plane
-	// authored events (steer lifecycle) must set NoSourceSequence instead of
-	// leaving this zero: the append SQL otherwise defaults source_sequence to
-	// the new sequence_number, silently CLAIMING the worker's next slot under
-	// the (run_id, source_sequence) unique index — and ingest then DROPS the
-	// worker event that arrives carrying that stamp.
-	SourceSequence   int64     `json:"sequence,omitempty"`
-	NoSourceSequence bool      `json:"-"`
-	RunID            string    `json:"run_id"`
-	ThreadID         string    `json:"thread_id,omitempty"`
-	EventKind        string    `json:"event_kind"`
-	EventType        string    `json:"event_type,omitempty"`
-	NodeName         string    `json:"node_name,omitempty"`
-	TaskID           string    `json:"task_id,omitempty"`
-	CheckpointID     string    `json:"checkpoint_id,omitempty"`
-	ScopeID          string    `json:"scope_id,omitempty"`
-	AgentRole        string    `json:"agent_role,omitempty"`
-	Level            string    `json:"level,omitempty"`
-	TS               time.Time `json:"ts,omitempty"`
-	Message          string    `json:"message,omitempty"`
-	Payload          JSONMap   `json:"payload"`
+	// SourceSequence is the worker's own count of a run's events. It is zero for
+	// an event that is not a worker's: such an event must not take a number,
+	// because the worker's event with the same number would then be dropped.
+	SourceSequence int64     `json:"sequence,omitempty"`
+	RunID          string    `json:"run_id"`
+	ThreadID       string    `json:"thread_id,omitempty"`
+	EventKind      string    `json:"event_kind"`
+	EventType      string    `json:"event_type,omitempty"`
+	NodeName       string    `json:"node_name,omitempty"`
+	TaskID         string    `json:"task_id,omitempty"`
+	CheckpointID   string    `json:"checkpoint_id,omitempty"`
+	ScopeID        string    `json:"scope_id,omitempty"`
+	AgentRole      string    `json:"agent_role,omitempty"`
+	Level          string    `json:"level,omitempty"`
+	TS             time.Time `json:"ts,omitempty"`
+	Message        string    `json:"message,omitempty"`
+	Payload        JSONMap   `json:"payload"`
 }
 
 type CreateArtifactInput struct {

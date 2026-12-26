@@ -79,6 +79,9 @@ and `source_sequence` retains the producer counter. Inspect JSON tags and the
 resume code together before changing either meaning.
 
 - One `RunEventSequencer` per run owns all streamed and lifecycle events.
+- An event of the control plane has no producer counter: `SourceSequence` stays
+  zero, NULL in PostgreSQL. Only `run.accepted` holds 1, so the worker's own
+  count starts at 2.
 - Preserve its resume floor and publish lock; no second heartbeat/event counter.
 - Readers order by store sequence, so bounded predecessor bypass can retain an
   event without pretending the producer gap was filled.

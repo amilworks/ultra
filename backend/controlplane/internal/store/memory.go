@@ -1407,15 +1407,9 @@ func (s *MemoryStore) appendRunEventLocked(input domain.AppendRunEventInput) (do
 		return domain.RunEventRecord{}, ErrConflict
 	}
 	sequence := s.lastEventSequences[input.RunID] + 1
-	sourceSequence := sourceSequenceOrDefault(input.SourceSequence, sequence)
-	if input.NoSourceSequence {
-		// Control-plane authored events live outside the worker's
-		// source_sequence space (zero = none in the record shape).
-		sourceSequence = 0
-	}
-	if sourceSequence > 0 {
+	if input.SourceSequence != 0 {
 		for _, existing := range s.events[input.RunID] {
-			if existing.SourceSequence == sourceSequence {
+			if existing.SourceSequence == input.SourceSequence {
 				return domain.RunEventRecord{}, ErrConflict
 			}
 		}
@@ -1435,7 +1429,7 @@ func (s *MemoryStore) appendRunEventLocked(input domain.AppendRunEventInput) (do
 	event := domain.RunEventRecord{
 		EventID:        eventID,
 		Sequence:       sequence,
-		SourceSequence: sourceSequence,
+		SourceSequence: input.SourceSequence,
 		RunID:          input.RunID,
 		ThreadID:       input.ThreadID,
 		EventKind:      input.EventKind,
@@ -1458,13 +1452,6 @@ func (s *MemoryStore) appendRunEventLocked(input domain.AppendRunEventInput) (do
 	s.lastEventSequences[input.RunID] = sequence
 	s.runsOfEvents[eventID] = input.RunID
 	return returnedEvent, nil
-}
-
-func sourceSequenceOrDefault(sourceSequence int64, defaultSequence int64) int64 {
-	if sourceSequence > 0 {
-		return sourceSequence
-	}
-	return defaultSequence
 }
 
 func (s *MemoryStore) GetRunEvent(ctx context.Context, eventID string) (domain.RunEventRecord, bool, error) {

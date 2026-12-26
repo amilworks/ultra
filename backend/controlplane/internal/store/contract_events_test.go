@@ -129,6 +129,44 @@ var eventContract = []contractCase{
 		c.must(err)
 	}},
 
+	{"an event of the control plane takes no worker's number", func(c contract) {
+		run := c.newRun(c.newThread(domain.NewID("user")))
+		// The second event of the worker is the first that arrives.
+		_, err := c.store.AppendRunEvent(c.Context(), workerEvent(run, 2, "second"))
+		c.must(err)
+		own := c.newEvent(run, "run.requeued")
+		if own.Sequence != 2 {
+			c.Fatalf("event = %+v", own)
+		}
+		_, outcome, err := c.store.AppendRunEventIfRunActive(c.Context(), workerEvent(run, 3, "third"))
+		c.must(err)
+		if outcome != RunEventAppendOutcomeAppended {
+			c.Fatalf("outcome of the worker's next event = %v", outcome)
+		}
+		for name, list := range map[string]func() ([]domain.RunEventRecord, error){
+			"the latest": func() ([]domain.RunEventRecord, error) { return c.store.ListRunEvents(c.Context(), run.RunID, 10) },
+			"the latest for its user": func() ([]domain.RunEventRecord, error) {
+				return c.store.ListRunEventsForUser(c.Context(), run.RunID, run.UserID, 10)
+			},
+			"after": func() ([]domain.RunEventRecord, error) {
+				return c.store.ListRunEventsAfter(c.Context(), run.RunID, 0, 10)
+			},
+			"after for its user": func() ([]domain.RunEventRecord, error) {
+				return c.store.ListRunEventsAfterForUser(c.Context(), run.RunID, run.UserID, 0, 10)
+			},
+		} {
+			events, err := list()
+			c.must(err)
+			numbers := make([]int64, 0, len(events))
+			for _, event := range events {
+				numbers = append(numbers, event.SourceSequence)
+			}
+			if !slices.Equal(numbers, []int64{2, 0, 3}) {
+				c.Fatalf("%s: the worker's numbers are %v", name, numbers)
+			}
+		}
+	}},
+
 	{"a run that ended takes no more events", func(c contract) {
 		run := c.newRun(c.newThread(domain.NewID("user")))
 		event := workerEvent(run, 10, "in time")

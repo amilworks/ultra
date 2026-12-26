@@ -509,36 +509,39 @@ func mergeJobMetadata(metadata domain.JSONMap, jobMetadata domain.JSONMap) domai
 	return merged
 }
 
-func (s *Service) appendAcceptedRunEvent(ctx context.Context, run domain.RunRecord, recoveredDispatch bool) (domain.RunEventRecord, error) {
-	eventID := acceptedRunEventID(run.RunID)
-	if existing, found, err := s.store.GetRunEvent(ctx, eventID); err != nil {
-		return domain.RunEventRecord{}, err
-	} else if found {
-		return existing, nil
+// appendControlEvent stores an event of the control plane itself. The id names
+// the run and what happened to it, so whoever reports the same thing second,
+// also on another server, gets the event that is stored.
+func (s *Service) appendControlEvent(ctx context.Context, input domain.AppendRunEventInput) (domain.RunEventRecord, error) {
+	event, err := s.store.AppendRunEvent(ctx, input)
+	if !errors.Is(err, store.ErrConflict) {
+		return event, err
 	}
+	stored, found, lookupErr := s.store.GetRunEvent(ctx, input.EventID)
+	if lookupErr != nil {
+		return domain.RunEventRecord{}, lookupErr
+	}
+	if !found {
+		return domain.RunEventRecord{}, err
+	}
+	return stored, nil
+}
+
+func (s *Service) appendAcceptedRunEvent(ctx context.Context, run domain.RunRecord, recoveredDispatch bool) (domain.RunEventRecord, error) {
 	payload := domain.JSONMap{"status": string(run.Status), "workflow_kind": run.WorkflowKind}
 	if recoveredDispatch {
 		payload["recovered_dispatch"] = true
 	}
-	event, err := s.store.AppendRunEvent(ctx, domain.AppendRunEventInput{
-		EventID:   eventID,
-		RunID:     run.RunID,
-		ThreadID:  run.ThreadID,
-		EventKind: "run.accepted",
-		Message:   "Run accepted.",
-		Payload:   payload,
+	return s.appendControlEvent(ctx, domain.AppendRunEventInput{
+		EventID: acceptedRunEventID(run.RunID),
+		// The first event of every run: the worker's own count goes on from it.
+		SourceSequence: 1,
+		RunID:          run.RunID,
+		ThreadID:       run.ThreadID,
+		EventKind:      "run.accepted",
+		Message:        "Run accepted.",
+		Payload:        payload,
 	})
-	if err == nil {
-		return event, nil
-	}
-	if errors.Is(err, store.ErrConflict) {
-		if existing, found, getErr := s.store.GetRunEvent(ctx, eventID); getErr != nil {
-			return domain.RunEventRecord{}, getErr
-		} else if found {
-			return existing, nil
-		}
-	}
-	return domain.RunEventRecord{}, err
 }
 
 func acceptedRunEventID(runID string) string {
@@ -582,36 +585,18 @@ func (s *Service) CancelRun(ctx context.Context, req CancelRunRequest) (domain.R
 		return existing, nil
 	}
 
-	cancelEventInput := domain.AppendRunEventInput{
-		EventID: canceledRunEventID(existing.RunID),
-		RunID:   existing.RunID,
-		// Cancel targets a LIVE run whose worker is already past sequencer
-		// seeding: claiming a source_sequence here either collides with an
-		// existing worker stamp (the append 409s and the cancel FAILS) or
-		// steals the worker's next stamp (ingest silently drops that event).
-		NoSourceSequence: true,
-		ThreadID:         existing.ThreadID,
-		EventKind:        "run.canceled",
-		EventType:        "run",
-		Level:            "info",
-		Message:          "Run canceled.",
-		Payload:          domain.JSONMap{"reason": req.Reason},
-	}
-	event, found, err := s.store.GetRunEvent(ctx, cancelEventInput.EventID)
+	event, err := s.appendControlEvent(ctx, domain.AppendRunEventInput{
+		EventID:   canceledRunEventID(existing.RunID),
+		RunID:     existing.RunID,
+		ThreadID:  existing.ThreadID,
+		EventKind: "run.canceled",
+		EventType: "run",
+		Level:     "info",
+		Message:   "Run canceled.",
+		Payload:   domain.JSONMap{"reason": req.Reason},
+	})
 	if err != nil {
 		return domain.RunRecord{}, err
-	}
-	if !found {
-		event, err = s.store.AppendRunEvent(ctx, cancelEventInput)
-		if errors.Is(err, store.ErrConflict) {
-			// Concurrent cancel: the deterministic event id already landed.
-			if stored, foundNow, getErr := s.store.GetRunEvent(ctx, cancelEventInput.EventID); getErr == nil && foundNow {
-				event, err = stored, nil
-			}
-		}
-		if err != nil {
-			return domain.RunRecord{}, err
-		}
 	}
 	if err := s.applyRunEventSideEffects(ctx, appendInputFromEventRecord(event)); err != nil {
 		return domain.RunRecord{}, err
@@ -834,10 +819,9 @@ func (s *Service) sweepMissedSteerMessages(ctx context.Context, input domain.App
 	}
 }
 
-// appendSteerLifecycleEvent appends a control-plane-originated steer event
-// with a deterministic id (get-then-append, like cancel) and fans it out to
-// stream watchers. Best-effort by design: the durable steer/messages rows are
-// the source of truth; a lost event only degrades live UI feedback.
+// appendSteerLifecycleEvent stores a steer event and fans it out to stream
+// watchers. Best-effort by design: the durable steer/messages rows are the
+// source of truth; a lost event only degrades live UI feedback.
 func (s *Service) appendSteerLifecycleEvent(
 	ctx context.Context,
 	runID string,
@@ -846,46 +830,26 @@ func (s *Service) appendSteerLifecycleEvent(
 	eventKind string,
 	message string,
 ) {
-	suffix := strings.TrimPrefix(eventKind, "steer.")
-	input := domain.AppendRunEventInput{
-		EventID: fmt.Sprintf("evt_%s_steer_%s_%s", runID, record.SteerID, suffix),
-		RunID:   runID,
-		// CP-authored mid-run events must NOT claim a worker source_sequence
-		// slot: doing so makes ingest silently drop the worker event that
-		// arrives carrying the stolen stamp (review-critical finding).
-		NoSourceSequence: true,
-		ThreadID:         threadID,
-		EventKind:        eventKind,
-		EventType:        "run",
-		Level:            "info",
-		Message:          message,
+	eventID := fmt.Sprintf("evt_%s_steer_%s_%s", runID, record.SteerID, strings.TrimPrefix(eventKind, "steer."))
+	event, err := s.appendControlEvent(ctx, domain.AppendRunEventInput{
+		EventID:   eventID,
+		RunID:     runID,
+		ThreadID:  threadID,
+		EventKind: eventKind,
+		EventType: "run",
+		Level:     "info",
+		Message:   message,
 		Payload: domain.JSONMap{
 			"steer_id":   record.SteerID,
 			"message_id": record.MessageID,
 			"status":     record.Status,
 			"text":       record.Content,
 		},
-	}
-	// Serialize the get-then-append on the deterministic id: without the lock
-	// two concurrent duplicate requests both miss the lookup and the memory
-	// store (no event_id uniqueness) appends the event twice.
-	lock := s.eventIDLock(input.EventID)
-	lock.Lock()
-	event, found, err := s.store.GetRunEvent(ctx, input.EventID)
+	})
 	if err != nil {
-		lock.Unlock()
-		slog.Error("steer lifecycle event lookup failed", "run_id", runID, "event_id", input.EventID, "error", err)
+		slog.Error("steer lifecycle event append failed", "run_id", runID, "event_id", eventID, "error", err)
 		return
 	}
-	if !found {
-		event, err = s.store.AppendRunEvent(ctx, input)
-		if err != nil {
-			lock.Unlock()
-			slog.Error("steer lifecycle event append failed", "run_id", runID, "event_id", input.EventID, "error", err)
-			return
-		}
-	}
-	lock.Unlock()
 	_ = s.bus.PublishRunEvent(ctx, event)
 }
 
@@ -946,18 +910,13 @@ func (s *Service) RequeueRun(ctx context.Context, req RequeueRunRequest) (domain
 		payload["evicted_lease_expires_at"] = evictedLease.LeaseExpiresAt.Format(time.RFC3339Nano)
 	}
 	event, err := s.store.AppendRunEvent(ctx, domain.AppendRunEventInput{
-		RunID: run.RunID,
-		// Requeue also appends to a LIVE run: with a sparse worker
-		// source_sequence history the defaulted claim can collide with an
-		// existing stamp, failing recovery itself with a store conflict
-		// (and a straggler event from the dead attempt could be dropped).
-		NoSourceSequence: true,
-		ThreadID:         run.ThreadID,
-		EventKind:        "run.requeued",
-		EventType:        "run",
-		Level:            "info",
-		Message:          "Run requeued.",
-		Payload:          payload,
+		RunID:     run.RunID,
+		ThreadID:  run.ThreadID,
+		EventKind: "run.requeued",
+		EventType: "run",
+		Level:     "info",
+		Message:   "Run requeued.",
+		Payload:   payload,
 	})
 	if err != nil {
 		return run, err
@@ -1265,7 +1224,7 @@ func (s *Service) markRunDispatchFailed(ctx context.Context, run domain.RunRecor
 	if errors.Is(dispatchErr, ErrConversationTooLong) {
 		failureText = ErrConversationTooLong.Error()
 	}
-	failureEventInput := domain.AppendRunEventInput{
+	event, err := s.appendControlEvent(ctx, domain.AppendRunEventInput{
 		EventID:   failedDispatchRunEventID(run.RunID),
 		RunID:     run.RunID,
 		ThreadID:  run.ThreadID,
@@ -1277,16 +1236,9 @@ func (s *Service) markRunDispatchFailed(ctx context.Context, run domain.RunRecor
 			"error": failureText,
 			"stage": "job_enqueue",
 		},
-	}
-	event, found, err := s.store.GetRunEvent(ctx, failureEventInput.EventID)
+	})
 	if err != nil {
-		return run, fmt.Errorf("publish run job: %w; additionally failed to check failure event: %v", dispatchErr, err)
-	}
-	if !found {
-		event, err = s.store.AppendRunEvent(ctx, failureEventInput)
-		if err != nil {
-			return run, fmt.Errorf("publish run job: %w; additionally failed to append failure event: %v", dispatchErr, err)
-		}
+		return run, fmt.Errorf("publish run job: %w; additionally failed to store failure event: %v", dispatchErr, err)
 	}
 	if err := s.applyRunEventSideEffects(ctx, appendInputFromEventRecord(event)); err != nil {
 		return run, fmt.Errorf("publish run job: %w; additionally failed to mark run failed: %v", dispatchErr, err)

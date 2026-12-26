@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
@@ -306,6 +308,73 @@ func TestSteerLifecycleEventsClaimNoWorkerSourceSequence(t *testing.T) {
 		if event.EventKind == "steer.received" && event.SourceSequence != 0 {
 			t.Fatalf("steer.received claimed source_sequence %d — worker slot theft", event.SourceSequence)
 		}
+	}
+}
+
+func TestTheSameControlEventIsStoredOnce(t *testing.T) {
+	t.Parallel()
+	ctx, mem, service, run := newSteeringFixture(t)
+	first, found, err := mem.GetRunEvent(ctx, acceptedRunEventID(run.RunID))
+	if err != nil || !found {
+		t.Fatalf("GetRunEvent: %v, %v", found, err)
+	}
+	// Another server recovers the same run at the same time.
+	again, err := service.appendAcceptedRunEvent(ctx, run, true)
+	if err != nil {
+		t.Fatalf("appendAcceptedRunEvent: %v", err)
+	}
+	if again.Sequence != first.Sequence || again.Payload["recovered_dispatch"] != nil {
+		t.Fatalf("event = %+v, want the stored %+v", again, first)
+	}
+	// A conflict about something else than the id stays one.
+	_, err = service.appendControlEvent(ctx, domain.AppendRunEventInput{
+		EventID: "evt_other", SourceSequence: first.SourceSequence, RunID: run.RunID, EventKind: "run.requeued",
+	})
+	if !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("error = %v, want ErrConflict", err)
+	}
+	events, err := mem.ListRunEvents(ctx, run.RunID, 10)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("events = %+v, %v", events, err)
+	}
+}
+
+// The events of a run are stored one at a time per id, and the ids share a
+// fixed number of locks. A run that ends with an unread steering message stores
+// a second event while the first is still being handled, also when the two ids
+// share a lock.
+func TestARunEndsWithASteerWhoseEventSharesItsLock(t *testing.T) {
+	t.Parallel()
+	ctx, mem, service, run := newSteeringFixture(t)
+	failed := domain.AppendRunEventInput{
+		EventID: "evt_" + run.RunID + "_failed", RunID: run.RunID, ThreadID: run.ThreadID, EventKind: "run.failed", SourceSequence: 2,
+	}
+	steerID := ""
+	for number := 0; steerID == ""; number++ {
+		candidate := fmt.Sprintf("steer_%d", number)
+		if service.eventIDLock("evt_"+run.RunID+"_steer_"+candidate+"_missed") == service.eventIDLock(failed.EventID) {
+			steerID = candidate
+		}
+	}
+	if _, err := service.SteerRun(ctx, SteerRunRequest{RunID: run.RunID, UserID: "user-1", SteerID: steerID, Text: "Also count the nuclei."}); err != nil {
+		t.Fatalf("SteerRun: %v", err)
+	}
+
+	ended := make(chan error, 1)
+	go func() {
+		_, err := service.IngestRunEvent(ctx, failed)
+		ended <- err
+	}()
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Fatalf("IngestRunEvent: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the end of the run waits for itself")
+	}
+	if kinds := steerEventKinds(t, mem, run.RunID); !slices.Equal(kinds, []string{"steer.received", "steer.missed"}) {
+		t.Fatalf("steering events = %v", kinds)
 	}
 }
 

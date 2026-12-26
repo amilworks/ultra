@@ -325,7 +325,7 @@ func classifyCifti(rows, cols ciftiAxis) (kind, label string) {
 
 // parseCiftiMeta reads the NIfTI-2 header + CIFTI XML and assembles the matrix
 // metadata that drives the views. Rows are the on-disk outer axis (dim[6]),
-// columns the inner axis (dim[5]).
+// columns the inner axis (dim[5]). The file holds all of the matrix it returns.
 func parseCiftiMeta(path string) (ciftiMeta, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -359,6 +359,13 @@ func parseCiftiMeta(path string) (ciftiMeta, error) {
 	}
 	if header.VoxOffset < header.Size() {
 		return ciftiMeta{}, errors.New("CIFTI voxel offset precedes the extension area")
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return ciftiMeta{}, err
+	}
+	if rows := (info.Size() - header.VoxOffset) / int64(bytesPer) / int64(dim5); rows < int64(dim6) {
+		return ciftiMeta{}, errors.New("CIFTI matrix is truncated")
 	}
 	slope, inter := header.Rescale()
 	xml, xerr := niftiCiftiExtension(f, header.Order, header.VoxOffset)
@@ -401,7 +408,7 @@ func ciftiScalarType(datatype int16) (string, int, error) {
 	}
 }
 
-// ciftiMatrix is a bounded reader over the on-disk matrix: a row is one ReadAt.
+// ciftiMatrix is a bounded reader over the on-disk matrix: neighbours in a row are one ReadAt.
 // The physical layout is data[row*physCols + col].
 type ciftiMatrix struct {
 	f        *os.File
@@ -434,19 +441,19 @@ func (m *ciftiMatrix) close() { _ = m.f.Close() }
 
 // row reads physical row r (physCols values) as float64, applying the rescale.
 func (m *ciftiMatrix) row(r int) ([]float64, error) {
-	if r < 0 || r >= m.physRows {
-		return nil, fmt.Errorf("row %d out of range", r)
-	}
-	rowBytes := m.physCols * m.bytesPer
-	raw := make([]byte, rowBytes)
-	if _, err := m.f.ReadAt(raw, m.base+int64(r)*int64(rowBytes)); err != nil && err != io.EOF {
+	return m.part(make([]float64, 0, m.physCols), r, 0, m.physCols)
+}
+
+// part appends count values of a physical row, the first of them in column first.
+func (m *ciftiMatrix) part(values []float64, row, first, count int) ([]float64, error) {
+	raw := make([]byte, count*m.bytesPer)
+	if _, err := m.f.ReadAt(raw, m.base+(int64(row)*int64(m.physCols)+int64(first))*int64(m.bytesPer)); err != nil {
 		return nil, err
 	}
-	out := make([]float64, m.physCols)
-	for c := 0; c < m.physCols; c++ {
-		out[c] = m.slope*m.decode(raw[c*m.bytesPer:]) + m.inter
+	for ; len(raw) > 0; raw = raw[m.bytesPer:] {
+		values = append(values, m.slope*m.decode(raw)+m.inter)
 	}
-	return out, nil
+	return values, nil
 }
 
 func (m *ciftiMatrix) decode(b []byte) float64 {
@@ -523,11 +530,8 @@ func validateCiftiThumbnailMeta(meta ciftiMeta) error {
 			return errors.New("CIFTI brain-model index counts do not match the physical location dimension")
 		}
 	}
-	if meta.extraDim7 > 1 {
+	if meta.extraDim7 != 1 {
 		return errors.New("CIFTI thumbnail does not support an extra payload axis")
-	}
-	if meta.extraDim7 <= 0 || meta.physRows <= 0 || meta.physCols <= 0 || meta.bytesPer <= 0 {
-		return errors.New("invalid CIFTI matrix geometry")
 	}
 	return nil
 }
@@ -537,25 +541,7 @@ func ciftiThumbnailPreflight(path string) (ciftiMeta, error) {
 	if err != nil {
 		return ciftiMeta{}, err
 	}
-	if err := validateCiftiThumbnailMeta(meta); err != nil {
-		return ciftiMeta{}, err
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return ciftiMeta{}, err
-	}
-	if !info.Mode().IsRegular() || meta.voxOffset < ciftiExtensionOffset || meta.voxOffset > info.Size() {
-		return ciftiMeta{}, errors.New("invalid CIFTI matrix offset")
-	}
-	values, ok := checkedNonNegativeProduct(int64(meta.physRows), int64(meta.physCols))
-	if !ok {
-		return ciftiMeta{}, errors.New("CIFTI matrix dimensions overflow")
-	}
-	matrixBytes, ok := checkedNonNegativeProduct(values, int64(meta.bytesPer))
-	if !ok || matrixBytes > info.Size()-meta.voxOffset {
-		return ciftiMeta{}, errors.New("CIFTI matrix is truncated")
-	}
-	return meta, nil
+	return meta, validateCiftiThumbnailMeta(meta)
 }
 
 // renderCiftiThumbnailPNG renders a deterministic, metadata-free carpet plot.
@@ -566,27 +552,17 @@ func renderCiftiThumbnailPNG(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	file, err := os.Open(path)
+	mat, err := openCiftiMatrix(path, meta)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
+	defer mat.close()
 
 	rowIndices := evenIndices(meta.physRows, ciftiThumbnailMaxRows)
 	windows := ciftiThumbnailWindows(meta.physCols)
 	sampledCols := 0
 	for _, window := range windows {
-		if window.start < 0 || window.count <= 0 || window.start > meta.physCols-window.count {
-			return nil, errors.New("invalid CIFTI thumbnail sample window")
-		}
 		sampledCols += window.count
-	}
-	if sampledCols <= 0 || sampledCols > ciftiThumbnailMaxValues {
-		return nil, errors.New("invalid CIFTI thumbnail sample width")
 	}
 
 	sampled := image.NewRGBA(image.Rect(0, 0, sampledCols, len(rowIndices)))
@@ -594,41 +570,8 @@ func renderCiftiThumbnailPNG(path string) ([]byte, error) {
 	for sampledRow, physicalRow := range rowIndices {
 		rowValues := make([]float64, 0, sampledCols)
 		for _, window := range windows {
-			rowBase, ok := checkedNonNegativeProduct(int64(physicalRow), int64(meta.physCols))
-			if !ok {
-				return nil, errors.New("CIFTI row offset overflow")
-			}
-			valueIndex := rowBase + int64(window.start)
-			if valueIndex < rowBase {
-				return nil, errors.New("CIFTI sample offset overflow")
-			}
-			byteIndex, ok := checkedNonNegativeProduct(valueIndex, int64(meta.bytesPer))
-			if !ok {
-				return nil, errors.New("CIFTI sample offset overflow")
-			}
-			readBytes, ok := checkedNonNegativeProduct(int64(window.count), int64(meta.bytesPer))
-			if !ok || byteIndex > math.MaxInt64-meta.voxOffset {
-				return nil, errors.New("CIFTI sample bounds overflow")
-			}
-			offset := meta.voxOffset + byteIndex
-			if offset < meta.voxOffset || readBytes > info.Size()-offset {
-				return nil, errors.New("CIFTI sample exceeds file bounds")
-			}
-			raw := make([]byte, int(readBytes))
-			n, readErr := file.ReadAt(raw, offset)
-			if readErr != nil && readErr != io.EOF {
-				return nil, readErr
-			}
-			if n != len(raw) {
-				return nil, io.ErrUnexpectedEOF
-			}
-			decoder := ciftiMatrix{
-				bytesPer: meta.bytesPer, dtype: meta.dtype, order: meta.order,
-				slope: meta.slope, inter: meta.inter,
-			}
-			for i := 0; i < window.count; i++ {
-				value := decoder.slope*decoder.decode(raw[i*meta.bytesPer:]) + decoder.inter
-				rowValues = append(rowValues, value)
+			if rowValues, err = mat.part(rowValues, physicalRow, window.start, window.count); err != nil {
+				return nil, err
 			}
 		}
 

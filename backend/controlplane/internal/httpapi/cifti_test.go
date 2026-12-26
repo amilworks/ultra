@@ -241,6 +241,7 @@ func TestACiftiFileWithoutAReadableMatrixOffersNoView(t *testing.T) {
 		"matrix.dtseries.nii":    {plain, 2},
 		"matrix.dtseries.nii.gz": {packed.Bytes(), 0},
 		"numbers.dtseries.nii":   {complexNumbers, 0},
+		"cut-off.dtseries.nii":   {plain[:len(plain)-1], 0},
 	} {
 		fileID := uploadNamedFileForProxyTest(t, control.router, name, file.content)
 		answer := getAsOwner(t, control.router, "/v2/uploads/"+fileID+"/viewer", nil)
@@ -257,9 +258,13 @@ func TestACiftiFileWithoutAReadableMatrixOffersNoView(t *testing.T) {
 		if len(descriptor.Views) != file.views || descriptor.Decodable != (file.views > 0) || descriptor.ServiceURLs["download"] == "" || descriptor.Message == "" {
 			t.Errorf("%s: %+v", name, descriptor)
 		}
-		for _, view := range descriptor.Views {
-			if answer := getAsOwner(t, control.router, descriptor.ServiceURLs[view], nil); answer.Code != http.StatusOK {
-				t.Errorf("%s: %s: status = %d, body = %s", name, view, answer.Code, answer.Body)
+		want := http.StatusOK
+		if file.views == 0 {
+			want = http.StatusUnsupportedMediaType
+		}
+		for _, view := range []string{"carpet", "connectivity"} {
+			if answer := getAsOwner(t, control.router, "/v2/uploads/"+fileID+"/cifti/"+view, nil); answer.Code != want {
+				t.Errorf("%s: %s: status = %d, want %d, body = %s", name, view, answer.Code, want, answer.Body)
 			}
 		}
 	}

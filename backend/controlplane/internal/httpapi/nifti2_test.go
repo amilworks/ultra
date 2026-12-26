@@ -46,12 +46,12 @@ func TestCiftiPeekAndViewerDescriptor(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "rfMRI_REST1_LR_Atlas_hp2000_clean.dtseries.nii")
 	header := imagingtest.Nifti2{
-		Dim:        []int64{1, 1, 1, 1, 1200, 91282},
+		Dim:        []int64{1, 1, 1, 1, 12, 34},
 		DataType:   16,
 		BitPix:     32,
 		IntentCode: 3002,
 	}.Bytes()
-	if err := os.WriteFile(path, header, 0o600); err != nil {
+	if err := os.WriteFile(path, append(header, make([]byte, 12*34*4)...), 0o600); err != nil {
 		t.Fatalf("write CIFTI fixture: %v", err)
 	}
 	if !niftiCiftiPeek(path, "rfMRI_REST1_LR_Atlas_hp2000_clean.dtseries.nii") {
@@ -148,9 +148,9 @@ func TestV2Nifti2VolumeAndCiftiViewer(t *testing.T) {
 		t.Fatalf("NIfTI-2 volume axis_sizes = %v, want X40 Y48 Z32", axes)
 	}
 
-	ciftiID := upload("rest.dtseries.nii", imagingtest.Nifti2{
+	ciftiID := upload("rest.dtseries.nii", append(imagingtest.Nifti2{
 		Dim: []int64{1, 1, 1, 1, 100, 200}, DataType: 16, BitPix: 32, IntentCode: 3002,
-	}.Bytes())
+	}.Bytes(), make([]byte, 100*200*4)...))
 	cifti := viewer(ciftiID)
 	if cifti["kind"] != "cifti" {
 		t.Fatalf("CIFTI viewer kind = %v, want cifti", cifti["kind"])

@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 import tomllib
 from pathlib import Path
@@ -81,6 +82,53 @@ def test_go_control_stack_deploy_script_targets_primary_runtime() -> None:
     assert 'if [ -f "$RELEASE_DIR/release-manifest.json" ]' in script
     assert "/v1/health" in script
     assert "/v2/admin/overview" in script
+
+
+def test_deploy_script_installs_only_units_that_exist() -> None:
+    script = read_repo_file("scripts/deploy_ultra_control_stack.sh")
+    installed = " ".join(re.findall(r'^ +units="(.+)"$', script, re.MULTILINE)).split()
+
+    assert len(installed) >= 9
+    for unit in installed:
+        assert (ROOT / "deploy/systemd" / unit).is_file(), unit
+
+
+def test_deploy_script_stops_and_removes_retired_units(tmp_path: Path) -> None:
+    script = read_repo_file("scripts/deploy_ultra_control_stack.sh")
+    names = re.search(r'^RETIRED_UNITS="(.+)"$', script, re.MULTILINE)
+    function = re.search(r"^retire_systemd_units\(\) \{\n.*?^\}\n", script, re.MULTILINE | re.DOTALL)
+    assert names and function
+    assert "ultra-analysis-worker.service" in names[1].split()
+    for unit in names[1].split():
+        assert not (ROOT / "deploy/systemd" / unit).exists(), unit
+    assert (
+        script.index("\nretire_systemd_units\n")
+        < script.index("\ninstall_systemd_units\n")
+        < script.index("\nsystemctl daemon-reload\n")
+    )
+
+    units = tmp_path / "units"
+    units.mkdir()
+    (units / "ultra-old.service").touch()
+    (units / "ultra-control.service").touch()
+    calls = tmp_path / "calls"
+    stand_in = tmp_path / "systemctl"
+    stand_in.write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\n', encoding="utf-8")
+    stand_in.chmod(0o755)
+    subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", f"{function[0]}\nretire_systemd_units"],
+        check=True,
+        env={
+            "PATH": f"{tmp_path}:/usr/bin:/bin",
+            "SYSTEMD_UNIT_DIR": str(units),
+            "RETIRED_UNITS": "ultra-old.service ultra-never-installed.service",
+        },
+    )
+
+    assert calls.read_text(encoding="utf-8").splitlines() == [
+        "disable --now ultra-old.service"
+    ]
+    assert [path.name for path in units.iterdir()] == ["ultra-control.service"]
 
 
 def test_deepagents_worker_dockerfile_installs_only_hash_locked_dependencies() -> None:

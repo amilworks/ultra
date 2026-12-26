@@ -739,10 +739,10 @@ func trainingRunServesCanary(runID string) bool {
 }
 
 // handleResolveTrainingServingWeights is THE shared serving-weights resolver
-// (section 8.1): every consumer (rarespot config, MegaSeg /v1/infer callers)
-// reads the lineage active pointer + the canary policy from here - promote,
-// canary, and rollback drive serving with no redeploy. No active version is a
-// 404 by design: consumers fail open to their baked weights.
+// (section 8.1): every consumer reads the lineage active pointer + the canary
+// policy from here - promote, canary, and rollback drive serving with no
+// redeploy. No active version is a 404 by design: consumers fail open to their
+// baked weights.
 func (deps ServerDeps) handleResolveTrainingServingWeights(w http.ResponseWriter, r *http.Request) {
 	training, ok := deps.trainingWriteStore()
 	if !ok {

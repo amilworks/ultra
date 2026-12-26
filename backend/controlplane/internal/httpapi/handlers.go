@@ -131,7 +131,6 @@ var (
 	workerDataAgentLeasePattern  = regexp.MustCompile(`^/v[12]/data-agent/jobs/[^/]+/lease$`)
 	workerDataAgentStatusPattern = regexp.MustCompile(`^/v[12]/data-agent/jobs/[^/]+/status$`)
 	workerDataAgentEventsPattern = regexp.MustCompile(`^/v[12]/data-agent/jobs/[^/]+/events$`)
-	workerDataAgentOutputPattern = regexp.MustCompile(`^/v[12]/data-agent/jobs/[^/]+/outputs$`)
 	workerVideoFramePattern      = regexp.MustCompile(`^/v[12]/internal/uploads/[^/]+/render-frame$`)
 )
 
@@ -229,8 +228,6 @@ func isWorkerDataAgentEndpoint(r *http.Request) bool {
 	case r.Method == http.MethodPatch && workerDataAgentStatusPattern.MatchString(path):
 		return true
 	case r.Method == http.MethodPost && workerDataAgentEventsPattern.MatchString(path):
-		return true
-	case r.Method == http.MethodPost && workerDataAgentOutputPattern.MatchString(path):
 		return true
 	case r.Method == http.MethodGet && workerVideoFramePattern.MatchString(path):
 		return true
@@ -726,11 +723,6 @@ func NewRouter(deps ServerDeps) http.Handler {
 			r.Post("/data-agent/jobs/{job_id}/lease", deps.handleAcquireDataAgentJobLease)
 			r.Patch("/data-agent/jobs/{job_id}/lease", deps.handleRenewDataAgentJobLease)
 			r.Delete("/data-agent/jobs/{job_id}/lease", deps.handleReleaseDataAgentJobLease)
-			// Batch model inference (MegaSeg / RareSpot): submit rides the data-agent backbone;
-			// the worker registers produced results via the outputs endpoint. Progress + cancel
-			// reuse GET /data-agent/jobs/{id} and POST /data-agent/jobs/{id}/control.
-			r.Post("/analysis/batch", deps.handleCreateBatchAnalysisJob)
-			r.Post("/data-agent/jobs/{job_id}/outputs", deps.handleRegisterAnalysisOutputs)
 			r.Get("/runs/{run_id}", deps.handleGetRun)
 			r.Get("/runs/{run_id}/user-profile", deps.handleGetRunUserProfile)
 			r.Post("/runs/{run_id}/episodic-search", deps.handleEpisodicSearch)

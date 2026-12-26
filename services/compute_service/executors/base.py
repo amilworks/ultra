@@ -1,11 +1,11 @@
 """The executor seam — the ONE thing you write to add a model to the compute service.
 
 An executor is a self-contained unit of GPU work for a single
-``model_key.capability`` (e.g. ``rarespot.train``, ``rarespot.evaluate``,
-``megaseg.infer``). The service framework owns everything else — auth, the job
-queue, the per-GPU semaphore, progress storage, SSE, cancellation, health — so a
-new model plugs in as one small class plus a registry line, never a change to the
-service internals. That is the whole modularity contract.
+``model_key.capability`` (e.g. ``rarespot.train``, ``rarespot.evaluate``). The
+service framework owns everything else — auth, the job queue, the per-GPU semaphore,
+progress storage, SSE, cancellation, health — so a new model plugs in as one small
+class plus a registry line, never a change to the service internals. That is the
+whole modularity contract.
 
 Executors run OFF the event loop (the job manager calls ``run`` via
 ``asyncio.to_thread``) and are handed a :class:`JobContext` to report progress and

@@ -2,8 +2,7 @@
 
 ``register(executor)`` at import time; the service looks executors up by
 ``"{model_key}.{capability}"``. Import failures for one model's executor MUST NOT
-take down the others (a missing torch dep for megaseg should not stop rarespot
-training), so each built-in executor is imported defensively in
+take down the others, so each built-in executor is imported defensively in
 :func:`load_builtin_executors` and a failure is logged, not raised.
 """
 
@@ -61,7 +60,7 @@ def load_builtin_executors(only: Iterable[str] | None = None) -> None:
     ``only`` (a set of module stems, e.g. {"rarespot_train"}) restricts which are
     loaded — used by the deploy env to run a training-only or inference-only node.
     """
-    builtins = ("rarespot_train", "rarespot_evaluate", "rarespot_smoke", "megaseg_infer")
+    builtins = ("rarespot_train", "rarespot_evaluate", "rarespot_smoke")
     import importlib
 
     for stem in builtins:

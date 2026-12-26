@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"strconv"
@@ -465,4 +466,19 @@ func envIntDefault(name string, fallback int) int {
 		return fallback
 	}
 	return parsed
+}
+
+func jsonMapString(m domain.JSONMap, key string) string {
+	if m == nil {
+		return ""
+	}
+	value, ok := m[key]
+	if !ok {
+		return ""
+	}
+	text := strings.TrimSpace(fmt.Sprint(value))
+	if text == "<nil>" {
+		return ""
+	}
+	return text
 }

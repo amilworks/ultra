@@ -8978,6 +8978,41 @@ func TestV2DataAgentJobLeaseClaimRenewAndRelease(t *testing.T) {
 	}
 }
 
+// TestDataAgentStatusUpdateDoesNotClobberMetadata locks the fix for the bug where a
+// progress status-update carrying an empty metadata map wiped the job's create-time
+// metadata (results_collection_id), which silently broke results-collection grouping.
+func TestDataAgentStatusUpdateDoesNotClobberMetadata(t *testing.T) {
+	t.Parallel()
+	mem := store.NewMemoryStore()
+	ctx := context.Background()
+	job, err := mem.CreateDataAgentJob(ctx, domain.CreateDataAgentJobInput{
+		OwnerUserID: "u1", OwnerOrgID: "o1", JobType: "analysis.megaseg", Status: "queued",
+		ResourceIDs: nil, ResourceCount: 2,
+		Metadata:  domain.JSONMap{"results_collection_id": "col1", "model": "megaseg"},
+		CreatedAt: domain.Now(),
+	})
+	if err != nil {
+		t.Fatalf("create job: %v", err)
+	}
+	// The worker's progress update sends an empty metadata map — it must NOT clobber.
+	if _, _, err := mem.UpdateDataAgentJob(ctx, domain.UpdateDataAgentJobInput{
+		JobID: job.JobID, OwnerUserID: "u1", OwnerOrgID: "o1", Status: "running",
+		ProgressCompleted: 1, ProgressTotal: 2,
+		Metadata:      domain.JSONMap{},
+		OutputSummary: domain.JSONMap{"items": domain.JSONMap{}},
+		UpdatedAt:     domain.Now(),
+	}); err != nil {
+		t.Fatalf("update job: %v", err)
+	}
+	got, err := mem.GetDataAgentJobForUser(ctx, job.JobID, "u1", "o1")
+	if err != nil {
+		t.Fatalf("get job: %v", err)
+	}
+	if got.Metadata["results_collection_id"] != "col1" {
+		t.Fatalf("results_collection_id clobbered by status update: metadata=%v", got.Metadata)
+	}
+}
+
 func TestV2ResourceDeleteIsSoftAndRestoreReactivatesCatalogRow(t *testing.T) {
 	t.Parallel()
 

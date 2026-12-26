@@ -133,9 +133,8 @@ class RuntimeSettings:
     # parallel scientific workload (torch DataLoader workers, joblib/loky, OpenCV,
     # multiprocessing shared arrays) with an opaque "Bus error". Empty = Docker default.
     sandbox_shm_size: str = ""
-    # GPU passthrough for in-sandbox code (e.g. "all"). Empty = no GPU in the sandbox
-    # (GPU inference is reached via the MegaSeg/RareSpot services). Opt-in per node:
-    # only set where the Docker daemon has the NVIDIA container runtime.
+    # GPU passthrough for in-sandbox code (e.g. "all"). Empty = no GPU in the sandbox.
+    # Opt-in per node: only set where the Docker daemon has the NVIDIA container runtime.
     sandbox_gpus: str = ""
     # Generous-but-finite ceiling on a single execute() so a hung/zombie sandbox call
     # cannot await forever (subprocess.run kills the docker process on expiry). Sized

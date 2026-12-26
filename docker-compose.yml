@@ -346,9 +346,6 @@ services:
       # the serve command's mm-processor max_pixels.
       QWEN_VLM_MAX_INPUT_TOKENS: ${ULTRA_QWEN_VLM_MAX_INPUT_TOKENS:-131072}
       QWEN_VLM_CLIENT_MAX_EDGE: ${ULTRA_QWEN_VLM_CLIENT_MAX_EDGE:-1280}
-      # Optional external GPU MegaSeg inference service — off unless a URL is set.
-      MEGASEG_SERVICE_URL: ${ULTRA_MEGASEG_SERVICE_URL:-}
-      MEGASEG_SERVICE_API_KEY: ${ULTRA_MEGASEG_SERVICE_API_KEY:-}
     volumes:
       - ultra-uploads:/data/uploads
       - ${ULTRA_DATA_DIR:-/tmp/ultra-data}:${ULTRA_DATA_DIR:-/tmp/ultra-data}

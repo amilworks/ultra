@@ -37,6 +37,8 @@ BIN_DIR="$RELEASE_DIR/bin"
 DEEPAGENTS_VENV_DIR="$ULTRA_DEEPAGENTS_VENV_ROOT/$RELEASE_SHA"
 CONTROL_HEALTH_URL="${ULTRA_CONTROL_HEALTH_URL:-http://127.0.0.1:8000/v1/health}"
 CONTROL_ADMIN_URL="${ULTRA_CONTROL_ADMIN_URL:-http://127.0.0.1:8000/v2/admin/overview}"
+# Units that earlier releases installed and this one has no code for.
+RETIRED_UNITS="ultra-analysis-worker.service"
 
 resolve_uv_bin() {
   local candidate
@@ -186,11 +188,22 @@ install_systemd_units() {
       units="ultra-control.service ultra-postgres.service ultra-nats.service"
       ;;
     compute)
-      units="ultra-imgsvc.service ultra-image-convert-worker.service ultra-deepagents-worker-node.service ultra-analysis-worker.service"
+      units="ultra-imgsvc.service ultra-image-convert-worker.service ultra-deepagents-worker-node.service"
       ;;
   esac
   for unit in $units; do
     install -m 0644 "$RELEASE_DIR/deploy/systemd/$unit" "$SYSTEMD_UNIT_DIR/$unit"
+  done
+}
+
+retire_systemd_units() {
+  local unit
+  for unit in $RETIRED_UNITS; do
+    if [ -e "$SYSTEMD_UNIT_DIR/$unit" ]; then
+      systemctl disable --now "$unit" || echo "WARNING: could not stop $unit" >&2
+      rm -f "$SYSTEMD_UNIT_DIR/$unit"
+      echo "Removed retired unit: $unit"
+    fi
   done
 }
 
@@ -295,6 +308,7 @@ fi
 
 ln -sfn "$RELEASE_DIR" "$CURRENT_LINK"
 check_systemctl
+retire_systemd_units
 install_systemd_units
 systemctl daemon-reload
 
@@ -310,13 +324,13 @@ fi
 
 if [ "$ROLE_WORKERS" = 1 ]; then
   if [ "$DEPLOY_ROLE" = "compute" ]; then
-    for unit in ultra-imgsvc ultra-image-convert-worker ultra-deepagents-worker-node ultra-analysis-worker; do
+    for unit in ultra-imgsvc ultra-image-convert-worker ultra-deepagents-worker-node; do
       systemctl enable "$unit" >/dev/null 2>&1 || true
       systemctl restart "$unit"
     done
     wait_for_health "${ULTRA_IMGSVC_HEALTH_URL:-http://127.0.0.1:8099/healthz}" "ultra-imgsvc"
     sleep 2
-    for unit in ultra-image-convert-worker ultra-deepagents-worker-node ultra-analysis-worker; do
+    for unit in ultra-image-convert-worker ultra-deepagents-worker-node; do
       systemctl is-active --quiet "$unit" && echo "$unit active" || echo "WARNING: $unit not active" >&2
     done
   else

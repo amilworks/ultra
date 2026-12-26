@@ -158,8 +158,7 @@ class DockerSandboxConfig:
     # so set this generously (e.g. "8g"). Empty keeps the Docker default.
     shm_size: str = ""
     # GPU passthrough for in-sandbox code (e.g. "all" or "device=0"). Empty = no GPU
-    # in the sandbox (the default); GPU inference is otherwise reached via the
-    # MegaSeg/RareSpot services. Opt-in per deployment: only set on a node whose
+    # in the sandbox (the default). Opt-in per deployment: only set on a node whose
     # Docker daemon has the NVIDIA container runtime, or `docker run` fails outright.
     gpus: str = ""
     timeout_seconds: int = 0

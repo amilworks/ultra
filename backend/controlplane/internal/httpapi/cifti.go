@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -17,6 +18,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/nifti"
 )
 
 // CIFTI grayordinate viewer: carpet plot + connectivity matrix.
@@ -108,10 +111,10 @@ type ciftiMeta struct {
 
 // niftiCiftiExtension pulls the CIFTI XML out of the NIfTI-2 extension list.
 func niftiCiftiExtension(f io.ReadSeeker, order binary.ByteOrder, voxOffset int64) (string, error) {
-	if voxOffset < nifti2HeaderReadSize {
+	if voxOffset < nifti.Header2ReadSize {
 		return "", errors.New("CIFTI voxel offset precedes the extension area")
 	}
-	if _, err := f.Seek(nifti2HeaderSize, io.SeekStart); err != nil {
+	if _, err := f.Seek(nifti.Header2Size, io.SeekStart); err != nil {
 		return "", err
 	}
 	var flag [4]byte
@@ -122,7 +125,7 @@ func niftiCiftiExtension(f io.ReadSeeker, order binary.ByteOrder, voxOffset int6
 		return "", errors.New("no NIfTI extension present")
 	}
 	// Walk extensions: [int32 esize][int32 ecode][esize-8 bytes]; CIFTI ecode = 32.
-	position := int64(nifti2HeaderReadSize)
+	position := int64(nifti.Header2ReadSize)
 	scanned := int64(0)
 	for i := 0; i < ciftiExtensionMaxCount; i++ {
 		if position+8 > voxOffset {
@@ -161,6 +164,62 @@ func niftiCiftiExtension(f io.ReadSeeker, order binary.ByteOrder, voxOffset int6
 		position += esize
 	}
 	return "", errors.New("no CIFTI extension found")
+}
+
+// niftiCiftiExtensions are the double-extension names CIFTI uses. Used as a
+// fallback when the header is unavailable; the intent code is authoritative.
+var niftiCiftiExtensions = []string{
+	".dtseries.nii", ".dscalar.nii", ".dlabel.nii", ".dconn.nii",
+	".pconn.nii", ".ptseries.nii", ".pscalar.nii", ".plabel.nii",
+	".pdconn.nii", ".dpconn.nii", ".pconnseries.nii", ".pconnscalar.nii",
+}
+
+func isCiftiName(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	lower = strings.TrimSuffix(lower, ".gz")
+	for _, ext := range niftiCiftiExtensions {
+		if strings.HasSuffix(lower, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+// niftiCiftiFromHeader reports whether a NIfTI-2 header carries a CIFTI connectivity
+// intent code (or, as a fallback, the name matches a CIFTI double extension).
+func niftiCiftiFromHeader(order binary.ByteOrder, header []byte, name string) bool {
+	if len(header) >= nifti.Header2Size {
+		if intent := int32(order.Uint32(header[504:508])); intent >= 3000 && intent < 3100 {
+			return true
+		}
+	}
+	return isCiftiName(name)
+}
+
+// niftiCiftiPeek opens the file, reads its header, and reports whether it is a CIFTI
+// file. Errors (unreadable, not NIfTI-2) give false so the caller falls through to
+// the normal NIfTI-1/2 volume path.
+func niftiCiftiPeek(path string, originalName string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = file.Close() }()
+	var reader io.Reader = file
+	if nifti.IsGzip(path) {
+		gzr, gerr := gzip.NewReader(file)
+		if gerr != nil {
+			return false
+		}
+		defer func() { _ = gzr.Close() }()
+		reader = gzr
+	}
+	header, _, err := nifti.ReadHeader(reader)
+	if err != nil {
+		return false
+	}
+	order, version, err := nifti.HeaderVersion(header)
+	return err == nil && version == 2 && niftiCiftiFromHeader(order, header, originalName)
 }
 
 func indexOfZero(b []byte) int {
@@ -295,25 +354,25 @@ func parseCiftiMeta(path string) (ciftiMeta, error) {
 		return ciftiMeta{}, err
 	}
 	defer func() { _ = f.Close() }()
-	if isGzipPath(path) {
+	if nifti.IsGzip(path) {
 		return ciftiMeta{}, errCompressedCifti
 	}
-	header, _, err := readNiftiHeaderBytes(f)
+	header, _, err := nifti.ReadHeader(f)
 	if err != nil {
 		return ciftiMeta{}, err
 	}
-	order, version, err := niftiHeaderVersion(header)
+	order, version, err := nifti.HeaderVersion(header)
 	if err != nil || version != 2 {
 		return ciftiMeta{}, errors.New("not a NIfTI-2/CIFTI file")
 	}
-	dimCount := nifti2Dimension(order, header, 0)
+	dimCount := nifti.Dimension2(order, header, 0)
 	var prefixDims [4]int
 	for index := range prefixDims {
-		prefixDims[index] = nifti2Dimension(order, header, index+1)
+		prefixDims[index] = nifti.Dimension2(order, header, index+1)
 	}
-	dim5 := nifti2Dimension(order, header, 5)
-	dim6 := nifti2Dimension(order, header, 6)
-	dim7 := nifti2Dimension(order, header, 7)
+	dim5 := nifti.Dimension2(order, header, 5)
+	dim6 := nifti.Dimension2(order, header, 6)
+	dim7 := nifti.Dimension2(order, header, 7)
 	if dim5 <= 0 || dim6 <= 0 {
 		return ciftiMeta{}, fmt.Errorf("CIFTI has no 2-D matrix (dims %d × %d)", dim6, dim5)
 	}
@@ -322,11 +381,11 @@ func parseCiftiMeta(path string) (ciftiMeta, error) {
 	if err != nil {
 		return ciftiMeta{}, err
 	}
-	voxOffset := niftiInt64(order, header[168:176])
-	if voxOffset < nifti2HeaderReadSize {
+	voxOffset := int64(order.Uint64(header[168:176]))
+	if voxOffset < nifti.Header2ReadSize {
 		return ciftiMeta{}, errors.New("CIFTI voxel offset precedes the extension area")
 	}
-	slope, inter := nifti2RescaleFromHeader(order, header)
+	slope, inter := nifti.Rescale2(order, header)
 	xml, xerr := niftiCiftiExtension(f, order, voxOffset)
 	physicalRows, physicalCols := ciftiAxis{role: "unknown", size: dim6}, ciftiAxis{role: "unknown", size: dim5}
 	if xerr == nil {
@@ -365,10 +424,6 @@ func ciftiScalarType(datatype int) (string, int, error) {
 	default:
 		return "", 0, fmt.Errorf("unsupported CIFTI datatype %d", datatype)
 	}
-}
-
-func isGzipPath(path string) bool {
-	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(path)), ".gz")
 }
 
 // ciftiMatrix is a bounded reader over the on-disk matrix: a row is one ReadAt.
@@ -514,7 +569,7 @@ func ciftiThumbnailPreflight(path string) (ciftiMeta, error) {
 	if err != nil {
 		return ciftiMeta{}, err
 	}
-	if !info.Mode().IsRegular() || meta.voxOffset < nifti2HeaderReadSize || meta.voxOffset > info.Size() {
+	if !info.Mode().IsRegular() || meta.voxOffset < nifti.Header2ReadSize || meta.voxOffset > info.Size() {
 		return ciftiMeta{}, errors.New("invalid CIFTI matrix offset")
 	}
 	values, ok := checkedNonNegativeProduct(int64(meta.physRows), int64(meta.physCols))

@@ -30,6 +30,7 @@ import (
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/nifti"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 	"github.com/go-chi/chi/v5"
 	_ "golang.org/x/image/bmp"
@@ -701,18 +702,18 @@ func (deps ServerDeps) handleServeUploadSliceService(w http.ResponseWriter, r *h
 		}
 		path := source.path
 		if !catalogBounds {
-			geometry, geometryErr := readNiftiHeaderGeometry(path)
+			geometry, geometryErr := nifti.ReadGeometry(path)
 			if geometryErr != nil {
 				writeImageError(w, r, geometryErr)
 				return
 			}
 			if boundsErr := validateNiftiMPRBounds(
 				selection,
-				geometry.width,
-				geometry.height,
-				geometry.depth,
-				geometry.timeCount,
-				geometry.channelCount,
+				geometry.Width,
+				geometry.Height,
+				geometry.Depth,
+				geometry.TimeCount,
+				geometry.ChannelCount,
 			); boundsErr != nil {
 				writeError(w, http.StatusUnprocessableEntity, boundsErr)
 				return
@@ -1759,7 +1760,7 @@ func boundedThumbnailDimensions(width, height int) (int, int) {
 
 type niftiThumbnailPlan struct {
 	path              string
-	geometry          niftiGeometry
+	geometry          nifti.Geometry
 	gzipped           bool
 	headerConsumed    int
 	planeOffset       int64
@@ -1769,7 +1770,7 @@ type niftiThumbnailPlan struct {
 }
 
 func niftiThumbnailPreflight(path string) (niftiThumbnailPlan, error) {
-	gzipped := isGzipPath(path)
+	gzipped := nifti.IsGzip(path)
 	file, err := os.Open(path)
 	if err != nil {
 		return niftiThumbnailPlan{}, err
@@ -1785,30 +1786,30 @@ func niftiThumbnailPreflight(path string) (niftiThumbnailPlan, error) {
 		defer func() { _ = gzipReader.Close() }()
 		reader = gzipReader
 	}
-	header, consumed, err := readNiftiHeaderBytes(reader)
+	header, consumed, err := nifti.ReadHeader(reader)
 	if err != nil {
 		return niftiThumbnailPlan{}, fmt.Errorf("read NIfTI thumbnail header: %w", err)
 	}
-	geometry, err := parseNiftiGeometry(header)
+	geometry, err := nifti.ParseGeometry(header)
 	if err != nil {
 		return niftiThumbnailPlan{}, err
 	}
-	if geometry.width > niftiThumbnailMaxAxis || geometry.height > niftiThumbnailMaxAxis {
+	if geometry.Width > niftiThumbnailMaxAxis || geometry.Height > niftiThumbnailMaxAxis {
 		return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail plane dimensions exceed the limit")
 	}
-	planePixels, ok := checkedNonNegativeProduct(int64(geometry.width), int64(geometry.height))
+	planePixels, ok := checkedNonNegativeProduct(int64(geometry.Width), int64(geometry.Height))
 	if !ok || planePixels <= 0 {
 		return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail plane dimensions overflow")
 	}
-	planeBytes, ok := checkedNonNegativeProduct(planePixels, int64(geometry.bytesPerVoxel))
+	planeBytes, ok := checkedNonNegativeProduct(planePixels, int64(geometry.BytesPerVoxel))
 	if !ok || planeBytes <= 0 || planeBytes > niftiThumbnailMaxPlaneBytes {
 		return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail plane exceeds the byte limit")
 	}
-	zOffset, ok := checkedNonNegativeProduct(int64(geometry.depth/2), planeBytes)
-	if !ok || geometry.voxOffset > math.MaxInt64-zOffset {
+	zOffset, ok := checkedNonNegativeProduct(int64(geometry.Depth/2), planeBytes)
+	if !ok || geometry.VoxelOffset > math.MaxInt64-zOffset {
 		return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail plane offset overflows")
 	}
-	planeOffset := geometry.voxOffset + zOffset
+	planeOffset := geometry.VoxelOffset + zOffset
 	if planeOffset > math.MaxInt64-planeBytes {
 		return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail work estimate overflows")
 	}
@@ -1873,15 +1874,15 @@ func readNiftiThumbnailPlane(plan niftiThumbnailPlan) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = gzipReader.Close() }()
-	header, consumed, err := readNiftiHeaderBytes(gzipReader)
+	header, consumed, err := nifti.ReadHeader(gzipReader)
 	if err != nil {
 		return nil, fmt.Errorf("read NIfTI thumbnail header: %w", err)
 	}
-	geometry, err := parseNiftiGeometry(header)
+	geometry, err := nifti.ParseGeometry(header)
 	if err != nil {
 		return nil, err
 	}
-	if geometry.width != plan.geometry.width || geometry.height != plan.geometry.height || geometry.depth != plan.geometry.depth || geometry.bytesPerVoxel != plan.geometry.bytesPerVoxel || consumed != plan.headerConsumed {
+	if geometry.Width != plan.geometry.Width || geometry.Height != plan.geometry.Height || geometry.Depth != plan.geometry.Depth || geometry.BytesPerVoxel != plan.geometry.BytesPerVoxel || consumed != plan.headerConsumed {
 		return nil, errors.New("NIfTI thumbnail geometry changed during read")
 	}
 	skip := plan.planeOffset - int64(consumed)
@@ -1913,25 +1914,25 @@ func renderNiftiThumbnailPNG(path string, request *http.Request, budget *byteAdm
 	if err != nil {
 		return nil, err
 	}
-	if plan.geometry.bytesPerVoxel > 1 && plan.geometry.order != binary.LittleEndian {
-		normalizeScalarPayloadToLittleEndian(plane, plan.geometry.bytesPerVoxel)
+	if plan.geometry.BytesPerVoxel > 1 && plan.geometry.Order != binary.LittleEndian {
+		nifti.ToLittleEndian(plane, plan.geometry.BytesPerVoxel)
 	}
-	minValue, maxValue := niftiScalarRange(plane, plan.geometry.dtype, plan.geometry.bytesPerVoxel)
-	volume := niftiScalarVolume{
-		Width: plan.geometry.width, Height: plan.geometry.height, Depth: 1,
-		DType: plan.geometry.dtype, BytesPerVoxel: plan.geometry.bytesPerVoxel, Data: plane,
-		RawMin: minValue, RawMax: maxValue, SclSlope: plan.geometry.sclSlope, SclInter: plan.geometry.sclInter,
+	minValue, maxValue := nifti.Range(plane, plan.geometry.DType, plan.geometry.BytesPerVoxel)
+	volume := nifti.Volume{
+		Width: plan.geometry.Width, Height: plan.geometry.Height, Depth: 1,
+		DType: plan.geometry.DType, BytesPerVoxel: plan.geometry.BytesPerVoxel, Data: plane,
+		RawMin: minValue, RawMax: maxValue, SclSlope: plan.geometry.SclSlope, SclInter: plan.geometry.SclInter,
 	}
 	transform := uploadPreviewTransformFromRequest(request)
-	if !transform.WindowActive && !transform.FullRange && niftiScalarRangeLooksCTLike(volume) {
+	if !transform.WindowActive && !transform.FullRange && volume.LooksLikeCT() {
 		transform.WindowMin = 0
 		transform.WindowMax = 80
 		transform.WindowActive = true
 		transform.WindowIsPhysical = true
 	}
 	windowCodeMin, windowCodeMax := scalarPreviewWindow(volume, transform)
-	windowMin := volume.physical(windowCodeMin)
-	windowMax := volume.physical(windowCodeMax)
+	windowMin := volume.Physical(windowCodeMin)
+	windowMax := volume.Physical(windowCodeMax)
 	if windowMax < windowMin {
 		windowMin, windowMax = windowMax, windowMin
 	}
@@ -1943,8 +1944,8 @@ func renderNiftiThumbnailPNG(path string, request *http.Request, budget *byteAdm
 	scale := windowMax - windowMin
 	for y := 0; y < volume.Height; y++ {
 		for x := 0; x < volume.Width; x++ {
-			code := niftiScalarDataValue(plane, (y*volume.Width+x)*volume.BytesPerVoxel, volume.DType, volume.BytesPerVoxel)
-			value := volume.physical(code)
+			code := nifti.Scalar(plane, (y*volume.Width+x)*volume.BytesPerVoxel, volume.DType, volume.BytesPerVoxel)
+			value := volume.Physical(code)
 			normalized := 0.0
 			if scale > 0 && numberIsFinite(value) {
 				normalized = (value - windowMin) / scale

@@ -2,9 +2,7 @@ package httpapi
 
 import (
 	"bytes"
-	"encoding/binary"
 	"encoding/json"
-	"math"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -13,173 +11,31 @@ import (
 	"testing"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/imagingtest"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/nifti"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
-
-// nifti2Config builds a configurable little-endian NIfTI-2 header. dims are the
-// 1-based dimension sizes (dim[1..]); datatype defaults to uint16.
-type nifti2Config struct {
-	dim        []int64 // dim[1], dim[2], ...
-	datatype   int16
-	bitpix     int16
-	voxOffset  int64
-	sformCode  int32
-	srow       [12]float64 // row-major 3x4
-	intentCode int32
-	xyztUnits  int32
-}
-
-func buildNifti2Header(cfg nifti2Config) []byte {
-	if cfg.datatype == 0 {
-		cfg.datatype = 512 // uint16
-		cfg.bitpix = 16
-	}
-	if cfg.voxOffset == 0 {
-		cfg.voxOffset = nifti2HeaderReadSize
-	}
-	// Size the payload from the SPATIAL dims (dim[1..3]) × bytes-per-voxel — one
-	// timepoint's worth, which is all the volume path reads. CIFTI's spatial dims
-	// are 1×1×1 so its file stays tiny (the huge matrix dims live in dim[5..6],
-	// which the peek path never materializes).
-	bytesPerVoxel := int64(2)
-	switch cfg.datatype {
-	case 2:
-		bytesPerVoxel = 1
-	case 16:
-		bytesPerVoxel = 4
-	}
-	spatial := int64(1)
-	for i := 0; i < len(cfg.dim) && i < 3; i++ {
-		if cfg.dim[i] > 0 {
-			spatial *= cfg.dim[i]
-		}
-	}
-	total := cfg.voxOffset + spatial*bytesPerVoxel + 16
-	raw := make([]byte, total)
-	le := binary.LittleEndian
-	putI16 := func(off int, v int16) { le.PutUint16(raw[off:off+2], uint16(v)) }
-	putI32 := func(off int, v int32) { le.PutUint32(raw[off:off+4], uint32(v)) }
-	putI64 := func(off int, v int64) { le.PutUint64(raw[off:off+8], uint64(v)) }
-	putF64 := func(off int, v float64) { le.PutUint64(raw[off:off+8], math.Float64bits(v)) }
-
-	putI32(0, nifti2HeaderSize)
-	copy(raw[4:12], []byte("n+2\x00\r\n\x1a\n"))
-	putI16(12, cfg.datatype)
-	putI16(14, cfg.bitpix)
-	dim0 := int64(len(cfg.dim))
-	putI64(16, dim0)
-	for i, d := range cfg.dim {
-		putI64(16+(i+1)*8, d)
-	}
-	for i := 1; i <= 3; i++ {
-		putF64(104+i*8, 1.0) // pixdim spacing = 1mm
-	}
-	putI64(168, cfg.voxOffset)
-	putF64(176, 1.0) // scl_slope
-	putF64(184, 0.0) // scl_inter
-	putI32(348, cfg.sformCode)
-	for i := 0; i < 4; i++ {
-		putF64(400+i*8, cfg.srow[0*4+i])
-		putF64(432+i*8, cfg.srow[1*4+i])
-		putF64(464+i*8, cfg.srow[2*4+i])
-	}
-	putI32(500, cfg.xyztUnits)
-	putI32(504, cfg.intentCode)
-	return raw
-}
-
-func TestNiftiHeaderVersion(t *testing.T) {
-	t.Parallel()
-	// NIfTI-1: sizeof_hdr 348.
-	h1 := make([]byte, 4)
-	binary.LittleEndian.PutUint32(h1, 348)
-	if _, v, err := niftiHeaderVersion(h1); err != nil || v != 1 {
-		t.Fatalf("NIfTI-1 detection = (%d, %v), want (1, nil)", v, err)
-	}
-	// NIfTI-2: sizeof_hdr 540.
-	h2 := make([]byte, 4)
-	binary.LittleEndian.PutUint32(h2, 540)
-	if _, v, err := niftiHeaderVersion(h2); err != nil || v != 2 {
-		t.Fatalf("NIfTI-2 detection = (%d, %v), want (2, nil)", v, err)
-	}
-	// Big-endian NIfTI-2.
-	h2be := make([]byte, 4)
-	binary.BigEndian.PutUint32(h2be, 540)
-	if order, v, err := niftiHeaderVersion(h2be); err != nil || v != 2 || order != binary.BigEndian {
-		t.Fatalf("big-endian NIfTI-2 = (%v, %d, %v), want (BE, 2, nil)", order, v, err)
-	}
-	// Garbage.
-	if _, _, err := niftiHeaderVersion([]byte{1, 2, 3, 4}); err == nil {
-		t.Fatalf("garbage header should error")
-	}
-}
-
-func TestParseNifti2SpatialGeometry(t *testing.T) {
-	t.Parallel()
-	cfg := nifti2Config{
-		dim:       []int64{40, 48, 32}, // W, H, D
-		sformCode: 1,
-		srow:      [12]float64{2, 0, 0, -80, 0, 2, 0, -96, 0, 0, 3, -64},
-		xyztUnits: 2, // mm
-	}
-	geom, err := parseNiftiGeometry(buildNifti2Header(cfg))
-	if err != nil {
-		t.Fatalf("parseNiftiGeometry(NIfTI-2) failed: %v", err)
-	}
-	if geom.width != 40 || geom.height != 48 || geom.depth != 32 {
-		t.Fatalf("dims = %dx%dx%d, want 40x48x32", geom.width, geom.height, geom.depth)
-	}
-	if geom.dtype != "uint16" || geom.bytesPerVoxel != 2 {
-		t.Fatalf("dtype = %s/%d, want uint16/2", geom.dtype, geom.bytesPerVoxel)
-	}
-	if geom.affineCode != 3 {
-		t.Fatalf("affineCode = %d, want 3 (sform)", geom.affineCode)
-	}
-	// sform's diagonal spacing (2,2,3) must survive the 64-bit read.
-	if geom.affine[0] != 2 || geom.affine[5] != 2 || geom.affine[10] != 3 {
-		t.Fatalf("affine diagonal = %v %v %v, want 2 2 3", geom.affine[0], geom.affine[5], geom.affine[10])
-	}
-	if geom.spaceUnit != "mm" {
-		t.Fatalf("spaceUnit = %q, want mm", geom.spaceUnit)
-	}
-}
-
-func TestReadNiftiHeaderBytesConsumedPerVersion(t *testing.T) {
-	t.Parallel()
-	// NIfTI-2 stream consumes the full 544 bytes.
-	h2 := buildNifti2Header(nifti2Config{dim: []int64{8, 8, 8}})
-	_, consumed, err := readNiftiHeaderBytes(bytes.NewReader(h2))
-	if err != nil || consumed != nifti2HeaderReadSize {
-		t.Fatalf("NIfTI-2 consumed = (%d, %v), want (%d, nil)", consumed, err, nifti2HeaderReadSize)
-	}
-	// NIfTI-1 stream consumes only 352, so a small vox_offset is never over-read.
-	h1 := buildNiftiTestHeader(niftiTestHeader{w: 2, h: 2, d: 2})
-	_, consumed1, err := readNiftiHeaderBytes(bytes.NewReader(h1))
-	if err != nil || consumed1 != niftiHeaderReadSize {
-		t.Fatalf("NIfTI-1 consumed = (%d, %v), want (%d, nil)", consumed1, err, niftiHeaderReadSize)
-	}
-}
 
 func TestCiftiDetection(t *testing.T) {
 	t.Parallel()
 	// A CIFTI dense timeseries: intent code 3002, trivial spatial dims, matrix in
 	// the last dims.
-	header := buildNifti2Header(nifti2Config{
-		dim:        []int64{1, 1, 1, 1, 1200, 91282},
-		intentCode: 3002,
-	})
-	order, _, _ := niftiHeaderVersion(header)
+	header := imagingtest.Nifti2{
+		Dim:        []int64{1, 1, 1, 1, 1200, 91282},
+		IntentCode: 3002,
+	}.Bytes()
+	order, _, _ := nifti.HeaderVersion(header)
 	if !niftiCiftiFromHeader(order, header, "matrix.nii") {
 		t.Fatalf("dtseries not detected as CIFTI")
 	}
 	// Filename fallback (no intent code) still catches it.
-	plain := buildNifti2Header(nifti2Config{dim: []int64{1, 1, 1, 1, 5, 7}})
+	plain := imagingtest.Nifti2{Dim: []int64{1, 1, 1, 1, 5, 7}}.Bytes()
 	if !niftiCiftiFromHeader(order, plain, "scan.dscalar.nii") {
 		t.Fatalf("dscalar name should be detected as CIFTI")
 	}
 	// A real NIfTI-2 spatial volume is NOT CIFTI.
-	vol := buildNifti2Header(nifti2Config{dim: []int64{40, 48, 32}})
+	vol := imagingtest.Nifti2{Dim: []int64{40, 48, 32}}.Bytes()
 	if niftiCiftiFromHeader(order, vol, "brain.nii") {
 		t.Fatalf("plain NIfTI-2 volume misclassified as CIFTI")
 	}
@@ -189,12 +45,12 @@ func TestCiftiPeekAndViewerDescriptor(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "rfMRI_REST1_LR_Atlas_hp2000_clean.dtseries.nii")
-	header := buildNifti2Header(nifti2Config{
-		dim:        []int64{1, 1, 1, 1, 1200, 91282},
-		datatype:   16,
-		bitpix:     32,
-		intentCode: 3002,
-	})
+	header := imagingtest.Nifti2{
+		Dim:        []int64{1, 1, 1, 1, 1200, 91282},
+		DataType:   16,
+		BitPix:     32,
+		IntentCode: 3002,
+	}.Bytes()
 	if err := os.WriteFile(path, header, 0o600); err != nil {
 		t.Fatalf("write CIFTI fixture: %v", err)
 	}
@@ -282,19 +138,19 @@ func TestV2Nifti2VolumeAndCiftiViewer(t *testing.T) {
 		return out
 	}
 
-	volID := upload("brain_nifti2.nii", buildNifti2Header(nifti2Config{
-		dim: []int64{40, 48, 32}, sformCode: 1,
-		srow: [12]float64{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0},
-	}))
+	volID := upload("brain_nifti2.nii", imagingtest.Nifti2{
+		Dim: []int64{40, 48, 32}, SformCode: 1,
+		Srow: [12]float64{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0},
+	}.Bytes())
 	vol := viewer(volID)
 	axes, _ := vol["axis_sizes"].(map[string]any)
 	if axes == nil || axes["X"] != float64(40) || axes["Y"] != float64(48) || axes["Z"] != float64(32) {
 		t.Fatalf("NIfTI-2 volume axis_sizes = %v, want X40 Y48 Z32", axes)
 	}
 
-	ciftiID := upload("rest.dtseries.nii", buildNifti2Header(nifti2Config{
-		dim: []int64{1, 1, 1, 1, 100, 200}, datatype: 16, bitpix: 32, intentCode: 3002,
-	}))
+	ciftiID := upload("rest.dtseries.nii", imagingtest.Nifti2{
+		Dim: []int64{1, 1, 1, 1, 100, 200}, DataType: 16, BitPix: 32, IntentCode: 3002,
+	}.Bytes())
 	cifti := viewer(ciftiID)
 	if cifti["kind"] != "cifti" {
 		t.Fatalf("CIFTI viewer kind = %v, want cifti", cifti["kind"])

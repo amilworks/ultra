@@ -23,6 +23,7 @@ import (
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/nifti"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/go-chi/chi/v5"
 )
@@ -270,11 +271,11 @@ func (deps ServerDeps) resolveVideoExportAxes(ctx context.Context, source imageS
 		return videoExportAxes{T: t, C: c, Z: z}, nil
 	}
 	if source.reader == readerGo {
-		geometry, err := readNiftiHeaderGeometry(source.path)
+		geometry, err := nifti.ReadGeometry(source.path)
 		if err != nil {
 			return videoExportAxes{}, err
 		}
-		return videoExportAxes{T: geometry.timeCount, C: geometry.channelCount, Z: geometry.depth}, nil
+		return videoExportAxes{T: geometry.TimeCount, C: geometry.ChannelCount, Z: geometry.Depth}, nil
 	}
 	var info map[string]any
 	var err error

@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/nifti"
 )
 
 // These tests validate the CIFTI reader against REAL nibabel-written fixtures
@@ -67,9 +69,9 @@ func writeCifti2FixtureWithOptions(t *testing.T, name string, rows, cols int, op
 	if unrelatedSize > 0 {
 		unrelatedSize = max(16, (unrelatedSize+15)/16*16)
 	}
-	voxOffset := nifti2HeaderReadSize + unrelatedSize + esize
+	voxOffset := nifti.Header2ReadSize + unrelatedSize + esize
 	payload := make([]byte, voxOffset+rows*cols*options.dim7*4)
-	binary.LittleEndian.PutUint32(payload[0:4], nifti2HeaderSize)
+	binary.LittleEndian.PutUint32(payload[0:4], nifti.Header2Size)
 	copy(payload[4:8], []byte("n+2\x00"))
 	binary.LittleEndian.PutUint16(payload[12:14], 16)
 	binary.LittleEndian.PutUint16(payload[14:16], 32)
@@ -83,8 +85,8 @@ func writeCifti2FixtureWithOptions(t *testing.T, name string, rows, cols int, op
 	binary.LittleEndian.PutUint64(payload[168:176], uint64(voxOffset))
 	binary.LittleEndian.PutUint64(payload[176:184], math.Float64bits(1))
 	binary.LittleEndian.PutUint32(payload[504:508], 3002)
-	payload[nifti2HeaderSize] = 1
-	extensionOffset := nifti2HeaderReadSize
+	payload[nifti.Header2Size] = 1
+	extensionOffset := nifti.Header2ReadSize
 	if unrelatedSize > 0 {
 		binary.LittleEndian.PutUint32(payload[extensionOffset:extensionOffset+4], uint32(unrelatedSize))
 		binary.LittleEndian.PutUint32(payload[extensionOffset+4:extensionOffset+8], 6)
@@ -191,7 +193,7 @@ func TestRenderCiftiThumbnailRejectsMalformedTruncatedAndGzip(t *testing.T) {
 		t.Fatalf("write truncated fixture: %v", err)
 	}
 	malformedBytes := append([]byte(nil), payload...)
-	binary.LittleEndian.PutUint32(malformedBytes[nifti2HeaderReadSize:nifti2HeaderReadSize+4], 15)
+	binary.LittleEndian.PutUint32(malformedBytes[nifti.Header2ReadSize:nifti.Header2ReadSize+4], 15)
 	malformed := filepath.Join(t.TempDir(), "malformed.dtseries.nii")
 	if err := os.WriteFile(malformed, malformedBytes, 0o600); err != nil {
 		t.Fatalf("write malformed fixture: %v", err)

@@ -3079,7 +3079,7 @@ func TestRenderNiftiThumbnailBoundsPlaneAndOutput(t *testing.T) {
 		t.Fatalf("NIfTI thumbnail config = %+v err=%v, want 512x128", config, err)
 	}
 
-	header := testNifti1Uint16Bytes(t, 1, 1, 1, []uint16{0})[:niftiHeaderReadSize]
+	header := testNifti1Uint16Bytes(t, 1, 1, 1, []uint16{0})[:352]
 	oversizedAxis := append([]byte(nil), header...)
 	binary.LittleEndian.PutUint16(oversizedAxis[42:44], uint16(niftiThumbnailMaxAxis+1))
 	axisPath := filepath.Join(t.TempDir(), "oversized-axis.nii")
@@ -3124,7 +3124,7 @@ func TestRenderNiftiThumbnailSupportsBoundedGzipAndRejectsDeclaredWork(t *testin
 		t.Fatalf("bounded gzip NIfTI thumbnail failed: %v", err)
 	}
 
-	header := append([]byte(nil), testNifti1Uint16Bytes(t, 1, 1, 1, []uint16{0})[:niftiHeaderReadSize]...)
+	header := append([]byte(nil), testNifti1Uint16Bytes(t, 1, 1, 1, []uint16{0})[:352]...)
 	binary.LittleEndian.PutUint16(header[42:44], 512)
 	binary.LittleEndian.PutUint16(header[44:46], 512)
 	binary.LittleEndian.PutUint16(header[46:48], 2048)
@@ -3190,7 +3190,7 @@ func TestNiftiThumbnailIgnoresLegacyDecompressedSidecar(t *testing.T) {
 
 func TestNiftiThumbnailGzipAdmissionIncludesDeepDecompressionWork(t *testing.T) {
 	t.Parallel()
-	header := append([]byte(nil), testNifti1Uint16Bytes(t, 1, 1, 1, []uint16{0})[:niftiHeaderReadSize]...)
+	header := append([]byte(nil), testNifti1Uint16Bytes(t, 1, 1, 1, []uint16{0})[:352]...)
 	binary.LittleEndian.PutUint16(header[46:48], 30_000)
 	var compressed bytes.Buffer
 	writer := gzip.NewWriter(&compressed)
@@ -3244,18 +3244,18 @@ func TestRenderNiftiThumbnailAppliesPhysicalWindow(t *testing.T) {
 		t.Fatalf("physical CT window pixels = %d/%d, want 0/255", low, high)
 	}
 
-	bigEndian := make([]byte, niftiHeaderReadSize+4)
-	binary.BigEndian.PutUint32(bigEndian[0:4], nifti1HeaderSize)
+	bigEndian := make([]byte, 352+4)
+	binary.BigEndian.PutUint32(bigEndian[0:4], 348)
 	binary.BigEndian.PutUint16(bigEndian[40:42], 3)
 	binary.BigEndian.PutUint16(bigEndian[42:44], 2)
 	binary.BigEndian.PutUint16(bigEndian[44:46], 1)
 	binary.BigEndian.PutUint16(bigEndian[46:48], 1)
 	binary.BigEndian.PutUint16(bigEndian[70:72], 4)
 	binary.BigEndian.PutUint16(bigEndian[72:74], 16)
-	binary.BigEndian.PutUint32(bigEndian[108:112], math.Float32bits(float32(niftiHeaderReadSize)))
+	binary.BigEndian.PutUint32(bigEndian[108:112], math.Float32bits(352))
 	copy(bigEndian[344:348], []byte{'n', '+', '1', 0})
-	binary.BigEndian.PutUint16(bigEndian[niftiHeaderReadSize:niftiHeaderReadSize+2], 0)
-	binary.BigEndian.PutUint16(bigEndian[niftiHeaderReadSize+2:niftiHeaderReadSize+4], 100)
+	binary.BigEndian.PutUint16(bigEndian[352:354], 0)
+	binary.BigEndian.PutUint16(bigEndian[354:356], 100)
 	bigEndianPath := filepath.Join(t.TempDir(), "big-endian.nii")
 	if err := os.WriteFile(bigEndianPath, bigEndian, 0o600); err != nil {
 		t.Fatalf("write big-endian NIfTI: %v", err)

@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -37,6 +36,7 @@ import (
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/nifti"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/tiffmeta"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
@@ -6403,17 +6403,17 @@ func (deps ServerDeps) serveAuthorizedNiftiScalarVolume(
 		return
 	}
 	path := source.path
-	geometry, err := readNiftiHeaderGeometry(path)
+	geometry, err := nifti.ReadGeometry(path)
 	if err != nil {
 		writeImageError(w, r, err)
 		return
 	}
 	if !catalogBounds {
-		if selection.time >= geometry.timeCount {
+		if selection.time >= geometry.TimeCount {
 			writeError(w, http.StatusBadRequest, errors.New("NIfTI scalar volume time selector is out of range"))
 			return
 		}
-		if selection.channel >= geometry.channelCount {
+		if selection.channel >= geometry.ChannelCount {
 			writeError(w, http.StatusBadRequest, errors.New("NIfTI scalar volume channel selector is out of range"))
 			return
 		}
@@ -6423,7 +6423,7 @@ func (deps ServerDeps) serveAuthorizedNiftiScalarVolume(
 		resourceID:   authorization.record.FileID,
 		sourceSHA256: authorization.record.SHA256,
 	}
-	release, err := scalarVolumeInFlightBudget.admit(geometry.volumeBytes())
+	release, err := scalarVolumeInFlightBudget.admit(geometry.VolumeBytes())
 	if err != nil {
 		writeImageError(w, r, err)
 		return
@@ -6752,8 +6752,8 @@ func (deps ServerDeps) writeNiftiUploadViewer(w http.ResponseWriter, r *http.Req
 	// Warm the random-access sidecar for 4D series so the first time-scrub is
 	// already fast; no-op for single-timepoint or uncompressed volumes.
 	maybeDecompressNiftiSidecar(root, record.FileID, record.SHA256, path, volume.TimeCount)
-	dimsOrder := niftiScalarDimsOrder(volume)
-	arrayShape := niftiScalarArrayShape(volume)
+	dimsOrder := volume.DimsOrder()
+	arrayShape := volume.Shape()
 	channelColors := niftiDefaultChannelColors(volume.ChannelCount)
 	displayCapabilities := []string{"slice_navigation", "histogram", "volume_context", "physical_scale", "window_level", "scalar_probe", "diagnostic_mpr", "strict_scalar_slice"}
 	viewerCapabilities := []string{"webgl_first_paint", "scalar_volume_delivery", "linear_sampling", "mpr_truth_surface", "slice_navigation", "volume_context", "physical_scale", "window_level"}
@@ -6783,7 +6783,7 @@ func (deps ServerDeps) writeNiftiUploadViewer(w http.ResponseWriter, r *http.Req
 		"y": volume.SpacingY,
 		"z": volume.SpacingZ,
 	}
-	orientationCode, axisEnds, planeAxis := niftiOrientation(volume.Affine)
+	orientationCode, axisEnds, planeAxis := nifti.Orientation(volume.Affine)
 	orientationKnown := volume.AffineCode > 0
 	spaceUnit := volume.SpaceUnit
 	if spaceUnit == "" {
@@ -6798,7 +6798,7 @@ func (deps ServerDeps) writeNiftiUploadViewer(w http.ResponseWriter, r *http.Req
 		"convention":    "neurological", // on-screen left = patient left
 		"code":          orientationCode,
 		"known":         orientationKnown,
-		"affine_method": niftiAffineMethodName(volume.AffineCode),
+		"affine_method": nifti.AffineMethod(volume.AffineCode),
 		"axis_labels": map[string]any{
 			"x": map[string]string{"negative": axisEnds[0][0], "positive": axisEnds[0][1]},
 			"y": map[string]string{"negative": axisEnds[1][0], "positive": axisEnds[1][1]},
@@ -6844,7 +6844,7 @@ func (deps ServerDeps) writeNiftiUploadViewer(w http.ResponseWriter, r *http.Req
 			"array_min":                volume.RawMin,
 			"array_max":                volume.RawMax,
 			"intensity_stats":          map[string]float64{"min": volume.RawMin, "max": volume.RawMax},
-			"intensity_stats_physical": map[string]float64{"min": volume.physical(volume.RawMin), "max": volume.physical(volume.RawMax)},
+			"intensity_stats_physical": map[string]float64{"min": volume.Physical(volume.RawMin), "max": volume.Physical(volume.RawMax)},
 			"rescale_slope":            effectiveSlope,
 			"rescale_intercept":        volume.SclInter,
 			"physical_spacing":         spacing,
@@ -9533,28 +9533,28 @@ func uploadCatalogMetadataForPath(path string, record resourceRecord) domain.JSO
 
 func uploadImageHeaderMetadataForPath(path string, record resourceRecord) domain.JSONMap {
 	if isNiftiUpload(record.OriginalName, record.ContentType) {
-		geom, err := readNiftiHeaderGeometry(path)
+		geom, err := nifti.ReadGeometry(path)
 		if err != nil {
 			return nil
 		}
-		dimsOrder := niftiGeometryDimsOrder(geom)
+		dimsOrder := geom.DimsOrder()
 		return domain.JSONMap{
 			"reader":                 "nifti-1",
-			"width":                  float64(geom.width),
-			"height":                 float64(geom.height),
-			"depth":                  float64(geom.depth),
-			"time_count":             float64(geom.timeCount),
-			"channel_count":          float64(geom.channelCount),
+			"width":                  float64(geom.Width),
+			"height":                 float64(geom.Height),
+			"depth":                  float64(geom.Depth),
+			"time_count":             float64(geom.TimeCount),
+			"channel_count":          float64(geom.ChannelCount),
 			"dims_order":             dimsOrder,
-			"array_shape":            niftiGeometryArrayShape(geom, dimsOrder),
-			"array_dtype":            geom.dtype,
-			"bytes_per_voxel":        float64(geom.bytesPerVoxel),
-			"physical_spacing":       domain.JSONMap{"x": geom.spacingX, "y": geom.spacingY, "z": geom.spacingZ},
-			"physical_spacing_unit":  geom.spaceUnit,
-			"voxel_offset":           float64(geom.voxOffset),
-			"rescale_slope":          geom.sclSlope,
-			"rescale_intercept":      geom.sclInter,
-			"affine_method":          niftiAffineMethodName(geom.affineCode),
+			"array_shape":            intsAsJSONNumbers(geom.Shape(dimsOrder)),
+			"array_dtype":            geom.DType,
+			"bytes_per_voxel":        float64(geom.BytesPerVoxel),
+			"physical_spacing":       domain.JSONMap{"x": geom.SpacingX, "y": geom.SpacingY, "z": geom.SpacingZ},
+			"physical_spacing_unit":  geom.SpaceUnit,
+			"voxel_offset":           float64(geom.VoxelOffset),
+			"rescale_slope":          geom.SclSlope,
+			"rescale_intercept":      geom.SclInter,
+			"affine_method":          nifti.AffineMethod(geom.AffineCode),
 			"content_type":           record.ContentType,
 			"size_bytes":             float64(record.SizeBytes),
 			"sha256":                 record.SHA256,
@@ -10460,53 +10460,7 @@ func openUploadImage(file *os.File, page int) (config image.Config, decode func(
 	}, err
 }
 
-type niftiScalarVolume struct {
-	Width         int
-	Height        int
-	Depth         int
-	TimeCount     int
-	TimeIndex     int
-	ChannelCount  int
-	ChannelIndex  int
-	DType         string
-	BytesPerVoxel int
-	Data          []byte
-	RawMin        float64
-	RawMax        float64
-	SpacingX      float64
-	SpacingY      float64
-	SpacingZ      float64
-	// SclSlope/SclInter rescale stored codes to physical units (HU/SUV):
-	// physical = SclSlope*code + SclInter. RawMin/RawMax stay in code space so
-	// the raw 3D payload normalizes consistently; physical values are derived.
-	SclSlope   float64
-	SclInter   float64
-	Affine     [12]float64
-	AffineCode int
-	SpaceUnit  string
-	Warnings   []string
-}
-
-// physical converts a stored code value to physical units (Hounsfield/SUV/etc.).
-func (v niftiScalarVolume) physical(code float64) float64 {
-	slope := v.SclSlope
-	if slope == 0 {
-		slope = 1
-	}
-	return slope*code + v.SclInter
-}
-
-// codeFromPhysical inverts the rescale: physical -> stored code, so a physical
-// (e.g. Hounsfield) window can be compared against raw code samples.
-func (v niftiScalarVolume) codeFromPhysical(physical float64) float64 {
-	slope := v.SclSlope
-	if slope == 0 {
-		slope = 1
-	}
-	return (physical - v.SclInter) / slope
-}
-
-func niftiScalarDisplayDefaults(volume niftiScalarVolume, channelColors []string) map[string]any {
+func niftiScalarDisplayDefaults(volume nifti.Volume, channelColors []string) map[string]any {
 	defaults := map[string]any{
 		"enhancement":        "d",
 		"negative":           false,
@@ -10523,7 +10477,7 @@ func niftiScalarDisplayDefaults(volume niftiScalarVolume, channelColors []string
 		"volume_clip_max":    map[string]float64{"x": 1, "y": 1, "z": 1},
 		"volume_view_preset": "iso",
 	}
-	if niftiScalarRangeLooksCTLike(volume) {
+	if volume.LooksLikeCT() {
 		// Default head CT to the diagnostic brain window (WC 40 / WW 80 HU). The
 		// previous 350/1800 (= window [-550, 1250] HU) is not a clinical window —
 		// it washed brain soft tissue into a flat gray. Bone/soft-tissue/lung
@@ -10538,557 +10492,23 @@ func niftiScalarDisplayDefaults(volume niftiScalarVolume, channelColors []string
 	return defaults
 }
 
-// niftiScalarRangeLooksCTLike detects Hounsfield-scaled CT from the PHYSICAL
-// (rescaled) intensity range, so a CT stored as unsigned codes with
-// scl_inter=-1024 is still recognized. The window spans air (~-1000 HU) to
-// soft-tissue/bone (>=300 HU).
-func niftiScalarRangeLooksCTLike(volume niftiScalarVolume) bool {
-	physMin := volume.physical(volume.RawMin)
-	physMax := volume.physical(volume.RawMax)
-	if physMax < physMin {
-		physMin, physMax = physMax, physMin
-	}
-	return physMin <= -300 && physMin >= -1100 && physMax >= 300
-}
+// --- gzip random-access: decompress a 4D .nii.gz once to a sidecar -----------
 
-const (
-	// A NIfTI-1 header is 348 bytes; voxel data starts at vox_offset, which the
-	// single-file (n+1) format requires to be >= 352. Reading exactly this many
-	// bytes is enough to parse every geometry field without touching voxels.
-	niftiHeaderReadSize = 352
-	// A single 3D scalar volume (one timepoint, one channel) larger than this is
-	// rejected rather than risking an OOM from a malformed or hostile header. A
-	// 91x109x91 fMRI timepoint is ~3.6 MB; even a 1024^3 float32 anatomical is
-	// 4 GiB and is refused on purpose.
-	niftiMaxSingleVolumeBytes = int64(1) << 31 // 2 GiB
-)
-
-// niftiGeometry is the dimensional shape parsed from a NIfTI-1 header. The 4th
-// dimension is time and the 5th is per-voxel channels/components, per the
-// NIfTI-1 spec — so a 1200-volume fMRI BOLD series is 1200 timepoints, not 1200
-// "channels". Voxels are stored column-major (dim[1]/X fastest), which makes
-// each 3D volume a single contiguous slab.
-type niftiGeometry struct {
-	order         binary.ByteOrder
-	width         int
-	height        int
-	depth         int
-	timeCount     int
-	channelCount  int
-	dtype         string
-	bytesPerVoxel int
-	voxOffset     int64
-	spacingX      float64
-	spacingY      float64
-	spacingZ      float64
-	// affine is the row-major 3x4 voxel->world (RAS+ mm) transform: rows
-	// [0..3]=x, [4..7]=y, [8..11]=z; the implicit 4th row is [0 0 0 1]. affineCode
-	// is the NIfTI method that produced it (3=sform, 2=qform, 0=pixdim-only).
-	affine     [12]float64
-	affineCode int
-	// sclSlope/sclInter rescale stored codes to physical units (Hounsfield, SUV,
-	// etc.): physical = sclSlope*code + sclInter. sclSlope==0 means no scaling.
-	sclSlope  float64
-	sclInter  float64
-	spaceUnit string // "m" | "mm" | "um" | "" (from xyzt_units)
-}
-
-// volumeBytes is the byte length of one 3D scalar volume (one timepoint, one
-// channel). int64 throughout so a 4 GB+ dataset can't overflow the arithmetic.
-func (g niftiGeometry) volumeBytes() int64 {
-	return int64(g.width) * int64(g.height) * int64(g.depth) * int64(g.bytesPerVoxel)
-}
-
-// volumeOffset is the byte offset of the (timeIndex, channelIndex) 3D volume
-// within the file. Column-major layout means time varies before channel:
-// flat plane index = timeIndex + timeCount*channelIndex.
-func (g niftiGeometry) volumeOffset(timeIndex, channelIndex int) int64 {
-	plane := int64(timeIndex) + int64(g.timeCount)*int64(channelIndex)
-	return g.voxOffset + g.volumeBytes()*plane
-}
-
-func parseNiftiGeometry(header []byte) (niftiGeometry, error) {
-	if len(header) < niftiHeaderReadSize {
-		return niftiGeometry{}, errors.New("NIfTI file is too small")
-	}
-	order, version, err := niftiHeaderVersion(header)
-	if err != nil {
-		return niftiGeometry{}, err
-	}
-	if version == 2 {
-		// NIfTI-2 is a distinct binary layout (64-bit dims/floats, magic at
-		// offset 4); its parser produces the same niftiGeometry so the rest of
-		// the pipeline is unchanged. See nifti2.go.
-		return parseNifti2Geometry(order, header)
-	}
-	magic := string(header[344:348])
-	if magic != "n+1\x00" && magic != "ni1\x00" {
-		return niftiGeometry{}, fmt.Errorf("unsupported NIfTI magic %q", strings.TrimRight(magic, "\x00"))
-	}
-	dim0 := niftiInt16(order, header[40:42])
-	if dim0 < 2 {
-		return niftiGeometry{}, fmt.Errorf("unsupported NIfTI dimension count %d", dim0)
-	}
-	width := niftiDimension(order, header[42:44])
-	height := niftiDimension(order, header[44:46])
-	depth := 1
-	if dim0 >= 3 {
-		depth = niftiDimension(order, header[46:48])
-	}
-	timeCount := 1
-	if dim0 >= 4 {
-		timeCount = niftiDimension(order, header[48:50])
-	}
-	channelCount := 1
-	if dim0 >= 5 {
-		channelCount = niftiDimension(order, header[50:52])
-	}
-	if width <= 0 || height <= 0 || depth <= 0 {
-		return niftiGeometry{}, fmt.Errorf("invalid NIfTI dimensions %dx%dx%d", width, height, depth)
-	}
-	if timeCount <= 0 {
-		timeCount = 1
-	}
-	if channelCount <= 0 {
-		channelCount = 1
-	}
-	datatype := niftiInt16(order, header[70:72])
-	dtype, bytesPerVoxel, err := niftiScalarType(datatype)
-	if err != nil {
-		return niftiGeometry{}, err
-	}
-	voxOffset := int64(math.Round(float64(niftiFloat32(order, header[108:112]))))
-	if voxOffset < niftiHeaderReadSize {
-		voxOffset = niftiHeaderReadSize
-	}
-	spacingX := niftiSpacing(order, header[80:84])
-	spacingY := niftiSpacing(order, header[84:88])
-	spacingZ := niftiSpacing(order, header[88:92])
-	affine, affineCode := niftiAffineFromHeader(order, header, spacingX, spacingY, spacingZ)
-	sclSlope, sclInter := niftiRescaleFromHeader(order, header)
-	return niftiGeometry{
-		order:         order,
-		width:         width,
-		height:        height,
-		depth:         depth,
-		timeCount:     timeCount,
-		channelCount:  channelCount,
-		dtype:         dtype,
-		bytesPerVoxel: bytesPerVoxel,
-		voxOffset:     voxOffset,
-		spacingX:      spacingX,
-		spacingY:      spacingY,
-		spacingZ:      spacingZ,
-		affine:        affine,
-		affineCode:    affineCode,
-		sclSlope:      sclSlope,
-		sclInter:      sclInter,
-		spaceUnit:     niftiSpaceUnitFromHeader(header),
-	}, nil
-}
-
-func readNiftiHeaderGeometry(path string) (niftiGeometry, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return niftiGeometry{}, err
-	}
-	defer func() {
-		_ = file.Close()
-	}()
-	var reader io.Reader = file
-	if strings.HasSuffix(strings.ToLower(strings.TrimSpace(path)), ".gz") {
-		gzipReader, err := gzip.NewReader(file)
-		if err != nil {
-			return niftiGeometry{}, err
-		}
-		defer func() {
-			_ = gzipReader.Close()
-		}()
-		reader = gzipReader
-	}
-	header, _, err := readNiftiHeaderBytes(reader)
-	if err != nil {
-		return niftiGeometry{}, err
-	}
-	return parseNiftiGeometry(header)
-}
-
-func niftiGeometryDimsOrder(geom niftiGeometry) string {
-	axes := make([]string, 0, 5)
-	if geom.timeCount > 1 {
-		axes = append(axes, "T")
-	}
-	if geom.channelCount > 1 {
-		axes = append(axes, "C")
-	}
-	if geom.depth > 1 {
-		axes = append(axes, "Z")
-	}
-	axes = append(axes, "Y", "X")
-	return strings.Join(axes, "")
-}
-
-func niftiGeometryArrayShape(geom niftiGeometry, dimsOrder string) []any {
-	shape := make([]any, 0, len(dimsOrder))
-	for _, axis := range strings.ToUpper(dimsOrder) {
-		switch axis {
-		case 'T':
-			shape = append(shape, float64(geom.timeCount))
-		case 'C':
-			shape = append(shape, float64(geom.channelCount))
-		case 'Z':
-			shape = append(shape, float64(geom.depth))
-		case 'Y':
-			shape = append(shape, float64(geom.height))
-		case 'X':
-			shape = append(shape, float64(geom.width))
-		}
-	}
-	return shape
-}
-
-// niftiRescaleFromHeader reads scl_slope/scl_inter (header[112:120]). Per the
-// NIfTI-1 spec a zero (or non-finite) slope means "no rescaling".
-func niftiRescaleFromHeader(order binary.ByteOrder, header []byte) (float64, float64) {
-	slope := float64(niftiFloat32(order, header[112:116]))
-	inter := float64(niftiFloat32(order, header[116:120]))
-	if !numberIsFinite(slope) || slope == 0 {
-		return 1, 0
-	}
-	if !numberIsFinite(inter) {
-		inter = 0
-	}
-	return slope, inter
-}
-
-// niftiSpaceUnitFromHeader decodes the spatial bits (0x07) of xyzt_units
-// (header[123]): 1=meter, 2=millimeter, 3=micron.
-func niftiSpaceUnitFromHeader(header []byte) string {
-	if len(header) < 124 {
-		return ""
-	}
-	switch header[123] & 0x07 {
-	case 1:
-		return "m"
-	case 2:
-		return "mm"
-	case 3:
-		return "um"
-	default:
-		return ""
-	}
-}
-
-// niftiAffineFromHeader builds the voxel->RAS+ (mm) transform, preferring the
-// sform (method 3, an explicit 3x4) and falling back to the qform quaternion
-// (method 2) and finally to pixdim-only diagonal scaling (method 1, orientation
-// unknown). Returns the row-major 3x4 matrix and the method code.
-func niftiAffineFromHeader(order binary.ByteOrder, h []byte, sx, sy, sz float64) ([12]float64, int) {
-	var affine [12]float64
-	qformCode := int(niftiInt16(order, h[252:254]))
-	sformCode := int(niftiInt16(order, h[254:256]))
-	if sformCode > 0 {
-		nonZero := false
-		for c := 0; c < 4; c++ {
-			affine[0*4+c] = float64(niftiFloat32(order, h[280+c*4:284+c*4]))
-			affine[1*4+c] = float64(niftiFloat32(order, h[296+c*4:300+c*4]))
-			affine[2*4+c] = float64(niftiFloat32(order, h[312+c*4:316+c*4]))
-		}
-		for i := 0; i < 9; i++ {
-			if affine[(i/3)*4+(i%3)] != 0 {
-				nonZero = true
-				break
-			}
-		}
-		if nonZero {
-			return affine, 3
-		}
-		affine = [12]float64{}
-	}
-	if qformCode > 0 {
-		b := float64(niftiFloat32(order, h[256:260]))
-		c := float64(niftiFloat32(order, h[260:264]))
-		d := float64(niftiFloat32(order, h[264:268]))
-		a2 := 1.0 - (b*b + c*c + d*d)
-		a := 0.0
-		if a2 > 0 {
-			a = math.Sqrt(a2)
-		}
-		qfac := float64(niftiFloat32(order, h[76:80]))
-		if qfac >= 0 {
-			qfac = 1
-		} else {
-			qfac = -1
-		}
-		r := [3][3]float64{
-			{a*a + b*b - c*c - d*d, 2 * (b*c - a*d), 2 * (b*d + a*c)},
-			{2 * (b*c + a*d), a*a + c*c - b*b - d*d, 2 * (c*d - a*b)},
-			{2 * (b*d - a*c), 2 * (c*d + a*b), a*a + d*d - b*b - c*c},
-		}
-		off := [3]float64{
-			float64(niftiFloat32(order, h[268:272])),
-			float64(niftiFloat32(order, h[272:276])),
-			float64(niftiFloat32(order, h[276:280])),
-		}
-		scale := [3]float64{sx, sy, sz * qfac}
-		for i := 0; i < 3; i++ {
-			affine[i*4+0] = r[i][0] * scale[0]
-			affine[i*4+1] = r[i][1] * scale[1]
-			affine[i*4+2] = r[i][2] * scale[2]
-			affine[i*4+3] = off[i]
-		}
-		return affine, 2
-	}
-	// Method 1: pixdim scaling only; orientation is unknown (assumed RAS-ish).
-	affine[0] = sx
-	affine[5] = sy
-	affine[10] = sz
-	return affine, 0
-}
-
-func niftiAffineMethodName(code int) string {
-	switch code {
-	case 3:
-		return "sform"
-	case 2:
-		return "qform"
-	default:
-		return "pixdim"
-	}
-}
-
-var niftiAxisPositive = [3]string{"R", "A", "S"}
-var niftiAxisNegative = [3]string{"L", "P", "I"}
-
-// niftiOrientation classifies each voxel axis (i,j,k) to its dominant anatomical
-// direction from the affine's 3x3, mirroring nibabel's aff2axcodes. Returns the
-// 3-letter orientation code (e.g. "RAS"), the positive/negative anatomical end
-// label per voxel axis, and which voxel axis is normal to each standard plane.
-func niftiOrientation(affine [12]float64) (code string, ends [3][2]string, planeAxis map[string]int) {
-	used := [3]bool{}
-	var letters [3]byte
-	for j := 0; j < 3; j++ {
-		bestRow, bestAbs := -1, -1.0
-		for i := 0; i < 3; i++ {
-			if used[i] {
-				continue
-			}
-			v := math.Abs(affine[i*4+j])
-			if v > bestAbs {
-				bestAbs = v
-				bestRow = i
-			}
-		}
-		if bestRow < 0 {
-			for i := 0; i < 3; i++ {
-				if !used[i] {
-					bestRow = i
-					break
-				}
-			}
-		}
-		used[bestRow] = true
-		if affine[bestRow*4+j] >= 0 {
-			letters[j] = niftiAxisPositive[bestRow][0]
-			ends[j] = [2]string{niftiAxisNegative[bestRow], niftiAxisPositive[bestRow]}
-		} else {
-			letters[j] = niftiAxisNegative[bestRow][0]
-			ends[j] = [2]string{niftiAxisPositive[bestRow], niftiAxisNegative[bestRow]}
-		}
-	}
-	code = string(letters[:])
-	planeAxis = map[string]int{}
-	for axis := 0; axis < 3; axis++ {
-		switch letters[axis] {
-		case 'R', 'L':
-			planeAxis["sagittal"] = axis
-		case 'A', 'P':
-			planeAxis["coronal"] = axis
-		case 'S', 'I':
-			planeAxis["axial"] = axis
-		}
-	}
-	return code, ends, planeAxis
-}
-
-func clampNiftiIndex(index, count int) int {
-	if count <= 0 || index < 0 {
-		return 0
-	}
-	if index >= count {
-		return count - 1
-	}
-	return index
-}
-
-func guardNiftiVolumeBytes(length int64) error {
-	if length <= 0 {
-		return errors.New("invalid NIfTI volume size")
-	}
-	if length > niftiMaxSingleVolumeBytes {
-		return fmt.Errorf("NIfTI single-volume size %d bytes exceeds the %d byte limit", length, niftiMaxSingleVolumeBytes)
-	}
-	return nil
-}
-
-// loadNiftiScalarVolume reads timepoint 0 (channel 0 unless overridden) and
-// preserves the historical signature for callers that don't select time.
-func loadNiftiScalarVolume(path string, requestedChannel ...int) (niftiScalarVolume, error) {
-	channelIndex := 0
-	if len(requestedChannel) > 0 {
-		channelIndex = requestedChannel[0]
-	}
-	return loadNiftiScalarVolumeAt(path, 0, channelIndex)
-}
-
-// loadNiftiScalarVolumeAt reads exactly one 3D scalar volume — the
-// timeIndex-th timepoint, channelIndex-th channel — without materializing the
-// rest of the 4D payload. For a 4D fMRI this bounds memory at a single ~MB
-// timepoint instead of the whole multi-GB series, which is what previously OOM'd
-// the control plane on every viewer request.
+// loadNiftiScalarVolumeAt reads one timepoint of one channel. Once a packed file has its unpacked
+// copy, any timepoint is one read; until then the file is unpacked up to the timepoint.
 func loadNiftiScalarVolumeAt(
 	path string,
 	timeIndex int,
 	channelIndex int,
 	sidecarIdentity ...niftiDecompressedSidecarIdentity,
-) (niftiScalarVolume, error) {
-	gzipped := strings.HasSuffix(strings.ToLower(path), ".gz")
-	if gzipped && len(sidecarIdentity) > 0 {
-		// A one-time decompressed sidecar (when ready) turns every timepoint
-		// into an O(1) random read; until then, stream the gzip and stop at the
-		// requested slab.
+) (nifti.Volume, error) {
+	if nifti.IsGzip(path) && len(sidecarIdentity) > 0 {
 		if sidecar := readyDecompressedNiftiSidecar(sidecarIdentity[0]); sidecar != "" {
 			path = sidecar
-			gzipped = false
 		}
 	}
-	var (
-		geom niftiGeometry
-		slab []byte
-		err  error
-	)
-	if gzipped {
-		geom, slab, err = readNiftiSlabStreaming(path, timeIndex, channelIndex)
-	} else {
-		geom, slab, err = readNiftiSlabRandomAccess(path, timeIndex, channelIndex)
-	}
-	if err != nil {
-		return niftiScalarVolume{}, err
-	}
-	if geom.bytesPerVoxel > 1 && geom.order != binary.LittleEndian {
-		normalizeScalarPayloadToLittleEndian(slab, geom.bytesPerVoxel)
-	}
-	minValue, maxValue := niftiScalarRange(slab, geom.dtype, geom.bytesPerVoxel)
-	clampedTime := clampNiftiIndex(timeIndex, geom.timeCount)
-	clampedChannel := clampNiftiIndex(channelIndex, geom.channelCount)
-	warnings := []string{}
-	if geom.timeCount > 1 {
-		warnings = append(warnings, fmt.Sprintf("NIfTI 4D time series with %d timepoints; serving timepoint %d.", geom.timeCount, clampedTime))
-	}
-	return niftiScalarVolume{
-		Width:         geom.width,
-		Height:        geom.height,
-		Depth:         geom.depth,
-		TimeCount:     geom.timeCount,
-		TimeIndex:     clampedTime,
-		ChannelCount:  geom.channelCount,
-		ChannelIndex:  clampedChannel,
-		DType:         geom.dtype,
-		BytesPerVoxel: geom.bytesPerVoxel,
-		Data:          slab,
-		RawMin:        minValue,
-		RawMax:        maxValue,
-		SpacingX:      geom.spacingX,
-		SpacingY:      geom.spacingY,
-		SpacingZ:      geom.spacingZ,
-		SclSlope:      geom.sclSlope,
-		SclInter:      geom.sclInter,
-		Affine:        geom.affine,
-		AffineCode:    geom.affineCode,
-		SpaceUnit:     geom.spaceUnit,
-		Warnings:      warnings,
-	}, nil
+	return nifti.LoadVolume(path, timeIndex, channelIndex)
 }
-
-// readNiftiSlabRandomAccess serves one volume from an uncompressed .nii (or a
-// decompressed sidecar) with two small reads: the header, then a single ReadAt
-// of the requested slab. Any timepoint costs one ~MB disk read, regardless of
-// series length.
-func readNiftiSlabRandomAccess(path string, timeIndex, channelIndex int) (niftiGeometry, []byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return niftiGeometry{}, nil, err
-	}
-	defer func() { _ = f.Close() }()
-	header, _, err := readNiftiHeaderBytes(f)
-	if err != nil {
-		return niftiGeometry{}, nil, fmt.Errorf("read NIfTI header: %w", err)
-	}
-	geom, err := parseNiftiGeometry(header)
-	if err != nil {
-		return niftiGeometry{}, nil, err
-	}
-	length := geom.volumeBytes()
-	if err := guardNiftiVolumeBytes(length); err != nil {
-		return niftiGeometry{}, nil, err
-	}
-	offset := geom.volumeOffset(clampNiftiIndex(timeIndex, geom.timeCount), clampNiftiIndex(channelIndex, geom.channelCount))
-	if info, statErr := f.Stat(); statErr == nil && offset+length > info.Size() {
-		return niftiGeometry{}, nil, fmt.Errorf("NIfTI voxel payload is incomplete: need %d bytes at offset %d", length, offset)
-	}
-	slab := make([]byte, length)
-	if _, err := f.ReadAt(slab, offset); err != nil {
-		return niftiGeometry{}, nil, fmt.Errorf("read NIfTI volume: %w", err)
-	}
-	return geom, slab, nil
-}
-
-// readNiftiSlabStreaming serves one volume from a .nii.gz by decompressing the
-// stream only up to the end of the requested slab and retaining just that slab.
-// Memory stays bounded to one volume; the tail of the series is never held.
-func readNiftiSlabStreaming(path string, timeIndex, channelIndex int) (niftiGeometry, []byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return niftiGeometry{}, nil, err
-	}
-	defer func() { _ = f.Close() }()
-	zr, err := gzip.NewReader(f)
-	if err != nil {
-		return niftiGeometry{}, nil, err
-	}
-	defer func() { _ = zr.Close() }()
-	header, headerConsumed, err := readNiftiHeaderBytes(zr)
-	if err != nil {
-		return niftiGeometry{}, nil, fmt.Errorf("read NIfTI header: %w", err)
-	}
-	geom, err := parseNiftiGeometry(header)
-	if err != nil {
-		return niftiGeometry{}, nil, err
-	}
-	length := geom.volumeBytes()
-	if err := guardNiftiVolumeBytes(length); err != nil {
-		return niftiGeometry{}, nil, err
-	}
-	offset := geom.volumeOffset(clampNiftiIndex(timeIndex, geom.timeCount), clampNiftiIndex(channelIndex, geom.channelCount))
-	// Skip from the number of header bytes actually consumed (352 for NIfTI-1,
-	// 544 for NIfTI-2) to the voxel payload.
-	skip := offset - int64(headerConsumed)
-	if skip < 0 {
-		return niftiGeometry{}, nil, fmt.Errorf("invalid NIfTI voxel offset %d", offset)
-	}
-	if skip > 0 {
-		if _, err := io.CopyN(io.Discard, zr, skip); err != nil {
-			return niftiGeometry{}, nil, fmt.Errorf("seek NIfTI volume: %w", err)
-		}
-	}
-	slab := make([]byte, length)
-	if _, err := io.ReadFull(zr, slab); err != nil {
-		return niftiGeometry{}, nil, fmt.Errorf("read NIfTI volume: %w", err)
-	}
-	return geom, slab, nil
-}
-
-// --- gzip random-access: decompress a 4D .nii.gz once to a sidecar -----------
 
 var niftiDecompressInFlight sync.Map // sidecar path -> in-progress marker
 
@@ -11390,32 +10810,6 @@ func parseUploadScalarTimeIndex(r *http.Request) int {
 	return 0
 }
 
-// niftiScalarDimsOrder and niftiScalarArrayShape describe the full logical
-// dataset (not the single served volume), outermost-first: channels, then time,
-// then the spatial Z/Y/X. A 4D fMRI is "TZYX"; a multi-component volume "CZYX";
-// both "CTZYX".
-func niftiScalarDimsOrder(volume niftiScalarVolume) string {
-	order := "ZYX"
-	if volume.TimeCount > 1 {
-		order = "T" + order
-	}
-	if volume.ChannelCount > 1 {
-		order = "C" + order
-	}
-	return order
-}
-
-func niftiScalarArrayShape(volume niftiScalarVolume) []int {
-	shape := []int{volume.Depth, volume.Height, volume.Width}
-	if volume.TimeCount > 1 {
-		shape = append([]int{volume.TimeCount}, shape...)
-	}
-	if volume.ChannelCount > 1 {
-		shape = append([]int{volume.ChannelCount}, shape...)
-	}
-	return shape
-}
-
 func niftiDefaultChannelColors(channelCount int) []string {
 	if channelCount <= 0 {
 		channelCount = 1
@@ -11426,113 +10820,6 @@ func niftiDefaultChannelColors(channelCount int) []string {
 		colors[index] = palette[index%len(palette)]
 	}
 	return colors
-}
-
-func niftiByteOrder(data []byte) (binary.ByteOrder, error) {
-	if len(data) < 4 {
-		return binary.LittleEndian, errors.New("NIfTI header is too small")
-	}
-	if binary.LittleEndian.Uint32(data[0:4]) == 348 {
-		return binary.LittleEndian, nil
-	}
-	if binary.BigEndian.Uint32(data[0:4]) == 348 {
-		return binary.BigEndian, nil
-	}
-	return binary.LittleEndian, errors.New("NIfTI header size is invalid")
-}
-
-func niftiInt16(order binary.ByteOrder, data []byte) int {
-	return int(int16(order.Uint16(data)))
-}
-
-func niftiDimension(order binary.ByteOrder, data []byte) int {
-	value := niftiInt16(order, data)
-	if value < 0 {
-		return 0
-	}
-	return value
-}
-
-func niftiFloat32(order binary.ByteOrder, data []byte) float32 {
-	return math.Float32frombits(order.Uint32(data))
-}
-
-func niftiSpacing(order binary.ByteOrder, data []byte) float64 {
-	value := float64(niftiFloat32(order, data))
-	if !numberIsFinite(value) || value <= 0 {
-		return 1
-	}
-	return value
-}
-
-func niftiScalarType(datatype int) (string, int, error) {
-	switch datatype {
-	case 2:
-		return "uint8", 1, nil
-	case 4:
-		return "int16", 2, nil
-	case 16:
-		return "float32", 4, nil
-	case 512:
-		return "uint16", 2, nil
-	default:
-		return "", 0, fmt.Errorf("unsupported NIfTI scalar datatype %d", datatype)
-	}
-}
-
-func normalizeScalarPayloadToLittleEndian(data []byte, bytesPerVoxel int) {
-	switch bytesPerVoxel {
-	case 2:
-		for index := 0; index+1 < len(data); index += 2 {
-			data[index], data[index+1] = data[index+1], data[index]
-		}
-	case 4:
-		for index := 0; index+3 < len(data); index += 4 {
-			data[index], data[index+1], data[index+2], data[index+3] = data[index+3], data[index+2], data[index+1], data[index]
-		}
-	}
-}
-
-func niftiScalarRange(data []byte, dtype string, bytesPerVoxel int) (float64, float64) {
-	if len(data) == 0 || bytesPerVoxel <= 0 {
-		return 0, 0
-	}
-	minValue := 0.0
-	maxValue := 0.0
-	seenFinite := false
-	for index := 0; index+bytesPerVoxel <= len(data); index += bytesPerVoxel {
-		value := niftiScalarDataValue(data, index, dtype, bytesPerVoxel)
-		if !numberIsFinite(value) {
-			continue
-		}
-		if !seenFinite || value < minValue {
-			minValue = value
-		}
-		if !seenFinite || value > maxValue {
-			maxValue = value
-		}
-		seenFinite = true
-	}
-	if !seenFinite {
-		return 0, 0
-	}
-	return minValue, maxValue
-}
-
-func niftiScalarDataValue(data []byte, offset int, dtype string, bytesPerVoxel int) float64 {
-	if offset < 0 || offset+bytesPerVoxel > len(data) {
-		return 0
-	}
-	switch dtype {
-	case "int16":
-		return float64(int16(binary.LittleEndian.Uint16(data[offset : offset+2])))
-	case "uint16":
-		return float64(binary.LittleEndian.Uint16(data[offset : offset+2]))
-	case "float32":
-		return float64(math.Float32frombits(binary.LittleEndian.Uint32(data[offset : offset+4])))
-	default:
-		return float64(data[offset])
-	}
 }
 
 func formatScalarHeaderFloat(value float64) string {
@@ -11721,7 +11008,7 @@ func serveNiftiSliceAsPNG(
 			} else if axis == "y" {
 				x, y, z = col, yIndex, row
 			}
-			value := niftiScalarValue(volume, x, y, z)
+			value := volume.Value(x, y, z)
 			normalized := 0.0
 			if scale > 0 && falling {
 				normalized = (windowMax - value) / scale
@@ -11748,7 +11035,7 @@ func serveNiftiSliceAsPNG(
 	return png.Encode(w, out)
 }
 
-func scalarPreviewWindow(volume niftiScalarVolume, transform uploadPreviewTransform) (float64, float64) {
+func scalarPreviewWindow(volume nifti.Volume, transform uploadPreviewTransform) (float64, float64) {
 	if transform.FullRange {
 		// "Full range" means the full span of the actual DATA, not the datatype.
 		// Windowing an int16 MRI (values ~0..1000) to the [-32768, 32767] datatype
@@ -11768,11 +11055,11 @@ func scalarPreviewWindow(volume niftiScalarVolume, transform uploadPreviewTransf
 		}
 	}
 	if transform.WindowActive && transform.WindowMax > transform.WindowMin {
-		// niftiScalarValue samples raw stored codes, so a physical-unit (HU)
+		// The slices are drawn from raw stored codes, so a physical-unit (HU)
 		// window must be converted back to code space to compare correctly.
 		if transform.WindowIsPhysical {
-			lo := volume.codeFromPhysical(transform.WindowMin)
-			hi := volume.codeFromPhysical(transform.WindowMax)
+			lo := volume.Code(transform.WindowMin)
+			hi := volume.Code(transform.WindowMax)
 			if hi < lo {
 				lo, hi = hi, lo
 			}
@@ -11781,14 +11068,6 @@ func scalarPreviewWindow(volume niftiScalarVolume, transform uploadPreviewTransf
 		return transform.WindowMin, transform.WindowMax
 	}
 	return volume.RawMin, volume.RawMax
-}
-
-func niftiScalarValue(volume niftiScalarVolume, x int, y int, z int) float64 {
-	if x < 0 || y < 0 || z < 0 || x >= volume.Width || y >= volume.Height || z >= volume.Depth {
-		return 0
-	}
-	offset := ((z*volume.Height+y)*volume.Width + x) * volume.BytesPerVoxel
-	return niftiScalarDataValue(volume.Data, offset, volume.DType, volume.BytesPerVoxel)
 }
 
 func parseNonNegativeInt(raw string, fallback int) int {
@@ -11973,7 +11252,7 @@ func histogramForUploadImage(img image.Image, binCount int, channelIndices []int
 	}, nil
 }
 
-func histogramForNiftiScalarVolume(volume niftiScalarVolume, binCount int) (uploadHistogramResponse, error) {
+func histogramForNiftiScalarVolume(volume nifti.Volume, binCount int) (uploadHistogramResponse, error) {
 	if binCount < uploadHistogramMinBins {
 		binCount = uploadHistogramMinBins
 	}
@@ -11990,7 +11269,7 @@ func histogramForNiftiScalarVolume(volume niftiScalarVolume, binCount int) (uplo
 	sampleCount := 0
 	for voxelIndex := 0; voxelIndex < voxelCount; voxelIndex += stride {
 		offset := voxelIndex * volume.BytesPerVoxel
-		value := niftiScalarDataValue(volume.Data, offset, volume.DType, volume.BytesPerVoxel)
+		value := nifti.Scalar(volume.Data, offset, volume.DType, volume.BytesPerVoxel)
 		if !numberIsFinite(value) {
 			continue
 		}

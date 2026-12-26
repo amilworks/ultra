@@ -1987,9 +1987,6 @@ func (s *MemoryStore) UpdateUploadSession(ctx context.Context, input domain.Upda
 		return domain.UploadSessionRecord{}, ErrNotFound
 	}
 	session.Status = strings.TrimSpace(input.Status)
-	session.BytesReceived = input.BytesReceived
-	session.BytesVerified = input.BytesVerified
-	session.BytesCommitted = input.BytesCommitted
 	session.Error = strings.TrimSpace(input.Error)
 	session.UpdatedAt = input.UpdatedAt
 	if session.UpdatedAt.IsZero() {

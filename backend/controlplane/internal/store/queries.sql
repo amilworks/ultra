@@ -286,13 +286,10 @@ LIMIT 1;
 -- name: UpdateUploadSession :one
 UPDATE control_upload_sessions
 SET status = $4,
-    bytes_received = $5,
-    bytes_verified = $6,
-    bytes_committed = $7,
-    error = $8,
-    updated_at = $9,
-    completed_at = $10,
-    metadata = $11
+    error = $5,
+    updated_at = $6,
+    completed_at = $7,
+    metadata = $8
 WHERE session_id = $1
   AND owner_user_id = $2
   AND (COALESCE(owner_org_id, '') = '' OR owner_org_id = $3)

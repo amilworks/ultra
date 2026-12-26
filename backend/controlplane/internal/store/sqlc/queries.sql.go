@@ -1837,13 +1837,10 @@ func (q *Queries) UpdateRunStatus(ctx context.Context, arg UpdateRunStatusParams
 const updateUploadSession = `-- name: UpdateUploadSession :one
 UPDATE control_upload_sessions
 SET status = $4,
-    bytes_received = $5,
-    bytes_verified = $6,
-    bytes_committed = $7,
-    error = $8,
-    updated_at = $9,
-    completed_at = $10,
-    metadata = $11
+    error = $5,
+    updated_at = $6,
+    completed_at = $7,
+    metadata = $8
 WHERE session_id = $1
   AND owner_user_id = $2
   AND (COALESCE(owner_org_id, '') = '' OR owner_org_id = $3)
@@ -1851,17 +1848,14 @@ RETURNING session_id, owner_user_id, owner_org_id, owner_role, project_id, sourc
 `
 
 type UpdateUploadSessionParams struct {
-	SessionID      string             `json:"session_id"`
-	OwnerUserID    string             `json:"owner_user_id"`
-	OwnerOrgID     pgtype.Text        `json:"owner_org_id"`
-	Status         string             `json:"status"`
-	BytesReceived  int64              `json:"bytes_received"`
-	BytesVerified  int64              `json:"bytes_verified"`
-	BytesCommitted int64              `json:"bytes_committed"`
-	Error          pgtype.Text        `json:"error"`
-	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
-	CompletedAt    pgtype.Timestamptz `json:"completed_at"`
-	Metadata       []byte             `json:"metadata"`
+	SessionID   string             `json:"session_id"`
+	OwnerUserID string             `json:"owner_user_id"`
+	OwnerOrgID  pgtype.Text        `json:"owner_org_id"`
+	Status      string             `json:"status"`
+	Error       pgtype.Text        `json:"error"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	CompletedAt pgtype.Timestamptz `json:"completed_at"`
+	Metadata    []byte             `json:"metadata"`
 }
 
 func (q *Queries) UpdateUploadSession(ctx context.Context, arg UpdateUploadSessionParams) (ControlUploadSession, error) {
@@ -1870,9 +1864,6 @@ func (q *Queries) UpdateUploadSession(ctx context.Context, arg UpdateUploadSessi
 		arg.OwnerUserID,
 		arg.OwnerOrgID,
 		arg.Status,
-		arg.BytesReceived,
-		arg.BytesVerified,
-		arg.BytesCommitted,
 		arg.Error,
 		arg.UpdatedAt,
 		arg.CompletedAt,

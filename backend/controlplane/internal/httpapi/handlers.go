@@ -3213,23 +3213,14 @@ func (deps ServerDeps) handleCancelUploadSession(w http.ResponseWriter, r *http.
 		writeError(w, http.StatusConflict, fmt.Errorf("upload session is %s", session.Status))
 		return
 	}
-	totals, err := deps.Store.GetUploadSessionTotals(r.Context(), session.SessionID)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	now := domain.Now()
 	session, err = deps.Store.UpdateUploadSession(r.Context(), domain.UpdateUploadSessionInput{
-		SessionID:      session.SessionID,
-		OwnerUserID:    session.OwnerUserID,
-		OwnerOrgID:     session.OwnerOrgID,
-		Status:         "canceled",
-		BytesReceived:  totals.BytesReceived,
-		BytesVerified:  totals.BytesVerified,
-		BytesCommitted: totals.BytesCommitted,
-		Error:          "canceled by user",
-		UpdatedAt:      now,
-		Metadata:       session.Metadata,
+		SessionID:   session.SessionID,
+		OwnerUserID: session.OwnerUserID,
+		OwnerOrgID:  session.OwnerOrgID,
+		Status:      "canceled",
+		Error:       "canceled by user",
+		UpdatedAt:   domain.Now(),
+		Metadata:    session.Metadata,
 	})
 	if err != nil {
 		writeStoreError(w, err)
@@ -3266,22 +3257,14 @@ func (deps ServerDeps) handleUploadSessionLifecycle(w http.ResponseWriter, r *ht
 		writeError(w, http.StatusConflict, fmt.Errorf("upload session is %s", session.Status))
 		return
 	}
-	totals, err := deps.Store.GetUploadSessionTotals(r.Context(), session.SessionID)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
 	session, err = deps.Store.UpdateUploadSession(r.Context(), domain.UpdateUploadSessionInput{
-		SessionID:      session.SessionID,
-		OwnerUserID:    session.OwnerUserID,
-		OwnerOrgID:     session.OwnerOrgID,
-		Status:         status,
-		BytesReceived:  totals.BytesReceived,
-		BytesVerified:  totals.BytesVerified,
-		BytesCommitted: totals.BytesCommitted,
-		Error:          errorText,
-		UpdatedAt:      domain.Now(),
-		Metadata:       session.Metadata,
+		SessionID:   session.SessionID,
+		OwnerUserID: session.OwnerUserID,
+		OwnerOrgID:  session.OwnerOrgID,
+		Status:      status,
+		Error:       errorText,
+		UpdatedAt:   domain.Now(),
+		Metadata:    session.Metadata,
 	})
 	if err != nil {
 		writeStoreError(w, err)
@@ -3532,16 +3515,13 @@ func (deps ServerDeps) completeUploadSessionStoreState(ctx context.Context, sess
 		return updatedSession, completedFile, nil
 	}
 	updatedSession, err = deps.Store.UpdateUploadSession(ctx, domain.UpdateUploadSessionInput{
-		SessionID:      session.SessionID,
-		OwnerUserID:    session.OwnerUserID,
-		OwnerOrgID:     session.OwnerOrgID,
-		Status:         "completed",
-		BytesReceived:  updatedSession.BytesReceived,
-		BytesVerified:  updatedSession.BytesVerified,
-		BytesCommitted: updatedSession.BytesCommitted,
-		UpdatedAt:      now,
-		CompletedAt:    now,
-		Metadata:       updatedSession.Metadata,
+		SessionID:   session.SessionID,
+		OwnerUserID: session.OwnerUserID,
+		OwnerOrgID:  session.OwnerOrgID,
+		Status:      "completed",
+		UpdatedAt:   now,
+		CompletedAt: now,
+		Metadata:    updatedSession.Metadata,
 	})
 	if err != nil {
 		return domain.UploadSessionRecord{}, domain.UploadSessionFileRecord{}, err

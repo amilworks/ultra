@@ -3307,17 +3307,14 @@ func (s *PostgresStore) UpdateUploadSession(ctx context.Context, input domain.Up
 		updatedAt = domain.Now()
 	}
 	row, err := s.queries.UpdateUploadSession(ctx, sqlc.UpdateUploadSessionParams{
-		SessionID:      strings.TrimSpace(input.SessionID),
-		OwnerUserID:    strings.TrimSpace(input.OwnerUserID),
-		OwnerOrgID:     nullableText(input.OwnerOrgID),
-		Status:         strings.TrimSpace(input.Status),
-		BytesReceived:  input.BytesReceived,
-		BytesVerified:  input.BytesVerified,
-		BytesCommitted: input.BytesCommitted,
-		Error:          nullableText(input.Error),
-		UpdatedAt:      timestamptz(updatedAt),
-		CompletedAt:    nullableTimestamptz(input.CompletedAt),
-		Metadata:       jsonBytes(input.Metadata),
+		SessionID:   strings.TrimSpace(input.SessionID),
+		OwnerUserID: strings.TrimSpace(input.OwnerUserID),
+		OwnerOrgID:  nullableText(input.OwnerOrgID),
+		Status:      strings.TrimSpace(input.Status),
+		Error:       nullableText(input.Error),
+		UpdatedAt:   timestamptz(updatedAt),
+		CompletedAt: nullableTimestamptz(input.CompletedAt),
+		Metadata:    jsonBytes(input.Metadata),
 	})
 	if err != nil {
 		return domain.UploadSessionRecord{}, mapPgError(err)
@@ -3341,13 +3338,15 @@ func (s *PostgresStore) UpsertUploadSessionFile(ctx context.Context, input domai
 	}
 	var file domain.UploadSessionFileRecord
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		if err := lockUploadTx(ctx, tx, input.SessionID); err != nil {
+			return err
+		}
 		var previousStatus string
 		var previousSize int64
 		err := tx.QueryRow(ctx, `
 SELECT status, size_bytes
 FROM control_upload_session_files
-WHERE session_id = $1 AND file_token = $2
-FOR UPDATE`,
+WHERE session_id = $1 AND file_token = $2`,
 			strings.TrimSpace(input.SessionID),
 			strings.TrimSpace(input.FileToken),
 		).Scan(&previousStatus, &previousSize)
@@ -3497,13 +3496,15 @@ func (s *PostgresStore) UpsertUploadChunk(ctx context.Context, input domain.Upse
 	}
 	var chunk domain.UploadChunkRecord
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		if err := lockUploadTx(ctx, tx, input.SessionID); err != nil {
+			return err
+		}
 		var previousStatus string
 		var previousSize int64
 		err := tx.QueryRow(ctx, `
 SELECT status, size_bytes
 FROM control_upload_chunks
-WHERE session_id = $1 AND file_token = $2 AND chunk_index = $3
-FOR UPDATE`,
+WHERE session_id = $1 AND file_token = $2 AND chunk_index = $3`,
 			strings.TrimSpace(input.SessionID),
 			strings.TrimSpace(input.FileToken),
 			int32(input.ChunkIndex),
@@ -3539,6 +3540,15 @@ FOR UPDATE`,
 		return domain.UploadChunkRecord{}, err
 	}
 	return chunk, nil
+}
+
+// lockUploadTx makes the changes of one upload wait for each other. A file or piece that is new has no row to wait for,
+// so one that is sent twice at the same moment would count twice. The lock is a statement of its own because only the
+// next one sees what the change before has written.
+func lockUploadTx(ctx context.Context, tx pgx.Tx, sessionID string) error {
+	var locked string
+	return tx.QueryRow(ctx, `
+SELECT session_id FROM control_upload_sessions WHERE session_id = $1 FOR NO KEY UPDATE`, strings.TrimSpace(sessionID)).Scan(&locked)
 }
 
 func addUploadProgressTx(ctx context.Context, tx pgx.Tx, sessionID string, change uploadProgress, updatedAt time.Time) error {

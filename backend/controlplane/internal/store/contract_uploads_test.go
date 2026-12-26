@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
@@ -105,6 +106,24 @@ var uploadContract = []contractCase{
 		}
 	}},
 
+	{"a new file or piece that arrives twice at the same moment counts once", func(c contract) {
+		session := c.newUpload(newSomeone(), domain.CreateUploadSessionInput{})
+		for round := range int64(25) {
+			file := domain.UpsertUploadSessionFileInput{
+				SessionID: session.SessionID, FileToken: fmt.Sprintf("file-%d", round), OriginalName: "cells.bin", SizeBytes: 5, Status: "completed",
+			}
+			sendFile := func() error { _, err := c.store.UpsertUploadSessionFile(c.Context(), file); return err }
+			sendPiece := func() error {
+				_, err := c.store.UpsertUploadChunk(c.Context(), uploadPiece(session, file.FileToken, 5, "sha", "verified"))
+				return err
+			}
+			c.atOnce(sendFile, sendFile)
+			c.atOnce(sendPiece, sendPiece)
+			sent := 5 * (round + 1)
+			c.uploaded(session, sent, sent, sent, true)
+		}
+	}},
+
 	{"an upload without a size is complete when its files are", func(c contract) {
 		session := c.newUpload(newSomeone(), domain.CreateUploadSessionInput{})
 		c.uploaded(session, 0, 0, 0, false)
@@ -176,16 +195,20 @@ var uploadContract = []contractCase{
 		c.newUpload(owner, domain.CreateUploadSessionInput{IdempotencyKey: "same-key"})
 	}},
 
-	{"the state of an upload is replaced as a whole", func(c contract) {
+	{"the state of an upload is replaced as a whole, what has arrived stays", func(c contract) {
 		owner := newSomeone()
 		session := c.newUpload(owner, domain.CreateUploadSessionInput{
 			Status: "failed", Error: "disk full", CompletedAt: domain.Now(), Metadata: domain.JSONMap{"attempt": "first"},
 		})
+		c.putUploadFile(session, "file-a", 5, "completed")
+		_, err := c.store.UpsertUploadChunk(c.Context(), uploadPiece(session, "file-a", 5, "sha-a", "verified"))
+		c.must(err)
 		updated, err := c.store.UpdateUploadSession(c.Context(), domain.UpdateUploadSessionInput{
-			SessionID: session.SessionID, OwnerUserID: owner.userID, OwnerOrgID: owner.orgID, Status: "active", BytesReceived: 5,
+			SessionID: session.SessionID, OwnerUserID: owner.userID, OwnerOrgID: owner.orgID, Status: "active",
 		})
 		c.must(err)
-		if updated.Status != "active" || updated.BytesReceived != 5 || updated.Error != "" || !updated.CompletedAt.IsZero() || len(updated.Metadata) != 0 {
+		if updated.Status != "active" || updated.Error != "" || !updated.CompletedAt.IsZero() || len(updated.Metadata) != 0 ||
+			updated.BytesReceived != 5 || updated.BytesVerified != 5 || updated.BytesCommitted != 5 {
 			c.Fatalf("session = %+v", updated)
 		}
 		stranger := newSomeone()

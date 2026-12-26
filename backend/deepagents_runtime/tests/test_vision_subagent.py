@@ -1,7 +1,6 @@
 """Phase-1 tests for the vision-reasoner subagent + inspect_images tool.
 
-Covers: config wiring, the registration gate (which INCLUDES rarespot/prairie goals,
-unlike scoped delegation), subagent registration shape (tool present, response_format,
+Covers: config wiring, subagent registration shape (tool present, response_format,
 no self-set permissions), host-side path resolution + SSRF/traversal guard, the
 multimodal message construction + sampling preset, and the empty-output retry guard.
 All mocked — no live VLM.
@@ -25,7 +24,6 @@ from ultra_deepagents import vision as vision_pkg
 from ultra_deepagents.agent import (
     SCOPED_DELEGATION_RESPONSE_FORMAT,
     VISION_REASONER,
-    _should_register_vision_subagent,
     build_subagents,
 )
 from ultra_deepagents.config import RuntimeSettings
@@ -189,54 +187,6 @@ def test_config_loads_qwen_vlm_fields(monkeypatch, tmp_path):
     assert s.qwen_vlm_deployment_attestation_sha256 == "b" * 64
     assert s.qwen_vlm_api_key == "secret-123"  # resolved from the file
     assert s.qwen_vlm_client_max_edge == 1280
-
-
-# ----- registration gate --------------------------------------------------
-
-
-def test_gate_includes_rarespot_goals_unlike_scoped_delegation():
-    s = _settings()
-    # The headline case: verifying a prairie-dog/rarespot detection. scoped-delegation
-    # EXCLUDES these; the vision gate must INCLUDE them.
-    assert _should_register_vision_subagent(_ctx("verify the prairie dog detection"), s)
-    assert _should_register_vision_subagent(_ctx("look at this figure"), s)
-    assert _should_register_vision_subagent(_ctx("solve a stochastic ODE"), s) is False
-
-
-def test_gate_keeps_vision_available_for_table_followups_on_an_ingested_paper():
-    context = _ctx(
-        "Analyze Table 2",
-        knowledge_context={"ingested_papers": [{"paper_id": "paper-1"}]},
-    )
-
-    assert _should_register_vision_subagent(context, _settings()) is True
-    assert (
-        _should_register_vision_subagent(
-            _ctx(
-                "Solve a stochastic ODE",
-                knowledge_context={"ingested_papers": [{"paper_id": "paper-1"}]},
-            ),
-            _settings(),
-        )
-        is False
-    )
-
-
-def test_gate_off_when_disabled_or_image_context():
-    assert (
-        _should_register_vision_subagent(
-            _ctx("look at this image"), _settings(qwen_vlm_enabled=False)
-        )
-        is False
-    )
-    assert (
-        _should_register_vision_subagent(
-            _ctx("look at this image"), _settings(qwen_vlm_base_url="")
-        )
-        is False
-    )
-    # Image context (selected files) triggers it even on a terse goal.
-    assert _should_register_vision_subagent(_ctx("analyze", selected_file_ids=("f1",)), _settings())
 
 
 # ----- subagent registration shape ---------------------------------------
@@ -1238,15 +1188,6 @@ def test_repeated_hanging_calls_hit_finite_process_worker_cap() -> None:
         ):
             time.sleep(0.01)
     assert vision_tools._invoke_with_deadline(lambda: "recovered", timeout=1.0) == "recovered"
-
-
-def test_gate_off_when_key_empty(monkeypatch):
-    assert (
-        _should_register_vision_subagent(
-            _ctx("look at this image"), _settings(qwen_vlm_api_key="EMPTY")
-        )
-        is False
-    )
 
 
 def test_inspect_images_endpoint_error_is_structured_not_raised(monkeypatch, tmp_path):

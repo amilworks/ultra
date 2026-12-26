@@ -15,8 +15,8 @@ from ultra_deepagents.agent import (
     OCR_DELEGATION_GUIDANCE,
     OCR_READER,
     VISION_REASONER,
-    _should_register_vision_subagent,
     build_subagents,
+    select_subagents,
 )
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.schemas import RunJobEnvelope
@@ -118,7 +118,7 @@ def test_ocr_goal_tokens_register_the_vision_stack():
         "Extract text from the whiteboard photo",
         "Get the subtitles text out of the recorded talk",
     ):
-        assert _should_register_vision_subagent(_context(goal), settings), goal
+        assert OCR_READER in select_subagents(_context(goal), settings), goal
 
 
 def test_transcription_contract_pins_the_key_clauses():

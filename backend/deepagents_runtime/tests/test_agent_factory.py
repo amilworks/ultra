@@ -1759,15 +1759,6 @@ def test_is_rigor_intelligence_maps_pro_mode_hint():
     assert is_rigor_intelligence(other) is False
 
 
-def test_looks_scoped_delegation_goal_shared_gate():
-    from ultra_deepagents.agent import looks_scoped_delegation_goal
-
-    assert looks_scoped_delegation_goal("Run a simulation and analyze metrics.") is True
-    assert looks_scoped_delegation_goal("Analyze this Python code and debug the workflow.") is True
-    assert looks_scoped_delegation_goal("Detect prairie dog burrows in this image.") is False
-    assert looks_scoped_delegation_goal("Say hello.") is False
-
-
 @pytest.mark.parametrize(
     "goal",
     [

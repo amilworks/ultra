@@ -86,6 +86,11 @@ class RunJobEnvelope:
             thread_id=self.thread_id,
             run_id=self.run_id,
             goal=self.goal,
+            user_messages=tuple(
+                _string(message.get("content"))
+                for message in self.messages
+                if message.get("role") == "user"
+            ),
             model_profile=_string(self.metadata.get("model_profile")) or "vllm",
             remote_mutation_intents=tuple(self.remote_mutation_intents),
             selected_file_ids=tuple(self.file_ids),

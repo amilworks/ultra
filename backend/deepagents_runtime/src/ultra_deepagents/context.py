@@ -13,6 +13,8 @@ class AgentRunContext:
     thread_id: str
     run_id: str
     goal: str = ""
+    # What the user wrote in the thread so far, this request included.
+    user_messages: tuple[str, ...] = field(default_factory=tuple)
     model_profile: str = "vllm"
     remote_mutation_intents: tuple[str, ...] = field(default_factory=tuple)
     selected_file_ids: tuple[str, ...] = field(default_factory=tuple)

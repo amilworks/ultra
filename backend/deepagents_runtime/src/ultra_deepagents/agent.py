@@ -56,7 +56,6 @@ from ultra_deepagents.notes.access import note_access_from_selection_context
 from ultra_deepagents.notes.tools import build_notes_tools
 from ultra_deepagents.papers.tools import build_paper_tools
 from ultra_deepagents.progress_guard import read_attempt_ledger_digest
-from ultra_deepagents.rarespot.tools import looks_report_only_rarespot_goal
 from ultra_deepagents.resources.tools import build_resource_tools
 from ultra_deepagents.steering import SteeringInboxMiddleware
 from ultra_deepagents.subagent_resilience import SubagentFailureIsolationMiddleware
@@ -1328,52 +1327,6 @@ OCR_READER = SubagentSpec(
     ),
 )
 
-_VISION_GOAL_TOKENS = (
-    "image",
-    "images",
-    "photo",
-    "picture",
-    "figure",
-    "plot",
-    "chart",
-    "diagram",
-    "overlay",
-    "screenshot",
-    "snapshot",
-    "visual",
-    "ocr",
-    "transcribe",
-    "transcription",
-    "extract text",
-    "read the text",
-    "text in the",
-    "handwriting",
-    "handwritten",
-    "scanned",
-    "subtitle",
-    "subtitles",
-    "look at",
-    "second pair of eyes",
-    "false positive",
-    "false-positive",
-    "verify the detection",
-    "detection",
-    "detections",
-    "detector",
-    "yolo",
-    "rarespot",
-    "prairie dog",
-    "prairie dogs",
-    "burrow",
-    "burrows",
-    "microscopy",
-    "histology",
-    "scan",
-    "segmentation",
-    "cell",
-    "cells",
-)
-
 OCR_DELEGATION_GUIDANCE = """
 An ocr-reader subagent is available for VERBATIM text extraction from images and video:
 dense or scanned text, tables in images, plot text (axis labels, ticks, legends), scene
@@ -1432,61 +1385,6 @@ reconcile their findings yourself; keep each delegation focused and bounded.
 """
 
 
-def _should_register_vision_subagent(
-    context: AgentRunContext | None, settings: RuntimeSettings
-) -> bool:
-    """Register the vision-reasoner when the VLM is enabled AND the run plausibly
-    involves images. Unlike ``looks_scoped_delegation_goal`` (which EXCLUDES
-    rarespot/prairie/burrow goals), this INCLUDES them — verifying a RareSpot
-    detection is the headline vision use case."""
-    if not settings.qwen_vlm_enabled or context is None:
-        return False
-    if not settings.qwen_vlm_base_url:
-        logging.getLogger(__name__).warning(
-            "qwen_vlm_enabled but no QWEN_VLM_BASE_URL configured; "
-            "vision-reasoner will NOT be registered."
-        )
-        return False
-    # Fail safe, not silently broken: if the VLM is enabled but no key resolved, do not
-    # register a tool that can only error on first use; warn the operator instead.
-    if not settings.qwen_vlm_api_key or settings.qwen_vlm_api_key == "EMPTY":
-        logging.getLogger(__name__).warning(
-            "qwen_vlm_enabled but no API key resolved (set QWEN_VLM_API_KEY or "
-            "QWEN_VLM_API_KEY_FILE); vision-reasoner will NOT be registered."
-        )
-        return False
-    if context.selected_file_ids or context.selected_resource_uris or context.selected_dataset_uris:
-        return True
-    goal = " ".join(str(context.goal or "").lower().split())
-    if _has_ingested_papers(context) and any(
-        token in goal for token in ("table", "page", "paper", "pdf")
-    ):
-        return True
-    return any(token in goal for token in _VISION_GOAL_TOKENS)
-
-
-def _should_register_qwen_code_runner(
-    context: AgentRunContext | None, settings: RuntimeSettings
-) -> bool:
-    if not _should_register_scoped_delegation_subagents(context):
-        return False
-    if not settings.qwen_vlm_enabled:
-        return False
-    if not settings.qwen_vlm_base_url:
-        logging.getLogger(__name__).warning(
-            "qwen_vlm_enabled but no QWEN_VLM_BASE_URL configured; "
-            "qwen-code-runner will NOT be registered."
-        )
-        return False
-    if not settings.qwen_vlm_api_key or settings.qwen_vlm_api_key == "EMPTY":
-        logging.getLogger(__name__).warning(
-            "qwen_vlm_enabled but no API key resolved (set QWEN_VLM_API_KEY or "
-            "QWEN_VLM_API_KEY_FILE); qwen-code-runner will NOT be registered."
-        )
-        return False
-    return True
-
-
 _ULTRA_HARNESS_PROFILE_REGISTERED = False
 
 
@@ -1508,18 +1406,112 @@ def ensure_ultra_harness_profile() -> None:
     _ULTRA_HARNESS_PROFILE_REGISTERED = True
 
 
+def _words(*words: str) -> re.Pattern[str]:
+    """Match whole words: "cell" in "cell_count", but not in "excellent"."""
+    return re.compile(rf"(?<![a-z])(?:{'|'.join(words)})(?![a-z])", re.IGNORECASE)
+
+
+_VISION_WORDS = _words(
+    r"imag(?:e|es|ing)",
+    r"photos?|photographs?|pictures?|screenshots?|snapshots?",
+    r"figures?|plot(?:s|ted|ting)?|charts?|diagrams?|overlays?",
+    r"visual(?:s|ly)?|visuali[sz]\w*",
+    r"ocr|transcribed?|extract text|read the text|text in the|subtitles?",
+    r"handwriting|handwritten|scan(?:s|ned)?",
+    r"look at|second pair of eyes",
+    r"false[ -]positives?|detections?|detectors?|yolo|segmentations?",
+    r"rarespot|prairie[ -]dogs?|burrows?",
+    r"microscop(?:y|e|es|ic)|histolog(?:y|ical)|cells?",
+)
+_PAPER_WORDS = _words(r"tables?|pages?|papers?|pdfs?")
+_CODE_WORDS = _words(
+    r"analy(?:[sz]|tic)\w*|metrics?|statistic\w*",
+    r"code[ds]?|scripts?|debug\w*|workflows?",
+    r"experiments?|simulat\w*|reproduc(?:e[ds]?|ing|ib\w+)",
+    r"model(?:s|l?ed|l?ing)?|train(?:s|ed|ing)?|plot(?:s|ted|ting)?",
+)
+# RareSpot detection is not handed to a coding helper.
+_RARESPOT_WORDS = _words(r"rarespot|prairie[ -]dogs?|burrows?")
+
+# Tables that the resource catalog files under "file".
+_SPREADSHEET_SUFFIXES = (".xls", ".xlsx", ".ods", ".parquet")
+# Documents whose pages can be looked at. All others are plain text.
+_PAGED_DOCUMENT_SUFFIXES = (".pdf", ".doc", ".docx", ".ppt", ".pptx")
+
+
+def _attached_file_type(file: Mapping[str, Any]) -> str:
+    """``table``, ``text``, or ``visual``, which an unknown file also may be."""
+    name = str(file.get("original_name") or "").lower()
+    kind = file.get("resource_kind")
+    if kind == "table" or name.endswith(_SPREADSHEET_SUFFIXES):
+        return "table"
+    if kind == "document" and not name.endswith(_PAGED_DOCUMENT_SUFFIXES):
+        return "text"
+    return "visual"
+
+
+def _attached_file_types(context: AgentRunContext) -> set[str]:
+    files = {
+        file.get("file_id"): file
+        for file in context.resource_descriptors
+        if file.get("type") == "selected_resource"
+    }
+    types = {_attached_file_type(files.get(file_id, {})) for file_id in context.selected_file_ids}
+    if context.selected_resource_uris or context.selected_dataset_uris:
+        types.add("visual")
+    return types
+
+
+def _vision_model_configured(settings: RuntimeSettings) -> bool:
+    if not settings.qwen_vlm_enabled:
+        return False
+    missing = [
+        name
+        for name, value in (
+            ("QWEN_VLM_BASE_URL", settings.qwen_vlm_base_url),
+            ("QWEN_VLM_API_KEY or QWEN_VLM_API_KEY_FILE", settings.qwen_vlm_api_key),
+        )
+        if value in ("", "EMPTY")
+    ]
+    if missing:
+        logging.getLogger(__name__).warning(
+            "The vision model is enabled without %s: the run gets no helper that can see images.",
+            " and ".join(missing),
+        )
+    return not missing
+
+
 def select_subagents(
     context: AgentRunContext | None, settings: RuntimeSettings
 ) -> list[SubagentSpec]:
-    """The helpers that this run gets."""
+    """The helpers that this run gets.
+
+    The types of the attached files decide first, then the words of the request. The user's
+    earlier messages count too, so that "now do the same for the second file" has the helpers
+    of the turn before.
+    """
+    if context is None:
+        return []
+    file_types = _attached_file_types(context)
+    requests = [" ".join(text.split()) for text in (context.goal, *context.user_messages)]
+    vision_model = _vision_model_configured(settings)
     specs: list[SubagentSpec] = []
     if _should_register_paper_tools(context):
         specs.append(LITERATURE_REVIEWER)
-    if _should_register_vision_subagent(context, settings):
+    if vision_model and (
+        "visual" in file_types
+        or any(_VISION_WORDS.search(request) for request in requests)
+        or (
+            _has_ingested_papers(context)
+            and any(_PAPER_WORDS.search(request) for request in requests)
+        )
+    ):
         specs += [VISION_REASONER, OCR_READER]
-    if _should_register_scoped_delegation_subagents(context):
+    if "table" in file_types or any(
+        _CODE_WORDS.search(request) and not _RARESPOT_WORDS.search(request) for request in requests
+    ):
         specs.append(CODE_RUNNER)
-        if _should_register_qwen_code_runner(context, settings):
+        if vision_model:
             specs.append(QWEN_CODE_RUNNER)
     return specs
 
@@ -1570,47 +1562,6 @@ def build_subagents(
             middleware.append(attempt_ledger)
         subagents.append(subagent)
     return subagents
-
-
-def looks_scoped_delegation_goal(goal: str) -> bool:
-    """True when a goal is computational-study shaped (and not a RareSpot run).
-
-    This is the prompt-only half of scoped subagent registration; selection
-    metadata is added by ``_should_register_scoped_delegation_subagents``.
-    """
-    goal = str(goal or "")
-    if looks_report_only_rarespot_goal(goal):
-        return False
-    lowered = " ".join(goal.lower().split())
-    if any(
-        token in lowered
-        for token in (
-            "rarespot",
-            "prairie dog",
-            "prairie dogs",
-            "burrow",
-            "burrows",
-        )
-    ):
-        return False
-    return any(
-        token in lowered
-        for token in (
-            "analy",
-            "code",
-            "debug",
-            "experiment",
-            "metric",
-            "model",
-            "plot",
-            "reproduc",
-            "script",
-            "simulation",
-            "statistics",
-            "train",
-            "workflow",
-        )
-    )
 
 
 def _dynamical_rigor_clauses(goal: str) -> tuple[str, ...]:
@@ -1722,12 +1673,6 @@ def is_rigor_intelligence(context: AgentRunContext | None) -> bool:
         return False
     hint = context.workflow_hint if isinstance(context.workflow_hint, dict) else {}
     return str(hint.get("id") or "").strip().lower() == "pro_mode"
-
-
-def _should_register_scoped_delegation_subagents(context: AgentRunContext | None) -> bool:
-    if context is None:
-        return False
-    return looks_scoped_delegation_goal(context.goal)
 
 
 @dataclass(frozen=True, slots=True)

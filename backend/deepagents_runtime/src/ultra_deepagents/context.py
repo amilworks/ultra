@@ -27,7 +27,6 @@ class AgentRunContext:
     runtime_facts: dict[str, Any] = field(default_factory=dict)
     run_metadata: dict[str, Any] = field(default_factory=dict)
     resource_descriptors: tuple[dict[str, Any], ...] = field(default_factory=tuple)
-    response_contract: dict[str, Any] = field(default_factory=dict)
     budget: dict[str, Any] = field(default_factory=dict)
     auth_claims: dict[str, Any] = field(default_factory=dict)
     artifact_root: str = "/outputs"

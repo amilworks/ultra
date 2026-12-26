@@ -27,7 +27,6 @@ class RunJobEnvelope:
     metadata: dict[str, Any] = field(default_factory=dict)
     resource_descriptors: list[dict[str, Any]] = field(default_factory=list)
     reasoning_mode: str = "auto"
-    response_contract: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -59,7 +58,6 @@ class RunJobEnvelope:
             metadata=_dict(payload.get("metadata")),
             resource_descriptors=_dict_list(payload.get("resource_descriptors")),
             reasoning_mode=_string(payload.get("reasoning_mode")) or "auto",
-            response_contract=_dict(payload.get("response_contract")),
         )
 
     def to_context(
@@ -102,7 +100,6 @@ class RunJobEnvelope:
             runtime_facts=_dict(self.metadata.get("runtime_facts")),
             run_metadata=run_metadata,
             resource_descriptors=tuple(dict(item) for item in self.resource_descriptors),
-            response_contract=dict(self.response_contract),
             budget=dict(self.budgets),
             auth_claims=auth_claims,
             artifact_root=artifact_root,

@@ -414,6 +414,65 @@ func decodeFloat32(t *testing.T, b64 string, n int) []float32 {
 	return out
 }
 
+func TestZScores(t *testing.T) {
+	t.Parallel()
+	nan, scores := math.NaN(), []float64{-3 / math.Sqrt(5), -1 / math.Sqrt(5), 1 / math.Sqrt(5), 3 / math.Sqrt(5)}
+	for name, test := range map[string]struct {
+		row, want []float64
+		spread    bool
+	}{
+		"a row":                {[]float64{2, 4, 6, 8}, scores, true},
+		"far from 0":           {[]float64{1e9 + 2, 1e9 + 4, 1e9 + 6, 1e9 + 8}, scores, true},
+		"with missing values":  {[]float64{2, 4, nan, 6, 8, math.Inf(1)}, []float64{scores[0], scores[1], nan, scores[2], scores[3], nan}, true},
+		"always the same":      {[]float64{0.1, 0.1, nan, 0.1}, []float64{0, 0, nan, 0}, false},
+		"without a real value": {[]float64{nan, math.Inf(-1)}, []float64{nan, nan}, false},
+	} {
+		got, spread := zScores(test.row)
+		if len(got) != len(test.want) || spread != test.spread {
+			t.Fatalf("%s: scores = %v, spread = %v", name, got, spread)
+		}
+		for i, want := range test.want {
+			if math.IsNaN(got[i]) != math.IsNaN(want) || math.Abs(got[i]-want) > 1e-12 {
+				t.Errorf("%s: scores = %v, want %v", name, got, test.want)
+			}
+		}
+	}
+}
+
+// One value that is missing leaves the rest of its row readable, and its correlations unknown.
+func TestCarpetAndConnectivityWithAMissingValue(t *testing.T) {
+	t.Parallel()
+	nan := float32(math.NaN())
+	values := [][]float32{{2, 4, 6, 8, 5}, {8, 6, 4, 2, 5}, {2, 4, 6, 8, nan}}
+	path, _ := imagingtest.WriteCifti(t, "missing.dtseries.nii", 3, 5, func(row, col int) float32 { return values[row][col] })
+	meta, err := ReadMeta(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mat, err := OpenMatrix(path, meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mat.Close()
+	carpet, err := Carpet(mat, meta, CarpetMaxRows, CarpetMaxCols)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// -3 to 3 standard deviations are 0 to 255, so 127 is the mean of the row. It also stands for no value.
+	want := []byte{63, 106, 148, 191, 127, 191, 148, 106, 63, 127, 70, 108, 146, 184, 127}
+	if got, err := base64.StdEncoding.DecodeString(carpet["data"].(string)); err != nil || !bytes.Equal(got, want) {
+		t.Errorf("carpet = %v, want %v", got, want)
+	}
+	connectivity, err := Connectivity(mat, meta, ConnectivityMaxNodes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := decodeFloat32(t, connectivity["data"].(string), 9)
+	if r[0] != 1 || math.Abs(float64(r[1])+1) > 1e-6 || r[2] == r[2] || r[5] == r[5] || r[8] != 1 {
+		t.Errorf("correlations = %v", r)
+	}
+}
+
 func TestIsCifti(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {

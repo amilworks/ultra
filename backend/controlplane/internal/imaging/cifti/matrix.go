@@ -108,20 +108,15 @@ func Carpet(mat *Matrix, m Meta, maxRows, maxCols int) (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		// mean/std over the SAMPLED columns.
-		var sum, sumsq float64
-		for _, c := range colIdx {
-			v := full[c]
-			sum += v
-			sumsq += v * v
-		}
-		mean := sum / float64(C)
-		std := math.Sqrt(math.Max(sumsq/float64(C)-mean*mean, 0))
-		if std < 1e-9 {
-			std = 1
-		}
+		sampled := make([]float64, C)
 		for ci, c := range colIdx {
-			z := (full[c] - mean) / std
+			sampled[ci] = full[c]
+		}
+		scores, _ := zScores(sampled)
+		for ci, z := range scores {
+			if math.IsNaN(z) {
+				z = 0
+			}
 			z = math.Max(-carpetClipZ, math.Min(carpetClipZ, z))
 			u8[ri*C+ci] = byte((z + carpetClipZ) / (2 * carpetClipZ) * 255)
 		}
@@ -193,7 +188,7 @@ func Connectivity(mat *Matrix, m Meta, nodes int) (map[string]any, error) {
 			if err != nil {
 				return nil, err
 			}
-			sig[i] = zscore(full)
+			sig[i], _ = zScores(full)
 		}
 		conn = make([]float32, n*n)
 		T := float64(mat.physCols)
@@ -234,22 +229,32 @@ func Connectivity(mat *Matrix, m Meta, nodes int) (map[string]any, error) {
 	return out, nil
 }
 
-func zscore(v []float64) []float64 {
-	var sum, sumsq float64
-	for _, x := range v {
-		sum += x
-		sumsq += x * x
+// zScores puts a row on a common scale, on which its mean is 0 and one standard deviation is 1. Values that are
+// not finite do not count and have no score (NaN). Without any spread all scores are 0.
+func zScores(row []float64) (scores []float64, spread bool) {
+	finite := func(value float64) bool { return !math.IsNaN(value) && !math.IsInf(value, 0) }
+	// Welford's running mean and sum of squares: exact for a constant row, and no digits are lost where the values
+	// are far from 0 and close to each other.
+	mean, squares, count := 0.0, 0.0, 0.0
+	for _, value := range row {
+		if finite(value) {
+			count++
+			delta := value - mean
+			mean += delta / count
+			squares += delta * (value - mean)
+		}
 	}
-	mean := sum / float64(len(v))
-	std := math.Sqrt(math.Max(sumsq/float64(len(v))-mean*mean, 0))
-	if std < 1e-9 {
-		std = 1
+	deviation := math.Sqrt(squares / count)
+	spread = deviation > 1e-12 && finite(deviation)
+	scores = make([]float64, len(row))
+	for i, value := range row {
+		if !finite(value) {
+			scores[i] = math.NaN()
+		} else if spread {
+			scores[i] = (value - mean) / deviation
+		}
 	}
-	out := make([]float64, len(v))
-	for i, x := range v {
-		out[i] = (x - mean) / std
-	}
-	return out
+	return scores, spread
 }
 
 func sampleNames(names []string, idx []int) []string {

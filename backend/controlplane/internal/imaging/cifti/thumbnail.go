@@ -114,26 +114,12 @@ func RenderThumbnail(path string) ([]byte, error) {
 			}
 		}
 
-		mean, m2, finiteCount := 0.0, 0.0, 0
-		for _, value := range rowValues {
-			if math.IsNaN(value) || math.IsInf(value, 0) {
-				continue
-			}
-			finiteCount++
-			delta := value - mean
-			mean += delta / float64(finiteCount)
-			m2 += delta * (value - mean)
-		}
-		std := 0.0
-		if finiteCount > 0 && !math.IsNaN(m2) && !math.IsInf(m2, 0) {
-			std = math.Sqrt(math.Max(m2/float64(finiteCount), 0))
-		}
-		for sampledCol, value := range rowValues {
+		scores, spread := zScores(rowValues)
+		for sampledCol, z := range scores {
 			pixel := neutral
-			if finiteCount > 0 && std > 1e-12 && !math.IsNaN(value) && !math.IsInf(value, 0) {
-				z := math.Max(-carpetClipZ, math.Min(carpetClipZ, (value-mean)/std))
-				index := int(math.Round((z + carpetClipZ) * 255 / (2 * carpetClipZ)))
-				pixel = redBlue[index]
+			if spread && !math.IsNaN(z) {
+				z = math.Max(-carpetClipZ, math.Min(carpetClipZ, z))
+				pixel = redBlue[int(math.Round((z+carpetClipZ)*255/(2*carpetClipZ)))]
 			}
 			sampled.SetRGBA(sampledCol, sampledRow, pixel)
 		}

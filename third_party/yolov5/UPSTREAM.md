@@ -33,7 +33,15 @@ git diff --no-index --diff-filter=AM /tmp/yolov5 third_party/yolov5
 
 ## Missing files
 
-`data/` (example datasets, hyperparameters and pictures) and `utils/loggers/comet/optimizer_config.json`. The defaults of `--source`, `--data` and `--hyp` name files in `data/`, so always pass these options.
+`data/` (example datasets, hyperparameters and pictures) and `utils/loggers/comet/optimizer_config.json` were never here. The defaults of `--source`, `--data` and `--hyp` name files in `data/`, so always pass these options.
+
+Removed on 2026-12-26, because detection, validation and training load none of it:
+
+- classification and segmentation: `classify/`, `segment/`, `models/segment/` and `utils/segment/` except for `general.py`, which `utils/plots.py` imports
+- `benchmarks.py` and `hubconf.py`
+- `utils/aws/`, `utils/docker/`, `utils/flask_rest_api/` and `utils/google_app_engine/`
+- the parameter searches in `utils/loggers/` (`hpo.py`, `sweep.py`, `sweep.yaml`) and `log_dataset.py`
+- the notebooks, `CONTRIBUTING.md`, `setup.cfg` and the settings for Git, GitHub, Docker and pre-commit, except for `.gitignore`
 
 ## The number in an evaluation
 

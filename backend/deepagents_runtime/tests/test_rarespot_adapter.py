@@ -856,6 +856,25 @@ def test_the_yolov5_revision_names_the_code_and_nothing_else(tmp_path) -> None:
     assert yolov5_revision(tmp_path) != revision
 
 
+def test_the_yolov5_copy_has_every_module_it_imports() -> None:
+    """The copy leaves out parts of upstream. Many of its imports stand inside
+    functions, so a run finds a missing module only when it gets there."""
+    vendored = REPO_ROOT / "third_party" / "yolov5"
+    imported = set()
+    for path in vendored.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                imported.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                assert node.level == 0, path
+                imported.add(node.module)
+    own = {name for name in imported if name.split(".")[0] in {"models", "utils", "export", "val"}}
+    assert {"utils.segment.general", "models.tf", "export", "val"} <= own
+    for name in own:
+        module = vendored / name.replace(".", "/")
+        assert module.with_suffix(".py").is_file() or (module / "__init__.py").is_file(), name
+
+
 # ------------------------------------------------------------- finetune (M3)
 
 

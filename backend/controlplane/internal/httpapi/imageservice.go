@@ -23,8 +23,10 @@ const (
 	defaultScalarVolumeInFlightBytes int64 = 256 << 20
 	defaultPreviewInFlightBytes      int64 = 512 << 20 // a photo of 67 megapixels
 	decodedBytesPerPixel             int64 = 8         // four samples of 16 bits, or a photo and its adjusted copy
-	maxImageTileEdge                       = 1024
-	maxCompositeImageChannels              = 8
+
+	// The image services refuse the same: backend/shared/imaging_limits.json.
+	maxImageTileEdge          = 1024
+	maxCompositeImageChannels = 8
 )
 
 func copyQueryValueIfPresent(dst, src url.Values, key string) {

@@ -2635,16 +2635,18 @@ func hasPyramidMicroscopyExtension(name string) bool {
 	return false
 }
 
+// bioioExtensions are the microscopy formats that libbioimage cannot read or reads
+// wrongly. The convert worker has the same list: backend/shared/imaging_limits.json.
+var bioioExtensions = []string{".czi", ".dv", ".lif", ".nd2", ".r3d"}
+
 // prefersBioioReader reports whether a resource's format should be read via bioio (the
-// convert worker transcodes it to a pyramid) in preference to libbioimage's native read:
-// Proprietary microscopy readers whose native path is absent or semantically
-// unreliable. Mirrors the Python
-// PREFER_BIOIO_EXTENSIONS default in imaging/job.py. (.zarr is intentionally excluded:
-// OME-Zarr directory bundles are served natively by the ngff-service from the store, so
-// they never enter the bioio transcode lane — see shouldDerivePyramid.)
+// convert worker transcodes it to a pyramid) in preference to libbioimage's native read.
+// .zarr is intentionally not among them: OME-Zarr directory bundles are served natively
+// by the ngff-service from the store, so they never enter the bioio transcode lane — see
+// shouldDerivePyramid.
 func prefersBioioReader(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
-	for _, ext := range []string{".czi", ".nd2", ".lif", ".dv", ".r3d"} {
+	for _, ext := range bioioExtensions {
 		if strings.HasSuffix(lower, ext) || strings.Contains(lower, ext+"_") {
 			return true
 		}

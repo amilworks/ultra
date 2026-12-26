@@ -369,13 +369,7 @@ func (s *Service) CreateRun(ctx context.Context, req CreateRunRequest) (domain.R
 	if req.BisqueSessionID != "" {
 		additions["bisque_session_id"] = req.BisqueSessionID
 	}
-	job := jobForRun(run, req.Messages, "", additions)
-	if err := s.publishRunJob(ctx, job); err != nil {
-		return s.markRunDispatchFailed(ctx, run, err)
-	}
-	run = s.markRunJobDispatched(ctx, run)
-	_ = s.bus.PublishRunEvent(ctx, event)
-	return run, nil
+	return s.sendNewRun(ctx, run, jobForRun(run, req.Messages, "", additions), event)
 }
 
 // jobForRun builds the job message of a run from the stored run, the first time as
@@ -463,12 +457,23 @@ func (s *Service) recoverQueuedRunDispatch(ctx context.Context, run domain.RunRe
 	if err != nil {
 		return domain.RunRecord{}, err
 	}
-	job := jobForRun(run, messages, "", nil)
-	if err := s.publishRunJob(ctx, job); err != nil {
-		return s.markRunDispatchFailed(ctx, run, err)
+	return s.sendNewRun(ctx, run, jobForRun(run, messages, "", nil), acceptedEvent)
+}
+
+// sendNewRun sends the first message of a run. While the queue cannot be reached
+// the run stays queued, and RecoverExpiredRunLeases sends it later. The message
+// may also have arrived without an answer; then a worker already starts the run.
+func (s *Service) sendNewRun(ctx context.Context, run domain.RunRecord, job eventbus.Job, accepted domain.RunEventRecord) (domain.RunRecord, error) {
+	err := s.publishRunJob(ctx, job)
+	if errors.Is(err, ErrConversationTooLong) {
+		return s.failTooLongRun(ctx, run)
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "run not sent, it stays queued", "run_id", run.RunID, "error", err)
+		return run, nil
 	}
 	run = s.markRunJobDispatched(ctx, run)
-	_ = s.bus.PublishRunEvent(ctx, acceptedEvent)
+	_ = s.bus.PublishRunEvent(ctx, accepted)
 	return run, nil
 }
 
@@ -874,7 +879,7 @@ func (s *Service) RequeueRun(ctx context.Context, req RequeueRunRequest) (domain
 func (s *Service) requeueLostRun(ctx context.Context, req RequeueRunRequest) (domain.RunRecord, error) {
 	run, err := s.RequeueRun(ctx, req)
 	if errors.Is(err, ErrConversationTooLong) {
-		return s.markRunDispatchFailed(ctx, run, err)
+		return s.failTooLongRun(ctx, run)
 	}
 	return run, err
 }
@@ -1155,11 +1160,8 @@ func (s *Service) publishRunJob(ctx context.Context, job eventbus.Job) error {
 	return err
 }
 
-func (s *Service) markRunDispatchFailed(ctx context.Context, run domain.RunRecord, dispatchErr error) (domain.RunRecord, error) {
-	failureText := fmt.Sprintf("failed to enqueue run job: %v", dispatchErr)
-	if errors.Is(dispatchErr, ErrConversationTooLong) {
-		failureText = ErrConversationTooLong.Error()
-	}
+// failTooLongRun ends a run that no queue takes, now or later.
+func (s *Service) failTooLongRun(ctx context.Context, run domain.RunRecord) (domain.RunRecord, error) {
 	event, err := s.appendControlEvent(ctx, domain.AppendRunEventInput{
 		EventID:   failedDispatchRunEventID(run.RunID),
 		RunID:     run.RunID,
@@ -1169,24 +1171,24 @@ func (s *Service) markRunDispatchFailed(ctx context.Context, run domain.RunRecor
 		Level:     "error",
 		Message:   "Run failed before worker dispatch.",
 		Payload: domain.JSONMap{
-			"error": failureText,
+			"error": ErrConversationTooLong.Error(),
 			"stage": "job_enqueue",
 		},
 	})
 	if err != nil {
-		return run, fmt.Errorf("publish run job: %w; additionally failed to store failure event: %v", dispatchErr, err)
+		return run, fmt.Errorf("%w; additionally failed to store failure event: %v", ErrConversationTooLong, err)
 	}
 	if err := s.applyRunEventSideEffects(ctx, appendInputFromEventRecord(event)); err != nil {
-		return run, fmt.Errorf("publish run job: %w; additionally failed to mark run failed: %v", dispatchErr, err)
+		return run, fmt.Errorf("%w; additionally failed to mark run failed: %v", ErrConversationTooLong, err)
 	}
 	failedRun, err := s.store.GetRun(ctx, run.RunID)
 	if err != nil {
-		return run, fmt.Errorf("publish run job: %w; additionally failed to load failed run: %v", dispatchErr, err)
+		return run, fmt.Errorf("%w; additionally failed to load failed run: %v", ErrConversationTooLong, err)
 	}
 	if publishErr := s.bus.PublishRunEvent(ctx, event); publishErr != nil {
-		return failedRun, fmt.Errorf("publish run job: %w; additionally failed to fan out failure event: %v", dispatchErr, publishErr)
+		return failedRun, fmt.Errorf("%w; additionally failed to fan out failure event: %v", ErrConversationTooLong, publishErr)
 	}
-	return failedRun, fmt.Errorf("publish run job: %w", dispatchErr)
+	return failedRun, ErrConversationTooLong
 }
 
 func (s *Service) AcquireRunLease(ctx context.Context, req AcquireRunLeaseRequest) (domain.RunLeaseRecord, error) {

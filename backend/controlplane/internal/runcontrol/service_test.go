@@ -3369,56 +3369,46 @@ func TestServiceControlPlaneSoakHighVolumeToolEventsRemainReplayable(t *testing.
 	}
 }
 
-func TestServiceCreateRunMarksRunFailedWhenJobDispatchFails(t *testing.T) {
+func TestServiceRunThatCannotBeSentIsSentLater(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	mem := store.NewMemoryStore()
-	bus := &failingJobBus{jobErr: errors.New("nats unavailable")}
-	service := NewService(mem, bus)
+	for way, sendAgain := range map[string]func(*Service, CreateRunRequest) error{
+		"the recovery": func(service *Service, _ CreateRunRequest) error {
+			_, err := service.RecoverExpiredRunLeases(ctx, RecoverExpiredRunLeasesRequest{Now: domain.Now().Add(time.Hour), Limit: 10})
+			return err
+		},
+		"the same request": func(service *Service, request CreateRunRequest) error {
+			_, err := service.CreateRun(ctx, request)
+			return err
+		},
+	} {
+		mem := store.NewMemoryStore()
+		bus := &failingJobBus{jobErr: errors.New("nats unavailable")}
+		service := NewService(mem, bus)
+		thread, err := service.CreateThread(ctx, CreateThreadRequest{UserID: "user-1", Title: "NATS is away"})
+		if err != nil {
+			t.Fatalf("CreateThread: %v", err)
+		}
+		request := CreateRunRequest{
+			ThreadID: thread.ThreadID, UserID: "user-1", Goal: "Count the cells.", IdempotencyKey: "count",
+			Messages: []domain.ThreadMessage{{Role: "user", Content: "Count the cells."}},
+		}
+		run, err := service.CreateRun(ctx, request)
+		if err != nil || run.Status != domain.RunStatusQueued {
+			t.Fatalf("CreateRun = %s, %v, want a run that waits", run.Status, err)
+		}
 
-	thread, err := service.CreateThread(ctx, CreateThreadRequest{
-		UserID: "user-1",
-		Title:  "Dispatch failure",
-	})
-	if err != nil {
-		t.Fatalf("CreateThread: %v", err)
-	}
-
-	created, err := service.CreateRun(ctx, CreateRunRequest{
-		ThreadID:       thread.ThreadID,
-		UserID:         "user-1",
-		Goal:           "Run a long autonomous analysis.",
-		Messages:       []domain.ThreadMessage{{Role: "user", Content: "Run a long autonomous analysis."}},
-		IdempotencyKey: "dispatch-key-1",
-	})
-	if err == nil {
-		t.Fatalf("CreateRun error = nil, want job dispatch error")
-	}
-	run, found, err := mem.FindRunByIdempotencyKey(ctx, thread.ThreadID, "user-1", "dispatch-key-1")
-	if err != nil {
-		t.Fatalf("FindRunByIdempotencyKey: %v", err)
-	}
-	if !found {
-		t.Fatalf("created run with idempotency key was not persisted; returned run=%+v", created)
-	}
-	if run.Status != domain.RunStatusFailed {
-		t.Fatalf("run status = %s, want failed so it cannot remain queued forever", run.Status)
-	}
-	if run.Error == "" {
-		t.Fatalf("run error is empty, want enqueue failure detail")
-	}
-	events, err := mem.ListRunEvents(ctx, run.RunID, 10)
-	if err != nil {
-		t.Fatalf("ListRunEvents: %v", err)
-	}
-	if got, want := events[len(events)-1].EventKind, "run.failed"; got != want {
-		t.Fatalf("last event kind = %q, want %q; events=%+v", got, want, events)
-	}
-	if events[len(events)-1].Payload["stage"] != "job_enqueue" {
-		t.Fatalf("failure payload = %+v, want job_enqueue stage", events[len(events)-1].Payload)
-	}
-	if len(bus.jobs) != 1 {
-		t.Fatalf("job publish attempts = %d, want exactly one", len(bus.jobs))
+		_ = sendAgain(service, request)
+		if run, err = mem.GetRun(ctx, run.RunID); err != nil || run.Status != domain.RunStatusQueued {
+			t.Fatalf("%s while NATS is away: run %s, %v, want it queued", way, run.Status, err)
+		}
+		bus.jobErr, bus.jobs = nil, nil
+		if err := sendAgain(service, request); err != nil {
+			t.Fatalf("%s: %v", way, err)
+		}
+		if len(bus.jobs) != 1 || bus.jobs[0].RunID != run.RunID || len(bus.jobs[0].Messages) != 1 {
+			t.Fatalf("%s sent %+v, want the run", way, bus.jobs)
+		}
 	}
 }
 
@@ -3430,7 +3420,7 @@ func TestServiceCreateRunDoesNotMarkFailedWhenDispatchFailureEventAppendFails(t 
 		matchKind:   "run.failed",
 		err:         errors.New("event store unavailable"),
 	}
-	bus := &failingJobBus{jobErr: errors.New("nats unavailable")}
+	bus := &failingJobBus{jobErr: eventbus.ErrMessageTooLarge}
 	service := NewService(mem, bus)
 
 	thread, err := service.CreateThread(ctx, CreateThreadRequest{
@@ -3480,7 +3470,7 @@ func TestServiceCreateRunIdempotentRetryReconcilesStoredDispatchFailureEvent(t *
 		failStatus:  domain.RunStatusFailed,
 		err:         errors.New("temporary status write failure"),
 	}
-	bus := &failingJobBus{jobErr: errors.New("nats unavailable")}
+	bus := &failingJobBus{jobErr: eventbus.ErrMessageTooLarge}
 	service := NewService(mem, bus)
 
 	thread, err := service.CreateThread(ctx, CreateThreadRequest{

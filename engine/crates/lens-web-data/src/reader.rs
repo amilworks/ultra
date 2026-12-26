@@ -1,8 +1,13 @@
 //! The exported class.
 
 use js_sys::{Float64Array, Uint8Array};
-use lens_core::{Window, glam::uvec3};
-use lens_data::{Block, Dataset, Document, Extent, FetchId, Fetched, Reader, ReaderLimits};
+use lens_core::{
+    Window,
+    glam::{UVec3, uvec3},
+};
+use lens_data::{
+    Block, Dataset, Document, Extent, FetchId, Fetched, InSight, Reader, ReaderLimits,
+};
 use wasm_bindgen::prelude::*;
 
 use crate::message::{EventMessage, Opened};
@@ -107,6 +112,22 @@ impl LensReader {
     pub fn contrast(&mut self, job: u32, channel: u32, is_glance: bool) {
         let extent = if is_glance { Extent::Glance } else { Extent::Full };
         self.reader.contrast(job.into(), channel, extent);
+    }
+
+    /// Asks for a window for what is on screen: samples of level 0 at one time point, drawn from
+    /// this level. `ends` is the first of them along x, y and z, and the one behind the last.
+    #[wasm_bindgen(js_name = contrastInSight)]
+    pub fn contrast_in_sight(
+        &mut self,
+        job: u32,
+        channel: u32,
+        time: u32,
+        level: u32,
+        ends: &[u32],
+    ) {
+        let end = |from: usize| ends.get(from..from + 3).map_or(UVec3::ZERO, UVec3::from_slice);
+        let sight = InSight { time, level, ends: [end(0), end(3)] };
+        self.reader.contrast(job.into(), channel, Extent::Sight(sight));
     }
 
     /// Gives up a request. There will be no answer.

@@ -141,8 +141,13 @@ not how many samples it has: a hundred cells may have as many as one speck of du
    background. "Far" is more than twice the width of that window, and "nearby" is at most half of
    that distance. Samples with such a code do not count, nor do the places that have one. If
    fewer than a 32nd of the places are left for the window, they are too few to say that a code
-   which more than a twentieth of the samples have is no measurement. If none is left, every code
-   is one.
+   which more than a twentieth of the samples have is no measurement.
+
+   If none is left, the code may be in single samples everywhere: broken pixels, or holes that were
+   filled with one number. It is if every place with a value has it or touches one that has it, if
+   fewer than a twentieth of all samples have it, if the codes of the others differ, and if it is far
+   from their window with no others nearby, as above. Then only these samples are left out, and the
+   places keep the rest. Otherwise every code is a measurement.
 4. **The middle** is the median of the other samples. If more than half of them share one code,
    that is a mask or an empty background, and the rest decide.
 5. **Things.** Let `w` be how far the darkest and the brightest sample of a place are apart in
@@ -179,8 +184,10 @@ not how many samples it has: a hundred cells may have as many as one speck of du
    the middle itself. The averages of the overview do not say that they were made from such
    samples. If more than one place at level 0, and more than 2 per cent of those with a value,
    have the code and touch no earlier one that has it, it is in so many spots that it may be
-   everywhere, like broken pixels. Then nothing of the overview counts on the side of the code,
-   and the area there ends in the middle unless the overview had found the code as well.
+   everywhere, like broken pixels. The same is true if the overview has it in single samples
+   everywhere, as in step 3: the samples beside these are averages of both. Then nothing of the
+   overview counts on the side of the code, and the area there ends in the middle unless the code
+   fills places of the overview as well.
 
    A few spots have only made what lies over them, by the places that the file states for its
    levels. A place of the overview does not count on the side of the code if its end there is a
@@ -190,6 +197,11 @@ not how many samples it has: a hundred cells may have as many as one speck of du
    at least four fifths as far. A place of the overview whose smallest or largest sample has the
    code does not count on that side either, nor does any that touches one of all these: it may
    show their light. The others still count.
+
+   An average does not say either that single samples of it were broken. If level 0 has a code in
+   single samples everywhere, as in step 3, which the overview does not have in the same way,
+   nothing of the overview counts, and the window is that of level 0. This takes more than 27 places
+   with a value at level 0. One sample may touch so many, and a small cell has no more.
 
    If places of the overview are left out because of a few spots, it no longer tells how many
    things say what is usual. Then step 6 counts them at level 0 as well, and takes the larger
@@ -212,6 +224,21 @@ Samples without a value do not count. If both ends are the same, the range of al
 their place. In an RGB source the window begins at 0, even if nothing is that dark. There is no
 window for labels, for photographs and for data without any difference. A colour that is not black
 everywhere has one all the same: it ends at its largest value.
+
+**For what is in sight.** Somebody can ask for a window for what one viewport shows. It takes the
+same steps with other samples: those of one time point that cover a part of a box of level 0, from
+the level that is drawn and coarser ones. The overview is at the coarsest of these that has at least
+65,536 samples in the box, or at the finest if none has, and its chunks are spread over those that
+hold a part of it. The closer look is at the level that is drawn. The window is asked for once and
+does not follow the picture, or the same sample would have another brightness after every step.
+
+**Where something is.** A look that is final also says it, for the interface, which leaves a slice in
+which there is nothing. These are the slices across x, y and z in the middle of all in which two
+samples of the overview differ, at the time point that is shown first, or at the nearest one that was
+looked at. Where a sample of the overview stands for several slices, it is the one in the middle of
+them. And it says what is outside: the median of the samples of the overview at the outer faces of the
+data. Those without a value do not count, and if most have none, it says nothing. Where the outside is
+bright, a volume hides what is in it.
 
 **Histogram.** It counts the samples of the full overview, in equal bins of physical values. A
 value on the edge between two bins belongs to the upper one, and the largest to the last.

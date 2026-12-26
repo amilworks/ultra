@@ -51,17 +51,23 @@ const combined = <Answer>(
 ): Answer | null =>
   answers.reduce((all, answer) => (all && answer ? combine(all, answer) : (all ?? answer)));
 
+const oneOfBoth = (one: Contrast, other: Contrast): Contrast => ({
+  window: hullOf(one.window, other.window),
+  range: hullOf(one.range, other.range),
+  isFinal: one.isFinal && other.isFinal,
+  middle: one.middle ?? other.middle,
+  // White is what is bright in all colours.
+  outside:
+    one.outside === null || other.outside === null ? null : Math.min(one.outside, other.outside),
+});
+
 /** What is asked about one colour of a picture is answered for all of them together, because
  * they share a window. */
 const forAllColors = (source: WindowSource, colors: number[]): WindowSource => ({
   contrast: async (_, question, signal) =>
     combined(
       await Promise.all(colors.map((color) => source.contrast(color, question, signal))),
-      (one, other) => ({
-        window: hullOf(one.window, other.window),
-        range: hullOf(one.range, other.range),
-        isFinal: one.isFinal && other.isFinal,
-      }),
+      oneOfBoth,
     ),
   measure: async (_, question, signal) =>
     combined(

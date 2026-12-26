@@ -433,6 +433,21 @@ export interface Contrast {
   range: DisplayWindow;
   /** Whether there is nothing else to look at. Otherwise this is what a glance has shown. */
   isFinal: boolean;
+  /** The slices across x, y and z in the middle of all in which samples differ, at the time point
+   * that a file shows first. `null` if there are none, and at a glance that is not final. */
+  middle: Vec3 | null;
+  /** The median of the samples at the outer faces of the data. `null` if most of them have no
+   * value, if none was looked at, and at a glance that is not final. */
+  outside: number | null;
+}
+
+/** What is on screen: samples of level 0 at one time point, and the level they are drawn from. */
+export interface InSight {
+  time: number;
+  level: number;
+  /** The first sample along x, y and z, and the one behind the last. */
+  from: Vec3;
+  to: Vec3;
 }
 
 /** `engine/crates/lens-web-data/src/message.rs` */

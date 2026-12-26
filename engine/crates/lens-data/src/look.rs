@@ -1,6 +1,6 @@
 //! Looks at one channel in several places.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use lens_core::{
     Axis, LevelGeometry,
@@ -56,11 +56,15 @@ impl Place {
     }
 }
 
-/// Where a sample of another level begins and ends in samples of level 0. It reaches half of the
-/// way to its neighbours.
-pub(crate) fn reach([_, _, z, y, x]: [u32; 5], level: &LevelGeometry) -> [DVec3; 2] {
+/// Where a sample of one level begins and ends in samples of another. It reaches half of the way to
+/// its neighbours.
+pub(crate) fn reach(
+    [_, _, z, y, x]: [u32; 5],
+    level: &LevelGeometry,
+    other: &LevelGeometry,
+) -> [DVec3; 2] {
     let at = UVec3::new(x, y, z).as_dvec3();
-    [at, at + 1.0].map(|index| level.to_base(index - 0.5) + 0.5)
+    [at, at + 1.0].map(|index| other.from_base(level.to_base(index - 0.5)) + 0.5)
 }
 
 /// One of the samples that were taken.
@@ -90,17 +94,17 @@ struct Part {
 }
 
 impl Look {
-    /// Takes about `samples` samples from all places together: chunks, each at one time
+    /// Takes about `samples` samples of a region from all places together: chunks, each at one time
     /// point. Returns the chunks that are needed.
     pub(crate) fn new(
         grid: &Grid,
-        channel: u32,
+        region: &Region,
         places: impl IntoIterator<Item = (ChunkId, u32)>,
         samples: u64,
     ) -> (BTreeSet<ChunkId>, Self) {
         let part = |(chunk, time)| Part {
             chunk,
-            region: grid.all(time, channel).intersect(&grid.extent(chunk)),
+            region: region.at(time).intersect(&grid.extent(chunk)),
             codes: Vec::new(),
         };
         let parts: Vec<_> = places.into_iter().map(part).collect();
@@ -137,24 +141,80 @@ impl Look {
         self.parts.first().map_or(0, |part| part.chunk.level as usize)
     }
 
-    /// Divides each chunk into places of the same size.
-    pub(crate) fn places(&self) -> Vec<Place> {
+    /// Divides each chunk into places of the same size. Samples with one of these codes are left out.
+    pub(crate) fn places(&self, without: &[f64]) -> Vec<Place> {
         let all: usize = self.codes().map(<[f64]>::len).sum();
         let samples = (all / PLACES).max(SMALLEST).saturating_mul(self.step);
         let mut places = Vec::new();
         for part in &self.parts {
-            part.divide(samples as u64, self.step, &mut places);
+            part.divide(samples as u64, self.step, without, &mut places);
         }
         places
+    }
+
+    /// The slices across x, y and z in the middle of all in which samples differ, at the time point
+    /// nearest to this one.
+    pub(crate) fn middle(&self, time: u32) -> Option<UVec3> {
+        let times = self.parts.iter().map(Part::time);
+        let time = times.min_by_key(|there| there.abs_diff(time))?;
+        let across = |axis: usize| {
+            let mut slices: BTreeMap<u32, Option<(f64, f64)>> = BTreeMap::new();
+            for part in self.parts.iter().filter(|part| part.time() == time) {
+                let (first, size) = part.extent();
+                // It takes two samples to differ. So a chunk has fewer such slices than samples.
+                let mut ranges = vec![None; part.codes.len().min(size[axis] as usize)];
+                for (i, &code) in part.codes.iter().enumerate().filter(|(_, code)| !code.is_nan()) {
+                    let slice = position(i * self.step, size)[axis] as usize;
+                    if let Some(range) = ranges.get_mut(slice) {
+                        *range = hull(*range, Some((code, code)));
+                    }
+                }
+                for (slice, range) in (first[axis]..).zip(ranges) {
+                    let all = slices.entry(slice).or_default();
+                    *all = hull(*all, range);
+                }
+            }
+            slices.retain(|_, range| range.is_some_and(|(least, most)| least < most));
+            slices.keys().nth(slices.len() / 2).copied()
+        };
+        Some(UVec3::new(across(0)?, across(1)?, across(2)?))
+    }
+
+    /// The codes at the outer faces of a level with so many samples along x, y and z. NaN stands for a
+    /// sample without a value.
+    pub(crate) fn outside(&self, size: UVec3) -> Vec<f64> {
+        let last = size.saturating_sub(UVec3::ONE);
+        let mut codes = Vec::new();
+        for part in &self.parts {
+            let (first, size) = part.extent();
+            let is_outside = |i: usize| {
+                let at = first + position(i * self.step, size);
+                // Along an axis with one sample everything would be outside.
+                ((at.cmpeq(UVec3::ZERO) | at.cmpeq(last)) & last.cmpgt(UVec3::ZERO)).any()
+            };
+            let there = part.codes.iter().enumerate().filter(|&(i, _)| is_outside(i));
+            codes.extend(there.map(|(_, code)| code));
+        }
+        codes
     }
 }
 
 impl Part {
-    /// Adds places of up to so many samples, of which every n-th was taken.
-    fn divide(&self, samples: u64, step: usize, places: &mut Vec<Place>) {
-        let [time, channel, z, y, x] = &self.region.0;
+    const fn time(&self) -> u32 {
+        self.region.0[0].start
+    }
+
+    /// Its first sample along x, y and z, and how many there are.
+    fn extent(&self) -> (UVec3, UVec3) {
+        let [_, _, z, y, x] = &self.region.0;
         let first = UVec3::new(x.start, y.start, z.start);
-        let size = UVec3::new(x.end, y.end, z.end) - first;
+        (first, UVec3::new(x.end, y.end, z.end) - first)
+    }
+
+    /// Adds places of up to so many samples, of which every n-th was taken.
+    fn divide(&self, samples: u64, step: usize, without: &[f64], places: &mut Vec<Place>) {
+        let [time, channel, ..] = &self.region.0;
+        let (first, size) = self.extent();
         let mut edge = size.max(UVec3::ONE);
         while num::volume(edge) > samples {
             let longest = edge.max_position();
@@ -163,7 +223,8 @@ impl Part {
         // What is left over at the far ends belongs to the last places there.
         let count = (size / edge).max(UVec3::ONE);
         let mut boxes = vec![Vec::new(); index(count - 1, count) + 1];
-        for (i, &code) in self.codes.iter().enumerate().filter(|(_, code)| !code.is_nan()) {
+        let counts = |code: &f64| !code.is_nan() && !without.contains(code);
+        for (i, &code) in self.codes.iter().enumerate().filter(|(_, code)| counts(code)) {
             let place = (position(i * step, size) / edge).min(count - 1);
             if let Some(samples) = boxes.get_mut(index(place, count)) {
                 samples.push((code, i * step));
@@ -201,6 +262,14 @@ impl Part {
                 near,
             });
         }
+    }
+}
+
+/// The smallest range that holds both.
+pub(crate) fn hull(a: Option<(f64, f64)>, b: Option<(f64, f64)>) -> Option<(f64, f64)> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
+        (a, b) => a.or(b),
     }
 }
 

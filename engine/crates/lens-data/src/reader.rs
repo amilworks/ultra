@@ -251,12 +251,13 @@ impl Reader {
     /// that are too large to be read only for this.
     pub fn contrast(&mut self, job: u64, channel: u32, extent: Extent) {
         let rank = match extent {
-            Extent::Glance => GLANCE_RANK,
+            // Somebody waits for it.
+            Extent::Glance | Extent::Sight(_) => GLANCE_RANK,
             Extent::Full => LOOK_RANK,
         };
         let there = self.dataset.times_there;
-        self.look_at(job, rank, channel, Answer::Contrast(None), |grids| {
-            let (chunks, survey) = Survey::new(grids, channel, extent, there)?;
+        self.look_at(job, rank, channel, Answer::Contrast(None), |info, grids| {
+            let (chunks, survey) = Survey::new(info, grids, channel, extent, there)?;
             Some((chunks, Goal::Contrast(survey)))
         });
     }
@@ -265,8 +266,8 @@ impl Reader {
     /// the samples that a full [`Self::contrast`] looks at first. `range` is what it shows, or
     /// `None` for all values that are found. There is none where there is no window.
     pub fn measure(&mut self, job: u64, channel: u32, bins: usize, range: Option<Window>) {
-        self.look_at(job, LOOK_RANK, channel, Answer::Histogram(None), |grids| {
-            let (chunks, look) = overview(grids, channel, Extent::Full, u32::MAX)?;
+        self.look_at(job, LOOK_RANK, channel, Answer::Histogram(None), |info, grids| {
+            let (chunks, look) = overview(info, grids, channel, Extent::Full, u32::MAX)?;
             Some((chunks, Goal::Histogram(Distribution { channel, look, bins, range })))
         });
     }
@@ -279,12 +280,13 @@ impl Reader {
         rank: u8,
         channel: u32,
         nothing: Answer,
-        begin: impl FnOnce(&[Grid]) -> Option<(BTreeSet<ChunkId>, Goal)>,
+        begin: impl FnOnce(&SourceInfo, &[Grid]) -> Option<(BTreeSet<ChunkId>, Goal)>,
     ) {
         if channel as usize >= self.info().channels.len() {
             return self.start(job, rank, None);
         }
-        let started = if self.info().has_windows() { begin(&self.grids) } else { None };
+        let started =
+            if self.info().has_windows() { begin(self.info(), &self.grids) } else { None };
         match started {
             Some(started) => self.start(job, rank, Some(started)),
             None => self.events.push_back(Event::Done { job, answer: nothing }),

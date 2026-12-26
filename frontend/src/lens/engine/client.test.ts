@@ -103,7 +103,13 @@ describe("the workers of a LensEngine", () => {
     expect(counts()).toEqual(before);
     expect(world.events.onReport).not.toHaveBeenCalled();
     // The new worker has the question.
-    const contrast = { window: { low: 2, high: 90 }, range: { low: 0, high: 255 }, isFinal: true };
+    const contrast = {
+      window: { low: 2, high: 90 },
+      range: { low: 0, high: 255 },
+      isFinal: true,
+      middle: null,
+      outside: null,
+    };
     world.datas[2].say({ kind: "contrast", id, contrast });
     await expect(answer).resolves.toEqual(contrast);
   });
@@ -394,7 +400,13 @@ describe("a question", () => {
         [5, false],
       ],
     ]);
-    const contrast = { window: { low: 2, high: 90 }, range: { low: 0, high: 255 }, isFinal: true };
+    const contrast = {
+      window: { low: 2, high: 90 },
+      range: { low: 0, high: 255 },
+      isFinal: true,
+      middle: null,
+      outside: null,
+    };
     const [first, second] = world.datas;
     first.say({ kind: "contrast", id: asked[0][1].id, contrast: null });
     first.say({ kind: "contrast", id: asked[0][0].id, contrast });

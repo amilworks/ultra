@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use lens_core::{Axis, BlockRequest, BrickKey};
+use lens_core::{Axis, BlockRequest, BrickKey, LevelGeometry, glam::UVec3, num};
 
 use crate::{
     dataset::{LevelArray, Role},
@@ -56,7 +56,7 @@ pub(crate) struct Region(pub(crate) [Range<u32>; 5]);
 /// The grid of one level.
 #[derive(Clone, Debug)]
 pub(crate) struct Grid {
-    level: u32,
+    pub(crate) level: u32,
     /// Samples along each axis.
     pub(crate) size: [u32; 5],
     /// Samples in a chunk.
@@ -191,21 +191,51 @@ impl Grid {
         Region([time..time + 1, channel..channel + 1, 0..z, 0..y, 0..x])
     }
 
-    /// How many chunks there are along each axis at one time point, for one channel.
-    pub(crate) fn chunks_at_once(&self) -> [u128; 5] {
-        let mut size = [1; 5];
-        for ((chunks, samples), chunk) in size.iter_mut().zip(self.size).zip(self.chunk).skip(2) {
-            *chunks = samples.div_ceil(chunk).into();
-        }
-        size
+    /// The samples of a channel at one time point that are in a box of level 0: from the first sample
+    /// along x, y and z to before the last. `geometry` is that of this level.
+    pub(crate) fn within(
+        &self,
+        time: u32,
+        channel: u32,
+        geometry: &LevelGeometry,
+        [from, to]: [UVec3; 2],
+    ) -> Region {
+        // A sample reaches half of the way to its neighbours. Without the edge, rounding would
+        // decide whether one that only touches the box is in it.
+        let edge = |at: UVec3| geometry.from_base(at.as_dvec3() - 0.5) + 0.5;
+        let first = (edge(from) + num::EDGE).floor();
+        // The ends of an empty box can lie within one sample, which is not in it either.
+        let last = if from.cmplt(to).all() { (edge(to) - num::EDGE).ceil() } else { first };
+        let [x, y, z] = [0, 1, 2].map(|i| num::ceil_u32(first[i])..num::ceil_u32(last[i]));
+        Region([time..time + 1, channel..channel + 1, z, y, x]).intersect(&self.all(time, channel))
     }
 
-    /// Up to `count` places to look at a channel: chunks, and for each of them one of the
+    /// The first chunk along each axis that holds a part of a region at one time point, and their
+    /// number.
+    fn chunks_along(&self, region: &Region) -> [(u32, u128); 5] {
+        let mut along = [(0, 1); 5];
+        for ((along, range), chunk) in along.iter_mut().zip(&region.0).zip(self.chunk).skip(2) {
+            let first = range.start / chunk;
+            *along = (first, (range.end.div_ceil(chunk) - first).into());
+        }
+        along
+    }
+
+    /// How many chunks hold a part of a region at one time point.
+    pub(crate) fn chunks_at_once(&self, region: &Region) -> u128 {
+        self.chunks_along(region).iter().map(|(_, chunks)| chunks).product()
+    }
+
+    /// Up to `count` places to look at a region: chunks, and for each of them one of the
     /// `times`. They are spread evenly, and every time point shows other ones, as long as
     /// there are any. The chunk in the middle is always among them, because what somebody
     /// wants to show is often there and nowhere else.
-    pub(crate) fn spread(&self, channel: u32, times: &[u32], count: u64) -> Vec<(ChunkId, u32)> {
-        let size = self.chunks_at_once();
+    pub(crate) fn spread(&self, region: &Region, times: &[u32], count: u64) -> Vec<(ChunkId, u32)> {
+        let along = self.chunks_along(region);
+        let size = along.map(|(_, chunks)| chunks);
+        if size.contains(&0) {
+            return Vec::new();
+        }
         let total: u128 = size.iter().product();
         let looks = times.len().max(1) as u128;
         let each = (u128::from(count) / looks).max(1).min(total);
@@ -228,10 +258,11 @@ impl Grid {
         let center = place(each * looks / 2);
         let [t, c, ..] = self.chunk;
         let places = (0..each * looks).zip(times.iter().cycle()).map(|(i, &time)| {
-            let mut index = [time / t, channel / c, 0, 0, 0];
-            let moved = index.iter_mut().zip(place(i)).zip(center).zip(size).skip(2);
-            for (((index, place), center), size) in moved {
-                *index = u32::try_from((place + size / 2 + size - center) % size).unwrap_or(0);
+            let mut index = [time / t, region.0[1].start / c, 0, 0, 0];
+            let moved = index.iter_mut().zip(place(i)).zip(center).zip(along).skip(2);
+            for (((index, place), center), (first, size)) in moved {
+                let moved = (place + size / 2 + size - center) % size;
+                *index = first + u32::try_from(moved).unwrap_or(0);
             }
             (ChunkId { level: self.level, index }, time)
         });
@@ -300,6 +331,12 @@ impl Region {
     /// Its extent along a spatial axis.
     pub(crate) const fn along(&self, axis: Axis) -> &Range<u32> {
         pick(&self.0, axis)
+    }
+
+    /// The same at another time point.
+    pub(crate) fn at(&self, time: u32) -> Self {
+        let [_, channel, z, y, x] = self.0.clone();
+        Self([time..time + 1, channel, z, y, x])
     }
 
     /// The part that two regions share.
@@ -396,7 +433,7 @@ mod tests {
             let grid = grid(size.into());
             let times: Vec<u32> = (0..size.0.min(looks)).collect();
             let channel = size.1 - 1;
-            let places = grid.spread(channel, &times, count);
+            let places = grid.spread(&grid.all(0, channel), &times, count);
             let all = u64::from(size.2 * size.3 * size.4);
             let each = (count / times.len() as u64).clamp(1, all);
             prop_assert_eq!(places.len() as u64, each * times.len() as u64);
@@ -413,6 +450,34 @@ mod tests {
             prop_assert_eq!(seen.len() as u64, (each * times.len() as u64).min(all));
             let middle = [size.2 / 2, size.3 / 2, size.4 / 2];
             prop_assert!(seen.contains(&middle), "the middle is not among {:?}", seen);
+        }
+    }
+
+    proptest! {
+        /// Each covers `factor` samples of level 0. One that only touches the box is outside.
+        #[test]
+        fn a_box_holds_the_samples_that_reach_into_it(
+            (count, factor) in (1_u32..60, 1_u32..5),
+            [from, to] in [0_u32..260, 0_u32..260],
+        ) {
+            let size = UVec3::new(count * factor, 1, 1);
+            let geometry = LevelGeometry::averaged(size, UVec3::new(factor, 1, 1));
+            let ends = [UVec3::new(from, 0, 0), UVec3::new(to, 1, 1)];
+            let region = grid([1, 1, 1, 1, count]).within(0, 0, &geometry, ends);
+            for i in 0..count {
+                let reaches = from < to && i * factor < to && from < (i + 1) * factor;
+                prop_assert_eq!(region.0[4].contains(&i), reaches, "{} in {:?}", i, region);
+            }
+        }
+    }
+
+    #[test]
+    fn a_box_without_a_size_holds_nothing() {
+        let geometry = LevelGeometry::averaged(UVec3::new(54, 1, 1), UVec3::new(3, 1, 1));
+        for (from, to) in [(52, 52), (53, 52), (60, 70)] {
+            let ends = [UVec3::new(from, 0, 0), UVec3::new(to, 1, 1)];
+            let region = grid([1, 1, 1, 1, 18]).within(0, 0, &geometry, ends);
+            assert!(region.0[4].is_empty(), "{from} to {to}: {region:?}");
         }
     }
 
@@ -438,7 +503,7 @@ mod tests {
     fn spread_chunks_do_not_all_lie_in_one_column() {
         for (size, count) in [([1, 1, 1, 16, 16], 8), ([1, 1, 30, 16, 16], 24)] {
             let grid = grid(size);
-            let places = grid.spread(0, &[0], count);
+            let places = grid.spread(&grid.all(0, 0), &[0], count);
             for axis in [3, 4] {
                 let quarters = places.iter().map(|(chunk, _)| chunk.index[axis] / 4);
                 assert_eq!(quarters.collect::<BTreeSet<u32>>().len(), 4, "{places:?}");
@@ -446,6 +511,6 @@ mod tests {
         }
         // The longest axes there are.
         let grid = grid([1, 1, u32::MAX, u32::MAX, u32::MAX]);
-        assert_eq!(grid.spread(0, &[0], 64).len(), 64);
+        assert_eq!(grid.spread(&grid.all(0, 0), &[0], 64).len(), 64);
     }
 }

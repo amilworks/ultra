@@ -373,6 +373,12 @@ export const readerEvents: Kinds<P.ReaderEvent> = {
   "contrast": {
     "contrast": {
       "isFinal": true,
+      "middle": [
+        12,
+        30,
+        4
+      ],
+      "outside": 0.0,
       "range": {
         "high": 4095.0,
         "low": 0.0

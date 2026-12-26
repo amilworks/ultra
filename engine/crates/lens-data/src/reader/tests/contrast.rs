@@ -4,7 +4,7 @@ use lens_core::{LevelGeometry, glam::UVec3};
 
 use super::*;
 use crate::{
-    Contrast, Extent,
+    Contrast, Extent, InSight,
     look::{Look, Place, Sample, reach},
 };
 
@@ -898,23 +898,27 @@ fn holes_do_not_make_a_tower_usual() {
     }
 }
 
-/// Where most of a chunk has no value, one place is a large share of the others.
+/// Where most of a chunk has no value, one place is a large share of the others. In a small cell it
+/// touches all of them.
 #[test]
 fn one_saturated_sample_is_not_everywhere() {
     // How bright two colours are to each other, known in the cells only.
-    let window = |clipped: usize| {
+    let window = |radius: usize, clipped: usize| {
         let mut slice = Slice::new(f64::NAN, 0.0);
         let ratios = [0.5, 1.5, 1.4, 1.3, 1.2, 1.1, 1.0, 0.9, 1.45, 1.35, 1.25, 1.15];
         for (i, ratio) in ratios.into_iter().enumerate() {
             let (cx, cy) = (64 + i % 4 * 128, 64 + i / 4 * 128);
-            let is_in = |x: usize, y: usize| x.abs_diff(cx).pow(2) + y.abs_diff(cy).pow(2) < 200;
+            let far = |x: usize, y: usize| x.abs_diff(cx).pow(2) + y.abs_diff(cy).pow(2);
+            let is_in = |x: usize, y: usize| far(x, y) <= radius.pow(2);
             slice.paint(is_in, |noise| ratio * (1.0 + 0.03 * noise));
         }
         slice.samples[60 * SIZE + 64..][..clipped].fill(100.0);
         contrast(&mut host(&slice.levels(), "float32", json!({}))).unwrap().window
     };
-    let (expected, found) = (window(0), window(1));
-    assert!((found.high - expected.high).abs() < 0.05, "{found:?}, not {expected:?}");
+    for radius in [7, 14] {
+        let (expected, found) = (window(radius, 0), window(radius, 1));
+        assert!((found.high - expected.high).abs() < 0.05, "{radius}: {found:?}, not {expected:?}");
+    }
 }
 
 #[test]
@@ -934,8 +938,8 @@ fn a_window_is_in_physical_units() {
     let (plain, inverted) = (scaled(1, 0).unwrap(), scaled(-2, 1000).unwrap());
     let inside_out = |w: Window| Window::new(1000.0 - 2.0 * w.high, 1000.0 - 2.0 * w.low);
     let [window, range] = [plain.window, plain.range].map(inside_out);
-    let expected = Contrast { window, range, is_final: true };
-    assert_eq!(inverted, expected);
+    assert_eq!((inverted.window, inverted.range), (window, range));
+    assert_eq!(inverted.outside, plain.outside.map(|value| 1000.0 - 2.0 * value));
 }
 
 #[test]
@@ -982,21 +986,20 @@ fn without_a_difference_there_is_no_window() {
     // The averages of a chessboard are all the same. The board is not.
     let mut board = Slice::new(50.0, 0.0);
     board.paint(|x, y| (x + y) % 2 == 0, |_| 150.0);
-    let window = Window::new(50.0, 150.0);
-    let expected = Contrast { window, range: window, is_final: true };
-    assert_eq!(contrast(&mut host(&board.levels(), "uint16", json!({}))), Some(expected));
+    let shows = |levels: &[Level], data_type: &str, low: f64, high: f64| {
+        let window = Window::new(low, high);
+        let found = contrast(&mut host(levels, data_type, json!({}))).unwrap();
+        assert_eq!((found.window, found.range, found.is_final), (window, window, true));
+    };
+    shows(&board.levels(), "uint16", 50.0, 150.0);
     // Two samples are too few to leave some of them out.
     let two = Level { shape: [[1, 1, 1, 2]; 2], samples: vec![3.0, 7.0] };
-    let window = Window::new(3.0, 7.0);
-    let expected = Contrast { window, range: window, is_final: true };
-    assert_eq!(contrast(&mut host(&[two], "uint16", json!({}))), Some(expected));
+    shows(&[two], "uint16", 3.0, 7.0);
     // The brightest samples do not count if a camera could not measure them. In a mask there
     // is nothing else.
     let mut mask = Slice::new(0.0, 0.0);
     mask.paint(|x, y| (x + y) % 2 == 0, |_| 255.0);
-    let window = Window::new(0.0, 255.0);
-    let expected = Contrast { window, range: window, is_final: true };
-    assert_eq!(contrast(&mut host(&mask.levels(), "uint8", json!({}))), Some(expected));
+    shows(&mask.levels(), "uint8", 0.0, 255.0);
 }
 
 #[test]
@@ -1015,7 +1018,8 @@ fn the_first_the_middle_and_the_last_time_point_stand_for_all() {
         let window = Window::new(10.0, high);
         let shape = [[6, 8, 16, 16], [times, 1, 16, 16]];
         let mut host = host(&[Level { shape, samples: samples.clone() }], "uint16", json!({}));
-        assert_eq!(contrast(&mut host), Some(Contrast { window, range: window, is_final: true }));
+        let found = contrast(&mut host).unwrap();
+        assert_eq!((found.window, found.range, found.is_final), (window, window, true));
         let all = |t| (0..8).map(move |z| format!("0/c/{t}/{z}/0/0"));
         assert_eq!(paths(&host), expected.into_iter().flat_map(all).collect::<Vec<_>>());
     }
@@ -1327,8 +1331,8 @@ fn the_window_of_a_colour_begins_at_black() {
         host.reader.contrast(9, 3, Extent::Full);
         host.finish();
         let Some((_, Ok(Answer::Contrast(found)))) = host.finished.pop() else { panic!() };
-        let even = Window::new(EVEN, EVEN);
-        let expected = Contrast { window: Window::new(0.0, EVEN), range: even, is_final: true };
+        let found = found.map(|found| (found.window, found.range));
+        let expected = (Window::new(0.0, EVEN), Window::new(EVEN, EVEN));
         assert_eq!(found, (semantics == "rgb").then_some(expected), "{semantics}");
     }
 }
@@ -1403,14 +1407,15 @@ fn a_look_finds_the_place_of_a_code() {
     let (grid, info) = (&host.reader.grids[0], host.reader.dataset().info());
     for (wanted, step) in [(20_000, 1), (6000, 3), (1000, 15)] {
         let chunks = grid.chunks(&grid.all(1, 0));
-        let (needed, mut look) = Look::new(grid, 0, chunks.iter().map(|&c| (c, 1)), wanted);
+        let (needed, mut look) =
+            Look::new(grid, &grid.all(1, 0), chunks.iter().map(|&c| (c, 1)), wanted);
         for chunk in needed {
             let [t, _, z, y, x] = chunk.index;
             let bytes = &host.store[&format!("0/c/{t}/{z}/{y}/{x}")];
             let data_type = host.reader.dataset.levels[0].meta.data_type;
             look.add(&Samples { info, grid, chunk, data_type, bytes, is_fill: false });
         }
-        let places = look.places();
+        let places = look.places(&[]);
         let mut seen = 0;
         for place in &places {
             for Sample { code, at: [t, c, z, y, x] } in [place.dark, place.bright].iter().flatten()
@@ -1435,6 +1440,7 @@ fn a_look_finds_the_place_of_a_code() {
             let scale = UVec3::from(scale);
             let size = UVec3::new(60, 40, 6) / scale;
             let level = LevelGeometry { size, scale: scale.as_dvec3(), offset: offset.into() };
+            let base = LevelGeometry::base(UVec3::new(60, 40, 6));
             let is_near = |place: &Place, at: UVec3, axis: usize| {
                 let far = |sample| (f64::from(sample) - level.to_base(at.as_dvec3())[axis]).abs();
                 (place.from[axis]..place.to[axis]).any(|n| 2.0 * far(n) < level.scale[axis] + 1.0)
@@ -1448,7 +1454,7 @@ fn a_look_finds_the_place_of_a_code() {
                     // numbers.
                     for moved in [-1e-9, 0.0, 1e-9] {
                         let level = LevelGeometry { offset: level.offset + moved, ..level };
-                        let covers = reach([t, 0, z, y, x], &level);
+                        let covers = reach([t, 0, z, y, x], &level, &base);
                         assert_eq!(place.is_under(t, covers), is_under, "{at:?}, {moved}");
                     }
                 }
@@ -1480,4 +1486,280 @@ fn the_second_look_goes_to_where_the_window_ends() {
         let [z, y, x] = chunk;
         assert_eq!(host.fetches.last().unwrap().path, format!("0/c/0/{z}/{y}/{x}"));
     }
+}
+
+/// Broken pixels, or holes that somebody has filled with one number, are in every place. The other
+/// samples say what is usual.
+#[test]
+fn single_samples_everywhere_do_not_stretch_the_window() {
+    let share = |share: f64| at(num::ceil_u32(share * num::count((SIZE * SIZE) as u64)).into());
+    // The smallest chunk has only 64 places, and a few cells in them.
+    for chunk in [512, 128, 64] {
+        for spoilt in [0.0, 0.01, 0.03, 0.045] {
+            let name = format!("{spoilt} of all in chunks of {chunk}");
+            let find = |slice: Slice, value: f64| {
+                let levels = slice.broken(share(spoilt), value).in_chunks(chunk);
+                contrast(&mut host(&levels, "uint16", json!({})))
+            };
+            let cells = Slice::new(100.0, 10.0).cells(300, 3000.0);
+            let found = find(cells, 65_535.0);
+            assert_window(&name, found, [55.0, 90.0], [3000.0, 4000.0]);
+            // They were seen all the same.
+            assert_eq!(found.unwrap().range.high > 65_000.0, spoilt > 0.0);
+            let cells = Slice::new(3000.0, 60.0).cells(300, 9000.0);
+            assert_window(&name, find(cells, 0.0), [2750.0, 2900.0], [9000.0, 12_000.0]);
+        }
+    }
+}
+
+/// An average of 8 × 8 samples does not say that one of them was broken, and nearly every one has
+/// some.
+#[test]
+fn averages_do_not_hide_that_samples_were_broken() {
+    const WIDE: u64 = 2048;
+    let mut dice = Dice(9);
+    let mut samples: Vec<f64> = (0..WIDE * WIDE).map(|_| dice.within(80.0, 120.0)).collect();
+    for _ in 0..700 {
+        let [cx, cy] = [(); 2].map(|()| dice.between(12, WIDE - 12));
+        for (x, y) in (cy - 8..=cy + 8).flat_map(|y| (cx - 8..=cx + 8).map(move |x| (x, y))) {
+            if x.abs_diff(cx).pow(2) + y.abs_diff(cy).pow(2) <= 64 {
+                samples[at(y * WIDE + x)] = dice.within(2800.0, 3200.0);
+            }
+        }
+    }
+    for _ in 0..WIDE * WIDE * 3 / 100 {
+        samples[at(dice.below(WIDE * WIDE))] = 65_535.0;
+    }
+    let mut levels = vec![Level { shape: [[1, 1, WIDE, WIDE], [1, 1, 512, 512]], samples }];
+    for _ in 0..3 {
+        levels.extend(levels.last().map(Level::averaged));
+    }
+    let found = contrast(&mut host(&levels, "uint16", json!({})));
+    assert_window("3 of 100", found, [70.0, 90.0], [3000.0, 3500.0]);
+}
+
+/// Pores in a solid, filled with the smallest number. No place of the overview is free of them, and
+/// at their edges it has averages of both.
+#[test]
+fn averages_with_a_part_of_a_hole_do_not_stretch_the_window() {
+    const STACK: [u64; 3] = [32, 256, 256];
+    let count: u64 = STACK.iter().product();
+    for share in [3, 6] {
+        let mut dice = Dice(2);
+        let mut noise = || (0..4).map(|_| dice.within(-5.0, 5.0)).sum::<f64>();
+        let mut samples: Vec<f64> = (0..count).map(|_| 40.0 + noise()).collect();
+        // Balls of 123 samples, 7 of them across.
+        for _ in 0..share * count / 100 / 123 {
+            let first = STACK.map(|size| dice.below(size - 6));
+            for inside in positions(&[7; 3]) {
+                if inside.iter().map(|i| i.abs_diff(3).pow(2)).sum::<u64>() <= 9 {
+                    let index = |n, axis: usize| n * STACK[axis] + first[axis] + inside[axis];
+                    samples[at((0..3).fold(0, index))] = -1024.0;
+                }
+            }
+        }
+        let fine = Level { shape: [[1, 32, 256, 256], [1, 16, 64, 64]], samples };
+        let coarse = fine.averaged();
+        let found = contrast(&mut host(&[fine, coarse], "int16", json!({})));
+        assert_window(&format!("{share} of 100"), found, [20.0, 30.0], [50.0, 60.0]);
+    }
+}
+
+/// What is really as bright as this has an edge, or is all there is.
+#[test]
+fn bright_spots_everywhere_are_measurements() {
+    // One of 36 samples, or 4 of 144, regularly.
+    let dots = |every: usize, across: usize, dot: f64, ground: f64| {
+        let mut slice = Slice::new(ground, 0.0);
+        slice.paint(|x, y| x % every < across && y % every < across, |_| dot);
+        slice
+    };
+    for (every, across) in [(6, 1), (12, 2), (24, 4)] {
+        for (name, dot, ground) in [("dots", 255.0, 0.0), ("holes", 0.0, 255.0)] {
+            let levels = dots(every, across, dot, ground).levels();
+            let window = contrast(&mut host(&levels, "uint8", json!({}))).unwrap().window;
+            assert_eq!(window, Window::new(0.0, 255.0), "{name} of {across} in {every}");
+        }
+    }
+    for (every, width) in [(12_usize, 1.0), (24, 2.0)] {
+        let mut slice = Slice::new(1000.0, 30.0);
+        for (i, sample) in slice.samples.iter_mut().enumerate() {
+            let off = |i: usize| num::count((i % every) as u64) - num::count(every as u64) / 2.0;
+            let far = off(i % SIZE).powi(2) + off(i / SIZE).powi(2);
+            let light: f64 = 130_000.0 * (-far / (2.0 * width * width)).exp();
+            *sample = (*sample + light).min(65_535.0);
+        }
+        let found = contrast(&mut host(&slice.levels(), "uint16", json!({})));
+        assert_window("spots", found, [0.0, 1000.0], [65_535.0; 2]);
+    }
+}
+
+/// Everything between two corners of level 0, drawn from this level.
+fn sight(time: u32, level: u32, ends: [[u32; 3]; 2]) -> Extent {
+    Extent::Sight(InSight { time, level, ends: ends.map(UVec3::from) })
+}
+
+/// This is what it is for. No single window shows the cells in all of these slices.
+#[test]
+fn a_window_for_what_is_in_sight_leaves_out_the_rest() {
+    let cells = [[300.0, 600.0, 30_000.0], [500.0, 1000.0, 50_000.0]];
+    let slices = cells.as_flattened().iter();
+    let samples = slices.flat_map(|&cells| Slice::new(100.0, 10.0).cells(45, cells).samples);
+    let shape = [[2, 3, 512, 512], [1, 1, 512, 512]];
+    let mut host = host(&[Level { shape, samples: samples.collect() }], "uint16", json!({}));
+    for (time, cells) in (0..).zip(cells) {
+        for (z, cells) in (0..).zip(cells) {
+            let found = look(&mut host, sight(time, 0, [[0, 0, z], [512, 512, z + 1]]));
+            let name = format!("slice {z} at {time}");
+            assert_window(&name, found, [55.0, 90.0], [cells, 1.6 * cells]);
+            assert!(found.unwrap().is_final, "{name}");
+        }
+        // Of slices that are shown as one, all count.
+        let found = look(&mut host, sight(time, 0, [[0, 0, 0], [512, 512, 2]]));
+        assert_window("two slices", found, [55.0, 90.0], [cells[1], 1.6 * cells[1]]);
+    }
+}
+
+/// The same within a slice, wherever chunks begin, and only from what is drawn or coarser.
+#[test]
+fn what_is_beside_the_picture_does_not_count() {
+    // Bright from the 300th column on.
+    let mut slice = Slice::new(100.0, 10.0).cells(60, 1000.0);
+    slice.paint(|x, _| x >= 300, |noise| 40_000.0 + 1000.0 * noise);
+    for chunk in [512, 128, 64] {
+        let levels = Slice { samples: slice.samples.clone(), dice: Dice(1) }.in_chunks(chunk);
+        for level in [0, 1] {
+            let mut host = host(&levels, "uint16", json!({}));
+            let found = look(&mut host, sight(0, level, [[20, 30, 0], [300, 500, 1]]));
+            let name = format!("level {level} in chunks of {chunk}");
+            assert_window(&name, found, [55.0, 90.0], [600.0, 1500.0]);
+            let range = found.unwrap().range;
+            assert!(range.high < 1500.0, "{name}: {range:?}");
+            let is_finer = |fetch: &Fetch| level == 1 && fetch.path.starts_with("0/");
+            assert!(!host.fetches.iter().any(is_finer), "{name}: {:?}", host.fetches);
+            // Beside it is what is bright.
+            let found = look(&mut host, sight(0, level, [[300, 30, 0], [512, 500, 1]]));
+            assert_window(&name, found, [35_000.0, 39_000.0], [41_000.0, 46_000.0]);
+        }
+    }
+}
+
+/// If all of it is in sight there is nothing to choose.
+#[test]
+fn a_window_for_all_there_is_is_the_automatic_one() {
+    for chunk in [512, 128] {
+        let levels = Slice::new(100.0, 10.0).tissue(200).cells(45, 9000.0).in_chunks(chunk);
+        let mut host = host(&levels, "uint16", json!({}));
+        let all = contrast(&mut host);
+        assert!(all.is_some());
+        assert_eq!(look(&mut host, sight(0, 0, [[0; 3], [512, 512, 1]])), all);
+        assert_eq!(look(&mut host, sight(0, 0, [[0; 3], [u32::MAX; 3]])), all, "and no more");
+    }
+}
+
+#[test]
+fn where_nothing_is_there_is_no_window_for_what_is_in_sight() {
+    let levels = Slice::new(100.0, 10.0).cells(45, 3000.0).levels();
+    let mut host = host(&levels, "uint16", json!({}));
+    let last = u32::try_from(levels.len()).unwrap();
+    for (name, extent) in [
+        ("beside it", sight(0, 0, [[512, 0, 0], [600, 512, 1]])),
+        ("no samples", sight(0, 0, [[40, 40, 0], [40, 90, 1]])),
+        ("none within a coarse one", sight(0, 1, [[41, 40, 0], [41, 90, 1]])),
+        ("the wrong way round", sight(0, 0, [[90, 40, 0], [40, 90, 1]])),
+        ("no such time point", sight(1, 0, [[0; 3], [512, 512, 1]])),
+        ("nor this one", sight(u32::MAX, 0, [[0; 3], [512, 512, 1]])),
+        ("no such level", sight(0, last, [[0; 3], [512, 512, 1]])),
+        ("no such level at all", sight(0, u32::MAX, [[0; 3], [512, 512, 1]])),
+    ] {
+        assert_eq!(look(&mut host, extent), None, "{name}");
+    }
+    assert!(host.fetches.is_empty());
+}
+
+/// Somebody has pressed something and waits.
+#[test]
+fn a_window_for_what_is_in_sight_needs_few_chunks() {
+    let shapes = [[[1, 400, 4096, 4096], [1, 1, 64, 64]], [[1, 400, 2048, 2048], [1, 1, 64, 64]]];
+    for (level, ends, most) in [
+        (0, [[0; 3], [4096, 4096, 400]], 26),
+        (1, [[0; 3], [4096, 4096, 1]], 24),
+        (0, [[1000, 1000, 7], [1064, 1064, 8]], 4),
+        // There is nothing in it, though half of a sample of the next level is.
+        (0, [[41, 0, 0], [41, 4096, 400]], 0),
+    ] {
+        let store = BTreeMap::new();
+        let mut host = Host::open(&document(&shapes, "uint8", json!({})), store, LIMITS);
+        assert_eq!(look(&mut host, sight(0, level, ends)), None, "all of it is empty");
+        assert!(host.fetches.len() <= most, "{level} {ends:?}: {}", host.fetches.len());
+    }
+}
+
+/// The interface leaves a slice in which there is nothing, and shows a volume that is bright outside
+/// in another way.
+#[test]
+fn a_contrast_says_where_something_is_and_what_is_outside() {
+    // Samples differ in a box, and in the slices that it is in.
+    let stack = |ground: f64| {
+        let sample = move |i: u32| {
+            let [x, y, z] = [i % 128, i / 128 % 128, i / (128 * 128)];
+            let is_in = (10..30).contains(&x) && (80..110).contains(&y) && (26..34).contains(&z);
+            if is_in { 100.0 + f64::from(i % 7) } else { ground }
+        };
+        let samples = (0..40 * 128 * 128).map(sample).collect();
+        [Level { shape: [[1, 40, 128, 128], [1, 1, 128, 128]], samples }]
+    };
+    let places = |levels: &[Level], ultra: serde_json::Value| {
+        let found = contrast(&mut host(levels, "uint16", ultra)).unwrap();
+        (found.middle, found.outside)
+    };
+    // It looks at 24 of the 40 slices. Of these the box is in 27, 29, 30 and 32.
+    let middle = Some(UVec3::new(20, 95, 30));
+    assert_eq!(places(&stack(7.0), json!({})), (middle, Some(7.0)));
+    let doubled = json!({"channels": [{"slope": 2, "intercept": -5}]});
+    assert_eq!(places(&stack(900.0), doubled), (middle, Some(1795.0)));
+    assert_eq!(places(&stack(7.0), json!({"no_data": 7})), (middle, None));
+
+    // Of five samples so many have no value, and one is bright.
+    let gaps = |without: u32| {
+        let sample = move |i: u32| match i % 5 {
+            4 => 900.0,
+            i if i < without => 0.0,
+            _ => 7.0,
+        };
+        let samples = (0..40 * 128 * 128).map(sample).collect();
+        [Level { shape: [[1, 40, 128, 128], [1, 1, 128, 128]], samples }]
+    };
+    assert_eq!(places(&gaps(2), json!({"no_data": 0})).1, Some(7.0));
+    assert_eq!(places(&gaps(3), json!({"no_data": 0})).1, None);
+
+    // A sample of the overview stands for two times two.
+    let mut slice = Slice::new(50.0, 0.0);
+    slice.paint(|x, y| (200..300).contains(&x) && (100..140).contains(&y), |n| 500.0 + 20.0 * n);
+    let found = places(&slice.levels(), json!({}));
+    assert_eq!(found, (Some(UVec3::new(251, 121, 0)), Some(50.0)));
+
+    // Each slice may be the same all over, at the first time point or always.
+    let sample = |i: u32| if i < 8 * 128 * 128 { 7.0 } else { f64::from(i % 9) };
+    let samples = (0..2 * 8 * 128 * 128).map(sample).collect();
+    let series = [Level { shape: [[2, 8, 128, 128], [1, 1, 128, 128]], samples }];
+    assert_eq!(places(&series, json!({})).0, None);
+    let mut document = document(&[series[0].shape], "uint16", json!({}));
+    let group = document.metadata.get_mut("zarr.json").unwrap();
+    let begins_later = r#""omero":{"rdefs":{"defaultT":1}},"multiscales":"#;
+    *group = group.replace(r#""multiscales":"#, begins_later);
+    let store = series[0].store(0, "uint16").collect();
+    let later = contrast(&mut Host::open(&document, store, LIMITS)).unwrap();
+    assert_eq!(later.middle, Some(UVec3::new(64, 64, 4)));
+    let samples = (0..8 * 128 * 128).map(|i: u32| f64::from(i / (128 * 128))).collect();
+    let steps = [Level { shape: [[1, 8, 128, 128], [1, 1, 128, 128]], samples }];
+    assert_eq!(places(&steps, json!({})).0, None);
+}
+
+/// Who waits for the first picture does not wait for this.
+#[test]
+fn a_glance_does_not_say_where_something_is() {
+    let levels = Slice::new(100.0, 10.0).cells(45, 3000.0).levels();
+    let glance = look(&mut host(&levels, "uint16", json!({})), Extent::Glance).unwrap();
+    assert_eq!((glance.is_final, glance.middle, glance.outside), (false, None, None));
 }

@@ -52,6 +52,8 @@ const found = (low: number, high: number, range = { low: 0, high: 4095 }): Contr
   window: { low, high },
   range,
   isFinal: true,
+  middle: null,
+  outside: null,
 });
 /** What a glance says if there is more to look at. */
 const glimpse = (low: number, high: number, range = { low: 0, high: 4095 }): Contrast => ({

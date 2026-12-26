@@ -41,9 +41,10 @@ const DETECTOR: FileLike = { size: [512, 512, 1], dataType: "uint32" };
 const openSeen = async (like: FileLike, [low, high]: [number, number], auto?: DisplayWindow) => {
   const panel = openPanel(like);
   panel.see(low, high);
+  const range = { low, high };
   await act(async () => {
     for (const { answer } of panel.engine.contrasts) {
-      answer({ window: auto ?? { low, high }, range: { low, high }, isFinal: true });
+      answer({ window: auto ?? range, range, isFinal: true, middle: null, outside: null });
     }
   });
   return panel;
@@ -333,7 +334,7 @@ describe("the named windows", () => {
     expect(state().channels[0].window).toEqual({ low: 100, high: 2000 });
     await act(async () => {
       const contrast = { window: { low: 7, high: 77 }, range: { low: 0, high: 4000 } };
-      engine.contrasts[0].answer({ ...contrast, isFinal: true });
+      engine.contrasts[0].answer({ ...contrast, isFinal: true, middle: null, outside: null });
     });
     expect(state().channels[0].window).toEqual({ low: 7, high: 77 });
     expect(marked("Window")).toEqual(["Auto"]);

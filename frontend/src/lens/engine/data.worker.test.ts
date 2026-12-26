@@ -210,7 +210,13 @@ describe("the data worker", () => {
     ]);
     const values = [{ code: "42", physical: 42 }];
     const histogram = { low: -5, high: 7, counts: [1, 2] };
-    const contrast = { window: { low: 2, high: 90 }, range: { low: 0, high: 255 }, isFinal: true };
+    const contrast = {
+      window: { low: 2, high: 90 },
+      range: { low: 0, high: 255 },
+      isFinal: true,
+      middle: null,
+      outside: null,
+    };
     await speak(
       worker,
       { kind: "values", job: jobOf(2), values },

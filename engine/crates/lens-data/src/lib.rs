@@ -37,7 +37,7 @@ mod zarr;
 
 pub use block::Block;
 pub use codec::DecodeError;
-pub use contrast::{Contrast, Extent};
+pub use contrast::{Contrast, Extent, InSight};
 pub use dataset::{Dataset, OpenError};
 pub use document::Document;
 pub use fetch::{ByteRange, Fetch, FetchId, Fetched};

@@ -22,12 +22,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use lens_core::{Semantics, SourceInfo, Window, glam::UVec3, num};
+use lens_core::{LevelGeometry, Semantics, SourceInfo, Window, glam::UVec3, num};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     grid::{ChunkId, Grid, Region},
-    look::{Look, Place, Sample, reach, several},
+    look::{Look, Place, Sample, hull, reach, several},
 };
 
 /// How to show a channel, judged by its samples. In physical units.
@@ -41,6 +41,12 @@ pub struct Contrast {
     pub range: Window,
     /// Whether there is nothing else to look at. Otherwise this is what a glance has shown.
     pub is_final: bool,
+    /// The slices across x, y and z in the middle of all in which samples differ, at the time point
+    /// that a file shows first. `None` if there are none, and at a glance that is not final.
+    pub middle: Option<UVec3>,
+    /// The median of the samples at the outer faces of the data. `None` if most of them have no
+    /// value, if none was looked at, and at a glance that is not final.
+    pub outside: Option<f64>,
 }
 
 /// How much of a channel to look at.
@@ -50,6 +56,41 @@ pub enum Extent {
     Glance,
     /// As much as it takes.
     Full,
+    /// Only what is on screen.
+    Sight(InSight),
+}
+
+/// What is on screen: samples of level 0 at one time point, and the level they are drawn from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InSight {
+    /// The time point.
+    pub time: u32,
+    /// The level.
+    pub level: u32,
+    /// The first sample along x, y and z, and the one behind the last.
+    pub ends: [UVec3; 2],
+}
+
+impl Extent {
+    /// The finest level to look at.
+    const fn finest(self) -> usize {
+        match self {
+            Self::Glance | Self::Full => 0,
+            Self::Sight(sight) => sight.level as usize,
+        }
+    }
+
+    /// The samples to choose from in a level. They are the same at every time point.
+    fn region(self, info: &SourceInfo, grid: &Grid, channel: u32) -> Region {
+        match self {
+            Self::Glance | Self::Full => grid.all(0, channel),
+            Self::Sight(InSight { time, ends, .. }) => {
+                let geometry = info.levels.get(grid.level as usize).map(|level| level.geometry);
+                let geometry = geometry.unwrap_or(LevelGeometry::base(UVec3::ZERO));
+                grid.within(time, channel, &geometry, ends)
+            }
+        }
+    }
 }
 
 /// Plain data to look at in the overview, in bytes. More if those are few chunks.
@@ -93,6 +134,8 @@ const MANY: usize = 25;
 const SPREAD: usize = 50;
 /// Fewer places than one in so many do not say what is usual.
 const TOO_FEW: usize = 32;
+/// One spot touches no more places than this: its own, and the 26 around it.
+const TOUCHED: usize = 27;
 
 /// Finds a window for one channel.
 #[derive(Debug)]
@@ -105,6 +148,9 @@ pub(crate) struct Survey {
     level: usize,
     /// What it has found, once it is over.
     overview: Option<Seen>,
+    /// [`Contrast::middle`], and [`Contrast::outside`] as a code.
+    middle: Option<UVec3>,
+    outside: Option<f64>,
 }
 
 /// The first look at a channel, and the chunks it needs. `None` if they are too large to be
@@ -113,25 +159,34 @@ pub(crate) struct Survey {
 /// While the server unpacks a file, only so many time points are `there`. A glance is content with
 /// them, because somebody waits for it. A full look waits for the rest.
 pub(crate) fn overview(
+    info: &SourceInfo,
     grids: &[Grid],
     channel: u32,
     extent: Extent,
     there: u32,
 ) -> Option<(BTreeSet<ChunkId>, Look)> {
-    let is_enough = |grid: &&Grid| grid.all(0, channel).samples() >= ENOUGH;
+    if matches!(extent, Extent::Sight(sight) if sight.time >= info.times) {
+        return None;
+    }
+    let grids = grids.get(extent.finest()..)?;
+    // A coarse sample may reach beyond the data, and over a box that holds none.
+    if extent.region(info, grids.first()?, channel).is_empty() {
+        return None;
+    }
+    let is_enough = |grid: &&Grid| extent.region(info, grid, channel).samples() >= ENOUGH;
     let grid = grids.iter().rfind(is_enough).or(grids.first())?;
+    let region = extent.region(info, grid, channel);
     let most = match extent {
         Extent::Glance => FEW,
-        Extent::Full => CHUNKS,
+        Extent::Full | Extent::Sight(_) => CHUNKS,
     };
     let chunks = several(grid, OVERVIEW / grid.chunk_bytes.max(1), most);
-    let at_once: u128 = grid.chunks_at_once().iter().product();
-    let at_once = u64::try_from(at_once).unwrap_or(u64::MAX).max(1);
+    let at_once = u64::try_from(grid.chunks_at_once(&region)).unwrap_or(u64::MAX).max(1);
     let whole = chunks / at_once;
     let ([times, ..], [together, ..]) = (grid.size, grid.chunk);
     let times = match extent {
         Extent::Glance => times.min(there),
-        Extent::Full => times,
+        Extent::Full | Extent::Sight(_) => times,
     };
     // What is there only for a moment is found the sooner, the more time points are looked at.
     // There are three, or as many as can be seen as a whole. If all chunks are needed anyway,
@@ -141,38 +196,46 @@ pub(crate) fn overview(
     let count = if is_all { looks * at_once } else { chunks };
     let last = u64::from(times.saturating_sub(1));
     let moment = |i: u64| u32::try_from(i * last / (looks - 1).max(1)).unwrap_or(0);
-    let moments: Vec<u32> = (0..looks).map(moment).collect();
+    let moments: Vec<u32> = match extent {
+        Extent::Glance | Extent::Full => (0..looks).map(moment).collect(),
+        Extent::Sight(sight) => vec![sight.time],
+    };
     if moments.is_empty() {
         return None;
     }
-    let places = grid.spread(channel, &moments, count);
-    Some(Look::new(grid, channel, places, SAMPLES))
+    let places = grid.spread(&region, &moments, count);
+    Some(Look::new(grid, &region, places, SAMPLES))
 }
 
 /// Where the second look goes after this first one, if there is one.
 fn closer<'a>(grids: &'a [Grid], overview: &Look, extent: Extent) -> Option<&'a Grid> {
     let most = match extent {
         Extent::Glance => LARGEST_AT_A_GLANCE,
-        Extent::Full => LARGEST_FINE,
+        Extent::Full | Extent::Sight(_) => LARGEST_FINE,
     };
-    grids.first().filter(|fine| overview.level() > 0 && fine.chunk_bytes <= most)
+    let finest = extent.finest();
+    grids.get(finest).filter(|fine| overview.level() > finest && fine.chunk_bytes <= most)
 }
 
 impl Survey {
     /// Says which chunks are needed for the first look. `None` if they are too large.
     pub(crate) fn new(
+        info: &SourceInfo,
         grids: &[Grid],
         channel: u32,
         extent: Extent,
         there: u32,
     ) -> Option<(BTreeSet<ChunkId>, Self)> {
-        let (needed, look) = overview(grids, channel, extent, there)?;
-        // With the same chunks, a glance looks at the same samples.
-        let is_full = needed == overview(grids, channel, Extent::Full, there)?.0;
-        let goes_closer = |extent| closer(grids, &look, extent).is_some();
-        let is_final = is_full && goes_closer(extent) == goes_closer(Extent::Full);
+        let (needed, look) = overview(info, grids, channel, extent, there)?;
+        let is_final = extent != Extent::Glance || {
+            // With the same chunks, a glance looks at the same samples.
+            let is_full = needed == overview(info, grids, channel, Extent::Full, there)?.0;
+            let goes_closer = |extent| closer(grids, &look, extent).is_some();
+            is_full && goes_closer(extent) == goes_closer(Extent::Full)
+        };
         let level = look.level();
-        Some((needed, Self { channel, extent, is_final, look, level, overview: None }))
+        let (overview, middle, outside) = (None, None, None);
+        Some((needed, Self { channel, extent, is_final, look, level, overview, middle, outside }))
     }
 
     pub(crate) fn look(&mut self) -> &mut Look {
@@ -186,14 +249,28 @@ impl Survey {
             return None;
         }
         let look = std::mem::take(&mut self.look);
+        // The first picture waits for a glance, and does not need these.
+        if self.is_final {
+            let geometry = info.levels.get(self.level)?.geometry;
+            let middle = look.middle(info.initial_time);
+            self.middle = middle.map(|at| below(&geometry, info.size(), at));
+            let mut outside = look.outside(geometry.size);
+            let all = outside.len();
+            outside.retain(|code| !code.is_nan());
+            // If most have no value, the others do not say what is there.
+            let is_known = 2 * outside.len() >= all;
+            let half = outside.len() / 2;
+            self.outside = nth(&mut outside, half).filter(|_| is_known);
+        }
         let overview = self.overview.insert(Seen::new(&look, None));
         let fine = closer(grids, &look, self.extent)?;
+        let region = self.extent.region(info, fine, self.channel);
         let places = match overview.farthest() {
-            Some(sample) => vec![chunk_below(info, fine, look.level(), sample.at)?],
+            Some(sample) => vec![chunk_below(info, fine, &region, look.level(), sample.at)?],
             // Fine samples may differ where the coarse ones are all the same.
-            None => fine.spread(self.channel, &[0], 2),
+            None => fine.spread(&region, &[region.0[0].start], 2),
         };
-        let (needed, look) = Look::new(fine, self.channel, places, SAMPLES);
+        let (needed, look) = Look::new(fine, &region, places, SAMPLES);
         self.look = look;
         Some(needed)
     }
@@ -202,20 +279,28 @@ impl Survey {
     /// everywhere.
     pub(crate) fn finish(self, info: &SourceInfo) -> Option<Contrast> {
         let mut overview = self.overview.unwrap_or_default();
-        let closer = Seen::new(&self.look, overview.others);
-        let middle = overview.middle.or(closer.middle)?;
+        let mut closer = Seen::new(&self.look, overview.others);
         let range = hull(overview.range, closer.range)?;
+        // An average does not say that some of its samples were no measurements. If they are
+        // everywhere, no average is right. In a small cell, one of them touches every place.
+        let is_new = |code: &f64| !overview.scattered.contains(code);
+        if closer.filled() > TOUCHED && closer.scattered.iter().any(is_new) {
+            overview = std::mem::take(&mut closer);
+        }
+        let middle = overview.middle.or(closer.middle)?;
         let (mut low, mut high) = overview.common.unwrap_or((middle, middle));
         // Where the window would end without the closer look.
         let ends_before = ends(&[&overview], middle);
-        let geometry = &info.levels.get(self.level)?.geometry;
+        let geometry = |level: usize| Some(&info.levels.get(level)?.geometry);
+        let (coarse, fine) = (geometry(self.level)?, geometry(self.look.level())?);
         for &code in &closer.unmeasured {
             // It may be the middle itself, which is that of the overview.
             let is_dark = closer.range.is_some_and(|(least, _)| code <= least);
             let (side, limit) =
                 if is_dark { (Side::Dark, &mut low) } else { (Side::Bright, &mut high) };
-            // An average does not say that some of its samples were no measurements.
-            if closer.is_everywhere(code) {
+            // An average does not say that some of its samples were no measurements. If the
+            // overview has such samples everywhere, the ones beside them are averages of both.
+            if closer.is_everywhere(code) || overview.scattered.contains(&code) {
                 if !overview.unmeasured.contains(&code) {
                     *limit = middle;
                 }
@@ -225,7 +310,7 @@ impl Survey {
             // But in this chunk it is known which ones have such samples in them.
             let such: Vec<_> = closer.places.iter().filter(|it| holds(it, &[code])).collect();
             let is_made = |end: &Sample| {
-                let covers = reach(end.at, geometry);
+                let covers = reach(end.at, coarse, fine);
                 such.iter().any(|place| place.is_under(end.at[0], covers))
             };
             // Asked once for each place, because there may be two thousand in both looks.
@@ -257,22 +342,35 @@ impl Survey {
             window.low = window.low.min(0.0);
         }
         let range = physical(range)?;
-        let contrast = Contrast { window, range, is_final: self.is_final };
+        let outside = self.outside.and_then(|code| scale.physical(code));
+        let (is_final, middle) = (self.is_final, self.middle);
+        let contrast = Contrast { window, range, is_final, middle, outside };
         (window.low < window.high).then_some(contrast)
     }
 }
 
-/// The chunk of level 0 that holds the middle of a sample of another level, and the time
-/// point.
+/// The sample of level 0 in the middle of one of a coarser level.
+fn below(geometry: &LevelGeometry, size: UVec3, at: UVec3) -> UVec3 {
+    let middle = num::to_uvec3(num::nearest_samples(geometry.to_base(at.as_dvec3())));
+    middle.min(size.saturating_sub(UVec3::ONE))
+}
+
+/// The chunk of a finer level that holds the middle of a sample, and the time point.
 fn chunk_below(
     info: &SourceInfo,
     fine: &Grid,
+    region: &Region,
     level: usize,
     [time, channel, z, y, x]: [u32; 5],
 ) -> Option<(ChunkId, u32)> {
-    let middle = info.levels.get(level)?.geometry.to_base(UVec3::new(x, y, z).as_dvec3());
-    let index = num::to_uvec3(num::nearest_samples(middle)).min(info.size() - UVec3::ONE);
-    let at = [time, channel, index.z, index.y, index.x];
+    let geometry = |level: usize| Some(&info.levels.get(level)?.geometry);
+    let middle = geometry(level)?.to_base(UVec3::new(x, y, z).as_dvec3());
+    let middle = geometry(fine.level as usize)?.from_base(middle);
+    let index = num::to_uvec3(num::nearest_samples(middle));
+    let mut at = [time, channel, index.z, index.y, index.x];
+    for (at, range) in at.iter_mut().zip(&region.0).skip(2) {
+        *at = (*at).clamp(range.start, range.end.checked_sub(1)?);
+    }
     let chunk = *fine.chunks(&Region(at.map(|i| i..i + 1))).first()?;
     Some((chunk, time))
 }
@@ -288,8 +386,10 @@ struct Seen {
     common: Option<(f64, f64)>,
     /// How far from the middle a place is at most if it holds nothing but noise.
     noise: f64,
-    /// Codes that stand for no measurement.
+    /// Codes that stand for no measurement, where they fill places.
     unmeasured: Vec<f64>,
+    /// The same in single samples everywhere. What is beside them was measured.
+    scattered: Vec<f64>,
     /// The same as `common`, but without any code that so many samples share that it might be
     /// one of those.
     others: Option<(f64, f64)>,
@@ -304,10 +404,16 @@ impl Seen {
         let mut codes: Vec<f64> = look.codes().flatten().copied().collect();
         codes.retain(|code| !code.is_nan());
         let range = codes.iter().fold(None, |range, &code| hull(range, Some((code, code))));
-        let mut places = look.places();
+        let mut places = look.places(&[]);
         let shared = shared(range, &codes);
         let mut rest: Vec<f64> = codes.iter().copied().filter(|c| !shared.contains(c)).collect();
         let others = others.or_else(|| common(&mut rest));
+        let (scattered, shared): (Vec<f64>, Vec<f64>) =
+            shared.into_iter().partition(|&code| is_scattered(code, others, &codes, &places));
+        if !scattered.is_empty() {
+            codes.retain(|code| !scattered.contains(code));
+            places = look.places(&scattered);
+        }
         let unmeasured = unmeasured(shared, others, &codes, &places);
         for place in places.iter_mut().filter(|place| holds(place, &unmeasured)) {
             (place.dark, place.bright) = (None, None);
@@ -320,6 +426,7 @@ impl Seen {
             common,
             noise: noise(&places),
             unmeasured,
+            scattered,
             others,
             places,
             is_patchy: false,
@@ -340,13 +447,17 @@ impl Seen {
         self.places.iter().map(distance).collect()
     }
 
+    /// How many places have a value.
+    fn filled(&self) -> usize {
+        self.places.iter().filter(|place| !place.range.0.is_nan()).count()
+    }
+
     /// Whether samples with this code are in so many separate spots that they may be everywhere,
     /// like broken pixels. One is only a speck, however few places there are.
     fn is_everywhere(&self, code: f64) -> bool {
         let has_code = self.places.iter().map(|place| f64::from(holds(place, &[code])));
         let spots = peaks(&self.places, &has_code.collect::<Vec<_>>(), 0.0).count();
-        let filled = self.places.iter().filter(|place| !place.range.0.is_nan()).count();
-        spots > 1 && SPREAD * spots > filled
+        spots > 1 && SPREAD * spots > self.filled()
     }
 
     /// Forgets the ends on one side of the places of which something is so, and of those that touch
@@ -516,12 +627,29 @@ fn unmeasured(
     let Some((low, high)) = window.and_then(|window| hull(Some(window), others)) else {
         return Vec::new();
     };
-    shared.retain(|&code| {
-        let distance = (low - code).max(code - high);
-        let near = within(codes, code, distance / 2.0);
-        distance > 2.0 * (high - low) && near <= 2 * within(codes, code, 0.0)
-    });
+    shared.retain(|&code| is_alone(code, (low, high), codes));
     shared
+}
+
+/// Whether a code is far from the window of all others, and more samples have it than one near it.
+fn is_alone(code: f64, (low, high): (f64, f64), codes: &[f64]) -> bool {
+    let distance = (low - code).max(code - high);
+    let near = within(codes, code, distance / 2.0);
+    distance > 2.0 * (high - low) && near <= 2 * within(codes, code, 0.0)
+}
+
+/// Whether single samples everywhere have a code that is no measurement: broken pixels, or holes
+/// that were filled with one number. No place is free of it, so only the other samples say what is
+/// usual.
+///
+/// What more than one sample in [`BEYOND`] has may be the background of a mask. If the others are
+/// all the same, this is a mask.
+fn is_scattered(code: f64, others: Option<(f64, f64)>, codes: &[f64], places: &[Place]) -> bool {
+    let has_it = around(places, |_, place| holds(place, &[code]));
+    let is_free = |(place, has_it): (&Place, bool)| !has_it && !place.range.0.is_nan();
+    BEYOND * within(codes, code, 0.0) < codes.len()
+        && !places.iter().zip(has_it).any(is_free)
+        && others.is_some_and(|others| others.0 < others.1 && is_alone(code, others, codes))
 }
 
 /// How far from the middle a place is at most if it holds nothing but noise.
@@ -587,12 +715,4 @@ fn peaks<'a>(
 /// The value that has `n` smaller ones.
 fn nth(values: &mut [f64], n: usize) -> Option<f64> {
     (n < values.len()).then(|| *values.select_nth_unstable_by(n, f64::total_cmp).1)
-}
-
-/// The smallest range that holds both.
-fn hull(a: Option<(f64, f64)>, b: Option<(f64, f64)>) -> Option<(f64, f64)> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
-        (a, b) => a.or(b),
-    }
 }

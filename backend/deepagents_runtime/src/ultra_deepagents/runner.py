@@ -53,10 +53,7 @@ from ultra_deepagents.run_outputs import collect_output_artifacts
 from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.steering import build_steering_inbox
-from ultra_deepagents.title_generation import (
-    resolve_conversation_title_task,
-    start_conversation_title_task,
-)
+from ultra_deepagents.title_generation import ConversationTitle
 
 logger = logging.getLogger(__name__)
 
@@ -138,7 +135,13 @@ async def run_job(
     # source-sequenced event. During terminal ingest lag the control plane's
     # resume floor can still sit immediately below the original terminal
     # event; emitting run.started first would reuse that terminal sequence.
-    title_task: asyncio.Task | None = None
+    title = ConversationTitle(
+        context.run_id,
+        settings,
+        goal=job.goal,
+        messages=effective_messages,
+        model_factory=title_model_factory or build_chat_model,
+    )
     run_prelude_published = False
     event_emission_ready = False
 
@@ -266,17 +269,7 @@ async def run_job(
         signal_event_emission_ready()
         await publish_run_prelude()
 
-        # The sidebar title depends only on the request, so its model call runs
-        # concurrently with the agent instead of extending the run; it is joined
-        # right before run.completed is published.
-        title_task = start_conversation_title_task(
-            run_id=context.run_id,
-            settings=settings,
-            goal=job.goal,
-            messages=list(effective_messages),
-            model_factory=title_model_factory or build_chat_model,
-        )
-
+        title.start()
         if resume_from_checkpoint:
             await emit.send(events.run_resumed())
         # Escalation state is strictly run-scoped: a prior run's collapse must
@@ -313,28 +306,21 @@ async def run_job(
         # not reached the control plane yet. Do not publish a replacement
         # failure; the worker will retain the checkpoint and redeliver for
         # reconciliation.
-        _cancel_title_task(title_task)
+        title.cancel()
         raise
     except asyncio.CancelledError:
-        _cancel_title_task(title_task)
+        title.cancel()
         raise
     except Exception as exc:
-        _cancel_title_task(title_task)
+        title.cancel()
         await emit.send(events.run_failed(exc, redacted=notes_content_boundary))
         raise
 
-    title_result = await resolve_conversation_title_task(
-        title_task,
-        run_id=context.run_id,
-        settings=settings,
-        goal=job.goal,
-        messages=list(effective_messages),
-        # A Note-derived answer belongs in the conversation body, not in a
-        # second model request or a sidebar title that outlives the source
-        # Note. Notes-enabled turns keep title generation request-only.
-        response_text="" if notes_content_boundary else response_text,
-        artifact_events=[] if notes_content_boundary else state.outputs,
-        model_factory=title_model_factory or build_chat_model,
+    # A Note-derived answer belongs in the conversation body, not in a second model request or
+    # a sidebar title that outlives the source Note. Such a run has a title from its request only.
+    title_result = await title.result(
+        "" if notes_content_boundary else response_text,
+        [] if notes_content_boundary else state.outputs,
     )
     await emit.send(
         events.run_completed(
@@ -383,11 +369,6 @@ async def _look_at_outputs(run: Run, state: RunState, turn: TurnResult) -> None:
         answer_text=turn.written_text,
     )
     state.missing = await asyncio.to_thread(missing_kinds, run, turn, state.outputs)
-
-
-def _cancel_title_task(task: asyncio.Task | None) -> None:
-    if task is not None and not task.done():
-        task.cancel()
 
 
 _PROFILE_MEMORY_FIELDS = (

@@ -4,11 +4,12 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from ultra_deepagents.model import build_chat_model
+from ultra_deepagents.run.messages import is_assistant_message, is_user_message, message_text
 from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.words import whole_words
 
@@ -109,213 +110,112 @@ class ConversationTitleResult:
     reason: str = ""
 
     def to_payload(self) -> dict[str, str]:
-        payload = {
-            "strategy": self.strategy,
-            "model": self.model,
-        }
-        if self.reason:
-            payload["reason"] = self.reason
-        return payload
+        payload = {"strategy": self.strategy, "model": self.model}
+        return payload | {"reason": self.reason} if self.reason else payload
 
 
-def _run_fallback_text(
-    goal: str,
-    messages: list[dict[str, Any]],
-    response_text: str,
-    artifact_events: list[dict[str, Any]],
-) -> str:
-    return "\n".join(
-        fragment
-        for fragment in [
-            goal,
-            _first_user_message(messages),
-            response_text,
-            _artifact_summary(artifact_events),
+class ConversationTitle:
+    """Finds a title for a new conversation.
+
+    The request alone mostly says enough, so the model is asked while the agent works, and the run
+    takes no longer.
+    """
+
+    def __init__(
+        self,
+        run_id: str,
+        settings: RuntimeSettings,
+        *,
+        goal: str,
+        messages: list[dict[str, Any]],
+        model_factory: Callable[[RuntimeSettings], Any] = build_chat_model,
+    ) -> None:
+        self._run_id = run_id
+        self._settings = settings
+        self._goal = goal
+        self._user_texts = [
+            message_text(message) for message in messages if is_user_message(message)
         ]
-        if fragment.strip()
-    )
+        self._is_new = not any(is_assistant_message(message) for message in messages)
+        self._model_factory = model_factory
+        self._call: asyncio.Task[tuple[str, str]] | None = None
 
+    def start(self) -> None:
+        # The control plane ignores a title for a conversation that has one.
+        if self._settings.title_generation_enabled and self._is_new:
+            self._call = asyncio.create_task(self._ask())
 
-def is_initial_conversation_turn(messages: list[dict[str, Any]] | None) -> bool:
-    """True when the transcript has no assistant turns yet.
+    def cancel(self) -> None:
+        if self._call is not None:
+            self._call.cancel()
 
-    The control plane only applies generated titles to threads whose title
-    state is still initial/auto, so once a prior run completed (an assistant
-    message exists) a new generated title would be ignored anyway.
-    """
-    for message in messages or []:
-        if isinstance(message, dict):
-            role = str(message.get("role") or "")
-        else:
-            role = str(getattr(message, "role", "") or "")
-        if role.strip().lower() == "assistant":
-            return False
-    return True
-
-
-def start_conversation_title_task(
-    *,
-    run_id: str,
-    settings: RuntimeSettings,
-    goal: str,
-    messages: list[dict[str, Any]],
-    model_factory: Callable[[RuntimeSettings], Any] = build_chat_model,
-) -> asyncio.Task | None:
-    """Begin title generation concurrently with the run itself.
-
-    The sidebar title is derived from the request (goal + user messages),
-    which is fully known at run start, so the model call overlaps the run
-    instead of extending it. Returns ``None`` when no model call should be
-    made: title generation disabled, or a follow-up turn whose generated
-    title the control plane would ignore.
-    """
-    if not settings.title_generation_enabled:
-        return None
-    if not is_initial_conversation_turn(messages):
-        return None
-    snapshot = [dict(message) if isinstance(message, dict) else message for message in messages or []]
-    return asyncio.create_task(
-        generate_conversation_title(
-            run_id=run_id,
-            settings=settings,
-            goal=goal,
-            messages=snapshot,
-            response_text="",
-            artifact_events=[],
-            model_factory=model_factory,
-        )
-    )
-
-
-async def resolve_conversation_title_task(
-    task: asyncio.Task | None,
-    *,
-    run_id: str,
-    settings: RuntimeSettings,
-    goal: str,
-    messages: list[dict[str, Any]],
-    response_text: str,
-    artifact_events: list[dict[str, Any]],
-    grace_seconds: float = 2.0,
-    model_factory: Callable[[RuntimeSettings], Any] = build_chat_model,
-) -> ConversationTitleResult:
-    """Join the early title task at run completion.
-
-    By completion the task has had the entire run to finish, so the small
-    grace only matters for runs shorter than the title call itself. A skipped,
-    unresolved, or fallback result is recomputed from the full run outcome
-    (goal + response + artifacts) so the deterministic title keeps the same
-    quality it had when generation ran inline.
-    """
-    fallback = fallback_conversation_title(
-        _run_fallback_text(goal, messages, response_text, artifact_events)
-    )
-    if task is None:
-        reason = "thread_already_titled" if settings.title_generation_enabled else "disabled"
+    async def result(
+        self, answer: str, outputs: list[dict[str, Any]], *, grace_seconds: float = 2.0
+    ) -> ConversationTitleResult:
+        """The title that the model gave, or one made of the words of the request and the answer."""
+        title, reason = await self._from_model(answer, outputs, grace_seconds)
+        model = self._settings.openai_model
+        if title:
+            return ConversationTitleResult(title, "llm", model, reason)
+        known = [self._goal, *self._user_texts[:1], answer, _artifact_summary(outputs)]
         return ConversationTitleResult(
-            title=fallback,
-            strategy="fallback",
-            model=settings.openai_model,
-            reason=reason,
+            fallback_conversation_title("\n".join(known)), "fallback", model, reason
         )
-    try:
-        result = await asyncio.wait_for(task, timeout=max(0.0, grace_seconds))
-    except TimeoutError:
-        task.cancel()
-        return ConversationTitleResult(
-            title=fallback,
-            strategy="fallback",
-            model=settings.openai_model,
-            reason="early_title_unresolved",
-        )
-    if result.strategy == "fallback":
-        # The early task lacked the run outcome; rebuild its deterministic
-        # fallback from the richer post-run context.
-        return ConversationTitleResult(
-            title=fallback,
-            strategy="fallback",
-            model=result.model,
-            reason=result.reason,
-        )
-    # Smart upgrade: a request-only title that came out generic (no concrete
-    # subject) gets one response-aware regeneration now that the answer exists.
-    # Clear prompts already produce specific titles and skip the extra call.
-    if response_text.strip() and _is_generic_title(result.title):
-        upgraded = await generate_conversation_title(
-            run_id=run_id,
-            settings=settings,
-            goal=goal,
-            messages=messages,
-            response_text=response_text,
-            artifact_events=artifact_events,
-            model_factory=model_factory,
-        )
-        if upgraded.strategy == "llm" and not _is_generic_title(upgraded.title):
-            return ConversationTitleResult(
-                title=upgraded.title,
-                strategy="llm",
-                model=upgraded.model,
-                reason="response_aware_upgrade",
+
+    async def _from_model(
+        self, answer: str, outputs: list[dict[str, Any]], grace_seconds: float
+    ) -> tuple[str, str]:
+        """The title, empty if there is none, and what to know about it."""
+        if self._call is None:
+            enabled = self._settings.title_generation_enabled
+            return "", "thread_already_titled" if enabled else "disabled"
+        try:
+            # Only a run that was shorter than the call has to wait here.
+            title, reason = await asyncio.wait_for(self._call, timeout=grace_seconds)
+        except TimeoutError:
+            return "", "early_title_unresolved"
+        if answer.strip() and title and _is_generic_title(title):
+            better, _ = await self._ask(answer, outputs)
+            if better and not _is_generic_title(better):
+                return better, "response_aware_upgrade"
+        return title, reason
+
+    async def _ask(
+        self, answer: str = "", outputs: Sequence[dict[str, Any]] = ()
+    ) -> tuple[str, str]:
+        try:
+            said = await self._call_model(self._prompt(answer, outputs))
+        except Exception:  # A run must not fail for its title.
+            logger.warning(
+                "The title model failed; the thread gets a title made of its keywords.",
+                extra={"run_id": self._run_id},
+                exc_info=True,
             )
-    return result
+            return "", "title_model_error"
+        title = sanitize_generated_title(said)
+        return title, "" if title else "empty_title"
 
+    async def _call_model(self, prompt: str) -> str:
+        model = _build_title_model(self._settings, self._model_factory)
+        messages = [
+            {"role": "system", "content": TITLE_PROMPT_SYSTEM},
+            {"role": "user", "content": prompt},
+        ]
+        # A limit of 0 means none.
+        async with asyncio.timeout(self._settings.title_generation_timeout_seconds or None):
+            return message_text(await model.ainvoke(messages))
 
-async def generate_conversation_title(
-    *,
-    run_id: str,
-    settings: RuntimeSettings,
-    goal: str,
-    messages: list[dict[str, Any]],
-    response_text: str,
-    artifact_events: list[dict[str, Any]],
-    model_factory: Callable[[RuntimeSettings], Any] = build_chat_model,
-) -> ConversationTitleResult:
-    fallback = fallback_conversation_title(
-        _run_fallback_text(goal, messages, response_text, artifact_events)
-    )
-    if not settings.title_generation_enabled:
-        return ConversationTitleResult(
-            title=fallback,
-            strategy="fallback",
-            model=settings.openai_model,
-            reason="disabled",
-        )
-    try:
-        title = await _call_title_model(
-            settings=settings,
-            model_factory=model_factory,
-            prompt=_title_prompt(
-                goal=goal,
-                messages=messages,
-                response_text=response_text,
-                artifact_events=artifact_events,
-            ),
-        )
-    except Exception:  # Title generation must never block run completion.
-        logger.warning(
-            "The title model failed; the thread gets a title made of its keywords.",
-            extra={"run_id": run_id},
-            exc_info=True,
-        )
-        return ConversationTitleResult(
-            title=fallback,
-            strategy="fallback",
-            model=settings.openai_model,
-            reason="title_model_error",
-        )
-    sanitized = sanitize_generated_title(title)
-    if not sanitized:
-        return ConversationTitleResult(
-            title=fallback,
-            strategy="fallback",
-            model=settings.openai_model,
-            reason="empty_title",
-        )
-    return ConversationTitleResult(
-        title=sanitized,
-        strategy="llm",
-        model=settings.openai_model,
-    )
+    def _prompt(self, answer: str, outputs: Sequence[dict[str, Any]]) -> str:
+        sections = [
+            ("Goal", self._goal),
+            ("First user message", self._user_texts[0] if self._user_texts else ""),
+            ("Latest user message", self._user_texts[-1] if self._user_texts else ""),
+            ("Assistant result", _trim(answer, 400)),
+            ("Artifacts/tools", _artifact_summary(outputs)),
+        ]
+        lines = [f"{label}: {_trim(text, 900)}" for label, text in sections if text.strip()]
+        lines.append('Return JSON only, for example: {"title":"RareSpot Burrow Quantification"}')
+        return "\n".join(lines)
 
 
 def fallback_conversation_title(text: str) -> str:
@@ -435,98 +335,10 @@ def _build_title_model(
     return model.bind(**options)
 
 
-async def _call_title_model(
-    *,
-    settings: RuntimeSettings,
-    model_factory: Callable[[RuntimeSettings], Any],
-    prompt: str,
-) -> str:
-    model = _build_title_model(settings, model_factory)
-    messages = [
-        {"role": "system", "content": TITLE_PROMPT_SYSTEM},
-        {"role": "user", "content": prompt},
-    ]
-    # A limit of 0 means none.
-    async with asyncio.timeout(settings.title_generation_timeout_seconds or None):
-        response = await model.ainvoke(messages)
-    return _response_content(response)
-
-
-def _title_prompt(
-    *,
-    goal: str,
-    messages: list[dict[str, Any]],
-    response_text: str,
-    artifact_events: list[dict[str, Any]],
-) -> str:
-    user_messages = [
-        _normalize_text(_message_content(message))
-        for message in messages
-        if str(message.get("role", "")).lower() == "user"
-    ]
-    sections = [
-        ("Goal", goal),
-        ("First user message", user_messages[0] if user_messages else ""),
-        ("Latest user message", user_messages[-1] if user_messages else ""),
-        ("Assistant result", _trim(response_text, 400)),
-        ("Artifacts/tools", _artifact_summary(artifact_events)),
-    ]
-    lines = [f"{label}: {_trim(value, 900)}" for label, value in sections if _normalize_text(value)]
-    lines.append('Return JSON only, for example: {"title":"RareSpot Burrow Quantification"}')
-    return "\n".join(lines)
-
-
-def _artifact_summary(artifact_events: list[dict[str, Any]]) -> str:
-    summaries: list[str] = []
-    for event in artifact_events[:8]:
-        payload = event.get("payload") if isinstance(event, dict) else None
-        if not isinstance(payload, dict):
-            continue
-        parts = [
-            str(payload.get("kind") or "").strip(),
-            str(payload.get("title") or "").strip(),
-            str(payload.get("path") or "").strip(),
-            str(payload.get("tool_name") or "").strip(),
-        ]
-        summary = " ".join(part for part in parts if part)
-        if summary:
-            summaries.append(summary)
-    return "; ".join(summaries)
-
-
-def _first_user_message(messages: list[dict[str, Any]]) -> str:
-    for message in messages:
-        if str(message.get("role", "")).lower() == "user":
-            return _message_content(message)
-    return ""
-
-
-def _message_content(message: Any) -> str:
-    if isinstance(message, str):
-        return message
-    content = getattr(message, "content", None)
-    if content is not None:
-        return _content_text(content)
-    if isinstance(message, dict):
-        return _content_text(message.get("content"))
-    return str(message)
-
-
-def _content_text(content: Any) -> str:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list | tuple):
-        return " ".join(_content_text(item) for item in content)
-    if isinstance(content, dict):
-        return _content_text(content.get("text") or content.get("content") or "")
-    return "" if content is None else str(content)
-
-
-def _response_content(response: Any) -> str:
-    content = getattr(response, "content", None)
-    if content is not None:
-        return _content_text(content)
-    return _content_text(response)
+def _artifact_summary(outputs: Sequence[dict[str, Any]]) -> str:
+    files = [output["payload"] for output in outputs[:8]]
+    keys = ("kind", "title", "path", "tool_name")
+    return "; ".join(" ".join(file[key] for key in keys) for file in files)
 
 
 def _json_title(text: str) -> str:

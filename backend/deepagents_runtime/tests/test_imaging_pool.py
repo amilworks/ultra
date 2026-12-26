@@ -22,15 +22,15 @@ def test_image_pool_recovers_from_worker_crash():
     async def run():
         pool = ImagePool(workers=2, prefer_real=False)  # StubEngine workers
         try:
-            assert await pool.call("formats")  # warm + spin up workers
+            assert await pool.call("meta", "a.czi")  # warm + spin up workers
             pids = list(getattr(pool._ex, "_processes", {}).keys())
             assert pids, "expected at least one worker process"
             os.kill(pids[0], signal.SIGKILL)  # crash a worker
             await asyncio.sleep(0.6)  # let the executor notice the dead worker
             # Must NOT raise BrokenProcessPool — the pool rebuilds and the request retries.
-            assert await pool.call("formats")
+            assert await pool.call("meta", "a.czi")
             for _ in range(5):  # and stays healthy afterward
-                assert await pool.call("formats")
+                assert await pool.call("meta", "a.czi")
         finally:
             pool.shutdown()
 
@@ -50,7 +50,7 @@ def test_image_pool_reclaims_hung_worker_on_timeout():
             # path. Do not require a freshly spawned worker process to cold-start
             # and serve the health probe inside that same artificial budget.
             pool.call_timeout = 5.0
-            assert await pool.call("formats")  # pool recovered, still serving
+            assert await pool.call("meta", "a.czi")  # pool recovered, still serving
         finally:
             pool.shutdown()
 

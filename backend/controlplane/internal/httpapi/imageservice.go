@@ -3,7 +3,6 @@ package httpapi
 import (
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -21,8 +20,6 @@ const (
 	defaultScalarVolumeInFlightBytes int64 = 256 << 20
 	maxImageTileEdge                       = 1024
 	maxCompositeImageChannels              = 8
-	maxImageAtlasGridEdge                  = 4096
-	maxImageAtlasCells                     = 65536
 )
 
 func copyQueryValueIfPresent(dst, src url.Values, key string) {
@@ -49,75 +46,16 @@ func parseImageTileSize(query url.Values) (string, bool, error) {
 	return strconv.Itoa(size), true, nil
 }
 
-type imageAtlasOptions struct {
-	level, rows, cols, scale                             string
-	levelPresent, rowsPresent, colsPresent, scalePresent bool
-}
-
-func parseImageAtlasOptions(query url.Values) (imageAtlasOptions, error) {
-	var options imageAtlasOptions
-	var err error
-	options.level, options.levelPresent, err = exactRawQueryValue(query, []string{"level"}, "atlas level")
+func parseImageAtlasLevel(query url.Values) (string, bool, error) {
+	raw, present, err := exactRawQueryValue(query, []string{"level"}, "atlas level")
+	if err != nil || !present {
+		return "", present, err
+	}
+	level, err := parseExactNonNegativeDecimal(raw, "atlas level")
 	if err != nil {
-		return imageAtlasOptions{}, err
+		return "", true, err
 	}
-	options.rows, options.rowsPresent, err = exactRawQueryValue(query, []string{"grid_rows"}, "atlas grid rows")
-	if err != nil {
-		return imageAtlasOptions{}, err
-	}
-	options.cols, options.colsPresent, err = exactRawQueryValue(query, []string{"grid_cols"}, "atlas grid columns")
-	if err != nil {
-		return imageAtlasOptions{}, err
-	}
-	options.scale, options.scalePresent, err = exactRawQueryValue(query, []string{"scale"}, "atlas scale")
-	if err != nil {
-		return imageAtlasOptions{}, err
-	}
-	if options.levelPresent {
-		level, parseErr := parseExactNonNegativeDecimal(options.level, "atlas level")
-		if parseErr != nil {
-			return imageAtlasOptions{}, parseErr
-		}
-		options.level = strconv.Itoa(level)
-	}
-	if options.rowsPresent != options.colsPresent {
-		return imageAtlasOptions{}, errors.New("atlas grid rows and columns must be supplied together")
-	}
-	if options.rowsPresent {
-		rows, rowsErr := parseExactNonNegativeDecimal(options.rows, "atlas grid rows")
-		cols, colsErr := parseExactNonNegativeDecimal(options.cols, "atlas grid columns")
-		if rowsErr != nil {
-			return imageAtlasOptions{}, rowsErr
-		}
-		if colsErr != nil {
-			return imageAtlasOptions{}, colsErr
-		}
-		if rows < 1 || cols < 1 || rows > maxImageAtlasGridEdge || cols > maxImageAtlasGridEdge || rows > maxImageAtlasCells/cols {
-			return imageAtlasOptions{}, fmt.Errorf("atlas grid must contain 1 to %d bounded cells", maxImageAtlasCells)
-		}
-		options.rows, options.cols = strconv.Itoa(rows), strconv.Itoa(cols)
-	}
-	if options.scalePresent {
-		scale, parseErr := strconv.ParseFloat(options.scale, 64)
-		if parseErr != nil || math.IsNaN(scale) || math.IsInf(scale, 0) || scale <= 0 || scale > 1 {
-			return imageAtlasOptions{}, errors.New("atlas scale must be greater than 0 and at most 1")
-		}
-		options.scale = strconv.FormatFloat(scale, 'g', -1, 64)
-	}
-	return options, nil
-}
-
-func (options imageAtlasOptions) apply(query url.Values) {
-	if options.levelPresent {
-		query.Set("level", options.level)
-	}
-	if options.rowsPresent {
-		query.Set("grid_rows", options.rows)
-		query.Set("grid_cols", options.cols)
-	}
-	if options.scalePresent {
-		query.Set("scale", options.scale)
-	}
+	return strconv.Itoa(level), true, nil
 }
 
 func parseImageSliceOptions(query url.Values) (url.Values, error) {
@@ -597,9 +535,9 @@ func (deps ServerDeps) handleServeUploadAtlas(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusUnprocessableEntity, selectorErr)
 		return
 	}
-	atlasOptions, optionsErr := parseImageAtlasOptions(r.URL.Query())
-	if optionsErr != nil {
-		writeError(w, http.StatusUnprocessableEntity, optionsErr)
+	level, levelPresent, levelErr := parseImageAtlasLevel(r.URL.Query())
+	if levelErr != nil {
+		writeError(w, http.StatusUnprocessableEntity, levelErr)
 		return
 	}
 	sourcePath, ok := resolveAuthorizedUploadStorage(w, authorization)
@@ -622,7 +560,9 @@ func (deps ServerDeps) handleServeUploadAtlas(w http.ResponseWriter, r *http.Req
 	query := url.Values{}
 	// channels/channel_colors composite a multi-channel z-stack into an RGB atlas
 	// for the 3D fluorescence volume render.
-	atlasOptions.apply(query)
+	if levelPresent {
+		query.Set("level", level)
+	}
 	selectors.apply(query)
 	deps.imageService().proxyPicture(w, r, deps.imageCache, "/atlas", query, derivedPath, sourcePath)
 }

@@ -67,7 +67,7 @@ func TestV2UploadTilesAndAtlasProxyImageService(t *testing.T) {
 	wantPNG := []byte("\x89PNG\r\n\x1a\nFAKE")
 	var gotTilePath, gotAtlasPath, gotLevel, gotCol, gotRow string
 	var gotChannels, gotChannelColors, gotCacheKey, gotTileT, gotTileZ string
-	var gotAtlasChannels, gotAtlasColors, gotAtlasT string
+	var gotAtlasChannels, gotAtlasColors, gotAtlasT, gotAtlasLevel string
 	imageSvc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/tile":
@@ -78,7 +78,8 @@ func TestV2UploadTilesAndAtlasProxyImageService(t *testing.T) {
 		case "/atlas":
 			q := r.URL.Query()
 			gotAtlasPath = q.Get("path")
-			gotAtlasChannels, gotAtlasColors, gotAtlasT = q.Get("channels"), q.Get("channel_colors"), q.Get("t")
+			gotAtlasChannels, gotAtlasColors = q.Get("channels"), q.Get("channel_colors")
+			gotAtlasT, gotAtlasLevel = q.Get("t"), q.Get("level")
 		default:
 			http.NotFound(w, r)
 			return
@@ -126,7 +127,7 @@ func TestV2UploadTilesAndAtlasProxyImageService(t *testing.T) {
 	}
 
 	// Authorized atlas request is proxied.
-	atlasReq := httptest.NewRequest(http.MethodGet, "/v2/uploads/"+fileID+"/atlas?level=2&grid_rows=4&grid_cols=5&t=0&channels=1&channel_colors=%2300ff00", nil)
+	atlasReq := httptest.NewRequest(http.MethodGet, "/v2/uploads/"+fileID+"/atlas?level=2&t=0&channels=1&channel_colors=%2300ff00", nil)
 	setProxyOwnerHeaders(atlasReq)
 	atlasRec := httptest.NewRecorder()
 	router.ServeHTTP(atlasRec, atlasReq)
@@ -139,8 +140,8 @@ func TestV2UploadTilesAndAtlasProxyImageService(t *testing.T) {
 	if !strings.Contains(gotAtlasPath, fileID) {
 		t.Fatalf("atlas path = %q, want resolved storage path containing %q", gotAtlasPath, fileID)
 	}
-	if gotAtlasT != "0" || gotAtlasChannels != "1" || gotAtlasColors != "#00ff00" {
-		t.Fatalf("atlas identity t=%q channels=%q colors=%q", gotAtlasT, gotAtlasChannels, gotAtlasColors)
+	if gotAtlasT != "0" || gotAtlasLevel != "2" || gotAtlasChannels != "1" || gotAtlasColors != "#00ff00" {
+		t.Fatalf("atlas identity t=%q level=%q channels=%q colors=%q", gotAtlasT, gotAtlasLevel, gotAtlasChannels, gotAtlasColors)
 	}
 
 	// Ownership is enforced before the proxy: a different user gets 404.
@@ -263,8 +264,6 @@ func TestV2UploadImageProxiesRejectMalformedSelectorsBeforeUpstream(t *testing.T
 		{name: "slice y cannot be ignored", requestPath: "/v2/uploads/" + plainID + "/slice?y=1"},
 		{name: "atlas duplicate level", requestPath: "/v2/uploads/" + plainID + "/atlas?level=0&level=1"},
 		{name: "atlas negative level", requestPath: "/v2/uploads/" + plainID + "/atlas?level=-1"},
-		{name: "atlas zero rows", requestPath: "/v2/uploads/" + plainID + "/atlas?grid_rows=0&grid_cols=1"},
-		{name: "atlas incomplete grid", requestPath: "/v2/uploads/" + plainID + "/atlas?grid_rows=2"},
 		{name: "tile duplicate size", requestPath: "/v2/uploads/" + plainID + "/tiles/z/0/0/0?size=128&size=256"},
 	}
 	for _, tc := range cases {
@@ -318,7 +317,7 @@ func TestV2OwnedMalformedViewerSelectorsWinBeforeUnavailableStorage(t *testing.T
 	for _, requestPath := range []string{
 		"/v2/uploads/" + fileID + "/tiles/x/0/0/0",
 		"/v2/uploads/" + fileID + "/slice?channels=not-an-index",
-		"/v2/uploads/" + fileID + "/atlas?grid_rows=0&grid_cols=1",
+		"/v2/uploads/" + fileID + "/atlas?level=-1",
 	} {
 		req := httptest.NewRequest(http.MethodGet, requestPath, nil)
 		setProxyOwnerHeaders(req)

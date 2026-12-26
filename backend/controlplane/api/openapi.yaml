@@ -1663,18 +1663,6 @@ paths:
         - name: level
           in: query
           schema: { type: integer, minimum: 0 }
-        - name: grid_rows
-          in: query
-          description: Grid rows; must be paired with grid_cols and the product must not exceed 65536.
-          schema: { type: integer, minimum: 1, maximum: 4096 }
-        - name: grid_cols
-          in: query
-          description: Grid columns; must be paired with grid_rows and the product must not exceed 65536.
-          schema: { type: integer, minimum: 1, maximum: 4096 }
-        - name: scale
-          in: query
-          description: Finite atlas scale greater than zero and at most one.
-          schema: { type: number, minimum: 0, exclusiveMinimum: true, maximum: 1 }
         - name: channels
           in: query
           description: Ordered comma-separated zero-based source channel indices (maximum 8).

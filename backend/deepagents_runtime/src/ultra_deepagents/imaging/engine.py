@@ -20,7 +20,7 @@ Tests may explicitly select:
   can be exercised without native image dependencies.
 
 Image-returning methods return encoded PNG ``bytes``; ``meta``/``histogram``
-return plain dicts; ``formats`` returns the engine's supported format names.
+return plain dicts.
 """
 
 from __future__ import annotations
@@ -276,10 +276,6 @@ class EngineUnavailable(RuntimeError):  # noqa: N818 - stable public exception n
 class ImageEngine(Protocol):
     """Decode/convert operations the image service needs from the engine."""
 
-    def formats(self) -> list[str]:
-        """Supported format names (as the engine reports them)."""
-        ...
-
     def meta(self, path: str) -> dict[str, Any]:
         """Image metadata dict (dims, channels, resolution, ...)."""
         ...
@@ -296,26 +292,9 @@ class ImageEngine(Protocol):
         z: int = 0,
         channels: Sequence[int] | None = None,
         colors: Any = None,
-        windows: Any = None,
     ) -> bytes:
         """One embedded tile as PNG (bounded read). ``colors`` enables additive
         multi-channel LUT compositing."""
-        ...
-
-    def region(
-        self,
-        path: str,
-        *,
-        x1: int,
-        y1: int,
-        x2: int,
-        y2: int,
-        region_scale: float | None = None,
-        channels: Sequence[int] | None = None,
-        colors: Any = None,
-        windows: Any = None,
-    ) -> bytes:
-        """An arbitrary region of interest as PNG (bounded read)."""
         ...
 
     def slice_plane(
@@ -325,10 +304,8 @@ class ImageEngine(Protocol):
         z: int | None = None,
         t: int | None = None,
         level: int | None = None,
-        plane_scale: float | None = None,
         channels: Sequence[int] | None = None,
         colors: Any = None,
-        windows: Any = None,
         full_resolution: bool = True,
         scalar_render_mode: str = "intensity",
         scalar_threshold_value: float | None = None,
@@ -347,7 +324,6 @@ class ImageEngine(Protocol):
         level: int | None = None,
         channels: Sequence[int] | None = None,
         colors: Any = None,
-        windows: Any = None,
     ) -> bytes:
         """A thumbnail (or one z-scrub frame when ``z`` is set) as PNG."""
         ...
@@ -356,13 +332,10 @@ class ImageEngine(Protocol):
         self,
         path: str,
         *,
-        grid: tuple[int, int] | None = None,
         level: int | None = None,
-        atlas_scale: float | None = None,
         t: int = 0,
         channels: Sequence[int] | None = None,
         colors: Any = None,
-        windows: Any = None,
     ) -> bytes:
         """A texture atlas (z-stack -> 2D grid) as PNG. ``colors`` enables
         additive multi-channel LUT compositing of the stack."""
@@ -443,13 +416,6 @@ class LibBioImageEngine(_Hdf5EngineMixin):
         return self._semantic_tiff_engine
 
     # -- public API -----------------------------------------------------------------
-    def formats(self) -> list[str]:
-        fmts = getattr(self._bim, "formats", {})
-        try:
-            return sorted(fmts.keys()) if hasattr(fmts, "keys") else list(fmts)
-        except Exception:  # pragma: no cover
-            return []
-
     def meta(self, path: str) -> dict[str, Any]:
         return dict(self._bim.meta(path, self._cache))
 
@@ -555,7 +521,6 @@ class LibBioImageEngine(_Hdf5EngineMixin):
         z=0,
         channels=None,
         colors=None,
-        windows=None,
     ) -> bytes:
         meta = dict(self._bim.meta(path, self._cache))
         time_index = _validate_native_axis(t, "time", _native_axis_count(meta, "time"))
@@ -578,7 +543,6 @@ class LibBioImageEngine(_Hdf5EngineMixin):
                         out_depth=pipelines.DEPTH_SCALAR_F32,
                     ),
                     colors,
-                    windows,
                 )
             if not self._is_display_photo(path):
                 # Scalar/scientific: apply ONE global window to every tile (per-tile
@@ -623,7 +587,6 @@ class LibBioImageEngine(_Hdf5EngineMixin):
                 tile_size=tile_size,
                 channels=channels,
                 colors=colors,
-                windows=windows,
                 original=exc,
             )
 
@@ -633,7 +596,7 @@ class LibBioImageEngine(_Hdf5EngineMixin):
     _TILE_FALLBACK_MAX_PIXELS = 64 * 1024 * 1024  # 64 MP (e.g. 8k x 8k)
 
     def _tile_base_fallback(
-        self, path, *, col, row, tile_size, channels, colors, windows, original
+        self, path, *, col, row, tile_size, channels, colors, original
     ) -> bytes:
         """Serve a level-0 tile by reading the NATIVE full plane and cropping.
 
@@ -678,9 +641,7 @@ class LibBioImageEngine(_Hdf5EngineMixin):
             return crop
 
         if colors:
-            rgb = fusion.composite_channels(
-                _plane(pipelines.DEPTH_SCALAR_F32), colors, np=np, windows=windows
-            )
+            rgb = fusion.composite_channels(_plane(pipelines.DEPTH_SCALAR_F32), colors, np=np)
             buf = io.BytesIO()
             self._Image.fromarray(rgb).save(buf, format="PNG")
             return buf.getvalue()
@@ -694,52 +655,6 @@ class LibBioImageEngine(_Hdf5EngineMixin):
             )
         return self._encode_png(_plane(self._display_out_depth(path)))
 
-    def region(
-        self, path, *, x1, y1, x2, y2, region_scale=None, channels=None, colors=None, windows=None
-    ) -> bytes:
-        channels = self._bounded_default_channels(path, channels)
-        if colors:
-            return self._render_fused(
-                path,
-                pipelines.region(
-                    x1,
-                    y1,
-                    x2,
-                    y2,
-                    region_scale=region_scale,
-                    channels=channels,
-                    out_depth=pipelines.DEPTH_SCALAR_F32,
-                ),
-                colors,
-                windows,
-            )
-        if not self._is_display_photo(path):
-            return self._render_windowed(
-                path,
-                pipelines.region(
-                    x1,
-                    y1,
-                    x2,
-                    y2,
-                    region_scale=region_scale,
-                    channels=channels,
-                    out_depth=pipelines.DEPTH_SCALAR_F32,
-                ),
-                self._display_global_windows(path, channels),
-            )
-        return self._render(
-            path,
-            pipelines.region(
-                x1,
-                y1,
-                x2,
-                y2,
-                region_scale=region_scale,
-                channels=channels,
-                out_depth=self._display_out_depth(path),
-            ),
-        )
-
     def slice_plane(
         self,
         path,
@@ -747,10 +662,8 @@ class LibBioImageEngine(_Hdf5EngineMixin):
         z=None,
         t=None,
         level=None,
-        plane_scale=None,
         channels=None,
         colors=None,
-        windows=None,
         full_resolution=True,
         scalar_render_mode="intensity",
         scalar_threshold_value=None,
@@ -765,10 +678,8 @@ class LibBioImageEngine(_Hdf5EngineMixin):
                 z=z,
                 t=t,
                 level=level,
-                plane_scale=plane_scale,
                 channels=channels,
                 colors=colors,
-                windows=windows,
                 full_resolution=full_resolution,
                 scalar_render_mode=scalar_render_mode,
                 scalar_threshold_value=scalar_threshold_value,
@@ -803,7 +714,6 @@ class LibBioImageEngine(_Hdf5EngineMixin):
             pipeline = pipelines.page_plane(
                 z,
                 level=level,
-                plane_scale=plane_scale,
                 channels=channels,
                 out_depth=out_depth,
                 max_dim=scrub_max_dim,
@@ -813,13 +723,12 @@ class LibBioImageEngine(_Hdf5EngineMixin):
                 z=z,
                 t=t,
                 level=level,
-                plane_scale=plane_scale,
                 channels=channels,
                 out_depth=out_depth,
                 max_dim=scrub_max_dim,
             )
         if colors:
-            return self._render_fused(path, pipeline, colors, windows)
+            return self._render_fused(path, pipeline, colors)
         return self._render(path, pipeline)
 
     def thumbnail(
@@ -832,7 +741,6 @@ class LibBioImageEngine(_Hdf5EngineMixin):
         level=None,
         channels=None,
         colors=None,
-        windows=None,
     ) -> bytes:
         hdf5_png = self._maybe_hdf5_thumbnail(path, max_size)
         if hdf5_png is not None:
@@ -846,7 +754,6 @@ class LibBioImageEngine(_Hdf5EngineMixin):
                 level=level,
                 channels=channels,
                 colors=colors,
-                windows=windows,
             )
         channels = self._bounded_default_channels(path, channels)
         if level is None:
@@ -875,7 +782,6 @@ class LibBioImageEngine(_Hdf5EngineMixin):
                             out_depth=pipelines.DEPTH_SCALAR_F32,
                         ),
                         colors,
-                        windows,
                     )
                 return self._render(
                     path,
@@ -897,12 +803,9 @@ class LibBioImageEngine(_Hdf5EngineMixin):
         self,
         path,
         *,
-        grid=None,
         level=None,
-        atlas_scale=None,
         channels=None,
         colors=None,
-        windows=None,
         t=0,
     ) -> bytes:
         """Assemble a z-stack texture atlas (the 3D slice_stack volume source).
@@ -921,15 +824,14 @@ class LibBioImageEngine(_Hdf5EngineMixin):
         from ultra_deepagents.imaging.atlas import compose_atlas_png
 
         plan = self.atlas_plan(path, channels=channels, colors=colors, level=level, t=t)
-        if windows is None:
-            windows = self.atlas_windows(
-                path,
-                depth=plan["depth"],
-                level=plan["read_level"],
-                channels=plan["read_channels"],
-                paged=plan["paged"],
-                t=plan["t"],
-            )
+        windows = self.atlas_windows(
+            path,
+            depth=plan["depth"],
+            level=plan["read_level"],
+            channels=plan["read_channels"],
+            paged=plan["paged"],
+            t=plan["t"],
+        )
         cells = [
             self.atlas_cell(
                 path,
@@ -1516,7 +1418,7 @@ class LibBioImageEngine(_Hdf5EngineMixin):
         arr = self._bim.read(path, pipeline, self._cache)
         return self._encode_png(_window_to_uint8(arr, windows, self._np))
 
-    def _render_fused(self, path: str, pipeline: str, colors, windows=None) -> bytes:
+    def _render_fused(self, path: str, pipeline: str, colors) -> bytes:
         # Read the selected channels as raw float (the pipeline carries
         # -depth 32,D,F) and additively composite them with their LUT colors,
         # each channel windowed on its own robust percentile range.
@@ -1528,7 +1430,7 @@ class LibBioImageEngine(_Hdf5EngineMixin):
             raise ValueError(
                 f"engine returned an empty region (shape {getattr(arr, 'shape', None)})"
             )
-        rgb = fusion.composite_channels(arr, colors, np=self._np, windows=windows)
+        rgb = fusion.composite_channels(arr, colors, np=self._np)
         buf = io.BytesIO()
         self._Image.fromarray(rgb).save(buf, format="PNG")
         return buf.getvalue()
@@ -1566,17 +1468,12 @@ class StubEngine(_Hdf5EngineMixin):
     the hdf5 endpoints are exercised end-to-end against synthetic fixtures in tests.
     """
 
-    _FORMATS = ["ome-tiff", "tiff", "czi", "nd2", "dicom", "nifti", "svs", "ndpi", "png", "jpeg"]
-
     def __init__(self) -> None:
         try:
             from PIL import Image
         except Exception as exc:  # pragma: no cover
             raise EngineUnavailable("StubEngine requires Pillow") from exc
         self._Image = Image
-
-    def formats(self) -> list[str]:
-        return list(self._FORMATS)
 
     def meta(self, path: str) -> dict[str, Any]:
         seed = _seed(path)
@@ -1603,19 +1500,11 @@ class StubEngine(_Hdf5EngineMixin):
         z=0,
         channels=None,
         colors=None,
-        windows=None,
     ) -> bytes:
         return self._png(
             tile_size,
             tile_size,
             _seed(path, "tile", level, col, row, t, z, channels, colors),
-        )
-
-    def region(
-        self, path, *, x1, y1, x2, y2, region_scale=None, channels=None, colors=None, windows=None
-    ) -> bytes:
-        return self._png(
-            min(x2 - x1, 1024), min(y2 - y1, 1024), _seed(path, "region", x1, y1, x2, y2, colors)
         )
 
     def slice_plane(
@@ -1625,10 +1514,8 @@ class StubEngine(_Hdf5EngineMixin):
         z=None,
         t=None,
         level=None,
-        plane_scale=None,
         channels=None,
         colors=None,
-        windows=None,
         full_resolution=True,
         scalar_render_mode="intensity",
         scalar_threshold_value=None,
@@ -1646,7 +1533,6 @@ class StubEngine(_Hdf5EngineMixin):
         level=None,
         channels=None,
         colors=None,
-        windows=None,
     ) -> bytes:
         return self._png(max_size, max_size, _seed(path, "thumb", z, t, level, colors))
 
@@ -1654,15 +1540,12 @@ class StubEngine(_Hdf5EngineMixin):
         self,
         path,
         *,
-        grid=None,
         level=None,
-        atlas_scale=None,
         channels=None,
         colors=None,
-        windows=None,
         t=0,
     ) -> bytes:
-        return self._png(512, 512, _seed(path, "atlas", grid, level, t, channels, colors))
+        return self._png(512, 512, _seed(path, "atlas", level, t, channels, colors))
 
     def histogram(self, path, *, bins=256, channels=None, t=0, scope="volume") -> dict[str, Any]:
         seed = _seed(path, "hist", bins)
@@ -1899,9 +1782,6 @@ class Hdf5OnlyEngine(_Hdf5EngineMixin):
     def _refuse(self):
         raise ValueError(self._REFUSAL)
 
-    def formats(self) -> list[str]:
-        return ["h5", "hdf5", "hdf", "dream3d"]
-
     def meta(self, path: str) -> dict[str, Any]:
         return self._refuse()
 
@@ -1917,12 +1797,6 @@ class Hdf5OnlyEngine(_Hdf5EngineMixin):
         z=0,
         channels=None,
         colors=None,
-        windows=None,
-    ) -> bytes:
-        return self._refuse()
-
-    def region(
-        self, path, *, x1, y1, x2, y2, region_scale=None, channels=None, colors=None, windows=None
     ) -> bytes:
         return self._refuse()
 
@@ -1933,10 +1807,8 @@ class Hdf5OnlyEngine(_Hdf5EngineMixin):
         z=None,
         t=None,
         level=None,
-        plane_scale=None,
         channels=None,
         colors=None,
-        windows=None,
         full_resolution=True,
         scalar_render_mode="intensity",
         scalar_threshold_value=None,
@@ -1955,7 +1827,6 @@ class Hdf5OnlyEngine(_Hdf5EngineMixin):
         level=None,
         channels=None,
         colors=None,
-        windows=None,
     ) -> bytes:
         hdf5_png = self._maybe_hdf5_thumbnail(path, max_size)
         return hdf5_png if hdf5_png is not None else self._refuse()
@@ -1964,12 +1835,9 @@ class Hdf5OnlyEngine(_Hdf5EngineMixin):
         self,
         path,
         *,
-        grid=None,
         level=None,
-        atlas_scale=None,
         channels=None,
         colors=None,
-        windows=None,
         t=0,
     ) -> bytes:
         return self._refuse()

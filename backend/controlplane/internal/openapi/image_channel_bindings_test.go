@@ -9,7 +9,7 @@ func TestImageChannelContract(t *testing.T) {
 	for path, requiredParams := range map[string][]string{
 		"/v2/uploads/{file_id}/slice":                                  {"axis", "x", "y", "z", "level", "c", "channel", "channels", "channel_colors", "cache_key", "t", "time", "timepoint"},
 		"/v2/uploads/{file_id}/tiles/{axis}/{level}/{tile_x}/{tile_y}": {"size", "c", "channel", "channels", "channel_colors", "cache_key"},
-		"/v2/uploads/{file_id}/atlas":                                  {"t", "level", "grid_rows", "grid_cols", "scale", "c", "channel", "channels", "channel_colors"},
+		"/v2/uploads/{file_id}/atlas":                                  {"t", "level", "c", "channel", "channels", "channel_colors"},
 	} {
 		operation := document.Paths.Find(path).Get
 		for _, name := range requiredParams {

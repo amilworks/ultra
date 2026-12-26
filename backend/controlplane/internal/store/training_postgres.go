@@ -443,6 +443,23 @@ WHERE job_id = $1`, strings.TrimSpace(jobID)))
 	return job, nil
 }
 
+// GetHeldTrainingJob returns an open job to the worker that holds it.
+func (s *PostgresStore) GetHeldTrainingJob(ctx context.Context, jobID string, leaseToken string) (domain.TrainingJobRecord, error) {
+	job, err := s.GetTrainingJob(ctx, jobID)
+	if err != nil {
+		return domain.TrainingJobRecord{}, err
+	}
+	var heldToken string
+	err = s.pool.QueryRow(ctx, `SELECT lease_token FROM control_training_job_leases WHERE job_id = $1`, job.JobID).Scan(&heldToken)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return domain.TrainingJobRecord{}, mapPgError(err)
+	}
+	if err := checkTrainingJobHeld(job, leaseToken, heldToken); err != nil {
+		return domain.TrainingJobRecord{}, err
+	}
+	return job, nil
+}
+
 func (s *PostgresStore) ListTrainingJobs(ctx context.Context, modelKey string, status string, limit int) ([]domain.TrainingJobRecord, error) {
 	rows, err := s.pool.Query(ctx, `
 SELECT `+trainingJobSelectColumns+`
@@ -582,7 +599,15 @@ func (s *PostgresStore) AppendTrainingJobEvent(ctx context.Context, input domain
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if _, err := lockTrainingJobTx(ctx, tx, input.JobID); err != nil {
+	job, err := lockTrainingJobTx(ctx, tx, input.JobID)
+	if err != nil {
+		return domain.TrainingJobEventRecord{}, err
+	}
+	lease, err := trainingJobLeaseTx(ctx, tx, job.JobID)
+	if err != nil {
+		return domain.TrainingJobEventRecord{}, err
+	}
+	if err := checkTrainingLease(input.LeaseToken, lease.LeaseToken); err != nil {
 		return domain.TrainingJobEventRecord{}, err
 	}
 	event, err := appendTrainingJobEventTx(ctx, tx, input)

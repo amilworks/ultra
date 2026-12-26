@@ -14,6 +14,7 @@ import (
 type trainingJobStore interface {
 	CreateTrainingJob(context.Context, domain.CreateTrainingJobInput) (domain.TrainingJobRecord, error)
 	GetTrainingJob(context.Context, string) (domain.TrainingJobRecord, error)
+	GetHeldTrainingJob(context.Context, string, string) (domain.TrainingJobRecord, error)
 	UpdateTrainingJobStatus(context.Context, domain.UpdateTrainingJobStatusInput) (domain.TrainingJobRecord, error)
 	AcquireTrainingJobLease(context.Context, domain.AcquireTrainingJobLeaseInput) (domain.TrainingJobLeaseRecord, domain.TrainingJobRecord, error)
 	RenewTrainingJobLease(context.Context, domain.RenewTrainingJobLeaseInput) (domain.TrainingJobLeaseRecord, error)
@@ -69,7 +70,7 @@ func leaseTrainingJob(t *testing.T, s trainingJobStore, jobID, workerID string, 
 	return lease
 }
 
-func TestOnlyTheLeaseHolderUpdatesATrainingJob(t *testing.T) {
+func TestOnlyTheLeaseHolderReportsAboutATrainingJob(t *testing.T) {
 	onBothStores(t, func(t *testing.T, s trainingJobStore) {
 		ctx := context.Background()
 		job := newTrainingJob(t, s)
@@ -77,23 +78,49 @@ func TestOnlyTheLeaseHolderUpdatesATrainingJob(t *testing.T) {
 			_, err := s.UpdateTrainingJobStatus(ctx, domain.UpdateTrainingJobStatusInput{JobID: job.JobID, LeaseToken: token, Status: status, Error: "from " + token})
 			return err
 		}
+		event := func(token string) error {
+			_, err := s.AppendTrainingJobEvent(ctx, domain.AppendTrainingJobEventInput{JobID: job.JobID, LeaseToken: token, EventType: "training.progress"})
+			return err
+		}
+		result := func(token string) error {
+			held, err := s.GetHeldTrainingJob(ctx, job.JobID, token)
+			if err == nil && held.JobID != job.JobID {
+				t.Errorf("held job = %+v", held)
+			}
+			return err
+		}
+		refused := func(who, token string, statuses ...string) {
+			t.Helper()
+			for _, status := range statuses {
+				if err := report(token, status); !errors.Is(err, ErrConflict) {
+					t.Fatalf("status %q from %s: %v, want a conflict", status, who, err)
+				}
+			}
+			if err := result(token); !errors.Is(err, ErrConflict) {
+				t.Fatalf("result from %s: %v, want a conflict", who, err)
+			}
+		}
+
+		// A worker that does not know the model says so before it takes the job.
+		if err := event(""); err != nil {
+			t.Fatalf("event of a job that nobody has taken: %v", err)
+		}
+		refused("nobody", "", "running", "succeeded", "canceled")
+
 		start := domain.Now().Add(-time.Hour)
 		first := leaseTrainingJob(t, s, job.JobID, "first", start)
 		second := leaseTrainingJob(t, s, job.JobID, "second", start.Add(2*time.Minute))
-		for _, token := range []string{"", "made-up", first.LeaseToken} {
-			for _, status := range []string{"running", "failed", "succeeded"} {
-				if err := report(token, status); !errors.Is(err, ErrConflict) {
-					t.Fatalf("report %q with token %q: %v, want a conflict", status, token, err)
-				}
+		for who, token := range map[string]string{"nobody": "", "a stranger": "made-up", "the first worker": first.LeaseToken} {
+			refused(who, token, "running", "failed", "succeeded")
+			if err := event(token); !errors.Is(err, ErrConflict) {
+				t.Fatalf("event from %s: %v, want a conflict", who, err)
 			}
 		}
 		// The second lease has run out as well, but nobody took the job since.
-		if err := report(second.LeaseToken, "failed"); err != nil {
+		if err := errors.Join(event(second.LeaseToken), result(second.LeaseToken), report(second.LeaseToken, "failed")); err != nil {
 			t.Fatalf("the holder was refused: %v", err)
 		}
-		if err := report(second.LeaseToken, "succeeded"); !errors.Is(err, ErrConflict) {
-			t.Fatalf("a finished job changed: %v", err)
-		}
+		refused("the last holder of a finished job", second.LeaseToken, "running", "succeeded")
 		if err := report("", "failed"); err != nil {
 			t.Fatalf("a repeated report was refused: %v", err)
 		}
@@ -172,11 +199,12 @@ func TestARetrainRequestEndsWithItsJob(t *testing.T) {
 	onBothStores(t, func(t *testing.T, s trainingJobStore) {
 		for jobStatus, want := range map[string]string{"succeeded": "completed", "failed": "failed", "canceled": "failed"} {
 			job, other := newTrainingJob(t, s), newTrainingJob(t, s)
+			lease := leaseTrainingJob(t, s, job.JobID, "trainer", time.Time{})
 			for _, status := range []string{"running", jobStatus} {
 				if got := retrainRequest(t, s, job.JobID); got.Status != "queued" || got.FinishedAt != nil {
 					t.Fatalf("the request of an open job is %+v", got)
 				}
-				if _, err := s.UpdateTrainingJobStatus(context.Background(), domain.UpdateTrainingJobStatusInput{JobID: job.JobID, Status: status, Error: "message of " + status}); err != nil {
+				if _, err := s.UpdateTrainingJobStatus(context.Background(), domain.UpdateTrainingJobStatusInput{JobID: job.JobID, LeaseToken: lease.LeaseToken, Status: status, Error: "message of " + status}); err != nil {
 					t.Fatal(err)
 				}
 			}

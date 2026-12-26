@@ -136,8 +136,10 @@ func TestTrainingJobStatusTransitionsStampTimestamps(t *testing.T) {
 		t.Fatalf("missing job: err = %v, want ErrNotFound", err)
 	}
 
+	lease := leaseTrainingJob(t, memory, job.JobID, "trainer", time.Time{})
 	running, err := memory.UpdateTrainingJobStatus(ctx, domain.UpdateTrainingJobStatusInput{
 		JobID:             job.JobID,
+		LeaseToken:        lease.LeaseToken,
 		Status:            "running",
 		ProgressCompleted: 5,
 		ProgressTotal:     3,
@@ -156,6 +158,7 @@ func TestTrainingJobStatusTransitionsStampTimestamps(t *testing.T) {
 	for _, terminal := range []string{"succeeded", "failed", "canceled"} {
 		result, err := memory.UpdateTrainingJobStatus(ctx, domain.UpdateTrainingJobStatusInput{
 			JobID:         job.JobID,
+			LeaseToken:    lease.LeaseToken,
 			Status:        terminal,
 			Error:         "boom",
 			OutputSummary: domain.JSONMap{"exit": terminal},
@@ -178,7 +181,8 @@ func TestTrainingJobStatusTransitionsStampTimestamps(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			running, err = memory.UpdateTrainingJobStatus(ctx, domain.UpdateTrainingJobStatusInput{JobID: job.JobID, Status: "running"})
+			lease = leaseTrainingJob(t, memory, job.JobID, "trainer", time.Time{})
+			running, err = memory.UpdateTrainingJobStatus(ctx, domain.UpdateTrainingJobStatusInput{JobID: job.JobID, LeaseToken: lease.LeaseToken, Status: "running"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -328,8 +332,9 @@ func TestTrainingJobLeaseLifecycle(t *testing.T) {
 	}
 
 	// Terminal jobs never lease.
+	lease3 := leaseTrainingJob(t, memory, job.JobID, "trainer-2", t0.Add(20*time.Minute))
 	if _, err := memory.UpdateTrainingJobStatus(ctx, domain.UpdateTrainingJobStatusInput{
-		JobID: job.JobID, Status: "succeeded",
+		JobID: job.JobID, LeaseToken: lease3.LeaseToken, Status: "succeeded",
 	}); err != nil {
 		t.Fatalf("finish job: %v", err)
 	}

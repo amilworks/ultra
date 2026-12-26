@@ -40,6 +40,7 @@ type trainingWriteStore interface {
 	trainingStore
 	CreateTrainingJob(ctx context.Context, input domain.CreateTrainingJobInput) (domain.TrainingJobRecord, error)
 	GetTrainingJob(ctx context.Context, jobID string) (domain.TrainingJobRecord, error)
+	GetHeldTrainingJob(ctx context.Context, jobID string, leaseToken string) (domain.TrainingJobRecord, error)
 	UpdateTrainingJobStatus(ctx context.Context, input domain.UpdateTrainingJobStatusInput) (domain.TrainingJobRecord, error)
 	AppendTrainingJobEvent(ctx context.Context, input domain.AppendTrainingJobEventInput) (domain.TrainingJobEventRecord, error)
 	ListTrainingJobEvents(ctx context.Context, jobID string, limit int) ([]domain.TrainingJobEventRecord, error)
@@ -902,6 +903,10 @@ func (deps ServerDeps) handleListTrainingCanaryObservations(w http.ResponseWrite
 
 // --- Worker endpoints (the Python training worker's HTTP contract) ----------
 
+// trainingLeaseHeader carries the token of the lease under which a worker
+// reports.
+const trainingLeaseHeader = "X-Ultra-Training-Lease"
+
 func (deps ServerDeps) handleAcquireTrainingJobLease(w http.ResponseWriter, r *http.Request) {
 	training, ok := deps.trainingWriteStore()
 	if !ok {
@@ -1007,7 +1012,7 @@ func (deps ServerDeps) handleAppendTrainingJobEventHTTP(w http.ResponseWriter, r
 		return
 	}
 	event, err := training.AppendTrainingJobEvent(r.Context(), domain.AppendTrainingJobEventInput{
-		JobID: jobID, EventType: strings.TrimSpace(request.EventType),
+		JobID: jobID, LeaseToken: r.Header.Get(trainingLeaseHeader), EventType: strings.TrimSpace(request.EventType),
 		Message: request.Message, Metadata: request.Metadata, TS: time.Now().UTC(),
 	})
 	if err != nil {
@@ -1033,7 +1038,7 @@ func (deps ServerDeps) handleUpdateTrainingJobStatusHTTP(w http.ResponseWriter, 
 		return
 	}
 	job, err := training.UpdateTrainingJobStatus(r.Context(), domain.UpdateTrainingJobStatusInput{
-		JobID: jobID, Status: strings.TrimSpace(request.Status), LeaseToken: r.Header.Get("X-Ultra-Training-Lease"),
+		JobID: jobID, Status: strings.TrimSpace(request.Status), LeaseToken: r.Header.Get(trainingLeaseHeader),
 		Error: request.Error, OutputSummary: request.OutputSummary,
 	})
 	if err != nil {
@@ -1056,7 +1061,7 @@ func (deps ServerDeps) handleTrainingBenchmarkResult(w http.ResponseWriter, r *h
 		return
 	}
 	jobID := strings.TrimSpace(chi.URLParam(r, "job_id"))
-	job, err := training.GetTrainingJob(r.Context(), jobID)
+	job, err := training.GetHeldTrainingJob(r.Context(), jobID, r.Header.Get(trainingLeaseHeader))
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -1073,7 +1078,7 @@ func (deps ServerDeps) handleTrainingBenchmarkResult(w http.ResponseWriter, r *h
 	if !decodeJSON(w, r, &request) {
 		return
 	}
-	if job.JobType != "training.benchmark" || trainingJobTerminal(job.Status) ||
+	if job.JobType != "training.benchmark" ||
 		request.ModelVersionID != jsonMapString(job.Params, "model_version_id") ||
 		request.GoldSetID != jsonMapString(job.Params, "gold_set_id") ||
 		request.GoldSetContentHash != jsonMapString(job.Params, "gold_set_content_hash") {
@@ -1218,7 +1223,7 @@ func (deps ServerDeps) handleTrainingGoldResult(w http.ResponseWriter, r *http.R
 		return
 	}
 	jobID := strings.TrimSpace(chi.URLParam(r, "job_id"))
-	job, err := training.GetTrainingJob(r.Context(), jobID)
+	job, err := training.GetHeldTrainingJob(r.Context(), jobID, r.Header.Get(trainingLeaseHeader))
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -1244,7 +1249,7 @@ func (deps ServerDeps) handleTrainingGoldResult(w http.ResponseWriter, r *http.R
 		// a store lookup 404 with no hint of the cause).
 		request.GoldSetID = jsonMapString(job.Params, "gold_set_id")
 	}
-	if job.JobType != "training.gold_freeze" || request.GoldSetID != jsonMapString(job.Params, "gold_set_id") || trainingJobTerminal(job.Status) {
+	if job.JobType != "training.gold_freeze" || request.GoldSetID != jsonMapString(job.Params, "gold_set_id") {
 		writeError(w, http.StatusConflict, errors.New("gold results are accepted only from the running freeze job for this gold set"))
 		return
 	}
@@ -1314,7 +1319,7 @@ func (deps ServerDeps) handleTrainingStatusResult(w http.ResponseWriter, r *http
 		return
 	}
 	jobID := strings.TrimSpace(chi.URLParam(r, "job_id"))
-	job, err := training.GetTrainingJob(r.Context(), jobID)
+	job, err := training.GetHeldTrainingJob(r.Context(), jobID, r.Header.Get(trainingLeaseHeader))
 	if err != nil {
 		writeStoreError(w, err)
 		return

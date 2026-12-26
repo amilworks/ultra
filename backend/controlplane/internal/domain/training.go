@@ -188,6 +188,7 @@ type TrainingJobEventRecord struct {
 }
 
 type AppendTrainingJobEventInput struct {
+	LeaseToken  string
 	EventID     string
 	JobID       string
 	EventType   string

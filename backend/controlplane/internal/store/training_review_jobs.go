@@ -141,30 +141,48 @@ func reviewResults(j domain.TrainingJobRecord, input *domain.UpdateTrainingJobSt
 	return updates, nil
 }
 
-var errTrainingLeaseLost = Conflictf("the training job lease is no longer held")
+var (
+	errTrainingLeaseLost = Conflictf("the training job lease is no longer held")
+	errTrainingJobOver   = Conflictf("the training job is over")
+)
 
-// checkTrainingJobUpdate is the rule for every report about a job.
-//
-// A finished job stays finished: the same status again is a repeat that
-// changes nothing, any other status is a conflict. An open job changes only
-// with the token of the lease that is held on it. The token alone decides,
-// matching RenewTrainingJobLease: a worker whose lease expired while nobody
-// else took the job is still the current holder (acquiring an expired lease
-// rotates the token, so a replaced holder fails). Where no lease is held there
-// is no token to send, and a review job can then only fail before its start
-// (the publish failed).
-func checkTrainingJobUpdate(j domain.TrainingJobRecord, in domain.UpdateTrainingJobStatusInput, heldToken string) (repeated bool, err error) {
+// checkTrainingLease is the rule for everything that a worker reports about a
+// job: it comes with the token of the lease on the job, or with none as long as
+// nobody has taken the job. The token alone decides, matching
+// RenewTrainingJobLease: a worker whose lease expired while nobody else took the
+// job is still the current holder (acquiring an expired lease rotates the token,
+// so a replaced holder fails).
+func checkTrainingLease(token, heldToken string) error {
+	if token != heldToken {
+		return errTrainingLeaseLost
+	}
+	return nil
+}
+
+// checkTrainingJobHeld is the rule for a result: the job is open, and in the
+// hands of the worker that sends it.
+func checkTrainingJobHeld(j domain.TrainingJobRecord, token, heldToken string) error {
 	if trainingJobStatusIsTerminal(j.Status) {
-		if j.Status == in.Status {
-			return true, nil
-		}
-		return false, ErrConflict
+		return errTrainingJobOver
 	}
-	needsLease := j.Params["review_pool_digest"] != nil && !(j.Status == "queued" && in.Status == "failed")
-	if in.LeaseToken != heldToken || (needsLease && heldToken == "") {
-		return false, errTrainingLeaseLost
+	if heldToken == "" {
+		return errTrainingLeaseLost
 	}
-	return false, nil
+	return checkTrainingLease(token, heldToken)
+}
+
+// checkTrainingJobUpdate is the rule for a new status. It counts like a result,
+// with two exceptions: the end of a job that has ended this way before is a
+// repeat that changes nothing, and a job can fail before a worker takes it, when
+// it could not be sent or no worker knows its model.
+func checkTrainingJobUpdate(j domain.TrainingJobRecord, in domain.UpdateTrainingJobStatusInput, heldToken string) (repeated bool, err error) {
+	if trainingJobStatusIsTerminal(j.Status) && j.Status == in.Status {
+		return true, nil
+	}
+	if j.Status == "queued" && in.Status == "failed" {
+		return false, checkTrainingLease(in.LeaseToken, heldToken)
+	}
+	return false, checkTrainingJobHeld(j, in.LeaseToken, heldToken)
 }
 
 // reviewCandidateLineageSQL reads the warm-start lineage and the newest frozen

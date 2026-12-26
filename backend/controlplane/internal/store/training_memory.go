@@ -311,6 +311,20 @@ func (s *MemoryStore) GetTrainingJob(ctx context.Context, jobID string) (domain.
 	return cloneTrainingJob(job), nil
 }
 
+// GetHeldTrainingJob returns an open job to the worker that holds it.
+func (s *MemoryStore) GetHeldTrainingJob(_ context.Context, jobID string, leaseToken string) (domain.TrainingJobRecord, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	job, ok := s.training.jobs[strings.TrimSpace(jobID)]
+	if !ok {
+		return domain.TrainingJobRecord{}, ErrNotFound
+	}
+	if err := checkTrainingJobHeld(job, leaseToken, s.training.jobLeases[job.JobID].LeaseToken); err != nil {
+		return domain.TrainingJobRecord{}, err
+	}
+	return cloneTrainingJob(job), nil
+}
+
 func (s *MemoryStore) ListTrainingJobs(ctx context.Context, modelKey string, status string, limit int) ([]domain.TrainingJobRecord, error) {
 	_ = ctx
 	s.mu.RLock()
@@ -395,6 +409,13 @@ func (s *MemoryStore) AppendTrainingJobEvent(ctx context.Context, input domain.A
 	_ = ctx
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	job, ok := s.training.jobs[strings.TrimSpace(input.JobID)]
+	if !ok {
+		return domain.TrainingJobEventRecord{}, ErrNotFound
+	}
+	if err := checkTrainingLease(input.LeaseToken, s.training.jobLeases[job.JobID].LeaseToken); err != nil {
+		return domain.TrainingJobEventRecord{}, err
+	}
 	return s.appendTrainingJobEventLocked(input)
 }
 
@@ -511,9 +532,6 @@ func (s *MemoryStore) ReleaseTrainingJobLease(ctx context.Context, input domain.
 
 func (s *MemoryStore) appendTrainingJobEventLocked(input domain.AppendTrainingJobEventInput) (domain.TrainingJobEventRecord, error) {
 	jobID := strings.TrimSpace(input.JobID)
-	if _, ok := s.training.jobs[jobID]; !ok {
-		return domain.TrainingJobEventRecord{}, ErrNotFound
-	}
 	eventID := strings.TrimSpace(input.EventID)
 	if eventID == "" {
 		eventID = domain.NewID("training_job_event")

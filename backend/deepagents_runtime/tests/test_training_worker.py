@@ -683,12 +683,25 @@ def test_every_request_names_the_owner_of_the_job_and_then_the_lease() -> None:
         client = _client(control, control_worker_token="token-1")
         client.acquire_lease()
         client.renew_lease()
+        client.append_event("training.progress", "epoch 1/30", {"completed": 1})
+        client.upsert_model_status({"reviewed_images": 3})
+        client.insert_benchmark_run({"metrics": {}})
+        client.finalize_gold_set({"status": "frozen"})
         client.finish_job("succeeded", output_summary={"items": 2})
         client.release_lease()
 
+    progress = {
+        "event_type": "training.progress",
+        "message": "epoch 1/30",
+        "metadata": {"completed": 1},
+    }
     assert [(r.method, r.path, r.body) for r in control.requests] == [
         ("POST", f"{JOB_PATH}/lease", {"worker_id": "worker-1", "ttl_seconds": 600.0}),
         ("PATCH", f"{JOB_PATH}/lease", {"lease_token": "lease-1", "ttl_seconds": 600.0}),
+        ("POST", f"{JOB_PATH}/events", progress),
+        ("POST", f"{JOB_PATH}/status-result", {"reviewed_images": 3}),
+        ("POST", f"{JOB_PATH}/benchmark-result", {"metrics": {}}),
+        ("POST", f"{JOB_PATH}/gold-result", {"status": "frozen"}),
         (
             "PATCH",
             f"{JOB_PATH}/status",
@@ -702,7 +715,7 @@ def test_every_request_names_the_owner_of_the_job_and_then_the_lease() -> None:
         assert request.headers["X-Ultra-Role"] == "researcher"
         assert request.headers["X-Ultra-Worker-Token"] == "token-1"
     leases = [request.headers["X-Ultra-Training-Lease"] for request in control.requests]
-    assert leases == [None, "lease-1", "lease-1", "lease-1"]
+    assert leases == [None] + ["lease-1"] * 7
 
 
 @pytest.mark.parametrize(

@@ -31,11 +31,6 @@ type App struct {
 	closeFns  []func()
 }
 
-type dataAgentLeaseRecoveryStore interface {
-	RecoverExpiredDataAgentJobLeases(context.Context, domain.RecoverExpiredDataAgentJobLeasesInput) (domain.RecoverExpiredDataAgentJobLeasesResult, error)
-	AppendDataAgentJobEvent(context.Context, domain.AppendDataAgentJobEventInput) (domain.DataAgentJobEventRecord, error)
-}
-
 func New(cfg config.Config) (*App, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -175,9 +170,6 @@ func New(cfg config.Config) (*App, error) {
 	if cfg.RunRecoveryEnabled {
 		startFns = append(startFns, func(ctx context.Context) error {
 			startRunRecoveryLoop(ctx, runService, cfg.RunRecoveryInterval, cfg.RunRecoveryBatchLimit, cfg.RunRecoveryFirstPassDelay)
-			if recoveryStore, ok := controlStore.(dataAgentLeaseRecoveryStore); ok && dataAgentJobs != nil {
-				startDataAgentRecoveryLoop(ctx, recoveryStore, dataAgentJobs, cfg.RunRecoveryInterval, cfg.RunRecoveryBatchLimit)
-			}
 			return nil
 		})
 	}
@@ -323,7 +315,6 @@ func natsBusConfig(cfg config.Config) eventbus.NATSConfig {
 		IngestErrorClassifier:  classifyRunEventIngestError,
 		ConsumerTargets: []eventbus.QueueConsumerTarget{
 			{Name: cfg.NATSWorkerDurable, Role: "deepagents", Subject: cfg.NATSJobsSubject},
-			{Name: cfg.NATSDataAgentWorkerDurable, Role: "data_agent", Subject: cfg.NATSDataAgentJobsSubject},
 			{Name: cfg.NATSTrainingWorkerDurable, Role: "training", Subject: cfg.NATSTrainingJobsSubject},
 			{Name: cfg.NATSEventConsumer, Role: "event_ingest", Subject: cfg.NATSEventsSubject},
 		},
@@ -415,136 +406,6 @@ func recoverExpiredRunLeases(ctx context.Context, runs *runcontrol.Service, limi
 		}
 		slog.Info("run lease recovery requeued runs", "checked", result.Checked, "requeued", runIDs)
 	}
-}
-
-func startDataAgentRecoveryLoop(ctx context.Context, store dataAgentLeaseRecoveryStore, publisher eventbus.DataAgentJobPublisher, interval time.Duration, limit int) {
-	if interval <= 0 {
-		interval = 30 * time.Second
-	}
-	if limit <= 0 {
-		limit = 1000
-	}
-	go func() {
-		recoverExpiredDataAgentJobLeases(ctx, store, publisher, limit)
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				recoverExpiredDataAgentJobLeases(ctx, store, publisher, limit)
-			}
-		}
-	}()
-}
-
-func recoverExpiredDataAgentJobLeases(ctx context.Context, store dataAgentLeaseRecoveryStore, publisher eventbus.DataAgentJobPublisher, limit int) {
-	result, err := store.RecoverExpiredDataAgentJobLeases(ctx, domain.RecoverExpiredDataAgentJobLeasesInput{
-		Reason: "automatic expired data-agent lease recovery",
-		Limit:  limit,
-	})
-	if err != nil {
-		slog.Error("data-agent lease recovery pass failed", "error", err)
-		return
-	}
-	for _, job := range result.RequeuedJobs {
-		dispatchID := domain.NewID("dispatch")
-		envelope := eventbus.DataAgentJob{
-			JobID:         job.JobID,
-			DispatchID:    dispatchID,
-			OwnerUserID:   job.OwnerUserID,
-			OwnerOrgID:    job.OwnerOrgID,
-			ProjectID:     job.ProjectID,
-			JobType:       job.JobType,
-			ResourceIDs:   dataAgentRecoveryResourceIDs(job.InputSelector),
-			ResourceCount: job.ResourceCount,
-			InputSelector: cloneAppJSONMap(job.InputSelector),
-			Metadata:      cloneAppJSONMap(job.Metadata),
-		}
-		if err := publisher.PublishDataAgentJob(ctx, envelope); err != nil {
-			_, _ = store.AppendDataAgentJobEvent(ctx, domain.AppendDataAgentJobEventInput{
-				JobID:       job.JobID,
-				EventType:   "data_agent.job.dispatch_failed",
-				ActorUserID: job.OwnerUserID,
-				ActorOrgID:  job.OwnerOrgID,
-				TS:          domain.Now(),
-				Message:     "Data Agent job dispatch failed after expired lease recovery.",
-				Metadata: domain.JSONMap{
-					"dispatch_id": dispatchID,
-					"error":       err.Error(),
-					"job_type":    job.JobType,
-					"recovery":    "expired_data_agent_job_lease",
-				},
-			})
-			continue
-		}
-		_, _ = store.AppendDataAgentJobEvent(ctx, domain.AppendDataAgentJobEventInput{
-			JobID:       job.JobID,
-			EventType:   "data_agent.job.dispatched",
-			ActorUserID: job.OwnerUserID,
-			ActorOrgID:  job.OwnerOrgID,
-			TS:          domain.Now(),
-			Message:     "Data Agent job dispatched after expired lease recovery.",
-			Metadata: domain.JSONMap{
-				"dispatch_id": dispatchID,
-				"job_type":    job.JobType,
-				"recovery":    "expired_data_agent_job_lease",
-			},
-		})
-	}
-}
-
-func dataAgentRecoveryResourceIDs(selector domain.JSONMap) []string {
-	if selector == nil {
-		return nil
-	}
-	value, ok := selector["resource_ids"]
-	if !ok {
-		return nil
-	}
-	switch typed := value.(type) {
-	case []string:
-		return uniqueAppStrings(typed)
-	case []any:
-		values := make([]string, 0, len(typed))
-		for _, item := range typed {
-			if text, ok := item.(string); ok {
-				values = append(values, text)
-			}
-		}
-		return uniqueAppStrings(values)
-	default:
-		return nil
-	}
-}
-
-func uniqueAppStrings(values []string) []string {
-	seen := map[string]struct{}{}
-	out := make([]string, 0, len(values))
-	for _, value := range values {
-		value = strings.TrimSpace(value)
-		if value == "" {
-			continue
-		}
-		if _, ok := seen[value]; ok {
-			continue
-		}
-		seen[value] = struct{}{}
-		out = append(out, value)
-	}
-	return out
-}
-
-func cloneAppJSONMap(value domain.JSONMap) domain.JSONMap {
-	if value == nil {
-		return nil
-	}
-	out := domain.JSONMap{}
-	for key, item := range value {
-		out[key] = item
-	}
-	return out
 }
 
 func configuredPublicURL(cfg config.Config) string {

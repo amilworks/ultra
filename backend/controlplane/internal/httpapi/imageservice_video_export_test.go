@@ -175,32 +175,46 @@ func TestWorkerVideoFrameRequiresWorkerAuthenticationAndReusesSlicePath(t *testi
 
 	uploadRoot := t.TempDir()
 	mem := store.NewMemoryStore()
-	router := NewRouter(ServerDeps{
+	deps := ServerDeps{
 		Version:         "test-version",
 		Runs:            runcontrol.NewService(mem, eventbus.NewMemoryBus()),
 		Store:           mem,
 		UploadRoot:      uploadRoot,
 		ImageServiceURL: imageService.URL,
 		WorkerToken:     "worker-secret",
-	})
+	}
+	router := NewRouter(deps)
 	fileID := uploadNamedFileForProxyTest(t, router, "stack.ome.tiff", []byte("source-generation"))
 	path := "/v2/internal/uploads/" + fileID + "/render-frame?axis=z&z=0&t=0&channels=0&full_resolution=false"
+	deps.WorkOS = testWorkOSAuth(t, WorkOSAuthConfig{})
+	workOSRouter := NewRouter(deps)
 
-	unauthorized := httptest.NewRequest(http.MethodGet, path, nil)
-	setProxyOwnerHeaders(unauthorized)
-	unauthorizedRec := httptest.NewRecorder()
-	router.ServeHTTP(unauthorizedRec, unauthorized)
-	if unauthorizedRec.Code != http.StatusUnauthorized {
-		t.Fatalf("unauthorized frame status=%d body=%s", unauthorizedRec.Code, unauthorizedRec.Body.String())
-	}
+	for name, router := range map[string]http.Handler{"without WorkOS": router, "with WorkOS": workOSRouter} {
+		unauthorized := httptest.NewRequest(http.MethodGet, path, nil)
+		setProxyOwnerHeaders(unauthorized)
+		unauthorizedRec := httptest.NewRecorder()
+		router.ServeHTTP(unauthorizedRec, unauthorized)
+		if unauthorizedRec.Code != http.StatusUnauthorized {
+			t.Fatalf("%s: unauthorized frame status=%d body=%s", name, unauthorizedRec.Code, unauthorizedRec.Body.String())
+		}
 
-	authorized := httptest.NewRequest(http.MethodGet, path, nil)
-	setProxyOwnerHeaders(authorized)
-	authorized.Header.Set("X-Ultra-Worker-Token", "worker-secret")
-	authorizedRec := httptest.NewRecorder()
-	router.ServeHTTP(authorizedRec, authorized)
-	if authorizedRec.Code != http.StatusOK || !bytes.Equal(authorizedRec.Body.Bytes(), framePNG.Bytes()) {
-		t.Fatalf("authorized frame status=%d content-type=%q body=%x", authorizedRec.Code, authorizedRec.Header().Get("Content-Type"), authorizedRec.Body.Bytes())
+		authorized := httptest.NewRequest(http.MethodGet, path, nil)
+		setProxyOwnerHeaders(authorized)
+		authorized.Header.Set("X-Ultra-Worker-Token", "worker-secret")
+		authorizedRec := httptest.NewRecorder()
+		router.ServeHTTP(authorizedRec, authorized)
+		if authorizedRec.Code != http.StatusOK || !bytes.Equal(authorizedRec.Body.Bytes(), framePNG.Bytes()) {
+			t.Fatalf("%s: authorized frame status=%d content-type=%q body=%x", name, authorizedRec.Code, authorizedRec.Header().Get("Content-Type"), authorizedRec.Body.Bytes())
+		}
+
+		wrongOwner := httptest.NewRequest(http.MethodGet, path, nil)
+		wrongOwner.Header.Set("X-Ultra-User-Id", "somebody-else")
+		wrongOwner.Header.Set("X-Ultra-Worker-Token", "worker-secret")
+		wrongOwnerRec := httptest.NewRecorder()
+		router.ServeHTTP(wrongOwnerRec, wrongOwner)
+		if wrongOwnerRec.Code != http.StatusNotFound {
+			t.Fatalf("%s: frame of a file of another owner status=%d body=%s", name, wrongOwnerRec.Code, wrongOwnerRec.Body.String())
+		}
 	}
 }
 

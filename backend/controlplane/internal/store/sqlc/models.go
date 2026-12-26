@@ -46,57 +46,6 @@ type ControlBisqueCredential struct {
 	Metadata           []byte             `json:"metadata"`
 }
 
-type ControlDataAgentJob struct {
-	JobID             string             `json:"job_id"`
-	OwnerUserID       string             `json:"owner_user_id"`
-	OwnerOrgID        pgtype.Text        `json:"owner_org_id"`
-	OwnerRole         pgtype.Text        `json:"owner_role"`
-	ProjectID         pgtype.Text        `json:"project_id"`
-	JobType           string             `json:"job_type"`
-	Status            string             `json:"status"`
-	ResourceCount     int64              `json:"resource_count"`
-	ProgressCompleted int64              `json:"progress_completed"`
-	ProgressTotal     int64              `json:"progress_total"`
-	Error             pgtype.Text        `json:"error"`
-	CreatedByUserID   pgtype.Text        `json:"created_by_user_id"`
-	CreatedAt         pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
-	StartedAt         pgtype.Timestamptz `json:"started_at"`
-	CompletedAt       pgtype.Timestamptz `json:"completed_at"`
-	InputSelector     []byte             `json:"input_selector"`
-	OutputSummary     []byte             `json:"output_summary"`
-	Metadata          []byte             `json:"metadata"`
-}
-
-type ControlDataAgentJobEvent struct {
-	EventID     string             `json:"event_id"`
-	JobID       string             `json:"job_id"`
-	Sequence    int64              `json:"sequence"`
-	EventType   string             `json:"event_type"`
-	ActorUserID pgtype.Text        `json:"actor_user_id"`
-	ActorOrgID  pgtype.Text        `json:"actor_org_id"`
-	Ts          pgtype.Timestamptz `json:"ts"`
-	Message     pgtype.Text        `json:"message"`
-	Metadata    []byte             `json:"metadata"`
-}
-
-type ControlDataAgentJobLease struct {
-	JobID          string             `json:"job_id"`
-	WorkerID       string             `json:"worker_id"`
-	LeaseToken     string             `json:"lease_token"`
-	LeaseExpiresAt pgtype.Timestamptz `json:"lease_expires_at"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
-}
-
-type ControlDataAgentJobResource struct {
-	JobID      string `json:"job_id"`
-	ResourceID string `json:"resource_id"`
-	Position   int64  `json:"position"`
-	Metadata   []byte `json:"metadata"`
-	IoRole     string `json:"io_role"`
-}
-
 type ControlNote struct {
 	NoteID           string             `json:"note_id"`
 	UserID           string             `json:"user_id"`

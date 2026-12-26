@@ -83,9 +83,9 @@ missing; if config differs per `runEventConsumerConfigMatches` (compares 10 fiel
 update the matcher too** or reconcile silently no-ops / thrashes.
 
 **Job consumers (Python-owned, pull):** durable `ultra-deepagents-worker`
-(ack_wait 300s, max_deliver 5, max_ack_pending = worker concurrency 64) and
-`ultra-data-agent-worker`. Go's `ConsumerTargets` are diagnostics-only labels
-surfaced via `QueueDiagnostics` in the admin overview.
+(ack_wait 300s, max_deliver 5, max_ack_pending = worker concurrency 64). Go's
+`ConsumerTargets` are diagnostics-only labels surfaced via `QueueDiagnostics` in
+the admin overview.
 
 ## The ingest pipeline, stage by stage
 

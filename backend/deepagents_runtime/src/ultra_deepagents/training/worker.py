@@ -1,7 +1,6 @@
 """GoldGate NATS training worker (plan sections 4.6, 9.2).
 
-A sibling consumer of the data-agent worker — same envelope/consumer/lease
-supervision shape — with the load-bearing differences the plan mandates:
+Takes jobs from the NATS queue and holds the lease of each while it works on it:
 
 - **Five generic phase branches** ``training.{sync, assemble, finetune,
   benchmark, gold_freeze}``; each resolves the adapter from the registry by the
@@ -10,8 +9,7 @@ supervision shape — with the load-bearing differences the plan mandates:
 - **OS-thread lease+ack keepalive** (keepalive.py, ported from nats_worker's
   ``_LeaseKeepalive``): lease renewal AND ``message.in_progress()`` fire from a
   wall-clock thread immune to event-loop stalls — mandatory for multi-hour
-  runs. ``ack_wait``/lease-TTL default to 3600s (well above the data-agent's
-  300/600s, per plan 9.2).
+  runs.
 - **Every processor step offloads via ``asyncio.to_thread``** — never a raw
   blocking call on the loop (belt-and-suspenders next to the keepalive).
 - **SIGTERM drains until idle**: the worker takes no more jobs, in-flight jobs
@@ -97,8 +95,8 @@ class TrainingWorkerSettings:
         runtime = runtime or RuntimeSettings.from_env()
         return cls(
             runtime=runtime,
-            nats_url=os.getenv("ULTRA_TRAINING_NATS_URL", runtime.data_agent_nats_url),
-            stream=os.getenv("ULTRA_CONTROL_NATS_TRAINING_STREAM", runtime.data_agent_nats_stream),
+            nats_url=os.getenv("ULTRA_TRAINING_NATS_URL", runtime.nats_url),
+            stream=os.getenv("ULTRA_CONTROL_NATS_TRAINING_STREAM", runtime.nats_stream),
             jobs_subject=os.getenv(
                 "ULTRA_CONTROL_NATS_TRAINING_JOBS_SUBJECT", "ultra.training.jobs"
             ),

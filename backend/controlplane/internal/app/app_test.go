@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,20 +17,6 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
-
-type flakyDataAgentJobPublisher struct {
-	failures  int
-	published []eventbus.DataAgentJob
-}
-
-func (p *flakyDataAgentJobPublisher) PublishDataAgentJob(_ context.Context, job eventbus.DataAgentJob) error {
-	if p.failures > 0 {
-		p.failures--
-		return errors.New("nats publish unavailable")
-	}
-	p.published = append(p.published, job)
-	return nil
-}
 
 func TestNewAppServesHealth(t *testing.T) {
 	t.Parallel()
@@ -139,15 +124,14 @@ func TestNATSBusConfigClassifiesPredecessorPending(t *testing.T) {
 	t.Parallel()
 
 	cfg := natsBusConfig(config.Config{
-		NATSURL:                    "nats://127.0.0.1:4222",
-		NATSStream:                 "ULTRA_TEST",
-		NATSJobsSubject:            "ultra.test.jobs",
-		NATSDataAgentJobsSubject:   "ultra.test.data_agent.jobs",
-		NATSEventsSubject:          "ultra.test.events",
-		NATSCancelSubject:          "ultra.test.cancel",
-		NATSEventConsumer:          "ultra-test-event-ingest",
-		NATSWorkerDurable:          "ultra-test-worker",
-		NATSDataAgentWorkerDurable: "ultra-test-data-agent-worker",
+		NATSURL:                  "nats://127.0.0.1:4222",
+		NATSStream:               "ULTRA_TEST",
+		NATSJobsSubject:          "ultra.test.jobs",
+		NATSDataAgentJobsSubject: "ultra.test.data_agent.jobs",
+		NATSEventsSubject:        "ultra.test.events",
+		NATSCancelSubject:        "ultra.test.cancel",
+		NATSEventConsumer:        "ultra-test-event-ingest",
+		NATSWorkerDurable:        "ultra-test-worker",
 	})
 
 	if cfg.IngestErrorClassifier == nil {
@@ -273,176 +257,6 @@ func TestAppStartRecoversExpiredRunLeases(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatalf("expected recovery job")
-	}
-}
-
-func TestAppStartRecoversExpiredDataAgentJobLeases(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	application, err := New(config.Config{
-		AppVersion:                 "test-version",
-		RunRecoveryEnabled:         true,
-		RunRecoveryInterval:        10 * time.Millisecond,
-		RunRecoveryBatchLimit:      10,
-		NATSJobsSubject:            "ultra.runs.jobs",
-		NATSDataAgentJobsSubject:   "ultra.data_agent.jobs",
-		NATSEventsSubject:          "ultra.runs.events",
-		NATSCancelSubject:          "ultra.runs.cancel",
-		NATSEventConsumer:          "ultra-control-event-ingest",
-		NATSWorkerDurable:          "ultra-deepagents-worker",
-		NATSDataAgentWorkerDurable: "ultra-data-agent-worker",
-	})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	if application.Start == nil {
-		t.Fatalf("Start hook should be configured when run recovery is enabled")
-	}
-	mem, ok := application.Store.(*store.MemoryStore)
-	if !ok {
-		t.Fatalf("store = %T, want memory store", application.Store)
-	}
-	now := time.Now().UTC()
-	if _, err := mem.UpsertResource(ctx, domain.UpsertResourceInput{
-		ResourceID:   "file_app_data_agent_recover",
-		OriginalName: "recover.nii.gz",
-		ContentType:  "application/x-nifti",
-		SizeBytes:    512,
-		SHA256:       "sha-app-data-agent-recover",
-		ResourceKind: "file",
-		SourceType:   "upload",
-		ProjectID:    "nph-study",
-		OwnerUserID:  "alice",
-		OwnerOrgID:   "org-a",
-		Status:       "active",
-		CreatedAt:    now,
-		UpdatedAt:    now,
-	}); err != nil {
-		t.Fatalf("UpsertResource: %v", err)
-	}
-	job, err := mem.CreateDataAgentJob(ctx, domain.CreateDataAgentJobInput{
-		JobID:           "data_agent_job_app_recover",
-		OwnerUserID:     "alice",
-		OwnerOrgID:      "org-a",
-		ProjectID:       "nph-study",
-		JobType:         "extract_metadata",
-		ResourceIDs:     []string{"file_app_data_agent_recover"},
-		InputSelector:   domain.JSONMap{"resource_ids": []any{"file_app_data_agent_recover"}},
-		CreatedByUserID: "alice",
-		CreatedAt:       now.Add(time.Second),
-	})
-	if err != nil {
-		t.Fatalf("CreateDataAgentJob: %v", err)
-	}
-	if _, _, _, err := mem.AcquireDataAgentJobLease(ctx, domain.AcquireDataAgentJobLeaseInput{
-		JobID:       job.JobID,
-		OwnerUserID: "alice",
-		OwnerOrgID:  "org-a",
-		WorkerID:    "data-agent-worker-expired",
-		TTL:         time.Minute,
-		Now:         now.Add(-5 * time.Minute),
-	}); err != nil {
-		t.Fatalf("AcquireDataAgentJobLease: %v", err)
-	}
-	if err := application.Start(ctx); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-
-	select {
-	case recovered := <-application.Bus.(*eventbus.MemoryBus).DataAgentJobs():
-		if recovered.JobID != job.JobID || recovered.DispatchID == "" || recovered.OwnerUserID != "alice" || recovered.OwnerOrgID != "org-a" {
-			t.Fatalf("recovered data-agent job = %+v, want fresh dispatch for %s", recovered, job.JobID)
-		}
-		if len(recovered.ResourceIDs) != 1 || recovered.ResourceIDs[0] != "file_app_data_agent_recover" {
-			t.Fatalf("recovered resource ids = %+v, want original selector resource", recovered.ResourceIDs)
-		}
-	case <-time.After(time.Second):
-		t.Fatalf("expected recovered data-agent job dispatch")
-	}
-	loaded, err := mem.GetDataAgentJobForUser(ctx, job.JobID, "alice", "org-a")
-	if err != nil {
-		t.Fatalf("GetDataAgentJobForUser: %v", err)
-	}
-	if loaded.Status != "queued" || loaded.ProgressCompleted != 0 {
-		t.Fatalf("loaded job after recovery = %+v, want queued for worker retry", loaded)
-	}
-}
-
-func TestRecoverExpiredDataAgentJobLeasesRetriesDispatchAfterPublishFailure(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	mem := store.NewMemoryStore()
-	now := time.Now().UTC()
-	if _, err := mem.UpsertResource(ctx, domain.UpsertResourceInput{
-		ResourceID:   "file_app_data_agent_retry",
-		OriginalName: "retry.nii.gz",
-		ContentType:  "application/x-nifti",
-		SizeBytes:    512,
-		SHA256:       "sha-app-data-agent-retry",
-		ResourceKind: "file",
-		SourceType:   "upload",
-		ProjectID:    "nph-study",
-		OwnerUserID:  "alice",
-		OwnerOrgID:   "org-a",
-		Status:       "active",
-		CreatedAt:    now,
-		UpdatedAt:    now,
-	}); err != nil {
-		t.Fatalf("UpsertResource: %v", err)
-	}
-	job, err := mem.CreateDataAgentJob(ctx, domain.CreateDataAgentJobInput{
-		JobID:           "data_agent_job_app_recover_retry",
-		OwnerUserID:     "alice",
-		OwnerOrgID:      "org-a",
-		ProjectID:       "nph-study",
-		JobType:         "extract_metadata",
-		ResourceIDs:     []string{"file_app_data_agent_retry"},
-		InputSelector:   domain.JSONMap{"resource_ids": []any{"file_app_data_agent_retry"}},
-		CreatedByUserID: "alice",
-		CreatedAt:       now.Add(time.Second),
-	})
-	if err != nil {
-		t.Fatalf("CreateDataAgentJob: %v", err)
-	}
-	if _, _, _, err := mem.AcquireDataAgentJobLease(ctx, domain.AcquireDataAgentJobLeaseInput{
-		JobID:       job.JobID,
-		OwnerUserID: "alice",
-		OwnerOrgID:  "org-a",
-		WorkerID:    "data-agent-worker-expired",
-		TTL:         time.Minute,
-		Now:         now.Add(-5 * time.Minute),
-	}); err != nil {
-		t.Fatalf("AcquireDataAgentJobLease: %v", err)
-	}
-	publisher := &flakyDataAgentJobPublisher{failures: 1}
-
-	recoverExpiredDataAgentJobLeases(ctx, mem, publisher, 10)
-	if len(publisher.published) != 0 {
-		t.Fatalf("published after failing publish = %+v, want none", publisher.published)
-	}
-	events, err := mem.ListDataAgentJobEvents(ctx, job.JobID, "alice", "org-a", 20)
-	if err != nil {
-		t.Fatalf("ListDataAgentJobEvents after failure: %v", err)
-	}
-	if got := events[len(events)-1].EventType; got != "data_agent.job.dispatch_failed" {
-		t.Fatalf("last event after failed publish = %s, want data_agent.job.dispatch_failed", got)
-	}
-
-	recoverExpiredDataAgentJobLeases(ctx, mem, publisher, 10)
-	if len(publisher.published) != 1 {
-		t.Fatalf("published jobs after retry = %+v, want one recovered dispatch", publisher.published)
-	}
-	recovered := publisher.published[0]
-	if recovered.JobID != job.JobID || recovered.DispatchID == "" || recovered.OwnerUserID != "alice" || recovered.OwnerOrgID != "org-a" {
-		t.Fatalf("recovered data-agent job = %+v, want fresh dispatch for %s", recovered, job.JobID)
-	}
-	events, err = mem.ListDataAgentJobEvents(ctx, job.JobID, "alice", "org-a", 20)
-	if err != nil {
-		t.Fatalf("ListDataAgentJobEvents after retry: %v", err)
-	}
-	if got := events[len(events)-1].EventType; got != "data_agent.job.dispatched" {
-		t.Fatalf("last event after retry = %s, want data_agent.job.dispatched", got)
 	}
 }
 

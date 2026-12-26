@@ -35,7 +35,6 @@ type Config struct {
 	NATSStreamMaxBytes         int64
 	NATSEventIngestConcurrency int
 	NATSWorkerDurable          string
-	NATSDataAgentWorkerDurable string
 	NATSTrainingJobsSubject    string
 	NATSTrainingWorkerDurable  string
 	ArtifactRoot               string
@@ -119,7 +118,6 @@ func Load() Config {
 		NATSStreamMaxAge:           time.Duration(envInt("ULTRA_CONTROL_NATS_STREAM_MAX_AGE_HOURS", 72)) * time.Hour,
 		NATSStreamMaxBytes:         int64(envInt("ULTRA_CONTROL_NATS_STREAM_MAX_BYTES", 8<<30)),
 		NATSWorkerDurable:          envString("ULTRA_CONTROL_NATS_WORKER_DURABLE", "ultra-deepagents-worker"),
-		NATSDataAgentWorkerDurable: envString("ULTRA_CONTROL_NATS_DATA_AGENT_WORKER_DURABLE", "ultra-data-agent-worker"),
 		NATSTrainingJobsSubject:    envString("ULTRA_CONTROL_NATS_TRAINING_JOBS_SUBJECT", "ultra.training.jobs"),
 		NATSTrainingWorkerDurable:  envString("ULTRA_CONTROL_NATS_TRAINING_WORKER_DURABLE", "ultra-training-worker"),
 		ArtifactRoot:               envString("ULTRA_CONTROL_ARTIFACT_ROOT", envString("ARTIFACT_ROOT", "data/artifacts")),

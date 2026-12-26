@@ -324,8 +324,7 @@ func scanTrainingModelVersionRow(row scanner) (domain.TrainingModelVersionRecord
 }
 
 // ---------------------------------------------------------------------------
-// GoldGate training writes (M1). Jobs/leases/events clone the data-agent job
-// family (CreateDataAgentJob / AcquireDataAgentJobLease / ...); gold sets,
+// GoldGate training writes (M1): jobs with their leases and events; gold sets,
 // versions, benchmark runs, and guardrail clause reads feed the freeze + gate
 // milestones.
 // ---------------------------------------------------------------------------

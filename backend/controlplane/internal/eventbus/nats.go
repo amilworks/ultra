@@ -311,7 +311,6 @@ func (b *NATSBus) queueConsumerTargets() []QueueConsumerTarget {
 	}
 	return b.expandRunEventQueueConsumerTargets([]QueueConsumerTarget{
 		{Name: "ultra-deepagents-worker", Role: "deepagents", Subject: b.cfg.JobsSubject},
-		{Name: "ultra-data-agent-worker", Role: "data_agent", Subject: b.cfg.DataAgentJobsSubject},
 		{Name: firstNonEmptyString(b.cfg.EventConsumer, "ultra-control-event-ingest"), Role: "event_ingest", Subject: b.cfg.EventsSubject},
 	})
 }

@@ -2,9 +2,8 @@
 
 Synchronous on purpose (urllib, no event loop): the OS-thread lease keepalive
 (keepalive.py) must renew from a wall-clock thread that is immune to event-loop
-stalls, and every worker call site offloads through ``asyncio.to_thread``. The
-header/auth shape mirrors the data-agent worker's ``_request_control_plane_json``
-(worker-token + principal headers).
+stalls, and every worker call site offloads through ``asyncio.to_thread``. Every
+request carries the worker token and the principal headers of the job.
 
 Endpoint contract (the Go control plane is being built against this exactly):
 
@@ -39,11 +38,11 @@ from ultra_deepagents.config import RuntimeSettings
 logger = logging.getLogger(__name__)
 
 
-class TrainingLeaseConflict(RuntimeError):  # noqa: N818 - mirrors DataAgentLeaseConflict
+class TrainingLeaseConflict(RuntimeError):  # noqa: N818
     """Authoritative 409: another worker owns (or took) the job lease."""
 
 
-class TrainingLeaseUnavailable(RuntimeError):  # noqa: N818 - mirrors DataAgentLeaseUnavailable
+class TrainingLeaseUnavailable(RuntimeError):  # noqa: N818
     """The control plane could not grant/renew the lease (non-409 failure)."""
 
 

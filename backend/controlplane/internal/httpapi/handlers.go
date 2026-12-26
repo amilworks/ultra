@@ -130,10 +130,6 @@ var (
 	workerNoteSearchPattern      = regexp.MustCompile(`^/v[12]/runs/[^/]+/note-search$`)
 	workerNoteReadPattern        = regexp.MustCompile(`^/v[12]/runs/[^/]+/note-read$`)
 	workerNoteProposalPattern    = regexp.MustCompile(`^/v[12]/runs/[^/]+/note-append-proposals$`)
-	workerDataAgentJobPattern    = regexp.MustCompile(`^/v[12]/data-agent/jobs/[^/]+$`)
-	workerDataAgentLeasePattern  = regexp.MustCompile(`^/v[12]/data-agent/jobs/[^/]+/lease$`)
-	workerDataAgentStatusPattern = regexp.MustCompile(`^/v[12]/data-agent/jobs/[^/]+/status$`)
-	workerDataAgentEventsPattern = regexp.MustCompile(`^/v[12]/data-agent/jobs/[^/]+/events$`)
 	workerVideoFramePattern      = regexp.MustCompile(`^/v[12]/internal/uploads/[^/]+/render-frame$`)
 )
 
@@ -208,7 +204,7 @@ func isWorkerScopedEndpoint(r *http.Request) bool {
 		return true
 	case workerLeasePathPattern.MatchString(path):
 		return true
-	case isWorkerDataAgentEndpoint(r):
+	case r.Method == http.MethodGet && workerVideoFramePattern.MatchString(path):
 		return true
 	case r.Method == http.MethodPost && (path == "/v1/workers/heartbeat" || path == "/v2/workers/heartbeat"):
 		return true
@@ -217,23 +213,6 @@ func isWorkerScopedEndpoint(r *http.Request) bool {
 		// session header is validated against that run's metadata before any
 		// linked credentials are used.
 		return strings.TrimSpace(r.Header.Get("X-Ultra-Run-Id")) != ""
-	}
-	return false
-}
-
-func isWorkerDataAgentEndpoint(r *http.Request) bool {
-	path := r.URL.Path
-	switch {
-	case r.Method == http.MethodGet && workerDataAgentJobPattern.MatchString(path):
-		return true
-	case workerDataAgentLeasePattern.MatchString(path):
-		return true
-	case r.Method == http.MethodPatch && workerDataAgentStatusPattern.MatchString(path):
-		return true
-	case r.Method == http.MethodPost && workerDataAgentEventsPattern.MatchString(path):
-		return true
-	case r.Method == http.MethodGet && workerVideoFramePattern.MatchString(path):
-		return true
 	}
 	return false
 }
@@ -436,19 +415,6 @@ type resourceCollectionStore interface {
 	AddResourcesToCollection(context.Context, domain.AddResourcesToCollectionInput) (domain.AddResourcesToCollectionResult, error)
 	RemoveResourcesFromCollection(context.Context, domain.RemoveResourcesFromCollectionInput) (domain.RemoveResourcesFromCollectionResult, error)
 	ListResourcesForCollectionForUser(context.Context, domain.ResourceCollectionResourceListInput) (domain.ResourceListPage, error)
-}
-
-type dataAgentJobStore interface {
-	CreateDataAgentJob(context.Context, domain.CreateDataAgentJobInput) (domain.DataAgentJobRecord, error)
-	GetDataAgentJobForUser(context.Context, string, string, string) (domain.DataAgentJobRecord, error)
-	ListDataAgentJobsForUser(context.Context, domain.DataAgentJobListInput) (domain.DataAgentJobListPage, error)
-	UpdateDataAgentJob(context.Context, domain.UpdateDataAgentJobInput) (domain.DataAgentJobRecord, domain.DataAgentJobEventRecord, error)
-	ControlDataAgentJob(context.Context, domain.ControlDataAgentJobInput) (domain.DataAgentJobRecord, domain.DataAgentJobEventRecord, error)
-	AcquireDataAgentJobLease(context.Context, domain.AcquireDataAgentJobLeaseInput) (domain.DataAgentJobLeaseRecord, domain.DataAgentJobRecord, domain.DataAgentJobEventRecord, error)
-	RenewDataAgentJobLease(context.Context, domain.RenewDataAgentJobLeaseInput) (domain.DataAgentJobLeaseRecord, error)
-	ReleaseDataAgentJobLease(context.Context, domain.ReleaseDataAgentJobLeaseInput) error
-	AppendDataAgentJobEvent(context.Context, domain.AppendDataAgentJobEventInput) (domain.DataAgentJobEventRecord, error)
-	ListDataAgentJobEvents(context.Context, string, string, string, int) ([]domain.DataAgentJobEventRecord, error)
 }
 
 type resourceCatalogAdminStore interface {
@@ -734,14 +700,6 @@ func NewRouter(deps ServerDeps) http.Handler {
 			r.Get("/resource-collections/{collection_id}/resources", deps.handleListResourceCollectionResources)
 			r.Get("/resource-collections/{collection_id}/download", deps.handleDownloadResourceCollection)
 			r.Delete("/resource-collections/{collection_id}/resources/{file_id}", deps.handleRemoveResourceFromCollection)
-			r.Get("/data-agent/jobs", deps.handleListDataAgentJobs)
-			r.Get("/data-agent/jobs/{job_id}", deps.handleGetDataAgentJob)
-			r.Post("/data-agent/jobs/{job_id}/events", deps.handleAppendDataAgentJobEvent)
-			r.Patch("/data-agent/jobs/{job_id}/status", deps.handleUpdateDataAgentJobStatus)
-			r.Post("/data-agent/jobs/{job_id}/control", deps.handleControlDataAgentJob)
-			r.Post("/data-agent/jobs/{job_id}/lease", deps.handleAcquireDataAgentJobLease)
-			r.Patch("/data-agent/jobs/{job_id}/lease", deps.handleRenewDataAgentJobLease)
-			r.Delete("/data-agent/jobs/{job_id}/lease", deps.handleReleaseDataAgentJobLease)
 			r.Get("/runs/{run_id}", deps.handleGetRun)
 			r.Get("/runs/{run_id}/user-profile", deps.handleGetRunUserProfile)
 			r.Post("/runs/{run_id}/episodic-search", deps.handleEpisodicSearch)
@@ -1742,7 +1700,7 @@ func (deps ServerDeps) principalFromRequest(r *http.Request, fallbackUserID stri
 	if principal, ok := deps.workerRunPrincipal(r); ok {
 		return principal
 	}
-	if principal, ok := deps.workerDataAgentPrincipal(r); ok {
+	if principal, ok := deps.workerVideoFramePrincipal(r); ok {
 		return principal
 	}
 	if deps.WorkOS.Enabled() {
@@ -1800,8 +1758,10 @@ func (deps ServerDeps) workerRunPrincipal(r *http.Request) (requestPrincipal, bo
 	return requestPrincipal{UserID: strings.TrimSpace(run.UserID), OrgID: orgID, Role: role}, true
 }
 
-func (deps ServerDeps) workerDataAgentPrincipal(r *http.Request) (requestPrincipal, bool) {
-	if deps.workerRequestAuth(r) != workerAuthValid || !isWorkerDataAgentEndpoint(r) {
+// workerVideoFramePrincipal is the owner the image worker names when it asks for
+// a frame of a video export. Such a request belongs to no run.
+func (deps ServerDeps) workerVideoFramePrincipal(r *http.Request) (requestPrincipal, bool) {
+	if deps.workerRequestAuth(r) != workerAuthValid || r.Method != http.MethodGet || !workerVideoFramePattern.MatchString(r.URL.Path) {
 		return requestPrincipal{}, false
 	}
 	userID := strings.TrimSpace(r.Header.Get("X-Ultra-User-Id"))
@@ -2236,40 +2196,6 @@ type removeResourcesFromCollectionResponse struct {
 	Collection   domain.ResourceCollectionRecord             `json:"collection"`
 	RemovedCount int                                         `json:"removed_count"`
 	Memberships  []domain.ResourceCollectionMembershipRecord `json:"memberships"`
-}
-
-type updateDataAgentJobStatusRequest struct {
-	Status            string         `json:"status"`
-	ProgressCompleted int            `json:"progress_completed"`
-	ProgressTotal     int            `json:"progress_total"`
-	Error             string         `json:"error"`
-	Message           string         `json:"message"`
-	OutputSummary     domain.JSONMap `json:"output_summary"`
-	Metadata          domain.JSONMap `json:"metadata"`
-	EventMetadata     domain.JSONMap `json:"event_metadata"`
-}
-
-type appendDataAgentJobEventRequest struct {
-	EventID   string         `json:"event_id"`
-	EventType string         `json:"event_type"`
-	Message   string         `json:"message"`
-	Metadata  domain.JSONMap `json:"metadata"`
-}
-
-type controlDataAgentJobRequest struct {
-	Action   string         `json:"action"`
-	Reason   string         `json:"reason"`
-	Metadata domain.JSONMap `json:"metadata"`
-}
-
-type dataAgentJobResponse struct {
-	Job    domain.DataAgentJobRecord        `json:"job"`
-	Events []domain.DataAgentJobEventRecord `json:"events"`
-}
-
-type dataAgentJobsResponse struct {
-	Count int                         `json:"count"`
-	Jobs  []domain.DataAgentJobRecord `json:"jobs"`
 }
 
 type resourceReconcileIssue struct {
@@ -5610,336 +5536,6 @@ func (deps ServerDeps) handleListResourceCollectionResources(w http.ResponseWrit
 	writeJSON(w, http.StatusOK, resourcesResponse{Count: page.TotalCount, Resources: records})
 }
 
-func (deps ServerDeps) handleListDataAgentJobs(w http.ResponseWriter, r *http.Request) {
-	jobs, ok := deps.dataAgentJobStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "data agent jobs are not configured"})
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	page, err := jobs.ListDataAgentJobsForUser(r.Context(), domain.DataAgentJobListInput{
-		UserID:    principal.UserID,
-		OrgID:     principal.OrgID,
-		JobType:   strings.ToLower(strings.TrimSpace(r.URL.Query().Get("job_type"))),
-		Status:    strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status"))),
-		ProjectID: strings.TrimSpace(r.URL.Query().Get("project_id")),
-		Limit:     parseLimit(r, 200),
-		Offset:    parseOffset(r),
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, dataAgentJobsResponse{Count: page.TotalCount, Jobs: page.Jobs})
-}
-
-func (deps ServerDeps) handleGetDataAgentJob(w http.ResponseWriter, r *http.Request) {
-	jobs, ok := deps.dataAgentJobStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "data agent jobs are not configured"})
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	job, err := jobs.GetDataAgentJobForUser(r.Context(), chi.URLParam(r, "job_id"), principal.UserID, principal.OrgID)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	events, err := jobs.ListDataAgentJobEvents(r.Context(), job.JobID, principal.UserID, principal.OrgID, parseLimit(r, 200))
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, dataAgentJobResponse{Job: job, Events: events})
-}
-
-func (deps ServerDeps) handleUpdateDataAgentJobStatus(w http.ResponseWriter, r *http.Request) {
-	jobs, ok := deps.dataAgentJobStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "data agent jobs are not configured"})
-		return
-	}
-	var req updateDataAgentJobStatusRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	status, err := normalizeDataAgentJobStatus(req.Status)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	job, _, err := jobs.UpdateDataAgentJob(r.Context(), domain.UpdateDataAgentJobInput{
-		JobID:             chi.URLParam(r, "job_id"),
-		OwnerUserID:       principal.UserID,
-		OwnerOrgID:        principal.OrgID,
-		Status:            status,
-		ProgressCompleted: req.ProgressCompleted,
-		ProgressTotal:     req.ProgressTotal,
-		Error:             strings.TrimSpace(req.Error),
-		ActorUserID:       principal.UserID,
-		ActorOrgID:        principal.OrgID,
-		Message:           strings.TrimSpace(req.Message),
-		UpdatedAt:         domain.Now(),
-		OutputSummary:     mapOrEmptyJSON(req.OutputSummary),
-		Metadata:          req.Metadata,
-		EventMetadata:     mapOrEmptyJSON(req.EventMetadata),
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	events, err := jobs.ListDataAgentJobEvents(r.Context(), job.JobID, principal.UserID, principal.OrgID, parseLimit(r, 200))
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, dataAgentJobResponse{Job: job, Events: events})
-}
-
-func (deps ServerDeps) handleAppendDataAgentJobEvent(w http.ResponseWriter, r *http.Request) {
-	jobs, ok := deps.dataAgentJobStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "data agent jobs are not configured"})
-		return
-	}
-	var req appendDataAgentJobEventRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	eventType, err := normalizeDataAgentJobAppendEventType(req.EventType)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	job, err := jobs.GetDataAgentJobForUser(r.Context(), chi.URLParam(r, "job_id"), principal.UserID, principal.OrgID)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	eventID := strings.TrimSpace(req.EventID)
-	if _, err := jobs.AppendDataAgentJobEvent(r.Context(), domain.AppendDataAgentJobEventInput{
-		EventID:     eventID,
-		JobID:       job.JobID,
-		EventType:   eventType,
-		ActorUserID: principal.UserID,
-		ActorOrgID:  principal.OrgID,
-		TS:          domain.Now(),
-		Message:     strings.TrimSpace(req.Message),
-		Metadata:    mapOrEmptyJSON(req.Metadata),
-	}); err != nil {
-		if errors.Is(err, store.ErrConflict) && eventID != "" {
-			events, listErr := jobs.ListDataAgentJobEvents(r.Context(), job.JobID, principal.UserID, principal.OrgID, parseLimit(r, 200))
-			if listErr != nil {
-				writeStoreError(w, listErr)
-				return
-			}
-			if dataAgentJobEventsContain(events, eventID, eventType) {
-				writeJSON(w, http.StatusOK, dataAgentJobResponse{Job: job, Events: events})
-				return
-			}
-		}
-		writeStoreError(w, err)
-		return
-	}
-	events, err := jobs.ListDataAgentJobEvents(r.Context(), job.JobID, principal.UserID, principal.OrgID, parseLimit(r, 200))
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, dataAgentJobResponse{Job: job, Events: events})
-}
-
-func (deps ServerDeps) handleControlDataAgentJob(w http.ResponseWriter, r *http.Request) {
-	jobs, ok := deps.dataAgentJobStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "data agent jobs are not configured"})
-		return
-	}
-	var req controlDataAgentJobRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	action, err := normalizeDataAgentJobControlAction(req.Action)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	job, _, err := jobs.ControlDataAgentJob(r.Context(), domain.ControlDataAgentJobInput{
-		JobID:       chi.URLParam(r, "job_id"),
-		OwnerUserID: principal.UserID,
-		OwnerOrgID:  principal.OrgID,
-		Action:      action,
-		Reason:      strings.TrimSpace(req.Reason),
-		ActorUserID: principal.UserID,
-		ActorOrgID:  principal.OrgID,
-		TS:          domain.Now(),
-		Metadata:    mapOrEmptyJSON(req.Metadata),
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	if action == "retry" {
-		if err := deps.dispatchDataAgentJob(r.Context(), jobs, job, principal); err != nil {
-			writeError(w, http.StatusServiceUnavailable, err)
-			return
-		}
-	}
-	events, err := jobs.ListDataAgentJobEvents(r.Context(), job.JobID, principal.UserID, principal.OrgID, parseLimit(r, 200))
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, dataAgentJobResponse{Job: job, Events: events})
-}
-
-func (deps ServerDeps) handleAcquireDataAgentJobLease(w http.ResponseWriter, r *http.Request) {
-	jobs, ok := deps.dataAgentJobStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "data agent jobs are not configured"})
-		return
-	}
-	var req runLeaseRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	if strings.TrimSpace(req.WorkerID) == "" {
-		writeError(w, http.StatusBadRequest, errors.New("worker_id is required"))
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	lease, _, _, err := jobs.AcquireDataAgentJobLease(r.Context(), domain.AcquireDataAgentJobLeaseInput{
-		JobID:       chi.URLParam(r, "job_id"),
-		OwnerUserID: principal.UserID,
-		OwnerOrgID:  principal.OrgID,
-		WorkerID:    req.WorkerID,
-		TTL:         leaseTTL(req),
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, lease)
-}
-
-func (deps ServerDeps) handleRenewDataAgentJobLease(w http.ResponseWriter, r *http.Request) {
-	jobs, ok := deps.dataAgentJobStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "data agent jobs are not configured"})
-		return
-	}
-	var req runLeaseRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	if strings.TrimSpace(req.LeaseToken) == "" {
-		writeError(w, http.StatusBadRequest, errors.New("lease_token is required"))
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	lease, err := jobs.RenewDataAgentJobLease(r.Context(), domain.RenewDataAgentJobLeaseInput{
-		JobID:       chi.URLParam(r, "job_id"),
-		OwnerUserID: principal.UserID,
-		OwnerOrgID:  principal.OrgID,
-		LeaseToken:  req.LeaseToken,
-		TTL:         leaseTTL(req),
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, lease)
-}
-
-func (deps ServerDeps) handleReleaseDataAgentJobLease(w http.ResponseWriter, r *http.Request) {
-	jobs, ok := deps.dataAgentJobStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "data agent jobs are not configured"})
-		return
-	}
-	var req runLeaseRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	if strings.TrimSpace(req.LeaseToken) == "" {
-		writeError(w, http.StatusBadRequest, errors.New("lease_token is required"))
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	if err := jobs.ReleaseDataAgentJobLease(r.Context(), domain.ReleaseDataAgentJobLeaseInput{
-		JobID:       chi.URLParam(r, "job_id"),
-		OwnerUserID: principal.UserID,
-		OwnerOrgID:  principal.OrgID,
-		LeaseToken:  req.LeaseToken,
-	}); err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]bool{"released": true})
-}
-
-func (deps ServerDeps) dispatchDataAgentJob(ctx context.Context, jobs dataAgentJobStore, job domain.DataAgentJobRecord, principal requestPrincipal) error {
-	if deps.DataAgentJobs == nil {
-		return nil
-	}
-	dispatchID := domain.NewID("dispatch")
-	envelope := eventbus.DataAgentJob{
-		JobID:         job.JobID,
-		DispatchID:    dispatchID,
-		OwnerUserID:   job.OwnerUserID,
-		OwnerOrgID:    job.OwnerOrgID,
-		ProjectID:     job.ProjectID,
-		JobType:       job.JobType,
-		ResourceIDs:   metadataStringSlice(job.InputSelector["resource_ids"]),
-		ResourceCount: job.ResourceCount,
-		InputSelector: cloneHTTPJSONMap(job.InputSelector),
-		Metadata:      cloneHTTPJSONMap(job.Metadata),
-	}
-	if err := deps.DataAgentJobs.PublishDataAgentJob(ctx, envelope); err != nil {
-		failureText := fmt.Sprintf("failed to enqueue data-agent job: %v", err)
-		if _, _, markErr := jobs.UpdateDataAgentJob(ctx, domain.UpdateDataAgentJobInput{
-			JobID:             job.JobID,
-			OwnerUserID:       job.OwnerUserID,
-			OwnerOrgID:        job.OwnerOrgID,
-			Status:            "failed",
-			ProgressCompleted: job.ProgressCompleted,
-			ProgressTotal:     job.ProgressTotal,
-			Error:             failureText,
-			ActorUserID:       principal.UserID,
-			ActorOrgID:        principal.OrgID,
-			Message:           "Data Agent job failed before worker dispatch.",
-			UpdatedAt:         domain.Now(),
-			EventMetadata: domain.JSONMap{
-				"stage": "job_enqueue",
-				"error": failureText,
-			},
-		}); markErr != nil {
-			return fmt.Errorf("publish data-agent job: %w; additionally failed to mark job failed: %v", err, markErr)
-		}
-		return fmt.Errorf("publish data-agent job: %w", err)
-	}
-	_, err := jobs.AppendDataAgentJobEvent(ctx, domain.AppendDataAgentJobEventInput{
-		JobID:       job.JobID,
-		EventType:   "data_agent.job.dispatched",
-		ActorUserID: principal.UserID,
-		ActorOrgID:  principal.OrgID,
-		TS:          domain.Now(),
-		Message:     "Data Agent job dispatched.",
-		Metadata: domain.JSONMap{
-			"dispatch_id":    dispatchID,
-			"job_type":       job.JobType,
-			"resource_count": job.ResourceCount,
-		},
-	})
-	if err != nil {
-		return fmt.Errorf("append data-agent dispatch event: %w", err)
-	}
-	return nil
-}
-
 func normalizeResourceCollectionType(value string) (string, error) {
 	value = strings.ToLower(strings.TrimSpace(value))
 	if value == "" {
@@ -5953,63 +5549,11 @@ func normalizeResourceCollectionType(value string) (string, error) {
 	}
 }
 
-func normalizeDataAgentJobStatus(value string) (string, error) {
-	value = strings.ToLower(strings.TrimSpace(value))
-	switch value {
-	case "queued", "running", "succeeded", "failed", "canceled":
-		return value, nil
-	default:
-		return "", errors.New("status must be queued, running, succeeded, failed, or canceled")
-	}
-}
-
-func normalizeDataAgentJobAppendEventType(value string) (string, error) {
-	value = strings.ToLower(strings.TrimSpace(value))
-	switch value {
-	case "data_agent.job.skipped":
-		return value, nil
-	default:
-		return "", errors.New("event_type must be data_agent.job.skipped")
-	}
-}
-
-func dataAgentJobEventsContain(events []domain.DataAgentJobEventRecord, eventID string, eventType string) bool {
-	eventID = strings.TrimSpace(eventID)
-	eventType = strings.TrimSpace(eventType)
-	for _, event := range events {
-		if event.EventID == eventID && event.EventType == eventType {
-			return true
-		}
-	}
-	return false
-}
-
-func normalizeDataAgentJobControlAction(value string) (string, error) {
-	value = strings.ToLower(strings.TrimSpace(value))
-	switch value {
-	case "cancel", "retry":
-		return value, nil
-	default:
-		return "", errors.New("action must be cancel or retry")
-	}
-}
-
 func mapOrEmptyJSON(value domain.JSONMap) domain.JSONMap {
 	if value == nil {
 		return domain.JSONMap{}
 	}
 	return value
-}
-
-func cloneHTTPJSONMap(value domain.JSONMap) domain.JSONMap {
-	if value == nil {
-		return nil
-	}
-	cloned := domain.JSONMap{}
-	for key, item := range value {
-		cloned[key] = item
-	}
-	return cloned
 }
 
 func uniqueTrimmedStringValues(values []string) []string {
@@ -10830,14 +10374,6 @@ func (deps ServerDeps) resourceCollectionStore() (resourceCollectionStore, bool)
 	}
 	collections, ok := deps.Store.(resourceCollectionStore)
 	return collections, ok
-}
-
-func (deps ServerDeps) dataAgentJobStore() (dataAgentJobStore, bool) {
-	if deps.Store == nil {
-		return nil, false
-	}
-	jobs, ok := deps.Store.(dataAgentJobStore)
-	return jobs, ok
 }
 
 func (deps ServerDeps) uploadSessionStore() (uploadSessionStore, bool) {

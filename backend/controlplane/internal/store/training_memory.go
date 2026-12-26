@@ -216,7 +216,6 @@ func cloneTrainingStatus(record domain.TrainingModelStatusRecord) domain.Trainin
 
 // ---------------------------------------------------------------------------
 // GoldGate training writes (M1) — in-memory mirror of the Postgres methods.
-// Jobs/leases/events clone the data-agent job family semantics.
 // ---------------------------------------------------------------------------
 
 func (s *MemoryStore) CreateTrainingJob(ctx context.Context, input domain.CreateTrainingJobInput) (domain.TrainingJobRecord, error) {

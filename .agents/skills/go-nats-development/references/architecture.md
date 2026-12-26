@@ -61,7 +61,7 @@ is the logging convention everywhere — no logger injection, no metrics library
 ## Auth model
 
 Resolved by `deps.principalFromRequest(r, fallback)` → `requestPrincipal{UserID, OrgID, Role}`.
-Priority: worker-run principal → worker-data-agent principal → WorkOS cookie → dev
+Priority: worker-run principal → video-frame principal → WorkOS cookie → dev
 headers/cookie → `"local-user"`.
 
 - **Worker token**: `X-Ultra-Worker-Token` or `Authorization: Bearer` vs
@@ -70,7 +70,7 @@ headers/cookie → `"local-user"`.
   falls through to user scoping. Worker-allowed endpoints are whitelisted by
   method+regex (`isWorkerScopedEndpoint`). Worker requests are anchored to the run
   owner via `X-Ultra-Run-Id` (`workerRunPrincipal`) so staged files land in the owning
-  user's catalog; data-agent endpoints take `X-Ultra-User-Id` explicitly.
+  user's catalog; the frame route of the image worker takes `X-Ultra-User-Id` explicitly.
 - **WorkOS** (prod, `ULTRA_CONTROL_AUTH_PROVIDER=workos`): sealed cookie
   `ultra_workos_session` (7d) + PKCE state cookie (10m); refresh via singleflight +
   1-minute sha256-keyed grace cache (WorkOS rotates single-use refresh tokens);
@@ -139,8 +139,8 @@ captioning, NIfTI decompress, etc.).
 
 Key defaults: HTTP `127.0.0.1:8088` (container: `0.0.0.0:8000`); stream `ULTRA_RUNS`;
 subjects `ultra.runs.jobs` / `ultra.runs.events` / `ultra.runs.cancel` /
-`ultra.data_agent.jobs`; ingest consumer `ultra-control-event-ingest`; worker durables
-`ultra-deepagents-worker` / `ultra-data-agent-worker`; partitions 64 (env chain
+`ultra.data_agent.jobs`; ingest consumer `ultra-control-event-ingest`; worker durable
+`ultra-deepagents-worker`; partitions 64 (env chain
 `ULTRA_NATS_EVENT_PARTITIONS` → `ULTRA_CONTROL_NATS_EVENT_PARTITIONS` — deliberately
 mirrors the Python worker so one var keeps both sides agreeing); retention 72h/8GiB;
 DB pool max 8; run recovery on (30s interval); retention GC OFF by default (deletes
@@ -154,8 +154,7 @@ data); delta TTL 0 = disabled.
   append SQL (postgres.go ~1925) — keep them in sync.
 - Errors: wrap with `fmt.Errorf("context: %w", err)`; classify with
   `errors.Is/As` against sentinels (`store.ErrNotFound`, `store.ErrConflict`,
-  `runcontrol.ErrRunEventPredecessorPending`, `runcontrol.ErrRunEventFanoutUnavailable`,
-  `worker.ErrDataAgentJobLeaseConflict/Lost`).
+  `runcontrol.ErrRunEventPredecessorPending`, `runcontrol.ErrRunEventFanoutUnavailable`).
 - Context values only via typed key structs (`runEventGateBypassKey{}` pattern).
 - Concurrency: striped mutexes for idempotency (`[64]sync.Mutex` /
   `[128]sync.Mutex` in runcontrol), singleflight for shared expensive ops.

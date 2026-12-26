@@ -33,9 +33,6 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.NATSWorkerDurable != "ultra-deepagents-worker" {
 		t.Fatalf("NATSWorkerDurable = %q, want Deep Agents durable", cfg.NATSWorkerDurable)
 	}
-	if cfg.NATSDataAgentWorkerDurable != "ultra-data-agent-worker" {
-		t.Fatalf("NATSDataAgentWorkerDurable = %q, want Data Agent durable", cfg.NATSDataAgentWorkerDurable)
-	}
 	if cfg.NATSEventPartitions != 64 {
 		t.Fatalf("NATSEventPartitions = %d, want 64", cfg.NATSEventPartitions)
 	}

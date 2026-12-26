@@ -14353,6 +14353,7 @@ func serveNiftiSliceAsPNG(
 		gamma = 1
 	}
 	scale := windowMax - windowMin
+	falling := volume.SclSlope < 0 // the highest stored code is the lowest physical value
 	for row := 0; row < height; row++ {
 		for col := 0; col < width; col++ {
 			x, y, z := col, row, zIndex
@@ -14363,7 +14364,9 @@ func serveNiftiSliceAsPNG(
 			}
 			value := niftiScalarValue(volume, x, y, z)
 			normalized := 0.0
-			if scale > 0 {
+			if scale > 0 && falling {
+				normalized = (windowMax - value) / scale
+			} else if scale > 0 {
 				normalized = (value - windowMin) / scale
 			}
 			if normalized < 0 {

@@ -171,6 +171,33 @@ func TestNiftiPixelsMatchTheRecording(t *testing.T) {
 	}
 }
 
+// Two files with the same physical values look the same, also when a negative slope turns the order of the stored
+// codes around.
+func TestANegativeSlopeDoesNotTurnThePictureAround(t *testing.T) {
+	t.Parallel()
+	control := newImagingTest(t, "", "")
+	value := func(voxel int) float64 { return scatteredValue(voxel, 1800) - 200 }
+	rising := niftiPixelFixture{name: "rising", datatype: 4, times: 2, slope: 0.5, inter: -80, value: value}
+	falling := niftiPixelFixture{
+		name: "falling", datatype: 4, times: 2, slope: -0.5, inter: -80, value: func(voxel int) float64 { return -value(voxel) },
+	}
+	risingID := uploadNamedFileForProxyTest(t, control.router, "rising.nii", rising.bytes())
+	fallingID := uploadNamedFileForProxyTest(t, control.router, "falling.nii", falling.bytes())
+	compare := func(ofRising, ofFalling string) {
+		want := niftiPixels(t, control.router, risingID, ofRising)
+		if got := niftiPixels(t, control.router, fallingID, ofFalling); got != want {
+			t.Errorf("%s: with a negative slope\n%s, with a positive one\n%s", ofFalling, got, want)
+		}
+	}
+	for _, request := range niftiPixelRequests(rising) {
+		if !strings.Contains(request, "window_min") {
+			compare(request, request)
+		}
+	}
+	// These windows are stored codes.
+	compare("slice?axis=z&z=1&window_min=-90.5&window_max=700", "slice?axis=z&z=1&window_min=-700&window_max=90.5")
+}
+
 func niftiPixels(t *testing.T, router http.Handler, fileID, request string) string {
 	t.Helper()
 	target := "/v2/uploads/" + fileID + "/" + request

@@ -16,7 +16,8 @@ from uuid import UUID
 
 from langchain_core.callbacks import AsyncCallbackHandler
 
-from ultra_deepagents.reasoning_stream import is_coordinator_model_call
+from ultra_deepagents.run.messages import role_of
+from ultra_deepagents.run.stream_events import is_coordinator_call
 
 TRACE_LENS_METADATA_SCHEMA_VERSION = 2
 TRACE_LENS_INPUT_PHASE = "logical_model_invocation_start"
@@ -63,19 +64,6 @@ def _message_value(message: Any, name: str) -> Any:
     if isinstance(message, Mapping):
         return message.get(name)
     return getattr(message, name, None)
-
-
-def _message_role(message: Any) -> str:
-    raw = _message_value(message, "role") or _message_value(message, "type")
-    role = str(raw or "").strip().lower()
-    return {
-        "ai": "assistant",
-        "assistant": "assistant",
-        "human": "user",
-        "system": "system",
-        "tool": "tool",
-        "user": "user",
-    }.get(role, "unknown")
 
 
 def _content_shape(content: Any) -> tuple[int, int]:
@@ -220,14 +208,14 @@ def build_logical_model_input(
     reasoning_continuity_messages = 0
     flattened = _flatten_messages(messages)
     for message in flattened:
-        role = _message_role(message)
-        role_counts[role] += 1
+        role = role_of(message)
+        role_counts[role if role in role_counts else "unknown"] += 1
         blocks, chars = _content_shape(_message_value(message, "content"))
         content_blocks += blocks
         text_chars += chars
         summary_messages += int(_is_summary_message(message))
         reasoning_continuity_messages += int(_has_reasoning_continuity(message))
-    scope = "coordinator" if is_coordinator_model_call(metadata) else "subagent"
+    scope = "coordinator" if is_coordinator_call(metadata) else "subagent"
     return {
         "schema_version": TRACE_LENS_METADATA_SCHEMA_VERSION,
         "phase": TRACE_LENS_INPUT_PHASE,

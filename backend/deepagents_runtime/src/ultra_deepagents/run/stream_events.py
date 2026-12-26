@@ -2,17 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from langchain_core.messages import AIMessage
 
-from ultra_deepagents.run.messages import (
-    is_assistant_message,
-    is_tool_message,
-    is_user_message,
-    message_text,
-    text_of,
-)
+from ultra_deepagents.run.messages import message_text, role_of, text_of
 
 # A call of one of these does not end an answer. A model marks its todos as done after it has
 # written its report, and what it writes after that is only a short closing remark.
@@ -23,6 +18,18 @@ def namespace_of(event: dict[str, Any]) -> list[str]:
     """The path to the subagent an event comes from; empty for the coordinator."""
     namespace: list[str] = event["params"]["namespace"]
     return namespace
+
+
+def is_coordinator_call(metadata: Mapping[str, Any] | None) -> bool:
+    """Whether the coordinator made this model call, and no subagent or tool.
+
+    A callback only knows what LangGraph tells about the step. A subagent's step is part of a
+    step of the coordinator, and has the names of both, with ``|`` between them.
+    """
+    metadata = metadata or {}
+    return metadata.get("langgraph_node") != "tools" and "|" not in metadata.get(
+        "langgraph_checkpoint_ns", ""
+    )
 
 
 def note_subagent_name(lifecycle: dict[str, Any], subagent_names: dict[str, str]) -> None:
@@ -77,7 +84,7 @@ def finish_reason_of_state(state: dict[str, Any]) -> str:
     if not isinstance(messages, list | tuple):
         return ""
     for message in reversed(messages):
-        if not is_assistant_message(message):
+        if role_of(message) != "assistant":
             continue
         response_metadata = (
             message.get("response_metadata")
@@ -105,12 +112,13 @@ def closing_text_of(state: dict[str, Any] | None) -> str:
     candidate_messages = messages[last_user_index + 1 :] if last_user_index >= 0 else messages
     segments: list[str] = []
     for message in reversed(candidate_messages):
-        if is_assistant_message(message):
+        role = role_of(message)
+        if role == "assistant":
             text = message_text(message)
             if text.strip():
                 segments.append(text)
             continue
-        if is_tool_message(message) and _tool_message_name(message) in BOOKKEEPING_TOOLS:
+        if role == "tool" and _tool_message_name(message) in BOOKKEEPING_TOOLS:
             continue
         if segments:
             break
@@ -119,7 +127,7 @@ def closing_text_of(state: dict[str, Any] | None) -> str:
 
 def _last_user_message_index(messages: list[Any] | tuple[Any, ...]) -> int:
     for index in range(len(messages) - 1, -1, -1):
-        if is_user_message(messages[index]):
+        if role_of(messages[index]) == "user":
             return index
     return -1
 

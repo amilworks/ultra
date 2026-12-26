@@ -137,20 +137,27 @@ def test_streamer_accepts_real_coordinator_callback_metadata():
     assert [event["event_kind"] for event in published] == ["trace.reasoning.delta"]
 
 
-def test_streamer_ignores_subagent_model_calls():
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {
+            "lc_agent_name": "code-runner",
+            "langgraph_node": "model",
+            "langgraph_checkpoint_ns": "tools:0c4d|model:9a1e",
+        },
+        {"langgraph_node": "tools", "langgraph_checkpoint_ns": "tools:0c4d"},
+    ],
+    ids=["subagent", "tool"],
+)
+def test_streamer_shows_no_thoughts_but_those_of_the_coordinator(metadata: dict[str, Any]):
     published = Published()
     streamer = ReasoningEventStreamer(_emitter(published))
 
     async def scenario() -> None:
         run_id = uuid4()
-        await streamer.on_chat_model_start(
-            {},
-            [],
-            run_id=run_id,
-            metadata={"lc_agent_name": "code-runner"},
-        )
+        await streamer.on_chat_model_start({}, [], run_id=run_id, metadata=metadata)
         await streamer.on_llm_new_token(
-            "", chunk=_reasoning_chunk("Subagent private thinking."), run_id=run_id
+            "", chunk=_reasoning_chunk("Not for the user."), run_id=run_id
         )
         await streamer.on_llm_end(None, run_id=run_id)
 

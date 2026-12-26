@@ -8,7 +8,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from ultra_deepagents.run.messages import is_assistant_message, is_user_message, message_text
+from ultra_deepagents.run.messages import message_text, role_of
 from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.words import whole_words
 
@@ -133,9 +133,9 @@ class ConversationTitle:
         self._settings = settings
         self._goal = goal
         self._user_texts = [
-            message_text(message) for message in messages if is_user_message(message)
+            message_text(message) for message in messages if role_of(message) == "user"
         ]
-        self._is_new = not any(is_assistant_message(message) for message in messages)
+        self._is_new = all(role_of(message) != "assistant" for message in messages)
         self._model_factory = model_factory
         self._call: asyncio.Task[tuple[str, str]] | None = None
 

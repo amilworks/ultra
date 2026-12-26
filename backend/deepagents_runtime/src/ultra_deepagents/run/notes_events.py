@@ -7,6 +7,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from ultra_deepagents.notes.access import safe_identifier, valid_revision
 from ultra_deepagents.run.messages import text_of
 
 
@@ -82,38 +83,33 @@ def _safe_metadata(
             if not isinstance(result_count, int) or isinstance(result_count, bool):
                 notes = source.get("notes")
                 result_count = len(notes) if isinstance(notes, list) else None
-            if isinstance(result_count, int) and 0 <= result_count <= 20:
+            if _is_count(result_count, up_to=20):
                 safe["result_count"] = result_count
             if isinstance(source.get("has_more"), bool):
                 safe["has_more"] = source["has_more"]
         return safe
 
-    note_id = _safe_identifier(source.get("note_id"))
+    note_id = safe_identifier(source.get("note_id"))
     if note_id:
         safe["note_id"] = note_id
 
     if tool_name == "read_note":
         if status == "completed":
-            revision = _safe_int(source.get("revision"))
+            revision = valid_revision(source.get("revision"))
             if revision is not None:
                 safe["revision"] = revision
-            returned_bytes = _safe_int(
-                source.get("returned_bytes"),
-                allow_zero=True,
-                maximum=64_000,
-            )
-            if returned_bytes is not None:
-                safe["returned_bytes"] = returned_bytes
+            if _is_count(source.get("returned_bytes"), up_to=64_000):
+                safe["returned_bytes"] = source["returned_bytes"]
             if isinstance(source.get("has_more"), bool):
                 safe["has_more"] = source["has_more"]
         return safe
 
     if tool_name == "propose_note_append":
-        revision = _safe_int(source.get("expected_revision"))
+        revision = valid_revision(source.get("expected_revision"))
         if revision is not None:
             safe["expected_revision"] = revision
         if status == "completed":
-            proposal_id = _safe_identifier(source.get("proposal_id"))
+            proposal_id = safe_identifier(source.get("proposal_id"))
             if proposal_id:
                 safe["proposal_id"] = proposal_id
             expires_at = _safe_timestamp(source.get("expires_at"))
@@ -124,15 +120,6 @@ def _safe_metadata(
                 safe["proposal_status"] = proposal_status
         return safe
     return safe
-
-
-def _safe_identifier(value: Any) -> str:
-    if not isinstance(value, str):
-        return ""
-    normalized = value.strip()
-    if len(normalized) > 512:
-        return ""
-    return normalized if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]*", normalized) else ""
 
 
 def _safe_timestamp(value: Any) -> str:
@@ -153,16 +140,8 @@ def _safe_code(value: Any) -> str:
     return normalized if re.fullmatch(r"[a-z][a-z0-9_]*", normalized) else ""
 
 
-def _safe_int(
-    value: Any,
-    *,
-    allow_zero: bool = False,
-    maximum: int = (1 << 63) - 1,
-) -> int | None:
-    minimum = 0 if allow_zero else 1
-    if isinstance(value, bool) or not isinstance(value, int):
-        return None
-    return value if minimum <= value <= maximum else None
+def _is_count(value: Any, *, up_to: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= up_to
 
 
 def _json_object_from_text(text: str) -> dict[str, Any] | None:

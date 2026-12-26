@@ -1,44 +1,20 @@
-"""The role and the text of a message, both as LangChain has it and as a job has it."""
+"""Who wrote a message, and its text, both as LangChain has it and as a job has it."""
 
 from __future__ import annotations
 
 from typing import Any
 
-
-def is_user_message(message: Any) -> bool:
-    if isinstance(message, dict):
-        role = str(message.get("role") or message.get("type") or "").lower()
-        return role in {"user", "human"}
-    role = str(getattr(message, "role", "") or getattr(message, "type", "") or "").lower()
-    if role in {"user", "human"}:
-        return True
-    return message.__class__.__name__ == "HumanMessage"
+_LANGCHAIN_ROLES = {"human": "user", "ai": "assistant"}
 
 
-def is_assistant_message(message: Any) -> bool:
-    if isinstance(message, dict):
-        role = str(message.get("role") or message.get("type") or "").lower()
-        return role in {"assistant", "ai"}
-    role = str(getattr(message, "role", "") or getattr(message, "type", "") or "").lower()
-    if role in {"assistant", "ai"}:
-        return True
-    return message.__class__.__name__ == "AIMessage"
-
-
-def is_tool_message(message: Any) -> bool:
-    if isinstance(message, dict):
-        role = str(message.get("role") or message.get("type") or "").lower()
-        return role == "tool"
-    role = str(getattr(message, "role", "") or getattr(message, "type", "") or "").lower()
-    if role == "tool":
-        return True
-    return message.__class__.__name__ == "ToolMessage"
+def role_of(message: Any) -> str:
+    """Who wrote it: ``user``, ``assistant``, ``tool`` or ``system``."""
+    role = str(_value(message, "role") or _value(message, "type") or "").strip().lower()
+    return _LANGCHAIN_ROLES.get(role, role)
 
 
 def message_text(message: Any) -> str:
-    if isinstance(message, dict):
-        return text_of(message.get("content"))
-    return text_of(getattr(message, "content", None))
+    return text_of(_value(message, "content"))
 
 
 def text_of(chunk: Any) -> str:
@@ -55,10 +31,12 @@ def text_of(chunk: Any) -> str:
 def _block_text(block: Any) -> str:
     if isinstance(block, str):
         return block
-    if not isinstance(block, dict):
-        return ""
-    if isinstance(block.get("text"), str):
-        return block["text"]
-    if isinstance(block.get("content"), str):
-        return block["content"]
+    if isinstance(block, dict):
+        for text in (block.get("text"), block.get("content")):
+            if isinstance(text, str):
+                return text
     return ""
+
+
+def _value(message: Any, name: str) -> Any:
+    return message.get(name) if isinstance(message, dict) else getattr(message, name, None)

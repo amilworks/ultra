@@ -15,8 +15,7 @@ import asyncio
 import math
 import re
 from collections import Counter
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 from uuid import UUID
 
@@ -24,6 +23,8 @@ from langchain_core.callbacks import AsyncCallbackHandler
 
 from ultra_deepagents.run.errors import ModelTurnError
 from ultra_deepagents.run.events import RunEmitter, reasoning_delta
+from ultra_deepagents.run.messages import text_of
+from ultra_deepagents.run.stream_events import is_coordinator_call
 
 # Coalesce per-token thinking into at most a few trace events per second so
 # the UI shows live progress without per-token event-ingest pressure.
@@ -53,11 +54,6 @@ REASONING_QUALITY_MAX_TOKEN_DIVERSITY = 0.08
 
 _DASHLIKE_RE = re.compile(r"[\u2011\u2013\u2014]")
 _WORD_RE = re.compile(r"[a-z0-9]+", flags=re.IGNORECASE)
-
-# The deepagents coordinator graph runs its LLM in a node named "model"
-# (callback metadata), while v3 stream events label it "agent"/"coordinator".
-_COORDINATOR_NODES = {"agent", "coordinator", "main", "model", "ultra-research-agent"}
-_COORDINATOR_AGENT_NAMES = {"ultra-research-agent", "main-agent", "coordinator"}
 
 
 @dataclass(frozen=True)
@@ -94,97 +90,49 @@ class ReasoningDegenerationError(ModelTurnError, RuntimeError):
         }
 
 
-def _reasoning_window_metrics(window: str) -> tuple[int, float, int, int, float]:
-    window_chars = len(window)
-    dashlike_count = len(_DASHLIKE_RE.findall(window))
-    dashlike_ratio = dashlike_count / window_chars if window_chars else 0.0
-    replacement_char_count = window.count("\ufffd")
-    tokens = [token.lower() for token in _WORD_RE.findall(window)]
-    token_diversity = len(set(tokens)) / len(tokens) if tokens else 1.0
-    max_repeated_trigram = 0
-    if len(tokens) >= 3:
-        trigrams = Counter(zip(tokens, tokens[1:], tokens[2:], strict=False))
-        max_repeated_trigram = max(trigrams.values(), default=0)
-    return (
-        dashlike_count,
-        dashlike_ratio,
-        replacement_char_count,
-        max_repeated_trigram,
-        token_diversity,
-    )
+def _degeneration_of(thought: str) -> ReasoningDegenerationVerdict | None:
+    """What is wrong with the end of a thought, if something is."""
+    window = _measured(thought[-REASONING_QUALITY_WINDOW_CHARS:])
+    if (
+        window.window_chars >= 256
+        and window.replacement_char_count >= REASONING_QUALITY_MIN_REPLACEMENT_CHARS
+    ):
+        return replace(window, signal="replacement_characters")
+    half = _measured(thought[-REASONING_QUALITY_REPETITION_WINDOW_CHARS:])
+    if (
+        half.window_chars >= REASONING_QUALITY_REPETITION_WINDOW_CHARS
+        and half.max_repeated_trigram >= REASONING_QUALITY_MIN_REPEATED_TRIGRAM
+        and half.token_diversity <= REASONING_QUALITY_MAX_TOKEN_DIVERSITY
+    ):
+        return replace(half, signal="lexical_repetition")
+    end = _measured(thought[-REASONING_QUALITY_SEVERE_MIN_CHARS:])
+    if (
+        end.window_chars >= REASONING_QUALITY_SEVERE_MIN_CHARS
+        and end.dashlike_count >= REASONING_QUALITY_SEVERE_MIN_DASHLIKE
+        and end.dashlike_ratio >= REASONING_QUALITY_SEVERE_MIN_DASHLIKE_RATIO
+    ):
+        return replace(end, signal="dashlike_density")
+    if (
+        window.window_chars >= REASONING_QUALITY_MIN_CHARS
+        and window.dashlike_count >= REASONING_QUALITY_MIN_DASHLIKE
+        and window.dashlike_ratio >= REASONING_QUALITY_MIN_DASHLIKE_RATIO
+    ):
+        return replace(window, signal="dashlike_density")
+    return None
 
 
-def _reasoning_degeneration_verdict(text: str) -> ReasoningDegenerationVerdict | None:
-    window = text[-REASONING_QUALITY_WINDOW_CHARS:]
-    (
-        dashlike_count,
-        dashlike_ratio,
-        replacement_char_count,
-        max_repeated_trigram,
-        token_diversity,
-    ) = _reasoning_window_metrics(window)
-
-    signal = ""
-    if len(window) >= 256 and replacement_char_count >= REASONING_QUALITY_MIN_REPLACEMENT_CHARS:
-        signal = "replacement_characters"
-    else:
-        repetition_window = window[-REASONING_QUALITY_REPETITION_WINDOW_CHARS:]
-        (
-            repetition_dashlike_count,
-            repetition_dashlike_ratio,
-            repetition_replacement_char_count,
-            repetition_max_repeated_trigram,
-            repetition_token_diversity,
-        ) = _reasoning_window_metrics(repetition_window)
-        if (
-            len(repetition_window) >= REASONING_QUALITY_REPETITION_WINDOW_CHARS
-            and repetition_max_repeated_trigram >= REASONING_QUALITY_MIN_REPEATED_TRIGRAM
-            and repetition_token_diversity <= REASONING_QUALITY_MAX_TOKEN_DIVERSITY
-        ):
-            signal = "lexical_repetition"
-            window = repetition_window
-            dashlike_count = repetition_dashlike_count
-            dashlike_ratio = repetition_dashlike_ratio
-            replacement_char_count = repetition_replacement_char_count
-            max_repeated_trigram = repetition_max_repeated_trigram
-            token_diversity = repetition_token_diversity
-        else:
-            severe_window = window[-REASONING_QUALITY_SEVERE_MIN_CHARS:]
-            (
-                severe_dashlike_count,
-                severe_dashlike_ratio,
-                severe_replacement_char_count,
-                severe_max_repeated_trigram,
-                severe_token_diversity,
-            ) = _reasoning_window_metrics(severe_window)
-            if (
-                len(severe_window) >= REASONING_QUALITY_SEVERE_MIN_CHARS
-                and severe_dashlike_count >= REASONING_QUALITY_SEVERE_MIN_DASHLIKE
-                and severe_dashlike_ratio >= REASONING_QUALITY_SEVERE_MIN_DASHLIKE_RATIO
-            ):
-                signal = "dashlike_density"
-                window = severe_window
-                dashlike_count = severe_dashlike_count
-                dashlike_ratio = severe_dashlike_ratio
-                replacement_char_count = severe_replacement_char_count
-                max_repeated_trigram = severe_max_repeated_trigram
-                token_diversity = severe_token_diversity
-            elif (
-                len(window) >= REASONING_QUALITY_MIN_CHARS
-                and dashlike_count >= REASONING_QUALITY_MIN_DASHLIKE
-                and dashlike_ratio >= REASONING_QUALITY_MIN_DASHLIKE_RATIO
-            ):
-                signal = "dashlike_density"
-    if not signal:
-        return None
+def _measured(text: str) -> ReasoningDegenerationVerdict:
+    dashlike_count = len(_DASHLIKE_RE.findall(text))
+    words = [word.lower() for word in _WORD_RE.findall(text)]
+    trigrams = Counter(zip(words, words[1:], words[2:], strict=False))
     return ReasoningDegenerationVerdict(
-        signal=signal,
-        window_chars=len(window),
+        signal="",
+        window_chars=len(text),
         dashlike_count=dashlike_count,
-        dashlike_ratio=dashlike_ratio,
-        replacement_char_count=replacement_char_count,
-        max_repeated_trigram=max_repeated_trigram,
-        token_diversity=token_diversity,
+        dashlike_ratio=dashlike_count / len(text) if text else 0.0,
+        replacement_char_count=text.count("\ufffd"),
+        max_repeated_trigram=max(trigrams.values(), default=0),
+        token_diversity=len(set(words)) / len(words) if words else 1.0,
     )
 
 
@@ -195,9 +143,9 @@ class ReasoningQualityGuard(AsyncCallbackHandler):
 
     def __init__(self) -> None:
         super().__init__()
-        self._eligible_runs: set[Any] = set()
-        self._windows: dict[Any, str] = {}
-        self._observed_chars: dict[Any, int] = {}
+        # The end of each thought that is still going on, and how long it is in all.
+        self._windows: dict[UUID, str] = {}
+        self._observed_chars: dict[UUID, int] = {}
 
     async def on_chat_model_start(
         self,
@@ -208,34 +156,26 @@ class ReasoningQualityGuard(AsyncCallbackHandler):
         metadata: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
-        if is_coordinator_model_call(metadata):
-            self._eligible_runs.add(run_id)
+        if is_coordinator_call(metadata):
             self._windows[run_id] = ""
             self._observed_chars[run_id] = 0
 
     async def on_llm_new_token(
         self,
-        token: str,
+        token: str | list[str | dict[str, Any]],
         *,
         chunk: Any = None,
         run_id: UUID,
         **kwargs: Any,
     ) -> None:
-        if run_id not in self._eligible_runs:
+        text = _thought_in(chunk) or text_of(token)
+        if run_id not in self._windows or not text:
             return
-        reasoning = _chunk_reasoning_delta(chunk)
-        text = reasoning or (token if isinstance(token, str) else "")
-        if not text:
-            return
-        self._observed_chars[run_id] = self._observed_chars.get(run_id, 0) + len(text)
-        window = (self._windows.get(run_id, "") + text)[-REASONING_QUALITY_WINDOW_CHARS:]
-        self._windows[run_id] = window
-        verdict = _reasoning_degeneration_verdict(window)
+        self._observed_chars[run_id] += len(text)
+        self._windows[run_id] = (self._windows[run_id] + text)[-REASONING_QUALITY_WINDOW_CHARS:]
+        verdict = _degeneration_of(self._windows[run_id])
         if verdict is not None:
-            raise ReasoningDegenerationError(
-                verdict,
-                observed_chars=self._observed_chars[run_id],
-            )
+            raise ReasoningDegenerationError(verdict, observed_chars=self._observed_chars[run_id])
 
     async def on_llm_end(self, response: Any, *, run_id: UUID, **kwargs: Any) -> None:
         self._forget(run_id)
@@ -243,8 +183,7 @@ class ReasoningQualityGuard(AsyncCallbackHandler):
     async def on_llm_error(self, error: BaseException, *, run_id: UUID, **kwargs: Any) -> None:
         self._forget(run_id)
 
-    def _forget(self, run_id: Any) -> None:
-        self._eligible_runs.discard(run_id)
+    def _forget(self, run_id: UUID) -> None:
         self._windows.pop(run_id, None)
         self._observed_chars.pop(run_id, None)
 
@@ -257,28 +196,9 @@ class _ReasoningRoundBuffer:
     round_open: bool = False
 
 
-def is_coordinator_model_call(metadata: Mapping[str, Any] | None) -> bool:
-    """Mirror the runner's coordinator gate for callback metadata: subagent
-    model calls carry their own agent name and run in a nested checkpoint
-    namespace (segments joined with "|")."""
-    metadata = metadata or {}
-    node = str(metadata.get("langgraph_node") or "").lower()
-    agent_name = str(metadata.get("lc_agent_name") or "").lower()
-    checkpoint_ns = str(metadata.get("langgraph_checkpoint_ns") or "")
-    if node and node not in _COORDINATOR_NODES:
-        return False
-    if agent_name and agent_name not in _COORDINATOR_AGENT_NAMES:
-        return False
-    return "|" not in checkpoint_ns
-
-
-def _chunk_reasoning_delta(chunk: Any) -> str:
+def _thought_in(chunk: Any) -> str:
     message = getattr(chunk, "message", None)
-    kwargs = getattr(message, "additional_kwargs", None)
-    if not isinstance(kwargs, dict):
-        return ""
-    value = kwargs.get("reasoning_content") or kwargs.get("reasoning")
-    return value if isinstance(value, str) else ""
+    return str(getattr(message, "additional_kwargs", {}).get("reasoning_content") or "")
 
 
 class ReasoningEventStreamer(AsyncCallbackHandler):
@@ -295,11 +215,10 @@ class ReasoningEventStreamer(AsyncCallbackHandler):
         super().__init__()
         self._emit = emit
         self._redacted = redacted
-        self._eligible_runs: set[Any] = set()
         # Callback handlers are shared by every coordinator model call in an
         # attempt.  Keep buffers per callback run id so overlapping callbacks
         # can never splice two model streams into one displayed thought.
-        self._buffers: dict[Any, _ReasoningRoundBuffer] = {}
+        self._buffers: dict[UUID, _ReasoningRoundBuffer] = {}
         # What this turn has thought so far, and when the last piece came.
         self.observed_chars = 0
         self.last_thought_at = -math.inf
@@ -310,29 +229,24 @@ class ReasoningEventStreamer(AsyncCallbackHandler):
         messages: Any,
         *,
         run_id: UUID,
-        parent_run_id: UUID | None = None,
-        tags: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
-        if is_coordinator_model_call(metadata):
-            self._eligible_runs.add(run_id)
-            self._buffers.setdefault(run_id, _ReasoningRoundBuffer())
+        if is_coordinator_call(metadata):
+            self._buffers[run_id] = _ReasoningRoundBuffer()
 
     async def on_llm_new_token(
         self,
-        token: str,
+        token: str | list[str | dict[str, Any]],
         *,
         chunk: Any = None,
         run_id: UUID,
-        parent_run_id: UUID | None = None,
-        tags: list[str] | None = None,
         **kwargs: Any,
     ) -> None:
-        if run_id not in self._eligible_runs:
+        state = self._buffers.get(run_id)
+        if state is None:
             return
-        state = self._buffers.setdefault(run_id, _ReasoningRoundBuffer())
-        reasoning = _chunk_reasoning_delta(chunk)
+        reasoning = _thought_in(chunk)
         if reasoning:
             now = asyncio.get_running_loop().time()
             self.last_thought_at = now
@@ -353,22 +267,19 @@ class ReasoningEventStreamer(AsyncCallbackHandler):
 
     async def on_llm_end(self, response: Any, *, run_id: UUID, **kwargs: Any) -> None:
         await self._flush(run_id, status="completed")
-        self._eligible_runs.discard(run_id)
         self._buffers.pop(run_id, None)
 
     async def on_llm_error(self, error: BaseException, *, run_id: UUID, **kwargs: Any) -> None:
         await self._flush(run_id, status="completed")
-        self._eligible_runs.discard(run_id)
         self._buffers.pop(run_id, None)
 
     async def aclose(self) -> None:
         """Final closing flush after the agent stream ends."""
         for run_id in sorted(self._buffers, key=str):
             await self._flush(run_id, status="completed")
-        self._eligible_runs.clear()
         self._buffers.clear()
 
-    async def _flush(self, run_id: Any, status: str = "running") -> None:
+    async def _flush(self, run_id: UUID, status: str = "running") -> None:
         state = self._buffers.get(run_id)
         if state is None:
             return

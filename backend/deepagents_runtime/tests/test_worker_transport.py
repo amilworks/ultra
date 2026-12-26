@@ -29,7 +29,7 @@ from nats.js.api import AckPolicy
 from openai import APIConnectionError
 from PIL import Image
 from ultra_deepagents.control_plane import Conflict, ControlPlaneError, Refused, Unavailable
-from ultra_deepagents.model import thinking_fallback_armed
+from ultra_deepagents.model import build_chat_model
 from ultra_deepagents.nats_worker import (
     NATSDeepAgentsWorker,
     build_job_consumer_config,
@@ -5856,31 +5856,35 @@ def test_run_job_treats_invalid_subagent_task_output_as_failed_delegation(tmp_pa
     assert "local fallback verification" in response_text
 
 
-def _fallback_observing_agent(armed_per_turn: list[bool]) -> FakeAgent:
-    """Records for each turn whether the thinking fallback was armed."""
+def _thinks_first() -> bool:
+    """Whether the model would think before its answer if the run asked it now."""
+    model = build_chat_model(RuntimeSettings(openai_model="deepseek_v4"))
+    return "extra_body" not in model._get_request_payload([HumanMessage("Hello.")])
+
+
+def _agent_that_goes_in_circles(thinks_first: list[bool]) -> FakeAgent:
+    """Its first thought degenerates, its second turn has an answer."""
 
     async def degenerate(call: AgentCall):
-        armed_per_turn.append(thinking_fallback_armed())
+        thinks_first.append(_thinks_first())
         async for event in _degenerate_reasoning(call):
             yield event
 
     async def recover(_call: AgentCall):
-        armed_per_turn.append(thinking_fallback_armed())
+        thinks_first.append(_thinks_first())
         yield answer("Recovered with one complete, coherent answer.")
 
     return FakeAgent(degenerate, recover)
 
 
-def test_degeneration_recovery_arms_thinking_fallback_run_scoped(tmp_path: Path):
-    """Attempt 1 runs unarmed; the retry after a degeneration recovery runs with
-    the thinking fallback armed; a FRESH run starts unarmed again (run-scoped
-    reset), and the recovery event advertises the escalation."""
+def test_a_run_goes_on_without_thinking_after_a_degenerate_thought(tmp_path: Path):
+    """Only that run: the next one of the same worker thinks again."""
 
     first_run: list[bool] = []
     fresh_run: list[bool] = []
 
     async def scenario():
-        fake_agent = _fallback_observing_agent(first_run)
+        fake_agent = _agent_that_goes_in_circles(first_run)
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
             openai_model="deepseek_v4",
@@ -5908,8 +5912,7 @@ def test_degeneration_recovery_arms_thinking_fallback_run_scoped(tmp_path: Path)
             agent_factory=lambda *_args, **_kwargs: fake_agent,
         )
 
-        # A brand-new run on the same task context must start unarmed.
-        fresh_agent = _fallback_observing_agent(fresh_run)
+        fresh_agent = _agent_that_goes_in_circles(fresh_run)
         fresh_job = RunJobEnvelope(
             run_id="run-fallback-reset",
             thread_id="thread-fallback-reset",
@@ -5928,8 +5931,8 @@ def test_degeneration_recovery_arms_thinking_fallback_run_scoped(tmp_path: Path)
     result, events = asyncio.run(scenario())
 
     assert result == "Recovered with one complete, coherent answer."
-    assert first_run == [False, True]
-    assert fresh_run[0] is False
+    assert first_run == [True, False]
+    assert fresh_run == [True, False]
     recovery = next(
         event
         for event in events
@@ -5938,11 +5941,11 @@ def test_degeneration_recovery_arms_thinking_fallback_run_scoped(tmp_path: Path)
     assert recovery["payload"]["thinking_fallback_armed"] is True
 
 
-def test_degeneration_recovery_respects_disabled_fallback(tmp_path: Path):
-    armed_per_turn: list[bool] = []
+def test_a_run_goes_on_thinking_when_the_setting_says_so(tmp_path: Path):
+    thinks_first: list[bool] = []
 
     async def scenario():
-        fake_agent = _fallback_observing_agent(armed_per_turn)
+        fake_agent = _agent_that_goes_in_circles(thinks_first)
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
             openai_model="deepseek_v4",
@@ -5974,7 +5977,7 @@ def test_degeneration_recovery_respects_disabled_fallback(tmp_path: Path):
 
     events = asyncio.run(scenario())
 
-    assert armed_per_turn == [False, False]
+    assert thinks_first == [True, True]
     recovery = next(
         event
         for event in events

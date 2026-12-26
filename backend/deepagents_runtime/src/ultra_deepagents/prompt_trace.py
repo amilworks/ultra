@@ -9,8 +9,8 @@ from typing import Any
 from langchain_core.callbacks import AsyncCallbackHandler
 from langchain_core.messages import BaseMessage
 
-from ultra_deepagents.reasoning_stream import is_coordinator_model_call
 from ultra_deepagents.run.events import RunEmitter, model_prompt
+from ultra_deepagents.run.stream_events import is_coordinator_call
 
 
 class PromptTrace(AsyncCallbackHandler):
@@ -42,7 +42,7 @@ class PromptTrace(AsyncCallbackHandler):
         metadata: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
-        if self._published or not is_coordinator_model_call(metadata):
+        if self._published or not is_coordinator_call(metadata):
             return
         prompt = "".join(message.text for message in messages[0] if message.type == "system")
         if not prompt:  # the summary of a long history, which comes before the first answer

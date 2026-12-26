@@ -1,11 +1,13 @@
+import asyncio
 import json
 from functools import partial, reduce
 from operator import add
+from typing import Any
 
 import httpx
 import pytest
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
-from ultra_deepagents.model import UltraChatOpenAI, build_chat_model
+from ultra_deepagents.model import UltraChatOpenAI, build_chat_model, set_thinking
 from ultra_deepagents.settings import RuntimeSettings
 
 
@@ -272,87 +274,50 @@ def test_build_chat_model_publishes_context_window_for_adaptive_summarization():
     assert "structured_output" not in on.profile
 
 
-def test_thinking_fallback_disables_thinking_on_deepseek_payloads():
-    from ultra_deepagents.model import (
-        arm_thinking_fallback,
-        reset_thinking_fallback,
-        thinking_fallback_armed,
+def _model(name: str = "deepseek_v4") -> UltraChatOpenAI:
+    return build_chat_model(
+        RuntimeSettings(openai_base_url="http://127.0.0.1:8003/v1", openai_model=name)
     )
 
-    model = build_chat_model(
-        RuntimeSettings(openai_base_url="http://127.0.0.1:8003/v1", openai_model="deepseek_v4")
-    )
-    messages = [HumanMessage(content="Explain the first plot.")]
-    try:
-        # Unarmed (the default): the payload must be byte-identical to today's
-        # behavior — no extra_body, thinking stays a server-side default.
-        reset_thinking_fallback()
-        payload = model._get_request_payload(messages)
-        assert "extra_body" not in payload
 
-        arm_thinking_fallback()
-        assert thinking_fallback_armed()
-        payload = model._get_request_payload(messages)
-        assert payload["extra_body"]["chat_template_kwargs"]["enable_thinking"] is False
-    finally:
-        reset_thinking_fallback()
+def _template_options(model: UltraChatOpenAI) -> dict[str, Any]:
+    payload = model._get_request_payload([HumanMessage(content="Explain the first plot.")])
+    return payload.get("extra_body", {}).get("chat_template_kwargs", {})
 
 
-def test_thinking_fallback_contextvar_survives_child_tasks_and_resets():
-    """The run arms the fallback between two turns and the next turn's child
-    tasks / to_thread hops must observe it (contextvar propagation), while a
-    fresh run's reset must clear it."""
-    import asyncio
+def test_deepseek_answers_without_thinking_when_that_is_switched_off():
+    model = _model()
 
-    from ultra_deepagents.model import (
-        arm_thinking_fallback,
-        reset_thinking_fallback,
-        thinking_fallback_armed,
-    )
+    async def scenario() -> list[dict[str, Any]]:
+        async def in_a_task() -> dict[str, Any]:
+            return _template_options(model)
 
-    async def scenario() -> tuple[bool, bool, bool]:
-        reset_thinking_fallback()
-        before = thinking_fallback_armed()
-        arm_thinking_fallback()
+        asked = [_template_options(model)]
+        set_thinking(False)
+        # A turn asks its model in tasks and threads that start later.
+        asked.append(await asyncio.create_task(in_a_task()))
+        asked.append(await asyncio.to_thread(_template_options, model))
+        set_thinking(True)
+        return [*asked, _template_options(model)]
 
-        async def child() -> bool:
-            return thinking_fallback_armed()
-
-        in_child_task = await asyncio.create_task(child())
-        in_thread = await asyncio.to_thread(thinking_fallback_armed)
-        reset_thinking_fallback()
-        return before, in_child_task and in_thread, thinking_fallback_armed()
-
-    before, propagated, after_reset = asyncio.run(scenario())
-    assert before is False
-    assert propagated is True
-    assert after_reset is False
+    off = {"enable_thinking": False}
+    # Without the switch the server decides.
+    assert asyncio.run(scenario()) == [{}, off, off, {}]
 
 
-def test_thinking_fallback_merges_existing_extra_body_and_skips_other_models():
-    from ultra_deepagents.model import arm_thinking_fallback, reset_thinking_fallback
-
-    try:
-        arm_thinking_fallback()
-
-        # deepseek_v4: caller-supplied extra_body/chat_template_kwargs survive the merge.
-        model = build_chat_model(
-            RuntimeSettings(openai_base_url="http://127.0.0.1:8003/v1", openai_model="deepseek_v4")
-        )
-        payload = model._get_request_payload(
+def test_the_thinking_switch_keeps_other_options_and_other_models_as_they_are():
+    async def scenario() -> tuple[dict[str, Any], dict[str, Any]]:
+        set_thinking(False)
+        payload = _model()._get_request_payload(
             [HumanMessage(content="hi")],
             extra_body={"chat_template_kwargs": {"reasoning_effort": "low"}, "keep": 1},
         )
-        template_kwargs = payload["extra_body"]["chat_template_kwargs"]
-        assert template_kwargs["enable_thinking"] is False
-        assert template_kwargs["reasoning_effort"] == "low"
-        assert payload["extra_body"]["keep"] == 1
+        return payload["extra_body"], _template_options(_model("gpt-oss-120b"))
 
-        # Non-deepseek endpoints are untouched even while armed.
-        other = build_chat_model(
-            RuntimeSettings(openai_base_url="http://127.0.0.1:8003/v1", openai_model="gpt-oss-120b")
-        )
-        payload = other._get_request_payload([HumanMessage(content="hi")])
-        assert "extra_body" not in payload
-    finally:
-        reset_thinking_fallback()
+    options, other = asyncio.run(scenario())
+
+    assert options == {
+        "chat_template_kwargs": {"reasoning_effort": "low", "enable_thinking": False},
+        "keep": 1,
+    }
+    assert other == {}

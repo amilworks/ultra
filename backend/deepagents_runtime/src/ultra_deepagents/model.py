@@ -3,36 +3,26 @@ from __future__ import annotations
 import contextvars
 from typing import Any
 
+import httpx
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGenerationChunk, ChatResult
 from langchain_openai import ChatOpenAI
+from pydantic import SecretStr
 
 from ultra_deepagents.settings import RuntimeSettings
 
-# Degeneration escalation switch. The repetition-collapse and DSML-leak
-# pathologies live in the served template's thinking path (thinking-off is
-# clean on the same weights), so after the runner's first
-# reasoning-degeneration / protocol-leak recovery it arms this run-scoped
-# switch and every subsequent deepseek_v4 request carries
-# chat_template_kwargs.enable_thinking=false — the retry stops re-rolling the
-# same collapsed distribution. A contextvar (not a bind) because the model is
-# already woven into the compiled agent graph mid-run; asyncio propagates the
-# armed state to the retry attempt's child tasks and to_thread hops.
-_thinking_fallback_armed: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "ultra_deepagents_thinking_fallback_armed", default=False
+# The repetition-collapse and DSML-leak pathologies of DeepSeek live in the
+# served template's thinking path: without thinking the same weights are clean.
+# A contextvar (not a bind) because the model is already woven into the compiled
+# agent graph mid-run; asyncio propagates it to the tasks and threads of a turn.
+_thinking: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "ultra_deepagents_thinking", default=True
 )
 
 
-def arm_thinking_fallback() -> None:
-    _thinking_fallback_armed.set(True)
-
-
-def reset_thinking_fallback() -> None:
-    _thinking_fallback_armed.set(False)
-
-
-def thinking_fallback_armed() -> bool:
-    return _thinking_fallback_armed.get()
+def set_thinking(on: bool) -> None:
+    """Whether DeepSeek thinks before it answers, from now on in this context."""
+    _thinking.set(on)
 
 
 # DeepSeek-V4-Flash-0731's published agentic evaluation/serving profile uses
@@ -66,8 +56,8 @@ class UltraChatOpenAI(ChatOpenAI):
         payload = super()._get_request_payload(messages, stop=stop, **kwargs)
         if _is_deepseek_v4_model(getattr(self, "model_name", None)):
             _preserve_deepseek_reasoning_content(payload, messages)
-            if _thinking_fallback_armed.get():
-                _apply_thinking_fallback(payload)
+            if not _thinking.get():
+                _turn_thinking_off(payload)
         return payload
 
     def _convert_chunk_to_generation_chunk(
@@ -107,13 +97,7 @@ def _is_deepseek_v4_model(model_name: str | None) -> bool:
     return "deepseek_v4" in normalized
 
 
-def _agentic_sampling_kwargs(model_name: str | None) -> dict[str, float]:
-    if _is_deepseek_v4_model(model_name):
-        return dict(_DEEPSEEK_V4_AGENTIC_SAMPLING)
-    return {}
-
-
-def _apply_thinking_fallback(payload: dict) -> None:
+def _turn_thinking_off(payload: dict) -> None:
     """Force chat_template_kwargs.enable_thinking=false on this request.
 
     Merged under ``extra_body`` (the OpenAI SDK's pass-through for
@@ -161,40 +145,55 @@ def _reasoning_text(message: Any) -> str:
     return ""
 
 
-_CONNECT_TIMEOUT_SECONDS = 10.0
-
-
-def _client_timeout(read_timeout: float | None):
-    """Bound connect/write/pool so a slow DNS/TCP/TLS setup FAILS FAST (and lets
-    ``max_retries`` re-dispatch) instead of silently becoming time-to-first-token.
-
-    A degraded host resolver (systemd-resolved retry ladder) was measured stalling
-    a run's first outbound connection ~60s — and with a bare ``timeout=None`` the
-    client had no connect bound, so it waited instead of retrying. ``read`` stays
-    unbounded for long token streams: the mid-stream idle watchdog
-    (``stream_chunk_timeout``) and the run wall-clock cover stalls after the first
-    byte. Returns an ``httpx.Timeout``; the OpenAI client accepts it directly."""
-    import httpx  # transitive dep of openai/langchain_openai; worker-only module
-
-    return httpx.Timeout(connect=_CONNECT_TIMEOUT_SECONDS, read=read_timeout, write=30.0, pool=30.0)
-
-
 def build_chat_model(settings: RuntimeSettings) -> ChatOpenAI:
-    request_timeout = (
-        settings.request_timeout_seconds if settings.request_timeout_seconds > 0 else None
-    )
-    stream_chunk_timeout = request_timeout
-    model = UltraChatOpenAI(
-        model=settings.openai_model,
+    """The model that the coordinator works with, and every subagent without one of its own."""
+    return _chat_model(
+        settings.openai_model,
         base_url=settings.openai_base_url,
         api_key=settings.openai_api_key,
-        timeout=_client_timeout(request_timeout),
-        stream_chunk_timeout=stream_chunk_timeout,
+        timeout=settings.request_timeout_seconds,
         max_retries=settings.max_retries,
-        **_agentic_sampling_kwargs(settings.openai_model),
-        # Ask the OpenAI-compatible endpoint to report token usage on the
-        # streamed response, so that a run can count its tokens.
+        max_input_tokens=settings.model_max_input_tokens,
+    )
+
+
+def build_vision_chat_model(settings: RuntimeSettings) -> ChatOpenAI:
+    """The model that sees pictures. The vision tools choose the sampling of each request."""
+    return _chat_model(
+        settings.qwen_vlm_model,
+        base_url=settings.qwen_vlm_base_url,
+        api_key=settings.qwen_vlm_api_key,
+        timeout=settings.qwen_vlm_request_timeout_seconds,
+        max_retries=settings.max_retries,
+        max_input_tokens=settings.qwen_vlm_max_input_tokens,
+    )
+
+
+def _chat_model(
+    name: str,
+    *,
+    base_url: str,
+    api_key: str,
+    timeout: float,
+    max_retries: int,
+    max_input_tokens: int,
+) -> ChatOpenAI:
+    """A model behind an OpenAI-compatible endpoint. A timeout of 0 lets it take any time."""
+    read_timeout = timeout if timeout > 0 else None
+    sampling: dict[str, Any] = _DEEPSEEK_V4_AGENTIC_SAMPLING if _is_deepseek_v4_model(name) else {}
+    model = UltraChatOpenAI(
+        model=name,
+        base_url=base_url,
+        api_key=SecretStr(api_key),
+        # A degraded host resolver once held up the first connection of a run for a minute.
+        # With a short limit of its own, connecting fails fast and max_retries asks again.
+        timeout=httpx.Timeout(connect=10.0, read=read_timeout, write=30.0, pool=30.0),
+        stream_chunk_timeout=read_timeout,
+        max_retries=max_retries,
+        # Ask the endpoint to report token usage on the streamed response, so that a run can
+        # count its tokens.
         stream_usage=True,
+        **sampling,
     )
     # Publish the served model's context window so deepagents summarization uses
     # adaptive fraction-based compaction (85% trigger / 10% keep) instead of the
@@ -203,38 +202,6 @@ def build_chat_model(settings: RuntimeSettings) -> ChatOpenAI:
     # ONLY max_input_tokens (never "structured_output"), so the subagent
     # ToolStrategy auto-retry handoff is unaffected (langchain factory gates
     # ProviderStrategy on profile["structured_output"], not on max_input_tokens).
-    if settings.model_max_input_tokens > 0:
-        model.profile = {"max_input_tokens": settings.model_max_input_tokens}
-    return model
-
-
-def build_vision_chat_model(settings: RuntimeSettings) -> ChatOpenAI:
-    """The vision-reasoner's own Qwen3.6-27B VLM (on-prem vLLM, OpenAI-compatible),
-    distinct from the text coordinator's ``build_chat_model``.
-
-    Sampling presets (thinking/reasoning vs precise) are applied PER REQUEST by the
-    vision tool via ``.bind`` — this returns the bare transport. ``UltraChatOpenAI``
-    already lifts the streamed ``reasoning`` delta, and ``stream_usage`` routes the
-    VLM's token spend through the existing per-run accounting (deduped by a distinct
-    ``checkpoint_ns`` and grouped by ``model_name``). Like ``build_chat_model`` we set
-    ONLY ``max_input_tokens`` on the profile (never ``structured_output``), preserving
-    the subagent ToolStrategy auto-retry handoff.
-    """
-    timeout = (
-        settings.qwen_vlm_request_timeout_seconds
-        if settings.qwen_vlm_request_timeout_seconds > 0
-        else None
-    )
-    model = UltraChatOpenAI(
-        model=settings.qwen_vlm_model,
-        base_url=settings.qwen_vlm_base_url,
-        api_key=settings.qwen_vlm_api_key,
-        timeout=_client_timeout(timeout),
-        stream_chunk_timeout=timeout,
-        max_retries=settings.max_retries,
-        **_agentic_sampling_kwargs(settings.qwen_vlm_model),
-        stream_usage=True,
-    )
-    if settings.qwen_vlm_max_input_tokens > 0:
-        model.profile = {"max_input_tokens": settings.qwen_vlm_max_input_tokens}
+    if max_input_tokens > 0:
+        model.profile = {"max_input_tokens": max_input_tokens}
     return model

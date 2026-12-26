@@ -6,7 +6,7 @@ from typing import Any
 
 from ultra_deepagents.context_tools import authorize_steer_files
 from ultra_deepagents.notes.access import note_access_from_selection_context
-from ultra_deepagents.run.messages import is_assistant_message, text_of
+from ultra_deepagents.run.messages import message_text, role_of
 from ultra_deepagents.run.protocol_guard import DEEPSEEK_DSML_MARKERS
 from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.steering import STEER_CONTENT_PREFIX, steer_agent_content, steer_file_ids
@@ -31,9 +31,8 @@ def request_text(job: RunJobEnvelope) -> str:
     for message in reversed(job.messages or []):
         if not isinstance(message, dict):
             continue
-        role = str(message.get("role") or message.get("type") or "").lower()
-        if role in {"user", "human"} and not _is_steering_seed(message):
-            parts.append(text_of(message.get("content")))
+        if role_of(message) == "user" and not _is_steering_seed(message):
+            parts.append(message_text(message))
             break
     for message in job.messages or []:
         if not isinstance(message, dict) or not _is_steering_seed(message):
@@ -43,7 +42,7 @@ def request_text(job: RunJobEnvelope) -> str:
         # artifact demands on every requeue (review finding).
         if str(message.get("run_id") or "").strip() != job.run_id:
             continue
-        parts.append(text_of(message.get("content")))
+        parts.append(message_text(message))
     return "\n".join(part for part in parts if part)
 
 
@@ -59,8 +58,8 @@ def starting_messages(
     for message in messages:
         if (
             isinstance(message, dict)
-            and is_assistant_message(message)
-            and any(marker in text_of(message.get("content")) for marker in DEEPSEEK_DSML_MARKERS)
+            and role_of(message) == "assistant"
+            and any(marker in message_text(message) for marker in DEEPSEEK_DSML_MARKERS)
         ):
             # Old workers could persist malformed DeepSeek control syntax as a
             # successful assistant response. Never feed that syntax back into

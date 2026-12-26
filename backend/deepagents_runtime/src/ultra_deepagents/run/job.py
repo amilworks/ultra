@@ -9,11 +9,7 @@ from typing import Any
 
 from ultra_deepagents.agent import build_research_agent
 from ultra_deepagents.checkpointing import DurableCheckpointer
-from ultra_deepagents.model import (
-    arm_thinking_fallback,
-    build_chat_model,
-    reset_thinking_fallback,
-)
+from ultra_deepagents.model import build_chat_model, set_thinking
 from ultra_deepagents.run import events
 from ultra_deepagents.run.completion import missing_kinds
 from ultra_deepagents.run.errors import CheckpointReconciliationPendingError
@@ -120,9 +116,8 @@ async def run_job(
 
 async def _take_turns(run: Run, state: RunState) -> TurnResult:
     """Let the agent work until the run has all that was asked for, or may not go on."""
-    # Another run may have left it on in this task.
-    reset_thinking_fallback()
     while True:
+        set_thinking(not state.thinking_off)
         turn = await take_turn(run, None if state.from_checkpoint else state.messages)
         state.usage += turn.usage
         if not gives_up(state, turn, run.settings):
@@ -142,8 +137,6 @@ async def _take_turns(run: Run, state: RunState) -> TurnResult:
                     extra={"run_id": run.context.run_id, "count": len(state.late_steers)},
                 )
             return turn
-        if step.thinking_off:
-            arm_thinking_fallback()
         state.go_on(step)
 
 

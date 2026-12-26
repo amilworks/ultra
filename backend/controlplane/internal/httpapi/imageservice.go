@@ -813,6 +813,9 @@ func (deps ServerDeps) proxyImageService(w http.ResponseWriter, r *http.Request,
 			fallback[0](w, r)
 			return
 		}
+		if retryAfter := resp.Header.Get("Retry-After"); retryAfter != "" {
+			w.Header().Set("Retry-After", retryAfter)
+		}
 		writeImageServiceUpstreamError(r.Context(), w, endpoint, resp.StatusCode, detail)
 		return
 	}

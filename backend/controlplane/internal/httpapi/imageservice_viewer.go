@@ -1138,7 +1138,7 @@ func (deps ServerDeps) handleGetUploadScalarVolumeService(w http.ResponseWriter,
 		return
 	}
 	query.Set("sampling", sampling)
-	deps.proxyImageService(w, r, "/scalar-volume", query, deps.handleGetUploadScalarVolume)
+	deps.proxyImageService(w, r, "/scalar-volume", query)
 }
 
 type niftiScalarVolumeSelection struct {

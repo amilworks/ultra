@@ -3,15 +3,12 @@ package runcontrol
 import (
 	"context"
 	"fmt"
-	"os"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
-	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 var ingestBenchCounter atomic.Int64
@@ -24,20 +21,8 @@ func ingestBenchID(prefix string) string {
 // Postgres, exactly as the NATS consumer drives it in production. The consumer
 // is a single serial callback per replica, so events/sec ~= 1e9 / (ns/op).
 func BenchmarkIngestRunEventPostgres(b *testing.B) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		b.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		b.Fatalf("pgxpool.New: %v", err)
-	}
-	b.Cleanup(pool.Close)
-	if err := store.ApplyPostgresSchema(ctx, pool); err != nil {
-		b.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	pgStore := store.NewPostgresStore(pool)
+	pgStore := newPostgresStore(b)
 	service := NewService(pgStore, eventbus.NewMemoryBus())
 
 	userID := ingestBenchID("user")

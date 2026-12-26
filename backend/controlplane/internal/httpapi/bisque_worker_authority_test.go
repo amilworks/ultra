@@ -18,7 +18,7 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/testdb"
 )
 
 func testRunAuthorityMetadata(
@@ -258,16 +258,8 @@ func TestWorkerBisqueMutationRequiresRunCapabilityAndReplaysReceipt(t *testing.T
 // A worker numbers its own events, and a number is stored once. Receipts that the server writes in
 // the middle of a run used to take such numbers, and the worker's events with them were then lost.
 func TestWorkerBisqueReceiptsLeaveTheWorkersEventNumbersFree(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := t.Context()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
+	pool := testdb.Pool(t)
 	if err := store.ApplyPostgresSchema(ctx, pool); err != nil {
 		t.Fatal(err)
 	}

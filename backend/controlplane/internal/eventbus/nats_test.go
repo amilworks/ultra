@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/testdb"
 	"github.com/nats-io/nats.go"
 )
 
@@ -581,10 +581,7 @@ func TestEnsureNATSStreamDoesNotHideForeignSubjectOverlap(t *testing.T) {
 }
 
 func TestNATSBusPublishesJobAndRunEvent(t *testing.T) {
-	url := os.Getenv("ULTRA_CONTROL_TEST_NATS_URL")
-	if url == "" {
-		t.Skip("ULTRA_CONTROL_TEST_NATS_URL is not set")
-	}
+	url := testdb.NATSURL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -619,10 +616,7 @@ func TestNATSBusPublishesJobAndRunEvent(t *testing.T) {
 }
 
 func TestNATSBusPreservesExistingStreamSubjectsWhenSecondaryProducerOmitsDataAgentSubject(t *testing.T) {
-	url := os.Getenv("ULTRA_CONTROL_TEST_NATS_URL")
-	if url == "" {
-		t.Skip("ULTRA_CONTROL_TEST_NATS_URL is not set")
-	}
+	url := testdb.NATSURL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -673,10 +667,7 @@ func TestNATSBusPreservesExistingStreamSubjectsWhenSecondaryProducerOmitsDataAge
 }
 
 func TestNATSBusDeduplicatesPublishRetriesByDeterministicMessageID(t *testing.T) {
-	url := os.Getenv("ULTRA_CONTROL_TEST_NATS_URL")
-	if url == "" {
-		t.Skip("ULTRA_CONTROL_TEST_NATS_URL is not set")
-	}
+	url := testdb.NATSURL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -731,10 +722,7 @@ func TestNATSBusDeduplicatesPublishRetriesByDeterministicMessageID(t *testing.T)
 }
 
 func TestNATSRunEventConsumerSurvivesSubscriberShutdown(t *testing.T) {
-	url := os.Getenv("ULTRA_CONTROL_TEST_NATS_URL")
-	if url == "" {
-		t.Skip("ULTRA_CONTROL_TEST_NATS_URL is not set")
-	}
+	url := testdb.NATSURL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -797,10 +785,7 @@ func TestNATSRunEventConsumerSurvivesSubscriberShutdown(t *testing.T) {
 // channel", panicking the whole process (an SSE viewer disconnecting mid-run would crash
 // the control plane for every other user). The guard must keep it crash-free.
 func TestNATSSubscribeRunEventsCloseRaceDoesNotPanic(t *testing.T) {
-	url := os.Getenv("ULTRA_CONTROL_TEST_NATS_URL")
-	if url == "" {
-		t.Skip("ULTRA_CONTROL_TEST_NATS_URL is not set")
-	}
+	url := testdb.NATSURL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -851,10 +836,7 @@ func TestNATSSubscribeRunEventsCloseRaceDoesNotPanic(t *testing.T) {
 }
 
 func TestNATSRunEventConsumerReconcilesExistingUnsafeDefaults(t *testing.T) {
-	url := os.Getenv("ULTRA_CONTROL_TEST_NATS_URL")
-	if url == "" {
-		t.Skip("ULTRA_CONTROL_TEST_NATS_URL is not set")
-	}
+	url := testdb.NATSURL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -914,10 +896,7 @@ func TestNATSRunEventConsumerReconcilesExistingUnsafeDefaults(t *testing.T) {
 }
 
 func TestNATSRunEventConsumerSupportsMultipleControlPlaneSubscribers(t *testing.T) {
-	url := os.Getenv("ULTRA_CONTROL_TEST_NATS_URL")
-	if url == "" {
-		t.Skip("ULTRA_CONTROL_TEST_NATS_URL is not set")
-	}
+	url := testdb.NATSURL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -988,10 +967,7 @@ func TestNATSRunEventConsumerSupportsMultipleControlPlaneSubscribers(t *testing.
 }
 
 func TestNATSRunEventConsumerPreservesSameRunOrderAcrossControlPlaneSubscribers(t *testing.T) {
-	url := os.Getenv("ULTRA_CONTROL_TEST_NATS_URL")
-	if url == "" {
-		t.Skip("ULTRA_CONTROL_TEST_NATS_URL is not set")
-	}
+	url := testdb.NATSURL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -1306,10 +1282,7 @@ func TestMemoryBusSubscriberBuffersThousandEventBurst(t *testing.T) {
 }
 
 func TestNATSBusConnectionSurvivesOutagesAndDrainsOnClose(t *testing.T) {
-	url := os.Getenv("ULTRA_CONTROL_TEST_NATS_URL")
-	if url == "" {
-		t.Skip("ULTRA_CONTROL_TEST_NATS_URL is not set")
-	}
+	url := testdb.NATSURL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -1362,10 +1335,7 @@ func TestNATSBusConnectionSurvivesOutagesAndDrainsOnClose(t *testing.T) {
 }
 
 func TestNATSBusPartitionedIngestPreservesPerRunOrder(t *testing.T) {
-	url := os.Getenv("ULTRA_CONTROL_TEST_NATS_URL")
-	if url == "" {
-		t.Skip("ULTRA_CONTROL_TEST_NATS_URL is not set")
-	}
+	url := testdb.NATSURL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -1449,10 +1419,7 @@ func TestNATSBusPartitionedIngestPreservesPerRunOrder(t *testing.T) {
 }
 
 func TestNATSBusRunEventIngestPreservesProducerSequence(t *testing.T) {
-	url := os.Getenv("ULTRA_CONTROL_TEST_NATS_URL")
-	if url == "" {
-		t.Skip("ULTRA_CONTROL_TEST_NATS_URL is not set")
-	}
+	url := testdb.NATSURL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -1504,10 +1471,7 @@ func TestNATSBusRunEventIngestPreservesProducerSequence(t *testing.T) {
 }
 
 func TestNATSRunEventConsumerDoesNotLetFullHotPartitionBlockColdRun(t *testing.T) {
-	url := os.Getenv("ULTRA_CONTROL_TEST_NATS_URL")
-	if url == "" {
-		t.Skip("ULTRA_CONTROL_TEST_NATS_URL is not set")
-	}
+	url := testdb.NATSURL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -1615,10 +1579,7 @@ func TestNATSRunEventConsumerDoesNotLetFullHotPartitionBlockColdRun(t *testing.T
 }
 
 func BenchmarkNATSPartitionedRunEventIngestColdRunsWhileHotPartitionBlocked(b *testing.B) {
-	url := os.Getenv("ULTRA_CONTROL_TEST_NATS_URL")
-	if url == "" {
-		b.Skip("ULTRA_CONTROL_TEST_NATS_URL is not set")
-	}
+	url := testdb.NATSURL(b)
 	for iteration := 0; iteration < b.N; iteration++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		suffix := fmt.Sprintf("%d-%d", time.Now().UnixNano(), iteration)
@@ -1810,10 +1771,7 @@ func percentileDuration(values []time.Duration, percentile float64) time.Duratio
 // forever. After the bounded InProgress retries, the worker Term()s it, freeing
 // the MaxAckPending=1 slot so the next same-partition event is still ingested.
 func TestNATSBusPartitionResumesAfterPoisonEvent(t *testing.T) {
-	url := os.Getenv("ULTRA_CONTROL_TEST_NATS_URL")
-	if url == "" {
-		t.Skip("ULTRA_CONTROL_TEST_NATS_URL is not set")
-	}
+	url := testdb.NATSURL(t)
 	// Shrink the retry budget so the test finishes quickly.
 	origDelay, origBounded, origUnknown := runEventIngestNakDelay, runEventIngestBoundedRetries, runEventIngestUnknownRetries
 	runEventIngestNakDelay = 10 * time.Millisecond
@@ -1958,10 +1916,7 @@ func TestNATSStreamConfigClampsMaxAgeToDuplicateWindow(t *testing.T) {
 // Term — a Postgres restart must not destroy real events. The handler fails
 // well past every bounded budget, then heals; the event must still ingest.
 func TestNATSBusTransientIngestErrorNeverTerminates(t *testing.T) {
-	url := os.Getenv("ULTRA_CONTROL_TEST_NATS_URL")
-	if url == "" {
-		t.Skip("ULTRA_CONTROL_TEST_NATS_URL is not set")
-	}
+	url := testdb.NATSURL(t)
 	origDelay, origBounded, origUnknown := runEventIngestNakDelay, runEventIngestBoundedRetries, runEventIngestUnknownRetries
 	runEventIngestNakDelay = 5 * time.Millisecond
 	runEventIngestBoundedRetries = 3
@@ -2029,10 +1984,7 @@ func TestNATSBusTransientIngestErrorNeverTerminates(t *testing.T) {
 // BYPASS the ordering gate (handler sees the bypass ctx flag) and the event
 // must be ingested — never terminated.
 func TestNATSBusPredecessorPendingBypassesGateAfterBudget(t *testing.T) {
-	url := os.Getenv("ULTRA_CONTROL_TEST_NATS_URL")
-	if url == "" {
-		t.Skip("ULTRA_CONTROL_TEST_NATS_URL is not set")
-	}
+	url := testdb.NATSURL(t)
 	origDelay, origBounded := runEventIngestNakDelay, runEventIngestBoundedRetries
 	runEventIngestNakDelay = 5 * time.Millisecond
 	runEventIngestBoundedRetries = 3

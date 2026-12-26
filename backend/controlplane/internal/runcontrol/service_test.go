@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -13,7 +12,7 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/testdb"
 )
 
 func TestServiceCreateRunEmitsAcceptedAndDispatches(t *testing.T) {
@@ -1568,21 +1567,18 @@ func TestServiceIngestRunCompletedPreservesLegacyMessageResponse(t *testing.T) {
 	}
 }
 
+func newPostgresStore(t testing.TB) *store.PostgresStore {
+	t.Helper()
+	pool := testdb.Pool(t)
+	if err := store.ApplyPostgresSchema(context.Background(), pool); err != nil {
+		t.Fatal(err)
+	}
+	return store.NewPostgresStore(pool)
+}
+
 func TestServiceIngestRunCompletedFailsClosedForEmptyVisibleResponseInPostgres(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-	if err := store.ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	pg := store.NewPostgresStore(pool)
+	pg := newPostgresStore(t)
 	service := NewService(pg, eventbus.NewMemoryBus())
 	userID := "user-empty-response-" + domain.NewID("test")
 
@@ -1857,20 +1853,8 @@ func TestServiceIngestRunTokenUsageEventsAreDurableAndFinalizedOnce(t *testing.T
 }
 
 func TestServiceIngestRunCompletedRecordsTokenUsageInPostgres(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-	if err := store.ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	pg := store.NewPostgresStore(pool)
+	pg := newPostgresStore(t)
 	service := NewService(pg, eventbus.NewMemoryBus())
 
 	userID := fmt.Sprintf("rc-tok-%d", time.Now().UnixNano())
@@ -5029,20 +5013,8 @@ func TestServiceIngestActiveRunMissingPredecessorStillPends(t *testing.T) {
 // must resolve to a clean drop (ack), never a hard error that InProgress-loops.
 // Uses live Postgres, which enforces the UNIQUE(run_id, source_sequence) index.
 func TestServiceIngestSourceSequenceCollisionDropsNotStalls(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pool: %v", err)
-	}
-	defer pool.Close()
-	if err := store.ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("schema: %v", err)
-	}
-	pg := store.NewPostgresStore(pool)
+	pg := newPostgresStore(t)
 	service := NewService(pg, eventbus.NewMemoryBus())
 	uid := fmt.Sprintf("collide-%d", time.Now().UnixNano())
 	thread, err := pg.CreateThread(ctx, domain.CreateThreadInput{UserID: uid, Title: "t"})

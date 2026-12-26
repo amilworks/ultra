@@ -50,6 +50,8 @@ cd backend/controlplane
 ULTRA_CONTROL_TEST_NATS_URL=nats://127.0.0.1:4223 go test ./internal/eventbus -run TestNATSBusPublishesJobAndRunEvent -count=1
 ```
 
+Without these addresses the tests that need a server are skipped. Set `ULTRA_CONTROL_TEST_REQUIRE_SERVICES=1` where both servers are meant to be there, as in CI: a missing address then fails the test.
+
 The NATS integration gate also verifies deterministic `Nats-Msg-Id` retry deduplication for jobs, worker events, and cancellation signals so uncertain publish retries do not enqueue duplicate autonomous work.
 
 ## Contract

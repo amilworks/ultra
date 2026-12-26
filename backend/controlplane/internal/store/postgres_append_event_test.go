@@ -4,33 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"sort"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
-
-func appendEventTestStore(t *testing.T) *PostgresStore {
-	t.Helper()
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
-	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	t.Cleanup(pool.Close)
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	return NewPostgresStore(pool)
-}
 
 func appendEventTestRun(t *testing.T, s *PostgresStore) domain.RunRecord {
 	t.Helper()
@@ -56,7 +36,7 @@ func appendEventTestRun(t *testing.T, s *PostgresStore) domain.RunRecord {
 // sequences under heavy same-run concurrency with zero unique-violation
 // errors surfacing to callers.
 func TestPostgresAppendRunEventConcurrentSameRunSequences(t *testing.T) {
-	s := appendEventTestStore(t)
+	s := newPostgresTestStore(t)
 	run := appendEventTestRun(t, s)
 	ctx := context.Background()
 
@@ -108,7 +88,7 @@ func TestPostgresAppendRunEventConcurrentSameRunSequences(t *testing.T) {
 // The allocator must self-heal when its counter row is missing or stale
 // relative to the events table (deleted backfill, mixed-version writers).
 func TestPostgresAppendRunEventSelfHealsStaleSequenceCounter(t *testing.T) {
-	s := appendEventTestStore(t)
+	s := newPostgresTestStore(t)
 	run := appendEventTestRun(t, s)
 	ctx := context.Background()
 
@@ -146,7 +126,7 @@ func TestPostgresAppendRunEventSelfHealsStaleSequenceCounter(t *testing.T) {
 }
 
 func TestPostgresAppendRunEventIfRunActiveOutcomes(t *testing.T) {
-	s := appendEventTestStore(t)
+	s := newPostgresTestStore(t)
 	run := appendEventTestRun(t, s)
 	ctx := context.Background()
 
@@ -216,7 +196,7 @@ func TestPostgresAppendRunEventIfRunActiveOutcomes(t *testing.T) {
 }
 
 func TestPostgresAppendRunEventPersistsSourceSequence(t *testing.T) {
-	s := appendEventTestStore(t)
+	s := newPostgresTestStore(t)
 	run := appendEventTestRun(t, s)
 	ctx := context.Background()
 
@@ -264,7 +244,7 @@ func TestPostgresAppendRunEventPersistsSourceSequence(t *testing.T) {
 // unique index ignores, so the append always lands and no worker slot is
 // stolen.
 func TestPostgresAppendRunEventNoSourceSequenceAvoidsWorkerSlotCollision(t *testing.T) {
-	s := appendEventTestStore(t)
+	s := newPostgresTestStore(t)
 	run := appendEventTestRun(t, s)
 	ctx := context.Background()
 

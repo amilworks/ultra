@@ -2,13 +2,11 @@ package store
 
 import (
 	"context"
-	"os"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestMemoryRunNotePrivacyLineagePropagatesAndStaysThreadScoped(t *testing.T) {
@@ -131,20 +129,8 @@ func TestMemoryRunNotePrivacyLineagePropagatesAndStaysThreadScoped(t *testing.T)
 }
 
 func TestPostgresRunNotePrivacyLineagePropagatesAndStaysThreadScoped(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	history := NewPostgresStore(pool)
+	history := newPostgresTestStore(t)
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	userID := "pg-note-lineage-owner-" + suffix
 
@@ -175,7 +161,7 @@ func TestPostgresRunNotePrivacyLineagePropagatesAndStaysThreadScoped(t *testing.
 
 	// Simulate a run written before the dedicated lineage marker shipped. The
 	// legacy note_access key must still taint the next run during a rolling deploy.
-	if _, err := pool.Exec(ctx, `
+	if _, err := history.pool.Exec(ctx, `
 UPDATE control_runs
 SET metadata = metadata - $2
 WHERE run_id = $1`, noteRun.RunID, domain.NotePrivacyLineageMetadataKey); err != nil {
@@ -200,7 +186,7 @@ WHERE run_id = $1`, noteRun.RunID, domain.NotePrivacyLineageMetadataKey); err !=
 	}
 	// Simulate the descendant being inserted by an older replica after the
 	// legacy direct run: it has neither a direct scope nor the new lineage key.
-	if _, err := pool.Exec(ctx, `
+	if _, err := history.pool.Exec(ctx, `
 UPDATE control_runs
 SET metadata = metadata - $2
 WHERE run_id = $1`, followupRun.RunID, domain.NotePrivacyLineageMetadataKey); err != nil {

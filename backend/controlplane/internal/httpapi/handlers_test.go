@@ -37,7 +37,7 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/testdb"
 )
 
 type fakeQueueDiagnosticsProvider struct {
@@ -6712,17 +6712,9 @@ func TestV2UploadSessionRejectsIdempotencyReplayWithDifferentManifest(t *testing
 }
 
 func TestV2UploadSessionResumesAfterPostgresBackedHandlerRestart(t *testing.T) {
-	dsn := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL"))
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	firstPool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New first: %v", err)
-	}
+	firstPool := testdb.Pool(t)
 	if err := store.ApplyPostgresSchema(ctx, firstPool); err != nil {
-		firstPool.Close()
 		t.Fatalf("ApplyPostgresSchema: %v", err)
 	}
 
@@ -6750,12 +6742,7 @@ func TestV2UploadSessionResumesAfterPostgresBackedHandlerRestart(t *testing.T) {
 	uploadChunkForTest(t, router, created.Session.SessionID, fileToken, 0, 0, firstChunk, hex.EncodeToString(firstSHA[:]), userID, orgID)
 	firstPool.Close()
 
-	secondPool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New second: %v", err)
-	}
-	defer secondPool.Close()
-	secondStore := store.NewPostgresStore(secondPool)
+	secondStore := store.NewPostgresStore(testdb.Pool(t))
 	restartedRouter := NewRouter(ServerDeps{
 		Version:    "test-version",
 		Runs:       runcontrol.NewService(secondStore, eventbus.NewMemoryBus()),
@@ -7152,17 +7139,8 @@ func BenchmarkV2UploadSessionManySmallFiles(b *testing.B) {
 }
 
 func BenchmarkV2UploadSessionManySmallFilesPostgres(b *testing.B) {
-	dsn := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL"))
-	if dsn == "" {
-		b.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
-	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		b.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-	if err := store.ApplyPostgresSchema(ctx, pool); err != nil {
+	pool := testdb.Pool(b)
+	if err := store.ApplyPostgresSchema(context.Background(), pool); err != nil {
 		b.Fatalf("ApplyPostgresSchema: %v", err)
 	}
 

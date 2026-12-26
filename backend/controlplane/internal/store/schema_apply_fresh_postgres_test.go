@@ -4,11 +4,11 @@ import (
 	"context"
 	"fmt"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/testdb"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -18,18 +18,9 @@ import (
 // DDL statements. Only a truly fresh apply exercises the statement order end
 // to end.
 func TestApplyPostgresSchemaOnFreshDatabase(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if strings.TrimSpace(dsn) == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-
-	admin, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New(admin): %v", err)
-	}
-	defer admin.Close()
+	admin := testdb.Pool(t)
 
 	name := fmt.Sprintf("ultra_fresh_apply_%d", time.Now().UnixNano())
 	if _, err := admin.Exec(ctx, "CREATE DATABASE "+name); err != nil {
@@ -43,7 +34,7 @@ func TestApplyPostgresSchemaOnFreshDatabase(t *testing.T) {
 		}
 	}()
 
-	parsed, err := url.Parse(dsn)
+	parsed, err := url.Parse(testdb.DatabaseURL(t))
 	if err != nil {
 		t.Fatalf("parse test DSN: %v", err)
 	}

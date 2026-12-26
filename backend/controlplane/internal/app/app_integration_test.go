@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -14,22 +13,13 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/testdb"
 	"github.com/nats-io/nats.go"
 )
 
 func TestMigratePostgresBackfillsResourceSearchFacts(t *testing.T) {
-	databaseURL := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL"))
-	if databaseURL == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is required")
-	}
-
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, databaseURL)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
+	pool := testdb.Pool(t)
 	if err := store.ApplyPostgresSchema(ctx, pool); err != nil {
 		t.Fatalf("ApplyPostgresSchema: %v", err)
 	}
@@ -53,7 +43,7 @@ VALUES ($1, $2, $3, 'NPH_shunt_016_79yo.nii.gz', 'application/gzip', 128, 'uploa
 		t.Fatalf("insert legacy resource: %v", err)
 	}
 
-	if err := MigratePostgres(ctx, config.Config{DatabaseURL: databaseURL}); err != nil {
+	if err := MigratePostgres(ctx, config.Config{DatabaseURL: testdb.DatabaseURL(t)}); err != nil {
 		t.Fatalf("MigratePostgres: %v", err)
 	}
 
@@ -73,11 +63,8 @@ VALUES ($1, $2, $3, 'NPH_shunt_016_79yo.nii.gz', 'application/gzip', 128, 'uploa
 }
 
 func TestAppPostgresAndNATSFlowPersistsWorkerEventsAcrossRestart(t *testing.T) {
-	databaseURL := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL"))
-	natsURL := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_TEST_NATS_URL"))
-	if databaseURL == "" || natsURL == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL and ULTRA_CONTROL_TEST_NATS_URL are required")
-	}
+	databaseURL := testdb.DatabaseURL(t)
+	natsURL := testdb.NATSURL(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -208,11 +195,8 @@ func TestAppPostgresAndNATSFlowPersistsWorkerEventsAcrossRestart(t *testing.T) {
 }
 
 func TestAppPostgresAndNATSFlowPersistsThousandEventAutonomousRun(t *testing.T) {
-	databaseURL := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL"))
-	natsURL := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_TEST_NATS_URL"))
-	if databaseURL == "" || natsURL == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL and ULTRA_CONTROL_TEST_NATS_URL are required")
-	}
+	databaseURL := testdb.DatabaseURL(t)
+	natsURL := testdb.NATSURL(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -321,11 +305,8 @@ func TestAppPostgresAndNATSFlowPersistsThousandEventAutonomousRun(t *testing.T) 
 }
 
 func TestAppPostgresAndNATSFlowPersistsMixedToolEventAutonomousRun(t *testing.T) {
-	databaseURL := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL"))
-	natsURL := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_TEST_NATS_URL"))
-	if databaseURL == "" || natsURL == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL and ULTRA_CONTROL_TEST_NATS_URL are required")
-	}
+	databaseURL := testdb.DatabaseURL(t)
+	natsURL := testdb.NATSURL(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
@@ -533,11 +514,8 @@ func TestAppPostgresAndNATSFlowPersistsMixedToolEventAutonomousRun(t *testing.T)
 }
 
 func TestAppPostgresAndNATSIngestsWorkerEventsPublishedWhileControlPlaneIsDown(t *testing.T) {
-	databaseURL := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL"))
-	natsURL := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_TEST_NATS_URL"))
-	if databaseURL == "" || natsURL == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL and ULTRA_CONTROL_TEST_NATS_URL are required")
-	}
+	databaseURL := testdb.DatabaseURL(t)
+	natsURL := testdb.NATSURL(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -625,11 +603,8 @@ func TestAppPostgresAndNATSIngestsWorkerEventsPublishedWhileControlPlaneIsDown(t
 }
 
 func TestAppPostgresAndNATSIdempotentRetriesPublishOneDurableJob(t *testing.T) {
-	databaseURL := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL"))
-	natsURL := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_TEST_NATS_URL"))
-	if databaseURL == "" || natsURL == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL and ULTRA_CONTROL_TEST_NATS_URL are required")
-	}
+	databaseURL := testdb.DatabaseURL(t)
+	natsURL := testdb.NATSURL(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -717,11 +692,8 @@ func TestAppPostgresAndNATSIdempotentRetriesPublishOneDurableJob(t *testing.T) {
 }
 
 func TestAppPostgresAndNATSHorizontalIdempotentRetriesPublishOneDurableJob(t *testing.T) {
-	databaseURL := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL"))
-	natsURL := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_TEST_NATS_URL"))
-	if databaseURL == "" || natsURL == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL and ULTRA_CONTROL_TEST_NATS_URL are required")
-	}
+	databaseURL := testdb.DatabaseURL(t)
+	natsURL := testdb.NATSURL(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -818,11 +790,8 @@ func TestAppPostgresAndNATSHorizontalIdempotentRetriesPublishOneDurableJob(t *te
 }
 
 func TestAppPostgresAndNATSCompletionPersistsAssistantTranscriptAcrossRestart(t *testing.T) {
-	databaseURL := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL"))
-	natsURL := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_TEST_NATS_URL"))
-	if databaseURL == "" || natsURL == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL and ULTRA_CONTROL_TEST_NATS_URL are required")
-	}
+	databaseURL := testdb.DatabaseURL(t)
+	natsURL := testdb.NATSURL(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -911,11 +880,8 @@ func TestAppPostgresAndNATSCompletionPersistsAssistantTranscriptAcrossRestart(t 
 }
 
 func TestAppPostgresRunLeaseSurvivesRestartAndAllowsRecoveryAfterExpiry(t *testing.T) {
-	databaseURL := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL"))
-	natsURL := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_TEST_NATS_URL"))
-	if databaseURL == "" || natsURL == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL and ULTRA_CONTROL_TEST_NATS_URL are required")
-	}
+	databaseURL := testdb.DatabaseURL(t)
+	natsURL := testdb.NATSURL(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

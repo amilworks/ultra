@@ -3,36 +3,17 @@ package store
 import (
 	"context"
 	"fmt"
-	"os"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 var benchIDCounter atomic.Int64
 
 func benchID(prefix string) string {
 	return fmt.Sprintf("%s-bench-%d-%d", prefix, time.Now().UnixNano(), benchIDCounter.Add(1))
-}
-
-func benchPostgresStore(b *testing.B) *PostgresStore {
-	b.Helper()
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		b.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
-	pool, err := pgxpool.New(context.Background(), dsn)
-	if err != nil {
-		b.Fatalf("pgxpool.New: %v", err)
-	}
-	b.Cleanup(pool.Close)
-	if err := ApplyPostgresSchema(context.Background(), pool); err != nil {
-		b.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	return NewPostgresStore(pool)
 }
 
 func benchCreateRun(b *testing.B, s *PostgresStore, userID string) domain.RunRecord {
@@ -64,7 +45,7 @@ var benchEventPayload = domain.JSONMap{
 // Serial appends to a single run: mirrors the production NATS event-ingest
 // consumer, which processes events one at a time per control-plane replica.
 func BenchmarkPostgresAppendRunEventSerial(b *testing.B) {
-	s := benchPostgresStore(b)
+	s := newPostgresTestStore(b)
 	run := benchCreateRun(b, s, benchID("user"))
 	ctx := context.Background()
 	b.ResetTimer()
@@ -85,7 +66,7 @@ func BenchmarkPostgresAppendRunEventSerial(b *testing.B) {
 // Parallel appends across distinct runs: the per-run advisory lock should not
 // serialize unrelated runs, so this shows the cross-run scaling headroom.
 func BenchmarkPostgresAppendRunEventParallelRuns(b *testing.B) {
-	s := benchPostgresStore(b)
+	s := newPostgresTestStore(b)
 	ctx := context.Background()
 	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
@@ -111,7 +92,7 @@ func BenchmarkPostgresAppendRunEventParallelRuns(b *testing.B) {
 // The SSE catch-up query as issued once per second per connected client (and
 // once per received bus event) when the stream is idle: returns zero rows.
 func BenchmarkPostgresListRunEventsAfterIdleTail(b *testing.B) {
-	s := benchPostgresStore(b)
+	s := newPostgresTestStore(b)
 	run := benchCreateRun(b, s, benchID("user"))
 	ctx := context.Background()
 	var lastSeq int64
@@ -142,7 +123,7 @@ func BenchmarkPostgresListRunEventsAfterIdleTail(b *testing.B) {
 
 // Full 500-event replay page, as served on SSE connect and REST event lists.
 func BenchmarkPostgresListRunEventsReplayPage(b *testing.B) {
-	s := benchPostgresStore(b)
+	s := newPostgresTestStore(b)
 	run := benchCreateRun(b, s, benchID("user"))
 	ctx := context.Background()
 	for i := 0; i < 500; i++ {
@@ -172,7 +153,7 @@ func BenchmarkPostgresListRunEventsReplayPage(b *testing.B) {
 // control_thread_messages has no index on thread_id, so this degrades as the
 // table grows; the seeded background rows make the planner's choice visible.
 func BenchmarkPostgresListThreadMessages(b *testing.B) {
-	s := benchPostgresStore(b)
+	s := newPostgresTestStore(b)
 	ctx := context.Background()
 	userID := benchID("user")
 
@@ -218,7 +199,7 @@ func BenchmarkPostgresListThreadMessages(b *testing.B) {
 }
 
 func BenchmarkPostgresListResourcesTypedSearch(b *testing.B) {
-	s := benchPostgresStore(b)
+	s := newPostgresTestStore(b)
 	ctx := context.Background()
 	userID := benchID("resource-search-user")
 	orgID := benchID("resource-search-org")

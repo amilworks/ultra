@@ -12,7 +12,7 @@ import (
 // back, and a repeated report without a result must not take the result away.
 func TestDataAgentJobStaysFinished(t *testing.T) {
 	t.Run("memory", func(t *testing.T) { testDataAgentJobStaysFinished(t, NewMemoryStore()) })
-	t.Run("postgres", func(t *testing.T) { testDataAgentJobStaysFinished(t, appendEventTestStore(t)) })
+	t.Run("postgres", func(t *testing.T) { testDataAgentJobStaysFinished(t, newPostgresTestStore(t)) })
 }
 
 func testDataAgentJobStaysFinished(t *testing.T, s interface {

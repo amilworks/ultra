@@ -43,6 +43,7 @@ from ultra_deepagents.imaging.engine_api import (
     _engine_cache_entries,
     check_index,
     check_view,
+    shown_plane,
     wire_dtype,
 )
 from ultra_deepagents.imaging.errors import (
@@ -931,7 +932,8 @@ class BioioEngine(Engine):
                 f"engine returned an empty region (tile {col},{row} past level {level})"
             )
         box = (top, min(top + size, height), left, min(left + size, width))
-        return encode_png(self._draw(source, view, z=view.z or 0, level=level, box=box))
+        z = shown_plane(view.z, source.z)
+        return encode_png(self._draw(source, view, z=z, level=level, box=box))
 
     def slice_plane(
         self,
@@ -944,7 +946,7 @@ class BioioEngine(Engine):
         source = self._source(path)
         _require_one_scene(source)
         _check_view(source, view)
-        z = view.z or 0
+        z = shown_plane(view.z, source.z)
         if mask_above is not None:
             channel = _mask_channel(source, view)
             pixels = _mask_plane(source, t=view.t or 0, channel=channel, z=z, above=mask_above)
@@ -961,7 +963,7 @@ class BioioEngine(Engine):
         source = self._source(path)
         _require_one_scene(source)
         _check_view(source, view)
-        z = source.z // 2 if view.z is None else view.z
+        z = shown_plane(view.z, source.z)
         level = _level(source, view, source.level_for(max_size))
         pixels = self._draw(source, view, z=z, level=level)
         return encode_png(_shrink(pixels, max_size, Image.Resampling.BILINEAR))

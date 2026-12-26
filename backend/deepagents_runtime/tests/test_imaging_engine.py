@@ -408,6 +408,26 @@ def test_libbioimage_slice_scrub_reads_bounded_level_but_settled_reads_native(
     assert re.findall(r"-res-level \d+", pipeline) == ([level] if level else [])
 
 
+@pytest.mark.parametrize(
+    ("depth", "asked"),
+    [({}, []), ({"image_num_z": 5}, ["-slice z:2"]), ({"image_num_p": 5}, ["-page 2"])],
+)
+def test_without_a_plane_the_middle_one_is_read(native, depth, asked):
+    engine, pipelines = native({"image_num_x": 64, "image_num_y": 48, **depth})
+    engine.slice_plane("/stack.czi", View())
+    engine.thumbnail("/stack.czi", View(), max_size=32)
+    assert [re.findall(r"-(?:slice|page) \S+", pipeline) for pipeline in pipelines] == [asked] * 2
+
+
+def test_a_tile_of_a_stack_is_refused_unless_it_shows_the_first_plane(native):
+    engine, pipelines = native({"image_num_x": 64, "image_num_y": 48, "image_num_z": 5})
+    for view in (View(), View(z=2)):
+        with pytest.raises(ImageRequestError, match="nonzero time/z"):
+            engine.tile("/stack.czi", view, col=0, row=0, size=64)
+    assert pipelines == []
+    assert engine.tile("/stack.czi", View(z=0), col=0, row=0, size=64).startswith(_PNG_MAGIC)
+
+
 def test_atlas_plan_keeps_the_chosen_channels_and_colours(native):
     engine, _pipelines = native(
         {"image_num_x": 100, "image_num_y": 80, "image_num_z": 10, "image_num_c": 6}

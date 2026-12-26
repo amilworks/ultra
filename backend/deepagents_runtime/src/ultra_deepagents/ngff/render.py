@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, cast
 import numpy as np
 
 from ultra_deepagents.imaging.constants import MAX_COMPOSITE_CHANNELS
+from ultra_deepagents.imaging.engine_api import shown_plane
 from ultra_deepagents.imaging.errors import ImageRequestError, SourceTooLargeError
 from ultra_deepagents.imaging.fusion import hex_to_rgb
 from ultra_deepagents.imaging.pixels import RGB
@@ -159,13 +160,14 @@ def _render(
     img: NgffImage,
     *,
     t: int,
-    z: int,
+    z: int | None,
     level: int,
     channels: list[int] | None,
     colors: list[RGB] | None = None,
 ) -> Image.Image:
     selected = _selected_channels(img, channels)
     _validate_full_render_budget(img, level, len(selected))
+    z = shown_plane(z, img.num_z)
     planes = {ci: img.read_plane(t=t, c=ci, z=z, level=level) for ci in selected}
     return _compose_channels(img, planes, selected, colors)
 
@@ -180,7 +182,7 @@ def render_slice_png(
     img: NgffImage,
     *,
     t: int = 0,
-    z: int = 0,
+    z: int | None = None,
     level: int = 0,
     channels: list[int] | None = None,
     colors: list[RGB] | None = None,
@@ -204,7 +206,7 @@ def render_tile_png(
     row: int,
     tile_size: int = 256,
     t: int = 0,
-    z: int = 0,
+    z: int | None = None,
     channels: list[int] | None = None,
     colors: list[RGB] | None = None,
 ) -> bytes:
@@ -220,6 +222,7 @@ def render_tile_png(
         return _to_png(Image.new("L", (1, 1)))  # out-of-range: viewer ignores
     y1, x1 = min(y0 + tile_size, h), min(x0 + tile_size, w)
     selected = _selected_channels(img, channels)
+    z = shown_plane(z, img.num_z)
     planes = {
         ci: img.read_region(level=level, y0=y0, y1=y1, x0=x0, x1=x1, t=t, c=ci, z=z)
         for ci in selected
@@ -227,7 +230,9 @@ def render_tile_png(
     return _to_png(_compose_channels(img, planes, selected, colors))
 
 
-def render_thumbnail_png(img: NgffImage, *, max_size: int = 256, t: int = 0, z: int = 0) -> bytes:
+def render_thumbnail_png(
+    img: NgffImage, *, max_size: int = 256, t: int = 0, z: int | None = None
+) -> bytes:
     """Render a bounded thumbnail from the smallest adequate multiscale level."""
     from PIL import Image
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import io
 from typing import Any
 
-from ultra_deepagents.imaging.engine_api import XYZ, ScalarPlan, ScalarVolume
+from ultra_deepagents.imaging.engine_api import XYZ, ScalarPlan, ScalarVolume, shown_plane
 from ultra_deepagents.imaging.errors import ImageRequestError, SourceDecodeError
 from ultra_deepagents.imaging.hdf5.attrs import _is_integer_dtype, _is_numeric_dtype
 from ultra_deepagents.imaging.hdf5.dream3d import (
@@ -223,11 +223,10 @@ def slice_png(
     try:
         axis = axis if axis in ("z", "y", "x") else "z"
         pdim = {"z": vol["pz"], "y": vol["py"], "x": vol["px"]}[axis]
-        if index is None:
-            index = pdim // 2
         rgb = kind == "rgb_volume"
         component = _atlas_component_index(component, vol, kind)
-        plane = _read_preview_plane(dset, vol, axis, int(index), component, rgb=rgb)
+        index = shown_plane(index, pdim)
+        plane = _read_preview_plane(dset, vol, axis, index, component, rgb=rgb)
         if kind == "label_volume":
             img = _label_to_rgb(plane)
         elif kind == "rgb_volume":
@@ -249,7 +248,7 @@ def slice_png(
                     registration["identity"],
                     registration["identity_volume"],
                     axis,
-                    int(index),
+                    index,
                     0,
                     rgb=False,
                 )

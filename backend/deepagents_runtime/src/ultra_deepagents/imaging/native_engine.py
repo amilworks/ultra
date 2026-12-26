@@ -32,6 +32,7 @@ from ultra_deepagents.imaging.engine_api import (
     _BoundedDict,
     _engine_cache_entries,
     check_view,
+    shown_plane,
 )
 from ultra_deepagents.imaging.errors import (
     EmptyRegionError,
@@ -316,7 +317,7 @@ class LibBioImageEngine(Engine):
     def tile(self, path: str, view: View, *, col: int, row: int, size: int) -> bytes:
         meta = self.meta(path)
         _check_view(meta, view)
-        if view.t or view.z:
+        if view.t or shown_plane(view.z, _depth(meta)):
             raise ImageRequestError(
                 "native embedded tile decoder cannot truthfully select nonzero time/z planes"
             )
@@ -410,13 +411,13 @@ class LibBioImageEngine(Engine):
     def _plane_png(
         self, path: str, meta: dict[str, Any], view: View, *, level: int | None, max_dim: int | None
     ) -> bytes:
-        channels = _channels(meta, view)
+        channels, depth = _channels(meta, view), _depth(meta)
 
         def read(out_depth: str) -> Any:
             pipeline = _plane_pipeline(
                 meta,
                 out_depth=out_depth,
-                z=view.z,
+                z=view.z if depth == 1 else shown_plane(view.z, depth),
                 t=view.t,
                 level=level,
                 channels=channels,

@@ -75,7 +75,7 @@ def ask(tmp_path, monkeypatch):
         ("volume.ome.tif", "/thumbnail", {"z": 1}),
         ("volume.ome.tif", "/tile", {"z": 1}),
         ("volume.ome.tif", "/atlas", {}),
-        ("volume.czi", "/tile", {}),
+        ("volume.czi", "/tile", {"z": 0}),
         ("volume.czi", "/atlas", {}),
         ("volume.h5", "/slice", {"z": 1}),
     ],

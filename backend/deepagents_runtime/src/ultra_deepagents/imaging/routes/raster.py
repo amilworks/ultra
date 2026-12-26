@@ -83,7 +83,7 @@ async def tile(
     row: Index = 0,
     size: TileSize = 512,
     t: Index = 0,
-    z: Index = 0,
+    z: Index | None = None,
 ) -> Response:
     view = View(z, t, level, *fusion)
     path = await localize_pyramid_async(path)

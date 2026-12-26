@@ -28,6 +28,7 @@ __all__ = [
     "View",
     "check_index",
     "check_view",
+    "shown_plane",
     "wire_dtype",
 ]
 
@@ -222,6 +223,11 @@ def check_view(view: View, *, z: int, t: int, channels: int) -> None:
         check_index(view.t, "time", t)
     for channel in view.channels or ():
         check_index(channel, "channel", channels)
+
+
+def shown_plane(z: int | None, depth: int) -> int:
+    """The plane to show. Without a choice it is the one in the middle, where the viewer opens."""
+    return depth // 2 if z is None else z
 
 
 def wire_dtype(dtype: Any) -> str:

@@ -59,7 +59,7 @@ def test_a_plane_that_the_image_does_not_have_is_refused(ask, route, params):
 @pytest.mark.parametrize(
     ("route", "params"),
     [
-        ("/tile", {}),
+        ("/tile", {"z": 0}),
         ("/slice", {}),
         ("/thumbnail", {}),
         ("/atlas", {}),

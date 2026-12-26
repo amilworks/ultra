@@ -3,6 +3,7 @@ package raster
 import (
 	"encoding/binary"
 	"image"
+	"sync/atomic"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/chroma"
 )
@@ -26,37 +27,51 @@ const noteBytes = 32
 func fromRGBA(pixels []byte, channels int) (planes []byte, transparent bool) {
 	size := len(pixels) / 4
 	planes = make([]byte, channels*size, channels*size+noteBytes)
-	for channel := range channels {
-		plane := planes[channel*size:][:size]
-		for i := range plane {
-			pixel := pixels[4*i:][:4]
-			value, alpha := pixel[channel], pixel[3]
-			if alpha != 255 {
-				value, transparent = overWhite(value, alpha), true
+	var isTransparent atomic.Bool
+	shareRows(size, size, func(first, end int) {
+		transparent := false
+		for channel := range channels {
+			plane := planes[channel*size:][:size]
+			for i := first; i < end; i++ {
+				pixel := pixels[4*i:][:4]
+				value, alpha := pixel[channel], pixel[3]
+				if alpha != 255 {
+					value, transparent = overWhite(value, alpha), true
+				}
+				plane[i] = value
 			}
-			plane[i] = value
 		}
-	}
-	return planes, transparent
+		if transparent {
+			isTransparent.Store(true)
+		}
+	})
+	return planes, isTransparent.Load()
 }
 
 // fromRGBA64 is fromRGBA for samples of 16 bits, which the decoder stores big-endian.
 func fromRGBA64(pixels []byte, channels int) (planes []byte, transparent bool) {
 	size := len(pixels) / 8
 	planes = make([]byte, 2*channels*size, 2*channels*size+noteBytes)
-	for channel := range channels {
-		plane := planes[2*channel*size:][:2*size]
-		for i := range size {
-			pixel := pixels[8*i:][:8]
-			value := binary.BigEndian.Uint16(pixel[2*channel:])
-			alpha := binary.BigEndian.Uint16(pixel[6:])
-			if alpha != 65535 {
-				value, transparent = overWhite(value, alpha), true
+	var isTransparent atomic.Bool
+	shareRows(size, size, func(first, end int) {
+		transparent := false
+		for channel := range channels {
+			plane := planes[2*channel*size:][:2*size]
+			for i := first; i < end; i++ {
+				pixel := pixels[8*i:][:8]
+				value := binary.BigEndian.Uint16(pixel[2*channel:])
+				alpha := binary.BigEndian.Uint16(pixel[6:])
+				if alpha != 65535 {
+					value, transparent = overWhite(value, alpha), true
+				}
+				binary.LittleEndian.PutUint16(plane[2*i:], value)
 			}
-			binary.LittleEndian.PutUint16(plane[2*i:], value)
 		}
-	}
-	return planes, transparent
+		if transparent {
+			isTransparent.Store(true)
+		}
+	})
+	return planes, isTransparent.Load()
 }
 
 // swapBytes turns big-endian samples of 16 bits into little-endian ones.
@@ -84,15 +99,17 @@ func fromYCbCr(picture *image.YCbCr) []byte {
 	planes := make([]byte, 3*size)
 	red, green, blue := planes[:size], planes[size:2*size], planes[2*size:]
 	blues, reds := chroma.Components(picture)
-	cb, cr := make([]byte, width), make([]byte, width)
-	i := 0
-	for y := range height {
-		blues.Row(y, cb)
-		reds.Row(y, cr)
-		for x, light := range picture.Y[y*picture.YStride:][:width] {
-			red[i], green[i], blue[i] = chroma.ToRGB(light, cb[x], cr[x])
-			i++
+	shareRows(height, size, func(first, end int) {
+		cb, cr := make([]byte, width), make([]byte, width)
+		i := first * width
+		for y := first; y < end; y++ {
+			blues.Row(y, cb)
+			reds.Row(y, cr)
+			for x, light := range picture.Y[y*picture.YStride:][:width] {
+				red[i], green[i], blue[i] = chroma.ToRGB(light, cb[x], cr[x])
+				i++
+			}
 		}
-	}
+	})
 	return planes
 }

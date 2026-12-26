@@ -26,15 +26,17 @@ func turn(planes, spare []byte, width, height, orientation int) {
 		// Rows that become columns are written all over the plane. In strips of this width the
 		// same places are used again while the processor still has them at hand.
 		const strip = 64
-		for left := 0; left < width; left += strip {
-			for y := range height {
-				at := start + left*right + y*down
-				for _, value := range stored[y*width:][left:min(left+strip, width)] {
-					plane[at] = value
-					at += right
+		shareRows((width+strip-1)/strip, size, func(first, end int) {
+			for left := first * strip; left < min(end*strip, width); left += strip {
+				for y := range height {
+					at := start + left*right + y*down
+					for _, value := range stored[y*width:][left:min(left+strip, width)] {
+						plane[at] = value
+						at += right
+					}
 				}
 			}
-		}
+		})
 	}
 }
 

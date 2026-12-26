@@ -276,7 +276,7 @@ func (a *App) Start(ctx context.Context) error {
 		// Judging them at t=0 spuriously requeues every in-flight run on
 		// every deploy. Two renewal/heartbeat intervals is enough for all
 		// live workers to have re-asserted themselves. Trainers get longer:
-		// they renew only every 100 seconds and have hours of work to lose.
+		// they renew only every 60 seconds and have hours of work to lose.
 		first := max(cmp.Or(a.cfg.RunRecoveryFirstPassDelay, 2*time.Minute), interval)
 		background.every(ctx, "run lease recovery", first, interval, func(ctx context.Context) error {
 			return recoverExpiredRunLeases(ctx, a.Runs, a.cfg.RunRecoveryBatchLimit)

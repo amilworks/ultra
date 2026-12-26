@@ -198,10 +198,13 @@ def answer(text: str) -> Event:
 
 
 class TitleModel:
-    """A chat model as the title uses it: ``bind``, then ``ainvoke``, which the subclasses have."""
+    """A chat model as the title uses it. This one has no title, so the run takes its keywords."""
 
     def bind(self, **_settings: Any) -> TitleModel:
         return self
+
+    async def ainvoke(self, _messages: Any) -> SimpleNamespace:
+        return SimpleNamespace(content="")
 
 
 class ScriptedModel(BaseChatModel):

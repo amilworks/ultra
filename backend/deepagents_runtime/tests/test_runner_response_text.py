@@ -189,6 +189,7 @@ def test_run_job_persists_report_across_trailing_write_todos(tmp_path: Path):
         openai_model="deepseek_v4",
         workspace_root=str(tmp_path / "workspaces"),
         artifact_root=str(tmp_path / "artifacts"),
+        title_generation_enabled=False,
     )
     job = RunJobEnvelope(
         run_id="run-1",
@@ -242,6 +243,7 @@ def test_run_job_keeps_earlier_attempt_answer_across_completion_guard(tmp_path: 
         workspace_root=str(tmp_path / "workspaces"),
         artifact_root=str(tmp_path / "artifacts"),
         completion_max_continuations=1,
+        title_generation_enabled=False,
     )
     goal = "Analyze the system dynamics and save a plot of the Lyapunov spectrum."
     job = RunJobEnvelope(

@@ -119,7 +119,7 @@ class RuntimeSettings:
     # Max images per single VLM prompt — MUST match the served vLLM's
     # --limit-mm-per-prompt image count (4); exceeding it is a hard 400 from the server.
     qwen_vlm_max_images_per_call: int = 4
-    title_generation_enabled: bool = False
+    title_generation_enabled: bool = True
     title_generation_timeout_seconds: float = 8.0
     # Sidebar titles need ~12 tokens; on hybrid-reasoning models the thinking
     # phase alone can exceed the title timeout, so it is disabled per call.
@@ -293,7 +293,7 @@ class RuntimeSettings:
             max_retries=int(os.getenv("ULTRA_DEEPAGENTS_MAX_RETRIES", "1")),
             qwen_vlm_enabled=_env_bool("QWEN_VLM_ENABLED", False),
             qwen_vlm_base_url=os.getenv("QWEN_VLM_BASE_URL", ""),
-            qwen_vlm_model=os.getenv("QWEN_VLM_MODEL", "Qwen3.6-27B"),
+            qwen_vlm_model=os.getenv("QWEN_VLM_MODEL") or "Qwen3.6-27B",
             qwen_vlm_model_revision=os.getenv("QWEN_VLM_MODEL_REVISION", ""),
             qwen_vlm_runtime_identity=os.getenv("QWEN_VLM_RUNTIME_IDENTITY", ""),
             qwen_vlm_deployment_attestation_path=os.getenv(
@@ -377,14 +377,8 @@ class RuntimeSettings:
                 1,
                 int(os.getenv("ULTRA_DEEPAGENTS_TODO_STALE_AFTER_TOOL_RESULTS", "12")),
             ),
-            nats_url=os.getenv(
-                "ULTRA_NATS_URL",
-                os.getenv("ULTRA_CONTROL_NATS_URL", "nats://127.0.0.1:4222"),
-            ),
-            nats_stream=os.getenv(
-                "ULTRA_NATS_STREAM",
-                os.getenv("ULTRA_CONTROL_NATS_STREAM", "ULTRA_RUNS"),
-            ),
+            nats_url=nats_url_from_env(),
+            nats_stream=nats_stream_from_env(),
             nats_jobs_subject=os.getenv(
                 "ULTRA_NATS_JOBS_SUBJECT",
                 os.getenv("ULTRA_CONTROL_NATS_JOBS_SUBJECT", "ultra.runs.jobs"),
@@ -533,6 +527,21 @@ class RuntimeSettings:
                 int(os.getenv("ULTRA_DEEPAGENTS_WORKSPACE_RETENTION_SECONDS", str(7 * 24 * 3600))),
             ),
         )
+
+
+def nats_url_from_env() -> str:
+    """The queue server that every worker uses unless it has a setting of its own."""
+    return (
+        os.getenv("ULTRA_NATS_URL")
+        or os.getenv("ULTRA_CONTROL_NATS_URL")
+        or "nats://127.0.0.1:4222"
+    )
+
+
+def nats_stream_from_env() -> str:
+    return (
+        os.getenv("ULTRA_NATS_STREAM") or os.getenv("ULTRA_CONTROL_NATS_STREAM") or "ULTRA_RUNS"
+    )
 
 
 def _model_provider_id_from_env() -> str:

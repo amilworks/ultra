@@ -65,6 +65,8 @@ def _make_worker_transport_tests_independent_of_control_plane(monkeypatch, reque
     async def no_control_plane_lease(_self, _run_id):
         return None
 
+    # For the runs that get no title model from their test.
+    monkeypatch.setattr("ultra_deepagents.runner.build_chat_model", lambda _settings: TitleModel())
     monkeypatch.setattr(NATSDeepAgentsWorker, "_run_events_snapshot", empty_snapshot)
     if "lease" not in request.node.name:
         monkeypatch.setattr(

@@ -20,6 +20,7 @@ from typing import Any
 
 from nats.js.api import ConsumerConfig
 
+from ultra_deepagents.config import nats_stream_from_env, nats_url_from_env
 from ultra_deepagents.derivatives.errors import (
     DeterministicDerivativeError,
     StaleDerivativeJobError,
@@ -36,7 +37,6 @@ logger = logging.getLogger(__name__)
 
 # The defaults of the control plane, which sends the jobs.
 DEFAULT_SUBJECT = "ultra.data_agent.jobs"
-DEFAULT_STREAM = "ULTRA_RUNS"
 DEFAULT_DURABLE = "ultra-image-convert-worker"
 # Failed tries after which a job is given up. Override with ULTRA_IMGSVC_MAX_DELIVER.
 DEFAULT_MAX_DELIVER = 5
@@ -338,8 +338,8 @@ async def run_worker_loop(
         max_deliver=max_deliver + EXTRA_DELIVERIES,
     )
     await WorkerLoop(
-        nats_url or os.environ.get("ULTRA_CONTROL_NATS_URL", "nats://127.0.0.1:4222"),
-        os.environ.get("ULTRA_CONTROL_NATS_STREAM", DEFAULT_STREAM),
+        nats_url or nats_url_from_env(),
+        nats_stream_from_env(),
         consumer,
         functools.partial(
             _handle,

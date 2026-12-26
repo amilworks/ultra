@@ -55,6 +55,7 @@ def _run(
         workspace_root=str(folder / "workspaces"),
         artifact_root=str(folder / "artifacts"),
         memory_root=str(folder / "memory"),
+        title_generation_enabled=False,
     )
     with suppress(IndexError):
         asyncio.run(

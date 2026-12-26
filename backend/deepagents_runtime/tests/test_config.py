@@ -1,6 +1,13 @@
+import asyncio
+import dataclasses
+import os
+from unittest import mock
+
 import pytest
 from ultra_deepagents.config import RuntimeSettings
+from ultra_deepagents.imaging.worker import run_worker_loop
 from ultra_deepagents.rarespot.config import RareSpotConfig
+from ultra_deepagents.training.worker import TrainingWorkerSettings
 
 
 def test_runtime_settings_load_vllm_defaults(monkeypatch):
@@ -260,3 +267,60 @@ def test_runtime_settings_allow_rarespot_tile_env_override(monkeypatch):
     assert settings.rarespot_imgsz == 1280
     assert config.tile_size == 1280
     assert config.stride == 960
+
+
+def test_runtime_settings_have_one_set_of_defaults():
+    with mock.patch.dict(os.environ, clear=True):
+        loaded = RuntimeSettings.from_env()
+    by_hand = RuntimeSettings(
+        openai_base_url=loaded.openai_base_url, openai_model=loaded.openai_model
+    )
+
+    assert _without_worker_ids(by_hand) == _without_worker_ids(loaded)
+
+
+def _without_worker_ids(settings):
+    # They name the process.
+    values = dataclasses.asdict(settings)
+    return {name: value for name, value in values.items() if not name.endswith("worker_id")}
+
+
+def test_runtime_settings_take_a_blank_vision_model_for_none(monkeypatch):
+    # Compose hands over the variables that nobody has set as blanks.
+    monkeypatch.setenv("QWEN_VLM_MODEL", "")
+
+    assert RuntimeSettings.from_env().qwen_vlm_model == "Qwen3.6-27B"
+
+
+@pytest.mark.parametrize(
+    ("environment", "queue"),
+    [
+        ({}, ("nats://127.0.0.1:4222", "ULTRA_RUNS")),
+        (
+            {
+                "ULTRA_CONTROL_NATS_URL": "nats://control.test",
+                "ULTRA_CONTROL_NATS_STREAM": "CONTROL",
+            },
+            ("nats://control.test", "CONTROL"),
+        ),
+        (
+            {
+                "ULTRA_CONTROL_NATS_URL": "nats://control.test",
+                "ULTRA_CONTROL_NATS_STREAM": "CONTROL",
+                "ULTRA_NATS_URL": "nats://workers.test",
+                "ULTRA_NATS_STREAM": "WORKERS",
+            },
+            ("nats://workers.test", "WORKERS"),
+        ),
+    ],
+)
+def test_all_workers_find_the_same_queue(environment, queue, monkeypatch):
+    image_worker = mock.Mock(return_value=mock.AsyncMock())
+    monkeypatch.setattr("ultra_deepagents.imaging.worker.WorkerLoop", image_worker)
+    with mock.patch.dict(os.environ, environment, clear=True):
+        chat, training = RuntimeSettings.from_env(), TrainingWorkerSettings.from_env()
+        asyncio.run(run_worker_loop())
+
+    assert (chat.nats_url, chat.nats_stream) == queue
+    assert (training.nats_url, training.stream) == queue
+    assert image_worker.call_args.args[:2] == queue

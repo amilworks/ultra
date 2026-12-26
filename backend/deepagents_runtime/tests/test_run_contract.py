@@ -65,9 +65,7 @@ def test_queue_names(monkeypatch):
         "training_jobs": training.jobs_subject,
         "training_worker": training.durable,
     }
-    assert {settings.nats_stream, training.stream, image_worker.DEFAULT_STREAM} == {
-        _CONTRACT["queue"]["stream"]
-    }
+    assert training.stream == settings.nats_stream
 
 
 class _Recorder(dict):

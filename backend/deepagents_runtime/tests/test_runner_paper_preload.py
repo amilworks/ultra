@@ -215,6 +215,7 @@ def test_papers_are_loaded_only_for_runs_that_can_read_them(
         workspace_root=str(tmp_path / "workspaces"),
         artifact_root=str(tmp_path / "artifacts"),
         memory_root=str(tmp_path / "memory"),
+        title_generation_enabled=False,
     )
 
     async def publish(_event) -> None:

@@ -169,7 +169,7 @@ def start_conversation_title_task(
     made: title generation disabled, or a follow-up turn whose generated
     title the control plane would ignore.
     """
-    if not getattr(settings, "title_generation_enabled", True):
+    if not settings.title_generation_enabled:
         return None
     if not is_initial_conversation_turn(messages):
         return None
@@ -211,11 +211,7 @@ async def resolve_conversation_title_task(
         _run_fallback_text(goal, messages, response_text, artifact_events)
     )
     if task is None:
-        reason = (
-            "disabled"
-            if not getattr(settings, "title_generation_enabled", True)
-            else "thread_already_titled"
-        )
+        reason = "thread_already_titled" if settings.title_generation_enabled else "disabled"
         return ConversationTitleResult(
             title=fallback,
             strategy="fallback",
@@ -277,7 +273,7 @@ async def generate_conversation_title(
     fallback = fallback_conversation_title(
         _run_fallback_text(goal, messages, response_text, artifact_events)
     )
-    if not getattr(settings, "title_generation_enabled", True):
+    if not settings.title_generation_enabled:
         return ConversationTitleResult(
             title=fallback,
             strategy="fallback",
@@ -428,15 +424,15 @@ def _build_title_model(
     reject the body land in the existing fallback path).
     """
     model = model_factory(settings)
-    bind_kwargs: dict[str, Any] = {}
-    max_tokens = int(getattr(settings, "title_max_tokens", 0) or 0)
-    if max_tokens > 0 and getattr(settings, "title_thinking_disabled", True):
-        # Only cap tokens when thinking is off: with thinking on, the cap
-        # would truncate mid-reasoning and return an empty title.
-        bind_kwargs["max_tokens"] = max_tokens
-    if getattr(settings, "title_thinking_disabled", True):
-        bind_kwargs["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
-    return model.bind(**bind_kwargs) if bind_kwargs else model
+    if not settings.title_thinking_disabled:
+        # No cap on the tokens here: it would cut the reasoning off and leave no title.
+        return model
+    options: dict[str, Any] = {
+        "extra_body": {"chat_template_kwargs": {"enable_thinking": False}}
+    }
+    if settings.title_max_tokens > 0:
+        options["max_tokens"] = settings.title_max_tokens
+    return model.bind(**options)
 
 
 async def _call_title_model(
@@ -450,11 +446,8 @@ async def _call_title_model(
         {"role": "system", "content": TITLE_PROMPT_SYSTEM},
         {"role": "user", "content": prompt},
     ]
-    timeout_seconds = getattr(settings, "title_generation_timeout_seconds", 8.0)
-    if timeout_seconds and timeout_seconds > 0:
-        async with asyncio.timeout(timeout_seconds):
-            response = await model.ainvoke(messages)
-    else:
+    # A limit of 0 means none.
+    async with asyncio.timeout(settings.title_generation_timeout_seconds or None):
         response = await model.ainvoke(messages)
     return _response_content(response)
 

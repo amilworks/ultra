@@ -985,6 +985,10 @@ func handleAuthGuest(deps ServerDeps) http.HandlerFunc {
 }
 
 func (deps ServerDeps) handleAccountRequest(w http.ResponseWriter, r *http.Request) {
+	if deps.WorkOS.Enabled() {
+		writeError(w, http.StatusForbidden, errors.New("account requests are disabled when WorkOS auth is enabled"))
+		return
+	}
 	accounts, ok := deps.Store.(accountStore)
 	if !ok {
 		writeJSON(w, http.StatusNotImplemented, map[string]any{
@@ -12369,7 +12373,10 @@ func (deps ServerDeps) migrateUploadCatalog(ctx context.Context, root string) er
 			continue
 		}
 		if err := deps.catalogResourceRecordAtPathWithEventMetadata(ctx, root, candidate.path, record, "resource.migrated", nil); err != nil {
-			return err
+			if !errors.Is(err, store.ErrConflict) {
+				return err
+			}
+			slog.WarnContext(ctx, "skipped a file the catalog already knows differently", "resource_id", candidate.fileID, "error", err)
 		}
 	}
 	return nil
@@ -16947,8 +16954,17 @@ func writeBulkLifecycleStoreError(w http.ResponseWriter, err error) {
 	writeStoreError(w, err)
 }
 
+// writeError answers with the reason. An internal error stays on the server: the client
+// reads "internal error", and guardResponseWriter logs the cause.
 func writeError(w http.ResponseWriter, status int, err error) {
-	writeJSON(w, status, map[string]string{"error": err.Error()})
+	if g, ok := w.(*guardedResponseWriter); ok {
+		g.err = err
+	}
+	message := err.Error()
+	if status == http.StatusInternalServerError {
+		message = "internal error"
+	}
+	writeJSON(w, status, map[string]string{"error": message})
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

@@ -7029,6 +7029,12 @@ FOR UPDATE`,
 	if err != nil {
 		return domain.DataAgentJobRecord{}, domain.DataAgentJobEventRecord{}, mapPgError(err)
 	}
+	if dataAgentJobStatusIsTerminal(existing.Status) { // the rule training jobs already follow
+		if existing.Status == status {
+			return existing, domain.DataAgentJobEventRecord{}, nil
+		}
+		return domain.DataAgentJobRecord{}, domain.DataAgentJobEventRecord{}, ErrConflict
+	}
 	progressCompleted := clampDataAgentProgress(input.ProgressCompleted, input.ProgressTotal)
 	progressTotal := input.ProgressTotal
 	if progressTotal <= 0 {
@@ -7052,7 +7058,7 @@ FOR UPDATE`,
 		completedAt = time.Time{}
 	}
 	outputSummary := existing.OutputSummary
-	if input.OutputSummary != nil {
+	if len(input.OutputSummary) > 0 {
 		outputSummary = cloneJSONMap(input.OutputSummary)
 	}
 	// Only replace metadata when the update carries some: status/progress updates send an

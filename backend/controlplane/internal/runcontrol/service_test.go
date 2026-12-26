@@ -1116,6 +1116,53 @@ func TestServiceRecoverExpiredRunLeasesDoesNotStormRedispatchedRun(t *testing.T)
 	_ = run
 }
 
+// A job that the queue refuses, for example because the conversation is too long for one message,
+// must not keep the runs behind it from being sent again.
+func TestServiceRecoverExpiredRunLeasesContinuesPastARunThatFails(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	mem := store.NewMemoryStore()
+	bus := &refusingJobBus{MemoryBus: eventbus.NewMemoryBus(), err: errors.New("nats: maximum payload exceeded")}
+	service := NewService(mem, bus)
+
+	runIDs := make([]string, 0, 3)
+	for range 3 {
+		thread, err := service.CreateThread(ctx, CreateThreadRequest{UserID: "user-1", Title: "Lost job"})
+		if err != nil {
+			t.Fatalf("CreateThread: %v", err)
+		}
+		run, err := service.CreateRun(ctx, CreateRunRequest{
+			ThreadID: thread.ThreadID, UserID: "user-1", Goal: "lost job",
+			Messages: []domain.ThreadMessage{{Role: "user", Content: "lost job"}},
+		})
+		if err != nil {
+			t.Fatalf("CreateRun: %v", err)
+		}
+		runIDs = append(runIDs, run.RunID)
+	}
+
+	for _, refused := range runIDs {
+		bus.refusedRunID = refused
+		result, err := service.RecoverExpiredRunLeases(ctx, RecoverExpiredRunLeasesRequest{
+			Now:   domain.Now().Add(24 * time.Hour),
+			Limit: 100,
+		})
+		if !errors.Is(err, bus.err) || !strings.Contains(err.Error(), refused) {
+			t.Fatalf("err = %v, want the refusal with run %s", err, refused)
+		}
+		sentAgain := map[string]bool{}
+		for _, run := range result.RequeuedRuns {
+			sentAgain[run.RunID] = true
+		}
+		for _, runID := range runIDs {
+			if sentAgain[runID] != (runID != refused) {
+				t.Errorf("run %s refused: sent again %v, want every other run of %v", refused, sentAgain, runIDs)
+				break
+			}
+		}
+	}
+}
+
 func TestServiceRecoverExpiredRunLeasesLeavesRunningLeaselessRunAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -4728,6 +4775,19 @@ func (b *failingJobBus) PublishRunEvent(ctx context.Context, event domain.RunEve
 	_ = ctx
 	b.events = append(b.events, event)
 	return nil
+}
+
+type refusingJobBus struct {
+	*eventbus.MemoryBus
+	refusedRunID string
+	err          error
+}
+
+func (b *refusingJobBus) PublishJob(ctx context.Context, job eventbus.Job) error {
+	if job.RunID == b.refusedRunID {
+		return b.err
+	}
+	return b.MemoryBus.PublishJob(ctx, job)
 }
 
 type failingRunEventBus struct {

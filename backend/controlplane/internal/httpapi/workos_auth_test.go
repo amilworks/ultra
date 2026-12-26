@@ -478,6 +478,34 @@ func TestWorkOSNonActiveUltraAccountIsDenied(t *testing.T) {
 	}
 }
 
+// The request form belongs to local sign-in. With WorkOS on, an account begins with the first visit
+// of its owner, and nobody else can open one under that address.
+func TestWorkOSRefusesAccountRequestsForOtherPeople(t *testing.T) {
+	t.Parallel()
+
+	memory := store.NewMemoryStore()
+	router := NewRouter(ServerDeps{
+		Runs:   runcontrol.NewService(memory, eventbus.NewMemoryBus()),
+		Store:  memory,
+		WorkOS: testWorkOSAuth(t, WorkOSAuthConfig{BaseURL: "https://workos.example.test"}),
+	})
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v2/auth/request-account",
+		strings.NewReader(`{"name":"A colleague","email":"colleague@example.org","affiliation":"A lab"}`)))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("account request status = %d body=%s, want 403", rec.Code, rec.Body.String())
+	}
+
+	firstVisit := httptest.NewRequest(http.MethodGet, "/v2/threads", nil)
+	firstVisit.AddCookie(testWorkOSSessionCookie(t, "user_colleague", "colleague@example.org", "org_1", "researcher"))
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, firstVisit)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the colleague's first visit = %d body=%s, want 200", rec.Code, rec.Body.String())
+	}
+}
+
 func TestWorkOSProtectedRoutesRejectUnauthenticatedRequests(t *testing.T) {
 	t.Parallel()
 

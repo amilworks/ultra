@@ -683,38 +683,6 @@ func TestTrainingRetrainRequestLifecycle(t *testing.T) {
 		t.Fatalf("unexpected retrain request: %+v", request)
 	}
 
-	startedAt := domain.Now()
-	running, err := memory.UpdateTrainingRetrainRequest(ctx, domain.UpdateTrainingRetrainRequestInput{
-		RequestID:     request.RequestID,
-		Status:        "running",
-		TrainingJobID: "job-finetune-9",
-		StartedAt:     &startedAt,
-	})
-	if err != nil {
-		t.Fatalf("update retrain to running: %v", err)
-	}
-	if running.Status != "running" || running.TrainingJobID != "job-finetune-9" || running.StartedAt == nil {
-		t.Fatalf("unexpected running retrain request: %+v", running)
-	}
-	finishedAt := domain.Now()
-	done, err := memory.UpdateTrainingRetrainRequest(ctx, domain.UpdateTrainingRetrainRequestInput{
-		RequestID:    request.RequestID,
-		Status:       "succeeded",
-		ModelVersion: "yolov5_rarespot-v1",
-		FinishedAt:   &finishedAt,
-	})
-	if err != nil {
-		t.Fatalf("update retrain to succeeded: %v", err)
-	}
-	if done.Status != "succeeded" || done.ModelVersion != "yolov5_rarespot-v1" || done.FinishedAt == nil || done.StartedAt == nil {
-		t.Fatalf("unexpected finished retrain request: %+v", done)
-	}
-	if _, err := memory.UpdateTrainingRetrainRequest(ctx, domain.UpdateTrainingRetrainRequestInput{
-		RequestID: "missing", Status: "failed",
-	}); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("update missing retrain request: err = %v, want ErrNotFound", err)
-	}
-
 	listed, err := memory.ListTrainingRetrainRequests(ctx, TrainingSeedModelKey, 0)
 	if err != nil || len(listed) != 1 || listed[0].RequestID != request.RequestID {
 		t.Fatalf("ListTrainingRetrainRequests = %+v (err %v)", listed, err)

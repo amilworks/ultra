@@ -515,10 +515,10 @@ FOR UPDATE`, strings.TrimSpace(input.JobID)))
 	if repeated {
 		return existing, nil
 	}
-	if err := applyTrainingResultTx(ctx, tx, existing, &input); err != nil {
+	now := domain.Now()
+	if err := applyTrainingResultTx(ctx, tx, existing, &input, now); err != nil {
 		return domain.TrainingJobRecord{}, err
 	}
-	now := domain.Now()
 	progressCompleted := clampTrainingJobProgress(input.ProgressCompleted, input.ProgressTotal)
 	progressTotal := input.ProgressTotal
 	if progressTotal <= 0 {
@@ -1269,31 +1269,6 @@ RETURNING `+trainingRetrainRequestSelectColumns,
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return domain.TrainingRetrainRequestRecord{}, err
-	}
-	return record, nil
-}
-
-func (s *PostgresStore) UpdateTrainingRetrainRequest(ctx context.Context, input domain.UpdateTrainingRetrainRequestInput) (domain.TrainingRetrainRequestRecord, error) {
-	record, err := scanTrainingRetrainRequestRow(s.pool.QueryRow(ctx, `
-UPDATE control_training_retrain_requests
-SET status = COALESCE(NULLIF($2, ''), status),
-    error = COALESCE(NULLIF($3, ''), error),
-    model_version = COALESCE(NULLIF($4, ''), model_version),
-    training_job_id = COALESCE(NULLIF($5, ''), training_job_id),
-    started_at = COALESCE($6, started_at),
-    finished_at = COALESCE($7, finished_at)
-WHERE request_id = $1
-RETURNING `+trainingRetrainRequestSelectColumns,
-		strings.TrimSpace(input.RequestID),
-		strings.ToLower(strings.TrimSpace(input.Status)),
-		strings.TrimSpace(input.Error),
-		strings.TrimSpace(input.ModelVersion),
-		strings.TrimSpace(input.TrainingJobID),
-		input.StartedAt,
-		input.FinishedAt,
-	))
-	if err != nil {
-		return domain.TrainingRetrainRequestRecord{}, mapPgError(err)
 	}
 	return record, nil
 }

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
+	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/jackc/pgx/v5"
@@ -194,7 +196,15 @@ func reviewCandidate(j domain.TrainingJobRecord, in *domain.UpdateTrainingJobSta
 	return v, nil
 }
 
-func (s *MemoryStore) applyTrainingResultLocked(j domain.TrainingJobRecord, in *domain.UpdateTrainingJobStatusInput) error {
+// retrainRequestStatus is how a retrain request ends when its job does.
+func retrainRequestStatus(jobStatus string) string {
+	if jobStatus == "succeeded" {
+		return "completed"
+	}
+	return "failed"
+}
+
+func (s *MemoryStore) applyTrainingResultLocked(j domain.TrainingJobRecord, in *domain.UpdateTrainingJobStatusInput, now time.Time) error {
 	updates, err := reviewResults(j, in, s.training.statuses[j.ModelKey].ActiveModelVersion, func(id string) (domain.TrainingReviewFrame, error) {
 		f, ok := s.training.reviewFrames[id]
 		if !ok || !s.reviewAccessibleLocked(f, j.OwnerUserID) || s.reviewGoldLocked(f) {
@@ -232,10 +242,21 @@ func (s *MemoryStore) applyTrainingResultLocked(j domain.TrainingJobRecord, in *
 			s.training.goldSets[id] = g
 		}
 	}
+	if trainingJobStatusIsTerminal(in.Status) {
+		requests := s.training.retrainRequests[j.ModelKey]
+		for i := range requests {
+			if requests[i].TrainingJobID != j.JobID {
+				continue
+			}
+			requests[i].Status = retrainRequestStatus(in.Status)
+			requests[i].Error = strings.TrimSpace(in.Error)
+			requests[i].FinishedAt = &now
+		}
+	}
 	return nil
 }
 
-func applyTrainingResultTx(ctx context.Context, tx pgx.Tx, j domain.TrainingJobRecord, in *domain.UpdateTrainingJobStatusInput) error {
+func applyTrainingResultTx(ctx context.Context, tx pgx.Tx, j domain.TrainingJobRecord, in *domain.UpdateTrainingJobStatusInput, now time.Time) error {
 	var active string
 	if j.Params["review_pool_digest"] != nil && in.Status == "succeeded" {
 		if err := tx.QueryRow(ctx, `SELECT COALESCE(active_model_version,'') FROM control_training_model_status WHERE model_key=$1 FOR SHARE`, j.ModelKey).Scan(&active); err != nil {
@@ -267,7 +288,12 @@ func applyTrainingResultTx(ctx context.Context, tx pgx.Tx, j domain.TrainingJobR
 		}
 	}
 	if j.JobType == "training.gold_freeze" && (in.Status == "failed" || in.Status == "canceled") {
-		_, err = tx.Exec(ctx, `UPDATE control_training_gold_sets SET status='failed', provenance=jsonb_build_object('worker_failure',$3::text) WHERE gold_set_id=$1 AND model_key=$2 AND status='freezing'`, j.Params["gold_set_id"], j.ModelKey, in.Error)
+		if _, err = tx.Exec(ctx, `UPDATE control_training_gold_sets SET status='failed', provenance=jsonb_build_object('worker_failure',$3::text) WHERE gold_set_id=$1 AND model_key=$2 AND status='freezing'`, j.Params["gold_set_id"], j.ModelKey, in.Error); err != nil {
+			return err
+		}
+	}
+	if trainingJobStatusIsTerminal(in.Status) {
+		_, err = tx.Exec(ctx, `UPDATE control_training_retrain_requests SET status=$2, error=NULLIF($3,''), finished_at=$4 WHERE training_job_id=$1`, j.JobID, retrainRequestStatus(in.Status), strings.TrimSpace(in.Error), now)
 	}
 	return err
 }

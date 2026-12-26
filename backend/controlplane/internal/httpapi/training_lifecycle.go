@@ -57,7 +57,6 @@ type trainingWriteStore interface {
 	UpdateTrainingModelVersion(ctx context.Context, input domain.UpdateTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error)
 	AppendTrainingModelVersionEvent(ctx context.Context, input domain.AppendTrainingModelVersionEventInput) (domain.TrainingModelVersionEventRecord, error)
 	CreateTrainingRetrainRequest(ctx context.Context, input domain.CreateTrainingRetrainRequestInput) (domain.TrainingRetrainRequestRecord, error)
-	UpdateTrainingRetrainRequest(ctx context.Context, input domain.UpdateTrainingRetrainRequestInput) (domain.TrainingRetrainRequestRecord, error)
 	InsertTrainingBenchmarkRun(ctx context.Context, input domain.InsertTrainingBenchmarkRunInput) (domain.TrainingBenchmarkRunRecord, error)
 	GetLatestTrainingBenchmarkRun(ctx context.Context, modelVersionID string, goldSetContentHash string) (domain.TrainingBenchmarkRunRecord, error)
 	InsertTrainingCanaryObservation(ctx context.Context, input domain.InsertTrainingCanaryObservationInput) (domain.TrainingCanaryObservationRecord, error)
@@ -1009,29 +1008,6 @@ func (deps ServerDeps) handleUpdateTrainingJobStatusHTTP(w http.ResponseWriter, 
 	// user's resources on the shared uploads volume).
 	if trainingJobTerminal(job.Status) && job.Params["review_pool_digest"] != nil {
 		deps.removeReviewSnapshot(jsonMapString(job.Params, "frame_source_dir"))
-	}
-	// A retrain request tracks ITS job: without this, the request row stays
-	// 'queued' forever and the UI reports "retraining in progress" long after
-	// the candidate landed (found live in the first full UI walk).
-	if trainingJobTerminal(job.Status) {
-		if job.JobType == "training.assemble" || job.JobType == "training.finetune" {
-			requestStatus := "completed"
-			if job.Status != "succeeded" {
-				requestStatus = "failed"
-			}
-			now := time.Now().UTC()
-			if requests, listErr := training.ListTrainingRetrainRequests(r.Context(), job.ModelKey, 200); listErr == nil {
-				for _, retrain := range requests {
-					if retrain.TrainingJobID != job.JobID || retrain.Status == "completed" || retrain.Status == "failed" {
-						continue
-					}
-					_, _ = training.UpdateTrainingRetrainRequest(r.Context(), domain.UpdateTrainingRetrainRequestInput{
-						RequestID: retrain.RequestID, Status: requestStatus,
-						Error: job.Error, FinishedAt: &now,
-					})
-				}
-			}
-		}
 	}
 	writeJSON(w, http.StatusOK, job)
 }

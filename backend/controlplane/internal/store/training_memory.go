@@ -345,10 +345,10 @@ func (s *MemoryStore) UpdateTrainingJobStatus(ctx context.Context, input domain.
 	if repeated {
 		return cloneTrainingJob(job), nil
 	}
-	if err := s.applyTrainingResultLocked(job, &input); err != nil {
+	now := domain.Now()
+	if err := s.applyTrainingResultLocked(job, &input, now); err != nil {
 		return domain.TrainingJobRecord{}, err
 	}
-	now := domain.Now()
 	job.Status = status
 	job.ProgressCompleted = clampTrainingJobProgress(input.ProgressCompleted, input.ProgressTotal)
 	if input.ProgressTotal > 0 {
@@ -898,41 +898,6 @@ func (s *MemoryStore) CreateTrainingRetrainRequest(ctx context.Context, input do
 	}
 	s.training.retrainRequests[modelKey] = append(s.training.retrainRequests[modelKey], record)
 	return cloneTrainingRetrainRequest(record), nil
-}
-
-func (s *MemoryStore) UpdateTrainingRetrainRequest(ctx context.Context, input domain.UpdateTrainingRetrainRequestInput) (domain.TrainingRetrainRequestRecord, error) {
-	_ = ctx
-	requestID := strings.TrimSpace(input.RequestID)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for modelKey, requests := range s.training.retrainRequests {
-		for i, record := range requests {
-			if record.RequestID != requestID {
-				continue
-			}
-			if status := strings.ToLower(strings.TrimSpace(input.Status)); status != "" {
-				record.Status = status
-			}
-			if errText := strings.TrimSpace(input.Error); errText != "" {
-				record.Error = errText
-			}
-			if modelVersion := strings.TrimSpace(input.ModelVersion); modelVersion != "" {
-				record.ModelVersion = modelVersion
-			}
-			if trainingJobID := strings.TrimSpace(input.TrainingJobID); trainingJobID != "" {
-				record.TrainingJobID = trainingJobID
-			}
-			if input.StartedAt != nil {
-				record.StartedAt = utcTimePtr(input.StartedAt)
-			}
-			if input.FinishedAt != nil {
-				record.FinishedAt = utcTimePtr(input.FinishedAt)
-			}
-			s.training.retrainRequests[modelKey][i] = record
-			return cloneTrainingRetrainRequest(record), nil
-		}
-	}
-	return domain.TrainingRetrainRequestRecord{}, ErrNotFound
 }
 
 func (s *MemoryStore) InsertTrainingBenchmarkRun(ctx context.Context, input domain.InsertTrainingBenchmarkRunInput) (domain.TrainingBenchmarkRunRecord, error) {

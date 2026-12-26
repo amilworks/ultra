@@ -340,16 +340,6 @@ type CreateTrainingRetrainRequestInput struct {
 	GatingSummary     JSONMap
 }
 
-type UpdateTrainingRetrainRequestInput struct {
-	RequestID     string
-	Status        string
-	Error         string
-	ModelVersion  string
-	TrainingJobID string
-	StartedAt     *time.Time
-	FinishedAt    *time.Time
-}
-
 type TrainingBenchmarkRunRecord struct {
 	RunID              string    `json:"run_id"`
 	ModelVersionID     string    `json:"model_version_id"`

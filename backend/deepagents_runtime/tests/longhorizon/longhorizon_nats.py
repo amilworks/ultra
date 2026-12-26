@@ -356,10 +356,10 @@ class ChaosControlPlane:
         terminal = self._collector.terminal_kind(run_id)
         if terminal is None:
             return None
-        # The control plane's status vocabulary (TERMINAL_CONTROL_PLANE_RUN_
-        # STATUSES): a completed run reads "succeeded", NOT "completed" — using
-        # the wrong word here silently disables the worker's skip guard and a
-        # post-completion redelivery re-enters compute.
+        # The control plane's status vocabulary: a completed run reads
+        # "succeeded", NOT "completed" — using the wrong word here silently
+        # disables the worker's skip guard and a post-completion redelivery
+        # re-enters compute.
         return {
             "run.completed": "succeeded",
             "run.failed": "failed",

@@ -38,6 +38,7 @@ from ultra_deepagents.nats_worker import (
     try_acquire_run_lock,
 )
 from ultra_deepagents.run_control import ControlPlaneRunLease
+from ultra_deepagents.run_events import EventPublishError
 from ultra_deepagents.runner import (
     CheckpointReconciliationPendingError,
     ModelStreamDisconnectedError,
@@ -3016,10 +3017,6 @@ def _published_headers(js: CapturingJetStream):
     return [headers for _subject, _payload, headers in js.published]
 
 
-def _published_subjects(js: CapturingJetStream):
-    return [subject for subject, _payload, _headers in js.published]
-
-
 def _assert_worker_skipped_event(
     event,
     *,
@@ -3047,101 +3044,6 @@ def _assert_worker_skipped_event(
             "worker_id": "ultra-deepagents-worker",
         },
     }
-
-
-def test_worker_publishes_events_with_deterministic_jetstream_message_id():
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="test-model",
-            nats_url="nats://example.test:4222",
-            nats_events_subject="ultra.runs.events",
-        )
-        worker = NATSDeepAgentsWorker(settings)
-        js = worker.loop.js = CapturingJetStream()
-        await worker._publish_event(
-            {
-                "event_id": "evt-run-1-started",
-                "run_id": "run-1",
-                "sequence": 1,
-                "event_kind": "run.started",
-            },
-        )
-        return js
-
-    js = asyncio.run(scenario())
-
-    assert _published_headers(js)[0]["Nats-Msg-Id"] == "event:evt-run-1-started"
-
-
-def test_worker_sanitizes_nul_bytes_before_publishing_run_events():
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="test-model",
-            nats_url="nats://example.test:4222",
-            nats_events_subject="ultra.runs.events",
-        )
-        worker = NATSDeepAgentsWorker(settings)
-        js = worker.loop.js = CapturingJetStream()
-        await worker._publish_event(
-            {
-                "event_id": "evt-run-nul-progress",
-                "run_id": "run-nul-progress",
-                "sequence": 1,
-                "event_kind": "tool_call.progress",
-                "message": "/workspace/train.py\x00155:def train():",
-                "payload": {
-                    "text": "/workspace/train.py\x00155:def train():",
-                    "nested": ["safe", {"key\x00suffix": "value\x00suffix"}],
-                },
-            },
-        )
-        return js
-
-    js = asyncio.run(scenario())
-
-    raw_payload = js.published[0][1].decode("utf-8")
-    event = _published_events(js)[0]
-    assert "\\u0000" not in raw_payload
-    assert "\x00" not in raw_payload
-    assert event["message"] == "/workspace/train.py\\0155:def train():"
-    assert event["payload"]["text"] == "/workspace/train.py\\0155:def train():"
-    assert event["payload"]["nested"][1] == {"key\\0suffix": "value\\0suffix"}
-
-
-def test_worker_publishes_run_events_to_deterministic_partition_subject():
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="test-model",
-            nats_url="nats://example.test:4222",
-            nats_events_subject="ultra.runs.events",
-            nats_event_partitions=8,
-        )
-        worker = NATSDeepAgentsWorker(settings)
-        js = worker.loop.js = CapturingJetStream()
-        event = {
-            "event_id": "evt-run-partition-started",
-            "run_id": "run-partitioned",
-            "sequence": 1,
-            "event_kind": "run.started",
-        }
-
-        await worker._publish_event(event)
-        await worker._publish_event(
-            {**event, "event_id": "evt-run-partition-second", "sequence": 2}
-        )
-
-        return js
-
-    js = asyncio.run(scenario())
-
-    subjects = _published_subjects(js)
-    assert subjects == [subjects[0], subjects[0]]
-    assert subjects[0].startswith("ultra.runs.events.p.")
-    partition = int(subjects[0].removeprefix("ultra.runs.events.p."))
-    assert 0 <= partition < 8
 
 
 def test_worker_acks_failed_job_without_crashing_loop():
@@ -4366,6 +4268,46 @@ def test_worker_naks_and_stops_compute_when_control_plane_run_lease_is_lost(tmp_
     assert terminal_kinds.isdisjoint(event["event_kind"] for event in events)
 
 
+def test_worker_without_the_lease_says_nothing_about_a_canceled_run(tmp_path: Path):
+    message = FakeNATSMessage(
+        b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"lease"}'
+    )
+
+    async def run_job(*_args, **_kwargs):
+        worker._canceled_run_reasons["run-1"] = "user stop"
+        await asyncio.Event().wait()
+
+    async def acquire_lease(run_id, settings):
+        return ControlPlaneRunLease(run_id, settings.worker_id, "token-1")
+
+    async def release_lease(_lease, _settings):
+        pass
+
+    def renew_lease(_lease, _settings):
+        if worker._canceled_run_reasons:
+            raise Conflict(409, "lease moved to another worker")
+
+    worker = NATSDeepAgentsWorker(
+        RuntimeSettings(
+            openai_base_url="http://example.test/v1",
+            openai_model="deepseek_v4",
+            control_base_url="http://control.test",
+            workspace_root=str(tmp_path / "workspaces"),
+            worker_ack_progress_interval_seconds=0.01,
+        ),
+        run_job_func=run_job,
+        run_lease_func=acquire_lease,
+        lease_renew_sync_func=renew_lease,
+        release_run_lease_func=release_lease,
+    )
+    js = CapturingJetStream()
+
+    asyncio.run(asyncio.wait_for(_deliver(worker, message, js), timeout=5))
+
+    assert _published_events(js) == []
+    assert message.answers == ["nak 1.0"]
+
+
 def test_worker_keeps_computing_through_transient_lease_renewal_outage(tmp_path: Path):
     # A control-plane replica restart must not abort hours of compute: the
     # stored lease stays valid for its TTL, so failed renewals are retried
@@ -4842,7 +4784,7 @@ def test_worker_saves_the_checkpoint_before_it_releases_the_lease(tmp_path: Path
             steps.append(answer)
 
     async def run_job(*_args, **_kwargs):
-        raise nats_worker_module.EventPublishError("NATS is away")
+        raise EventPublishError("NATS is away")
 
     async def acquire_lease(run_id, settings):
         return ControlPlaneRunLease(run_id, settings.worker_id, "token-1")
@@ -4873,6 +4815,69 @@ def test_worker_saves_the_checkpoint_before_it_releases_the_lease(tmp_path: Path
 
     # The next worker starts from what this one has saved.
     assert steps == ["checkpoint saved", "lease released", "nak 30.0"]
+
+
+@pytest.mark.parametrize(("who_cancels", "answer"), [("user", "ack"), ("shutdown", "nak 3.0")])
+def test_worker_gives_back_the_lease_when_a_cancel_comes_during_the_clean_up(
+    tmp_path: Path, who_cancels: str, answer: str
+):
+    cleaning_up = asyncio.Event()
+    go_on = asyncio.Event()
+    released: list[str] = []
+
+    class SlowWorker(NATSDeepAgentsWorker):
+        async def _post_worker_heartbeat(self, status, *, current_run_id=None):
+            if status == "idle":
+                cleaning_up.set()
+                await go_on.wait()
+
+    async def run_job(*_args, **_kwargs):
+        return "done"
+
+    async def acquire_lease(run_id, settings):
+        return ControlPlaneRunLease(run_id, settings.worker_id, "token-1")
+
+    async def release_lease(lease, _settings):
+        released.append(lease.lease_token)
+
+    settings = RuntimeSettings(
+        openai_base_url="http://example.test/v1",
+        openai_model="deepseek_v4",
+        control_base_url="http://control.test",
+        workspace_root=str(tmp_path / "workspaces"),
+    )
+    message = FakeNATSMessage(
+        b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"done"}'
+    )
+
+    async def scenario():
+        worker = SlowWorker(
+            settings,
+            run_job_func=run_job,
+            run_lease_func=acquire_lease,
+            release_run_lease_func=release_lease,
+        )
+        js = CapturingJetStream()
+        delivery = asyncio.create_task(_deliver(worker, message, js))
+        await asyncio.wait_for(cleaning_up.wait(), timeout=5)
+        if who_cancels == "user":
+            await worker._handle_cancel_payload({"run_id": "run-1"})
+        else:
+            worker.loop.stopping = True
+            delivery.cancel()
+        await asyncio.sleep(0.01)
+        go_on.set()
+        await asyncio.wait_for(delivery, timeout=5)
+        return _published_events(js)
+
+    events = asyncio.run(scenario())
+
+    assert released == ["token-1"]
+    assert [event["event_kind"] for event in events] == ["run.completed"]
+    assert message.answers == [answer]
+    lock = try_acquire_run_lock(settings, "run-1")
+    assert lock is not None
+    lock.release()
 
 
 def test_worker_cancels_the_run_that_a_cancel_message_names(tmp_path: Path):

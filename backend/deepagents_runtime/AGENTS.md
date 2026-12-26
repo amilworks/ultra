@@ -24,7 +24,7 @@ with the repository [working agreement](../../AGENTS.md).
 ## Sources of truth
 
 - Runtime package: `src/ultra_deepagents/`.
-- Queue workers: `src/ultra_deepagents/worker/` (loop, lease, heartbeat, process) for all of them; `nats_worker.py` and `run_control.py` for chat runs.
+- Queue workers: `src/ultra_deepagents/worker/` (loop, lease, heartbeat, process) for all of them; `nats_worker.py`, `run_control.py` and `run_events.py` for chat runs.
 - Run event construction/shape: `src/ultra_deepagents/events.py`; Go consumers live under `backend/controlplane/internal/runcontrol` and `internal/domain`.
 - Configuration: `src/ultra_deepagents/config.py` plus matching Go/deployment environment consumers.
 - Tests: `tests/`. Locked environment: this directory’s `pyproject.toml` and `uv.lock`.

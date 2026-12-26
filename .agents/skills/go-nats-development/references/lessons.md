@@ -18,9 +18,9 @@ The worker's runner sequencer and heartbeat publisher drew source_sequence from
 SEPARATE counters → colliding `(run_id, source_sequence)` → ErrConflict on ingest →
 handler retried via `msg.InProgress()` forever (+WPI never increments MaxDeliver) →
 partition wedged. Live impact: 4 wedged partitions, one run stuck 7h.
-**Guards:** producer — single shared `RunEventSequencer` (heartbeats call
-`run_sequencer.next_sequence()`, nats_worker.py:848; resume floor seeded before
-heartbeats matter). Consumer backstop — `resolveIngestConflict`
+**Guards:** producer — single shared `RunEventSequencer` (heartbeats
+draw from it in `RunEvents`, run_events.py; resume floor seeded before heartbeats
+matter). Consumer backstop — `resolveIngestConflict`
 (runcontrol/service.go) resolves an ErrConflict to a definite outcome
 (duplicate-replay or log+drop) whenever the stored conflicting row is visible; an
 unresolvable conflict propagates into the BOUNDED retry budget (L2) — never an

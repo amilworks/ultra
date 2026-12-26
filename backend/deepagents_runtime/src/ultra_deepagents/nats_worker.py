@@ -10,6 +10,7 @@ import logging
 import random
 import time
 from collections.abc import Awaitable, Callable, Coroutine
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -23,7 +24,7 @@ from ultra_deepagents.code_execution.cleanup import (
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context_tools import clear_steer_file_authorizations
 from ultra_deepagents.control_plane import Conflict, ControlPlaneError, Unavailable, is_temporary
-from ultra_deepagents.notes.access import note_access_from_selection_context
+from ultra_deepagents.run_contract import FINISHED_STATUSES, RunStatus
 from ultra_deepagents.run_control import (
     CONTROL_PLANE_RUN_NOT_FOUND_STATUS,
     ControlPlaneRunLease,
@@ -35,7 +36,8 @@ from ultra_deepagents.run_control import (
     release_control_plane_run_lease,
     renew_control_plane_run_lease,
 )
-from ultra_deepagents.runner import CheckpointReconciliationPendingError, RunEventSequencer, run_job
+from ultra_deepagents.run_events import EventPublishError, RunEvents, event_message, reads_notes
+from ultra_deepagents.runner import CheckpointReconciliationPendingError, run_job
 from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.worker.heartbeat import Heartbeat
 from ultra_deepagents.worker.lease import LeaseKeepalive, renewal_interval
@@ -46,21 +48,8 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
-TERMINAL_CONTROL_PLANE_RUN_STATUSES = {"succeeded", "failed", "canceled"}
-SKIP_CONTROL_PLANE_RUN_STATUSES = {
-    *TERMINAL_CONTROL_PLANE_RUN_STATUSES,
-    CONTROL_PLANE_RUN_NOT_FOUND_STATUS,
-}
-CONTROL_PLANE_STATUSES_WITH_AUTHORITATIVE_TERMINAL_EVENT = {
-    "succeeded",
-    "failed",
-    CONTROL_PLANE_RUN_NOT_FOUND_STATUS,
-}
-WORKER_TERMINAL_EVENT_KINDS = {"run.completed", "run.failed", "run.canceled"}
-
-
-class EventPublishError(RuntimeError):
-    pass
+# The run is over, and its job needs no work.
+_OVER = FINISHED_STATUSES | {CONTROL_PLANE_RUN_NOT_FOUND_STATUS}
 
 
 class RunAuthorityUnavailableError(RuntimeError):
@@ -155,13 +144,6 @@ def job_ack_extension_interval(settings: RuntimeSettings) -> float:
     return min(configured_interval, safe_ceiling)
 
 
-def active_duplicate_redelivery_delay(settings: RuntimeSettings) -> float:
-    interval = job_ack_extension_interval(settings)
-    if interval > 0:
-        return interval
-    return 1.0
-
-
 def try_acquire_run_lock(settings: RuntimeSettings, run_id: str) -> RunLock | None:
     workspace_dir = Path(settings.workspace_root).expanduser() / run_id
     workspace_dir.mkdir(parents=True, exist_ok=True)
@@ -200,9 +182,24 @@ async def fetch_job_messages(
 ) -> list[Any]:
     try:
         return await subscription.fetch(batch=batch, timeout=timeout)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         # An idle consumer is the normal case. nats-py raises this class or its own subclass of it.
         return []
+
+
+@dataclass
+class _Attempt:
+    """A run in hand, and what this worker holds for it."""
+
+    job: RunJobEnvelope
+    events: RunEvents
+    work: asyncio.Task[Outcome] = field(init=False)
+    status_watch: asyncio.Task[None] | None = None
+    heartbeat: asyncio.Task[None] | None = None
+    lease: ControlPlaneRunLease | None = None
+    keepalive: LeaseKeepalive | None = None
+    # The status with which the run has ended elsewhere.
+    ended_as: str = ""
 
 
 class NATSDeepAgentsWorker:
@@ -255,13 +252,10 @@ class NATSDeepAgentsWorker:
             on_connect=self._listen_for_cancels,
             on_idle=self._heartbeat.idle,
         )
-        self._active_tasks: dict[str, asyncio.Task] = {}
+        self._active_tasks: dict[str, asyncio.Task[Outcome]] = {}
         self._canceled_run_reasons: dict[str, str] = {}
         self._checkpointer: Any | None = None
         self._checkpointer_init_lock = asyncio.Lock()
-        # Serialize sandbox-container sweeps so the startup sweep and the first periodic
-        # tick (or overlapping ticks) never issue redundant docker calls on the same IDs.
-        self._sandbox_reaper_lock = asyncio.Lock()
 
     async def run_forever(self) -> None:
         """Take jobs until cancelled. Beside that, remove what crashed workers have left."""
@@ -275,8 +269,7 @@ class NATSDeepAgentsWorker:
             await self.loop.run()
         finally:
             for chore in chores:
-                chore.cancel()
-            await asyncio.gather(*chores, return_exceptions=True)
+                await _stop(chore)
 
     async def _listen_for_cancels(self, nc: Client) -> None:
         await nc.subscribe(self.settings.nats_cancel_subject, cb=self._handle_cancel_message)
@@ -289,21 +282,14 @@ class NATSDeepAgentsWorker:
             await self._reap_sandbox_containers_once()
 
     async def _reap_sandbox_containers_once(self) -> None:
-        """Run one best-effort sandbox-container sweep off the event loop.
-
-        Never raises: a docker/daemon problem only logs. Serialized by a lock so the
-        startup sweep and periodic ticks never duplicate work on the same container IDs.
-        """
+        """Remove sandbox containers that a crash has left. A problem with Docker only logs."""
         try:
-            async with self._sandbox_reaper_lock:
-                reaped = await asyncio.to_thread(
-                    reap_orphaned_sandbox_containers,
-                    default_cap_seconds=self.settings.sandbox_timeout_seconds,
-                    grace_seconds=self.settings.sandbox_reaper_grace_seconds,
-                    max_per_sweep=self.settings.sandbox_reaper_max_per_sweep,
-                )
-        except asyncio.CancelledError:
-            raise
+            reaped = await asyncio.to_thread(
+                reap_orphaned_sandbox_containers,
+                default_cap_seconds=self.settings.sandbox_timeout_seconds,
+                grace_seconds=self.settings.sandbox_reaper_grace_seconds,
+                max_per_sweep=self.settings.sandbox_reaper_max_per_sweep,
+            )
         except Exception:
             logger.warning("Sandbox container reap failed; continuing.", exc_info=True)
             return
@@ -327,8 +313,6 @@ class NATSDeepAgentsWorker:
             return
         try:
             checkpointer = await self._ensure_checkpointer()
-        except asyncio.CancelledError:
-            raise
         except Exception:
             logger.warning("Durable checkpoint initialization failed.", exc_info=True)
             return
@@ -336,8 +320,6 @@ class NATSDeepAgentsWorker:
             return
         try:
             reaped = await checkpointer.gc(retention)
-        except asyncio.CancelledError:
-            raise
         except Exception:
             logger.warning("Durable checkpoint GC failed.", exc_info=True)
             return
@@ -348,6 +330,7 @@ class NATSDeepAgentsWorker:
             )
 
     async def _handle(self, delivery: Delivery) -> Outcome:
+        """Do the run of a job. What cannot be done now comes back later."""
         try:
             job = RunJobEnvelope.from_dict(delivery.payload)
         except Exception as error:
@@ -355,380 +338,238 @@ class NATSDeepAgentsWorker:
         if not job.run_id:
             return Drop("the job names no run")
         job_user_id.set(job.user_id.strip())
-        try_again = Retry(active_duplicate_redelivery_delay(self.settings))
-        settled = Ack(after=functools.partial(self._settle_checkpoint, job.run_id))
-
-        # One sequencer for the whole run. Streamed events (via run_job) and
-        # worker lifecycle events (heartbeats, terminal events, skips) all
-        # allocate their source_sequence from this single counter, so two
-        # different events can never claim the same (run_id, source_sequence)
-        # and the per-run sequence stays gapless. Created below before any
-        # event is emitted.
-        run_sequencer: RunEventSequencer | None = None
-        terminal_event_published = False
-        publish_lock = asyncio.Lock()
-
-        async def publish_event(event: dict[str, Any]) -> None:
-            nonlocal terminal_event_published
-            async with publish_lock:
-                await self._publish_event(event)
-                # Keep the shared sequencer at or above every published
-                # sequence so a subsequent worker-side lifecycle event never
-                # reuses a number an already-published event took. Normal
-                # streamed events come from sequencer.stamp(), so this is a
-                # no-op for them; it only matters if some path publishes an
-                # explicit sequence. Both reads/writes are await-free, so
-                # this is atomic against concurrent next_sequence() calls.
-                if run_sequencer is not None:
-                    event_sequence = _event_sequence(event)
-                    if event_sequence is not None and event_sequence > run_sequencer.sequence:
-                        run_sequencer.sequence = event_sequence
-                event_kind = str(event.get("event_kind") or event.get("event_type") or "").strip()
-                if event_kind in WORKER_TERMINAL_EVENT_KINDS:
-                    terminal_event_published = True
-
-        heartbeat_index = 0
-        control_lease: ControlPlaneRunLease | None = None
-
-        async def publish_worker_heartbeat() -> None:
-            nonlocal heartbeat_index
-            async with publish_lock:
-                if terminal_event_published:
-                    return
-                heartbeat_index += 1
-                sequence = run_sequencer.next_sequence()
-                await self._publish_event(
-                    {
-                        "event_id": (f"evt_{job.run_id}_worker_heartbeat_{sequence:06d}"),
-                        "sequence": sequence,
-                        "run_id": job.run_id,
-                        "thread_id": job.thread_id,
-                        "event_kind": "run.heartbeat",
-                        "event_type": "run",
-                        "node_name": "worker",
-                        "agent_role": "worker",
-                        "level": "debug",
-                        "message": "Worker heartbeat.",
-                        "payload": {
-                            "status": "alive",
-                            "heartbeat_index": heartbeat_index,
-                        },
-                    },
-                )
-            await self._post_worker_heartbeat("busy", current_run_id=job.run_id)
-
-        current_task = asyncio.current_task()
-        run_lock: RunLock | None = None
-        # Seed with a fresh floor (0); re-seeded to the resume floor below
-        # before compute starts. Skip/cancel paths only ever emit a single
-        # terminal event, and a terminal run drops late events, so their
-        # low sequence never matters.
-        run_sequencer = RunEventSequencer(job.run_id)
-        control_status = await self._safe_run_status(job.run_id)
-        if control_status in SKIP_CONTROL_PLANE_RUN_STATUSES:
-            logger.info(
-                "Skipping Deep Agents job because control plane run is not runnable.",
-                extra={"run_id": job.run_id, "status": control_status},
-            )
-            try:
-                await self._publish_skipped_event(
-                    job,
-                    control_status=control_status,
-                    stage="initial_status_check",
-                    sequence=run_sequencer.next_sequence(),
-                )
-            except EventPublishError:
-                logger.exception("Deep Agents skip event publish failed; redelivering job.")
-                return try_again
-            # A prior delivery may have reached a terminal event and crashed
-            # before its own cleanup: this one removes its checkpoint.
-            return settled
-        existing_task = self._active_tasks.get(job.run_id)
-        if existing_task is not None:
-            if existing_task.done():
-                self._active_tasks.pop(job.run_id, None)
-            else:
-                logger.warning(
-                    "Received duplicate delivery for active Deep Agents run; redelivering later.",
-                    extra={"run_id": job.run_id},
-                )
-                return try_again
-        run_lock = try_acquire_run_lock(self.settings, job.run_id)
-        if run_lock is None:
-            logger.warning(
-                "Received cross-worker duplicate delivery for locked Deep Agents run; redelivering later.",
-                extra={"run_id": job.run_id},
-            )
-            return try_again
-        if current_task is not None:
-            self._active_tasks[job.run_id] = current_task
-        # Retain the checkpoint and delivery by default. Only a durable
-        # terminal/skip outcome below may opt into ACK + checkpoint delete.
-        outcome: Outcome = try_again
-        status_monitor_task: asyncio.Task | None = None
-        heartbeat_task: asyncio.Task | None = None
-        lease_keepalive: LeaseKeepalive | None = None
-        control_terminal_status: str | None = None
-        control_lease_lost = False
-
-        def mark_control_terminal_status(status: str) -> None:
-            nonlocal control_terminal_status
-            control_terminal_status = status
-
-        def start_run_heartbeat_after_event_emission_ready() -> None:
-            """Start source-sequenced liveness only after runner authority.
-
-            The callback is idempotent because custom runners and future
-            prelude paths may conservatively signal readiness more than
-            once. Ignoring the callback disables heartbeats fail-closed;
-            there is deliberately no timer-based eager fallback.
-            """
-
-            nonlocal heartbeat_task
-            if heartbeat_task is not None:
-                return
-            heartbeat_task = _start_run_heartbeat_task(
-                publish_worker_heartbeat,
-                interval_seconds=job_ack_extension_interval(self.settings),
-            )
-
-        def _abort_run_on_lease_lost() -> None:
-            nonlocal control_lease_lost
-            control_lease_lost = True
-            if current_task is not None and not current_task.done():
-                current_task.cancel()
-
-        async def settle_cancelled_delivery() -> Outcome:
-            logger.warning(
-                "Deep Agents run task cancelled; classifying for terminal handling.",
-                extra={
-                    "run_id": job.run_id,
-                    "control_lease_lost": control_lease_lost,
-                    "shutting_down": self.loop.stopping,
-                    "control_terminal_status": control_terminal_status,
-                    "explicitly_canceled": job.run_id in self._canceled_run_reasons,
-                    "terminal_event_published": terminal_event_published,
-                },
-            )
-            if control_lease_lost:
-                return try_again
-            if self.loop.stopping and job.run_id not in self._canceled_run_reasons:
-                raise asyncio.CancelledError
-            if control_terminal_status in CONTROL_PLANE_STATUSES_WITH_AUTHORITATIVE_TERMINAL_EVENT:
-                await self._publish_skipped_event(
-                    job,
-                    control_status=control_terminal_status,
-                    stage="status_monitor",
-                    sequence=run_sequencer.next_sequence(),
-                )
-                return settled
-            if control_terminal_status == "canceled":
-                await self._publish_canceled_event(
-                    job,
-                    reason=self._canceled_run_reasons.get(
-                        job.run_id,
-                        "canceled by control plane",
-                    ),
-                    sequence=run_sequencer.next_sequence(),
-                )
-                return settled
-            if job.run_id in self._canceled_run_reasons:
-                await self._publish_canceled_event(
-                    job,
-                    reason=self._canceled_run_reasons[job.run_id],
-                    sequence=run_sequencer.next_sequence(),
-                )
-                return settled
-            # An unclassified external cancellation carries no durable
-            # terminal authority. Never invent a low-sequence canceled or
-            # failed event; retain the checkpoint and redeliver instead.
-            return try_again
-
+        about = {"run_id": job.run_id}
         try:
-            # Once the lease is acquired, start every liveness guard before
-            # reading the authoritative resume floor. Snapshot failures can
-            # then retry within this same JetStream delivery without
-            # expiring the lease or consuming MaxDeliver. Confirmed lease
-            # loss and terminal status still cancel this task through the
-            # existing delayed-NAK/terminal cleanup paths.
-            status_monitor_task = _start_control_status_monitor_task(
-                job.run_id,
-                self.settings,
-                self._run_status,
-                current_task,
-                on_terminal_status=mark_control_terminal_status,
-            )
-            control_lease = await self._acquire_run_lease_for_delivery(job.run_id)
-            if control_lease is not None:
-                lease_keepalive = LeaseKeepalive(
-                    job.run_id,
-                    functools.partial(self._lease_renew_sync, control_lease, self.settings),
-                    every=renewal_interval(
-                        self.settings.control_run_lease_ttl_seconds,
-                        job_ack_extension_interval(self.settings),
-                    ),
-                    on_lost=_abort_run_on_lease_lost,
-                    each_time=functools.partial(self._heartbeat.send, "busy", job.run_id),
-                )
-            await self._post_worker_heartbeat("busy", current_run_id=job.run_id)
-            try:
-                control_status = await self._safe_run_status(job.run_id)
-                if control_status in SKIP_CONTROL_PLANE_RUN_STATUSES:
-                    logger.info(
-                        "Skipping Deep Agents job because control plane run became non-runnable before compute.",
-                        extra={"run_id": job.run_id, "status": control_status},
-                    )
-                    await self._publish_skipped_event(
-                        job,
-                        control_status=control_status,
-                        stage="pre_compute_recheck",
-                        sequence=run_sequencer.next_sequence(),
-                    )
-                    outcome = settled
-                    return outcome
-                if job.run_id in self._canceled_run_reasons:
-                    await self._publish_canceled_event(
-                        job,
-                        reason=self._canceled_run_reasons[job.run_id],
-                        sequence=run_sequencer.next_sequence(),
-                    )
-                    outcome = settled
-                    return outcome
-                resume_kwargs: dict[str, Any] = {}
-                checkpointer = await self._ensure_checkpointer()
-                if checkpointer is not None:
-                    resume_kwargs["checkpointer"] = checkpointer
-                # One pass over the run's persisted events yields both the
-                # resume sequence floor and any prior token usage, instead
-                # of paging the full event history twice. Seed the shared
-                # sequencer above the run's already-persisted events BEFORE
-                # handing control to the runner. The runner starts the
-                # heartbeat only after durable state is classified absent
-                # or pending, so a completed checkpoint can never reuse a
-                # terminal event's not-yet-ingested source sequence.
-                resume_floor, prior_usage = await self._run_events_snapshot(job.run_id)
-                if resume_floor > run_sequencer.sequence:
-                    run_sequencer.sequence = resume_floor
-                if prior_usage:
-                    resume_kwargs["prior_usage"] = prior_usage
-                user_profile = await self._load_user_profile(job.run_id)
-                if user_profile:
-                    resume_kwargs["user_profile"] = user_profile
-                if control_lease is not None:
-                    resume_kwargs["run_lease_worker_id"] = control_lease.worker_id
-                    resume_kwargs["run_lease_token"] = control_lease.lease_token
-                try:
-                    response_text = await self._run_job(
-                        job,
-                        self.settings,
-                        publish_event=publish_event,
-                        sequencer=run_sequencer,
-                        on_event_emission_ready=(start_run_heartbeat_after_event_emission_ready),
-                        **resume_kwargs,
-                    )
-                finally:
-                    await _stop_run_heartbeat_task(heartbeat_task)
-                    heartbeat_task = None
-                    # Steer-attached upload authority is per-attempt: a
-                    # fresh attempt re-learns it from the control plane.
-                    clear_steer_file_authorizations(job.run_id)
-                if not terminal_event_published:
-                    await self._publish_completed_event(
-                        job,
-                        response_text=response_text,
-                        sequence=run_sequencer.next_sequence(),
-                    )
-                outcome = settled
-            except asyncio.CancelledError:
-                outcome = await settle_cancelled_delivery()
-            except CheckpointReconciliationPendingError:
-                raise
-            except EventPublishError:
-                raise
-            except RunAuthorityUnavailableError:
-                raise
-            except Exception as exc:
-                notes_content_boundary = note_access_from_selection_context(
-                    job.selection_context
-                ).enabled
-                if notes_content_boundary:
-                    logger.error(
-                        "Notes-enabled Deep Agents job failed; private details redacted.",
-                        extra={
-                            "run_id": job.run_id,
-                            "error_type": exc.__class__.__name__,
-                        },
-                    )
-                else:
-                    logger.exception(
-                        "Deep Agents job failed; terminal event should already be published."
-                    )
-                if not terminal_event_published:
-                    await self._publish_failed_event(
-                        job,
-                        exc,
-                        sequence=run_sequencer.next_sequence(),
-                    )
-                outcome = settled
-        except asyncio.CancelledError:
-            outcome = await settle_cancelled_delivery()
+            return await self._do_run(job)
         except Conflict:
             logger.warning(
-                "Received duplicate delivery for control-plane leased Deep Agents run; redelivering later.",
-                extra={"run_id": job.run_id},
+                "Another worker has the lease of a run. Its job comes back.", extra=about
             )
         except RunAuthorityUnavailableError:
             logger.error(
-                "Durable run authority unavailable; redelivering job without compute.",
-                extra={"run_id": job.run_id},
+                "The control plane did not let a run start. Its job comes back.",
+                extra=about,
                 exc_info=True,
             )
         except CheckpointReconciliationPendingError:
-            # The graph is already complete but its original terminal
-            # event has not yet become control-plane authority. Retain the
-            # completed checkpoint and give ingest/recovery time to
-            # converge; never replay the graph or invent a new terminal.
+            # The agent is done, and its last event is on the way to the control plane. The next
+            # delivery finds the run ended. Until then the checkpoint must not start it again.
             logger.info(
-                "Completed checkpoint is awaiting terminal reconciliation; redelivering later.",
-                extra={"run_id": job.run_id},
+                "A run waits for its last event to be stored. Its job comes back.", extra=about
             )
         except EventPublishError:
-            logger.exception("Deep Agents event publish failed; redelivering job.")
+            logger.exception(
+                "An event of a run did not reach NATS. Its job comes back.", extra=about
+            )
+        return self._try_again()
+
+    async def _do_run(self, job: RunJobEnvelope) -> Outcome:
+        run_id = job.run_id
+        events = RunEvents(job, self._publish_event, worker_id=self.settings.worker_id)
+        status = await self._safe_run_status(run_id)
+        if status in _OVER:
+            return await self._skip(events, run_id, status, "initial_status_check")
+        lock = self._lock_run(run_id)
+        if lock is None:
+            return self._try_again()
+
+        attempt = _Attempt(job, events)
+        # A task of its own, so that a cancel that comes too late does not hit the clean-up.
+        attempt.work = self._active_tasks[run_id] = asyncio.create_task(self._work(attempt))
+        outcome: Outcome | None = None
+        try:
+            outcome = await attempt.work
+        except asyncio.CancelledError:
+            outcome = await self._settle_canceled(attempt)
         finally:
-            await _stop_run_heartbeat_task(heartbeat_task)
-            await _stop_control_status_monitor_task(status_monitor_task)
-            if lease_keepalive is not None:
-                await lease_keepalive.stop()
-            if isinstance(outcome, Retry):
-                # The next delivery must find what this one has saved.
-                await self._release_checkpointer_thread(job.run_id)
-            if self._active_tasks.get(job.run_id) is current_task:
-                self._active_tasks.pop(job.run_id, None)
-            # Kill any sandbox container still running for this run on this host.
-            # The task cancel above cannot stop a `docker run` blocked in a worker
-            # thread, so a cancelled/redelivered run's sandbox would otherwise grind
-            # to the 6h cap AND duplicate the whole computation on the redelivery
-            # target. No-op on a clean completion (the container already exited via
-            # --rm). Best-effort + off the event loop; a docker hiccup only logs.
-            with contextlib.suppress(Exception):
-                killed = await asyncio.to_thread(kill_sandbox_containers_for_run, job.run_id)
-                if killed:
-                    logger.info(
-                        "Killed %d orphaned sandbox container(s) for ended run.",
-                        len(killed),
-                        extra={"run_id": job.run_id},
-                    )
-            await self._post_worker_heartbeat("idle")
-            if control_lease is not None:
-                await self._give_back_lease(control_lease)
-            if run_lock is not None:
-                run_lock.release()
-            # This worker is done with the run either way (terminal ack or
-            # NAK back to the queue), so drop its cancel bookkeeping. A
-            # redelivery that lost the in-memory fast path still skips via
-            # the authoritative control-plane status check above.
-            self._canceled_run_reasons.pop(job.run_id, None)
+            await finish(self._clean_up(attempt, lock, settled=isinstance(outcome, Ack)))
         return outcome
+
+    def _lock_run(self, run_id: str) -> RunLock | None:
+        """None while this worker, or another one with the same workspace, has the run in hand."""
+        lock = None
+        if run_id not in self._active_tasks:
+            lock = try_acquire_run_lock(self.settings, run_id)
+        if lock is None:
+            logger.warning(
+                "A job came for a run that is in hand. It comes back.", extra={"run_id": run_id}
+            )
+        return lock
+
+    async def _work(self, attempt: _Attempt) -> Outcome:
+        """Take the lease, look at the status again, and let the agent run."""
+        run_id = attempt.job.run_id
+        if self.settings.control_status_poll_interval_seconds > 0:
+            attempt.status_watch = asyncio.create_task(self._watch_status(attempt))
+        attempt.lease = await self._acquire_run_lease_for_delivery(run_id)
+        if attempt.lease is not None:
+            attempt.keepalive = self._keep_lease(attempt, attempt.lease)
+        await self._post_worker_heartbeat("busy", current_run_id=run_id)
+        try:
+            status = await self._safe_run_status(run_id)
+            if status in _OVER:
+                return await self._skip(attempt.events, run_id, status, "pre_compute_recheck")
+            reason = self._canceled_run_reasons.get(run_id)
+            if reason is not None:
+                await attempt.events.canceled(reason)
+                return self._settled(run_id)
+            answer = await self._run_agent(attempt)
+            if not attempt.events.ended:
+                await attempt.events.completed(answer)
+        except (
+            CheckpointReconciliationPendingError,
+            EventPublishError,
+            RunAuthorityUnavailableError,
+        ):
+            raise
+        except Exception as error:
+            about = {"run_id": run_id, "error_type": type(error).__name__}
+            if reads_notes(attempt.job):
+                logger.error("A run with access to notes has failed.", extra=about)
+            else:
+                logger.exception("A run has failed.", extra=about)
+            if not attempt.events.ended:
+                await attempt.events.failed(error)
+        return self._settled(run_id)
+
+    async def _run_agent(self, attempt: _Attempt) -> str:
+        job, events, lease = attempt.job, attempt.events, attempt.lease
+        options: dict[str, Any] = {}
+        checkpointer = await self._ensure_checkpointer()
+        if checkpointer is not None:
+            options["checkpointer"] = checkpointer
+        # New events are counted on from those that the control plane has stored.
+        last_sequence, usage = await self._run_events_snapshot(job.run_id)
+        events.sequencer.sequence = max(events.sequencer.sequence, last_sequence)
+        if usage:
+            options["prior_usage"] = usage
+        profile = await self._load_user_profile(job.run_id)
+        if profile:
+            options["user_profile"] = profile
+        if lease is not None:
+            options["run_lease_worker_id"] = lease.worker_id
+            options["run_lease_token"] = lease.lease_token
+
+        def start_heartbeat() -> None:
+            if attempt.heartbeat is None:
+                attempt.heartbeat = asyncio.create_task(self._show_progress(attempt))
+
+        try:
+            return await self._run_job(
+                job,
+                self.settings,
+                publish_event=events.publish,
+                sequencer=events.sequencer,
+                # The runner says when. The last event of a finished run can still be on its way
+                # to the control plane, and a heartbeat must not take its number.
+                on_event_emission_ready=start_heartbeat,
+                **options,
+            )
+        finally:
+            # The next attempt learns again which files the user has added to the run.
+            clear_steer_file_authorizations(job.run_id)
+            await _stop(attempt.heartbeat)
+
+    async def _settle_canceled(self, attempt: _Attempt) -> Outcome:
+        """Find out who canceled the work, and what that means for the job."""
+        run_id = attempt.job.run_id
+        lease_lost = attempt.keepalive is not None and attempt.keepalive.lost
+        reason = self._canceled_run_reasons.get(run_id)
+        logger.warning(
+            "The work on a run was canceled.",
+            extra={
+                "run_id": run_id,
+                "lease_lost": lease_lost,
+                "status": attempt.ended_as,
+                "canceled_by_user": reason is not None,
+                "worker_stops": self.loop.stopping,
+            },
+        )
+        if lease_lost:
+            # Another worker may have the run now, and only that one says how it ends.
+            return self._try_again()
+        if self.loop.stopping and reason is None:
+            raise asyncio.CancelledError
+        if attempt.ended_as and attempt.ended_as != RunStatus.CANCELED:
+            return await self._skip(attempt.events, run_id, attempt.ended_as, "status_monitor")
+        if not attempt.ended_as and reason is None:
+            # Nobody has ended the run.
+            return self._try_again()
+        await attempt.events.canceled(reason or "canceled by control plane")
+        return self._settled(run_id)
+
+    async def _clean_up(self, attempt: _Attempt, lock: RunLock, *, settled: bool) -> None:
+        run_id = attempt.job.run_id
+        await _stop(attempt.status_watch)
+        if attempt.keepalive is not None:
+            await attempt.keepalive.stop()
+        if not settled:
+            # The next delivery must find what this one has saved.
+            await self._release_checkpointer_thread(run_id)
+        self._active_tasks.pop(run_id, None)
+        await self._remove_containers(run_id)
+        await self._post_worker_heartbeat("idle")
+        if attempt.lease is not None:
+            await self._give_back_lease(attempt.lease)
+        lock.release()
+        # Another delivery learns from the control plane that the run was canceled.
+        self._canceled_run_reasons.pop(run_id, None)
+
+    async def _skip(self, events: RunEvents, run_id: str, status: str, stage: str) -> Outcome:
+        logger.info(
+            "A run is over. Its job is not done.",
+            extra={"run_id": run_id, "status": status, "stage": stage},
+        )
+        await events.skipped(control_status=status, stage=stage)
+        return self._settled(run_id)
+
+    def _settled(self, run_id: str) -> Ack:
+        return Ack(after=functools.partial(self._settle_checkpoint, run_id))
+
+    def _try_again(self) -> Retry:
+        return Retry(job_ack_extension_interval(self.settings))
+
+    def _keep_lease(self, attempt: _Attempt, lease: ControlPlaneRunLease) -> LeaseKeepalive:
+        longest = job_ack_extension_interval(self.settings)
+        return LeaseKeepalive(
+            lease.run_id,
+            functools.partial(self._lease_renew_sync, lease, self.settings),
+            every=renewal_interval(self.settings.control_run_lease_ttl_seconds, longest),
+            on_lost=attempt.work.cancel,
+            each_time=functools.partial(self._heartbeat.send, "busy", lease.run_id),
+        )
+
+    async def _watch_status(self, attempt: _Attempt) -> None:
+        """Cancel the work when the run ends without this worker."""
+        run_id = attempt.job.run_id
+        while True:
+            await asyncio.sleep(self.settings.control_status_poll_interval_seconds)
+            status = await self._safe_run_status(run_id)
+            if status in _OVER:
+                attempt.ended_as = status
+                attempt.work.cancel()
+                return
+
+    async def _show_progress(self, attempt: _Attempt) -> None:
+        while True:
+            await asyncio.sleep(job_ack_extension_interval(self.settings))
+            try:
+                await attempt.events.heartbeat()
+            except EventPublishError as error:
+                logger.warning(
+                    "A heartbeat of a run did not reach NATS. The run goes on.",
+                    extra={"run_id": attempt.job.run_id, "error": str(error)},
+                )
+
+    async def _remove_containers(self, run_id: str) -> None:
+        """Remove what a canceled command has left. Usually there is nothing."""
+        with contextlib.suppress(Exception):
+            removed = await asyncio.to_thread(kill_sandbox_containers_for_run, run_id)
+            if removed:
+                logger.info(
+                    "Sandbox containers of an ended run were removed.",
+                    extra={"run_id": run_id, "containers": len(removed)},
+                )
 
     async def _settle_checkpoint(self, run_id: str, acknowledged: bool) -> None:
         """A run that may be delivered again still needs its checkpoint."""
@@ -892,18 +733,17 @@ class NATSDeepAgentsWorker:
     ) -> None:
         await asyncio.to_thread(self._heartbeat.send, status, current_run_id)
 
-    async def _safe_run_status(self, run_id: str) -> str | None:
+    async def _safe_run_status(self, run_id: str) -> str:
+        """The status that the control plane has for the run, or "" when it does not say."""
         try:
-            return await self._run_status(run_id, self.settings)
-        except asyncio.CancelledError:
-            raise
+            return await self._run_status(run_id, self.settings) or ""
         except Exception:
             logger.warning(
-                "Control-plane run status lookup failed; proceeding with Deep Agents job.",
+                "The status of a run is unknown. Its job goes on.",
                 extra={"run_id": run_id},
                 exc_info=True,
             )
-            return None
+            return ""
 
     async def _handle_cancel_message(self, message: Any) -> None:
         try:
@@ -932,303 +772,17 @@ class NATSDeepAgentsWorker:
             task.cancel()
 
     async def _publish_event(self, event: dict[str, Any]) -> None:
-        storage_safe_event = _storage_safe_event_value(event)
-        if not isinstance(storage_safe_event, dict):
-            raise EventPublishError("run event must be a mapping")
-        headers = {}
-        message_id = _event_message_id(storage_safe_event)
-        if message_id:
-            headers["Nats-Msg-Id"] = message_id
+        subject, data, headers = event_message(event, self.settings)
         try:
-            await self.loop.js.publish(
-                _event_publish_subject(self.settings, storage_safe_event),
-                json.dumps(storage_safe_event, default=str).encode("utf-8"),
-                headers=headers or None,
-            )
-        except Exception as exc:
-            raise EventPublishError(str(exc)) from exc
-
-    async def _publish_canceled_event(
-        self,
-        job: RunJobEnvelope,
-        *,
-        reason: str,
-        sequence: int,
-    ) -> None:
-        await self._publish_event(
-            {
-                "event_id": f"evt_{job.run_id}_canceled",
-                "sequence": sequence,
-                "run_id": job.run_id,
-                "thread_id": job.thread_id,
-                "event_kind": "run.canceled",
-                "event_type": "run",
-                "node_name": "coordinator",
-                "agent_role": "coordinator",
-                "level": "info",
-                "message": "Run canceled.",
-                "payload": {"reason": reason},
-            },
-        )
-
-    async def _publish_failed_event(
-        self,
-        job: RunJobEnvelope,
-        exc: Exception,
-        *,
-        sequence: int,
-    ) -> None:
-        notes_content_boundary = note_access_from_selection_context(job.selection_context).enabled
-        error_message = (
-            "Notes-enabled run failed."
-            if notes_content_boundary
-            else str(exc) or exc.__class__.__name__
-        )
-        payload: dict[str, Any] = {
-            "error": error_message,
-            "error_type": exc.__class__.__name__,
-            "stage": "worker",
-        }
-        if notes_content_boundary:
-            payload["redacted"] = True
-        await self._publish_event(
-            {
-                "event_id": f"evt_{job.run_id}_worker_failed",
-                "sequence": sequence,
-                "run_id": job.run_id,
-                "thread_id": job.thread_id,
-                "event_kind": "run.failed",
-                "event_type": "run",
-                "node_name": "coordinator",
-                "agent_role": "coordinator",
-                "level": "error",
-                "message": "Run failed.",
-                "payload": payload,
-            },
-        )
-
-    async def _publish_skipped_event(
-        self,
-        job: RunJobEnvelope,
-        *,
-        control_status: str,
-        stage: str,
-        sequence: int,
-    ) -> None:
-        await self._publish_event(
-            {
-                "event_id": f"evt_{job.run_id}_worker_skipped",
-                "sequence": sequence,
-                "run_id": job.run_id,
-                "thread_id": job.thread_id,
-                "event_kind": "run.worker_skipped",
-                "event_type": "run",
-                "node_name": "worker",
-                "agent_role": "worker",
-                "level": "warning",
-                "message": "Worker skipped job because the control plane run is not runnable.",
-                "payload": {
-                    "ack_action": "ack",
-                    "control_status": control_status,
-                    "reason": "control_plane_not_runnable",
-                    "stage": stage,
-                    "worker_id": self.settings.worker_id,
-                },
-            },
-        )
-
-    async def _publish_completed_event(
-        self,
-        job: RunJobEnvelope,
-        *,
-        response_text: Any,
-        sequence: int,
-    ) -> None:
-        await self._publish_event(
-            {
-                "event_id": f"evt_{job.run_id}_worker_completed",
-                "sequence": sequence,
-                "run_id": job.run_id,
-                "thread_id": job.thread_id,
-                "event_kind": "run.completed",
-                "event_type": "run",
-                "node_name": "coordinator",
-                "agent_role": "coordinator",
-                "level": "info",
-                "message": "Run completed.",
-                "payload": {"response_text": str(response_text or "")},
-            },
-        )
+            await self.loop.js.publish(subject, data, headers=headers)
+        except Exception as error:
+            raise EventPublishError(str(error)) from error
 
 
-def _event_sequence(event: dict[str, Any]) -> int | None:
-    try:
-        sequence = int(event.get("sequence"))
-    except (TypeError, ValueError):
-        return None
-    if sequence < 0:
-        return None
-    return sequence
-
-
-def _event_partition_count(settings: RuntimeSettings) -> int:
-    return min(256, max(1, int(settings.nats_event_partitions or 1)))
-
-
-def _fnv1a_32(value: str) -> int:
-    hash_value = 2166136261
-    for byte in value.encode("utf-8"):
-        hash_value ^= byte
-        hash_value = (hash_value * 16777619) & 0xFFFFFFFF
-    return hash_value
-
-
-def _event_publish_subject(settings: RuntimeSettings, event: dict[str, Any]) -> str:
-    events_subject = str(settings.nats_events_subject or "ultra.runs.events").strip()
-    if not events_subject:
-        events_subject = "ultra.runs.events"
-    run_id = str(event.get("run_id") or "")
-    partition = _fnv1a_32(run_id) % _event_partition_count(settings)
-    return f"{events_subject}.p.{partition}"
-
-
-def _event_message_id(event: dict[str, Any]) -> str:
-    event_id = str(event.get("event_id") or "").strip()
-    if event_id:
-        return f"event:{event_id}"
-    run_id = str(event.get("run_id") or "").strip()
-    sequence = _event_sequence(event)
-    if run_id and sequence is not None:
-        return f"event:{run_id}:{sequence}"
-    return ""
-
-
-def _storage_safe_event_value(value: Any) -> Any:
-    """Replace NULs that PostgreSQL text/JSONB cannot represent.
-
-    Shell tools legitimately emit NUL-delimited output (for example grep -Z
-    and find -print0). JSON can carry those characters as ``\\u0000``, but
-    PostgreSQL rejects them after JSON decoding. Keep a visible two-character
-    marker so the trace remains useful without allowing one progress line to
-    poison a strict ordered event partition.
-    """
-
-    if isinstance(value, str):
-        return value.replace("\x00", r"\0")
-    if isinstance(value, dict):
-        return {
-            _storage_safe_event_value(key): _storage_safe_event_value(item)
-            for key, item in value.items()
-        }
-    if isinstance(value, list):
-        return [_storage_safe_event_value(item) for item in value]
-    if isinstance(value, tuple):
-        return tuple(_storage_safe_event_value(item) for item in value)
-    return value
-
-
-def _start_run_heartbeat_task(
-    publish_heartbeat: Callable[[], Awaitable[None]],
-    *,
-    interval_seconds: float,
-) -> asyncio.Task | None:
-    if interval_seconds <= 0:
-        return None
-    return asyncio.create_task(
-        _run_heartbeat_loop(publish_heartbeat, interval_seconds=interval_seconds)
-    )
-
-
-async def _run_heartbeat_loop(
-    publish_heartbeat: Callable[[], Awaitable[None]],
-    *,
-    interval_seconds: float,
-) -> None:
-    while True:
-        await asyncio.sleep(interval_seconds)
-        try:
-            await publish_heartbeat()
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.warning(
-                "Deep Agents run heartbeat publish failed; keeping active job running.",
-                exc_info=True,
-            )
-
-
-async def _stop_run_heartbeat_task(task: asyncio.Task | None) -> None:
-    if task is None:
-        return
-    task.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await task
-
-
-def _start_control_status_monitor_task(
-    run_id: str,
-    settings: RuntimeSettings,
-    run_status_func: Callable[[str, RuntimeSettings], Awaitable[str | None]],
-    worker_task: asyncio.Task | None,
-    *,
-    on_terminal_status: Callable[[str], None] | None = None,
-) -> asyncio.Task | None:
-    interval_seconds = settings.control_status_poll_interval_seconds
-    if worker_task is None or interval_seconds <= 0:
-        return None
-    return asyncio.create_task(
-        _control_status_monitor_loop(
-            run_id,
-            settings,
-            run_status_func,
-            worker_task,
-            interval_seconds=interval_seconds,
-            on_terminal_status=on_terminal_status,
-        )
-    )
-
-
-async def _control_status_monitor_loop(
-    run_id: str,
-    settings: RuntimeSettings,
-    run_status_func: Callable[[str, RuntimeSettings], Awaitable[str | None]],
-    worker_task: asyncio.Task,
-    *,
-    interval_seconds: float,
-    on_terminal_status: Callable[[str], None] | None = None,
-) -> None:
-    while not worker_task.done():
-        await asyncio.sleep(interval_seconds)
-        if worker_task.done():
-            return
-        try:
-            status = await run_status_func(run_id, settings)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.warning(
-                "Control-plane run status monitor failed; keeping active job running.",
-                extra={"run_id": run_id},
-                exc_info=True,
-            )
-            continue
-        if status in SKIP_CONTROL_PLANE_RUN_STATUSES:
-            logger.info(
-                "Canceling active Deep Agents job because control plane run is no longer runnable.",
-                extra={"run_id": run_id, "status": status},
-            )
-            if on_terminal_status is not None:
-                on_terminal_status(status)
-            worker_task.cancel()
-            return
-
-
-async def _stop_control_status_monitor_task(task: asyncio.Task | None) -> None:
-    if task is None:
-        return
-    task.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await task
+async def _stop(task: asyncio.Task[Any] | None) -> None:
+    if task is not None:
+        task.cancel()
+        await asyncio.wait([task])
 
 
 async def amain() -> None:

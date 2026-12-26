@@ -4,16 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/testdb"
 )
 
 type lifecycleContractStore interface {
+	trainingResultStore
 	CreateTrainingModelVersion(context.Context, domain.CreateTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error)
 	GetTrainingModelVersion(context.Context, string) (domain.TrainingModelVersionRecord, error)
 	ListTrainingModelVersions(context.Context, string, int, int) ([]domain.TrainingModelVersionRecord, error)
@@ -23,10 +26,8 @@ type lifecycleContractStore interface {
 	RollbackTrainingModelVersion(context.Context, domain.RollbackTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error)
 	RejectTrainingModelVersion(context.Context, domain.RejectTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error)
 	ListTrainingModelVersionEvents(context.Context, string, int) ([]domain.TrainingModelVersionEventRecord, error)
-	UpsertTrainingModelStatus(context.Context, domain.TrainingModelStatusRecord) (domain.TrainingModelStatusRecord, error)
-	CreateTrainingGoldSetDraft(context.Context, domain.CreateTrainingGoldSetInput) (domain.TrainingGoldSetRecord, error)
-	UpdateTrainingGoldSetState(context.Context, domain.UpdateTrainingGoldSetStateInput) (domain.TrainingGoldSetRecord, error)
-	InsertTrainingBenchmarkRun(context.Context, domain.InsertTrainingBenchmarkRunInput) (domain.TrainingBenchmarkRunRecord, error)
+	GetLatestTrainingBenchmarkRun(context.Context, string, string) (domain.TrainingBenchmarkRunRecord, error)
+	ListTrainingGoldItems(context.Context, string, int, int) ([]domain.TrainingGoldItemRecord, error)
 }
 
 func TestMemoryTrainingLifecycleContract(t *testing.T) {
@@ -61,7 +62,7 @@ func TestPostgresTrainingLifecycleContract(t *testing.T) {
 			}
 		}
 		t.Cleanup(func() {
-			for _, table := range []string{"model_status", "model_versions", "lineages", "gold_sets", "models"} {
+			for _, table := range []string{"jobs", "model_status", "model_versions", "lineages", "gold_sets", "models"} {
 				if _, err := pool.Exec(ctx, `DELETE FROM control_training_`+table+` WHERE model_key = $1`, model); err != nil {
 					t.Error(err)
 				}
@@ -90,28 +91,20 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 	// onTrial adds versions that passed the gate and are in their live trial.
 	onTrial := func(t *testing.T, model string, count int) []string {
 		t.Helper()
-		gold, err := s.CreateTrainingGoldSetDraft(ctx, domain.CreateTrainingGoldSetInput{ModelKey: model})
-		for _, status := range []string{"freezing", "frozen"} {
-			if err == nil {
-				gold, err = s.UpdateTrainingGoldSetState(ctx, domain.UpdateTrainingGoldSetStateInput{GoldSetID: gold.GoldSetID, Status: status, ContentHash: "gold of " + model})
-			}
-		}
+		gold := freezeGoldSet(t, s, model, "gold of "+model)
 		versions := make([]string, count)
 		for i := range versions {
 			versions[i] = fmt.Sprintf("%s-trial-%d", model, i)
+			_, err := s.CreateTrainingModelVersion(ctx, domain.CreateTrainingModelVersionInput{VersionID: versions[i], LineageID: model + "-shared", ModelKey: model, Status: "canary"})
 			if err == nil {
-				_, err = s.CreateTrainingModelVersion(ctx, domain.CreateTrainingModelVersionInput{
-					VersionID: versions[i], LineageID: model + "-shared", ModelKey: model, Status: "canary", Metrics: domain.JSONMap{"promotion_benchmark_ready": true},
-				})
+				_, err = storeTrainingResult(t, s, model, domain.StoreTrainingResultInput{Benchmark: &domain.TrainingBenchmarkResult{
+					Run:            domain.TrainingBenchmarkRunInput{ModelVersionID: versions[i], GoldSetID: gold.GoldSetID, GoldSetContentHash: gold.ContentHash, GuardrailsPassed: true},
+					VersionMetrics: domain.JSONMap{"promotion_benchmark_ready": true},
+				}})
 			}
-			if err == nil {
-				_, err = s.InsertTrainingBenchmarkRun(ctx, domain.InsertTrainingBenchmarkRunInput{
-					ModelVersionID: versions[i], GoldSetID: gold.GoldSetID, GoldSetContentHash: gold.ContentHash, GuardrailsPassed: true,
-				})
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		if err != nil {
-			t.Fatal(err)
 		}
 		return versions
 	}
@@ -279,8 +272,8 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.UpsertTrainingModelStatus(ctx, synced); !errors.Is(err, ErrConflict) {
-			t.Fatalf("status read before the rollback: err = %v, want ErrConflict", err)
+		if _, err := storeTrainingResult(t, s, model, domain.StoreTrainingResultInput{ModelStatus: &synced}); !errors.Is(err, ErrActiveVersionChanged) || !errors.Is(err, ErrConflict) {
+			t.Fatalf("status read before the rollback: err = %v, want ErrActiveVersionChanged, a conflict", err)
 		}
 		requireActive(t, model, model+"-retired")
 		current, err := s.GetTrainingModelStatus(ctx, model)
@@ -288,9 +281,147 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 			t.Fatalf("a refused write must change nothing: %+v (err %v)", current, err)
 		}
 		current.ReviewedImages = 64
-		if stored, err := s.UpsertTrainingModelStatus(ctx, current); err != nil || stored.ReviewedImages != 64 {
-			t.Fatalf("status read after the rollback = %+v (err %v)", stored, err)
+		if _, err := storeTrainingResult(t, s, model, domain.StoreTrainingResultInput{ModelStatus: &current}); err != nil {
+			t.Fatalf("status read after the rollback: %v", err)
+		}
+		if stored, err := s.GetTrainingModelStatus(ctx, model); err != nil || stored.ReviewedImages != 64 {
+			t.Fatalf("status = %+v (err %v), want it stored", stored, err)
 		}
 		requireActive(t, model, model+"-retired")
+	})
+
+	// results is everything that the result of a job can change.
+	results := func(t *testing.T, model, goldSetID string) []any {
+		t.Helper()
+		status, statusErr := s.GetTrainingModelStatus(ctx, model)
+		version, versionErr := s.GetTrainingModelVersion(ctx, model+"-active")
+		run, runErr := s.GetLatestTrainingBenchmarkRun(ctx, version.VersionID, "")
+		gold, goldErr := s.GetTrainingGoldSet(ctx, goldSetID)
+		items, itemsErr := s.ListTrainingGoldItems(ctx, goldSetID, 0, 0)
+		if errors.Is(runErr, ErrNotFound) {
+			runErr = nil
+		}
+		if err := errors.Join(statusErr, versionErr, runErr, goldErr, itemsErr); err != nil {
+			t.Fatal(err)
+		}
+		return []any{status, version, run, gold, items}
+	}
+
+	t.Run("a result is stored once", func(t *testing.T) {
+		model := newModel(t)
+		gold, err := s.CreateTrainingGoldSetDraft(ctx, domain.CreateTrainingGoldSetInput{ModelKey: model})
+		if err == nil {
+			_, err = s.UpdateTrainingGoldSetState(ctx, domain.UpdateTrainingGoldSetStateInput{GoldSetID: gold.GoldSetID, Status: "freezing"})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Whoever does the work of a job again finds out something a little different.
+		for kind, result := range map[string]func(n int) domain.StoreTrainingResultInput{
+			"benchmark": func(n int) domain.StoreTrainingResultInput {
+				return domain.StoreTrainingResultInput{Benchmark: &domain.TrainingBenchmarkResult{
+					Run:            domain.TrainingBenchmarkRunInput{ModelVersionID: model + "-active", GoldSetID: gold.GoldSetID, GuardrailsReasons: []string{fmt.Sprint("reason ", n)}},
+					VersionMetrics: domain.JSONMap{"map50": float64(n)},
+				}}
+			},
+			"gold freeze": func(n int) domain.StoreTrainingResultInput {
+				return goldFreeze(gold.GoldSetID, fmt.Sprint(model, n), goldTile(fmt.Sprint(n)))
+			},
+			"sync": func(n int) domain.StoreTrainingResultInput {
+				return domain.StoreTrainingResultInput{ModelStatus: &domain.TrainingModelStatusRecord{ModelKey: model, ActiveModelVersion: model + "-active", ReviewedImages: int64(n)}}
+			},
+		} {
+			t.Run(kind, func(t *testing.T) {
+				job, err := s.CreateTrainingJob(ctx, domain.CreateTrainingJobInput{ModelKey: model, JobType: "training.sync"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				send := func(token string, n int) string {
+					t.Helper()
+					input := result(n)
+					input.JobID, input.LeaseToken = job.JobID, token
+					receipt, err := s.StoreTrainingResult(ctx, input)
+					if err != nil {
+						t.Errorf("result %d: %v", n, err)
+					}
+					return string(receipt)
+				}
+				first := leaseTrainingJob(t, s, job.JobID, "first", job.UpdatedAt)
+				receipts := make([]string, 10)
+				var sending sync.WaitGroup
+				for n := range receipts {
+					sending.Go(func() { receipts[n] = send(first.LeaseToken, n) })
+				}
+				sending.Wait()
+				receipt, stored := receipts[0], results(t, model, gold.GoldSetID)
+				if slices.ContainsFunc(receipts, func(other string) bool { return other != receipt }) {
+					t.Fatalf("one job has several answers: %v", receipts)
+				}
+				again := func(when, token string) {
+					t.Helper()
+					if got := send(token, 20); got != receipt {
+						t.Errorf("%s the answer is %s, want the first one: %s", when, got, receipt)
+					}
+					if now := results(t, model, gold.GoldSetID); !reflect.DeepEqual(now, stored) {
+						t.Errorf("%s a repeat changed %+v to %+v", when, stored, now)
+					}
+				}
+				recoverTrainingJobAt(t, s, job.JobID, "second", first.LeaseExpiresAt.Add(15*time.Minute))
+				second := leaseTrainingJob(t, s, job.JobID, "second", time.Time{})
+				again("for the next worker of the job", second.LeaseToken)
+				if _, err := s.UpdateTrainingJobStatus(ctx, domain.UpdateTrainingJobStatusInput{JobID: job.JobID, LeaseToken: second.LeaseToken, Status: "succeeded"}); err != nil {
+					t.Fatal(err)
+				}
+				again("after the end of the job", second.LeaseToken)
+			})
+		}
+	})
+
+	t.Run("a gold set is frozen once and as a whole", func(t *testing.T) {
+		model := newModel(t)
+		gold, err := s.CreateTrainingGoldSetDraft(ctx, domain.CreateTrainingGoldSetInput{ModelKey: model})
+		if err != nil {
+			t.Fatal(err)
+		}
+		refused := func(when string, result domain.StoreTrainingResultInput) {
+			t.Helper()
+			before := results(t, model, gold.GoldSetID)
+			if _, err := storeTrainingResult(t, s, model, result); err == nil {
+				t.Errorf("%s was accepted", when)
+			}
+			if after := results(t, model, gold.GoldSetID); !reflect.DeepEqual(after, before) {
+				t.Errorf("%s changed %+v to %+v", when, before, after)
+			}
+		}
+		refused("the result for a draft", goldFreeze(gold.GoldSetID, model, goldTile("a")))
+		var starts sync.WaitGroup
+		var started atomic.Int32
+		for range 10 {
+			starts.Go(func() {
+				_, err := s.UpdateTrainingGoldSetState(ctx, domain.UpdateTrainingGoldSetStateInput{GoldSetID: gold.GoldSetID, Status: "freezing"})
+				if err == nil {
+					started.Add(1)
+				} else if !errors.Is(err, ErrConflict) {
+					t.Error(err)
+				}
+			})
+		}
+		starts.Wait()
+		if started.Load() != 1 {
+			t.Fatalf("the freeze was started %d times", started.Load())
+		}
+		refused("an item without an id", goldFreeze(gold.GoldSetID, model, goldTile("a"), goldTile(" ")))
+		refused("an item that comes twice", goldFreeze(gold.GoldSetID, model, goldTile("a"), goldTile("b"), goldTile("a")))
+		if _, err := storeTrainingResult(t, s, model, goldFreeze(gold.GoldSetID, model, goldTile("b"), goldTile("a"))); err != nil {
+			t.Fatal(err)
+		}
+		frozen, err := s.GetTrainingGoldSet(ctx, gold.GoldSetID)
+		if err != nil || frozen.Status != "frozen" || frozen.ContentHash != model || frozen.ItemCount != 2 || frozen.FrozenAt == nil {
+			t.Fatalf("the gold set is %+v (err %v), want it frozen", frozen, err)
+		}
+		if items, err := s.ListTrainingGoldItems(ctx, gold.GoldSetID, 0, 0); err != nil || len(items) != 2 || items[0].ItemID != "a" || items[1].ItemID != "b" {
+			t.Fatalf("items = %+v (err %v), want a and b", items, err)
+		}
+		refused("another job for the same set", goldFreeze(gold.GoldSetID, model+"-other", goldTile("c")))
 	})
 }

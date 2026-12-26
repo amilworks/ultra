@@ -166,18 +166,14 @@ func TestTrainingReviewHTTPAndSnapshot(t *testing.T) {
 	}
 	status.RetrainGate = true
 	status.RetrainGateCounts = domain.JSONMap{"review_pool_digest": "another-pool"}
-	if _, err = mem.UpsertTrainingModelStatus(context.Background(), status); err != nil {
-		t.Fatal(err)
-	}
+	setModelStatus(t, mem, status)
 	retrainPath := "/v2/training/models/yolov5_rarespot/retrain-request"
 	w = call("POST", retrainPath, "reviewer", "", map[string]bool{"review_pool": true})
 	if w.Code != 409 {
 		t.Fatalf("wrong synced pool: %d %s", w.Code, w.Body)
 	}
 	status.RetrainGateCounts["review_pool_digest"] = digest
-	if _, err = mem.UpsertTrainingModelStatus(context.Background(), status); err != nil {
-		t.Fatal(err)
-	}
+	setModelStatus(t, mem, status)
 	w = call("POST", retrainPath, "reviewer", "", map[string]bool{"review_pool": true})
 	if w.Code != 409 {
 		t.Fatalf("a legacy digest cannot replace a successful private check: %d %s", w.Code, w.Body)

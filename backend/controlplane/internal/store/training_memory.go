@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"sort"
@@ -28,6 +29,7 @@ type memoryTrainingState struct {
 	jobs               map[string]domain.TrainingJobRecord
 	jobEvents          map[string][]domain.TrainingJobEventRecord
 	jobLeases          memoryLeases
+	jobReceipts        map[string]json.RawMessage
 	goldSets           map[string]domain.TrainingGoldSetRecord
 	goldItems          map[string][]domain.TrainingGoldItemRecord
 	versionEvents      map[string][]domain.TrainingModelVersionEventRecord
@@ -58,6 +60,7 @@ func newMemoryTrainingState() *memoryTrainingState {
 		jobs:               map[string]domain.TrainingJobRecord{},
 		jobEvents:          map[string][]domain.TrainingJobEventRecord{},
 		jobLeases:          memoryLeases{},
+		jobReceipts:        map[string]json.RawMessage{},
 		goldSets:           map[string]domain.TrainingGoldSetRecord{},
 		goldItems:          map[string][]domain.TrainingGoldItemRecord{},
 		versionEvents:      map[string][]domain.TrainingModelVersionEventRecord{},
@@ -312,18 +315,38 @@ func (s *MemoryStore) GetTrainingJob(ctx context.Context, jobID string) (domain.
 	return cloneTrainingJob(job), nil
 }
 
-// GetHeldTrainingJob returns an open job to the worker that holds it.
-func (s *MemoryStore) GetHeldTrainingJob(_ context.Context, jobID string, leaseToken string) (domain.TrainingJobRecord, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	job, ok := s.training.jobs[strings.TrimSpace(jobID)]
+func (s *MemoryStore) StoreTrainingResult(_ context.Context, input domain.StoreTrainingResultInput) (json.RawMessage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	job, ok := s.training.jobs[strings.TrimSpace(input.JobID)]
 	if !ok {
-		return domain.TrainingJobRecord{}, ErrNotFound
+		return nil, ErrNotFound
 	}
-	if err := checkTrainingJobHeld(job, s.training.jobLeases[job.JobID], leaseToken); err != nil {
-		return domain.TrainingJobRecord{}, err
+	if receipt, ok := s.training.jobReceipts[job.JobID]; ok {
+		return receipt, nil
 	}
-	return cloneTrainingJob(job), nil
+	if err := checkTrainingJobHeld(job, s.training.jobLeases[job.JobID], input.LeaseToken); err != nil {
+		return nil, err
+	}
+	var stored any
+	var err error
+	switch {
+	case input.Benchmark != nil:
+		stored, err = s.storeTrainingBenchmarkLocked(*input.Benchmark)
+	case input.GoldFreeze != nil:
+		stored, err = s.finishTrainingGoldFreezeLocked(*input.GoldFreeze)
+	case input.ModelStatus != nil:
+		stored, err = s.upsertTrainingModelStatusLocked(*input.ModelStatus)
+	}
+	if err != nil {
+		return nil, err
+	}
+	receipt, err := json.Marshal(stored)
+	if err != nil {
+		return nil, err
+	}
+	s.training.jobReceipts[job.JobID] = receipt
+	return receipt, nil
 }
 
 func (s *MemoryStore) ListTrainingJobs(ctx context.Context, modelKey string, status string, limit int) ([]domain.TrainingJobRecord, error) {
@@ -565,16 +588,22 @@ func (s *MemoryStore) UpdateTrainingGoldSetState(ctx context.Context, input doma
 	_ = ctx
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	record, err := s.nextTrainingGoldSetLocked(input)
+	if err != nil {
+		return domain.TrainingGoldSetRecord{}, err
+	}
+	s.training.goldSets[record.GoldSetID] = record
+	return cloneTrainingGoldSet(record), nil
+}
+
+func (s *MemoryStore) nextTrainingGoldSetLocked(input domain.UpdateTrainingGoldSetStateInput) (domain.TrainingGoldSetRecord, error) {
 	record, ok := s.training.goldSets[strings.TrimSpace(input.GoldSetID)]
 	if !ok {
 		return domain.TrainingGoldSetRecord{}, ErrNotFound
 	}
-	status := strings.ToLower(strings.TrimSpace(input.Status))
-	if status != "" && status != record.Status {
-		if !trainingGoldSetTransitionAllowed(record.Status, status) {
-			return domain.TrainingGoldSetRecord{}, ErrConflict
-		}
-		record.Status = status
+	var err error
+	if record.Status, err = nextTrainingGoldSetStatus(record.Status, input.Status); err != nil {
+		return domain.TrainingGoldSetRecord{}, err
 	}
 	if contentHash := strings.TrimSpace(input.ContentHash); contentHash != "" {
 		for _, other := range s.training.goldSets {
@@ -599,45 +628,31 @@ func (s *MemoryStore) UpdateTrainingGoldSetState(ctx context.Context, input doma
 	if uri := strings.TrimSpace(input.SplitManifestURI); uri != "" {
 		record.SplitManifestURI = uri
 	}
-	if input.FrozenAt != nil {
-		record.FrozenAt = utcTimePtr(input.FrozenAt)
-	}
 	if record.Status == "frozen" && record.FrozenAt == nil {
 		now := domain.Now()
 		record.FrozenAt = &now
 	}
-	s.training.goldSets[record.GoldSetID] = record
-	return cloneTrainingGoldSet(record), nil
+	return record, nil
 }
 
-func (s *MemoryStore) InsertTrainingGoldItems(ctx context.Context, goldSetID string, items []domain.TrainingGoldItemInput) (int, error) {
-	_ = ctx
-	goldSetID = strings.TrimSpace(goldSetID)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	set, ok := s.training.goldSets[goldSetID]
-	if !ok {
-		return 0, ErrNotFound
-	}
-	if !trainingGoldSetAcceptsItems(set.Status) {
-		return 0, ErrConflict
+func (s *MemoryStore) finishTrainingGoldFreezeLocked(input domain.TrainingGoldFreezeResult) (domain.TrainingGoldSetRecord, error) {
+	set, err := s.nextTrainingGoldSetLocked(input.State)
+	if err != nil {
+		return domain.TrainingGoldSetRecord{}, err
 	}
 	seen := map[string]struct{}{}
-	for _, existing := range s.training.goldItems[goldSetID] {
-		seen[existing.ItemID] = struct{}{}
-	}
-	records := make([]domain.TrainingGoldItemRecord, 0, len(items))
-	for _, item := range items {
+	records := make([]domain.TrainingGoldItemRecord, 0, len(input.Items))
+	for _, item := range input.Items {
 		itemID := strings.TrimSpace(item.ItemID)
 		if itemID == "" {
-			return 0, errors.New("gold item id is required")
+			return domain.TrainingGoldSetRecord{}, errors.New("gold item id is required")
 		}
 		if _, dup := seen[itemID]; dup {
-			return 0, ErrConflict
+			return domain.TrainingGoldSetRecord{}, ErrConflict
 		}
 		seen[itemID] = struct{}{}
 		records = append(records, cloneTrainingGoldItem(domain.TrainingGoldItemRecord{
-			GoldSetID:     goldSetID,
+			GoldSetID:     set.GoldSetID,
 			ItemID:        itemID,
 			SourceRef:     item.SourceRef,
 			Slice:         strings.TrimSpace(item.Slice),
@@ -653,8 +668,8 @@ func (s *MemoryStore) InsertTrainingGoldItems(ctx context.Context, goldSetID str
 			StrataTags:    item.StrataTags,
 		}))
 	}
-	s.training.goldItems[goldSetID] = append(s.training.goldItems[goldSetID], records...)
-	return len(records), nil
+	s.training.goldSets[set.GoldSetID], s.training.goldItems[set.GoldSetID] = set, records
+	return set, nil
 }
 
 func (s *MemoryStore) ListTrainingGoldItems(ctx context.Context, goldSetID string, limit int, offset int) ([]domain.TrainingGoldItemRecord, error) {
@@ -719,25 +734,6 @@ func (s *MemoryStore) CreateTrainingModelVersion(ctx context.Context, input doma
 	return cloneTrainingVersion(record), nil
 }
 
-func (s *MemoryStore) UpdateTrainingModelVersion(ctx context.Context, input domain.UpdateTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error) {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	record, ok := s.training.versions[strings.TrimSpace(input.VersionID)]
-	if !ok {
-		return domain.TrainingModelVersionRecord{}, ErrNotFound
-	}
-	if input.Metrics != nil {
-		record.Metrics = cloneJSONMap(input.Metrics)
-	}
-	if input.Metadata != nil {
-		record.Metadata = cloneJSONMap(input.Metadata)
-	}
-	record.UpdatedAt = domain.Now()
-	s.training.versions[record.VersionID] = record
-	return cloneTrainingVersion(record), nil
-}
-
 func (s *MemoryStore) AppendTrainingModelVersionEvent(ctx context.Context, input domain.AppendTrainingModelVersionEventInput) (domain.TrainingModelVersionEventRecord, error) {
 	_ = ctx
 	versionID := strings.TrimSpace(input.VersionID)
@@ -788,44 +784,38 @@ func (s *MemoryStore) ListTrainingModelVersionEvents(ctx context.Context, versio
 	return take(records, limit), nil
 }
 
-func (s *MemoryStore) InsertTrainingBenchmarkRun(ctx context.Context, input domain.InsertTrainingBenchmarkRunInput) (domain.TrainingBenchmarkRunRecord, error) {
-	_ = ctx
-	modelVersionID := strings.TrimSpace(input.ModelVersionID)
-	if modelVersionID == "" {
-		return domain.TrainingBenchmarkRunRecord{}, errors.New("benchmark run model version id is required")
+func (s *MemoryStore) storeTrainingBenchmarkLocked(input domain.TrainingBenchmarkResult) (domain.TrainingBenchmarkVerdict, error) {
+	version, ok := s.training.versions[strings.TrimSpace(input.Run.ModelVersionID)]
+	if !ok {
+		return domain.TrainingBenchmarkVerdict{}, ErrNotFound
 	}
-	goldSetID := strings.TrimSpace(input.GoldSetID)
-	if goldSetID == "" {
-		return domain.TrainingBenchmarkRunRecord{}, errors.New("benchmark run gold set id is required")
+	run, verdict, now := input.Run, newTrainingBenchmarkVerdict(input), domain.Now()
+	version.Metrics, version.Metadata, version.UpdatedAt = cloneJSONMap(input.VersionMetrics), cloneJSONMap(version.Metadata), now
+	version.Metadata["guardrails"] = map[string]any(input.Guardrails)
+	s.training.versions[version.VersionID] = version
+	s.training.benchmarkRuns[version.VersionID] = append(s.training.benchmarkRuns[version.VersionID], domain.TrainingBenchmarkRunRecord{
+		RunID:              verdict.RunID,
+		ModelVersionID:     version.VersionID,
+		GoldSetID:          run.GoldSetID,
+		GoldSetContentHash: run.GoldSetContentHash,
+		MetricSchema:       strings.TrimSpace(run.MetricSchema),
+		KernelVersion:      strings.TrimSpace(run.KernelVersion),
+		Metrics:            cloneJSONMap(run.Metrics),
+		GuardrailsPassed:   run.GuardrailsPassed,
+		GuardrailsReasons:  append([]string{}, run.GuardrailsReasons...),
+		ReportURI:          strings.TrimSpace(run.ReportURI),
+		CreatedAt:          now,
+	})
+	return verdict, nil
+}
+
+func newTrainingBenchmarkVerdict(result domain.TrainingBenchmarkResult) domain.TrainingBenchmarkVerdict {
+	return domain.TrainingBenchmarkVerdict{
+		RunID:            domain.NewID("benchmark_run"),
+		GuardrailsPassed: result.Run.GuardrailsPassed,
+		Reasons:          result.Run.GuardrailsReasons,
+		BaselineRun:      result.BaselineRun,
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	runID := strings.TrimSpace(input.RunID)
-	if runID == "" {
-		runID = domain.NewID("benchmark_run")
-	}
-	for _, runs := range s.training.benchmarkRuns {
-		for _, existing := range runs {
-			if existing.RunID == runID {
-				return domain.TrainingBenchmarkRunRecord{}, ErrConflict
-			}
-		}
-	}
-	record := domain.TrainingBenchmarkRunRecord{
-		RunID:              runID,
-		ModelVersionID:     modelVersionID,
-		GoldSetID:          goldSetID,
-		GoldSetContentHash: strings.TrimSpace(input.GoldSetContentHash),
-		MetricSchema:       strings.TrimSpace(input.MetricSchema),
-		KernelVersion:      strings.TrimSpace(input.KernelVersion),
-		Metrics:            cloneJSONMap(input.Metrics),
-		GuardrailsPassed:   input.GuardrailsPassed,
-		GuardrailsReasons:  append([]string{}, input.GuardrailsReasons...),
-		ReportURI:          strings.TrimSpace(input.ReportURI),
-		CreatedAt:          domain.Now(),
-	}
-	s.training.benchmarkRuns[modelVersionID] = append(s.training.benchmarkRuns[modelVersionID], record)
-	return cloneTrainingBenchmarkRun(record), nil
 }
 
 func (s *MemoryStore) GetLatestTrainingBenchmarkRun(ctx context.Context, modelVersionID string, goldSetContentHash string) (domain.TrainingBenchmarkRunRecord, error) {
@@ -913,24 +903,16 @@ func (s *MemoryStore) ListTrainingCanaryObservations(ctx context.Context, modelK
 	return take(records, limit), nil
 }
 
-func (s *MemoryStore) UpsertTrainingModelStatus(ctx context.Context, record domain.TrainingModelStatusRecord) (domain.TrainingModelStatusRecord, error) {
-	_ = ctx
-	modelKey := strings.TrimSpace(record.ModelKey)
-	if modelKey == "" {
-		return domain.TrainingModelStatusRecord{}, errors.New("model status model key is required")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.training.models[modelKey]; !ok {
+func (s *MemoryStore) upsertTrainingModelStatusLocked(record domain.TrainingModelStatusRecord) (domain.TrainingModelStatusRecord, error) {
+	if _, ok := s.training.models[record.ModelKey]; !ok {
 		return domain.TrainingModelStatusRecord{}, ErrNotFound
 	}
-	record.ModelKey = modelKey
-	if current, ok := s.training.statuses[modelKey]; ok && current.ActiveModelVersion != record.ActiveModelVersion {
-		return domain.TrainingModelStatusRecord{}, Conflictf("the active version of %s changed during the sync", modelKey)
+	if current, ok := s.training.statuses[record.ModelKey]; ok && current.ActiveModelVersion != record.ActiveModelVersion {
+		return domain.TrainingModelStatusRecord{}, ErrActiveVersionChanged
 	}
-	stored := cloneTrainingStatus(record)
-	s.training.statuses[modelKey] = stored
-	return cloneTrainingStatus(stored), nil
+	record = cloneTrainingStatus(record)
+	s.training.statuses[record.ModelKey] = record
+	return record, nil
 }
 
 func (s *MemoryStore) ListTrainingGuardrailClauses(ctx context.Context, modelKey string) ([]domain.TrainingGuardrailClauseRecord, error) {
@@ -1018,8 +1000,11 @@ func trainingGoldSetTransitionAllowed(from string, to string) bool {
 	}
 }
 
-func trainingGoldSetAcceptsItems(status string) bool {
-	return status == "draft" || status == "freezing"
+func nextTrainingGoldSetStatus(from string, to string) (string, error) {
+	if !trainingGoldSetTransitionAllowed(from, to) {
+		return "", Conflictf("the gold set has changed in the meantime: it is %s now", from)
+	}
+	return to, nil
 }
 
 func cloneTrainingJob(record domain.TrainingJobRecord) domain.TrainingJobRecord {

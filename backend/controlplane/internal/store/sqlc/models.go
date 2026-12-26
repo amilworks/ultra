@@ -514,6 +514,7 @@ type ControlTrainingJob struct {
 	CompletedAt       pgtype.Timestamptz `json:"completed_at"`
 	OutputSummary     []byte             `json:"output_summary"`
 	Metadata          []byte             `json:"metadata"`
+	ResultReceipt     []byte             `json:"result_receipt"`
 }
 
 type ControlTrainingJobEvent struct {

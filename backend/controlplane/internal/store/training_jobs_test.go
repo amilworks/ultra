@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
@@ -285,18 +286,8 @@ func TestTrainingGoldSetFreezeLifecycle(t *testing.T) {
 			StrataTags:    domain.JSONMap{"site": "colony-7"},
 		},
 	}
-	count, err := memory.InsertTrainingGoldItems(ctx, draft.GoldSetID, items)
-	if err != nil || count != 2 {
-		t.Fatalf("InsertTrainingGoldItems = %d (err %v), want 2", count, err)
-	}
-	if _, err := memory.InsertTrainingGoldItems(ctx, draft.GoldSetID, []domain.TrainingGoldItemInput{{ItemID: "tile-001"}}); !errors.Is(err, ErrConflict) {
-		t.Fatalf("duplicate item id: err = %v, want ErrConflict", err)
-	}
-	if _, err := memory.InsertTrainingGoldItems(ctx, draft.GoldSetID, []domain.TrainingGoldItemInput{{ItemID: "  "}}); err == nil {
-		t.Fatal("blank item id must be rejected")
-	}
-	if _, err := memory.InsertTrainingGoldItems(ctx, "missing", items); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("items into missing gold set: err = %v, want ErrNotFound", err)
+	if _, err := storeTrainingResult(t, memory, TrainingSeedModelKey, goldFreeze("missing", "hash-v1", items...)); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("freeze of a missing gold set: err = %v, want ErrNotFound", err)
 	}
 
 	// draft can only move to freezing.
@@ -315,39 +306,26 @@ func TestTrainingGoldSetFreezeLifecycle(t *testing.T) {
 	if err != nil || freezing.Status != "freezing" {
 		t.Fatalf("draft->freezing = %+v (err %v)", freezing, err)
 	}
-	// freezing still accepts items (the freeze worker streams them in), and
-	// still blocks a second open gold set.
-	if _, err := memory.InsertTrainingGoldItems(ctx, draft.GoldSetID, []domain.TrainingGoldItemInput{{
-		ItemID: "tile-003", Slice: "prior_train", LabelKind: "boxes",
-		ContentSHA256: "sha-c", GTLabelSHA256: "gt-c", GTLabelURI: "store://gold/tile-003.txt",
-	}}); err != nil {
-		t.Fatalf("insert while freezing: %v", err)
-	}
+	// freezing still blocks a second open gold set.
 	if _, err := memory.CreateTrainingGoldSetDraft(ctx, domain.CreateTrainingGoldSetInput{
 		ModelKey: TrainingSeedModelKey,
 	}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("draft while freezing: err = %v, want ErrConflict", err)
 	}
 
-	frozen, err := memory.UpdateTrainingGoldSetState(ctx, domain.UpdateTrainingGoldSetStateInput{
-		GoldSetID:        draft.GoldSetID,
-		Status:           "frozen",
-		ContentHash:      "hash-v1",
-		ItemCount:        3,
-		LabelStats:       domain.JSONMap{"prairie_dog": float64(2)},
-		SplitManifestURI: "store://gold/v1/manifest.json",
-	})
-	if err != nil {
+	freeze := goldFreeze(draft.GoldSetID, "hash-v1", items...)
+	freeze.GoldFreeze.State.LabelStats = domain.JSONMap{"prairie_dog": float64(2)}
+	freeze.GoldFreeze.State.SplitManifestURI = "store://gold/v1/manifest.json"
+	if _, err := storeTrainingResult(t, memory, TrainingSeedModelKey, freeze); err != nil {
 		t.Fatalf("freezing->frozen: %v", err)
 	}
-	if frozen.Status != "frozen" || frozen.ContentHash != "hash-v1" || frozen.ItemCount != 3 || frozen.FrozenAt == nil {
-		t.Fatalf("frozen gold set must carry hash/count/frozen_at: %+v", frozen)
+	frozen, err := memory.GetTrainingGoldSet(ctx, draft.GoldSetID)
+	if err != nil || frozen.Status != "frozen" || frozen.ContentHash != "hash-v1" || frozen.ItemCount != 2 || frozen.FrozenAt == nil ||
+		frozen.LabelStats["prairie_dog"] != float64(2) || frozen.SplitManifestURI != "store://gold/v1/manifest.json" {
+		t.Fatalf("frozen gold set must carry hash/count/frozen_at/facts: %+v (err %v)", frozen, err)
 	}
 
-	// Frozen is immutable: no items, no transitions except ->retired.
-	if _, err := memory.InsertTrainingGoldItems(ctx, draft.GoldSetID, []domain.TrainingGoldItemInput{{ItemID: "tile-999"}}); !errors.Is(err, ErrConflict) {
-		t.Fatalf("items into frozen gold set: err = %v, want ErrConflict", err)
-	}
+	// Frozen is immutable: no transitions except ->retired.
 	for _, illegal := range []string{"freezing", "failed"} {
 		if _, err := memory.UpdateTrainingGoldSetState(ctx, domain.UpdateTrainingGoldSetStateInput{
 			GoldSetID: draft.GoldSetID,
@@ -411,8 +389,8 @@ func TestTrainingGoldSetFreezeLifecycle(t *testing.T) {
 	}
 
 	listed, err := memory.ListTrainingGoldItems(ctx, draft.GoldSetID, 0, 0)
-	if err != nil || len(listed) != 3 {
-		t.Fatalf("ListTrainingGoldItems = %d (err %v), want 3", len(listed), err)
+	if err != nil || len(listed) != 2 {
+		t.Fatalf("ListTrainingGoldItems = %d (err %v), want 2", len(listed), err)
 	}
 	if listed[0].ItemID != "tile-001" || listed[0].Phash == nil || *listed[0].Phash != "deadbeef" {
 		t.Fatalf("items must be item_id ASC with pointers intact: %+v", listed[0])
@@ -463,28 +441,6 @@ func TestTrainingModelVersionLifecycleAndAudit(t *testing.T) {
 		t.Fatalf("duplicate version id: err = %v, want ErrConflict", err)
 	}
 
-	updated, err := memory.UpdateTrainingModelVersion(ctx, domain.UpdateTrainingModelVersionInput{
-		VersionID: version.VersionID,
-		Metrics:   domain.JSONMap{"map50": 0.61},
-	})
-	if err != nil {
-		t.Fatalf("UpdateTrainingModelVersion: %v", err)
-	}
-	if updated.Status != "candidate" || updated.Metrics["map50"] != 0.61 || updated.ActivatedAt != nil {
-		t.Fatalf("update must replace the metrics and leave the status alone: %+v", updated)
-	}
-	if updated.Metadata["provenance"] != "finetune run 1" {
-		t.Fatalf("nil metadata must keep the existing metadata: %+v", updated)
-	}
-	if updated.UpdatedAt.Before(version.UpdatedAt) {
-		t.Fatalf("updated_at must be stamped: %v then %v", version.UpdatedAt, updated.UpdatedAt)
-	}
-	if _, err := memory.UpdateTrainingModelVersion(ctx, domain.UpdateTrainingModelVersionInput{
-		VersionID: "missing",
-	}); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("update missing version: err = %v, want ErrNotFound", err)
-	}
-
 	first, err := memory.AppendTrainingModelVersionEvent(ctx, domain.AppendTrainingModelVersionEventInput{
 		VersionID:   version.VersionID,
 		EventType:   "benchmarked",
@@ -524,67 +480,67 @@ func TestTrainingBenchmarkRunsAndLatestByHash(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	memory := NewMemoryStore()
-
-	if _, err := memory.InsertTrainingBenchmarkRun(ctx, domain.InsertTrainingBenchmarkRunInput{
-		GoldSetID: "gold-1",
-	}); err == nil {
-		t.Fatal("missing model version id must be rejected")
-	}
-	if _, err := memory.InsertTrainingBenchmarkRun(ctx, domain.InsertTrainingBenchmarkRunInput{
-		ModelVersionID: "yolov5_rarespot-v1",
-	}); err == nil {
-		t.Fatal("missing gold set id must be rejected")
-	}
-
-	first, err := memory.InsertTrainingBenchmarkRun(ctx, domain.InsertTrainingBenchmarkRunInput{
-		RunID:              "benchmark-1",
-		ModelVersionID:     "yolov5_rarespot-v1",
-		GoldSetID:          "gold-1",
-		GoldSetContentHash: "hash-a",
-		MetricSchema:       "detection.v1",
-		KernelVersion:      "bench-kernel-1",
-		Metrics:            domain.JSONMap{"map50": 0.58},
-		GuardrailsPassed:   false,
-		GuardrailsReasons:  []string{"agg_map50: dropped 0.02 vs active"},
-		ReportURI:          "store://reports/benchmark-1.json",
+	version, err := memory.CreateTrainingModelVersion(ctx, domain.CreateTrainingModelVersionInput{
+		VersionID: "yolov5_rarespot-v1", LineageID: TrainingSeedLineageID, ModelKey: TrainingSeedModelKey,
+		Metrics: domain.JSONMap{"loss": 0.2}, Metadata: domain.JSONMap{"provenance": "finetune run 1"},
 	})
 	if err != nil {
-		t.Fatalf("InsertTrainingBenchmarkRun: %v", err)
+		t.Fatal(err)
 	}
-	if first.CreatedAt.IsZero() || first.GuardrailsPassed || len(first.GuardrailsReasons) != 1 {
-		t.Fatalf("unexpected benchmark run: %+v", first)
+	benchmark := func(versionID, contentHash string, map50 float64, reasons ...string) (verdict domain.TrainingBenchmarkVerdict, err error) {
+		receipt, err := storeTrainingResult(t, memory, TrainingSeedModelKey, domain.StoreTrainingResultInput{Benchmark: &domain.TrainingBenchmarkResult{
+			Run: domain.TrainingBenchmarkRunInput{
+				ModelVersionID:     versionID,
+				GoldSetID:          "gold-1",
+				GoldSetContentHash: contentHash,
+				MetricSchema:       "detection.v1",
+				KernelVersion:      "bench-kernel-1",
+				Metrics:            domain.JSONMap{"map50": map50},
+				GuardrailsPassed:   len(reasons) == 0,
+				GuardrailsReasons:  reasons,
+				ReportURI:          "store://reports/benchmark.json",
+			},
+			VersionMetrics: domain.JSONMap{"map50": map50},
+			Guardrails:     domain.JSONMap{"passed": len(reasons) == 0},
+		}})
+		if err == nil {
+			err = json.Unmarshal(receipt, &verdict)
+		}
+		return verdict, err
 	}
-	if _, err := memory.InsertTrainingBenchmarkRun(ctx, domain.InsertTrainingBenchmarkRunInput{
-		RunID:          "benchmark-1",
-		ModelVersionID: "yolov5_rarespot-v1",
-		GoldSetID:      "gold-1",
-	}); !errors.Is(err, ErrConflict) {
-		t.Fatalf("duplicate run id: err = %v, want ErrConflict", err)
-	}
-	second, err := memory.InsertTrainingBenchmarkRun(ctx, domain.InsertTrainingBenchmarkRunInput{
-		RunID:              "benchmark-2",
-		ModelVersionID:     "yolov5_rarespot-v1",
-		GoldSetID:          "gold-2",
-		GoldSetContentHash: "hash-b",
-		MetricSchema:       "detection.v1",
-		KernelVersion:      "bench-kernel-1",
-		Metrics:            domain.JSONMap{"map50": 0.63},
-		GuardrailsPassed:   true,
-		ReportURI:          "store://reports/benchmark-2.json",
-	})
-	if err != nil {
-		t.Fatalf("insert second benchmark run: %v", err)
+	if _, err := benchmark("missing-version", "hash-a", 0.5); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("benchmark of an unknown version: err = %v, want ErrNotFound", err)
 	}
 
-	byHash, err := memory.GetLatestTrainingBenchmarkRun(ctx, "yolov5_rarespot-v1", "hash-a")
-	if err != nil || byHash.RunID != first.RunID {
-		t.Fatalf("latest by hash = %+v (err %v), want benchmark-1", byHash, err)
+	first, err := benchmark(version.VersionID, "hash-a", 0.58, "agg_map50: dropped 0.02 vs active")
+	if err != nil {
+		t.Fatal(err)
 	}
-	latest, err := memory.GetLatestTrainingBenchmarkRun(ctx, "yolov5_rarespot-v1", "")
+	if first.RunID == "" || first.GuardrailsPassed || len(first.Reasons) != 1 {
+		t.Fatalf("unexpected verdict: %+v", first)
+	}
+	second, err := benchmark(version.VersionID, "hash-b", 0.63)
+	if err != nil || !second.GuardrailsPassed {
+		t.Fatalf("second verdict = %+v (err %v)", second, err)
+	}
+	updated, err := memory.GetTrainingModelVersion(ctx, version.VersionID)
+	if err != nil || updated.Status != "candidate" || updated.ActivatedAt != nil {
+		t.Fatalf("a benchmark must leave the status alone: %+v (err %v)", updated, err)
+	}
+	guardrails, _ := updated.Metadata["guardrails"].(map[string]any)
+	if len(updated.Metrics) != 1 || updated.Metrics["map50"] != 0.63 || guardrails["passed"] != true || updated.Metadata["provenance"] != "finetune run 1" {
+		t.Fatalf("a benchmark must replace the metrics and the guardrails only: %+v", updated)
+	}
+
+	byHash, err := memory.GetLatestTrainingBenchmarkRun(ctx, version.VersionID, "hash-a")
+	if err != nil || byHash.RunID != first.RunID || byHash.CreatedAt.IsZero() || byHash.GuardrailsPassed || len(byHash.GuardrailsReasons) != 1 {
+		t.Fatalf("latest by hash = %+v (err %v), want the first run", byHash, err)
+	}
+	latest, err := memory.GetLatestTrainingBenchmarkRun(ctx, version.VersionID, "")
 	if err != nil || latest.RunID != second.RunID {
-		t.Fatalf("latest any hash = %+v (err %v), want benchmark-2", latest, err)
+		t.Fatalf("latest any hash = %+v (err %v), want the second run", latest, err)
 	}
-	if _, err := memory.GetLatestTrainingBenchmarkRun(ctx, "yolov5_rarespot-v1", "hash-z"); !errors.Is(err, ErrNotFound) {
+	if _, err := memory.GetLatestTrainingBenchmarkRun(ctx, version.VersionID, "hash-z"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown hash: err = %v, want ErrNotFound", err)
 	}
 	if _, err := memory.GetLatestTrainingBenchmarkRun(ctx, "missing-version", ""); !errors.Is(err, ErrNotFound) {
@@ -596,15 +552,17 @@ func TestTrainingModelStatusUpsert(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	memory := NewMemoryStore()
+	report := func(status domain.TrainingModelStatusRecord) error {
+		_, err := storeTrainingResult(t, memory, TrainingSeedModelKey, domain.StoreTrainingResultInput{ModelStatus: &status})
+		return err
+	}
 
-	if _, err := memory.UpsertTrainingModelStatus(ctx, domain.TrainingModelStatusRecord{
-		ModelKey: "no-such-model",
-	}); !errors.Is(err, ErrNotFound) {
+	if err := report(domain.TrainingModelStatusRecord{ModelKey: "no-such-model"}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("status for unknown model: err = %v, want ErrNotFound", err)
 	}
 
 	syncedAt := domain.Now()
-	updated, err := memory.UpsertTrainingModelStatus(ctx, domain.TrainingModelStatusRecord{
+	if err := report(domain.TrainingModelStatusRecord{
 		ModelKey:               TrainingSeedModelKey,
 		DatasetName:            "Prairie_Dog_Active_Learning",
 		ModelHealth:            "healthy",
@@ -619,16 +577,15 @@ func TestTrainingModelStatusUpsert(t *testing.T) {
 		RetrainGateReasons:     []string{},
 		RetrainGateCounts:      domain.JSONMap{"reviewed": float64(64)},
 		RetrainGateThresholds:  domain.JSONMap{"min_reviewed": float64(50)},
-	})
-	if err != nil {
-		t.Fatalf("UpsertTrainingModelStatus: %v", err)
-	}
-	if updated.ReviewedImages != 64 || !updated.RetrainGate || updated.LastSyncAt == nil {
-		t.Fatalf("unexpected upserted status: %+v", updated)
+	}); err != nil {
+		t.Fatalf("first sync: %v", err)
 	}
 	got, err := memory.GetTrainingModelStatus(ctx, TrainingSeedModelKey)
 	if err != nil {
 		t.Fatalf("GetTrainingModelStatus after upsert: %v", err)
+	}
+	if !got.RetrainGate || got.LastSyncAt == nil {
+		t.Fatalf("unexpected upserted status: %+v", got)
 	}
 	if got.ModelHealth != "healthy" || got.ReviewedImages != 64 || got.ClassCounts["burrow"] != float64(24) {
 		t.Fatalf("upsert must replace the full row: %+v", got)
@@ -638,7 +595,7 @@ func TestTrainingModelStatusUpsert(t *testing.T) {
 	}
 
 	// Second upsert overwrites again.
-	if _, err := memory.UpsertTrainingModelStatus(ctx, domain.TrainingModelStatusRecord{
+	if err := report(domain.TrainingModelStatusRecord{
 		ModelKey:           TrainingSeedModelKey,
 		ActiveModelVersion: TrainingSeedVersionID,
 		ModelHealth:        "watch",

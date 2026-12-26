@@ -5070,7 +5070,7 @@ paths:
                 report_uri: { type: string }
       responses:
         "200":
-          description: The verdict against the active version
+          description: The verdict against the active version. A job has one result, so a repeat changes nothing and gets this answer again, also after the job has ended.
           content:
             application/json:
               schema:
@@ -5083,7 +5083,7 @@ paths:
                   baseline_run: { type: boolean }
         "401": { description: Worker credentials required }
         "404": { description: Job not found }
-        "409": { description: "The job is over, another worker holds it, or it is not the benchmark of this version and gold set" }
+        "409": { description: "The job is over without a result, another worker holds it, or it is not the benchmark of this version and gold set" }
   /v2/training/jobs/{job_id}/gold-result:
     parameters:
       - { name: job_id, in: path, required: true, schema: { type: string } }
@@ -5112,14 +5112,14 @@ paths:
                 items: { type: array, items: { $ref: "#/components/schemas/JsonObject" } }
       responses:
         "200":
-          description: The gold set after the change
+          description: The gold set after the change. A job has one result, so a repeat changes nothing and gets this answer again, also after the job has ended.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/JsonObject" }
         "400": { description: The status is neither frozen nor failed }
         "401": { description: Worker credentials required }
         "404": { description: Job not found }
-        "409": { description: "The job is over, another worker holds it, or it is not the freeze of this gold set" }
+        "409": { description: "The job is over without a result or has ended the freeze the other way, another worker holds it, or it is not the freeze of this gold set" }
   /v2/training/jobs/{job_id}/status-result:
     parameters:
       - { name: job_id, in: path, required: true, schema: { type: string } }
@@ -5152,13 +5152,13 @@ paths:
                     per_class: { type: object, additionalProperties: { type: integer, format: int64 } }
       responses:
         "200":
-          description: The model's status after the sync
+          description: The model's status after the sync. A job has one result, so a repeat changes nothing and gets this answer again, also after the job has ended.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/JsonObject" }
         "401": { description: Worker credentials required }
         "404": { description: Job not found }
-        "409": { description: "The job is over, another worker holds it, or it is not a BisQue sync" }
+        "409": { description: "The job is over without a result, another worker holds it, or it is not a BisQue sync" }
   /v2/training/domains:
     get:
       operationId: listV2TrainingDomains

@@ -1316,6 +1316,8 @@ CREATE TABLE IF NOT EXISTS control_training_jobs (
   output_summary jsonb NOT NULL DEFAULT '{}',
   metadata jsonb NOT NULL DEFAULT '{}'
 );
+-- The answer to the result of the job, for a worker that sends it again.
+ALTER TABLE control_training_jobs ADD COLUMN IF NOT EXISTS result_receipt jsonb;
 
 CREATE TABLE IF NOT EXISTS control_training_job_events (
   event_id text PRIMARY KEY,

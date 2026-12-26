@@ -199,6 +199,40 @@ type AppendTrainingJobEventInput struct {
 	Metadata    JSONMap
 }
 
+// StoreTrainingResultInput is what a worker has found out in its job: the
+// benchmark of a version, the end of a gold freeze, or the status of the model
+// after a sync. The other two are nil.
+type StoreTrainingResultInput struct {
+	JobID       string
+	LeaseToken  string
+	Benchmark   *TrainingBenchmarkResult
+	GoldFreeze  *TrainingGoldFreezeResult
+	ModelStatus *TrainingModelStatusRecord
+}
+
+// TrainingBenchmarkResult is a benchmark run with its verdict, and what the
+// version shows of it.
+type TrainingBenchmarkResult struct {
+	Run TrainingBenchmarkRunInput
+	// BaselineRun says that the version was compared with itself.
+	BaselineRun    bool
+	VersionMetrics JSONMap
+	Guardrails     JSONMap
+}
+
+// TrainingBenchmarkVerdict answers a benchmark result.
+type TrainingBenchmarkVerdict struct {
+	RunID            string   `json:"run_id"`
+	GuardrailsPassed bool     `json:"guardrails_passed"`
+	Reasons          []string `json:"reasons"`
+	BaselineRun      bool     `json:"baseline_run"`
+}
+
+type TrainingGoldFreezeResult struct {
+	State UpdateTrainingGoldSetStateInput
+	Items []TrainingGoldItemInput
+}
+
 type AcquireTrainingJobLeaseInput struct {
 	JobID    string
 	WorkerID string
@@ -262,7 +296,6 @@ type UpdateTrainingGoldSetStateInput struct {
 	StrataSummary    JSONMap
 	Provenance       JSONMap
 	SplitManifestURI string
-	FrozenAt         *time.Time
 }
 
 type TrainingGoldItemRecord struct {
@@ -311,12 +344,6 @@ type CreateTrainingModelVersionInput struct {
 	Metadata    JSONMap
 }
 
-type UpdateTrainingModelVersionInput struct {
-	VersionID string
-	Metrics   JSONMap
-	Metadata  JSONMap
-}
-
 type TrainingModelVersionEventRecord struct {
 	EventID            string    `json:"event_id"`
 	VersionID          string    `json:"version_id"`
@@ -356,8 +383,7 @@ type TrainingBenchmarkRunRecord struct {
 	CreatedAt          time.Time `json:"created_at"`
 }
 
-type InsertTrainingBenchmarkRunInput struct {
-	RunID              string
+type TrainingBenchmarkRunInput struct {
 	ModelVersionID     string
 	GoldSetID          string
 	GoldSetContentHash string

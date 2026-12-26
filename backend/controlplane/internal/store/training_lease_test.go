@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -14,7 +15,7 @@ import (
 type trainingJobStore interface {
 	CreateTrainingJob(context.Context, domain.CreateTrainingJobInput) (domain.TrainingJobRecord, error)
 	GetTrainingJob(context.Context, string) (domain.TrainingJobRecord, error)
-	GetHeldTrainingJob(context.Context, string, string) (domain.TrainingJobRecord, error)
+	StoreTrainingResult(context.Context, domain.StoreTrainingResultInput) (json.RawMessage, error)
 	UpdateTrainingJobStatus(context.Context, domain.UpdateTrainingJobStatusInput) (domain.TrainingJobRecord, error)
 	AcquireTrainingJobLease(context.Context, domain.AcquireTrainingJobLeaseInput) (domain.TrainingJobLeaseRecord, domain.TrainingJobRecord, error)
 	RenewTrainingJobLease(context.Context, domain.RenewTrainingJobLeaseInput) (domain.TrainingJobLeaseRecord, error)
@@ -75,10 +76,9 @@ func TestOnlyTheLeaseHolderReportsAboutATrainingJob(t *testing.T) {
 			return err
 		}
 		result := func(token string) error {
-			held, err := s.GetHeldTrainingJob(ctx, job.JobID, token)
-			if err == nil && held.JobID != job.JobID {
-				t.Errorf("held job = %+v", held)
-			}
+			_, err := s.StoreTrainingResult(ctx, domain.StoreTrainingResultInput{JobID: job.JobID, LeaseToken: token, Benchmark: &domain.TrainingBenchmarkResult{
+				Run: domain.TrainingBenchmarkRunInput{ModelVersionID: TrainingSeedVersionID},
+			}})
 			return err
 		}
 		refused := func(who, token string, statuses ...string) {
@@ -110,7 +110,7 @@ func TestOnlyTheLeaseHolderReportsAboutATrainingJob(t *testing.T) {
 			}
 		}
 		// The second lease has run out as well, but nobody took the job since.
-		if err := errors.Join(event(second.LeaseToken), result(second.LeaseToken), report(second.LeaseToken, "failed")); err != nil {
+		if err := errors.Join(event(second.LeaseToken), report(second.LeaseToken, "failed")); err != nil {
 			t.Fatalf("the holder was refused: %v", err)
 		}
 		refused("the last holder of a finished job", second.LeaseToken, "running", "succeeded")

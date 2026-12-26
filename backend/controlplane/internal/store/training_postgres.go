@@ -443,20 +443,53 @@ WHERE job_id = $1`, strings.TrimSpace(jobID)))
 	return job, nil
 }
 
-// GetHeldTrainingJob returns an open job to the worker that holds it.
-func (s *PostgresStore) GetHeldTrainingJob(ctx context.Context, jobID string, leaseToken string) (domain.TrainingJobRecord, error) {
-	job, err := s.GetTrainingJob(ctx, jobID)
+// StoreTrainingResult stores the result of a job once and returns the answer to
+// it. A worker sends its result until it gets an answer, so the job keeps the
+// answer as a receipt: whoever sends a result again gets that one, and nothing
+// changes. That also holds after the job is over, or for the next worker of a
+// job whose first worker died after its result had arrived.
+func (s *PostgresStore) StoreTrainingResult(ctx context.Context, input domain.StoreTrainingResultInput) (json.RawMessage, error) {
+	var receipt []byte
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		job, err := lockTrainingJobTx(ctx, tx, input.JobID)
+		if err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `SELECT result_receipt FROM control_training_jobs WHERE job_id = $1`, job.JobID).Scan(&receipt); err != nil || receipt != nil {
+			return err
+		}
+		held, err := trainingJobLeases.read(ctx, tx, job.JobID, time.Time{})
+		if err != nil {
+			return err
+		}
+		if err := checkTrainingJobHeld(job, held, input.LeaseToken); err != nil {
+			return err
+		}
+		var stored any
+		switch {
+		case input.Benchmark != nil:
+			stored, err = storeTrainingBenchmarkTx(ctx, tx, *input.Benchmark)
+		case input.GoldFreeze != nil:
+			stored, err = finishTrainingGoldFreezeTx(ctx, tx, *input.GoldFreeze)
+		case input.ModelStatus != nil:
+			stored, err = upsertTrainingModelStatusTx(ctx, tx, *input.ModelStatus)
+		}
+		if err != nil {
+			return err
+		}
+		answer, err := json.Marshal(stored)
+		if err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `
+UPDATE control_training_jobs SET result_receipt = $2
+WHERE job_id = $1
+RETURNING result_receipt`, job.JobID, answer).Scan(&receipt)
+	})
 	if err != nil {
-		return domain.TrainingJobRecord{}, err
+		return nil, err
 	}
-	held, err := trainingJobLeases.read(ctx, s.pool, job.JobID, time.Time{})
-	if err != nil {
-		return domain.TrainingJobRecord{}, err
-	}
-	if err := checkTrainingJobHeld(job, held, leaseToken); err != nil {
-		return domain.TrainingJobRecord{}, err
-	}
-	return job, nil
+	return receipt, nil
 }
 
 func (s *PostgresStore) ListTrainingJobs(ctx context.Context, modelKey string, status string, limit int) ([]domain.TrainingJobRecord, error) {
@@ -760,12 +793,18 @@ LIMIT $2`, strings.TrimSpace(modelKey), limit32(limit, 200))
 }
 
 func (s *PostgresStore) UpdateTrainingGoldSetState(ctx context.Context, input domain.UpdateTrainingGoldSetStateInput) (domain.TrainingGoldSetRecord, error) {
-	tx, err := s.pool.Begin(ctx)
+	var record domain.TrainingGoldSetRecord
+	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
+		record, err = updateTrainingGoldSetStateTx(ctx, tx, input)
+		return err
+	})
 	if err != nil {
 		return domain.TrainingGoldSetRecord{}, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	return record, nil
+}
 
+func updateTrainingGoldSetStateTx(ctx context.Context, tx pgx.Tx, input domain.UpdateTrainingGoldSetStateInput) (domain.TrainingGoldSetRecord, error) {
 	record, err := scanTrainingGoldSetRow(tx.QueryRow(ctx, `
 SELECT `+trainingGoldSetSelectColumns+`
 FROM control_training_gold_sets
@@ -774,12 +813,8 @@ FOR UPDATE`, strings.TrimSpace(input.GoldSetID)))
 	if err != nil {
 		return domain.TrainingGoldSetRecord{}, mapPgError(err)
 	}
-	status := strings.ToLower(strings.TrimSpace(input.Status))
-	if status != "" && status != record.Status {
-		if !trainingGoldSetTransitionAllowed(record.Status, status) {
-			return domain.TrainingGoldSetRecord{}, ErrConflict
-		}
-		record.Status = status
+	if record.Status, err = nextTrainingGoldSetStatus(record.Status, input.Status); err != nil {
+		return domain.TrainingGoldSetRecord{}, err
 	}
 	if contentHash := strings.TrimSpace(input.ContentHash); contentHash != "" {
 		record.ContentHash = contentHash
@@ -798,9 +833,6 @@ FOR UPDATE`, strings.TrimSpace(input.GoldSetID)))
 	}
 	if uri := strings.TrimSpace(input.SplitManifestURI); uri != "" {
 		record.SplitManifestURI = uri
-	}
-	if input.FrozenAt != nil {
-		record.FrozenAt = utcTimePtr(input.FrozenAt)
 	}
 	if record.Status == "frozen" && record.FrozenAt == nil {
 		now := domain.Now()
@@ -831,35 +863,18 @@ RETURNING `+trainingGoldSetSelectColumns,
 	if err != nil {
 		return domain.TrainingGoldSetRecord{}, mapPgError(err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return domain.TrainingGoldSetRecord{}, err
-	}
 	return record, nil
 }
 
-func (s *PostgresStore) InsertTrainingGoldItems(ctx context.Context, goldSetID string, items []domain.TrainingGoldItemInput) (int, error) {
-	goldSetID = strings.TrimSpace(goldSetID)
-	tx, err := s.pool.Begin(ctx)
+func finishTrainingGoldFreezeTx(ctx context.Context, tx pgx.Tx, input domain.TrainingGoldFreezeResult) (domain.TrainingGoldSetRecord, error) {
+	record, err := updateTrainingGoldSetStateTx(ctx, tx, input.State)
 	if err != nil {
-		return 0, err
+		return domain.TrainingGoldSetRecord{}, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	var status string
-	if err := tx.QueryRow(ctx, `
-SELECT status
-FROM control_training_gold_sets
-WHERE gold_set_id = $1
-FOR UPDATE`, goldSetID).Scan(&status); err != nil {
-		return 0, mapPgError(err)
-	}
-	if !trainingGoldSetAcceptsItems(status) {
-		return 0, ErrConflict
-	}
-	for _, item := range items {
+	for _, item := range input.Items {
 		itemID := strings.TrimSpace(item.ItemID)
 		if itemID == "" {
-			return 0, errors.New("gold item id is required")
+			return domain.TrainingGoldSetRecord{}, errors.New("gold item id is required")
 		}
 		if _, err := tx.Exec(ctx, `
 INSERT INTO control_training_gold_items (
@@ -867,7 +882,7 @@ INSERT INTO control_training_gold_items (
   gt_label_sha256, gt_label_uri, width, height, metadata, footprint_geom, strata_tags
 )
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-			goldSetID,
+			record.GoldSetID,
 			itemID,
 			jsonBytes(item.SourceRef),
 			strings.TrimSpace(item.Slice),
@@ -882,13 +897,10 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
 			jsonBytesOrNil(item.FootprintGeom),
 			jsonBytes(item.StrataTags),
 		); err != nil {
-			return 0, mapPgError(err)
+			return domain.TrainingGoldSetRecord{}, mapPgError(err)
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, err
-	}
-	return len(items), nil
+	return record, nil
 }
 
 func (s *PostgresStore) ListTrainingGoldItems(ctx context.Context, goldSetID string, limit int, offset int) ([]domain.TrainingGoldItemRecord, error) {
@@ -987,27 +999,6 @@ RETURNING version_id, lineage_id, model_key, status, is_frozen, COALESCE(weights
 	return record, nil
 }
 
-func (s *PostgresStore) UpdateTrainingModelVersion(ctx context.Context, input domain.UpdateTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error) {
-	record, err := scanTrainingModelVersionRow(s.pool.QueryRow(ctx, `
-UPDATE control_training_model_versions
-SET metrics = COALESCE($2, metrics),
-    metadata = COALESCE($3, metadata),
-    updated_at = $4
-WHERE version_id = $1
-RETURNING version_id, lineage_id, model_key, status, is_frozen, COALESCE(weights_uri, ''),
-          COALESCE(source_job_id, ''), COALESCE(artifact_run_id, ''), metrics, metadata,
-          activated_at, created_at, updated_at`,
-		strings.TrimSpace(input.VersionID),
-		jsonBytesOrNil(input.Metrics),
-		jsonBytesOrNil(input.Metadata),
-		domain.Now(),
-	))
-	if err != nil {
-		return domain.TrainingModelVersionRecord{}, mapPgError(err)
-	}
-	return record, nil
-}
-
 func (s *PostgresStore) AppendTrainingModelVersionEvent(ctx context.Context, input domain.AppendTrainingModelVersionEventInput) (domain.TrainingModelVersionEventRecord, error) {
 	versionID := strings.TrimSpace(input.VersionID)
 	if versionID == "" {
@@ -1073,43 +1064,37 @@ LIMIT $2`,
 	return records, nil
 }
 
-func (s *PostgresStore) InsertTrainingBenchmarkRun(ctx context.Context, input domain.InsertTrainingBenchmarkRunInput) (domain.TrainingBenchmarkRunRecord, error) {
-	modelVersionID := strings.TrimSpace(input.ModelVersionID)
-	if modelVersionID == "" {
-		return domain.TrainingBenchmarkRunRecord{}, errors.New("benchmark run model version id is required")
+func storeTrainingBenchmarkTx(ctx context.Context, tx pgx.Tx, input domain.TrainingBenchmarkResult) (domain.TrainingBenchmarkVerdict, error) {
+	version, err := lockTrainingVersionTx(ctx, tx, input.Run.ModelVersionID)
+	if err != nil {
+		return domain.TrainingBenchmarkVerdict{}, err
 	}
-	goldSetID := strings.TrimSpace(input.GoldSetID)
-	if goldSetID == "" {
-		return domain.TrainingBenchmarkRunRecord{}, errors.New("benchmark run gold set id is required")
+	run, verdict, now := input.Run, newTrainingBenchmarkVerdict(input), domain.Now()
+	if _, err := tx.Exec(ctx, `
+UPDATE control_training_model_versions
+SET metrics = $2, metadata = metadata || jsonb_build_object('guardrails', $3::jsonb), updated_at = $4
+WHERE version_id = $1`, version.VersionID, jsonBytes(input.VersionMetrics), jsonBytes(input.Guardrails), now); err != nil {
+		return domain.TrainingBenchmarkVerdict{}, mapPgError(err)
 	}
-	runID := strings.TrimSpace(input.RunID)
-	if runID == "" {
-		runID = domain.NewID("benchmark_run")
-	}
-	record, err := scanTrainingBenchmarkRunRow(s.pool.QueryRow(ctx, `
+	_, err = tx.Exec(ctx, `
 INSERT INTO control_training_benchmark_runs (
   run_id, model_version_id, gold_set_id, gold_set_content_hash, metric_schema,
   kernel_version, metrics, guardrails_passed, guardrails_reasons, report_uri, created_at
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-RETURNING run_id, model_version_id, gold_set_id, gold_set_content_hash, metric_schema,
-          kernel_version, metrics, guardrails_passed, guardrails_reasons, report_uri, created_at`,
-		runID,
-		modelVersionID,
-		goldSetID,
-		strings.TrimSpace(input.GoldSetContentHash),
-		strings.TrimSpace(input.MetricSchema),
-		strings.TrimSpace(input.KernelVersion),
-		jsonBytes(input.Metrics),
-		input.GuardrailsPassed,
-		jsonStringsBytes(input.GuardrailsReasons),
-		strings.TrimSpace(input.ReportURI),
-		domain.Now(),
-	))
-	if err != nil {
-		return domain.TrainingBenchmarkRunRecord{}, mapPgError(err)
-	}
-	return record, nil
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+		verdict.RunID,
+		version.VersionID,
+		run.GoldSetID,
+		run.GoldSetContentHash,
+		strings.TrimSpace(run.MetricSchema),
+		strings.TrimSpace(run.KernelVersion),
+		jsonBytes(run.Metrics),
+		run.GuardrailsPassed,
+		jsonStringsBytes(run.GuardrailsReasons),
+		strings.TrimSpace(run.ReportURI),
+		now,
+	)
+	return verdict, mapPgError(err)
 }
 
 func (s *PostgresStore) GetLatestTrainingBenchmarkRun(ctx context.Context, modelVersionID string, goldSetContentHash string) (domain.TrainingBenchmarkRunRecord, error) {
@@ -1201,22 +1186,14 @@ LIMIT $3`,
 	return records, nil
 }
 
-// UpsertTrainingModelStatus stores the outcome of a dataset sync. Promotion and
-// rollback own the active version: the write is refused with ErrConflict when
-// it is no longer the one in record, which the gate verdict was computed for.
-func (s *PostgresStore) UpsertTrainingModelStatus(ctx context.Context, record domain.TrainingModelStatusRecord) (domain.TrainingModelStatusRecord, error) {
-	modelKey := strings.TrimSpace(record.ModelKey)
-	if modelKey == "" {
-		return domain.TrainingModelStatusRecord{}, errors.New("model status model key is required")
-	}
-	var modelExists bool
-	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM control_training_models WHERE model_key = $1)`, modelKey).Scan(&modelExists); err != nil {
-		return domain.TrainingModelStatusRecord{}, mapPgError(err)
-	}
-	if !modelExists {
-		return domain.TrainingModelStatusRecord{}, ErrNotFound
-	}
-	stored, err := scanTrainingModelStatusRow(s.pool.QueryRow(ctx, `
+// ErrActiveVersionChanged refuses the outcome of a sync that was judged for a
+// version that is no longer the active one.
+var ErrActiveVersionChanged = Conflictf("the active version changed during the sync")
+
+// upsertTrainingModelStatusTx stores the outcome of a dataset sync. Promotion
+// and rollback own the active version, so it must still be the one in record.
+func upsertTrainingModelStatusTx(ctx context.Context, tx pgx.Tx, record domain.TrainingModelStatusRecord) (domain.TrainingModelStatusRecord, error) {
+	stored, err := scanTrainingModelStatusRow(tx.QueryRow(ctx, `
 INSERT INTO control_training_model_status (
   model_key, dataset_name, dataset_id, model_health, reviewed_images, unreviewed_images,
   class_counts, per_class_new_objects, unsupported_class_counts, last_sync_at,
@@ -1246,7 +1223,7 @@ RETURNING model_key, COALESCE(dataset_name, ''), COALESCE(dataset_id, ''), COALE
           unsupported_class_counts, last_sync_at, last_retrain_at,
           COALESCE(active_model_version, ''), retrain_gate, retrain_gate_reasons,
           retrain_gate_counts, retrain_gate_thresholds`,
-		modelKey,
+		record.ModelKey,
 		strings.TrimSpace(record.DatasetName),
 		strings.TrimSpace(record.DatasetID),
 		strings.TrimSpace(record.ModelHealth),
@@ -1264,7 +1241,7 @@ RETURNING model_key, COALESCE(dataset_name, ''), COALESCE(dataset_id, ''), COALE
 		jsonBytes(record.RetrainGateThresholds),
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.TrainingModelStatusRecord{}, Conflictf("the active version of %s changed during the sync", modelKey)
+		return domain.TrainingModelStatusRecord{}, ErrActiveVersionChanged
 	}
 	if err != nil {
 		return domain.TrainingModelStatusRecord{}, mapPgError(err)

@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"hash/fnv"
 	"net/http"
@@ -890,8 +891,7 @@ func (deps ServerDeps) handleUpdateTrainingJobStatusHTTP(w http.ResponseWriter, 
 // pinned baseline and stamps guardrails + promotion_benchmark_ready onto the
 // version - the worker never self-grades.
 func (deps ServerDeps) handleTrainingBenchmarkResult(w http.ResponseWriter, r *http.Request) {
-	jobID := strings.TrimSpace(chi.URLParam(r, "job_id"))
-	job, err := deps.Store.GetHeldTrainingJob(r.Context(), jobID, r.Header.Get(trainingLeaseHeader))
+	job, err := deps.Store.GetTrainingJob(r.Context(), chi.URLParam(r, "job_id"))
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -915,34 +915,34 @@ func (deps ServerDeps) handleTrainingBenchmarkResult(w http.ResponseWriter, r *h
 		writeError(w, http.StatusConflict, errors.New("benchmark results are accepted only from the running benchmark job for this version and gold set"))
 		return
 	}
-	result, evalErr := deps.evaluateAndStampBenchmark(r.Context(), job.ModelKey, request.ModelVersionID,
-		request.GoldSetID, request.GoldSetContentHash, request.MetricSchema, request.KernelVersion,
-		request.Metrics, request.ReportURI)
-	if evalErr != nil {
-		writeStoreError(w, evalErr)
+	result, err := deps.judgeTrainingBenchmark(r.Context(), job.ModelKey, domain.TrainingBenchmarkRunInput{
+		ModelVersionID: request.ModelVersionID, GoldSetID: request.GoldSetID, GoldSetContentHash: request.GoldSetContentHash,
+		MetricSchema: request.MetricSchema, KernelVersion: request.KernelVersion, Metrics: request.Metrics, ReportURI: request.ReportURI,
+	})
+	if err != nil {
+		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	receipt, err := deps.Store.StoreTrainingResult(r.Context(), domain.StoreTrainingResultInput{
+		JobID: job.JobID, LeaseToken: r.Header.Get(trainingLeaseHeader), Benchmark: &result,
+	})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, receipt)
 }
 
-func (deps ServerDeps) evaluateAndStampBenchmark(
-	ctx context.Context,
-	modelKey string,
-	versionID string,
-	goldSetID string,
-	goldHash string,
-	metricSchema string,
-	kernelVersion string,
-	metrics domain.JSONMap,
-	reportURI string,
-) (map[string]any, error) {
+// judgeTrainingBenchmark evaluates Gate B for a run and says what the version
+// shows of it.
+func (deps ServerDeps) judgeTrainingBenchmark(ctx context.Context, modelKey string, run domain.TrainingBenchmarkRunInput) (domain.TrainingBenchmarkResult, error) {
 	model, err := deps.Store.GetTrainingModel(ctx, modelKey)
 	if err != nil {
-		return nil, err
+		return domain.TrainingBenchmarkResult{}, err
 	}
 	clauseRecords, err := deps.Store.ListTrainingGuardrailClauses(ctx, modelKey)
 	if err != nil {
-		return nil, err
+		return domain.TrainingBenchmarkResult{}, err
 	}
 	clauses := make([]gateengine.Clause, 0, len(clauseRecords))
 	for _, record := range clauseRecords {
@@ -958,25 +958,25 @@ func (deps ServerDeps) evaluateAndStampBenchmark(
 			classNames = append(classNames, text)
 		}
 	}
-	candidate := gateengine.Run{Metrics: metrics, MetricSchema: metricSchema, KernelVersion: kernelVersion, GoldHash: goldHash}
+	candidate := gateengine.Run{Metrics: run.Metrics, MetricSchema: run.MetricSchema, KernelVersion: run.KernelVersion, GoldHash: run.GoldSetContentHash}
 
 	// The pinned baseline: the ACTIVE version's latest run on this hash. A
 	// baseline benchmarking ITSELF compares against itself (must pass).
 	status, err := deps.Store.GetTrainingModelStatus(ctx, modelKey)
 	if err != nil {
-		return nil, err
+		return domain.TrainingBenchmarkResult{}, err
 	}
 	baselineVersionID := strings.TrimSpace(status.ActiveModelVersion)
 	baseline := candidate
-	isBaselineRun := versionID == baselineVersionID
+	isBaselineRun := run.ModelVersionID == baselineVersionID
 	if !isBaselineRun && baselineVersionID != "" {
-		baselineRun, baselineErr := deps.Store.GetLatestTrainingBenchmarkRun(ctx, baselineVersionID, goldHash)
+		baselineRun, baselineErr := deps.Store.GetLatestTrainingBenchmarkRun(ctx, baselineVersionID, run.GoldSetContentHash)
 		if baselineErr != nil {
 			if errors.Is(baselineErr, store.ErrNotFound) {
 				// Fail closed toward re-baselining (section 7.5).
-				baseline = gateengine.Run{MetricSchema: "missing", KernelVersion: "missing", GoldHash: goldHash}
+				baseline = gateengine.Run{MetricSchema: "missing", KernelVersion: "missing", GoldHash: run.GoldSetContentHash}
 			} else {
-				return nil, baselineErr
+				return domain.TrainingBenchmarkResult{}, baselineErr
 			}
 		} else {
 			baseline = gateengine.Run{
@@ -987,58 +987,37 @@ func (deps ServerDeps) evaluateAndStampBenchmark(
 	}
 
 	verdict := gateengine.Evaluate(clauses, candidate, baseline, classNames)
-	run, err := deps.Store.InsertTrainingBenchmarkRun(ctx, domain.InsertTrainingBenchmarkRunInput{
-		ModelVersionID: versionID, GoldSetID: goldSetID, GoldSetContentHash: goldHash,
-		MetricSchema: metricSchema, KernelVersion: kernelVersion, Metrics: metrics,
-		GuardrailsPassed: verdict.Passed, GuardrailsReasons: verdict.Reasons, ReportURI: reportURI,
-	})
-	if err != nil {
-		return nil, err
-	}
+	run.GuardrailsPassed, run.GuardrailsReasons = verdict.Passed, verdict.Reasons
 
-	// Stamp the version: metrics summary + the pinned guardrails wire shape.
-	version, err := deps.Store.GetTrainingModelVersion(ctx, versionID)
-	if err != nil {
-		return nil, err
-	}
-	gold, goldErr := deps.Store.GetTrainingGoldSet(ctx, goldSetID)
+	// The version gets a metrics summary and the pinned guardrails wire shape.
+	gold, goldErr := deps.Store.GetTrainingGoldSet(ctx, run.GoldSetID)
 	goldVersion := int64(0)
 	if goldErr == nil {
 		goldVersion = gold.Version
 	}
-	stampedMetrics := domain.JSONMap{}
-	for key, value := range metrics {
-		stampedMetrics[key] = value
+	versionMetrics := domain.JSONMap{}
+	for key, value := range run.Metrics {
+		versionMetrics[key] = value
 	}
-	if aggregate, ok := metrics["aggregate"].(map[string]any); ok {
+	if aggregate, ok := run.Metrics["aggregate"].(map[string]any); ok {
 		if map50, ok := aggregate["map50"]; ok {
-			stampedMetrics["map50"] = map50
+			versionMetrics["map50"] = map50
 		}
 	}
-	stampedMetrics["promotion_benchmark_ready"] = verdict.Passed
-	metadata := domain.JSONMap{}
-	for key, value := range version.Metadata {
-		metadata[key] = value
-	}
-	metadata["guardrails"] = map[string]any{
-		"passed":                verdict.Passed,
-		"reasons":               verdict.Reasons,
-		"clauses":               verdict.Clauses,
-		"benchmarked_at":        time.Now().UTC().Format(time.RFC3339),
-		"gold_set_version":      goldVersion,
-		"gold_set_content_hash": goldHash,
-		"report_uri":            reportURI,
-	}
-	if _, err := deps.Store.UpdateTrainingModelVersion(ctx, domain.UpdateTrainingModelVersionInput{
-		VersionID: versionID, Metrics: stampedMetrics, Metadata: metadata,
-	}); err != nil {
-		return nil, err
-	}
-	return map[string]any{
-		"run_id":            run.RunID,
-		"guardrails_passed": verdict.Passed,
-		"reasons":           verdict.Reasons,
-		"baseline_run":      isBaselineRun,
+	versionMetrics["promotion_benchmark_ready"] = verdict.Passed
+	return domain.TrainingBenchmarkResult{
+		Run:            run,
+		BaselineRun:    isBaselineRun,
+		VersionMetrics: versionMetrics,
+		Guardrails: domain.JSONMap{
+			"passed":                verdict.Passed,
+			"reasons":               verdict.Reasons,
+			"clauses":               verdict.Clauses,
+			"benchmarked_at":        time.Now().UTC().Format(time.RFC3339),
+			"gold_set_version":      goldVersion,
+			"gold_set_content_hash": run.GoldSetContentHash,
+			"report_uri":            run.ReportURI,
+		},
 	}, nil
 }
 
@@ -1046,8 +1025,7 @@ func (deps ServerDeps) evaluateAndStampBenchmark(
 // frozen on success (with the sealed manifest facts), failed with recorded
 // reasons on any violation. The job can only fail the draft, never expand it.
 func (deps ServerDeps) handleTrainingGoldResult(w http.ResponseWriter, r *http.Request) {
-	jobID := strings.TrimSpace(chi.URLParam(r, "job_id"))
-	job, err := deps.Store.GetHeldTrainingJob(r.Context(), jobID, r.Header.Get(trainingLeaseHeader))
+	job, err := deps.Store.GetTrainingJob(r.Context(), chi.URLParam(r, "job_id"))
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -1081,18 +1059,11 @@ func (deps ServerDeps) handleTrainingGoldResult(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusBadRequest, errors.New("gold result status must be frozen or failed"))
 		return
 	}
-	itemCount := 0
-	if request.Status == "frozen" && len(request.Items) > 0 {
-		inputs := make([]domain.TrainingGoldItemInput, 0, len(request.Items))
+	var items []domain.TrainingGoldItemInput
+	if request.Status == "frozen" {
 		for _, item := range request.Items {
-			inputs = append(inputs, item.toInput())
+			items = append(items, item.toInput())
 		}
-		inserted, err := deps.Store.InsertTrainingGoldItems(r.Context(), request.GoldSetID, inputs)
-		if err != nil {
-			writeStoreError(w, err)
-			return
-		}
-		itemCount = inserted
 	}
 	provenance := request.Provenance
 	if request.Status == "failed" {
@@ -1101,21 +1072,25 @@ func (deps ServerDeps) handleTrainingGoldResult(w http.ResponseWriter, r *http.R
 		}
 		provenance["freeze_failure_reasons"] = request.FailureReasons
 	}
-	now := time.Now().UTC()
-	var frozenAt *time.Time
-	if request.Status == "frozen" {
-		frozenAt = &now
-	}
-	goldSet, err := deps.Store.UpdateTrainingGoldSetState(r.Context(), domain.UpdateTrainingGoldSetStateInput{
-		GoldSetID: request.GoldSetID, Status: request.Status, ContentHash: request.ContentHash,
-		ItemCount: int64(itemCount), LabelStats: request.LabelStats, StrataSummary: request.StrataSummary,
-		Provenance: provenance, SplitManifestURI: request.SplitManifestURI, FrozenAt: frozenAt,
+	receipt, err := deps.Store.StoreTrainingResult(r.Context(), domain.StoreTrainingResultInput{
+		JobID: job.JobID, LeaseToken: r.Header.Get(trainingLeaseHeader),
+		GoldFreeze: &domain.TrainingGoldFreezeResult{Items: items, State: domain.UpdateTrainingGoldSetStateInput{
+			GoldSetID: request.GoldSetID, Status: request.Status, ContentHash: request.ContentHash,
+			ItemCount: int64(len(items)), LabelStats: request.LabelStats, StrataSummary: request.StrataSummary,
+			Provenance: provenance, SplitManifestURI: request.SplitManifestURI,
+		}},
 	})
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, goldSet)
+	// An earlier worker of this job may have ended the freeze the other way.
+	var goldSet domain.TrainingGoldSetRecord
+	if err := json.Unmarshal(receipt, &goldSet); err != nil || goldSet.Status != request.Status {
+		writeStoreError(w, store.Conflictf("the freeze has already ended: the gold set is %s", goldSet.Status))
+		return
+	}
+	writeJSON(w, http.StatusOK, receipt)
 }
 
 // trainingSyncResult is the worker's flat contract: status fields at the top
@@ -1137,8 +1112,7 @@ type trainingSyncResult struct {
 }
 
 func (deps ServerDeps) handleTrainingStatusResult(w http.ResponseWriter, r *http.Request) {
-	jobID := strings.TrimSpace(chi.URLParam(r, "job_id"))
-	job, err := deps.Store.GetHeldTrainingJob(r.Context(), jobID, r.Header.Get(trainingLeaseHeader))
+	job, err := deps.Store.GetTrainingJob(r.Context(), chi.URLParam(r, "job_id"))
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -1155,10 +1129,16 @@ func (deps ServerDeps) handleTrainingStatusResult(w http.ResponseWriter, r *http
 	}
 	// A promotion or rollback that lands in between makes the store refuse the
 	// write; the gate is then evaluated again, for the new active version.
-	var updated domain.TrainingModelStatusRecord
+	var receipt json.RawMessage
 	for range 3 {
-		updated, err = storeTrainingSyncResult(r.Context(), deps.Store, job.ModelKey, result)
-		if !errors.Is(err, store.ErrConflict) {
+		var status domain.TrainingModelStatusRecord
+		if status, err = judgeTrainingSync(r.Context(), deps.Store, job.ModelKey, result); err != nil {
+			break
+		}
+		receipt, err = deps.Store.StoreTrainingResult(r.Context(), domain.StoreTrainingResultInput{
+			JobID: job.JobID, LeaseToken: r.Header.Get(trainingLeaseHeader), ModelStatus: &status,
+		})
+		if !errors.Is(err, store.ErrActiveVersionChanged) {
 			break
 		}
 	}
@@ -1166,13 +1146,13 @@ func (deps ServerDeps) handleTrainingStatusResult(w http.ResponseWriter, r *http
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, updated)
+	writeJSON(w, http.StatusOK, receipt)
 }
 
-// storeTrainingSyncResult writes the model status with the server-side Gate A
+// judgeTrainingSync returns the model status with the server-side Gate A
 // evaluation (the trigger gate is computed HERE, from the policy row + the
 // fixed active-passes-gold precondition, never by the worker).
-func storeTrainingSyncResult(ctx context.Context, training trainingStore, modelKey string, result trainingSyncResult) (domain.TrainingModelStatusRecord, error) {
+func judgeTrainingSync(ctx context.Context, training trainingStore, modelKey string, result trainingSyncResult) (domain.TrainingModelStatusRecord, error) {
 	record, err := training.GetTrainingModelStatus(ctx, modelKey)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return domain.TrainingModelStatusRecord{}, err
@@ -1238,7 +1218,7 @@ func storeTrainingSyncResult(ctx context.Context, training trainingStore, modelK
 			"min_per_class_objects": policyRecord.MinPerClassObjects, "min_days": policyRecord.MinDays,
 		}
 	}
-	return training.UpsertTrainingModelStatus(ctx, record)
+	return record, nil
 }
 
 // goldItemWire is the training worker's gold-item wire shape; label_uri,

@@ -16,10 +16,7 @@ import (
 )
 
 type reviewContractStore interface {
-	CreateTrainingJob(context.Context, domain.CreateTrainingJobInput) (domain.TrainingJobRecord, error)
-	AcquireTrainingJobLease(context.Context, domain.AcquireTrainingJobLeaseInput) (domain.TrainingJobLeaseRecord, domain.TrainingJobRecord, error)
-	UpdateTrainingJobStatus(context.Context, domain.UpdateTrainingJobStatusInput) (domain.TrainingJobRecord, error)
-	UpdateTrainingGoldSetState(context.Context, domain.UpdateTrainingGoldSetStateInput) (domain.TrainingGoldSetRecord, error)
+	trainingResultStore
 	GetTrainingModelVersion(context.Context, string) (domain.TrainingModelVersionRecord, error)
 	ReviewActivity(context.Context, string, string) (domain.ReviewActivity, error)
 	CreateTrainingReviewFrame(context.Context, domain.TrainingReviewFrame) (domain.TrainingReviewFrame, error)
@@ -28,8 +25,6 @@ type reviewContractStore interface {
 	UpdateTrainingReviewFrame(context.Context, domain.UpdateTrainingReviewInput) (domain.TrainingReviewReceipt, error)
 	UpsertResource(context.Context, domain.UpsertResourceInput) (domain.ResourceRecord, error)
 	SoftDeleteResourceForUser(context.Context, string, string, string, time.Time) (domain.ResourceRecord, error)
-	CreateTrainingGoldSetDraft(context.Context, domain.CreateTrainingGoldSetInput) (domain.TrainingGoldSetRecord, error)
-	InsertTrainingGoldItems(context.Context, string, []domain.TrainingGoldItemInput) (int, error)
 }
 
 func TestMemoryTrainingReviewContract(t *testing.T) { trainingReviewContract(t, NewMemoryStore()) }
@@ -225,20 +220,13 @@ func trainingReviewContract(t *testing.T, s reviewContractStore) {
 		t.Fatalf("provenance after artifact deletion: %+v %v", retained, err)
 	}
 	// Gold membership revokes eligibility, without destroying prior retry receipts.
-	gold, err := s.CreateTrainingGoldSetDraft(ctx, domain.CreateTrainingGoldSetInput{ModelKey: f.ModelKey, CreatedByUserID: owner})
-	if err != nil {
-		t.Fatal(err)
-	}
+	gold := freezeGoldSet(t, s, f.ModelKey, sha, domain.TrainingGoldItemInput{ItemID: resource, ContentSHA256: sha, Slice: "held_out_test", LabelKind: "boxes"})
 	if pg, ok := s.(*PostgresStore); ok {
 		t.Cleanup(func() {
 			_, _ = pg.pool.Exec(ctx, `DELETE FROM control_training_gold_sets WHERE gold_set_id=$1`, gold.GoldSetID)
 			_, _ = pg.pool.Exec(ctx, `DELETE FROM control_resources WHERE resource_id=$1`, resource)
 			_, _ = pg.pool.Exec(ctx, `DELETE FROM control_resources WHERE resource_id=$1`, predictionID)
 		})
-	}
-	_, err = s.InsertTrainingGoldItems(ctx, gold.GoldSetID, []domain.TrainingGoldItemInput{{ItemID: resource, ContentSHA256: sha, Slice: "held_out_test", LabelKind: "boxes", SourceRef: domain.JSONMap{}, Metadata: domain.JSONMap{}, StrataTags: domain.JSONMap{}}})
-	if err != nil {
-		t.Fatal(err)
 	}
 	if _, err = s.GetTrainingReviewFrame(ctx, f.FrameID, f.ModelKey, owner); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("gold read: %v", err)
@@ -334,19 +322,9 @@ func reviewScoreContract(t *testing.T, s reviewContractStore) {
 		t.Fatal(activity, err)
 	}
 	// A leased training success produces exactly one candidate, never a new active model.
-	g, e := s.CreateTrainingGoldSetDraft(ctx, domain.CreateTrainingGoldSetInput{ModelKey: model, CreatedByUserID: owner})
-	if e != nil {
-		t.Fatal(e)
-	}
-	for _, state := range []string{"freezing", "frozen"} {
-		g, e = s.UpdateTrainingGoldSetState(ctx, domain.UpdateTrainingGoldSetStateInput{GoldSetID: g.GoldSetID, Status: state, ContentHash: frames[0].SourceSHA256})
-		if e != nil {
-			t.Fatal(e)
-		}
-	}
 	request.JobType = "training.assemble"
 	request.Params["purpose"] = "finetune_mix"
-	request.Params["gold_content_hash"] = g.ContentHash
+	request.Params["gold_content_hash"] = freezeGoldSet(t, s, model, frames[0].SourceSHA256).ContentHash
 	job, err = s.CreateTrainingJob(ctx, request)
 	if err != nil {
 		t.Fatal(err)

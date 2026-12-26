@@ -836,9 +836,7 @@ func TestARetrainRequestIsStoredBeforeItsJobIsSent(t *testing.T) {
 				t.Fatal(err)
 			}
 			status.RetrainGate = true
-			if _, err := mem.UpsertTrainingModelStatus(t.Context(), status); err != nil {
-				t.Fatal(err)
-			}
+			setModelStatus(t, mem, status)
 			if rec, _ := doJSON(t, router, http.MethodPost, model+"/retrain-request", map[string]any{"note": "more labels"}); rec.Code != test.code {
 				t.Fatalf("retrain dispatch = %d body=%s", rec.Code, rec.Body.String())
 			}
@@ -977,8 +975,14 @@ func TestTrainingBenchmarkResultComesFromItsRunningJob(t *testing.T) {
 		}
 		return job["job_id"].(string)
 	}
-	benchmark, sync := dispatch("/benchmark/run"), dispatch("/sync")
-	workers := map[string]http.Handler{benchmark: asTrainingWorker(t, router, benchmark), sync: asTrainingWorker(t, router, sync)}
+	benchmark, over, sync := dispatch("/benchmark/run"), dispatch("/benchmark/run"), dispatch("/sync")
+	workers := map[string]http.Handler{}
+	for _, jobID := range []string{benchmark, over, sync} {
+		workers[jobID] = asTrainingWorker(t, router, jobID)
+	}
+	if rec, _ := doJSON(t, workers[over], http.MethodPatch, "/v2/training/jobs/"+over+"/status", map[string]any{"status": "failed"}); rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body)
+	}
 	post := func(jobID, key, value string) int {
 		body := map[string]any{
 			"model_version_id": store.TrainingSeedVersionID, "gold_set_id": goldSetID, "gold_set_content_hash": goldHash,
@@ -992,6 +996,7 @@ func TestTrainingBenchmarkResultComesFromItsRunningJob(t *testing.T) {
 	}
 	for name, code := range map[string]int{
 		"a sync job":          post(sync, "", ""),
+		"a job that is over":  post(over, "", ""),
 		"another version":     post(benchmark, "model_version_id", other.VersionID),
 		"another gold set":    post(benchmark, "gold_set_id", "another"),
 		"another gold digest": post(benchmark, "gold_set_content_hash", "another"),
@@ -1003,12 +1008,88 @@ func TestTrainingBenchmarkResultComesFromItsRunningJob(t *testing.T) {
 	if code := post(benchmark, "", ""); code != http.StatusOK {
 		t.Fatalf("result of the running benchmark = %d", code)
 	}
-	if rec, _ := doJSON(t, workers[benchmark], http.MethodPatch, "/v2/training/jobs/"+benchmark+"/status", map[string]any{"status": "succeeded"}); rec.Code != http.StatusOK {
-		t.Fatalf("status = %d body=%s", rec.Code, rec.Body)
+}
+
+// A worker sends its result until it gets an answer, so an answer that was lost
+// must not cost the job its good end.
+func TestATrainingResultThatIsSentAgainGetsTheFirstAnswer(t *testing.T) {
+	t.Parallel()
+	router, _, _ := newTrainingTestRouter(t)
+	model := "/v2/training/models/" + store.TrainingSeedModelKey
+	goldSetID, goldHash := freezeGoldViaAPI(t, router, store.TrainingSeedModelKey, "populated")
+	_, draft := doJSON(t, router, http.MethodPost, model+"/gold-sets", nil)
+	for _, result := range []struct {
+		dispatch, route string
+		body            map[string]any
+	}{
+		{model + "/sync", "/status-result", map[string]any{"reviewed_images": 64}},
+		{model + "/benchmark/run", "/benchmark-result", map[string]any{
+			"model_version_id": store.TrainingSeedVersionID, "gold_set_id": goldSetID, "gold_set_content_hash": goldHash,
+			"metric_schema": "detection.v1", "kernel_version": "yolov5_two_pass/v1", "metrics": passingDetectionMetrics(0.83),
+		}},
+		{fmt.Sprintf("%s/gold-sets/%s/freeze", model, draft["gold_set_id"]), "/gold-result", map[string]any{
+			"status": "frozen", "content_hash": "next", "items": []any{map[string]any{"item_id": "tile"}},
+		}},
+	} {
+		rec, dispatched := doJSON(t, router, http.MethodPost, result.dispatch, nil)
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("dispatch %s = %d body=%s", result.dispatch, rec.Code, rec.Body)
+		}
+		job := "/v2/training/jobs/" + dispatched["job_id"].(string)
+		worker := asTrainingWorker(t, router, dispatched["job_id"].(string))
+		var first string
+		for _, when := range []string{"first", "again", "after the end"} {
+			if when == "after the end" {
+				if rec, _ := doJSON(t, worker, http.MethodPatch, job+"/status", map[string]any{"status": "succeeded"}); rec.Code != http.StatusOK {
+					t.Fatalf("status = %d body=%s", rec.Code, rec.Body)
+				}
+			}
+			rec, _ := doJSON(t, worker, http.MethodPost, job+result.route, result.body)
+			if first == "" {
+				first = rec.Body.String()
+			}
+			if rec.Code != http.StatusOK || rec.Body.String() != first {
+				t.Errorf("%s %s = %d body=%s, want the answer %s", result.route, when, rec.Code, rec.Body, first)
+			}
+		}
+		if _, ended := doJSON(t, router, http.MethodGet, job, nil); ended["status"] != "succeeded" {
+			t.Errorf("the job of %s is %v, want it succeeded", result.route, ended["status"])
+		}
 	}
-	if code := post(benchmark, "", ""); code != http.StatusConflict {
-		t.Fatalf("result of a finished benchmark = %d, want 409", code)
+}
+
+// The next worker of a job may find out the opposite of what the one before it
+// has reported. Its job must not end as if that had counted.
+func TestAGoldFreezeEndsOnce(t *testing.T) {
+	t.Parallel()
+	router, mem, _ := newTrainingTestRouter(t)
+	sets := "/v2/training/models/" + store.TrainingSeedModelKey + "/gold-sets"
+	_, draft := doJSON(t, router, http.MethodPost, sets, nil)
+	goldSetID := draft["gold_set_id"].(string)
+	_, dispatched := doJSON(t, router, http.MethodPost, sets+"/"+goldSetID+"/freeze", nil)
+	jobID := dispatched["job_id"].(string)
+	worker := asTrainingWorker(t, router, jobID)
+	for _, report := range []struct {
+		status string
+		want   int
+	}{{"failed", http.StatusOK}, {"frozen", http.StatusConflict}, {"failed", http.StatusOK}} {
+		if rec, _ := doJSON(t, worker, http.MethodPost, "/v2/training/jobs/"+jobID+"/gold-result", map[string]any{"status": report.status}); rec.Code != report.want {
+			t.Errorf("%s = %d body=%s, want %d", report.status, rec.Code, rec.Body, report.want)
+		}
 	}
+	if gold, err := mem.GetTrainingGoldSet(t.Context(), goldSetID); err != nil || gold.Status != "failed" {
+		t.Fatalf("the gold set is %+v (err %v), want it failed", gold, err)
+	}
+}
+
+// setModelStatus puts the outcome of a sync in place.
+func setModelStatus(t *testing.T, mem *store.MemoryStore, status domain.TrainingModelStatusRecord) {
+	t.Helper()
+	model, err := mem.GetTrainingModel(t.Context(), status.ModelKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem.SeedTrainingModel(model, domain.TrainingDomainRecord{}, domain.TrainingLineageRecord{}, domain.TrainingModelVersionRecord{}, status, domain.TrainingGatePolicyRecord{}, nil)
 }
 
 // A worker can lose its job while it works on it. What it sends after that must

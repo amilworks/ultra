@@ -264,3 +264,34 @@ func TestValidateRequiresSecretEncryptionKeyWhenBisqueIsConfiguredInProduction(t
 		t.Fatalf("Validate() error = %v, want nil with BisQue secret key", err)
 	}
 }
+
+// The server would use the default without a word, and no worker would get an image job.
+func TestValidateRefusesTheOldNameOfTheImageJobsSubject(t *testing.T) {
+	const oldName, newName = "ULTRA_CONTROL_NATS_DATA_AGENT_JOBS_SUBJECT", "ULTRA_CONTROL_NATS_IMAGE_JOBS_SUBJECT"
+	for _, test := range []struct {
+		old, new string
+		refused  bool
+	}{
+		{old: "lab.images", refused: true},
+		{old: "lab.images", new: "lab.other", refused: true},
+		{old: "lab.images", new: "lab.images"},
+		{old: "ultra.data_agent.jobs"}, // the default
+		{new: "lab.images"},
+	} {
+		t.Setenv(oldName, test.old)
+		t.Setenv(newName, test.new)
+
+		err := Load().Validate()
+
+		switch {
+		case !test.refused:
+			if err != nil {
+				t.Errorf("old name %q, new name %q: %v", test.old, test.new, err)
+			}
+		case err == nil || !strings.Contains(err.Error(), oldName) || !strings.Contains(err.Error(), newName):
+			t.Errorf("old name %q, new name %q: %v, want a sentence with both names", test.old, test.new, err)
+		case strings.Contains(err.Error(), "lab."):
+			t.Errorf("the message has a value: %v", err)
+		}
+	}
+}

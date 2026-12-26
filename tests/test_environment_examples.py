@@ -25,8 +25,11 @@ NOT_SETTINGS = {
     "ULTRA_RARESPOT_SERVING",  # given to the detector by the worker of a run
     "YOLOV5_CONFIG_DIR",  # given to YOLOv5, not read
 }
-# Read, but not for anybody to set: docker-compose.yml has it for the local stack.
-NOT_OFFERED = {"ULTRA_CONTROL_ALLOW_DEV_AUTH_IN_PRODUCTION"}
+# Read, but not for anybody to set.
+NOT_OFFERED = {
+    "ULTRA_CONTROL_ALLOW_DEV_AUTH_IN_PRODUCTION",  # docker-compose.yml has it for the local stack
+    "ULTRA_CONTROL_NATS_DATA_AGENT_JOBS_SUBJECT",  # an old name, which the control plane refuses
+}
 READ_BY_OTHERS = {"CUDA_VISIBLE_DEVICES"}
 
 CONTROL_PLANE = ("backend/controlplane", "*.go")
@@ -66,7 +69,7 @@ def test_the_control_plane_and_its_workers_name_the_subjects_alike():
     """They meet in NATS. With two names for one subject, setting one of them parts them."""
     control, workers = (
         {name for name in constants if re.fullmatch(r"ULTRA_CONTROL_NATS_\w+_SUBJECT", name)}
-        for constants in (constants_in(CONTROL_PLANE), constants_in(WORKERS))
+        for constants in (constants_in(CONTROL_PLANE) - NOT_OFFERED, constants_in(WORKERS))
     )
 
     assert control == workers

@@ -179,6 +179,11 @@ func Load() Config {
 		RunEventDeltaRetention: envDurationSeconds("ULTRA_CONTROL_RUN_EVENT_DELTA_TTL_SECONDS", 0),
 		WorkerToken:            envString("ULTRA_CONTROL_WORKER_TOKEN", ""),
 	}
+	// Under its old name the subject would not count, and no worker would get the image jobs.
+	if envString("ULTRA_CONTROL_NATS_DATA_AGENT_JOBS_SUBJECT", cfg.NATSImageJobsSubject) != cfg.NATSImageJobsSubject {
+		note(errors.New("ULTRA_CONTROL_NATS_DATA_AGENT_JOBS_SUBJECT must be renamed to " +
+			"ULTRA_CONTROL_NATS_IMAGE_JOBS_SUBJECT, which has another value"))
+	}
 	for _, check := range settings {
 		note(check())
 	}

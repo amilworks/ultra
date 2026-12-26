@@ -5206,21 +5206,6 @@ func TestV2UploadCatalogPersistsImageHeaderMetadataForResourceSearch(t *testing.
 	}
 }
 
-func TestParseJPEGEXIFMetadataExtractsCameraAndFocalLength(t *testing.T) {
-	t.Parallel()
-
-	metadata := parseJPEGEXIFMetadata(testJPEGWithEXIFMetadata(t))
-	if metadata["camera_make"] != "OpenAI" || metadata["camera_model"] != "UltraCam" {
-		t.Fatalf("camera metadata = %+v, want OpenAI UltraCam", metadata)
-	}
-	if metadata["iso"] != float64(800) {
-		t.Fatalf("iso = %v, want 800", metadata["iso"])
-	}
-	if metadata["focal_length_mm"] != float64(35) {
-		t.Fatalf("focal_length_mm = %v, want 35", metadata["focal_length_mm"])
-	}
-}
-
 func TestV2ResourcesListMigratesExistingUploadsOnceThenUsesCatalog(t *testing.T) {
 	t.Parallel()
 
@@ -9217,14 +9202,6 @@ func TestOmeTiffUploadViewerKeepsScientificMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse uploaded OME-TIFF resource: %v", err)
 	}
-	omeDescription, err := tiffImageDescription(matches[0])
-	prefixLength := len(omeDescription)
-	if prefixLength > 120 {
-		prefixLength = 120
-	}
-	if err != nil || !strings.Contains(omeDescription, `<Pixels`) {
-		t.Fatalf("OME-TIFF fixture description err=%v prefix=%q, want OME Pixels metadata", err, omeDescription[:prefixLength])
-	}
 	descriptor := uploadImageDescriptorForPath(matches[0], record.ContentType)
 	if descriptor.OME == nil {
 		t.Fatalf("OME-TIFF descriptor = %+v, want parsed OME metadata", descriptor)
@@ -12779,59 +12756,6 @@ func testJPEGBytes(t *testing.T, width int, height int) []byte {
 	return buffer.Bytes()
 }
 
-func testJPEGWithEXIFMetadata(t *testing.T) []byte {
-	t.Helper()
-	tiffData := make([]byte, 0, 128)
-	tiffData = append(tiffData, 'I', 'I')
-	tiffData = binary.LittleEndian.AppendUint16(tiffData, 42)
-	tiffData = binary.LittleEndian.AppendUint32(tiffData, 8)
-	ifd0Offset := len(tiffData)
-	tiffData = binary.LittleEndian.AppendUint16(tiffData, 3)
-	ifd0EntriesOffset := len(tiffData)
-	tiffData = append(tiffData, make([]byte, 3*12)...)
-	tiffData = binary.LittleEndian.AppendUint32(tiffData, 0)
-	appendASCII := func(value string) uint32 {
-		offset := uint32(len(tiffData))
-		tiffData = append(tiffData, value...)
-		tiffData = append(tiffData, 0)
-		return offset
-	}
-	makeOffset := appendASCII("OpenAI")
-	modelOffset := appendASCII("UltraCam")
-	exifOffset := uint32(len(tiffData))
-	tiffData = binary.LittleEndian.AppendUint16(tiffData, 2)
-	exifEntriesOffset := len(tiffData)
-	tiffData = append(tiffData, make([]byte, 2*12)...)
-	tiffData = binary.LittleEndian.AppendUint32(tiffData, 0)
-	focalOffset := uint32(len(tiffData))
-	tiffData = binary.LittleEndian.AppendUint32(tiffData, 35)
-	tiffData = binary.LittleEndian.AppendUint32(tiffData, 1)
-	putEntry := func(offset int, tag uint16, typ uint16, count uint32, value uint32) {
-		binary.LittleEndian.PutUint16(tiffData[offset:offset+2], tag)
-		binary.LittleEndian.PutUint16(tiffData[offset+2:offset+4], typ)
-		binary.LittleEndian.PutUint32(tiffData[offset+4:offset+8], count)
-		binary.LittleEndian.PutUint32(tiffData[offset+8:offset+12], value)
-	}
-	putEntry(ifd0EntriesOffset, 0x010f, 2, uint32(len("OpenAI")+1), makeOffset)
-	putEntry(ifd0EntriesOffset+12, 0x0110, 2, uint32(len("UltraCam")+1), modelOffset)
-	putEntry(ifd0EntriesOffset+24, 0x8769, 4, 1, exifOffset)
-	isoValue := make([]byte, 4)
-	binary.LittleEndian.PutUint16(isoValue, 800)
-	putEntry(exifEntriesOffset, 0x8827, 3, 1, binary.LittleEndian.Uint32(isoValue))
-	putEntry(exifEntriesOffset+12, 0x920a, 5, 1, focalOffset)
-	if ifd0Offset != 8 {
-		t.Fatalf("unexpected IFD0 offset %d", ifd0Offset)
-	}
-	payload := append([]byte("Exif\x00\x00"), tiffData...)
-	if len(payload)+2 > math.MaxUint16 {
-		t.Fatalf("EXIF payload too large")
-	}
-	jpegBytes := []byte{0xff, 0xd8, 0xff, 0xe1, byte((len(payload) + 2) >> 8), byte(len(payload) + 2)}
-	jpegBytes = append(jpegBytes, payload...)
-	jpegBytes = append(jpegBytes, 0xff, 0xd9)
-	return jpegBytes
-}
-
 func testRGBPNGBytes(t *testing.T, width int, height int, pixels []color.RGBA) []byte {
 	t.Helper()
 	if width <= 0 || height <= 0 {
@@ -12851,46 +12775,6 @@ func testRGBPNGBytes(t *testing.T, width int, height int, pixels []color.RGBA) [
 		t.Fatalf("encode test RGB PNG: %v", err)
 	}
 	return buffer.Bytes()
-}
-
-// Both claims are only a little above the limits, so that this test does no harm if they are gone.
-func TestOMEMetadataDoesNotFollowEveryClaim(t *testing.T) {
-	describe := func(claims string) (*omeTIFFMetadata, error) {
-		text := `<OME><Image><Pixels SizeX="4" SizeY="4" ` + claims + `</Pixels></Image></OME>`
-		// A TIFF whose only page has only a description. The text begins at byte 26.
-		file := append([]byte("II*\x00"), 8, 0, 0, 0, 1, 0, 14, 1, 2, 0)
-		file = binary.LittleEndian.AppendUint32(file, uint32(len(text)))
-		file = append(file, 26, 0, 0, 0, 0, 0, 0, 0)
-		path := filepath.Join(t.TempDir(), "claims.ome.tif")
-		if err := os.WriteFile(path, append(file, text...), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return omeTIFFMetadataForPath(path)
-	}
-	for channels, isFine := range map[int]bool{omeMaxChannels: true, omeMaxChannels + 1: false} {
-		meta, err := describe(fmt.Sprintf(`SizeC="%d">`, channels))
-		if (err == nil) != isFine {
-			t.Errorf("%d channels: %v", channels, err)
-		}
-		if isFine && err == nil && len(meta.ChannelNames) != channels {
-			t.Errorf("%d channels have %d names", channels, len(meta.ChannelNames))
-		}
-	}
-	const half = omeMaxPlanes/2 + 10
-	meta, err := describe(fmt.Sprintf(`DimensionOrder="XYCZT" SizeT="%d">`+
-		`<TiffData PlaneCount="%d"/><TiffData IFD="%d" FirstT="%d" PlaneCount="%d"/><TiffData IFD="7" FirstT="9"/>`,
-		2*half, half, half, half, half))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(meta.TiffData) != omeMaxPlanes {
-		t.Errorf("%d planes are kept", len(meta.TiffData))
-	}
-	for _, plane := range []int{0, half, 2*half - 1} {
-		if got := omeIFDForSelection(meta, omePlaneKey{T: plane}); got != plane {
-			t.Errorf("time %d is on page %d", plane, got)
-		}
-	}
 }
 
 func testOmeTIFFStackBytes(t *testing.T, width int, height int, depth int, channels int, channelNames []string, values []uint16) []byte {

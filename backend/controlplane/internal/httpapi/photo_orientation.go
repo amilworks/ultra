@@ -3,12 +3,14 @@ package httpapi
 import (
 	"image"
 	"image/color"
+
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/tiffmeta"
 )
 
 // uprightPhoto turns a photo as it was seen, like a browser does. EXIF numbers the ways to hold a camera from 1, which
 // is upright, to 8.
 func uprightPhoto(photo image.Image, path string) image.Image {
-	orientation, _ := uploadEXIFMetadataForPath(path, "image/jpeg")["orientation"].(float64)
+	orientation, _ := tiffmeta.EXIF(path, "image/jpeg")["orientation"].(float64)
 	if orientation < 2 || orientation > 8 {
 		return photo
 	}

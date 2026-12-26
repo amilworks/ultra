@@ -9,7 +9,6 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"image"
@@ -38,6 +37,7 @@ import (
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/tiffmeta"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
@@ -6614,8 +6614,9 @@ func (deps ServerDeps) writeOMETiffUploadViewer(w http.ResponseWriter, record re
 		"histogram": "/v2/uploads/" + fileIDSegment + "/histogram",
 	}
 	selectedZ := positiveIntOr(meta.SizeZ, 1) / 2
-	selectedC := omeDefaultChannelIndex(meta)
-	channelColors := omeChannelColorStrings(meta)
+	selectedC := meta.DefaultChannel()
+	channelColors := meta.Colors()
+	spacing := meta.Spacing()
 	// OME-TIFF is non-medical microscopy: 2D-only for now. The multichannel 3D render
 	// is not shippable yet, so we lead with reliable 2D + first-class Z/T scrubbing.
 	// volume_mode stays "slice_stack" below so the 2D Z scrub still knows it is a
@@ -6625,7 +6626,7 @@ func (deps ServerDeps) writeOMETiffUploadViewer(w http.ResponseWriter, record re
 	displayCapabilities := []string{"slice_navigation", "intensity_window"}
 	viewerCapabilities := []string{"webgl_first_paint", "direct_delivery", "linear_sampling", "slice_navigation"}
 	measurementPolicy := "pixel-only"
-	if omeHasPhysicalSpacing(meta) {
+	if meta.HasSpacing() {
 		displayCapabilities = append(displayCapabilities, "physical_scale")
 		viewerCapabilities = append(viewerCapabilities, "physical_scale")
 		measurementPolicy = "spacing-aware"
@@ -6665,13 +6666,13 @@ func (deps ServerDeps) writeOMETiffUploadViewer(w http.ResponseWriter, record re
 			"z":                positiveIntOr(meta.SizeZ, 1),
 			"t":                positiveIntOr(meta.SizeT, 1),
 			"ch":               positiveIntOr(meta.SizeC, 1),
-			"pixel_depth":      omePixelDepth(meta),
-			"pixel_format":     omePixelFormat(meta),
-			"pixel_size":       []float64{positiveFloatOr(meta.PhysicalSizeX, 1), positiveFloatOr(meta.PhysicalSizeY, 1), positiveFloatOr(meta.PhysicalSizeZ, 1), 1},
+			"pixel_depth":      meta.PixelDepth(),
+			"pixel_format":     meta.PixelFormat(),
+			"pixel_size":       []float64{spacing["x"], spacing["y"], spacing["z"], 1},
 			"pixel_units":      []string{nonEmptyString(meta.PhysicalUnitX, "px"), nonEmptyString(meta.PhysicalUnitY, "px"), nonEmptyString(meta.PhysicalUnitZ, "slice"), "frame"},
 			"channel_names":    meta.ChannelNames,
 			"display_channels": []int{selectedC},
-			"channel_colors":   omeChannelColorPayload(meta),
+			"channel_colors":   omeChannelColorPayload(channelColors),
 			"units":            "physical",
 		},
 		"display_defaults": map[string]any{
@@ -6694,7 +6695,7 @@ func (deps ServerDeps) writeOMETiffUploadViewer(w http.ResponseWriter, record re
 			"dims_order":       imageInfo.DimsOrder,
 			"array_shape":      imageInfo.ArrayShape,
 			"array_dtype":      imageInfo.ArrayDType,
-			"physical_spacing": omePhysicalSpacing(meta),
+			"physical_spacing": spacing,
 			"scene":            meta.SceneName,
 			"scene_count":      positiveIntOr(meta.SceneCount, 1),
 			"header": map[string]string{
@@ -9524,8 +9525,8 @@ func uploadCatalogMetadataForPath(path string, record resourceRecord) domain.JSO
 	if header := uploadImageHeaderMetadataForPath(path, record); len(header) > 0 {
 		metadata["image_header"] = header
 	}
-	if exif := uploadEXIFMetadataForPath(path, record.ContentType); len(exif) > 0 {
-		metadata["exif"] = exif
+	if exif := tiffmeta.EXIF(path, record.ContentType); len(exif) > 0 {
+		metadata["exif"] = domain.JSONMap(exif)
 	}
 	return metadata
 }
@@ -9585,7 +9586,7 @@ func uploadImageHeaderMetadataForPath(path string, record resourceRecord) domain
 		"source_metadata_reader": "catalog_header",
 	}
 	if descriptor.OME != nil {
-		header["physical_spacing"] = omePhysicalSpacing(descriptor.OME)
+		header["physical_spacing"] = descriptor.OME.Spacing()
 		header["scene"] = descriptor.OME.SceneName
 		header["scene_count"] = float64(positiveIntOr(descriptor.OME.SceneCount, 1))
 		header["microscopy"] = domain.JSONMap{
@@ -10148,95 +10149,7 @@ type uploadImageDescriptor struct {
 	ArrayShape   []int
 	ArrayDType   string
 	Warnings     []string
-	OME          *omeTIFFMetadata
-}
-
-func uploadImageDimensions(path string) (int, int, []string) {
-	descriptor := uploadImageDescriptorForPath(path, "")
-	return descriptor.Width, descriptor.Height, descriptor.Warnings
-}
-
-type omeTIFFMetadata struct {
-	DimensionOrder  string
-	SizeT           int
-	SizeC           int
-	SizeZ           int
-	SizeY           int
-	SizeX           int
-	PixelType       string
-	SignificantBits int
-	PhysicalSizeX   float64
-	PhysicalSizeY   float64
-	PhysicalSizeZ   float64
-	PhysicalUnitX   string
-	PhysicalUnitY   string
-	PhysicalUnitZ   string
-	SceneName       string
-	SceneCount      int
-	ChannelNames    []string
-	ChannelColors   []string
-	Channels        []omeChannelMetadata
-	TiffData        map[omePlaneKey]int
-}
-
-type omeChannelMetadata struct {
-	Name             string
-	Fluor            string
-	Color            string
-	IlluminationType string
-	AcquisitionMode  string
-}
-
-type omePlaneKey struct {
-	T int
-	Z int
-	C int
-}
-
-type omeXMLDocument struct {
-	Images []omeXMLImage `xml:"Image"`
-}
-
-type omeXMLImage struct {
-	ID              string       `xml:"ID,attr"`
-	Name            string       `xml:"Name,attr"`
-	AcquisitionDate string       `xml:"AcquisitionDate"`
-	Pixels          omeXMLPixels `xml:"Pixels"`
-}
-
-type omeXMLPixels struct {
-	DimensionOrder    string           `xml:"DimensionOrder,attr"`
-	Type              string           `xml:"Type,attr"`
-	SignificantBits   int              `xml:"SignificantBits,attr"`
-	SizeT             int              `xml:"SizeT,attr"`
-	SizeC             int              `xml:"SizeC,attr"`
-	SizeZ             int              `xml:"SizeZ,attr"`
-	SizeY             int              `xml:"SizeY,attr"`
-	SizeX             int              `xml:"SizeX,attr"`
-	PhysicalSizeX     float64          `xml:"PhysicalSizeX,attr"`
-	PhysicalSizeY     float64          `xml:"PhysicalSizeY,attr"`
-	PhysicalSizeZ     float64          `xml:"PhysicalSizeZ,attr"`
-	PhysicalSizeXUnit string           `xml:"PhysicalSizeXUnit,attr"`
-	PhysicalSizeYUnit string           `xml:"PhysicalSizeYUnit,attr"`
-	PhysicalSizeZUnit string           `xml:"PhysicalSizeZUnit,attr"`
-	Channels          []omeXMLChannel  `xml:"Channel"`
-	TiffData          []omeXMLTiffData `xml:"TiffData"`
-}
-
-type omeXMLChannel struct {
-	Name             string `xml:"Name,attr"`
-	Fluor            string `xml:"Fluor,attr"`
-	Color            string `xml:"Color,attr"`
-	IlluminationType string `xml:"IlluminationType,attr"`
-	AcquisitionMode  string `xml:"AcquisitionMode,attr"`
-}
-
-type omeXMLTiffData struct {
-	IFD        int `xml:"IFD,attr"`
-	FirstT     int `xml:"FirstT,attr"`
-	FirstZ     int `xml:"FirstZ,attr"`
-	FirstC     int `xml:"FirstC,attr"`
-	PlaneCount int `xml:"PlaneCount,attr"`
+	OME          *tiffmeta.OME
 }
 
 func uploadImageDescriptorForPath(path string, contentType string) uploadImageDescriptor {
@@ -10261,7 +10174,7 @@ func uploadImageDescriptorForPath(path string, contentType string) uploadImageDe
 	}
 	channelCount, dtype := uploadImageProfileFromConfig(config, contentType)
 	dimsOrder, shape := uploadArrayLayout(height, width, channelCount)
-	if omeMeta, err := omeTIFFMetadataForPath(path); err == nil && omeMeta != nil {
+	if omeMeta, err := tiffmeta.ReadOME(path); err == nil {
 		return uploadImageDescriptorFromOME(config, omeMeta)
 	}
 	return uploadImageDescriptor{
@@ -10293,7 +10206,7 @@ func uploadImageDescriptorFallback(contentType string, warning string) uploadIma
 	}
 }
 
-func uploadImageDescriptorFromOME(config image.Config, meta *omeTIFFMetadata) uploadImageDescriptor {
+func uploadImageDescriptorFromOME(config image.Config, meta *tiffmeta.OME) uploadImageDescriptor {
 	width := meta.SizeX
 	if width < 1 {
 		width = config.Width
@@ -10320,7 +10233,7 @@ func uploadImageDescriptorFromOME(config image.Config, meta *omeTIFFMetadata) up
 	if channelCount < 1 {
 		channelCount = 1
 	}
-	dimsOrder := omeArrayDimsOrder(meta)
+	dimsOrder := meta.DimsOrder()
 	return uploadImageDescriptor{
 		Width:        width,
 		Height:       height,
@@ -10328,8 +10241,8 @@ func uploadImageDescriptorFromOME(config image.Config, meta *omeTIFFMetadata) up
 		TimeCount:    timeCount,
 		ChannelCount: channelCount,
 		DimsOrder:    dimsOrder,
-		ArrayShape:   omeArrayShape(meta, dimsOrder),
-		ArrayDType:   omePixelType(meta.PixelType),
+		ArrayShape:   meta.Shape(dimsOrder),
+		ArrayDType:   meta.DType(),
 		Warnings:     []string{},
 		OME:          meta,
 	}
@@ -10378,101 +10291,6 @@ func uploadArrayLayout(height int, width int, channelCount int) (string, []int) 
 	return "YXC", []int{height, width, channelCount}
 }
 
-// A description claims any size with a few characters, and each channel and each plane takes memory here.
-// No real file has so many channels. The planes above the limit are found by the order of the axes, see
-// omeIFDForSelection.
-const (
-	omeMaxChannels = 1 << 16
-	omeMaxPlanes   = 1 << 20
-)
-
-func omeTIFFMetadataForPath(path string) (*omeTIFFMetadata, error) {
-	description, err := tiffImageDescription(path)
-	if err != nil {
-		return nil, err
-	}
-	if !strings.Contains(description, "<OME") || !strings.Contains(description, "<Pixels") {
-		return nil, errors.New("OME metadata is not present")
-	}
-	var document omeXMLDocument
-	if err := xml.Unmarshal([]byte(description), &document); err != nil {
-		return nil, fmt.Errorf("OME metadata could not be parsed: %w", err)
-	}
-	if len(document.Images) == 0 {
-		return nil, errors.New("OME metadata has no images")
-	}
-	imageMeta := document.Images[0]
-	pixels := imageMeta.Pixels
-	if pixels.SizeX <= 0 || pixels.SizeY <= 0 {
-		return nil, errors.New("OME metadata has invalid pixel dimensions")
-	}
-	if pixels.SizeC > omeMaxChannels {
-		return nil, errors.New("OME metadata claims too many channels")
-	}
-	meta := &omeTIFFMetadata{
-		DimensionOrder:  strings.ToUpper(strings.TrimSpace(pixels.DimensionOrder)),
-		SizeT:           positiveIntOr(pixels.SizeT, 1),
-		SizeC:           positiveIntOr(pixels.SizeC, 1),
-		SizeZ:           positiveIntOr(pixels.SizeZ, 1),
-		SizeY:           positiveIntOr(pixels.SizeY, 1),
-		SizeX:           positiveIntOr(pixels.SizeX, 1),
-		PixelType:       strings.TrimSpace(pixels.Type),
-		SignificantBits: pixels.SignificantBits,
-		PhysicalSizeX:   pixels.PhysicalSizeX,
-		PhysicalSizeY:   pixels.PhysicalSizeY,
-		PhysicalSizeZ:   pixels.PhysicalSizeZ,
-		PhysicalUnitX:   strings.TrimSpace(pixels.PhysicalSizeXUnit),
-		PhysicalUnitY:   strings.TrimSpace(pixels.PhysicalSizeYUnit),
-		PhysicalUnitZ:   strings.TrimSpace(pixels.PhysicalSizeZUnit),
-		SceneName:       strings.TrimSpace(imageMeta.Name),
-		SceneCount:      len(document.Images),
-		TiffData:        map[omePlaneKey]int{},
-	}
-	if meta.DimensionOrder == "" {
-		meta.DimensionOrder = "XYCZT"
-	}
-	for index, channel := range pixels.Channels {
-		name := strings.TrimSpace(channel.Name)
-		if name == "" {
-			name = strings.TrimSpace(channel.Fluor)
-		}
-		if name == "" {
-			name = fmt.Sprintf("Channel %d", index+1)
-		}
-		colorHex := omeColorToHex(channel.Color, index)
-		meta.ChannelNames = append(meta.ChannelNames, name)
-		meta.ChannelColors = append(meta.ChannelColors, colorHex)
-		meta.Channels = append(meta.Channels, omeChannelMetadata{
-			Name:             name,
-			Fluor:            strings.TrimSpace(channel.Fluor),
-			Color:            colorHex,
-			IlluminationType: strings.TrimSpace(channel.IlluminationType),
-			AcquisitionMode:  strings.TrimSpace(channel.AcquisitionMode),
-		})
-	}
-	for len(meta.ChannelNames) < meta.SizeC {
-		index := len(meta.ChannelNames)
-		meta.ChannelNames = append(meta.ChannelNames, fmt.Sprintf("Channel %d", index+1))
-		meta.ChannelColors = append(meta.ChannelColors, omeColorToHex("", index))
-		meta.Channels = append(meta.Channels, omeChannelMetadata{
-			Name:  fmt.Sprintf("Channel %d", index+1),
-			Color: omeColorToHex("", index),
-		})
-	}
-	planes := 0
-	for _, entry := range pixels.TiffData {
-		planeCount := min(positiveIntOr(entry.PlaneCount, 1), omeMaxPlanes-planes)
-		planes += planeCount
-		for offset := 0; offset < planeCount; offset++ {
-			t, z, c := omePlaneCoordinatesForOffset(meta, entry.FirstT, entry.FirstZ, entry.FirstC, offset)
-			if t >= 0 && t < meta.SizeT && z >= 0 && z < meta.SizeZ && c >= 0 && c < meta.SizeC {
-				meta.TiffData[omePlaneKey{T: t, Z: z, C: c}] = entry.IFD + offset
-			}
-		}
-	}
-	return meta, nil
-}
-
 func positiveIntOr(value int, fallback int) int {
 	if value > 0 {
 		return value
@@ -10483,571 +10301,11 @@ func positiveIntOr(value int, fallback int) int {
 	return 1
 }
 
-func omePixelType(value string) string {
-	normalized := strings.ToLower(strings.TrimSpace(value))
-	switch normalized {
-	case "uint8", "uint16", "uint32", "int8", "int16", "int32", "float", "float32", "double", "float64":
-		if normalized == "float" {
-			return "float32"
-		}
-		if normalized == "double" {
-			return "float64"
-		}
-		return normalized
-	default:
-		return "unknown"
-	}
-}
-
-func omeArrayDimsOrder(meta *omeTIFFMetadata) string {
-	if meta == nil {
-		return "YX"
-	}
-	order := strings.ToUpper(strings.TrimSpace(meta.DimensionOrder))
-	if order == "" {
-		order = "XYCZT"
-	}
-	var axes []string
-	for index := len(order) - 1; index >= 0; index-- {
-		axis := order[index]
-		if axis == 'X' || axis == 'Y' {
-			continue
-		}
-		if omeAxisSize(meta, axis) > 1 {
-			axes = append(axes, string(axis))
-		}
-	}
-	axes = append(axes, "Y", "X")
-	return strings.Join(axes, "")
-}
-
-func omeArrayShape(meta *omeTIFFMetadata, dimsOrder string) []int {
-	if meta == nil {
-		return []int{1, 1}
-	}
-	shape := make([]int, 0, len(dimsOrder))
-	for _, axis := range strings.ToUpper(dimsOrder) {
-		shape = append(shape, omeAxisSize(meta, byte(axis)))
-	}
-	return shape
-}
-
-func omeAxisSize(meta *omeTIFFMetadata, axis byte) int {
-	if meta == nil {
-		return 1
-	}
-	switch axis {
-	case 'T':
-		return positiveIntOr(meta.SizeT, 1)
-	case 'C':
-		return positiveIntOr(meta.SizeC, 1)
-	case 'Z':
-		return positiveIntOr(meta.SizeZ, 1)
-	case 'Y':
-		return positiveIntOr(meta.SizeY, 1)
-	case 'X':
-		return positiveIntOr(meta.SizeX, 1)
-	default:
-		return 1
-	}
-}
-
-func omePlaneCoordinatesForOffset(meta *omeTIFFMetadata, firstT int, firstZ int, firstC int, offset int) (int, int, int) {
-	t, z, c := firstT, firstZ, firstC
-	order := strings.ToUpper(strings.TrimSpace(meta.DimensionOrder))
-	if order == "" {
-		order = "XYCZT"
-	}
-	for _, axis := range order {
-		if axis == 'X' || axis == 'Y' {
-			continue
-		}
-		switch axis {
-		case 'C':
-			c += offset
-			offset = c / meta.SizeC
-			c %= meta.SizeC
-		case 'Z':
-			z += offset
-			offset = z / meta.SizeZ
-			z %= meta.SizeZ
-		case 'T':
-			t += offset
-			offset = t / meta.SizeT
-			t %= meta.SizeT
-		}
-		if offset == 0 {
-			break
-		}
-	}
-	return t, z, c
-}
-
-func omeColorToHex(raw string, index int) string {
-	if value, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 32); err == nil {
-		bits := uint32(int32(value))
-		return fmt.Sprintf("#%06x", bits&0x00ffffff)
-	}
-	palette := []string{"#ffffff", "#00ff00", "#ff00ff", "#00ffff", "#ffcc00", "#ff4d4d", "#8fc8ff"}
-	return palette[index%len(palette)]
-}
-
-type tiffIFDEntry struct {
-	Tag        uint16
-	DataType   uint16
-	Count      uint32
-	ValueBytes [4]byte
-}
-
-func tiffImageDescription(path string) (string, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer func() {
-		_ = file.Close()
-	}()
-	order, firstIFDOffset, err := readClassicTIFFHeader(file)
-	if err != nil {
-		return "", err
-	}
-	entries, _, err := readClassicTIFFIFD(file, order, firstIFDOffset)
-	if err != nil {
-		return "", err
-	}
-	for _, entry := range entries {
-		if entry.Tag != 270 {
-			continue
-		}
-		raw, err := readTIFFEntryBytes(file, order, entry)
-		if err != nil {
-			return "", err
-		}
-		return strings.TrimRight(string(raw), "\x00"), nil
-	}
-	return "", errors.New("TIFF ImageDescription is not present")
-}
-
-func uploadEXIFMetadataForPath(path string, contentType string) domain.JSONMap {
-	normalizedType := strings.ToLower(strings.TrimSpace(contentType))
-	lowerPath := strings.ToLower(strings.TrimSpace(path))
-	if normalizedType != "image/jpeg" && normalizedType != "image/jpg" && !strings.HasSuffix(lowerPath, ".jpg") && !strings.HasSuffix(lowerPath, ".jpeg") {
-		return nil
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	defer func() {
-		_ = file.Close()
-	}()
-	data, err := io.ReadAll(io.LimitReader(file, 2<<20))
-	if err != nil {
-		return nil
-	}
-	return parseJPEGEXIFMetadata(data)
-}
-
-func parseJPEGEXIFMetadata(data []byte) domain.JSONMap {
-	tiffData, ok := jpegEXIFTIFFPayload(data)
-	if !ok {
-		return nil
-	}
-	metadata := parseEXIFTIFFMetadata(tiffData)
-	if len(metadata) == 0 {
-		return nil
-	}
-	return metadata
-}
-
-func jpegEXIFTIFFPayload(data []byte) ([]byte, bool) {
-	if len(data) < 4 || data[0] != 0xff || data[1] != 0xd8 {
-		return nil, false
-	}
-	offset := 2
-	for offset+4 <= len(data) {
-		for offset < len(data) && data[offset] == 0xff {
-			offset++
-		}
-		if offset >= len(data) {
-			return nil, false
-		}
-		marker := data[offset]
-		offset++
-		if marker == 0xd9 || marker == 0xda {
-			return nil, false
-		}
-		if offset+2 > len(data) {
-			return nil, false
-		}
-		segmentLength := int(binary.BigEndian.Uint16(data[offset : offset+2]))
-		if segmentLength < 2 || offset+segmentLength > len(data) {
-			return nil, false
-		}
-		payload := data[offset+2 : offset+segmentLength]
-		if marker == 0xe1 && len(payload) > 6 && string(payload[:6]) == "Exif\x00\x00" {
-			return payload[6:], true
-		}
-		offset += segmentLength
-	}
-	return nil, false
-}
-
-func parseEXIFTIFFMetadata(data []byte) domain.JSONMap {
-	if len(data) < 8 {
-		return nil
-	}
-	var order binary.ByteOrder
-	switch string(data[:2]) {
-	case "II":
-		order = binary.LittleEndian
-	case "MM":
-		order = binary.BigEndian
-	default:
-		return nil
-	}
-	if order.Uint16(data[2:4]) != 42 {
-		return nil
-	}
-	ifd0Offset := int(order.Uint32(data[4:8]))
-	entries, ok := readEXIFIFDEntries(data, order, ifd0Offset)
-	if !ok {
-		return nil
-	}
-	metadata := domain.JSONMap{}
-	var exifOffset int
-	for _, entry := range entries {
-		switch entry.Tag {
-		case 0x010f:
-			if value, ok := exifASCIIValue(data, order, entry); ok {
-				metadata["camera_make"] = value
-			}
-		case 0x0110:
-			if value, ok := exifASCIIValue(data, order, entry); ok {
-				metadata["camera_model"] = value
-			}
-		case 0x0112:
-			if value, ok := exifUnsignedValue(data, order, entry); ok {
-				metadata["orientation"] = float64(value)
-			}
-		case 0x0132:
-			if value, ok := exifASCIIValue(data, order, entry); ok {
-				metadata["datetime"] = value
-			}
-		case 0x8769:
-			if value, ok := exifUnsignedValue(data, order, entry); ok {
-				exifOffset = int(value)
-			}
-		}
-	}
-	if exifOffset > 0 {
-		if exifEntries, ok := readEXIFIFDEntries(data, order, exifOffset); ok {
-			for _, entry := range exifEntries {
-				switch entry.Tag {
-				case 0x829a:
-					if value, ok := exifRationalValue(data, order, entry); ok {
-						metadata["exposure_time_seconds"] = value
-					}
-				case 0x829d:
-					if value, ok := exifRationalValue(data, order, entry); ok {
-						metadata["f_number"] = value
-					}
-				case 0x8827:
-					if value, ok := exifUnsignedValue(data, order, entry); ok {
-						metadata["iso"] = float64(value)
-					}
-				case 0x9003:
-					if value, ok := exifASCIIValue(data, order, entry); ok {
-						metadata["datetime_original"] = value
-					}
-				case 0x920a:
-					if value, ok := exifRationalValue(data, order, entry); ok {
-						metadata["focal_length_mm"] = value
-					}
-				case 0xa434:
-					if value, ok := exifASCIIValue(data, order, entry); ok {
-						metadata["lens_model"] = value
-					}
-				}
-			}
-		}
-	}
-	return metadata
-}
-
-func readEXIFIFDEntries(data []byte, order binary.ByteOrder, offset int) ([]tiffIFDEntry, bool) {
-	if offset < 0 || offset+2 > len(data) {
-		return nil, false
-	}
-	count := int(order.Uint16(data[offset : offset+2]))
-	entriesOffset := offset + 2
-	if count < 0 || entriesOffset+count*12 > len(data) {
-		return nil, false
-	}
-	entries := make([]tiffIFDEntry, 0, count)
-	for index := 0; index < count; index++ {
-		entryOffset := entriesOffset + index*12
-		entry := tiffIFDEntry{
-			Tag:      order.Uint16(data[entryOffset : entryOffset+2]),
-			DataType: order.Uint16(data[entryOffset+2 : entryOffset+4]),
-			Count:    order.Uint32(data[entryOffset+4 : entryOffset+8]),
-		}
-		copy(entry.ValueBytes[:], data[entryOffset+8:entryOffset+12])
-		entries = append(entries, entry)
-	}
-	return entries, true
-}
-
-func exifEntryBytes(data []byte, order binary.ByteOrder, entry tiffIFDEntry) ([]byte, bool) {
-	typeSize := exifTypeSize(entry.DataType)
-	if typeSize <= 0 {
-		return nil, false
-	}
-	total := int(entry.Count) * typeSize
-	if total < 0 {
-		return nil, false
-	}
-	if total <= 4 {
-		return entry.ValueBytes[:total], true
-	}
-	offset := int(order.Uint32(entry.ValueBytes[:]))
-	if offset < 0 || offset+total > len(data) {
-		return nil, false
-	}
-	return data[offset : offset+total], true
-}
-
-func exifTypeSize(dataType uint16) int {
-	switch dataType {
-	case 1, 2, 7:
-		return 1
-	case 3:
-		return 2
-	case 4, 9:
-		return 4
-	case 5, 10:
-		return 8
-	default:
-		return 0
-	}
-}
-
-func exifASCIIValue(data []byte, order binary.ByteOrder, entry tiffIFDEntry) (string, bool) {
-	if entry.DataType != 2 {
-		return "", false
-	}
-	raw, ok := exifEntryBytes(data, order, entry)
-	if !ok {
-		return "", false
-	}
-	value := strings.TrimRight(string(raw), "\x00")
-	value = strings.TrimSpace(value)
-	return value, value != ""
-}
-
-func exifUnsignedValue(data []byte, order binary.ByteOrder, entry tiffIFDEntry) (uint32, bool) {
-	raw, ok := exifEntryBytes(data, order, entry)
-	if !ok || len(raw) == 0 {
-		return 0, false
-	}
-	switch entry.DataType {
-	case 1, 7:
-		return uint32(raw[0]), true
-	case 3:
-		if len(raw) < 2 {
-			return 0, false
-		}
-		return uint32(order.Uint16(raw[:2])), true
-	case 4:
-		if len(raw) < 4 {
-			return 0, false
-		}
-		return order.Uint32(raw[:4]), true
-	default:
-		return 0, false
-	}
-}
-
-func exifRationalValue(data []byte, order binary.ByteOrder, entry tiffIFDEntry) (float64, bool) {
-	raw, ok := exifEntryBytes(data, order, entry)
-	if !ok || len(raw) < 8 {
-		return 0, false
-	}
-	numerator := float64(order.Uint32(raw[:4]))
-	denominator := float64(order.Uint32(raw[4:8]))
-	if denominator == 0 {
-		return 0, false
-	}
-	value := numerator / denominator
-	return value, numberIsFinite(value)
-}
-
-func readClassicTIFFHeader(file *os.File) (binary.ByteOrder, uint32, error) {
-	var header [8]byte
-	if _, err := file.ReadAt(header[:], 0); err != nil {
-		return binary.LittleEndian, 0, err
-	}
-	var order binary.ByteOrder
-	switch string(header[0:2]) {
-	case "II":
-		order = binary.LittleEndian
-	case "MM":
-		order = binary.BigEndian
-	default:
-		return binary.LittleEndian, 0, errors.New("not a TIFF file")
-	}
-	if magic := order.Uint16(header[2:4]); magic != 42 {
-		if magic == 43 {
-			return order, 0, errors.New("BigTIFF is not supported by the native preview reader")
-		}
-		return order, 0, fmt.Errorf("unsupported TIFF magic %d", magic)
-	}
-	return order, order.Uint32(header[4:8]), nil
-}
-
-func readClassicTIFFIFD(file *os.File, order binary.ByteOrder, offset uint32) ([]tiffIFDEntry, uint32, error) {
-	if offset == 0 {
-		return nil, 0, errors.New("TIFF IFD offset is empty")
-	}
-	var countBytes [2]byte
-	if _, err := file.ReadAt(countBytes[:], int64(offset)); err != nil {
-		return nil, 0, err
-	}
-	count := int(order.Uint16(countBytes[:]))
-	if count < 0 || count > 4096 {
-		return nil, 0, fmt.Errorf("TIFF IFD entry count %d is out of range", count)
-	}
-	raw := make([]byte, count*12+4)
-	if _, err := file.ReadAt(raw, int64(offset)+2); err != nil {
-		return nil, 0, err
-	}
-	entries := make([]tiffIFDEntry, 0, count)
-	for index := 0; index < count; index++ {
-		entryBytes := raw[index*12 : index*12+12]
-		var valueBytes [4]byte
-		copy(valueBytes[:], entryBytes[8:12])
-		entries = append(entries, tiffIFDEntry{
-			Tag:        order.Uint16(entryBytes[0:2]),
-			DataType:   order.Uint16(entryBytes[2:4]),
-			Count:      order.Uint32(entryBytes[4:8]),
-			ValueBytes: valueBytes,
-		})
-	}
-	nextOffset := order.Uint32(raw[count*12 : count*12+4])
-	return entries, nextOffset, nil
-}
-
-func readTIFFEntryBytes(file *os.File, order binary.ByteOrder, entry tiffIFDEntry) ([]byte, error) {
-	typeSize := tiffDataTypeSize(entry.DataType)
-	if typeSize <= 0 {
-		return nil, fmt.Errorf("unsupported TIFF datatype %d", entry.DataType)
-	}
-	length64 := uint64(typeSize) * uint64(entry.Count)
-	const maxTIFFTagByteLength = 128 * 1024 * 1024
-	if length64 > maxTIFFTagByteLength {
-		return nil, fmt.Errorf("TIFF tag %d is too large", entry.Tag)
-	}
-	length := int(length64)
-	if length <= 4 {
-		return append([]byte(nil), entry.ValueBytes[:length]...), nil
-	}
-	valueOffset := order.Uint32(entry.ValueBytes[:])
-	raw := make([]byte, length)
-	if _, err := file.ReadAt(raw, int64(valueOffset)); err != nil {
-		return nil, err
-	}
-	return raw, nil
-}
-
-func tiffDataTypeSize(dataType uint16) int {
-	switch dataType {
-	case 1, 2, 6, 7:
-		return 1
-	case 3, 8:
-		return 2
-	case 4, 9, 11:
-		return 4
-	case 5, 10, 12:
-		return 8
-	default:
-		return 0
-	}
-}
-
-func readClassicTIFFIFDOffsets(file *os.File, order binary.ByteOrder, firstOffset uint32, limit int) ([]uint32, error) {
-	offsets := []uint32{}
-	seen := map[uint32]bool{}
-	offset := firstOffset
-	for offset != 0 && (limit <= 0 || len(offsets) < limit) {
-		if seen[offset] {
-			return offsets, errors.New("TIFF IFD chain contains a cycle")
-		}
-		seen[offset] = true
-		offsets = append(offsets, offset)
-		_, nextOffset, err := readClassicTIFFIFD(file, order, offset)
-		if err != nil {
-			return offsets, err
-		}
-		offset = nextOffset
-	}
-	return offsets, nil
-}
-
-type redirectedTIFFReader struct {
-	base           io.ReaderAt
-	reader         *io.SectionReader
-	order          binary.ByteOrder
-	firstIFDOffset uint32
-}
-
-func (reader *redirectedTIFFReader) Read(p []byte) (int, error) {
-	return reader.reader.Read(p)
-}
-
-func (reader *redirectedTIFFReader) ReadAt(p []byte, off int64) (int, error) {
-	n, err := reader.base.ReadAt(p, off)
-	for index := 0; index < n; index++ {
-		absolute := off + int64(index)
-		if absolute < 4 || absolute >= 8 {
-			continue
-		}
-		var encoded [4]byte
-		reader.order.PutUint32(encoded[:], reader.firstIFDOffset)
-		p[index] = encoded[int(absolute-4)]
-	}
-	return n, err
-}
-
-// openTIFFPage gives the TIFF decoder, which only reads the first page of a file, another one.
-func openTIFFPage(file *os.File, page int) (io.Reader, error) {
-	stat, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-	order, firstOffset, err := readClassicTIFFHeader(file)
-	if err != nil {
-		return nil, err
-	}
-	offsets, err := readClassicTIFFIFDOffsets(file, order, firstOffset, page+1)
-	if err != nil {
-		return nil, err
-	}
-	if page >= len(offsets) {
-		return nil, fmt.Errorf("TIFF IFD %d is unavailable", page)
-	}
-	return &redirectedTIFFReader{
-		base:           file,
-		reader:         io.NewSectionReader(file, 0, stat.Size()),
-		order:          order,
-		firstIFDOffset: offsets[page],
-	}, nil
-}
-
-func selectOMEPlane(meta *omeTIFFMetadata, transform uploadPreviewTransform, request ...*http.Request) omePlaneKey {
-	selection := omePlaneKey{
+func selectOMEPlane(meta *tiffmeta.OME, transform uploadPreviewTransform, request ...*http.Request) tiffmeta.Plane {
+	selection := tiffmeta.Plane{
 		T: 0,
 		Z: positiveIntOr(meta.SizeZ, 1) / 2,
-		C: omeDefaultChannelIndex(meta),
+		C: meta.DefaultChannel(),
 	}
 	if len(transform.Channels) > 0 {
 		selection.C = transform.Channels[0]
@@ -11068,79 +10326,7 @@ func selectOMEPlane(meta *omeTIFFMetadata, transform uploadPreviewTransform, req
 	return selection
 }
 
-func omeIFDForSelection(meta *omeTIFFMetadata, selection omePlaneKey) int {
-	if meta == nil {
-		return 0
-	}
-	if meta.TiffData != nil {
-		if ifdIndex, ok := meta.TiffData[selection]; ok && ifdIndex >= 0 {
-			return ifdIndex
-		}
-	}
-	return omeLinearIFD(meta, selection)
-}
-
-func omeLinearIFD(meta *omeTIFFMetadata, selection omePlaneKey) int {
-	order := strings.ToUpper(strings.TrimSpace(meta.DimensionOrder))
-	if order == "" {
-		order = "XYCZT"
-	}
-	stride := 1
-	ifdIndex := 0
-	for _, axis := range order {
-		if axis == 'X' || axis == 'Y' {
-			continue
-		}
-		switch axis {
-		case 'C':
-			ifdIndex += selection.C * stride
-			stride *= positiveIntOr(meta.SizeC, 1)
-		case 'Z':
-			ifdIndex += selection.Z * stride
-			stride *= positiveIntOr(meta.SizeZ, 1)
-		case 'T':
-			ifdIndex += selection.T * stride
-			stride *= positiveIntOr(meta.SizeT, 1)
-		}
-	}
-	return ifdIndex
-}
-
-func omeDefaultChannelIndex(meta *omeTIFFMetadata) int {
-	if meta == nil || meta.SizeC <= 1 {
-		return 0
-	}
-	for index, channel := range meta.Channels {
-		haystack := strings.ToLower(strings.Join([]string{
-			channel.Name,
-			channel.Fluor,
-			channel.IlluminationType,
-			channel.AcquisitionMode,
-		}, " "))
-		if strings.Contains(haystack, "bright") || strings.Contains(haystack, "transmitted") {
-			return clampInt(index, 0, meta.SizeC-1)
-		}
-	}
-	return 0
-}
-
-func omeChannelColorStrings(meta *omeTIFFMetadata) []string {
-	if meta == nil || meta.SizeC <= 0 {
-		return []string{"#ffffff"}
-	}
-	colors := make([]string, meta.SizeC)
-	for index := range colors {
-		if index < len(meta.ChannelColors) && strings.TrimSpace(meta.ChannelColors[index]) != "" {
-			colors[index] = meta.ChannelColors[index]
-		} else {
-			colors[index] = omeColorToHex("", index)
-		}
-	}
-	return colors
-}
-
-func omeChannelColorPayload(meta *omeTIFFMetadata) []map[string]any {
-	colors := omeChannelColorStrings(meta)
+func omeChannelColorPayload(colors []string) []map[string]any {
 	payload := make([]map[string]any, len(colors))
 	for index, hex := range colors {
 		payload[index] = map[string]any{
@@ -11164,74 +10350,12 @@ func hexToRGBTriplet(hex string) []int {
 	return []int{int((value >> 16) & 0xff), int((value >> 8) & 0xff), int(value & 0xff)}
 }
 
-func omePhysicalSpacing(meta *omeTIFFMetadata) map[string]float64 {
-	return map[string]float64{
-		"x": positiveFloatOr(meta.PhysicalSizeX, 1),
-		"y": positiveFloatOr(meta.PhysicalSizeY, 1),
-		"z": positiveFloatOr(meta.PhysicalSizeZ, 1),
-	}
-}
-
-func omeHasPhysicalSpacing(meta *omeTIFFMetadata) bool {
-	if meta == nil {
-		return false
-	}
-	return meta.PhysicalSizeX > 0 || meta.PhysicalSizeY > 0 || meta.PhysicalSizeZ > 0
-}
-
-func positiveFloatOr(value float64, fallback float64) float64 {
-	if numberIsFinite(value) && value > 0 {
-		return value
-	}
-	if numberIsFinite(fallback) && fallback > 0 {
-		return fallback
-	}
-	return 1
-}
-
 func nonEmptyString(value string, fallback string) string {
 	trimmed := strings.TrimSpace(value)
 	if trimmed != "" {
 		return trimmed
 	}
 	return fallback
-}
-
-func omePixelDepth(meta *omeTIFFMetadata) int {
-	if meta != nil && meta.SignificantBits > 0 {
-		return meta.SignificantBits
-	}
-	pixelType := ""
-	if meta != nil {
-		pixelType = meta.PixelType
-	}
-	switch omePixelType(pixelType) {
-	case "uint8", "int8":
-		return 8
-	case "uint16", "int16":
-		return 16
-	case "uint32", "int32", "float32":
-		return 32
-	case "float64":
-		return 64
-	default:
-		return 16
-	}
-}
-
-func omePixelFormat(meta *omeTIFFMetadata) string {
-	pixelType := ""
-	if meta != nil {
-		pixelType = meta.PixelType
-	}
-	switch omePixelType(pixelType) {
-	case "int8", "int16", "int32":
-		return "s"
-	case "float32", "float64":
-		return "f"
-	default:
-		return "u"
-	}
 }
 
 func clampInt(value int, minValue int, maxValue int) int {
@@ -11275,8 +10399,8 @@ func serveUploadAsPNG(w http.ResponseWriter, path string, transform uploadPrevie
 
 func decodeUploadPreviewImage(path string, transform uploadPreviewTransform, request ...*http.Request) (image.Image, func(), error) {
 	page := 0
-	if omeMeta, err := omeTIFFMetadataForPath(path); err == nil && omeMeta != nil {
-		page = omeIFDForSelection(omeMeta, selectOMEPlane(omeMeta, transform, request...))
+	if omeMeta, err := tiffmeta.ReadOME(path); err == nil {
+		page = omeMeta.Page(selectOMEPlane(omeMeta, transform, request...))
 	}
 	return decodeUploadImage(path, page)
 }
@@ -11314,12 +10438,12 @@ func decodeUploadImage(path string, page int) (image.Image, func(), error) {
 
 // openUploadImage reads the header of a picture, or of one page of a TIFF file. Its pixels are read by decode.
 func openUploadImage(file *os.File, page int) (config image.Config, decode func() (image.Image, error), err error) {
-	if _, _, headerErr := readClassicTIFFHeader(file); headerErr == nil {
+	if tiffmeta.IsTIFF(file) {
 		// The directory of a TIFF file is often at its end. Its own decoder reads there, while the image package
 		// would first read all that comes before it into memory.
 		var source io.Reader = file
 		if page > 0 {
-			if source, err = openTIFFPage(file, page); err != nil {
+			if source, err = tiffmeta.OpenPage(file, page); err != nil {
 				return image.Config{}, nil, err
 			}
 		}

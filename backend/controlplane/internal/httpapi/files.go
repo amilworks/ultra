@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/tiffmeta"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 )
 
@@ -44,8 +45,8 @@ func (formats fileFormats) Describe(path string, file *domain.UpsertResourceInpu
 	if header := uploadImageHeaderMetadataForPath(path, record); len(header) > 0 {
 		file.Metadata["image_header"] = header
 	}
-	if exif := uploadEXIFMetadataForPath(path, file.ContentType); len(exif) > 0 {
-		file.Metadata["exif"] = exif
+	if exif := tiffmeta.EXIF(path, file.ContentType); len(exif) > 0 {
+		file.Metadata["exif"] = domain.JSONMap(exif)
 	}
 }
 

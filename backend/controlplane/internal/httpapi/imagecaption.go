@@ -13,6 +13,7 @@ import (
 	_ "image/gif" // register decoders for image.Decode
 	"image/jpeg"
 	_ "image/png" // register the PNG decoder (matplotlib figures)
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -58,12 +59,15 @@ func readSecretMaybeFile(value, fileEnv string) string {
 	if v := strings.TrimSpace(value); v != "" {
 		return v
 	}
-	if path := strings.TrimSpace(os.Getenv(fileEnv)); path != "" {
-		if b, err := os.ReadFile(path); err == nil {
-			return strings.TrimSpace(string(b))
-		}
+	path := strings.TrimSpace(os.Getenv(fileEnv))
+	if path == "" {
+		return ""
 	}
-	return ""
+	secret, err := os.ReadFile(path)
+	if err != nil {
+		slog.Warn(fileEnv+" cannot be read", "error", err)
+	}
+	return strings.TrimSpace(string(secret))
 }
 
 var (
@@ -73,8 +77,8 @@ var (
 	captionMaxConcurrency = config.Setting("ULTRA_CONTROL_VLM_MAX_CONCURRENCY", 3, config.AtLeast(1))
 )
 
-// newImageCaptionerFromEnv builds the captioner. Disabled (a no-op) unless
-// ULTRA_CONTROL_VLM_ENABLED is on AND a base URL + model are configured.
+// newImageCaptionerFromEnv builds the captioner. It does nothing unless
+// ULTRA_CONTROL_VLM_ENABLED is on and a base URL is configured.
 func newImageCaptionerFromEnv(artifactRoot string) *imageCaptioner {
 	enabled := captionsEnabled()
 	baseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("ULTRA_CONTROL_VLM_BASE_URL")), "/")
@@ -86,11 +90,11 @@ func newImageCaptionerFromEnv(artifactRoot string) *imageCaptioner {
 	if cacheDir == "" && strings.TrimSpace(artifactRoot) != "" {
 		cacheDir = filepath.Join(artifactRoot, ".captions")
 	}
-	if enabled && (baseURL == "" || cacheDir == "") {
-		enabled = false // misconfigured → safe no-op
+	if enabled && baseURL == "" {
+		slog.Warn("figures get no captions: ULTRA_CONTROL_VLM_ENABLED is on, but ULTRA_CONTROL_VLM_BASE_URL is not set")
 	}
 	return &imageCaptioner{
-		enabled:    enabled,
+		enabled:    enabled && baseURL != "" && cacheDir != "",
 		baseURL:    baseURL,
 		apiKey:     readSecretMaybeFile(os.Getenv("ULTRA_CONTROL_VLM_API_KEY"), "ULTRA_CONTROL_VLM_API_KEY_FILE"),
 		model:      model,

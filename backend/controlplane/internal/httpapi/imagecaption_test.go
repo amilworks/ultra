@@ -136,6 +136,27 @@ func TestCaptionCacheKeyChangesWithContent(t *testing.T) {
 	}
 }
 
+func TestTheServerSaysAtStartWhyFiguresGetNoCaptions(t *testing.T) {
+	logged := captureLog(t)
+	missing := filepath.Join(t.TempDir(), "api-key")
+	for _, start := range []struct{ enabled, baseURL, keyFile, says string }{
+		{},
+		{enabled: "true", baseURL: "http://127.0.0.1:1/v1"},
+		{enabled: "true", says: "ULTRA_CONTROL_VLM_BASE_URL is not set"},
+		{enabled: "true", baseURL: "http://127.0.0.1:1/v1", keyFile: missing, says: missing},
+	} {
+		t.Setenv("ULTRA_CONTROL_VLM_ENABLED", start.enabled)
+		t.Setenv("ULTRA_CONTROL_VLM_BASE_URL", start.baseURL)
+		t.Setenv("ULTRA_CONTROL_VLM_API_KEY", "")
+		t.Setenv("ULTRA_CONTROL_VLM_API_KEY_FILE", start.keyFile)
+		NewRouter(ServerDeps{ArtifactRoot: t.TempDir()})
+		lines := logged.take()
+		if count := strings.Count(lines, "\n"); count != min(len(start.says), 1) || !strings.Contains(lines, start.says) {
+			t.Errorf("%+v: the log has %d lines: %s", start, count, lines)
+		}
+	}
+}
+
 // TestLiveCaptionAgainstVLM hits the real VLM when ULTRA_CONTROL_VLM_BASE_URL is set
 // (env-gated, skipped in CI) to confirm the Go request shape + thinking-OFF parse work
 // end to end and produce a faithful, non-empty caption.

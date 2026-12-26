@@ -77,7 +77,7 @@ import type {
   TrainingDomainListResponse,
   TrainingLineageListResponse,
   TrainingModelVersionListResponse,
-  TrainingModelVersionResponse,
+  TrainingModelVersionRecord,
   TrainingVersionPromoteRequest,
   TrainingVersionRollbackRequest,
   RunResultResponse,
@@ -3095,7 +3095,7 @@ export class ApiClient {
   async promoteTrainingModelVersion(
     versionId: string,
     request: TrainingVersionPromoteRequest
-  ): Promise<TrainingModelVersionResponse> {
+  ): Promise<TrainingModelVersionRecord> {
     const response = await fetch(
       buildUrl(this.baseUrl, `/v2/training/model-versions/${encodeURIComponent(versionId)}/promote`),
       {
@@ -3108,7 +3108,7 @@ export class ApiClient {
     if (!response.ok) {
       return parseError(response);
     }
-    return (await response.json()) as TrainingModelVersionResponse;
+    return (await response.json()) as TrainingModelVersionRecord;
   }
 
   // GoldGate generic write routes (minted generic in the plan's section 3.6;
@@ -3168,7 +3168,7 @@ export class ApiClient {
   async rollbackTrainingModelVersion(
     versionId: string,
     request: TrainingVersionRollbackRequest
-  ): Promise<TrainingModelVersionResponse> {
+  ): Promise<TrainingModelVersionRecord> {
     const response = await fetch(
       buildUrl(this.baseUrl, `/v2/training/model-versions/${encodeURIComponent(versionId)}/rollback`),
       {
@@ -3181,7 +3181,7 @@ export class ApiClient {
     if (!response.ok) {
       return parseError(response);
     }
-    return (await response.json()) as TrainingModelVersionResponse;
+    return (await response.json()) as TrainingModelVersionRecord;
   }
 
   async getBisqueSession(): Promise<BisqueAuthSessionResponse> {

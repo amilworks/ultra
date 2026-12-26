@@ -374,11 +374,6 @@ export type TrainingVersionRollbackRequest = {
   note?: string | null;
 };
 
-export type TrainingModelVersionResponse = {
-  version: TrainingModelVersionRecord;
-  lineage: TrainingLineageRecord;
-};
-
 export type PrairieStatusResponse = {
   dataset_name: string;
   dataset_id?: string | null;
@@ -995,7 +990,7 @@ export type AdminRuntimeSummary = {
   nats_configured: boolean;
   nats_stream?: string;
   nats_jobs_subject?: string;
-  nats_rarespot_jobs_subject?: string;
+  nats_data_agent_jobs_subject?: string;
   nats_events_subject?: string;
   nats_cancel_subject?: string;
   nats_event_consumer?: string;

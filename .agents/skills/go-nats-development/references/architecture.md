@@ -122,9 +122,9 @@ headers/cookie → `"local-user"`.
 
 Handlers and routes are 100% hand-written in httpapi. `api/openapi.yaml` is
 documentation-as-contract, also written by hand, and enforced by the tests in
-`internal/openapi`: `openapi_test.go` requires every frontend-used `/v2` path
-(parsed from `frontend/src/lib/api.ts`) to be documented, plus a required list of
-paths/`V2Xxx` schema names. Nothing is generated from it.
+`internal/openapi`: it must be a valid document, name exactly the routes of
+`NewRouter`, and name every `/v2` path in `frontend/src/lib/api.ts`. Nothing is
+generated from it.
 
 ## Config
 

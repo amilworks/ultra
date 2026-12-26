@@ -4,6 +4,8 @@ import subprocess
 import tomllib
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -129,6 +131,67 @@ def test_deploy_script_stops_and_removes_retired_units(tmp_path: Path) -> None:
         "disable --now ultra-old.service"
     ]
     assert [path.name for path in units.iterdir()] == ["ultra-control.service"]
+
+
+@pytest.mark.parametrize(
+    ("role", "changes"),
+    [
+        (
+            "all",
+            [
+                "stop ultra-deepagents-worker",
+                "restart ultra-control",
+                "restart ultra-deepagents-worker",
+            ],
+        ),
+        ("edge", ["restart ultra-control"]),
+        (
+            "compute",
+            [
+                "restart ultra-imgsvc",
+                "restart ultra-ngff",
+                "restart ultra-image-convert-worker",
+                "restart ultra-deepagents-worker-node",
+                "restart ultra-training-worker",
+            ],
+        ),
+    ],
+)
+def test_no_worker_of_the_last_release_meets_the_new_control_plane(
+    tmp_path: Path, role: str, changes: list[str]
+) -> None:
+    """The end of the deploy script, with stand-ins for the programs that it calls."""
+    script = read_repo_file("scripts/deploy_ultra_control_stack.sh")
+    wait_for_health = re.search(
+        r"^wait_for_health\(\) \{\n.*?^\}\n", script, re.MULTILINE | re.DOTALL
+    )
+    assert wait_for_health
+    calls = tmp_path / "calls"
+    for program in ("systemctl", "curl", "sleep"):
+        stand_in = tmp_path / program
+        stand_in.write_text(f'#!/bin/sh\necho "{program} $@" >> "{calls}"\n', encoding="utf-8")
+        stand_in.chmod(0o755)
+    end = script[script.index("\nsystemctl daemon-reload\n") :]
+    subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", f"{wait_for_health[0]}\n{end}"],
+        check=True,
+        env={
+            "PATH": f"{tmp_path}:/usr/bin:/bin",
+            "DEPLOY_ROLE": role,
+            "ROLE_CONTROL": str(int(role != "compute")),
+            "ROLE_WORKERS": str(int(role != "edge")),
+            "CONTROL_HEALTH_URL": "http://control/v1/health",
+            "CONTROL_ADMIN_URL": "http://control/v2/admin/overview",
+            "RELEASE_SHA": "0" * 40,
+        },
+    )
+
+    made = calls.read_text(encoding="utf-8").replace("systemctl ", "").splitlines()
+    assert [call for call in made if call.startswith(("stop ", "restart "))] == changes
+    if role == "all":
+        healthy = made.index("curl -fsS http://control/v1/health")
+        assert made.index("restart ultra-control") < healthy
+        assert healthy < made.index("restart ultra-deepagents-worker")
 
 
 def test_deepagents_worker_dockerfile_installs_only_hash_locked_dependencies() -> None:

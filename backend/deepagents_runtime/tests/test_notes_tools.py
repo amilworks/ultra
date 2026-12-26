@@ -10,6 +10,7 @@ from typing import Any, cast
 
 import httpx
 import pytest
+from fake_agent import text_delta, tool_failed, tool_finished, tool_started
 from langchain.agents.middleware import ModelRequest
 from langchain.agents.middleware.types import ModelResponse
 from langchain.tools import ToolRuntime
@@ -1344,161 +1345,151 @@ def test_agent_omits_notes_without_scope_or_lease(monkeypatch):
     assert "Ultra Notes tools are unavailable" in dynamic_brief
 
 
-def test_notes_tool_events_redact_private_inputs_and_outputs():
-    context = _context()
-    cases = [
-        (
-            {
-                "method": "tools",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "event": "started",
-                        "tool_call_id": "call-search",
-                        "tool_name": "search_notes",
-                        "input": {
-                            "query": "private diagnosis",
-                            "sort": "recent",
-                            "cursor": "search-cursor-secret",
-                            "limit": 8,
-                        },
-                    },
-                },
-            },
-            {"tool_name", "status", "tool_call_id"},
-        ),
-        (
-            {
-                "method": "tools",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "event": "completed",
-                        "tool_call_id": "call-search",
-                        "tool_name": "search_notes",
-                        "output": json.dumps(
-                            {
-                                "ok": True,
-                                "result_count": 1,
-                                "has_more": True,
-                                "next_cursor": "next-search-cursor-secret",
-                                "notes": [
-                                    {
-                                        "note_id": "note-private",
-                                        "title": "Private diagnosis",
-                                        "snippet": "Secret treatment details",
-                                    }
-                                ],
-                            }
-                        ),
-                    },
-                },
-            },
-            {"tool_name", "status", "tool_call_id", "ok", "result_count", "has_more"},
-        ),
-        (
-            {
-                "method": "tools",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "event": "completed",
-                        "tool_call_id": "call-read",
-                        "tool_name": "read_note",
-                        "output": json.dumps(
-                            {
-                                "ok": True,
-                                "note_id": "note-private",
-                                "title": "Private diagnosis",
-                                "revision": 4,
-                                "content_digest": "sha256:" + "a" * 64,
-                                "body_markdown": "Secret treatment details",
-                                "returned_bytes": 24,
-                                "has_more": True,
-                                "read_token": "read-secret",
-                                "next_cursor": "cursor-secret",
-                            }
-                        ),
-                    },
-                },
-            },
-            {
-                "tool_name",
-                "status",
-                "tool_call_id",
-                "ok",
-                "note_id",
-                "revision",
-                "returned_bytes",
-                "has_more",
-            },
-        ),
-        (
-            {
-                "method": "tools",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "event": "started",
-                        "tool_call_id": "call-proposal",
-                        "tool_name": "propose_note_append",
-                        "input": {
-                            "note_id": "note-private",
-                            "expected_revision": 4,
-                            "body_markdown": "Secret addition",
-                            "read_token": "read-secret",
-                            "idempotency_key": "idempotency-secret",
-                        },
-                    },
-                },
-            },
-            {"tool_name", "status", "tool_call_id", "note_id", "expected_revision"},
-        ),
-        (
-            {
-                "method": "tools",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "event": "completed",
-                        "tool_call_id": "call-proposal",
-                        "tool_name": "propose_note_append",
-                        "output": json.dumps(
-                            {
-                                "ok": True,
-                                "proposal_id": "proposal-1",
-                                "note_id": "note-private",
-                                "expected_revision": 4,
-                                "expires_at": "2026-08-25T12:10:00Z",
-                                "status": "pending",
-                                "message": "Secret addition was proposed",
-                            }
-                        ),
-                    },
-                },
-            },
-            {
-                "tool_name",
-                "status",
-                "tool_call_id",
-                "ok",
-                "proposal_id",
-                "note_id",
-                "expected_revision",
-                "expires_at",
-                "proposal_status",
-            },
-        ),
+def _tool_events(*stream_events: dict) -> list[dict]:
+    """The durable events for the stream events of one run."""
+    tool_names: dict[str, str] = {}
+    events = [
+        _tool_event_from_stream_event(_context(), stream_event, tool_names)
+        for stream_event in stream_events
     ]
+    return [event for event in events if event is not None]
 
-    serialized_events: list[str] = []
-    for stream_event, expected_keys in cases:
-        event = _tool_event_from_stream_event(context, stream_event, {})
-        assert event is not None
-        assert set(event["payload"]) == expected_keys
-        serialized_events.append(json.dumps(event))
 
-    serialized = "\n".join(serialized_events)
+def test_notes_tool_events_redact_private_inputs_and_outputs():
+    events = _tool_events(
+        tool_started(
+            "search_notes",
+            "call-search",
+            {
+                "query": "private diagnosis",
+                "sort": "recent",
+                "cursor": "search-cursor-secret",
+                "limit": 8,
+            },
+        ),
+        tool_finished(
+            "call-search",
+            json.dumps(
+                {
+                    "ok": True,
+                    "result_count": 1,
+                    "has_more": True,
+                    "next_cursor": "next-search-cursor-secret",
+                    "notes": [
+                        {
+                            "note_id": "note-private",
+                            "title": "Private diagnosis",
+                            "snippet": "Secret treatment details",
+                        }
+                    ],
+                }
+            ),
+        ),
+        tool_started("read_note", "call-read", {"note_id": "note-private"}),
+        tool_finished(
+            "call-read",
+            json.dumps(
+                {
+                    "ok": True,
+                    "note_id": "note-private",
+                    "title": "Private diagnosis",
+                    "revision": 4,
+                    "content_digest": "sha256:" + "a" * 64,
+                    "body_markdown": "Secret treatment details",
+                    "returned_bytes": 24,
+                    "has_more": True,
+                    "read_token": "read-secret",
+                    "next_cursor": "cursor-secret",
+                }
+            ),
+        ),
+        tool_started(
+            "propose_note_append",
+            "call-proposal",
+            {
+                "note_id": "note-private",
+                "expected_revision": 4,
+                "body_markdown": "Secret addition",
+                "read_token": "read-secret",
+                "idempotency_key": "idempotency-secret",
+            },
+        ),
+        tool_finished(
+            "call-proposal",
+            json.dumps(
+                {
+                    "ok": True,
+                    "proposal_id": "proposal-1",
+                    "note_id": "note-private",
+                    "expected_revision": 4,
+                    "expires_at": "2026-08-25T12:10:00Z",
+                    "status": "pending",
+                    "message": "Secret addition was proposed",
+                }
+            ),
+        ),
+        tool_started("read_note", "call-read-again", {"note_id": "note-private"}),
+        tool_failed("call-read-again", "Secret treatment details and worker-secret"),
+    )
+
+    assert [event["payload"] for event in events] == [
+        {"tool_name": "search_notes", "status": "started", "tool_call_id": "call-search"},
+        {
+            "tool_name": "search_notes",
+            "status": "completed",
+            "tool_call_id": "call-search",
+            "ok": True,
+            "result_count": 1,
+            "has_more": True,
+        },
+        {
+            "tool_name": "read_note",
+            "status": "started",
+            "tool_call_id": "call-read",
+            "note_id": "note-private",
+        },
+        {
+            "tool_name": "read_note",
+            "status": "completed",
+            "tool_call_id": "call-read",
+            "ok": True,
+            "note_id": "note-private",
+            "revision": 4,
+            "returned_bytes": 24,
+            "has_more": True,
+        },
+        {
+            "tool_name": "propose_note_append",
+            "status": "started",
+            "tool_call_id": "call-proposal",
+            "note_id": "note-private",
+            "expected_revision": 4,
+        },
+        {
+            "tool_name": "propose_note_append",
+            "status": "completed",
+            "tool_call_id": "call-proposal",
+            "ok": True,
+            "proposal_id": "proposal-1",
+            "note_id": "note-private",
+            "expected_revision": 4,
+            "expires_at": "2026-08-25T12:10:00Z",
+            "proposal_status": "pending",
+        },
+        {
+            "tool_name": "read_note",
+            "status": "started",
+            "tool_call_id": "call-read-again",
+            "note_id": "note-private",
+        },
+        {
+            "tool_name": "read_note",
+            "status": "failed",
+            "tool_call_id": "call-read-again",
+            "error": "notes_tool_failed",
+        },
+    ]
+    serialized = json.dumps(events)
     for private_value in (
         "private diagnosis",
         "recent",
@@ -1506,131 +1497,45 @@ def test_notes_tool_events_redact_private_inputs_and_outputs():
         "Secret treatment details",
         "read-secret",
         "cursor-secret",
-        "search-cursor-secret",
-        "next-search-cursor-secret",
         "Secret addition",
         "idempotency-secret",
+        "worker-secret",
         "sha256:" + "a" * 64,
     ):
         assert private_value not in serialized
-    assert "input" not in serialized
-    assert "output_preview" not in serialized
-
-
-def test_legacy_notes_tool_events_and_failures_are_redacted():
-    context = _context()
-    completed = _tool_event_from_stream_event(
-        context,
-        {
-            "event": "on_tool_end",
-            "name": "read_note",
-            "run_id": "call-read",
-            "data": {
-                "output": json.dumps(
-                    {
-                        "note_id": "note-a",
-                        "revision": 3,
-                        "content_digest": "a" * 64,
-                        "body_markdown": "private body",
-                        "returned_bytes": 12,
-                        "has_more": False,
-                    }
-                )
-            },
-        },
-        {},
-    )
-    failed = _tool_event_from_stream_event(
-        context,
-        {
-            "event": "on_tool_error",
-            "name": "read_note",
-            "run_id": "call-read",
-            "data": {"error": "private body and worker-secret"},
-        },
-        {},
-    )
-
-    assert completed is not None
-    assert completed["payload"] == {
-        "tool_name": "read_note",
-        "status": "completed",
-        "tool_call_id": "call-read",
-        "note_id": "note-a",
-        "revision": 3,
-        "returned_bytes": 12,
-        "has_more": False,
-    }
-    assert failed is not None
-    assert failed["payload"] == {
-        "tool_name": "read_note",
-        "status": "failed",
-        "tool_call_id": "call-read",
-        "error": "notes_tool_failed",
-    }
-    assert "private body" not in json.dumps((completed, failed))
-    assert "worker-secret" not in json.dumps((completed, failed))
 
 
 def test_notes_enabled_run_redacts_every_non_notes_tool_event():
     sentinel = "NOTE_SENTINEL_COPIED_INTO_EXECUTE"
-    started = _tool_event_from_stream_event(
-        _context(),
-        {
-            "event": "on_tool_start",
-            "name": "execute",
-            "run_id": "call-execute",
-            "data": {"input": {"command": f"printf {sentinel}"}},
-        },
-        {},
-    )
-    completed = _tool_event_from_stream_event(
-        _context(),
-        {
-            "event": "on_tool_end",
-            "name": "write_file",
-            "run_id": "call-write",
-            "data": {"output": f"wrote {sentinel} to /outputs/private.txt"},
-        },
-        {},
+    events = _tool_events(
+        tool_started("execute", "call-execute", {"command": f"printf {sentinel}"}),
+        tool_finished("call-execute", f"wrote {sentinel} to /outputs/private.txt"),
+        tool_started("write_file", "call-write", {"content": sentinel}),
+        tool_failed("call-write", f"cannot write {sentinel}"),
     )
 
-    assert started is not None
-    assert completed is not None
-    assert started["payload"] == {
-        "tool_name": "execute",
-        "status": "started",
-        "redacted": True,
-        "tool_call_id": "call-execute",
-    }
-    assert completed["payload"] == {
-        "tool_name": "write_file",
-        "status": "completed",
-        "redacted": True,
-        "tool_call_id": "call-write",
-    }
-    assert sentinel not in json.dumps([started, completed])
+    assert [event["payload"] for event in events] == [
+        {
+            "tool_name": tool_name,
+            "status": status,
+            "redacted": True,
+            "tool_call_id": call_id,
+        }
+        for tool_name, status, call_id in (
+            ("execute", "started", "call-execute"),
+            ("execute", "completed", "call-execute"),
+            ("write_file", "started", "call-write"),
+            ("write_file", "failed", "call-write"),
+        )
+    ]
+    assert sentinel not in json.dumps(events)
 
 
 def test_notes_enabled_run_redacts_unexpected_subagent_delta():
     sentinel = "NOTE_SENTINEL_COPIED_INTO_SUBAGENT"
     event = _subagent_message_event_from_stream_event(
         _context(),
-        {
-            "type": "event",
-            "method": "messages",
-            "params": {
-                "namespace": ["general-purpose"],
-                "data": [
-                    {
-                        "event": "content-block-delta",
-                        "index": 0,
-                        "delta": {"type": "text-delta", "text": sentinel},
-                    },
-                    {"lc_agent_name": "general-purpose"},
-                ],
-            },
-        },
+        text_delta(sentinel, namespace=["general-purpose"]),
     )
 
     assert event is not None

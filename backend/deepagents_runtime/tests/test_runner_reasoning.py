@@ -7,6 +7,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from fake_agent import AgentCall, FakeAgent, answer, text_delta, tool_finished, tool_started
 from langchain_core.messages import AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
 from ultra_deepagents.code_execution.progress import ExecuteProgressEvent
@@ -17,11 +18,13 @@ from ultra_deepagents.reasoning_stream import (
     ReasoningQualityGuard,
 )
 from ultra_deepagents.runner import (
+    AgentStreamIdleTimeoutError,
     ExecuteProgressEventStreamer,
     ModelProtocolLeakError,
     RunEventSequencer,
     _stream_agent_attempt,
 )
+from ultra_deepagents.trace_lens_inputs import TraceLensInputCallback
 
 
 def _context() -> AgentRunContext:
@@ -430,48 +433,17 @@ def test_execute_progress_streamer_redacts_notes_enabled_output():
     assert sentinel not in json.dumps(published)
 
 
-class CallbackDrivingAgent:
-    """Fake agent that drives the config callbacks the way LangGraph does:
-    model-chunk callbacks fire while the graph stream yields message events."""
-
-    def __init__(self) -> None:
-        self.seen_callbacks: list[Any] = []
-
-    def astream_events(self, _payload: Any, *, config: Any = None, **_kwargs: Any) -> Any:
-        callbacks = list((config or {}).get("callbacks") or [])
-        self.seen_callbacks = callbacks
-
-        async def generate() -> Any:
-            run_id = uuid4()
-            for handler in callbacks:
-                if hasattr(handler, "on_chat_model_start"):
-                    await handler.on_chat_model_start({}, [], run_id=run_id, metadata={})
-            for handler in callbacks:
-                if hasattr(handler, "on_llm_new_token"):
-                    await handler.on_llm_new_token(
-                        "",
-                        chunk=_reasoning_chunk("Thinking about the request."),
-                        run_id=run_id,
-                    )
-            for handler in callbacks:
-                if hasattr(handler, "on_llm_end"):
-                    await handler.on_llm_end(None, run_id=run_id)
-            yield {
-                "event": "on_chat_model_stream",
-                "data": {"chunk": AIMessageChunk(content="The answer is 42.")},
-                "metadata": {},
-            }
-
-        return generate()
-
-
 def test_stream_agent_attempt_publishes_reasoning_before_answer():
     published: list[dict[str, Any]] = []
 
     async def publish_event(event: dict[str, Any]) -> None:
         published.append(event)
 
-    agent = CallbackDrivingAgent()
+    async def think_then_answer(call: AgentCall):
+        await call.reason("Thinking about the request.")
+        yield text_delta("The answer is 42.")
+
+    agent = FakeAgent(think_then_answer)
 
     async def scenario() -> None:
         await _stream_agent_attempt(
@@ -484,7 +456,6 @@ def test_stream_agent_attempt_publishes_reasoning_before_answer():
 
     asyncio.run(scenario())
 
-    assert any(isinstance(handler, ReasoningEventStreamer) for handler in agent.seen_callbacks)
     kinds = [event["event_kind"] for event in published]
     assert kinds == ["trace.reasoning.delta", "message.delta"]
     assert published[0]["payload"]["status"] == "completed"
@@ -501,35 +472,11 @@ def test_stream_agent_attempt_redacts_notes_reasoning_and_disables_input_trace()
     async def publish_event(event: dict[str, Any]) -> None:
         published.append(event)
 
-    class NotesCallbackDrivingAgent(CallbackDrivingAgent):
-        def astream_events(self, _payload: Any, *, config: Any = None, **_kwargs: Any) -> Any:
-            callbacks = list((config or {}).get("callbacks") or [])
-            self.seen_callbacks = callbacks
+    async def think_then_answer(call: AgentCall):
+        await call.reason(sentinel)
+        yield text_delta("Safe final response.")
 
-            async def generate() -> Any:
-                run_id = uuid4()
-                for handler in callbacks:
-                    if hasattr(handler, "on_chat_model_start"):
-                        await handler.on_chat_model_start({}, [], run_id=run_id, metadata={})
-                for handler in callbacks:
-                    if hasattr(handler, "on_llm_new_token"):
-                        await handler.on_llm_new_token(
-                            "",
-                            chunk=_reasoning_chunk(sentinel),
-                            run_id=run_id,
-                        )
-                for handler in callbacks:
-                    if hasattr(handler, "on_llm_end"):
-                        await handler.on_llm_end(None, run_id=run_id)
-                yield {
-                    "event": "on_chat_model_stream",
-                    "data": {"chunk": AIMessageChunk(content="Safe final response.")},
-                    "metadata": {},
-                }
-
-            return generate()
-
-    agent = NotesCallbackDrivingAgent()
+    agent = FakeAgent(think_then_answer)
 
     async def scenario() -> None:
         await _stream_agent_attempt(
@@ -553,9 +500,8 @@ def test_stream_agent_attempt_redacts_notes_reasoning_and_disables_input_trace()
     assert "text" not in reasoning["payload"]
     assert published[1]["payload"]["text"] == "Safe final response."
     assert sentinel not in json.dumps(published)
-    assert not any(
-        handler.__class__.__name__ == "TraceLensInputCallback" for handler in agent.seen_callbacks
-    )
+    callbacks = agent.calls[0].config["callbacks"]
+    assert not any(isinstance(callback, TraceLensInputCallback) for callback in callbacks)
 
 
 def test_stream_agent_attempt_rejects_split_deepseek_protocol_before_it_reaches_ui():
@@ -564,24 +510,16 @@ def test_stream_agent_attempt_rejects_split_deepseek_protocol_before_it_reaches_
     async def publish_event(event: dict[str, Any]) -> None:
         published.append(event)
 
-    class _MalformedDeepSeekProtocolAgent:
-        def astream_events(self, _payload: Any, **_kwargs: Any) -> Any:
-            async def generate() -> Any:
-                for text in (
-                    "Computation verified. Now the figures.\n\n</｜DS",
-                    'ML｜tool_calls>\n<｜DSML｜invoke name="execute">',
-                ):
-                    yield {
-                        "event": "on_chat_model_stream",
-                        "data": {"chunk": AIMessageChunk(content=text)},
-                        "metadata": {},
-                    }
-
-            return generate()
+    agent = FakeAgent(
+        [
+            text_delta("Computation verified. Now the figures.\n\n</｜DS"),
+            text_delta('ML｜tool_calls>\n<｜DSML｜invoke name="execute">'),
+        ]
+    )
 
     async def scenario() -> None:
         await _stream_agent_attempt(
-            _MalformedDeepSeekProtocolAgent(),
+            agent,
             messages=[{"role": "user", "content": "Explain delta attention."}],
             context=_context(),
             sequencer=RunEventSequencer("run_protocol_leak_test"),
@@ -608,31 +546,9 @@ def test_stream_agent_attempt_rejects_protocol_found_only_in_final_state():
     async def publish_event(event: dict[str, Any]) -> None:
         published.append(event)
 
-    class _MalformedFinalStateAgent:
-        def astream_events(self, _payload: Any, **_kwargs: Any) -> Any:
-            async def generate() -> Any:
-                yield {
-                    "type": "event",
-                    "method": "values",
-                    "params": {
-                        "namespace": [],
-                        "data": {
-                            "messages": [
-                                {"role": "user", "content": "Return the calculation."},
-                                {
-                                    "role": "assistant",
-                                    "content": "</｜DSML｜tool_calls>",
-                                },
-                            ]
-                        },
-                    },
-                }
-
-            return generate()
-
     async def scenario() -> None:
         await _stream_agent_attempt(
-            _MalformedFinalStateAgent(),
+            FakeAgent([answer("</｜DSML｜tool_calls>")]),
             messages=[{"role": "user", "content": "Return the calculation."}],
             context=_context(),
             sequencer=RunEventSequencer("run_protocol_final_state_test"),
@@ -649,35 +565,21 @@ def test_idle_watchdog_fires_during_an_active_tool_call():
     """Regression for the 1h43m hang: a tool that STARTS but never finishes (the live
     33-started/32-completed signature) must still trip the idle watchdog. The old
     `and not active_tool_calls` gate disarmed the watchdog for exactly this case."""
-    import pytest
-    from ultra_deepagents.runner import AgentStreamIdleTimeoutError
-
     published: list[dict[str, Any]] = []
 
     async def publish_event(event: dict[str, Any]) -> None:
         published.append(event)
 
-    class _ToolThenHangAgent:
-        def astream_events(self, _payload: Any, *, config: Any = None, **_kwargs: Any) -> Any:
-            async def generate() -> Any:
-                # a tool call STARTS -> active_tool_calls becomes non-empty
-                yield {
-                    "event": "on_tool_start",
-                    "name": "read_file",
-                    "run_id": str(uuid4()),
-                    "data": {"input": {"path": "/workspace/x"}},
-                    "metadata": {},
-                }
-                # ...then the tool never returns: the stream goes permanently silent
-                # (an uncancellable to_thread blocked in httpx, exactly the live incident).
-                await asyncio.Event().wait()
-                yield {}  # unreachable
-
-            return generate()
+    async def hanging_tool(_call: AgentCall):
+        # a tool call STARTS -> active_tool_calls becomes non-empty
+        yield tool_started("read_file", "call-1", {"path": "/workspace/x"})
+        # ...then the tool never returns: the stream goes permanently silent
+        # (an uncancellable to_thread blocked in httpx, exactly the live incident).
+        await asyncio.Event().wait()
 
     async def scenario() -> None:
         await _stream_agent_attempt(
-            _ToolThenHangAgent(),
+            FakeAgent(hanging_tool),
             messages=[{"role": "user", "content": "read it"}],
             context=_context(),
             sequencer=RunEventSequencer("run_hang_test"),
@@ -700,38 +602,19 @@ def test_model_output_idle_watchdog_recovers_reasoning_only_dead_open_stream():
     on the short model-output bound instead of waiting for the one-hour hard
     stream ceiling.
     """
-    import pytest
-    from ultra_deepagents.runner import AgentStreamIdleTimeoutError
-
     published: list[dict[str, Any]] = []
 
     async def publish_event(event: dict[str, Any]) -> None:
         published.append(event)
 
-    class _ReasoningThenDeadOpenAgent:
-        def astream_events(self, _payload: Any, *, config: Any = None, **_kwargs: Any) -> Any:
-            callbacks = list((config or {}).get("callbacks") or [])
-
-            async def generate() -> Any:
-                run_id = uuid4()
-                for handler in callbacks:
-                    if hasattr(handler, "on_chat_model_start"):
-                        await handler.on_chat_model_start({}, [], run_id=run_id, metadata={})
-                for handler in callbacks:
-                    if hasattr(handler, "on_llm_new_token"):
-                        await handler.on_llm_new_token(
-                            "",
-                            chunk=_reasoning_chunk("Reasoning without a final answer. " * 8),
-                            run_id=run_id,
-                        )
-                await asyncio.Event().wait()
-                yield {}  # unreachable
-
-            return generate()
+    async def dead_open_after_reasoning(call: AgentCall):
+        await call.reason("Reasoning without a final answer. " * 8, finished=False)
+        await asyncio.Event().wait()
+        yield  # pragma: no cover
 
     async def scenario() -> None:
         await _stream_agent_attempt(
-            _ReasoningThenDeadOpenAgent(),
+            FakeAgent(dead_open_after_reasoning),
             messages=[{"role": "user", "content": "Explain delta attention."}],
             context=_context(),
             sequencer=RunEventSequencer("run_dead_open_reasoning_test"),
@@ -753,48 +636,16 @@ def test_model_output_idle_watchdog_does_not_cut_off_active_tool():
     async def publish_event(event: dict[str, Any]) -> None:
         published.append(event)
 
-    class _ReasoningToolThenAnswerAgent:
-        def astream_events(self, _payload: Any, *, config: Any = None, **_kwargs: Any) -> Any:
-            callbacks = list((config or {}).get("callbacks") or [])
-
-            async def generate() -> Any:
-                run_id = uuid4()
-                for handler in callbacks:
-                    if hasattr(handler, "on_chat_model_start"):
-                        await handler.on_chat_model_start({}, [], run_id=run_id, metadata={})
-                for handler in callbacks:
-                    if hasattr(handler, "on_llm_new_token"):
-                        await handler.on_llm_new_token(
-                            "",
-                            chunk=_reasoning_chunk("I should run the calculation. " * 8),
-                            run_id=run_id,
-                        )
-                yield {
-                    "event": "on_tool_start",
-                    "name": "execute",
-                    "run_id": "tool-call-1",
-                    "data": {"input": {"command": "python calculation.py"}},
-                    "metadata": {},
-                }
-                await asyncio.sleep(0.08)
-                yield {
-                    "event": "on_tool_end",
-                    "name": "execute",
-                    "run_id": "tool-call-1",
-                    "data": {"output": "42"},
-                    "metadata": {},
-                }
-                yield {
-                    "event": "on_chat_model_stream",
-                    "data": {"chunk": AIMessageChunk(content="The computed answer is 42.")},
-                    "metadata": {},
-                }
-
-            return generate()
+    async def long_tool_then_answer(call: AgentCall):
+        await call.reason("I should run the calculation. " * 8, finished=False)
+        yield tool_started("execute", "tool-call-1", {"command": "python calculation.py"})
+        await asyncio.sleep(0.08)
+        yield tool_finished("tool-call-1", "42")
+        yield text_delta("The computed answer is 42.")
 
     async def scenario() -> Any:
         return await _stream_agent_attempt(
-            _ReasoningToolThenAnswerAgent(),
+            FakeAgent(long_tool_then_answer),
             messages=[{"role": "user", "content": "Compute the answer."}],
             context=_context(),
             sequencer=RunEventSequencer("run_active_tool_output_idle_test"),
@@ -815,56 +666,24 @@ def test_model_output_idle_watchdog_does_not_cut_off_active_tool():
 
 
 def test_model_output_idle_watchdog_rearms_after_last_tool_completes():
-    import pytest
-    from ultra_deepagents.runner import AgentStreamIdleTimeoutError
-
     published: list[dict[str, Any]] = []
 
     async def publish_event(event: dict[str, Any]) -> None:
         published.append(event)
 
-    class _LongToolThenDeadOpenAgent:
-        def astream_events(self, _payload: Any, *, config: Any = None, **_kwargs: Any) -> Any:
-            callbacks = list((config or {}).get("callbacks") or [])
-
-            async def generate() -> Any:
-                run_id = uuid4()
-                for handler in callbacks:
-                    if hasattr(handler, "on_chat_model_start"):
-                        await handler.on_chat_model_start({}, [], run_id=run_id, metadata={})
-                for handler in callbacks:
-                    if hasattr(handler, "on_llm_new_token"):
-                        await handler.on_llm_new_token(
-                            "",
-                            chunk=_reasoning_chunk("I should run the long calculation. " * 8),
-                            run_id=run_id,
-                        )
-                yield {
-                    "event": "on_tool_start",
-                    "name": "execute",
-                    "run_id": "tool-call-then-dead-open",
-                    "data": {"input": {"command": "python calculation.py"}},
-                    "metadata": {},
-                }
-                # This exceeds the short deadline but remains protected while
-                # the tool is active.
-                await asyncio.sleep(0.08)
-                yield {
-                    "event": "on_tool_end",
-                    "name": "execute",
-                    "run_id": "tool-call-then-dead-open",
-                    "data": {"output": "42"},
-                    "metadata": {},
-                }
-                # The provider never resumes after receiving the tool result.
-                await asyncio.Event().wait()
-                yield {}  # unreachable
-
-            return generate()
+    async def long_tool_then_dead_open(call: AgentCall):
+        await call.reason("I should run the long calculation. " * 8, finished=False)
+        yield tool_started("execute", "tool-call-1", {"command": "python calculation.py"})
+        # This exceeds the short deadline but remains protected while
+        # the tool is active.
+        await asyncio.sleep(0.08)
+        yield tool_finished("tool-call-1", "42")
+        # The provider never resumes after receiving the tool result.
+        await asyncio.Event().wait()
 
     async def scenario() -> None:
         await _stream_agent_attempt(
-            _LongToolThenDeadOpenAgent(),
+            FakeAgent(long_tool_then_dead_open),
             messages=[{"role": "user", "content": "Compute the answer."}],
             context=_context(),
             sequencer=RunEventSequencer("run_post_tool_dead_open_test"),
@@ -891,38 +710,15 @@ def test_model_output_idle_watchdog_tracks_continuing_raw_reasoning():
     async def publish_event(event: dict[str, Any]) -> None:
         published.append(event)
 
-    class _LongReasoningThenAnswerAgent:
-        def astream_events(self, _payload: Any, *, config: Any = None, **_kwargs: Any) -> Any:
-            callbacks = list((config or {}).get("callbacks") or [])
-
-            async def generate() -> Any:
-                run_id = uuid4()
-                for handler in callbacks:
-                    if hasattr(handler, "on_chat_model_start"):
-                        await handler.on_chat_model_start({}, [], run_id=run_id, metadata={})
-                for index in range(6):
-                    for handler in callbacks:
-                        if hasattr(handler, "on_llm_new_token"):
-                            await handler.on_llm_new_token(
-                                "",
-                                chunk=_reasoning_chunk(f"reasoning chunk {index} "),
-                                run_id=run_id,
-                            )
-                    await asyncio.sleep(0.02)
-                for handler in callbacks:
-                    if hasattr(handler, "on_llm_end"):
-                        await handler.on_llm_end(None, run_id=run_id)
-                yield {
-                    "event": "on_chat_model_stream",
-                    "data": {"chunk": AIMessageChunk(content="Reasoning completed safely.")},
-                    "metadata": {},
-                }
-
-            return generate()
+    async def long_reasoning_then_answer(call: AgentCall):
+        for index in range(6):
+            await call.reason(f"reasoning chunk {index} ")
+            await asyncio.sleep(0.02)
+        yield text_delta("Reasoning completed safely.")
 
     async def scenario() -> Any:
         return await _stream_agent_attempt(
-            _LongReasoningThenAnswerAgent(),
+            FakeAgent(long_reasoning_then_answer),
             messages=[{"role": "user", "content": "Think carefully."}],
             context=_context(),
             sequencer=RunEventSequencer("run_continuing_reasoning_test"),

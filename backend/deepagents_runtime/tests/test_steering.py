@@ -181,13 +181,13 @@ class TestSeedNormalization:
                 },
             ]
         )
-        messages = _effective_job_messages(job)
+        messages, _ = _effective_job_messages(job)
         assert "id" not in messages[0]  # ordinary rows untouched
         assert messages[1]["id"] == "msg_steer"
         # Seeded copies speak with the same framed voice as live injections.
         assert messages[1]["content"] == steer_agent_content("Label the axes.")
         # Re-normalizing never double-frames.
-        again = _effective_job_messages(self.make_job(messages))
+        again, _ = _effective_job_messages(self.make_job(messages))
         assert again[1]["content"] == messages[1]["content"]
 
     def test_request_classification_skips_steers_but_keeps_their_demands(self) -> None:
@@ -524,7 +524,7 @@ class TestSteerAttachments:
                     },
                 ],
             )
-            normalized = _effective_job_messages(job)
+            normalized, _ = _effective_job_messages(job)
             seeded = normalized[-1]
             assert seeded["id"] == "msg_a"
             assert seeded["content"].startswith(STEER_CONTENT_PREFIX)

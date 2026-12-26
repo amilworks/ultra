@@ -40,8 +40,6 @@ _CODE_OWNED_SUBAGENT_NAMES = {
 }
 _NON_FUNCTION_CLASSES = ("custom", "web_search", "file_search", "code_interpreter", "other")
 
-_MatchKey = tuple[str, str]
-
 
 def _bounded_count(value: int) -> int:
     return min(_MAX_COUNT, max(0, int(value)))
@@ -273,34 +271,9 @@ def build_logical_model_input(
     }
 
 
-def _callback_match_key(run_id: UUID, metadata: Mapping[str, Any]) -> _MatchKey:
-    checkpoint_ns = metadata.get("langgraph_checkpoint_ns") or metadata.get("checkpoint_ns")
-    if isinstance(checkpoint_ns, str) and checkpoint_ns:
-        return "checkpoint_namespace", checkpoint_ns
-    return "callback_run_id", str(run_id)
-
-
-def _stream_event_match_key(event: Mapping[str, Any]) -> _MatchKey | None:
-    if event.get("method") == "messages":
-        params = _mapping(event.get("params"))
-        data = params.get("data")
-        if isinstance(data, Sequence) and not isinstance(data, (str, bytes, bytearray)):
-            chunk = data[0] if data else None
-            metadata = _mapping(data[1] if len(data) > 1 else None)
-            if isinstance(chunk, Mapping) and chunk.get("event") == "message-finish":
-                checkpoint_ns = metadata.get("langgraph_checkpoint_ns") or metadata.get(
-                    "checkpoint_ns"
-                )
-                if isinstance(checkpoint_ns, str) and checkpoint_ns:
-                    return "checkpoint_namespace", checkpoint_ns
-                return None
-    if event.get("event") == "on_chat_model_end":
-        run_id = event.get("run_id")
-        if isinstance(run_id, UUID):
-            return "callback_run_id", str(run_id)
-        if isinstance(run_id, str) and run_id:
-            return "callback_run_id", run_id
-    return None
+def _model_step(metadata: Mapping[str, Any]) -> str:
+    """LangGraph's name for the step that calls a model, the same in callbacks and stream."""
+    return str(metadata.get("langgraph_checkpoint_ns") or "")
 
 
 class TraceLensInputCallback(AsyncCallbackHandler):
@@ -308,8 +281,8 @@ class TraceLensInputCallback(AsyncCallbackHandler):
 
     def __init__(self) -> None:
         super().__init__()
-        self._records: dict[_MatchKey, dict[str, Any]] = {}
-        self._ambiguous: set[_MatchKey] = set()
+        self._records: dict[str, dict[str, Any]] = {}
+        self._ambiguous: set[str] = set()
         self._saturated = False
 
     def clear(self) -> None:
@@ -332,31 +305,30 @@ class TraceLensInputCallback(AsyncCallbackHandler):
         metadata: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
-        del serialized, parent_run_id, tags
-        if self._saturated:
+        del serialized, run_id, parent_run_id, tags
+        step = _model_step(_mapping(metadata))
+        if self._saturated or not step:
             return
         try:
-            key = _callback_match_key(run_id, _mapping(metadata))
             record = build_logical_model_input(messages, metadata, kwargs)
         except Exception:
             return
-        if key in self._records or key in self._ambiguous:
-            self._records.pop(key, None)
-            self._ambiguous.add(key)
+        if step in self._records or step in self._ambiguous:
+            self._records.pop(step, None)
+            self._ambiguous.add(step)
         else:
-            self._records[key] = record
+            self._records[step] = record
         if len(self._records) + len(self._ambiguous) > TRACE_LENS_MAX_PENDING_CALLS:
             self._saturate()
 
     def take_exact_match(
-        self, event: Mapping[str, Any], *, logical_call_id: str
+        self, metadata: Mapping[str, Any], *, logical_call_id: str
     ) -> dict[str, Any] | None:
-        if self._saturated:
+        """The record of the model call with this stream metadata, if it is unambiguous."""
+        step = _model_step(metadata)
+        if self._saturated or step in self._ambiguous:
             return None
-        key = _stream_event_match_key(event)
-        if key is None or key in self._ambiguous:
-            return None
-        record = self._records.pop(key, None)
+        record = self._records.pop(step, None)
         if record is None:
             return None
         return {**record, "logical_call_id": logical_call_id}
@@ -407,11 +379,6 @@ def build_agent_configuration(
     if safe_provider_id := _safe_identifier(provider_id):
         configuration["provider_id"] = safe_provider_id
     return configuration
-
-
-# Compatibility for the initial internal prototype; callers should use the
-# configuration name because these values are declarations, not observations.
-build_agent_surface = build_agent_configuration
 
 
 def _publisher_serialized_size(value: Mapping[str, Any]) -> int:

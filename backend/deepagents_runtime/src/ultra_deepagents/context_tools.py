@@ -855,15 +855,6 @@ def _bounded_string_list(value: Any, *, max_items: int) -> list[str]:
     return items
 
 
-def _bounded_scalar_list(value: Any, *, max_items: int) -> list[Any]:
-    if not isinstance(value, list | tuple) or not value or len(value) > max_items:
-        return []
-    items = [_bounded_metadata_scalar(item, max_string=512) for item in value]
-    if any(item is None for item in items):
-        return []
-    return items
-
-
 def _safe_nonnegative_int(value: Any) -> int | None:
     if isinstance(value, bool):
         return None

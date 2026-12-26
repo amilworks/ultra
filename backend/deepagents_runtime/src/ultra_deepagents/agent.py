@@ -1676,15 +1676,6 @@ def looks_dynamical_system_rigor_goal(goal: str) -> bool:
     return False
 
 
-def looks_quantitative_rigor_goal(goal: str) -> bool:
-    """Compatibility wrapper for the legacy runner import.
-
-    Despite the historical name, this now gates only the dynamical-systems
-    Pro contract. New callers should use ``looks_dynamical_system_rigor_goal``.
-    """
-    return looks_dynamical_system_rigor_goal(goal)
-
-
 def request_classification_text(text: str) -> str:
     """Normalize request text before keyword-based contract classification.
 

@@ -1903,13 +1903,9 @@ def test_looks_scoped_delegation_goal_shared_gate():
     ],
 )
 def test_dynamical_system_rigor_goal_accepts_explicit_regime_studies(goal: str):
-    from ultra_deepagents.agent import (
-        looks_dynamical_system_rigor_goal,
-        looks_quantitative_rigor_goal,
-    )
+    from ultra_deepagents.agent import looks_dynamical_system_rigor_goal
 
     assert looks_dynamical_system_rigor_goal(goal) is True
-    assert looks_quantitative_rigor_goal(goal) is True
 
 
 @pytest.mark.parametrize(
@@ -2067,13 +2063,9 @@ def test_dynamical_system_rigor_goal_accepts_explicit_regime_studies(goal: str):
     ],
 )
 def test_dynamical_system_rigor_goal_rejects_non_dynamics_science(goal: str):
-    from ultra_deepagents.agent import (
-        looks_dynamical_system_rigor_goal,
-        looks_quantitative_rigor_goal,
-    )
+    from ultra_deepagents.agent import looks_dynamical_system_rigor_goal
 
     assert looks_dynamical_system_rigor_goal(goal) is False
-    assert looks_quantitative_rigor_goal(goal) is False
 
 
 def test_runtime_prompt_suffix_appends_contract_only_for_pro_intelligence():

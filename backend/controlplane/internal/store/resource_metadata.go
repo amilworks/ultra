@@ -393,35 +393,3 @@ func appendResourceMetadataSearchValues(value any, appendSearchPart func(string)
 		appendSearchPart(fmt.Sprint(typed))
 	}
 }
-
-func normalizeResourceDescriptors(descriptors []string) []string {
-	out := make([]string, 0, len(descriptors))
-	seen := map[string]bool{}
-	for _, descriptor := range descriptors {
-		trimmed := strings.TrimSpace(descriptor)
-		if trimmed == "" {
-			continue
-		}
-		key := strings.ToLower(trimmed)
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		out = append(out, trimmed)
-	}
-	return out
-}
-
-func resourceMetadataFilterSpecs(filters []domain.ResourceMetadataFilter) []string {
-	specs := make([]string, 0, len(filters))
-	for _, filter := range filters {
-		path := strings.TrimSpace(filter.Path)
-		operator := strings.ToLower(strings.TrimSpace(filter.Operator))
-		value := strings.TrimSpace(filter.Value)
-		if path == "" || operator == "" {
-			continue
-		}
-		specs = append(specs, path+":"+operator+":"+value)
-	}
-	return specs
-}

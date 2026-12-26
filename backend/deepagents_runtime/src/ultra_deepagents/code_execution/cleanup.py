@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import shutil
 import subprocess
 import time
@@ -9,10 +10,12 @@ from pathlib import Path
 
 from ultra_deepagents.run_folders import PRIVATE_FOLDER
 
+logger = logging.getLogger(__name__)
+
 # Coarse ownership label stamped on every sandbox container (code_execution/docker.py).
 # It is the multi-tenant safety boundary: the reaper ONLY ever enumerates and removes
-# containers carrying this label, so postgres / codeexec-service / sibling
-# tenants on a shared daemon are invisible to it.
+# containers carrying this label, so postgres and other tenants on a shared daemon are
+# invisible to it.
 SANDBOX_LABEL = "ultra.sandbox=1"
 # Short, because a worker that is told to stop has 30 seconds for everything.
 _DOCKER_CALL_TIMEOUT_SECONDS = 10
@@ -36,6 +39,7 @@ def cleanup_expired_code_workspaces(
     and ``other_roots``: the worker's own files about a run, and what a worker that
     was killed had not finished. Best-effort and mtime-based: an active run keeps a
     recent mtime and sits far inside any sane retention window.
+    What cannot be removed is logged, once for all of it.
     ``retention_seconds <= 0`` disables the sweep.
     """
     if retention_seconds <= 0:
@@ -43,6 +47,7 @@ def cleanup_expired_code_workspaces(
     now = time.time() if now_seconds is None else now_seconds
     expires_before = now - retention_seconds
     removed: list[Path] = []
+    failed: list[str] = []
     root = Path(root_dir)
     for parent in (root, *(Path(each) / PRIVATE_FOLDER for each in (root, *other_roots))):
         if not parent.exists():
@@ -55,8 +60,15 @@ def cleanup_expired_code_workspaces(
                     continue
                 shutil.rmtree(folder)
                 removed.append(folder)
-            except OSError:
+            except FileNotFoundError:  # Another worker was faster.
                 continue
+            except OSError as error:
+                failed.append(f"{folder}: {error}")
+    if failed:
+        logger.warning(
+            "Expired folders could not be removed.",
+            extra={"count": len(failed), "example": failed[0]},
+        )
     return removed
 
 
@@ -86,9 +98,9 @@ def reap_orphaned_sandbox_containers(
     The primary cleanup is ``docker run --rm`` (daemon-side AutoRemove, which fires on exit
     even if our docker CLI is killed). This reaper only handles the two residual leak
     classes, and ONLY ever touches containers carrying the ``ultra.sandbox=1`` label — never
-    another tenant's container on a shared daemon (postgres, codeexec-service, a
-    sibling worker). The kill set is derived solely from label-filtered ``docker ps -q`` IDs;
-    there is no broad ``rm``, no ``container prune``, and no name/image/status-only match.
+    another tenant's container on a shared daemon (postgres, a sibling worker). The kill set
+    is derived solely from label-filtered ``docker ps -q`` IDs; there is no broad ``rm``, no
+    ``container prune``, and no name/image/status-only match.
 
     - STOPPED residue (exited/created/dead): removed unconditionally. A stopped
       ``ultra.sandbox`` container is by definition finished (``--rm`` should already have

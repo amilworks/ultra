@@ -697,6 +697,27 @@ def test_clean_up_removes_what_a_killed_worker_had_not_finished(tmp_path: Path):
     assert all(folder.exists() for folder in (*kept, outputs))
 
 
+def test_the_clean_up_logs_once_what_it_cannot_remove(tmp_path: Path, monkeypatch, caplog):
+    answers = {
+        "run-1": PermissionError("results"),
+        "run-2": PermissionError("models"),
+        "run-3": FileNotFoundError("Another worker removes it too"),
+    }
+    for name in answers:
+        (tmp_path / name).mkdir()
+        os.utime(tmp_path / name, (1.0, 1.0))
+
+    def rmtree(folder: Path) -> None:
+        raise answers[folder.name]
+
+    monkeypatch.setattr(cleanup.shutil, "rmtree", rmtree)
+
+    assert cleanup_expired_code_workspaces(root_dir=tmp_path, retention_seconds=60) == []
+
+    [record] = caplog.records
+    assert (record.count, record.example) == (2, f"{tmp_path / 'run-1'}: results")
+
+
 def test_the_clean_up_keeps_the_private_folder_of_a_run_that_is_taken_up_again(tmp_path: Path):
     workspace = tmp_path / "run-1"
     workspace.mkdir()

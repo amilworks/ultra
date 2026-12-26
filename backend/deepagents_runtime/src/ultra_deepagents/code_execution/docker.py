@@ -19,8 +19,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from deepagents.backends.protocol import ExecuteResponse, FileDownloadResponse, FileUploadResponse
+from deepagents.backends.protocol import (
+    EditResult,
+    ExecuteResponse,
+    FileDownloadResponse,
+    FileUploadResponse,
+    WriteResult,
+)
 from deepagents.backends.sandbox import BaseSandbox
+from deepagents.backends.utils import perform_string_replacement
 
 from ultra_deepagents.code_execution.cleanup import stop_sandbox_container
 from ultra_deepagents.code_execution.paths import resolve_workspace_file
@@ -499,6 +506,48 @@ class DockerSandboxBackend(BaseSandbox):
                 sink(event)
             except Exception:
                 pass
+
+    def write(self, file_path: str, content: str) -> WriteResult:
+        """Write a text file from here. The library would start a container to make its folder."""
+        [written] = self.upload_files([(file_path, content.encode())])
+        if written.error:
+            return WriteResult(error=f"Failed to write file '{file_path}': {written.error}")
+        return WriteResult(path=file_path)
+
+    async def awrite(self, file_path: str, content: str) -> WriteResult:
+        return await asyncio.to_thread(self.write, file_path, content)
+
+    def _edit_via_upload(
+        self, file_path: str, old_string: str, new_string: str, replace_all: bool
+    ) -> EditResult:
+        """What ``edit`` does with long texts. The library would hand them over in ``/tmp``, but
+        every container has a ``/tmp`` of its own."""
+        [read] = self.download_files([file_path])
+        if read.error:
+            return EditResult(error=f"Error editing file '{file_path}': {read.error}")
+        try:
+            text = (read.content or b"").decode()
+        except UnicodeDecodeError:
+            return EditResult(error=f"Error: File '{file_path}' is not a text file")
+        # The model has read every line end as \n, whatever the file has.
+        old_crlf, new_crlf = (re.sub("\r?\n", "\r\n", part) for part in (old_string, new_string))
+        if old_string not in text and old_crlf in text:
+            old_string, new_string = old_crlf, new_crlf
+        replaced = perform_string_replacement(text, old_string, new_string, replace_all)
+        if isinstance(replaced, str):
+            return EditResult(error=replaced)
+        text, occurrences = replaced
+        written = self.write(file_path, text)
+        if written.error:
+            return EditResult(error=written.error)
+        return EditResult(path=file_path, occurrences=occurrences)
+
+    async def _aedit_via_upload(
+        self, file_path: str, old_string: str, new_string: str, replace_all: bool
+    ) -> EditResult:
+        return await asyncio.to_thread(
+            self._edit_via_upload, file_path, old_string, new_string, replace_all
+        )
 
     def upload_files(self, files: list[tuple[str, bytes]]) -> list[FileUploadResponse]:
         workspace = RunFolder(self.workspace_dir)

@@ -598,6 +598,66 @@ def test_the_model_reads_and_writes_through_a_link_that_stays_in_the_workspace(t
     assert (workspace / "results" / "first.csv").read_bytes() == b"new"
 
 
+def test_writing_a_file_starts_no_container(tmp_path: Path, containers: Docker):
+    backend = _sandbox(tmp_path, timeout_seconds=1)
+
+    answers = [
+        backend.write("/workspace/pkg/first.py", "x = 1\n"),
+        asyncio.run(backend.awrite("/workspace/pkg/second.py", "x = 2\n")),
+        backend.write("/etc/hosts", "no"),
+    ]
+
+    assert [answer.path for answer in answers] == [
+        "/workspace/pkg/first.py",
+        "/workspace/pkg/second.py",
+        None,
+    ]
+    assert answers[2].error == "Failed to write file '/etc/hosts': permission_denied"
+    assert (tmp_path / "workspace" / "pkg" / "first.py").read_text() == "x = 1\n"
+    assert (tmp_path / "workspace" / "pkg" / "second.py").read_text() == "x = 2\n"
+    assert containers.calls("run") == []
+
+
+@pytest.mark.parametrize("line_end", ["\n", "\r\n"])
+def test_the_model_replaces_a_long_part_of_a_file(tmp_path: Path, line_end: str):
+    backend = _sandbox(tmp_path)
+    report = tmp_path / "workspace" / "report.html"
+    # The library hands texts of more than 50 KB over in files. The model reads every line end
+    # as \n.
+    long = "<p>One of many paragraphs of a report</p>\n" * 2000
+    first, second = "<p>First</p>\n<p>try</p>\n", "<p>Second</p>\n<p>try</p>\n"
+    report.write_text(f"<h1>Title</h1>\n{long}<p>End</p>\n", newline=line_end)
+
+    shorter = backend.edit("/workspace/report.html", long, first)
+    longer = asyncio.run(backend.aedit("/workspace/report.html", first, second + long))
+
+    assert (shorter.error, shorter.path, shorter.occurrences) == (None, "/workspace/report.html", 1)
+    assert (longer.error, longer.path, longer.occurrences) == (None, "/workspace/report.html", 1)
+    written = f"<h1>Title</h1>\n{second}{long}<p>End</p>\n"
+    assert report.read_bytes().decode() == written.replace("\n", line_end)
+
+
+def test_the_model_reads_why_a_long_part_cannot_be_replaced(tmp_path: Path):
+    backend = _sandbox(tmp_path)
+    workspace = tmp_path / "workspace"
+    long = "a line of text\n" * 4000
+    (workspace / "twice.txt").write_text(f"{long}between\n{long}")
+    (workspace / "picture.png").write_bytes(b"\x89PNG")
+
+    def reason(name: str, old: str = long, **options: bool) -> str:
+        answer = backend.edit(f"/workspace/{name}", old, "", **options)
+        assert (answer.path is None) == (answer.error is not None)
+        return (answer.error or "").replace(old, "<text>")
+
+    assert reason("gone.txt") == "Error editing file '/workspace/gone.txt': file_not_found"
+    assert reason("picture.png") == "Error: File '/workspace/picture.png' is not a text file"
+    assert reason("twice.txt", long + "x") == "Error: String not found in file: '<text>'"
+    assert "appears 2 times in file" in reason("twice.txt")
+    assert (workspace / "twice.txt").read_text() == f"{long}between\n{long}"
+    assert reason("twice.txt", replace_all=True) == ""
+    assert (workspace / "twice.txt").read_text() == "between\n"
+
+
 def test_a_script_stays_executable_when_the_model_writes_it_again(tmp_path: Path):
     backend = _sandbox(tmp_path)
     script = tmp_path / "workspace" / "run.sh"

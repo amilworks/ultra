@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import math
 import operator
 import os
@@ -21,9 +22,13 @@ import shutil
 import stat
 import tempfile
 import threading
+from collections.abc import Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager, suppress
+from pathlib import Path
 from typing import Any, cast
 
+from ultra_deepagents.derivatives.files import FileIdentity, fsync_directory, same_open_file
 from ultra_deepagents.imaging.constants import is_ultra_owned_pyramid
 from ultra_deepagents.imaging.errors import ImageRequestError, SourceTooLargeError
 from ultra_deepagents.imaging.selectors import (
@@ -35,6 +40,8 @@ from ultra_deepagents.imaging.selectors import (
 )
 
 __all__ = ["create_app"]
+
+logger = logging.getLogger("ultra_deepagents.imaging.service")
 
 _PNG = "image/png"
 _SCALAR_VOLUME_MAX_BYTES = 256 * 1024 * 1024
@@ -183,9 +190,15 @@ _PYRAMID_CACHE_ENABLED = os.environ.get(
 _PYRAMID_CACHE_DIR = os.environ.get(
     "ULTRA_IMGSVC_LOCAL_PYRAMID_CACHE_DIR", ""
 ).strip() or os.path.join(tempfile.gettempdir(), "ultra-pyramid-cache")
-_PYRAMID_CACHE_LOCKS_GUARD = threading.Lock()
-_PYRAMID_CACHE_MUTATION_LOCK = threading.Lock()
-_PYRAMID_CACHE_LOCKS: dict[str, tuple[threading.Lock, int]] = {}
+# One copy per pyramid, however many requests wait for it, and only a few at once: they all
+# share one network link.
+_PYRAMID_COPIES_AT_ONCE = 4
+_pyramid_copiers = ThreadPoolExecutor(_PYRAMID_COPIES_AT_ONCE, thread_name_prefix="pyramid-copy")
+_pyramid_copies: dict[str, Future[str]] = {}
+_pyramid_copies_lock = threading.Lock()
+# Bytes that the running copies will add to the cache.
+_pyramid_bytes_arriving = 0
+_pyramid_space = threading.Condition()
 
 
 def _pyramid_cache_budget_bytes() -> int:
@@ -202,84 +215,66 @@ def _pyramid_access_marker(path: str) -> str:
     return f"{path}.access"
 
 
-def _regular_file_identity(path: str) -> tuple[int, int, int, int, int]:
-    info = os.lstat(path)
-    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
-        raise OSError("pyramid cache source must be a regular file")
-    return (
-        info.st_dev,
-        info.st_ino,
-        info.st_size,
-        info.st_mtime_ns,
-        info.st_ctime_ns,
-    )
+def _pyramid_cache_slot(path: str) -> tuple[str, FileIdentity] | None:
+    """Where the local copy of this generation of a pyramid belongs, and which one it is.
 
-
-@contextmanager
-def _pyramid_cache_flight(local_path: str):
-    with _PYRAMID_CACHE_LOCKS_GUARD:
-        lock, references = _PYRAMID_CACHE_LOCKS.get(local_path, (threading.Lock(), 0))
-        _PYRAMID_CACHE_LOCKS[local_path] = (lock, references + 1)
-    lock.acquire()
+    None for a file that is read where it is: no derived pyramid, not readable, or larger than
+    the whole cache.
+    """
+    if not _PYRAMID_CACHE_ENABLED or not is_ultra_owned_pyramid(path):
+        return None
     try:
-        yield
-    finally:
-        lock.release()
-        with _PYRAMID_CACHE_LOCKS_GUARD:
-            current_lock, current_references = _PYRAMID_CACHE_LOCKS[local_path]
-            if current_references == 1:
-                del _PYRAMID_CACHE_LOCKS[local_path]
-            else:
-                _PYRAMID_CACHE_LOCKS[local_path] = (
-                    current_lock,
-                    current_references - 1,
-                )
+        info = os.lstat(path)
+    except OSError:
+        return None
+    identity = FileIdentity.of(info)
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or not 0 < identity.size_bytes <= _pyramid_cache_budget_bytes()
+    ):
+        return None
+    key = hashlib.sha256(f"{path}|{identity}".encode()).hexdigest()
+    return os.path.join(_PYRAMID_CACHE_DIR, "derived", f"{key}__pyramid.tif"), identity
 
 
 def _cached_pyramid_ready(path: str, expected_size: int) -> bool:
     try:
-        identity = _regular_file_identity(path)
+        info = os.lstat(path)
     except OSError:
         return False
-    return identity[2] == expected_size
+    return stat.S_ISREG(info.st_mode) and info.st_size == expected_size
 
 
-def _fsync_cache_directory(path: str) -> None:
-    flags = (
-        os.O_RDONLY
-        | getattr(os, "O_CLOEXEC", 0)
-        | getattr(os, "O_DIRECTORY", 0)
-        | getattr(os, "O_NOFOLLOW", 0)
-    )
-    descriptor = os.open(path, flags)
+@contextmanager
+def _pyramid_cache_space(size: int) -> Iterator[None]:
+    """Room for one more copy, which waits if the cache cannot hold all that are running."""
+    global _pyramid_bytes_arriving
+    budget = _pyramid_cache_budget_bytes()
+    with _pyramid_space:
+        _pyramid_space.wait_for(
+            lambda: not _pyramid_bytes_arriving or _pyramid_bytes_arriving + size <= budget
+        )
+        _pyramid_bytes_arriving += size
+        _evict_pyramid_cache(_pyramid_bytes_arriving)
     try:
-        os.fsync(descriptor)
+        yield
     finally:
-        os.close(descriptor)
+        with _pyramid_space:
+            _pyramid_bytes_arriving -= size
+            _pyramid_space.notify_all()
 
 
 def _copy_stable_pyramid(
     source_path: str,
     local_path: str,
-    expected_identity: tuple[int, int, int, int, int],
-) -> bool:
-    source_flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-    source_descriptor = os.open(source_path, source_flags)
+    expected_identity: FileIdentity,
+) -> None:
+    """Publish a complete copy, or none if the source changed meanwhile."""
+    source_descriptor = os.open(source_path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
     temp_path: str | None = None
     try:
-        opened = os.fstat(source_descriptor)
-        opened_identity = (
-            opened.st_dev,
-            opened.st_ino,
-            opened.st_size,
-            opened.st_mtime_ns,
-            opened.st_ctime_ns,
-        )
-        if (
-            opened_identity != expected_identity
-            or _regular_file_identity(source_path) != opened_identity
-        ):
-            return False
+        if FileIdentity.of(os.fstat(source_descriptor)) != expected_identity:
+            return
         temp_descriptor, temp_path = tempfile.mkstemp(
             prefix=f".{os.path.basename(local_path)}.tmp-",
             dir=os.path.dirname(local_path),
@@ -292,24 +287,15 @@ def _copy_stable_pyramid(
             destination_stream.flush()
             os.fchmod(destination_stream.fileno(), 0o600)
             os.fsync(destination_stream.fileno())
-        source_after = os.fstat(source_descriptor)
-        source_after_identity = (
-            source_after.st_dev,
-            source_after.st_ino,
-            source_after.st_size,
-            source_after.st_mtime_ns,
-            source_after.st_ctime_ns,
-        )
         if (
-            source_after_identity != expected_identity
-            or _regular_file_identity(source_path) != expected_identity
-            or os.stat(temp_path).st_size != expected_identity[2]
+            FileIdentity.of(os.fstat(source_descriptor)) != expected_identity
+            or not same_open_file(source_descriptor, Path(source_path))
+            or os.stat(temp_path).st_size != expected_identity.size_bytes
         ):
-            return False
+            return
         os.replace(temp_path, local_path)
         temp_path = None
-        _fsync_cache_directory(os.path.dirname(local_path))
-        return True
+        fsync_directory(Path(local_path).parent)
     finally:
         os.close(source_descriptor)
         if temp_path is not None:
@@ -368,65 +354,62 @@ def _evict_pyramid_cache(incoming: int) -> None:
         pass
 
 
-def localize_pyramid(path: str) -> str:
-    """Return a local-disk copy of a derived pyramid (see module note); the original
-    path for anything else or on any error (so reads never hard-fail)."""
-    if not _PYRAMID_CACHE_ENABLED or not is_ultra_owned_pyramid(path):
+def _localized_pyramid(path: str) -> str | None:
+    """What to read instead of ``path``, or None if a copy has to be made first."""
+    slot = _pyramid_cache_slot(path)
+    if slot is None:
         return path
-    try:
-        source_identity = _regular_file_identity(path)
-    except OSError:
-        return path
-    source_size = source_identity[2]
-    budget = _pyramid_cache_budget_bytes()
-    if source_size <= 0 or source_size > budget:
-        return path
-    key = hashlib.sha256(f"{path}|{source_identity}".encode()).hexdigest()
-    local = os.path.join(
-        _PYRAMID_CACHE_DIR,
-        "derived",
-        f"{key}__pyramid.tif",
-    )
-    try:
-        if _cached_pyramid_ready(local, source_size):
-            with suppress(OSError):
-                # Keep LRU recency in a companion marker. Even an atime-only utime changes
-                # ctime on the TIFF itself, which invalidates exact Mask plans while
-                # another request is decoding the same warm localized source.
-                _touch_pyramid_access_marker(local)
-            return local
-        with _pyramid_cache_flight(local):
-            if _cached_pyramid_ready(local, source_size):
-                with suppress(OSError):
-                    _touch_pyramid_access_marker(local)
-                return local
-            with _PYRAMID_CACHE_MUTATION_LOCK:
-                if _cached_pyramid_ready(local, source_size):
-                    with suppress(OSError):
-                        _touch_pyramid_access_marker(local)
-                    return local
-                if _regular_file_identity(path) != source_identity:
-                    return path
+    local, source = slot
+    if not _cached_pyramid_ready(local, source.size_bytes):
+        return None
+    with suppress(OSError):
+        # Keep LRU recency in a companion marker. Even an atime-only utime changes
+        # ctime on the TIFF itself, which invalidates exact Mask plans while
+        # another request is decoding the same warm localized source.
+        _touch_pyramid_access_marker(local)
+    return local
+
+
+def _copy_pyramid(path: str) -> str:
+    slot = _pyramid_cache_slot(path)
+    if slot is not None:
+        local, source = slot
+        try:
+            if not _cached_pyramid_ready(local, source.size_bytes):
                 os.makedirs(os.path.dirname(local), exist_ok=True)
-                _evict_pyramid_cache(source_size)
-                if not _copy_stable_pyramid(path, local, source_identity):
-                    return path
-                with suppress(OSError):
-                    _touch_pyramid_access_marker(local)
-                return local
-    except OSError:
-        return path  # degrade to the NFS path; never hard-fail
+                with _pyramid_cache_space(source.size_bytes):
+                    _copy_stable_pyramid(path, local, source)
+        except OSError as exc:
+            logger.warning("no local copy of pyramid %s: %s", path, exc)
+    return _localized_pyramid(path) or path
+
+
+def _pyramid_copy(path: str) -> Future[str]:
+    """The copy of this pyramid that is running or waiting its turn, or a new one."""
+    with _pyramid_copies_lock:
+        copy = _pyramid_copies.get(path)
+        if copy is None:
+            copy = _pyramid_copies[path] = _pyramid_copiers.submit(_copy_pyramid, path)
+            copy.add_done_callback(lambda _: _pyramid_copies.pop(path))
+        return copy
+
+
+def localize_pyramid(path: str) -> str:
+    """The local copy of a derived pyramid (see the note above); the original path for
+    anything else, and after any error, so that serving never fails here."""
+    return _localized_pyramid(path) or _pyramid_copy(path).result()
 
 
 async def _localize_pyramid_async(path: str) -> str:
-    """``localize_pyramid`` off the event loop. A cold populate copies a multi-GB
-    pyramid over NFS (~60s at the measured ~21MB/s barrel read rate); done inline
-    in an ``async def`` handler that blocks this worker's entire event loop, so
-    every other request routed to the process freezes for the duration. The warm
-    path is a couple of stats — the threadpool hop costs microseconds."""
+    """``localize_pyramid`` for a request. A cold multi-GB pyramid takes about a minute over
+    NFS; the requests that wait for it hold neither the event loop nor one of the threads
+    that all requests share."""
     from starlette.concurrency import run_in_threadpool  # lazy: service-only dep
 
-    return str(await run_in_threadpool(localize_pyramid, path))
+    localized = await run_in_threadpool(_localized_pyramid, path)
+    if localized is not None:
+        return localized
+    return await asyncio.shield(asyncio.wrap_future(_pyramid_copy(path)))
 
 
 async def _check_channels(runner: Any, path: str, channels: list[int] | None) -> None:

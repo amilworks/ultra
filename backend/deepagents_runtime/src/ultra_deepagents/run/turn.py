@@ -4,9 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-
-def empty_usage() -> dict[str, int]:
-    return {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+from ultra_deepagents.run.usage import TokenUsage
 
 
 @dataclass(frozen=True)
@@ -14,8 +12,7 @@ class TurnResult:
     final_text: str = ""
     streamed_text: str = ""
     text_after_tools: str = ""
-    usage: dict[str, int] = field(default_factory=empty_usage)
-    model: str = ""
+    usage: TokenUsage = TokenUsage()
     delegation: dict[str, int] = field(default_factory=dict)
 
     @property

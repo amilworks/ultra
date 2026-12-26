@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from ultra_deepagents.context import AgentRunContext
+from ultra_deepagents.run.usage import TokenUsage
 from ultra_deepagents.run_contract import EventKind
 
 PublishEvent = Callable[[dict[str, Any]], Awaitable[None]]
@@ -266,20 +267,12 @@ def normalize_run_completed(
 
 def normalize_token_usage(
     context: AgentRunContext,
-    usage: dict[str, Any],
+    usage: TokenUsage,
     *,
-    model: str = "",
+    usage_event_id: str,
     provider: str = "",
-    usage_event_id: str = "",
 ) -> dict[str, Any]:
-    payload = {
-        "usage_event_id": usage_event_id,
-        "input_tokens": usage.get("input_tokens", 0),
-        "output_tokens": usage.get("output_tokens", 0),
-        "total_tokens": usage.get("total_tokens", 0),
-    }
-    if model:
-        payload["model"] = model
+    payload = {"usage_event_id": usage_event_id, **usage.payload()}
     if provider:
         payload["provider"] = provider
     return RunEvent(

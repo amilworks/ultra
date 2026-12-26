@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
-import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -96,7 +94,6 @@ from ultra_deepagents.run.stream_events import (
     finish_reason_of,
     finish_reason_of_state,
     finished_model_call,
-    first_text,
     is_context_summary,
     namespace_of,
     new_text,
@@ -115,7 +112,8 @@ from ultra_deepagents.run.tool_events import (
     with_tool_scope,
     with_usage_scope,
 )
-from ultra_deepagents.run.turn import TurnResult, empty_usage
+from ultra_deepagents.run.turn import TurnResult
+from ultra_deepagents.run.usage import TokenUsage, usage_event_id
 from ultra_deepagents.run_contract import EventKind
 from ultra_deepagents.run_outputs import collect_output_artifacts
 from ultra_deepagents.schemas import RunJobEnvelope
@@ -432,10 +430,7 @@ async def run_job(
         continuation_answer_parts: list[str] = []
         previous_missing_kinds: set[str] | None = None
         previous_artifact_signature: frozenset[tuple[str, str]] | None = None
-        run_usage = _usage_from_prior_payload(prior_usage)
-        run_usage_model = first_text(
-            prior_usage.get("model") if isinstance(prior_usage, dict) else ""
-        )
+        run_usage = TokenUsage.read(prior_usage)
         # Within-turn anti-livelock guard + durable attempt ledger (progress_guard).
         # Job-scoped on purpose: seen-command/output state carries across recovery
         # attempts, so a model that ignores the corrective prompt and resumes the
@@ -479,11 +474,7 @@ async def run_job(
                 # as fresh input; leaving this true would pass payload=None and
                 # silently discard the corrective message on redelivered runs.
                 resume_from_checkpoint = False
-                run_usage["input_tokens"] += int(attempt_result.usage.get("input_tokens", 0))
-                run_usage["output_tokens"] += int(attempt_result.usage.get("output_tokens", 0))
-                run_usage["total_tokens"] += int(attempt_result.usage.get("total_tokens", 0))
-                if attempt_result.model and not run_usage_model:
-                    run_usage_model = attempt_result.model
+                run_usage += attempt_result.usage
                 visible_response_observed = bool(
                     attempt_result.final_text.strip()
                     or attempt_result.streamed_text.strip()
@@ -709,11 +700,7 @@ async def run_job(
                 else:
                     progress_stall_recoveries_used += 1
                     # This attempt never reaches the fold below - account for it here.
-                    run_usage["input_tokens"] += int(attempt_result.usage.get("input_tokens", 0))
-                    run_usage["output_tokens"] += int(attempt_result.usage.get("output_tokens", 0))
-                    run_usage["total_tokens"] += int(attempt_result.usage.get("total_tokens", 0))
-                    if attempt_result.model and not run_usage_model:
-                        run_usage_model = attempt_result.model
+                    run_usage += attempt_result.usage
                     current_response_text = choose_answer(
                         final_text=attempt_result.final_text,
                         streamed_text=attempt_result.streamed_text,
@@ -727,11 +714,7 @@ async def run_job(
 
             # Fold this attempt's token usage into the run-level total so the
             # terminal event reports the full spend across continuations.
-            run_usage["input_tokens"] += int(attempt_result.usage.get("input_tokens", 0))
-            run_usage["output_tokens"] += int(attempt_result.usage.get("output_tokens", 0))
-            run_usage["total_tokens"] += int(attempt_result.usage.get("total_tokens", 0))
-            if attempt_result.model and not run_usage_model:
-                run_usage_model = attempt_result.model
+            run_usage += attempt_result.usage
 
             artifact_events = await asyncio.to_thread(
                 collect_output_artifacts,
@@ -910,7 +893,7 @@ async def run_job(
                 response_text,
                 conversation_title=title_result.title,
                 title_generation=title_result.to_payload(),
-                usage=_run_usage_payload(run_usage, run_usage_model),
+                usage=run_usage.payload() if run_usage else None,
             )
         )
     )
@@ -1091,8 +1074,7 @@ async def _stream_agent_attempt(
     has_streamed_text = False
     saw_tool_event = False
     subagent_names: dict[str, str] = {}
-    attempt_usage = empty_usage()
-    attempt_model = ""
+    attempt_usage = TokenUsage()
     attempt_finish_reason = ""
     delegation_evidence: dict[str, int] = {}
     trace_surface_attached = False
@@ -1118,7 +1100,6 @@ async def _stream_agent_attempt(
                 "".join(post_tool_response_parts) if saw_tool_event else streamed_text
             ),
             usage=attempt_usage,
-            model=attempt_model,
             delegation=delegation_evidence,
         )
 
@@ -1171,24 +1152,23 @@ async def _stream_agent_attempt(
                         attempt_finish_reason = finish_reason
                     # Every model call (coordinator + subagents) reports its own usage;
                     # sum them for the attempt-level total.
-                    usage = _normalize_usage_counts(finish.get("usage"))
-                    if usage is None:
-                        continue
                     model_name = str(metadata.get("ls_model_name") or "")
+                    usage = TokenUsage.read(finish.get("usage"), model=model_name)
+                    if not usage:
+                        continue
                     provider_name = str(metadata.get("ls_provider") or "")
                     if primary_provider_id and (not model_name or model_name == primary_model_id):
                         # LangChain's ls_provider identifies its generic transport (or
                         # is absent for v3/vLLM). The worker-owned provider identity is
                         # the release evidence for the instantiated primary endpoint.
                         provider_name = primary_provider_id
-                    usage_event_id = _usage_event_id(context, event)
+                    call_id = usage_event_id(context.run_id, event)
                     usage_event = with_usage_scope(
                         normalize_token_usage(
                             context,
                             usage,
-                            model=model_name,
                             provider=provider_name,
-                            usage_event_id=usage_event_id,
+                            usage_event_id=call_id,
                         ),
                         event,
                         subagent_names,
@@ -1196,7 +1176,7 @@ async def _stream_agent_attempt(
                     if trace_input_callback is not None:
                         logical_input = trace_input_callback.take_exact_match(
                             metadata,
-                            logical_call_id=usage_event_id,
+                            logical_call_id=call_id,
                         )
                         if logical_input is not None:
                             try:
@@ -1216,11 +1196,7 @@ async def _stream_agent_attempt(
                             )
                     usage_event = sequencer.stamp(usage_event)
                     await publish_event(usage_event)
-                    attempt_usage["input_tokens"] += usage["input_tokens"]
-                    attempt_usage["output_tokens"] += usage["output_tokens"]
-                    attempt_usage["total_tokens"] += usage["total_tokens"]
-                    if not attempt_model:
-                        attempt_model = model_name
+                    attempt_usage += usage
                     if not namespace_of(event):
                         explicit_model_output_activity_at = last_stream_activity_at
                     continue
@@ -1558,85 +1534,3 @@ def _format_profile_markdown(profile: dict[str, Any]) -> str:
         "verbatim unless asked."
     )
     return header + "\n\n" + "\n\n".join(sections) + "\n"
-
-
-def _normalize_usage_counts(meta: Any) -> dict[str, int] | None:
-    """Coerce a ``{input,output,total}_tokens`` mapping to non-negative ints."""
-    if not isinstance(meta, dict):
-        return None
-    input_tokens = _coerce_int(meta.get("input_tokens"))
-    output_tokens = _coerce_int(meta.get("output_tokens"))
-    total_tokens = _coerce_int(meta.get("total_tokens"))
-    if total_tokens <= 0:
-        total_tokens = input_tokens + output_tokens
-    if input_tokens <= 0 and output_tokens <= 0 and total_tokens <= 0:
-        return None
-    return {
-        "input_tokens": input_tokens,
-        "output_tokens": output_tokens,
-        "total_tokens": total_tokens,
-    }
-
-
-def _usage_event_id(context: AgentRunContext, event: dict[str, Any]) -> str:
-    # LangGraph's checkpoint namespace is unique per model step within a run, so
-    # it is a stable dedup key across NATS redelivery and checkpoint resume (the
-    # control plane and UI both dedup on usage_event_id). A step that has to
-    # shorten its context first makes two calls.
-    _, metadata = event["params"]["data"]
-    step = metadata["langgraph_checkpoint_ns"]
-    if is_context_summary(event):
-        step = f"{step}:summary"
-    return f"{context.run_id}:model:{_stable_id_component(step)}"
-
-
-def _stable_id_component(value: Any) -> str:
-    text = str(value or "").strip()
-    if not text:
-        return ""
-    cleaned = re.sub(r"[^A-Za-z0-9_.:-]+", "-", text).strip("-")
-    if cleaned and len(cleaned) <= 96:
-        return cleaned
-    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:24]
-    return digest
-
-
-def _coerce_int(value: Any) -> int:
-    try:
-        result = int(value)
-    except (TypeError, ValueError):
-        return 0
-    return result if result > 0 else 0
-
-
-def _usage_from_prior_payload(value: Any) -> dict[str, int]:
-    if not isinstance(value, dict):
-        return empty_usage()
-    input_tokens = _coerce_int(value.get("input_tokens"))
-    output_tokens = _coerce_int(value.get("output_tokens"))
-    total_tokens = _coerce_int(value.get("total_tokens"))
-    if total_tokens <= 0:
-        total_tokens = input_tokens + output_tokens
-    return {
-        "input_tokens": input_tokens,
-        "output_tokens": output_tokens,
-        "total_tokens": total_tokens,
-    }
-
-
-def _run_usage_payload(run_usage: dict[str, int], model: str) -> dict[str, Any] | None:
-    input_tokens = int(run_usage.get("input_tokens", 0))
-    output_tokens = int(run_usage.get("output_tokens", 0))
-    total_tokens = int(run_usage.get("total_tokens", 0))
-    if total_tokens <= 0:
-        total_tokens = input_tokens + output_tokens
-    if total_tokens <= 0 and input_tokens <= 0 and output_tokens <= 0:
-        return None
-    payload: dict[str, Any] = {
-        "input_tokens": input_tokens,
-        "output_tokens": output_tokens,
-        "total_tokens": total_tokens,
-    }
-    if model:
-        payload["model"] = model
-    return payload

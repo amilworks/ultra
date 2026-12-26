@@ -80,6 +80,8 @@ _VOLUME_CHUNK_MAX_BYTES = 64 * 1024 * 1024
 
 #: Part of a plane: its first and last row, then its first and last column (the ends excluded).
 Box = tuple[int, int, int, int]
+# The axes that make up the depth of a stack. tifffile calls them I or Q if the file names none.
+_PAGE_AXES = "ZIQ"
 
 
 def _lower_ext(path: str) -> str:
@@ -160,7 +162,7 @@ class _ChunkGeometry:
 class _Plane:
     """An open file, of which a plane or a box in it can be read."""
 
-    # The axes of the stored array. I and Q are the pages of a stack that names no axis for them.
+    # The axes of the stored array.
     _axes = "TCZYX"
     _samples_as_channels = False
     reader: str
@@ -183,6 +185,7 @@ class _Plane:
         tile_size: int | None = None,
         is_photo: bool = False,
         selected_scene_id: str | None = None,
+        page_counts: Sequence[int] = (),
     ) -> None:
         self.path = path
         self.identity = identity
@@ -199,6 +202,7 @@ class _Plane:
         self.max_decoded_chunk_bytes = max_decoded_chunk_bytes
         self.tile_size = tile_size
         self.is_photo = is_photo
+        self._page_counts = page_counts or (self.z,)
         self._geometries: dict[int, _ChunkGeometry] = {}
 
     def level_for(self, edge: int) -> int:
@@ -242,13 +246,13 @@ class _Plane:
             "T": t,
             "C": c,
             "S": c if self._samples_as_channels else 0,
-            "Z": z,
-            "I": z,
-            "Q": z,
             "Y": slice(top, bottom),
             "X": slice(left, right),
         }
-        return tuple(places.get(axis, 0) for axis in self._axes)
+        pages = map(int, np.unravel_index(z, self._page_counts))
+        return tuple(
+            next(pages) if axis in _PAGE_AXES else places.get(axis, 0) for axis in self._axes
+        )
 
     def _level_array(self, level: int) -> Any:
         raise NotImplementedError
@@ -272,6 +276,12 @@ class _TiffPlane(_Plane):
         scene_count = len(self._tiff.series)
         self._axes = series.axes
         counts = dict(zip(series.axes, series.shape, strict=True))
+        # A plain stack can have several page axes: an array of 3 x 4 pictures is 12 planes.
+        page_counts = [
+            count
+            for axis, count in zip(series.axes, series.shape, strict=True)
+            if axis in _PAGE_AXES
+        ]
         # Colour samples without a channel axis are a photo. Its alpha is not shown.
         samples = counts.get("S", 0)
         self._samples_as_channels = samples >= 3 and "C" not in counts
@@ -293,7 +303,7 @@ class _TiffPlane(_Plane):
             shape=(
                 counts.get("T", 1),
                 channel_count,
-                next((counts[axis] for axis in "ZIQ" if counts.get(axis, 1) > 1), 1),
+                math.prod(page_counts),
                 counts.get("Y", 0),
                 counts.get("X", 0),
             ),
@@ -308,6 +318,7 @@ class _TiffPlane(_Plane):
             max_decoded_chunk_bytes=max(map(_page_chunk_bytes, pages)),
             tile_size=series.keyframe.tilewidth or None,
             is_photo=self._samples_as_channels,
+            page_counts=page_counts,
         )
         self._arrays: dict[int, Any] = {}
 

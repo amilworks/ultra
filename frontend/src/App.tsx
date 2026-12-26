@@ -9773,16 +9773,12 @@ export function App() {
       // sessions when both are present: a bundle-bearing session's response
       // carries only bundle records, which would strip the plain files'
       // records and defeat folder placement below.
-      const bundleFiles = resumeSession
-        ? []
-        : selectedFiles.filter((file) =>
-            Boolean(bundleRootForRelativePath(file.webkitRelativePath ?? ""))
-          );
-      const plainFiles = resumeSession
-        ? selectedFiles
-        : selectedFiles.filter(
-            (file) => !bundleRootForRelativePath(file.webkitRelativePath ?? "")
-          );
+      const bundleFiles = selectedFiles.filter((file) =>
+        Boolean(bundleRootForRelativePath(file.webkitRelativePath ?? ""))
+      );
+      const plainFiles = selectedFiles.filter(
+        (file) => !bundleRootForRelativePath(file.webkitRelativePath ?? "")
+      );
       const mixedUpload = bundleFiles.length > 0 && plainFiles.length > 0;
       // Dropped/picked folders land as folders: group plain files by the top
       // segment of their relative path, keyed to input order (the per-file
@@ -9791,7 +9787,7 @@ export function App() {
       // inside an open folder flatten into that folder — and for zarr roots,
       // which commit as single bundle resources rather than collections.
       const folderGroupIndices = new Map<string, number[]>();
-      if (!activeUploadCollectionId && !resumeFrom) {
+      if (!activeUploadCollectionId) {
         plainFiles.forEach((file, index) => {
           const relativePath = file.webkitRelativePath ?? "";
           if (!relativePath.includes("/")) {

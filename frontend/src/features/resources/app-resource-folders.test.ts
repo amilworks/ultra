@@ -36,6 +36,13 @@ describe("Resources app folder search wiring", () => {
     );
   });
 
+  it("makes a folder of a folder also when its upload goes on after a stop", () => {
+    // What matters is where the files lie, and not whether some of them had arrived before.
+    expect(appSource).toMatch(
+      /if \(!activeUploadCollectionId\) \{\s*plainFiles\.forEach\([\s\S]*?folderGroupIndices\.set\(topSegment/
+    );
+  });
+
   it("uses recoverable trash language for resource lifecycle confirmations", () => {
     expect(appSource).toContain('question="Move this file to trash?"');
     expect(appSource).toContain("items to trash?`");

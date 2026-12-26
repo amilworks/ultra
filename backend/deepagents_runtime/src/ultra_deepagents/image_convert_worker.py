@@ -8,7 +8,9 @@ Run with::
 from __future__ import annotations
 
 import argparse
-import asyncio
+import functools
+
+from ultra_deepagents.worker.process import run_worker
 
 
 def main() -> None:
@@ -23,7 +25,11 @@ def main() -> None:
 
     from ultra_deepagents.imaging.worker import run_worker_loop
 
-    asyncio.run(run_worker_loop(nats_url=args.nats_url, subject=args.subject, durable=args.durable))
+    run_worker(
+        functools.partial(
+            run_worker_loop, nats_url=args.nats_url, subject=args.subject, durable=args.durable
+        )
+    )
 
 
 if __name__ == "__main__":

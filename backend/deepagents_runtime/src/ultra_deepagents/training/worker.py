@@ -14,8 +14,8 @@ supervision shape — with the load-bearing differences the plan mandates:
   300/600s, per plan 9.2).
 - **Every processor step offloads via ``asyncio.to_thread``** — never a raw
   blocking call on the loop (belt-and-suspenders next to the keepalive).
-- **SIGTERM drains until idle**: the signal handler sets a stop flag, in-flight
-  jobs run to their ``finally`` (kill children, release lease), then the worker
+- **SIGTERM drains until idle**: the worker takes no more jobs, in-flight jobs
+  run to their ``finally`` (kill children, release lease), then the worker
   unsubscribes. Never SIGKILL mid-train.
 
 Entry point: ``python -m ultra_deepagents.training.worker``.
@@ -30,7 +30,6 @@ import json
 import logging
 import os
 import shutil
-import signal
 import socket
 import subprocess
 import tempfile
@@ -67,6 +66,7 @@ from ultra_deepagents.training.keepalive import (
     training_keepalive_interval,
 )
 from ultra_deepagents.training.manifests import MANIFESTS, ModelManifest
+from ultra_deepagents.worker.process import run_worker
 
 logger = logging.getLogger(__name__)
 
@@ -743,7 +743,6 @@ class NATSTrainingWorker:
         self._client_factory = client_factory or self._default_client_factory
         self._processor_factory = processor_factory or TrainingJobProcessor
         self._worker_heartbeat = worker_heartbeat_func
-        self._stop_requested = False
         self._shutting_down = False
         self._active_tasks: set[asyncio.Task] = set()
 
@@ -754,20 +753,8 @@ class NATSTrainingWorker:
             principal_headers=job.principal_headers(self.settings.runtime),
         )
 
-    def request_stop(self) -> None:
-        """SIGTERM drain: stop fetching, let in-flight jobs finish (their
-        finally releases the lease and kills children), then unsubscribe."""
-        logger.info("Training worker stop requested; draining in-flight jobs.")
-        self._stop_requested = True
-
-    def _install_signal_handlers(self) -> None:
-        loop = asyncio.get_running_loop()
-        for signum in (signal.SIGTERM, signal.SIGINT):
-            with contextlib.suppress(NotImplementedError, RuntimeError, ValueError):
-                loop.add_signal_handler(signum, self.request_stop)
-
     async def run_forever(self) -> None:
-        self._install_signal_handlers()
+        """Take jobs until cancelled, then finish the ones in hand."""
         nc = await nats.connect(self.settings.nats_url)
         js = nc.jetstream()
         try:
@@ -786,30 +773,8 @@ class NATSTrainingWorker:
                 self.settings.max_deliver,
                 self.settings.max_concurrency,
             )
-            max_concurrency = max(1, self.settings.max_concurrency)
-            last_idle_heartbeat_at = 0.0
-            while not self._stop_requested:
-                self._active_tasks = _harvest_finished_tasks(self._active_tasks)
-                available = max_concurrency - len(self._active_tasks)
-                if available <= 0:
-                    self._active_tasks = await _wait_for_task_capacity(
-                        self._active_tasks, timeout=0.2
-                    )
-                    continue
-                messages = await fetch_job_messages(subscription, batch=available, timeout=2.0)
-                if not messages:
-                    if self._active_tasks:
-                        self._active_tasks = await _wait_for_task_capacity(
-                            self._active_tasks, timeout=0.2
-                        )
-                    else:
-                        last_idle_heartbeat_at = await self._maybe_post_idle_heartbeat(
-                            last_idle_heartbeat_at
-                        )
-                        await asyncio.sleep(0.2)
-                    continue
-                for message in messages:
-                    self._active_tasks.add(asyncio.create_task(self._process_message(message)))
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._take_jobs(subscription)
             # Drain-until-idle: in-flight jobs finish; never cancel mid-train.
             if self._active_tasks:
                 logger.info(
@@ -825,6 +790,30 @@ class NATSTrainingWorker:
             if pending:
                 await _cancel_tasks(pending)
             await nc.drain()
+
+    async def _take_jobs(self, subscription: Any) -> None:
+        max_concurrency = max(1, self.settings.max_concurrency)
+        last_idle_heartbeat_at = 0.0
+        while True:
+            self._active_tasks = _harvest_finished_tasks(self._active_tasks)
+            available = max_concurrency - len(self._active_tasks)
+            if available <= 0:
+                self._active_tasks = await _wait_for_task_capacity(self._active_tasks, timeout=0.2)
+                continue
+            messages = await fetch_job_messages(subscription, batch=available, timeout=2.0)
+            if not messages:
+                if self._active_tasks:
+                    self._active_tasks = await _wait_for_task_capacity(
+                        self._active_tasks, timeout=0.2
+                    )
+                else:
+                    last_idle_heartbeat_at = await self._maybe_post_idle_heartbeat(
+                        last_idle_heartbeat_at
+                    )
+                    await asyncio.sleep(0.2)
+                continue
+            for message in messages:
+                self._active_tasks.add(asyncio.create_task(self._process_message(message)))
 
     async def _ensure_stream(self, js: Any) -> None:
         try:
@@ -1136,8 +1125,7 @@ async def amain() -> None:
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO)
-    asyncio.run(amain())
+    run_worker(amain)
 
 
 if __name__ == "__main__":

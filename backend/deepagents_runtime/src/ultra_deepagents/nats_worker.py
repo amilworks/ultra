@@ -37,6 +37,7 @@ from ultra_deepagents.runner import (
     run_job,
 )
 from ultra_deepagents.schemas import RunJobEnvelope
+from ultra_deepagents.worker.process import run_worker
 
 logger = logging.getLogger(__name__)
 
@@ -2540,7 +2541,7 @@ async def amain() -> None:
 
 
 def main() -> None:
-    asyncio.run(amain())
+    run_worker(amain)
 
 
 if __name__ == "__main__":

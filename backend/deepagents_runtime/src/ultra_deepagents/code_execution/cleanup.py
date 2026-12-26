@@ -11,7 +11,8 @@ from pathlib import Path
 # containers carrying this label, so postgres / codeexec-service / sibling
 # tenants on a shared daemon are invisible to it.
 SANDBOX_LABEL = "ultra.sandbox=1"
-_DOCKER_CALL_TIMEOUT_SECONDS = 30
+# Short, because a worker that is told to stop has 30 seconds for everything.
+_DOCKER_CALL_TIMEOUT_SECONDS = 10
 _STOPPED_STATUSES = ("exited", "created", "dead")
 
 

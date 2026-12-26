@@ -10,7 +10,8 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from ultra_deepagents.agent import build_research_agent
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
-from ultra_deepagents.runner import RunEventSequencer, _stream_agent_attempt
+from ultra_deepagents.run.events import RunEventSequencer
+from ultra_deepagents.runner import _stream_agent_attempt
 from ultra_deepagents.trace_lens_inputs import (
     TRACE_LENS_MAX_PENDING_CALLS,
     TRACE_LENS_MAX_SERIALIZED_BYTES,

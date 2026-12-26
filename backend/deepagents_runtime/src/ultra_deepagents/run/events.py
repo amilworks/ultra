@@ -1,14 +1,52 @@
+"""The events of a run: the number that each one gets, and what each kind looks like."""
+
 from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
 from ultra_deepagents.context import AgentRunContext
+from ultra_deepagents.run_contract import EventKind
 
+PublishEvent = Callable[[dict[str, Any]], Awaitable[None]]
 logger = logging.getLogger(__name__)
+
+
+class RunEventSequencer:
+    """Single per-run monotonic source_sequence allocator.
+
+    Every event a run emits — streamed model output AND worker-side lifecycle
+    events (heartbeats, completed/failed/canceled/skipped) — must draw its
+    sequence from ONE of these so the control plane's per-run source_sequence
+    stays gapless and collision-free. Two separate counters would eventually
+    assign the same number to two different events, which the control plane's
+    UNIQUE(run_id, source_sequence) index rejects (and, under the strict
+    partition consumer, wedges ingest). ``next_sequence`` is safe to call from
+    concurrent coroutines because it never awaits: asyncio runs it to
+    completion atomically on the single event-loop thread.
+    """
+
+    def __init__(self, run_id: str, *, start: int = 0) -> None:
+        self.run_id = run_id
+        # On resume the worker seeds ``start`` above the run's already-persisted
+        # events so resumed event ids never collide with (and get deduped
+        # against) the original partial run's events.
+        self.sequence = max(0, int(start))
+
+    def next_sequence(self) -> int:
+        self.sequence += 1
+        return self.sequence
+
+    def stamp(self, event: dict[str, Any]) -> dict[str, Any]:
+        seq = self.next_sequence()
+        stamped = dict(event)
+        stamped.setdefault("sequence", seq)
+        stamped.setdefault("event_id", f"evt_{self.run_id}_{seq:06d}")
+        return stamped
 
 
 @dataclass(frozen=True)
@@ -62,7 +100,7 @@ def normalize_message_delta(
     return RunEvent(
         run_id=context.run_id,
         thread_id=context.thread_id,
-        event_kind="message.delta",
+        event_kind=EventKind.MESSAGE_DELTA,
         event_type="message",
         node_name=source,
         agent_role=source,
@@ -92,7 +130,7 @@ def normalize_reasoning_delta(
     return RunEvent(
         run_id=context.run_id,
         thread_id=context.thread_id,
-        event_kind="trace.reasoning.delta",
+        event_kind=EventKind.TRACE_REASONING_DELTA,
         event_type="trace",
         node_name="reasoning",
         agent_role="reasoning",
@@ -113,7 +151,7 @@ def normalize_tool_call(
     return RunEvent(
         run_id=context.run_id,
         thread_id=context.thread_id,
-        event_kind=f"tool_call.{status}",
+        event_kind=EventKind(f"tool_call.{status}"),
         event_type="tool_call",
         node_name=f"tool:{tool_name}",
         agent_role="tool",
@@ -133,7 +171,7 @@ def normalize_tool_call_progress(
     return RunEvent(
         run_id=context.run_id,
         thread_id=context.thread_id,
-        event_kind="tool_call.progress",
+        event_kind=EventKind.TOOL_CALL_PROGRESS,
         event_type="tool_call",
         node_name="tool:execute",
         agent_role="tool",
@@ -161,7 +199,7 @@ def normalize_subagent_message_delta(
     return RunEvent(
         run_id=context.run_id,
         thread_id=context.thread_id,
-        event_kind="subagent.message.delta",
+        event_kind=EventKind.SUBAGENT_MESSAGE_DELTA,
         event_type="subagent_message",
         node_name=name,
         task_id=task_id,
@@ -189,7 +227,7 @@ def normalize_artifact_created(
     return RunEvent(
         run_id=context.run_id,
         thread_id=context.thread_id,
-        event_kind="artifact.created",
+        event_kind=EventKind.ARTIFACT_CREATED,
         event_type="artifact",
         node_name="artifact",
         level="info",
@@ -216,7 +254,7 @@ def normalize_run_completed(
     return RunEvent(
         run_id=context.run_id,
         thread_id=context.thread_id,
-        event_kind="run.completed",
+        event_kind=EventKind.RUN_COMPLETED,
         event_type="run",
         node_name="coordinator",
         agent_role="coordinator",
@@ -247,7 +285,7 @@ def normalize_token_usage(
     return RunEvent(
         run_id=context.run_id,
         thread_id=context.thread_id,
-        event_kind="run.token_usage",
+        event_kind=EventKind.RUN_TOKEN_USAGE,
         event_type="run",
         node_name="coordinator",
         agent_role="coordinator",
@@ -271,7 +309,7 @@ def normalize_run_failed(
     return RunEvent(
         run_id=context.run_id,
         thread_id=context.thread_id,
-        event_kind="run.failed",
+        event_kind=EventKind.RUN_FAILED,
         event_type="run",
         node_name="coordinator",
         agent_role="coordinator",

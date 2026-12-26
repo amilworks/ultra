@@ -22,7 +22,7 @@ from uuid import UUID
 
 from langchain_core.callbacks import AsyncCallbackHandler
 
-from ultra_deepagents.events import normalize_reasoning_delta, publish_trace_event
+from ultra_deepagents.run.events import normalize_reasoning_delta, publish_trace_event
 
 # Coalesce per-token thinking into at most a few trace events per second so
 # the UI shows live progress without per-token event-ingest pressure.

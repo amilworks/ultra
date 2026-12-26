@@ -7,7 +7,7 @@ import logging
 import mimetypes
 import re
 import shutil
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -48,17 +48,6 @@ from ultra_deepagents.context_tools import (
     stage_uploaded_files,
     uploaded_file_name,
 )
-from ultra_deepagents.events import (
-    RunEvent,
-    normalize_artifact_created,
-    normalize_message_delta,
-    normalize_run_completed,
-    normalize_run_failed,
-    normalize_subagent_message_delta,
-    normalize_token_usage,
-    normalize_tool_call,
-    normalize_tool_call_progress,
-)
 from ultra_deepagents.model import (
     arm_thinking_fallback,
     build_chat_model,
@@ -83,6 +72,19 @@ from ultra_deepagents.reasoning_stream import (
     ReasoningEventStreamer,
     ReasoningQualityGuard,
 )
+from ultra_deepagents.run.events import (
+    PublishEvent,
+    RunEvent,
+    RunEventSequencer,
+    normalize_artifact_created,
+    normalize_message_delta,
+    normalize_run_completed,
+    normalize_run_failed,
+    normalize_subagent_message_delta,
+    normalize_token_usage,
+    normalize_tool_call,
+    normalize_tool_call_progress,
+)
 from ultra_deepagents.run.messages import (
     is_assistant_message,
     is_tool_message,
@@ -90,6 +92,7 @@ from ultra_deepagents.run.messages import (
     message_text,
     text_of,
 )
+from ultra_deepagents.run_contract import EventKind
 from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.steering import (
     STEER_CONTENT_PREFIX,
@@ -109,41 +112,7 @@ from ultra_deepagents.trace_lens_inputs import (
     attach_trace_lens_metadata,
 )
 
-PublishEvent = Callable[[dict[str, Any]], Awaitable[None]]
 logger = logging.getLogger(__name__)
-
-
-class RunEventSequencer:
-    """Single per-run monotonic source_sequence allocator.
-
-    Every event a run emits — streamed model output AND worker-side lifecycle
-    events (heartbeats, completed/failed/canceled/skipped) — must draw its
-    sequence from ONE of these so the control plane's per-run source_sequence
-    stays gapless and collision-free. Two separate counters would eventually
-    assign the same number to two different events, which the control plane's
-    UNIQUE(run_id, source_sequence) index rejects (and, under the strict
-    partition consumer, wedges ingest). ``next_sequence`` is safe to call from
-    concurrent coroutines because it never awaits: asyncio runs it to
-    completion atomically on the single event-loop thread.
-    """
-
-    def __init__(self, run_id: str, *, start: int = 0) -> None:
-        self.run_id = run_id
-        # On resume the worker seeds ``start`` above the run's already-persisted
-        # events so resumed event ids never collide with (and get deduped
-        # against) the original partial run's events.
-        self.sequence = max(0, int(start))
-
-    def next_sequence(self) -> int:
-        self.sequence += 1
-        return self.sequence
-
-    def stamp(self, event: dict[str, Any]) -> dict[str, Any]:
-        seq = self.next_sequence()
-        stamped = dict(event)
-        stamped.setdefault("sequence", seq)
-        stamped.setdefault("event_id", f"evt_{self.run_id}_{seq:06d}")
-        return stamped
 
 
 class ExecuteProgressEventStreamer:
@@ -696,7 +665,7 @@ async def run_job(
                     RunEvent(
                         run_id=context.run_id,
                         thread_id=context.thread_id,
-                        event_kind="trace.history.quarantined",
+                        event_kind=EventKind.TRACE_HISTORY_QUARANTINED,
                         event_type="trace",
                         node_name="model_input",
                         agent_role="coordinator",
@@ -715,7 +684,7 @@ async def run_job(
                 RunEvent(
                     run_id=context.run_id,
                     thread_id=context.thread_id,
-                    event_kind="run.started",
+                    event_kind=EventKind.RUN_STARTED,
                     event_type="run",
                     node_name="coordinator",
                     agent_role="coordinator",
@@ -849,7 +818,7 @@ async def run_job(
                     RunEvent(
                         run_id=context.run_id,
                         thread_id=context.thread_id,
-                        event_kind="run.resumed",
+                        event_kind=EventKind.RUN_RESUMED,
                         event_type="run",
                         node_name="coordinator",
                         agent_role="coordinator",
@@ -1001,7 +970,7 @@ async def run_job(
                         RunEvent(
                             run_id=context.run_id,
                             thread_id=context.thread_id,
-                            event_kind="trace.model.stalled",
+                            event_kind=EventKind.TRACE_MODEL_STALLED,
                             event_type="trace",
                             node_name="model",
                             agent_role="coordinator",
@@ -1081,7 +1050,7 @@ async def run_job(
                         RunEvent(
                             run_id=context.run_id,
                             thread_id=context.thread_id,
-                            event_kind="trace.message.delta",
+                            event_kind=EventKind.TRACE_MESSAGE_DELTA,
                             event_type="trace",
                             node_name=recovery_node_name,
                             agent_role=recovery_node_name,
@@ -1129,7 +1098,7 @@ async def run_job(
                         RunEvent(
                             run_id=context.run_id,
                             thread_id=context.thread_id,
-                            event_kind="trace.message.delta",
+                            event_kind=EventKind.TRACE_MESSAGE_DELTA,
                             event_type="trace",
                             node_name="progress_stall_recovery",
                             agent_role="progress_stall_recovery",
@@ -1277,7 +1246,7 @@ async def run_job(
                     RunEvent(
                         run_id=context.run_id,
                         thread_id=context.thread_id,
-                        event_kind="trace.message.delta",
+                        event_kind=EventKind.TRACE_MESSAGE_DELTA,
                         event_type="trace",
                         node_name="completion_guard",
                         agent_role="completion_guard",
@@ -1452,7 +1421,7 @@ async def _steer_barrier_continuation(
             RunEvent(
                 run_id=context.run_id,
                 thread_id=context.thread_id,
-                event_kind="trace.message.delta",
+                event_kind=EventKind.TRACE_MESSAGE_DELTA,
                 event_type="trace",
                 node_name="steering_barrier",
                 agent_role="steering_barrier",
@@ -1857,7 +1826,7 @@ def _empty_model_terminal_trace(
     return RunEvent(
         run_id=context.run_id,
         thread_id=context.thread_id,
-        event_kind="trace.model.terminal",
+        event_kind=EventKind.TRACE_MODEL_TERMINAL,
         event_type="trace",
         node_name="model",
         agent_role="coordinator",

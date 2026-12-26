@@ -19,11 +19,8 @@ from ultra_deepagents import runner
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.map_task import build_map_task_tool
 from ultra_deepagents.progress_guard import ProgressStallDetector
-from ultra_deepagents.runner import (
-    AgentProgressStalledError,
-    RunEventSequencer,
-    _stream_agent_attempt,
-)
+from ultra_deepagents.run.events import RunEventSequencer
+from ultra_deepagents.runner import AgentProgressStalledError, _stream_agent_attempt
 
 
 def _context() -> AgentRunContext:

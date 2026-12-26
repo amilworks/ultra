@@ -245,7 +245,8 @@ class TestBarrierContinuation:
         prior_answer_parts: list[str] | None = None,
     ) -> bool:
         from ultra_deepagents.context import AgentRunContext
-        from ultra_deepagents.runner import AgentAttemptResult, RunEventSequencer
+        from ultra_deepagents.run.events import RunEventSequencer
+        from ultra_deepagents.runner import AgentAttemptResult
 
         events: list[dict[str, Any]] = []
 

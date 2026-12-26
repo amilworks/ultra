@@ -2174,6 +2174,7 @@ func (deps ServerDeps) handleGetUploadHistogramService(w http.ResponseWriter, r 
 		deps.handleGetUploadHistogram(w, r)
 		return
 	}
+	service := deps.imageService()
 	_, record, path, ok := deps.resolveUploadServingRequest(w, r)
 	if !ok {
 		return
@@ -2219,7 +2220,7 @@ func (deps ServerDeps) handleGetUploadHistogramService(w http.ResponseWriter, r 
 			"channels": {joinIntCSV(selectedChannels)},
 			"t":        {strconv.Itoa(timeIndex)},
 		}
-		core, err := deps.imageService().getJSON(r.Context(), "/histogram", query)
+		core, err := service.getJSON(r.Context(), "/histogram", query)
 		if err != nil {
 			writeImageSourceAuthorityError(w, r, err)
 			return
@@ -2232,7 +2233,7 @@ func (deps ServerDeps) handleGetUploadHistogramService(w http.ResponseWriter, r 
 			timeIndex,
 		)
 		if err != nil {
-			writeImageSourceAuthorityError(w, r, err)
+			writeImageSourceAuthorityError(w, r, service.failed("sent an answer that cannot be used", err))
 			return
 		}
 		writeJSON(w, http.StatusOK, mapped)
@@ -2269,7 +2270,7 @@ func (deps ServerDeps) handleGetUploadHistogramService(w http.ResponseWriter, r 
 		writeError(w, http.StatusBadRequest, errors.New("histogram channel/time selection is out of range"))
 		return
 	}
-	core, err := deps.imageService().getJSON(r.Context(), "/histogram", url.Values{
+	core, err := service.getJSON(r.Context(), "/histogram", url.Values{
 		"path":    {path},
 		"bins":    {strconv.Itoa(bins)},
 		"channel": {strconv.Itoa(channelIdx)},
@@ -2289,7 +2290,7 @@ func (deps ServerDeps) handleGetUploadHistogramService(w http.ResponseWriter, r 
 		bins,
 	)
 	if err != nil {
-		writeImageSourceAuthorityError(w, r, err)
+		writeImageSourceAuthorityError(w, r, service.failed("sent an answer that cannot be used", err))
 		return
 	}
 	writeJSON(w, http.StatusOK, mapped)

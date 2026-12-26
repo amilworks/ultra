@@ -2532,6 +2532,27 @@ func TestMapImageServiceHistogramRejectsMalformedScientificEvidence(t *testing.T
 	}
 }
 
+func TestAHistogramWithoutEvidenceIsAFailureOfTheService(t *testing.T) {
+	t.Parallel()
+
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		answer := map[string]any{"axis_sizes": map[string]any{"T": 1, "C": 1, "Z": 4}}
+		if r.URL.Path == "/histogram" {
+			answer = map[string]any{"bins": 8, "channels": []any{}}
+		}
+		writeJSON(w, http.StatusOK, answer)
+	}))
+	defer service.Close()
+	control := newImagingTest(t, service.URL, "")
+	fileID := uploadNamedFileForProxyTest(t, control.router, "cells.czi", []byte("czi"))
+	for _, query := range []string{"?bins=8", "?bins=8&scope=volume"} {
+		answer := getAsOwner(t, control.router, "/v2/uploads/"+fileID+"/histogram"+query, nil)
+		if answer.Code != http.StatusBadGateway {
+			t.Errorf("%s: status = %d, body = %s, want 502", query, answer.Code, answer.Body)
+		}
+	}
+}
+
 func TestV2UploadHistogramUsesOriginalSourceImageService(t *testing.T) {
 	t.Parallel()
 

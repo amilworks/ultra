@@ -3,8 +3,9 @@
 # global `THREE` — including OrbitControls, which nearly every scientific
 # scene needs — so reports can inline bespoke 3D under the reading canvas's
 # CSP (inline scripts allowed, external fetches blocked) with zero imports,
-# no import maps, and no CSP loosening. Versions pinned; MIT license ships
-# beside the bundle. node:22-alpine digest resolved 2026-08-02.
+# no import maps, and no CSP loosening. Versions pinned. The MIT license is at
+# the top of the bundle, because a report takes the bundle along and nothing
+# else, and beside it. node:22-alpine digest resolved 2026-08-02.
 FROM node:22-alpine@sha256:c610fcdfb1d5b4740dd70c284ed3cb16bb857e0f7166196e36a5501df7a3aa32 AS threejs-bundle
 WORKDIR /build
 RUN npm install --no-audit --no-fund three@0.172.0 esbuild@0.24.2 \
@@ -12,9 +13,9 @@ RUN npm install --no-audit --no-fund three@0.172.0 esbuild@0.24.2 \
         "export * from 'three';" \
         "export { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';" \
         > entry.js \
-    && npx esbuild entry.js --bundle --minify --format=iife --global-name=THREE \
-        --legal-comments=none --outfile=three.iife.min.js \
     && cp node_modules/three/LICENSE THREE_LICENSE \
+    && npx esbuild entry.js --bundle --minify --format=iife --global-name=THREE \
+        --legal-comments=none --banner:js="/*! $(cat THREE_LICENSE) */" --outfile=three.iife.min.js \
     && node -e "const s=require('fs').statSync('three.iife.min.js').size; if (s < 400000 || s > 1400000) { throw new Error('three bundle size out of expected range: ' + s); } console.log('three.iife.min.js', s, 'bytes')"
 
 # --- Chart.js bundle builder (same build-time-network-only pattern). ONE
@@ -22,8 +23,8 @@ RUN npm install --no-audit --no-fund three@0.172.0 esbuild@0.24.2 \
 # the exact global shape of the official UMD build every tutorial assumes —
 # with `chart.js/auto` (all controllers/scales/elements registered) plus the
 # date-fns adapter baked in, so `type: "time"` axes work out of the box
-# instead of being the classic silent dead-page trap. Versions pinned; MIT
-# license ships beside the bundle.
+# instead of being the classic silent dead-page trap. Versions pinned. The MIT
+# licenses of its four packages are at the top of the bundle and beside it.
 FROM node:22-alpine@sha256:c610fcdfb1d5b4740dd70c284ed3cb16bb857e0f7166196e36a5501df7a3aa32 AS chartjs-bundle
 WORKDIR /build
 RUN npm install --no-audit --no-fund chart.js@4.5.1 chartjs-adapter-date-fns@3.0.0 date-fns@3.6.0 esbuild@0.24.2 \
@@ -32,9 +33,10 @@ RUN npm install --no-audit --no-fund chart.js@4.5.1 chartjs-adapter-date-fns@3.0
         "import 'chartjs-adapter-date-fns';" \
         "window.Chart = Chart;" \
         > entry.js \
+    && cat node_modules/chart.js/LICENSE.md node_modules/@kurkle/color/LICENSE* \
+        node_modules/chartjs-adapter-date-fns/LICENSE* node_modules/date-fns/LICENSE* > CHART_LICENSE \
     && npx esbuild entry.js --bundle --minify --format=iife \
-        --legal-comments=none --outfile=chart.iife.min.js \
-    && cp node_modules/chart.js/LICENSE.md CHART_LICENSE \
+        --legal-comments=none --banner:js="/*! $(cat CHART_LICENSE) */" --outfile=chart.iife.min.js \
     && node -e "const s=require('fs').statSync('chart.iife.min.js').size; if (s < 150000 || s > 900000) { throw new Error('chart bundle size out of expected range: ' + s); } console.log('chart.iife.min.js', s, 'bytes')"
 
 # Multi-architecture python:3.11-slim index resolved 2026-07-11
@@ -293,13 +295,14 @@ RUN python -m pip install --no-cache-dir latex2mathml plotly
 # Bespoke 3D for reports: the vendored three.js IIFE (global THREE, incl.
 # THREE.OrbitControls) built in the stage above. Reports inline the FILE
 # CONTENTS in a classic <script> — never a CDN tag, which is a silently dead
-# tag under the reading canvas's CSP. ~0.7MB minified; MIT license alongside.
+# tag under the reading canvas's CSP. ~0.7MB minified; MIT license inside and
+# alongside.
 COPY --from=threejs-bundle /build/three.iife.min.js /opt/report-assets/three.iife.min.js
 COPY --from=threejs-bundle /build/THREE_LICENSE /opt/report-assets/THREE_LICENSE
 
 # 2D charts for reports/dashboards: the vendored Chart.js IIFE (global
 # `Chart`, all chart types + time scale via the bundled date adapter). Same
-# inline-the-file-contents contract as three.js above. MIT license alongside.
+# inline-the-file-contents contract as three.js above, licenses included.
 COPY --from=chartjs-bundle /build/chart.iife.min.js /opt/report-assets/chart.iife.min.js
 COPY --from=chartjs-bundle /build/CHART_LICENSE /opt/report-assets/CHART_LICENSE
 

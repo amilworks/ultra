@@ -299,16 +299,12 @@ def test_malformed_payload_is_terminated_not_redelivered() -> None:
     assert client.statuses == []
 
 
-def test_lease_conflict_naks_for_redelivery() -> None:
+def test_a_message_of_a_job_that_is_over_or_taken_leaves_the_queue() -> None:
     client = FakeControlClient(lease_error=Conflict(409, "held elsewhere"))
-    worker = _worker(client, ack_wait_seconds=120.0, redelivery_delay_seconds=1.0)
     message = Message(_job_payload())
-    settle(worker.loop, message)
+    settle(_worker(client).loop, message)
     assert client.statuses == []
-    # Conflict retries are spaced a whole AckWait apart, NOT the short
-    # redelivery delay: a crashed worker's stale lease persists up to the
-    # lease TTL, and MaxDeliver-spaced retries must outlast it.
-    assert message.answers == ["nak 120.0"]
+    assert message.answers == ["ack"]
 
 
 def test_lease_unavailable_naks_with_short_delay() -> None:

@@ -106,11 +106,8 @@ class TrainingWorkerSettings:
                 f"ultra-training-worker@{socket.gethostname()}:{os.getpid()}",
             ),
             worker_kind=os.getenv("ULTRA_TRAINING_WORKER_KIND", "training"),
-            # 20 mirrors the run-worker golden constant. It must be large
-            # enough that lease-conflict redeliveries (spaced ack_wait apart)
-            # span past the lease TTL — a crashed worker's stale lease blocks
-            # takeover until it expires, and exhausting MaxDeliver before then
-            # would orphan the job.
+            # Together with redelivery_delay: how long a worker goes on trying
+            # to take a job while the control plane is away.
             max_deliver=max(1, int(os.getenv("ULTRA_TRAINING_WORKER_MAX_DELIVER", "20"))),
             max_concurrency=max(1, int(os.getenv("ULTRA_TRAINING_WORKER_MAX_CONCURRENCY", "1"))),
             workdir_root=os.getenv("ULTRA_TRAINING_WORKDIR_ROOT", "").strip(),
@@ -741,16 +738,11 @@ class NATSTrainingWorker:
         try:
             await asyncio.to_thread(client.acquire_lease)
         except Conflict:
-            # The job is over, or the lease of a worker that died has not run
-            # out. Retrying every redelivery_delay would burn MaxDeliver in
-            # minutes while a stale lease can persist for the full TTL — space
-            # conflict retries a whole AckWait apart instead.
+            # The control plane sends the job again if the worker that has it dies.
             logger.info(
                 "The lease of a training job is taken, or the job is over.", extra=_about(job)
             )
-            return Retry(
-                max(self.settings.redelivery_delay_seconds, self.settings.ack_wait_seconds)
-            )
+            return Ack()
         except ControlPlaneError as error:
             logger.warning(
                 "The lease of a training job was not granted.",

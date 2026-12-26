@@ -7,12 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
-	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
 
@@ -258,30 +256,11 @@ func canonicalBisqueDatasetMembers(values []string) []string {
 	return values
 }
 
-func verifiedBisqueMutationTarget(kind string, name string, path string, expectedSHA string, expectedSize int64) (bisqueMutationUploadTarget, []byte, error) {
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return bisqueMutationUploadTarget{}, nil, store.ErrNotFound
+func canonicalBisqueUploadTargets(targets []bisqueTarget) []bisqueMutationUploadTarget {
+	values := make([]bisqueMutationUploadTarget, 0, len(targets))
+	for _, target := range targets {
+		values = append(values, target.bisqueMutationUploadTarget)
 	}
-	if expectedSize > 0 && int64(len(content)) != expectedSize {
-		return bisqueMutationUploadTarget{}, nil, fmt.Errorf("%w: BisQue upload source size changed", store.ErrConflict)
-	}
-	digestBytes := sha256.Sum256(content)
-	digest := hex.EncodeToString(digestBytes[:])
-	expectedSHA = strings.ToLower(strings.TrimSpace(expectedSHA))
-	if expectedSHA != "" && subtleDigestMismatch(expectedSHA, digest) {
-		return bisqueMutationUploadTarget{}, nil, fmt.Errorf("%w: BisQue upload source digest changed", store.ErrConflict)
-	}
-	return bisqueMutationUploadTarget{
-		Kind:      kind,
-		Name:      resources.SafeFilename(name),
-		SHA256:    digest,
-		SizeBytes: int64(len(content)),
-	}, content, nil
-}
-
-func canonicalBisqueUploadTargets(values []bisqueMutationUploadTarget) []bisqueMutationUploadTarget {
-	values = append([]bisqueMutationUploadTarget(nil), values...)
 	sort.Slice(values, func(i, j int) bool {
 		left := values[i].Kind + "\x00" + values[i].SHA256 + "\x00" + values[i].Name
 		right := values[j].Kind + "\x00" + values[j].SHA256 + "\x00" + values[j].Name
@@ -291,15 +270,4 @@ func canonicalBisqueUploadTargets(values []bisqueMutationUploadTarget) []bisqueM
 		return left < right
 	})
 	return values
-}
-
-func subtleDigestMismatch(expected string, actual string) bool {
-	if len(expected) != len(actual) {
-		return true
-	}
-	var mismatch byte
-	for index := range expected {
-		mismatch |= expected[index] ^ actual[index]
-	}
-	return mismatch != 0
 }

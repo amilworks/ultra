@@ -2880,6 +2880,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2BisqueUploadResponse"
+        "400":
+          description: No file is named, or one is a folder such as an OME-Zarr, which cannot be sent. BisQue got nothing
+        "404":
+          description: A file is missing or not visible to the caller. BisQue got nothing
+        "409":
+          description: The content of a file is not the stored one, or an earlier request of the run for the same files has no known outcome
         "501":
           description: BisQue integration is not configured
           content:
@@ -2938,6 +2944,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2BisquePushResponse"
+        "400":
+          description: >-
+            Nothing is named, no BisQue account is linked, a folder is empty or has more than 10,000 resources, or a
+            resource is itself a folder such as an OME-Zarr, which cannot be sent. BisQue got nothing
+        "404":
+          description: A resource or folder is missing or not visible to the caller. BisQue got nothing
+        "409":
+          description: The content of a resource is not the stored one
         "501":
           description: BisQue integration is not configured
           content:

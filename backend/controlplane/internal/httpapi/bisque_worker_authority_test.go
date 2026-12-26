@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -97,7 +98,7 @@ func TestWorkerBisqueMutationRequiresRunCapabilityAndReplaysReceipt(t *testing.T
 	if err != nil {
 		t.Fatalf("PutLinked: %v", err)
 	}
-	uploadRoot := t.TempDir()
+	uploadRoot, artifactRoot := t.TempDir(), t.TempDir()
 	selectedID := "file_selected"
 	selectedName := "selected-result.txt"
 	selectedContent := []byte("run-selected scientific output\n")
@@ -152,7 +153,7 @@ func TestWorkerBisqueMutationRequiresRunCapabilityAndReplaysReceipt(t *testing.T
 	}
 	lease := startTestWorkerRunLease(t, memory, run.RunID, "worker-a")
 	router := NewRouter(ServerDeps{
-		Version: "test-version", Store: memory, UploadRoot: uploadRoot, ArtifactRoot: t.TempDir(),
+		Version: "test-version", Store: memory, UploadRoot: uploadRoot, ArtifactRoot: artifactRoot,
 		WorkerToken: "worker-secret", BisqueCredentials: credentials,
 		Bisque: NewBisqueService(BisqueServiceConfig{
 			RootURL: bisque.URL, AllowedRoots: []string{bisque.URL}, HTTPClient: bisque.Client(),
@@ -204,6 +205,24 @@ func TestWorkerBisqueMutationRequiresRunCapabilityAndReplaysReceipt(t *testing.T
 
 	if rec := post("/v2/bisque/upload", `{"file_ids":["`+unselectedID+`"]}`, "worker-a", lease.LeaseToken, sessionID); rec.Code != http.StatusNotFound {
 		t.Fatalf("unselected owned resource status = %d body=%s, want 404", rec.Code, rec.Body.String())
+	}
+
+	other, err := memory.CreateRun(ctx, domain.CreateRunInput{ThreadID: thread.ThreadID, UserID: "scientist-1", Goal: "another run"})
+	if err != nil {
+		t.Fatalf("CreateRun: %v", err)
+	}
+	for runID, want := range map[string]int{run.RunID: http.StatusOK, other.RunID: http.StatusNotFound} {
+		report := filepath.Join(artifactRoot, runID, "report.md")
+		if err := errors.Join(os.MkdirAll(filepath.Dir(report), 0o755), os.WriteFile(report, []byte("report"), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		artifact, err := memory.CreateArtifact(ctx, domain.CreateArtifactInput{RunID: runID, ThreadID: thread.ThreadID, Kind: "report", Path: "report.md"})
+		if err != nil {
+			t.Fatalf("CreateArtifact: %v", err)
+		}
+		if rec := post("/v2/bisque/upload", `{"artifact_ids":["`+artifact.ArtifactID+`"]}`, "worker-a", lease.LeaseToken, sessionID); rec.Code != want {
+			t.Fatalf("artifact of run %s, the worker has %s: status = %d body=%s, want %d", runID, run.RunID, rec.Code, rec.Body.String(), want)
+		}
 	}
 
 	resourceURI := upload.Uploads[0].ResourceURI

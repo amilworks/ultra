@@ -14,10 +14,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime/multipart"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -493,18 +491,6 @@ type bisqueUploadResponse struct {
 	Uploads []BisqueUploadRecord `json:"uploads"`
 }
 
-type preparedBisqueFileUpload struct {
-	record  resourceRecord
-	path    string
-	content []byte
-}
-
-type preparedBisqueArtifactUpload struct {
-	artifact domain.ArtifactRecord
-	path     string
-	content  []byte
-}
-
 type bisqueCreateDatasetRequest struct {
 	Name         string   `json:"name"`
 	ResourceURIs []string `json:"resource_uris"`
@@ -666,136 +652,6 @@ func (deps ServerDeps) handleImportBisqueResources(w http.ResponseWriter, r *htt
 	writeJSON(w, http.StatusOK, bisqueImportResponse{FileCount: len(uploaded), Uploaded: uploaded, Imports: imports})
 }
 
-func (deps ServerDeps) handleBisqueUpload(w http.ResponseWriter, r *http.Request) {
-	if deps.Bisque == nil {
-		writeBisqueNotConfigured(w)
-		return
-	}
-	authority, authorized := deps.authorizeBisqueRequest(w, r, domain.RemoteMutationIntentBisqueUpload)
-	if !authorized {
-		return
-	}
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	var req bisqueUploadRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	if len(req.FileIDs) == 0 && len(req.ArtifactIDs) == 0 {
-		writeError(w, http.StatusBadRequest, errors.New("at least one file_id or artifact_id is required"))
-		return
-	}
-	req.FileIDs = uniqueTrimmedStringValues(req.FileIDs)
-	req.ArtifactIDs = uniqueTrimmedStringValues(req.ArtifactIDs)
-	principal := authority.Principal
-	preparedFiles := make([]preparedBisqueFileUpload, 0, len(req.FileIDs))
-	for _, fileID := range req.FileIDs {
-		record, path, err := deps.findUploadResourceForRequest(r.Context(), root, principal, fileID)
-		if err != nil {
-			writeStoreError(w, err)
-			return
-		}
-		if authority.Worker && !workerRunAllowsBisqueResourceRecord(authority.Run, record) {
-			writeStoreError(w, store.ErrNotFound)
-			return
-		}
-		preparedFiles = append(preparedFiles, preparedBisqueFileUpload{record: record, path: path})
-	}
-	preparedArtifacts := make([]preparedBisqueArtifactUpload, 0, len(req.ArtifactIDs))
-	if len(req.ArtifactIDs) > 0 && strings.TrimSpace(deps.ArtifactRoot) == "" {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "artifact root is not configured"})
-		return
-	}
-	for _, artifactID := range req.ArtifactIDs {
-		artifact, err := deps.Store.GetArtifactForUser(r.Context(), artifactID, principal.UserID)
-		if err != nil {
-			writeStoreError(w, err)
-			return
-		}
-		path, err := resolveArtifactDownloadPath(deps.ArtifactRoot, artifact)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err)
-			return
-		}
-		if authority.Worker && !workerRunAllowsBisqueArtifact(authority.Run, artifact) {
-			writeStoreError(w, store.ErrNotFound)
-			return
-		}
-		preparedArtifacts = append(preparedArtifacts, preparedBisqueArtifactUpload{artifact: artifact, path: path})
-	}
-	mutationTargets := make([]bisqueMutationUploadTarget, 0, len(preparedFiles)+len(preparedArtifacts))
-	for index, prepared := range preparedFiles {
-		target, content, err := verifiedBisqueMutationTarget(
-			"resource", prepared.record.OriginalName, prepared.path, prepared.record.SHA256, prepared.record.SizeBytes,
-		)
-		if err != nil {
-			writeStoreError(w, err)
-			return
-		}
-		preparedFiles[index].content = content
-		mutationTargets = append(mutationTargets, target)
-	}
-	for index, prepared := range preparedArtifacts {
-		target, content, err := verifiedBisqueMutationTarget(
-			"artifact", artifactName(prepared.artifact, prepared.path), prepared.path,
-			prepared.artifact.SHA256, prepared.artifact.SizeBytes,
-		)
-		if err != nil {
-			writeStoreError(w, err)
-			return
-		}
-		preparedArtifacts[index].content = content
-		mutationTargets = append(mutationTargets, target)
-	}
-	receipt, cached, replayed, err := deps.beginWorkerBisqueMutation(
-		r.Context(), authority, "bisque.upload",
-		bisqueUploadMutationRequest{Targets: canonicalBisqueUploadTargets(mutationTargets)},
-	)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	if replayed {
-		writeJSON(w, http.StatusOK, cached)
-		return
-	}
-
-	// All local targets are authorized and resolved before the first external
-	// write, so one invalid item cannot leave a partially uploaded batch.
-	uploads := make([]BisqueUploadRecord, 0, len(preparedFiles)+len(preparedArtifacts))
-	for _, prepared := range preparedFiles {
-		uploaded, err := deps.Bisque.UploadFileBytes(r.Context(), prepared.record, prepared.content, authority.Credentials)
-		if err != nil {
-			deps.markWorkerBisqueMutationAmbiguous(r.Context(), receipt, err)
-			writeBisqueError(w, err)
-			return
-		}
-		uploads = append(uploads, uploaded)
-	}
-	for _, prepared := range preparedArtifacts {
-		uploaded, err := deps.Bisque.UploadNamedBytes(
-			r.Context(), artifactName(prepared.artifact, prepared.path), prepared.content, authority.Credentials,
-		)
-		if err != nil {
-			deps.markWorkerBisqueMutationAmbiguous(r.Context(), receipt, err)
-			writeBisqueError(w, err)
-			return
-		}
-		uploaded.ArtifactID = prepared.artifact.ArtifactID
-		uploads = append(uploads, uploaded)
-	}
-	response := bisqueUploadResponse{Count: len(uploads), Uploads: uploads}
-	if err := deps.completeWorkerBisqueMutation(r.Context(), receipt, response); err != nil {
-		deps.markWorkerBisqueMutationAmbiguous(r.Context(), receipt, err)
-		writeError(w, http.StatusServiceUnavailable, errors.New("BisQue mutation completed upstream but its durable receipt could not be sealed"))
-		return
-	}
-	writeJSON(w, http.StatusOK, response)
-}
-
 func (deps ServerDeps) handleBisqueCreateDataset(w http.ResponseWriter, r *http.Request) {
 	if deps.Bisque == nil {
 		writeBisqueNotConfigured(w)
@@ -863,109 +719,6 @@ func (deps ServerDeps) handleBisqueCreateDataset(w http.ResponseWriter, r *http.
 	writeJSON(w, http.StatusOK, dataset)
 }
 
-func (deps ServerDeps) handleBisquePush(w http.ResponseWriter, r *http.Request) {
-	if deps.Bisque == nil {
-		writeBisqueNotConfigured(w)
-		return
-	}
-	authority, authorized := deps.authorizeBisqueRequest(w, r)
-	if !authorized {
-		return
-	}
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	var req bisquePushRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	fileIDs := uniqueTrimmedStringValues(req.FileIDs)
-	collectionIDs := uniqueTrimmedStringValues(req.CollectionIDs)
-	if len(fileIDs) == 0 && len(collectionIDs) == 0 {
-		writeError(w, http.StatusBadRequest, errors.New("at least one file_id or collection_id is required"))
-		return
-	}
-	credentials := authority.Credentials
-	if strings.TrimSpace(credentials.Username) == "" && strings.TrimSpace(deps.Bisque.username) == "" {
-		writeError(w, http.StatusBadRequest, errors.New("link your BisQue account in Settings before pushing resources"))
-		return
-	}
-	principal := authority.Principal
-	uploads := []BisqueUploadRecord{}
-	datasets := []BisqueDatasetRecord{}
-	datasetName := strings.TrimSpace(req.DatasetName)
-
-	looseUploads, err := deps.pushBisqueFiles(r.Context(), root, principal, fileIDs, credentials)
-	if err != nil {
-		writeBisquePushError(w, err)
-		return
-	}
-	uploads = append(uploads, looseUploads...)
-	if datasetName != "" && len(collectionIDs) == 0 {
-		dataset, err := deps.Bisque.CreateDataset(r.Context(), datasetName, bisqueUploadResourceURIs(looseUploads), credentials)
-		if err != nil {
-			writeBisqueError(w, err)
-			return
-		}
-		datasets = append(datasets, dataset)
-	}
-
-	for _, collectionID := range collectionIDs {
-		collection, members, err := deps.resources.Select(r.Context(), resources.Owner(principal), collectionID)
-		if err != nil {
-			writeStoreError(w, err)
-			return
-		}
-		if len(members) == 0 {
-			writeError(w, http.StatusBadRequest, fmt.Errorf("folder %q has no resources to push", collection.Name))
-			return
-		}
-		memberIDs := make([]string, 0, len(members))
-		for _, resource := range members {
-			memberIDs = append(memberIDs, resource.ResourceID)
-		}
-		memberUploads, err := deps.pushBisqueFiles(r.Context(), root, principal, memberIDs, credentials)
-		if err != nil {
-			writeBisquePushError(w, err)
-			return
-		}
-		uploads = append(uploads, memberUploads...)
-		name := strings.TrimSpace(collection.Name)
-		if datasetName != "" && len(collectionIDs) == 1 {
-			name = datasetName
-		}
-		if name == "" {
-			name = "ultra-folder"
-		}
-		dataset, err := deps.Bisque.CreateDataset(r.Context(), name, bisqueUploadResourceURIs(memberUploads), credentials)
-		if err != nil {
-			writeBisqueError(w, err)
-			return
-		}
-		dataset.CollectionID = collection.CollectionID
-		datasets = append(datasets, dataset)
-	}
-	writeJSON(w, http.StatusOK, bisquePushResponse{Count: len(uploads), Uploads: uploads, Datasets: datasets})
-}
-
-func (deps ServerDeps) pushBisqueFiles(ctx context.Context, root string, principal requestPrincipal, fileIDs []string, credentials BisqueCredentials) ([]BisqueUploadRecord, error) {
-	uploads := make([]BisqueUploadRecord, 0, len(fileIDs))
-	for _, fileID := range fileIDs {
-		record, path, err := deps.findUploadResourceForRequest(ctx, root, principal, fileID)
-		if err != nil {
-			return nil, bisquePushFileError{fileID: fileID, name: record.OriginalName, err: err}
-		}
-		uploaded, err := deps.Bisque.UploadFile(ctx, record, path, credentials)
-		if err != nil {
-			return nil, err
-		}
-		uploads = append(uploads, uploaded)
-	}
-	return uploads, nil
-}
-
 func bisqueUploadResourceURIs(uploads []BisqueUploadRecord) []string {
 	uris := make([]string, 0, len(uploads))
 	for _, upload := range uploads {
@@ -974,39 +727,6 @@ func bisqueUploadResourceURIs(uploads []BisqueUploadRecord) []string {
 		}
 	}
 	return uris
-}
-
-type bisquePushFileError struct {
-	fileID string
-	name   string
-	err    error
-}
-
-func (err bisquePushFileError) Error() string {
-	label := strings.TrimSpace(err.name)
-	if label == "" {
-		label = err.fileID
-	}
-	return fmt.Sprintf("resource %q is not available for push: %v", label, err.err)
-}
-
-func (err bisquePushFileError) Unwrap() error {
-	return err.err
-}
-
-func writeBisquePushError(w http.ResponseWriter, err error) {
-	var pushErr bisquePushFileError
-	if errors.As(err, &pushErr) {
-		status := http.StatusInternalServerError
-		if errors.Is(pushErr.err, store.ErrNotFound) {
-			status = http.StatusNotFound
-		} else if errors.Is(pushErr.err, store.ErrConflict) {
-			status = http.StatusConflict
-		}
-		writeError(w, status, err)
-		return
-	}
-	writeBisqueError(w, err)
 }
 
 // bisqueRunBindingFromRequest snapshots a non-secret digest of the exact
@@ -1595,72 +1315,6 @@ func (service *BisqueService) ImportResource(ctx context.Context, files *resourc
 	return imported, nil
 }
 
-func (service *BisqueService) UploadFile(ctx context.Context, record resourceRecord, path string, credentials BisqueCredentials) (BisqueUploadRecord, error) {
-	uploaded, err := service.UploadNamedFile(ctx, record.OriginalName, path, credentials)
-	if err != nil {
-		return BisqueUploadRecord{}, err
-	}
-	uploaded.FileID = record.FileID
-	return uploaded, nil
-}
-
-func (service *BisqueService) UploadFileBytes(ctx context.Context, record resourceRecord, content []byte, credentials BisqueCredentials) (BisqueUploadRecord, error) {
-	uploaded, err := service.UploadNamedBytes(ctx, record.OriginalName, content, credentials)
-	if err != nil {
-		return BisqueUploadRecord{}, err
-	}
-	uploaded.FileID = record.FileID
-	return uploaded, nil
-}
-
-func (service *BisqueService) UploadNamedFile(ctx context.Context, originalName string, path string, credentials BisqueCredentials) (BisqueUploadRecord, error) {
-	// A directory bundle (e.g. an OME-Zarr: a .ome.zarr tree of chunk files) is not a single
-	// uploadable file. Without this guard os.Open succeeds on the directory and io.Copy below
-	// fails with EISDIR, which writeBisqueError maps to an opaque 500 that propagates and fails
-	// the whole run. Return a typed client error so the caller gets a clean, actionable 4xx.
-	if info, statErr := os.Stat(path); statErr == nil && info.IsDir() {
-		return BisqueUploadRecord{}, bisqueClientError(fmt.Sprintf(
-			"resource %q is a directory bundle (e.g. an OME-Zarr), not a single file; bundle upload to BisQue is not supported",
-			originalName,
-		))
-	}
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return BisqueUploadRecord{}, err
-	}
-	return service.UploadNamedBytes(ctx, originalName, content, credentials)
-}
-
-func (service *BisqueService) UploadNamedBytes(ctx context.Context, originalName string, content []byte, credentials BisqueCredentials) (BisqueUploadRecord, error) {
-	var body bytes.Buffer
-	writer := multipart.NewWriter(&body)
-	part, err := writer.CreateFormFile("file", resources.SafeFilename(originalName))
-	if err != nil {
-		return BisqueUploadRecord{}, err
-	}
-	if _, err := part.Write(content); err != nil {
-		return BisqueUploadRecord{}, err
-	}
-	if err := writer.Close(); err != nil {
-		return BisqueUploadRecord{}, err
-	}
-	data, _, err := service.fetch(ctx, http.MethodPost, service.endpoint("/import/transfer"), &body, writer.FormDataContentType(), credentials)
-	if err != nil {
-		return BisqueUploadRecord{}, err
-	}
-	resources := service.withLinks(parseBisqueResources(data))
-	if len(resources) == 0 {
-		return BisqueUploadRecord{}, bisqueServerError("BisQue upload response did not include a resource")
-	}
-	uploaded := resources[0]
-	return BisqueUploadRecord{
-		ResourceURI:   uploaded.ResourceURI,
-		Name:          uploaded.Name,
-		ResourceUniq:  uploaded.ResourceUniq,
-		ClientViewURL: uploaded.ClientViewURL,
-	}, nil
-}
-
 type bisqueDatasetMemberXML struct {
 	XMLName xml.Name `xml:"value"`
 	Index   int      `xml:"index,attr"`
@@ -1824,6 +1478,9 @@ func (service *BisqueService) openWithClient(ctx context.Context, client *http.C
 	}
 	if contentType != "" {
 		request.Header.Set("Content-Type", contentType)
+	}
+	if form, ok := body.(*bisqueFileForm); ok {
+		request.ContentLength, request.GetBody = form.length, form.open
 	}
 	username, password := service.credentialsForRequest(credentials)
 	if username != "" || password != "" {

@@ -385,7 +385,7 @@ pixels; clipping the outliers instead would only hide the error.
 
 Mirrors `image.derive_pyramid` exactly, on the same worker node.
 
-- subject `ultra.image.jobs`, type `scene.derive`
+- subject `ultra.data_agent.jobs`, type `scene.derive`
 - payload `{resource_id, src_path, dst_dir, source_sha256, source_size_bytes,
   splat_delivery, max_splats_per_chunk, tier_count, preview_points}`; `splat_delivery`
   is required and must be `spark-rad-v1`

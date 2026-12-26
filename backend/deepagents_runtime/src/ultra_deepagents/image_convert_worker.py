@@ -19,7 +19,7 @@ def main() -> None:
         description="Run the image/scene derivative worker (pyramids, 3D scenes, and slice video).",
     )
     parser.add_argument("--nats-url", default=None, help="NATS URL (default: env ULTRA_CONTROL_NATS_URL).")
-    parser.add_argument("--subject", default=None, help="Jobs subject (default: env or ultra.image.jobs).")
+    parser.add_argument("--subject", default=None, help="Jobs subject (default: env or ultra.data_agent.jobs).")
     parser.add_argument("--durable", default=None, help="Durable consumer name.")
     args = parser.parse_args()
 

@@ -129,12 +129,8 @@ services:
         condition: service_healthy
       image-service:
         condition: service_started
-      # MUST start after the control plane. The control plane owns
-      # ultra.data_agent.jobs as a subject of its ULTRA_RUNS stream
-      # (ULTRA_CONTROL_NATS_DATA_AGENT_JOBS_SUBJECT); if this worker wins the race
-      # it creates its own stream claiming that subject and the control plane then
-      # dies with "nats: subjects overlap with an existing stream". Production is
-      # never exposed to that race because the control plane is long-lived.
+      # After the control plane, which owns the ULTRA_RUNS stream with this subject
+      # (ULTRA_CONTROL_NATS_DATA_AGENT_JOBS_SUBJECT) and sets its limits.
       control-plane:
         condition: service_started
 

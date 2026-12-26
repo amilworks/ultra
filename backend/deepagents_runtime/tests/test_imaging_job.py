@@ -2092,7 +2092,7 @@ def test_runner_propagates_convert_failure():
         )
 
 
-def test_extract_payload_from_data_agent_envelope():
+def test_extract_payload_from_image_job_envelope():
     env = {
         "job_id": "derive-request-7",
         "job_type": "image.derive_pyramid",

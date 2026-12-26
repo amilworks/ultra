@@ -55,7 +55,7 @@ from ultra_deepagents.imaging.constants import (
     MAX_COMPOSITE_CHANNELS,
     MAX_VIEWERINFO_SIGNAL_CHANNELS,
 )
-from ultra_deepagents.imaging.engine import (
+from ultra_deepagents.imaging.engine_api import (
     SCRUB_MAX_DIMENSION,
     EngineUnavailable,
     _BoundedDict,

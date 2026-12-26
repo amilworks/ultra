@@ -386,7 +386,7 @@ def test_service_threads_native_tile_time_and_z_identity():
 
 def test_decoder_default_channel_policy_is_bounded_and_preserves_native_rgb():
     from ultra_deepagents.imaging.bioio_engine import _zero_based
-    from ultra_deepagents.imaging.engine import LibBioImageEngine
+    from ultra_deepagents.imaging.native_engine import LibBioImageEngine
 
     assert _zero_based(None, 260) == list(range(260))
     with pytest.raises(ValueError, match="at most 8 channels"):

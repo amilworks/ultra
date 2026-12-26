@@ -11,11 +11,8 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import pytest
-from ultra_deepagents.imaging.engine import (
-    LibBioImageEngine,
-    _robust_window,
-    _window_to_uint8,
-)
+from ultra_deepagents.imaging.engine_api import _robust_window, _window_to_uint8
+from ultra_deepagents.imaging.native_engine import LibBioImageEngine
 
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 

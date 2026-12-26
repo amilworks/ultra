@@ -15,15 +15,13 @@ import types
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import pytest
-from ultra_deepagents.imaging import engine as engine_module
+from ultra_deepagents.imaging import viewerinfo_cache
 from ultra_deepagents.imaging.convert import ConvertResult
-from ultra_deepagents.imaging.engine import (
-    EngineUnavailable,
-    LibBioImageEngine,
-    StubEngine,
-)
+from ultra_deepagents.imaging.engine_api import EngineUnavailable
 from ultra_deepagents.imaging.errors import EmptyRegionError, SourceDecodeError
 from ultra_deepagents.imaging.job import run_derive_pyramid_job
+from ultra_deepagents.imaging.native_engine import LibBioImageEngine
+from ultra_deepagents.imaging.stub_engine import StubEngine
 
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
@@ -61,7 +59,7 @@ def test_viewer_info_is_decoded_once_per_release(scan, monkeypatch):
     assert scan.open() == info
     assert len(scan.decodes) == 1
 
-    monkeypatch.setattr(engine_module, "_code_version", lambda: "the next release")
+    monkeypatch.setattr(viewerinfo_cache, "_code_version", lambda: "the next release")
     assert scan.open() == info
     assert scan.open() == info
     assert len(scan.decodes) == 2

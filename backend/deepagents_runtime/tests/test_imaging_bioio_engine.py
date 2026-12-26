@@ -594,7 +594,7 @@ def test_coordinate_tiff_preserves_internal_and_source_order(engine, coordinate_
 
 def test_native_engine_routes_tiff_semantics_through_tifffile(engine, coordinate_tiff):
     """The native-present path must keep the same authoritative T/C/Z pixels."""
-    from ultra_deepagents.imaging.engine import LibBioImageEngine
+    from ultra_deepagents.imaging.native_engine import LibBioImageEngine
 
     path, data = coordinate_tiff
     native = object.__new__(LibBioImageEngine)

@@ -4555,6 +4555,11 @@ button:active,
   [data-slot="tooltip-content"][data-state="closed"] {
     animation: ui-float-out var(--motion-exit) var(--motion-ease) both;
   }
+  /* A tip lies over what is beside its control. It lets the pointer through, and the box around it,
+     which puts it in its place, has to do so too: also while it leaves, a press is for what is seen. */
+  [data-radix-popper-content-wrapper]:has(> [data-slot="tooltip-content"]) {
+    pointer-events: none;
+  }
 
   /* Dialogs settle --dialog-settle into place at 99% so they arrive rather than
      pop; sheets (and the mobile sidebar, which is one) slide 24px in from their

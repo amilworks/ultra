@@ -181,7 +181,7 @@ The shared parts are in `src/components/ui`, and a part that needs explaining sa
 - **`ConfirmDialog`**, in `src/components/ConfirmDialog.tsx`, asks before something is done that matters. Its title is the question, one line says what happens, and the button repeats the verb. `destructive` is only for what is gone afterwards.
 - **`Tabs`** has three looks. `line` is the pages of a screen, `segment` a few views of the same thing, and `rows` a list of pages beside what they show, drawn as sidebar rows.
 - **`DropdownMenuSegment`** is a small choice inside a menu, such as the theme. Choosing leaves the menu open, so you see what you chose.
-- **A tooltip** (`Tip`) gives a control without words its name. The pointer waits for it, the keyboard gets it at once, and a click never brings it.
+- **A tooltip** (`Tip`) gives a control without words its name. The pointer waits for it, the keyboard gets it at once, and a click never brings it. A press on it is for what lies under it.
 - **A toast** says that something happened out of sight. It is at the bottom right on a desktop. On a phone it is at the top, under the bar, so it never covers the composer or a sheet.
 - **`Problem`** says a failure once, in one place, with a way forward. The server’s own words are in Details.
 

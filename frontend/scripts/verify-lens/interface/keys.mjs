@@ -67,6 +67,14 @@ const tabThrough = async (visitor, atStop) => {
 
 const isIn = async (locator) => (await locator.count()) > 0;
 
+/** Who gets a press on the words that name a control. Runs in the page. */
+const pressOnTip = () => {
+  const box = document.querySelector('[data-slot="tooltip-content"]')?.getBoundingClientRect();
+  const hit = box && document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+  if (!hit) return "there is no tip";
+  return hit.closest("[data-radix-popper-content-wrapper]") ? "the tip" : "what lies under it";
+};
+
 export const KEYS = [
   {
     name: "the Tab key comes to every control, and the focus is seen there",
@@ -93,6 +101,17 @@ export const KEYS = [
         before = { focus, screen };
       });
       assert.deepEqual(stops, right);
+    },
+  },
+  {
+    name: "a press on a tip is for what lies under it",
+    isOnce: true,
+    async run(visitor) {
+      const { page } = visitor;
+      await open(visitor, this.name, CELLS);
+      await page.locator('.lens-panel [aria-label="Time, next"]').focus();
+      await page.keyboard.press("Tab");
+      await expectSoon(visitor, () => page.evaluate(pressOnTip), "what lies under it");
     },
   },
   {

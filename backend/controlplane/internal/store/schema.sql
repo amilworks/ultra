@@ -979,6 +979,18 @@ DROP INDEX IF EXISTS control_resource_search_documents_owner_status_idx;
 DROP INDEX IF EXISTS control_resource_search_documents_project_status_idx;
 DROP INDEX IF EXISTS control_resource_events_ts_idx;
 DROP INDEX IF EXISTS control_resource_events_type_ts_idx;
+DROP INDEX IF EXISTS control_run_leases_expires_idx;
+DROP INDEX IF EXISTS control_worker_heartbeats_kind_status_idx;
+DROP INDEX IF EXISTS control_artifacts_sha_idx;
+DROP INDEX IF EXISTS control_organizations_status_updated_idx;
+DROP INDEX IF EXISTS control_users_org_status_idx;
+DROP INDEX IF EXISTS control_user_token_usage_daily_user_day_idx;
+DROP INDEX IF EXISTS control_run_token_usage_user_day_idx;
+DROP INDEX IF EXISTS control_run_token_usage_run_idx;
+DROP INDEX IF EXISTS control_training_gold_items_set_slice_idx;
+DROP INDEX IF EXISTS control_training_benchmark_runs_gold_hash_idx;
+DROP INDEX IF EXISTS control_training_replay_pool_priority_idx;
+DROP INDEX IF EXISTS control_training_job_events_job_ts_idx;
 
 CREATE INDEX IF NOT EXISTS control_thread_messages_thread_created_idx ON control_thread_messages(thread_id, created_at);
 CREATE INDEX IF NOT EXISTS control_runs_user_status_updated_idx ON control_runs(user_id, status, updated_at DESC);
@@ -995,11 +1007,8 @@ CREATE INDEX IF NOT EXISTS control_run_events_admin_activity_idx ON control_run_
 CREATE UNIQUE INDEX IF NOT EXISTS control_run_events_run_source_sequence_idx
   ON control_run_events(run_id, source_sequence)
   WHERE source_sequence IS NOT NULL;
-CREATE INDEX IF NOT EXISTS control_run_leases_expires_idx ON control_run_leases(lease_expires_at);
-CREATE INDEX IF NOT EXISTS control_worker_heartbeats_kind_status_idx ON control_worker_heartbeats(worker_kind, status, last_heartbeat_at DESC);
 CREATE INDEX IF NOT EXISTS control_worker_heartbeats_last_seen_idx ON control_worker_heartbeats(last_heartbeat_at DESC);
 CREATE INDEX IF NOT EXISTS control_artifacts_run_created_idx ON control_artifacts(run_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS control_artifacts_sha_idx ON control_artifacts(sha256);
 CREATE INDEX IF NOT EXISTS control_resources_owner_status_created_idx ON control_resources(owner_user_id, status, created_at DESC);
 CREATE INDEX IF NOT EXISTS control_resources_owner_org_status_idx ON control_resources(owner_user_id, owner_org_id, status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS control_resources_project_status_idx ON control_resources(project_id, status, updated_at DESC);
@@ -1075,12 +1084,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS control_upload_sessions_idempotency_idx
 CREATE INDEX IF NOT EXISTS control_upload_session_files_resource_idx ON control_upload_session_files(resource_id);
 CREATE INDEX IF NOT EXISTS control_upload_session_events_session_ts_idx ON control_upload_session_events(session_id, ts DESC);
 CREATE INDEX IF NOT EXISTS control_upload_chunks_status_idx ON control_upload_chunks(session_id, file_token, status);
-CREATE INDEX IF NOT EXISTS control_organizations_status_updated_idx ON control_organizations(status, updated_at DESC);
-CREATE INDEX IF NOT EXISTS control_users_org_status_idx ON control_users(org_id, status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS control_users_email_idx ON control_users(lower(email));
-CREATE INDEX IF NOT EXISTS control_user_token_usage_daily_user_day_idx ON control_user_token_usage_daily(user_id, day DESC);
-CREATE INDEX IF NOT EXISTS control_run_token_usage_user_day_idx ON control_run_token_usage(user_id, day DESC);
-CREATE INDEX IF NOT EXISTS control_run_token_usage_run_idx ON control_run_token_usage(run_id);
 CREATE INDEX IF NOT EXISTS control_bisque_credentials_user_status_idx ON control_bisque_credentials(user_id, org_id, status, updated_at DESC);
 
 -- ---------------------------------------------------------------------------
@@ -1349,18 +1353,14 @@ CREATE INDEX IF NOT EXISTS control_training_lineages_model_scope_idx ON control_
 CREATE INDEX IF NOT EXISTS control_training_lineages_domain_idx ON control_training_lineages(domain_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS control_training_model_versions_lineage_idx ON control_training_model_versions(lineage_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS control_training_model_versions_model_status_idx ON control_training_model_versions(model_key, status, created_at DESC);
-CREATE INDEX IF NOT EXISTS control_training_gold_items_set_slice_idx ON control_training_gold_items(gold_set_id, slice);
 CREATE INDEX IF NOT EXISTS control_training_gold_sets_model_status_idx ON control_training_gold_sets(model_key, status, created_at DESC);
 CREATE INDEX IF NOT EXISTS control_training_benchmark_runs_version_idx ON control_training_benchmark_runs(model_version_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS control_training_benchmark_runs_gold_hash_idx ON control_training_benchmark_runs(gold_set_content_hash, created_at DESC);
-CREATE INDEX IF NOT EXISTS control_training_replay_pool_priority_idx ON control_training_replay_pool(model_key, priority DESC NULLS LAST);
 CREATE INDEX IF NOT EXISTS control_training_retrain_requests_model_idx ON control_training_retrain_requests(model_key, created_at DESC);
 CREATE INDEX IF NOT EXISTS control_training_model_version_events_version_idx ON control_training_model_version_events(version_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS control_training_canary_observations_canary_idx ON control_training_canary_observations(canary_version_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS control_training_canary_observations_model_idx ON control_training_canary_observations(model_key, created_at DESC);
 CREATE INDEX IF NOT EXISTS control_training_jobs_model_status_idx ON control_training_jobs(model_key, status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS control_training_jobs_type_idx ON control_training_jobs(job_type, status, updated_at DESC);
-CREATE INDEX IF NOT EXISTS control_training_job_events_job_ts_idx ON control_training_job_events(job_id, ts DESC);
 
 -- GoldGate M0 seed: the documented direct-DB writes (registry + version 0 +
 -- lineage + gate policy + guardrail clauses). model_key 'yolov5_rarespot' is

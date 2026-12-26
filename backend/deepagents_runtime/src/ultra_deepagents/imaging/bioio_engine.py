@@ -25,6 +25,7 @@ from ultra_deepagents.imaging import scalar_semantics, viewerinfo
 from ultra_deepagents.imaging.atlas import (
     SCALAR_DECODE_WORK_MAX_BYTES,
     atlas_cell,
+    fit_cell,
     plan_atlas,
     plan_scalar_mask_native,
     plan_scalar_preview,
@@ -173,6 +174,8 @@ class _Plane:
     _axes = "TCZYX"
     _samples_as_channels = False
     reader: str
+    # Whether small values are bright.
+    white_is_zero = False
 
     def __init__(
         self,
@@ -222,6 +225,11 @@ class _Plane:
         selection = self._selection(t=t, c=c, z=z, level=level, box=box)
         with decoding(self.path):
             return np.asarray(self._level_array(level)[selection])
+
+    def read_colors(self, *, t: int, z: int, level: int, box: Box | None = None) -> Any:
+        """The plane as (H, W, 3) in 8 bits if its stored values are numbers of colours in a
+        table. None if they are brightness, as in most files."""
+        return None
 
     def estimate_read_work(
         self, *, t: int, c: int, z: int, level: int, box: Box | None = None
@@ -327,7 +335,27 @@ class _TiffPlane(_Plane):
             is_photo=self._samples_as_channels,
             page_counts=page_counts,
         )
+        photometric = series.keyframe.photometric
+        self.white_is_zero = photometric == tifffile.PHOTOMETRIC.MINISWHITE
+        # The table in a file with several channels can only be that of one of them.
+        self._has_color_table = (
+            photometric == tifffile.PHOTOMETRIC.PALETTE and self.c == 1 and self.dtype.kind in "bui"
+        )
         self._arrays: dict[int, Any] = {}
+
+    def read_colors(self, *, t: int, z: int, level: int, box: Box | None = None) -> Any:
+        if not self._has_color_table:
+            return None
+        # Only the pages of a plain stack can have a table each.
+        generic = self._series.kind == "generic"
+        page: Any = self._series.pages[z] if generic else self._series.keyframe
+        table = page.colormap
+        if table is None or table.ndim != 2 or not table.size:  # missing or damaged
+            return None
+        if table.max() > 255:  # the format wants 16 bits, but some programs write 8
+            table = table >> 8
+        numbers = self.read(t=t, c=0, z=z, level=level, box=box)
+        return np.take(table.astype("uint8").T, numbers, axis=0, mode="clip")
 
     def _level_array(self, level: int) -> Any:
         array = self._arrays.get(level)
@@ -861,15 +889,20 @@ class BioioEngine(Engine):
         if window is None:
             box = centre_box(source.level_shapes[level], _SAMPLE_EDGE)
             values = source.read(t=t, c=channel, z=source.z // 2, level=level, box=box)
-            window = self._windows[key] = robust_window(values.astype("float32"))
+            low, high = robust_window(values.astype("float32"))
+            window = self._windows[key] = (high, low) if source.white_is_zero else (low, high)
         return window
 
     def _draw(
         self, source: _Plane, view: View, *, z: int, level: int, box: Box | None = None
     ) -> Any:
-        """The channels in their colours on top of each other, a photo as it is, or else the first
-        channel in grey."""
+        """The channels in their colours on top of each other, a photo or a picture with a colour
+        table as it is, or else the first channel in grey."""
         t, channels = view.t or 0, view.channels
+        if view.colors is None:
+            picture = source.read_colors(t=t, z=z, level=level, box=box)
+            if picture is not None:
+                return picture
         if channels is None:
             channels = [0, 1, 2] if source.is_photo else [0]
         photo = source.is_photo and view.colors is None and len(channels) >= 3
@@ -963,6 +996,11 @@ class BioioEngine(Engine):
         source = self._source(path)
         cells = []
         for z in zs:
+            if plan.colors is None:
+                picture = source.read_colors(t=plan.t, z=z, level=plan.level)
+                if picture is not None:
+                    cells.append(fit_cell(picture, plan))
+                    continue
             planes = [
                 source.read(t=plan.t, c=channel, z=z, level=plan.level) for channel in plan.channels
             ]

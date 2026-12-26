@@ -29,6 +29,7 @@ __all__ = [
     "assemble_atlas",
     "assemble_scalar_volume",
     "atlas_cell",
+    "fit_cell",
     "plan_atlas",
     "plan_scalar_mask_native",
     "plan_scalar_preview",
@@ -49,15 +50,13 @@ _WHITE = (1.0, 1.0, 1.0)
 
 def plan_atlas(layout: dict[str, Any], view: View, *, depth: int, level: int) -> AtlasPlan:
     """The atlas in the ``viewerinfo.atlas_layout`` that the viewer info announces. Without
-    colours it shows one channel, in grey."""
-    channels, colors = view.channels or [0], view.colors
-    if colors is None:
-        channels, colors = channels[:1], [_WHITE]
+    colours it shows one channel."""
+    channels = view.channels or [0]
     return AtlasPlan(
         t=view.t or 0,
         level=level,
-        channels=channels,
-        colors=colors,
+        channels=channels[:1] if view.colors is None else channels,
+        colors=view.colors,
         depth=depth,
         columns=layout["columns"],
         rows=layout["rows"],
@@ -173,14 +172,17 @@ async def assemble_scalar_volume(runner: Runner, path: str, plan: ScalarPlan) ->
 
 
 def atlas_cell(planes: Any, plan: AtlasPlan, windows: Sequence[Window]) -> Any:
-    """The channels of one plane as a picture of exactly the announced size; with any other, the
-    browser would cut the atlas in the wrong places."""
-    cell = composite_channels(planes, plan.colors, windows=windows)
+    """The channels of one plane on top of each other, or its only channel in grey."""
+    return fit_cell(composite_channels(planes, plan.colors or [_WHITE], windows=windows), plan)
+
+
+def fit_cell(picture: Any, plan: AtlasPlan) -> Any:
+    """The picture of a plane in exactly the announced size; with any other, the browser would cut
+    the atlas in the wrong places."""
     size = (plan.cell_width, plan.cell_height)
-    picture = Image.fromarray(cell)
-    if picture.size == size:
-        return cell
-    return np.asarray(picture.resize(size, Image.Resampling.BILINEAR))
+    if picture.shape[1::-1] == size:
+        return picture
+    return np.asarray(Image.fromarray(picture).resize(size, Image.Resampling.BILINEAR))
 
 
 def _compose_atlas(cells: list[Any], plan: AtlasPlan) -> bytes:

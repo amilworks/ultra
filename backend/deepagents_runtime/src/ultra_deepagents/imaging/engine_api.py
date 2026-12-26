@@ -70,7 +70,7 @@ class AtlasPlan:
     t: int
     level: int
     channels: list[int]
-    colors: list[RGB]
+    colors: list[RGB] | None  # None for a single channel as the file shows it
     depth: int
     columns: int
     rows: int

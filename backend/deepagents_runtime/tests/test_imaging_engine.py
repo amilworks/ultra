@@ -18,6 +18,7 @@ import pytest
 from imaging_stand_ins import draw_atlas, native_library, read_volume
 from PIL import Image
 from ultra_deepagents.imaging import viewerinfo_cache
+from ultra_deepagents.imaging.atlas import atlas_cell
 from ultra_deepagents.imaging.convert import ConvertResult
 from ultra_deepagents.imaging.engine import RoutingEngine
 from ultra_deepagents.imaging.engine_api import EngineUnavailable, View
@@ -421,7 +422,9 @@ def test_without_colours_an_atlas_shows_one_channel_in_grey(native):
     engine, _pipelines = native({"image_num_x": 100, "image_num_y": 80, "image_num_c": 6})
     for channels, shown in ((None, [0]), ([3], [3]), ([4, 5], [4])):
         plan = engine.atlas_plan("/v.czi", View(channels=channels))
-        assert (plan.channels, plan.colors) == (shown, [(1.0, 1.0, 1.0)])
+        assert (plan.channels, plan.colors) == (shown, None)
+        picture = atlas_cell(np.ones((1, 80, 100), "float32"), plan, [(0.0, 2.0)])
+        assert picture.shape == (80, 100, 3) and (picture == 128).all()
 
 
 def test_a_multichannel_image_shows_its_first_channel_unless_it_is_a_photo(native):

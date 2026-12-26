@@ -25,7 +25,7 @@ __all__ = [
 
 #: Parts of red, green and blue, each from 0 to 1.
 RGB = tuple[float, float, float]
-#: The values that are drawn black and white.
+#: The values that are drawn black and white. Black can be the larger one of them.
 Window = tuple[float, float]
 #: Part of a plane: its first and last row, then its first and last column (the ends excluded).
 Box = tuple[int, int, int, int]
@@ -83,8 +83,9 @@ def window_to_uint8(planes: Any, windows: Sequence[Window]) -> Any:
     """Draw (C, H, W) values in 8 bits, each channel over its own window. A missing value is
     black."""
     pixels = np.empty(planes.shape, dtype="uint8")
-    for plane, (low, high), drawn in zip(planes, windows, pixels, strict=True):
-        scaled = (plane.astype("float32") - low) * (255.0 / max(high - low, 1e-6))
+    for plane, (black, white), drawn in zip(planes, windows, pixels, strict=True):
+        span = math.copysign(max(abs(white - black), 1e-6), white - black)
+        scaled = (plane.astype("float32") - black) * (255.0 / span)
         drawn[...] = np.fmin(np.fmax(scaled, 0.0), 255.0)
     return pixels
 

@@ -8,7 +8,6 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from ultra_deepagents.model import build_chat_model
 from ultra_deepagents.run.messages import is_assistant_message, is_user_message, message_text
 from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.words import whole_words
@@ -128,7 +127,7 @@ class ConversationTitle:
         *,
         goal: str,
         messages: list[dict[str, Any]],
-        model_factory: Callable[[RuntimeSettings], Any] = build_chat_model,
+        model_factory: Callable[[RuntimeSettings], Any],
     ) -> None:
         self._run_id = run_id
         self._settings = settings

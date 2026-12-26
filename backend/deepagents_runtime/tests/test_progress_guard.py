@@ -35,7 +35,7 @@ from ultra_deepagents.progress_guard import (
     attempt_ledger_path,
     read_attempt_ledger_digest,
 )
-from ultra_deepagents.runner import run_job
+from ultra_deepagents.run.job import run_job
 from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.settings import RuntimeSettings
 

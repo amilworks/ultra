@@ -27,9 +27,9 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from ultra_deepagents.run.answer import choose_answer, link_artifact_paths, stitch_answers
+from ultra_deepagents.run.job import run_job
 from ultra_deepagents.run.stream_events import closing_text_of, new_text
 from ultra_deepagents.run.turn import TurnResult
-from ultra_deepagents.runner import run_job
 from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.settings import RuntimeSettings
 

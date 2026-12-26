@@ -55,12 +55,13 @@ from langchain_core.runnables import Runnable
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from ultra_deepagents.agent import build_research_agent
 from ultra_deepagents.checkpointing import DurableCheckpointer, InMemoryCheckpointStateStore
-from ultra_deepagents.runner import run_job
+from ultra_deepagents.run.events import RunEventSequencer
+from ultra_deepagents.run.job import run_job
 from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.settings import RuntimeSettings
 
-# Stable substrings of the runner's corrective prompts (asserted in runner.py's
-# own text; policies key on them to react the way a real model would).
+# What `run/prompts.py` tells an agent whose turn went wrong. The policies look for
+# it, to react the way a real model would.
 IDLE_RECOVERY_MARKER = "model stream went idle"
 STALL_RECOVERY_MARKER = "Progress stall detected"
 STALL_EXHAUSTED_MARKER = "Progress-stall guard"
@@ -481,7 +482,7 @@ class LongHorizonWorld:
                     publish_event=self.log.publish,
                     agent_factory=factory,
                     checkpointer=checkpointer,
-                    sequence_floor=self.log.max_sequence(),
+                    sequencer=RunEventSequencer(self.run_id, start=self.log.max_sequence()),
                 )
             finally:
                 await checkpointer.flush()

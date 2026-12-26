@@ -360,7 +360,8 @@ def test_run_job_resumes_with_none_payload_and_seeded_sequencer_when_checkpoint_
     run's already-persisted events so resumed events are not deduped away."""
     import asyncio
 
-    from ultra_deepagents.runner import run_job
+    from ultra_deepagents.run.events import RunEventSequencer
+    from ultra_deepagents.run.job import run_job
     from ultra_deepagents.schemas import RunJobEnvelope
     from ultra_deepagents.settings import RuntimeSettings
 
@@ -410,7 +411,7 @@ def test_run_job_resumes_with_none_payload_and_seeded_sequencer_when_checkpoint_
             publish_event=publish,
             agent_factory=fake_agent_factory,
             checkpointer=checkpointer,
-            sequence_floor=42,
+            sequencer=RunEventSequencer("run-resume-7", start=42),
             on_event_emission_ready=on_event_emission_ready,
         )
     )
@@ -434,7 +435,7 @@ def test_run_job_resumes_with_none_payload_and_seeded_sequencer_when_checkpoint_
 def test_run_job_starts_fresh_when_no_checkpoint_pending(tmp_path):
     import asyncio
 
-    from ultra_deepagents.runner import run_job
+    from ultra_deepagents.run.job import run_job
     from ultra_deepagents.schemas import RunJobEnvelope
     from ultra_deepagents.settings import RuntimeSettings
 
@@ -471,7 +472,6 @@ def test_run_job_starts_fresh_when_no_checkpoint_pending(tmp_path):
             publish_event=publish,
             agent_factory=lambda *_args, **_kwargs: agent,
             checkpointer=DurableCheckpointer(InMemoryCheckpointStateStore()),
-            sequence_floor=0,
             on_event_emission_ready=on_event_emission_ready,
         )
     )
@@ -484,7 +484,8 @@ def test_run_job_completed_checkpoint_waits_without_publishing_or_recomputing(tm
     import asyncio
 
     from ultra_deepagents.run.errors import CheckpointReconciliationPendingError
-    from ultra_deepagents.runner import run_job
+    from ultra_deepagents.run.events import RunEventSequencer
+    from ultra_deepagents.run.job import run_job
     from ultra_deepagents.schemas import RunJobEnvelope
     from ultra_deepagents.settings import RuntimeSettings
 
@@ -528,7 +529,7 @@ def test_run_job_completed_checkpoint_waits_without_publishing_or_recomputing(tm
                 publish_event=publish,
                 agent_factory=lambda *_args, **_kwargs: agent,
                 checkpointer=_CompletedCheckpointer(InMemoryCheckpointStateStore()),
-                sequence_floor=41,
+                sequencer=RunEventSequencer("run-completed-lag", start=41),
                 on_event_emission_ready=on_event_emission_ready,
             )
 

@@ -5,10 +5,16 @@ from __future__ import annotations
 from typing import Any
 
 from ultra_deepagents.context_tools import authorize_steer_files
+from ultra_deepagents.notes.access import note_access_from_selection_context
 from ultra_deepagents.run.messages import is_assistant_message, text_of
 from ultra_deepagents.run.protocol_guard import DEEPSEEK_DSML_MARKERS
 from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.steering import STEER_CONTENT_PREFIX, steer_agent_content, steer_file_ids
+
+
+def reads_notes(job: RunJobEnvelope) -> bool:
+    """Then nothing that the run reads may leave it but its answer, not even with an error."""
+    return note_access_from_selection_context(job.selection_context).enabled
 
 
 def needs_answer(job: RunJobEnvelope) -> bool:

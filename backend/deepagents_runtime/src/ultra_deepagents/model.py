@@ -51,7 +51,7 @@ class UltraChatOpenAI(ChatOpenAI):
     ``reasoning_content``), a field the upstream chunk converter discards.
     Without it the run produces no events for the entire thinking phase. Lift
     the text into the LangChain-conventional
-    ``additional_kwargs["reasoning_content"]`` so the runner can surface it.
+    ``additional_kwargs["reasoning_content"]`` so that a run can show it.
     """
 
     def _get_request_payload(
@@ -175,7 +175,7 @@ def build_chat_model(settings: RuntimeSettings) -> ChatOpenAI:
         max_retries=settings.max_retries,
         **_agentic_sampling_kwargs(settings.openai_model),
         # Ask the OpenAI-compatible endpoint to report token usage on the
-        # streamed response so the runner can account per-run token spend.
+        # streamed response, so that a run can count its tokens.
         stream_usage=True,
     )
     # Publish the served model's context window so deepagents summarization uses

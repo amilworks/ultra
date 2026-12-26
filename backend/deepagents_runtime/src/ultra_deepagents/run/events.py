@@ -227,7 +227,7 @@ def reasoning_delta(
 
 
 def notice(source: str, text: str, *, level: str, **details: Any) -> dict[str, Any]:
-    """What the runner tells the model between two turns, for the trace."""
+    """What the run tells the model between two turns, for the trace."""
     return _event(
         EventKind.TRACE_MESSAGE_DELTA,
         {"text": text, **details},

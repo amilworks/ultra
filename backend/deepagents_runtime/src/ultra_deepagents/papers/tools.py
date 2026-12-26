@@ -73,7 +73,7 @@ _NONEXACT_NUMERIC_SUFFIX_RE = re.compile(
 class PaperError(ToolFailure, ValueError):
     """Why a paper cannot be ingested, read or quoted.
 
-    It is a ``ValueError`` too, for the runner, which ingests papers before the agent starts.
+    It is a ``ValueError`` too, for a run, which ingests papers before its agent starts.
     """
 
 

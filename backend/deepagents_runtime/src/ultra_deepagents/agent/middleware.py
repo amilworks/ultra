@@ -29,7 +29,7 @@ class UltraRunContextPromptMiddleware(SystemPromptAddition):
 class UltraAttemptLedgerMiddleware(SystemPromptAddition):
     """The sandbox commands of this run that failed, or that gave the same output again.
 
-    The runner keeps them in a file (``progress_guard``). The model gets them with every call, so that
+    The run keeps them in a file (``progress_guard``). The model gets them with every call, so that
     it does not try them once more after the summary of a long history has left them out. They are a
     reminder and block nothing: a command may work once the workspace has changed.
 

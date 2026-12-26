@@ -48,8 +48,8 @@ from ultra_deepagents.agent import build_research_agent
 from ultra_deepagents.checkpointing import DurableCheckpointer, InMemoryCheckpointStateStore
 from ultra_deepagents.control_plane import Conflict
 from ultra_deepagents.nats_worker import NATSDeepAgentsWorker
+from ultra_deepagents.run.job import run_job
 from ultra_deepagents.run_control import ControlPlaneRunLease
-from ultra_deepagents.runner import run_job
 from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.settings import RuntimeSettings
 

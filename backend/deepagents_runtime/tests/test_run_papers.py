@@ -12,8 +12,8 @@ from ultra_deepagents import context_tools
 from ultra_deepagents.agent.run_context import build_run_context_brief
 from ultra_deepagents.agent.surface import RunSurface
 from ultra_deepagents.context import AgentRunContext
+from ultra_deepagents.run.job import run_job
 from ultra_deepagents.run.papers import arxiv_references, load_arxiv_papers, load_uploads
-from ultra_deepagents.runner import run_job
 from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.settings import RuntimeSettings
 

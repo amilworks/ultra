@@ -1,7 +1,7 @@
 """Content-free, opt-in metadata for the local Trace Lens tool.
 
 The recorder observes LangChain callback inputs, retains only bounded structural
-metadata, and lets the runner attach that metadata to an already-existing token
+metadata, and lets the run attach that metadata to an already-existing token
 usage event.  It never publishes an event and never retains prompt, response,
 schema, tool-description, URL, header, or credential values.
 """

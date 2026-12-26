@@ -59,7 +59,7 @@ def agent_arguments(
 
 @dataclass(frozen=True)
 class AgentCall:
-    """What the runner handed to the graph for one turn."""
+    """What a run handed to the graph for one turn."""
 
     payload: dict[str, Any] | None
     config: dict[str, Any]
@@ -126,7 +126,7 @@ class FakeAgent:
         assert version == "v3"
         call = AgentCall(payload=input, config=config or {}, context=context)
         self.calls.append(call)
-        assert len(self.calls) <= len(self._turns), "the runner asked for an unscripted turn"
+        assert len(self.calls) <= len(self._turns), "the run asked for an unscripted turn"
         turn = self._turns[len(self.calls) - 1]
         return FakeStream(turn(call) if callable(turn) else _play(turn))
 
@@ -257,7 +257,7 @@ def tool_failed(call_id: str, message: str, *, namespace: Sequence[str] = ()) ->
 
 
 def graph_state(*messages: BaseMessage) -> Event:
-    """The state after a step; the runner takes the final answer from the last one."""
+    """The state after a step; a run takes its answer from the last one."""
     return _event("values", {"messages": list(messages)}, ())
 
 

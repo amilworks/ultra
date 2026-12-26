@@ -7,8 +7,8 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from ultra_deepagents.notes.access import note_access_from_selection_context
 from ultra_deepagents.run.events import RunEventSequencer
+from ultra_deepagents.run.request import reads_notes
 from ultra_deepagents.run_contract import ENDING_EVENTS, EventKind
 from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.settings import RuntimeSettings
@@ -138,11 +138,6 @@ class RunEvents:
             "message": message,
             "payload": payload,
         }
-
-
-def reads_notes(job: RunJobEnvelope) -> bool:
-    """Then the text of an error can hold private text, and stays on neither side."""
-    return note_access_from_selection_context(job.selection_context).enabled
 
 
 def event_message(

@@ -25,6 +25,8 @@ from ultra_deepagents.code_execution.cleanup import (
 from ultra_deepagents.context_tools import clear_steer_file_authorizations
 from ultra_deepagents.control_plane import Conflict, ControlPlaneError, Unavailable, is_temporary
 from ultra_deepagents.run.errors import CheckpointReconciliationPendingError
+from ultra_deepagents.run.job import run_job
+from ultra_deepagents.run.request import reads_notes
 from ultra_deepagents.run_contract import FINISHED_STATUSES, RunStatus
 from ultra_deepagents.run_control import (
     CONTROL_PLANE_RUN_NOT_FOUND_STATUS,
@@ -38,9 +40,8 @@ from ultra_deepagents.run_control import (
     release_control_plane_run_lease,
     renew_control_plane_run_lease,
 )
-from ultra_deepagents.run_events import EventPublishError, RunEvents, event_message, reads_notes
+from ultra_deepagents.run_events import EventPublishError, RunEvents, event_message
 from ultra_deepagents.run_folders import private_run_folder
-from ultra_deepagents.runner import run_job
 from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.worker.heartbeat import Heartbeat
@@ -431,7 +432,7 @@ class NATSDeepAgentsWorker:
                 self.settings,
                 publish_event=events.publish,
                 sequencer=events.sequencer,
-                # The runner says when. The last event of a finished run can still be on its way
+                # The run says when. The last event of a finished run can still be on its way
                 # to the control plane, and a heartbeat must not take its number.
                 on_event_emission_ready=start_heartbeat,
                 **options,

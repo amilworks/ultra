@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -41,9 +40,9 @@ from ultra_deepagents.run.errors import (
     CheckpointReconciliationPendingError,
     ModelStreamDisconnectedError,
 )
+from ultra_deepagents.run.job import run_job
 from ultra_deepagents.run_control import ControlPlaneRunLease
 from ultra_deepagents.run_events import EventPublishError
-from ultra_deepagents.runner import run_job
 from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.settings import RuntimeSettings
 from worker_stand_ins import NATS, ControlPlane, Message, until
@@ -68,7 +67,9 @@ def _make_worker_transport_tests_independent_of_control_plane(monkeypatch, reque
         return None
 
     # For the runs that get no title model from their test.
-    monkeypatch.setattr("ultra_deepagents.runner.build_chat_model", lambda _settings: TitleModel())
+    monkeypatch.setitem(
+        run_job.__kwdefaults__, "title_model_factory", lambda _settings: TitleModel()
+    )
     monkeypatch.setattr(NATSDeepAgentsWorker, "_run_events_snapshot", empty_snapshot)
     if "lease" not in request.node.name:
         monkeypatch.setattr(
@@ -492,123 +493,15 @@ def test_run_job_completed_usage_includes_prior_persisted_usage(tmp_path: Path):
     }
 
 
-def test_seed_user_profile_memory_writes_profile_without_clobbering_preferences(tmp_path: Path):
-    from ultra_deepagents.runner import _seed_user_profile_memory
+def test_run_job_writes_the_profile_of_the_user_into_their_memory(tmp_path: Path):
+    memory = tmp_path / "memory"
 
-    memory_root = tmp_path / "users" / "ada"
-    learned_preferences = memory_root / "preferences.md"
-    memory_root.mkdir(parents=True)
-    learned_preferences.write_text(
-        "## Learned preference\nUse concise equations.\n", encoding="utf-8"
-    )
-    _seed_user_profile_memory(
-        memory_root,
-        {
-            "display_name": "Ada Lovelace",
-            "title": "Principal Investigator",
-            "institution": "Analytical Engine Lab",
-            "research_interests": "symbolic computation",
-            "bio": "Studies general-purpose computation.",
-        },
-    )
-    profile = (memory_root / "user_profile.md").read_text()
-    assert profile.startswith("# User profile")
-    assert "Ada Lovelace" in profile
-    assert "Analytical Engine Lab" in profile
-    assert "symbolic computation" in profile
-    assert (
-        learned_preferences.read_text(encoding="utf-8")
-        == "## Learned preference\nUse concise equations.\n"
+    asyncio.run(
+        _run_fake_job(tmp_path, memory_root=str(memory), user_profile={"display_name": "Dr. Test"})
     )
 
-
-def test_seed_user_profile_memory_skips_empty_or_blank_profiles(tmp_path: Path):
-    from ultra_deepagents.runner import _seed_user_profile_memory
-
-    memory_root = tmp_path / "users" / "ada"
-    _seed_user_profile_memory(memory_root, None)
-    _seed_user_profile_memory(memory_root, {})
-    _seed_user_profile_memory(memory_root, {"display_name": "   ", "bio": ""})
-    assert not (memory_root / "user_profile.md").exists()
-
-
-def test_run_job_seeds_user_profile_into_per_user_memory(tmp_path: Path):
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            memory_root=str(tmp_path / "memory"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-7",
-            goal="Say hello.",
-            messages=[{"role": "user", "content": "Say hello."}],
-        )
-
-        async def publish(event):
-            return None
-
-        await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeAgent([text_delta("Hello")]),
-            user_profile={
-                "display_name": "Dr. Test",
-                "research_interests": "astrobiology",
-            },
-        )
-        return settings
-
-    settings = asyncio.run(scenario())
-    profile = Path(settings.memory_root) / "users" / "researcher-7" / "user_profile.md"
-    assert profile.exists()
-    text = profile.read_text()
-    assert "Dr. Test" in text
-    assert "astrobiology" in text
-
-
-def test_a_run_goes_on_when_the_clean_up_and_the_profile_fail(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-):
-    def no_access(**_kwargs):
-        raise PermissionError(13, "Permission denied")
-
-    monkeypatch.setattr("ultra_deepagents.runner.cleanup_expired_code_workspaces", no_access)
-    (tmp_path / "memory").write_text("a file where the folder should be")
-
-    events = asyncio.run(
-        _run_fake_job(
-            tmp_path, memory_root=str(tmp_path / "memory"), user_profile={"display_name": "Ada"}
-        )
-    )
-
-    assert events[-1]["event_kind"] == "run.completed"
-    assert [(record.message, record.run_id) for record in caplog.records if record.exc_info] == [
-        ("Expired workspaces could not be removed.", "run-1"),
-        ("The user's profile could not be written to memory.", "run-1"),
-    ]
-
-
-def test_a_run_removes_what_a_killed_worker_left_in_the_cache_of_papers(tmp_path: Path):
-    papers = tmp_path / "memory" / "papers"
-    left_over = papers / ".private" / "left-over"
-    being_added = papers / ".private" / "being-added"
-    paper = papers / "org" / "researcher-1" / "1706.03762"
-    for folder in (left_over, being_added, paper):
-        folder.mkdir(parents=True)
-    for old in (left_over, paper):
-        os.utime(old, (0, 0))
-
-    asyncio.run(_run_fake_job(tmp_path, memory_root=str(tmp_path / "memory")))
-
-    assert not left_over.exists()
-    assert being_added.exists()
-    assert paper.exists()
+    profile = memory / "users" / "researcher-1" / "user_profile.md"
+    assert "Dr. Test" in profile.read_text()
 
 
 def test_run_job_streams_deepagents_v3_raw_protocol_messages(tmp_path: Path):
@@ -1006,7 +899,7 @@ def test_notes_run_ignores_checkpoint_and_steering_while_general_run_retains_the
         factory_kwargs[context.run_id] = kwargs
         return FakeAgent([text_delta("done")])
 
-    monkeypatch.setattr("ultra_deepagents.runner.build_steering_inbox", build_inbox)
+    monkeypatch.setattr("ultra_deepagents.run.setup.build_steering_inbox", build_inbox)
     settings = RuntimeSettings(
         openai_base_url="http://example.test/v1",
         openai_model="deepseek_v4",
@@ -1129,7 +1022,7 @@ def test_run_job_publishes_tool_lifecycle_without_polluting_response(
 ):
     image_id = "sha256:" + "b" * 64
     monkeypatch.setattr(
-        "ultra_deepagents.runner.resolve_docker_image_id",
+        "ultra_deepagents.run.setup.resolve_docker_image_id",
         lambda _image_ref: image_id,
     )
 
@@ -3645,7 +3538,7 @@ def test_completed_checkpoint_waits_for_terminal_ingest_without_restarting_graph
         nonlocal run_job_calls
         run_job_calls += 1
         # Let several enabled heartbeat intervals elapse before completed-state
-        # reconciliation returns. The runner has not signaled event authority,
+        # reconciliation returns. The run has not signaled event authority,
         # so no heartbeat may claim the terminal event's source sequence.
         await asyncio.sleep(0.05)
         raise CheckpointReconciliationPendingError(

@@ -164,7 +164,6 @@ func writeStrictDerivativeForTest(
 	manifest := derivativeManifest{
 		Schema:             derivedPyramidManifestSchema,
 		ConversionContract: derivedPyramidConversionSchema,
-		Request:            &derivativeManifestRequest{},
 		ConversionSpec: derivativePublicationSpec{
 			Requested: derivativeConversionSpec{
 				TileSize: 512, Compression: "lzw", Layout: "topdirs", Format: "auto",

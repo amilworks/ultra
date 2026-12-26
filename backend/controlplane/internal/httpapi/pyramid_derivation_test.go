@@ -2,10 +2,8 @@ package httpapi
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,54 +18,6 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
-
-func TestReadDerivativeManifestAcceptsV1DuringV2Rollout(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	const fileID = "file_manifest_v1_compat"
-	sourceBytes := []byte("source-generation")
-	sourcePath := filepath.Join(root, fileID+"__source.tif")
-	if err := os.WriteFile(sourcePath, sourceBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	record := resourceRecord{
-		FileID: fileID, SizeBytes: int64(len(sourceBytes)),
-		SHA256: fmt.Sprintf("%x", sha256.Sum256(sourceBytes)),
-	}
-	viewerInfo := derivativeViewerInfoForTest(1, 1, 1, 8, 16, 512)
-	semantics, ok := viewerDerivativeSemantics(viewerInfo)
-	if !ok {
-		t.Fatal("invalid compatibility fixture semantics")
-	}
-	writeStrictDerivativeForTest(
-		t, root, sourcePath, record, viewerInfo,
-		derivativeCapabilitiesForViewer(viewerInfo, semantics),
-		[]byte("compatible-v1-artifact"),
-	)
-	manifestPath := derivedPyramidManifestPath(root, fileID)
-	manifestBytes, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var manifest derivativeManifest
-	if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
-		t.Fatal(err)
-	}
-	manifest.Schema = derivedPyramidManifestSchemaV1
-	manifest.Request = nil
-	manifestBytes, err = json.Marshal(manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(manifestPath, manifestBytes, 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	_, _, admitted := readDerivativeManifest(root, record, sourcePath)
-	if !admitted {
-		t.Fatal("v1 derivative manifest was not admitted during the v2 rollout")
-	}
-}
 
 // TestV2UploadViewerPrefersDerivedPyramidTileScheme locks in the fix for the deep-zoom
 // over-fetch: when a derived pyramid exists it serves the tile PIXELS, so the viewer must

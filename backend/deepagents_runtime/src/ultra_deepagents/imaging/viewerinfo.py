@@ -383,7 +383,7 @@ def build_raw_header(meta: dict[str, Any]) -> dict[str, str]:
     return header
 
 
-# Spatial-structure score (lag-1 autocorrelation, see engine._channel_signal_scores)
+# Spatial-structure score (lag-1 autocorrelation, see pixels.signal_score)
 # below which a channel is treated as noise / dead / segmentation-mask and excluded
 # from the default. Real imagery scores ~0.9+; pure noise ~0. The gap is enormous
 # (measured 0.01-0.03 noise vs 0.93-0.98 signal on real AICS data) so the threshold

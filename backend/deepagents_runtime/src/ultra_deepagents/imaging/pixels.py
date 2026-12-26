@@ -10,12 +10,50 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-__all__ = ["RGB", "Window", "encode_png", "robust_window", "value_range", "window_to_uint8"]
+__all__ = [
+    "RGB",
+    "SIGNAL_SCORE_EDGE",
+    "Box",
+    "Window",
+    "centre_box",
+    "encode_png",
+    "robust_window",
+    "signal_score",
+    "value_range",
+    "window_to_uint8",
+]
 
 #: Parts of red, green and blue, each from 0 to 1.
 RGB = tuple[float, float, float]
 #: The values that are drawn black and white.
 Window = tuple[float, float]
+#: Part of a plane: its first and last row, then its first and last column (the ends excluded).
+Box = tuple[int, int, int, int]
+
+# A score looks at this many pixels along each edge: enough to tell noise from a picture.
+SIGNAL_SCORE_EDGE = 256
+
+
+def centre_box(size: tuple[int, int], edge: int) -> Box:
+    """The middle of a (height, width) plane, at most ``edge`` pixels high and wide."""
+    (height, width), (rows, columns) = size, (min(length, edge) for length in size)
+    top, left = (height - rows) // 2, (width - columns) // 2
+    return top, top + rows, left, left + columns
+
+
+def signal_score(plane: Any) -> float:
+    """How much neighbouring pixels are alike in the middle of a plane, from 0 for noise to 1."""
+    if min(plane.shape) < 4:
+        return 1.0  # too small to tell
+    top, bottom, left, right = centre_box(plane.shape, SIGNAL_SCORE_EDGE)
+    values = plane[top:bottom, left:right].astype("float32")
+    centered = values - float(values.mean())
+    variance = float((centered * centered).mean())
+    if variance <= 1e-9:
+        return 0.0
+    horizontal = float((centered[:, :-1] * centered[:, 1:]).mean()) / variance
+    vertical = float((centered[:-1, :] * centered[1:, :]).mean()) / variance
+    return max(0.0, min(1.0, (horizontal + vertical) * 0.5))
 
 
 def value_range(values: Any) -> tuple[float, float]:

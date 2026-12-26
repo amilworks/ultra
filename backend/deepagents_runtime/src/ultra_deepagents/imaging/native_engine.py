@@ -40,7 +40,14 @@ from ultra_deepagents.imaging.errors import (
     SourceTooLargeError,
     decoding,
 )
-from ultra_deepagents.imaging.pixels import Window, encode_png, robust_window, window_to_uint8
+from ultra_deepagents.imaging.pixels import (
+    SIGNAL_SCORE_EDGE,
+    Window,
+    encode_png,
+    robust_window,
+    signal_score,
+    window_to_uint8,
+)
 from ultra_deepagents.imaging.viewerinfo_cache import (
     read_viewerinfo_sidecar,
     write_viewerinfo_sidecar,
@@ -50,6 +57,8 @@ __all__ = ["LibBioImageEngine"]
 
 # The library reads whole planes only, so a volume is refused by the size of its planes.
 _SOURCE_PLANE_MAX_BYTES = 64 * 1024 * 1024
+# What may be decoded for a hint about the channels while the viewer waits to open.
+_SIGNAL_SCORE_MAX_BYTES = 48_000_000
 # Width x height x channels of a plane that may be read for one tile (see _cut_tile).
 _TILE_FALLBACK_MAX_SAMPLES = 64 * 1024 * 1024
 
@@ -259,10 +268,7 @@ class LibBioImageEngine(Engine):
             ) from exc
         self._bim = bim
         self._cache = bim.Cache(size=cache_size)
-        # Per-worker metadata caches keyed by (path, mtime, channels). Bounded so a
-        # long-lived worker that has served many DISTINCT files cannot grow its RSS
-        # without limit (insertion-order eviction; the working set is tiny per file).
-        self._signal_score_cache = _BoundedDict(_engine_cache_entries())
+        # Keyed by (path, mtime, channels).
         self._display_window_cache = _BoundedDict(_engine_cache_entries())
 
     def meta(self, path: str) -> dict[str, Any]:
@@ -546,59 +552,19 @@ class LibBioImageEngine(Engine):
         write_viewerinfo_sidecar(path, info)
         return info
 
-    def _channel_signal_scores(self, path, meta) -> list[float] | None:
-        """Per-channel spatial-structure score (lag-1 horizontal autocorrelation of
-        one mid-z plane). Real imagery scores ~0.9+ (neighbouring pixels correlate);
-        pure noise scores ~0. Lets the viewer default to channels that actually
-        contain structure instead of dead/noise/segmentation channels (e.g. the
-        ``_1`` noise variants in AICS OME-TIFFs). Multichannel only; returns ``None``
-        on any failure so the caller falls back to the metadata-only default.
-
-        Reads ALL channels in ONE multi-channel decode (the decode dominates cost, so
-        one read of N channels ~= one channel; reading them separately was N× slower
-        and timed out ``/viewerinfo`` on a non-pyramidal source). Result is cached per
-        (path, mtime) so repeated opens are instant.
-        """
-        try:
-            c = int(meta.get("image_num_c", 1) or 1)
-            if c <= 1:
-                return None
-            if c > MAX_VIEWERINFO_SIGNAL_CHANNELS:
-                return None
-            try:
-                cache_key = (path, os.path.getmtime(path), c)
-            except OSError:
-                cache_key = (path, None, c)
-            if cache_key in self._signal_score_cache:
-                return self._signal_score_cache[cache_key]
-            # Guard: scoring decodes one full mid-z plane of all channels. On a
-            # non-pyramidal source that is a full decode, so cap the work to keep
-            # /viewerinfo well under its client timeout — for very large multichannel
-            # planes, skip scoring (caller falls back to the metadata-only default)
-            # rather than risk a slow open.
-            x = int(meta.get("image_num_x", 0) or 0)
-            y = int(meta.get("image_num_y", 0) or 0)
-            if x * y * c > 12_000_000:
-                self._signal_score_cache[cache_key] = None
-                return None
-            mid = _depth(meta) // 2
-            arr = self._values(path, meta, z=mid, channels=list(range(c)))
-            scores: list[float] = []
-            for ci in range(min(c, arr.shape[0])):
-                s = arr[ci]
-                if s.ndim != 2 or min(s.shape) < 4:
-                    scores.append(1.0)  # too small to judge -> assume real
-                    continue
-                m = float(s.mean())
-                var = float(((s - m) ** 2).mean())
-                if var <= 1e-9:
-                    scores.append(0.0)  # flat -> no structure
-                    continue
-                cov = float(((s[:, :-1] - m) * (s[:, 1:] - m)).mean())
-                scores.append(max(0.0, min(1.0, cov / var)))
-            while len(scores) < c:  # engine returned fewer channels than expected
-                scores.append(1.0)
-            self._signal_score_cache[cache_key] = scores
-            return scores
-        except Exception:
+    def _channel_signal_scores(self, path: str, meta: dict[str, Any]) -> list[float] | None:
+        """How much neighbouring pixels are alike in each channel, from 0 for noise to 1."""
+        count = _channel_count(meta)
+        level = _level_for_size(meta, SIGNAL_SCORE_EDGE)
+        if (
+            not 1 < count <= MAX_VIEWERINFO_SIGNAL_CHANNELS
+            or _level_bytes(meta, level) * count > _SIGNAL_SCORE_MAX_BYTES
+        ):
             return None
+        channels = list(range(count))
+        try:
+            # One read for all of them, because the library decodes every channel each time.
+            planes = self._values(path, meta, z=_depth(meta) // 2, level=level, channels=channels)
+        except Exception:  # noqa: BLE001 - it is only a hint for the first view
+            return None
+        return [signal_score(plane) for plane in planes] if len(planes) == count else None

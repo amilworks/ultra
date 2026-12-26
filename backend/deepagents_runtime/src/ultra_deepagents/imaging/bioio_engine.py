@@ -51,7 +51,16 @@ from ultra_deepagents.imaging.errors import (
     decoding,
 )
 from ultra_deepagents.imaging.fusion import composite_channels
-from ultra_deepagents.imaging.pixels import Window, encode_png, robust_window, window_to_uint8
+from ultra_deepagents.imaging.pixels import (
+    SIGNAL_SCORE_EDGE,
+    Box,
+    Window,
+    centre_box,
+    encode_png,
+    robust_window,
+    signal_score,
+    window_to_uint8,
+)
 from ultra_deepagents.imaging.scalar_semantics import admit_reads
 
 __all__ = ["BioioEngine", "is_tiff"]
@@ -78,8 +87,6 @@ _REGION_MAX_BYTES = 4 * 1024 * 1024
 _ATLAS_PLANE_MAX_BYTES = 64 * 1024 * 1024
 _VOLUME_CHUNK_MAX_BYTES = 64 * 1024 * 1024
 
-#: Part of a plane: its first and last row, then its first and last column (the ends excluded).
-Box = tuple[int, int, int, int]
 # The axes that make up the depth of a stack. tifffile calls them I or Q if the file names none.
 _PAGE_AXES = "ZIQ"
 
@@ -615,13 +622,6 @@ def _read_regions(source: _Plane, *, t: int, c: int, z: int) -> Iterator[tuple[B
         yield box, values
 
 
-def _centre_box(size: tuple[int, int], edge: int) -> Box:
-    """The middle of a (height, width) plane, at most ``edge`` pixels high and wide."""
-    (height, width), (rows, columns) = size, (min(length, edge) for length in size)
-    top, left = (height - rows) // 2, (width - columns) // 2
-    return top, top + rows, left, left + columns
-
-
 def _admit_planes(source: _Plane, *, t: int, channel: int, zs: Iterable[int], label: str) -> None:
     boxes = _regions(source)
     reads = ({"t": t, "c": channel, "z": z, "level": 0, "box": box} for z in zs for box in boxes)
@@ -720,20 +720,6 @@ def _mask_plane(source: _Plane, *, t: int, channel: int, z: int, above: float) -
     for (top, bottom, left, right), values in _read_regions(source, t=t, c=channel, z=z):
         mask[top:bottom, left:right] = np.where(values > threshold, 255, 0)
     return mask
-
-
-def _signal_score(plane: Any) -> float:
-    """How much neighbouring pixels are alike, from 0 for noise to 1."""
-    if min(plane.shape) < 4:
-        return 1.0  # too small to tell
-    plane = plane.astype("float32")
-    centered = plane - float(plane.mean())
-    variance = float((centered * centered).mean())
-    if variance <= 1e-9:
-        return 0.0
-    horizontal = float((centered[:, :-1] * centered[:, 1:]).mean()) / variance
-    vertical = float((centered[:-1, :] * centered[1:, :]).mean()) / variance
-    return max(0.0, min(1.0, (horizontal + vertical) * 0.5))
 
 
 def _type_range(dtype: np.dtype[Any]) -> Window:
@@ -856,11 +842,11 @@ class BioioEngine(Engine):
         scores: list[float] | None = self._signal_scores.get(key)
         if scores is not None:
             return scores
-        level = source.level_for(256)
-        box = _centre_box(source.level_shapes[level], 256)
+        level = source.level_for(SIGNAL_SCORE_EDGE)
+        box = centre_box(source.level_shapes[level], SIGNAL_SCORE_EDGE)
         try:
             scores = [
-                _signal_score(source.read(t=0, c=channel, z=source.z // 2, level=level, box=box))
+                signal_score(source.read(t=0, c=channel, z=source.z // 2, level=level, box=box))
                 for channel in range(source.c)
             ]
         except Exception:  # noqa: BLE001 - it is only a hint for the first view
@@ -873,7 +859,7 @@ class BioioEngine(Engine):
         key = (source.path, source.identity, level, channel, t)
         window: Window | None = self._windows.get(key)
         if window is None:
-            box = _centre_box(source.level_shapes[level], _SAMPLE_EDGE)
+            box = centre_box(source.level_shapes[level], _SAMPLE_EDGE)
             values = source.read(t=t, c=channel, z=source.z // 2, level=level, box=box)
             window = self._windows[key] = robust_window(values.astype("float32"))
         return window
@@ -1014,7 +1000,7 @@ class BioioEngine(Engine):
         _require_one_scene(source)
         _check_view(source, View(t=t, channels=channels))
         level = source.level_for(_SAMPLE_EDGE)
-        box = _centre_box(source.level_shapes[level], _SAMPLE_EDGE)
+        box = centre_box(source.level_shapes[level], _SAMPLE_EDGE)
         reads: list[dict[str, Any]] = [
             {"t": t, "c": channel, "z": source.z // 2, "level": level, "box": box}
             for channel in channels

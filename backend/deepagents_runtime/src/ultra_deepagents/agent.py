@@ -25,7 +25,6 @@ from langchain.agents.middleware.types import AgentMiddleware, ModelResponse
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.tools import BaseTool
 
-from ultra_deepagents.async_delegation import UltraAsyncSubagentContextMiddleware
 from ultra_deepagents.bisque.tools import build_bisque_tools
 from ultra_deepagents.builder import BUILDER_DELEGATION_GUIDANCE, build_builder_subagent
 from ultra_deepagents.code_execution.docker import (
@@ -611,9 +610,7 @@ subagent states why the extra compute is necessary. For complex code,
 simulation, model-training, or multi-file implementation work, call
 tool_capability_manifest early. If it lists code-runner, delegate
 at least one focused verification, debugging, data-inspection, or experiment subtask
-with the task tool before the final answer. If it lists start_async_task/check_async_task,
-you may launch configured async subagents for long independent work, then check and
-reconcile their terminal status before the final answer. Use sandbox execution for
+with the task tool before the final answer. Use sandbox execution for
 code, statistics, image-analysis scripts, and reproducibility checks. Prefer measurable
 claims, cite uncertainty, and keep intermediate files inspectable.
 
@@ -1620,65 +1617,6 @@ def build_subagents(
     return subagents
 
 
-def build_async_subagents(
-    settings: RuntimeSettings,
-    *,
-    context: AgentRunContext | None = None,
-) -> list[dict[str, Any]]:
-    """Configured remote/background Deep Agents subagents.
-
-    These are intentionally operator-configured rather than inferred from a
-    prompt. Deep Agents routes specs with ``graph_id`` through
-    AsyncSubAgentMiddleware, which exposes start/check/update/cancel/list tools.
-    """
-    if not _should_register_async_delegation_subagents(context):
-        return []
-    return [
-        _normalize_configured_async_subagent(spec, index=index)
-        for index, spec in enumerate(settings.async_subagents)
-    ]
-
-
-def _normalize_configured_async_subagent(spec: Any, *, index: int) -> dict[str, Any]:
-    if not isinstance(spec, dict):
-        raise ValueError(f"RuntimeSettings.async_subagents[{index}] must be an object")
-    prefix = f"RuntimeSettings.async_subagents[{index}]"
-    normalized = dict(spec)
-    normalized["name"] = _required_configured_async_subagent_string(
-        spec,
-        "name",
-        prefix=prefix,
-    )
-    normalized["description"] = _required_configured_async_subagent_string(
-        spec,
-        "description",
-        prefix=prefix,
-    )
-    normalized["graph_id"] = _required_configured_async_subagent_string(
-        spec,
-        "graph_id",
-        prefix=prefix,
-    )
-    return normalized
-
-
-def _required_configured_async_subagent_string(
-    spec: dict[str, Any],
-    field: str,
-    *,
-    prefix: str,
-) -> str:
-    if field not in spec or spec[field] is None:
-        raise ValueError(f"{prefix}.{field} is required")
-    value = spec[field]
-    if not isinstance(value, str):
-        raise ValueError(f"{prefix}.{field} must be a non-empty string")
-    value = value.strip()
-    if not value:
-        raise ValueError(f"{prefix}.{field} is required")
-    return value
-
-
 def _filter_tools_by_name(
     tools: Sequence[BaseTool | Any],
     names: set[str],
@@ -1851,48 +1789,6 @@ def _should_register_scoped_delegation_subagents(context: AgentRunContext | None
     if context is None:
         return False
     return looks_scoped_delegation_goal(context.goal)
-
-
-def _should_register_async_delegation_subagents(context: AgentRunContext | None) -> bool:
-    if context is None:
-        return False
-    goal = str(context.goal or "")
-    if looks_report_only_rarespot_goal(goal):
-        return False
-    lowered = " ".join(goal.lower().split())
-    if any(
-        token in lowered
-        for token in (
-            "rarespot",
-            "prairie dog",
-            "prairie dogs",
-            "burrow",
-            "burrows",
-        )
-    ):
-        return False
-    return any(
-        token in lowered
-        for token in (
-            "analy",
-            "async",
-            "background",
-            "code",
-            "debug",
-            "delegate",
-            "experiment",
-            "long-running",
-            "metric",
-            "model",
-            "plot",
-            "reproduc",
-            "script",
-            "simulation",
-            "statistics",
-            "train",
-            "workflow",
-        )
-    )
 
 
 def build_system_prompt(
@@ -2632,7 +2528,6 @@ def _build_notes_context_agent(
                     provider_id=settings.model_provider_id,
                     registered_tools=note_tools,
                     subagents=[],
-                    async_subagent_count=0,
                     builder_enabled=False,
                     declared_memory_count=0,
                     declared_policy_count=0,
@@ -2987,14 +2882,10 @@ def build_research_agent(
     )
     if builder_subagent is not None:
         subagents = [*subagents, builder_subagent]
-    async_subagents = build_async_subagents(settings, context=context)
-    if async_subagents:
-        middleware.append(UltraAsyncSubagentContextMiddleware(async_subagents))
-    # map_task: deterministic batched dispatch over the run's LOCAL subagents
-    # (async subagents are not mappable). Raw specs are enriched here with the
-    # run's resolved model — the same precondition create_deep_agent satisfies
-    # before compiling them for the task tool — plus a synthetic
-    # general-purpose entry so generic analysis batches always have a target.
+    # map_task: deterministic batched dispatch over the run's subagents. Raw specs
+    # are enriched here with the run's resolved model — the same precondition
+    # create_deep_agent satisfies before compiling them for the task tool — plus a
+    # synthetic general-purpose entry so generic analysis batches always have a target.
     map_model = model or build_chat_model(settings)
     mappable_specs: list[dict[str, Any]] = []
     for spec in subagents:
@@ -3046,7 +2937,6 @@ def build_research_agent(
     capability_manifest_tool = build_tool_capability_manifest_tool(
         resolved_tools,
         available_subagents=manifest_subagents,
-        available_async_subagents=async_subagents,
         compute_resources=compute_resources,
     )
     plugin_registry.register(
@@ -3064,7 +2954,6 @@ def build_research_agent(
         extension_sections=registered_surface.prompt_sections,
     )
     resolved_tools = registered_tools
-    all_subagents = [*subagents, *async_subagents]
 
     if trace_surface_sink is not None:
         # Local diagnostics must not affect agent construction. Do not log
@@ -3077,7 +2966,6 @@ def build_research_agent(
                     provider_id=settings.model_provider_id,
                     registered_tools=resolved_tools,
                     subagents=subagents,
-                    async_subagent_count=len(async_subagents),
                     builder_enabled=settings.builder_enabled,
                     declared_memory_count=sum(
                         path.startswith("/memories/") for path in MEMORY_PATHS
@@ -3100,7 +2988,7 @@ def build_research_agent(
         tools=resolved_tools,
         system_prompt=system_prompt,
         context_schema=AgentRunContext,
-        subagents=all_subagents,
+        subagents=subagents,
         skills=skills_sources,
         backend=resolved_backend,
         memory=MEMORY_PATHS,

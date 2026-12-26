@@ -99,15 +99,6 @@ from ultra_deepagents.trace_lens_inputs import (
 PublishEvent = Callable[[dict[str, Any]], Awaitable[None]]
 logger = logging.getLogger(__name__)
 
-ASYNC_TASK_TOOL_NAMES = {
-    "start_async_task",
-    "check_async_task",
-    "update_async_task",
-    "cancel_async_task",
-    "list_async_tasks",
-}
-ASYNC_FAILURE_STATUSES = {"error", "failed", "failure", "timeout", "interrupted"}
-
 
 class RunEventSequencer:
     """Single per-run monotonic source_sequence allocator.
@@ -2208,21 +2199,16 @@ def _track_delegation_evidence(evidence: dict[str, int], tool_event: dict[str, A
     payload = tool_event.get("payload")
     if not isinstance(payload, dict):
         return
-    tool_name = str(payload.get("tool_name") or "").strip()
+    if str(payload.get("tool_name") or "").strip() != "task":
+        return
     status = str(payload.get("status") or "").strip().lower()
-    if tool_name == "task":
-        task_failed_semantically = payload.get("delegation_failure") is True
-        if status == "started":
-            evidence["task_started"] = evidence.get("task_started", 0) + 1
-        elif status == "completed" and not task_failed_semantically:
-            evidence["task_completed"] = evidence.get("task_completed", 0) + 1
-        elif status in {"failed", "error"} or task_failed_semantically:
-            evidence["task_failed"] = evidence.get("task_failed", 0) + 1
-    elif tool_name in ASYNC_TASK_TOOL_NAMES:
-        if status == "completed" and payload.get("async_failure") is not True:
-            evidence["async_completed"] = evidence.get("async_completed", 0) + 1
-        elif status in {"failed", "error"} or payload.get("async_failure") is True:
-            evidence["async_failed"] = evidence.get("async_failed", 0) + 1
+    task_failed_semantically = payload.get("delegation_failure") is True
+    if status == "started":
+        evidence["task_started"] = evidence.get("task_started", 0) + 1
+    elif status == "completed" and not task_failed_semantically:
+        evidence["task_completed"] = evidence.get("task_completed", 0) + 1
+    elif status in {"failed", "error"} or task_failed_semantically:
+        evidence["task_failed"] = evidence.get("task_failed", 0) + 1
 
 
 _PROFILE_MEMORY_FIELDS = (
@@ -4139,17 +4125,11 @@ def _normalize_stream_tool_call(
         normalized_payload = {"redacted": True}
         if tool_call_id:
             normalized_payload["tool_call_id"] = tool_call_id[:256]
-        return normalize_tool_call(
-            context,
-            tool_name=tool_name,
-            status=status,
-            payload=normalized_payload,
-        )
     return normalize_tool_call(
         context,
         tool_name=tool_name,
         status=status,
-        payload=_annotate_async_delegation_payload(tool_name, status, normalized_payload),
+        payload=normalized_payload,
     )
 
 
@@ -4170,81 +4150,6 @@ def _annotate_execute_runtime_image(
     return annotated
 
 
-def _annotate_async_delegation_payload(
-    tool_name: str,
-    status: str,
-    payload: dict[str, Any] | None,
-) -> dict[str, Any]:
-    event_payload = dict(payload or {})
-    if tool_name not in ASYNC_TASK_TOOL_NAMES:
-        return event_payload
-
-    event_payload.setdefault("delegation_mode", "async_subagent")
-    task_ids = _payload_strings(event_payload.get("async_task_id"))
-    task_ids += _payload_strings(event_payload.get("async_task_ids"))
-    task_ids += _payload_strings(event_payload.get("task_id"))
-    task_ids += _payload_strings(event_payload.get("thread_id"))
-
-    subagent_names = _payload_strings(event_payload.get("async_subagent_name"))
-    subagent_names += _payload_strings(event_payload.get("async_subagent_names"))
-    subagent_names += _payload_strings(event_payload.get("subagent_type"))
-    subagent_names += _payload_strings(event_payload.get("agent_name"))
-    subagent_names += _payload_strings(event_payload.get("agent"))
-
-    statuses = _payload_strings(event_payload.get("async_status"))
-    statuses += _payload_strings(event_payload.get("async_statuses"))
-    errors = _payload_strings(event_payload.get("async_error"))
-    errors += _payload_strings(event_payload.get("async_errors"))
-    errors += _payload_strings(event_payload.get("error"))
-
-    output_text = str(event_payload.get("output_preview") or event_payload.get("output") or "")
-    parsed = _json_object_from_text(output_text)
-    if parsed:
-        task_ids += _payload_strings(parsed.get("thread_id"))
-        task_ids += _payload_strings(parsed.get("task_id"))
-        subagent_names += _payload_strings(parsed.get("subagent_name"))
-        subagent_names += _payload_strings(parsed.get("subagent_type"))
-        subagent_names += _payload_strings(parsed.get("agent_name"))
-        subagent_names += _payload_strings(parsed.get("agent"))
-        statuses += _payload_strings(parsed.get("status"))
-        errors += _payload_strings(parsed.get("error"))
-        result = _first_nonempty_string(parsed.get("result"))
-        if result:
-            event_payload.setdefault("async_result_preview", _payload_preview_text(result))
-
-    task_ids += _async_task_ids_from_text(output_text)
-    subagent_names += _async_agent_names_from_text(output_text)
-    statuses += _async_statuses_from_text(output_text)
-    failure_text = _async_failure_text(output_text)
-    if failure_text:
-        errors.append(failure_text)
-    else:
-        errors += _async_errors_from_text(output_text)
-
-    task_ids = _dedupe_strings(task_ids)
-    subagent_names = _dedupe_strings(subagent_names)
-    statuses = _dedupe_strings(statuses)
-    errors = _dedupe_strings(errors)
-
-    if task_ids:
-        event_payload["async_task_ids"] = task_ids
-        event_payload.setdefault("async_task_id", task_ids[0])
-    if subagent_names:
-        event_payload["async_subagent_names"] = subagent_names
-        event_payload.setdefault("async_subagent_name", subagent_names[0])
-    if statuses:
-        event_payload["async_statuses"] = statuses
-        event_payload.setdefault("async_status", statuses[0])
-    if errors:
-        event_payload["async_errors"] = errors
-        event_payload.setdefault("async_error", errors[0])
-
-    has_failure_status = any(status.lower() in ASYNC_FAILURE_STATUSES for status in statuses)
-    if status in {"failed", "error"} or has_failure_status or errors:
-        event_payload["async_failure"] = True
-    return event_payload
-
-
 def _payload_strings(value: Any) -> list[str]:
     if value is None:
         return []
@@ -4255,95 +4160,6 @@ def _payload_strings(value: Any) -> list[str]:
         return values
     text = str(value).strip()
     return [text] if text else []
-
-
-def _dedupe_strings(values: list[str]) -> list[str]:
-    deduped: list[str] = []
-    seen: set[str] = set()
-    for value in values:
-        normalized = value.strip()
-        if not normalized or normalized in seen:
-            continue
-        seen.add(normalized)
-        deduped.append(normalized)
-    return deduped
-
-
-def _async_task_ids_from_text(text: str) -> list[str]:
-    ids: list[str] = []
-    for match in re.finditer(r"\btask_id:\s*([^\s,;]+)", text):
-        task_id = match.group(1).strip()
-        if task_id:
-            ids.append(task_id)
-    for match in re.finditer(r"\bCancelled async subagent task:\s*([^\s,;]+)", text):
-        task_id = match.group(1).strip()
-        if task_id:
-            ids.append(task_id)
-    return ids
-
-
-def _async_agent_names_from_text(text: str) -> list[str]:
-    names: list[str] = []
-    for match in re.finditer(r"\bagent:\s*([^\s,;]+)", text):
-        name = match.group(1).strip()
-        if name:
-            names.append(name)
-    for match in re.finditer(r"async subagent ['\"]([^'\"]+)['\"]", text, re.IGNORECASE):
-        name = match.group(1).strip()
-        if name:
-            names.append(name)
-    return names
-
-
-def _async_statuses_from_text(text: str) -> list[str]:
-    statuses: list[str] = []
-    for match in re.finditer(r"\bstatus:\s*([A-Za-z_:-]+)", text):
-        status = match.group(1).strip()
-        if status:
-            statuses.append(status)
-    if re.search(r"\bCancelled async subagent task:\s*[^\s,;]+", text):
-        statuses.append("cancelled")
-    return statuses
-
-
-def _async_errors_from_text(text: str) -> list[str]:
-    errors: list[str] = []
-    for line in text.splitlines():
-        for match in re.finditer(
-            r"\berror:\s*(.+?)(?=\s+\b(?:task_id|agent|status|error):|$)",
-            line,
-        ):
-            error = " ".join(match.group(1).strip().split())
-            if error:
-                errors.append(error)
-    return errors
-
-
-def _async_failure_text(text: str) -> str:
-    stripped = " ".join(text.strip().split())
-    if not stripped:
-        return ""
-    lowered = stripped.lower()
-    failure_prefixes = (
-        "failed to launch async subagent",
-        "failed to get run status",
-        "failed to update async subagent",
-        "failed to cancel run",
-        "unknown async subagent type",
-        "no async subagents are configured",
-        "no tracked task found",
-        "unknown async subagent task",
-        "async subagent task is missing required state",
-        "task_id is required",
-        "start_async_task description is required",
-        "update_async_task message is required",
-        "agentruncontext is required",
-    )
-    if any(lowered.startswith(prefix) for prefix in failure_prefixes):
-        return stripped[:500]
-    if "requires async invocation" in lowered:
-        return stripped[:500]
-    return ""
 
 
 def _json_object_from_text(text: str) -> dict[str, Any] | None:

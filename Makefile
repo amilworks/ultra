@@ -1,4 +1,4 @@
-.PHONY: help install dev dev-stack run run-reload run-frontend restart-dev stop-dev status-dev restart-control-stack stop-control-stack status-control-stack deploy-control-stack release-artifact test test-chat-stack verify-integration postgres-up postgres-init postgres-down postgres-logs postgres-psql postgres-reset control-migrate lint format clean codeexec-image roll-workers ocr-golden-eval frontend-lint frontend-type-check frontend-test-unit frontend-test-smoke frontend-quality frontend-autonomy-test control-test control-integration control-soak control-run control-tidy control-generate deepagents-worker-lock deepagents-worker-lock-check deepagents-worker-env-check deepagents-test deepagents-worker-test deepagents-autonomy-test deepagents-smoke autonomy-live-smoke delegation-live-smoke async-delegation-live-smoke rigor-live-smoke episodic-live-smoke autonomy-gate up up-detached down down-clean logs ps scale-workers
+.PHONY: help install dev dev-stack run run-reload run-frontend restart-dev stop-dev status-dev restart-control-stack stop-control-stack status-control-stack deploy-control-stack release-artifact test test-chat-stack verify-integration postgres-up postgres-init postgres-down postgres-logs postgres-psql postgres-reset control-migrate lint format clean codeexec-image roll-workers ocr-golden-eval frontend-lint frontend-type-check frontend-test-unit frontend-test-smoke frontend-quality frontend-autonomy-test control-test control-integration control-soak control-run control-tidy control-generate deepagents-worker-lock deepagents-worker-lock-check deepagents-worker-env-check deepagents-test deepagents-worker-test deepagents-autonomy-test deepagents-smoke autonomy-live-smoke delegation-live-smoke rigor-live-smoke episodic-live-smoke autonomy-gate up up-detached down down-clean logs ps scale-workers
 .PHONY: codex-verify
 
 CODEX_PYTHON ?= python3
@@ -359,24 +359,5 @@ episodic-live-smoke: ## Run opt-in live episodic-memory recall trace (seed a con
 		--followup "Search my past sessions: which method scored higher in my earlier synthetic benchmark, and by how much? Use your memory of past sessions, not a new computation." \
 		--timeout $${ULTRA_LIVE_TRACE_TIMEOUT_SECONDS:-400} \
 		--poll-interval $${ULTRA_LIVE_TRACE_POLL_INTERVAL_SECONDS:-2}
-
-async-delegation-live-smoke: ## Run opt-in live async/background subagent trace (requires a configured external Agent Protocol server)
-	@if [ -z "$$ULTRA_DEEPAGENTS_ENABLE_ASYNC_SUBAGENTS" ] || [ -z "$$ULTRA_DEEPAGENTS_ASYNC_SUBAGENTS_JSON" ]; then \
-		echo "SKIP: async subagents not configured (set ULTRA_DEEPAGENTS_ENABLE_ASYNC_SUBAGENTS=1 + ULTRA_DEEPAGENTS_ASYNC_SUBAGENTS_JSON pointing at a remote Agent Protocol server). This feature requires an external LangGraph deployment Ultra does not run by default."; \
-		exit 0; \
-	fi
-	cd backend/deepagents_runtime && uv run --python 3.11 --extra dev python -m ultra_deepagents.live_trace \
-		--base-url $${ULTRA_LIVE_TRACE_BASE_URL:-http://127.0.0.1:8000} \
-		--title "Async delegation live smoke" \
-		--prompt "Start by calling tool_capability_manifest. If available_async_subagents is non-empty, launch exactly one background task with start_async_task using an available async subagent. Ask it to run a concise scientific/code analysis and return the full task_id to me. After launching, stop and do not check status in this turn." \
-		--followup "Start by calling tool_capability_manifest. Use list_async_tasks to fetch current status for all async tasks. If a task is complete, call check_async_task once with the full task_id and summarize the status/result. If it is still running, report the full task_id and current status without polling." \
-		--timeout $${ULTRA_LIVE_TRACE_TIMEOUT_SECONDS:-600} \
-		--poll-interval $${ULTRA_LIVE_TRACE_POLL_INTERVAL_SECONDS:-1} \
-		--http-timeout $${ULTRA_LIVE_TRACE_HTTP_TIMEOUT_SECONDS:-15} \
-		--min-response-chars 30 \
-		--require-async-delegation-quality \
-		--require-tool-capability-quality \
-		--capability-matrix \
-		--require-thread-quality
 
 autonomy-gate: control-soak control-integration deepagents-worker-test deepagents-autonomy-test frontend-autonomy-test ## Run production autonomy durability gates

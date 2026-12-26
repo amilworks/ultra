@@ -84,7 +84,7 @@ class MapTaskSchema(BaseModel):
 def _compile_subagent_graphs(
     subagents: Sequence[dict[str, Any]],
 ) -> dict[str, Any]:
-    """name -> runnable for LOCAL subagent specs, mirroring the task tool.
+    """name -> runnable for subagent specs, mirroring the task tool.
 
     Compiled specs ("runnable" present) are used as-is; raw specs compile
     through deepagents' own ``create_sub_agent`` so map_task and task can
@@ -93,7 +93,7 @@ def _compile_subagent_graphs(
     graphs: dict[str, Any] = {}
     for spec in subagents:
         name = str(spec.get("name") or "").strip()
-        if not name or "graph_id" in spec:  # async subagents are not mappable
+        if not name:
             continue
         if "runnable" in spec:
             graphs[name] = spec["runnable"]
@@ -166,7 +166,9 @@ def build_map_task_tool(
 
         parent_state = {}
         state = getattr(runtime, "state", None) or {}
-        parent_state = {key: value for key, value in state.items() if key not in _EXCLUDED_STATE_KEYS}
+        parent_state = {
+            key: value for key, value in state.items() if key not in _EXCLUDED_STATE_KEYS
+        }
         graph = graphs[subagent_type]
         semaphore = asyncio.Semaphore(concurrency)
 

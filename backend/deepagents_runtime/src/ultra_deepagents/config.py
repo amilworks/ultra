@@ -1,38 +1,10 @@
 from __future__ import annotations
 
-import ipaddress
-import json
 import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from socket import gethostname
-from typing import Any
-from urllib.parse import urlparse
-
-
-def is_local_http_host(hostname: str | None) -> bool:
-    """True for localhost / loopback / private / link-local / unspecified hosts.
-
-    Shared by every async-subagent URL guard so the server-URL check and the
-    context-URI check can never drift apart. Note: this is a literal-host check
-    only — it does not resolve DNS, so a public name pointing at a private IP is
-    not caught here (defense-in-depth, not a complete SSRF control).
-    """
-    host = str(hostname or "").strip().lower().rstrip(".")
-    if not host or host == "localhost" or host.endswith(".localhost"):
-        return True
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified
-
-
-def allow_private_async_subagent_url() -> bool:
-    """Local-dev opt-out for the async-subagent private-host URL guard."""
-    return _env_bool("ULTRA_DEEPAGENTS_ALLOW_PRIVATE_ASYNC_SUBAGENT_URL", False)
-
 
 DEFAULT_WORKER_MAX_CONCURRENCY = 64
 
@@ -237,7 +209,6 @@ class RuntimeSettings:
     # prompt-append only; false disables for A/B measurement.
     todo_reminders_enabled: bool = True
     todo_stale_after_tool_results: int = 12
-    async_subagents: tuple[dict[str, Any], ...] = ()
     nats_url: str = "nats://127.0.0.1:4222"
     nats_stream: str = "ULTRA_RUNS"
     nats_jobs_subject: str = "ultra.runs.jobs"
@@ -501,7 +472,6 @@ class RuntimeSettings:
                 1,
                 int(os.getenv("ULTRA_DEEPAGENTS_TODO_STALE_AFTER_TOOL_RESULTS", "12")),
             ),
-            async_subagents=_async_subagents_from_env(),
             nats_url=os.getenv(
                 "ULTRA_NATS_URL",
                 os.getenv("ULTRA_CONTROL_NATS_URL", "nats://127.0.0.1:4222"),
@@ -757,123 +727,6 @@ def _env_host_tuple(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
         return default
     hosts = tuple(host.strip().lower() for host in raw.replace(",", " ").split() if host.strip())
     return hosts or default
-
-
-def _async_subagents_from_env() -> tuple[dict[str, Any], ...]:
-    # Experimental, off by default: requires an EXTERNAL Agent Protocol /
-    # LangGraph deployment that Ultra does not run in-process. Demand an explicit
-    # enable flag IN ADDITION to non-empty JSON so the feature can never activate
-    # by accident (a JSON value alone is not enough).
-    if not _env_bool("ULTRA_DEEPAGENTS_ENABLE_ASYNC_SUBAGENTS", False):
-        return ()
-    raw = os.getenv("ULTRA_DEEPAGENTS_ASYNC_SUBAGENTS_JSON", "").strip()
-    if not raw:
-        return ()
-    try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise ValueError("ULTRA_DEEPAGENTS_ASYNC_SUBAGENTS_JSON must be valid JSON") from exc
-    if not isinstance(parsed, list):
-        raise ValueError("ULTRA_DEEPAGENTS_ASYNC_SUBAGENTS_JSON must be a JSON array")
-
-    specs: list[dict[str, Any]] = []
-    seen_names: set[str] = set()
-    for index, item in enumerate(parsed):
-        if not isinstance(item, dict):
-            raise ValueError("ULTRA_DEEPAGENTS_ASYNC_SUBAGENTS_JSON entries must be objects")
-        prefix = f"ULTRA_DEEPAGENTS_ASYNC_SUBAGENTS_JSON[{index}]"
-        name = _required_async_subagent_string(item, "name", prefix=prefix)
-        description = _required_async_subagent_string(item, "description", prefix=prefix)
-        graph_id = _required_async_subagent_string(item, "graph_id", prefix=prefix)
-        normalized_name = name.lower()
-        if normalized_name in seen_names:
-            raise ValueError(f"Duplicate async subagent name: {name}")
-        seen_names.add(normalized_name)
-        spec: dict[str, Any] = {
-            "name": name,
-            "description": description,
-            "graph_id": graph_id,
-        }
-        url = _optional_async_subagent_url(item, "url", prefix=prefix)
-        if url:
-            spec["url"] = url
-        headers = _async_subagent_headers(item.get("headers"), prefix=prefix)
-        if headers:
-            spec["headers"] = headers
-        specs.append(spec)
-    return tuple(specs)
-
-
-def _required_async_subagent_string(item: dict[str, Any], field: str, *, prefix: str) -> str:
-    if field not in item or item[field] is None:
-        raise ValueError(f"{prefix}.{field} is required")
-    value = item[field]
-    if not isinstance(value, str):
-        raise ValueError(f"{prefix}.{field} must be a non-empty string")
-    value = value.strip()
-    if not value:
-        raise ValueError(f"{prefix}.{field} is required")
-    return value
-
-
-def _optional_async_subagent_string(
-    item: dict[str, Any],
-    field: str,
-    *,
-    prefix: str,
-) -> str:
-    if field not in item:
-        return ""
-    value = item[field]
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{prefix}.{field} must be a non-empty string when provided")
-    return value.strip()
-
-
-def _optional_async_subagent_url(
-    item: dict[str, Any],
-    field: str,
-    *,
-    prefix: str,
-) -> str:
-    value = _optional_async_subagent_string(item, field, prefix=prefix)
-    if not value:
-        return ""
-    parsed = urlparse(value)
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
-        raise ValueError(f"{prefix}.{field} must be an http:// or https:// endpoint when provided")
-    if parsed.username or parsed.password:
-        raise ValueError(f"{prefix}.{field} must not include credentials")
-    if is_local_http_host(parsed.hostname) and not allow_private_async_subagent_url():
-        raise ValueError(
-            f"{prefix}.{field} must not target a localhost/private/link-local host "
-            "(the run context + task egress to it); set "
-            "ULTRA_DEEPAGENTS_ALLOW_PRIVATE_ASYNC_SUBAGENT_URL=1 for local dev"
-        )
-    return value
-
-
-def _async_subagent_headers(value: Any, *, prefix: str) -> dict[str, str]:
-    if value is None:
-        return {}
-    if not isinstance(value, dict):
-        raise ValueError(f"{prefix}.headers must be an object when provided")
-    headers: dict[str, str] = {}
-    seen_header_names: set[str] = set()
-    for raw_key, raw_value in value.items():
-        if not isinstance(raw_key, str):
-            raise ValueError(f"{prefix}.headers contains a non-string header name")
-        key = raw_key.strip()
-        if not key:
-            raise ValueError(f"{prefix}.headers contains an empty header name")
-        normalized_key = key.lower()
-        if normalized_key in seen_header_names:
-            raise ValueError(f"Duplicate async subagent header name: {key}")
-        seen_header_names.add(normalized_key)
-        if not isinstance(raw_value, str) or not raw_value.strip():
-            raise ValueError(f"{prefix}.headers.{key} must be a non-empty string")
-        headers[key] = raw_value.strip()
-    return headers
 
 
 def _rarespot_upload_roots() -> tuple[str, ...]:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -23,7 +24,6 @@ from ultra_deepagents.agent import (
     build_run_context_brief,
     build_system_prompt,
 )
-from ultra_deepagents.async_delegation import async_subagent_context_payload
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.notes.access import note_access_from_selection_context
@@ -1276,18 +1276,13 @@ def test_selected_scope_omits_search_and_read_only_goal_omits_proposal():
 
 
 def test_notes_agent_dynamic_brief_never_advertises_absent_mixed_context_tools():
-    base = _context()
-    mixed = AgentRunContext(
-        **{
-            **base.to_payload(),
-            "selection_context": base.selection_context,
-            "run_metadata": base.run_metadata,
-            "selected_file_ids": ("file-private",),
-            "selected_resource_uris": ("bisque://resource-private",),
-            "selected_dataset_uris": ("bisque://dataset-private",),
-            "knowledge_context": {"ingested_papers": [{"paper_id": "paper-private"}]},
-            "resource_descriptors": ({"type": "artifact", "artifact_id": "artifact-private"},),
-        }
+    mixed = replace(
+        _context(),
+        selected_file_ids=("file-private",),
+        selected_resource_uris=("bisque://resource-private",),
+        selected_dataset_uris=("bisque://dataset-private",),
+        knowledge_context={"ingested_papers": [{"paper_id": "paper-private"}]},
+        resource_descriptors=({"type": "artifact", "artifact_id": "artifact-private"},),
     )
 
     brief = build_notes_run_context_brief(mixed)
@@ -1337,12 +1332,7 @@ def test_agent_omits_notes_without_scope_or_lease(monkeypatch):
         run_lease_token="lease-secret",
     )
     assert not (NOTE_TOOL_NAMES & tool_names(compiled_surface(without_scope)))
-    missing_lease = AgentRunContext(
-        **{
-            **_context().to_payload(),
-            "selection_context": _context().selection_context,
-        }
-    )
+    missing_lease = replace(_context(), run_lease_worker_id="", run_lease_token="")
     surface = compiled_surface(missing_lease)
     assert not (NOTE_TOOL_NAMES & tool_names(surface))
     assert "## Ultra Notes unavailable" in surface["system_prompt"]
@@ -1353,13 +1343,6 @@ def test_agent_omits_notes_without_scope_or_lease(monkeypatch):
     )
     assert "Notes access for this run" not in dynamic_brief
     assert "Ultra Notes tools are unavailable" in dynamic_brief
-
-
-def test_async_delegation_strips_note_scope_and_lease_authority():
-    payload = async_subagent_context_payload(_context(), subagent_name="remote-worker")
-    assert payload["selection_context"] == {"source": "chat"}
-    assert "run_lease_worker_id" not in payload
-    assert "run_lease_token" not in payload
 
 
 def test_notes_tool_events_redact_private_inputs_and_outputs():

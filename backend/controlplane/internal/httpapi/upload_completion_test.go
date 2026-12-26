@@ -327,6 +327,32 @@ func TestFileIsNotStoredBeforeItsOwnerIsWrittenDown(t *testing.T) {
 	completeForChunkTest(t, router, sessionID, "scan")
 }
 
+// A file is stored under the id of its resource and its name, and file systems take 255 bytes for both.
+func TestAFileWithAVeryLongNameIsStored(t *testing.T) {
+	t.Parallel()
+	mem := store.NewMemoryStore()
+	router, root := chunkTestRouter(t, mem)
+	name := "first-" + strings.Repeat("n", 236) + "-last.ome.tif"
+	payload := []byte("bytes")
+	body := uploadSessionCreateBody("upload", "scan", name, "image/tiff", payload, "")
+	created := createUploadSessionForTest(t, router, body, chunkTestUser, chunkTestOrg, http.StatusCreated)
+	// Earlier versions have kept the whole name, and such an upload goes on.
+	earlier := uploadSessionFileInput(created.Files[0])
+	earlier.OriginalName = name
+	if _, err := mem.UpsertUploadSessionFile(context.Background(), earlier); err != nil {
+		t.Fatal(err)
+	}
+	createUploadSessionForTest(t, router, body, chunkTestUser, chunkTestOrg, http.StatusOK)
+
+	sendInTwoChunks(t, router, created.Session.SessionID, payload)
+	stored := completeForChunkTest(t, router, created.Session.SessionID, "scan").Resource
+	if !strings.HasPrefix(stored.OriginalName, "first-nnn") || !strings.HasSuffix(stored.OriginalName, "nnn-last.ome.tif") {
+		t.Fatalf("name = %s, want its beginning and its end", stored.OriginalName)
+	}
+	assertStoredBytes(t, filepath.Join(root, stored.FileID+"__"+stored.OriginalName), payload)
+	assertListedResources(t, router, "the file is stored", stored.FileID)
+}
+
 // Direct uploads, imports and promoted artifacts are copied into the upload root, where the
 // first listing after a start can meet them.
 func TestFileIsNotListedWhileItIsCopied(t *testing.T) {

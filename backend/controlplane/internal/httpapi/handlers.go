@@ -4968,7 +4968,8 @@ func uploadSessionManifestMatches(session domain.UploadSessionRecord, existingFi
 		if !ok {
 			return false
 		}
-		if strings.TrimSpace(existing.OriginalName) != strings.TrimSpace(requested.OriginalName) ||
+		// Earlier versions have kept names that were too long.
+		if safeOriginalFilename(existing.OriginalName) != strings.TrimSpace(requested.OriginalName) ||
 			strings.TrimSpace(existing.RelativePath) != strings.TrimSpace(requested.RelativePath) ||
 			// Earlier versions had other types for files of FreeSurfer.
 			contentTypeForUpload(existing.OriginalName, existing.ContentType) != requested.ContentType ||
@@ -16618,6 +16619,10 @@ func sha256File(path string) (string, error) {
 	return hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
+// maxOriginalFilename is what is left for the name of a file that is stored as "<resource id>__<name>",
+// because file systems take 255 bytes.
+const maxOriginalFilename = 255 - len("file_0123456789abcdef0123456789abcdef__")
+
 func safeOriginalFilename(value string) string {
 	name := filepath.Base(strings.TrimSpace(value))
 	if name == "." || name == "/" || name == "" {
@@ -16641,6 +16646,10 @@ func safeOriginalFilename(value string) string {
 	cleaned := strings.Trim(builder.String(), ".")
 	if cleaned == "" {
 		return "upload.bin"
+	}
+	// The end of a name says what the file is, so a long one loses its middle.
+	if end := len(cleaned) - 50; len(cleaned) > maxOriginalFilename {
+		return cleaned[:maxOriginalFilename-53] + "..." + cleaned[end:]
 	}
 	return cleaned
 }

@@ -65,7 +65,6 @@ from ultra_deepagents.notes.tools import NOTE_TOOL_NAMES
 from ultra_deepagents.papers.tools import (
     ingest_arxiv_pdf,
     ingest_pdf_file,
-    normalize_arxiv_id,
     paper_id_from_pdf_path,
 )
 from ultra_deepagents.progress_guard import (
@@ -434,46 +433,33 @@ class AgentEmptyResponseError(RuntimeError):
         )
 
 
-def _extract_arxiv_references(*, goal: str, messages: list[dict[str, Any]]) -> list[str]:
-    """Extract unique arXiv IDs/URLs from a run goal and transcript messages."""
-    texts = [goal]
-    for message in messages:
-        texts.extend(_message_text_fragments(message.get("content")))
-    combined = "\n".join(text for text in texts if text)
-    candidates: list[str] = []
-    candidates.extend(
-        match.group(0)
-        for match in re.finditer(
-            r"https?://(?:www\.)?(?:export\.)?arxiv\.org/(?:abs|pdf)/[A-Za-z0-9._/-]+(?:\.pdf)?",
-            combined,
-            flags=re.IGNORECASE,
-        )
-    )
-    candidates.extend(
-        match.group(1)
-        for match in re.finditer(
-            r"\barxiv\s*:\s*([A-Za-z-]+(?:\.[A-Z]{2})?/\d{7}|\d{4}\.\d{4,5})(?:v\d+)?",
-            combined,
-            flags=re.IGNORECASE,
-        )
-    )
-    candidates.extend(
-        match.group(0)
-        for match in re.finditer(r"(?<![\w./-])\d{4}\.\d{4,5}(?:v\d+)?(?![\w/-])", combined)
-    )
+# Papers loaded before a run starts. Any others are only named to the model, which
+# can load them with its tools.
+_MAX_PRELOADED_ARXIV_PAPERS = 3
 
-    seen_ids: set[str] = set()
-    unique: list[str] = []
-    for candidate in candidates:
-        try:
-            normalized = normalize_arxiv_id(candidate)
-        except ValueError:
-            continue
-        if normalized in seen_ids:
-            continue
-        seen_ids.add(normalized)
-        unique.append(candidate)
-    return unique
+_ARXIV_ID = r"(?:\d{4}\.\d{4,5}|[a-z-]{2,8}(?:\.[A-Z]{2})?/\d{7})(?!\d)(?:v\d+)?"
+# A bare number is a measurement more often than a paper. It counts in an arxiv.org
+# link, next to the word arXiv (also as a list), or with a version such as v2.
+_ARXIV_MENTION_RE = re.compile(
+    r"(?i:\barxiv)"
+    r"(?:\.org/(?:abs|pdf|html)/|\.|[^\w.,;!?]{0,4}(?i:(?:id|paper|preprint)s?[^\w.,;!?]{1,3})?)"
+    rf"{_ARXIV_ID}(?:\s*(?:,\s*and\b|,|and\b|&)\s*{_ARXIV_ID})*"
+    r"|(?<![\w./-])\d{4}\.\d{4,5}v\d+(?![\w/-])"
+)
+
+
+def _extract_arxiv_references(*, goal: str, messages: list[dict[str, Any]]) -> list[str]:
+    """The arXiv papers a thread names: first those of the request, then what the
+    user named, then the rest, each newest first."""
+    texts = [goal]
+    for message in sorted(reversed(messages), key=lambda message: message.get("role") != "user"):
+        texts.extend(_message_text_fragments(message.get("content")))
+    papers: dict[str, str] = {}
+    for text in texts:
+        for mention in _ARXIV_MENTION_RE.finditer(text):
+            for arxiv_id in re.findall(_ARXIV_ID, mention[0]):
+                papers.setdefault(re.sub(r"v\d+$", "", arxiv_id), arxiv_id)
+    return list(papers.values())
 
 
 def _preload_arxiv_papers_for_context(
@@ -489,29 +475,29 @@ def _preload_arxiv_papers_for_context(
 
     ingested: list[dict[str, Any]] = []
     warnings: list[dict[str, str]] = []
-    for reference in references:
+    for arxiv_id in references[:_MAX_PRELOADED_ARXIV_PAPERS]:
+        source = f"arXiv:{arxiv_id}"
         try:
-            result = ingest_arxiv_pdf(context, reference, cache_root=cache_root)
+            result = ingest_arxiv_pdf(context, arxiv_id, cache_root=cache_root)
         except Exception as exc:
-            warnings.append({"source": reference, "error": str(exc)})
+            warnings.append({"source": source, "error": str(exc)})
             continue
         ingested.append(
             {
                 "paper_id": str(result.get("paper_id") or ""),
-                "source": reference,
+                "source": source,
                 "page_count": int(result.get("page_count") or 0),
                 "chunk_count": int(result.get("chunk_count") or 0),
                 "extraction_status": str(result.get("extraction_status") or "unknown"),
             }
         )
 
-    if not ingested and not warnings:
-        return context
     knowledge_context = dict(context.knowledge_context)
     existing = [
         item for item in knowledge_context.get("ingested_papers", []) if isinstance(item, dict)
     ]
     knowledge_context["ingested_papers"] = existing + ingested
+    knowledge_context["arxiv_papers_not_loaded"] = references[_MAX_PRELOADED_ARXIV_PAPERS:]
     if warnings:
         knowledge_context["paper_ingest_warnings"] = warnings
     return replace(context, knowledge_context=knowledge_context)

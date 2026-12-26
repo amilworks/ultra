@@ -1855,6 +1855,14 @@ def build_run_context_brief(context: AgentRunContext, *, max_artifacts: int = 8)
             lines.append(
                 f"  - ... {len(ingested_papers) - max_artifacts} more; call paper_manifest"
             )
+    not_loaded = context.knowledge_context.get("arxiv_papers_not_loaded")
+    if not_loaded:
+        named = ", ".join(not_loaded[:max_artifacts])
+        lines.append(
+            f"- {len(not_loaded)} more arXiv papers were named but not loaded: {named}"
+            f"{', ...' if len(not_loaded) > max_artifacts else ''} | load the ones the answer "
+            "needs with ingest_arxiv_paper"
+        )
     artifacts = [
         descriptor
         for descriptor in context.resource_descriptors
@@ -2763,10 +2771,10 @@ def build_research_agent(
 def _should_register_paper_tools(context: AgentRunContext | None) -> bool:
     if context is None:
         return False
-    if _has_ingested_papers(context):
+    if _has_ingested_papers(context) or context.knowledge_context.get("arxiv_papers_not_loaded"):
         return True
     goal = str(context.goal or "").lower()
-    return "arxiv.org" in goal or ".pdf" in goal or "arxiv:" in goal
+    return "arxiv" in goal or ".pdf" in goal
 
 
 def _has_ingested_papers(context: AgentRunContext) -> bool:

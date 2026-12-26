@@ -82,7 +82,11 @@ def test_the_control_plane_and_its_workers_name_subjects_and_queues_alike():
 
 def constants_in_programs() -> set[str]:
     return constants_in(
-        CONTROL_PLANE, WORKERS, ("backend/deepagents_runtime/scripts", "*.py"), ("services", "*.py")
+        CONTROL_PLANE,
+        WORKERS,
+        ("backend/deepagents_runtime/scripts", "*.py"),
+        ("backend/deepagents_runtime/tools", "*.py"),
+        ("services", "*.py"),
     )
 
 

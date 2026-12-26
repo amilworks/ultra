@@ -29,6 +29,7 @@ with the repository [working agreement](../../AGENTS.md).
 - Queue workers: `src/ultra_deepagents/worker/` (loop, lease, heartbeat, process) for all of them; `nats_worker.py`, `run_control.py` and `run_events.py` for chat runs.
 - Run event construction/shape: `src/ultra_deepagents/run/events.py`; Go consumers live under `backend/controlplane/internal/runcontrol` and `internal/domain`.
 - Configuration: `src/ultra_deepagents/settings.py` plus matching Go/deployment environment consumers.
+- Programs for developers: `tools/`. The live make targets ask a running stack with `tools/live_trace/`.
 - Tests: `tests/`. Locked environment: this directory’s `pyproject.toml` and `uv.lock`.
 - In `pyproject.toml`, `dependencies` is what every process needs. A package that one process needs goes into its extra: `agent` for the chat worker, `imaging`, or `ngff`. `tests/test_dependencies.py` starts each process without the packages of the others.
 - Regenerate `requirements.worker.lock` with root `make deepagents-worker-lock`; [the recipe](../../Makefile) uses `pyproject.toml`, `uv.lock`, `requirements.worker-build.txt`, and `requirements.worker-constraints.txt`.

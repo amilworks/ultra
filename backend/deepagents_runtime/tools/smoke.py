@@ -1,3 +1,5 @@
+"""Asks the model of the settings one short question, and prints how long the answer took."""
+
 from __future__ import annotations
 
 import time

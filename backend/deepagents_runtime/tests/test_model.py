@@ -1,11 +1,14 @@
 import asyncio
 import json
+import re
 from functools import partial, reduce
 from operator import add
 from typing import Any
 
 import httpx
 import pytest
+import smoke
+from fake_agent import ScriptedModel
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
 from ultra_deepagents.model import UltraChatOpenAI, build_chat_model, set_thinking
 from ultra_deepagents.settings import RuntimeSettings
@@ -321,3 +324,17 @@ def test_the_thinking_switch_keeps_other_options_and_other_models_as_they_are():
         "keep": 1,
     }
     assert other == {}
+
+
+def test_smoke_prints_which_model_answered(monkeypatch, capsys):
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://model.test/v1")
+    monkeypatch.setenv("OPENAI_MODEL", "deepseek_v4")
+    model = ScriptedModel(answers=[AIMessage("I am here.")])
+    monkeypatch.setattr(smoke, "build_chat_model", lambda _settings: model)
+
+    smoke.main()
+
+    assert re.fullmatch(
+        r"model=deepseek_v4 base_url=http://model\.test/v1 latency_ms=\d+\.\d response_chars=10\n",
+        capsys.readouterr().out,
+    )

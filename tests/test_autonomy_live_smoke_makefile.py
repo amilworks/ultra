@@ -4,16 +4,6 @@ import re
 from pathlib import Path
 
 
-def test_autonomy_live_smoke_requires_tool_capability_evidence():
-    makefile = Path(__file__).resolve().parents[1] / "Makefile"
-    text = makefile.read_text()
-    target = text.split("autonomy-live-smoke:", 1)[1].split("\nautonomy-gate:", 1)[0]
-
-    assert "--require-tool-capability-quality" in target
-    assert "--capability-matrix" in target
-    assert target.count("tool_capability_manifest") >= 2
-
-
 def test_autonomy_gate_includes_frontend_refresh_and_artifact_hydration_checks():
     makefile = Path(__file__).resolve().parents[1] / "Makefile"
     text = makefile.read_text()

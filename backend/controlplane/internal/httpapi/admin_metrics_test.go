@@ -66,9 +66,6 @@ func TestBuildAdminMetricsResponse(t *testing.T) {
 
 	resp := buildAdminMetricsResponse(m, now, 90, prices)
 
-	if !resp.Available {
-		t.Fatalf("expected available=true")
-	}
 	if resp.NorthStar.CurrentWeek != 142 || resp.NorthStar.PreviousWeek != 120 {
 		t.Fatalf("north star current/previous = %d/%d", resp.NorthStar.CurrentWeek, resp.NorthStar.PreviousWeek)
 	}

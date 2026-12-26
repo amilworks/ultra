@@ -3,7 +3,6 @@ import { Bar, BarChart, CartesianGrid, Line, LineChart, XAxis, YAxis } from "rec
 
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
-import { EmptyState } from "@/components/ui/empty-state";
 import { Loading } from "@/components/ui/loading";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Stat, Stats } from "@/components/ui/stats";
@@ -260,16 +259,6 @@ export function AdminPlatformValue({
 
   if (!metrics) {
     return problem && !loading ? problem : <PlatformValueLoading />;
-  }
-
-  if (!metrics.available) {
-    return (
-      <Card>
-        <EmptyState title="Value metrics need the Postgres store">
-          This deployment keeps its data in memory. Operations still shows what is running.
-        </EmptyState>
-      </Card>
-    );
   }
 
   const {

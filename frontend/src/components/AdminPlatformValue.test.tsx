@@ -7,7 +7,6 @@ import type { AdminMetricsResponse } from "../types";
 
 const sampleMetrics: AdminMetricsResponse = {
   generated_at: "2026-06-26T12:00:00Z",
-  available: true,
   range_days: 90,
   north_star: {
     label: "Weekly active researchers completing a useful run",
@@ -134,20 +133,6 @@ describe("AdminPlatformValue", () => {
     expect(screen.queryByText(/100% vs/)).not.toBeInTheDocument();
     // Null KPI reads as a calm phrase, not a cryptic dash.
     expect(screen.getByText("No data yet")).toBeInTheDocument();
-  });
-
-  it("shows a clear state when value metrics are unavailable", () => {
-    const unavailable: AdminMetricsResponse = {
-      ...sampleMetrics,
-      available: false,
-    };
-    render(
-      <AdminPlatformValue
-        metrics={unavailable}
-        loading={false}
-      />
-    );
-    expect(screen.getByText(/Value metrics need the Postgres store/i)).toBeInTheDocument();
   });
 
   it("keeps every retention number readable on its step, in both themes", () => {

@@ -1347,7 +1347,6 @@ export type AdminMetricCost = {
 
 export type AdminMetricsResponse = {
   generated_at: string;
-  available: boolean;
   range_days: number;
   north_star: AdminMetricNorthStar;
   kpis: AdminMetricKpis;

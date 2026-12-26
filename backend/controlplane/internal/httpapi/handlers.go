@@ -1425,11 +1425,6 @@ type resourceReconcileResponse struct {
 	Issues     []resourceReconcileIssue `json:"issues"`
 }
 
-type resourceOwnerAccounting struct {
-	Uploads      int
-	StorageBytes int64
-}
-
 type adminRunRecord struct {
 	RunID                      string   `json:"run_id"`
 	UserID                     string   `json:"user_id,omitempty"`

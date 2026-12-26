@@ -117,7 +117,6 @@ func parseRangeDaysParam(r *http.Request) int {
 
 type adminMetricsResponse struct {
 	GeneratedAt      string                     `json:"generated_at"`
-	Available        bool                       `json:"available"`
 	RangeDays        int                        `json:"range_days"`
 	NorthStar        adminNorthStarResponse     `json:"north_star"`
 	KPIs             adminMetricKPIsResponse    `json:"kpis"`
@@ -233,7 +232,6 @@ func buildAdminMetricsResponse(m domain.AdminMetrics, now time.Time, rangeDays i
 
 	resp := adminMetricsResponse{
 		GeneratedAt: now.Format(time.RFC3339Nano),
-		Available:   true,
 		RangeDays:   rangeDays,
 		NorthStar: adminNorthStarResponse{
 			Label:        northStarLabel,

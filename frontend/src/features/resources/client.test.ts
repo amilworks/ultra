@@ -8,7 +8,6 @@ import {
   deleteResourceCollection,
   deleteBulkResources,
   loadComposerResources,
-  loadDataAgentJobs,
   loadLibraryResources,
   loadResourceFolders,
   loadResourceShareGrants,
@@ -20,7 +19,6 @@ import {
   restoreResourceCollection,
   restoreResource,
   revokeResourceShareGrant,
-  startResourceDataAgentJob,
 } from "./client";
 import { parseResourceMetadataFilterInput } from "./filters";
 import {
@@ -125,150 +123,6 @@ describe("resource slice client", () => {
     });
     expect(apiClient.deleteResourceCollection).toHaveBeenCalledWith("collection_nph");
     expect(apiClient.restoreResourceCollection).toHaveBeenCalledWith("collection_nph");
-  });
-
-  it("loads recent Data Agent jobs for the Resources monitor", async () => {
-    const apiClient = {
-      listDataAgentJobs: vi.fn().mockResolvedValue({ count: 0, jobs: [] }),
-    } as unknown as ApiClient;
-
-    await loadDataAgentJobs(apiClient, {
-      status: "running",
-      jobType: "extract_metadata",
-    });
-
-    expect(apiClient.listDataAgentJobs).toHaveBeenCalledWith({
-      jobType: "extract_metadata",
-      limit: 8,
-      offset: 0,
-      projectId: undefined,
-      status: "running",
-    });
-  });
-
-  it("starts a normalized Data Agent job from selected Resources", async () => {
-    const apiClient = {
-      createDataAgentJob: vi.fn().mockResolvedValue({ job: { job_id: "job_metadata" }, events: [] }),
-    } as unknown as ApiClient;
-
-    await startResourceDataAgentJob(apiClient, {
-      jobType: "extract_metadata",
-      resourceIds: [" file_a ", "file_b", "file_a", ""],
-    });
-
-    expect(apiClient.createDataAgentJob).toHaveBeenCalledWith({
-      job_type: "extract_metadata",
-      resource_ids: ["file_a", "file_b"],
-      source_collection_id: undefined,
-      project_id: undefined,
-      input_selector: undefined,
-      metadata: {
-        selected_resource_count: 2,
-        source: "resources_data_agent_launcher",
-      },
-    });
-  });
-
-  it("starts a batch-tag Data Agent job with normalized tag input", async () => {
-    const apiClient = {
-      createDataAgentJob: vi.fn().mockResolvedValue({ job: { job_id: "job_batch_tag" }, events: [] }),
-    } as unknown as ApiClient;
-
-    await startResourceDataAgentJob(apiClient, {
-      jobType: "batch_tag_resources",
-      resourceIds: [" file_a ", "file_b", "file_a", ""],
-      tags: [" NPH ", "Under 70", "NPH", ""],
-    });
-
-    expect(apiClient.createDataAgentJob).toHaveBeenCalledWith({
-      job_type: "batch_tag_resources",
-      resource_ids: ["file_a", "file_b"],
-      source_collection_id: undefined,
-      project_id: undefined,
-      input_selector: {
-        tags: ["NPH", "Under 70"],
-      },
-      metadata: {
-        selected_resource_count: 2,
-        source: "resources_data_agent_launcher",
-      },
-    });
-  });
-
-  it("starts a Data Agent job from normalized resource query filters", async () => {
-    const apiClient = {
-      createDataAgentJob: vi.fn().mockResolvedValue({ job: { job_id: "job_query" }, events: [] }),
-    } as unknown as ApiClient;
-
-    await startResourceDataAgentJob(apiClient, {
-      jobType: "extract_metadata",
-      resourceIds: [],
-      resourceQuery: {
-        query: " NPH ",
-        kind: "file",
-        source: "upload",
-        sharing: "private",
-        processingStatus: "caption_ready",
-        tags: [" Under 70 ", "Under 70"],
-        descriptors: [" NPH ", "ventriculomegaly", "NPH"],
-        createdAfter: "2026-06-02",
-        createdBefore: "2026-06-04",
-      },
-      metadata: {
-        query_result_count: 2,
-      },
-    });
-
-    expect(apiClient.createDataAgentJob).toHaveBeenCalledWith({
-      job_type: "extract_metadata",
-      resource_ids: undefined,
-      source_collection_id: undefined,
-      project_id: undefined,
-      resource_query: {
-        q: "NPH",
-        kind: "file",
-        source: "upload",
-        sharing: "private",
-        processing_status: "caption_ready",
-        tags: ["Under 70"],
-        descriptors: ["NPH", "ventriculomegaly"],
-        created_after: "2026-06-02",
-        created_before: "2026-06-04",
-      },
-      input_selector: undefined,
-      metadata: {
-        query_result_count: 2,
-        selected_resource_count: 0,
-        source: "resources_data_agent_launcher",
-      },
-    });
-  });
-
-  it("starts a normalized Data Agent job from an active Resources folder", async () => {
-    const apiClient = {
-      createDataAgentJob: vi.fn().mockResolvedValue({ job: { job_id: "job_folder" }, events: [] }),
-    } as unknown as ApiClient;
-
-    await startResourceDataAgentJob(apiClient, {
-      jobType: "caption_resources",
-      sourceCollectionId: " collection_nph ",
-      metadata: {
-        active_folder_name: "NPH review folder",
-      },
-    });
-
-    expect(apiClient.createDataAgentJob).toHaveBeenCalledWith({
-      job_type: "caption_resources",
-      resource_ids: undefined,
-      source_collection_id: "collection_nph",
-      project_id: undefined,
-      input_selector: undefined,
-      metadata: {
-        active_folder_name: "NPH review folder",
-        selected_resource_count: 0,
-        source: "resources_data_agent_launcher",
-      },
-    });
   });
 
   it("normalizes resource share grant helper calls", async () => {

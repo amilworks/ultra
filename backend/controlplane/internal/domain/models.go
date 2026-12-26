@@ -10,12 +10,11 @@ import (
 type JSONMap map[string]any
 
 const (
-	DataAgentQueryResourceHardLimit = 100000
-	PublicResourceGranteeUserID     = "__public__"
-	ResourceStatusActive            = "active"
-	ResourceStatusDeleted           = "deleted"
-	ResourceStatusPurging           = "purging"
-	ResourceStatusRetentionBlocked  = "retention_blocked"
+	PublicResourceGranteeUserID    = "__public__"
+	ResourceStatusActive           = "active"
+	ResourceStatusDeleted          = "deleted"
+	ResourceStatusPurging          = "purging"
+	ResourceStatusRetentionBlocked = "retention_blocked"
 )
 
 type ThreadStatus string
@@ -544,20 +543,6 @@ type ResourceCollectionResourceListInput struct {
 	ProcessingStatus string
 	Limit            int
 	Offset           int
-}
-
-type ResourceQuery struct {
-	Query            string
-	Kind             string
-	Source           string
-	ProjectID        string
-	Sharing          string
-	Tags             []string
-	Descriptors      []string
-	MetadataFilters  []ResourceMetadataFilter
-	CreatedAfter     time.Time
-	CreatedBefore    time.Time
-	ProcessingStatus string
 }
 
 type DataAgentJobRecord struct {

@@ -1,8 +1,7 @@
 """Entrypoint for the batch model-inference worker.
 
 Runs the Data-Agent NATS worker with the AnalysisProcessor, which handles analysis.megaseg
-(and, later, analysis.rarespot) jobs and falls through to the default processor for other
-data-agent job types. Deploy this on the compute node:
+and analysis.rarespot jobs. Deploy this on the compute node:
 
     python -m ultra_deepagents.analysis
 

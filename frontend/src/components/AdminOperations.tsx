@@ -720,14 +720,13 @@ function RuntimeCard({ runtime }: { runtime: AdminOverviewResponse["runtime"] })
       note="Where Ultra keeps its data and how it hands out work."
       aside={
         <Status tone={runtime.nats_configured ? "quiet" : "warn"}>
-          {runtime.nats_configured ? "NATS JetStream" : "Local stub"}
+          {runtime.nats_configured ? "NATS JetStream" : "In memory, no workers"}
         </Status>
       }
     >
       <AdminFacts
         facts={[
           { label: "Dispatch", value: runtime.dispatch_mode, code: true },
-          { label: "Workers", value: runtime.stub_worker_enabled ? "Stub worker" : "External workers" },
           { label: "Store", value: sentenceCase(runtime.store_backend) },
           { label: "Jobs", value: runtime.nats_jobs_subject ?? runtime.job_transport, code: true },
           { label: "Events", value: runtime.nats_events_subject ?? runtime.event_transport, code: true },

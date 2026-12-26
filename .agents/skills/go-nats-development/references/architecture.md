@@ -12,7 +12,7 @@ manifests and executable tests override version snapshots here.
 
 ```
 cmd/ultra-control          → app, config          (main.go; subcommands: serve [default], migrate)
-internal/app               → config, domain, eventbus, httpapi, runcontrol, store, worker
+internal/app               → config, domain, eventbus, httpapi, runcontrol, store
 internal/httpapi           → domain, eventbus, runcontrol, store, chi
 internal/runcontrol        → domain, eventbus, store
 internal/store (+store/sqlc generated) → domain, pgx
@@ -20,7 +20,6 @@ internal/eventbus          → domain only
 internal/domain            → stdlib only
 internal/latency           → stdlib only (SLO constants, asserted by tests)
 internal/openapi           → tests only: the contract checks of api/openapi.yaml
-internal/worker            → StubWorker (local-memory mode) + in-process DataAgentWorker
 ```
 
 ALL wiring/DI happens in `app.New(cfg)` (app.go:44-294): store selection (Postgres if

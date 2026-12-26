@@ -18,22 +18,17 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/httpapi"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
-	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/worker"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type App struct {
-	Handler            http.Handler
-	Store              runcontrol.Store
-	Bus                eventbus.Bus
-	RunEvents          eventbus.RunEventSource
-	Runs               *runcontrol.Service
-	JobSource          <-chan eventbus.Job
-	Worker             *worker.StubWorker
-	DataAgentJobSource <-chan eventbus.DataAgentJob
-	DataAgentWorker    *worker.DataAgentWorker
-	Start              func(context.Context) error
-	closeFns           []func()
+	Handler   http.Handler
+	Store     runcontrol.Store
+	Bus       eventbus.Bus
+	RunEvents eventbus.RunEventSource
+	Runs      *runcontrol.Service
+	Start     func(context.Context) error
+	closeFns  []func()
 }
 
 type dataAgentLeaseRecoveryStore interface {
@@ -82,8 +77,6 @@ func New(cfg config.Config) (*App, error) {
 
 	var bus eventbus.Bus
 	var runEvents eventbus.RunEventSource
-	var jobSource <-chan eventbus.Job
-	var dataAgentJobSource <-chan eventbus.DataAgentJob
 	var dataAgentJobs eventbus.DataAgentJobPublisher
 	var trainingJobs eventbus.TrainingJobPublisher
 	var natsBus *eventbus.NATSBus
@@ -93,7 +86,6 @@ func New(cfg config.Config) (*App, error) {
 		DispatchMode:             "local_memory",
 		JobTransport:             "local_memory",
 		EventTransport:           "local_memory",
-		StubWorkerEnabled:        true,
 		NATSConfigured:           false,
 		NATSStream:               cfg.NATSStream,
 		NATSJobsSubject:          cfg.NATSJobsSubject,
@@ -125,14 +117,11 @@ func New(cfg config.Config) (*App, error) {
 		runtime.DispatchMode = "nats_jetstream"
 		runtime.JobTransport = "nats_jetstream"
 		runtime.EventTransport = "nats_jetstream_to_local_fanout"
-		runtime.StubWorkerEnabled = false
 		runtime.NATSConfigured = true
 	} else {
 		memBus := eventbus.NewMemoryBus()
 		bus = memBus
 		runEvents = memBus
-		jobSource = memBus.Jobs()
-		dataAgentJobSource = memBus.DataAgentJobs()
 		dataAgentJobs = memBus
 		trainingJobs = memBus
 	}
@@ -147,18 +136,6 @@ func New(cfg config.Config) (*App, error) {
 			DefaultUserTimezone: cfg.DefaultUserTimezone,
 		},
 	})
-	var stubWorker *worker.StubWorker
-	if jobSource != nil {
-		stubWorker = worker.NewStubWorker(controlStore, bus)
-	}
-	var dataAgentWorker *worker.DataAgentWorker
-	if dataAgentJobSource != nil {
-		if dataAgentStore, ok := controlStore.(worker.DataAgentWorkerStore); ok {
-			dataAgentWorker = worker.NewDataAgentWorker(dataAgentStore, worker.DataAgentWorkerConfig{
-				WorkerID: cfg.NATSDataAgentWorkerDurable,
-			})
-		}
-	}
 	var startFns []func(context.Context) error
 	if expiryStore, ok := controlStore.(httpapi.NoteProposalExpiryStore); ok {
 		startFns = append(startFns, func(ctx context.Context) error {
@@ -311,17 +288,13 @@ func New(cfg config.Config) (*App, error) {
 		DatabaseDiagnostics: databaseDiagnostics,
 	})
 	return &App{
-		Handler:            handler,
-		Store:              controlStore,
-		Bus:                bus,
-		RunEvents:          runEvents,
-		Runs:               runService,
-		JobSource:          jobSource,
-		Worker:             stubWorker,
-		DataAgentJobSource: dataAgentJobSource,
-		DataAgentWorker:    dataAgentWorker,
-		Start:              start,
-		closeFns:           closeFns,
+		Handler:   handler,
+		Store:     controlStore,
+		Bus:       bus,
+		RunEvents: runEvents,
+		Runs:      runService,
+		Start:     start,
+		closeFns:  closeFns,
 	}, nil
 }
 

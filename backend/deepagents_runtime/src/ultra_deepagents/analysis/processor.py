@@ -23,11 +23,10 @@ import threading
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from ..data_agent.worker import (
     DataAgentJobEnvelope,
-    DefaultDataAgentProcessor,
     RetryableDataAgentProcessingError,
 )
 from ..rarespot.config import RareSpotConfig
@@ -353,13 +352,10 @@ def _safe_job_path_part(value: Any, label: str) -> str:
 
 
 class AnalysisProcessor:
-    """Data-Agent processor for batch model inference. Unknown job types fall through to the
-    default processor so this can be the node's sole data-agent worker without breaking
-    caption/tag/snapshot jobs."""
+    """Data-Agent processor for batch model inference. An unknown job type fails."""
 
     def __init__(self, settings: AnalysisSettings | None = None) -> None:
         self.settings = settings or AnalysisSettings.from_env()
-        self._fallback = DefaultDataAgentProcessor()
 
     async def __call__(self, job: DataAgentJobEnvelope, progress: Any) -> dict[str, Any]:
         job_type = (job.job_type or "").strip().lower()
@@ -367,7 +363,7 @@ class AnalysisProcessor:
             return await self._process_megaseg(job, progress)
         if job_type == "analysis.rarespot":
             return await self._process_rarespot(job, progress)
-        return cast(dict[str, Any], await self._fallback(job, progress))
+        raise ValueError(f"unsupported job type: {job_type or '<empty>'}")
 
     async def _process_megaseg(self, job: DataAgentJobEnvelope, progress: Any) -> dict[str, Any]:
         settings = self.settings

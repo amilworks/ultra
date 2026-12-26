@@ -593,7 +593,6 @@ const resourceCollectionStatusOverrides = new Map();
 const resourceCollectionNameOverrides = new Map();
 const resourceCollectionCountOverrides = new Map();
 const removedCollectionResourceIds = new Map();
-const createdDataAgentJobs = [];
 const createdUploadSessions = new Map();
 const createdUploadSessionIdsByIdempotency = new Map();
 const createdUploadResources = [];
@@ -2901,63 +2900,6 @@ const server = http.createServer(async (request, response) => {
     return;
   }
 
-  if (request.method === "GET" && url.pathname === "/v2/data-agent/jobs") {
-    sendJson(response, 200, { count: createdDataAgentJobs.length, jobs: createdDataAgentJobs });
-    return;
-  }
-
-  if (request.method === "POST" && url.pathname === "/v2/data-agent/jobs") {
-    let body = "";
-    for await (const chunk of request) {
-      body += chunk;
-    }
-    const payload = body ? JSON.parse(body) : {};
-    const resourceIds = Array.isArray(payload.resource_ids) ? payload.resource_ids : [];
-    const resourceCount =
-      resourceIds.length > 0
-        ? resourceIds.length
-        : payload.resource_query
-          ? resourcesMatchingQuery(payload.resource_query).length
-          : Number(payload.metadata?.query_result_count || 0);
-    const inputSelector = {
-      ...(payload.input_selector || {}),
-      ...(resourceIds.length > 0 ? { resource_ids: resourceIds } : {}),
-      ...(payload.source_collection_id ? { source_collection_id: payload.source_collection_id } : {}),
-      ...(payload.resource_query ? { resource_query: payload.resource_query } : {}),
-    };
-    const job = {
-      job_id: `data_agent_job_mock_${createdDataAgentJobs.length + 1}`,
-      owner_user_id: "user_mobile_smoke",
-      owner_org_id: "org_research",
-      owner_role: "owner",
-      project_id: payload.project_id || "project_nph",
-      job_type: payload.job_type || "extract_metadata",
-      status: "queued",
-      resource_count: resourceCount,
-      progress_completed: 0,
-      progress_total: resourceCount,
-      created_by_user_id: "user_mobile_smoke",
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-      input_selector: inputSelector,
-      output_summary: {},
-      metadata: payload.metadata || {},
-    };
-    const event = {
-      event_id: `data_agent_event_mock_${createdDataAgentJobs.length + 1}`,
-      job_id: job.job_id,
-      sequence: 1,
-      event_type: "data_agent.job.created",
-      actor_user_id: "user_mobile_smoke",
-      actor_org_id: "org_research",
-      ts: job.created_at,
-      message: "Data Agent job queued.",
-      metadata: {},
-    };
-    createdDataAgentJobs.unshift(job);
-    sendJson(response, 202, { job, events: [event] });
-    return;
-  }
 
   if (request.method === "POST" && url.pathname === "/v2/bisque/search") {
     let body = "";

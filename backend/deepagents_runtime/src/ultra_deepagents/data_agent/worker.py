@@ -434,134 +434,12 @@ def _event_id_part(value: str) -> str:
     return cleaned.strip("_")
 
 
-class DefaultDataAgentProcessor:
-    async def __call__(
-        self,
-        job: DataAgentJobEnvelope,
-        progress: DataAgentProgressFunc,
-    ) -> dict[str, Any]:
-        output_summary = _default_data_agent_output_summary(job)
-        await progress(
-            progress_completed=job.resource_count,
-            progress_total=job.resource_count,
-            message=f"Data Agent {_data_agent_template_display_name(job.job_type)} completed.",
-            event_metadata={"stage": output_summary.get("summary_kind", "metadata_summary")},
-        )
-        return output_summary
-
-
-def _default_data_agent_output_summary(job: DataAgentJobEnvelope) -> dict[str, Any]:
-    job_type = _string(job.job_type) or "extract_metadata"
-    base: dict[str, Any] = {
-        "job_type": job_type,
-        "resource_count": job.resource_count,
-        "resource_ids": list(job.resource_ids),
-        "summary": _default_data_agent_summary_text(job_type, job),
-    }
-    if job_type == "caption_resources":
-        return {
-            **base,
-            "summary_kind": "caption_generation",
-            "captions": [
-                {
-                    "resource_id": resource_id,
-                    "caption": f"{resource_id} is queued for deterministic metadata captioning.",
-                    "caption_source": "deterministic_queue_context",
-                }
-                for resource_id in job.resource_ids
-            ],
-        }
-    if job_type == "batch_tag_resources":
-        tags_added = _data_agent_tags(job)
-        return {
-            **base,
-            "summary_kind": "batch_tagging",
-            "tagged_resource_count": job.resource_count,
-            "tags_added": tags_added,
-        }
-    if job_type == "organize_resources":
-        return {
-            **base,
-            "summary_kind": "organization_plan",
-            "collection_suggestions": [
-                {
-                    "name": job.project_id or "Unassigned project",
-                    "rule": "project",
-                    "reason": "Groups resources by queue project context.",
-                    "resource_ids": list(job.resource_ids),
-                    "resource_count": job.resource_count,
-                }
-            ],
-        }
-    if job_type == "deduplicate_resources":
-        return {
-            **base,
-            "summary_kind": "duplicate_detection",
-            "duplicate_groups": [],
-            "duplicate_group_count": 0,
-            "duplicate_resource_count": 0,
-            "unique_resource_count": job.resource_count,
-        }
-    if job_type == "quality_check_resources":
-        return {
-            **base,
-            "summary_kind": "quality_check",
-            "warning_count": 0,
-            "warnings": [],
-        }
-    return {
-        **base,
-        "summary_kind": "metadata_extraction",
-        "selector": job.input_selector or {},
-        "metadata": job.metadata or {},
-    }
-
-
-def _data_agent_template_display_name(job_type: str) -> str:
-    normalized = _string(job_type)
-    if normalized == "caption_resources":
-        return "caption generation"
-    if normalized == "batch_tag_resources":
-        return "batch tagging"
-    if normalized == "organize_resources":
-        return "organization plan"
-    if normalized == "deduplicate_resources":
-        return "duplicate detection"
-    if normalized == "quality_check_resources":
-        return "quality check"
-    if normalized == "extract_metadata":
-        return "metadata extraction"
-    return "metadata summary"
-
-
-def _default_data_agent_summary_text(job_type: str, job: DataAgentJobEnvelope) -> str:
-    label = _data_agent_template_display_name(job_type)
-    return (
-        f"Prepared {label} for {job.resource_count} resources from the Data Agent queue envelope."
-    )
-
-
-def _data_agent_tags(job: DataAgentJobEnvelope) -> list[str]:
-    tags = _string_list((job.input_selector or {}).get("tags"))
-    if not tags:
-        tags = _string_list((job.metadata or {}).get("tags"))
-    seen: set[str] = set()
-    result: list[str] = []
-    for tag in tags:
-        key = tag.casefold()
-        if key in seen:
-            continue
-        seen.add(key)
-        result.append(tag)
-    return result
-
-
 class NATSDataAgentWorker:
     def __init__(
         self,
         settings: RuntimeSettings | None = None,
         *,
-        processor: DataAgentProcessorFunc | None = None,
+        processor: DataAgentProcessorFunc,
         job_status_func: DataAgentJobStatusFunc = fetch_control_plane_data_agent_job_status,
         lease_func: DataAgentLeaseFunc = acquire_control_plane_data_agent_job_lease,
         renew_lease_func: RenewDataAgentLeaseFunc = renew_control_plane_data_agent_job_lease,
@@ -571,7 +449,7 @@ class NATSDataAgentWorker:
         worker_heartbeat_func: WorkerHeartbeatFunc = post_control_plane_worker_heartbeat,
     ) -> None:
         self.settings = _data_agent_worker_identity(settings or RuntimeSettings.from_env())
-        self._processor = processor or DefaultDataAgentProcessor()
+        self._processor = processor
         self._job_status = job_status_func
         self._lease = lease_func
         self._renew_lease = renew_lease_func
@@ -1210,15 +1088,3 @@ def _string_list(value: Any) -> list[str]:
     if not isinstance(value, list | tuple):
         return []
     return [str(item).strip() for item in value if str(item).strip()]
-
-
-async def amain() -> None:
-    await NATSDataAgentWorker().run_forever()
-
-
-def main() -> None:
-    asyncio.run(amain())
-
-
-if __name__ == "__main__":
-    main()

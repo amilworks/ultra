@@ -51,10 +51,6 @@ import type {
   PrairieRetrainRequest,
   PrairieStatusResponse,
   ProgressEvent,
-  DataAgentJobControlRequest,
-  DataAgentJobCreateRequest,
-  DataAgentJobListResponse,
-  DataAgentJobResponse,
   ResourceCollectionAddResourcesResponse,
   ResourceCollectionCreateRequest,
   ResourceCollectionListResponse,
@@ -4963,87 +4959,6 @@ export class ApiClient {
       return parseError(response);
     }
     return (await response.json()) as ResourceListResponse;
-  }
-
-  async createDataAgentJob(request: DataAgentJobCreateRequest): Promise<DataAgentJobResponse> {
-    const response = await fetch(buildUrl(this.baseUrl, "/v2/data-agent/jobs"), {
-      method: "POST",
-      headers: this.headers({ "Content-Type": "application/json" }),
-      body: JSON.stringify(request),
-      credentials: "include",
-    });
-    if (!response.ok) {
-      return parseError(response);
-    }
-    return (await response.json()) as DataAgentJobResponse;
-  }
-
-  async listDataAgentJobs(options?: {
-    limit?: number;
-    offset?: number;
-    status?: string;
-    jobType?: string;
-    projectId?: string;
-  }): Promise<DataAgentJobListResponse> {
-    const params: Record<string, string> = {
-      limit: String(Math.max(1, Math.min(1000, Number(options?.limit) || 200))),
-      offset: String(Math.max(0, Number(options?.offset) || 0)),
-    };
-    const status = String(options?.status ?? "").trim();
-    if (status) {
-      params.status = status;
-    }
-    const jobType = String(options?.jobType ?? "").trim();
-    if (jobType) {
-      params.job_type = jobType;
-    }
-    const projectId = String(options?.projectId ?? "").trim();
-    if (projectId) {
-      params.project_id = projectId;
-    }
-    const response = await fetch(buildUrl(this.baseUrl, "/v2/data-agent/jobs", params), {
-      method: "GET",
-      headers: this.headers(),
-      credentials: "include",
-    });
-    if (!response.ok) {
-      return parseError(response);
-    }
-    return (await response.json()) as DataAgentJobListResponse;
-  }
-
-  async getDataAgentJob(jobId: string): Promise<DataAgentJobResponse> {
-    const response = await fetch(
-      buildUrl(this.baseUrl, `/v2/data-agent/jobs/${encodeURIComponent(jobId)}`),
-      {
-        method: "GET",
-        headers: this.headers(),
-        credentials: "include",
-      }
-    );
-    if (!response.ok) {
-      return parseError(response);
-    }
-    return (await response.json()) as DataAgentJobResponse;
-  }
-
-  async controlDataAgentJob(
-    jobId: string,
-    request: DataAgentJobControlRequest
-  ): Promise<DataAgentJobResponse> {
-    const response = await fetch(
-      buildUrl(this.baseUrl, `/v2/data-agent/jobs/${encodeURIComponent(jobId)}/control`),
-      {
-        method: "POST",
-        headers: this.headers({ "Content-Type": "application/json" }),
-        body: JSON.stringify(request),
-        credentials: "include",
-      }
-    );
-    if (!response.ok) {
-      return parseError(response);
-    }
-    return (await response.json()) as DataAgentJobResponse;
   }
 
   // Fetch a single resource by id (GET /v2/resources/{file_id}). Used to restore a

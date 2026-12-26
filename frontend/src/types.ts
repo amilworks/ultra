@@ -915,94 +915,6 @@ export type ResourceCollectionRemoveResourcesResponse = {
   memberships: ResourceCollectionMembershipRecord[];
 };
 
-export type ResourceQuery = {
-  q?: string;
-  kind?: string;
-  source?: string;
-  project_id?: string | null;
-  sharing?: string;
-  tags?: string[];
-  descriptors?: string[];
-  metadata_filters?: ResourceMetadataFilter[];
-  created_after?: string;
-  created_before?: string;
-  processing_status?: string;
-};
-
-export type DataAgentJobRecord = {
-  job_id: string;
-  owner_user_id: string;
-  owner_org_id?: string | null;
-  owner_role?: string | null;
-  project_id?: string | null;
-  job_type:
-    | "caption_resources"
-    | "extract_metadata"
-    | "organize_resources"
-    | "deduplicate_resources"
-    | "quality_check_resources"
-    | "batch_tag_resources"
-    | string;
-  status: "queued" | "running" | "succeeded" | "failed" | "canceled" | string;
-  resource_count: number;
-  progress_completed: number;
-  progress_total: number;
-  error?: string | null;
-  created_by_user_id?: string | null;
-  created_at: string;
-  updated_at: string;
-  started_at?: string | null;
-  completed_at?: string | null;
-  input_selector?: Record<string, unknown> | null;
-  output_summary?: Record<string, unknown> | null;
-  metadata?: Record<string, unknown> | null;
-};
-
-export type DataAgentJobEventRecord = {
-  event_id: string;
-  job_id: string;
-  sequence: number;
-  event_type: string;
-  actor_user_id?: string | null;
-  actor_org_id?: string | null;
-  ts: string;
-  message?: string | null;
-  metadata?: Record<string, unknown> | null;
-};
-
-export type DataAgentJobCreateRequest = {
-  job_type:
-    | "caption_resources"
-    | "extract_metadata"
-    | "organize_resources"
-    | "deduplicate_resources"
-    | "quality_check_resources"
-    | "batch_tag_resources"
-    | string;
-  resource_ids?: string[];
-  source_collection_id?: string | null;
-  project_id?: string | null;
-  resource_query?: ResourceQuery | null;
-  input_selector?: Record<string, unknown> | null;
-  metadata?: Record<string, unknown> | null;
-};
-
-export type DataAgentJobControlRequest = {
-  action: "cancel" | "retry" | string;
-  reason?: string | null;
-  metadata?: Record<string, unknown> | null;
-};
-
-export type DataAgentJobResponse = {
-  job: DataAgentJobRecord;
-  events: DataAgentJobEventRecord[];
-};
-
-export type DataAgentJobListResponse = {
-  count: number;
-  jobs: DataAgentJobRecord[];
-};
-
 export type ConversationRecord = {
   conversation_id: string;
   title: string;
@@ -1080,7 +992,6 @@ export type AdminRuntimeSummary = {
   dispatch_mode: string;
   job_transport: string;
   event_transport: string;
-  stub_worker_enabled: boolean;
   nats_configured: boolean;
   nats_stream?: string;
   nats_jobs_subject?: string;

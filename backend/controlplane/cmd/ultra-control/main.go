@@ -56,34 +56,6 @@ func main() {
 	server := newControlHTTPServer(cfg, application.Handler)
 
 	errs := make(chan error, 1)
-	if application.JobSource != nil && application.Worker != nil {
-		go func() {
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case job := <-application.JobSource:
-					if err := application.Worker.RunJob(ctx, job); err != nil && !errors.Is(err, context.Canceled) {
-						logger.Error("worker job failed", "run_id", job.RunID, "error", err)
-					}
-				}
-			}
-		}()
-	}
-	if application.DataAgentJobSource != nil && application.DataAgentWorker != nil {
-		go func() {
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case job := <-application.DataAgentJobSource:
-					if err := application.DataAgentWorker.RunJob(ctx, job); err != nil && !errors.Is(err, context.Canceled) {
-						logger.Error("data agent worker job failed", "job_id", job.JobID, "error", err)
-					}
-				}
-			}
-		}()
-	}
 	go func() {
 		logger.Info("starting control plane", "addr", cfg.HTTPAddr)
 		errs <- server.ListenAndServe()

@@ -247,8 +247,9 @@ func TestAppStartRecoversExpiredRunLeases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateRun: %v", err)
 	}
+	jobs := application.Bus.(*eventbus.MemoryBus).Jobs()
 	select {
-	case <-application.JobSource:
+	case <-jobs:
 	case <-time.After(time.Second):
 		t.Fatalf("expected initial job")
 	}
@@ -266,7 +267,7 @@ func TestAppStartRecoversExpiredRunLeases(t *testing.T) {
 	}
 
 	select {
-	case job := <-application.JobSource:
+	case job := <-jobs:
 		if job.RunID != run.RunID || job.DispatchID == "" {
 			t.Fatalf("recovery job = %+v, want fresh dispatch for %s", job, run.RunID)
 		}
@@ -349,7 +350,7 @@ func TestAppStartRecoversExpiredDataAgentJobLeases(t *testing.T) {
 	}
 
 	select {
-	case recovered := <-application.DataAgentJobSource:
+	case recovered := <-application.Bus.(*eventbus.MemoryBus).DataAgentJobs():
 		if recovered.JobID != job.JobID || recovered.DispatchID == "" || recovered.OwnerUserID != "alice" || recovered.OwnerOrgID != "org-a" {
 			t.Fatalf("recovered data-agent job = %+v, want fresh dispatch for %s", recovered, job.JobID)
 		}
@@ -442,84 +443,6 @@ func TestRecoverExpiredDataAgentJobLeasesRetriesDispatchAfterPublishFailure(t *t
 	}
 	if got := events[len(events)-1].EventType; got != "data_agent.job.dispatched" {
 		t.Fatalf("last event after retry = %s, want data_agent.job.dispatched", got)
-	}
-}
-
-func TestNewAppWiresLocalDataAgentWorker(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	application, err := New(config.Config{AppVersion: "test-version"})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	if application.DataAgentJobSource == nil {
-		t.Fatalf("DataAgentJobSource = nil, want local memory data-agent job source")
-	}
-	if application.DataAgentWorker == nil {
-		t.Fatalf("DataAgentWorker = nil, want local data-agent worker")
-	}
-	mem, ok := application.Store.(*store.MemoryStore)
-	if !ok {
-		t.Fatalf("store = %T, want memory store", application.Store)
-	}
-	if _, err := mem.UpsertResource(ctx, domain.UpsertResourceInput{
-		ResourceID:   "file_app_data_agent",
-		OriginalName: "app-nph.nii.gz",
-		ContentType:  "application/x-nifti",
-		SizeBytes:    256,
-		SHA256:       "sha-app-data-agent",
-		ResourceKind: "file",
-		SourceType:   "upload",
-		OwnerUserID:  "alice",
-		OwnerOrgID:   "org-a",
-		Status:       "active",
-		CreatedAt:    time.Now().UTC(),
-		UpdatedAt:    time.Now().UTC(),
-	}); err != nil {
-		t.Fatalf("UpsertResource: %v", err)
-	}
-	job, err := mem.CreateDataAgentJob(ctx, domain.CreateDataAgentJobInput{
-		JobID:           "data_agent_job_app_worker",
-		OwnerUserID:     "alice",
-		OwnerOrgID:      "org-a",
-		JobType:         "extract_metadata",
-		ResourceIDs:     []string{"file_app_data_agent"},
-		InputSelector:   domain.JSONMap{"resource_ids": []any{"file_app_data_agent"}},
-		CreatedByUserID: "alice",
-		CreatedAt:       time.Now().UTC(),
-	})
-	if err != nil {
-		t.Fatalf("CreateDataAgentJob: %v", err)
-	}
-	publisher, ok := application.Bus.(eventbus.DataAgentJobPublisher)
-	if !ok {
-		t.Fatalf("bus = %T, want data-agent publisher", application.Bus)
-	}
-	if err := publisher.PublishDataAgentJob(ctx, eventbus.DataAgentJob{
-		JobID:         job.JobID,
-		OwnerUserID:   "alice",
-		OwnerOrgID:    "org-a",
-		JobType:       "extract_metadata",
-		ResourceIDs:   []string{"file_app_data_agent"},
-		ResourceCount: 1,
-	}); err != nil {
-		t.Fatalf("PublishDataAgentJob: %v", err)
-	}
-	var queued eventbus.DataAgentJob
-	select {
-	case queued = <-application.DataAgentJobSource:
-	case <-time.After(time.Second):
-		t.Fatalf("expected local data-agent job")
-	}
-	if err := application.DataAgentWorker.RunJob(ctx, queued); err != nil {
-		t.Fatalf("DataAgentWorker.RunJob: %v", err)
-	}
-	loaded, err := mem.GetDataAgentJobForUser(ctx, job.JobID, "alice", "org-a")
-	if err != nil {
-		t.Fatalf("GetDataAgentJobForUser: %v", err)
-	}
-	if loaded.Status != "succeeded" || loaded.OutputSummary["summary"] == "" {
-		t.Fatalf("loaded data-agent job = %+v, want succeeded metadata summary", loaded)
 	}
 }
 

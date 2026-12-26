@@ -733,21 +733,6 @@ paths:
               schema:
                 $ref: "#/components/schemas/V2ResourceCollectionRemoveResourcesResponse"
   /v2/data-agent/jobs:
-    post:
-      operationId: createV2DataAgentJob
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/V2DataAgentJobCreateRequest"
-      responses:
-        "202":
-          description: Durable Data Agent job queued for background execution
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2DataAgentJobResponse"
     get:
       operationId: listV2DataAgentJobs
       parameters:
@@ -5224,7 +5209,6 @@ components:
         dispatch_mode: { type: string }
         job_transport: { type: string }
         event_transport: { type: string }
-        stub_worker_enabled: { type: boolean }
         nats_configured: { type: boolean }
         nats_stream: { type: string }
         nats_jobs_subject: { type: string }
@@ -7095,29 +7079,6 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/V2ResourceCollectionMembershipRecord"
-    V2ResourceQuery:
-      type: object
-      properties:
-        q: { type: string }
-        kind: { type: string }
-        source: { type: string }
-        project_id: { type: string }
-        sharing: { type: string }
-        tags:
-          type: array
-          items: { type: string }
-        descriptors:
-          type: array
-          items: { type: string }
-        metadata_filters:
-          type: array
-          items:
-            $ref: "#/components/schemas/V2ResourceMetadataFilter"
-        created_after: { type: string }
-        created_before: { type: string }
-        processing_status:
-          type: string
-          enum: [all, caption_ready, metadata_ready, tags_ready, qc_complete, dedupe_checked, organization_ready, data_agent_ready, needs_caption, needs_metadata, data_agent_failed]
     V2ResourceMetadataFilter:
       type: object
       required: [path, operator]
@@ -7140,9 +7101,7 @@ components:
         owner_org_id: { type: string, nullable: true }
         owner_role: { type: string, nullable: true }
         project_id: { type: string, nullable: true }
-        job_type:
-          type: string
-          enum: [caption_resources, extract_metadata, organize_resources, deduplicate_resources, quality_check_resources, batch_tag_resources]
+        job_type: { type: string }
         status:
           type: string
           enum: [queued, running, succeeded, failed, canceled]
@@ -7176,26 +7135,6 @@ components:
         actor_org_id: { type: string, nullable: true }
         ts: { type: string }
         message: { type: string, nullable: true }
-        metadata:
-          type: object
-          additionalProperties: true
-    V2DataAgentJobCreateRequest:
-      type: object
-      required: [job_type]
-      properties:
-        job_type:
-          type: string
-          enum: [caption_resources, extract_metadata, organize_resources, deduplicate_resources, quality_check_resources, batch_tag_resources]
-        resource_ids:
-          type: array
-          items: { type: string }
-        source_collection_id: { type: string, nullable: true }
-        project_id: { type: string, nullable: true }
-        resource_query:
-          $ref: "#/components/schemas/V2ResourceQuery"
-        input_selector:
-          type: object
-          additionalProperties: true
         metadata:
           type: object
           additionalProperties: true

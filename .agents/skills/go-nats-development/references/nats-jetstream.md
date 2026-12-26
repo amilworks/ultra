@@ -19,7 +19,7 @@ resolve symbols and current constants before relying on line numbers or defaults
   Python worker. Do not change this without revisiting dedup/ordering end to end.
 - Runtime summary strings: `DispatchMode/JobTransport = "nats_jetstream"`,
   `EventTransport = "nats_jetstream_to_local_fanout"`.
-- No NATS URL → MemoryBus everywhere + in-process StubWorker (local dev mode).
+- No NATS URL → MemoryBus everywhere and no worker: runs stay queued (tests, API-only development).
 
 ## Stream
 

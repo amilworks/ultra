@@ -718,7 +718,6 @@ func NewRouter(deps ServerDeps) http.Handler {
 			r.Get("/resource-collections/{collection_id}/resources", deps.handleListResourceCollectionResources)
 			r.Get("/resource-collections/{collection_id}/download", deps.handleDownloadResourceCollection)
 			r.Delete("/resource-collections/{collection_id}/resources/{file_id}", deps.handleRemoveResourceFromCollection)
-			r.Post("/data-agent/jobs", deps.handleCreateDataAgentJob)
 			r.Get("/data-agent/jobs", deps.handleListDataAgentJobs)
 			r.Get("/data-agent/jobs/{job_id}", deps.handleGetDataAgentJob)
 			r.Post("/data-agent/jobs/{job_id}/events", deps.handleAppendDataAgentJobEvent)
@@ -2228,30 +2227,6 @@ type removeResourcesFromCollectionResponse struct {
 	Memberships  []domain.ResourceCollectionMembershipRecord `json:"memberships"`
 }
 
-type resourceQueryRequest struct {
-	Query            string                          `json:"q"`
-	Kind             string                          `json:"kind"`
-	Source           string                          `json:"source"`
-	ProjectID        string                          `json:"project_id"`
-	Sharing          string                          `json:"sharing"`
-	Tags             []string                        `json:"tags"`
-	Descriptors      []string                        `json:"descriptors"`
-	MetadataFilters  []domain.ResourceMetadataFilter `json:"metadata_filters"`
-	CreatedAfter     string                          `json:"created_after"`
-	CreatedBefore    string                          `json:"created_before"`
-	ProcessingStatus string                          `json:"processing_status"`
-}
-
-type createDataAgentJobRequest struct {
-	JobType            string                `json:"job_type"`
-	ResourceIDs        []string              `json:"resource_ids"`
-	SourceCollectionID string                `json:"source_collection_id"`
-	ProjectID          string                `json:"project_id"`
-	ResourceQuery      *resourceQueryRequest `json:"resource_query"`
-	InputSelector      domain.JSONMap        `json:"input_selector"`
-	Metadata           domain.JSONMap        `json:"metadata"`
-}
-
 type updateDataAgentJobStatusRequest struct {
 	Status            string         `json:"status"`
 	ProgressCompleted int            `json:"progress_completed"`
@@ -2330,7 +2305,6 @@ type RuntimeSummary struct {
 	DispatchMode             string  `json:"dispatch_mode"`
 	JobTransport             string  `json:"job_transport"`
 	EventTransport           string  `json:"event_transport"`
-	StubWorkerEnabled        bool    `json:"stub_worker_enabled"`
 	NATSConfigured           bool    `json:"nats_configured"`
 	NATSStream               string  `json:"nats_stream,omitempty"`
 	NATSJobsSubject          string  `json:"nats_jobs_subject,omitempty"`
@@ -5627,179 +5601,6 @@ func (deps ServerDeps) handleListResourceCollectionResources(w http.ResponseWrit
 	writeJSON(w, http.StatusOK, resourcesResponse{Count: page.TotalCount, Resources: records})
 }
 
-func (deps ServerDeps) handleCreateDataAgentJob(w http.ResponseWriter, r *http.Request) {
-	jobs, ok := deps.dataAgentJobStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "data agent jobs are not configured"})
-		return
-	}
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	var req createDataAgentJobRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	jobType, err := normalizeDataAgentJobType(req.JobType)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	sourceCollectionID := strings.TrimSpace(req.SourceCollectionID)
-	resourceIDs := uniqueTrimmedStringValues(req.ResourceIDs)
-	resourceQuery := resourceQueryFromRequest(req.ResourceQuery)
-	if len(resourceIDs) == 0 && sourceCollectionID != "" && resourceQuery == nil {
-		collections, ok := deps.resourceCollectionStore()
-		if !ok {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource collections are not configured"})
-			return
-		}
-		page, err := collections.ListResourcesForCollectionForUser(r.Context(), domain.ResourceCollectionResourceListInput{
-			CollectionID: sourceCollectionID,
-			UserID:       principal.UserID,
-			OrgID:        principal.OrgID,
-			Limit:        uploadSessionMaxFilesPerBatch,
-		})
-		if err != nil {
-			writeStoreError(w, err)
-			return
-		}
-		if page.TotalCount > len(page.Resources) {
-			writeError(w, http.StatusBadRequest, errors.New("source collection contains too many resources for one data-agent job"))
-			return
-		}
-		resourceIDs = make([]string, 0, len(page.Resources))
-		for _, resource := range page.Resources {
-			resourceIDs = append(resourceIDs, resource.ResourceID)
-		}
-	}
-	if len(resourceIDs) == 0 && sourceCollectionID == "" && resourceQuery == nil {
-		writeError(w, http.StatusBadRequest, errors.New("resource_ids, source_collection_id, or resource_query is required"))
-		return
-	}
-	resourceCount := len(resourceIDs)
-	if len(resourceIDs) == 0 && resourceQuery != nil {
-		resourceCount, err = deps.countDataAgentQueryResources(r.Context(), principal, sourceCollectionID, resourceQuery)
-		if err != nil {
-			writeStoreError(w, err)
-			return
-		}
-		if resourceCount > domain.DataAgentQueryResourceHardLimit {
-			writeError(w, http.StatusBadRequest, fmt.Errorf("resource query matched %d resources, above one data-agent job limit %d", resourceCount, domain.DataAgentQueryResourceHardLimit))
-			return
-		}
-	}
-	inputSelector := mapOrEmptyJSON(req.InputSelector)
-	if len(resourceIDs) > 0 {
-		inputSelector["resource_ids"] = append([]string(nil), resourceIDs...)
-	}
-	if sourceCollectionID != "" {
-		inputSelector["source_collection_id"] = sourceCollectionID
-	}
-	if resourceQuery != nil {
-		inputSelector["resource_query"] = resourceQuerySelector(resourceQuery)
-	}
-	job, err := jobs.CreateDataAgentJob(r.Context(), domain.CreateDataAgentJobInput{
-		OwnerUserID:     principal.UserID,
-		OwnerOrgID:      principal.OrgID,
-		OwnerRole:       principal.Role,
-		ProjectID:       strings.TrimSpace(req.ProjectID),
-		JobType:         jobType,
-		Status:          "queued",
-		ResourceIDs:     resourceIDs,
-		ResourceCount:   resourceCount,
-		InputSelector:   inputSelector,
-		CreatedByUserID: principal.UserID,
-		CreatedAt:       domain.Now(),
-		Metadata:        mapOrEmptyJSON(req.Metadata),
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	for _, resourceID := range resourceIDs {
-		deps.recordResourceEvent(r.Context(), resourceID, principal, "resource.data_agent_job_queued", domain.JSONMap{
-			"job_id":               job.JobID,
-			"job_type":             job.JobType,
-			"source_collection_id": sourceCollectionID,
-		})
-	}
-	if err := deps.dispatchDataAgentJob(r.Context(), jobs, job, principal); err != nil {
-		writeError(w, http.StatusServiceUnavailable, err)
-		return
-	}
-	events, err := jobs.ListDataAgentJobEvents(r.Context(), job.JobID, principal.UserID, principal.OrgID, parseLimit(r, 200))
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusAccepted, dataAgentJobResponse{Job: job, Events: events})
-}
-
-func (deps ServerDeps) countDataAgentQueryResources(ctx context.Context, principal requestPrincipal, sourceCollectionID string, query *domain.ResourceQuery) (int, error) {
-	if query == nil {
-		return 0, nil
-	}
-	if sourceCollectionID != "" {
-		collections, ok := deps.resourceCollectionStore()
-		if !ok {
-			return 0, errors.New("resource collections are not configured")
-		}
-		page, err := collections.ListResourcesForCollectionForUser(ctx, domain.ResourceCollectionResourceListInput{
-			CollectionID:     sourceCollectionID,
-			UserID:           principal.UserID,
-			OrgID:            principal.OrgID,
-			Query:            query.Query,
-			Kind:             query.Kind,
-			Source:           query.Source,
-			ProjectID:        query.ProjectID,
-			Sharing:          query.Sharing,
-			Tags:             query.Tags,
-			Descriptors:      query.Descriptors,
-			MetadataFilters:  query.MetadataFilters,
-			CreatedAfter:     query.CreatedAfter,
-			CreatedBefore:    query.CreatedBefore,
-			ProcessingStatus: query.ProcessingStatus,
-			Limit:            1,
-		})
-		if err != nil {
-			return 0, err
-		}
-		return page.TotalCount, nil
-	}
-	catalog, ok := deps.resourceCatalogStore()
-	if !ok {
-		return 0, errors.New("resource catalog is not configured")
-	}
-	page, err := catalog.ListResourcesForUser(ctx, domain.ResourceListInput{
-		UserID:           principal.UserID,
-		OrgID:            principal.OrgID,
-		Query:            query.Query,
-		Kind:             query.Kind,
-		Source:           query.Source,
-		ProjectID:        query.ProjectID,
-		Sharing:          query.Sharing,
-		Tags:             query.Tags,
-		Descriptors:      query.Descriptors,
-		MetadataFilters:  query.MetadataFilters,
-		CreatedAfter:     query.CreatedAfter,
-		CreatedBefore:    query.CreatedBefore,
-		ProcessingStatus: query.ProcessingStatus,
-		Limit:            1,
-	})
-	if err != nil {
-		return 0, err
-	}
-	return page.TotalCount, nil
-}
-
 func (deps ServerDeps) handleListDataAgentJobs(w http.ResponseWriter, r *http.Request) {
 	jobs, ok := deps.dataAgentJobStore()
 	if !ok {
@@ -6143,16 +5944,6 @@ func normalizeResourceCollectionType(value string) (string, error) {
 	}
 }
 
-func normalizeDataAgentJobType(value string) (string, error) {
-	value = strings.ToLower(strings.TrimSpace(value))
-	switch value {
-	case "caption_resources", "extract_metadata", "organize_resources", "deduplicate_resources", "quality_check_resources", "batch_tag_resources":
-		return value, nil
-	default:
-		return "", errors.New("job_type must be caption_resources, extract_metadata, organize_resources, deduplicate_resources, quality_check_resources, or batch_tag_resources")
-	}
-}
-
 func normalizeDataAgentJobStatus(value string) (string, error) {
 	value = strings.ToLower(strings.TrimSpace(value))
 	switch value {
@@ -6349,118 +6140,6 @@ func validateResourceMetadataFilter(path string, operator string, value string) 
 		return errors.New("metadata_filter value is required")
 	}
 	return nil
-}
-
-func resourceQueryFromRequest(req *resourceQueryRequest) *domain.ResourceQuery {
-	if req == nil {
-		return nil
-	}
-	query := strings.TrimSpace(req.Query)
-	kind := strings.ToLower(strings.TrimSpace(req.Kind))
-	source := strings.ToLower(strings.TrimSpace(req.Source))
-	projectID := strings.TrimSpace(req.ProjectID)
-	sharing := strings.ToLower(strings.TrimSpace(req.Sharing))
-	tags := uniqueTrimmedStringValues(req.Tags)
-	descriptors := uniqueTrimmedStringValues(req.Descriptors)
-	metadataFilters := normalizeResourceMetadataFilters(req.MetadataFilters)
-	createdAfter := normalizeResourceQueryCreatedBound(req.CreatedAfter, false)
-	createdBefore := normalizeResourceQueryCreatedBound(req.CreatedBefore, true)
-	processingStatus := normalizeResourceProcessingStatus(req.ProcessingStatus)
-	if query == "" && kind == "" && source == "" && projectID == "" && sharing == "" && len(tags) == 0 && len(descriptors) == 0 && len(metadataFilters) == 0 && createdAfter.IsZero() && createdBefore.IsZero() && processingStatus == "" {
-		return nil
-	}
-	return &domain.ResourceQuery{
-		Query:            query,
-		Kind:             kind,
-		Source:           source,
-		ProjectID:        projectID,
-		Sharing:          sharing,
-		Tags:             tags,
-		Descriptors:      descriptors,
-		MetadataFilters:  metadataFilters,
-		CreatedAfter:     createdAfter,
-		CreatedBefore:    createdBefore,
-		ProcessingStatus: processingStatus,
-	}
-}
-
-func normalizeResourceQueryCreatedBound(value string, endOfDay bool) time.Time {
-	ts, err := parseResourceCreatedBound(value, endOfDay)
-	if err != nil {
-		return time.Time{}
-	}
-	return ts
-}
-
-func normalizeResourceProcessingStatus(value string) string {
-	processingStatus, err := validateResourceProcessingStatus(value)
-	if err != nil {
-		return ""
-	}
-	return processingStatus
-}
-
-func normalizeResourceMetadataFilters(filters []domain.ResourceMetadataFilter) []domain.ResourceMetadataFilter {
-	out := make([]domain.ResourceMetadataFilter, 0, len(filters))
-	for _, filter := range filters {
-		path := strings.TrimSpace(filter.Path)
-		operator := strings.ToLower(strings.TrimSpace(filter.Operator))
-		value := strings.TrimSpace(filter.Value)
-		if validateResourceMetadataFilter(path, operator, value) != nil {
-			continue
-		}
-		out = append(out, domain.ResourceMetadataFilter{Path: path, Operator: operator, Value: value})
-	}
-	return out
-}
-
-func resourceQuerySelector(query *domain.ResourceQuery) domain.JSONMap {
-	if query == nil {
-		return nil
-	}
-	selector := domain.JSONMap{}
-	if strings.TrimSpace(query.Query) != "" {
-		selector["q"] = strings.TrimSpace(query.Query)
-	}
-	if strings.TrimSpace(query.Kind) != "" {
-		selector["kind"] = strings.TrimSpace(query.Kind)
-	}
-	if strings.TrimSpace(query.Source) != "" {
-		selector["source"] = strings.TrimSpace(query.Source)
-	}
-	if strings.TrimSpace(query.ProjectID) != "" {
-		selector["project_id"] = strings.TrimSpace(query.ProjectID)
-	}
-	if strings.TrimSpace(query.Sharing) != "" {
-		selector["sharing"] = strings.TrimSpace(query.Sharing)
-	}
-	if len(query.Tags) > 0 {
-		selector["tags"] = append([]string(nil), query.Tags...)
-	}
-	if len(query.Descriptors) > 0 {
-		selector["descriptors"] = append([]string(nil), query.Descriptors...)
-	}
-	if len(query.MetadataFilters) > 0 {
-		filters := make([]domain.JSONMap, 0, len(query.MetadataFilters))
-		for _, filter := range query.MetadataFilters {
-			filters = append(filters, domain.JSONMap{
-				"path":     filter.Path,
-				"operator": filter.Operator,
-				"value":    filter.Value,
-			})
-		}
-		selector["metadata_filters"] = filters
-	}
-	if !query.CreatedAfter.IsZero() {
-		selector["created_after"] = query.CreatedAfter.UTC().Format(time.RFC3339Nano)
-	}
-	if !query.CreatedBefore.IsZero() {
-		selector["created_before"] = query.CreatedBefore.UTC().Format(time.RFC3339Nano)
-	}
-	if strings.TrimSpace(query.ProcessingStatus) != "" {
-		selector["processing_status"] = strings.TrimSpace(query.ProcessingStatus)
-	}
-	return selector
 }
 
 func resourceVisibleToPrincipal(resource resourceRecord, principal requestPrincipal) bool {

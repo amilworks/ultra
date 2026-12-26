@@ -1213,6 +1213,22 @@ func TestMemoryBusPublishJobBuffersThousandJobBurstWhenWorkerIsStarting(t *testi
 	}
 }
 
+func TestMemoryBusPublishReportsAFullQueue(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	bus := NewMemoryBus()
+	for i := 0; i < jobBufferSize; i++ {
+		if err := bus.PublishJob(ctx, Job{RunID: "run-unread"}); err != nil {
+			t.Fatalf("PublishJob %d: %v", i+1, err)
+		}
+	}
+	if err := bus.PublishJob(ctx, Job{RunID: "run-unread"}); err == nil || ctx.Err() != nil {
+		t.Fatalf("PublishJob on a full queue = %v (context: %v), want an immediate error", err, ctx.Err())
+	}
+}
+
 func TestMemoryBusPublishesDataAgentJobs(t *testing.T) {
 	t.Parallel()
 

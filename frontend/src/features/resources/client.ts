@@ -24,9 +24,6 @@ export type ResourceProcessingFilter =
   | "needs_metadata"
   | "data_agent_failed";
 import type {
-  DataAgentJobCreateRequest,
-  DataAgentJobListResponse,
-  DataAgentJobResponse,
   ResourceCollectionListResponse,
   ResourceCollectionRemoveResourcesResponse,
   ResourceCollectionResponse,
@@ -54,40 +51,6 @@ export type ResourceLibraryQuery = {
   metadataFilters?: ResourceMetadataFilter[];
   createdAfter?: string;
   createdBefore?: string;
-};
-
-export type DataAgentJobQuery = {
-  limit?: number;
-  offset?: number;
-  status?: string;
-  jobType?: string;
-  projectId?: string;
-};
-
-export type ResourceSelectionQuery = {
-  query?: string;
-  kind?: ResourceKindFilter;
-  source?: ResourceSourceFilter;
-  sharing?: ResourceSharingFilter;
-  processingStatus?: ResourceProcessingFilter;
-  tags?: string[];
-  descriptors?: string[];
-  metadataFilters?: ResourceMetadataFilter[];
-  createdAfter?: string;
-  createdBefore?: string;
-  projectId?: string;
-  sourceCollectionId?: string;
-};
-
-export type ResourceDataAgentJobLaunchRequest = {
-  jobType: DataAgentJobCreateRequest["job_type"];
-  resourceIds?: string[];
-  sourceCollectionId?: string | null;
-  resourceQuery?: ResourceSelectionQuery | null;
-  projectId?: string | null;
-  inputSelector?: Record<string, unknown> | null;
-  tags?: string[];
-  metadata?: Record<string, unknown> | null;
 };
 
 export type ResourceShareGrantDraft = {
@@ -313,94 +276,3 @@ export const revokeResourceShareGrant = (
 ): Promise<ResourceShareGrantResponse> =>
   apiClient.revokeResourceShareGrant(resourceId.trim(), grantId.trim());
 
-export const loadDataAgentJobs = (
-  apiClient: ApiClient,
-  query: DataAgentJobQuery = {}
-): Promise<DataAgentJobListResponse> =>
-  apiClient.listDataAgentJobs({
-    limit: query.limit ?? 8,
-    offset: query.offset ?? 0,
-    status: query.status,
-    jobType: query.jobType,
-    projectId: query.projectId,
-  });
-
-export const startResourceDataAgentJob = (
-  apiClient: ApiClient,
-  request: ResourceDataAgentJobLaunchRequest
-): Promise<DataAgentJobResponse> => {
-  const resourceIds = Array.from(
-    new Set((request.resourceIds ?? []).map((fileId) => fileId.trim()).filter(Boolean))
-  );
-  const sourceCollectionId = String(request.sourceCollectionId ?? "").trim() || undefined;
-  const projectId = String(request.projectId ?? "").trim() || undefined;
-  const tags = uniqueTrimmedStrings(request.tags);
-  const resourceQueryTags = uniqueTrimmedStrings(request.resourceQuery?.tags);
-  const resourceQueryDescriptors = uniqueTrimmedStrings(request.resourceQuery?.descriptors);
-  const resourceQueryMetadataFilters = (request.resourceQuery?.metadataFilters ?? [])
-    .map((filter) => ({
-      path: String(filter.path ?? "").trim(),
-      operator: String(filter.operator ?? "").trim().toLowerCase(),
-      value: String(filter.value ?? "").trim(),
-    }))
-    .filter((filter) => filter.path && filter.operator && (filter.operator === "exists" || filter.value));
-  const resourceQuery = request.resourceQuery
-    ? {
-        q: String(request.resourceQuery.query ?? "").trim() || undefined,
-        kind:
-          request.resourceQuery.kind && request.resourceQuery.kind !== "all"
-            ? String(request.resourceQuery.kind).trim()
-            : undefined,
-        source:
-          request.resourceQuery.source && request.resourceQuery.source !== "all"
-            ? String(request.resourceQuery.source).trim()
-            : undefined,
-        sharing:
-          request.resourceQuery.sharing && request.resourceQuery.sharing !== "all"
-            ? String(request.resourceQuery.sharing).trim()
-            : undefined,
-        processing_status:
-          request.resourceQuery.processingStatus && request.resourceQuery.processingStatus !== "all"
-            ? String(request.resourceQuery.processingStatus).trim()
-            : undefined,
-        project_id: String(request.resourceQuery.projectId ?? "").trim() || undefined,
-        tags: resourceQueryTags.length > 0 ? resourceQueryTags : undefined,
-        descriptors: resourceQueryDescriptors.length > 0 ? resourceQueryDescriptors : undefined,
-        metadata_filters:
-          resourceQueryMetadataFilters.length > 0 ? resourceQueryMetadataFilters : undefined,
-        created_after: String(request.resourceQuery.createdAfter ?? "").trim() || undefined,
-        created_before: String(request.resourceQuery.createdBefore ?? "").trim() || undefined,
-      }
-    : null;
-  const hasResourceQuery = Boolean(
-    resourceQuery &&
-      (resourceQuery.q ||
-        resourceQuery.kind ||
-        resourceQuery.source ||
-        resourceQuery.sharing ||
-        resourceQuery.processing_status ||
-        resourceQuery.project_id ||
-        (resourceQuery.tags?.length ?? 0) > 0 ||
-        (resourceQuery.descriptors?.length ?? 0) > 0 ||
-        (resourceQuery.metadata_filters?.length ?? 0) > 0 ||
-        resourceQuery.created_after ||
-        resourceQuery.created_before)
-  );
-  const inputSelector = {
-    ...(request.inputSelector ?? {}),
-    ...(tags.length > 0 ? { tags } : {}),
-  };
-  return apiClient.createDataAgentJob({
-    job_type: request.jobType,
-    resource_ids: resourceIds.length > 0 ? resourceIds : undefined,
-    source_collection_id: sourceCollectionId,
-    project_id: projectId,
-    resource_query: hasResourceQuery ? resourceQuery : undefined,
-    input_selector: Object.keys(inputSelector).length > 0 ? inputSelector : undefined,
-    metadata: {
-      ...(request.metadata ?? {}),
-      selected_resource_count: resourceIds.length,
-      source: "resources_data_agent_launcher",
-    },
-  });
-};

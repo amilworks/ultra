@@ -123,6 +123,16 @@ def test_megaseg_batch_registers_outputs_and_isolates_failures(tmp_path, monkeyp
     assert progress_calls and progress_calls[-1]["progress_completed"] == 1
 
 
+def test_unknown_job_type_fails(tmp_path):
+    job = DataAgentJobEnvelope(job_id="job1", job_type="analysis.unknown")
+
+    async def progress(**_kwargs):
+        return None
+
+    with pytest.raises(ValueError, match="analysis.unknown"):
+        asyncio.run(AnalysisProcessor(_settings(tmp_path))(job, progress))
+
+
 def test_megaseg_all_failed_batch_is_terminal_failed(tmp_path, monkeypatch):
     settings = _settings(tmp_path)
     monkeypatch.setattr(proc, "_resolve_source_path", lambda *_args, **_kwargs: None)

@@ -2080,7 +2080,7 @@ func TestV2WorkerTokenBypassesWorkOSGateForDataAgentCallbacks(t *testing.T) {
 		OwnerUserID:     "agent-user",
 		OwnerOrgID:      "agent-org",
 		ProjectID:       "agent-study",
-		JobType:         "extract_metadata",
+		JobType:         "analysis.megaseg",
 		ResourceIDs:     []string{"file-agent-workos"},
 		InputSelector:   domain.JSONMap{"resource_ids": []any{"file-agent-workos"}},
 		CreatedByUserID: "agent-user",
@@ -2323,7 +2323,6 @@ func TestV2AdminOverviewIncludesRuntimeTransportSummary(t *testing.T) {
 			DispatchMode:      "nats_jetstream",
 			JobTransport:      "nats_jetstream",
 			EventTransport:    "nats_jetstream_to_local_fanout",
-			StubWorkerEnabled: false,
 			NATSConfigured:    true,
 			NATSStream:        "ULTRA_RUNS",
 			NATSJobsSubject:   "ultra.runs.jobs",
@@ -2379,9 +2378,6 @@ func TestV2AdminOverviewIncludesRuntimeTransportSummary(t *testing.T) {
 	}
 	if !runtime.NATSConfigured || runtime.NATSStream != "ULTRA_RUNS" || runtime.NATSJobsSubject != "ultra.runs.jobs" {
 		t.Fatalf("nats runtime fields = %+v, want configured subjects", runtime)
-	}
-	if runtime.StubWorkerEnabled {
-		t.Fatalf("stub worker enabled = true, want false for NATS runtime: %+v", runtime)
 	}
 	if runtime.ArtifactRoot == "" || runtime.UploadRoot == "" {
 		t.Fatalf("runtime roots = %+v, want artifact/upload roots for operator diagnostics", runtime)
@@ -7735,24 +7731,6 @@ func (s *countingUploadStore) GetUploadSessionTotals(ctx context.Context, sessio
 	return s.MemoryStore.GetUploadSessionTotals(ctx, sessionID)
 }
 
-type overLimitDataAgentQueryStore struct {
-	*store.MemoryStore
-	totalCount    int
-	lastListInput domain.ResourceListInput
-}
-
-func (s *overLimitDataAgentQueryStore) ListResourcesForUser(ctx context.Context, input domain.ResourceListInput) (domain.ResourceListPage, error) {
-	s.lastListInput = input
-	if s.totalCount <= 0 {
-		return s.MemoryStore.ListResourcesForUser(ctx, input)
-	}
-	return domain.ResourceListPage{
-		TotalCount: s.totalCount,
-		Limit:      input.Limit,
-		Offset:     input.Offset,
-	}, nil
-}
-
 func uploadSessionCreateBody(idempotencyKey string, fileToken string, originalName string, contentType string, payload []byte, declaredSHA string) string {
 	declaredField := ""
 	if declaredSHA != "" {
@@ -8567,7 +8545,7 @@ func TestV2ResourceCollectionDeleteAndRestoreLifecycle(t *testing.T) {
 	}
 }
 
-func TestV2DataAgentJobsCreateListInspectAndAudit(t *testing.T) {
+func TestV2DataAgentJobsListInspectAndControl(t *testing.T) {
 	t.Parallel()
 
 	uploadRoot := t.TempDir()
@@ -8578,75 +8556,10 @@ func TestV2DataAgentJobsCreateListInspectAndAudit(t *testing.T) {
 		Store:      mem,
 		UploadRoot: uploadRoot,
 	})
-	now := domain.Now()
-	for _, resource := range []domain.UpsertResourceInput{
-		{
-			ResourceID:   "file_agent_http_a",
-			OriginalName: "agent-a.nii.gz",
-			ContentType:  "application/gzip",
-			ResourceKind: "file",
-			SourceType:   "upload",
-			SizeBytes:    128,
-			SHA256:       "sha-agent-a",
-			OwnerUserID:  "agent-user",
-			OwnerOrgID:   "agent-org",
-			ProjectID:    "agent-study",
-			Status:       "active",
-			Tags:         []string{"NPH", "Under 70"},
-			CreatedAt:    now,
-			UpdatedAt:    now,
-			Metadata:     domain.JSONMap{"diagnosis": "NPH", "age": 69},
-		},
-		{
-			ResourceID:   "file_agent_http_b",
-			OriginalName: "agent-b.nii.gz",
-			ContentType:  "application/gzip",
-			ResourceKind: "file",
-			SourceType:   "upload",
-			SizeBytes:    256,
-			SHA256:       "sha-agent-b",
-			OwnerUserID:  "agent-user",
-			OwnerOrgID:   "agent-org",
-			ProjectID:    "agent-study",
-			Status:       "active",
-			Tags:         []string{"NPH", "Under 70"},
-			CreatedAt:    now.Add(time.Second),
-			UpdatedAt:    now.Add(time.Second),
-			Metadata:     domain.JSONMap{"diagnosis": "NPH", "age": 62},
-		},
-	} {
-		if _, err := mem.UpsertResource(context.Background(), resource); err != nil {
-			t.Fatalf("UpsertResource(%s): %v", resource.ResourceID, err)
-		}
-	}
+	seedDataAgentHTTPResources(t, mem)
+	created := createDataAgentTestJob(t, mem, "file_agent_http_a", "file_agent_http_b")
 
-	createReq := httptest.NewRequest(http.MethodPost, "/v2/data-agent/jobs", strings.NewReader(`{
-		"job_type":"caption_resources",
-		"resource_ids":["file_agent_http_a","file_agent_http_b"],
-		"project_id":"agent-study",
-		"input_selector":{"mode":"short_caption","label":"NPH"},
-		"metadata":{"requested_from":"resources_page"}
-	}`))
-	createReq.Header.Set("Content-Type", "application/json")
-	createReq.Header.Set("X-Ultra-User-Id", "agent-user")
-	createReq.Header.Set("X-Ultra-Org-Id", "agent-org")
-	createRec := httptest.NewRecorder()
-	router.ServeHTTP(createRec, createReq)
-	if createRec.Code != http.StatusAccepted {
-		t.Fatalf("create data-agent job status = %d body=%s, want 202", createRec.Code, createRec.Body.String())
-	}
-	var created dataAgentJobResponse
-	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
-		t.Fatalf("decode created data-agent job: %v", err)
-	}
-	if created.Job.JobType != "caption_resources" || created.Job.Status != "queued" || created.Job.ResourceCount != 2 {
-		t.Fatalf("created job = %+v, want queued caption_resources over two resources", created.Job)
-	}
-	if len(created.Events) != 1 || created.Events[0].EventType != "data_agent.job.created" {
-		t.Fatalf("created job events = %+v, want created event", created.Events)
-	}
-
-	listReq := httptest.NewRequest(http.MethodGet, "/v2/data-agent/jobs?status=queued&job_type=caption_resources&limit=10", nil)
+	listReq := httptest.NewRequest(http.MethodGet, "/v2/data-agent/jobs?status=queued&job_type=analysis.megaseg&limit=10", nil)
 	listReq.Header.Set("X-Ultra-User-Id", "agent-user")
 	listReq.Header.Set("X-Ultra-Org-Id", "agent-org")
 	listRec := httptest.NewRecorder()
@@ -8658,11 +8571,11 @@ func TestV2DataAgentJobsCreateListInspectAndAudit(t *testing.T) {
 	if err := json.Unmarshal(listRec.Body.Bytes(), &listed); err != nil {
 		t.Fatalf("decode listed data-agent jobs: %v", err)
 	}
-	if listed.Count != 1 || len(listed.Jobs) != 1 || listed.Jobs[0].JobID != created.Job.JobID {
+	if listed.Count != 1 || len(listed.Jobs) != 1 || listed.Jobs[0].JobID != created.JobID {
 		t.Fatalf("listed jobs = %+v, want created job", listed)
 	}
 
-	getReq := httptest.NewRequest(http.MethodGet, "/v2/data-agent/jobs/"+created.Job.JobID, nil)
+	getReq := httptest.NewRequest(http.MethodGet, "/v2/data-agent/jobs/"+created.JobID, nil)
 	getReq.Header.Set("X-Ultra-User-Id", "agent-user")
 	getReq.Header.Set("X-Ultra-Org-Id", "agent-org")
 	getRec := httptest.NewRecorder()
@@ -8674,13 +8587,13 @@ func TestV2DataAgentJobsCreateListInspectAndAudit(t *testing.T) {
 	if err := json.Unmarshal(getRec.Body.Bytes(), &loaded); err != nil {
 		t.Fatalf("decode loaded data-agent job: %v", err)
 	}
-	if loaded.Job.JobID != created.Job.JobID || len(loaded.Events) != 1 || loaded.Events[0].Sequence != 1 {
+	if loaded.Job.JobID != created.JobID || len(loaded.Events) != 1 || loaded.Events[0].Sequence != 1 {
 		t.Fatalf("loaded job = %+v events=%+v, want created job with audit trail", loaded.Job, loaded.Events)
 	}
 
 	progressReq := httptest.NewRequest(
 		http.MethodPatch,
-		"/v2/data-agent/jobs/"+created.Job.JobID+"/status",
+		"/v2/data-agent/jobs/"+created.JobID+"/status",
 		strings.NewReader(`{"status":"running","progress_completed":1,"progress_total":2,"message":"Captioned first resource","event_metadata":{"resource_id":"file_agent_http_a"}}`),
 	)
 	progressReq.Header.Set("Content-Type", "application/json")
@@ -8701,7 +8614,7 @@ func TestV2DataAgentJobsCreateListInspectAndAudit(t *testing.T) {
 
 	cancelReq := httptest.NewRequest(
 		http.MethodPost,
-		"/v2/data-agent/jobs/"+created.Job.JobID+"/control",
+		"/v2/data-agent/jobs/"+created.JobID+"/control",
 		strings.NewReader(`{"action":"cancel","reason":"User paused the field upload."}`),
 	)
 	cancelReq.Header.Set("Content-Type", "application/json")
@@ -8722,7 +8635,7 @@ func TestV2DataAgentJobsCreateListInspectAndAudit(t *testing.T) {
 
 	retryReq := httptest.NewRequest(
 		http.MethodPost,
-		"/v2/data-agent/jobs/"+created.Job.JobID+"/control",
+		"/v2/data-agent/jobs/"+created.JobID+"/control",
 		strings.NewReader(`{"action":"retry","reason":"Connectivity recovered."}`),
 	)
 	retryReq.Header.Set("Content-Type", "application/json")
@@ -8739,18 +8652,6 @@ func TestV2DataAgentJobsCreateListInspectAndAudit(t *testing.T) {
 	}
 	if retried.Job.Status != "queued" || retried.Job.ProgressCompleted != 0 || retried.Job.Error != "" || len(retried.Events) != 4 || retried.Events[3].EventType != "data_agent.job.retried" {
 		t.Fatalf("retried job = %+v events=%+v, want reset queued job with retry event", retried.Job, retried.Events)
-	}
-
-	resourceEvents := recordedResourceEvents(t, mem, "file_agent_http_a")
-	foundJobEvent := false
-	for _, event := range resourceEvents {
-		if event.EventType == "resource.data_agent_job_queued" && event.Metadata["job_id"] == created.Job.JobID {
-			foundJobEvent = true
-			break
-		}
-	}
-	if !foundJobEvent {
-		t.Fatalf("resource events = %+v, want data-agent queued audit event", resourceEvents)
 	}
 }
 
@@ -8799,232 +8700,19 @@ func seedDataAgentHTTPResources(t *testing.T, mem *store.MemoryStore) {
 	}
 }
 
-func TestV2DataAgentJobCreateDispatchesQueueEnvelopeAndAuditEvent(t *testing.T) {
-	t.Parallel()
-
-	uploadRoot := t.TempDir()
-	mem := store.NewMemoryStore()
-	dispatcher := &recordingDataAgentJobPublisher{}
-	router := NewRouter(ServerDeps{
-		Version:       "test-version",
-		Runs:          runcontrol.NewService(mem, eventbus.NewMemoryBus()),
-		Store:         mem,
-		UploadRoot:    uploadRoot,
-		DataAgentJobs: dispatcher,
+func createDataAgentTestJob(t *testing.T, mem *store.MemoryStore, resourceIDs ...string) domain.DataAgentJobRecord {
+	t.Helper()
+	job, err := mem.CreateDataAgentJob(context.Background(), domain.CreateDataAgentJobInput{
+		OwnerUserID: "agent-user",
+		OwnerOrgID:  "agent-org",
+		ProjectID:   "agent-study",
+		JobType:     "analysis.megaseg",
+		ResourceIDs: resourceIDs,
 	})
-	seedDataAgentHTTPResources(t, mem)
-
-	createReq := httptest.NewRequest(http.MethodPost, "/v2/data-agent/jobs", strings.NewReader(`{
-		"job_type":"caption_resources",
-		"resource_ids":["file_agent_http_a","file_agent_http_b"],
-		"project_id":"agent-study",
-		"input_selector":{"mode":"short_caption","label":"NPH"},
-		"metadata":{"requested_from":"resources_page"}
-	}`))
-	createReq.Header.Set("Content-Type", "application/json")
-	createReq.Header.Set("X-Ultra-User-Id", "agent-user")
-	createReq.Header.Set("X-Ultra-Org-Id", "agent-org")
-	createRec := httptest.NewRecorder()
-	router.ServeHTTP(createRec, createReq)
-	if createRec.Code != http.StatusAccepted {
-		t.Fatalf("create data-agent job status = %d body=%s, want 202", createRec.Code, createRec.Body.String())
+	if err != nil {
+		t.Fatalf("CreateDataAgentJob: %v", err)
 	}
-	var created dataAgentJobResponse
-	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
-		t.Fatalf("decode created data-agent job: %v", err)
-	}
-	if len(dispatcher.jobs) != 1 {
-		t.Fatalf("published data-agent jobs = %+v, want exactly one dispatch", dispatcher.jobs)
-	}
-	dispatched := dispatcher.jobs[0]
-	if dispatched.JobID != created.Job.JobID || dispatched.JobType != "caption_resources" {
-		t.Fatalf("dispatched job = %+v, want created caption job", dispatched)
-	}
-	if dispatched.DispatchID == "" {
-		t.Fatalf("dispatched job missing dispatch_id")
-	}
-	if dispatched.OwnerUserID != "agent-user" || dispatched.OwnerOrgID != "agent-org" || dispatched.ProjectID != "agent-study" {
-		t.Fatalf("dispatched owner/project = %+v, want request principal/project", dispatched)
-	}
-	if !reflect.DeepEqual(dispatched.ResourceIDs, []string{"file_agent_http_a", "file_agent_http_b"}) {
-		t.Fatalf("dispatched resource ids = %#v, want selected resources", dispatched.ResourceIDs)
-	}
-	if dispatched.InputSelector["label"] != "NPH" || dispatched.InputSelector["mode"] != "short_caption" {
-		t.Fatalf("dispatched input selector = %#v, want original selector", dispatched.InputSelector)
-	}
-	if dispatched.Metadata["requested_from"] != "resources_page" {
-		t.Fatalf("dispatched metadata = %#v, want original metadata", dispatched.Metadata)
-	}
-	if len(created.Events) != 2 || created.Events[1].EventType != "data_agent.job.dispatched" {
-		t.Fatalf("created events = %+v, want created plus dispatched audit event", created.Events)
-	}
-	if created.Events[1].Metadata["dispatch_id"] != dispatched.DispatchID {
-		t.Fatalf("dispatch event metadata = %#v, want dispatch_id %q", created.Events[1].Metadata, dispatched.DispatchID)
-	}
-}
-
-func TestV2DataAgentJobCreateDispatchesResourceQuerySelector(t *testing.T) {
-	t.Parallel()
-
-	uploadRoot := t.TempDir()
-	mem := store.NewMemoryStore()
-	dispatcher := &recordingDataAgentJobPublisher{}
-	router := NewRouter(ServerDeps{
-		Version:       "test-version",
-		Runs:          runcontrol.NewService(mem, eventbus.NewMemoryBus()),
-		Store:         mem,
-		UploadRoot:    uploadRoot,
-		DataAgentJobs: dispatcher,
-	})
-	seedDataAgentHTTPResources(t, mem)
-
-	createReq := httptest.NewRequest(http.MethodPost, "/v2/data-agent/jobs", strings.NewReader(`{
-		"job_type":"extract_metadata",
-		"project_id":"agent-study",
-		"input_selector":{"label":"NPH under 70 query cohort"},
-		"resource_query":{
-			"q":"NPH",
-			"kind":"file",
-			"source":"upload",
-			"project_id":"agent-study",
-			"tags":["Under 70"]
-		},
-		"metadata":{"requested_from":"resources_query_toolbar"}
-	}`))
-	createReq.Header.Set("Content-Type", "application/json")
-	createReq.Header.Set("X-Ultra-User-Id", "agent-user")
-	createReq.Header.Set("X-Ultra-Org-Id", "agent-org")
-	createRec := httptest.NewRecorder()
-	router.ServeHTTP(createRec, createReq)
-	if createRec.Code != http.StatusAccepted {
-		t.Fatalf("create query data-agent job status = %d body=%s, want 202", createRec.Code, createRec.Body.String())
-	}
-	var created dataAgentJobResponse
-	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
-		t.Fatalf("decode created query data-agent job: %v", err)
-	}
-	if len(dispatcher.jobs) != 1 {
-		t.Fatalf("published data-agent jobs = %+v, want one query dispatch", dispatcher.jobs)
-	}
-	dispatched := dispatcher.jobs[0]
-	if dispatched.JobType != "extract_metadata" || len(dispatched.ResourceIDs) != 0 || dispatched.ResourceCount != 2 {
-		t.Fatalf("dispatched job = %+v, want query selector with counted resources and no preselected IDs", dispatched)
-	}
-	query, ok := dispatched.InputSelector["resource_query"].(domain.JSONMap)
-	if !ok {
-		t.Fatalf("dispatched input selector = %#v, want resource_query object", dispatched.InputSelector)
-	}
-	if query["q"] != "NPH" || query["kind"] != "file" || query["source"] != "upload" || query["project_id"] != "agent-study" {
-		t.Fatalf("dispatched query = %#v, want normalized Resources query", query)
-	}
-	tags, ok := query["tags"].([]string)
-	if !ok || !reflect.DeepEqual(tags, []string{"Under 70"}) {
-		t.Fatalf("dispatched query tags = %#v, want normalized tag filter", query["tags"])
-	}
-	if dispatched.InputSelector["label"] != "NPH under 70 query cohort" {
-		t.Fatalf("dispatched input selector = %#v, want label preserved", dispatched.InputSelector)
-	}
-	if created.Job.ResourceCount != 2 || created.Job.ProgressTotal != 2 || created.Job.InputSelector["resource_ids"] != nil {
-		t.Fatalf("created job = %+v, want counted selector job without expanded resource ids", created.Job)
-	}
-	if len(created.Events) != 2 || created.Events[1].EventType != "data_agent.job.dispatched" {
-		t.Fatalf("created events = %+v, want created plus dispatched audit event", created.Events)
-	}
-}
-
-func TestV2DataAgentJobCreateRejectsResourceQueryAboveWorkerLimit(t *testing.T) {
-	t.Parallel()
-
-	uploadRoot := t.TempDir()
-	mem := store.NewMemoryStore()
-	limited := &overLimitDataAgentQueryStore{
-		MemoryStore: mem,
-		totalCount:  domain.DataAgentQueryResourceHardLimit + 1,
-	}
-	dispatcher := &recordingDataAgentJobPublisher{}
-	router := NewRouter(ServerDeps{
-		Version:       "test-version",
-		Runs:          runcontrol.NewService(limited, eventbus.NewMemoryBus()),
-		Store:         limited,
-		UploadRoot:    uploadRoot,
-		DataAgentJobs: dispatcher,
-	})
-
-	createReq := httptest.NewRequest(http.MethodPost, "/v2/data-agent/jobs", strings.NewReader(`{
-		"job_type":"extract_metadata",
-		"project_id":"agent-study",
-		"resource_query":{
-			"q":"NPH",
-			"kind":"file",
-			"source":"upload",
-			"project_id":"agent-study"
-		}
-	}`))
-	createReq.Header.Set("Content-Type", "application/json")
-	createReq.Header.Set("X-Ultra-User-Id", "agent-user")
-	createReq.Header.Set("X-Ultra-Org-Id", "agent-org")
-	createRec := httptest.NewRecorder()
-	router.ServeHTTP(createRec, createReq)
-	if createRec.Code != http.StatusBadRequest {
-		t.Fatalf("create over-limit query data-agent job status = %d body=%s, want 400", createRec.Code, createRec.Body.String())
-	}
-	if len(dispatcher.jobs) != 0 {
-		t.Fatalf("published data-agent jobs = %+v, want no dispatch for over-limit query", dispatcher.jobs)
-	}
-	if !strings.Contains(createRec.Body.String(), strconv.Itoa(domain.DataAgentQueryResourceHardLimit+1)+" resources") {
-		t.Fatalf("create over-limit query body = %s, want resource count in error", createRec.Body.String())
-	}
-	if limited.lastListInput.Query != "NPH" || limited.lastListInput.Limit != 1 || limited.lastListInput.UserID != "agent-user" {
-		t.Fatalf("count query input = %+v, want owner-scoped one-row count query", limited.lastListInput)
-	}
-}
-
-func TestV2DataAgentJobCreateAcceptsBatchTagResources(t *testing.T) {
-	t.Parallel()
-
-	uploadRoot := t.TempDir()
-	mem := store.NewMemoryStore()
-	dispatcher := &recordingDataAgentJobPublisher{}
-	router := NewRouter(ServerDeps{
-		Version:       "test-version",
-		Runs:          runcontrol.NewService(mem, eventbus.NewMemoryBus()),
-		Store:         mem,
-		UploadRoot:    uploadRoot,
-		DataAgentJobs: dispatcher,
-	})
-	seedDataAgentHTTPResources(t, mem)
-
-	createReq := httptest.NewRequest(http.MethodPost, "/v2/data-agent/jobs", strings.NewReader(`{
-		"job_type":"batch_tag_resources",
-		"resource_ids":["file_agent_http_a","file_agent_http_b"],
-		"input_selector":{"tags":["NPH","Under 70","NPH"]},
-		"metadata":{"requested_from":"resources_data_agent_launcher"}
-	}`))
-	createReq.Header.Set("Content-Type", "application/json")
-	createReq.Header.Set("X-Ultra-User-Id", "agent-user")
-	createReq.Header.Set("X-Ultra-Org-Id", "agent-org")
-	createRec := httptest.NewRecorder()
-	router.ServeHTTP(createRec, createReq)
-	if createRec.Code != http.StatusAccepted {
-		t.Fatalf("create batch-tag data-agent job status = %d body=%s, want 202", createRec.Code, createRec.Body.String())
-	}
-	var created dataAgentJobResponse
-	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
-		t.Fatalf("decode created data-agent job: %v", err)
-	}
-	if created.Job.JobType != "batch_tag_resources" {
-		t.Fatalf("created job type = %q, want batch_tag_resources", created.Job.JobType)
-	}
-	if len(dispatcher.jobs) != 1 {
-		t.Fatalf("published data-agent jobs = %+v, want exactly one dispatch", dispatcher.jobs)
-	}
-	dispatched := dispatcher.jobs[0]
-	if dispatched.JobType != "batch_tag_resources" || !reflect.DeepEqual(dispatched.ResourceIDs, []string{"file_agent_http_a", "file_agent_http_b"}) {
-		t.Fatalf("dispatched job = %+v, want batch tag over selected resources", dispatched)
-	}
-	if !reflect.DeepEqual(metadataStringSlice(dispatched.InputSelector["tags"]), []string{"NPH", "Under 70", "NPH"}) {
-		t.Fatalf("dispatched input selector = %#v, want tag request preserved", dispatched.InputSelector)
-	}
+	return job
 }
 
 func TestV2DataAgentJobRetryDispatchesFreshQueueEnvelope(t *testing.T) {
@@ -9042,72 +8730,45 @@ func TestV2DataAgentJobRetryDispatchesFreshQueueEnvelope(t *testing.T) {
 	})
 	seedDataAgentHTTPResources(t, mem)
 
-	createReq := httptest.NewRequest(http.MethodPost, "/v2/data-agent/jobs", strings.NewReader(`{
-		"job_type":"extract_metadata",
-		"resource_ids":["file_agent_http_a"],
-		"project_id":"agent-study",
-		"input_selector":{"format":"nifti"}
-	}`))
-	createReq.Header.Set("Content-Type", "application/json")
-	createReq.Header.Set("X-Ultra-User-Id", "agent-user")
-	createReq.Header.Set("X-Ultra-Org-Id", "agent-org")
-	createRec := httptest.NewRecorder()
-	router.ServeHTTP(createRec, createReq)
-	if createRec.Code != http.StatusAccepted {
-		t.Fatalf("create data-agent job status = %d body=%s, want 202", createRec.Code, createRec.Body.String())
-	}
-	var created dataAgentJobResponse
-	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
-		t.Fatalf("decode created data-agent job: %v", err)
-	}
-	if len(dispatcher.jobs) != 1 || dispatcher.jobs[0].DispatchID == "" {
-		t.Fatalf("initial dispatched jobs = %+v, want one dispatch with id", dispatcher.jobs)
-	}
-	initialDispatchID := dispatcher.jobs[0].DispatchID
-
-	cancelReq := httptest.NewRequest(
-		http.MethodPost,
-		"/v2/data-agent/jobs/"+created.Job.JobID+"/control",
-		strings.NewReader(`{"action":"cancel","reason":"field connection dropped"}`),
-	)
-	cancelReq.Header.Set("Content-Type", "application/json")
-	cancelReq.Header.Set("X-Ultra-User-Id", "agent-user")
-	cancelReq.Header.Set("X-Ultra-Org-Id", "agent-org")
-	cancelRec := httptest.NewRecorder()
-	router.ServeHTTP(cancelRec, cancelReq)
-	if cancelRec.Code != http.StatusOK {
-		t.Fatalf("cancel data-agent job status = %d body=%s, want 200", cancelRec.Code, cancelRec.Body.String())
-	}
-	if len(dispatcher.jobs) != 1 {
-		t.Fatalf("cancel published data-agent jobs = %+v, want no new dispatch", dispatcher.jobs)
+	created := createDataAgentTestJob(t, mem, "file_agent_http_a")
+	control := func(action string) dataAgentJobResponse {
+		t.Helper()
+		req := httptest.NewRequest(
+			http.MethodPost,
+			"/v2/data-agent/jobs/"+created.JobID+"/control",
+			strings.NewReader(`{"action":"`+action+`","reason":"field connection"}`),
+		)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Ultra-User-Id", "agent-user")
+		req.Header.Set("X-Ultra-Org-Id", "agent-org")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s data-agent job status = %d body=%s, want 200", action, rec.Code, rec.Body.String())
+		}
+		var payload dataAgentJobResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("decode %s response: %v", action, err)
+		}
+		return payload
 	}
 
-	retryReq := httptest.NewRequest(
-		http.MethodPost,
-		"/v2/data-agent/jobs/"+created.Job.JobID+"/control",
-		strings.NewReader(`{"action":"retry","reason":"connection recovered"}`),
-	)
-	retryReq.Header.Set("Content-Type", "application/json")
-	retryReq.Header.Set("X-Ultra-User-Id", "agent-user")
-	retryReq.Header.Set("X-Ultra-Org-Id", "agent-org")
-	retryRec := httptest.NewRecorder()
-	router.ServeHTTP(retryRec, retryReq)
-	if retryRec.Code != http.StatusOK {
-		t.Fatalf("retry data-agent job status = %d body=%s, want 200", retryRec.Code, retryRec.Body.String())
+	control("cancel")
+	if len(dispatcher.jobs) != 0 {
+		t.Fatalf("cancel published data-agent jobs = %+v, want no dispatch", dispatcher.jobs)
 	}
-	var retried dataAgentJobResponse
-	if err := json.Unmarshal(retryRec.Body.Bytes(), &retried); err != nil {
-		t.Fatalf("decode retried data-agent job: %v", err)
-	}
+	control("retry")
+	control("cancel")
+	retried := control("retry")
 	if len(dispatcher.jobs) != 2 {
-		t.Fatalf("published data-agent jobs = %+v, want initial and retry dispatches", dispatcher.jobs)
+		t.Fatalf("published data-agent jobs = %+v, want one dispatch per retry", dispatcher.jobs)
 	}
-	retryDispatch := dispatcher.jobs[1]
-	if retryDispatch.JobID != created.Job.JobID || retryDispatch.DispatchID == "" || retryDispatch.DispatchID == initialDispatchID {
-		t.Fatalf("retry dispatch = %+v, want same job with fresh dispatch id different from %q", retryDispatch, initialDispatchID)
+	firstDispatchID, retryDispatch := dispatcher.jobs[0].DispatchID, dispatcher.jobs[1]
+	if retryDispatch.JobID != created.JobID || firstDispatchID == "" || retryDispatch.DispatchID == "" || retryDispatch.DispatchID == firstDispatchID {
+		t.Fatalf("retry dispatch = %+v, want same job with fresh dispatch id different from %q", retryDispatch, firstDispatchID)
 	}
-	if retryDispatch.JobType != "extract_metadata" || !reflect.DeepEqual(retryDispatch.ResourceIDs, []string{"file_agent_http_a"}) {
-		t.Fatalf("retry dispatch = %+v, want original metadata extraction selection", retryDispatch)
+	if retryDispatch.JobType != "analysis.megaseg" || !reflect.DeepEqual(retryDispatch.ResourceIDs, []string{"file_agent_http_a"}) {
+		t.Fatalf("retry dispatch = %+v, want the original type and selection", retryDispatch)
 	}
 	if len(retried.Events) < 2 || retried.Events[len(retried.Events)-2].EventType != "data_agent.job.retried" || retried.Events[len(retried.Events)-1].EventType != "data_agent.job.dispatched" {
 		t.Fatalf("retry events = %+v, want retried then dispatched audit events", retried.Events)
@@ -9130,28 +8791,11 @@ func TestV2DataAgentJobAppendSkippedEventDoesNotMutateTerminalJob(t *testing.T) 
 	})
 	seedDataAgentHTTPResources(t, mem)
 
-	createReq := httptest.NewRequest(http.MethodPost, "/v2/data-agent/jobs", strings.NewReader(`{
-		"job_type":"extract_metadata",
-		"resource_ids":["file_agent_http_a"],
-		"project_id":"agent-study",
-		"input_selector":{"format":"nifti"}
-	}`))
-	createReq.Header.Set("Content-Type", "application/json")
-	createReq.Header.Set("X-Ultra-User-Id", "agent-user")
-	createReq.Header.Set("X-Ultra-Org-Id", "agent-org")
-	createRec := httptest.NewRecorder()
-	router.ServeHTTP(createRec, createReq)
-	if createRec.Code != http.StatusAccepted {
-		t.Fatalf("create data-agent job status = %d body=%s, want 202", createRec.Code, createRec.Body.String())
-	}
-	var created dataAgentJobResponse
-	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
-		t.Fatalf("decode created data-agent job: %v", err)
-	}
+	created := createDataAgentTestJob(t, mem, "file_agent_http_a")
 
 	statusReq := httptest.NewRequest(
 		http.MethodPatch,
-		"/v2/data-agent/jobs/"+created.Job.JobID+"/status",
+		"/v2/data-agent/jobs/"+created.JobID+"/status",
 		strings.NewReader(`{"status":"succeeded","progress_completed":1,"progress_total":1,"message":"Data Agent job completed."}`),
 	)
 	statusReq.Header.Set("Content-Type", "application/json")
@@ -9171,7 +8815,7 @@ func TestV2DataAgentJobAppendSkippedEventDoesNotMutateTerminalJob(t *testing.T) 
 		t.Fatalf("completed job = %+v, want succeeded terminal job", completed.Job)
 	}
 
-	skipEventID := "data_agent_job_event_" + created.Job.JobID + "_dispatch_1_skipped_initial_status"
+	skipEventID := "data_agent_job_event_" + created.JobID + "_dispatch_1_skipped_initial_status"
 	skipEventBody := fmt.Sprintf(`{
 			"event_id":%q,
 			"event_type":"data_agent.job.skipped",
@@ -9186,7 +8830,7 @@ func TestV2DataAgentJobAppendSkippedEventDoesNotMutateTerminalJob(t *testing.T) 
 		}`, skipEventID)
 	eventReq := httptest.NewRequest(
 		http.MethodPost,
-		"/v2/data-agent/jobs/"+created.Job.JobID+"/events",
+		"/v2/data-agent/jobs/"+created.JobID+"/events",
 		strings.NewReader(skipEventBody),
 	)
 	eventReq.Header.Set("Content-Type", "application/json")
@@ -9223,7 +8867,7 @@ func TestV2DataAgentJobAppendSkippedEventDoesNotMutateTerminalJob(t *testing.T) 
 
 	duplicateEventReq := httptest.NewRequest(
 		http.MethodPost,
-		"/v2/data-agent/jobs/"+created.Job.JobID+"/events",
+		"/v2/data-agent/jobs/"+created.JobID+"/events",
 		strings.NewReader(skipEventBody),
 	)
 	duplicateEventReq.Header.Set("Content-Type", "application/json")
@@ -9256,26 +8900,9 @@ func TestV2DataAgentJobLeaseClaimRenewAndRelease(t *testing.T) {
 	})
 	seedDataAgentHTTPResources(t, mem)
 
-	createReq := httptest.NewRequest(http.MethodPost, "/v2/data-agent/jobs", strings.NewReader(`{
-		"job_type":"extract_metadata",
-		"resource_ids":["file_agent_http_a"],
-		"project_id":"agent-study",
-		"input_selector":{"format":"nifti"}
-	}`))
-	createReq.Header.Set("Content-Type", "application/json")
-	createReq.Header.Set("X-Ultra-User-Id", "agent-user")
-	createReq.Header.Set("X-Ultra-Org-Id", "agent-org")
-	createRec := httptest.NewRecorder()
-	router.ServeHTTP(createRec, createReq)
-	if createRec.Code != http.StatusAccepted {
-		t.Fatalf("create data-agent job status = %d body=%s, want 202", createRec.Code, createRec.Body.String())
-	}
-	var created dataAgentJobResponse
-	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
-		t.Fatalf("decode created data-agent job: %v", err)
-	}
+	created := createDataAgentTestJob(t, mem, "file_agent_http_a")
 
-	claim := httptest.NewRequest(http.MethodPost, "/v2/data-agent/jobs/"+created.Job.JobID+"/lease", strings.NewReader(`{"worker_id":"data-agent-worker-a","ttl_seconds":60}`))
+	claim := httptest.NewRequest(http.MethodPost, "/v2/data-agent/jobs/"+created.JobID+"/lease", strings.NewReader(`{"worker_id":"data-agent-worker-a","ttl_seconds":60}`))
 	claim.Header.Set("Content-Type", "application/json")
 	claim.Header.Set("X-Ultra-User-Id", "agent-user")
 	claim.Header.Set("X-Ultra-Org-Id", "agent-org")
@@ -9288,11 +8915,11 @@ func TestV2DataAgentJobLeaseClaimRenewAndRelease(t *testing.T) {
 	if err := json.Unmarshal(claimRec.Body.Bytes(), &lease); err != nil {
 		t.Fatalf("decode data-agent lease: %v body=%s", err, claimRec.Body.String())
 	}
-	if lease.JobID != created.Job.JobID || lease.WorkerID != "data-agent-worker-a" || lease.LeaseToken == "" {
+	if lease.JobID != created.JobID || lease.WorkerID != "data-agent-worker-a" || lease.LeaseToken == "" {
 		t.Fatalf("lease = %+v, want worker-a token for created job", lease)
 	}
 
-	competing := httptest.NewRequest(http.MethodPost, "/v2/data-agent/jobs/"+created.Job.JobID+"/lease", strings.NewReader(`{"worker_id":"data-agent-worker-b","ttl_seconds":60}`))
+	competing := httptest.NewRequest(http.MethodPost, "/v2/data-agent/jobs/"+created.JobID+"/lease", strings.NewReader(`{"worker_id":"data-agent-worker-b","ttl_seconds":60}`))
 	competing.Header.Set("Content-Type", "application/json")
 	competing.Header.Set("X-Ultra-User-Id", "agent-user")
 	competing.Header.Set("X-Ultra-Org-Id", "agent-org")
@@ -9302,7 +8929,7 @@ func TestV2DataAgentJobLeaseClaimRenewAndRelease(t *testing.T) {
 		t.Fatalf("competing data-agent lease status = %d body=%s, want 409", competingRec.Code, competingRec.Body.String())
 	}
 
-	getReq := httptest.NewRequest(http.MethodGet, "/v2/data-agent/jobs/"+created.Job.JobID, nil)
+	getReq := httptest.NewRequest(http.MethodGet, "/v2/data-agent/jobs/"+created.JobID, nil)
 	getReq.Header.Set("X-Ultra-User-Id", "agent-user")
 	getReq.Header.Set("X-Ultra-Org-Id", "agent-org")
 	getRec := httptest.NewRecorder()
@@ -9319,7 +8946,7 @@ func TestV2DataAgentJobLeaseClaimRenewAndRelease(t *testing.T) {
 	}
 
 	renewBody := `{"lease_token":"` + lease.LeaseToken + `","ttl_seconds":120}`
-	renew := httptest.NewRequest(http.MethodPatch, "/v2/data-agent/jobs/"+created.Job.JobID+"/lease", strings.NewReader(renewBody))
+	renew := httptest.NewRequest(http.MethodPatch, "/v2/data-agent/jobs/"+created.JobID+"/lease", strings.NewReader(renewBody))
 	renew.Header.Set("Content-Type", "application/json")
 	renew.Header.Set("X-Ultra-User-Id", "agent-user")
 	renew.Header.Set("X-Ultra-Org-Id", "agent-org")
@@ -9330,7 +8957,7 @@ func TestV2DataAgentJobLeaseClaimRenewAndRelease(t *testing.T) {
 	}
 
 	releaseBody := `{"lease_token":"` + lease.LeaseToken + `"}`
-	release := httptest.NewRequest(http.MethodDelete, "/v2/data-agent/jobs/"+created.Job.JobID+"/lease", strings.NewReader(releaseBody))
+	release := httptest.NewRequest(http.MethodDelete, "/v2/data-agent/jobs/"+created.JobID+"/lease", strings.NewReader(releaseBody))
 	release.Header.Set("Content-Type", "application/json")
 	release.Header.Set("X-Ultra-User-Id", "agent-user")
 	release.Header.Set("X-Ultra-Org-Id", "agent-org")
@@ -9340,7 +8967,7 @@ func TestV2DataAgentJobLeaseClaimRenewAndRelease(t *testing.T) {
 		t.Fatalf("release data-agent lease status = %d body=%s, want 200", releaseRec.Code, releaseRec.Body.String())
 	}
 
-	reclaim := httptest.NewRequest(http.MethodPost, "/v2/data-agent/jobs/"+created.Job.JobID+"/lease", strings.NewReader(`{"worker_id":"data-agent-worker-b","ttl_seconds":60}`))
+	reclaim := httptest.NewRequest(http.MethodPost, "/v2/data-agent/jobs/"+created.JobID+"/lease", strings.NewReader(`{"worker_id":"data-agent-worker-b","ttl_seconds":60}`))
 	reclaim.Header.Set("Content-Type", "application/json")
 	reclaim.Header.Set("X-Ultra-User-Id", "agent-user")
 	reclaim.Header.Set("X-Ultra-Org-Id", "agent-org")

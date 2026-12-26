@@ -433,15 +433,6 @@ type ControlTrainingDomain struct {
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 }
 
-type ControlTrainingGateConfigEvent struct {
-	EventID     string             `json:"event_id"`
-	ModelKey    string             `json:"model_key"`
-	TableName   string             `json:"table_name"`
-	Change      []byte             `json:"change"`
-	ActorUserID string             `json:"actor_user_id"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
-}
-
 type ControlTrainingGatePolicy struct {
 	ModelKey           string `json:"model_key"`
 	MinReviewed        int64  `json:"min_reviewed"`
@@ -611,17 +602,6 @@ type ControlTrainingModelVersionEvent struct {
 	GoldSetContentHash pgtype.Text        `json:"gold_set_content_hash"`
 	Reason             pgtype.Text        `json:"reason"`
 	CreatedAt          pgtype.Timestamptz `json:"created_at"`
-}
-
-type ControlTrainingReplayPool struct {
-	ModelKey       string        `json:"model_key"`
-	ContentSha256  string        `json:"content_sha256"`
-	SourceRef      []byte        `json:"source_ref"`
-	LabelStats     []byte        `json:"label_stats"`
-	SiteID         pgtype.Text   `json:"site_id"`
-	ForgettingRisk pgtype.Float4 `json:"forgetting_risk"`
-	LastUsedEpoch  pgtype.Int8   `json:"last_used_epoch"`
-	Priority       pgtype.Float4 `json:"priority"`
 }
 
 type ControlTrainingRetrainRequest struct {

@@ -989,7 +989,6 @@ DROP INDEX IF EXISTS control_run_token_usage_user_day_idx;
 DROP INDEX IF EXISTS control_run_token_usage_run_idx;
 DROP INDEX IF EXISTS control_training_gold_items_set_slice_idx;
 DROP INDEX IF EXISTS control_training_benchmark_runs_gold_hash_idx;
-DROP INDEX IF EXISTS control_training_replay_pool_priority_idx;
 DROP INDEX IF EXISTS control_training_job_events_job_ts_idx;
 
 CREATE INDEX IF NOT EXISTS control_thread_messages_thread_created_idx ON control_thread_messages(thread_id, created_at);
@@ -1091,7 +1090,6 @@ CREATE INDEX IF NOT EXISTS control_bisque_credentials_user_status_idx ON control
 -- GoldGate training subsystem (M0): model-agnostic persistence for gold-gated
 -- continual finetuning. The registry row + guardrail clause rows are DATA so a
 -- new model onboards with zero DDL/enum/route changes (the M5 acceptance test).
--- Design: planning/2026-07-07-goldgate-continual-finetuning-plan.md
 -- ---------------------------------------------------------------------------
 
 CREATE TABLE IF NOT EXISTS control_training_models (
@@ -1191,15 +1189,6 @@ CREATE TABLE IF NOT EXISTS control_training_guardrail_clauses (
   PRIMARY KEY (model_key, clause_key)
 );
 
-CREATE TABLE IF NOT EXISTS control_training_gate_config_events (
-  event_id text PRIMARY KEY,
-  model_key text NOT NULL,
-  table_name text NOT NULL,
-  change jsonb NOT NULL DEFAULT '{}',
-  actor_user_id text NOT NULL,
-  created_at timestamptz NOT NULL DEFAULT now()
-);
-
 CREATE TABLE IF NOT EXISTS control_training_gold_sets (
   gold_set_id text PRIMARY KEY,
   model_key text NOT NULL REFERENCES control_training_models(model_key),
@@ -1233,18 +1222,6 @@ CREATE TABLE IF NOT EXISTS control_training_gold_items (
   footprint_geom jsonb,
   strata_tags jsonb NOT NULL DEFAULT '{}',
   PRIMARY KEY (gold_set_id, item_id)
-);
-
-CREATE TABLE IF NOT EXISTS control_training_replay_pool (
-  model_key text NOT NULL REFERENCES control_training_models(model_key),
-  content_sha256 text NOT NULL,
-  source_ref jsonb,
-  label_stats jsonb,
-  site_id text,
-  forgetting_risk real,
-  last_used_epoch bigint,
-  priority real,
-  PRIMARY KEY (model_key, content_sha256)
 );
 
 CREATE TABLE IF NOT EXISTS control_training_benchmark_runs (

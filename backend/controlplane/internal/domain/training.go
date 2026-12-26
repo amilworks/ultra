@@ -4,8 +4,7 @@ import "time"
 
 // GoldGate training records (M0). The registry row is the model-agnostic seam:
 // a new set of weights onboards as a registry row + seed data, never as new
-// columns, routes, or enums. Design:
-// planning/2026-07-07-goldgate-continual-finetuning-plan.md
+// columns, routes, or enums.
 
 // TrainingJobPhases is the complete, frozen set of training job types — the
 // "one enum PR": these five literals exist once per language (Python mirror:

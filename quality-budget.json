@@ -1,8 +1,8 @@
 {
-  "long-file": 29,
-  "long-function": 123,
+  "long-file": 27,
+  "long-function": 109,
   "ruff": 29,
-  "ruff-strict": 236,
-  "unformatted": 59,
-  "mypy": 193
+  "ruff-strict": 235,
+  "unformatted": 58,
+  "mypy": 190
 }

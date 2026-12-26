@@ -53,7 +53,8 @@ func (engine *lensEngine) openCopy(ctx context.Context, source *lensSource) (*le
 	if err != nil {
 		return nil, err
 	}
-	picture, written := file.pictures[0], manifest.Semantics
+	isOnlyOne := len(file.pictures) == 1
+	picture, written := file.own(), manifest.Semantics
 	original, isOther := picture.originalIn(content)
 	switch source.format {
 	case lensFormatTIFF, lensFormatPNG, lensFormatJPEG:
@@ -62,7 +63,7 @@ func (engine *lensEngine) openCopy(ctx context.Context, source *lensSource) (*le
 		isOther = false // Other formats use the pages of a TIFF file in ways of their own.
 	}
 	err = lensUnsupported(lensReasonFormat)
-	if len(file.pictures) == 1 && picture.matches(written) && !isOther {
+	if isOnlyOne && picture.matches(written) && !isOther {
 		if original != nil && original.Size != picture.grids[0].shape {
 			picture.turn()
 		}
@@ -73,6 +74,16 @@ func (engine *lensEngine) openCopy(ctx context.Context, source *lensSource) (*le
 		return nil, err
 	}
 	return file, nil
+}
+
+// own leaves a file its first picture only, which can be changed then. What a list says of a picture is also
+// for all others who use the list.
+func (file *lensFile) own() *lensPicture {
+	picture := file.readable(0)
+	picture.grids = slices.Clone(picture.grids)
+	picture.facts.Notes, picture.facts.Channels = slices.Clone(picture.facts.Notes), slices.Clone(picture.facts.Channels)
+	file.pictures, file.readable = []*lensPicture{picture}, nil
+	return picture
 }
 
 // matches reports whether a copy has the shape and the kind of numbers that the file has.

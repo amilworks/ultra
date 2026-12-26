@@ -49,10 +49,11 @@ type lensEngine struct {
 	patience     time.Duration
 	sendPatience time.Duration
 	// processors do the work of the presented files, and finishing counts the work that nobody waits
-	// for. parts is what they made. layouts say where the samples are in the TIFF files that were
-	// read last, microscopes the same of the files that a microscope wrote, and videos where the
-	// pictures are in those. arrays are lists of what can be shown of HDF5 files, and openArrays are
-	// those of them that somebody has looked at.
+	// for. parts is what they made. layouts say what can be shown of the TIFF files that were read
+	// last, and where the samples are. microscopes say the same of the files that a microscope wrote,
+	// arrays of HDF5 files, and videos where the pictures are in those. openArrays are those arrays
+	// that somebody has looked at. originals is what the files that are shown through their copies say
+	// about themselves.
 	processors, finishing *semaphore.Weighted
 	// computing counts the chunks of coarser levels that are being computed, which can take many
 	// seconds each. They leave a processor to the parts of level 0, if there is more than one.
@@ -61,10 +62,11 @@ type lensEngine struct {
 	// processor for as long, so they leave half of them to others.
 	flat        *semaphore.Weighted
 	parts       *bytecache.Cache[lensPartKey]
-	layouts     *lensLayouts[tiff.File]
+	layouts     *lensLayouts[lensPictureList[tiff.Picture]]
 	microscopes *lensLayouts[lensPictureList[microscope.Picture]]
 	arrays      *lensLayouts[lensPictureList[pictures.Picture]]
 	openArrays  *lensLayouts[pictures.Array]
+	originals   *lensLayouts[tiff.File]
 	videos      *lensLayouts[lensVideo]
 	// rasterWork counts the bytes that the decoders of PNG and JPEG use while they work, and
 	// smallRasterWork those of the decoders that need little.
@@ -88,10 +90,11 @@ func newLensEngine() *lensEngine {
 		flat:                semaphore.NewWeighted(max(processors/2, 1)),
 		finishing:           semaphore.NewWeighted(lensFinishedAtOnce),
 		parts:               bytecache.New[lensPartKey](lensPartsBytes),
-		layouts:             newLensLayouts(lensTIFFPlanes),
+		layouts:             newLensLayouts(lensTIFFListPlanes),
 		microscopes:         newLensLayouts(lensMicroscopePlanes),
 		arrays:              newLensLayouts(lensArraysPlanes),
 		openArrays:          newLensLayouts(lensOpenArrayPlanes),
+		originals:           newLensLayouts(lensTIFFPlanes),
 		videos:              newLensLayouts(lensVideoPlanes),
 		rasterWork:          semaphore.NewWeighted(lensRasterWorkBytes),
 		smallRasterWork:     semaphore.NewWeighted(lensSmallRasterWorkBytes),

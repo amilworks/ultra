@@ -31,31 +31,16 @@ func (pieces lensPieces) Get(
 }
 
 func (engine *lensEngine) openMicroscope(ctx context.Context, source *lensSource) (*lensFile, error) {
-	file, info, err := source.open()
+	file, err := openLensList(ctx, engine, source, engine.microscopes, describeMicroscope, engine.microscopePicture)
+	return file, lensMicroscopeError(err)
+}
+
+func describeMicroscope(ctx context.Context, file io.ReaderAt, size int64) (*lensPictureList[microscope.Picture], error) {
+	content, err := microscope.Open(ctx, file, size)
 	if err != nil {
 		return nil, err
 	}
-	version := lensVersion(source.digest, info, false)
-	read := func(ctx context.Context) (*lensPictureList[microscope.Picture], error) {
-		content, err := microscope.Open(ctx, file, info.Size())
-		if err != nil {
-			return nil, err
-		}
-		return lensMicroscopePictures(content), nil
-	}
-	list, err := engine.microscopes.find(ctx, version, source.isForList, read)
-	if err == nil {
-		err = list.refusal
-	}
-	if err != nil {
-		_ = file.Close()
-		return nil, lensMicroscopeError(err)
-	}
-	pieces, end := engine.partsOf(source, version, file)
-	return &lensFile{
-		digest: source.digest, version: version, pictures: list.pictures, close: end,
-		readable: func(number int) *lensPicture { return engine.microscopePicture(file, pieces, list, number) },
-	}, nil
+	return lensMicroscopePictures(content), nil
 }
 
 // lensMicroscopePictures describes what can be shown of the pictures in a file. None of them belongs to another

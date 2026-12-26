@@ -32,23 +32,8 @@ func (blocks lensBlocks) Get(
 }
 
 func (engine *lensEngine) openTIFF(ctx context.Context, source *lensSource) (*lensFile, error) {
-	file, info, err := source.open()
-	if err != nil {
-		return nil, err
-	}
-	version := lensVersion(source.digest, info, false)
-	read := func(ctx context.Context) (*tiff.File, error) { return tiff.Open(ctx, file, info.Size()) }
-	content, err := engine.layouts.find(ctx, version, source.isForList, read)
-	strips, end := engine.partsOf(source, version, file)
-	var pictures []*lensPicture
-	if err == nil {
-		pictures, err = engine.tiffPictures(file, strips, content)
-	}
-	if err != nil {
-		_ = file.Close()
-		return nil, lensTIFFError(err)
-	}
-	return &lensFile{digest: source.digest, version: version, pictures: pictures, close: end}, nil
+	file, err := openLensList(ctx, engine, source, engine.layouts, describeLensTIFF, engine.tiffPicture)
+	return file, lensTIFFError(err)
 }
 
 // partsOf says by what version the unpacked parts of a file are kept, and how to close it.
@@ -73,8 +58,8 @@ func (engine *lensEngine) describeTIFF(ctx context.Context, source *lensSource) 
 		return nil, err
 	}
 	defer file.Close()
-	version := lensVersion(source.digest, info, false) + ":described"
-	return engine.layouts.find(ctx, version, source.isForList, func(ctx context.Context) (*tiff.File, error) {
+	version := lensVersion(source.digest, info, false)
+	return engine.originals.find(ctx, version, source.isForList, func(ctx context.Context) (*tiff.File, error) {
 		content, err := tiff.Describe(ctx, file, info.Size())
 		if errors.Is(err, tiff.ErrDamaged) || errors.Is(err, tiff.ErrUnsupported) {
 			return &tiff.File{}, nil // This is kept as well, because every part of a copy asks for it.
@@ -83,10 +68,17 @@ func (engine *lensEngine) describeTIFF(ctx context.Context, source *lensSource) 
 	})
 }
 
-func (engine *lensEngine) tiffPictures(
-	file io.ReaderAt, version string, content *tiff.File,
-) ([]*lensPicture, error) {
-	pictures := make([]*lensPicture, 0, len(content.Pictures))
+func describeLensTIFF(ctx context.Context, file io.ReaderAt, size int64) (*lensPictureList[tiff.Picture], error) {
+	content, err := tiff.Open(ctx, file, size)
+	if err != nil {
+		return nil, err
+	}
+	return lensTIFFPictures(content), nil
+}
+
+// lensTIFFPictures describes what can be shown of the pictures in a file.
+func lensTIFFPictures(content *tiff.File) *lensPictureList[tiff.Picture] {
+	list := &lensPictureList[tiff.Picture]{}
 	var refusal error
 	largest, refused := int64(0), int64(0) // samples of a plane
 	for i, inFile := range content.Pictures {
@@ -94,29 +86,35 @@ func (engine *lensEngine) tiffPictures(
 		picture, err := lensTIFFPicture(inFile)
 		if err != nil {
 			if i == 0 {
-				return nil, err // The others are labels and overviews of it.
+				return &lensPictureList[tiff.Picture]{refusal: err} // The others are labels and overviews of it.
 			}
 			if refusal == nil || plane > refused {
 				refusal, refused = err, plane
 			}
 			continue
 		}
-		// The list of the pictures outlives the file that it was read from.
-		inFile := inFile.From(file)
-		picture.has = inFile.Has
-		picture.read = func(ctx context.Context, level int, first, size [5]int64, into []byte) error {
-			return lensTIFFError(inFile.Read(ctx, level, first, size, into, lensBlocks{engine, version}))
-		}
 		largest = max(largest, plane)
-		pictures = append(pictures, picture)
+		list.add(inFile, picture)
 	}
 	if refused > largest {
-		return nil, refusal // Whoever opens the file wants to see this one.
+		return &lensPictureList[tiff.Picture]{refusal: refusal} // Whoever opens the file wants to see this one.
 	}
-	if first := pictures[0]; refusal != nil && !slices.Contains(first.facts.Notes, tiff.NotePages) {
+	if first := list.pictures[0]; refusal != nil && !slices.Contains(first.facts.Notes, tiff.NotePages) {
 		first.facts.Notes = append(first.facts.Notes, tiff.NotePages)
 	}
-	return pictures, nil
+	return list
+}
+
+// tiffPicture returns a picture of the list so that it can be read from the open file.
+func (engine *lensEngine) tiffPicture(
+	file io.ReaderAt, version string, list *lensPictureList[tiff.Picture], number int,
+) *lensPicture {
+	picture, inFile := *list.pictures[number], list.inFile[number].From(file)
+	picture.has = inFile.Has
+	picture.read = func(ctx context.Context, level int, first, size [5]int64, into []byte) error {
+		return lensTIFFError(inFile.Read(ctx, level, first, size, into, lensBlocks{engine, version}))
+	}
+	return &picture
 }
 
 // lensTIFFError says what an error of the TIFF reader means to the user.

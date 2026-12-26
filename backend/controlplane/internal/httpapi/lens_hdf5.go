@@ -25,36 +25,23 @@ import (
 var lensHDF5Name = regexp.MustCompile(`(?i)\.(h5|hdf5|hdf|he5|h5ebsd|dream3d|nxs)(_\d+)?\s*$`)
 
 func (engine *lensEngine) openHDF5(ctx context.Context, source *lensSource) (*lensFile, error) {
-	file, info, err := source.open()
-	if err != nil {
-		return nil, err
-	}
-	version := lensVersion(source.digest, info, false)
-	list, err := engine.arrays.find(ctx, version, source.isForList, func(ctx context.Context) (*lensPictureList[pictures.Picture], error) {
-		content, err := pictures.Open(ctx, file, info.Size())
-		if err != nil {
-			return nil, err
-		}
-		return lensArrays(content), nil
-	})
-	if err == nil {
-		err = list.refusal
-	}
-	if err != nil {
-		_ = file.Close()
-		return nil, lensHDF5Error(err)
-	}
-	pieces, end := engine.partsOf(source, version, file)
 	arrays := engine.openArrays
 	if source.isForList {
 		arrays = newLensLayouts(lensOpenArrayPlanes) // They go together with the file.
 	}
-	return &lensFile{
-		digest: source.digest, version: version, pictures: list.pictures, close: end,
-		readable: func(number int) *lensPicture {
-			return lensArrayFrom(file, arrays, lensPieces{engine, pieces}, list, number)
-		},
-	}, nil
+	file, err := openLensList(ctx, engine, source, engine.arrays, describeHDF5,
+		func(file io.ReaderAt, version string, list *lensPictureList[pictures.Picture], number int) *lensPicture {
+			return lensArrayFrom(file, arrays, lensPieces{engine, version}, list, number)
+		})
+	return file, lensHDF5Error(err)
+}
+
+func describeHDF5(ctx context.Context, file io.ReaderAt, size int64) (*lensPictureList[pictures.Picture], error) {
+	content, err := pictures.Open(ctx, file, size)
+	if err != nil {
+		return nil, err
+	}
+	return lensArrays(content), nil
 }
 
 // openImaris opens a file of Imaris. The platform has a copy of most of them. So it has to turn out right away

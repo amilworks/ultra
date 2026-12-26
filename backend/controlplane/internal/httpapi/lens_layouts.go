@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"io"
 	"sync"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/hdf5/pictures"
@@ -46,9 +47,13 @@ func newLensLayouts[File any](planes func(*File) int64) *lensLayouts[File] {
 
 func lensTIFFPlanes(content *tiff.File) (planes int64) {
 	for _, picture := range content.Pictures {
-		planes += picture.Size[0] * picture.Size[1] * picture.Size[2] * int64(len(picture.Levels))
+		planes += lensPagePlanes(picture)
 	}
 	return planes
+}
+
+func lensPagePlanes(picture *tiff.Picture) int64 {
+	return picture.Size[0] * picture.Size[1] * picture.Size[2] * int64(len(picture.Levels))
 }
 
 // lensPictureList is what is kept of a file that can have thousands of pictures: each as its reader knows it, and as
@@ -68,6 +73,13 @@ func (list *lensPictureList[Picture]) add(inFile *Picture, picture *lensPicture)
 // lensAsPlanes counts 256 bytes as one plane. What is known of any picture takes about four of them.
 func lensAsPlanes(bytes int64) int64 { return 4 + bytes/256 }
 
+func lensTIFFListPlanes(list *lensPictureList[tiff.Picture]) (planes int64) {
+	for i, picture := range list.pictures {
+		planes += lensPagePlanes(list.inFile[i]) + lensAsPlanes(picture.weight())
+	}
+	return planes
+}
+
 // lensMicroscopePlanes counts the pieces of planes, because each of them has a place of its own.
 func lensMicroscopePlanes(list *lensPictureList[microscope.Picture]) (planes int64) {
 	for i, picture := range list.pictures {
@@ -84,6 +96,35 @@ func lensArraysPlanes(list *lensPictureList[pictures.Picture]) (planes int64) {
 }
 
 func lensOpenArrayPlanes(array *pictures.Array) int64 { return lensAsPlanes(array.Memory()) }
+
+// openLensList opens an upload of which a list is kept. describe makes the list, and readable returns a picture
+// of it that can be read from the open file. version is what the unpacked parts of the file are kept by.
+func openLensList[Picture any](
+	ctx context.Context, engine *lensEngine, source *lensSource, lists *lensLayouts[lensPictureList[Picture]],
+	describe func(ctx context.Context, file io.ReaderAt, size int64) (*lensPictureList[Picture], error),
+	readable func(file io.ReaderAt, version string, list *lensPictureList[Picture], number int) *lensPicture,
+) (*lensFile, error) {
+	file, info, err := source.open()
+	if err != nil {
+		return nil, err
+	}
+	version := lensVersion(source.digest, info, false)
+	list, err := lists.find(ctx, version, source.isForList, func(ctx context.Context) (*lensPictureList[Picture], error) {
+		return describe(ctx, file, info.Size())
+	})
+	if err == nil {
+		err = list.refusal
+	}
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	parts, end := engine.partsOf(source, version, file)
+	return &lensFile{
+		digest: source.digest, version: version, pictures: list.pictures, close: end,
+		readable: func(number int) *lensPicture { return readable(file, parts, list, number) },
+	}, nil
+}
 
 // find returns what is known about a file, or reads it. To go through thousands of planes takes a
 // while, and every chunk needs what is found there. So one does it for all who ask at the same

@@ -10,9 +10,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/samples"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/tiff"
 )
 
 // copied gives an upload the copy that the platform would have made of it.
@@ -602,5 +604,56 @@ func TestLensSaysOnlyTheNamesOfTheChannelsOfACopy(t *testing.T) {
 		id := server.upload("cells.nd2", []byte("what a microscope wrote"))
 		server.copied(id, "bioio", "uint16", info, tiff)
 		checkLensJSON(t, name, lensTestJSON(t, server.document(id).Ultra.Channels), test.want)
+	}
+}
+
+// What is known of the file is said in place of what its copy says. Others use the list of the copy at the same
+// time, so nothing of that may get into it.
+func TestLensLeavesTheListOfACopyAsItIs(t *testing.T) {
+	const width, height, depth, jpeg2000 = 40, 30, 12, 33005
+	described, named, _ := lensTestCopy(t)
+	pages := make([]lensTestPage, depth)
+	for z := range pages {
+		pages[z] = newLensTestPage(width, height)
+	}
+	pages[0].texts = map[int]string{270: `<OME><Image><Pixels SizeX="40" SizeY="30" SizeZ="1" SizeC="12" SizeT="1" ` +
+		`Type="uint8" DimensionOrder="XYZCT"><TiffData/></Pixels></Image></OME>`}
+	turned := lensTestTIFF(pages...)
+	for z := range pages {
+		pages[z].packing = jpeg2000
+	}
+	pages[0].texts = map[int]string{270: "ImageJ=1.11a\nimages=12\nchannels=12\nhyperstack=true\nmode=grayscale\n"}
+	server := newLensTestServer(t, withLensTestFormats(lensFormatTIFF, lensFormatConverted))
+	for name, test := range map[string]struct {
+		file, reader, number string
+		content, copied      []byte
+		info                 map[string]any
+	}{
+		"the names of its channels": {"cells.nd2", "bioio", "uint16", []byte("what a microscope wrote"), named, described},
+		"its channels as depth": {
+			"stack.tif", "libbioimage", "uint8", lensTestTIFF(pages...), turned,
+			derivativeViewerInfoForTest(1, depth, 1, height, width, 512),
+		},
+	} {
+		content, err := tiff.Open(t.Context(), bytes.NewReader(test.copied), int64(len(test.copied)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := lensTestSaid(t, lensTIFFPictures(content).pictures)
+		id := server.upload(test.file, test.content)
+		server.copied(id, test.reader, test.number, test.info, test.copied)
+		first := lensTestJSON(t, server.document(id))
+		var requests sync.WaitGroup
+		for range 8 {
+			requests.Go(func() {
+				if again := lensTestJSON(t, server.document(id)); again != first {
+					t.Errorf("%s: the next answer is %s, the first was %s", name, again, first)
+				}
+			})
+		}
+		requests.Wait()
+		if got := lensTestSaid(t, server.engine.layouts.kept[0].content.pictures); got != want {
+			t.Errorf("%s: the list of the copy says\n%s, not\n%s", name, got, want)
+		}
 	}
 }

@@ -1032,16 +1032,18 @@ func TestAFileIsGoneThroughWhenItsSmallPictureIsDrawn(t *testing.T) {
 // A list may have many series of thousands of pages.
 func TestAListForgetsNoFileThatPeopleLookAt(t *testing.T) {
 	server := newLensTestServer(t, withLensTestFormats(lensFormatTIFF, lensFormatConverted))
-	layouts := server.engine.layouts
-	layouts.put("a file that is open", &tiff.File{Pictures: []*tiff.Picture{{
-		Size: [5]int64{1, 1, lensLayoutPlanes, 1, 1}, Levels: make([]tiff.Level, 1),
-	}}})
+	long := &tiff.Picture{Size: [5]int64{1, 1, lensLayoutPlanes, 1, 1}, Levels: make([]tiff.Level, 1)}
+	layouts, originals := server.engine.layouts, server.engine.originals
+	list := &lensPictureList[tiff.Picture]{}
+	list.add(long, &lensPicture{})
+	layouts.put("a file that is open", list)
+	originals.put("a file that is open", &tiff.File{Pictures: []*tiff.Picture{long}})
 	page := lensTestTIFF(newLensTestPage(4, 4))
 	server.thumbnail(server.upload("cells.tif", page))
 	copied := server.upload("cells.nd2", []byte("what a microscope wrote"))
 	server.copied(copied, "bioio", "uint8", derivativeViewerInfoForTest(1, 1, 1, 4, 4, 512), page)
 	server.thumbnail(copied)
-	if layouts.get("a file that is open") == nil {
+	if layouts.get("a file that is open") == nil || originals.get("a file that is open") == nil {
 		t.Error("the file that is open has to be read again")
 	}
 }

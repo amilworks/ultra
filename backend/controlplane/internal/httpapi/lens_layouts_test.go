@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -172,15 +172,44 @@ func TestLensDescribesTheFileOfAMicroscopeOnce(t *testing.T) {
 	}
 }
 
+func TestLensDescribesThePicturesOfATIFFOnce(t *testing.T) {
+	var pages []lensTestPage
+	for i := range 6 {
+		pages = append(pages, newLensTestPage(40+i, 30))
+	}
+	server := newLensTestServer(t, withLensTestFormats(lensFormatTIFF))
+	id := server.upload("plate.tif", lensTestTIFF(pages...))
+	document := server.document(id)
+	if got := len(document.Ultra.Images); got != len(pages) {
+		t.Fatalf("the file has %d pictures, not %d", got, len(pages))
+	}
+	lensTestDescribedOnce(t, server, id, document, server.engine.layouts)
+	list := server.engine.layouts.kept[0].content
+	var want int64
+	for _, picture := range list.pictures {
+		want += 1 + 4 + picture.weight()/256
+	}
+	if got := lensTIFFListPlanes(list); got != want {
+		t.Errorf("a list of %d pictures counts as %d planes, not %d", len(list.pictures), got, want)
+	}
+}
+
+// lensTestSaid is all that is said of the pictures in a list.
+func lensTestSaid(t *testing.T, pictures []*lensPicture) string {
+	t.Helper()
+	var said strings.Builder
+	for _, picture := range pictures {
+		fmt.Fprintf(&said, "%+v %+v %s\n", *picture, picture.packed, lensTestJSON(t, picture.facts))
+	}
+	return said.String()
+}
+
 func lensTestDescribedOnce[Picture any](
 	t *testing.T, server *lensTestServer, id string, document lensDocument, layouts *lensLayouts[lensPictureList[Picture]],
 ) {
 	t.Helper()
 	list := layouts.kept[0].content
-	var before []lensPicture
-	for _, picture := range list.pictures {
-		before = append(before, *picture)
-	}
+	count, before := len(list.pictures), lensTestSaid(t, list.pictures)
 	chunk := func(image int) string {
 		_, levels := server.levels(server.picture(id, fmt.Sprintf("lens?image=%d", image)))
 		return levels[0].path + "/c/0/0/0/0/0"
@@ -194,10 +223,8 @@ func lensTestDescribedOnce[Picture any](
 	if layouts.kept[0].content != list {
 		t.Error("the file has been described again")
 	}
-	for i, picture := range list.pictures {
-		if !reflect.DeepEqual(*picture, before[i]) { // It has no functions, which would never be equal.
-			t.Errorf("a request has changed what the others use: %+v, before %+v", *picture, before[i])
-		}
+	if after := lensTestSaid(t, list.pictures); after != before {
+		t.Errorf("a request has changed what the others use:\n%s\nbefore:\n%s", after, before)
 	}
 
 	path := chunk(0)
@@ -216,7 +243,7 @@ func lensTestDescribedOnce[Picture any](
 	if many := taken(); many > 2*few {
 		t.Errorf("a chunk of a file with few pictures takes %d bytes, and of one with %d %d", few, len(list.pictures), many)
 	}
-	list.pictures, list.inFile = list.pictures[:len(before)], list.inFile[:len(before)]
+	list.pictures, list.inFile = list.pictures[:count], list.inFile[:count]
 
 	// If nothing can be shown, the reason is kept in the same place.
 	layouts.kept[0].content = &lensPictureList[Picture]{refusal: lensUnsupported(lensReasonNoCoarseLevel)}

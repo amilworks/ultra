@@ -184,3 +184,16 @@ func isNiftiUpload(originalName string, contentType string) bool {
 	lowerName := strings.ToLower(strings.TrimSpace(originalName))
 	return strings.HasSuffix(lowerName, ".nii") || strings.HasSuffix(lowerName, ".nii.gz") || strings.HasSuffix(lowerName, ".nifti")
 }
+
+// isVideoUpload reports whether a resource is a video (rendered client-side with
+// a <video> poster, not a server-side still).
+func isVideoUpload(originalName string, contentType string) bool {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(contentType)), "video/") {
+		return true
+	}
+	switch strings.ToLower(filepath.Ext(originalName)) {
+	case ".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v", ".mpg", ".mpeg", ".wmv", ".flv", ".ogv":
+		return true
+	}
+	return false
+}

@@ -7,8 +7,10 @@ import (
 	"image/color"
 	"math"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/nifti"
@@ -555,4 +557,225 @@ func uploadHistogramDType(img image.Image) string {
 	default:
 		return "uint8"
 	}
+}
+
+// handleGetUploadHistogramService obtains volume calibration from the original
+// source. A display pyramid or Go's first-page decoder cannot be semantic
+// authority for C/T/Z selection.
+func (deps ServerDeps) handleGetUploadHistogramService(w http.ResponseWriter, r *http.Request) {
+	authorization, ok := deps.authorizeUploadServingRequest(w, r)
+	if !ok {
+		return
+	}
+	scope, scopePresent, scopeErr := exactRawQueryValue(
+		r.URL.Query(),
+		[]string{"scope"},
+		"histogram scope",
+	)
+	if scopeErr != nil {
+		writeError(w, http.StatusBadRequest, scopeErr)
+		return
+	}
+	operation := opHistogram
+	if scopePresent {
+		if scope != "volume" {
+			writeError(w, http.StatusBadRequest, errors.New("histogram scope must be volume when supplied"))
+			return
+		}
+		operation = opVolumeHistogram
+	}
+	source, ok := deps.resolveImageSource(w, r, authorization, operation)
+	if !ok {
+		return
+	}
+	service, record, path := deps.imageService(), source.record, source.path
+	if !scopePresent {
+		if source.reader == readerGo {
+			deps.writeNativeUploadHistogram(w, r, authorization.root, source)
+			return
+		}
+		sourceInfo, timeCount, channelCount, depth, authorityErr :=
+			deps.sourceImageServiceViewerInfo(r.Context(), path)
+		if authorityErr != nil {
+			writeImageSourceAuthorityError(w, r, authorityErr)
+			return
+		}
+		viewer, _ := jsonObject(sourceInfo["viewer"])
+		renderPolicy, _ := viewer["render_policy"].(string)
+		if source.format == formatTIFF &&
+			timeCount == 1 && channelCount <= 4 && depth == 1 && renderPolicy == "display" {
+			deps.writeNativeUploadHistogram(w, r, authorization.root, source)
+			return
+		}
+		selectedChannels, timeIndex, selectionErr :=
+			parseExactDisplayHistogramSelection(r, channelCount, timeCount)
+		if selectionErr != nil {
+			writeError(w, http.StatusBadRequest, selectionErr)
+			return
+		}
+		bins := parseUploadHistogramBins(r)
+		query := url.Values{
+			"path":     {path},
+			"bins":     {strconv.Itoa(bins)},
+			"scope":    {"display"},
+			"channels": {joinIntCSV(selectedChannels)},
+			"t":        {strconv.Itoa(timeIndex)},
+		}
+		core, err := service.getJSON(r.Context(), "/histogram", query)
+		if err != nil {
+			writeImageSourceAuthorityError(w, r, err)
+			return
+		}
+		mapped, err := mapImageServiceDisplayHistogram(
+			core,
+			record.FileID,
+			bins,
+			selectedChannels,
+			timeIndex,
+		)
+		if err != nil {
+			writeImageSourceAuthorityError(w, r, service.failed("sent an answer that cannot be used", err))
+			return
+		}
+		writeJSON(w, http.StatusOK, mapped)
+		return
+	}
+	bins := parseUploadHistogramBins(r)
+	channelIdx, err := parseExactHistogramChannel(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	timeIdx, err := parseExactScalarIndex(r, []string{"t", "time", "timepoint"})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	_, timeCount, channelCount, _, authorityErr := deps.sourceImageServiceViewerInfo(
+		r.Context(),
+		path,
+	)
+	if authorityErr != nil {
+		writeImageSourceAuthorityError(w, r, authorityErr)
+		return
+	}
+	if channelIdx >= channelCount || timeIdx >= timeCount {
+		writeError(w, http.StatusBadRequest, errors.New("histogram channel/time selection is out of range"))
+		return
+	}
+	core, err := service.getJSON(r.Context(), "/histogram", url.Values{
+		"path":    {path},
+		"bins":    {strconv.Itoa(bins)},
+		"channel": {strconv.Itoa(channelIdx)},
+		"t":       {strconv.Itoa(timeIdx)},
+		"scope":   {"volume"},
+	})
+	if err != nil {
+		writeImageSourceAuthorityError(w, r, err)
+		return
+	}
+	mapped, err := mapImageServiceHistogram(
+		core,
+		record.FileID,
+		strings.TrimSpace(record.SHA256),
+		channelIdx,
+		timeIdx,
+		bins,
+	)
+	if err != nil {
+		writeImageSourceAuthorityError(w, r, service.failed("sent an answer that cannot be used", err))
+		return
+	}
+	writeJSON(w, http.StatusOK, mapped)
+}
+
+func parseExactDisplayHistogramSelection(
+	r *http.Request,
+	channelCount int,
+	timeCount int,
+) ([]int, int, error) {
+	if r == nil || channelCount <= 0 || timeCount <= 0 {
+		return nil, 0, errors.New("display histogram source axes are invalid")
+	}
+	rawChannels, channelsPresent, err := exactRawQueryValue(
+		r.URL.Query(),
+		[]string{"channels"},
+		"histogram channels selector",
+	)
+	if err != nil {
+		return nil, 0, err
+	}
+	channels := make([]int, 0, channelCount)
+	if !channelsPresent {
+		for channel := 0; channel < channelCount; channel++ {
+			channels = append(channels, channel)
+		}
+	} else {
+		seen := make(map[int]struct{}, channelCount)
+		for _, part := range strings.Split(rawChannels, ",") {
+			channel, parseErr := parseExactNonNegativeDecimal(
+				strings.TrimSpace(part),
+				"histogram channel index",
+			)
+			if parseErr != nil || channel >= channelCount {
+				return nil, 0, errors.New("histogram channel selection is out of range")
+			}
+			if _, duplicate := seen[channel]; duplicate {
+				return nil, 0, errors.New("duplicate histogram channel index")
+			}
+			seen[channel] = struct{}{}
+			channels = append(channels, channel)
+		}
+		if len(channels) == 0 {
+			return nil, 0, errors.New("histogram channel selection is empty")
+		}
+	}
+	timeIndex, err := parseExactScalarIndex(r, []string{"t", "time", "timepoint"})
+	if err != nil || timeIndex >= timeCount {
+		return nil, 0, errors.New("histogram time selection is out of range")
+	}
+	return channels, timeIndex, nil
+}
+
+func joinIntCSV(values []int) string {
+	parts := make([]string, len(values))
+	for index, value := range values {
+		parts[index] = strconv.Itoa(value)
+	}
+	return strings.Join(parts, ",")
+}
+
+func parseExactHistogramChannel(r *http.Request) (int, error) {
+	value, err := parseExactScalarIndex(r, []string{"channel", "c"})
+	if err != nil {
+		return 0, err
+	}
+	if r == nil {
+		return value, nil
+	}
+	rawChannels, channelsPresent, channelsErr := exactRawQueryValue(
+		r.URL.Query(),
+		[]string{"channels"},
+		"histogram channels selector",
+	)
+	if channelsErr != nil {
+		return 0, channelsErr
+	}
+	if !channelsPresent {
+		return value, nil
+	}
+	if _, present, aliasErr := exactRawQueryValue(
+		r.URL.Query(),
+		[]string{"channel", "c"},
+		"histogram channel index",
+	); aliasErr != nil || present {
+		if aliasErr != nil {
+			return 0, aliasErr
+		}
+		return 0, errors.New("histogram channel must use one unambiguous selector")
+	}
+	if strings.Contains(rawChannels, ",") {
+		return 0, errors.New("volume histogram requires exactly one channel")
+	}
+	return parseExactNonNegativeDecimal(rawChannels, "histogram channel index")
 }

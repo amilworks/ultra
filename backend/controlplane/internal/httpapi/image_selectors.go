@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -100,4 +102,55 @@ func parseUploadHistogramTimeIndex(r *http.Request) int {
 		return 0
 	}
 	return value
+}
+
+func exactRawQueryValue(
+	query url.Values,
+	aliases []string,
+	label string,
+) (raw string, present bool, err error) {
+	for _, alias := range aliases {
+		values, exists := query[alias]
+		if !exists {
+			continue
+		}
+		if present || len(values) != 1 {
+			return "", false, fmt.Errorf("%s must be supplied exactly once", label)
+		}
+		present = true
+		raw = strings.TrimSpace(values[0])
+		if raw == "" {
+			return "", false, fmt.Errorf("%s must not be empty", label)
+		}
+	}
+	return raw, present, nil
+}
+
+func parseExactNonNegativeDecimal(raw, label string) (int, error) {
+	if raw == "" {
+		return 0, fmt.Errorf("%s must be a non-negative integer", label)
+	}
+	for _, char := range raw {
+		if char < '0' || char > '9' {
+			return 0, fmt.Errorf("%s must be a non-negative integer", label)
+		}
+	}
+	value, err := strconv.ParseUint(raw, 10, 64)
+	maxInt := uint64(^uint(0) >> 1)
+	if err != nil || value > maxInt {
+		return 0, fmt.Errorf("%s must be a non-negative integer", label)
+	}
+	return int(value), nil
+}
+
+func parseExactScalarIndex(r *http.Request, aliases []string) (int, error) {
+	if r == nil {
+		return 0, nil
+	}
+	label := "scalar volume " + strings.Join(aliases, "/") + " index"
+	raw, present, err := exactRawQueryValue(r.URL.Query(), aliases, label)
+	if err != nil || !present {
+		return 0, err
+	}
+	return parseExactNonNegativeDecimal(raw, label)
 }

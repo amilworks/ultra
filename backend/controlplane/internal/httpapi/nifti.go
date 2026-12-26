@@ -547,3 +547,173 @@ func niftiWindow(geometry nifti.Geometry, transform uploadPreviewTransform, code
 		return geometry.Physical(asked), nil
 	}
 }
+
+// handleGetUploadScalarVolumeService backs /scalar-volume for non-NIfTI volumes
+// (microscopy z-stacks) by streaming the image service's raw scalar grid plus
+// its x-volume-* headers. NIfTI keeps its native loader.
+func (deps ServerDeps) handleGetUploadScalarVolumeService(w http.ResponseWriter, r *http.Request) {
+	authorization, ok := deps.authorizeUploadServingRequest(w, r)
+	if !ok {
+		return
+	}
+	record := authorization.record
+	if isNiftiUpload(record.OriginalName, record.ContentType) {
+		deps.serveAuthorizedNiftiScalarVolume(w, r, authorization)
+		return
+	}
+	channelIndex, err := parseExactScalarIndex(r, []string{"channel", "c"})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	timeIndex, err := parseExactScalarIndex(r, []string{"t", "time", "timepoint"})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	sampling, _, samplingErr := exactRawQueryValue(
+		r.URL.Query(),
+		[]string{"sampling"},
+		"scalar volume sampling",
+	)
+	if samplingErr != nil {
+		writeError(w, http.StatusBadRequest, samplingErr)
+		return
+	}
+	if sampling == "" {
+		sampling = "box"
+	} else if sampling != "box" && sampling != "nearest" {
+		writeError(w, http.StatusBadRequest, errors.New("scalar volume sampling must be box or nearest"))
+		return
+	}
+	source, ok := deps.resolveImageSource(w, r, authorization, opVolume)
+	if !ok {
+		return
+	}
+	_, timeCount, channelCount, _, authorityErr := deps.sourceImageServiceViewerInfo(
+		r.Context(),
+		source.path,
+	)
+	if authorityErr != nil {
+		writeImageSourceAuthorityError(w, r, authorityErr)
+		return
+	}
+	if channelIndex >= channelCount {
+		writeError(
+			w,
+			http.StatusBadRequest,
+			fmt.Errorf(
+				"scalar volume channel index %d is out of range for C=%d",
+				channelIndex,
+				channelCount,
+			),
+		)
+		return
+	}
+	if timeIndex >= timeCount {
+		writeError(
+			w,
+			http.StatusBadRequest,
+			fmt.Errorf(
+				"scalar volume time index %d is out of range for T=%d",
+				timeIndex,
+				timeCount,
+			),
+		)
+		return
+	}
+	query := url.Values{
+		"path":     {source.path},
+		"channel":  {strconv.Itoa(channelIndex)},
+		"t":        {strconv.Itoa(timeIndex)},
+		"sampling": {sampling},
+	}
+	if err := deps.imageService().proxy(w, r, nil, "/scalar-volume", query, volumeLimits); err != nil {
+		writeImageError(w, r, err)
+	}
+}
+
+type niftiScalarVolumeSelection struct {
+	time     int
+	channel  int
+	sampling string
+}
+
+func parseNiftiScalarVolumeSelection(query url.Values) (niftiScalarVolumeSelection, error) {
+	allowed := map[string]bool{
+		"t": true, "time": true, "timepoint": true,
+		"channel": true, "c": true, "sampling": true,
+	}
+	for key := range query {
+		if !allowed[key] {
+			return niftiScalarVolumeSelection{}, fmt.Errorf("unsupported NIfTI scalar volume selector %q", key)
+		}
+	}
+	selection := niftiScalarVolumeSelection{sampling: "box"}
+	timeRaw, timePresent, err := exactRawQueryValue(
+		query,
+		[]string{"t", "time", "timepoint"},
+		"NIfTI scalar volume time selector",
+	)
+	if err != nil {
+		return niftiScalarVolumeSelection{}, err
+	}
+	if timePresent {
+		selection.time, err = parseExactNonNegativeDecimal(
+			timeRaw,
+			"NIfTI scalar volume time selector",
+		)
+		if err != nil {
+			return niftiScalarVolumeSelection{}, err
+		}
+	}
+	channelRaw, channelPresent, err := exactRawQueryValue(
+		query,
+		[]string{"channel", "c"},
+		"NIfTI scalar volume channel selector",
+	)
+	if err != nil {
+		return niftiScalarVolumeSelection{}, err
+	}
+	if channelPresent {
+		selection.channel, err = parseExactNonNegativeDecimal(
+			channelRaw,
+			"NIfTI scalar volume channel selector",
+		)
+		if err != nil {
+			return niftiScalarVolumeSelection{}, err
+		}
+	}
+	sampling, samplingPresent, err := exactRawQueryValue(
+		query,
+		[]string{"sampling"},
+		"NIfTI scalar volume sampling",
+	)
+	if err != nil {
+		return niftiScalarVolumeSelection{}, err
+	}
+	if samplingPresent {
+		if sampling != "box" && sampling != "nearest" {
+			return niftiScalarVolumeSelection{}, errors.New("NIfTI scalar volume sampling must be box or nearest")
+		}
+		selection.sampling = sampling
+	}
+	return selection, nil
+}
+
+func validateCatalogNiftiScalarVolumeBounds(
+	record resourceRecord,
+	selection niftiScalarVolumeSelection,
+) (bool, error) {
+	timeCount, channelCount, _, authoritative := catalogImageSelectorLimits(record)
+	if !authoritative {
+		return false, nil
+	}
+	if selection.time >= timeCount {
+		return true, errors.New("NIfTI scalar volume time selector is out of range")
+	}
+	if selection.channel >= channelCount {
+		return true, errors.New("NIfTI scalar volume channel selector is out of range")
+	}
+	return true, nil
+}

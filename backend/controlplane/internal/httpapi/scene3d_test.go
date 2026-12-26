@@ -857,9 +857,7 @@ func decodeScene3dJSON(t *testing.T, rec *httptest.ResponseRecorder) map[string]
 	return payload
 }
 
-// Both viewer entry points must emit the arm: handleGetUploadViewerService (image
-// service configured) and handleGetUploadViewer (unconfigured — the production
-// path when the sidecar is absent). Missing the second is the classic bug.
+// The control plane describes a scene itself, so it must do so with and without an image service.
 func TestScene3dViewerDescriptorFromBothDispatchArms(t *testing.T) {
 	var imageServiceCalls atomic.Int64
 	imageService := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

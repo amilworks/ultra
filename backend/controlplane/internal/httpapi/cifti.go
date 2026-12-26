@@ -893,7 +893,7 @@ func (deps ServerDeps) resolveCiftiRequest(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return resourceRecord{}, "", ciftiMeta{}, false
 	}
-	if !niftiCiftiPeek(path, record.OriginalName) {
+	if imageFormatOf(record, path) != formatCifti {
 		writeError(w, http.StatusUnsupportedMediaType, errors.New("not a CIFTI file"))
 		return resourceRecord{}, "", ciftiMeta{}, false
 	}

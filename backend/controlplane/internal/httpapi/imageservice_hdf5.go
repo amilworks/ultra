@@ -14,7 +14,7 @@ import (
 // The Python image service owns all h5py work (tree walk, dataset summaries,
 // slice/atlas/scalar-volume rendering, DREAM3D dashboards); the control plane
 // is a thin authorized proxy, exactly like the sibling upload image endpoints:
-// auth + ownership are enforced here (resolveUploadServingRequest -> 404 for
+// auth + ownership are enforced here (authorizeUploadServingRequest -> 404 for
 // foreign/unknown files, before the sidecar is ever reached), the resolved
 // storage path is forwarded as ?path=, and only an explicit per-endpoint
 // allowlist of client query params rides along. HDF5 serves from the SOURCE
@@ -83,17 +83,13 @@ func canonicalHdf5FeatureIDs(values []string) (string, error) {
 	return strings.Join(canonical, ","), nil
 }
 
-// proxyUploadHdf5 is the shared skeleton for all HDF5 routes: not-configured
-// guard, auth/ownership resolution, allowlisted query passthrough. The caller chooses
-// the cache (nil streams uncached) and what the answer may be.
+// proxyUploadHdf5 is the shared skeleton for all HDF5 routes: auth/ownership, allowlisted
+// query passthrough, not-configured guard. The caller chooses the cache (nil streams
+// uncached) and what the answer may be.
 func (deps ServerDeps) proxyUploadHdf5(
 	w http.ResponseWriter, r *http.Request, endpoint string, cache *imageResponseCache, limits imageServiceLimits,
 ) {
-	if !deps.imageServiceConfigured() {
-		deps.handleNotConfigured("HDF5 preview requires the image service (set ULTRA_CONTROL_IMAGE_SERVICE_URL)")(w, r)
-		return
-	}
-	_, record, path, ok := deps.resolveUploadServingRequest(w, r)
+	authorization, ok := deps.authorizeUploadServingRequest(w, r)
 	if !ok {
 		return
 	}
@@ -106,7 +102,7 @@ func (deps ServerDeps) proxyUploadHdf5(
 	// dashboard, histogram, table). The frontend builds every follow-up preview
 	// URL from summary.file_id (Hdf5DatasetPreview), so it must be the real id —
 	// always the server-resolved one, never client input.
-	query := url.Values{"path": {path}, "file_id": {record.FileID}}
+	query := url.Values{"file_id": {authorization.record.FileID}}
 	for _, key := range hdf5QueryKeys[endpoint] {
 		values, present := parsedQuery[key]
 		if key == "dataset_path" {
@@ -132,6 +128,11 @@ func (deps ServerDeps) proxyUploadHdf5(
 		}
 		query.Set(key, values[0])
 	}
+	source, ok := deps.resolveImageSource(w, r, authorization, opHDF5)
+	if !ok {
+		return
+	}
+	query.Set("path", source.path)
 	if err := deps.imageService().proxy(w, r, cache, endpoint, query, limits); err != nil {
 		writeImageError(w, r, err)
 	}

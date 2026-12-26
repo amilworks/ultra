@@ -265,12 +265,12 @@ func canonicalVideoExportJSON(value any) ([]byte, error) {
 	return bytes.TrimSuffix(buffer.Bytes(), []byte{'\n'}), nil
 }
 
-func (deps ServerDeps) resolveVideoExportAxes(ctx context.Context, authorization uploadServingAuthorization, sourcePath string) (videoExportAxes, error) {
-	if t, c, z, ok := catalogImageSelectorLimits(authorization.record); ok {
+func (deps ServerDeps) resolveVideoExportAxes(ctx context.Context, source imageSource) (videoExportAxes, error) {
+	if t, c, z, ok := catalogImageSelectorLimits(source.record); ok {
 		return videoExportAxes{T: t, C: c, Z: z}, nil
 	}
-	if isNiftiUpload(authorization.record.OriginalName, authorization.record.ContentType) {
-		geometry, err := readNiftiHeaderGeometry(sourcePath)
+	if source.reader == readerGo {
+		geometry, err := readNiftiHeaderGeometry(source.path)
 		if err != nil {
 			return videoExportAxes{}, err
 		}
@@ -278,10 +278,10 @@ func (deps ServerDeps) resolveVideoExportAxes(ctx context.Context, authorization
 	}
 	var info map[string]any
 	var err error
-	if deps.servesViaNgff(authorization.record, sourcePath) {
-		info, err = deps.ngffService().viewerInfo(ctx, sourcePath, deps.imageCache)
+	if source.reader == readerNgff {
+		info, err = deps.ngffService().viewerInfo(ctx, source.path, deps.imageCache)
 	} else {
-		info, _, _, _, err = deps.sourceImageServiceViewerInfo(ctx, sourcePath)
+		info, _, _, _, err = deps.sourceImageServiceViewerInfo(ctx, source.path)
 	}
 	if err != nil {
 		return videoExportAxes{}, err
@@ -584,30 +584,19 @@ func (deps ServerDeps) handleCreateUploadVideoExport(w http.ResponseWriter, r *h
 	if !ok {
 		return
 	}
-	sourcePath, ok := resolveAuthorizedUploadStorage(w, authorization)
-	if !ok {
-		return
-	}
 	if deps.ImageJobs == nil {
 		deps.handleNotConfigured("video export requires the background image job queue")(w, r)
 		return
-	}
-	if !isNiftiUpload(authorization.record.OriginalName, authorization.record.ContentType) {
-		if deps.servesViaNgff(authorization.record, sourcePath) {
-			if strings.TrimSpace(deps.NgffServiceURL) == "" {
-				writeError(w, http.StatusServiceUnavailable, errNgffServiceNotConfigured)
-				return
-			}
-		} else if !deps.imageServiceConfigured() {
-			deps.handleNotConfigured("video export requires the configured scientific image service")(w, r)
-			return
-		}
 	}
 	var request videoExportCreateRequest
 	if !decodeStrictVideoExportRequest(w, r, &request) {
 		return
 	}
-	axes, err := deps.resolveVideoExportAxes(r.Context(), authorization, sourcePath)
+	source, ok := deps.resolveImageSource(w, r, authorization, opVideo)
+	if !ok {
+		return
+	}
+	axes, err := deps.resolveVideoExportAxes(r.Context(), source)
 	if err != nil {
 		writeImageSourceAuthorityError(w, r, err)
 		return
@@ -666,7 +655,7 @@ func (deps ServerDeps) handleCreateUploadVideoExport(w http.ResponseWriter, r *h
 		ResourceIDs: []string{authorization.record.FileID},
 		Metadata: domain.JSONMap{
 			"resource_id":       authorization.record.FileID,
-			"src_path":          sourcePath,
+			"src_path":          source.path,
 			"source_sha256":     recipe.Source.SHA256,
 			"source_size_bytes": recipe.Source.SizeBytes,
 			"render_id":         renderID,

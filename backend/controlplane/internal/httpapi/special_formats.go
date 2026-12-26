@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,7 +12,7 @@ import (
 // shaped or need a non-default serving backend.
 //
 // TEMPLATE — to add a special format: append a row here, mirror it in the shared JSON +
-// the Python registry, and wire its serve backend. Detection is by extension (incl.
+// the Python registry, and give it a row in imageReaders. Detection is by extension (incl.
 // series-suffixed names like "scan.zarr_3") OR, for directory formats, by marker files.
 type specialFormat struct {
 	ID           string
@@ -83,30 +82,3 @@ func specialFormatForResource(record resourceRecord, path string) *specialFormat
 	}
 	return detectSpecialFormatByDir(path)
 }
-
-// servesViaNgff reports whether a resource should be served by the ngff-service.
-func (deps ServerDeps) servesViaNgff(record resourceRecord, path string) bool {
-	if strings.TrimSpace(deps.NgffServiceURL) == "" {
-		return false
-	}
-	sf := specialFormatForResource(record, path)
-	return sf != nil && sf.Serve == "ngff"
-}
-
-// ngffServiceUnavailable reports whether a resource REQUIRES the ngff-service — it is an
-// ngff-served special format (e.g. an OME-Zarr directory bundle) — but the service is not
-// configured for this control plane. Such a resource must NOT fall through to libbioimage,
-// which can only return a confusing empty (0,0,0) region for a directory store; callers should
-// surface a clear, actionable error instead.
-func (deps ServerDeps) ngffServiceUnavailable(record resourceRecord, path string) bool {
-	if strings.TrimSpace(deps.NgffServiceURL) != "" {
-		return false
-	}
-	sf := specialFormatForResource(record, path)
-	return sf != nil && sf.Serve == "ngff"
-}
-
-var errNgffServiceNotConfigured = errors.New(
-	"this resource is an OME-Zarr served by the ngff-service, which is not configured for this " +
-		"control plane (set ULTRA_CONTROL_NGFF_SERVICE_URL); it cannot be rendered via libbioimage",
-)

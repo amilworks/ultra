@@ -6350,20 +6350,19 @@ func (deps ServerDeps) handleRevokeResourceShareGrant(w http.ResponseWriter, r *
 }
 
 func (deps ServerDeps) handleServeUpload(w http.ResponseWriter, r *http.Request) {
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
+	authorization, ok := deps.authorizeUploadServingRequest(w, r)
+	if !ok {
 		return
 	}
-	record, path, err := deps.findUploadResourceForRequest(r.Context(), root, deps.principalFromRequest(r, ""), chi.URLParam(r, "file_id"))
-	if err != nil {
-		writeStoreError(w, err)
+	source, ok := deps.resolveImageSource(w, r, authorization, opPreview)
+	if !ok {
 		return
 	}
+	record, path := source.record, source.path
 	// OME-Zarr is a directory, not a file — http.ServeFile below would fail on it. Render a
 	// display/preview PNG natively via the ngff-service (its /slice is the omero-aware plane
 	// render). Covers both /display and /preview, which share this handler.
-	if deps.servesViaNgff(record, path) {
+	if source.reader == readerNgff {
 		q := url.Values{}
 		for _, key := range []string{"t", "z", "channels"} {
 			if v := strings.TrimSpace(r.URL.Query().Get(key)); v != "" {
@@ -6373,14 +6372,19 @@ func (deps ServerDeps) handleServeUpload(w http.ResponseWriter, r *http.Request)
 		deps.ngffService().proxyPicture(w, r, deps.imageCache, "/slice", q, "", path)
 		return
 	}
-	if isNiftiUpload(record.OriginalName, record.ContentType) {
+	if source.format == formatNifti || source.format == formatCifti {
 		if err := serveNiftiSliceAsPNG(w, path, r, niftiDecompressedSidecarIdentity{
-			root: root, resourceID: record.FileID, sourceSHA256: record.SHA256,
+			root: authorization.root, resourceID: record.FileID, sourceSHA256: record.SHA256,
 		}); err != nil {
 			writeImageError(w, r, err)
 		}
 		return
 	}
+	serveUploadFile(w, r, record, path)
+}
+
+// serveUploadFile sends the file itself, or a PNG of it if the browser cannot show it or the request adjusts it.
+func serveUploadFile(w http.ResponseWriter, r *http.Request, record resourceRecord, path string) {
 	if uploadRequestNeedsBrowserPNG(record.OriginalName, record.ContentType, r) {
 		if err := serveUploadAsPNG(w, path, uploadPreviewTransformFromRequest(r), r); err != nil {
 			writeImageError(w, r, err)
@@ -6391,28 +6395,6 @@ func (deps ServerDeps) handleServeUpload(w http.ResponseWriter, r *http.Request)
 		w.Header().Set("Content-Type", record.ContentType)
 	}
 	http.ServeFile(w, r, path)
-}
-
-func (deps ServerDeps) handleServeUploadSlice(w http.ResponseWriter, r *http.Request) {
-	// V2 direct-image uploads do not need server-side slicing; the viewer can
-	// request the original image bytes for any 2D slice plane.
-	deps.handleServeUpload(w, r)
-}
-
-func (deps ServerDeps) handleGetUploadScalarVolume(w http.ResponseWriter, r *http.Request) {
-	authorization, ok := deps.authorizeUploadServingRequest(w, r)
-	if !ok {
-		return
-	}
-	record := authorization.record
-	if !isNiftiUpload(record.OriginalName, record.ContentType) {
-		if _, ok := resolveAuthorizedUploadStorage(w, authorization); !ok {
-			return
-		}
-		writeError(w, http.StatusUnsupportedMediaType, errors.New("upload scalar volume is only available for NIfTI resources"))
-		return
-	}
-	deps.serveAuthorizedNiftiScalarVolume(w, r, authorization)
 }
 
 func (deps ServerDeps) serveAuthorizedNiftiScalarVolume(
@@ -6433,10 +6415,11 @@ func (deps ServerDeps) serveAuthorizedNiftiScalarVolume(
 		writeError(w, http.StatusBadRequest, boundsErr)
 		return
 	}
-	path, ok := resolveAuthorizedUploadStorage(w, authorization)
+	source, ok := deps.resolveImageSource(w, r, authorization, opVolume)
 	if !ok {
 		return
 	}
+	path := source.path
 	geometry, err := readNiftiHeaderGeometry(path)
 	if err != nil {
 		writeImageError(w, r, err)
@@ -6502,18 +6485,10 @@ func (deps ServerDeps) serveAuthorizedNiftiScalarVolume(
 	_, _ = w.Write(volume.Data)
 }
 
-func (deps ServerDeps) handleGetUploadHistogram(w http.ResponseWriter, r *http.Request) {
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	record, path, err := deps.findUploadResourceForRequest(r.Context(), root, deps.principalFromRequest(r, ""), chi.URLParam(r, "file_id"))
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	if isNiftiUpload(record.OriginalName, record.ContentType) {
+// writeNativeUploadHistogram counts what Go itself decodes: one volume of a NIfTI file or the picture of a photo or TIFF.
+func writeNativeUploadHistogram(w http.ResponseWriter, r *http.Request, root string, source imageSource) {
+	record, path := source.record, source.path
+	if source.format == formatNifti || source.format == formatCifti {
 		binCount := parseUploadHistogramBins(r)
 		channelIndex := parseUploadScalarChannelIndex(r)
 		volume, err := loadNiftiScalarVolumeAt(path, parseUploadHistogramTimeIndex(r), channelIndex, niftiDecompressedSidecarIdentity{
@@ -6530,10 +6505,6 @@ func (deps ServerDeps) handleGetUploadHistogram(w http.ResponseWriter, r *http.R
 		}
 		result.FileID = record.FileID
 		writeJSON(w, http.StatusOK, result)
-		return
-	}
-	if !strings.HasPrefix(strings.ToLower(record.ContentType), "image/") && !isTIFFUpload(record.OriginalName, record.ContentType) {
-		writeError(w, http.StatusUnsupportedMediaType, errors.New("upload histogram is only available for image resources"))
 		return
 	}
 	img, release, err := decodeUploadImage(path, 0)
@@ -6554,31 +6525,8 @@ func (deps ServerDeps) handleGetUploadHistogram(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, result)
 }
 
-func (deps ServerDeps) handleGetUploadViewer(w http.ResponseWriter, r *http.Request) {
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	record, path, err := deps.findUploadResourceForRequest(r.Context(), root, deps.principalFromRequest(r, ""), chi.URLParam(r, "file_id"))
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	if isNiftiUpload(record.OriginalName, record.ContentType) {
-		deps.writeNiftiUploadViewer(w, r, root, record, path)
-		return
-	}
-	// The same 3D-scene arm as handleGetUploadViewerService. This path runs when
-	// the image service is unconfigured, so omitting it here would make the
-	// modality work locally and break in production. See scene3d.go.
-	if info, isScene := scene3dPeek(record, path); isScene {
-		if scene3dCanDerive(record, info) {
-			deps.enqueueScene3dDerivation(r.Context(), root, record, path, "view")
-		}
-		deps.writeScene3dViewer(w, record, info, path)
-		return
-	}
+// writeNativeUploadViewer describes what Go itself can show of an image: the first page of a TIFF, or a photo.
+func (deps ServerDeps) writeNativeUploadViewer(w http.ResponseWriter, record resourceRecord, path string) {
 	imageInfo := uploadImageDescriptorForPath(path, record.ContentType)
 	if imageInfo.OME != nil {
 		deps.writeOMETiffUploadViewer(w, record, imageInfo)
@@ -6804,13 +6752,6 @@ func (deps ServerDeps) writeOMETiffUploadViewer(w http.ResponseWriter, record re
 }
 
 func (deps ServerDeps) writeNiftiUploadViewer(w http.ResponseWriter, r *http.Request, root string, record resourceRecord, path string) {
-	// CIFTI (.dtseries.nii et al.) is a NIfTI-2 container whose data is a
-	// grayordinate/parcel matrix, not a spatial volume. Route it to the CIFTI
-	// viewer (carpet + connectivity) instead of the slice loader. See cifti.go.
-	if niftiCiftiPeek(path, record.OriginalName) {
-		deps.writeCiftiViewer(w, record, path)
-		return
-	}
 	sidecarIdentity := niftiDecompressedSidecarIdentity{
 		root: root, resourceID: record.FileID, sourceSHA256: record.SHA256,
 	}
@@ -10272,49 +10213,41 @@ func resourceRecordFromCatalogState(resource domain.ResourceRecord, stagedLocall
 	return record
 }
 
+// resourceThumbnailCapability reports whether handleServeResourceThumbnail can draw the file now, and what the thumbnail
+// does under the pointer.
 func (deps ServerDeps) resourceThumbnailCapability(root string, record resourceRecord, path string, stagedLocally bool) (bool, string) {
 	if !stagedLocally || strings.TrimSpace(path) == "" {
 		return false, ""
 	}
-	if resourceIsCifti(record, path) {
-		if _, err := ciftiThumbnailPreflight(path); err != nil {
-			return false, ""
-		}
-		return true, "static"
-	}
-	if isNiftiUpload(record.OriginalName, record.ContentType) {
-		if _, err := niftiThumbnailPreflight(path); err != nil {
-			return false, ""
-		}
-		return true, "static"
-	}
-	if goNativeThumbnailable(record) {
-		if err := boundedRasterThumbnailPreflight(path); err == nil {
-			return true, "static"
-		}
-		if _, committed := committedThumbnailDerivative(root, record, path); deps.imageServiceConfigured() && committed {
-			return true, "static"
-		}
+	source, err := deps.imageSource(record, path, opThumbnail)
+	if err != nil {
 		return false, ""
 	}
-	if format := specialFormatForResource(record, path); format != nil && format.Serve == "ngff" {
-		if strings.TrimSpace(deps.NgffServiceURL) != "" {
-			return true, "z_scrub"
-		}
+	derived := func() bool {
+		_, committed := committedThumbnailDerivative(root, record, path)
+		return committed
+	}
+	ready, interaction := true, "static"
+	switch source.format {
+	case formatCifti:
+		_, err := ciftiThumbnailPreflight(path)
+		ready = err == nil
+	case formatNifti:
+		_, err := niftiThumbnailPreflight(path)
+		ready = err == nil
+	case formatPhoto:
+		ready = boundedRasterThumbnailPreflight(path) == nil || source.standIn == readerImage && derived()
+	case formatOMEZarr:
+		interaction = "z_scrub"
+	case formatVideo:
+		interaction = "video_hover"
+	default:
+		ready, interaction = derived(), "z_scrub"
+	}
+	if !ready {
 		return false, ""
 	}
-	if isVideoUpload(record.OriginalName, record.ContentType) {
-		if deps.imageServiceConfigured() {
-			return true, "video_hover"
-		}
-		return false, ""
-	}
-	if isScientificThumbnailCandidate(record) && deps.imageServiceConfigured() {
-		if _, committed := committedThumbnailDerivative(root, record, path); committed {
-			return true, "z_scrub"
-		}
-	}
-	return false, ""
+	return true, interaction
 }
 
 func uploadedFileRecordFromCatalog(resource domain.ResourceRecord) uploadedFileRecord {

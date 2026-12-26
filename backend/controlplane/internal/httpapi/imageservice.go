@@ -482,14 +482,7 @@ var (
 	previewInFlightBudget      = byteAdmissionBudgetFromEnv("ULTRA_CONTROL_PREVIEW_INFLIGHT_BYTES", defaultPreviewInFlightBytes)
 )
 
-// imageServiceConfigured reports whether an image-service base URL is set. When
-// it is not, the tile/atlas endpoints report "not configured" exactly as before,
-// preserving current behavior until the sidecar is deployed.
-func (deps ServerDeps) imageServiceConfigured() bool {
-	return strings.TrimSpace(deps.ImageServiceURL) != ""
-}
-
-// handleServeUploadTiles proxies a single pyramid tile to the image service.
+// handleServeUploadTiles proxies a single pyramid tile to the service that reads the image.
 // Auth and ownership are enforced here (identically to every other upload
 // handler) before the internal sidecar is reached.
 func (deps ServerDeps) handleServeUploadTiles(w http.ResponseWriter, r *http.Request) {
@@ -512,16 +505,16 @@ func (deps ServerDeps) handleServeUploadTiles(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusUnprocessableEntity, sizeErr)
 		return
 	}
-	path, ok := resolveAuthorizedUploadStorage(w, authorization)
+	source, ok := deps.resolveImageSource(w, r, authorization, opTile)
 	if !ok {
 		return
 	}
-	root := authorization.root
+	root, path := authorization.root, source.path
 	// OME-Zarr: a tile is a bounded DeepZoom read of the store at a multiscale level,
 	// served natively by the ngff-service (only the tile's covering chunks are decoded —
 	// a gigapixel/1 TB level-0 plane is never materialized). level maps 1:1 to the zarr
 	// multiscale level advertised in the tile_scheme.
-	if deps.servesViaNgff(record, path) {
+	if source.reader == readerNgff {
 		q := url.Values{}
 		q.Set("level", chi.URLParam(r, "level"))
 		q.Set("col", chi.URLParam(r, "tile_x"))
@@ -532,10 +525,6 @@ func (deps ServerDeps) handleServeUploadTiles(w http.ResponseWriter, r *http.Req
 		selectors.apply(q)
 		copyQueryValueIfPresent(q, r.URL.Query(), "cache_key")
 		deps.ngffService().proxyPicture(w, r, deps.imageCache, "/tile", q, "", path)
-		return
-	}
-	if !deps.imageServiceConfigured() {
-		deps.handleNotConfigured("upload tile pyramid delivery requires the image service (set ULTRA_CONTROL_IMAGE_SERVICE_URL)")(w, r)
 		return
 	}
 	// libbioimage tiles read the derived tiled pyramid (its native level 0 is a bounded read).
@@ -582,15 +571,11 @@ func (deps ServerDeps) handleServeUploadAtlas(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusUnprocessableEntity, levelErr)
 		return
 	}
-	sourcePath, ok := resolveAuthorizedUploadStorage(w, authorization)
+	source, ok := deps.resolveImageSource(w, r, authorization, opAtlas)
 	if !ok {
 		return
 	}
-	root := authorization.root
-	if !deps.imageServiceConfigured() {
-		deps.handleNotConfigured("upload atlas delivery requires the image service (set ULTRA_CONTROL_IMAGE_SERVICE_URL)")(w, r)
-		return
-	}
+	root, sourcePath := authorization.root, source.path
 	derivedPath, _, _ := deps.compatibleDerivedPyramid(
 		r.Context(), root, record, sourcePath, nil, derivativeUse{
 			capability:      "atlas",

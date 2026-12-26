@@ -507,16 +507,22 @@ func writeImageSourceAuthorityError(w http.ResponseWriter, r *http.Request, err 
 // when the source is not natively pyramidal, a derived pyramid's tile scheme is
 // folded in so the viewer can use the bounded DeepZoom path.
 func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *http.Request) {
-	if !deps.imageServiceConfigured() {
-		deps.handleGetUploadViewer(w, r)
-		return
-	}
 	root, record, path, ok := deps.resolveUploadServingRequest(w, r)
 	if !ok {
 		return
 	}
+	source, err := deps.imageSource(record, path, opViewer)
+	if err != nil {
+		deps.writeImageSourceError(w, r, err)
+		return
+	}
+	// CIFTI is stored as NIfTI-2, but holds a matrix of brain places, not a volume. See cifti.go.
+	if source.format == formatCifti {
+		deps.writeCiftiViewer(w, record, path)
+		return
+	}
 	// NIfTI keeps the dedicated, volume-specialized medical viewer.
-	if isNiftiUpload(record.OriginalName, record.ContentType) {
+	if source.format == formatNifti {
 		deps.writeNiftiUploadViewer(w, r, root, record, path)
 		return
 	}
@@ -524,7 +530,8 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 	// stream and must be routed BEFORE the libbioimage probe below: a .ply has no
 	// pixel geometry, so the engine can only 415 it and the undecodable path would
 	// then enqueue a pointless imgcnv transcode of a multi-gigabyte scene. See scene3d.go.
-	if info, isScene := scene3dPeek(record, path); isScene {
+	if source.format == formatScene {
+		info, _ := scene3dPeek(record, path)
 		if scene3dCanDerive(record, info) {
 			deps.enqueueScene3dDerivation(r.Context(), root, record, path, "view")
 		}
@@ -534,7 +541,7 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 	// OME-Zarr (and other ngff-served special formats) is served natively by the
 	// ngff-service — its viewer-info comes from the zarr store, and the Lens viewer
 	// consumes it identically to a libbioimage image.
-	if deps.servesViaNgff(record, path) {
+	if source.reader == readerNgff {
 		core, err := deps.ngffService().viewerInfo(r.Context(), path, deps.imageCache)
 		if err != nil {
 			if imageServiceUndecodable(err) {
@@ -548,11 +555,11 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 		writeJSON(w, http.StatusOK, core)
 		return
 	}
-	if deps.ngffServiceUnavailable(record, path) {
-		writeError(w, http.StatusServiceUnavailable, errNgffServiceNotConfigured)
+	if source.reader == readerGo {
+		deps.writeNativeUploadViewer(w, record, path)
 		return
 	}
-	if prefersBioioReader(record.OriginalName) {
+	if source.format == formatMicroscope {
 		if preferred, admitted := deps.preferredBioioDerivedViewerInfo(r.Context(), root, record, path); admitted {
 			injectControlPlaneViewerFields(preferred, record)
 			writeJSON(w, http.StatusOK, preferred)
@@ -575,7 +582,7 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 			// that it preserved C/T/Z shape. The legacy native Go viewer reads only a
 			// small raster subset; if it can produce a real plane, use it.
 			if info := uploadImageDescriptorForPath(path, record.ContentType); info.Width >= 2 && info.Height >= 2 {
-				deps.handleGetUploadViewer(w, r)
+				deps.writeNativeUploadViewer(w, record, path)
 				return
 			}
 			// Kick off a bioio transcode->pyramid conversion so a later open renders it
@@ -589,7 +596,7 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 			return
 		}
 		// Transport error / sidecar outage: graceful fallback to the legacy native viewer.
-		deps.handleGetUploadViewer(w, r)
+		deps.writeNativeUploadViewer(w, record, path)
 		return
 	}
 	derivedPath, derivedInfo, derivedCompatible := deps.compatibleDerivedPyramid(
@@ -691,10 +698,11 @@ func (deps ServerDeps) handleServeUploadSliceService(w http.ResponseWriter, r *h
 			writeError(w, http.StatusUnprocessableEntity, boundsErr)
 			return
 		}
-		path, resolved := resolveAuthorizedUploadStorage(w, authorization)
+		source, resolved := deps.resolveImageSource(w, r, authorization, opSlice)
 		if !resolved {
 			return
 		}
+		path := source.path
 		if !catalogBounds {
 			geometry, geometryErr := readNiftiHeaderGeometry(path)
 			if geometryErr != nil {
@@ -735,25 +743,21 @@ func (deps ServerDeps) handleServeUploadSliceService(w http.ResponseWriter, r *h
 		writeError(w, http.StatusUnprocessableEntity, maskErr)
 		return
 	}
-	path, ok := resolveAuthorizedUploadStorage(w, authorization)
+	source, ok := deps.resolveImageSource(w, r, authorization, opSlice)
 	if !ok {
 		return
 	}
-	root := authorization.root
-	if !deps.imageServiceConfigured() && strings.TrimSpace(deps.NgffServiceURL) == "" {
-		if maskRequest.enabled {
-			deps.handleNotConfigured("mask slices require the configured source image service")(w, r)
+	root, path := authorization.root, source.path
+	if source.reader == readerGo {
+		if maskRequest.enabled || !legacyDisplayPhotoSliceAllowed(record, selectors, sliceOptions) {
+			deps.writeImageSourceError(w, r, fmt.Errorf("slices with selectors %w", errImageServiceNotConfigured))
 			return
 		}
-		if !legacyDisplayPhotoSliceAllowed(record, selectors, sliceOptions) {
-			deps.handleNotConfigured("scientific slices require the configured image service")(w, r)
-			return
-		}
-		deps.handleServeUpload(w, r)
+		serveUploadFile(w, r, record, path)
 		return
 	}
 	// OME-Zarr is rendered natively by the ngff-service from the store (bundle dir path).
-	if deps.servesViaNgff(record, path) {
+	if source.reader == readerNgff {
 		if maskRequest.enabled {
 			writeError(w, http.StatusUnprocessableEntity, errors.New("mask slices are unsupported for NGFF sources"))
 			return
@@ -765,22 +769,6 @@ func (deps ServerDeps) handleServeUploadSliceService(w http.ResponseWriter, r *h
 		selectors.apply(q)
 		copyQueryValueIfPresent(q, r.URL.Query(), "cache_key")
 		deps.ngffService().proxyPicture(w, r, deps.imageCache, "/slice", q, "", path)
-		return
-	}
-	if deps.ngffServiceUnavailable(record, path) {
-		writeError(w, http.StatusServiceUnavailable, errNgffServiceNotConfigured)
-		return
-	}
-	if !deps.imageServiceConfigured() {
-		if maskRequest.enabled {
-			deps.handleNotConfigured("mask slices require the configured source image service")(w, r)
-			return
-		}
-		if !legacyDisplayPhotoSliceAllowed(record, selectors, sliceOptions) {
-			deps.handleNotConfigured("scientific slices require the configured image service")(w, r)
-			return
-		}
-		deps.handleServeUpload(w, r)
 		return
 	}
 	maskMode := maskRequest.enabled
@@ -976,10 +964,6 @@ func parseMaskSliceRequest(r *http.Request) (maskSliceRequest, error) {
 // (microscopy z-stacks) by streaming the image service's raw scalar grid plus
 // its x-volume-* headers. NIfTI keeps its native loader.
 func (deps ServerDeps) handleGetUploadScalarVolumeService(w http.ResponseWriter, r *http.Request) {
-	if !deps.imageServiceConfigured() {
-		deps.handleGetUploadScalarVolume(w, r)
-		return
-	}
 	authorization, ok := deps.authorizeUploadServingRequest(w, r)
 	if !ok {
 		return
@@ -987,10 +971,6 @@ func (deps ServerDeps) handleGetUploadScalarVolumeService(w http.ResponseWriter,
 	record := authorization.record
 	if isNiftiUpload(record.OriginalName, record.ContentType) {
 		deps.serveAuthorizedNiftiScalarVolume(w, r, authorization)
-		return
-	}
-	path, ok := resolveAuthorizedUploadStorage(w, authorization)
-	if !ok {
 		return
 	}
 	channelIndex, err := parseExactScalarIndex(r, []string{"channel", "c"})
@@ -1003,9 +983,28 @@ func (deps ServerDeps) handleGetUploadScalarVolumeService(w http.ResponseWriter,
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
+	sampling, _, samplingErr := exactRawQueryValue(
+		r.URL.Query(),
+		[]string{"sampling"},
+		"scalar volume sampling",
+	)
+	if samplingErr != nil {
+		writeError(w, http.StatusBadRequest, samplingErr)
+		return
+	}
+	if sampling == "" {
+		sampling = "box"
+	} else if sampling != "box" && sampling != "nearest" {
+		writeError(w, http.StatusBadRequest, errors.New("scalar volume sampling must be box or nearest"))
+		return
+	}
+	source, ok := deps.resolveImageSource(w, r, authorization, opVolume)
+	if !ok {
+		return
+	}
 	_, timeCount, channelCount, _, authorityErr := deps.sourceImageServiceViewerInfo(
 		r.Context(),
-		path,
+		source.path,
 	)
 	if authorityErr != nil {
 		writeImageSourceAuthorityError(w, r, authorityErr)
@@ -1036,26 +1035,11 @@ func (deps ServerDeps) handleGetUploadScalarVolumeService(w http.ResponseWriter,
 		return
 	}
 	query := url.Values{
-		"path":    {path},
-		"channel": {strconv.Itoa(channelIndex)},
-		"t":       {strconv.Itoa(timeIndex)},
+		"path":     {source.path},
+		"channel":  {strconv.Itoa(channelIndex)},
+		"t":        {strconv.Itoa(timeIndex)},
+		"sampling": {sampling},
 	}
-	sampling, _, samplingErr := exactRawQueryValue(
-		r.URL.Query(),
-		[]string{"sampling"},
-		"scalar volume sampling",
-	)
-	if samplingErr != nil {
-		writeError(w, http.StatusBadRequest, samplingErr)
-		return
-	}
-	if sampling == "" {
-		sampling = "box"
-	} else if sampling != "box" && sampling != "nearest" {
-		writeError(w, http.StatusBadRequest, errors.New("scalar volume sampling must be box or nearest"))
-		return
-	}
-	query.Set("sampling", sampling)
 	if err := deps.imageService().proxy(w, r, nil, "/scalar-volume", query, volumeLimits); err != nil {
 		writeImageError(w, r, err)
 	}
@@ -2046,23 +2030,6 @@ func (deps ServerDeps) proxyThumbnail(w http.ResponseWriter, r *http.Request, se
 	}
 }
 
-func resourceIsCifti(record resourceRecord, path string) bool {
-	if isCiftiName(record.OriginalName) {
-		return true
-	}
-	if !isNiftiUpload(record.OriginalName, record.ContentType) {
-		return false
-	}
-	return niftiCiftiPeek(path, record.OriginalName)
-}
-
-func isScientificThumbnailCandidate(record resourceRecord) bool {
-	return isTIFFUpload(record.OriginalName, record.ContentType) ||
-		hasPyramidMicroscopyExtension(record.OriginalName) ||
-		strings.EqualFold(strings.TrimSpace(record.ResourceKind), "image") ||
-		strings.HasPrefix(strings.ToLower(strings.TrimSpace(record.ContentType)), "image/")
-}
-
 // handleServeResourceThumbnail authenticates and resolves the resource before
 // dispatch. Every successful response is a bounded PNG; no failure path serves
 // or falls back to the original upload bytes.
@@ -2082,16 +2049,24 @@ func (deps ServerDeps) handleServeResourceThumbnail(w http.ResponseWriter, r *ht
 		writeResourceThumbnailError(w, resourceID, "resource_resolution", http.StatusServiceUnavailable, err)
 		return
 	}
-	if resourceIsCifti(record, path) {
+	source, err := deps.imageSource(record, path, opThumbnail)
+	if err != nil {
+		status := http.StatusServiceUnavailable
+		if errors.Is(err, errNoImageReader) {
+			status = http.StatusUnsupportedMediaType
+		}
+		writeResourceThumbnailError(w, record.FileID, "none", status, err)
+		return
+	}
+	switch source.format {
+	case formatCifti:
 		body, err := renderCiftiThumbnailPNG(path)
 		if err != nil {
 			writeResourceThumbnailError(w, record.FileID, "cifti", http.StatusUnsupportedMediaType, err)
 			return
 		}
 		writeRenderedThumbnailPNG(w, record.FileID, "cifti", body)
-		return
-	}
-	if isNiftiUpload(record.OriginalName, record.ContentType) {
+	case formatNifti:
 		body, err := renderNiftiThumbnailPNG(path, r, thumbnailInFlightBudget)
 		if err != nil {
 			status := http.StatusUnsupportedMediaType
@@ -2102,15 +2077,13 @@ func (deps ServerDeps) handleServeResourceThumbnail(w http.ResponseWriter, r *ht
 			return
 		}
 		writeRenderedThumbnailPNG(w, record.FileID, "nifti", body)
-		return
-	}
-	if goNativeThumbnailable(record) {
+	case formatPhoto:
 		body, err := renderBoundedRasterThumbnailPNG(path, thumbnailInFlightBudget)
 		if err == nil {
 			writeRenderedThumbnailPNG(w, record.FileID, "native_raster", body)
 			return
 		}
-		if deps.imageServiceConfigured() {
+		if source.standIn == readerImage {
 			if derivative, committed := committedThumbnailDerivative(root, record, path); committed {
 				deps.proxyThumbnail(w, r, deps.imageService(), record.FileID, "derived_raster", "/thumbnail", derivative)
 				return
@@ -2121,61 +2094,26 @@ func (deps ServerDeps) handleServeResourceThumbnail(w http.ResponseWriter, r *ht
 			status = http.StatusServiceUnavailable
 		}
 		writeResourceThumbnailError(w, record.FileID, "native_raster", status, err)
-		return
-	}
-	if isVideoUpload(record.OriginalName, record.ContentType) {
-		if !deps.imageServiceConfigured() {
-			writeResourceThumbnailError(w, record.FileID, "video_poster", http.StatusServiceUnavailable, errors.New("video thumbnail service is not configured"))
+	case formatOMEZarr:
+		// OME-Zarr thumbnails come from the ngff-service (smallest multiscale level).
+		deps.proxyThumbnail(w, r, deps.ngffService(), record.FileID, "ngff", "/thumbnail", path)
+	case formatVideo:
+		deps.proxyThumbnail(w, r, deps.imageService(), record.FileID, "video_poster", "/video-poster", path)
+	default:
+		servePath, committed := committedThumbnailDerivative(root, record, path)
+		if !committed {
+			writeResourceThumbnailError(w, record.FileID, "derived_scientific", http.StatusUnsupportedMediaType, errors.New("scientific thumbnail derivative is not ready"))
 			return
 		}
-		deps.proxyThumbnail(w, r, deps.imageService(), record.FileID, "video_poster", "/video-poster", path)
-		return
+		deps.proxyThumbnail(w, r, deps.imageService(), record.FileID, "derived_scientific", "/thumbnail", servePath)
 	}
-	// OME-Zarr thumbnails come from the ngff-service (smallest multiscale level).
-	if deps.servesViaNgff(record, path) {
-		deps.proxyThumbnail(w, r, deps.ngffService(), record.FileID, "ngff", "/thumbnail", path)
-		return
-	}
-	if deps.ngffServiceUnavailable(record, path) {
-		writeResourceThumbnailError(w, record.FileID, "ngff", http.StatusServiceUnavailable, errNgffServiceNotConfigured)
-		return
-	}
-	if !isScientificThumbnailCandidate(record) {
-		writeResourceThumbnailError(w, record.FileID, "unsupported", http.StatusUnsupportedMediaType, errors.New("resource format does not support thumbnails"))
-		return
-	}
-	if !deps.imageServiceConfigured() {
-		writeResourceThumbnailError(w, record.FileID, "derived_scientific", http.StatusServiceUnavailable, errors.New("scientific thumbnail service is not configured"))
-		return
-	}
-	servePath, committed := committedThumbnailDerivative(root, record, path)
-	if !committed {
-		writeResourceThumbnailError(w, record.FileID, "derived_scientific", http.StatusUnsupportedMediaType, errors.New("scientific thumbnail derivative is not ready"))
-		return
-	}
-	deps.proxyThumbnail(w, r, deps.imageService(), record.FileID, "derived_scientific", "/thumbnail", servePath)
-}
-
-// goCanDecodeHistogram reports whether the native Go decoder can read this
-// resource's pixels for a histogram (standard rasters + TIFF). Microscopy
-// containers (CZI/ND2/…) cannot and are routed to libbioimage.
-func goCanDecodeHistogram(record resourceRecord) bool {
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(record.ContentType)), "image/") {
-		return true
-	}
-	return isTIFFUpload(record.OriginalName, record.ContentType)
 }
 
 // handleGetUploadHistogramService obtains volume calibration from the original
 // source. A display pyramid or Go's first-page decoder cannot be semantic
 // authority for C/T/Z selection.
 func (deps ServerDeps) handleGetUploadHistogramService(w http.ResponseWriter, r *http.Request) {
-	if !deps.imageServiceConfigured() {
-		deps.handleGetUploadHistogram(w, r)
-		return
-	}
-	service := deps.imageService()
-	_, record, path, ok := deps.resolveUploadServingRequest(w, r)
+	authorization, ok := deps.authorizeUploadServingRequest(w, r)
 	if !ok {
 		return
 	}
@@ -2188,9 +2126,22 @@ func (deps ServerDeps) handleGetUploadHistogramService(w http.ResponseWriter, r 
 		writeError(w, http.StatusBadRequest, scopeErr)
 		return
 	}
+	operation := opHistogram
+	if scopePresent {
+		if scope != "volume" {
+			writeError(w, http.StatusBadRequest, errors.New("histogram scope must be volume when supplied"))
+			return
+		}
+		operation = opVolumeHistogram
+	}
+	source, ok := deps.resolveImageSource(w, r, authorization, operation)
+	if !ok {
+		return
+	}
+	service, record, path := deps.imageService(), source.record, source.path
 	if !scopePresent {
-		if isNiftiUpload(record.OriginalName, record.ContentType) || !isTIFFUpload(record.OriginalName, record.ContentType) && goCanDecodeHistogram(record) {
-			deps.handleGetUploadHistogram(w, r)
+		if source.reader == readerGo {
+			writeNativeUploadHistogram(w, r, authorization.root, source)
 			return
 		}
 		sourceInfo, timeCount, channelCount, depth, authorityErr :=
@@ -2201,9 +2152,9 @@ func (deps ServerDeps) handleGetUploadHistogramService(w http.ResponseWriter, r 
 		}
 		viewer, _ := jsonObject(sourceInfo["viewer"])
 		renderPolicy, _ := viewer["render_policy"].(string)
-		if isTIFFUpload(record.OriginalName, record.ContentType) &&
+		if source.format == formatTIFF &&
 			timeCount == 1 && channelCount <= 4 && depth == 1 && renderPolicy == "display" {
-			deps.handleGetUploadHistogram(w, r)
+			writeNativeUploadHistogram(w, r, authorization.root, source)
 			return
 		}
 		selectedChannels, timeIndex, selectionErr :=
@@ -2237,14 +2188,6 @@ func (deps ServerDeps) handleGetUploadHistogramService(w http.ResponseWriter, r 
 			return
 		}
 		writeJSON(w, http.StatusOK, mapped)
-		return
-	}
-	if scope != "volume" {
-		writeError(w, http.StatusBadRequest, errors.New("histogram scope must be volume when supplied"))
-		return
-	}
-	if isNiftiUpload(record.OriginalName, record.ContentType) {
-		writeError(w, http.StatusUnprocessableEntity, errors.New("source volume calibration is unsupported for NIfTI"))
 		return
 	}
 	bins := parseUploadHistogramBins(r)
@@ -3325,7 +3268,7 @@ func hasPyramidMicroscopyExtension(name string) bool {
 // unreliable. Mirrors the Python
 // PREFER_BIOIO_EXTENSIONS default in imaging/job.py. (.zarr is intentionally excluded:
 // OME-Zarr directory bundles are served natively by the ngff-service from the store, so
-// they never enter the bioio transcode lane — see shouldDerivePyramid / servesViaNgff.)
+// they never enter the bioio transcode lane — see shouldDerivePyramid.)
 func prefersBioioReader(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	for _, ext := range []string{".czi", ".nd2", ".lif", ".dv", ".r3d"} {
@@ -3438,7 +3381,7 @@ func (deps ServerDeps) ensurePyramidDerivation(ctx context.Context, root string,
 // not list — e.g. a series-suffixed ".lif_15"), since the engine has already proven it
 // recognized-but-couldn't-decode the image.
 func (deps ServerDeps) enqueuePyramidDerivation(ctx context.Context, root string, record resourceRecord, path, trigger string) {
-	if deps.ImageJobs == nil || !deps.imageServiceConfigured() {
+	if deps.ImageJobs == nil || !deps.imageService().configured() {
 		return
 	}
 	if !lowercaseSHA256Pattern.MatchString(strings.ToLower(strings.TrimSpace(record.SHA256))) || record.SizeBytes < 0 {

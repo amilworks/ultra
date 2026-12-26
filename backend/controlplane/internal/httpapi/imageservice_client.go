@@ -35,6 +35,9 @@ func (deps ServerDeps) ngffService() imageServiceClient {
 	return imageServiceClient{name: "OME-Zarr service", base: strings.TrimRight(strings.TrimSpace(deps.NgffServiceURL), "/")}
 }
 
+// configured reports whether this deployment has the service.
+func (client imageServiceClient) configured() bool { return client.base != "" }
+
 // imageServiceHTTPClient is tuned for a deep-zoom tile BURST against a possibly-REMOTE node:
 //   - a warm keep-alive pool (MaxIdleConnsPerHost) so each viewport's tiles reuse
 //     connections instead of paying a TCP/TLS handshake per tile (fast comms);

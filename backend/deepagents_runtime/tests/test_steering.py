@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import asyncio
 import pathlib
+import time
+from collections.abc import Iterator
 from typing import Any
 
+import pytest
 from langgraph.graph.message import add_messages
-
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.runner import (
     _effective_job_messages,
@@ -24,11 +26,13 @@ from ultra_deepagents.runner import (
 from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.steering import (
     STEER_CONTENT_PREFIX,
+    SteeringInbox,
     SteeringInboxMiddleware,
     build_steering_inbox,
     steer_agent_content,
     steer_ids_in_messages,
 )
+from worker_stand_ins import ControlPlane
 
 
 class FakeInbox:
@@ -345,6 +349,71 @@ class TestInboxGating:
         )
         assert inbox is not None
         assert inbox.run_id == "run_1"
+
+
+class TestInboxOverHTTP:
+    STEER = "/v2/runs/run%201/steer"
+
+    @pytest.fixture
+    def control(self) -> Iterator[ControlPlane]:
+        with ControlPlane() as server:
+            yield server
+
+    def make_inbox(self, control: ControlPlane) -> SteeringInbox:
+        settings = RuntimeSettings(
+            openai_base_url="http://model.local/v1",
+            openai_model="test-model",
+            control_base_url=control.url,
+            control_worker_token="tok",
+        )
+        return SteeringInbox(settings, run_id="run 1")
+
+    def test_a_failed_poll_is_no_steer_and_the_next_one_works(self, control: ControlPlane) -> None:
+        steers = [steer("steer_a", "msg_a", "Also compare baselines.")]
+        control.plan(
+            "GET", self.STEER, (503, {"error": "not ready"}), (200, {"steer_messages": steers})
+        )
+        inbox = self.make_inbox(control)
+
+        assert asyncio.run(inbox.fetch()) == []
+        assert asyncio.run(inbox.fetch()) == steers
+        assert control.requests[0].headers["X-Ultra-Worker-Token"] == "tok"
+
+    def test_an_ack_is_sent_until_it_arrived_and_then_never_again(
+        self, control: ControlPlane
+    ) -> None:
+        # The id comes from the client: it must stay one part of the path.
+        path = f"{self.STEER}/a%2F..%2Fb/ack"
+        control.plan("POST", path, (500, {"error": "not ready"}))
+        inbox = self.make_inbox(control)
+
+        acks = [asyncio.run(inbox.ack("a/../b")) for _ in range(3)]
+
+        assert acks == [False, True, True]
+        assert control.sent("POST", path) == [{"worker_id": ""}] * 2
+
+    @pytest.mark.parametrize(
+        ("answers", "pending", "requests"),
+        [
+            ([502, 500, 200], [{"steer_id": "steer_a"}], 3),
+            ([502, 502, 502], None, 3),
+            ([404], None, 1),
+        ],
+    )
+    def test_a_short_outage_does_not_lose_an_accepted_steer(
+        self,
+        control: ControlPlane,
+        monkeypatch: pytest.MonkeyPatch,
+        answers: list[int],
+        pending: list[dict[str, Any]] | None,
+        requests: int,
+    ) -> None:
+        monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+        path = f"{self.STEER}/barrier"
+        control.plan("POST", path, *((s, {"pending": [{"steer_id": "steer_a"}]}) for s in answers))
+
+        assert asyncio.run(self.make_inbox(control).close_barrier()) == pending
+        assert len(control.sent("POST", path)) == requests
 
 
 class TestSteerAttachments:

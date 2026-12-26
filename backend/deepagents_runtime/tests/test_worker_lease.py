@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import threading
 import time
 from collections.abc import Callable
@@ -28,6 +29,20 @@ def test_a_lease_is_renewed_while_the_event_loop_is_busy() -> None:
         return renewed_meanwhile
 
     assert asyncio.run(scenario()) >= 2
+
+
+def test_the_renewals_know_whose_job_it_is() -> None:
+    owner: contextvars.ContextVar[str] = contextvars.ContextVar("owner", default="")
+    seen: list[str] = []
+
+    async def scenario() -> None:
+        owner.set("user-1")
+        keepalive = _keep(lambda: seen.append(owner.get()))
+        await until(lambda: bool(seen))
+        await keepalive.stop()
+
+    asyncio.run(scenario())
+    assert set(seen) == {"user-1"}
 
 
 def test_a_conflict_ends_the_renewals_and_is_reported_once() -> None:

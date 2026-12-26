@@ -19,6 +19,7 @@ from ultra_deepagents.control_plane import (
     with_retries,
 )
 from ultra_deepagents.training.envelope import TrainingJobEnvelope
+from ultra_deepagents.worker.lease import ACQUIRE_TIMEOUT_SECONDS
 
 logger = logging.getLogger(__name__)
 
@@ -33,8 +34,8 @@ _RESULT_PAUSE_SECONDS = 2.0
 class TrainingControlClient:
     """The control plane, as the worker of one job sees it.
 
-    The lease and the progress have the short timeout of the settings, because the next renewal or
-    report follows soon. Results are sent until they arrive.
+    Renewals and progress have the short timeout of the settings, because the next one follows soon.
+    Results are sent until they arrive.
     """
 
     def __init__(
@@ -62,6 +63,7 @@ class TrainingControlClient:
             "POST",
             self._job_path("lease"),
             {"worker_id": self._worker_id, "ttl_seconds": self._lease_ttl_seconds},
+            timeout=ACQUIRE_TIMEOUT_SECONDS,
         )
         self._lease_token = lease["lease_token"]
 

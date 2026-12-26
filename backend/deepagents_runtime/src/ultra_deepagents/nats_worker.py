@@ -5,20 +5,14 @@ import contextlib
 import contextvars
 import errno
 import fcntl
-import importlib.metadata
+import functools
 import json
 import logging
 import random
-import socket
-import threading
 import time
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Coroutine
 from pathlib import Path
-from typing import Any
-from urllib import error as urllib_error
-from urllib import parse as urllib_parse
-from urllib import request as urllib_request
+from typing import Any, TypeVar
 
 import nats
 import nats.errors
@@ -30,20 +24,31 @@ from ultra_deepagents.code_execution.cleanup import (
 )
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context_tools import clear_steer_file_authorizations
+from ultra_deepagents.control_plane import Conflict, ControlPlaneError, Unavailable, is_temporary
 from ultra_deepagents.notes.access import note_access_from_selection_context
-from ultra_deepagents.runner import (
-    CheckpointReconciliationPendingError,
-    RunEventSequencer,
-    run_job,
+from ultra_deepagents.run_control import (
+    CONTROL_PLANE_RUN_NOT_FOUND_STATUS,
+    ControlPlaneRunLease,
+    acquire_control_plane_run_lease,
+    fetch_control_plane_run_events_snapshot,
+    fetch_control_plane_run_status,
+    fetch_control_plane_user_profile,
+    job_user_id,
+    release_control_plane_run_lease,
+    renew_control_plane_run_lease,
 )
+from ultra_deepagents.runner import CheckpointReconciliationPendingError, RunEventSequencer, run_job
 from ultra_deepagents.schemas import RunJobEnvelope
+from ultra_deepagents.worker.heartbeat import Heartbeat
+from ultra_deepagents.worker.lease import LeaseKeepalive, renewal_interval
 from ultra_deepagents.worker.loop import hang_up
 from ultra_deepagents.worker.process import run_worker
 
 logger = logging.getLogger(__name__)
 
+T = TypeVar("T")
+
 TERMINAL_CONTROL_PLANE_RUN_STATUSES = {"succeeded", "failed", "canceled"}
-CONTROL_PLANE_RUN_NOT_FOUND_STATUS = "not_found"
 SKIP_CONTROL_PLANE_RUN_STATUSES = {
     *TERMINAL_CONTROL_PLANE_RUN_STATUSES,
     CONTROL_PLANE_RUN_NOT_FOUND_STATUS,
@@ -56,61 +61,12 @@ CONTROL_PLANE_STATUSES_WITH_AUTHORITATIVE_TERMINAL_EVENT = {
 WORKER_TERMINAL_EVENT_KINDS = {"run.completed", "run.failed", "run.canceled"}
 
 
-# The user that owns the job currently being processed. Control-plane HTTP
-# calls attach it as X-Ultra-User-Id so dev-mode deployments without a worker
-# token still resolve user-scoped runs. asyncio tasks created while handling a
-# job (status monitor, heartbeats) inherit the value automatically.
-_control_plane_user_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
-    "ultra_control_plane_user_id", default=None
-)
-
-
-def _control_plane_headers(
-    settings: RuntimeSettings,
-    *,
-    json_body: bool = False,
-) -> dict[str, str]:
-    headers = {"Accept": "application/json"}
-    if json_body:
-        headers["Content-Type"] = "application/json"
-    token = str(getattr(settings, "control_worker_token", "") or "").strip()
-    if token:
-        headers["X-Ultra-Worker-Token"] = token
-    user_id = _control_plane_user_id.get()
-    if user_id:
-        headers["X-Ultra-User-Id"] = user_id
-    return headers
-
-
-def _control_plane_request_has_identity(settings: RuntimeSettings) -> bool:
-    if str(getattr(settings, "control_worker_token", "") or "").strip():
-        return True
-    return bool(_control_plane_user_id.get())
-
-
 class EventPublishError(RuntimeError):
     pass
 
 
-class RunLeaseConflict(RuntimeError):
-    pass
-
-
-class RunLeaseUnavailable(RuntimeError):
-    def __init__(self, message: str, *, retryable: bool = True) -> None:
-        super().__init__(message)
-        self.retryable = retryable
-
-
 class RunAuthorityUnavailableError(RuntimeError):
     """Durable run authority could not be established safely."""
-
-
-@dataclass(frozen=True)
-class ControlPlaneRunLease:
-    run_id: str
-    worker_id: str
-    lease_token: str
 
 
 WorkerHeartbeatFunc = Callable[..., Awaitable[None]]
@@ -137,25 +93,13 @@ _JOB_FETCH_MAX_WAIT_SECONDS = 2.0
 # delivery until AckWait expires (5 minutes at production settings) — measured
 # in tests/longhorizon/test_tier2_chaos_nats.py.
 _SHUTDOWN_NAK_DELAY_SECONDS = _JOB_FETCH_MAX_WAIT_SECONDS + 1.0
-# A resume floor is durable authority, so a transient events-page failure must
-# hold the current JetStream delivery instead of starting fresh or burning the
-# consumer's MaxDeliver budget. Ack progress, lease keepalive, and the status
-# monitor remain active while this retry sleeps.
-_RUN_EVENTS_SNAPSHOT_RETRY_BASE_SECONDS = 5.0
-_RUN_EVENTS_SNAPSHOT_RETRY_MAX_SECONDS = 30.0
-_RUN_EVENTS_SNAPSHOT_RETRY_JITTER_RATIO = 0.2
-_RUN_AUTHORITY_WAIT_BUDGET_SECONDS = 300.0
-_authority_monotonic = time.monotonic
+# How long a job waits for the control plane before it goes back to the queue.
+_AUTHORITY_WAIT_SECONDS = 300.0
 
 
-def _run_events_snapshot_retry_delay(attempt: int) -> float:
-    exponent = max(0, min(attempt - 1, 8))
-    bounded = min(
-        _RUN_EVENTS_SNAPSHOT_RETRY_MAX_SECONDS,
-        _RUN_EVENTS_SNAPSHOT_RETRY_BASE_SECONDS * (2**exponent),
-    )
-    jitter = bounded * _RUN_EVENTS_SNAPSHOT_RETRY_JITTER_RATIO
-    return random.uniform(max(0.0, bounded - jitter), bounded + jitter)
+def _authority_retry_delay(attempt: int) -> float:
+    """5, 10, 20 and then always 30 seconds, more or less, so that workers do not ask in step."""
+    return min(5.0 * 2.0 ** (attempt - 1), 30.0) * random.uniform(0.8, 1.2)
 
 
 async def _finish_task_despite_cancellation(task: asyncio.Task[Any]) -> Any:
@@ -176,36 +120,48 @@ async def _finish_task_despite_cancellation(task: asyncio.Task[Any]) -> Any:
     return task.result()
 
 
-def _snapshot_failure_is_retryable(exc: Exception) -> bool:
-    if isinstance(exc, urllib_error.HTTPError):
-        return exc.code == 404 or exc.code == 429 or 500 <= exc.code < 600
-    if isinstance(exc, (ValueError, TypeError)):
-        return False
-    return isinstance(exc, (urllib_error.URLError, OSError, TimeoutError))
+async def _until_answered(run_id: str, what: str, ask: Callable[[], Awaitable[T]]) -> T:
+    """Ask the control plane for something that a run may not start without.
+
+    Trouble that can pass is waited out here. A job that goes back to the queue instead uses up one
+    of its deliveries.
+    """
+    started = time.monotonic()
+    attempt = 0
+    while True:
+        try:
+            return await ask()
+        except Conflict:
+            raise
+        except Exception as error:
+            attempt += 1
+            # A new run can be unknown to the control plane for a moment.
+            can_pass = isinstance(error, ControlPlaneError) and (
+                is_temporary(error) or error.status == 404
+            )
+            if not can_pass or time.monotonic() - started >= _AUTHORITY_WAIT_SECONDS:
+                raise RunAuthorityUnavailableError(
+                    f"no {what} from the control plane after {attempt} attempts"
+                ) from error
+            if attempt == 1:
+                logger.warning(
+                    "A run waits for the control plane.",
+                    extra={"run_id": run_id, "waits_for": what, "error": str(error)},
+                )
+        await asyncio.sleep(_authority_retry_delay(attempt))
 
 
-def _lease_http_failure_is_retryable(status_code: int) -> bool:
-    return status_code == 404 or status_code == 429 or 500 <= status_code < 600
-
-
-def _validated_run_lease(
-    lease: ControlPlaneRunLease,
-    *,
-    run_id: str,
-    worker_id: str,
+def _checked_lease(
+    lease: ControlPlaneRunLease | None, run_id: str, worker_id: str
 ) -> ControlPlaneRunLease:
+    if lease is None:
+        raise Unavailable(None, "No lease was given")
     if (
-        not isinstance(lease.run_id, str)
-        or not isinstance(lease.worker_id, str)
+        (lease.run_id, lease.worker_id) != (run_id, worker_id)
         or not isinstance(lease.lease_token, str)
         or not lease.lease_token.strip()
-        or lease.run_id != run_id
-        or lease.worker_id != worker_id
     ):
-        raise RunLeaseUnavailable(
-            "control plane returned a malformed or mismatched run lease",
-            retryable=False,
-        )
+        raise RunAuthorityUnavailableError("the lease is not one for this worker and this run")
     return lease
 
 
@@ -250,494 +206,6 @@ def try_acquire_run_lock(settings: RuntimeSettings, run_id: str) -> RunLock | No
     return RunLock(handle)
 
 
-async def fetch_control_plane_run_status(
-    run_id: str,
-    settings: RuntimeSettings,
-) -> str | None:
-    base_url = settings.control_base_url.rstrip("/")
-    if not base_url:
-        return None
-    quoted_run_id = urllib_parse.quote(run_id, safe="")
-    url = f"{base_url}/v2/runs/{quoted_run_id}"
-    timeout = max(0.1, float(settings.control_status_timeout_seconds))
-
-    request_has_identity = _control_plane_request_has_identity(settings)
-
-    def fetch() -> str | None:
-        request = urllib_request.Request(
-            url,
-            method="GET",
-            headers=_control_plane_headers(settings),
-        )
-        try:
-            with urllib_request.urlopen(request, timeout=timeout) as response:
-                payload = json.loads(response.read().decode("utf-8"))
-        except urllib_error.HTTPError as exc:
-            if exc.code == 404:
-                if request_has_identity:
-                    return CONTROL_PLANE_RUN_NOT_FOUND_STATUS
-                # An anonymous 404 is indistinguishable from an auth failure
-                # (the control plane hides runs it cannot scope). Treating it
-                # as authoritative would silently drop the job.
-                logger.warning(
-                    "Control-plane run status lookup returned 404 without worker identity; "
-                    "proceeding with job.",
-                    extra={"run_id": run_id},
-                )
-                return None
-            logger.warning(
-                "Control-plane run status lookup returned HTTP error; proceeding with job.",
-                extra={"run_id": run_id, "status_code": exc.code},
-            )
-            return None
-        except Exception:
-            logger.warning(
-                "Control-plane run status lookup failed; proceeding with job.",
-                extra={"run_id": run_id},
-                exc_info=True,
-            )
-            return None
-        if not isinstance(payload, dict):
-            return None
-        status = str(payload.get("status") or "").strip().lower()
-        return status or None
-
-    return await asyncio.to_thread(fetch)
-
-
-async def fetch_control_plane_user_profile(
-    run_id: str,
-    settings: RuntimeSettings,
-) -> dict[str, Any] | None:
-    """Fetch the run owner's self-described profile from the control plane.
-
-    Uses the worker-scoped ``GET /v2/runs/{run_id}/user-profile`` endpoint; the
-    browser's ``/v2/me`` is bound to a WorkOS session and cannot be read with a
-    worker token. Returns the profile mapping or ``None``. Best-effort: never
-    raises, so a profile lookup can't fail a run.
-    """
-    base_url = settings.control_base_url.rstrip("/")
-    if not base_url:
-        return None
-    if not _control_plane_request_has_identity(settings):
-        return None
-    quoted_run_id = urllib_parse.quote(run_id, safe="")
-    url = f"{base_url}/v2/runs/{quoted_run_id}/user-profile"
-    timeout = max(0.1, float(settings.control_status_timeout_seconds))
-
-    def fetch() -> dict[str, Any] | None:
-        request = urllib_request.Request(
-            url, method="GET", headers=_control_plane_headers(settings)
-        )
-        try:
-            with urllib_request.urlopen(request, timeout=timeout) as response:
-                payload = json.loads(response.read().decode("utf-8"))
-        except Exception:
-            logger.warning(
-                "Control-plane profile lookup failed; proceeding without profile.",
-                extra={"run_id": run_id},
-                exc_info=True,
-            )
-            return None
-        if not isinstance(payload, dict):
-            return None
-        profile = payload.get("profile")
-        if isinstance(profile, dict) and any(
-            str(value or "").strip() for value in profile.values()
-        ):
-            return profile
-        return None
-
-    return await asyncio.to_thread(fetch)
-
-
-async def fetch_control_plane_run_events_snapshot(
-    run_id: str,
-    settings: RuntimeSettings,
-) -> tuple[int, dict[str, Any] | None]:
-    """One pagination pass over the run's persisted control-plane events that
-    simultaneously computes the highest positive producer ``source_sequence``
-    (resume floor) and the deduped run.token_usage summary, so job start pages
-    the (potentially huge) event history once instead of twice. The reader-side
-    ``sequence`` is only the pagination cursor: control-plane-authored events can
-    have a NULL source sequence and must not advance the worker producer floor.
-    Returns ``(0, None)`` only when the run has no events. The usage half
-    requires a request identity; the producer floor is computed regardless."""
-    base_url = settings.control_base_url.rstrip("/")
-    if not base_url:
-        return 0, None
-    include_usage = _control_plane_request_has_identity(settings)
-    quoted_run_id = urllib_parse.quote(run_id, safe="")
-    timeout = max(0.1, float(settings.control_status_timeout_seconds))
-    page_limit = 500
-
-    def fetch_page(after_sequence: int) -> list[dict[str, Any]]:
-        query = urllib_parse.urlencode(
-            {"limit": str(page_limit), "after_sequence": str(after_sequence)}
-        )
-        url = f"{base_url}/v2/runs/{quoted_run_id}/events?{query}"
-        request = urllib_request.Request(
-            url, method="GET", headers=_control_plane_headers(settings)
-        )
-        with urllib_request.urlopen(request, timeout=timeout) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-        if not isinstance(payload, dict):
-            raise ValueError("run events snapshot response must be an object")
-        events = payload.get("events")
-        if not isinstance(events, list):
-            raise ValueError("run events snapshot response must contain an events list")
-        if not all(isinstance(event, dict) for event in events):
-            raise ValueError("run events snapshot events must be objects")
-        return events
-
-    def fetch_snapshot() -> tuple[int, dict[str, Any] | None]:
-        pagination_cursor = 0
-        producer_floor = 0
-        seen_usage_ids: set[str] = set()
-        summary = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
-        model = ""
-        while True:
-            events = fetch_page(pagination_cursor)
-            if not events:
-                break
-            page_cursor = pagination_cursor
-            for event in events:
-                raw_sequence = event.get("sequence")
-                if (
-                    not isinstance(raw_sequence, int)
-                    or isinstance(raw_sequence, bool)
-                    or raw_sequence <= 0
-                ):
-                    raise ValueError("run events snapshot sequence must be a positive integer")
-                sequence = raw_sequence
-                if sequence > page_cursor:
-                    page_cursor = sequence
-                raw_source_sequence = event.get("source_sequence")
-                if raw_source_sequence is not None:
-                    if (
-                        not isinstance(raw_source_sequence, int)
-                        or isinstance(raw_source_sequence, bool)
-                        or raw_source_sequence <= 0
-                    ):
-                        raise ValueError(
-                            "run events snapshot source_sequence must be a positive integer or null"
-                        )
-                    if raw_source_sequence > producer_floor:
-                        producer_floor = raw_source_sequence
-                if not include_usage:
-                    continue
-                if (
-                    str(event.get("event_kind") or event.get("event_type") or "")
-                    != "run.token_usage"
-                ):
-                    continue
-                payload = event.get("payload")
-                if not isinstance(payload, dict):
-                    continue
-                usage_event_id = str(
-                    payload.get("usage_event_id") or event.get("event_id") or ""
-                ).strip()
-                if not usage_event_id or usage_event_id in seen_usage_ids:
-                    continue
-                seen_usage_ids.add(usage_event_id)
-                input_tokens = _positive_int(payload.get("input_tokens"))
-                output_tokens = _positive_int(payload.get("output_tokens"))
-                total_tokens = _positive_int(payload.get("total_tokens"))
-                if total_tokens <= 0:
-                    total_tokens = input_tokens + output_tokens
-                if input_tokens <= 0 and output_tokens <= 0 and total_tokens <= 0:
-                    continue
-                summary["input_tokens"] += input_tokens
-                summary["output_tokens"] += output_tokens
-                summary["total_tokens"] += total_tokens
-                if not model:
-                    model = str(payload.get("model") or "").strip()
-            if page_cursor <= pagination_cursor:
-                raise ValueError("run events snapshot page did not advance its sequence cursor")
-            pagination_cursor = page_cursor
-            if len(events) < page_limit:
-                break
-        if not include_usage or (
-            summary["input_tokens"] <= 0
-            and summary["output_tokens"] <= 0
-            and summary["total_tokens"] <= 0
-        ):
-            return producer_floor, None
-        if model:
-            summary["model"] = model
-        return producer_floor, summary
-
-    return await asyncio.to_thread(fetch_snapshot)
-
-
-async def fetch_control_plane_run_max_sequence(
-    run_id: str,
-    settings: RuntimeSettings,
-) -> int:
-    """Return the run's highest positive persisted producer source sequence.
-
-    Reader-side store sequence remains the pagination cursor and never becomes
-    the producer floor. Raises when the authoritative event history is
-    unavailable; callers must not resume with a guessed floor.
-    """
-    max_sequence, _ = await fetch_control_plane_run_events_snapshot(run_id, settings)
-    return max_sequence
-
-
-async def fetch_control_plane_run_usage_summary(
-    run_id: str,
-    settings: RuntimeSettings,
-) -> dict[str, Any] | None:
-    """Return deduped token usage already persisted as run.token_usage events."""
-    base_url = settings.control_base_url.rstrip("/")
-    if not base_url:
-        return None
-    if not _control_plane_request_has_identity(settings):
-        return None
-    try:
-        _, summary = await fetch_control_plane_run_events_snapshot(run_id, settings)
-        return summary
-    except Exception:
-        logger.warning(
-            "Could not read run token usage summary; proceeding without prior usage.",
-            extra={"run_id": run_id},
-            exc_info=True,
-        )
-        return None
-
-
-def _positive_int(value: Any) -> int:
-    try:
-        number = int(value)
-    except (TypeError, ValueError):
-        return 0
-    return number if number > 0 else 0
-
-
-async def acquire_control_plane_run_lease(
-    run_id: str,
-    settings: RuntimeSettings,
-) -> ControlPlaneRunLease | None:
-    base_url = settings.control_base_url.rstrip("/")
-    if not base_url:
-        return None
-    quoted_run_id = urllib_parse.quote(run_id, safe="")
-    url = f"{base_url}/v2/runs/{quoted_run_id}/lease"
-    payload = {
-        "worker_id": settings.worker_id,
-        "ttl_seconds": settings.control_run_lease_ttl_seconds,
-    }
-    return await asyncio.to_thread(
-        _request_control_plane_run_lease,
-        url,
-        "POST",
-        payload,
-        settings,
-    )
-
-
-def _renew_run_lease_sync(
-    lease: ControlPlaneRunLease,
-    settings: RuntimeSettings,
-) -> ControlPlaneRunLease | None:
-    """Synchronous lease renewal (PATCH). Raises RunLeaseConflict on an
-    authoritative 409. Shared by the async renewal path and the loop-
-    independent keepalive thread so both speak the identical wire call."""
-    base_url = settings.control_base_url.rstrip("/")
-    if not base_url:
-        return lease
-    quoted_run_id = urllib_parse.quote(lease.run_id, safe="")
-    url = f"{base_url}/v2/runs/{quoted_run_id}/lease"
-    payload = {
-        "lease_token": lease.lease_token,
-        "ttl_seconds": settings.control_run_lease_ttl_seconds,
-    }
-    # A failed renewal must surface as None (or raise), never be masked by
-    # returning the stale lease: masking silently extends trust in a lease the
-    # control plane may already have handed to another worker.
-    return _request_control_plane_run_lease(url, "PATCH", payload, settings)
-
-
-async def release_control_plane_run_lease(
-    lease: ControlPlaneRunLease,
-    settings: RuntimeSettings,
-) -> None:
-    base_url = settings.control_base_url.rstrip("/")
-    if not base_url:
-        return
-    quoted_run_id = urllib_parse.quote(lease.run_id, safe="")
-    url = f"{base_url}/v2/runs/{quoted_run_id}/lease"
-    payload = {"lease_token": lease.lease_token}
-    await asyncio.to_thread(
-        _request_control_plane_run_lease,
-        url,
-        "DELETE",
-        payload,
-        settings,
-    )
-
-
-def _post_worker_heartbeat_sync(
-    settings: RuntimeSettings,
-    *,
-    status: str,
-    current_run_id: str | None = None,
-    metadata: dict[str, Any] | None = None,
-) -> None:
-    """Synchronous worker-heartbeat POST. Shared by the async heartbeat path and
-    the loop-independent keepalive thread so both keep the control plane's
-    worker-liveness record fresh with the identical wire call."""
-    base_url = settings.control_base_url.rstrip("/")
-    if not base_url:
-        return
-    url = f"{base_url}/v2/workers/heartbeat"
-    payload = {
-        "worker_id": settings.worker_id,
-        "worker_kind": settings.worker_kind,
-        "status": status,
-        "current_run_id": current_run_id,
-        "hostname": socket.gethostname(),
-        "version": _package_version(),
-        "metadata": metadata or {},
-    }
-    _request_control_plane_worker_heartbeat(url, payload, settings)
-
-
-def lease_keepalive_interval(settings: RuntimeSettings) -> float:
-    """Wall-clock cadence for the loop-independent lease keepalive thread.
-
-    Renew well inside the TTL so a couple of missed HTTP calls (a control-plane
-    hiccup) still leave the lease valid, and no slower than the ack-progress
-    interval so an authoritative 409 (the run was handed elsewhere) is detected
-    promptly.
-    """
-    ttl = max(1.0, float(settings.control_run_lease_ttl_seconds))
-    target = ttl / 4.0
-    configured = float(settings.worker_ack_progress_interval_seconds)
-    if configured > 0:
-        target = min(target, configured)
-    # Default deployment: ttl 600s, progress interval 60s -> renew every 60s
-    # (10 missed renewals of headroom). The 0.1s floor only guards a
-    # misconfigured 0 and lets tests drive sub-second intervals.
-    return max(0.1, target)
-
-
-class _LeaseKeepalive:
-    """Renew a control-plane run lease from a dedicated OS thread on a
-    wall-clock timer.
-
-    The async heartbeat renews on the run's event loop, so a synchronous,
-    loop-blocking stretch of a heavy turn (large frame extraction, a stalled
-    tool, a long GC pause) stops renewals; the lease then lapses after its TTL
-    and another worker — or control-plane recovery — steals and RESTARTS the
-    run from scratch. Single-superstep turns cannot checkpoint-resume, so they
-    lose all their work. This thread is immune to loop stalls: as long as the
-    worker PROCESS is alive it holds the lease, so every redelivery/recovery is
-    rejected and the original run keeps going. If the process truly dies the
-    thread dies with it, the lease expires, and recovery correctly takes over.
-
-    It is the SOLE lease renewer while active (the async heartbeat only emits
-    progress events), so a rotating lease token never races between two
-    renewers. On an authoritative 409 the control plane has handed the run
-    elsewhere: signal the run task to stop, matching _run_heartbeat_loop's
-    kill-on-conflict behavior (a 409 renewal is the one kill signal a worker
-    trusts).
-    """
-
-    def __init__(
-        self,
-        lease: ControlPlaneRunLease,
-        settings: RuntimeSettings,
-        *,
-        loop: asyncio.AbstractEventLoop,
-        interval_seconds: float,
-        on_lost: Callable[[], None],
-        renew_func: Callable[
-            [ControlPlaneRunLease, RuntimeSettings], ControlPlaneRunLease | None
-        ] = _renew_run_lease_sync,
-        heartbeat_func: Callable[..., None] = _post_worker_heartbeat_sync,
-    ) -> None:
-        self._settings = settings
-        self._loop = loop
-        self._interval = max(0.1, float(interval_seconds))
-        self._on_lost = on_lost
-        self._renew = renew_func
-        self._heartbeat = heartbeat_func
-        self._lock = threading.Lock()
-        self._lease = lease
-        self._stop = threading.Event()
-        self._lost = False
-        self._thread: threading.Thread | None = None
-
-    def start(self) -> None:
-        thread = threading.Thread(
-            target=self._run,
-            name=f"lease-keepalive-{self._lease.run_id[:16]}",
-            daemon=True,
-        )
-        self._thread = thread
-        thread.start()
-
-    def current_lease(self) -> ControlPlaneRunLease:
-        with self._lock:
-            return self._lease
-
-    @property
-    def lost(self) -> bool:
-        return self._lost
-
-    def stop(self, *, timeout: float = 5.0) -> None:
-        self._stop.set()
-        thread = self._thread
-        if thread is not None:
-            thread.join(timeout=timeout)
-
-    def _run(self) -> None:
-        # stop.wait returns True the instant stop() is called, so a running
-        # keepalive tears down promptly; it returns False on timeout, i.e. a
-        # tick is due.
-        while not self._stop.wait(self._interval):
-            with self._lock:
-                lease = self._lease
-            # (1) Lease renewal — keeps the run OUT of the control plane's
-            # "expired lease" recovery path.
-            try:
-                renewed = self._renew(lease, self._settings)
-            except RunLeaseConflict:
-                # Authoritative hand-off: another worker owns the run now. Stop
-                # the local run task and end the keepalive.
-                self._lost = True
-                with contextlib.suppress(RuntimeError):
-                    self._loop.call_soon_threadsafe(self._on_lost)
-                return
-            except Exception:
-                # Transient (control plane unreachable / timeout): the TTL still
-                # has headroom, so keep the run alive and retry next tick. A real
-                # hand-off surfaces as the 409 above.
-                logger.warning(
-                    "Control-plane lease keepalive renewal failed; retrying next tick.",
-                    extra={"run_id": lease.run_id},
-                    exc_info=True,
-                )
-            else:
-                if renewed is not None:
-                    with self._lock:
-                        self._lease = renewed
-            # (2) Worker heartbeat — keeps the run OUT of the control plane's
-            # "stale worker heartbeat" recovery path, which requeues a run even
-            # while its lease is still valid. Both signals ride the event loop in
-            # the async heartbeat, so a loop stall would otherwise trip recovery
-            # despite a live worker. Best-effort: a hiccup only logs.
-            try:
-                self._heartbeat(self._settings, status="busy", current_run_id=lease.run_id)
-            except Exception:
-                logger.debug(
-                    "Control-plane worker heartbeat keepalive failed; retrying next tick.",
-                    extra={"run_id": lease.run_id},
-                    exc_info=True,
-                )
-
-
 async def post_control_plane_worker_heartbeat(
     settings: RuntimeSettings,
     *,
@@ -745,114 +213,13 @@ async def post_control_plane_worker_heartbeat(
     current_run_id: str | None = None,
     metadata: dict[str, Any] | None = None,
 ) -> None:
-    await asyncio.to_thread(
-        _post_worker_heartbeat_sync,
+    heartbeat = Heartbeat(
         settings,
-        status=status,
-        current_run_id=current_run_id,
-        metadata=metadata,
+        worker_id=settings.worker_id,
+        worker_kind=settings.worker_kind,
+        metadata=lambda: metadata or {},
     )
-
-
-def _request_control_plane_run_lease(
-    url: str,
-    method: str,
-    payload: dict[str, Any],
-    settings: RuntimeSettings,
-) -> ControlPlaneRunLease | None:
-    body = json.dumps(payload).encode("utf-8")
-    request = urllib_request.Request(
-        url,
-        data=body,
-        method=method,
-        headers=_control_plane_headers(settings, json_body=True),
-    )
-    timeout = max(0.1, float(settings.control_status_timeout_seconds))
-    try:
-        with urllib_request.urlopen(request, timeout=timeout) as response:
-            if method == "DELETE":
-                _ = response.read()
-                return None
-            data = json.loads(response.read().decode("utf-8"))
-    except urllib_error.HTTPError as exc:
-        if exc.code == 409:
-            raise RunLeaseConflict("control plane run lease is already held") from exc
-        if method == "POST" or settings.control_run_lease_required:
-            raise RunLeaseUnavailable(
-                f"control plane run lease request failed with HTTP {exc.code}",
-                retryable=_lease_http_failure_is_retryable(exc.code),
-            ) from exc
-        logger.warning(
-            "Control-plane run lease request returned HTTP error; proceeding without durable lease.",
-            extra={"status_code": exc.code},
-        )
-        return None
-    except Exception as exc:
-        if method == "POST" or settings.control_run_lease_required:
-            raise RunLeaseUnavailable(
-                "control plane run lease request failed",
-                retryable=isinstance(
-                    exc,
-                    (urllib_error.URLError, OSError, TimeoutError),
-                ),
-            ) from exc
-        logger.warning(
-            "Control-plane run lease request failed; proceeding without durable lease.",
-            exc_info=True,
-        )
-        return None
-    if not isinstance(data, dict):
-        raise RunLeaseUnavailable(
-            "control plane returned a malformed run lease",
-            retryable=False,
-        )
-    response_run_id = data.get("run_id")
-    response_worker_id = data.get("worker_id")
-    response_lease_token = data.get("lease_token")
-    if not all(
-        isinstance(value, str)
-        for value in (response_run_id, response_worker_id, response_lease_token)
-    ):
-        raise RunLeaseUnavailable(
-            "control plane returned malformed run lease fields",
-            retryable=False,
-        )
-    return ControlPlaneRunLease(
-        run_id=response_run_id,
-        worker_id=response_worker_id,
-        lease_token=response_lease_token,
-    )
-
-
-def _request_control_plane_worker_heartbeat(
-    url: str,
-    payload: dict[str, Any],
-    settings: RuntimeSettings,
-) -> None:
-    body = json.dumps(payload).encode("utf-8")
-    request = urllib_request.Request(
-        url,
-        data=body,
-        method="POST",
-        headers=_control_plane_headers(settings, json_body=True),
-    )
-    timeout = max(0.1, float(settings.control_status_timeout_seconds))
-    try:
-        with urllib_request.urlopen(request, timeout=timeout) as response:
-            _ = response.read()
-    except Exception:
-        logger.warning(
-            "Control-plane worker heartbeat failed; keeping worker alive.",
-            extra={"worker_id": settings.worker_id, "status": payload.get("status")},
-            exc_info=True,
-        )
-
-
-def _package_version() -> str:
-    try:
-        return importlib.metadata.version("ultra-deepagents")
-    except importlib.metadata.PackageNotFoundError:
-        return "dev"
+    await asyncio.to_thread(heartbeat.send, status, current_run_id)
 
 
 async def fetch_job_messages(
@@ -905,31 +272,36 @@ class NATSDeepAgentsWorker:
             fetch_control_plane_run_status
         ),
         run_lease_func: Callable[
-            [str, RuntimeSettings], Awaitable[ControlPlaneRunLease | None]
+            [str, RuntimeSettings], Coroutine[Any, Any, ControlPlaneRunLease | None]
         ] = acquire_control_plane_run_lease,
         lease_renew_sync_func: Callable[
-            [ControlPlaneRunLease, RuntimeSettings], ControlPlaneRunLease | None
-        ] = _renew_run_lease_sync,
+            [ControlPlaneRunLease, RuntimeSettings], object
+        ] = renew_control_plane_run_lease,
         release_run_lease_func: Callable[
             [ControlPlaneRunLease, RuntimeSettings], Awaitable[None]
         ] = release_control_plane_run_lease,
-        worker_heartbeat_func: WorkerHeartbeatFunc = post_control_plane_worker_heartbeat,
         user_profile_func: Callable[
             [str, RuntimeSettings], Awaitable[dict[str, Any] | None]
         ] = fetch_control_plane_user_profile,
     ) -> None:
         self.settings = settings or RuntimeSettings.from_env()
-        if self.settings.control_run_lease_required and not self.settings.control_base_url.rstrip(
-            "/"
-        ):
+        if self.settings.control_run_lease_required and not self.settings.control_base_url:
             raise ValueError("control_run_lease_required needs a configured control_base_url")
         self._run_job = run_job_func
         self._run_status = run_status_func
         self._run_lease = run_lease_func
         self._lease_renew_sync = lease_renew_sync_func
         self._release_run_lease = release_run_lease_func
-        self._worker_heartbeat = worker_heartbeat_func
         self._user_profile = user_profile_func
+        self._heartbeat = Heartbeat(
+            self.settings,
+            worker_id=self.settings.worker_id,
+            worker_kind=self.settings.worker_kind,
+            metadata=lambda: {
+                "active_tasks": len(self._active_tasks),
+                "max_concurrency": max(1, self.settings.worker_max_concurrency),
+            },
+        )
         self._active_tasks: dict[str, asyncio.Task] = {}
         self._canceled_run_reasons: dict[str, str] = {}
         self._shutting_down = False
@@ -1001,7 +373,6 @@ class NATSDeepAgentsWorker:
             subscription = await self._subscribe(js)
             active_message_tasks: set[asyncio.Task] = set()
             max_concurrency = max(1, self.settings.worker_max_concurrency)
-            last_idle_heartbeat_at = 0.0
             while True:
                 active_message_tasks = _harvest_finished_message_tasks(active_message_tasks)
                 available_slots = max_concurrency - len(active_message_tasks)
@@ -1024,9 +395,7 @@ class NATSDeepAgentsWorker:
                             timeout=0.2,
                         )
                     else:
-                        last_idle_heartbeat_at = await self._maybe_post_idle_worker_heartbeat(
-                            last_idle_heartbeat_at,
-                        )
+                        await self._heartbeat.idle()
                         await asyncio.sleep(0.2)
                     continue
                 for message in messages:
@@ -1150,8 +519,7 @@ class NATSDeepAgentsWorker:
             message,
             interval_seconds=job_ack_extension_interval(self.settings),
         )
-        loop = asyncio.get_running_loop()
-        user_context_token: contextvars.Token | None = None
+        user_context_token: contextvars.Token[str] | None = None
         try:
             try:
                 payload = json.loads(message.data.decode("utf-8"))
@@ -1160,7 +528,7 @@ class NATSDeepAgentsWorker:
                 logger.exception("Discarding malformed Deep Agents job payload.")
                 await _ack_message(message)
                 return
-            user_context_token = _control_plane_user_id.set(str(job.user_id or "").strip() or None)
+            user_context_token = job_user_id.set(job.user_id.strip())
 
             # One sequencer for the whole run. Streamed events (via run_job) and
             # worker lifecycle events (heartbeats, terminal events, skips) all
@@ -1201,11 +569,6 @@ class NATSDeepAgentsWorker:
                 async with publish_lock:
                     if terminal_event_published:
                         return
-                    # The control-plane lease is renewed by the loop-independent
-                    # keepalive thread (_LeaseKeepalive), which survives a run
-                    # that momentarily blocks this event loop. This heartbeat is
-                    # therefore progress-only: best-effort, and it never stalls
-                    # the run on a control-plane hiccup.
                     heartbeat_index += 1
                     sequence = run_sequencer.next_sequence()
                     await self._publish_event(
@@ -1227,11 +590,7 @@ class NATSDeepAgentsWorker:
                             },
                         },
                     )
-                await self._post_worker_heartbeat(
-                    "busy",
-                    current_run_id=job.run_id,
-                    metadata={"active_tasks": len(self._active_tasks)},
-                )
+                await self._post_worker_heartbeat("busy", current_run_id=job.run_id)
 
             current_task = asyncio.current_task()
             run_lock: RunLock | None = None
@@ -1305,17 +664,13 @@ class NATSDeepAgentsWorker:
             should_ack = False
             status_monitor_task: asyncio.Task | None = None
             heartbeat_task: asyncio.Task | None = None
-            lease_keepalive: _LeaseKeepalive | None = None
+            lease_keepalive: LeaseKeepalive | None = None
             control_terminal_status: str | None = None
             control_lease_lost = False
 
             def mark_control_terminal_status(status: str) -> None:
                 nonlocal control_terminal_status
                 control_terminal_status = status
-
-            def mark_control_lease_lost() -> None:
-                nonlocal control_lease_lost
-                control_lease_lost = True
 
             def start_run_heartbeat_after_event_emission_ready() -> None:
                 """Start source-sequenced liveness only after runner authority.
@@ -1332,15 +687,11 @@ class NATSDeepAgentsWorker:
                 heartbeat_task = _start_run_heartbeat_task(
                     publish_worker_heartbeat,
                     interval_seconds=job_ack_extension_interval(self.settings),
-                    worker_task=current_task,
-                    on_lease_lost=mark_control_lease_lost,
                 )
 
             def _abort_run_on_lease_lost() -> None:
-                # Scheduled onto this loop via call_soon_threadsafe by the
-                # keepalive thread, so touching the run task and the nonlocal
-                # flag here is loop-safe.
-                mark_control_lease_lost()
+                nonlocal control_lease_lost
+                control_lease_lost = True
                 if current_task is not None and not current_task.done():
                     current_task.cancel()
 
@@ -1427,20 +778,17 @@ class NATSDeepAgentsWorker:
                 )
                 control_lease = await self._acquire_run_lease_for_delivery(job.run_id)
                 if control_lease is not None:
-                    lease_keepalive = _LeaseKeepalive(
-                        control_lease,
-                        self.settings,
-                        loop=loop,
-                        interval_seconds=lease_keepalive_interval(self.settings),
+                    lease_keepalive = LeaseKeepalive(
+                        job.run_id,
+                        functools.partial(self._lease_renew_sync, control_lease, self.settings),
+                        every=renewal_interval(
+                            self.settings.control_run_lease_ttl_seconds,
+                            job_ack_extension_interval(self.settings),
+                        ),
                         on_lost=_abort_run_on_lease_lost,
-                        renew_func=self._lease_renew_sync,
+                        each_time=functools.partial(self._heartbeat.send, "busy", job.run_id),
                     )
-                    lease_keepalive.start()
-                await self._post_worker_heartbeat(
-                    "busy",
-                    current_run_id=job.run_id,
-                    metadata={"active_tasks": len(self._active_tasks)},
-                )
+                await self._post_worker_heartbeat("busy", current_run_id=job.run_id)
                 try:
                     control_status = await self._safe_run_status(job.run_id)
                     if control_status in SKIP_CONTROL_PLANE_RUN_STATUSES:
@@ -1549,20 +897,10 @@ class NATSDeepAgentsWorker:
                     should_ack = True
             except asyncio.CancelledError:
                 await settle_cancelled_delivery()
-            except RunLeaseConflict:
+            except Conflict:
                 logger.warning(
                     "Received duplicate delivery for control-plane leased Deep Agents run; redelivering later.",
                     extra={"run_id": job.run_id},
-                )
-                await _nak_message(
-                    message,
-                    delay_seconds=active_duplicate_redelivery_delay(self.settings),
-                )
-            except RunLeaseUnavailable:
-                logger.warning(
-                    "Control-plane run lease is required but unavailable; redelivering job.",
-                    extra={"run_id": job.run_id},
-                    exc_info=True,
                 )
                 await _nak_message(
                     message,
@@ -1601,13 +939,7 @@ class NATSDeepAgentsWorker:
                 await _stop_run_heartbeat_task(heartbeat_task)
                 await _stop_control_status_monitor_task(status_monitor_task)
                 if lease_keepalive is not None:
-                    # Stop the sole lease renewer before releasing, and release
-                    # with the token it last rotated to (not the stale acquire
-                    # token) so the DELETE matches the control plane's record.
-                    # Offloaded: stop() joins the thread, which must not block
-                    # the event loop.
-                    await asyncio.to_thread(lease_keepalive.stop)
-                    control_lease = lease_keepalive.current_lease()
+                    await lease_keepalive.stop()
                 if self._active_tasks.get(job.run_id) is current_task:
                     self._active_tasks.pop(job.run_id, None)
                 # Kill any sandbox container still running for this run on this host.
@@ -1624,13 +956,9 @@ class NATSDeepAgentsWorker:
                             len(killed),
                             extra={"run_id": job.run_id},
                         )
-                await self._post_worker_heartbeat(
-                    "idle",
-                    metadata={"active_tasks": len(self._active_tasks)},
-                )
+                await self._post_worker_heartbeat("idle")
                 if control_lease is not None:
-                    with contextlib.suppress(Exception):
-                        await self._release_run_lease(control_lease, self.settings)
+                    await self._give_back_lease(control_lease)
                 if run_lock is not None:
                     run_lock.release()
                 if should_ack:
@@ -1652,7 +980,7 @@ class NATSDeepAgentsWorker:
                 self._canceled_run_reasons.pop(job.run_id, None)
         finally:
             if user_context_token is not None:
-                _control_plane_user_id.reset(user_context_token)
+                job_user_id.reset(user_context_token)
             await _stop_ack_progress_task(progress_task)
 
     async def _ensure_checkpointer(self) -> Any | None:
@@ -1753,191 +1081,47 @@ class NATSDeepAgentsWorker:
             )
 
     async def _run_events_snapshot(self, run_id: str) -> tuple[int, dict[str, Any] | None]:
-        """Read the authoritative producer floor before any resumed compute.
+        return await _until_answered(
+            run_id,
+            "stored events",
+            lambda: fetch_control_plane_run_events_snapshot(run_id, self.settings),
+        )
 
-        The job remains on its current JetStream delivery while transient HTTP
-        failures retry. Ack progress, the run lease keepalive, and status monitor
-        are already active, so this neither burns MaxDeliver nor permits a fresh
-        sequence-0 restart. Task cancellation remains the disposition for worker
-        shutdown, terminal status, or confirmed lease loss.
-        """
-        attempts = 0
-        started_at = _authority_monotonic()
-        while True:
-            try:
-                return await fetch_control_plane_run_events_snapshot(run_id, self.settings)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                attempts += 1
-                elapsed = _authority_monotonic() - started_at
-                retryable = isinstance(exc, Exception) and _snapshot_failure_is_retryable(exc)
-                if not retryable or elapsed >= _RUN_AUTHORITY_WAIT_BUDGET_SECONDS:
-                    logger.error(
-                        "Run events authority unavailable; redelivering without compute.",
-                        extra={
-                            "run_id": run_id,
-                            "classification": "retry_budget_exhausted"
-                            if retryable
-                            else "non_retryable",
-                            "attempts": attempts,
-                            "elapsed_seconds": round(elapsed, 3),
-                        },
-                        exc_info=True,
-                    )
-                    raise RunAuthorityUnavailableError(
-                        "authoritative run events snapshot unavailable"
-                    ) from exc
-                if attempts == 1 or attempts % 12 == 0:
-                    logger.warning(
-                        "Run events snapshot unavailable; retrying before compute.",
-                        extra={
-                            "run_id": run_id,
-                            "classification": "transient",
-                            "attempt": attempts,
-                            "elapsed_seconds": round(elapsed, 3),
-                        },
-                        exc_info=True,
-                    )
-                await asyncio.sleep(_run_events_snapshot_retry_delay(attempts))
-
-    async def _acquire_run_lease_for_delivery(
-        self,
-        run_id: str,
-    ) -> ControlPlaneRunLease | None:
-        """Acquire durable run ownership before snapshot or compute.
-
-        An explicitly blank control-plane URL is local/in-process mode and has
-        no lease authority, so ``None`` is valid there. When a control plane is
-        configured, an optional lease client's transient ``None`` is not
-        permission to run lease-free: retain this JetStream delivery and retry
-        until a lease is acquired, status/shutdown cancels the task, or the
-        lease service returns an explicit conflict/unavailable disposition.
-        """
-        if not self.settings.control_base_url.rstrip("/"):
-            if self.settings.control_run_lease_required:
-                raise RunAuthorityUnavailableError(
-                    "control_run_lease_required needs a configured control_base_url"
-                )
+    async def _acquire_run_lease_for_delivery(self, run_id: str) -> ControlPlaneRunLease | None:
+        """The right to work on the run. None without a control plane, which could take it away."""
+        if not self.settings.control_base_url:
             return None
-        attempts = 0
-        started_at = _authority_monotonic()
-        while True:
-            acquisition = asyncio.create_task(self._run_lease(run_id, self.settings))
-            try:
-                lease = await asyncio.shield(acquisition)
-            except asyncio.CancelledError:
-                # asyncio.to_thread keeps running after its awaiting task is
-                # cancelled. Retain the task despite repeated task.cancel()
-                # calls, wait for the HTTP call to settle, and release a late
-                # lease before propagating cancellation; otherwise the next
-                # delivery is fenced out for the full TTL.
-                try:
-                    late_lease = await _finish_task_despite_cancellation(acquisition)
-                except asyncio.CancelledError:
-                    late_lease = None
-                except Exception:
-                    late_lease = None
-                if late_lease is not None:
-                    try:
-                        late_lease = _validated_run_lease(
-                            late_lease,
-                            run_id=run_id,
-                            worker_id=self.settings.worker_id,
-                        )
-                    except RunLeaseUnavailable:
-                        logger.error(
-                            "Late control-plane lease acquisition returned malformed authority.",
-                            extra={"run_id": run_id},
-                            exc_info=True,
-                        )
-                    else:
-                        try:
-                            release = asyncio.create_task(
-                                self._release_run_lease(late_lease, self.settings)
-                            )
-                            await _finish_task_despite_cancellation(release)
-                        except asyncio.CancelledError:
-                            logger.error(
-                                "Late lease release task was cancelled before completion.",
-                                extra={"run_id": run_id},
-                            )
-                        except Exception:
-                            logger.error(
-                                "Failed to release a lease that completed after cancellation.",
-                                extra={"run_id": run_id},
-                                exc_info=True,
-                            )
-                raise
-            except RunLeaseConflict:
-                raise
-            except RunLeaseUnavailable as exc:
-                if not exc.retryable:
-                    logger.error(
-                        "Control-plane run lease authority rejected the worker request.",
-                        extra={
-                            "run_id": run_id,
-                            "classification": "non_retryable",
-                            "attempts": attempts + 1,
-                        },
-                        exc_info=True,
-                    )
-                    raise RunAuthorityUnavailableError(
-                        "control-plane run lease authority rejected the request"
-                    ) from exc
-                lease = None
-            except Exception as exc:
-                logger.error(
-                    "Control-plane run lease returned an unclassified failure.",
-                    extra={
-                        "run_id": run_id,
-                        "classification": "non_retryable",
-                        "attempts": attempts + 1,
-                    },
-                    exc_info=True,
-                )
-                raise RunAuthorityUnavailableError(
-                    "control-plane run lease acquisition failed"
-                ) from exc
+        return await _until_answered(run_id, "lease", lambda: self._request_run_lease(run_id))
+
+    async def _request_run_lease(self, run_id: str) -> ControlPlaneRunLease:
+        request = asyncio.create_task(self._run_lease(run_id, self.settings))
+        try:
+            lease = await asyncio.shield(request)
+        except asyncio.CancelledError:
+            # The request goes on in its thread. A lease that it still brings would keep every other
+            # worker from the run until it runs out.
+            await _finish_task_despite_cancellation(
+                asyncio.create_task(self._give_back_late_lease(request))
+            )
+            raise
+        return _checked_lease(lease, run_id, self.settings.worker_id)
+
+    async def _give_back_late_lease(
+        self, request: asyncio.Task[ControlPlaneRunLease | None]
+    ) -> None:
+        with contextlib.suppress(Exception):
+            lease = await request
             if lease is not None:
-                try:
-                    return _validated_run_lease(
-                        lease,
-                        run_id=run_id,
-                        worker_id=self.settings.worker_id,
-                    )
-                except RunLeaseUnavailable as exc:
-                    logger.error(
-                        "Control-plane run lease returned malformed authority.",
-                        extra={
-                            "run_id": run_id,
-                            "classification": "non_retryable",
-                            "attempts": attempts + 1,
-                        },
-                        exc_info=True,
-                    )
-                    raise RunAuthorityUnavailableError(
-                        "control-plane run lease was malformed"
-                    ) from exc
-            attempts += 1
-            elapsed = _authority_monotonic() - started_at
-            if elapsed >= _RUN_AUTHORITY_WAIT_BUDGET_SECONDS:
-                logger.error(
-                    "Control-plane run lease authority unavailable; redelivering without compute.",
-                    extra={
-                        "run_id": run_id,
-                        "classification": "retry_budget_exhausted",
-                        "attempts": attempts,
-                        "elapsed_seconds": round(elapsed, 3),
-                    },
-                )
-                raise RunAuthorityUnavailableError("control-plane run lease unavailable")
-            if attempts == 1 or attempts % 12 == 0:
-                logger.warning(
-                    "Control-plane run lease unavailable; retrying before snapshot and compute.",
-                    extra={"run_id": run_id, "attempt": attempts},
-                )
-            await asyncio.sleep(_run_events_snapshot_retry_delay(attempts))
+                await self._give_back_lease(lease)
+
+    async def _give_back_lease(self, lease: ControlPlaneRunLease) -> None:
+        try:
+            await self._release_run_lease(lease, self.settings)
+        except Exception as error:
+            logger.warning(
+                "The lease of a run was not released. It will run out.",
+                extra={"run_id": lease.run_id, "error": str(error)},
+            )
 
     async def _load_user_profile(self, run_id: str) -> dict[str, Any] | None:
         """Best-effort fetch of the run owner's profile for memory seeding."""
@@ -1951,46 +1135,10 @@ class NATSDeepAgentsWorker:
             )
             return None
 
-    async def _maybe_post_idle_worker_heartbeat(self, last_posted_at: float) -> float:
-        interval_seconds = self.settings.worker_heartbeat_interval_seconds
-        if interval_seconds <= 0:
-            return last_posted_at
-        now = time.monotonic()
-        if now - last_posted_at < interval_seconds:
-            return last_posted_at
-        await self._post_worker_heartbeat(
-            "idle",
-            metadata={"active_tasks": len(self._active_tasks)},
-        )
-        return now
-
     async def _post_worker_heartbeat(
-        self,
-        status: str,
-        *,
-        current_run_id: str | None = None,
-        metadata: dict[str, Any] | None = None,
+        self, status: str, *, current_run_id: str | None = None
     ) -> None:
-        heartbeat_metadata = {
-            "active_tasks": len(self._active_tasks),
-            "max_concurrency": max(1, self.settings.worker_max_concurrency),
-        }
-        heartbeat_metadata.update(metadata or {})
-        try:
-            await self._worker_heartbeat(
-                self.settings,
-                status=status,
-                current_run_id=current_run_id,
-                metadata=heartbeat_metadata,
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.warning(
-                "Control-plane worker heartbeat hook failed; keeping worker running.",
-                extra={"worker_id": self.settings.worker_id, "status": status},
-                exc_info=True,
-            )
+        await asyncio.to_thread(self._heartbeat.send, status, current_run_id)
 
     async def _safe_run_status(self, run_id: str) -> str | None:
         try:
@@ -2382,18 +1530,11 @@ def _start_run_heartbeat_task(
     publish_heartbeat: Callable[[], Awaitable[None]],
     *,
     interval_seconds: float,
-    worker_task: asyncio.Task | None = None,
-    on_lease_lost: Callable[[], None] | None = None,
 ) -> asyncio.Task | None:
     if interval_seconds <= 0:
         return None
     return asyncio.create_task(
-        _run_heartbeat_loop(
-            publish_heartbeat,
-            interval_seconds=interval_seconds,
-            worker_task=worker_task,
-            on_lease_lost=on_lease_lost,
-        )
+        _run_heartbeat_loop(publish_heartbeat, interval_seconds=interval_seconds)
     )
 
 
@@ -2401,8 +1542,6 @@ async def _run_heartbeat_loop(
     publish_heartbeat: Callable[[], Awaitable[None]],
     *,
     interval_seconds: float,
-    worker_task: asyncio.Task | None = None,
-    on_lease_lost: Callable[[], None] | None = None,
 ) -> None:
     while True:
         await asyncio.sleep(interval_seconds)
@@ -2410,16 +1549,6 @@ async def _run_heartbeat_loop(
             await publish_heartbeat()
         except asyncio.CancelledError:
             raise
-        except (RunLeaseConflict, RunLeaseUnavailable):
-            if on_lease_lost is not None:
-                on_lease_lost()
-            if worker_task is not None and not worker_task.done():
-                worker_task.cancel()
-            logger.warning(
-                "Control-plane run lease renewal failed; stopping active Deep Agents job.",
-                exc_info=True,
-            )
-            return
         except Exception:
             logger.warning(
                 "Deep Agents run heartbeat publish failed; keeping active job running.",

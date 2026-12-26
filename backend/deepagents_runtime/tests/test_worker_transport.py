@@ -8,7 +8,6 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from urllib import error as urllib_error
 
 import httpx
 import nats.errors
@@ -30,28 +29,24 @@ from nats.js.api import AckPolicy
 from openai import APIConnectionError
 from PIL import Image
 from ultra_deepagents.config import RuntimeSettings
+from ultra_deepagents.control_plane import Conflict, ControlPlaneError, Refused, Unavailable
 from ultra_deepagents.model import thinking_fallback_armed
 from ultra_deepagents.nats_worker import (
     _RECOVERABLE_NATS_ERRORS,
-    ControlPlaneRunLease,
     NATSDeepAgentsWorker,
-    RunLeaseConflict,
-    RunLeaseUnavailable,
     build_job_consumer_config,
-    fetch_control_plane_run_max_sequence,
-    fetch_control_plane_run_status,
-    fetch_control_plane_run_usage_summary,
     fetch_job_messages,
     job_ack_extension_interval,
-    post_control_plane_worker_heartbeat,
     try_acquire_run_lock,
 )
+from ultra_deepagents.run_control import ControlPlaneRunLease
 from ultra_deepagents.runner import (
     CheckpointReconciliationPendingError,
     ModelStreamDisconnectedError,
     run_job,
 )
 from ultra_deepagents.schemas import RunJobEnvelope
+from worker_stand_ins import ControlPlane
 
 _REAL_RUN_EVENTS_SNAPSHOT = NATSDeepAgentsWorker._run_events_snapshot
 _REAL_ACQUIRE_RUN_LEASE_FOR_DELIVERY = NATSDeepAgentsWorker._acquire_run_lease_for_delivery
@@ -3463,10 +3458,18 @@ def test_worker_seeds_sequence_floor_without_checkpointer():
     assert events[-1]["sequence"] == 43
 
 
-@pytest.mark.parametrize("status_code", [404, 500])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        Unavailable(None, "connection refused"),
+        Refused(404, "not found"),
+        Refused(429, "too many requests"),
+        Refused(500, "the store is not ready"),
+    ],
+)
 def test_worker_waits_without_compute_when_resume_snapshot_is_temporarily_unavailable(
     monkeypatch,
-    status_code,
+    failure: ControlPlaneError,
 ):
     monkeypatch.setattr(
         NATSDeepAgentsWorker,
@@ -3488,22 +3491,13 @@ def test_worker_waits_without_compute_when_resume_snapshot_is_temporarily_unavai
         snapshot_calls += 1
         if snapshot_calls <= 6:
             assert _published_events(js) == []
-            raise urllib_error.HTTPError(
-                "http://control.test/v2/runs/run-redelivered/events",
-                status_code,
-                "temporarily unavailable",
-                {},
-                None,
-            )
+            raise failure
         return 42, None
 
     async def run_status(_run_id, _settings):
         return None
 
     async def run_lease(_run_id, _settings):
-        return None
-
-    async def worker_heartbeat(_settings, *, status, current_run_id=None, metadata=None):
         return None
 
     async def user_profile(_run_id, _settings):
@@ -3516,7 +3510,7 @@ def test_worker_waits_without_compute_when_resume_snapshot_is_temporarily_unavai
     )
     monkeypatch.setattr(
         nats_worker_module,
-        "_run_events_snapshot_retry_delay",
+        "_authority_retry_delay",
         lambda _attempt: 0.002,
     )
 
@@ -3532,7 +3526,6 @@ def test_worker_waits_without_compute_when_resume_snapshot_is_temporarily_unavai
             run_job_func=run_job_starts_after_snapshot,
             run_status_func=run_status,
             run_lease_func=run_lease,
-            worker_heartbeat_func=worker_heartbeat,
             user_profile_func=user_profile,
         )
         message = FakeNATSMessage(
@@ -3555,7 +3548,7 @@ def test_worker_waits_without_compute_when_resume_snapshot_is_temporarily_unavai
 @pytest.mark.parametrize(
     "failure",
     [
-        urllib_error.HTTPError("http://control.test/events", 401, "unauthorized", {}, None),
+        Refused(401, "unauthorized"),
         ValueError("malformed authority page"),
     ],
 )
@@ -3607,15 +3600,14 @@ def test_worker_redelivers_after_transient_snapshot_authority_budget_expires(mon
         "_run_events_snapshot",
         _REAL_RUN_EVENTS_SNAPSHOT,
     )
-    monotonic_values = iter([0.0, 301.0])
 
     async def fail_snapshot(_run_id, _settings):
-        raise urllib_error.HTTPError("http://control.test/events", 500, "unavailable", {}, None)
+        raise Refused(500, "the store is not ready")
 
     monkeypatch.setattr(
         nats_worker_module, "fetch_control_plane_run_events_snapshot", fail_snapshot
     )
-    monkeypatch.setattr(nats_worker_module, "_authority_monotonic", lambda: next(monotonic_values))
+    monkeypatch.setattr(nats_worker_module, "_AUTHORITY_WAIT_SECONDS", 0)
     settings = RuntimeSettings(
         openai_base_url="http://example.test/v1",
         openai_model="deepseek_v4",
@@ -3658,9 +3650,6 @@ def test_worker_clears_checkpoint_runtime_state_after_terminal_job(mode: str, tm
     async def run_lease(_run_id, _settings):
         return None
 
-    async def worker_heartbeat(_settings, *, status, current_run_id=None, metadata=None):
-        return None
-
     class CleanupWorker(NATSDeepAgentsWorker):
         async def _ensure_checkpointer(self):
             return checkpointer
@@ -3681,7 +3670,6 @@ def test_worker_clears_checkpoint_runtime_state_after_terminal_job(mode: str, tm
             run_job_func=run_job_func,
             run_status_func=run_status,
             run_lease_func=run_lease,
-            worker_heartbeat_func=worker_heartbeat,
         )
         worker._checkpointer = checkpointer
         if mode == "canceled":
@@ -3741,9 +3729,6 @@ def test_worker_retains_checkpoint_when_terminal_ack_fails_then_cleans_on_redeli
     async def run_lease(_run_id, _settings):
         return None
 
-    async def worker_heartbeat(_settings, *, status, current_run_id=None, metadata=None):
-        return None
-
     class TrackingWorker(NATSDeepAgentsWorker):
         async def _ensure_checkpointer(self):
             return checkpointer
@@ -3763,7 +3748,6 @@ def test_worker_retains_checkpoint_when_terminal_ack_fails_then_cleans_on_redeli
             run_job_func=run_job_func,
             run_status_func=run_status,
             run_lease_func=run_lease,
-            worker_heartbeat_func=worker_heartbeat,
         )
         worker._checkpointer = checkpointer
         payload = (
@@ -3823,9 +3807,6 @@ def test_completed_checkpoint_waits_for_terminal_ingest_without_restarting_graph
     async def run_status(_run_id, _settings):
         return control_status
 
-    async def worker_heartbeat(_settings, *, status, current_run_id=None, metadata=None):
-        return None
-
     class ReconciliationWorker(NATSDeepAgentsWorker):
         async def _ensure_checkpointer(self):
             self._checkpointer = checkpointer
@@ -3843,7 +3824,6 @@ def test_completed_checkpoint_waits_for_terminal_ingest_without_restarting_graph
             ),
             run_job_func=completed_checkpoint_guard,
             run_status_func=run_status,
-            worker_heartbeat_func=worker_heartbeat,
         )
         payload = (
             b'{"run_id":"run-terminal-lag","thread_id":"thread-1",'
@@ -3986,9 +3966,6 @@ def test_worker_claims_and_releases_control_plane_run_lease_around_compute(tmp_p
     async def run_status(_run_id, _settings):
         return None
 
-    async def worker_heartbeat(_settings, **_kwargs):
-        return None
-
     async def scenario():
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
@@ -4005,7 +3982,6 @@ def test_worker_claims_and_releases_control_plane_run_lease_around_compute(tmp_p
             run_lease_func=acquire_lease,
             lease_renew_sync_func=renew_lease_sync,
             release_run_lease_func=release_lease,
-            worker_heartbeat_func=worker_heartbeat,
         )
         message = FakeNATSMessage(
             b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"lease"}'
@@ -4037,7 +4013,7 @@ def test_worker_retries_optional_control_plane_lease_before_snapshot_or_compute(
     )
     monkeypatch.setattr(
         nats_worker_module,
-        "_run_events_snapshot_retry_delay",
+        "_authority_retry_delay",
         lambda _attempt: 0,
     )
     lease_calls = 0
@@ -4101,14 +4077,14 @@ def test_worker_retries_required_transient_lease_failure_in_same_delivery(
         "_acquire_run_lease_for_delivery",
         _REAL_ACQUIRE_RUN_LEASE_FOR_DELIVERY,
     )
-    monkeypatch.setattr(nats_worker_module, "_run_events_snapshot_retry_delay", lambda _: 0.002)
+    monkeypatch.setattr(nats_worker_module, "_authority_retry_delay", lambda _: 0.002)
     calls = 0
 
     async def acquire_lease(run_id, _settings):
         nonlocal calls
         calls += 1
         if calls <= 6:
-            raise RunLeaseUnavailable("connection refused", retryable=True)
+            raise Unavailable(None, "connection refused")
         return ControlPlaneRunLease(run_id, "worker-a", "lease-token")
 
     async def release_lease(_lease, _settings):
@@ -4156,7 +4132,7 @@ def test_worker_rejects_nonretryable_required_lease_failure_without_compute(
     async def acquire_lease(_run_id, _settings):
         nonlocal lease_calls
         lease_calls += 1
-        raise RunLeaseUnavailable("HTTP 401", retryable=False)
+        raise Refused(401, "unauthorized")
 
     async def run_job(*_args, **_kwargs):
         nonlocal compute_calls
@@ -4272,15 +4248,16 @@ def test_worker_releases_late_lease_despite_repeated_cancellation(
     deleted: list[str] = []
     compute_calls = 0
 
-    def request_lease(_url, method, payload, _settings):
-        lease_requests.append((method, payload.get("lease_token")))
-        if method == "DELETE":
-            release_started.set()
-            assert finish_release.wait(timeout=1.0)
-            return None
+    def request_lease() -> ControlPlaneRunLease:
+        lease_requests.append(("POST", None))
         acquisition_started.set()
         assert grant_lease.wait(timeout=1.0)
         return ControlPlaneRunLease("run-late-lease", "worker-a", "late-token")
+
+    def request_release(lease: ControlPlaneRunLease) -> None:
+        lease_requests.append(("DELETE", lease.lease_token))
+        release_started.set()
+        assert finish_release.wait(timeout=1.0)
 
     class CleanupTrackingWorker(NATSDeepAgentsWorker):
         async def _delete_checkpointer_thread(self, run_id):
@@ -4302,6 +4279,10 @@ def test_worker_releases_late_lease_despite_repeated_cancellation(
         worker = CleanupTrackingWorker(
             settings,
             run_job_func=run_job,
+            run_lease_func=lambda _run_id, _settings: asyncio.to_thread(request_lease),
+            release_run_lease_func=lambda lease, _settings: asyncio.to_thread(
+                request_release, lease
+            ),
         )
         message = FakeNATSMessage(
             b'{"run_id":"run-late-lease","thread_id":"thread-1","user_id":"user-1","goal":"resume"}'
@@ -4332,11 +4313,6 @@ def test_worker_releases_late_lease_despite_repeated_cancellation(
         await asyncio.wait_for(task, timeout=1.0)
         return worker, message, js
 
-    monkeypatch.setattr(
-        nats_worker_module,
-        "_request_control_plane_run_lease",
-        request_lease,
-    )
     worker, message, js = asyncio.run(scenario())
 
     assert compute_calls == 0
@@ -4359,7 +4335,7 @@ def test_worker_naks_when_control_plane_run_lease_is_held(tmp_path: Path):
         calls += 1
 
     async def acquire_lease(_run_id, _settings):
-        raise RunLeaseConflict("run already leased")
+        raise Conflict(409, "run already leased")
 
     async def scenario():
         settings = RuntimeSettings(
@@ -4411,7 +4387,7 @@ def test_worker_naks_and_stops_compute_when_control_plane_run_lease_is_lost(tmp_
         # Called from the keepalive thread; a 409 means the run was handed to
         # another worker and this worker must stop.
         calls.append(f"renew:{lease.lease_token}")
-        raise RunLeaseConflict("lease moved to another worker")
+        raise Conflict(409, "lease moved to another worker")
 
     async def release_lease(lease, settings):
         calls.append(f"release:{lease.lease_token}")
@@ -4482,7 +4458,7 @@ def test_worker_keeps_computing_through_transient_lease_renewal_outage(tmp_path:
             renewals_seen.set()
         # Transient outage (control-plane replica restart): NOT a 409, so the
         # keepalive keeps the run alive on the still-valid lease and retries.
-        raise RunLeaseUnavailable("control plane connection refused")
+        raise Unavailable(None, "connection refused")
 
     async def release_lease(lease, settings):
         return None
@@ -4522,177 +4498,6 @@ def test_worker_keeps_computing_through_transient_lease_renewal_outage(tmp_path:
     assert message.acked == 1
     assert message.naked == 0
     assert "run.completed" in [event["event_kind"] for event in events]
-
-
-def _keepalive_settings() -> RuntimeSettings:
-    return RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-    )
-
-
-def test_lease_keepalive_renews_rotates_token_and_posts_worker_heartbeat():
-    # The keepalive is the sole renewer: it must follow a rotating lease token
-    # forward AND post the worker heartbeat each tick (the heartbeat is what
-    # keeps the run out of the "stale worker heartbeat" recovery path).
-    def scenario():
-        async def body():
-            loop = asyncio.get_running_loop()
-            seen: list[str] = []
-            heartbeats: list[str | None] = []
-            rotated_twice = asyncio.Event()
-
-            def renew_rotates(lease, _settings):
-                index = len(seen)
-                seen.append(lease.lease_token)
-                if index + 1 >= 2:
-                    loop.call_soon_threadsafe(rotated_twice.set)
-                return ControlPlaneRunLease(
-                    run_id=lease.run_id,
-                    worker_id=lease.worker_id,
-                    lease_token=f"t{index + 1}",
-                )
-
-            def record_heartbeat(_settings, *, status, current_run_id, metadata=None):
-                heartbeats.append((status, current_run_id))
-
-            keepalive = nats_worker_module._LeaseKeepalive(
-                ControlPlaneRunLease(run_id="run-x", worker_id="w", lease_token="t0"),
-                _keepalive_settings(),
-                loop=loop,
-                interval_seconds=0.02,
-                on_lost=lambda: None,
-                renew_func=renew_rotates,
-                heartbeat_func=record_heartbeat,
-            )
-            keepalive.start()
-            await asyncio.wait_for(rotated_twice.wait(), timeout=2.0)
-            await asyncio.to_thread(keepalive.stop)
-            return seen, heartbeats, keepalive.current_lease(), keepalive.lost
-
-        return asyncio.run(body())
-
-    seen, heartbeats, current, lost = scenario()
-    assert lost is False
-    assert seen[:2] == ["t0", "t1"]  # first renewal used the seed token, then followed the rotation
-    assert current.lease_token != "t0"
-    assert heartbeats  # posted the worker heartbeat alongside renewal
-    assert heartbeats[0] == ("busy", "run-x")
-
-
-def test_lease_keepalive_aborts_the_run_on_lease_conflict():
-    # A 409 means the control plane handed the run to another worker: the
-    # keepalive must fire on_lost exactly once and stop renewing.
-    def scenario():
-        async def body():
-            loop = asyncio.get_running_loop()
-            lost_signal = asyncio.Event()
-            renew_calls = 0
-            heartbeats = 0
-
-            def renew_conflict(_lease, _settings):
-                nonlocal renew_calls
-                renew_calls += 1
-                raise RunLeaseConflict("handed to another worker")
-
-            def count_heartbeat(_settings, *, status, current_run_id, metadata=None):
-                nonlocal heartbeats
-                heartbeats += 1
-
-            keepalive = nats_worker_module._LeaseKeepalive(
-                ControlPlaneRunLease(run_id="run-x", worker_id="w", lease_token="t0"),
-                _keepalive_settings(),
-                loop=loop,
-                interval_seconds=0.02,
-                on_lost=lost_signal.set,
-                renew_func=renew_conflict,
-                heartbeat_func=count_heartbeat,
-            )
-            keepalive.start()
-            await asyncio.wait_for(lost_signal.wait(), timeout=2.0)
-            # Give the thread a beat to prove it does not keep renewing.
-            await asyncio.sleep(0.1)
-            await asyncio.to_thread(keepalive.stop)
-            return renew_calls, heartbeats, keepalive.lost
-
-        return asyncio.run(body())
-
-    renew_calls, heartbeats, lost = scenario()
-    assert lost is True
-    assert renew_calls == 1  # stopped after the conflict, no further renewals
-    assert heartbeats == 0  # the conflict aborts before the heartbeat post
-
-
-def test_lease_keepalive_survives_transient_renewal_failures():
-    # A control-plane replica restart (not a 409) must not abort the run: the
-    # lease is still valid for its TTL, so the keepalive retries and keeps the
-    # last-good token.
-    def scenario():
-        async def body():
-            loop = asyncio.get_running_loop()
-            enough = asyncio.Event()
-            attempts = 0
-            heartbeats = 0
-            lost_called = False
-
-            def renew_flaky(_lease, _settings):
-                nonlocal attempts
-                attempts += 1
-                if attempts >= 3:
-                    loop.call_soon_threadsafe(enough.set)
-                raise RunLeaseUnavailable("control plane connection refused")
-
-            def count_heartbeat(_settings, *, status, current_run_id, metadata=None):
-                nonlocal heartbeats
-                heartbeats += 1
-
-            def on_lost():
-                nonlocal lost_called
-                lost_called = True
-
-            keepalive = nats_worker_module._LeaseKeepalive(
-                ControlPlaneRunLease(run_id="run-x", worker_id="w", lease_token="t0"),
-                _keepalive_settings(),
-                loop=loop,
-                interval_seconds=0.02,
-                on_lost=on_lost,
-                renew_func=renew_flaky,
-                heartbeat_func=count_heartbeat,
-            )
-            keepalive.start()
-            await asyncio.wait_for(enough.wait(), timeout=2.0)
-            current = keepalive.current_lease()
-            await asyncio.to_thread(keepalive.stop)
-            return attempts, heartbeats, current, keepalive.lost, lost_called
-
-        return asyncio.run(body())
-
-    attempts, heartbeats, current, lost, lost_called = scenario()
-    assert attempts >= 3
-    assert lost is False
-    assert lost_called is False
-    assert current.lease_token == "t0"  # kept the last-good token through the outage
-    # The worker heartbeat is independent of lease renewal: it keeps posting even
-    # while renewals transiently fail, so the run stays out of the stale-heartbeat
-    # recovery path.
-    assert heartbeats >= 1
-
-
-def test_lease_keepalive_interval_stays_inside_the_ttl():
-    # Production defaults renew every 60s against a 600s TTL (ample headroom);
-    # the interval never exceeds the configured progress cadence.
-    default_interval = nats_worker_module.lease_keepalive_interval(
-        RuntimeSettings(openai_base_url="http://example.test/v1", openai_model="deepseek_v4")
-    )
-    assert default_interval == 60.0
-    fast = nats_worker_module.lease_keepalive_interval(
-        RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            worker_ack_progress_interval_seconds=0.01,
-        )
-    )
-    assert fast == pytest.approx(0.1)
 
 
 def test_worker_publishes_run_heartbeat_during_silent_long_running_compute():
@@ -4767,102 +4572,38 @@ def test_resumed_worker_heartbeat_id_uses_the_seeded_sequence_floor():
 
 
 def test_worker_posts_control_plane_heartbeats_around_compute(tmp_path: Path):
-    heartbeat_calls: list[dict[str, object]] = []
+    path = "/v2/workers/heartbeat"
 
     async def run_job_returns(*_args, **_kwargs):
-        assert heartbeat_calls[-1]["status"] == "busy"
-        assert heartbeat_calls[-1]["current_run_id"] == "run-1"
+        [heartbeat] = control.sent("POST", path)
+        assert heartbeat["status"] == "busy"
         return "ok"
 
-    async def post_worker_heartbeat(settings, *, status, current_run_id=None, metadata=None):
-        heartbeat_calls.append(
-            {
-                "worker_id": settings.worker_id,
-                "status": status,
-                "current_run_id": current_run_id,
-                "metadata": metadata or {},
-            }
-        )
-
-    async def scenario():
+    with ControlPlane() as control:
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
             openai_model="deepseek_v4",
+            control_base_url=control.url,
             workspace_root=str(tmp_path / "workspaces"),
             worker_id="worker-test-1",
             worker_ack_progress_interval_seconds=30.0,
         )
-        worker = NATSDeepAgentsWorker(
-            settings,
-            run_job_func=run_job_returns,
-            worker_heartbeat_func=post_worker_heartbeat,
-        )
+        worker = NATSDeepAgentsWorker(settings, run_job_func=run_job_returns)
         message = FakeNATSMessage(
             b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"heartbeat"}'
         )
-        js = CapturingJetStream()
-        await worker._process_message(message, js)
-        return message
-
-    message = asyncio.run(scenario())
+        asyncio.run(worker._process_message(message, CapturingJetStream()))
 
     assert message.acked == 1
-    assert [call["status"] for call in heartbeat_calls] == ["busy", "idle"]
-    assert heartbeat_calls[0]["current_run_id"] == "run-1"
-    assert heartbeat_calls[0]["metadata"] == {"active_tasks": 1, "max_concurrency": 64}
-    assert heartbeat_calls[1]["current_run_id"] is None
-    assert heartbeat_calls[1]["metadata"] == {"active_tasks": 0, "max_concurrency": 64}
-
-
-def test_control_plane_worker_heartbeat_posts_json(monkeypatch):
-    captured: dict[str, object] = {}
-
-    class FakeResponse:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return False
-
-        def read(self):
-            return b'{"worker_id":"worker-test-1","status":"busy"}'
-
-    def fake_urlopen(request, timeout):
-        captured["url"] = request.full_url
-        captured["method"] = request.get_method()
-        captured["timeout"] = timeout
-        captured["headers"] = dict(request.header_items())
-        captured["payload"] = json.loads(request.data.decode("utf-8"))
-        return FakeResponse()
-
-    monkeypatch.setattr(nats_worker_module.urllib_request, "urlopen", fake_urlopen)
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        control_base_url="http://control.test",
-        control_status_timeout_seconds=3.5,
-        worker_id="worker-test-1",
-        worker_kind="deepagents",
-    )
-
-    asyncio.run(
-        post_control_plane_worker_heartbeat(
-            settings,
-            status="busy",
-            current_run_id="run-1",
-            metadata={"active_tasks": 1},
-        )
-    )
-
-    assert captured["url"] == "http://control.test/v2/workers/heartbeat"
-    assert captured["method"] == "POST"
-    assert captured["timeout"] == 3.5
-    payload = captured["payload"]
-    assert payload["worker_id"] == "worker-test-1"
-    assert payload["worker_kind"] == "deepagents"
-    assert payload["status"] == "busy"
-    assert payload["current_run_id"] == "run-1"
-    assert payload["metadata"] == {"active_tasks": 1}
+    heartbeats = control.sent("POST", path)
+    assert [(h["worker_id"], h["status"], h["current_run_id"]) for h in heartbeats] == [
+        ("worker-test-1", "busy", "run-1"),
+        ("worker-test-1", "idle", None),
+    ]
+    assert [h["metadata"] for h in heartbeats] == [
+        {"active_tasks": 1, "max_concurrency": 64},
+        {"active_tasks": 0, "max_concurrency": 64},
+    ]
 
 
 def test_worker_naks_job_when_fallback_failed_event_publish_fails():
@@ -5758,42 +5499,6 @@ def test_worker_status_monitor_stops_without_publishing_cancel_for_non_cancel_te
     )
 
 
-def test_control_plane_status_lookup_reads_v2_run_status(monkeypatch):
-    captured = {}
-
-    class FakeResponse:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return None
-
-        def read(self):
-            return b'{"status":"succeeded"}'
-
-    def fake_urlopen(request, timeout):
-        captured["url"] = request.full_url
-        captured["timeout"] = timeout
-        return FakeResponse()
-
-    monkeypatch.setattr(nats_worker_module.urllib_request, "urlopen", fake_urlopen)
-
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        control_base_url="http://control.test",
-        control_status_timeout_seconds=0.5,
-    )
-
-    status = asyncio.run(fetch_control_plane_run_status("run with space", settings))
-
-    assert status == "succeeded"
-    assert captured == {
-        "url": "http://control.test/v2/runs/run%20with%20space",
-        "timeout": 0.5,
-    }
-
-
 def test_worker_acks_missing_control_plane_run_without_starting_compute():
     calls = 0
 
@@ -5835,325 +5540,6 @@ def test_worker_acks_missing_control_plane_run_without_starting_compute():
         control_status="not_found",
         stage="initial_status_check",
     )
-
-
-def test_control_plane_status_lookup_maps_authenticated_404_to_not_found(monkeypatch):
-    def fake_urlopen(_request, timeout=None):
-        _ = timeout
-        raise urllib_error.HTTPError(
-            url="http://control.test/v2/runs/run-missing",
-            code=404,
-            msg="not found",
-            hdrs=None,
-            fp=None,
-        )
-
-    monkeypatch.setattr(nats_worker_module.urllib_request, "urlopen", fake_urlopen)
-
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        control_base_url="http://control.test",
-        control_worker_token="trace-worker-secret",
-    )
-
-    status = asyncio.run(fetch_control_plane_run_status("run-missing", settings))
-
-    assert status == "not_found"
-
-
-def test_control_plane_status_lookup_treats_anonymous_404_as_unknown(monkeypatch):
-    # Without any worker identity a 404 is indistinguishable from an auth
-    # failure (the control plane hides runs it cannot scope to the caller).
-    # Treating it as authoritative would ack and silently drop the job.
-    def fake_urlopen(_request, timeout=None):
-        _ = timeout
-        raise urllib_error.HTTPError(
-            url="http://control.test/v2/runs/run-missing",
-            code=404,
-            msg="not found",
-            hdrs=None,
-            fp=None,
-        )
-
-    monkeypatch.setattr(nats_worker_module.urllib_request, "urlopen", fake_urlopen)
-
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        control_base_url="http://control.test",
-    )
-
-    status = asyncio.run(fetch_control_plane_run_status("run-missing", settings))
-
-    assert status is None
-
-
-def test_control_plane_requests_attach_worker_token_and_job_user(monkeypatch):
-    captured = {}
-
-    class FakeResponse:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return None
-
-        def read(self):
-            return b'{"status":"running"}'
-
-    def fake_urlopen(request, timeout=None):
-        _ = timeout
-        captured["headers"] = {key.lower(): value for key, value in request.header_items()}
-        return FakeResponse()
-
-    monkeypatch.setattr(nats_worker_module.urllib_request, "urlopen", fake_urlopen)
-
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        control_base_url="http://control.test",
-        control_worker_token="trace-worker-secret",
-    )
-
-    async def scenario() -> str | None:
-        token = nats_worker_module._control_plane_user_id.set("bisque:researcher")
-        try:
-            return await fetch_control_plane_run_status("run-1", settings)
-        finally:
-            nats_worker_module._control_plane_user_id.reset(token)
-
-    status = asyncio.run(scenario())
-
-    assert status == "running"
-    assert captured["headers"]["x-ultra-worker-token"] == "trace-worker-secret"
-    assert captured["headers"]["x-ultra-user-id"] == "bisque:researcher"
-
-
-def test_control_plane_run_sequence_floor_uses_source_sequence_while_pagination_uses_store_sequence(
-    monkeypatch,
-):
-    calls: list[dict[str, object]] = []
-
-    class FakeResponse:
-        def __init__(self, payload: dict[str, object]) -> None:
-            self._payload = payload
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return None
-
-        def read(self):
-            return json.dumps(self._payload).encode("utf-8")
-
-    def fake_urlopen(request, timeout=None):
-        call_index = len(calls)
-        calls.append(
-            {
-                "url": request.full_url,
-                "headers": {key.lower(): value for key, value in request.header_items()},
-                "timeout": timeout,
-            }
-        )
-        if call_index == 0:
-            return FakeResponse(
-                {
-                    "events": [
-                        {"sequence": sequence, "source_sequence": sequence}
-                        for sequence in range(1, 501)
-                    ]
-                }
-            )
-        return FakeResponse(
-            {
-                "events": [
-                    # Source sequences can be sparse and exceed the store
-                    # cursor after gate bypass/replay. Producer authority is
-                    # independent of reader pagination order.
-                    {"sequence": 501, "source_sequence": 900},
-                    # A later control-plane-authored event has no producer
-                    # source sequence. It advances the reader pagination
-                    # cursor, but must not make the resumed worker skip 502-513.
-                    {"sequence": 513, "event_kind": "run.requeued"},
-                ]
-            }
-        )
-
-    monkeypatch.setattr(nats_worker_module.urllib_request, "urlopen", fake_urlopen)
-
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        control_base_url="http://control.test",
-        control_worker_token="trace-worker-secret",
-        control_status_timeout_seconds=4.0,
-    )
-
-    async def scenario() -> int:
-        token = nats_worker_module._control_plane_user_id.set("bisque:researcher")
-        try:
-            return await fetch_control_plane_run_max_sequence("run with space", settings)
-        finally:
-            nats_worker_module._control_plane_user_id.reset(token)
-
-    max_sequence = asyncio.run(scenario())
-
-    assert max_sequence == 900
-    assert [call["url"] for call in calls] == [
-        "http://control.test/v2/runs/run%20with%20space/events?limit=500&after_sequence=0",
-        "http://control.test/v2/runs/run%20with%20space/events?limit=500&after_sequence=500",
-    ]
-    for call in calls:
-        assert call["timeout"] == 4.0
-        headers = call["headers"]
-        assert headers["x-ultra-worker-token"] == "trace-worker-secret"
-        assert headers["x-ultra-user-id"] == "bisque:researcher"
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [
-        "not-an-object",
-        {},
-        {"events": "not-a-list"},
-        {"events": [{"sequence": 1}, "not-an-event"]},
-        {"events": [{"sequence": 0, "source_sequence": 9}]},
-        {"events": [{"sequence": 1, "source_sequence": "9"}]},
-        {"events": [{"sequence": 1, "source_sequence": True}]},
-    ],
-)
-def test_control_plane_run_sequence_floor_rejects_malformed_authority_pages(
-    monkeypatch,
-    payload,
-):
-    class FakeResponse:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return None
-
-        def read(self):
-            return json.dumps(payload).encode("utf-8")
-
-    monkeypatch.setattr(
-        nats_worker_module.urllib_request,
-        "urlopen",
-        lambda _request, timeout=None: FakeResponse(),
-    )
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        control_base_url="http://control.test",
-    )
-
-    with pytest.raises(ValueError):
-        asyncio.run(fetch_control_plane_run_max_sequence("run-1", settings))
-
-
-def test_control_plane_run_usage_summary_dedupes_token_usage_events(monkeypatch):
-    calls: list[str] = []
-
-    class FakeResponse:
-        def __init__(self, payload: dict[str, object]) -> None:
-            self._payload = payload
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return None
-
-        def read(self):
-            return json.dumps(self._payload).encode("utf-8")
-
-    def fake_urlopen(request, timeout=None):
-        _ = timeout
-        calls.append(request.full_url)
-        if len(calls) == 1:
-            return FakeResponse(
-                {
-                    "events": [
-                        {
-                            "sequence": 1,
-                            "event_kind": "run.token_usage",
-                            "event_id": "evt-1",
-                            "payload": {
-                                "usage_event_id": "usage-1",
-                                "input_tokens": 100,
-                                "output_tokens": 20,
-                                "total_tokens": 120,
-                                "model": "deepseek_v4",
-                            },
-                        },
-                        {
-                            "sequence": 2,
-                            "event_kind": "run.token_usage",
-                            "event_id": "evt-duplicate",
-                            "payload": {
-                                "usage_event_id": "usage-1",
-                                "input_tokens": 100,
-                                "output_tokens": 20,
-                                "total_tokens": 120,
-                                "model": "deepseek_v4",
-                            },
-                        },
-                    ]
-                    + [
-                        {"sequence": sequence, "event_kind": "trace.message.delta", "payload": {}}
-                        for sequence in range(3, 501)
-                    ]
-                }
-            )
-        return FakeResponse(
-            {
-                "events": [
-                    {
-                        "sequence": 503,
-                        "event_kind": "run.token_usage",
-                        "event_id": "evt-2",
-                        "payload": {
-                            "usage_event_id": "usage-2",
-                            "input_tokens": 50,
-                            "output_tokens": 10,
-                            "total_tokens": 60,
-                            "model": "deepseek_v4",
-                        },
-                    }
-                ]
-            }
-        )
-
-    monkeypatch.setattr(nats_worker_module.urllib_request, "urlopen", fake_urlopen)
-
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        control_base_url="http://control.test",
-        control_worker_token="trace-worker-secret",
-    )
-
-    async def scenario() -> dict[str, object] | None:
-        token = nats_worker_module._control_plane_user_id.set("bisque:researcher")
-        try:
-            return await fetch_control_plane_run_usage_summary("run-1", settings)
-        finally:
-            nats_worker_module._control_plane_user_id.reset(token)
-
-    usage = asyncio.run(scenario())
-
-    assert usage == {
-        "input_tokens": 150,
-        "output_tokens": 30,
-        "total_tokens": 180,
-        "model": "deepseek_v4",
-    }
-    assert calls == [
-        "http://control.test/v2/runs/run-1/events?limit=500&after_sequence=0",
-        "http://control.test/v2/runs/run-1/events?limit=500&after_sequence=500",
-    ]
 
 
 def test_worker_acks_malformed_job_without_crashing_loop():

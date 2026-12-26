@@ -5,8 +5,7 @@ messages (`control_run_steer_messages`). This module delivers them into the
 running agent loop:
 
 - ``SteeringInbox`` talks to the control plane (list / ack / close-barrier)
-  with the worker token, via sync urllib offloaded to a thread — the same
-  transport as the lease client, immune to model-call concurrency.
+  with the worker token.
 - ``SteeringInboxMiddleware.abefore_model`` is the injection point: a
   checkpointed graph node that runs before *every* coordinator model call.
   It returns a ``{"messages": [...]}`` state update whose messages carry the
@@ -27,78 +26,61 @@ and swallowed, and the next ``abefore_model`` retries.
 from __future__ import annotations
 
 import asyncio
-import json
+import functools
 import logging
-import urllib.error as urllib_error
-import urllib.parse as urllib_parse
-import urllib.request as urllib_request
 from typing import Any
+from urllib.parse import quote
 
 from langchain.agents.middleware.types import AgentMiddleware
 
 from ultra_deepagents.config import RuntimeSettings
+from ultra_deepagents.control_plane import (
+    ControlPlane,
+    ControlPlaneError,
+    Identity,
+    is_temporary,
+    with_retries,
+)
 
 logger = logging.getLogger(__name__)
 
+# The agent's next model call waits for these answers.
 _STEER_TIMEOUT_SECONDS = 5.0
-
-
-def _steer_headers(settings: RuntimeSettings, *, json_body: bool = False) -> dict[str, str]:
-    headers = {"Accept": "application/json"}
-    if json_body:
-        headers["Content-Type"] = "application/json"
-    token = str(getattr(settings, "control_worker_token", "") or "").strip()
-    if token:
-        headers["X-Ultra-Worker-Token"] = token
-    return headers
 
 
 class SteeringInbox:
     """Control-plane client for one run's steering messages."""
 
     def __init__(self, settings: RuntimeSettings, *, run_id: str) -> None:
-        self._settings = settings
+        self._control = ControlPlane(
+            settings.control_base_url, settings.control_worker_token, Identity()
+        )
         self._run_id = run_id
-        self._base_url = str(settings.control_base_url or "").rstrip("/")
         self._acked_steer_ids: set[str] = set()
 
     @property
     def run_id(self) -> str:
         return self._run_id
 
-    def _url(self, suffix: str = "") -> str:
-        return f"{self._base_url}/v2/runs/{self._run_id}/steer{suffix}"
-
-    def _request_sync(
-        self,
-        url: str,
-        *,
-        method: str,
-        payload: dict[str, Any] | None = None,
-    ) -> Any:
-        body = json.dumps(payload).encode("utf-8") if payload is not None else None
-        request = urllib_request.Request(
-            url,
-            data=body,
-            method=method,
-            headers=_steer_headers(self._settings, json_body=payload is not None),
+    def _request(self, method: str, rest: str = "", body: dict[str, Any] | None = None) -> Any:
+        return self._control.request(
+            method,
+            f"/v2/runs/{quote(self._run_id, safe='')}/steer{rest}",
+            body,
+            timeout=_STEER_TIMEOUT_SECONDS,
         )
-        with urllib_request.urlopen(request, timeout=_STEER_TIMEOUT_SECONDS) as response:
-            return json.loads(response.read().decode("utf-8"))
 
     async def fetch(self) -> list[dict[str, Any]]:
         """List this run's steers, oldest first. Empty list on any failure."""
         try:
-            data = await asyncio.to_thread(self._request_sync, self._url(), method="GET")
-        except Exception:
+            answer = await asyncio.to_thread(self._request, "GET")
+        except ControlPlaneError as error:
             logger.warning(
                 "Steering fetch failed; retrying at the next model call.",
-                extra={"run_id": self._run_id},
-                exc_info=True,
+                extra={"run_id": self._run_id, "error": str(error)},
             )
             return []
-        rows = data.get("steer_messages") if isinstance(data, dict) else None
-        return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+        return _steers(answer, "steer_messages")
 
     async def ack(self, steer_id: str) -> bool:
         """Confirm pending→applied. Cached per-inbox; safe to re-send."""
@@ -106,18 +88,17 @@ class SteeringInbox:
             return True
         try:
             await asyncio.to_thread(
-                self._request_sync,
+                self._request,
+                "POST",
                 # The id is client-supplied (validated CP-side, but encode
                 # anyway): it must never rewrite this privileged URL's path.
-                self._url(f"/{urllib_parse.quote(steer_id, safe='')}/ack"),
-                method="POST",
-                payload={"worker_id": ""},
+                f"/{quote(steer_id, safe='')}/ack",
+                {"worker_id": ""},
             )
-        except Exception:
+        except ControlPlaneError as error:
             logger.warning(
                 "Steering ack failed; the steer stays pending and the next poll retries.",
-                extra={"run_id": self._run_id, "steer_id": steer_id},
-                exc_info=True,
+                extra={"run_id": self._run_id, "steer_id": steer_id, "error": str(error)},
             )
             return False
         self._acked_steer_ids.add(steer_id)
@@ -132,14 +113,11 @@ class SteeringInbox:
         Best-effort: failure only degrades late steers to the 409→queue path.
         """
         try:
-            await asyncio.to_thread(
-                self._request_sync, self._url("/barrier"), method="DELETE"
-            )
-        except Exception:
+            await asyncio.to_thread(self._request, "DELETE", "/barrier")
+        except ControlPlaneError as error:
             logger.warning(
                 "Steer barrier reopen failed; a redelivered attempt may reject steers.",
-                extra={"run_id": self._run_id},
-                exc_info=True,
+                extra={"run_id": self._run_id, "error": str(error)},
             )
             return False
         return True
@@ -150,51 +128,25 @@ class SteeringInbox:
         None (not []) on failure so the caller can tell "nothing pending"
         from "could not ask" — the latter is loud, and the control plane's
         terminal sweep will mark any stranded steer missed rather than let
-        it vanish silently. Only non-retryable 4xx rejections give up
-        immediately; transient 5xx/connection failures retry — a single 502
-        at completion must not demote an accepted steer to missed.
+        it vanish silently. A single 502 at completion must not demote an
+        accepted steer to missed, so trouble that can pass is tried again.
         """
-        for attempt in range(3):
-            try:
-                data = await asyncio.to_thread(
-                    self._request_sync,
-                    self._url("/barrier"),
-                    method="POST",
-                    payload={},
-                )
-            except urllib_error.HTTPError as exc:
-                if exc.code < 500:
-                    logger.error(
-                        "Steer barrier request rejected (HTTP %s); finishing without it.",
-                        exc.code,
-                        extra={"run_id": self._run_id},
-                    )
-                    return None
-                if attempt == 2:
-                    logger.error(
-                        "Steer barrier failed with HTTP %s after retries; finishing "
-                        "without it. Pending steers will be marked missed by the "
-                        "terminal sweep.",
-                        exc.code,
-                        extra={"run_id": self._run_id},
-                    )
-                    return None
-                await asyncio.sleep(0.5 * (attempt + 1))
-                continue
-            except Exception:
-                if attempt == 2:
-                    logger.error(
-                        "Steer barrier unreachable after retries; finishing without it. "
-                        "Pending steers will be marked missed by the terminal sweep.",
-                        extra={"run_id": self._run_id},
-                        exc_info=True,
-                    )
-                    return None
-                await asyncio.sleep(0.5 * (attempt + 1))
-                continue
-            rows = data.get("pending") if isinstance(data, dict) else None
-            return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
-        return None
+        close = functools.partial(self._request, "POST", "/barrier", {})
+        try:
+            answer = await asyncio.to_thread(with_retries, close, retry_if=is_temporary)
+        except ControlPlaneError as error:
+            logger.error(
+                "Steer barrier not closed; finishing without it. Pending steers will be marked "
+                "missed by the terminal sweep.",
+                extra={"run_id": self._run_id, "error": str(error)},
+            )
+            return None
+        return _steers(answer, "pending")
+
+
+def _steers(answer: Any, name: str) -> list[dict[str, Any]]:
+    rows = answer.get(name) if isinstance(answer, dict) else None
+    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
 
 def steer_message_id(steer: dict[str, Any]) -> str:

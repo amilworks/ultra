@@ -526,9 +526,12 @@ func runJobDispatched(run domain.RunRecord) bool {
 	}
 }
 
+// markRunJobDispatched stores that the queue has the run. The run goes on without the mark:
+// at worst it is sent again, and then still only one worker gets its lease.
 func (s *Service) markRunJobDispatched(ctx context.Context, run domain.RunRecord) domain.RunRecord {
 	marked, err := s.store.MarkRunDispatched(ctx, run.RunID, domain.Now())
 	if err != nil {
+		slog.WarnContext(ctx, "run sent, but not marked as sent, it may be sent again", "run_id", run.RunID, "error", err)
 		return run
 	}
 	return marked

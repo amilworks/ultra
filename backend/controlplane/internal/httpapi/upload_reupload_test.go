@@ -153,6 +153,96 @@ func TestASessionWithoutItsFilesIsStartedAnew(t *testing.T) {
 	}
 }
 
+// TestAnUnfinishedUploadStartsAnewOnceAFileOfItWasDeleted: what a session has completed is not sent in it
+// again, so nobody could ever go on with this one.
+func TestAnUnfinishedUploadStartsAnewOnceAFileOfItWasDeleted(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		folder map[string]string
+		first  string
+	}{
+		"a file":  {folder: map[string]string{"run/a.tif": "aaaa", "run/b.tif": "bbbb"}, first: "run/a.tif"},
+		"a store": {folder: map[string]string{"signals.zarr/a/0": "0123", "notes.txt": "text"}, first: "signals.zarr/a/0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			router, root := chunkTestRouter(t, store.NewMemoryStore())
+			left := startFolderUpload(t, router, "folder", test.folder)
+			arrived := completeForChunkTest(t, router, left, memberToken(test.first)).Resource.FileID
+			if name == "a store" {
+				finalizeForTest(t, router, left)
+			}
+			deleteResourceForTest(t, router, arrived)
+
+			again := startFolderUpload(t, router, "folder", test.folder)
+			if again == left {
+				t.Fatal("the upload goes on without the file, want a new session")
+			}
+			for path := range test.folder {
+				completeForChunkTest(t, router, again, memberToken(path))
+			}
+			// Nobody can use what else was sent the first time.
+			postToUploadSession(t, router, left, "resume", http.StatusConflict)
+			assertNothingStagedSoon(t, root)
+		})
+	}
+}
+
+// TestAnUnfinishedUploadGoesOnAfterADatabaseError: what has arrived is not thrown away because the catalog
+// could not be asked about it.
+func TestAnUnfinishedUploadGoesOnAfterADatabaseError(t *testing.T) {
+	t.Parallel()
+	controlStore := &stepStore{MemoryStore: store.NewMemoryStore()}
+	router, _ := chunkTestRouter(t, controlStore)
+	folder := map[string]string{"run/a.tif": "aaaa", "run/b.tif": "bbbb"}
+	sessionID := startFolderUpload(t, router, "folder", folder)
+	completeForChunkTest(t, router, sessionID, "run_a.tif")
+
+	body := folderUploadBody(t, "folder", folder)
+	controlStore.failOnce("lookup")
+	createUploadSessionForTest(t, router, body, chunkTestUser, chunkTestOrg, http.StatusInternalServerError)
+	again := createUploadSessionForTest(t, router, body, chunkTestUser, chunkTestOrg, http.StatusOK)
+	if again.Session.SessionID != sessionID || again.Session.Status != "active" {
+		t.Fatalf("session %s is %s, want %s to go on", again.Session.SessionID, again.Session.Status, sessionID)
+	}
+}
+
+// TestAStoreThatWasTakenForLooseFilesStartsAnew: earlier versions did so if its name has a space or another
+// sign in it. No store can come of such a session, neither of a finished one nor of an interrupted one.
+func TestAStoreThatWasTakenForLooseFilesStartsAnew(t *testing.T) {
+	t.Parallel()
+	folder := map[string]string{"my plate.ome.zarr/.zattrs": "{}", "my plate.ome.zarr/A/1/0/0": "[[0,1]]"}
+	for name, arrived := range map[string][]string{
+		"interrupted": {"my plate.ome.zarr/.zattrs"},
+		"finished":    {"my plate.ome.zarr/.zattrs", "my plate.ome.zarr/A/1/0/0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			memory := store.NewMemoryStore()
+			router, _ := chunkTestRouter(t, memory)
+			left := startFolderUpload(t, router, "folder", folder)
+			// Without a word about a store, as an earlier version has left it.
+			if _, err := memory.UpdateUploadSession(t.Context(), domain.UpdateUploadSessionInput{
+				SessionID: left, OwnerUserID: chunkTestUser, OwnerOrgID: chunkTestOrg, FromStatus: "active",
+				Metadata: domain.JSONMap{"file_count": len(folder)},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range arrived {
+				completeForChunkTest(t, router, left, memberToken(path))
+			}
+
+			again := startFolderUpload(t, router, "folder", folder)
+			for path := range folder {
+				completeForChunkTest(t, router, again, memberToken(path))
+			}
+			if made := finalizeForTest(t, router, again); made.OriginalName != "my_plate.ome.zarr" {
+				t.Fatalf("the folder sent again became %q, want one store", made.OriginalName)
+			}
+		})
+	}
+}
+
 // TestABundleGetsItsNameAsEveryOtherFileDoes: a name with a space or another sign does not turn thousands
 // of members into thousands of resources.
 func TestABundleGetsItsNameAsEveryOtherFileDoes(t *testing.T) {

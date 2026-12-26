@@ -3879,10 +3879,10 @@ func (deps ServerDeps) handleCreateUploadSession(w http.ResponseWriter, r *http.
 	if idempotencyKey != "" {
 		existing, err := sessions.GetUploadSessionByIdempotencyKeyForUser(r.Context(), idempotencyKey, principal.UserID, principal.OrgID)
 		if err == nil {
-			// A still-in-flight session (active/paused) replays so the client resumes it.
-			// A TERMINAL session (completed/canceled) replays ONLY if its committed result
-			// is still live, or if only finalizing its bundle is missing; otherwise the user
-			// is re-uploading a file they finished and then deleted (or a canceled attempt),
+			// A still-in-flight session (active/paused) replays so the client resumes it, and a
+			// completed one so the client gets its result. Either replays ONLY if what it has
+			// committed is still live, or if only finalizing its bundle is missing; otherwise the
+			// user is re-uploading a file they finished and then deleted (or a canceled attempt),
 			// which must start a FRESH upload — not 409 against the dead session (the
 			// reported "upload session is completed" bug).
 			existingFiles, err := sessions.ListUploadSessionFiles(r.Context(), existing.SessionID)
@@ -3890,13 +3890,26 @@ func (deps ServerDeps) handleCreateUploadSession(w http.ResponseWriter, r *http.
 				writeStoreError(w, err)
 				return
 			}
+			root, err := deps.resolvedUploadRoot()
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err)
+				return
+			}
+			isReplayable, err := deps.uploadSessionReplayable(r.Context(), root, existing, existingFiles)
+			if err != nil {
+				writeStoreError(w, err)
+				return
+			}
 			// Earlier versions could stop between a session and its files. Nobody can go on with such a one.
-			if len(existingFiles) > 0 &&
-				(!uploadSessionTerminal(existing.Status) || deps.terminalUploadSessionReplayable(r.Context(), sessions, existing)) {
-				if !uploadSessionManifestMatches(existing, existingFiles, fileInputs, totalBytes, strings.TrimSpace(req.ProjectID)) {
-					writeStoreError(w, fmt.Errorf("%w: upload session idempotency replay does not match original manifest", store.ErrConflict))
-					return
-				}
+			isInFlight := uploadSessionOpen(existing) && len(existingFiles) > 0
+			if (isReplayable || isInFlight) &&
+				!uploadSessionManifestMatches(existing, existingFiles, fileInputs, totalBytes, strings.TrimSpace(req.ProjectID)) {
+				writeStoreError(w, fmt.Errorf("%w: upload session idempotency replay does not match original manifest", store.ErrConflict))
+				return
+			}
+			// Earlier versions took a store with a space or another sign in its name for loose files, and
+			// such a session makes no store of them.
+			if isReplayable && len(sessionBundles(existing)) == len(bundles) {
 				response, err := uploadSessionState(r.Context(), sessions, existing)
 				if err != nil {
 					writeStoreError(w, err)
@@ -3904,6 +3917,14 @@ func (deps ServerDeps) handleCreateUploadSession(w http.ResponseWriter, r *http.
 				}
 				writeJSON(w, http.StatusOK, response)
 				return
+			}
+			// The chunks of a session in flight are kept until it ends, so end it. If somebody else
+			// has done that in the meantime, all is well.
+			if isInFlight {
+				if _, err := deps.cancelUpload(r.Context(), sessions, root, existing, principal); err != nil && !errors.Is(err, store.ErrConflict) {
+					writeStoreError(w, err)
+					return
+				}
 			}
 			// Supersede the dead session: free its idempotency-key slot so the fresh session
 			// below can claim it (the partial unique index ignores empty keys).
@@ -4776,50 +4797,57 @@ func changeUploadSessionStatus(ctx context.Context, sessions uploadSessionStore,
 	}
 }
 
-// terminalUploadSessionReplayable reports whether a terminal session's committed result
-// is still live, so an idempotency-key replay should return it (idempotent retry / dedup)
-// rather than start a fresh upload. True only for a fully-completed session whose every
-// committed file still resolves to an active resource, or lies in a bundle that only has to
-// be finalized, and has all of its bytes; a canceled session, or one whose resource was
-// soft-deleted or has a damaged file, is NOT replayable and must be superseded by a fresh
-// upload.
-func (deps ServerDeps) terminalUploadSessionReplayable(ctx context.Context, sessions uploadSessionStore, session domain.UploadSessionRecord) bool {
-	if session.Status != "completed" {
-		return false // canceled has no committed result to replay
-	}
+// uploadSessionReplayable reports whether an idempotency-key replay should return this session, for
+// its result (idempotent retry / dedup) or to go on with it, rather than start a fresh upload. For that
+// every file it has committed still resolves to an active resource, or lies in a bundle that only has
+// to be finalized. A completed session must have committed all of its files, with all of their bytes.
+// A canceled session, or one whose resource was soft-deleted or has a damaged file, is NOT replayable
+// and must be superseded by a fresh upload.
+func (deps ServerDeps) uploadSessionReplayable(ctx context.Context, root string, session domain.UploadSessionRecord, files []domain.UploadSessionFileRecord) (bool, error) {
 	results, ok := deps.Store.(uploadResultStore)
-	if !ok {
-		return false
+	if !ok || session.Status == "canceled" || len(files) == 0 {
+		return false, nil
 	}
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		return false
-	}
-	files, err := sessions.ListUploadSessionFiles(ctx, session.SessionID)
-	if err != nil || len(files) == 0 {
-		return false
-	}
+	isInFlight := uploadSessionOpen(session)
 	// The members of a bundle share its resource, which is looked up once for all of them.
 	live := map[string]bool{}
 	for _, file := range files {
+		if isInFlight && file.Status != "completed" {
+			continue // still to be sent
+		}
 		if file.Status != "completed" || strings.TrimSpace(file.ResourceID) == "" {
-			return false
+			return false, nil
 		}
 		if !live[file.ResourceID] {
-			if _, err := results.GetResourceForUser(ctx, file.ResourceID, session.OwnerUserID, session.OwnerOrgID); err != nil {
-				_, _, isMember := bundleMemberTarget(root, session, file)
-				if !isMember || !deps.bundleAwaitsFinalization(ctx, root, session, file.ResourceID) {
-					return false // the committed resource is gone / soft-deleted -> supersede
-				}
+			isLive, err := committedUploadIsLive(ctx, results, root, session, file)
+			if err != nil || !isLive {
+				return false, err // the committed resource is gone / soft-deleted -> supersede
 			}
 			live[file.ResourceID] = true
 		}
+		if isInFlight {
+			continue
+		}
 		// Whoever sends a damaged file once more gets it stored anew.
 		if inPlace, err := finishedUploadInPlace(ctx, results, root, session, file); err != nil || !inPlace {
-			return false
+			return false, err
 		}
 	}
-	return true
+	return true, nil
+}
+
+// committedUploadIsLive reports whether the resource of a completed file is still there. For the member of a
+// bundle it is enough that the bundle was never finalized.
+func committedUploadIsLive(ctx context.Context, results uploadResultStore, root string, session domain.UploadSessionRecord, file domain.UploadSessionFileRecord) (bool, error) {
+	_, err := results.GetResourceForUser(ctx, file.ResourceID, session.OwnerUserID, session.OwnerOrgID)
+	if !errors.Is(err, store.ErrNotFound) {
+		return err == nil, err
+	}
+	if _, _, isMember := bundleMemberTarget(root, session, file); !isMember {
+		return false, nil
+	}
+	status, err := uploadResultStatus(ctx, results, root, file.ResourceID)
+	return err == nil && status == "", err
 }
 
 func (deps ServerDeps) uploadSessionForRequest(r *http.Request, sessions uploadSessionStore) (domain.UploadSessionRecord, error) {

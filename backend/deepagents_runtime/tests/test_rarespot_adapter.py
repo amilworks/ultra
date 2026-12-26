@@ -14,6 +14,7 @@ import base64
 import hashlib
 import json
 import os
+import platform
 import threading
 import xml.etree.ElementTree as ET
 from collections import Counter
@@ -32,6 +33,7 @@ from ultra_deepagents.training.phash import PHASH_KERNEL
 from ultra_deepagents.training.rarespot import evaluate as evaluate_module
 from ultra_deepagents.training.rarespot import finetune as finetune_module
 from ultra_deepagents.training.rarespot.adapter import RareSpotAdapter
+from ultra_deepagents.training.rarespot.evaluate import yolov5_revision
 from ultra_deepagents.training.rarespot.finetune import (
     HYP_PATH,
     assemble_finetune_dataset,
@@ -45,6 +47,7 @@ from ultra_deepagents.training.rarespot.frames import (
 from ultra_deepagents.training.rarespot.metrics import (
     assemble_detection_metrics,
     match_operating_point,
+    parse_runtime,
     parse_val_output,
 )
 from ultra_deepagents.training.rarespot.splits import LeakageCheckRefused
@@ -645,8 +648,7 @@ def test_leakage_refuses_missing_inventory_config() -> None:
 # ---------------------------------------------------------- two-pass (pure)
 
 
-def test_parse_val_output_reads_the_vendored_table() -> None:
-    text = """
+VAL_OUTPUT = """
 val: data=/tmp/gold.yaml, weights=['w.pt'], conf_thres=0.001
                  Class     Images     Labels          P          R     mAP@.5 mAP@.5:.95
                    all        176         29      0.905      0.897      0.937      0.554
@@ -654,7 +656,10 @@ val: data=/tmp/gold.yaml, weights=['w.pt'], conf_thres=0.001
                 burrow        176         19       0.91       0.89       0.92       0.51
 Speed: 0.2ms pre-process, 5.1ms inference, 1.0ms NMS per image
 """
-    parsed = parse_val_output(text, class_names=["prairie_dog", "burrow"])
+
+
+def test_parse_val_output_reads_the_vendored_table() -> None:
+    parsed = parse_val_output(VAL_OUTPUT, class_names=["prairie_dog", "burrow"])
     assert parsed["map50"] == pytest.approx(0.937)
     assert parsed["map50_95"] == pytest.approx(0.554)
     assert parsed["labels"] == 29
@@ -754,6 +759,7 @@ def test_assemble_detection_metrics_empty_held_out_contract() -> None:
         operating_point={"conf": 0.25, "iou": 0.45},
         passes=3,
         wall_clock_s=12.5,
+        runtime={"torch": "2.3.1+cu121", "device": "NVIDIA H200", "yolov5": "0123456789ab"},
     )
     assert metrics["schema"] == "detection.v1"
     held_out = metrics["per_slice"]["held_out_test"]
@@ -770,7 +776,12 @@ def test_assemble_detection_metrics_empty_held_out_contract() -> None:
     assert aggregate["map50"] == pytest.approx(0.9)  # single populated slice
     assert aggregate["fp_per_empty_frame"] == 0.02
     assert aggregate["operating_point"] == {"conf": 0.25, "iou": 0.45}
-    assert metrics["eval"] == {"passes": 3, "kernel": "yolov5_two_pass/v1", "wall_clock_s": 12.5}
+    assert metrics["eval"] == {
+        "passes": 3,
+        "kernel": "yolov5_two_pass/v1",
+        "wall_clock_s": 12.5,
+        "runtime": {"torch": "2.3.1+cu121", "device": "NVIDIA H200", "yolov5": "0123456789ab"},
+    }
 
 
 def test_assemble_detection_metrics_fully_empty_gold() -> None:
@@ -789,6 +800,60 @@ def test_assemble_detection_metrics_fully_empty_gold() -> None:
         row = metrics["per_class"][class_name]
         assert row["predicted_count"] == 0 and row["label_count"] == 0
     assert metrics["eval"]["passes"] == 0
+
+
+@pytest.mark.parametrize("gpu", ["NVIDIA H200", None])
+def test_a_benchmark_records_the_runtime_it_was_measured_on(gpu, tmp_path, monkeypatch) -> None:
+    """The line about PyTorch and the device comes from YOLOv5's own select_device,
+    run on a stand-in for torch, which is not installed here."""
+    vendored = REPO_ROOT / "third_party" / "yolov5"
+    source = (vendored / "utils" / "torch_utils.py").read_text(encoding="utf-8")
+    select = next(n for n in ast.parse(source).body if getattr(n, "name", "") == "select_device")
+    printed: list[str] = []
+    scope = {
+        "os": os,
+        "platform": platform,
+        "git_describe": lambda: "",
+        "file_date": lambda: "2026-07-01",
+        "LOGGER": SimpleNamespace(info=printed.append),
+        "torch": SimpleNamespace(
+            __version__="2.3.1+cu121",
+            device=str,
+            cuda=SimpleNamespace(
+                is_available=lambda: gpu is not None,
+                get_device_properties=lambda _: SimpleNamespace(name=gpu, total_memory=141 << 30),
+            ),
+        ),
+    }
+    exec(compile(ast.Module([select], type_ignores=[]), "torch_utils.py", "exec"), scope)
+    scope["select_device"]()
+    monkeypatch.setattr(evaluate_module, "_run_val_pass", lambda **_: VAL_OUTPUT + printed[0])
+    metrics = evaluate_module.evaluate_local(
+        "/w.pt",
+        {
+            "slices": {"prior_train": {"label_count": 29, "data_yaml": "/gold.yaml"}},
+            "params": {"yolov5_path": str(vendored), "workdir": str(tmp_path)},
+        },
+    )
+    assert metrics["eval"]["runtime"] == {
+        "torch": "2.3.1+cu121",
+        "device": gpu or "CPU",
+        "yolov5": yolov5_revision(vendored),
+    }
+    with pytest.raises(ValueError, match="which PyTorch and device"):
+        parse_runtime(VAL_OUTPUT)
+
+
+def test_the_yolov5_revision_names_the_code_and_nothing_else(tmp_path) -> None:
+    (tmp_path / "utils").mkdir()
+    (tmp_path / "detect.py").write_text("a = 1\n", encoding="utf-8")
+    (tmp_path / "utils" / "general.py").write_text("b = 2\n", encoding="utf-8")
+    revision = yolov5_revision(tmp_path)
+    assert len(revision) == 12
+    (tmp_path / "README.md").write_text("words", encoding="utf-8")
+    assert yolov5_revision(tmp_path) == revision
+    (tmp_path / "utils" / "general.py").write_text("b = 3\n", encoding="utf-8")
+    assert yolov5_revision(tmp_path) != revision
 
 
 # ------------------------------------------------------------- finetune (M3)

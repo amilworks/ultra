@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,9 @@ from ultra_deepagents.rarespot.tiling import xyxy_iou
 DETECTION_SCHEMA = "detection.v1"
 DETECTION_KERNEL = "yolov5_two_pass/v1"
 REQUIRED_SLICES = ("prior_train", "held_out_test")
+
+# YOLOv5 🚀 2026-07-01 Python-3.10.12 torch-2.3.1+cu121 CUDA:0 (NVIDIA H200, 143771MiB)
+_RUNTIME_LINE = re.compile(r"torch-(\S+) (?:CUDA:\d+ \((.+), \d+MiB\)|(CPU))")
 
 
 def parse_val_output(text: str, *, class_names: Sequence[str]) -> dict[str, Any]:
@@ -63,6 +67,15 @@ def parse_val_output(text: str, *, class_names: Sequence[str]) -> dict[str, Any]
         "labels": int(summary["labels"]),
         "per_class": per_class,
     }
+
+
+def parse_runtime(text: str) -> dict[str, str]:
+    """The PyTorch release and the device of a YOLOv5 pass, as it names them itself."""
+    match = _RUNTIME_LINE.search(text)
+    if match is None:
+        raise ValueError("val.py did not say which PyTorch and device it ran on")
+    torch, gpu, cpu = match.groups()
+    return {"torch": torch, "device": gpu or cpu}
 
 
 def read_yolo_rows(path: Path, *, with_conf: bool) -> list[dict[str, Any]]:
@@ -179,6 +192,7 @@ def assemble_detection_metrics(
     kernel: str = DETECTION_KERNEL,
     passes: int | None = None,
     wall_clock_s: float = 0.0,
+    runtime: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Pure aggregation over parsed pass outputs into the detection.v1 blob.
 
@@ -297,5 +311,6 @@ def assemble_detection_metrics(
             "passes": passes if passes is not None else len(populated) + (1 if op_metrics else 0),
             "kernel": kernel,
             "wall_clock_s": round(float(wall_clock_s), 3),
+            "runtime": dict(runtime or {}),
         },
     }

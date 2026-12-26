@@ -11,11 +11,12 @@ import {
   type GateClause,
   type TrainingPhaseState,
 } from "@/features/training/state";
-import type { GateGuardrailsWire } from "@/types";
+import type { GateGuardrailsWire, TrainingModelStatus } from "@/types";
 import { Fold } from "./Fold";
 import { formatMetric, plainText, sentence } from "./format";
 import { Provenance } from "./Provenance";
 import { Caveat, Step } from "./Step";
+import { TorchCaveat } from "./TorchCaveat";
 
 function Outcome({ outcome }: { outcome: GateClause["outcome"] }) {
   if (outcome === "failed") return <Status tone="bad">Failed</Status>;
@@ -24,6 +25,7 @@ function Outcome({ outcome }: { outcome: GateClause["outcome"] }) {
 
 export function GateBVerdict({
   state,
+  status,
   guardrails,
   testSet,
   heldOutPending,
@@ -33,6 +35,7 @@ export function GateBVerdict({
   onRerunBenchmark,
 }: {
   state: TrainingPhaseState;
+  status: TrainingModelStatus;
   guardrails: GateGuardrailsWire;
   testSet: string;
   heldOutPending: boolean;
@@ -106,6 +109,7 @@ export function GateBVerdict({
           there are.
         </Caveat>
       ) : null}
+      {failed ? null : <TorchCaveat version={state.candidate} status={status} />}
 
       {gate.degraded ? (
         <p className="text-small text-muted-foreground">Compare again to see the numbers.</p>

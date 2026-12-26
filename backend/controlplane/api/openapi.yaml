@@ -5890,6 +5890,7 @@ components:
         active_model_version: { type: string, nullable: true }
         active_version_activated_at: { type: string, nullable: true }
         model_health: { type: string }
+        serving_torch: { type: string, nullable: true, description: The PyTorch release that answers live requests with this model }
         reviewed_images: { type: integer }
         unreviewed_images: { type: integer }
         class_counts: { $ref: "#/components/schemas/JsonObject" }

@@ -534,6 +534,8 @@ export type TrainingModelStatus = PrairieStatusResponse & {
   running_benchmark?: TrainingRunningBenchmark | null;
   running_finetune?: TrainingRunningFinetune | null;
   recent_events?: TrainingRecentEvent[];
+  // The PyTorch release that answers live requests with this model.
+  serving_torch?: string | null;
 };
 
 export type UploadedFileRecord = {

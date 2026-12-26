@@ -3,6 +3,7 @@ compute service or in this process."""
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import shutil
@@ -20,6 +21,7 @@ from ultra_deepagents.training.rarespot.metrics import (
     REQUIRED_SLICES,
     assemble_detection_metrics,
     match_operating_point,
+    parse_runtime,
     parse_val_output,
     read_yolo_rows,
 )
@@ -71,6 +73,17 @@ def _resolve_yolov5_path(params: dict[str, Any]) -> Path:
         return RareSpotConfig.from_env().yolov5_path
     except Exception:
         return Path("/opt/rarespot/yolov5")
+
+
+def yolov5_revision(yolov5_path: Path) -> str:
+    """Names the vendored copy by its code, since no image carries its history: the
+    first 12 digits of the SHA-256 over the ``sha256sum`` list of its Python files."""
+    files = {path.relative_to(yolov5_path).as_posix(): path for path in yolov5_path.rglob("*.py")}
+    listing = "".join(
+        f"{hashlib.sha256(files[name].read_bytes()).hexdigest()}  {name}\n"
+        for name in sorted(files)
+    )
+    return hashlib.sha256(listing.encode()).hexdigest()[:12]
 
 
 def _seed_yolov5_font(config_dir: Path) -> None:
@@ -144,6 +157,7 @@ def evaluate_local(
     workdir = Path(eval_params.get("workdir") or tempfile.mkdtemp(prefix="goldgate-eval-"))
 
     pass1_by_slice: dict[str, dict[str, Any]] = {}
+    runtime = {"yolov5": yolov5_revision(yolov5_path)}
     passes = 0
     for name in requested:
         spec = slices_spec.get(name) or {}
@@ -157,6 +171,7 @@ def evaluate_local(
             python=str(eval_params.get("python") or sys.executable),
         )
         pass1_by_slice[name] = parse_val_output(stdout, class_names=RECIPE.class_names)
+        runtime.update(parse_runtime(stdout))
         passes += 1
 
     op_metrics = _run_operating_point_pass(
@@ -177,6 +192,7 @@ def evaluate_local(
         operating_point={"conf": RECIPE.conf, "iou": RECIPE.iou},
         passes=passes,
         wall_clock_s=time.monotonic() - started,
+        runtime=runtime,
     )
 
 

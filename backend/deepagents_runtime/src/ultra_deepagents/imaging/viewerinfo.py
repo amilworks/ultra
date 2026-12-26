@@ -13,6 +13,15 @@ from typing import Any
 from ultra_deepagents.imaging.constants import MAX_TILE_EDGE
 from ultra_deepagents.imaging.errors import SourceDecodeError
 from ultra_deepagents.imaging.fusion import convention_channel_color
+from ultra_deepagents.imaging.metadata import (
+    channel_count,
+    dtype_name,
+    is_photo,
+    level_count,
+    level_scales,
+    plane_count,
+    whole_number,
+)
 from ultra_deepagents.imaging.view_facts import (
     ViewFacts,
     assemble_viewer_info,
@@ -24,7 +33,6 @@ __all__ = [
     "build_viewer_info",
     "build_tile_scheme",
     "build_channels",
-    "paged_depth",
     "atlas_layout",
     "build_atlas_scheme",
     "ATLAS_CELL_CAP",
@@ -37,66 +45,12 @@ __all__ = [
 ATLAS_CELL_CAP = 256
 
 
-def _int(meta: dict[str, Any], key: str, default: int = 0) -> int:
-    try:
-        return int(meta.get(key, default) or default)
-    except (TypeError, ValueError):
-        return default
-
-
 def _float(meta: dict[str, Any], key: str, default: float = 0.0) -> float:
     try:
         value = float(meta.get(key, default))
         return value if value > 0 else default
     except (TypeError, ValueError):
         return default
-
-
-def _dtype_name(pixel_format: str, depth: int) -> str:
-    fmt = (pixel_format or "").lower()
-    bits = depth if depth in (8, 16, 32, 64) else 16
-    if "float" in fmt:
-        return "float64" if bits >= 64 else "float32"
-    signed = "signed" in fmt and "unsigned" not in fmt
-    return f"{'int' if signed else 'uint'}{bits}"
-
-
-def _parse_scales(raw: str) -> list[float]:
-    out: list[float] = []
-    for part in str(raw or "").split(","):
-        part = part.strip()
-        if not part:
-            continue
-        try:
-            out.append(float(part))
-        except ValueError:
-            continue
-    return out
-
-
-def _resolution_level_count(meta: dict[str, Any]) -> int:
-    """Return the number of real pyramid levels, preferring format-reported actuals.
-
-    CZI/libbioimage can report a synthetic power-of-two level count alongside the
-    levels that are truly present in the file. Viewer tiles must follow the actual
-    file levels, matching Fiji/Bio-Formats, so we prefer the ``*_actual`` fields.
-    """
-    return _int(meta, "image_num_resolution_levels_actual") or _int(
-        meta, "image_num_resolution_levels"
-    )
-
-
-def _resolution_scales(meta: dict[str, Any], levels_n: int) -> list[float]:
-    raw = (
-        meta.get("image_resolution_level_scales_actual")
-        or meta.get("image_res_l_scales_actual")
-        or meta.get("image_resolution_level_scales")
-        or meta.get("image_res_l_scales", "")
-    )
-    scales = _parse_scales(raw)
-    if levels_n > 0 and len(scales) > levels_n:
-        return scales[:levels_n]
-    return scales
 
 
 def _first_int(raw: Any, default: int) -> int:
@@ -124,34 +78,15 @@ def _parse_color(raw: Any) -> str | None:
     return "#" + bytes((rgb + [0, 0])[:3]).hex()
 
 
-def paged_depth(meta: dict[str, Any]) -> int:
-    """Number of scrubbable planes stored as document *pages*, or 0 if not paged.
-
-    Plain multi-page documents (e.g. a z-stack saved as a paged TIFF, or a PIL/
-    ImageJ multipage write) report their planes as ``image_num_p`` while leaving
-    ``image_num_z == 1``. We treat those pages as the z depth — but only when no
-    other dimension is multi-valued, so a paged file that actually interleaves
-    channels/time (pages = z*c, etc.) is left to the engine's N-D ``-slice``.
-    """
-    z = _int(meta, "image_num_z", 1)
-    t = _int(meta, "image_num_t", 1)
-    c = _int(meta, "image_num_c", 1)
-    pages = _int(meta, "image_num_p", 1)
-    if pages > 1 and z <= 1 and t <= 1 and c <= 1:
-        return pages
-    return 0
-
-
 def build_tile_scheme(meta: dict[str, Any]) -> dict[str, Any] | None:
     """The tiles of the levels of a pyramid. Without levels there are none, and the viewer reads
     whole planes."""
-    width, height = _int(meta, "image_num_x"), _int(meta, "image_num_y")
-    levels_n = _resolution_level_count(meta)
-    if width <= 0 or height <= 0 or levels_n <= 1:
+    width, height = whole_number(meta, "image_num_x"), whole_number(meta, "image_num_y")
+    if width <= 0 or height <= 0 or level_count(meta) <= 1:
         return None
     levels = [
         (level, max(1, round(width * scale)), max(1, round(height * scale)), 1.0 / scale)
-        for level, scale in enumerate(_resolution_scales(meta, levels_n))
+        for level, scale in enumerate(level_scales(meta))
         if scale > 0
     ]
     if len(levels) <= 1:
@@ -200,9 +135,8 @@ def build_atlas_scheme(
     returned dict is the contract the frontend's ``atlasToVolumeTexture`` reads:
     cell size, grid columns/rows, and the full atlas image dimensions.
     """
-    x = _int(meta, "image_num_x")
-    y = _int(meta, "image_num_y")
-    z = int(depth) if depth is not None else (paged_depth(meta) or _int(meta, "image_num_z", 1))
+    x, y = whole_number(meta, "image_num_x"), whole_number(meta, "image_num_y")
+    z = plane_count(meta) if depth is None else depth
     if x <= 0 or y <= 0 or z <= 1:
         return None
     lay = atlas_layout(x, y, z, cell_cap=cell_cap)
@@ -275,7 +209,7 @@ def build_acquisition(meta: dict[str, Any]) -> dict[str, Any]:
     objective = first("objectives/objective:0/name", "objectives/objective:0/magnification")
     if objective:
         acq["objective"] = objective
-    levels = _resolution_level_count(meta)
+    levels = level_count(meta)
     if levels > 1:
         acq["pyramid_levels"] = levels
     # OME-XML instrument context (microscopy). Single-valued in the flat dict.
@@ -445,22 +379,6 @@ def default_visible_channels(
 _MICROSCOPES = ("czi", "fluoview", "lsm", "nd2", "ome", "lif", "oib", "scn", "svs", "ndpi", "vsi")
 
 
-def _is_photo(meta: dict[str, Any], dtype: str, channel_names: list[str]) -> bool:
-    """Whether the channels are the colors of one picture: a photo, an orthomosaic, a slide.
-
-    The color space or the names of the channels tell, not their number: three or four channels
-    of a microscope are measurements. The fourth one of a photo is its transparency.
-    """
-    color_space = str(meta.get("image_mode") or meta.get("ColorProfile/color_space") or "")
-    named = [name.strip().lower() for name in channel_names[:3]] == ["red", "green", "blue"]
-    return (
-        dtype.startswith("uint")
-        and _int(meta, "image_pixel_depth", 8) <= 8
-        and len(channel_names) in (3, 4)
-        and (color_space.strip().lower().startswith("rgb") or named)
-    )
-
-
 def build_viewer_info(
     meta: dict[str, Any],
     signal_scores: list[float] | None = None,
@@ -476,30 +394,26 @@ def build_viewer_info(
     ``reader`` names the library that decoded the file. The viewer shows it in the metadata
     panel, so it must not claim a decoder that did not do the work.
     """
-    x, y = _int(meta, "image_num_x"), _int(meta, "image_num_y")
+    x, y = whole_number(meta, "image_num_x"), whole_number(meta, "image_num_y")
     # libbioimage opens some damaged files and then reports no pixels. The viewer would show an
     # empty canvas without an error.
     if x <= 0 or y <= 0:
         raise SourceDecodeError(f"image reports no pixel geometry ({x}x{y}); cannot decode")
-    z = paged_depth(meta) or _int(meta, "image_num_z", 1)
-    c = _int(meta, "image_num_c", 1)
-    t = _int(meta, "image_num_t", 1)
-    pixel_depth = _int(meta, "image_pixel_depth", 8)
-    dtype = _dtype_name(str(meta.get("image_pixel_format", "unsigned integer")), pixel_depth)
+    z, c, t = plane_count(meta), channel_count(meta), max(1, whole_number(meta, "image_num_t"))
     file_format = str(meta.get("format", ""))
     names, colors = build_channels(meta, c)
-    scene_count = max(1, _int(meta, "image_num_scenes", 1))
+    scene_count = max(1, whole_number(meta, "image_num_scenes"))
     # A stack of photos keeps the viewer that can move along z and t.
-    is_photo = z <= 1 and t <= 1 and _is_photo(meta, dtype, names)
+    photo = z == t == 1 and is_photo(meta)
     if any(name in file_format.lower() for name in ("dicom", "nifti")):
         modality = "medical"
-    elif is_photo:
+    elif photo:
         modality = "image"
     elif z > 1 or c > 1 or any(name in file_format.lower() for name in _MICROSCOPES):
         modality = "microscopy"
     else:
         modality = "image"
-    channel_mode = "composite" if c > 1 and not is_photo and scene_count == 1 else "single"
+    channel_mode = "composite" if c > 1 and not photo and scene_count == 1 else "single"
 
     def _axis_unit(axis: str) -> str:
         raw = str(meta.get(f"pixel_resolution_unit_{axis}", "") or "").strip()
@@ -532,8 +446,8 @@ def build_viewer_info(
                 meta.get("source_dimension_order", meta.get("image_dimensions", "XYCZT"))
             ),
             axis_sizes={"T": t, "C": c, "Z": z, "Y": y, "X": x},
-            dtype=dtype,
-            pixel_depth=pixel_depth,
+            dtype=dtype_name(meta),
+            pixel_depth=whole_number(meta, "image_pixel_depth", 8),
             spacing={axis: _float(meta, f"pixel_resolution_{axis}", 1.0) for axis in "xyz"},
             spacing_units=spacing_units,
             pixel_units=[*spacing_units.values(), "frame"],
@@ -541,7 +455,7 @@ def build_viewer_info(
             channel_colors=colors,
             channel_mode=channel_mode,
             shown_channels=default_visible_channels(names, colors, c, channel_mode, signal_scores),
-            is_photo=is_photo,
+            is_photo=photo,
             tile_scheme=build_tile_scheme(meta),
             atlas_scheme=build_atlas_scheme(meta, depth=z),
             data_semantics=data_semantics,

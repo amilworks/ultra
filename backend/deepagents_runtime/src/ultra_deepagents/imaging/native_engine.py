@@ -41,6 +41,15 @@ from ultra_deepagents.imaging.errors import (
     SourceTooLargeError,
     decoding,
 )
+from ultra_deepagents.imaging.metadata import (
+    channel_count,
+    is_photo,
+    level_count,
+    level_scales,
+    paged_depth,
+    plane_count,
+    whole_number,
+)
 from ultra_deepagents.imaging.pixels import (
     SIGNAL_SCORE_EDGE,
     Window,
@@ -64,54 +73,14 @@ _SIGNAL_SCORE_MAX_BYTES = 48_000_000
 _TILE_FALLBACK_MAX_SAMPLES = 64 * 1024 * 1024
 
 
-def _meta_int(meta: dict[str, Any], key: str) -> int:
-    try:
-        return int(float(meta.get(key) or 0))
-    except (TypeError, ValueError):
-        return 0
-
-
-def _resolution_level_count(meta: dict[str, Any]) -> int:
-    return _meta_int(meta, "image_num_resolution_levels_actual") or _meta_int(
-        meta, "image_num_resolution_levels"
-    )
-
-
-def _resolution_scales(meta: dict[str, Any]) -> list[float]:
-    raw = (
-        meta.get("image_resolution_level_scales_actual")
-        or meta.get("image_res_l_scales_actual")
-        or meta.get("image_resolution_level_scales")
-        or meta.get("image_res_l_scales")
-    )
-    if isinstance(raw, str):
-        values = [part.strip() for part in raw.split(",")]
-    elif isinstance(raw, (list, tuple)):
-        values = list(raw)
-    else:
-        values = []
-    scales: list[float] = []
-    for value in values:
-        try:
-            scale = float(value)
-        except (TypeError, ValueError):
-            continue
-        if scale > 0:
-            scales.append(scale)
-    levels = _resolution_level_count(meta)
-    if levels > 0 and len(scales) > levels:
-        return scales[:levels]
-    return scales
-
-
 def _level_for_size(meta: dict[str, Any], max_size: int) -> int | None:
     """The smallest pyramid level with ``max_size`` pixels or more along its long edge; None is the
     full size."""
-    max_dim = max(_meta_int(meta, "image_num_x"), _meta_int(meta, "image_num_y"))
+    max_dim = max(whole_number(meta, "image_num_x"), whole_number(meta, "image_num_y"))
     if max_dim <= max(1, int(max_size)):
         return None
 
-    scales = _resolution_scales(meta)
+    scales = level_scales(meta)
     if scales:
         best = 0
         for index, scale in enumerate(scales):
@@ -121,7 +90,7 @@ def _level_for_size(meta: dict[str, Any], max_size: int) -> int | None:
                 break
         return best if best > 0 else None
 
-    levels = _resolution_level_count(meta)
+    levels = level_count(meta)
     if levels <= 1:
         return None
     level = 0
@@ -132,22 +101,13 @@ def _level_for_size(meta: dict[str, Any], max_size: int) -> int | None:
     return level if level > 0 else None
 
 
-def _depth(meta: dict[str, Any]) -> int:
-    """How many planes a stack has. The pages of a plain document are planes too."""
-    return viewerinfo.paged_depth(meta) or max(1, _meta_int(meta, "image_num_z"))
-
-
-def _channel_count(meta: dict[str, Any]) -> int:
-    return max(1, _meta_int(meta, "image_num_c"))
-
-
 def _check_view(meta: dict[str, Any], view: View) -> None:
-    times = max(1, _meta_int(meta, "image_num_t"))
-    check_view(view, z=_depth(meta), t=times, channels=_channel_count(meta))
+    times = max(1, whole_number(meta, "image_num_t"))
+    check_view(view, z=plane_count(meta), t=times, channels=channel_count(meta))
 
 
 def _require_one_scene(meta: dict[str, Any]) -> None:
-    if max(_meta_int(meta, "image_num_scenes"), _meta_int(meta, "image_num_series")) > 1:
+    if max(whole_number(meta, "image_num_scenes"), whole_number(meta, "image_num_series")) > 1:
         raise ImageRequestError("multiple scenes require an explicit scene identity")
 
 
@@ -159,7 +119,7 @@ def _require_volume_source(meta: dict[str, Any]) -> None:
             f"a plane has {plane_bytes} bytes; this decoder reads at most "
             f"{_SOURCE_PLANE_MAX_BYTES} of a volume at once"
         )
-    source_bytes = plane_bytes * _depth(meta)
+    source_bytes = plane_bytes * plane_count(meta)
     if source_bytes > SCALAR_DECODE_WORK_MAX_BYTES:
         raise SourceTooLargeError(
             f"the volume has {source_bytes} bytes; the limit is {SCALAR_DECODE_WORK_MAX_BYTES}"
@@ -169,30 +129,16 @@ def _require_volume_source(meta: dict[str, Any]) -> None:
 def _level_bytes(meta: dict[str, Any], level: int | None) -> int:
     """The size of one channel of a plane in float32."""
     level = level or 0
-    scales = _resolution_scales(meta)
-    scale = scales[level] if level < len(scales) else 0.5**level
-    width = max(1, math.ceil(_meta_int(meta, "image_num_x") * scale))
-    height = max(1, math.ceil(_meta_int(meta, "image_num_y") * scale))
+    scales = level_scales(meta)
+    scale = (scales[level] if level < len(scales) else 0) or 0.5**level
+    width = max(1, math.ceil(whole_number(meta, "image_num_x") * scale))
+    height = max(1, math.ceil(whole_number(meta, "image_num_y") * scale))
     return width * height * 4
-
-
-def _is_photo(meta: dict[str, Any]) -> bool:
-    """Whether this is a colour picture in 8 bits, such as a photo, an orthomosaic or a slide. It
-    is shown as it is; the values of everything else have to be stretched to be seen."""
-    pixel_format = str(meta.get("image_pixel_format", "")).lower()
-    mode = str(meta.get("image_mode") or meta.get("ColorProfile/color_space") or "")
-    names = [str(meta.get(f"channels/channel:{i}/name", "")).strip().lower() for i in range(3)]
-    return (
-        (not pixel_format or "unsigned" in pixel_format)
-        and (_meta_int(meta, "image_pixel_depth") or 8) <= 8
-        and _channel_count(meta) in (3, 4)
-        and (mode.strip().lower().startswith("rgb") or names == ["red", "green", "blue"])
-    )
 
 
 def _channels(meta: dict[str, Any], view: View) -> list[int] | None:
     """The channels to read; None is all of them, which only a photo needs."""
-    if view.channels is None and _channel_count(meta) > 1 and not _is_photo(meta):
+    if view.channels is None and channel_count(meta) > 1 and not is_photo(meta):
         return [0]
     return view.channels
 
@@ -207,7 +153,7 @@ def _plane_pipeline(
     channels: list[int] | None = None,
     max_dim: int | None = None,
 ) -> str:
-    paged = z is not None and viewerinfo.paged_depth(meta)
+    paged = z is not None and paged_depth(meta)
     return pipelines.plane(
         out_depth=out_depth,
         z=None if paged else z,
@@ -221,7 +167,7 @@ def _plane_pipeline(
 
 def _atlas_level(meta: dict[str, Any], downsample: int) -> int:
     """The smallest pyramid level that still has as many pixels as an atlas cell."""
-    levels = _meta_int(meta, "image_num_resolution_levels")
+    levels = whole_number(meta, "image_num_resolution_levels")
     if levels <= 1 or downsample <= 1:
         return 0
     return min(levels - 1, int(math.log2(downsample)))
@@ -242,7 +188,7 @@ def _draw(
     if view.colors is not None:
         planes = read(pipelines.DEPTH_SCALAR_F32)
         return encode_png(fusion.composite_channels(planes, view.colors))
-    if _is_photo(meta):
+    if is_photo(meta):
         planes = read(pipelines.DEPTH_DISPLAY_8U_FULLRANGE)
     elif windows is None:
         planes = read(pipelines.DEPTH_DISPLAY_8U)
@@ -317,7 +263,7 @@ class LibBioImageEngine(Engine):
     def tile(self, path: str, view: View, *, col: int, row: int, size: int) -> bytes:
         meta = self.meta(path)
         _check_view(meta, view)
-        if view.t or shown_plane(view.z, _depth(meta)):
+        if view.t or shown_plane(view.z, plane_count(meta)):
             raise ImageRequestError(
                 "native embedded tile decoder cannot truthfully select nonzero time/z planes"
             )
@@ -361,11 +307,11 @@ class LibBioImageEngine(Engine):
         read. The library keeps the plane, so its next tiles are cheap. A plane that is far
         larger than those of microscopy stacks is not read for one tile.
         """
-        width, height = _meta_int(meta, "image_num_x"), _meta_int(meta, "image_num_y")
+        width, height = whole_number(meta, "image_num_x"), whole_number(meta, "image_num_y")
         left, top = col * size, row * size
         if left >= width or top >= height:
             raise EmptyRegionError(f"tile {col},{row} lies outside the image")
-        if width * height * _channel_count(meta) > _TILE_FALLBACK_MAX_SAMPLES:
+        if width * height * channel_count(meta) > _TILE_FALLBACK_MAX_SAMPLES:
             raise EmptyRegionError(f"tile {col},{row} is empty, and the plane is too large to cut")
         planes = self._read(path, pipelines.plane(channels=channels, out_depth=out_depth))
         tile = planes[:, top : min(top + size, height), left : min(left + size, width)]
@@ -411,7 +357,7 @@ class LibBioImageEngine(Engine):
     def _plane_png(
         self, path: str, meta: dict[str, Any], view: View, *, level: int | None, max_dim: int | None
     ) -> bytes:
-        channels, depth = _channels(meta, view), _depth(meta)
+        channels, depth = _channels(meta, view), plane_count(meta)
 
         def read(out_depth: str) -> Any:
             pipeline = _plane_pipeline(
@@ -430,9 +376,9 @@ class LibBioImageEngine(Engine):
     def atlas_plan(self, path: str, view: View) -> AtlasPlan:
         meta = self.meta(path)
         _check_view(meta, view)
-        depth = _depth(meta)
+        depth = plane_count(meta)
         layout = viewerinfo.atlas_layout(
-            _meta_int(meta, "image_num_x"), _meta_int(meta, "image_num_y"), depth
+            whole_number(meta, "image_num_x"), whole_number(meta, "image_num_y"), depth
         )
         level = _atlas_level(meta, layout["downsample"]) if view.level is None else view.level
         return plan_atlas(layout, view, depth=depth, level=level)
@@ -466,7 +412,7 @@ class LibBioImageEngine(Engine):
         limit = scalar_semantics.MAX_PROFILE_DECODE_WORK_BYTES
         if _level_bytes(meta, level) * len(channels) > limit:
             raise SourceTooLargeError(f"the display histogram has to read more than {limit} bytes")
-        z = _depth(meta) // 2
+        z = plane_count(meta) // 2
         samples = [
             (
                 channel,
@@ -484,7 +430,7 @@ class LibBioImageEngine(Engine):
         meta = self.meta(path)
         _check_view(meta, View(t=t, channels=[channel]))
         _require_volume_source(meta)
-        depth = _depth(meta)
+        depth = plane_count(meta)
         if 2 * _level_bytes(meta, None) * depth > SCALAR_DECODE_WORK_MAX_BYTES:
             raise SourceTooLargeError("the volume is too large to be read twice for its histogram")
 
@@ -506,9 +452,9 @@ class LibBioImageEngine(Engine):
         _check_view(meta, View(t=t, channels=[channel]))
         return plan_scalar_preview(
             XYZ(
-                _meta_int(meta, "image_num_x"),
-                _meta_int(meta, "image_num_y"),
-                _depth(meta),
+                whole_number(meta, "image_num_x"),
+                whole_number(meta, "image_num_y"),
+                plane_count(meta),
             ),
             spacing=[float(meta.get(f"pixel_resolution_{axis}") or 1.0) for axis in "xyz"],
             channel=channel,
@@ -555,7 +501,7 @@ class LibBioImageEngine(Engine):
 
     def _channel_signal_scores(self, path: str, meta: dict[str, Any]) -> list[float] | None:
         """How much neighbouring pixels are alike in each channel, from 0 for noise to 1."""
-        count = _channel_count(meta)
+        count = channel_count(meta)
         level = _level_for_size(meta, SIGNAL_SCORE_EDGE)
         if (
             not 1 < count <= MAX_VIEWERINFO_SIGNAL_CHANNELS
@@ -565,7 +511,9 @@ class LibBioImageEngine(Engine):
         channels = list(range(count))
         try:
             # One read for all of them, because the library decodes every channel each time.
-            planes = self._values(path, meta, z=_depth(meta) // 2, level=level, channels=channels)
+            planes = self._values(
+                path, meta, z=plane_count(meta) // 2, level=level, channels=channels
+            )
         except Exception:  # noqa: BLE001 - it is only a hint for the first view
             return None
         return [signal_score(plane) for plane in planes] if len(planes) == count else None

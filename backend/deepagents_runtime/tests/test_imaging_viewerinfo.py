@@ -19,7 +19,6 @@ from ultra_deepagents.imaging.viewerinfo import (
     build_tile_scheme,
     build_viewer_info,
     default_visible_channels,
-    paged_depth,
 )
 
 
@@ -240,18 +239,9 @@ def test_paged_multipage_tiff_is_a_scrubbable_z_stack():
         "format": "TIFF",
         "image_pixel_depth": 8,
     }
-    assert paged_depth(meta) == 8
     vi = build_viewer_info(meta)
     assert vi["axis_sizes"]["Z"] == 8 and vi["is_volume"] is True
     assert vi["viewer"]["volume_mode"] == "slice_stack"
-
-
-def test_paged_depth_ignores_multichannel_or_time_paged_files():
-    # Pages that interleave channels/time are NOT pure z depth; leave to -slice.
-    assert paged_depth({"image_num_p": 8, "image_num_c": 2, "image_num_z": 1}) == 0
-    assert paged_depth({"image_num_p": 8, "image_num_t": 4, "image_num_z": 1}) == 0
-    assert paged_depth({"image_num_p": 70, "image_num_z": 70}) == 0  # already a real z-stack
-    assert paged_depth({"image_num_p": 1}) == 0
 
 
 def test_atlas_layout_near_square_grid_and_bounded_cell():

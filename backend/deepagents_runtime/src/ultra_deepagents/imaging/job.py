@@ -28,6 +28,7 @@ from ultra_deepagents.imaging.convert import (
     derive_pyramid,
 )
 from ultra_deepagents.imaging.derivative_manifest import pyramid_target
+from ultra_deepagents.imaging.metadata import whole_number
 from ultra_deepagents.imaging.pyramid_publication import (
     PyramidRequest,
     ViewerInfoFn,
@@ -98,17 +99,13 @@ def _prefer_bioio_extensions() -> frozenset[str]:
     return frozenset({"czi", "nd2", "lif", "dv", "r3d"})
 
 
-def _meta_int(meta: dict[str, Any], key: str) -> int:
-    try:
-        return int(meta.get(key, 0))
-    except (TypeError, ValueError):
-        return 0
-
-
 def _is_tiled_pyramid(meta: dict[str, Any]) -> bool:
     """Whether tiles of every size can be read from the source itself. A copy would show nothing
     new, and for an orthomosaic of 4.7 GB it takes 21 GB."""
-    return _meta_int(meta, "image_num_resolution_levels") > 1 and _meta_int(meta, "tile_num_x") > 0
+    return (
+        whole_number(meta, "image_num_resolution_levels") > 1
+        and whole_number(meta, "tile_num_x") > 0
+    )
 
 
 def _transcode(source: str, destination: str, transcode_fn: TranscodeFn) -> TranscodedScene:
@@ -170,7 +167,7 @@ def run_derive_pyramid_job(
         if meta is not None:
             if _is_tiled_pyramid(meta):
                 return None
-            if _meta_int(meta, "image_num_x") < 1:  # recognized, but there is no decoder for it
+            if whole_number(meta, "image_num_x") < 1:  # recognized, but there is no decoder for it
                 raise DeterministicDerivativeError("unsupported_source")
         _convert(source, destination, spec, convert_fn)
         return {}

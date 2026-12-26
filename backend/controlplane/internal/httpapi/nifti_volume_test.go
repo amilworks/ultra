@@ -34,6 +34,21 @@ func testFileSHA256(t *testing.T, path string) string {
 	return hex.EncodeToString(digest[:])
 }
 
+// niftiVoxels reads one timepoint of a file with 16-bit codes.
+func niftiVoxels(t *testing.T, path string, time int, identity niftiDecompressedSidecarIdentity) []uint16 {
+	t.Helper()
+	volume, err := openNiftiVolume(path, time, 0, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = volume.Close() }()
+	voxels, _, err := volume.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return imagingtest.Uint16s(voxels)
+}
+
 func TestNiftiDecompressSidecarServesRandomAccess(t *testing.T) {
 	dir := t.TempDir()
 	gz := filepath.Join(dir, "series.nii.gz")
@@ -73,12 +88,8 @@ func TestNiftiDecompressSidecarServesRandomAccess(t *testing.T) {
 	// With the sidecar present, every timepoint serves via ReadAt and matches the
 	// source data exactly.
 	for ti := 0; ti < 4; ti++ {
-		vol, err := loadNiftiScalarVolumeAt(gz, ti, 0, identity)
-		if err != nil {
-			t.Fatalf("t=%d: %v", ti, err)
-		}
 		want := values[ti*8 : ti*8+8]
-		if got := imagingtest.Uint16s(vol.Data); !slices.Equal(got, want) {
+		if got := niftiVoxels(t, gz, ti, identity); !slices.Equal(got, want) {
 			t.Fatalf("t=%d via sidecar = %v, want %v", ti, got, want)
 		}
 	}
@@ -427,28 +438,16 @@ func TestNiftiDecompressedSidecarDoesNotAliasNestedResource(t *testing.T) {
 	if dst == legacyCollision {
 		t.Fatal("resource-bound sidecar aliases the nested resource")
 	}
-	volume, err := loadNiftiScalarVolumeAt(gz, 0, 0, identity)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := imagingtest.Uint16s(volume.Data); !slices.Equal(got, ownedValues) {
+	if got := niftiVoxels(t, gz, 0, identity); !slices.Equal(got, ownedValues) {
 		t.Fatalf("gzip source rendered through unrelated resource: got %v want %v", got, ownedValues)
 	}
 	if err := buildDecompressedNiftiSidecar(context.Background(), gz, dst); err != nil {
 		t.Fatal(err)
 	}
-	volume, err = loadNiftiScalarVolumeAt(gz, 0, 0, identity)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := imagingtest.Uint16s(volume.Data); !slices.Equal(got, ownedValues) {
+	if got := niftiVoxels(t, gz, 0, identity); !slices.Equal(got, ownedValues) {
 		t.Fatalf("resource-bound sidecar = %v, want %v", got, ownedValues)
 	}
-	otherVolume, err := loadNiftiScalarVolumeAt(legacyCollision, 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := imagingtest.Uint16s(otherVolume.Data); !slices.Equal(got, otherValues) {
+	if got := niftiVoxels(t, legacyCollision, 0, niftiDecompressedSidecarIdentity{}); !slices.Equal(got, otherValues) {
 		t.Fatalf("nested resource changed: got %v want %v", got, otherValues)
 	}
 }
@@ -587,28 +586,30 @@ func TestAVolumeAboveTheBudgetIsShownAsSlicesOnly(t *testing.T) {
 	}
 }
 
-func TestScalarPreviewWindowTurnsHounsfieldIntoStoredCodes(t *testing.T) {
-	// CT stored as unsigned codes with scl_inter=-1024: HU = code - 1024.
-	vol := nifti.Volume{SclSlope: 1, SclInter: -1024, RawMin: 0, RawMax: 4000}
-	// A brain window WC=40 WW=80 (HU [0,80]) must map to codes [1024,1104].
-	transform := uploadPreviewTransform{WindowActive: true, WindowIsPhysical: true, WindowMin: 0, WindowMax: 80}
-	lo, hi := scalarPreviewWindow(vol, transform)
-	if lo != 1024 || hi != 1104 {
-		t.Fatalf("HU window mapped to codes [%v,%v], want [1024,1104]", lo, hi)
-	}
-}
-
-func TestScalarPreviewWindowFullRangeUsesDataRangeNotDatatypeSpan(t *testing.T) {
-	// int16 MRI with values ~0..1000: "full range" must use the data range, not
-	// the [-32768, 32767] datatype span (which rendered it near-black).
-	vol := nifti.Volume{DType: "int16", RawMin: 0, RawMax: 1000}
-	lo, hi := scalarPreviewWindow(vol, uploadPreviewTransform{FullRange: true})
-	if lo != 0 || hi != 1000 {
-		t.Fatalf("int16 full range = [%v,%v], want data range [0,1000]", lo, hi)
-	}
-	// uint8 display data still spans the full byte range.
-	lo8, hi8 := scalarPreviewWindow(nifti.Volume{DType: "uint8", RawMin: 5, RawMax: 200}, uploadPreviewTransform{FullRange: true})
-	if lo8 != 0 || hi8 != 255 {
-		t.Fatalf("uint8 full range = [%v,%v], want [0,255]", lo8, hi8)
+func TestNiftiWindowIsInPhysicalUnits(t *testing.T) {
+	t.Parallel()
+	ct := nifti.Geometry{DType: "uint16", SclSlope: 1, SclInter: -1024} // HU = code - 1024
+	falling := nifti.Geometry{DType: "int16", SclSlope: -2}
+	codes := nifti.Range{Min: 0, Max: 1000}
+	for name, test := range map[string]struct {
+		geometry  nifti.Geometry
+		transform uploadPreviewTransform
+		codes     nifti.Range
+		want      nifti.Range
+	}{
+		"the values of the volume":        {ct, uploadPreviewTransform{}, codes, nifti.Range{Min: -1024, Max: -24}},
+		"with a falling slope":            {falling, uploadPreviewTransform{}, codes, nifti.Range{Min: -2000, Max: 0}},
+		"Hounsfield units as they are":    {ct, uploadPreviewTransform{WindowActive: true, WindowIsPhysical: true, WindowMin: 0, WindowMax: 80}, codes, nifti.Range{Min: 0, Max: 80}},
+		"stored codes":                    {ct, uploadPreviewTransform{WindowActive: true, WindowMin: 1024, WindowMax: 1104}, codes, nifti.Range{Min: 0, Max: 80}},
+		"stored codes and falling":        {falling, uploadPreviewTransform{WindowActive: true, WindowMin: 10, WindowMax: 20}, codes, nifti.Range{Min: -40, Max: -20}},
+		"a window without a width":        {ct, uploadPreviewTransform{WindowActive: true, WindowMin: 5, WindowMax: 5}, codes, nifti.Range{Min: -1024, Max: -24}},
+		"the full range is of the data":   {falling, uploadPreviewTransform{FullRange: true}, codes, nifti.Range{Min: -2000, Max: 0}},
+		"of the type for a single value":  {ct, uploadPreviewTransform{FullRange: true}, nifti.Range{Min: 7, Max: 7}, nifti.Range{Min: -1024, Max: 65535 - 1024}},
+		"and of the type for a few bytes": {nifti.Geometry{DType: "uint8", SclSlope: 1}, uploadPreviewTransform{FullRange: true}, nifti.Range{Min: 5, Max: 200}, nifti.Range{Min: 0, Max: 255}},
+	} {
+		got, err := niftiWindow(test.geometry, test.transform, func() (nifti.Range, error) { return test.codes, nil })
+		if err != nil || got != test.want {
+			t.Errorf("%s: window = %+v, error %v, want %+v", name, got, err, test.want)
+		}
 	}
 }

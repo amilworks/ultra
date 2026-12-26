@@ -7,8 +7,8 @@ import { resolveScalarStoredWindow } from "./scalarVolume";
  *
  * This reproduces the backend `/v2/uploads/{id}/slice` PNG pixel-for-pixel so the
  * viewer can scrub slices and re-window with zero network round-trips. The mapping
- * and window math below intentionally mirror the Go handler
- * (`serveNiftiSliceAsPNG` in backend/controlplane/internal/httpapi/handlers.go):
+ * and window math below intentionally mirror the Go server
+ * (`Volume.Plane` and `Plane.Draw` in backend/controlplane/internal/imaging/nifti):
  *
  *   voxel offset  = ((z * Height + y) * Width + x) * bytesPerVoxel   (row-major)
  *   (row, col) -> (x, y, z):

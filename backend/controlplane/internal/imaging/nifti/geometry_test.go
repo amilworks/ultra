@@ -184,23 +184,23 @@ func TestRescaleRecognizesHounsfieldUnits(t *testing.T) {
 	if geom.SpaceUnit != "mm" {
 		t.Fatalf("space unit = %q, want mm", geom.SpaceUnit)
 	}
-	vol := Volume{SclSlope: geom.SclSlope, SclInter: geom.SclInter, RawMin: 0, RawMax: 4000}
-	if vol.Physical(0) != -1024 || vol.Physical(4000) != 2976 {
-		t.Fatalf("physical range = [%v,%v], want [-1024,2976]", vol.Physical(0), vol.Physical(4000))
+	physical := geom.Physical(Range{Min: 0, Max: 4000})
+	if physical.Min != -1024 || physical.Max != 2976 {
+		t.Fatalf("physical range = [%v,%v], want [-1024,2976]", physical.Min, physical.Max)
 	}
-	if !vol.LooksLikeCT() {
+	if !physical.LooksLikeCT() {
 		t.Fatalf("unsigned CT with inter=-1024 should be detected as CT-like")
 	}
 }
 
-func TestRescaleSlopeScalesPhysicalRange(t *testing.T) {
-	// PET-style slope != 1.
-	vol := Volume{SclSlope: 2.5, SclInter: 0, RawMin: 0, RawMax: 100}
-	if vol.Physical(100) != 250 {
-		t.Fatalf("Physical(100) = %v, want 250", vol.Physical(100))
-	}
-	if vol.Code(250) != 100 {
-		t.Fatalf("Code(250) = %v, want 100", vol.Code(250))
+func TestPhysicalRangeFollowsTheSlope(t *testing.T) {
+	for slope, want := range map[float64]Range{
+		2.5: {Min: -9, Max: 251}, // as in PET
+		-2:  {Min: -199, Max: 9},
+	} {
+		if got := (Geometry{SclSlope: slope, SclInter: 1}).Physical(Range{Min: -4, Max: 100}); got != want {
+			t.Errorf("slope %g: physical range = %+v, want %+v", slope, got, want)
+		}
 	}
 }
 
@@ -213,10 +213,7 @@ func TestAffineOfARealFileMatchesNibabel(t *testing.T) {
 	if path == "" {
 		t.Skip("set ULTRA_NIFTI_REAL_FILE to the rfMRI .nii.gz to cross-check against nibabel")
 	}
-	vol, err := LoadVolume(path, 0, 0)
-	if err != nil {
-		t.Fatalf("load: %v", err)
-	}
+	vol := openVolume(t, path, 0, 0)
 	code, _, planeAxis := Orientation(vol.Affine)
 	if code != "LAS" {
 		t.Fatalf("orientation = %q, want LAS (nibabel ground truth)", code)

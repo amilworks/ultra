@@ -2,14 +2,11 @@
 package nifti
 
 import (
-	"compress/gzip"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"math"
-	"os"
-	"strings"
 )
 
 // Header is the header of a file. NIfTI-1 has the fields of NIfTI-2 in narrower numbers and another order, so the
@@ -132,25 +129,16 @@ func (narrow fields1) widened() Fields {
 
 // HeaderOf reads the header of a file, packed or not.
 func HeaderOf(path string) (Header, error) {
-	file, err := os.Open(path)
+	content, err := open(path)
 	if err != nil {
 		return Header{}, err
 	}
-	defer func() { _ = file.Close() }()
-	if !IsGzip(path) {
-		return ReadHeader(file)
-	}
-	unpacked, err := gzip.NewReader(file)
-	if err != nil {
-		return Header{}, err
-	}
-	defer func() { _ = unpacked.Close() }()
-	return ReadHeader(unpacked)
+	defer func() { _ = content.Close() }()
+	return headerOf(content)
 }
 
-// IsGzip reports whether the name says that the file is packed.
-func IsGzip(path string) bool {
-	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(path)), ".gz")
+func headerOf(content io.ReaderAt) (Header, error) {
+	return ReadHeader(io.NewSectionReader(content, 0, size2+extension))
 }
 
 // Size is how much of the file ReadHeader reads. The voxels begin behind it.

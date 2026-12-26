@@ -113,7 +113,7 @@ func ReadGeometry(path string) (Geometry, error) {
 	return header.Geometry()
 }
 
-// DimsOrder names the axes that are longer than 1, the slowest first, and Y and X.
+// DimsOrder names the axes that are longer than 1, and Y and X.
 func (g Geometry) DimsOrder() string {
 	axes := make([]string, 0, 5)
 	if g.TimeCount > 1 {

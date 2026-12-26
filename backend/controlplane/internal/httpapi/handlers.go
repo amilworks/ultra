@@ -6359,7 +6359,7 @@ func (deps ServerDeps) handleServeUpload(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if source.format == formatNifti {
-		if err := serveNiftiSliceAsPNG(w, path, r, niftiDecompressedSidecarIdentity{
+		if err := deps.serveNiftiSliceAsPNG(w, r, path, niftiDecompressedSidecarIdentity{
 			root: authorization.root, resourceID: record.FileID, sourceSHA256: record.SHA256,
 		}); err != nil {
 			writeImageError(w, r, err)
@@ -6406,33 +6406,33 @@ func (deps ServerDeps) serveAuthorizedNiftiScalarVolume(
 		return
 	}
 	path := source.path
-	geometry, err := nifti.ReadGeometry(path)
+	volume, err := openNiftiVolume(path, selection.time, selection.channel, niftiDecompressedSidecarIdentity{
+		root:         authorization.root,
+		resourceID:   authorization.record.FileID,
+		sourceSHA256: authorization.record.SHA256,
+	})
 	if err != nil {
 		writeImageError(w, r, err)
 		return
 	}
+	defer func() { _ = volume.Close() }()
 	if !catalogBounds {
-		if selection.time >= geometry.TimeCount {
+		if selection.time >= volume.TimeCount {
 			writeError(w, http.StatusBadRequest, errors.New("NIfTI scalar volume time selector is out of range"))
 			return
 		}
-		if selection.channel >= geometry.ChannelCount {
+		if selection.channel >= volume.ChannelCount {
 			writeError(w, http.StatusBadRequest, errors.New("NIfTI scalar volume channel selector is out of range"))
 			return
 		}
 	}
-	sidecarIdentity := niftiDecompressedSidecarIdentity{
-		root:         authorization.root,
-		resourceID:   authorization.record.FileID,
-		sourceSHA256: authorization.record.SHA256,
-	}
-	release, err := scalarVolumeInFlightBudget.admit(geometry.VolumeBytes())
+	release, err := scalarVolumeInFlightBudget.admit(volume.VolumeBytes())
 	if err != nil {
 		writeImageError(w, r, err)
 		return
 	}
 	defer release()
-	volume, err := loadNiftiScalarVolumeAt(path, selection.time, selection.channel, sidecarIdentity)
+	voxels, codes, err := volume.Load()
 	if err != nil {
 		writeImageError(w, r, err)
 		return
@@ -6446,16 +6446,16 @@ func (deps ServerDeps) serveAuthorizedNiftiScalarVolume(
 	)
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", "private, max-age=3600")
-	w.Header().Set("x-volume-time", strconv.Itoa(volume.TimeIndex))
+	w.Header().Set("x-volume-time", strconv.Itoa(volume.Time))
 	w.Header().Set("x-volume-time-count", strconv.Itoa(volume.TimeCount))
 	w.Header().Set("x-volume-width", strconv.Itoa(volume.Width))
 	w.Header().Set("x-volume-height", strconv.Itoa(volume.Height))
 	w.Header().Set("x-volume-depth", strconv.Itoa(volume.Depth))
 	w.Header().Set("x-volume-dtype", volume.DType)
 	w.Header().Set("x-volume-bytes-per-voxel", strconv.Itoa(volume.BytesPerVoxel))
-	w.Header().Set("x-volume-raw-min", formatScalarHeaderFloat(volume.RawMin))
-	w.Header().Set("x-volume-raw-max", formatScalarHeaderFloat(volume.RawMax))
-	w.Header().Set("x-volume-channel", strconv.Itoa(volume.ChannelIndex))
+	w.Header().Set("x-volume-raw-min", formatScalarHeaderFloat(codes.Min))
+	w.Header().Set("x-volume-raw-max", formatScalarHeaderFloat(codes.Max))
+	w.Header().Set("x-volume-channel", strconv.Itoa(volume.Channel))
 	w.Header().Set("x-volume-source-width", strconv.Itoa(volume.Width))
 	w.Header().Set("x-volume-source-height", strconv.Itoa(volume.Height))
 	w.Header().Set("x-volume-source-depth", strconv.Itoa(volume.Depth))
@@ -6468,23 +6468,27 @@ func (deps ServerDeps) serveAuthorizedNiftiScalarVolume(
 	// intensities: physical = slope*code + inter.
 	w.Header().Set("x-volume-scl-slope", formatScalarHeaderFloat(volume.SclSlope))
 	w.Header().Set("x-volume-scl-inter", formatScalarHeaderFloat(volume.SclInter))
-	_, _ = w.Write(volume.Data)
+	_, _ = w.Write(voxels)
 }
 
 // writeNativeUploadHistogram counts what Go itself decodes: one volume of a NIfTI file or the picture of a photo or TIFF.
-func writeNativeUploadHistogram(w http.ResponseWriter, r *http.Request, root string, source imageSource) {
+func (deps ServerDeps) writeNativeUploadHistogram(w http.ResponseWriter, r *http.Request, root string, source imageSource) {
 	record, path := source.record, source.path
 	if source.format == formatNifti {
-		binCount := parseUploadHistogramBins(r)
-		channelIndex := parseUploadScalarChannelIndex(r)
-		volume, err := loadNiftiScalarVolumeAt(path, parseUploadHistogramTimeIndex(r), channelIndex, niftiDecompressedSidecarIdentity{
+		volume, err := openNiftiVolume(path, parseUploadHistogramTimeIndex(r), parseUploadScalarChannelIndex(r), niftiDecompressedSidecarIdentity{
 			root: root, resourceID: record.FileID, sourceSHA256: record.SHA256,
 		})
 		if err != nil {
 			writeImageError(w, r, err)
 			return
 		}
-		result, err := histogramForNiftiScalarVolume(volume, binCount)
+		defer func() { _ = volume.Close() }()
+		codes, err := deps.niftiRange(path, volume)
+		if err != nil {
+			writeImageError(w, r, err)
+			return
+		}
+		result, err := histogramForNiftiVolume(volume, codes, parseUploadHistogramBins(r))
 		if err != nil {
 			writeImageError(w, r, err)
 			return
@@ -6744,19 +6748,31 @@ func (deps ServerDeps) writeOMETiffUploadViewer(w http.ResponseWriter, record re
 }
 
 func (deps ServerDeps) writeNiftiUploadViewer(w http.ResponseWriter, r *http.Request, root string, record resourceRecord, path string) {
-	sidecarIdentity := niftiDecompressedSidecarIdentity{
+	volume, err := openNiftiVolume(path, 0, 0, niftiDecompressedSidecarIdentity{
 		root: root, resourceID: record.FileID, sourceSHA256: record.SHA256,
-	}
-	volume, err := loadNiftiScalarVolumeAt(path, 0, 0, sidecarIdentity)
+	})
 	if err != nil {
 		writeImageError(w, r, err)
 		return
 	}
+	defer func() { _ = volume.Close() }()
+	codes, err := deps.niftiRange(path, volume)
+	if err != nil {
+		writeImageError(w, r, err)
+		return
+	}
+	physical := volume.Physical(codes)
 	// Warm the random-access sidecar for 4D series so the first time-scrub is
 	// already fast; no-op for single-timepoint or uncompressed volumes.
 	maybeDecompressNiftiSidecar(root, record.FileID, record.SHA256, path, volume.TimeCount)
-	dimsOrder := volume.DimsOrder()
-	arrayShape := volume.Shape()
+	dimsOrder, warnings := "ZYX", []string{}
+	if volume.TimeCount > 1 {
+		dimsOrder = "T" + dimsOrder
+		warnings = append(warnings, fmt.Sprintf("NIfTI 4D time series with %d timepoints; serving timepoint %d.", volume.TimeCount, volume.Time))
+	}
+	if volume.ChannelCount > 1 {
+		dimsOrder = "C" + dimsOrder
+	}
 	channelColors := niftiDefaultChannelColors(volume.ChannelCount)
 	displayCapabilities := []string{"slice_navigation", "histogram", "volume_context", "physical_scale", "window_level", "scalar_probe", "diagnostic_mpr", "strict_scalar_slice"}
 	viewerCapabilities := []string{"webgl_first_paint", "scalar_volume_delivery", "linear_sampling", "mpr_truth_surface", "slice_navigation", "volume_context", "physical_scale", "window_level"}
@@ -6775,8 +6791,8 @@ func (deps ServerDeps) writeNiftiUploadViewer(w http.ResponseWriter, r *http.Req
 		"slice":         "/v2/uploads/" + fileIDSegment + "/slice",
 		"scalar_volume": "/v2/uploads/" + fileIDSegment + "/scalar-volume",
 	}
-	surfaces, defaultSurface, warnings := []string{"2d", "mpr", "volume", "metadata"}, "volume", volume.Warnings
-	if !scalarVolumeInFlightBudget.fits(int64(len(volume.Data))) {
+	surfaces, defaultSurface := []string{"2d", "mpr", "volume", "metadata"}, "volume"
+	if !scalarVolumeInFlightBudget.fits(volume.VolumeBytes()) {
 		delete(serviceURLs, "scalar_volume")
 		surfaces, defaultSurface = []string{"2d", "mpr", "metadata"}, "2d"
 		warnings = append(warnings, "This volume is too large for the 3D view. Its slices are shown.")
@@ -6791,10 +6807,6 @@ func (deps ServerDeps) writeNiftiUploadViewer(w http.ResponseWriter, r *http.Req
 	spaceUnit := volume.SpaceUnit
 	if spaceUnit == "" {
 		spaceUnit = "mm" // NIfTI's default spatial unit when xyzt_units is unset
-	}
-	effectiveSlope := volume.SclSlope
-	if effectiveSlope == 0 {
-		effectiveSlope = 1
 	}
 	orientation := map[string]any{
 		"frame":         "patient",
@@ -6833,22 +6845,22 @@ func (deps ServerDeps) writeNiftiUploadViewer(w http.ResponseWriter, r *http.Req
 			"Y": volume.Height,
 			"X": volume.Width,
 		},
-		"selected_indices": map[string]int{"T": volume.TimeIndex, "C": volume.ChannelIndex, "Z": volume.Depth / 2},
+		"selected_indices": map[string]int{"T": volume.Time, "C": volume.Channel, "Z": volume.Depth / 2},
 		"is_volume":        volume.Depth > 1,
 		"is_timeseries":    volume.TimeCount > 1,
 		"is_multichannel":  volume.ChannelCount > 1,
 		"service_urls":     serviceURLs,
-		"display_defaults": niftiScalarDisplayDefaults(volume, channelColors),
+		"display_defaults": niftiScalarDisplayDefaults(volume.Depth, physical, channelColors),
 		"metadata": map[string]any{
 			"reader":                   "nifti-1",
 			"dims_order":               dimsOrder,
-			"array_shape":              arrayShape,
+			"array_shape":              volume.Shape(dimsOrder),
 			"array_dtype":              volume.DType,
-			"array_min":                volume.RawMin,
-			"array_max":                volume.RawMax,
-			"intensity_stats":          map[string]float64{"min": volume.RawMin, "max": volume.RawMax},
-			"intensity_stats_physical": map[string]float64{"min": volume.Physical(volume.RawMin), "max": volume.Physical(volume.RawMax)},
-			"rescale_slope":            effectiveSlope,
+			"array_min":                codes.Min,
+			"array_max":                codes.Max,
+			"intensity_stats":          map[string]float64{"min": codes.Min, "max": codes.Max},
+			"intensity_stats_physical": map[string]float64{"min": physical.Min, "max": physical.Max},
+			"rescale_slope":            volume.SclSlope,
 			"rescale_intercept":        volume.SclInter,
 			"physical_spacing":         spacing,
 			"physical_spacing_unit":    spaceUnit,
@@ -10462,7 +10474,7 @@ func openUploadImage(file *os.File, page int) (config image.Config, decode func(
 	}, err
 }
 
-func niftiScalarDisplayDefaults(volume nifti.Volume, channelColors []string) map[string]any {
+func niftiScalarDisplayDefaults(depth int, physical nifti.Range, channelColors []string) map[string]any {
 	defaults := map[string]any{
 		"enhancement":        "d",
 		"negative":           false,
@@ -10473,13 +10485,13 @@ func niftiScalarDisplayDefaults(volume nifti.Volume, channelColors []string) map
 		"channel_colors":     channelColors,
 		"scalar_colormap":    "grayscale",
 		"time_index":         0,
-		"z_index":            volume.Depth / 2,
+		"z_index":            depth / 2,
 		"volume_channel":     0,
 		"volume_clip_min":    map[string]float64{"x": 0, "y": 0, "z": 0},
 		"volume_clip_max":    map[string]float64{"x": 1, "y": 1, "z": 1},
 		"volume_view_preset": "iso",
 	}
-	if volume.LooksLikeCT() {
+	if physical.LooksLikeCT() {
 		// Default head CT to the diagnostic brain window (WC 40 / WW 80 HU). The
 		// previous 350/1800 (= window [-550, 1250] HU) is not a clinical window —
 		// it washed brain soft tissue into a flat gray. Bone/soft-tissue/lung
@@ -10496,20 +10508,45 @@ func niftiScalarDisplayDefaults(volume nifti.Volume, channelColors []string) map
 
 // --- gzip random-access: decompress a 4D .nii.gz once to a sidecar -----------
 
-// loadNiftiScalarVolumeAt reads one timepoint of one channel. Once a packed file has its unpacked
-// copy, any timepoint is one read; until then the file is unpacked up to the timepoint.
-func loadNiftiScalarVolumeAt(
-	path string,
-	timeIndex int,
-	channelIndex int,
-	sidecarIdentity ...niftiDecompressedSidecarIdentity,
-) (nifti.Volume, error) {
-	if nifti.IsGzip(path) && len(sidecarIdentity) > 0 {
-		if sidecar := readyDecompressedNiftiSidecar(sidecarIdentity[0]); sidecar != "" {
+// openNiftiVolume opens one timepoint of one channel. Once a packed file has its unpacked copy, any timepoint is found
+// at once; until then the file is unpacked up to the timepoint.
+func openNiftiVolume(path string, time, channel int, identity niftiDecompressedSidecarIdentity) (*nifti.Volume, error) {
+	if nifti.IsGzip(path) {
+		if sidecar := readyDecompressedNiftiSidecar(identity); sidecar != "" {
 			path = sidecar
 		}
 	}
-	return nifti.LoadVolume(path, timeIndex, channelIndex)
+	return nifti.OpenVolume(path, time, channel)
+}
+
+var niftiRangeFlights singleflight.Group
+
+// niftiRange finds the range of the codes in a volume of a file. That takes going through all of the volume, so it is
+// done once for as long as the file does not change.
+func (deps ServerDeps) niftiRange(path string, volume *nifti.Volume) (nifti.Range, error) {
+	cache := deps.planeCache()
+	key, cacheable := imageCacheKey("nifti-range", url.Values{
+		"path": {path}, "t": {strconv.Itoa(volume.Time)}, "c": {strconv.Itoa(volume.Channel)},
+	})
+	if cache == nil || !cacheable {
+		return volume.Range()
+	}
+	if known, ok := cache.get(key); ok {
+		var codes nifti.Range
+		err := json.Unmarshal(known.body, &codes)
+		return codes, err
+	}
+	found, err, _ := niftiRangeFlights.Do(key, func() (any, error) {
+		codes, err := volume.Range()
+		if err != nil {
+			return codes, err
+		}
+		body, err := json.Marshal(codes)
+		cache.put(key, &cachedResponse{contentType: "application/json", body: body}, int64(len(body)))
+		return codes, err
+	})
+	codes, _ := found.(nifti.Range)
+	return codes, err
 }
 
 var niftiDecompressInFlight sync.Map // sidecar path -> in-progress marker
@@ -10956,120 +10993,66 @@ func channelFilteredPreviewImage(img image.Image, transform uploadPreviewTransfo
 	return output
 }
 
-func serveNiftiSliceAsPNG(
-	w http.ResponseWriter,
-	path string,
-	r *http.Request,
-	sidecarIdentity ...niftiDecompressedSidecarIdentity,
-) error {
-	volume, err := loadNiftiScalarVolumeAt(
-		path,
-		parseUploadScalarTimeIndex(r),
-		parseUploadScalarChannelIndex(r),
-		sidecarIdentity...,
-	)
+// serveNiftiSliceAsPNG draws one plane of a NIfTI file, the nearest there is to the one that the request names.
+func (deps ServerDeps) serveNiftiSliceAsPNG(w http.ResponseWriter, r *http.Request, path string, identity niftiDecompressedSidecarIdentity) error {
+	volume, err := openNiftiVolume(path, parseUploadScalarTimeIndex(r), parseUploadScalarChannelIndex(r), identity)
 	if err != nil {
 		return err
 	}
+	defer func() { _ = volume.Close() }()
+	query := r.URL.Query()
+	axis, planes := "z", volume.Depth
+	switch strings.ToLower(strings.TrimSpace(query.Get("axis"))) {
+	case "x":
+		axis, planes = "x", volume.Width
+	case "y":
+		axis, planes = "y", volume.Height
+	}
+	// In memory are the voxels of the plane and its picture.
+	width, height := volume.PlaneSize(axis)
+	release, err := previewInFlightBudget.admit(int64(width) * int64(height) * int64(volume.BytesPerVoxel+1))
+	if err != nil {
+		return err
+	}
+	defer release()
 	transform := uploadPreviewTransformFromRequest(r)
-	windowMin, windowMax := scalarPreviewWindow(volume, transform)
-	axis := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("axis")))
-	if axis != "x" && axis != "y" && axis != "z" {
-		axis = "z"
+	window, err := niftiWindow(volume.Geometry, transform, func() (nifti.Range, error) { return deps.niftiRange(path, volume) })
+	if err != nil {
+		return err
 	}
-	xIndex := parseNonNegativeInt(r.URL.Query().Get("x"), volume.Width/2)
-	yIndex := parseNonNegativeInt(r.URL.Query().Get("y"), volume.Height/2)
-	zIndex := parseNonNegativeInt(r.URL.Query().Get("z"), volume.Depth/2)
-	if xIndex >= volume.Width {
-		xIndex = volume.Width - 1
-	}
-	if yIndex >= volume.Height {
-		yIndex = volume.Height - 1
-	}
-	if zIndex >= volume.Depth {
-		zIndex = volume.Depth - 1
-	}
-	width, height := volume.Width, volume.Height
-	if axis == "x" {
-		width, height = volume.Height, volume.Depth
-	} else if axis == "y" {
-		width, height = volume.Width, volume.Depth
-	}
-	out := image.NewGray(image.Rect(0, 0, width, height))
-	gamma := transform.Gamma
-	if gamma <= 0 {
-		gamma = 1
-	}
-	scale := windowMax - windowMin
-	falling := volume.SclSlope < 0 // the highest stored code is the lowest physical value
-	for row := 0; row < height; row++ {
-		for col := 0; col < width; col++ {
-			x, y, z := col, row, zIndex
-			if axis == "x" {
-				x, y, z = xIndex, col, row
-			} else if axis == "y" {
-				x, y, z = col, yIndex, row
-			}
-			value := volume.Value(x, y, z)
-			normalized := 0.0
-			if scale > 0 && falling {
-				normalized = (windowMax - value) / scale
-			} else if scale > 0 {
-				normalized = (value - windowMin) / scale
-			}
-			if normalized < 0 {
-				normalized = 0
-			} else if normalized > 1 {
-				normalized = 1
-			}
-			if gamma != 1 {
-				normalized = math.Pow(normalized, 1/gamma)
-			}
-			pixel := uint8(math.Round(normalized * 255))
-			if transform.Negative {
-				pixel = 255 - pixel
-			}
-			out.SetGray(col, row, color.Gray{Y: pixel})
-		}
+	plane, err := volume.Plane(axis, parseNonNegativeInt(query.Get(axis), planes/2))
+	if err != nil {
+		return err
 	}
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "private, max-age=3600")
-	return png.Encode(w, out)
+	return png.Encode(w, plane.Draw(window, transform.Gamma, transform.Negative))
 }
 
-func scalarPreviewWindow(volume nifti.Volume, transform uploadPreviewTransform) (float64, float64) {
-	if transform.FullRange {
-		// "Full range" means the full span of the actual DATA, not the datatype.
-		// Windowing an int16 MRI (values ~0..1000) to the [-32768, 32767] datatype
-		// span rendered it near-black; the data range keeps it legible. uint8
-		// display data spans the full 0..255 byte range.
-		if volume.DType == "uint8" {
-			return 0, 255
-		}
-		if volume.RawMax > volume.RawMin {
-			return volume.RawMin, volume.RawMax
-		}
-		switch volume.DType {
-		case "int16":
-			return math.MinInt16, math.MaxInt16
-		case "uint16":
-			return 0, math.MaxUint16
-		}
-	}
-	if transform.WindowActive && transform.WindowMax > transform.WindowMin {
-		// The slices are drawn from raw stored codes, so a physical-unit (HU)
-		// window must be converted back to code space to compare correctly.
-		if transform.WindowIsPhysical {
-			lo := volume.Code(transform.WindowMin)
-			hi := volume.Code(transform.WindowMax)
-			if hi < lo {
-				lo, hi = hi, lo
+// niftiWindow gives the physical values that become black and white. Where the request does not say, they come from the
+// range of the codes, which codes finds.
+func niftiWindow(geometry nifti.Geometry, transform uploadPreviewTransform, codes func() (nifti.Range, error)) (nifti.Range, error) {
+	asked := nifti.Range{Min: transform.WindowMin, Max: transform.WindowMax}
+	switch {
+	case transform.FullRange && geometry.DType == "uint8":
+		return geometry.Physical(nifti.Range{Min: 0, Max: math.MaxUint8}), nil
+	case transform.FullRange || !transform.WindowActive || !(asked.Min < asked.Max):
+		found, err := codes()
+		// Full range means that of the data: an MRI with values up to 1000 would be nearly black in the range of int16.
+		if transform.FullRange && found.Min == found.Max {
+			switch geometry.DType {
+			case "int16":
+				found = nifti.Range{Min: math.MinInt16, Max: math.MaxInt16}
+			case "uint16":
+				found = nifti.Range{Min: 0, Max: math.MaxUint16}
 			}
-			return lo, hi
 		}
-		return transform.WindowMin, transform.WindowMax
+		return geometry.Physical(found), err
+	case transform.WindowIsPhysical:
+		return asked, nil
+	default:
+		return geometry.Physical(asked), nil
 	}
-	return volume.RawMin, volume.RawMax
 }
 
 func parseNonNegativeInt(raw string, fallback int) int {
@@ -11254,43 +11237,32 @@ func histogramForUploadImage(img image.Image, binCount int, channelIndices []int
 	}, nil
 }
 
-func histogramForNiftiScalarVolume(volume nifti.Volume, binCount int) (uploadHistogramResponse, error) {
-	if binCount < uploadHistogramMinBins {
-		binCount = uploadHistogramMinBins
-	}
-	if binCount > uploadHistogramMaxBins {
-		binCount = uploadHistogramMaxBins
-	}
-	if volume.BytesPerVoxel <= 0 || len(volume.Data) < volume.BytesPerVoxel {
-		return uploadHistogramResponse{}, errors.New("scalar volume histogram source has no voxels")
-	}
-	voxelCount := len(volume.Data) / volume.BytesPerVoxel
-	stride := uploadScalarVolumeHistogramStride(voxelCount)
-	counts := make([]int, binCount)
-	valueRange := volume.RawMax - volume.RawMin
-	sampleCount := 0
-	for voxelIndex := 0; voxelIndex < voxelCount; voxelIndex += stride {
-		offset := voxelIndex * volume.BytesPerVoxel
-		value := nifti.Scalar(volume.Data, offset, volume.DType, volume.BytesPerVoxel)
-		if !numberIsFinite(value) {
-			continue
-		}
-		binIndex := 0
-		if valueRange > 0 {
-			binIndex = int(math.Floor(((value - volume.RawMin) / valueRange) * float64(binCount)))
-			if binIndex < 0 {
-				binIndex = 0
-			} else if binIndex >= binCount {
-				binIndex = binCount - 1
+// histogramForNiftiVolume counts the codes of a volume, of a large one evenly spread samples.
+func histogramForNiftiVolume(volume *nifti.Volume, codes nifti.Range, binCount int) (uploadHistogramResponse, error) {
+	counts, sampleCount := make([]int, binCount), 0
+	stride := int64(uploadScalarVolumeHistogramStride(int(volume.VolumeBytes() / int64(volume.BytesPerVoxel))))
+	next := int64(0)
+	err := volume.Codes(func(first int64, values []float64) {
+		for ; next < first+int64(len(values)); next += stride {
+			value := values[next-first]
+			if !numberIsFinite(value) {
+				continue
 			}
+			bin := 0
+			if codes.Max > codes.Min {
+				bin = clampInt(int((value-codes.Min)/(codes.Max-codes.Min)*float64(binCount)), 0, binCount-1)
+			}
+			counts[bin]++
+			sampleCount++
 		}
-		counts[binIndex]++
-		sampleCount++
+	})
+	if err != nil {
+		return uploadHistogramResponse{}, err
 	}
 	if sampleCount == 0 {
 		return uploadHistogramResponse{}, errors.New("scalar volume histogram source has no sampled voxels")
 	}
-	channels := []int{volume.ChannelIndex}
+	channels := []int{volume.Channel}
 	return uploadHistogramResponse{
 		Bins:        binCount,
 		DType:       volume.DType,
@@ -11299,11 +11271,11 @@ func histogramForNiftiScalarVolume(volume nifti.Volume, binCount int) (uploadHis
 		SampleCount: sampleCount,
 		Histogram: uploadHistogramPayload{
 			Bins:           counts,
-			Edges:          uploadHistogramEdges(volume.RawMin, volume.RawMax, binCount),
-			Min:            volume.RawMin,
-			Max:            volume.RawMax,
+			Edges:          uploadHistogramEdges(codes.Min, codes.Max, binCount),
+			Min:            codes.Min,
+			Max:            codes.Max,
 			ChannelIndices: channels,
-			TimeIndex:      volume.TimeIndex,
+			TimeIndex:      volume.Time,
 		},
 	}, nil
 }

@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/imagingtest"
 	"golang.org/x/image/tiff"
 )
 
@@ -108,5 +109,48 @@ func TestTheHeaderOfATIFFFileIsReadWithoutItsPixels(t *testing.T) {
 		if used := after.TotalAlloc - before.TotalAlloc; !ok || used > pixels/16 {
 			t.Errorf("%s: readable = %t, %d bytes of memory for a header", name, ok, used)
 		}
+	}
+}
+
+// A slice needs its plane in memory, and the viewer and the histogram go through the volume in small pieces.
+func TestTheVoxelsOfANiftiFileStayInTheFile(t *testing.T) {
+	control := newImagingTest(t, "", "")
+	upload := func(width, height, depth uint16) string {
+		header := imagingtest.Nifti1{}.Bytes()
+		for index, length := range []uint16{width, height, depth} {
+			binary.LittleEndian.PutUint16(header[42+index*2:], length)
+		}
+		fileID := uploadNamedFileForProxyTest(t, control.router, "volume.nii", header)
+		size := 352 + 2*int64(width)*int64(height)*int64(depth)
+		if err := os.Truncate(uploadedSourcePathForTest(t, control.root, fileID), size); err != nil {
+			t.Fatal(err)
+		}
+		return fileID
+	}
+	volume := upload(512, 512, 128)
+	for _, route := range []string{"/slice?axis=x&x=9", "/slice?axis=y&y=9", "/slice?axis=z&z=9", "/preview", "/viewer", "/histogram"} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		answer := getAsOwner(t, control.router, "/v2/uploads/"+volume+route, nil)
+		runtime.ReadMemStats(&after)
+		if used := after.TotalAlloc - before.TotalAlloc; answer.Code != http.StatusOK || used > 8<<20 {
+			t.Errorf("%s: status = %d, %d bytes of memory for a volume of %d", route, answer.Code, used, 512*512*128*2)
+		}
+	}
+
+	large := upload(20_000, 20_000, 1)
+	for _, route := range []string{"/slice?axis=z&z=0", "/preview", "/display"} {
+		if answer := getAsOwner(t, control.router, "/v2/uploads/"+large+route, nil); answer.Code != http.StatusRequestEntityTooLarge {
+			t.Errorf("%s, 20,000 x 20,000: status = %d, body = %s", route, answer.Code, answer.Body)
+		}
+	}
+	release, err := previewInFlightBudget.admit(defaultPreviewInFlightBytes)
+	if err != nil {
+		t.Fatalf("a slice kept its memory: %v", err)
+	}
+	answer := getAsOwner(t, control.router, "/v2/uploads/"+volume+"/slice?axis=z&z=9", nil)
+	release()
+	if answer.Code != http.StatusServiceUnavailable || answer.Header().Get("Retry-After") != "1" {
+		t.Errorf("while all memory is in use: status = %d, body = %s", answer.Code, answer.Body)
 	}
 }

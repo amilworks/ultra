@@ -3182,8 +3182,8 @@ func TestNiftiThumbnailIgnoresLegacyDecompressedSidecar(t *testing.T) {
 	if err != nil {
 		t.Fatalf("preflight authenticated gzip source: %v", err)
 	}
-	if plan.path != path || !plan.gzipped {
-		t.Fatalf("thumbnail plan selected path=%q gzipped=%v, want authenticated gzip source", plan.path, plan.gzipped)
+	if plan.decompressionWork <= 0 {
+		t.Fatalf("thumbnail plan = %+v, want the work of unpacking the authenticated gzip source", plan)
 	}
 	if _, err := renderNiftiThumbnailPNG(path, httptest.NewRequest(http.MethodGet, "/thumbnail", nil), newByteAdmissionBudget(defaultThumbnailInFlightBytes)); err != nil {
 		t.Fatalf("render authenticated gzip source with stale sidecar present: %v", err)

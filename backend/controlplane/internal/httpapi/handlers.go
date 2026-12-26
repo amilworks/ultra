@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"archive/zip"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -4140,115 +4139,6 @@ func (deps ServerDeps) handleListShareTargets(w http.ResponseWriter, r *http.Req
 		people++
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"targets": targets})
-}
-
-func (deps ServerDeps) handleDownloadResourceCollection(w http.ResponseWriter, r *http.Request) {
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	principal := principalFromRequest(r)
-	collection, members, err := deps.resources.Select(r.Context(), resources.Owner(principal), chi.URLParam(r, "collection_id"))
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-
-	archiveName := strings.TrimSpace(collection.Name)
-	if archiveName == "" {
-		archiveName = collection.CollectionID
-	}
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", archiveName+".zip"))
-	w.WriteHeader(http.StatusOK)
-	archive := zip.NewWriter(w)
-	defer archive.Close()
-
-	usedEntryNames := map[string]int{}
-	uniqueEntryName := func(name string) string {
-		if strings.TrimSpace(name) == "" {
-			name = "resource"
-		}
-		count := usedEntryNames[name]
-		usedEntryNames[name] = count + 1
-		if count == 0 {
-			return name
-		}
-		extension := filepath.Ext(name)
-		return fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(name, extension), count, extension)
-	}
-
-	skipped := 0
-	for _, member := range members {
-		resource, memberErr := deps.Store.GetResourceForUser(r.Context(), member.ResourceID, principal.UserID, principal.OrgID)
-		if memberErr != nil {
-			skipped++
-			continue
-		}
-		path, pathErr := resolveCatalogResourcePath(root, resource)
-		if pathErr != nil {
-			skipped++
-			continue
-		}
-		info, statErr := os.Stat(path)
-		if statErr != nil {
-			skipped++
-			continue
-		}
-		memberName := strings.TrimSpace(resource.OriginalName)
-		if memberName == "" {
-			memberName = resource.ResourceID
-		}
-		if info.IsDir() {
-			base := uniqueEntryName(memberName)
-			walkErr := filepath.Walk(path, func(memberPath string, fileInfo os.FileInfo, walkErr error) error {
-				if walkErr != nil || fileInfo == nil || !fileInfo.Mode().IsRegular() {
-					return nil
-				}
-				relative, relErr := filepath.Rel(path, memberPath)
-				if relErr != nil {
-					return nil
-				}
-				file, openErr := os.Open(memberPath)
-				if openErr != nil {
-					return nil
-				}
-				defer file.Close()
-				entry, entryErr := archive.Create(base + "/" + filepath.ToSlash(relative))
-				if entryErr != nil {
-					return entryErr
-				}
-				_, copyErr := io.Copy(entry, file)
-				return copyErr
-			})
-			if walkErr != nil {
-				// Zip-writer/client write failure mid-stream: nothing more to send.
-				return
-			}
-			continue
-		}
-		file, openErr := os.Open(path)
-		if openErr != nil {
-			skipped++
-			continue
-		}
-		entry, entryErr := archive.Create(uniqueEntryName(memberName))
-		if entryErr != nil {
-			file.Close()
-			return
-		}
-		if _, copyErr := io.Copy(entry, file); copyErr != nil {
-			file.Close()
-			return
-		}
-		file.Close()
-	}
-	if skipped > 0 {
-		if entry, entryErr := archive.Create("SKIPPED.txt"); entryErr == nil {
-			fmt.Fprintf(entry, "%d member resource(s) could not be read and were skipped\n", skipped)
-		}
-	}
 }
 
 func (deps ServerDeps) handleDownloadResource(w http.ResponseWriter, r *http.Request) {

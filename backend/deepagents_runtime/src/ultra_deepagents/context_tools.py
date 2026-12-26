@@ -590,15 +590,6 @@ def _find_artifact_descriptor(
     return None
 
 
-def artifact_source_path(context: AgentRunContext, descriptor: dict[str, Any]) -> Path | None:
-    """Resolve a prior-artifact descriptor to its durable host path under the artifact store.
-
-    Public entry point so other tool modules (e.g. BisQue upload) reuse the exact
-    same resolution rules instead of re-deriving artifact-store paths.
-    """
-    return _artifact_source_path(context, descriptor)
-
-
 def _artifact_source_path(context: AgentRunContext, descriptor: dict[str, Any]) -> Path | None:
     artifact_store_root = Path(context.artifact_root).expanduser().resolve().parent
     candidates = [

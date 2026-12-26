@@ -61,6 +61,8 @@ struct Shared {
 
 /// See the [module](self).
 pub(crate) struct BackgroundCompiler {
+    /// Whether programs may be compiled that nobody needs yet.
+    may_begin: bool,
     shared: Rc<RefCell<Shared>>,
     /// Lives as long as the device may call it.
     _create: Closure<dyn Fn(JsValue) -> Result<JsValue, JsValue>>,
@@ -74,7 +76,7 @@ impl fmt::Debug for BackgroundCompiler {
 
 impl BackgroundCompiler {
     /// For a `GPUDevice`.
-    pub(crate) fn new(device: &JsValue) -> Self {
+    pub(crate) fn new(device: &JsValue, may_begin: bool) -> Self {
         let device: Device = device.clone().unchecked_into();
         let shared = Rc::<RefCell<Shared>>::default();
         let (plain, target, state) = (device.create(), device.clone(), Rc::clone(&shared));
@@ -96,7 +98,7 @@ impl BackgroundCompiler {
             }
         });
         device.set_create(create.as_ref());
-        Self { shared, _create: create }
+        Self { may_begin, shared, _create: create }
     }
 
     /// Lets wgpu make a pipeline. Returns whether it asked the device in the way that is
@@ -137,5 +139,20 @@ impl Compiler for BackgroundCompiler {
 
     fn is_waiting(&self) -> bool {
         false
+    }
+
+    fn may_begin(&self) -> bool {
+        self.may_begin
+    }
+
+    fn begin(&mut self, number: usize, create: &dyn Fn() -> wgpu::RenderPipeline) -> bool {
+        match self.shared.borrow().begun.get(&number) {
+            Some(Begun::Compiling) => return true,
+            Some(Begun::Finished(_)) => return false,
+            None => {}
+        }
+        // If wgpu has asked for something else, this program was waited for. One is enough.
+        (_, self.may_begin) = self.call(Call::Begin(number), create);
+        self.may_begin
     }
 }

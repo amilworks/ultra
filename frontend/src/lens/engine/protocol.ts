@@ -528,6 +528,9 @@ export type RenderCommand =
       machine: Machine;
       /** How often the GPU was lost before. */
       retreat: number;
+      /** Whether programs may be compiled that nobody needs yet. Not after a renderer has stopped,
+       * because one of them may have been the reason. */
+      mayCompileAhead: boolean;
     }
   /** `file` is the number under which the data workers know it. */
   | { kind: "open"; file: number; info: SourceInfo }

@@ -21,9 +21,9 @@ mod screen;
 
 use std::collections::BTreeMap;
 
-use lens_core::num;
+use lens_core::{num, view::VolumeMode};
 
-use crate::frame::{Pass, Rect};
+use crate::frame::{Pass, PassKind, Rect, VolumePass};
 use costs::{Costs, Kind, Tally, Work};
 use progress::Progress;
 pub use quality::Quality;
@@ -252,6 +252,22 @@ impl Pacing {
     /// What will be drawn soon if nothing changes: previews and exact pictures.
     pub fn likely(&self) -> impl Iterator<Item = Pass> {
         self.pacers.values().flat_map(Pacer::likely)
+    }
+
+    /// One of the pictures that a volume would need with other projections: first, for each of
+    /// `modes`, the one that comes at once, and then for each the exact one. `None` after the last
+    /// one, and unless a volume is all that is shown.
+    #[must_use]
+    pub fn later(&self, modes: &[VolumeMode], place: usize) -> Option<Pass> {
+        let mut pacers = self.pacers.values();
+        let (pacer, None) = (pacers.next()?, pacers.next()) else { return None };
+        let qualities = [pacer.rung.quality()?, Quality::EXACT];
+        let quality = qualities.get(place.checked_div(modes.len())?)?;
+        let mut pass = pacer.wanted.clone()?;
+        let PassKind::Volume(volume) = &mut pass.kind else { return None };
+        volume.mode = *modes.get(place % modes.len())?;
+        volume.plane_distance = VolumePass::distance(volume.mode);
+        Some(quality.apply(&pass))
     }
 
     /// Whether nothing has been drawn yet for a viewport that should show something, not even

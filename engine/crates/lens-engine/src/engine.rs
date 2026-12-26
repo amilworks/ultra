@@ -8,7 +8,7 @@ use std::{
 
 use lens_core::{
     BrickStats, Failure, SourceError, SourceInfo,
-    view::{Camera, Gesture, Stage, View},
+    view::{Camera, ChannelView, Gesture, Stage, View, VolumeMode},
 };
 use lens_gpu::{Preparation, Reading, Renderer, Target};
 use lens_plan::{
@@ -17,7 +17,7 @@ use lens_plan::{
     pacing::{Pacing, Stroke},
 };
 
-use crate::stopwatch::Stopwatch;
+use crate::{ahead::Ahead, stopwatch::Stopwatch};
 
 /// Milliseconds since some fixed moment.
 #[derive(Clone)]
@@ -136,6 +136,7 @@ pub struct Engine {
     held_up: bool,
     /// Whether something has been drawn since the GPU was last seen to draw.
     unproven: bool,
+    ahead: Ahead,
     /// When to plan again although nothing has happened.
     plan_at: Option<f64>,
     hold: Option<Hold>,
@@ -169,6 +170,7 @@ impl Engine {
             unprepared: false,
             held_up: false,
             unproven: false,
+            ahead: Ahead::default(),
             plan_at: None,
             hold: None,
             seen: HashMap::new(),
@@ -378,15 +380,51 @@ impl Engine {
             self.told = report.clone();
             tick.report = Some(report);
         }
-        let soon = self.changed
+        let is_busy = self.changed
             || self.unprepared
             || !self.arrived.is_empty()
-            || self.stopwatch.is_running()
-            || is_checking;
+            || self.stopwatch.is_running();
         let held_until = self.hold.as_ref().map(|hold| hold.until);
-        let times = [self.pacing.wake(now), self.plan_at, held_until, soon.then_some(now)];
-        tick.wake = times.into_iter().flatten().reduce(f64::min);
+        let times = [self.pacing.wake(now), self.plan_at, held_until, is_busy.then_some(now)];
+        let next = times.into_iter().flatten().reduce(f64::min);
+        // While samples are on their way there is always another plan to come.
+        let ahead = if next.is_none() {
+            self.look_ahead(now, !is_checking)
+        } else {
+            self.ahead.interrupt(!is_checking);
+            None
+        };
+        let checked = self.renderer.is_checking().then_some(now);
+        tick.wake = [next, checked, ahead].into_iter().flatten().reduce(f64::min);
         tick
+    }
+
+    /// Begins the programs of what somebody may choose next. Returns when to look again.
+    fn look_ahead(&mut self, now: f64, is_drawn: bool) -> Option<f64> {
+        let Self { planner, pacing, renderer, ahead, .. } = self;
+        // Masks are seen from outside. Where nothing else is shown nobody can choose a projection.
+        let is_mask = |channel: &ChannelView| channel.window.is_some_and(|it| it.width() == 0.0);
+        if planner.view()?.channels.iter().all(is_mask) {
+            return None;
+        }
+        let modes = VolumeMode::of(planner.source()?);
+        while renderer.may_begin()
+            && let Some(pass) = pacing.later(modes, ahead.place() / Renderer::PROGRAMS)
+        {
+            let calm_at = ahead.calm_at(now)?;
+            if calm_at > now {
+                return Some(calm_at);
+            }
+            if renderer.begin(&pass, ahead.place() % Renderer::PROGRAMS) {
+                let (at, is_due) = ahead.wait(now, is_drawn);
+                if is_due {
+                    renderer.check();
+                }
+                return Some(at);
+            }
+            ahead.go_on();
+        }
+        None
     }
 
     /// Copies blocks to the GPU, at least one, until the time for it is used up.

@@ -62,10 +62,13 @@ impl BlockData for Samples {
 }
 
 /// Browsers compile programs in the background, but only for `WebGPU`.
-fn renderer(gpu: Gpu) -> Renderer {
+#[cfg_attr(not(feature = "webgpu"), expect(unused_variables, reason = "all are waited for"))]
+fn renderer(gpu: Gpu, may_compile_ahead: bool) -> Renderer {
     #[cfg(feature = "webgpu")]
     if let Some(device) = gpu.device.as_webgpu() {
-        let compiler = BackgroundCompiler::new(device.as_ref());
+        // A processor that also does the work of the GPU has enough to do.
+        let may_begin = may_compile_ahead && !gpu.caps().software;
+        let compiler = BackgroundCompiler::new(device.as_ref(), may_begin);
         return Renderer::with_compiler(gpu, Box::new(compiler));
     }
     Renderer::new(gpu)
@@ -83,6 +86,7 @@ fn text(value: &impl Serialize) -> Result<String, JsError> {
 impl LensRenderer {
     /// Opens the GPU for a canvas. `machine` is JSON of the type `Machine`. `retreat` is
     /// how often the GPU was lost before; each time the renderer uses less memory.
+    /// `may_compile_ahead` says whether programs may be compiled that nobody needs yet.
     ///
     /// # Errors
     /// When there is no GPU for this module.
@@ -90,6 +94,7 @@ impl LensRenderer {
         canvas: web_sys::OffscreenCanvas,
         machine: String,
         retreat: u32,
+        may_compile_ahead: bool,
     ) -> Result<Self, JsError> {
         let machine: Machine = parse(&machine)?;
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
@@ -108,7 +113,7 @@ impl LensRenderer {
             view_formats: Vec::new(),
         };
         let limits = machine.limits(gpu.caps(), retreat);
-        let engine = Engine::new(limits, Clock::new(now), renderer(gpu));
+        let engine = Engine::new(limits, Clock::new(now), renderer(gpu, may_compile_ahead));
         Ok(Self { engine, surface, config, stale: true, behind: false, reading: None })
     }
 

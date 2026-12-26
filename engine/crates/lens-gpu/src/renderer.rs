@@ -63,6 +63,10 @@ fn sheet_of<'a>(slot: &'a mut Option<Sheet>, gpu: &Gpu, size: UVec2) -> &'a Shee
 }
 
 impl Renderer {
+    /// The most programs that a pass needs: one that draws its rays, and one that makes pixels of
+    /// them.
+    pub const PROGRAMS: usize = 2;
+
     /// A renderer with nothing to show.
     #[must_use]
     pub fn new(gpu: Gpu) -> Self {
@@ -118,6 +122,19 @@ impl Renderer {
     pub fn prepare(&mut self, pass: &Pass) -> Preparation {
         let Self { gpu, atlas, programs, .. } = self;
         atlas.as_ref().map_or(Preparation::Ready, |atlas| programs.prepare(gpu, pass, atlas))
+    }
+
+    /// Whether programs that nobody needs yet may be [begun](Self::begin).
+    #[must_use]
+    pub fn may_begin(&self) -> bool {
+        self.programs.may_begin()
+    }
+
+    /// Begins one of the [`PROGRAMS`](Self::PROGRAMS) of a pass that may be drawn later. Returns
+    /// whether it is on its way. If not, it is there, or the pass does not need so many.
+    pub fn begin(&mut self, pass: &Pass, which: usize) -> bool {
+        let Self { gpu, atlas, programs, .. } = self;
+        atlas.as_ref().is_some_and(|atlas| programs.begin(gpu, pass, which, atlas))
     }
 
     /// Whether no program has been compiled yet, and the first one will hold everything up.

@@ -415,6 +415,15 @@ pub struct VolumePass {
 }
 
 impl VolumePass {
+    /// Distance between the planes of an exact picture: see [`Self::plane_distance`].
+    #[must_use]
+    pub const fn distance(mode: VolumeMode) -> f32 {
+        match mode {
+            VolumeMode::Mean => 1.0,
+            VolumeMode::Maximum | VolumeMode::Composite | VolumeMode::Surface => 0.5,
+        }
+    }
+
     /// The pixels that show the visible box, and at most two more on every side. `pixels` is
     /// the size of the pass.
     #[must_use]

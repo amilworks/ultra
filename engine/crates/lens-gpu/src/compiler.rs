@@ -18,6 +18,17 @@ pub trait Compiler: fmt::Debug {
 
     /// Whether [`compile`](Self::compile) returns only when the program is there.
     fn is_waiting(&self) -> bool;
+
+    /// Whether programs that nobody needs yet may be [begun](Self::begin).
+    fn may_begin(&self) -> bool {
+        false
+    }
+
+    /// Begins a program that may be needed later, and returns whether it is on its way. What is
+    /// wrong with it is heard when it is needed.
+    fn begin(&mut self, _number: usize, _create: &dyn Fn() -> wgpu::RenderPipeline) -> bool {
+        false
+    }
 }
 
 /// Waits for the driver.

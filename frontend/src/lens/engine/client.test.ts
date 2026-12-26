@@ -911,3 +911,29 @@ describe("a data worker that has grown with a file", () => {
     },
   );
 });
+
+describe("a renderer that takes the place of another", () => {
+  // One of these programs may have been the reason why the first one has stopped.
+  it("compiles nothing that nobody needs yet, however much later that is", async () => {
+    const world = build();
+    await settle();
+    const clock = vi.spyOn(performance, "now");
+    const may = () => world.latest().all("init")[0].mayCompileAhead;
+    expect(may()).toBe(true);
+    for (const now of [0, 600_000]) {
+      clock.mockReturnValue(now);
+      world.latest().say(lost);
+      await settle();
+      expect(may()).toBe(false);
+    }
+  });
+
+  it("goes on compiling ahead if a data worker is what has stopped", async () => {
+    const world = build();
+    await settle();
+    world.datas[0].stop("crash", "trap");
+    await settle();
+    expect(world.renders).toHaveLength(2);
+    expect(world.latest().all("init")[0].mayCompileAhead).toBe(true);
+  });
+});

@@ -258,7 +258,7 @@ const receiveBlock = (message: BlockEvent) => {
 };
 
 const init = async (command: Extract<RenderCommand, { kind: "init" }>) => {
-  const { canvas, graphics, machine, module, retreat } = command;
+  const { canvas, graphics, machine, module, retreat, mayCompileAhead } = command;
   ports = command.ports;
   isHandheld = machine.handheld;
   for (const port of ports) hear(port, receiveBlock);
@@ -276,7 +276,8 @@ const init = async (command: Extract<RenderCommand, { kind: "init" }>) => {
     await bindings.default({ module_or_path: module });
     reason = "no-gpu";
     // Both modules have the same class.
-    const opening = bindings.LensRenderer.open(canvas, JSON.stringify(machine), retreat);
+    const { LensRenderer } = bindings;
+    const opening = LensRenderer.open(canvas, JSON.stringify(machine), retreat, mayCompileAhead);
     renderer = await inTime(opening as Promise<LensRenderer>, OPEN_MS);
     if (graphics === "webgl") gl = canvas.getContext("webgl2");
     self.setInterval(wake, PULSE_MS);

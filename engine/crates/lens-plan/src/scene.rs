@@ -427,7 +427,7 @@ impl<'a> Scene<'a> {
             high: first.from_base(sight.high),
             faces: self.faces(sight, &first, labels),
             mode: style.mode,
-            plane_distance: if style.mode == VolumeMode::Mean { 1.0 } else { 0.5 },
+            plane_distance: VolumePass::distance(style.mode),
             extinction: narrow(style.density / space.finest_spacing()),
             floor: narrow(style.floor),
             // Flat matter can be exactly as bright as the threshold.

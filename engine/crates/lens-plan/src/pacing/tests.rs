@@ -1271,3 +1271,23 @@ fn a_picture_that_somebody_waits_for_does_not_rest_first() {
         assert_eq!(pacing.next(16.0, |_| true).is_some(), is_waited_for);
     }
 }
+
+/// Somebody who chooses another projection sees its rough picture first.
+#[test]
+fn the_rough_pictures_of_all_projections_come_before_the_exact_ones() {
+    let exact = pass(Look::Volume, UVec2::splat(800), 0.0);
+    let mut pacing = Pacing::default();
+    pacing.want(std::slice::from_ref(&exact), 0.0);
+    let (_, strokes) = pacing.next(0.0, |_| true).unwrap();
+    let rough = &strokes[0].1;
+    assert!(rough.rect.size.cmplt(exact.rect.size).all());
+    let mean = |maximum: &Pass| {
+        let mut pass = maximum.clone();
+        let PassKind::Volume(volume) = &mut pass.kind else { panic!("not a volume") };
+        (volume.mode, volume.plane_distance) = (VolumeMode::Mean, 2.0 * volume.plane_distance);
+        pass
+    };
+    let modes = [VolumeMode::Mean, VolumeMode::Maximum];
+    let later: Vec<_> = (0..).map_while(|place| pacing.later(&modes, place)).collect();
+    assert_eq!(later, [mean(rough), rough.clone(), mean(&exact), exact]);
+}

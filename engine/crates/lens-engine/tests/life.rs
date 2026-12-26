@@ -77,15 +77,23 @@ impl<D: BlockData> BlockData for Copying<D> {
 #[derive(Clone, Debug, Default)]
 struct Slow {
     asked: Arc<Mutex<BTreeMap<usize, u32>>>,
+    /// Whether it also compiles what nobody needs yet.
+    may_begin: bool,
 }
 
 impl Slow {
-    const OFTEN: u32 = 25;
+    /// Longer than anybody may have to wait for a program that is not needed yet.
+    const OFTEN: u32 = 40;
 
     /// Programs that were begun, and those that are ready.
     fn count(&self) -> (usize, usize) {
         let asked = self.asked.lock().unwrap();
         (asked.len(), asked.values().filter(|asked| **asked > Self::OFTEN).count())
+    }
+
+    /// Programs that are on their way.
+    fn compiles(&self) -> usize {
+        self.asked.lock().unwrap().values().filter(|asked| **asked < Self::OFTEN).count()
     }
 }
 
@@ -104,6 +112,18 @@ impl Compiler for Slow {
 
     fn is_waiting(&self) -> bool {
         false
+    }
+
+    fn may_begin(&self) -> bool {
+        self.may_begin
+    }
+
+    /// The last question is that of somebody who needs the program.
+    fn begin(&mut self, number: usize, _create: &dyn Fn() -> wgpu::RenderPipeline) -> bool {
+        let mut asked = self.asked.lock().unwrap();
+        let asked = asked.entry(number).or_default();
+        *asked = Self::OFTEN.min(*asked + 1);
+        *asked < Self::OFTEN
     }
 }
 
@@ -184,6 +204,13 @@ impl Host {
         self.engine.block_arrived(job.id, stats, Box::new(data));
     }
 
+    /// Shows another file.
+    fn go_to(&mut self, recipe: &Recipe) {
+        self.phantom = Phantom::shapes(recipe);
+        self.engine.open(self.phantom.info.clone()).unwrap();
+        self.engine.set_view(&view(&self.phantom.info, Window::new(0.0, 255.0)));
+    }
+
     /// Turns the volume with every tick, and says after how many more it is exact again.
     fn turn(&mut self) -> u32 {
         for _ in 0..10 {
@@ -243,7 +270,6 @@ fn a_picture_becomes_exact_and_then_nothing_happens() {
 #[test]
 fn a_picture_is_called_exact_once_the_gpu_is_known_to_draw() {
     let mut host = Host::new(1);
-    let is_exact = |host: &Host| host.report.viewports.iter().all(|v| v.exact);
     // Everything is drawn, and nothing else is awaited.
     let mut is_waiting = false;
     while !is_waiting {
@@ -695,4 +721,182 @@ fn whoever_waits_for_the_exact_pictures_gets_them_sooner() {
     };
     let [sooner, later] = [true, false].map(turn);
     assert!(sooner + 80.0 < later, "exact after {sooner} ms, and else after {later}");
+}
+
+/// A stage with a single viewport.
+fn only(look: Look, edge: u32) -> Stage {
+    stage(edge, edge, vec![viewport(look, UVec2::splat(edge), 1.0)])
+}
+
+/// A host that shows nothing but a volume, with a compiler that also begins what nobody needs yet.
+fn volume_alone(edge: u32) -> (Host, Slow) {
+    let compiler = Slow { may_begin: true, ..Slow::default() };
+    let mut host = Host::with(1, Renderer::with_compiler(gpu(), Box::new(compiler.clone())));
+    host.engine.set_stage(only(Look::Volume, edge));
+    (host, compiler)
+}
+
+/// Ticks until something is so, and says what time it is then.
+fn until(host: &mut Host, is_so: impl Fn(&Host) -> bool) -> f64 {
+    let start = host.ticks;
+    loop {
+        host.tick();
+        if is_so(host) {
+            return host.now();
+        }
+        assert!(host.ticks - start < 2000, "never: {:?}", host.report);
+    }
+}
+
+fn is_exact(host: &Host) -> bool {
+    host.report.viewports.iter().all(|viewport| viewport.exact)
+}
+
+/// Somebody who looks at a volume may choose another projection next.
+#[test]
+fn at_rest_the_programs_of_other_projections_are_compiled() {
+    let (mut host, compiler) = volume_alone(800);
+    let at = until(&mut host, is_exact);
+    let (needed, ready) = compiler.count();
+    assert_eq!(needed, ready);
+    let calm = until(&mut host, |_| compiler.count().0 > needed) - at;
+    assert!((2900.0..3100.0).contains(&calm), "after {calm} ms");
+    // One after the other, although each of them takes long: the GPU has drawn a pixel meanwhile.
+    let mut pixels = 0;
+    for _ in 0..1000 {
+        pixels += u32::from(host.tick().wake == Some(host.now()));
+        assert!(compiler.compiles() <= 1);
+    }
+    assert_eq!((pixels, compiler.compiles()), (1, 0));
+    // At least one for each of the three others, and nobody has asked for them yet.
+    let (begun, ready) = compiler.count();
+    assert!(begun >= needed + 3 && ready == needed, "{begun}, {ready}, {needed}");
+    assert_eq!(host.tick(), Tick::default(), "then there is nothing to do any more");
+}
+
+#[test]
+fn a_projection_that_was_compiled_ahead_is_drawn_at_once() {
+    use VolumeMode::{Composite, Maximum, Mean, Surface};
+    // The large one has a preview, and a pixel of the small one several rays.
+    for edge in [800, 100] {
+        let (mut host, compiler) = volume_alone(edge);
+        host.rest();
+        let (begun, _) = compiler.count();
+        let mut view = plain(&host.phantom);
+        for mode in [Composite, Surface, Mean, Maximum] {
+            view.volume.mode = mode;
+            host.engine.set_view(&view);
+            assert!(host.tick().show, "{mode:?} is there with the next refresh");
+            until(&mut host, is_exact);
+            assert_eq!(compiler.count().0, begun, "{mode:?} needs nothing else");
+        }
+    }
+}
+
+#[test]
+fn whatever_happens_comes_before_programs_for_later() {
+    let (mut host, compiler) = volume_alone(800);
+    // Samples are on their way for eight seconds.
+    host.delay = 500;
+    for _ in 0..450 {
+        host.tick();
+    }
+    let (needed, ready) = compiler.count();
+    assert_eq!(needed, ready);
+    host.delay = 1;
+    until(&mut host, is_exact);
+    until(&mut host, |_| compiler.count().0 == needed + 2);
+    let asked = || compiler.asked.lock().unwrap().clone();
+    let before = asked();
+    host.engine.gesture(1, Gesture::Orbit { dx: 30.0, dy: 5.0 });
+    assert!(host.tick().show, "the gesture waits for nobody");
+    let at = until(&mut host, is_exact);
+    until(&mut host, |host| host.now() > at + 2900.0);
+    assert_eq!(asked(), before, "for three seconds nobody thinks of them");
+    host.rest();
+    assert!(compiler.count().0 > before.len(), "then it goes on");
+}
+
+/// Projections can be chosen only where a volume is all that is shown.
+#[test]
+fn beside_a_slice_nothing_is_compiled_ahead() {
+    let (mut host, compiler) = volume_alone(800);
+    let mut swapped = two_viewports();
+    (swapped.viewports[0].look, swapped.viewports[1].look) = (Look::Volume, Look::Z);
+    for stage in [two_viewports(), swapped, only(Look::Z, 800)] {
+        host.engine.set_stage(stage);
+        let ticks = host.rest();
+        assert!(ticks < 180, "nobody waits for three seconds: {ticks} ticks");
+        let (begun, ready) = compiler.count();
+        assert_eq!(begun, ready, "somebody has needed each of them");
+    }
+}
+
+/// The page would stand still for something that nobody has asked for.
+#[test]
+fn who_waits_for_the_compiler_compiles_nothing_ahead() {
+    let mut host = Host::new(1);
+    host.engine.set_stage(only(Look::Volume, 800));
+    let ticks = host.rest();
+    assert!(ticks < 180, "nobody waits for three seconds: {ticks} ticks");
+}
+
+/// Masks are seen from outside. The page offers no projection where nothing else is shown.
+#[test]
+fn for_nothing_but_masks_nothing_is_compiled_ahead() {
+    let (mut host, compiler) = volume_alone(800);
+    host.go_to(&Recipe { channels: 2, ..Recipe::default() });
+    let mut view = view(&host.phantom.info, Window::new(99.5, 99.5));
+    host.engine.set_view(&view);
+    host.rest();
+    let (begun, ready) = compiler.count();
+    assert_eq!(begun, ready, "somebody has needed each of them");
+    view.channels[1].window = Some(Window::new(0.0, 255.0));
+    host.engine.set_view(&view);
+    host.rest();
+    let (begun, ready) = compiler.count();
+    assert!(begun > ready, "beside a mask there may be other projections");
+}
+
+#[test]
+fn the_next_file_gets_its_programs_too() {
+    let (mut host, compiler) = volume_alone(800);
+    host.rest();
+    // Samples of another type need other programs.
+    host.go_to(&Recipe::default());
+    until(&mut host, is_exact);
+    let (needed, _) = compiler.count();
+    host.rest();
+    assert!(compiler.count().0 > needed);
+}
+
+/// A host whose GPU was just asked for a pixel, because the first program that nobody needs is on
+/// its way, and how many programs there are.
+fn while_a_pixel_is_drawn() -> (Host, Slow, usize) {
+    let (mut host, compiler) = volume_alone(800);
+    until(&mut host, is_exact);
+    let (needed, _) = compiler.count();
+    assert!((0..300).any(|_| host.tick().wake == Some(host.now())));
+    assert_eq!(compiler.count().0, needed + 1);
+    (host, compiler, needed + 1)
+}
+
+#[test]
+fn a_gesture_after_the_pixel_was_drawn_had_to_wait_for_nobody() {
+    let (mut host, compiler, begun) = while_a_pixel_is_drawn();
+    host.engine.gesture(1, Gesture::Orbit { dx: 3.0, dy: 1.0 });
+    host.rest();
+    assert!(compiler.count().0 > begun, "the others follow");
+}
+
+/// While the page is hidden there are no refreshes, and nobody sees when a program is there.
+#[test]
+fn a_page_that_was_hidden_for_a_minute_had_no_slow_program() {
+    let (mut host, compiler, begun) = while_a_pixel_is_drawn();
+    for asked in compiler.asked.lock().unwrap().values_mut() {
+        *asked = (*asked).max(Slow::OFTEN - 1);
+    }
+    host.clock.fetch_add(60_000, Ordering::Relaxed);
+    host.rest();
+    assert!(compiler.count().0 > begun, "the others follow");
 }

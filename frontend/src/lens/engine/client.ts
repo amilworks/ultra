@@ -144,6 +144,7 @@ export class LensEngine {
 
   private graphics: GraphicsInterface;
   private retreat = 0;
+  private mayCompileAhead = true;
   private stops: { time: number; isLoss: boolean }[] = [];
   /** Why nothing can be asked any more. */
   private over: Error | null = null;
@@ -511,14 +512,23 @@ export class LensEngine {
       data.post({ kind: "connect", port: port1 }, [port1]);
       return port2;
     });
-    const { graphics, retreat } = this;
+    const { graphics, retreat, mayCompileAhead } = this;
     const { machine } = this.platform;
     thread.post({ kind: "prepare", graphics });
     this.platform.module(graphics).then(
       (module) => {
         if (this.render !== thread) return;
         thread.post(
-          { kind: "init", module, graphics, canvas: surface, ports, machine, retreat },
+          {
+            kind: "init",
+            module,
+            graphics,
+            canvas: surface,
+            ports,
+            machine,
+            retreat,
+            mayCompileAhead,
+          },
           [surface, ...ports],
         );
         this.canDraw = true;
@@ -690,8 +700,10 @@ export class LensEngine {
       return;
     }
     const now = performance.now();
-    // Only a picture that is being drawn can be the reason for what happens to the GPU.
+    // Only a picture that is being drawn can be the reason for what happens to the GPU,
     const isLoss = reason === "lost" && this.view !== null && !this.isFinished;
+    // or a program that nobody had asked for. After that no renderer begins another one.
+    if (where === "render") this.mayCompileAhead = false;
     const recent = this.stops.filter(({ time }) => now - time < STOPS_WITHIN_MS);
     this.stops = [...recent, { time: now, isLoss }];
     const losses = this.stops.filter((stop) => stop.isLoss).length;

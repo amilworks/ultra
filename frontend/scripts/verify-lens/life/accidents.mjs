@@ -321,6 +321,7 @@ export const ACCIDENTS = [
     graphics: "webgpu",
     prelude: () => {
       self.compiled = [];
+      self.compiling = 0;
       const modules = new Map();
       const numberOf = (module) => {
         if (!modules.has(module)) modules.set(module, modules.size);
@@ -332,16 +333,43 @@ export const ACCIDENTS = [
           const { label, fragment } = description;
           const program = `${label} ${numberOf(fragment.module)} ${fragment.targets[0].format}`;
           self.compiled.push({ label, program, isOnTheSpot: !name.endsWith("Async") });
-          return original.call(this, description);
+          const result = original.call(this, description);
+          self.compiling += 1;
+          const end = () => (self.compiling -= 1);
+          Promise.resolve(result).then(end, end);
+          return result;
         };
       }
     },
     async run(visitor, scenes, scene) {
-      const volumes = pickScenes(scenes, ["maximum-tilted", "composite-tilted"]);
-      for (const each of [scene, ...volumes, scene]) {
+      const draw = async (each) => {
         await show(visitor, each);
         await expectPicture(visitor, `${this.name} ${each.name}`, each);
-      }
+      };
+      const count = () => renderer(visitor).evaluate(() => self.compiled.length);
+      const countAtRest = async () => {
+        await renderer(visitor).evaluate(async () => {
+          for (let since = performance.now(); performance.now() < since + 5000; ) {
+            if (self.compiling > 0) since = performance.now();
+            await new Promise((done) => setTimeout(done, 20));
+          }
+        });
+        return count();
+      };
+      // Two projections of the same volume.
+      const [matter, mean] = pickScenes(scenes, ["composite-tilted", "mean-from-inside"]);
+      await draw(scene);
+      await draw(matter);
+      // Somebody who looks at a volume may choose another projection next, so the programs of all
+      // follow after three seconds at rest, one by one. A processor that also does the work of the
+      // GPU has enough to do.
+      const needed = await count();
+      const atRest = await countAtRest();
+      const hasCard = visitor.where.startsWith("hardware");
+      assert.equal(atRest > needed, hasCard, `${atRest - needed} programs were compiled at rest`);
+      await draw(mean);
+      if (hasCard) assert.equal(await count(), atRest, "another projection had to wait");
+      await draw(scene);
       const compiled = await renderer(visitor).evaluate(() => self.compiled);
       const onTheSpot = compiled.filter((one) => one.isOnTheSpot).map(({ label }) => label);
       // These put the finished picture on the canvas, and are tiny.
@@ -353,6 +381,14 @@ export const ACCIDENTS = [
       const programs = compiled.map(({ program }) => program);
       const again = programs.filter((program, i) => programs.indexOf(program) !== i);
       assert.deepEqual(again, [], "programs that were compiled again");
+      if (!hasCard) return;
+      // One of them may be the reason why a renderer stops. The next one compiles what it needs.
+      await draw(matter);
+      const worker = renderer(visitor);
+      await Promise.all([worker.waitForEvent("close"), crash(worker)]);
+      await expectPicture(visitor, `${this.name} after a crash`, matter);
+      const left = await count();
+      assert.equal((await countAtRest()) - left, 0, "programs were compiled at rest after a crash");
     },
   },
   {

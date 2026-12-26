@@ -56,7 +56,7 @@ Each crate may use only crates above it. `cargo xtask check-layers` enforces thi
 | `lens-plan` | Decides: levels, bricks, loading order, eviction, page tables, quality | time and results as arguments |
 | `lens-cpu` | The definition of the picture as plain `f64` code. The judge in tests | `lens-core` |
 | `lens-gpu` | Draws a [`Frame`](crates/lens-plan/src/frame.rs) with wgpu and WGSL | the frame, not the view |
-| `lens-engine` | Planner and GPU renderer tied together. What a host uses | both |
+| `lens-engine` | Planner and GPU renderer tied together, and what is done while nobody asks for anything. What a host uses | both |
 | `lens-testkit` | Phantoms, stores in memory, picture comparison. Never shipped | `lens-cpu`, what a store looks like |
 | `lens-cli` | The program `lens`: says what an OME-Zarr folder holds, and draws it as a PNG without a browser. For tests and benchmarks | `lens-engine`, `lens-cpu`, folders |
 | `lens-web-render`, `lens-web-data` | The two WebAssembly modules: types in, types out, no logic. The first also knows how to compile programs [in the background](docs/adr/0014-programs-in-the-background.md) | the browser |

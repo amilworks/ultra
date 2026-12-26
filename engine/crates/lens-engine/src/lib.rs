@@ -18,6 +18,7 @@
 
 #![warn(missing_docs)]
 
+mod ahead;
 mod engine;
 mod machine;
 mod stopwatch;

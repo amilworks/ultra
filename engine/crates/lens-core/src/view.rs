@@ -208,6 +208,20 @@ pub enum VolumeMode {
     Surface,
 }
 
+impl VolumeMode {
+    /// Those that can show a source, the likely ones first. Labels are drawn in one way only.
+    #[must_use]
+    pub const fn of(source: &SourceInfo) -> &'static [Self] {
+        match source.semantics {
+            Semantics::Intensity => &[Self::Maximum, Self::Composite, Self::Surface, Self::Mean],
+            // Matter has the colour of the sample itself. The largest red, green and blue
+            // along a ray are from different places, and together no colour of anything.
+            Semantics::Rgb => &[Self::Mean, Self::Composite],
+            Semantics::Labels => &[],
+        }
+    }
+}
+
 /// Which resolution level a volume at rest is drawn from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -585,9 +599,7 @@ impl View {
                 view.channels = pure_colors(source, &view.channels);
                 view.mixing = Mixing::Add;
                 view.slab.projection = Projection::Mean;
-                // Matter has the colour of the sample itself. The largest red, green and blue
-                // along a ray are from different places, and together no colour of anything.
-                if view.volume.mode != VolumeMode::Composite {
+                if !VolumeMode::of(source).contains(&view.volume.mode) {
                     view.volume.mode = VolumeMode::Mean;
                 }
             }
@@ -1079,6 +1091,15 @@ mod tests {
         assert_eq!(every.map(|chosen| mode(chosen, &file)), [Mean, Mean, Composite, Mean]);
         file.semantics = Semantics::Intensity;
         assert_eq!(every.map(|chosen| mode(chosen, &file)), every);
+    }
+
+    #[test]
+    fn a_colour_picture_has_two_projections_and_labels_have_none() {
+        use VolumeMode::{Composite, Maximum, Mean, Surface};
+        let of = |semantics| VolumeMode::of(&source(3, semantics));
+        assert_eq!(of(Semantics::Rgb), [Mean, Composite]);
+        assert_eq!(of(Semantics::Intensity), [Maximum, Composite, Surface, Mean]);
+        assert_eq!(of(Semantics::Labels), []);
     }
 
     #[test]

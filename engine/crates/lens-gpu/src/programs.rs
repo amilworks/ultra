@@ -15,7 +15,7 @@ use lens_core::{VoxelType, color::Rgb, glam::UVec2, num};
 use lens_plan::frame::{Pass, PassKind, PlanePass, Rect};
 
 use crate::{
-    Gpu,
+    Gpu, Renderer,
     atlas::Atlas,
     compiler::{Compiler, Preparation},
     picture::Sheet,
@@ -124,17 +124,28 @@ impl Programs {
 
     /// Compiles what a pass needs.
     pub(crate) fn prepare(&mut self, gpu: &Gpu, pass: &Pass, atlas: &Atlas) -> Preparation {
-        let variant = Variant::new(pass, atlas.voxel);
-        let marches = self.compile(gpu, variant, atlas.is_filterable());
-        if rays_per_pixel(pass, atlas.voxel) == 1 {
-            return marches;
-        }
-        marches.max(self.compile(gpu, variant.gathering(), atlas.is_filterable()))
+        let needed = needed(pass, atlas.voxel).into_iter().flatten();
+        let compiled = needed.map(|variant| self.compile(gpu, variant, atlas.is_filterable()));
+        compiled.max().unwrap_or(Preparation::Ready)
+    }
+
+    /// Begins one of the programs that a pass may need later. Returns whether it is on its way.
+    pub(crate) fn begin(&mut self, gpu: &Gpu, pass: &Pass, which: usize, atlas: &Atlas) -> bool {
+        let needed = needed(pass, atlas.voxel);
+        let Some(variant) = needed.get(which).copied().flatten() else { return false };
+        let number = self.place(gpu, variant, atlas.is_filterable());
+        let Some((_, Program::Draft(draft))) = self.programs.get(number) else { return false };
+        self.compiler.begin(number, &|| draft.compile(gpu))
     }
 
     /// Whether [`prepare`](Self::prepare) returns only when they are there.
     pub(crate) fn are_waited_for(&self) -> bool {
         self.compiler.is_waiting()
+    }
+
+    /// Whether those that nobody needs yet may be [begun](Self::begin).
+    pub(crate) fn may_begin(&self) -> bool {
+        self.compiler.may_begin()
     }
 
     /// Whether the first one is still to come, and will be waited for.
@@ -225,18 +236,24 @@ impl Programs {
         u32::try_from(count).unwrap_or(1)
     }
 
-    fn compile(&mut self, gpu: &Gpu, variant: Variant, filterable: bool) -> Preparation {
-        let Self { layouts, compiler, programs, .. } = self;
+    /// The number of a program. A new one is a draft at first.
+    fn place(&mut self, gpu: &Gpu, variant: Variant, filterable: bool) -> usize {
+        let Self { layouts, programs, .. } = self;
         let known = programs.iter().position(|(there, _)| *there == variant);
-        let number = known.unwrap_or(programs.len());
-        if known.is_none() {
+        known.unwrap_or_else(|| {
             let pass = Some(layouts.of_pass(filterable));
             let rays = variant.gathers().map(|yields| layouts.of_rays(yields));
             // `None` stands for a group without anything. It need not be set, but Safari then
             // refuses to draw.
             let groups: Vec<_> = [pass, rays].into_iter().filter(Option::is_some).collect();
             programs.push((variant, Program::Draft(Draft::new(gpu, variant, &groups))));
-        }
+            programs.len() - 1
+        })
+    }
+
+    fn compile(&mut self, gpu: &Gpu, variant: Variant, filterable: bool) -> Preparation {
+        let number = self.place(gpu, variant, filterable);
+        let Self { compiler, programs, .. } = self;
         let Some((_, program)) = programs.get_mut(number) else { return Preparation::Compiling };
         let Program::Draft(draft) = program else { return Preparation::Ready };
         let Some(compiled) = compiler.compile(number, &|| draft.compile(gpu)) else {
@@ -312,6 +329,13 @@ fn unit(color: Rgb) -> wgpu::Color {
 const READS: f64 = 512.0;
 /// The most parts of a slab along an edge of a pixel.
 const PARTS: u32 = 16;
+
+/// The programs of a pass, in the order in which they draw.
+fn needed(pass: &Pass, voxel: VoxelType) -> [Option<Variant>; Renderer::PROGRAMS] {
+    let variant = Variant::new(pass, voxel);
+    let gathers = rays_per_pixel(pass, voxel) > 1;
+    [Some(variant), gathers.then(|| variant.gathering())]
+}
 
 /// Rays along an edge of a pixel, or parts of its slab.
 fn rays_per_pixel(pass: &Pass, voxel: VoxelType) -> u32 {

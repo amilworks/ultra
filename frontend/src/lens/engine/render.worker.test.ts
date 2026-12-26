@@ -128,6 +128,7 @@ const start = async (graphics: GraphicsInterface = "webgpu", handheld = false) =
     ports: ports as unknown as MessagePort[],
     machine: { memoryGb: 8, handheld, workers: 2 },
     retreat: 1,
+    mayCompileAhead: false,
   });
   return { engine, bindings, gpu, instantiate, open, posted, transferred, say, canvas, gl, ports };
 };
@@ -186,7 +187,7 @@ describe("the start of the render worker", () => {
     expect(posted).toEqual([{ kind: "ready", gpu: { name: "a GPU" } }]);
     expect(engine.calls.map(([name]) => name)).toEqual(["setStage", "openSource", "tick"]);
     expect(open.mock.calls).toEqual([
-      [expect.anything(), '{"memoryGb":8,"handheld":false,"workers":2}', 1],
+      [expect.anything(), '{"memoryGb":8,"handheld":false,"workers":2}', 1, false],
     ]);
   });
 

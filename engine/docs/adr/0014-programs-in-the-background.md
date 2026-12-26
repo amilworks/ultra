@@ -29,6 +29,15 @@ wgpu 31 does not offer it.
   nothing until the last one is there.
 - A program for matter or surfaces is made for all channels of the view. One that cannot be shown yet
   takes part without values, so that no program has to be compiled again when it appears.
+- When a volume is all that is shown and has been at rest for three seconds, the programs of its
+  other projections are compiled, one after the other, and first those for what is drawn at once.
+  Labels have no others, and for nothing but masks the page offers none. Whatever happens comes
+  first. While one is on its way the GPU draws a pixel. Once that has come back before the program,
+  the browser is known to compile beside drawing. Where it never does, as in Safari, a gesture has
+  to wait for the program that was begun. So there one that takes more than half a second is the
+  last one, and so is one that was in somebody's way. A renderer that takes the place of one that
+  has stopped begins none, because one of them may have been the reason, nor does one that draws
+  with a processor.
 - All other hosts wait for the driver as before, and compile one program at a time while
   nothing moves.
 
@@ -50,6 +59,20 @@ Measured with programs that no cache knew, 512³ samples of 16 bits, 1280 × 800
   error arrives where all others do.
 - WebGL2 keeps waiting: 0.2 s once for the same volume. wgpu asks for the result as soon as it
   has started compiling.
+- Another projection of a volume is there with the next refresh of the screen. Measured on an M4 Max
+  with 256 × 256 × 128 samples of 16 bits, 1000 × 700 pixels, and programs that no cache knew:
+
+  | the program is compiled | first picture | exact picture |
+  |---|---|---|
+  | Chrome, when somebody chooses the projection | 179 to 243 ms | 397 to 619 ms |
+  | Chrome, at rest | 1 ms | 138 to 222 ms |
+  | Safari 27, when somebody chooses the projection | 355 to 489 ms | 440 to 1,206 ms |
+  | Safari 27, at rest | up to 2 ms | up to 351 ms |
+
+  On a weak machine this keeps one processor busy for some seconds while nothing moves, once for
+  each kind of data. Meanwhile the volume can be turned as smoothly as ever in Chrome. In Safari the
+  picture stands still until the program is there, for up to 0.4 s here, and hardly ever twice. On
+  a slower Mac a program may well take more than half a second. Then only one is compiled at rest.
 - Safari 27 compiles in the place where it draws, whatever it is asked for. The page goes on, but
   the picture stands still. That is short only if programs are compiled quickly. Since
   [ADR 17](0017-one-type-of-texture.md) they take half as long, in Chrome too.
@@ -57,7 +80,7 @@ Measured with programs that no cache knew, 512³ samples of 16 bits, 1280 × 800
 ## Alternatives
 
 *A change to wgpu* would be the right place. Until it has one, we would have to maintain a copy
-of wgpu. *Compiling ahead*, for a volume while a slice is looked at,
-would save the wait in Chrome and move it to another moment in Safari and with WebGL2. It is
-once per computer and kind of data, so we have not built it. *Simpler programs* until the good
+of wgpu. *Compiling for a volume while a slice is looked at* would gain little: its programs are
+compiled while its samples are on their way. *Compiling ahead with WebGL2* would let the page stand
+still for a moment that nobody has caused, once for each program. *Simpler programs* until the good
 ones are there would mean even more programs.

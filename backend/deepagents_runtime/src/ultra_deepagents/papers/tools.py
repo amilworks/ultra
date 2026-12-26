@@ -37,6 +37,8 @@ MAX_EXACT_ANCHOR_CHARS = 1_024
 MAX_PDF_BYTES = 128 * 1024 * 1024
 ARXIV_TIMEOUT_SECONDS = 120.0
 RENDER_ZOOM = 2.0
+# A drawn page takes three bytes of memory for each pixel. A page of A0 has 32 million of them.
+MAX_PAGE_PIXELS = 50_000_000
 
 PAPER_PAGE_TEXT_SCHEMA = "ultra.paper-page-text.v1"
 PAPER_TEXT_CHUNK_SCHEMA = "ultra.paper-text-chunk.v1"
@@ -542,9 +544,16 @@ def render_paper_page_from_cache(
                 "cached_pdf_page_count_mismatch",
                 "Cached paper PDF page count no longer matches its manifest.",
             )
-        pixmap = document.load_page(page - 1).get_pixmap(
-            matrix=_fitz().Matrix(RENDER_ZOOM, RENDER_ZOOM), alpha=False
-        )
+        pdf_page = document.load_page(page - 1)
+        zoom = _fitz().Matrix(RENDER_ZOOM, RENDER_ZOOM)
+        size = (pdf_page.rect * zoom).irect
+        if size.width * size.height > MAX_PAGE_PIXELS:
+            raise PaperError(
+                "page_too_large",
+                f"Page {page} of {safe_paper_id} has {size.width} x {size.height} pixels. "
+                f"Pages of up to {MAX_PAGE_PIXELS // 1_000_000} million pixels are drawn.",
+            )
+        pixmap = pdf_page.get_pixmap(matrix=zoom, alpha=False)
         rendered_png_bytes = pixmap.tobytes(output="png")
     relative_path = f"paper_pages/{safe_paper_id}_page_{page:03d}.png"
     RunPaths.of_run(context).write_output(relative_path, rendered_png_bytes)

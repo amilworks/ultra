@@ -540,6 +540,26 @@ def test_a_page_that_the_paper_does_not_have_is_not_rendered(tmp_path: Path, pag
     assert failure["message"] == f"Page {page} out of range for attention with 2 pages."
 
 
+def test_a_page_is_drawn_up_to_a_number_of_pixels(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source_pdf = tmp_path / "workspace" / "attention.pdf"
+    _write_fixture_pdf(source_pdf)
+    context = _context(tmp_path)
+    ingest_pdf_file(context, source_pdf, cache_root=tmp_path / "papers")
+    pixels = 800 * 800  # a page of 400 x 400 points at the zoom of 2
+
+    monkeypatch.setattr(paper_tools, "MAX_PAGE_PIXELS", pixels)
+    drawn = _call("render_paper_page", context, paper_id="attention", page=1)
+    monkeypatch.setattr(paper_tools, "MAX_PAGE_PIXELS", pixels - 1)
+    monkeypatch.delattr(fitz.Page, "get_pixmap")
+    refused = _call("render_paper_page", context, paper_id="attention", page=2)
+
+    assert drawn["render_width_px"] * drawn["render_height_px"] == pixels
+    assert refused["error"] == "page_too_large"
+    assert "Page 2 of attention has 800 x 800 pixels." in refused["message"]
+
+
 def test_a_rendered_page_takes_the_place_of_a_link(tmp_path: Path) -> None:
     source_pdf = tmp_path / "workspace" / "attention.pdf"
     _write_fixture_pdf(source_pdf)

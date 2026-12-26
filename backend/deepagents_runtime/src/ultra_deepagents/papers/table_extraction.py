@@ -36,7 +36,6 @@ logger = logging.getLogger(__name__)
 
 _MAX_ATTESTATION_BYTES = 64 * 1024
 _MAX_RESPONSE_BYTES = 2_000_000
-_MAX_PAGE_PIXELS = 50_000_000
 _MIN_CELL_WIDTH_PX = 16.0
 _MIN_CELL_HEIGHT_PX = 12.0
 _RESPONSE_FORMAT = {"type": "json_object"}
@@ -310,8 +309,6 @@ def _request(spec: PaperTableExtractionSpec, page: dict[str, Any]) -> dict[str, 
 
 
 def _page_png(files: RunPaths, page: dict[str, Any]) -> bytes:
-    if page["render_width_px"] * page["render_height_px"] > _MAX_PAGE_PIXELS:
-        raise ToolFailure("page_too_large", "The rendered page is too large to be looked at.")
     with files.open(files.find(page["sandbox_path"])) as stream:
         png = stream.read()
     if hashlib.sha256(png).hexdigest() != page["rendered_png_sha256"]:

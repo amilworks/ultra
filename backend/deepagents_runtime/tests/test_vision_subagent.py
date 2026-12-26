@@ -17,6 +17,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
+import fitz
 import httpx
 import pytest
 from deepagents.backends import StateBackend
@@ -33,6 +34,7 @@ from ultra_deepagents.agent.subagents import (
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.papers import table_extraction
+from ultra_deepagents.papers import tools as paper_tools
 from ultra_deepagents.tool_support import RunPaths
 from ultra_deepagents.vision import client as vision_client
 from ultra_deepagents.vision.images import load_picture
@@ -1190,16 +1192,33 @@ def test_a_request_that_could_not_be_sealed_does_not_reach_the_model(
     assert not fake.calls
 
 
-@pytest.mark.parametrize(
-    ("page", "code"),
-    [
-        ({"rendered_png_sha256": "0" * 64}, "page_changed"),
-        ({"render_width_px": 10_000, "render_height_px": 10_000}, "page_too_large"),
-    ],
-)
-def test_the_model_is_not_shown_another_page_or_a_giant_one(monkeypatch, tmp_path, page, code):
+def test_the_model_is_not_shown_another_page(monkeypatch, tmp_path):
+    page = {"rendered_png_sha256": "0" * 64}
     output, fake = _extract(monkeypatch, tmp_path, _table(), page=page)
-    assert _failure(output)[0] == code
+    assert _failure(output)[0] == "page_changed"
+    assert not fake.calls
+
+
+def test_a_table_is_not_read_from_a_page_that_is_too_large_to_be_drawn(monkeypatch, tmp_path):
+    folders = {"workspace_root": str(tmp_path), "artifact_root": str(tmp_path / "outputs")}
+    run = _ctx("Read Table 1", **folders)
+    settings = _attested_settings(tmp_path, memory_root=str(tmp_path / "memory"))
+    with fitz.open() as pdf:
+        pdf.new_page(width=400, height=400)
+        pdf.save(tmp_path / "alloy.pdf")
+    paper_tools.ingest_pdf_file(run, "alloy.pdf", cache_root=tmp_path / "memory" / "papers")
+    monkeypatch.setattr(paper_tools, "MAX_PAGE_PIXELS", 800 * 800 - 1)
+    fake = _FakeModel(_ai(json.dumps(_table())))
+    monkeypatch.setattr(vision_client, "build_vision_chat_model", lambda _settings: fake)
+    tools = vision_pkg.build_vision_tools(
+        settings, artifact_dir=run.artifact_root, paper_context=run
+    )
+    (tool,) = [tool for tool in tools if tool.name == "extract_paper_table_evidence"]
+    spec = _table_spec(page=1, table_id="table-1", rows=_ROWS, columns=_COLUMNS)
+
+    output = tool.invoke({"paper_id": "alloy", "extraction_spec": spec})
+
+    assert _failure(output)[0] == "page_too_large"
     assert not fake.calls
 
 

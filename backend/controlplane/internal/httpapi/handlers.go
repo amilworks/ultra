@@ -71,6 +71,9 @@ type ServerDeps struct {
 	// run-status, run-events, run-lease, and worker-heartbeat endpoints. Empty
 	// disables worker-token auth.
 	WorkerToken string
+	// StreamsEnd is closed when the server stops. Open event streams then end, and
+	// their clients connect again and go on from their cursor.
+	StreamsEnd <-chan struct{}
 	// PublicURL is the browser-facing origin of the app (scheme://host, no
 	// trailing slash), used to make agent-facing links absolute. Empty keeps
 	// them relative, which the SPA resolves against its own origin. Only an
@@ -8955,6 +8958,8 @@ func (deps ServerDeps) streamRunEvents(w http.ResponseWriter, r *http.Request, r
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-deps.StreamsEnd:
 			return
 		case event, ok := <-events:
 			if !ok {

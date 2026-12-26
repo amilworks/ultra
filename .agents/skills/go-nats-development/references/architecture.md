@@ -58,7 +58,9 @@ is the logging convention everywhere — no logger injection, no metrics library
 - SSE: `writeSSE(w, event, payload)` (sse.go). `streamRunEvents` treats bus events only
   as WAKE-UPS and always re-reads the store for delivery — preserves cross-replica
   ordering. Heartbeat 15s, catch-up poll 1s. HTTP server Read/Write timeouts are 0
-  (SSE-friendly); ReadHeaderTimeout 10s, IdleTimeout 120s.
+  (SSE-friendly); ReadHeaderTimeout 10s, IdleTimeout 120s. A stop ends the open streams
+  (`ServerDeps.StreamsEnd`) and clients reconnect with their cursor; any other request
+  gets 10s to finish. A new long-lived handler must watch `StreamsEnd` too.
 - Perf idioms already in the codebase — reuse, don't reinvent: `singleflight.Group`
   for shared expensive snapshots, bounded LRU caches for image/tile responses, pooled
   512KiB copy buffers for uploads.

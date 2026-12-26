@@ -278,6 +278,9 @@ services:
         condition: service_healthy
       ngff-service:
         condition: service_started
+    # A stop gives running requests 10 s, then stores the events in hand and closes the
+    # database. Docker's default 10 s would cut that short.
+    stop_grace_period: 30s
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8000/v2/health"]
       interval: 5s

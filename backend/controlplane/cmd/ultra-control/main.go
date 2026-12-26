@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -13,6 +13,9 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/app"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/config"
 )
+
+// shutdownTimeout is how long the running requests get to finish when the server stops.
+const shutdownTimeout = 10 * time.Second
 
 func main() {
 	cfg := config.Load()
@@ -32,26 +35,30 @@ func main() {
 			os.Exit(1)
 		}
 		logger.Info("control-plane migration completed")
-		return
 	case "serve":
+		if err := serve(ctx, cfg, logger); err != nil {
+			logger.Error("control plane failed", "error", err)
+			os.Exit(1)
+		}
 	default:
 		logger.Error("unknown command", "command", os.Args[1])
 		os.Exit(2)
 	}
+}
 
+// serve runs the server until ctx is done or the server fails, and cleans up in both cases.
+func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	application, err := app.New(cfg)
 	if err != nil {
-		logger.Error("application setup failed", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("application setup: %w", err)
 	}
 	defer application.Close()
-
 	if err := application.Start(ctx); err != nil {
-		logger.Error("application background setup failed", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("application background setup: %w", err)
 	}
 
 	server := newControlHTTPServer(cfg, application.Handler)
+	server.RegisterOnShutdown(application.EndStreams)
 
 	errs := make(chan error, 1)
 	go func() {
@@ -63,18 +70,16 @@ func main() {
 	case <-ctx.Done():
 		logger.Info("shutting down", "signal", ctx.Err())
 	case err := <-errs:
-		if !errors.Is(err, http.ErrServerClosed) {
-			logger.Error("server failed", "error", err)
-			os.Exit(1)
-		}
+		return fmt.Errorf("server: %w", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	deadline, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
-	if err := server.Shutdown(ctx); err != nil {
-		logger.Error("shutdown failed", "error", err)
-		os.Exit(1)
+	if err := server.Shutdown(deadline); err != nil {
+		logger.Warn("cut the requests that did not finish in time", "error", err)
+		_ = server.Close()
 	}
+	return nil
 }
 
 func newControlHTTPServer(cfg config.Config, handler http.Handler) *http.Server {

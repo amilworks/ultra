@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/config"
@@ -38,6 +39,9 @@ type App struct {
 	Bus       eventbus.Bus
 	RunEvents eventbus.RunEventSource
 	Runs      *runcontrol.Service
+	// EndStreams ends the open event streams, which would hold up a stop for as long as
+	// their clients stay.
+	EndStreams func()
 
 	cfg      config.Config
 	files    *resources.Service
@@ -176,6 +180,8 @@ func New(cfg config.Config) (_ *App, err error) {
 			return nil, err
 		}
 	}
+	streamsEnd := make(chan struct{})
+	app.EndStreams = sync.OnceFunc(func() { close(streamsEnd) })
 	deps := httpapi.ServerDeps{
 		Version:             cfg.AppVersion,
 		Runs:                app.Runs,
@@ -194,6 +200,7 @@ func New(cfg config.Config) (_ *App, err error) {
 		BisqueCredentials:   bisqueCredentialStore,
 		WorkOS:              workOSAuth,
 		WorkerToken:         cfg.WorkerToken,
+		StreamsEnd:          streamsEnd,
 		PublicURL:           explicitPublicURL(cfg),
 		DatabaseDiagnostics: databaseDiagnostics,
 	}

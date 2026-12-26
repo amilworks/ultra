@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,7 @@ from ultra_deepagents.code_execution.docker import (
     resolve_docker_image_id,
 )
 from ultra_deepagents.config import RuntimeSettings
+from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.training.serving import RunWeights
 
 MEMORY_PATHS = [
@@ -47,6 +50,52 @@ MEMORY_PERMISSIONS = [
         mode="deny",
     ),
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class RunFiles:
+    """Where the agent of a run finds its files, and what it may not do with them."""
+
+    backend: Any
+    permissions: list[FilesystemPermission]
+    # The folders with skills, by their path in the backend.
+    skills: Sequence[str]
+    # On this machine. The sandbox knows them as /workspace and /outputs.
+    workspace_dir: Path | None
+    artifact_dir: Path | None
+
+
+def open_run_files(
+    settings: RuntimeSettings,
+    context: AgentRunContext,
+    *,
+    workspace_dir: Path | None,
+    artifact_dir: Path | None,
+    backend: Any | None = None,
+) -> RunFiles:
+    """The files of a run. A test can bring a ``backend`` of its own, which then has no skills."""
+    skills: Sequence[str] = ()
+    if backend is None:
+        if workspace_dir is None:
+            raise ValueError("An agent needs the folder of its run, or a backend.")
+        backend = build_agent_backend(
+            settings,
+            workspace_dir=workspace_dir,
+            artifact_dir=artifact_dir,
+            user_id=context.user_id,
+            thread_id=context.thread_id,
+            org_id=context.org_id,
+            run_id=context.run_id,
+        )
+        if resolve_skills_root(settings) is not None:
+            skills = SKILLS_SOURCES
+    return RunFiles(
+        backend=backend,
+        permissions=resolve_memory_permissions(settings),
+        skills=skills,
+        workspace_dir=workspace_dir,
+        artifact_dir=artifact_dir,
+    )
 
 
 def resolve_memory_permissions(settings: RuntimeSettings) -> list[FilesystemPermission]:

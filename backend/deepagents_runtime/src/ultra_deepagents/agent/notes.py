@@ -4,21 +4,23 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from contextlib import suppress
+from functools import partial
 from typing import Any
 
 from langchain.agents import create_agent
 from langchain_core.language_models.chat_models import BaseChatModel
 
-from ultra_deepagents.agent.middleware import UltraNotesRunContextPromptMiddleware
-from ultra_deepagents.agent.sections import join_sections, notes_system_prompt_sections
+from ultra_deepagents.agent.middleware import UltraRunContextPromptMiddleware
+from ultra_deepagents.agent.run_context import build_notes_prompt_suffix
+from ultra_deepagents.agent.sections import NOTES_SECTIONS, compose
 from ultra_deepagents.agent.surface import RunSurface
+from ultra_deepagents.agent.trace import trace_configuration
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.multimodal import TextOnlyMultimodalMiddleware
+from ultra_deepagents.notes.access import note_access_from_selection_context
 from ultra_deepagents.notes.tools import build_notes_tools
 from ultra_deepagents.prompt_trace import PromptTrace
-from ultra_deepagents.trace_lens_inputs import build_agent_configuration
 
 _PRODUCT_NOTES_GOAL_TARGET_RE = re.compile(
     r"\b(?:ultra\s+notes?|my\s+(?:notes?|notebook|lab\s+(?:notes?|log|notebook))|"
@@ -137,56 +139,45 @@ def build_notes_agent(
     trace_surface_sink: Callable[[dict[str, Any]], None] | None,
     prompt_trace: PromptTrace | None,
 ) -> Any:
-    """Build the deliberately narrow agent used by every Notes-enabled run.
+    """The agent of every run that may read Notes, or that asks for them.
 
-    ``create_deep_agent`` always adds filesystem, execute, and delegation tools.
-    Those are valuable for ordinary research runs, but they create durable and
-    external copy paths for untrusted private Note text. A standard LangChain
-    agent gives this run exactly the leased Notes tools and nothing else. The
-    caller's tools are left out on purpose; a future expansion must be audited as
-    a new privacy boundary, not inherited accidentally.
+    It is a plain LangChain agent. Deep Agents always adds files, the sandbox and helpers, and each
+    of them could keep a copy of a private Note, or carry one out of the run. A tool that is added
+    here needs a review of its own.
 
-    Notes content and opaque read capabilities must never enter ordinary
-    LangGraph durability. Notes runs deliberately restart from the sealed job
-    envelope after a delivery failure; server-side budgets and proposal
-    idempotency remain authoritative across attempts. Live steering is also
-    excluded because the run's Notes/append authority is immutable for the
-    turn; the control plane queues the text as a follow-up instead.
+    It has no checkpointer either, because a checkpoint holds the text of the Notes that were read.
+    After a failure such a run starts again from its job. The control plane keeps count of what it
+    may read, and takes the same proposal only once. Messages that the user sends during the run
+    become a new request: the rights to the Notes are fixed for a turn.
     """
-    note_tools = build_notes_tools(settings, context=context)
-    surface = RunSurface.of(note_tools)
-    middleware: list[Any] = [UltraNotesRunContextPromptMiddleware(surface)]
+    tools = build_notes_tools(settings, context=context)
+    surface = RunSurface.of(tools)
+    middleware: list[Any] = [
+        UltraRunContextPromptMiddleware(partial(build_notes_prompt_suffix, context, surface))
+    ]
     if not settings.model_supports_multimodal:
         middleware.append(TextOnlyMultimodalMiddleware())
 
-    if trace_surface_sink is not None:
-        with suppress(Exception):
-            trace_surface_sink(
-                build_agent_configuration(
-                    model_id=settings.openai_model,
-                    provider_id=settings.model_provider_id,
-                    registered_tools=note_tools,
-                    subagents=[],
-                    declared_memory_count=0,
-                    declared_policy_count=0,
-                    declared_skill_count=0,
-                )
-            )
-
-    sections = notes_system_prompt_sections(surface)
-    instructions = join_sections(sections)
+    instructions, section_names = compose(NOTES_SECTIONS, surface, settings)
     if prompt_trace is not None:
-        prompt_trace.describe(instructions, [*sections, "run_context"])
+        prompt_trace.describe(instructions, [*section_names, "run_context"])
+    trace_configuration(trace_surface_sink, settings, tools)
 
     return create_agent(
         name="ultra-research-agent",
         model=model,
-        tools=note_tools,
+        tools=tools,
         system_prompt=instructions,
         context_schema=AgentRunContext,
         middleware=middleware,
         checkpointer=None,
     )
+
+
+def needs_notes(context: AgentRunContext) -> bool:
+    """Whether a run may read Notes, or asks for them."""
+    access = note_access_from_selection_context(context.selection_context)
+    return access.enabled or goal_requests_notes_access(context.goal)
 
 
 def goal_requests_notes_access(goal: str) -> bool:

@@ -434,10 +434,10 @@ def test_middleware_digest_cache_refreshes_on_write(tmp_path: Path) -> None:
     ledger = AttemptLedger(ledger_path)
     ledger.record(scope="", command_preview="cmd-a", kind="error", detail="")
     middleware = UltraAttemptLedgerMiddleware(ledger_path)
-    assert "cmd-a" in middleware._digest()
+    assert "cmd-a" in middleware.text(None)
     ledger.record(scope="", command_preview="cmd-b", kind="error", detail="")
     # mtime moved -> re-derived.
-    refreshed = middleware._digest()
+    refreshed = middleware.text(None)
     assert "cmd-b" in refreshed
 
 

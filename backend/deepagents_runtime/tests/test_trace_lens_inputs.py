@@ -5,7 +5,7 @@ import copy
 import json
 from uuid import UUID, uuid4
 
-from fake_agent import AgentCall, FakeAgent, answer, model_finished
+from fake_agent import BARE_RUN, AgentCall, FakeAgent, answer, model_finished
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from ultra_deepagents.agent import build_research_agent
 from ultra_deepagents.config import RuntimeSettings
@@ -298,6 +298,7 @@ def test_agent_construction_isolates_a_raising_trace_sink(monkeypatch) -> None:
         settings,
         model=object(),
         backend=object(),
+        context=BARE_RUN,
         trace_surface_sink=raising_sink,
     )
     assert agent == "compiled-agent"

@@ -25,13 +25,13 @@ nothing.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
-from deepagents.middleware._utils import append_to_system_message
 from langchain.agents.middleware import ModelRequest
-from langchain.agents.middleware.types import AgentMiddleware, ModelResponse
 from langchain_core.messages import AIMessage, ToolMessage
+
+from ultra_deepagents.deepagents_compat import SystemPromptAddition
 
 DEFAULT_STALE_AFTER_TOOL_RESULTS = 12
 
@@ -93,8 +93,11 @@ def build_todo_reminder_fragment(
     return "\n".join(lines)
 
 
-class UltraTodoReminderMiddleware(AgentMiddleware[Any, Any, Any]):
-    """Append the current todo list (and staleness nudge) to each model request."""
+class UltraTodoReminderMiddleware(SystemPromptAddition):
+    """Append the current todo list (and staleness nudge) to each model request.
+
+    For the coordinator only: helpers have todo lists of their own.
+    """
 
     def __init__(
         self, *, stale_after_tool_results: int = DEFAULT_STALE_AFTER_TOOL_RESULTS
@@ -102,38 +105,10 @@ class UltraTodoReminderMiddleware(AgentMiddleware[Any, Any, Any]):
         super().__init__()
         self._stale_after_tool_results = stale_after_tool_results
 
-    def _fragment(self, request: ModelRequest) -> str:
+    def text(self, request: ModelRequest) -> str:
         state = getattr(request, "state", None) or {}
         return build_todo_reminder_fragment(
             state.get("todos"),
             state.get("messages"),
             stale_after_tool_results=self._stale_after_tool_results,
-        )
-
-    def wrap_model_call(
-        self,
-        request: ModelRequest,
-        handler: Callable[[ModelRequest], ModelResponse],
-    ) -> ModelResponse:
-        fragment = self._fragment(request)
-        if not fragment:
-            return handler(request)
-        return handler(
-            request.override(
-                system_message=append_to_system_message(request.system_message, fragment)
-            )
-        )
-
-    async def awrap_model_call(
-        self,
-        request: ModelRequest,
-        handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
-    ) -> ModelResponse:
-        fragment = self._fragment(request)
-        if not fragment:
-            return await handler(request)
-        return await handler(
-            request.override(
-                system_message=append_to_system_message(request.system_message, fragment)
-            )
         )

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from deepagents.backends import CompositeBackend, FilesystemBackend, StateBackend
 from deepagents.middleware.filesystem import FilesystemMiddleware
-from fake_agent import agent_arguments
+from fake_agent import BARE_RUN, agent_arguments
 from langchain.agents.middleware import TodoListMiddleware
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -53,7 +53,7 @@ from ultra_deepagents.steering import SteeringInboxMiddleware
 NO_TOOLS = RunSurface.of(())
 
 
-def _system_prompt(settings: RuntimeSettings, context: AgentRunContext | None = None) -> str:
+def _system_prompt(settings: RuntimeSettings, context: AgentRunContext = BARE_RUN) -> str:
     return agent_arguments(settings, context)["system_prompt"]
 
 
@@ -130,22 +130,15 @@ def test_build_research_agent_passes_current_deepagents_contract(monkeypatch):
     )
     fake_model = object()
     fake_backend = object()
-    fake_tool = object()
 
-    agent = build_research_agent(
-        settings,
-        model=fake_model,
-        backend=fake_backend,
-        tools=[fake_tool],
-    )
+    agent = build_research_agent(settings, model=fake_model, backend=fake_backend, context=BARE_RUN)
 
     assert agent == "compiled-agent"
     assert captured["name"] == "ultra-research-agent"
     assert captured["model"] is fake_model
     assert captured["backend"] is fake_backend
     assert not callable(captured["backend"])
-    assert captured["tools"][0] is fake_tool
-    tool_names = {getattr(tool, "name", "") for tool in captured["tools"]}
+    tool_names = {tool.name for tool in captured["tools"]}
     assert "tool_capability_manifest" in tool_names
     # RareSpot detection is now a sandbox-run Skill (prairie-dog-detection), not a
     # registered tool — assert the dispatch tool is gone, not present.
@@ -291,7 +284,7 @@ def test_coordinator_restores_todos_and_restricts_filesystem_middleware(monkeypa
     )
     backend = StateBackend()
 
-    build_research_agent(settings, model=object(), backend=backend)
+    build_research_agent(settings, model=object(), backend=backend, context=BARE_RUN)
 
     todo = [item for item in captured["middleware"] if isinstance(item, TodoListMiddleware)]
     filesystem = [item for item in captured["middleware"] if isinstance(item, FilesystemMiddleware)]
@@ -388,6 +381,7 @@ def test_delete_tool_call_is_rejected_and_preserves_exact_file_bytes(tmp_path: P
         settings,
         model=model,
         backend=FilesystemBackend(tmp_path, virtual_mode=True),
+        context=BARE_RUN,
     )
 
     result = agent.invoke({"messages": [HumanMessage(content="Delete /sentinel.bin")]})
@@ -445,6 +439,7 @@ def test_protected_profile_rejects_write_and_edit_without_changing_exact_bytes()
         settings,
         model=model,
         backend=StateBackend(),
+        context=BARE_RUN,
     )
 
     result = agent.invoke(
@@ -502,6 +497,7 @@ def test_todos_round_trip_through_checkpoint_and_resume():
         settings,
         model=first_model,
         backend=StateBackend(),
+        context=BARE_RUN,
         checkpointer=checkpointer,
     )
 
@@ -515,6 +511,7 @@ def test_todos_round_trip_through_checkpoint_and_resume():
         settings,
         model=ToolCallingFakeOpenAIModel(responses=[AIMessage(content="Resumed.")]),
         backend=StateBackend(),
+        context=BARE_RUN,
         checkpointer=checkpointer,
     )
     resumed = resumed_agent.invoke(
@@ -775,7 +772,7 @@ def test_build_research_agent_skips_text_only_sanitizer_for_multimodal_model(mon
         model_supports_multimodal=True,
     )
 
-    agent = build_research_agent(settings, model=object(), backend=object())
+    agent = build_research_agent(settings, model=object(), backend=object(), context=BARE_RUN)
 
     assert agent == "compiled-agent"
     assert all(
@@ -1231,7 +1228,7 @@ def test_research_agent_registers_prior_artifact_context_tools(monkeypatch):
         openai_model="deepseek_v4",
     )
 
-    build_research_agent(settings, model=object(), backend=object())
+    build_research_agent(settings, model=object(), backend=object(), context=BARE_RUN)
 
     tool_names = {getattr(tool, "name", "") for tool in captured["tools"]}
     assert "artifact_manifest" in tool_names
@@ -2096,8 +2093,6 @@ def test_runtime_prompt_suffix_appends_contract_only_for_pro_intelligence():
     assert "3×" not in nph_suffix
     assert "initial conditions" not in nph_suffix
     assert "Active run context:" in nph_suffix
-
-    assert build_runtime_prompt_suffix(None, NO_TOOLS) == ""
 
 
 @pytest.mark.parametrize(

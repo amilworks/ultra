@@ -1,115 +1,118 @@
-"""Where the system prompt of a run is put together: its named sections, in order."""
+"""Where the system prompt of a run is put together.
+
+It is a list of named sections, each with a condition on what the run has: a run is told about its own
+tools and helpers and about no others. The trace of a run gives the names of its sections.
+
+What every run is told comes first, so that providers can reuse it from one run to the next. What
+depends on the request or on the time is in ``run_context``: middleware adds it to each model call.
+"""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 
-from ultra_deepagents.agent.prompts import (
-    BISQUE_DATASET_GUIDANCE,
-    BISQUE_GUIDANCE,
-    BISQUE_UNLINKED_HINT,
-    BISQUE_UPLOAD_GUIDANCE,
-    CODE_DELEGATION_GUIDANCE,
-    EPISODIC_GUIDANCE,
-    GROUNDING_GUIDANCE,
-    MATH_FORMATTING_GUIDANCE,
-    NOTES_APPEND_GUIDANCE,
-    NOTES_BOUNDARY_GUIDANCE,
-    NOTES_GUIDANCE,
-    NOTES_SEARCH_GUIDANCE,
-    NOTES_UNAVAILABLE_GUIDANCE,
-    OCR_DELEGATION_GUIDANCE,
-    PAPER_REVIEW_GUIDANCE,
-    PAPER_TABLE_DELEGATION_GUIDANCE,
-    PLOT_WORKFLOW_GUIDANCE,
-    PRIOR_ARTIFACT_GUIDANCE,
-    PRODUCT_IDENTITY_GUIDANCE,
-    QWEN_CODE_DELEGATION_GUIDANCE,
-    SANDBOX_RUNTIME_GUIDANCE,
-    SYSTEM_PROMPT,
-    TEXT_ONLY_ARTIFACT_GUIDANCE,
-    ULTRA_RESOURCE_GUIDANCE,
-    UPLOADED_FILE_GUIDANCE,
-    VISION_DELEGATION_GUIDANCE,
-    WRITING_GUIDANCE,
-    build_sandbox_resources_guidance,
-)
+from ultra_deepagents.agent import prompts
 from ultra_deepagents.agent.subagents import (
     CODE_RUNNER,
     OCR_READER,
     QWEN_CODE_RUNNER,
     VISION_REASONER,
+    SubagentSpec,
 )
 from ultra_deepagents.agent.surface import RunSurface
 from ultra_deepagents.config import RuntimeSettings
 
-
-def system_prompt_sections(settings: RuntimeSettings, surface: RunSurface) -> dict[str, str]:
-    """The system prompt of a run by section, in order.
-
-    What every run is told comes first, so that providers can cache it across runs. What depends
-    on the request or on the time is not here: middleware appends it to each model call.
-    """
-    sections = {
-        "core": SYSTEM_PROMPT,
-        "writing": WRITING_GUIDANCE,
-        "math": MATH_FORMATTING_GUIDANCE,
-        "plots": PLOT_WORKFLOW_GUIDANCE,
-        "sandbox": SANDBOX_RUNTIME_GUIDANCE,
-        "sandbox_resources": build_sandbox_resources_guidance(settings),
-    }
-    if not settings.model_supports_multimodal:
-        sections["text_only_model"] = TEXT_ONLY_ARTIFACT_GUIDANCE
-    sections["prior_artifacts"] = PRIOR_ARTIFACT_GUIDANCE
-    sections["uploads"] = UPLOADED_FILE_GUIDANCE
-
-    if "ingest_arxiv_paper" in surface.tools:
-        sections["papers"] = PAPER_REVIEW_GUIDANCE
-    if "search_resources" in surface.tools:
-        sections["resources"] = ULTRA_RESOURCE_GUIDANCE
-    if "bisque_search_resources" in surface.tools:
-        sections["bisque"] = BISQUE_GUIDANCE
-        if "bisque_upload_files" in surface.tools:
-            sections["bisque_upload"] = BISQUE_UPLOAD_GUIDANCE
-        if "bisque_create_dataset" in surface.tools:
-            sections["bisque_dataset"] = BISQUE_DATASET_GUIDANCE
-    else:
-        sections["bisque_unlinked"] = BISQUE_UNLINKED_HINT
-    if "search_past_research" in surface.tools:
-        sections["past_research"] = EPISODIC_GUIDANCE
-
-    if CODE_RUNNER.name in surface.subagents:
-        sections["code_delegation"] = CODE_DELEGATION_GUIDANCE
-    if VISION_REASONER.name in surface.subagents:
-        sections["vision_delegation"] = VISION_DELEGATION_GUIDANCE
-        if "extract_paper_table_evidence" in surface.subagents[VISION_REASONER.name]:
-            sections["paper_table_delegation"] = PAPER_TABLE_DELEGATION_GUIDANCE
-    if OCR_READER.name in surface.subagents:
-        sections["ocr_delegation"] = OCR_DELEGATION_GUIDANCE
-    if QWEN_CODE_RUNNER.name in surface.subagents:
-        sections["qwen_code_delegation"] = QWEN_CODE_DELEGATION_GUIDANCE
-    return sections
+Condition = Callable[[RunSurface], bool]
 
 
-def join_sections(sections: Mapping[str, str]) -> str:
-    return "\n\n".join(section.strip() for section in sections.values()) + "\n"
+def _always(_run: RunSurface) -> bool:
+    return True
 
 
-def notes_system_prompt_sections(surface: RunSurface) -> dict[str, str]:
-    """The system prompt of a Notes run by section, in order."""
-    sections = {
-        "core": "You are Ultra Research Agent, a careful scientific collaborator for expert users.",
-        "grounding": GROUNDING_GUIDANCE,
-        "product_identity": PRODUCT_IDENTITY_GUIDANCE,
-        "writing": WRITING_GUIDANCE,
-        "math": MATH_FORMATTING_GUIDANCE,
-        "notes_boundary": NOTES_BOUNDARY_GUIDANCE,
-    }
-    if "read_note" not in surface.tools:
-        return sections | {"notes_unavailable": NOTES_UNAVAILABLE_GUIDANCE}
-    sections["notes"] = NOTES_GUIDANCE
-    if "search_notes" in surface.tools:
-        sections["notes_search"] = NOTES_SEARCH_GUIDANCE
-    if "propose_note_append" in surface.tools:
-        sections["notes_append"] = NOTES_APPEND_GUIDANCE
-    return sections
+def _has(tool: str) -> Condition:
+    return lambda run: tool in run.tools
+
+
+def _lacks(tool: str) -> Condition:
+    return lambda run: tool not in run.tools
+
+
+def _has_helper(helper: SubagentSpec) -> Condition:
+    return lambda run: helper.name in run.subagents
+
+
+def _reads_paper_tables(run: RunSurface) -> bool:
+    return "extract_paper_table_evidence" in run.subagents.get(VISION_REASONER.name, ())
+
+
+@dataclass(frozen=True, slots=True)
+class Section:
+    name: str
+    # Where the text depends on the deployment, the function that writes it.
+    text: str | Callable[[RuntimeSettings], str]
+    when: Condition = _always
+
+
+RESEARCH_SECTIONS = (
+    Section("core", prompts.SYSTEM_PROMPT),
+    Section("writing", prompts.WRITING_GUIDANCE),
+    Section("math", prompts.MATH_FORMATTING_GUIDANCE),
+    Section("plots", prompts.PLOT_WORKFLOW_GUIDANCE),
+    Section("sandbox", prompts.SANDBOX_RUNTIME_GUIDANCE),
+    Section("sandbox_resources", prompts.build_sandbox_resources_guidance),
+    Section(
+        "text_only_model",
+        prompts.TEXT_ONLY_ARTIFACT_GUIDANCE,
+        when=lambda run: not run.model_sees_images,
+    ),
+    Section("prior_artifacts", prompts.PRIOR_ARTIFACT_GUIDANCE),
+    Section("uploads", prompts.UPLOADED_FILE_GUIDANCE),
+    Section("papers", prompts.PAPER_REVIEW_GUIDANCE, when=_has("ingest_arxiv_paper")),
+    Section("resources", prompts.ULTRA_RESOURCE_GUIDANCE, when=_has("search_resources")),
+    Section("bisque", prompts.BISQUE_GUIDANCE, when=_has("bisque_search_resources")),
+    Section("bisque_upload", prompts.BISQUE_UPLOAD_GUIDANCE, when=_has("bisque_upload_files")),
+    Section("bisque_dataset", prompts.BISQUE_DATASET_GUIDANCE, when=_has("bisque_create_dataset")),
+    Section(
+        "bisque_unlinked", prompts.BISQUE_UNLINKED_HINT, when=_lacks("bisque_search_resources")
+    ),
+    Section("past_research", prompts.EPISODIC_GUIDANCE, when=_has("search_past_research")),
+    Section("code_delegation", prompts.CODE_DELEGATION_GUIDANCE, when=_has_helper(CODE_RUNNER)),
+    Section(
+        "vision_delegation", prompts.VISION_DELEGATION_GUIDANCE, when=_has_helper(VISION_REASONER)
+    ),
+    Section(
+        "paper_table_delegation", prompts.PAPER_TABLE_DELEGATION_GUIDANCE, when=_reads_paper_tables
+    ),
+    Section("ocr_delegation", prompts.OCR_DELEGATION_GUIDANCE, when=_has_helper(OCR_READER)),
+    Section(
+        "qwen_code_delegation",
+        prompts.QWEN_CODE_DELEGATION_GUIDANCE,
+        when=_has_helper(QWEN_CODE_RUNNER),
+    ),
+)
+
+NOTES_SECTIONS = (
+    Section("core", prompts.ROLE),
+    Section("grounding", prompts.GROUNDING_GUIDANCE),
+    Section("product_identity", prompts.PRODUCT_IDENTITY_GUIDANCE),
+    Section("writing", prompts.WRITING_GUIDANCE),
+    Section("math", prompts.MATH_FORMATTING_GUIDANCE),
+    Section("notes_boundary", prompts.NOTES_BOUNDARY_GUIDANCE),
+    Section("notes_unavailable", prompts.NOTES_UNAVAILABLE_GUIDANCE, when=_lacks("read_note")),
+    Section("notes", prompts.NOTES_GUIDANCE, when=_has("read_note")),
+    Section("notes_search", prompts.NOTES_SEARCH_GUIDANCE, when=_has("search_notes")),
+    Section("notes_append", prompts.NOTES_APPEND_GUIDANCE, when=_has("propose_note_append")),
+)
+
+
+def compose(
+    sections: Iterable[Section], surface: RunSurface, settings: RuntimeSettings
+) -> tuple[str, list[str]]:
+    """The system prompt of a run, and the names of the sections in it."""
+    chosen = [section for section in sections if section.when(surface)]
+    texts = [
+        section.text if isinstance(section.text, str) else section.text(settings)
+        for section in chosen
+    ]
+    return "\n\n".join(text.strip() for text in texts) + "\n", [section.name for section in chosen]

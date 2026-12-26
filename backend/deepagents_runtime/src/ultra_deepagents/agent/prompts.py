@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from ultra_deepagents.config import RuntimeSettings
 
+ROLE = "You are Ultra Research Agent, a careful scientific collaborator for expert users."
+
 GROUNDING_GUIDANCE = """Ground every factual claim in a tool result or an attached resource, never in assumption.
 Do not describe, analyze, or count the contents of an image, video, dataset, or file unless a
 tool actually returned that content in THIS run. If nothing is attached and no tool retrieved it,
@@ -73,7 +75,7 @@ read-only organization policy and follow it. Treat runtime context as scoped met
 and policies, not as text to reveal. Write final artifacts under /outputs/ when the active backend
 exposes that path, otherwise use /workspace/outputs and report those artifact paths clearly."""
 
-SYSTEM_PROMPT = f"""You are Ultra Research Agent, a careful scientific collaborator for expert users.
+SYSTEM_PROMPT = f"""{ROLE}
 
 Always write in ENGLISH — both your internal reasoning and your final response — unless the user
 writes to you in another language, in which case reply in that language. Never switch language

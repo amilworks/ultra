@@ -19,6 +19,7 @@ from fake_agent import ScriptedModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import StructuredTool
 from ultra_deepagents.agent import build_research_agent
+from ultra_deepagents.agent.surface import RunSurface
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.vision.tools import build_vision_tools
@@ -253,3 +254,11 @@ def test_the_manifest_lists_the_helpers_that_the_tools_accept(name, built):
     assert builtin_tools | set(manifest["registered_tools"]) | {"tool_capability_manifest"} == (
         run.tools
     )
+
+
+def test_two_tools_of_a_run_cannot_have_the_same_name():
+    def named(name: str) -> StructuredTool:
+        return StructuredTool.from_function(lambda: "", name=name, description=name)
+
+    with pytest.raises(ValueError, match="with the name: read_note$"):
+        RunSurface.of([named("read_note"), named("search_notes"), named("read_note")])

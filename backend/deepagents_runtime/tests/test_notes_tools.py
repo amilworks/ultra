@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import replace
+from functools import partial
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -25,6 +26,7 @@ from ultra_deepagents.agent.notes import goal_requests_notes_access
 from ultra_deepagents.agent.run_context import (
     build_notes_run_context_brief,
     build_run_context_brief,
+    build_runtime_prompt_suffix,
 )
 from ultra_deepagents.agent.surface import RunSurface
 from ultra_deepagents.config import RuntimeSettings
@@ -761,7 +763,6 @@ def test_agent_registers_only_scoped_leased_coordinator_note_tools(monkeypatch):
         _settings(),
         model=object(),
         backend=object(),
-        tools=[object()],
         context=_context(),
     )
 
@@ -816,7 +817,9 @@ def test_ordinary_notes_unavailable_guard_is_reinjected_after_message_compaction
         run_id="run-ordinary",
         goal="What did I write in my Ultra Notes?",
     )
-    middleware = UltraRunContextPromptMiddleware(RunSurface.of(()))
+    middleware = UltraRunContextPromptMiddleware(
+        partial(build_runtime_prompt_suffix, context, RunSurface.of(()))
+    )
 
     def model_prompt_for(messages: list[HumanMessage]) -> str:
         captured: list[SystemMessage] = []
@@ -874,9 +877,7 @@ def test_notes_request_without_typed_scope_gets_a_zero_tool_fail_closed_agent(mo
     assert "/memories" not in captured["system_prompt"]
     assert "/workspace" not in captured["system_prompt"]
     assert "I can't access Ultra Notes" in captured["system_prompt"]
-    dynamic_brief = captured["middleware"][0]._brief(
-        SimpleNamespace(runtime=SimpleNamespace(context=context))
-    )
+    dynamic_brief = captured["middleware"][0].text(None)
     assert "Notes access for this run" not in dynamic_brief
     assert "Ultra Notes tools are unavailable" in dynamic_brief
 
@@ -991,27 +992,22 @@ def test_notes_product_privacy_question_does_not_masquerade_as_content_access(mo
     assert "Ultra Notes is the user's separate" in captured["system_prompt"]
 
 
-def test_notes_agent_does_not_construct_a_durable_backend_or_inherit_caller_tools(
-    monkeypatch,
-    tmp_path,
-):
+def test_notes_agent_does_not_construct_a_durable_backend(monkeypatch, tmp_path):
     captured: dict = {}
     monkeypatch.setattr(
         "ultra_deepagents.agent.notes.create_agent",
         lambda **kwargs: captured.update(kwargs) or "compiled",
     )
     monkeypatch.setattr(
-        "ultra_deepagents.agent.build.build_agent_backend",
+        "ultra_deepagents.agent.backends.build_agent_backend",
         lambda *args, **kwargs: pytest.fail("Notes runs must not mount durable agent storage"),
     )
 
-    caller_tool = type("CallerTool", (), {"name": "write_private_copy"})()
     result = build_research_agent(
         _settings(),
         model=object(),
         workspace_dir=tmp_path / "workspace",
         artifact_dir=tmp_path / "artifacts",
-        tools=[caller_tool],
         context=_context(),
     )
 
@@ -1145,10 +1141,7 @@ def test_agent_omits_notes_without_scope_or_lease(monkeypatch):
     assert not (NOTE_TOOL_NAMES & tool_names(surface))
     assert "## Ultra Notes unavailable" in surface["system_prompt"]
     assert "I can't access Ultra Notes" in surface["system_prompt"]
-    notes_middleware = surface["middleware"][0]
-    dynamic_brief = notes_middleware._brief(
-        SimpleNamespace(runtime=SimpleNamespace(context=missing_lease))
-    )
+    dynamic_brief = surface["middleware"][0].text(None)
     assert "Notes access for this run" not in dynamic_brief
     assert "Ultra Notes tools are unavailable" in dynamic_brief
 

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from langchain.tools import tool
 
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.deepagents_compat import DEEPAGENTS_WRITE_FILE_DESCRIPTION
+from ultra_deepagents.map_task import GENERAL_PURPOSE_SUBAGENT
 
 # Curated, decision-relevant subset of the sandbox image's preinstalled scientific
 # stack (deploy/docker/deepagents-sandbox.Dockerfile). Surfaced to the coordinator so
@@ -120,84 +121,76 @@ def sandbox_compute_resources(settings: RuntimeSettings) -> dict[str, Any]:
     }
 
 
+_BUILTIN_TOOLS = [
+    {
+        "name": "execute",
+        "category": "sandbox",
+        "purpose": "Run shell or Python commands in the per-run /workspace sandbox.",
+    },
+    {
+        "name": "write_file",
+        "category": "filesystem",
+        "purpose": DEEPAGENTS_WRITE_FILE_DESCRIPTION,
+    },
+    {
+        "name": "read_file",
+        "category": "filesystem",
+        "purpose": "Read text files from /workspace, /outputs, /memories, or staged artifacts.",
+    },
+    {
+        "name": "edit_file",
+        "category": "filesystem",
+        "purpose": "Patch existing text files without rewriting them from scratch.",
+    },
+    {
+        "name": "ls",
+        "category": "filesystem",
+        "purpose": "Inspect directory contents under the active backend routes.",
+    },
+    {
+        "name": "glob",
+        "category": "filesystem",
+        "purpose": "Find files by pattern under the active backend routes.",
+    },
+    {
+        "name": "grep",
+        "category": "filesystem",
+        "purpose": "Search text files under the active backend routes.",
+    },
+    {
+        "name": "write_todos",
+        "category": "planning",
+        "purpose": "Track multi-step task progress during autonomous work.",
+    },
+]
+# Deep Agents adds it only to a run that has helpers.
+_TASK_TOOL = {
+    "name": "task",
+    "category": "delegation",
+    "purpose": (
+        "Launch one of the available scoped subagents for isolated, "
+        "multi-step work and reconcile its final report."
+    ),
+}
+
+
 def build_tool_capability_manifest(
     registered_tools: Iterable[Any],
     *,
-    available_subagents: Iterable[dict[str, Any]] = (),
-    map_task_targets: Sequence[str] = (),
-    compute_resources: dict[str, Any] | None = None,
+    available_subagents: Iterable[Mapping[str, Any]] = (),
+    compute_resources: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build the model-visible manifest for the active Deep Agents tool surface.
+    """What a run has, for its model.
 
-    ``available_subagents`` are the helpers that ``task`` starts. ``map_task`` accepts more names,
-    and the manifest lists them apart, so that neither tool is called with a name it refuses.
+    ``task`` starts one of the helpers. ``map_task`` takes one name more, so its names stand apart:
+    neither tool is then called with a name that it refuses.
     """
-    registered_tool_names = sorted(
-        {
-            str(getattr(tool_obj, "name", "") or "").strip()
-            for tool_obj in registered_tools
-            if str(getattr(tool_obj, "name", "") or "").strip()
-        }
-    )
-    subagent_descriptors = _public_subagent_descriptors(available_subagents)
-    builtin_tools = [
-        {
-            "name": "execute",
-            "category": "sandbox",
-            "purpose": "Run shell or Python commands in the per-run /workspace sandbox.",
-        },
-        {
-            "name": "write_file",
-            "category": "filesystem",
-            "purpose": DEEPAGENTS_WRITE_FILE_DESCRIPTION,
-        },
-        {
-            "name": "read_file",
-            "category": "filesystem",
-            "purpose": "Read text files from /workspace, /outputs, /memories, or staged artifacts.",
-        },
-        {
-            "name": "edit_file",
-            "category": "filesystem",
-            "purpose": "Patch existing text files without rewriting them from scratch.",
-        },
-        {
-            "name": "ls",
-            "category": "filesystem",
-            "purpose": "Inspect directory contents under the active backend routes.",
-        },
-        {
-            "name": "glob",
-            "category": "filesystem",
-            "purpose": "Find files by pattern under the active backend routes.",
-        },
-        {
-            "name": "grep",
-            "category": "filesystem",
-            "purpose": "Search text files under the active backend routes.",
-        },
-        {
-            "name": "write_todos",
-            "category": "planning",
-            "purpose": "Track multi-step task progress during autonomous work.",
-        },
-    ]
-    if subagent_descriptors:
-        builtin_tools.append(
-            {
-                "name": "task",
-                "category": "delegation",
-                "purpose": (
-                    "Launch one of the available scoped subagents for isolated, "
-                    "multi-step work and reconcile its final report."
-                ),
-            }
-        )
+    helpers = [_describe_helper(subagent) for subagent in available_subagents]
     manifest: dict[str, Any] = {
-        "deepagents_builtin_tools": builtin_tools,
-        "registered_tools": registered_tool_names,
-        "available_subagents": subagent_descriptors,
-        "map_task_targets": list(map_task_targets),
+        "deepagents_builtin_tools": [*_BUILTIN_TOOLS, *([_TASK_TOOL] if helpers else [])],
+        "registered_tools": sorted(tool.name for tool in registered_tools if tool.name),
+        "available_subagents": helpers,
+        "map_task_targets": [*(helper["name"] for helper in helpers), GENERAL_PURPOSE_SUBAGENT],
         "selected_tool_names": (
             "The current run may include selected_tool_names in runtime context. "
             "Use domain tools only when they are relevant to the user goal."
@@ -217,71 +210,30 @@ def build_tool_capability_manifest(
     return manifest
 
 
-def _public_subagent_descriptors(
-    subagents: Iterable[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    descriptors: list[dict[str, Any]] = []
-    for subagent in subagents:
-        name = str(subagent.get("name") or "").strip()
-        description = str(subagent.get("description") or "").strip()
-        if not name or not description:
-            continue
-        descriptor = {"name": name, "description": description}
-        tool_names = sorted(
-            {
-                str(getattr(tool_obj, "name", "") or "").strip()
-                for tool_obj in subagent.get("tools") or []
-                if str(getattr(tool_obj, "name", "") or "").strip()
-            }
-        )
-        if tool_names:
-            descriptor["tool_names"] = tool_names
-        response_format = _public_response_format_descriptor(subagent.get("response_format"))
-        if response_format:
-            descriptor["response_format"] = response_format
-        descriptors.append(descriptor)
-    return descriptors
-
-
-def _public_response_format_descriptor(response_format: Any) -> dict[str, Any]:
-    if not isinstance(response_format, dict):
-        return {}
-    schema_type = str(response_format.get("type") or "").strip()
-    raw_required = response_format.get("required")
-    required = [
-        str(item).strip()
-        for item in (raw_required if isinstance(raw_required, list | tuple) else [])
-        if str(item).strip()
-    ]
-    properties = response_format.get("properties")
-    property_names = (
-        sorted(str(key).strip() for key in properties if str(key).strip())
-        if isinstance(properties, dict)
-        else []
-    )
-    descriptor: dict[str, Any] = {}
-    if schema_type:
-        descriptor["type"] = schema_type
-    if required:
-        descriptor["required"] = required
-    if property_names:
-        descriptor["properties"] = property_names
-    return descriptor
+def _describe_helper(subagent: Mapping[str, Any]) -> dict[str, Any]:
+    answer = subagent["response_format"]
+    return {
+        "name": subagent["name"],
+        "description": subagent["description"],
+        "tool_names": sorted(tool.name for tool in subagent["tools"]),
+        "response_format": {
+            "type": answer["type"],
+            "required": answer["required"],
+            "properties": sorted(answer["properties"]),
+        },
+    }
 
 
 def build_tool_capability_manifest_tool(
     registered_tools: Iterable[Any],
-    *,
-    available_subagents: Iterable[dict[str, Any]] = (),
-    map_task_targets: Sequence[str] = (),
-    compute_resources: dict[str, Any] | None = None,
+    available_subagents: Iterable[Mapping[str, Any]],
+    settings: RuntimeSettings,
 ) -> Any:
-    """Expose a compact, model-visible manifest of the active tool surface."""
+    """The tool with which the model reads the manifest of its run."""
     manifest = build_tool_capability_manifest(
         registered_tools,
         available_subagents=available_subagents,
-        map_task_targets=map_task_targets,
-        compute_resources=compute_resources,
+        compute_resources=sandbox_compute_resources(settings),
     )
 
     @tool

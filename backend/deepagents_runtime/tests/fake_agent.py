@@ -26,9 +26,19 @@ from ultra_deepagents.context import AgentRunContext
 
 Event = dict[str, Any]
 
+# Nobody is signed in and nothing is asked: a run that gets only what every run gets.
+BARE_RUN = AgentRunContext(
+    assistant_id="ultra-research-agent",
+    org_id="org",
+    user_id="",
+    project_id="project",
+    thread_id="thread",
+    run_id="run",
+)
+
 
 def agent_arguments(
-    settings: RuntimeSettings, context: AgentRunContext | None = None
+    settings: RuntimeSettings, context: AgentRunContext = BARE_RUN
 ) -> dict[str, Any]:
     """What ``build_research_agent`` hands to Deep Agents for a run, without building the graph."""
     arguments: dict[str, Any] = {}

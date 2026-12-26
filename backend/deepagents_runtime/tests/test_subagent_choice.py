@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 
 import pytest
-from ultra_deepagents.agent.routing import select_subagents
+from ultra_deepagents.agent.surface import select_subagents
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.schemas import RunJobEnvelope
 

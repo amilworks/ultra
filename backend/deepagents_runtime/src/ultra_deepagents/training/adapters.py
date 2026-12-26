@@ -88,16 +88,19 @@ class ModelAdapter(abc.ABC):
         weights_uri: str,
         gold_manifest: dict[str, Any],
         slice: str | None = None,  # noqa: A002 - the plan-3.5 contract name
+        *,
+        job_id: str,
     ) -> dict[str, Any]:
         """Metrics dict conforming to ``manifest.metric_schema``. ``slice`` may
         be None ("all required slices" — the normal benchmark call); the blob
         always emits every required slice key (empty => label_count 0 + null
-        metrics, plan 7.3's emission contract)."""
+        metrics, plan 7.3's emission contract). ``job_id`` is the training job:
+        a redelivery resumes its GPU job, as in ``TrainContext``."""
 
     @abc.abstractmethod
-    def smoke_test(self, weights_uri: str, gold_sample: Any) -> None:
+    def smoke_test(self, weights_uri: str, gold_sample: Any, *, job_id: str) -> None:
         """Raise if the candidate weights are structurally unusable; run by the
-        worker BEFORE version registration."""
+        worker BEFORE version registration. ``job_id`` as in ``evaluate``."""
 
     @abc.abstractmethod
     def extra_leakage_checks(

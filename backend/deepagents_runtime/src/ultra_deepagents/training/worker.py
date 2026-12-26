@@ -520,7 +520,7 @@ class TrainingJobProcessor:
                 }
             gold_manifest = await asyncio.to_thread(_load_json_file, Path(manifest_uri))
         metrics = await asyncio.to_thread(
-            adapter.evaluate, weights_uri, gold_manifest, params.get("slice")
+            adapter.evaluate, weights_uri, gold_manifest, params.get("slice"), job_id=job.job_id
         )
         # Guardrails (Gate B) evaluate control-plane side (M2); the worker sends
         # metrics + report only.
@@ -597,7 +597,7 @@ class TrainingJobProcessor:
             # Registration and the job receipt commit together in the control
             # plane. A stale worker can never create a candidate on its own.
             sample = {"tiles_dir": str(ctx.workdir / "dataset" / "images" / "val")}
-            await asyncio.to_thread(adapter.smoke_test, weights_uri, sample)
+            await asyncio.to_thread(adapter.smoke_test, weights_uri, sample, job_id=job.job_id)
             return {
                 "weights_uri": weights_uri,
                 # The candidate is identified by its bytes, not only by a path
@@ -611,7 +611,7 @@ class TrainingJobProcessor:
             }
         gold_sample = job.params.get("gold_sample")
         if gold_sample is not None:
-            await asyncio.to_thread(adapter.smoke_test, weights_uri, gold_sample)
+            await asyncio.to_thread(adapter.smoke_test, weights_uri, gold_sample, job_id=job.job_id)
         await asyncio.to_thread(
             self._client.register_model_version,
             job.model_key,

@@ -109,26 +109,20 @@ def evaluate(
     weights_uri: str,
     gold_manifest: dict[str, Any],
     slice: str | None = None,  # noqa: A002 - plan-3.5 contract name
+    *,
+    job_id: str,
 ) -> dict[str, Any]:
     """Benchmark hook. On a CPU worker (``ULTRA_COMPUTE_SERVICE_URL`` set) this
     offloads the two-pass kernel to the GPU compute service; otherwise it runs
     the kernel locally. The service node deliberately does NOT set that env, so
     the service executor's ``evaluate_local`` call never recurses back out."""
     service = compute_service_client()
-    if service is not None:
-        return _evaluate_via_service(service, weights_uri, gold_manifest, slice)
-    return evaluate_local(weights_uri, gold_manifest, slice)
-
-
-def _evaluate_via_service(
-    service: Any,
-    weights_uri: str,
-    gold_manifest: dict[str, Any],
-    slice: str | None,  # noqa: A002 - contract name
-) -> dict[str, Any]:
+    if service is None:
+        return evaluate_local(weights_uri, gold_manifest, slice)
     result = service.submit_and_wait(
         executor="rarespot.evaluate",
         spec={"weights_uri": weights_uri, "gold_manifest": gold_manifest, "slice": slice},
+        idempotency_key=f"{job_id}:evaluate",
     )
     detection = result.get("detection")
     if not isinstance(detection, dict) or not detection:
@@ -306,7 +300,7 @@ def _run_operating_point_pass(
     )
 
 
-def smoke_test(weights_uri: str, gold_sample: Any) -> None:
+def smoke_test(weights_uri: str, gold_sample: Any, *, job_id: str) -> None:
     """Structural sanity check on candidate weights (plan 6.2). Offloaded to the
     GPU compute service on a CPU worker — it needs torch + the yolov5 fork, which
     the worker doesn't have; the service node runs the kernel locally. A failed
@@ -317,6 +311,7 @@ def smoke_test(weights_uri: str, gold_sample: Any) -> None:
         service.submit_and_wait(
             executor="rarespot.smoke",
             spec={"weights_uri": weights_uri, "gold_sample": gold_sample},
+            idempotency_key=f"{job_id}:smoke",
         )
         return
     smoke_test_local(weights_uri, gold_sample)

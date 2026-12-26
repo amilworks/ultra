@@ -34,6 +34,7 @@ from ultra_deepagents.training.keepalive import (
     training_keepalive_interval,
 )
 from ultra_deepagents.training.manifests import RARESPOT_MANIFEST
+from ultra_deepagents.training.rarespot import evaluate as evaluate_module
 from ultra_deepagents.training.worker import (
     NATSTrainingWorker,
     TrainingJobProcessor,
@@ -366,7 +367,7 @@ class FakeGoldAdapter(ModelAdapter):
     def train(self, ctx: TrainContext) -> dict:
         raise NotImplementedError("GPU execution runs on the GPU-node worker deployment")
 
-    def evaluate(self, weights_uri, gold_manifest, slice=None):  # noqa: A002
+    def evaluate(self, weights_uri, gold_manifest, slice=None, *, job_id):  # noqa: A002
         return {
             "schema": "detection.v1",
             "aggregate": {"map50": 0.5},
@@ -375,7 +376,7 @@ class FakeGoldAdapter(ModelAdapter):
             "eval": {"passes": 3, "kernel": "yolov5_two_pass/v1", "wall_clock_s": 0.1},
         }
 
-    def smoke_test(self, weights_uri, gold_sample) -> None:
+    def smoke_test(self, weights_uri, gold_sample, *, job_id) -> None:
         return None
 
     def extra_leakage_checks(self, train_pool, gold_items, *, params=None):
@@ -620,6 +621,24 @@ def test_benchmark_phase_inserts_benchmark_run(monkeypatch) -> None:
     assert client.statuses[-1][0] == "succeeded"
 
 
+def test_a_redelivered_benchmark_waits_for_the_same_compute_job(monkeypatch) -> None:
+    submitted: list[dict] = []
+
+    class ComputeClient:
+        def submit_and_wait(self, **job) -> dict:
+            submitted.append(job)
+            return {"detection": {"schema": "detection.v1"}}
+
+    monkeypatch.setattr(evaluate_module, "compute_service_client", ComputeClient)
+    params = {"weights_uri": "/srv/model-store/weights/v0.pt", "gold_manifest": {"slices": {}}}
+    payload = _job_payload(job_type="training.benchmark", params=params)
+    for _delivery in range(2):
+        asyncio.run(_worker(FakeControlClient())._process_message(FakeAck(payload)))
+
+    assert submitted[0] == submitted[1]
+    assert submitted[0]["idempotency_key"] == "training_job_1:evaluate"
+
+
 # --------------------------------------------------------------- gold hashing
 
 
@@ -760,7 +779,7 @@ class FakeReviewTrainer(FakeGoldAdapter):
             "split": {"split_unit": "source_group", "validation_share": 0.25, "warnings": []},
         }
 
-    def smoke_test(self, weights_uri, gold_sample) -> None:
+    def smoke_test(self, weights_uri, gold_sample, *, job_id) -> None:
         self.smoke_samples.append(gold_sample)
 
 

@@ -50,7 +50,9 @@ type lensOME struct {
 		} `json:"datasets"`
 	} `json:"multiscales"`
 	// Series lists the pictures of a store that bioformats2raw wrote.
-	Series []string `json:"series"`
+	Series []string       `json:"series"`
+	Plate  *lensPlateText `json:"plate"`
+	Well   lensWellText   `json:"well"`
 }
 
 type lensAxis struct{ Name, Type string }
@@ -85,7 +87,27 @@ func (engine *lensEngine) describeBundle(
 	}
 	defer bundle.close()
 	zarr := &lensZarrStore{bundle: bundle}
-	picture, images, err := zarr.picture(image)
+	document, err := zarr.describeStore(image)
+	if err != nil {
+		return lensDocument{}, err
+	}
+	document.Store = lensStoreAddress(source.digest)
+	document.Ultra.Semantics = semantics
+	return document, nil
+}
+
+// describeStore describes the picture asked for, or else the one that the store shows first.
+func (zarr *lensZarrStore) describeStore(image string) (lensDocument, error) {
+	root, err := zarr.group("")
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return lensDocument{}, err
+	}
+	// bioformats2raw also lists the fields of a plate as pictures of a collection. The plate says where
+	// they belong.
+	if root.ome.Plate != nil && len(root.levels()) == 0 {
+		return zarr.describePlate(root.ome.Plate, image)
+	}
+	picture, images, err := zarr.picture(root, image)
 	if err != nil {
 		return lensDocument{}, err
 	}
@@ -93,8 +115,6 @@ func (engine *lensEngine) describeBundle(
 	if err != nil {
 		return lensDocument{}, err
 	}
-	document.Store = lensStoreAddress(source.digest)
-	document.Ultra.Semantics = semantics
 	document.Ultra.Images = images
 	if len(images) == 0 || images[0].Path != picture.path {
 		document.savedAs = picture.path
@@ -104,12 +124,9 @@ func (engine *lensEngine) describeBundle(
 
 // picture opens the one asked for, or else the store itself or the first of the several
 // pictures in it.
-func (zarr *lensZarrStore) picture(image string) (lensZarrGroup, []lensImage, error) {
-	root, err := zarr.group("")
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return root, nil, err
-	}
+func (zarr *lensZarrStore) picture(root lensZarrGroup, image string) (lensZarrGroup, []lensImage, error) {
 	var images []lensImage
+	var err error
 	if len(root.levels()) == 0 {
 		if images, err = zarr.images(); err != nil {
 			return root, nil, err

@@ -6,12 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
 	"os"
-	"strings"
 )
 
 // serveBundleFile sends a file of an OME-Zarr store.
@@ -54,7 +52,7 @@ func answerMissing(w http.ResponseWriter, bundle *lensBundle, path string) error
 type lensBundle struct {
 	directory *os.Root
 	// list has the names and sizes of all files, written at upload.
-	list func() ([]byte, error)
+	list func() (lensList, error)
 }
 
 // openBundle opens a store. Every part of it is looked up in its list, so that is kept in memory.
@@ -64,7 +62,7 @@ func (engine *lensEngine) openBundle(ctx context.Context, source *lensSource) (*
 		return nil, err
 	}
 	key := lensPartKey{version: source.digest, path: treeManifestPath}
-	return &lensBundle{directory: directory, list: func() ([]byte, error) {
+	return &lensBundle{directory: directory, list: func() (lensList, error) {
 		return engine.kept(ctx, key, 0, func(context.Context) ([]byte, error) {
 			return readLensList(directory, source.digest)
 		})
@@ -85,8 +83,7 @@ func (bundle *lensBundle) checkSize(path string, size int64) error {
 	if err != nil {
 		return err
 	}
-	_, entry, _ := bytes.Cut(list, []byte(lensListed(path)))
-	if !bytes.HasPrefix(entry[min(hex.EncodedLen(sha256.Size), len(entry)):], fmt.Appendf(nil, `","size_bytes":%d}`, size)) {
+	if listed, ok := list.size(path); !ok || listed != size {
 		return errLensDamaged
 	}
 	return nil
@@ -114,17 +111,7 @@ func (bundle *lensBundle) wasUploaded(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return bytes.Contains(list, []byte(lensListed(path))), nil
-}
-
-// lensListed is the text with which the entry of a path begins, up to its digest. The list is compact JSON
-// with sorted keys, and no path in it needs an escape.
-func lensListed(path string) string {
-	entry := `{"path":"` + path
-	if !strings.HasSuffix(path, "/") {
-		entry += `","sha256":"`
-	}
-	return entry
+	return list.has(path), nil
 }
 
 func readLensList(directory *os.Root, digest string) ([]byte, error) {

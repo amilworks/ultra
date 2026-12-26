@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -76,6 +77,21 @@ func (deps ServerDeps) lensSupport(record resourceRecord, path string) lensSuppo
 		refusal.reason = lensReasonFormat
 	}
 	return lensSupport{Reason: refusal.reason}
+}
+
+// firstPictureOfStore is the folder of the picture in an OME-Zarr store with which Lens begins. A plate and
+// a collection hold several, and the ngff-service draws one. If Lens does not open it, it is the store.
+func (deps ServerDeps) firstPictureOfStore(ctx context.Context, record resourceRecord, path string) string {
+	source, err := deps.lensSourceOf(record, path)
+	if err != nil {
+		return path
+	}
+	defer source.close()
+	document, err := deps.lens.describeBundle(ctx, source, "", "")
+	if err != nil {
+		return path
+	}
+	return filepath.Join(path, filepath.FromSlash(document.Image))
 }
 
 // lensFormat names the format the engine opens an upload as. The error is a lensRefusal if it does not.

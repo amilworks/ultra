@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"encoding/binary"
@@ -2283,7 +2284,8 @@ func (deps ServerDeps) handleServeResourceThumbnail(w http.ResponseWriter, r *ht
 	}
 	// OME-Zarr thumbnails come from the ngff-service (smallest multiscale level).
 	if deps.servesViaNgff(record, path) {
-		deps.ngffDeps().proxyBoundedThumbnailPNG(w, r, record.FileID, "ngff", "/thumbnail", url.Values{"path": {path}, "max_size": {"512"}})
+		picture := deps.firstPictureOfStore(r.Context(), record, path)
+		deps.ngffDeps().proxyBoundedThumbnailPNG(w, r, record.FileID, "ngff", "/thumbnail", url.Values{"path": {picture}, "max_size": {"512"}})
 		return
 	}
 	if deps.ngffServiceUnavailable(record, path) {
@@ -3154,12 +3156,13 @@ func injectViewerCalibrationDefaults(core map[string]any, record resourceRecord)
 // viewerCalibrationKey is where thresholds are saved in the metadata of a resource.
 const viewerCalibrationKey = "ultra_viewer_calibration_v1"
 
-// viewerCalibrationSelectionKey is the name of an entry. The first picture of a file has no name in it, so
-// the previous viewer, which shows no other one, finds its entries.
-func viewerCalibrationSelectionKey(channel, timeIndex int, image string) string {
+// viewerCalibrationSelectionKey is what an entry is called. It ends with the path of the picture, or in a
+// plate with the name of the channel. The first picture of a file has no name in it, so the previous viewer,
+// which shows no other one, finds its entries.
+func viewerCalibrationSelectionKey(channel, timeIndex int, name string) string {
 	key := fmt.Sprintf("c%d:t%d", channel, timeIndex)
-	if image != "" {
-		key += ":" + image
+	if name != "" {
+		key += ":" + name
 	}
 	return key
 }
@@ -3178,6 +3181,7 @@ func sanitizeViewerCalibrationSelection(
 		"channel",
 		"t",
 		"image",
+		"channel_name",
 		"render_mode",
 		"threshold_method",
 		"threshold_value",
@@ -3203,9 +3207,14 @@ func sanitizeViewerCalibrationSelection(
 	if _, hasImage := selection["image"]; hasImage && (!isNamed || named == "") || named != image {
 		return nil, false
 	}
+	// The fields of a plate may be of several stainings, with other channels at the same places.
+	channelName, _ := selection["channel_name"].(string)
+	if _, hasName := selection["channel_name"]; hasName && (channelName == "" || !picture.isField) {
+		return nil, false
+	}
 	if !channelOK || channel < 0 || channel >= picture.channels ||
 		!timeOK || timeIndex < 0 || timeIndex >= picture.times ||
-		key != viewerCalibrationSelectionKey(channel, timeIndex, image) ||
+		key != viewerCalibrationSelectionKey(channel, timeIndex, cmp.Or(image, channelName)) ||
 		!modeOK || (renderMode != "auto" && renderMode != "intensity" && renderMode != "mask") ||
 		!methodOK || (method != "otsu-256-v1" && method != "manual") ||
 		!foregroundOK || foreground != "above" || !thresholdOK ||
@@ -3232,7 +3241,12 @@ func sanitizeViewerCalibrationSelection(
 		"z_samples",
 		"source_sha256",
 		"bins",
+		"image",
 	) {
+		return nil, false
+	}
+	field, _ := provenance["image"].(string)
+	if _, isNamed := provenance["image"]; isNamed && (!picture.isField || !isLensStorePath(field)) {
 		return nil, false
 	}
 	provenanceMethod, provenanceMethodOK := provenance["method"].(string)
@@ -3304,6 +3318,12 @@ func sanitizeViewerCalibrationSelection(
 	}
 	if image != "" {
 		sanitized["image"] = image
+	}
+	if channelName != "" {
+		sanitized["channel_name"] = channelName
+	}
+	if field != "" {
+		sanitized["threshold_provenance"].(map[string]any)["image"] = field
 	}
 	return sanitized, true
 }

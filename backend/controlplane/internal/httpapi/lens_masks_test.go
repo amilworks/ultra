@@ -159,6 +159,8 @@ func TestAThresholdThatDoesNotFitTheFileIsRefused(t *testing.T) {
 		return entry
 	}
 	otsu := changed("threshold_method", "otsu-256-v1") // whose value would be 1
+	inField := lensTestThreshold(0, 0, 5, digest)
+	inField["threshold_provenance"].(map[string]any)["image"] = "0"
 	for name, test := range map[string]struct {
 		digest  string
 		entries map[string]any
@@ -173,6 +175,8 @@ func TestAThresholdThatDoesNotFitTheFileIsRefused(t *testing.T) {
 		"the first picture by its path": {digest, map[string]any{"c0:t0:0": changed("image", "0")}},
 		"a picture without a path":      {digest, map[string]any{"c0:t0": changed("image", "")}},
 		"a key that names no picture":   {digest, map[string]any{"c0:t0": changed("image", "1")}},
+		"a field, but no plate":         {digest, map[string]any{"c0:t0": inField}},
+		"a named channel, but no plate": {digest, map[string]any{"c0:t0:DAPI": changed("channel_name", "DAPI")}},
 		"two pictures at once": {digest, map[string]any{
 			"c0:t0": lensTestThreshold(0, 0, 5, digest), "c0:t0:1": changed("image", "1"),
 		}},
@@ -205,6 +209,123 @@ func TestEveryPictureOfAFileHasThresholdsOfItsOwn(t *testing.T) {
 			if got := server.saved(id, path); got != want {
 				t.Errorf("%s: %s has %q, want %q", name, path, got, want)
 			}
+		}
+	}
+}
+
+// The wells are there to be compared. Which field Otsu's threshold is from is said along with it.
+func TestAPlateHasOneThresholdForAllOfItsFields(t *testing.T) {
+	server := newLensTestServer(t)
+	id := server.uploadBundle("plate.ome.zarr", lensTestPlate("0.5"))
+	digest := server.digest(id)
+	foundIn := func(field string) map[string]any {
+		entry := lensTestThreshold(0, 0, 10, digest)
+		entry["threshold_provenance"].(map[string]any)["image"] = field
+		return entry
+	}
+	save := func(key string, entry map[string]any) int {
+		return server.save(id, digest, lensTestUser, lensTestOrg, map[string]any{key: entry}).Code
+	}
+	if status := save("c0:t0", foundIn("B/1/3")); status != http.StatusOK {
+		t.Fatalf("PATCH = %d", status)
+	}
+	for _, path := range []string{"lens", "lens?image=B/2/0", "lens?image=B/1/3", "lens?image=A/3"} {
+		saved := server.masks(id, path, lensTestUser, lensTestOrg).Saved
+		if len(saved) != 1 || saved[0]["threshold_value"] != 10.0 || saved[0]["image"] != nil {
+			t.Fatalf("%s has %v, want the threshold of the plate", path, saved)
+		}
+		if field := saved[0]["threshold_provenance"].(map[string]any)["image"]; field != "B/1/3" {
+			t.Errorf("%s says that Otsu's threshold is from %v, want B/1/3", path, field)
+		}
+	}
+	alone := foundIn("B/1/3")
+	alone["image"] = "B/1/3"
+	if status := save("c0:t0:B/1/3", alone); status != http.StatusBadRequest {
+		t.Errorf("a threshold for one field alone = %d, want 400", status)
+	}
+	if status := save("c0:t0", foundIn("../secret")); status != http.StatusBadRequest {
+		t.Errorf("a path that leaves the store = %d, want 400", status)
+	}
+}
+
+// lensTestThree makes a field of a plate one with three channels, or three time points, of 16 bits.
+func lensTestThree(files map[string]string, field, axis, kind string) {
+	files[field+"/zarr.json"] = strings.Replace(lensTestGroupV3("0"), `"axes": [`,
+		fmt.Sprintf(`"axes": [{"name": %q, "type": %q}, `, axis, kind), 1)
+	array := strings.Replace(lensTestArrayV3("[3, 4, 4]", "uint16"), `[2, 2]`, `[1, 2, 2]`, 1)
+	files[field+"/0/zarr.json"] = strings.Replace(array, `["y", "x"]`, fmt.Sprintf(`[%q, "y", "x"]`, axis), 1)
+}
+
+// They need not be alike. Those of a later staining have other channels, and often other numbers.
+func TestAThresholdOfAPlateIsCheckedAgainstTheFieldThatItIsFrom(t *testing.T) {
+	files := lensTestPlate("0.5")
+	lensTestThree(files, "B/1/2", "c", "channel")
+	lensTestThree(files, "B/1/3", "t", "time")
+	server := newLensTestServer(t)
+	id := server.uploadBundle("plate.ome.zarr", files)
+	digest := server.digest(id)
+	from := func(field string, channel, time int) map[string]any {
+		entry := lensTestThreshold(channel, time, 1000, digest)
+		entry["threshold_provenance"].(map[string]any)["image"] = field
+		return entry
+	}
+	for _, test := range []struct {
+		name    string
+		entries map[string]any
+		status  int
+	}{
+		{"a time point that not all fields have", map[string]any{
+			"c0:t0": from("B/1/0", 0, 0), "c0:t2": from("B/1/3", 0, 2),
+		}, http.StatusOK},
+		{"a channel that no other field has", map[string]any{"c1:t0": from("B/1/2", 1, 0)}, http.StatusOK},
+		{"a channel that it does not have", map[string]any{"c2:t0": from("B/1/0", 2, 0)}, http.StatusBadRequest},
+	} {
+		if answer := server.save(id, digest, lensTestUser, lensTestOrg, test.entries); answer.Code != test.status {
+			t.Errorf("%s: %d %s, want %d", test.name, answer.Code, answer.Body, test.status)
+		}
+	}
+	if got, want := server.saved(id, "lens?image=B/1/2"), "0 0 1000 1, 1 0 1000 1"; got != want {
+		t.Errorf("saved %q, want %q", got, want)
+	}
+}
+
+// Some plates are stained again and again. Each time adds a field to every well, with other channels at the
+// same places.
+func TestAPlateHasOneThresholdForAllChannelsOfAName(t *testing.T) {
+	files := lensTestPlate("0.5")
+	lensTestThree(files, "B/1/2", "c", "channel")
+	server := newLensTestServer(t)
+	id := server.uploadBundle("plate.ome.zarr", files)
+	digest := server.digest(id)
+	named := func(name any, field string) map[string]any {
+		entry := lensTestThreshold(0, 0, 10, digest)
+		entry["channel_name"] = name
+		entry["threshold_provenance"].(map[string]any)["image"] = field
+		return entry
+	}
+	save := func(key string, entry map[string]any) int {
+		return server.save(id, digest, lensTestUser, lensTestOrg, map[string]any{key: entry}).Code
+	}
+	for key, entry := range map[string]map[string]any{
+		"c0:t0:DAPI": named("DAPI", "B/1/0"), "c0:t0:CD45: red": named("CD45: red", "B/1/2"),
+	} {
+		if status := save(key, entry); status != http.StatusOK {
+			t.Fatalf("%s = %d", key, status)
+		}
+	}
+	var names []any
+	for _, entry := range server.masks(id, "lens?image=B/1/2", lensTestUser, lensTestOrg).Saved {
+		names = append(names, entry["channel_name"], entry["revision"])
+	}
+	if got, want := fmt.Sprint(names), "[CD45: red 1 DAPI 1]"; got != want {
+		t.Errorf("saved for %s, want %s", got, want)
+	}
+	for key, entry := range map[string]map[string]any{
+		"c0:t0": named("DAPI", "B/1/0"), "c0:t0:GFP": named("DAPI", "B/1/0"),
+		"c0:t0:": named("", "B/1/0"), "c0:t0:7": named(7, "B/1/0"),
+	} {
+		if status := save(key, entry); status != http.StatusBadRequest {
+			t.Errorf("%s for %v = %d, want 400", key, entry["channel_name"], status)
 		}
 	}
 }

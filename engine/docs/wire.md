@@ -21,7 +21,8 @@ GET /v2/uploads/{id}/lens
 GET /v2/uploads/{id}/lens?image=1&semantics=labels
 ```
 
-Both parameters may be left out. `image` opens another picture of a file that holds several.
+Both parameters may be left out. `image` opens another picture of a file that holds several, or
+a well or a field of a plate.
 `semantics` says what the numbers are, if the user knows better than the file. It decides how
 coarser levels are made (section 3) and comes back in the document. Another value than those
 below is `400`.
@@ -110,9 +111,10 @@ One more fact, `masks`, is not for the reader but for the interface:
 | `slope`, `intercept` | `physical = slope · code + intercept` |
 | `no_data` | A stored code, not a physical value. The server sends the one that GDAL writes into a TIFF |
 | `images` | The pictures in a file that holds several. `GET …/lens?image={path}` opens another one |
+| `plate` | In place of `images`, if the picture is a field of a plate: the wells, and the fields of the open one. See **Plates** below |
 | `notes` | Facts the interface discloses, as stable codes. The list is in section 4 |
-| `masks` | Thresholds that are saved with the file, for the picture of this document only. Left out if there are none and the caller may not save any, if the file has no digest, and if the document would be over its limit with them. |
-| `masks.saved` | A threshold is a stored number, and what lies above it is the mask. `render_mode` other than `mask` means that somebody has taken it away. The first picture of a file has entries without `image`; those of another one name its path there. How they are saved is in section 6 |
+| `masks` | Thresholds that are saved with the file, for the picture of this document only, or for the whole plate. Left out if there are none and the caller may not save any, if the file has no digest, and if the document would be over its limit with them. |
+| `masks.saved` | A threshold is a stored number, and what lies above it is the mask. `render_mode` other than `mask` means that somebody has taken it away. Those of the first picture of a file, and those of a plate, have no `image`; those of another picture name its path there. Those of a plate are sent with every field, and count only where the channel is called as `channel_name` says. How they are saved is in section 6 |
 | `preparing` | Is there while the server unpacks a series of which the first time points can be shown already: how many `times` those are, and the `progress` of the whole file, from 0 to 1. The document has to be asked for again, about once a second, until this is gone. Only then is it known that the file is not damaged |
 
 A reader ignores a fact that it does not know. One that changes what the numbers mean needs a new
@@ -126,7 +128,7 @@ A reader ignores a fact that it does not know. One that changes what the numbers
 | `202` | `{"status": "preparing", "progress": 0.42}` with `Retry-After`. The file is being unpacked, and nothing of it can be shown yet. `progress` runs from 0 to 1 and is left out while it is unknown |
 | `400` | `semantics` has another value than the three |
 | `401` | Not signed in |
-| `404` | Unknown file, or not the caller's. Nothing tells the two apart. Also an unknown `image` |
+| `404` | Unknown file, or not the caller's. Nothing tells the two apart. Also an unknown `image`, and a well without a picture |
 | `415` | `{"error": "lens_unsupported", "reason": "…"}`. The interface uses the previous viewer |
 | `422` | `{"error": "lens_unreadable", "reason": "…"}`. The file is broken, or preparing it failed |
 | `500` | The stored file could not be read. The log says why |
@@ -157,8 +159,47 @@ list only the first 16 levels are used, with the note `level:ignored:16`. A larg
 
 **Several pictures.** Some stores hold more than one: the series that bioformats2raw writes, or
 the groups `0`, `1` and so on. The server puts them into `images`. If a TIFF has several, they are
-in such groups too, with a `zarr.json` above them as bioformats2raw writes it. A plate lists its
-wells, and only these list pictures. It is not presented yet: `415` with `format`.
+in such groups too, with a `zarr.json` above them as bioformats2raw writes it.
+
+**Plates.** A plate has wells in rows and columns. Each well has one field or more, and these are
+the pictures. The document describes one field, and `ultra.plate` says where it lies:
+
+```jsonc
+{
+  "plate": {
+    "name": "Screen 7",
+    "rows": ["A", "B"],
+    "columns": ["1", "2", "3"],
+    "wells": ["A/3", "B/1", "B/2", "B/3"],
+    "acquisitions": [{ "id": "1601", "name": "Before" }, { "id": "1602" }],
+    "fields": [
+      { "path": "B/2/0", "acquisition": "1601" },
+      { "path": "B/2/1", "acquisition": "1602" }
+    ]
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `rows`, `columns` | The names at the edges, each once. Some writers list them as they come, so names that are all numbers, or all one or two letters, are put in their order. Others keep that of the file. A name that only the path of a well has is added |
+| `wells` | The paths of the wells that hold a picture, row by row: the name of the row, `/`, the name of the column. A well that was uploaded without a folder in it is not here. One that has got lost since then is, and is `422` when it is asked for |
+| `acquisitions` | The times that the plate was under the microscope. An `id` is text, also where the file has a number |
+| `fields` | The pictures of the open well, in the order of its metadata. Those that were not uploaded are left out |
+
+Of the wells beside the open one nothing is read, because a plate may have 1536 of them. The path of
+a well counts, and not its `rowIndex`, its `columnIndex` or the `field_count` of the plate: old
+versions do not have them, and writers fill them in in different ways.
+
+`image` may be the path of a field, `B/2/1`, or that of a well, `B/2`, which stands for its first
+field. So does the path of a field that the well does not have: one can go to another well without
+knowing its fields. Without `image` the field is in the middle of the wells that hold a picture. The
+edge of a plate is often empty, and the contrast of all wells begins with the one that is seen
+first. If it cannot be opened, the next one outwards is tried, up to 100 of them, and not after
+4 MiB of metadata.
+
+bioformats2raw also lists the fields as pictures of a file that holds several. The plate wins over
+that list. A group with levels of its own is a picture, whatever it says about a plate.
 
 ## 2. The store
 
@@ -595,18 +636,26 @@ PATCH /v2/resources/{id}
 
 Both viewers read and write it. An entry is about one channel at one time point of one picture. Its key is
 `c{channel}:t{time}` for the first picture of a file, and `c{channel}:t{time}:{image}` for another one,
-whose path is in its field `image`, too. A patch names the entries that it changes, all of the same
-picture, and the others stay as they are.
+whose path is in its field `image`, too. The wells of a plate are there to be compared, so an entry
+holds for all of its fields and names none. But its fields may be of several stainings, each with
+other channels at the same places. So the key is `c{channel}:t{time}:{channel_name}` there, if the
+channel has a name, and the entry holds only where the channel has that one. The server leaves this
+to whoever reads the document, because it does not read the names of an OME-Zarr store itself.
+
+A patch names the entries that it changes, all of the same picture, and the others stay as they are.
+The server checks them against that picture: its channels, time points and type. In a plate it takes
+the field that the last time point of the patch is from.
 
 | Field | Meaning |
 |---|---|
 | `channel`, `t` | Counted from 0, as in the document. What is saved for a time point holds until the next one that has an entry, and the first one holds for those before it, too. The previous viewer shows it at its own time point only |
-| `image` | The path of the picture, as in `images`. Left out for the first one of a file |
+| `image` | The path of the picture, as in `images`. Left out for the first picture of a file, and in a plate |
+| `channel_name` | Only in a plate: what the channel is called, without the spaces around it. Left out if it has no name |
 | `render_mode` | `mask`, or `auto` once somebody has taken it away. The previous viewer also saves `intensity` |
 | `threshold_value` | A stored number. For whole numbers the server rounds it down and limits it to the range of the type, from one below its smallest number, so that everything can lie above. For floats it takes the nearest number that the type has |
 | `threshold_method` | `otsu-256-v1` if the value is that of `threshold_provenance`, else `manual` |
 | `threshold_foreground` | Always `above` |
-| `threshold_provenance` | Otsu's threshold at this time point, and which samples it is from. It is there for a threshold that was set by hand, too. `sampling_algorithm` is `scalar-profile-otsu-256-v1` for the samples that both viewers take, and `lens-otsu-256-v1` for those that the engine takes where these would be too much to load |
+| `threshold_provenance` | Otsu's threshold at this time point, and which samples it is from. It is there for a threshold that was set by hand, too. `sampling_algorithm` is `scalar-profile-otsu-256-v1` for the samples that both viewers take, and `lens-otsu-256-v1` for those that the engine takes where these would be too much to load. In a plate, `image` is the path of the field that they are from |
 | `expected_revision` | Sent only: the `revision` that the caller has seen, 0 if there was none. One more is stored as `revision` |
 
 | Status | Meaning |

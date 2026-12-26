@@ -22,6 +22,8 @@ type maskPicture struct {
 	channels, times int
 	// number is the type of the samples in the words of Zarr v3, such as "uint16".
 	number string
+	// isField means that it is one of many in a plate, where channels of the same name have one threshold.
+	isField bool
 }
 
 // maskLargest is the largest whole number up to which a float64 holds all of them.
@@ -73,13 +75,14 @@ type lensMasks struct {
 // masksOf is nil if nothing is saved and the caller cannot save anything either.
 func masksOf(record resourceRecord, document lensDocument, maySave bool) *lensMasks {
 	masks := &lensMasks{SourceSHA256: record.SHA256, MaySave: maySave, Saved: []map[string]any{}}
-	for _, entry := range savedCalibrations(record, document.savedAs, document.picture) {
-		masks.Saved = append(masks.Saved, entry)
+	saved := savedCalibrations(record, document.savedAs, document.picture)
+	for _, key := range slices.Sorted(maps.Keys(saved)) {
+		masks.Saved = append(masks.Saved, saved[key])
 	}
 	if strings.TrimSpace(record.SHA256) == "" || len(masks.Saved) == 0 && !maySave {
 		return nil
 	}
-	slices.SortFunc(masks.Saved, func(a, b map[string]any) int {
+	slices.SortStableFunc(masks.Saved, func(a, b map[string]any) int {
 		return cmp.Or(cmp.Compare(a["channel"].(int), b["channel"].(int)), cmp.Compare(a["t"].(int), b["t"].(int)))
 	})
 	return masks
@@ -105,17 +108,23 @@ func savedCalibrations(record resourceRecord, image string, picture maskPicture)
 	return saved
 }
 
-// calibratedImage is the picture that a patch is about, "" for the first one of a file. If its entries name
-// different ones, those that do not fit are refused later.
-func calibratedImage(value any) string {
+// calibratedPicture is the picture that a patch is about, "" for the first one of a file. A plate has one
+// threshold for all of its fields, and there it is the field that the last of the time points is from: it
+// has the others as well. If the entries name different pictures, those that do not fit are refused later.
+func calibratedPicture(value any) (image, field string) {
 	calibration, _ := jsonObject(value)
 	selections, _ := jsonObject(calibration["selections"])
-	if len(selections) == 0 {
-		return ""
+	last := -1
+	for _, key := range slices.Sorted(maps.Keys(selections)) {
+		selection, _ := jsonObject(selections[key])
+		if time, _ := jsonInt(selection["t"]); time > last {
+			provenance, _ := jsonObject(selection["threshold_provenance"])
+			image, _ = selection["image"].(string)
+			field, _ = provenance["image"].(string)
+			last = time
+		}
 	}
-	selection, _ := jsonObject(selections[slices.Min(slices.Collect(maps.Keys(selections)))])
-	image, _ := selection["image"].(string)
-	return image
+	return image, field
 }
 
 // checkCalibration checks the entries of a patch against the file itself. If they cannot be saved, it
@@ -130,8 +139,8 @@ func (deps ServerDeps) checkCalibration(
 		return nil, nil, false
 	}
 	record := deps.resourceRecordFromCatalog(root, resource)
-	image := calibratedImage(value)
-	picture, err := deps.lensMaskPicture(r.Context(), record, path, image)
+	image, field := calibratedPicture(value)
+	picture, err := deps.lensMaskPicture(r.Context(), record, path, image, field)
 	var refusal lensRefusal
 	if errors.As(err, &refusal) {
 		image = ""
@@ -150,18 +159,20 @@ func (deps ServerDeps) checkCalibration(
 	return checked, expected, true
 }
 
-// lensMaskPicture describes a picture as the document does. No entry fits one that the file does not have.
+// lensMaskPicture describes a picture, or a field of a plate, as the document does. No entry fits one that
+// the file does not have.
 func (deps ServerDeps) lensMaskPicture(
-	ctx context.Context, record resourceRecord, path, image string,
+	ctx context.Context, record resourceRecord, path, image, field string,
 ) (maskPicture, error) {
 	source, err := deps.lensSourceOf(record, path)
 	if err != nil {
 		return maskPicture{}, err
 	}
 	defer source.close()
-	document, err := deps.lens.describe(ctx, source, image, "")
+	asked := cmp.Or(image, field)
+	document, err := deps.lens.describe(ctx, source, asked, "")
 	isUnknown := errors.Is(err, errLensPath) || errors.Is(err, fs.ErrNotExist)
-	if image != "" && isUnknown || err == nil && document.savedAs != image {
+	if asked != "" && isUnknown || err == nil && document.savedAs != image {
 		return maskPicture{}, nil
 	}
 	return document.picture, err

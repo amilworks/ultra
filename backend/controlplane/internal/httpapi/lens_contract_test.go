@@ -25,14 +25,16 @@ func checkLensContract(t *testing.T, what string, answer []byte, into any) {
 	checkLensJSON(t, what, lensTestJSON(t, into), string(answer))
 }
 
-// The reader's tests (engine/crates/lens-data/src/document.rs) read the same example, so neither side
+// The reader's tests (engine/crates/lens-data/src/document.rs) read the first example too, so neither side
 // can give a fact another name.
-func TestLensExampleOfTheContractIsAsItIsDescribed(t *testing.T) {
+func TestLensExamplesOfTheContractAreAsTheyAreDescribed(t *testing.T) {
 	contract, err := os.ReadFile("../../../../engine/docs/wire.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkLensContract(t, "the example in wire.md", []byte(lensTestExample(string(contract), "")), &openapi.LensDocument{})
+	for after, into := range map[string]any{"## 1. ": &openapi.LensDocument{}, "**Plates.**": &openapi.LensFacts{}} {
+		checkLensContract(t, "the example after "+after+" in wire.md", []byte(lensTestExample(string(contract), after)), into)
+	}
 }
 
 // lensTestExample is the first example after a text in wire.md, without its comments.
@@ -59,6 +61,7 @@ func TestLensAnswersAsItIsDescribed(t *testing.T) {
 		"a figure":         server.upload("figure.png", testPNGBytes(t, 40, 30)),
 		"a copy":           cells,
 		"a store":          server.uploadBundle("scan.ome.zarr", lensTestStore()),
+		"a plate":          server.uploadBundle("plate.ome.zarr", lensTestPlate("0.5")),
 	} {
 		answer := server.get(id, "lens")
 		if answer.Code != http.StatusOK {

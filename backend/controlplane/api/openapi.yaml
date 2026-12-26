@@ -2662,7 +2662,9 @@ paths:
         - $ref: "#/components/parameters/FileID"
         - name: image
           in: query
-          description: Path of another picture in the store, from ultra.images of the document.
+          description: >-
+            Path of another picture in the store, from ultra.images or ultra.plate of the document.
+            That of a well stands for its first field.
           schema: { type: string }
         - name: semantics
           in: query
@@ -7755,6 +7757,45 @@ components:
             properties:
               path: { type: string }
               name: { type: string }
+        plate:
+          type: object
+          description: >-
+            The plate of wells that the picture is a field of. It takes the place of images. The path
+            of a well has the names of its row and its column, such as B/3.
+          additionalProperties: false
+          required: [rows, columns, wells, fields]
+          properties:
+            name: { type: string }
+            rows:
+              type: array
+              items: { type: string }
+            columns:
+              type: array
+              items: { type: string }
+            wells:
+              type: array
+              description: The paths of the wells that hold a picture, row by row.
+              items: { type: string }
+            acquisitions:
+              type: array
+              description: The times that the plate was under the microscope.
+              items:
+                type: object
+                additionalProperties: false
+                required: [id]
+                properties:
+                  id: { type: string }
+                  name: { type: string }
+            fields:
+              type: array
+              description: The pictures of the well that this one is in.
+              items:
+                type: object
+                additionalProperties: false
+                required: [path]
+                properties:
+                  path: { type: string }
+                  acquisition: { type: string }
         notes:
           type: array
           description: Codes for what the interface discloses, such as space:sform.

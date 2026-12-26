@@ -77,6 +77,7 @@ type lensFacts struct {
 	// NoData is the stored code that stands for "no data", not a physical value.
 	NoData *float64    `json:"no_data,omitempty"`
 	Images []lensImage `json:"images,omitempty"`
+	Plate  *lensPlate  `json:"plate,omitempty"`
 	Notes  []string    `json:"notes,omitempty"`
 	Masks  *lensMasks  `json:"masks,omitempty"`
 	// Preparing is there while the server unpacks a series of which the first time points can be shown.

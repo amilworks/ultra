@@ -386,10 +386,10 @@ func TestLensBundleRefusals(t *testing.T) {
 		"an array": {map[string]string{"zarr.json": lensTestArrayV3("[4, 4]", "uint8")}, format},
 		"an array in numbers": {map[string]string{
 			"zarr.json": `{"zarr_format": 3, "node_type": "group"}`, "0/zarr.json": lensTestArrayV3("[4, 4]", "uint8")}, format},
-		"a plate, which lists wells": {map[string]string{
-			"zarr.json":       `{"attributes": {"ome": {"plate": {"wells": [{"path": "A/1"}]}}}}`,
-			"A/1/zarr.json":   `{"attributes": {"ome": {"well": {"images": [{"path": "0"}]}}}}`,
-			"A/1/0/zarr.json": lensTestGroupV3("0"), "A/1/0/0/zarr.json": lensTestArrayV3("[4, 4]", "uint8")}, format},
+		"a plate without a picture": {map[string]string{
+			"zarr.json":            `{"attributes": {"ome": {"plate": {"wells": [{"path": "A/1"}, {"path": "A/2"}]}}}}`,
+			"A/1/zarr.json":        `{"attributes": {"ome": {"well": {"images": []}}}}`,
+			"A/1/tables/zarr.json": `{"zarr_format": 3, "node_type": "group"}`}, format},
 		"sensor signals":        {map[string]string{".zgroup": `{"zarr_format":2}`, ".zattrs": `{"ultra":{"sensor_series":{}}}`}, format},
 		"no metadata at all":    {map[string]string{"readme.txt": "nothing"}, format},
 		"a picture of no level": {with(map[string]string{"zarr.json": lensTestGroupV3()}), format},

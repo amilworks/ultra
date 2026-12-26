@@ -4,9 +4,8 @@ Module `github.com/amilworks/bisque-ultra/backend/controlplane`, Go 1.25.0.
 Deps: chi/v5, pgx/v5, nats.go v1.52.0, workos-go/v8, x/sync (singleflight), kin-openapi
 (tests only). Pure Go, `CGO_ENABLED=0`.
 
-Historical implementation map from 2026-07-04. Resolve symbols in current code
-before relying on a default, line number, or claim about what is absent. Package
-manifests and executable tests override version snapshots here.
+Resolve symbols in current code before relying on a default or on a claim about what is
+absent. Package manifests and executable tests override version snapshots here.
 
 ## Package map & dependency direction
 
@@ -36,7 +35,7 @@ is the logging convention everywhere — no logger injection, no metrics library
 ## HTTP layer
 
 - Router: chi, built in `NewRouter` (router.go). ONE outer middleware:
-  `recoverPanics` (middleware.go:21-45 — panic → structured slog + JSON 500;
+  `recoverPanics` (middleware.go — panic → structured slog + JSON 500;
   re-panics `http.ErrAbortHandler`). No logging/request-id middleware.
 - Who may call a route stands in its line: `users.Get(...)`, `workers.Post(...)`,
   `adminsAndWorkers.Post(...)`. Each group checks its callers with `deps.allow(...)`
@@ -126,7 +125,7 @@ may reach, and `callerFromRequest(r).worker`, whether a worker asks. Priority: w
   version is checked against the `requiredPostgresControlTables` list, with a warning.
 - Table naming `control_<plural>`. Everything idempotent: `CREATE TABLE IF NOT EXISTS`,
   `CREATE INDEX IF NOT EXISTS`, one-time backfills in `DO $$` blocks gated on
-  column absence (see the `source_sequence` block, schema.sql:151-169).
+  column absence (see the `source_sequence` block in schema.sql).
 - Ingest error classification for NATS retries lives here:
   `store.IsTransientIngestError` (PG classes 08/57/53, 40001/40P01, net.Error,
   timeouts, closed pool) vs `IsDeterministicIngestError` (22/42/54/23) in

@@ -169,6 +169,26 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 		requireActive(t, model, model+"-retired")
 	})
 
+	t.Run("a version that failed the checks is refused with what failed", func(t *testing.T) {
+		model := newModel(t)
+		setAside(t, model+"-canary")
+		gold := freezeGoldSet(t, s, model, "gold of "+model)
+		if _, err := storeTrainingResult(t, s, model, domain.StoreTrainingResultInput{Benchmark: &domain.TrainingBenchmarkResult{
+			Run: domain.TrainingBenchmarkRunInput{ModelVersionID: model + "-candidate", GoldSetID: gold.GoldSetID, GoldSetContentHash: gold.ContentHash, GuardrailsReasons: []string{"finds too few burrows"}},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		_, err := s.PromoteTrainingModelVersion(ctx, domain.PromoteTrainingModelVersionInput{
+			VersionID: model + "-candidate", ActorUserID: "admin",
+			RequiredMetricKeysCheck: func(domain.JSONMap) error { return errors.New("a number is missing") },
+		})
+		var refused *domain.TrainingGateFailedError
+		want := []string{"the latest benchmark on the current gold hash did not pass the gate", "finds too few burrows"}
+		if !errors.As(err, &refused) || !slices.Equal(refused.Reasons, want) {
+			t.Fatalf("promotion of a failed version = %+v, want the reasons %q", err, want)
+		}
+	})
+
 	t.Run("promotions and rollbacks at the same time leave one active version", func(t *testing.T) {
 		model := newModel(t)
 		var changes sync.WaitGroup

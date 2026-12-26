@@ -251,7 +251,7 @@ func (s *MemoryStore) promoteGateReasonsLocked(
 	}
 	if !latest.GuardrailsPassed {
 		reasons = append(reasons, "the latest benchmark on the current gold hash did not pass the gate")
-		reasons = append(reasons, latest.GuardrailsReasons...)
+		return append(reasons, latest.GuardrailsReasons...)
 	}
 	if ready, _ := version.Metrics["promotion_benchmark_ready"].(bool); !ready {
 		reasons = append(reasons, "promotion_benchmark_ready is not set on the version metrics")

@@ -1187,7 +1187,7 @@ func (s *MemoryStore) UpdateRunStatus(ctx context.Context, runID string, status 
 	if !ok {
 		return domain.RunRecord{}, ErrNotFound
 	}
-	if isTerminalRunStatus(run.Status) {
+	if run.Status.Finished() {
 		return run, nil
 	}
 	now := domain.Now()
@@ -1198,7 +1198,7 @@ func (s *MemoryStore) UpdateRunStatus(ctx context.Context, runID string, status 
 	if status == domain.RunStatusRunning && run.StartedAt == nil {
 		run.StartedAt = &now
 	}
-	if isTerminalRunStatus(status) {
+	if status.Finished() {
 		run.CompletedAt = &now
 	}
 	s.runs[runID] = run
@@ -1223,7 +1223,7 @@ func (s *MemoryStore) CompleteRun(ctx context.Context, input domain.CompleteRunI
 		s.appendCompletedAssistantMessageLocked(run, responseText)
 		return s.runs[input.RunID], nil
 	}
-	if isTerminalRunStatus(run.Status) {
+	if run.Status.Finished() {
 		return run, nil
 	}
 	now := domain.Now()
@@ -1284,7 +1284,7 @@ func (s *MemoryStore) AppendRunEventIfRunActive(ctx context.Context, input domai
 		return existing, RunEventAppendOutcomeDuplicate, nil
 	}
 	run, ok := s.runs[input.RunID]
-	if !ok || isTerminalRunStatus(run.Status) {
+	if !ok || run.Status.Finished() {
 		return domain.RunEventRecord{}, RunEventAppendOutcomeDropped, nil
 	}
 	event, err := s.appendRunEventLocked(input)
@@ -1414,13 +1414,8 @@ func (s *MemoryStore) PruneRunEventDeltas(ctx context.Context, olderThan time.Ti
 			break
 		}
 		run, ok := s.runs[runID]
-		if !ok || run.CompletedAt == nil || !run.CompletedAt.Before(olderThan) {
+		if !ok || !run.Status.Finished() || run.CompletedAt == nil || !run.CompletedAt.Before(olderThan) {
 			continue // unknown or still-active run: never prune
-		}
-		switch run.Status {
-		case domain.RunStatusSucceeded, domain.RunStatusFailed, domain.RunStatusCanceled:
-		default:
-			continue // non-terminal status: never prune
 		}
 		kept := make([]domain.RunEventRecord, 0, len(events))
 		for _, event := range events {

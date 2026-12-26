@@ -42,7 +42,7 @@ func (s *MemoryStore) CreateRunSteerMessage(
 			}
 		}
 	}
-	if isTerminalRunStatus(run.Status) {
+	if run.Status.Finished() {
 		return domain.RunSteerMessageRecord{}, ErrSteeringClosed
 	}
 	if _, closed := s.steerBarriers[input.RunID]; closed {

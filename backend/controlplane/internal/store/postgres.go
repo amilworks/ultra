@@ -1373,7 +1373,7 @@ func (s *PostgresStore) UpdateRunStatus(ctx context.Context, runID string, statu
 			if getErr != nil {
 				return domain.RunRecord{}, getErr
 			}
-			if isTerminalRunStatus(existing.Status) {
+			if existing.Status.Finished() {
 				return existing, nil
 			}
 		}
@@ -1393,7 +1393,7 @@ func (s *PostgresStore) CompleteRun(ctx context.Context, input domain.CompleteRu
 		}
 		run = runFromRow(row)
 		succeeded := run.Status == domain.RunStatusSucceeded
-		if isTerminalRunStatus(run.Status) && !succeeded {
+		if run.Status.Finished() && !succeeded {
 			return nil
 		}
 		if err := appendCompletedAssistantMessageTx(ctx, tx, run, responseText); err != nil {

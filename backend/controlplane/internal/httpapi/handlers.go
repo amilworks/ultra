@@ -5192,29 +5192,25 @@ func (deps ServerDeps) adminRunDiagnostic(ctx context.Context, run domain.RunRec
 			eventTS = run.CreatedAt
 		}
 		switch event.EventKind {
-		case "message.delta":
+		case domain.EventMessageDelta:
 			diagnostic.MessageDeltaCount++
 			if diagnostic.FirstDeltaLatency == nil {
 				diagnostic.FirstDeltaLatency = runLatencySeconds(run.CreatedAt, eventTS)
 			}
-		case "tool_call.started":
+		case domain.EventToolCallStarted:
 			diagnostic.ToolCallCount++
 			if diagnostic.FirstToolLatency == nil {
 				diagnostic.FirstToolLatency = runLatencySeconds(run.CreatedAt, eventTS)
 			}
-			if toolName := eventToolName(event.Payload); toolName != "" {
-				diagnostic.LastToolName = stringPtr(toolName)
-				diagnostic.LastToolAt = timePtr(eventTS)
-			}
-		case "artifact.created":
+		case domain.EventArtifactCreated:
 			diagnostic.ArtifactCount++
 			if diagnostic.FirstArtifactLatency == nil {
 				diagnostic.FirstArtifactLatency = runLatencySeconds(run.CreatedAt, eventTS)
 			}
-		case "run.heartbeat":
+		case domain.EventRunHeartbeat:
 			diagnostic.HeartbeatCount++
 		}
-		if strings.HasPrefix(event.EventKind, "tool_call.") && event.EventKind != "tool_call.started" {
+		if strings.HasPrefix(event.EventKind, "tool_call.") {
 			if toolName := eventToolName(event.Payload); toolName != "" {
 				diagnostic.LastToolName = stringPtr(toolName)
 				diagnostic.LastToolAt = timePtr(eventTS)
@@ -5257,7 +5253,7 @@ func (deps ServerDeps) applyAdminRunLeaseAndStaleness(ctx context.Context, run d
 		age = 0
 	}
 	diagnostic.LastActivityAgeSeconds = age.Seconds()
-	if isAdminWatchableRunStatus(run.Status) {
+	if !run.Status.Finished() {
 		if diagnostic.LeaseExpired && diagnostic.Lease != nil {
 			diagnostic.Stale = true
 			diagnostic.StaleReason = fmt.Sprintf(
@@ -5291,15 +5287,6 @@ func leaseTimeFields(lease *domain.RunLeaseRecord) (workerID *string, expiresAt 
 		lastRenewedAt = &formatted
 	}
 	return workerID, expiresAt, lastRenewedAt
-}
-
-func isAdminWatchableRunStatus(status domain.RunStatus) bool {
-	switch status {
-	case domain.RunStatusQueued, domain.RunStatusRunning, domain.RunStatusWaitingForInput, domain.RunStatusWaitingForTask:
-		return true
-	default:
-		return false
-	}
 }
 
 func formatAdminDuration(duration time.Duration) string {

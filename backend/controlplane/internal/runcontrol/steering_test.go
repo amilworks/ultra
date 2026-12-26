@@ -1,10 +1,13 @@
 package runcontrol
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -450,36 +453,54 @@ func TestReopenRunSteerBarrierReArmsFreshAttempt(t *testing.T) {
 }
 
 func TestListRunSteerMessagesReadRepairsMissedSweep(t *testing.T) {
-	t.Parallel()
-	ctx, mem, service, run := newSteeringFixture(t)
-	if _, err := service.SteerRun(ctx, SteerRunRequest{RunID: run.RunID, UserID: "user-1", SteerID: "steer_a", Text: "stranded"}); err != nil {
-		t.Fatalf("SteerRun: %v", err)
-	}
-	// Simulate a sweep that never ran: flip the run terminal directly in the
-	// store (bypassing the service's terminal side effects).
-	if _, err := mem.UpdateRunStatus(ctx, run.RunID, domain.RunStatusFailed, "", "worker died"); err != nil {
-		t.Fatalf("UpdateRunStatus: %v", err)
-	}
-	records, err := service.ListRunSteerMessages(ctx, run.RunID)
-	if err != nil {
-		t.Fatalf("ListRunSteerMessages: %v", err)
-	}
-	if len(records) != 1 || records[0].Status != domain.RunSteerStatusMissed {
-		t.Fatalf("read-repair records = %+v, want [missed]", records)
+	var log bytes.Buffer
+	defer slog.SetDefault(slog.Default())
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	for _, endedAs := range []domain.RunStatus{domain.RunStatusSucceeded, domain.RunStatusFailed, domain.RunStatusCanceled} {
+		log.Reset()
+		ctx, mem, service, run := newSteeringFixture(t)
+		if _, err := service.SteerRun(ctx, SteerRunRequest{RunID: run.RunID, UserID: "user-1", SteerID: "steer_a", Text: "stranded"}); err != nil {
+			t.Fatalf("SteerRun: %v", err)
+		}
+		// Simulate a sweep that never ran: flip the run terminal directly in the
+		// store (bypassing the service's terminal side effects).
+		if _, err := mem.UpdateRunStatus(ctx, run.RunID, endedAs, "", ""); err != nil {
+			t.Fatalf("UpdateRunStatus: %v", err)
+		}
+		records, err := service.ListRunSteerMessages(ctx, run.RunID)
+		if err != nil {
+			t.Fatalf("ListRunSteerMessages: %v", err)
+		}
+		if len(records) != 1 || records[0].Status != domain.RunSteerStatusMissed {
+			t.Errorf("run %s: read-repair records = %+v, want [missed]", endedAs, records)
+		}
+		// The barrier lets no run succeed with an unread steer.
+		if reported := strings.Contains(log.String(), "steer barrier invariant violated"); reported != (endedAs == domain.RunStatusSucceeded) {
+			t.Errorf("run %s: reported as an error = %v", endedAs, reported)
+		}
 	}
 }
 
-func TestSteerEventsDoNotCountAsWorkerProgress(t *testing.T) {
+// A person who steers the run of a dead worker does not keep it from being sent again.
+func TestSteeringIsNoSignOfLifeOfTheWorker(t *testing.T) {
 	t.Parallel()
-	// A user steering a dead worker's run must not veto recovery requeue;
-	// a genuine worker ack may.
-	if isWorkerProgressRunEvent("steer.received") {
-		t.Fatal("steer.received counts as worker progress — a user could keep a dead run alive by steering it")
+	ctx, mem, service, run := newSteeringFixture(t)
+	now := domain.Now()
+	if _, err := mem.AcquireRunLease(ctx, domain.AcquireRunLeaseInput{
+		RunID: run.RunID, WorkerID: "worker-1", TTL: time.Minute, Now: now.Add(-10 * time.Minute),
+	}); err != nil {
+		t.Fatalf("AcquireRunLease: %v", err)
 	}
-	if isWorkerProgressRunEvent("steer.missed") {
-		t.Fatal("steer.missed counts as worker progress")
+	if _, err := service.SteerRun(ctx, SteerRunRequest{RunID: run.RunID, UserID: "user-1", Text: "Are you still there?"}); err != nil {
+		t.Fatalf("SteerRun: %v", err)
 	}
-	if !isWorkerProgressRunEvent("steer.applied") {
-		t.Fatal("steer.applied is worker-originated and should count as progress")
+	result, err := service.RecoverExpiredRunLeases(ctx, RecoverExpiredRunLeasesRequest{
+		Now: now, Limit: 10, WorkerHeartbeatStaleAfter: 2 * time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("RecoverExpiredRunLeases: %v", err)
+	}
+	if len(result.RequeuedRuns) != 1 {
+		t.Fatalf("requeued = %+v, want the run of the dead worker", result.RequeuedRuns)
 	}
 }

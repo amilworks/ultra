@@ -440,7 +440,7 @@ func (s *Service) recoverQueuedRunDispatch(ctx context.Context, run domain.RunRe
 			return domain.RunRecord{}, err
 		}
 		for _, event := range events {
-			if event.EventKind == "run.accepted" {
+			if event.EventKind == domain.EventRunAccepted {
 				acceptedEvent = event
 				found = true
 				break
@@ -506,7 +506,7 @@ func (s *Service) appendAcceptedRunEvent(ctx context.Context, run domain.RunReco
 		SourceSequence: 1,
 		RunID:          run.RunID,
 		ThreadID:       run.ThreadID,
-		EventKind:      "run.accepted",
+		EventKind:      domain.EventRunAccepted,
 		Message:        "Run accepted.",
 		Payload:        payload,
 	})
@@ -548,7 +548,7 @@ func (s *Service) CancelRun(ctx context.Context, req CancelRunRequest) (domain.R
 	if err != nil {
 		return domain.RunRecord{}, err
 	}
-	if isTerminalRunStatus(existing.Status) {
+	if existing.Status.Finished() {
 		return existing, nil
 	}
 
@@ -556,7 +556,7 @@ func (s *Service) CancelRun(ctx context.Context, req CancelRunRequest) (domain.R
 		EventID:   canceledRunEventID(existing.RunID),
 		RunID:     existing.RunID,
 		ThreadID:  existing.ThreadID,
-		EventKind: "run.canceled",
+		EventKind: domain.EventRunCanceled,
 		EventType: "run",
 		Level:     "info",
 		Message:   "Run canceled.",
@@ -685,7 +685,7 @@ func (s *Service) SteerRun(ctx context.Context, req SteerRunRequest) (domain.Run
 	if err != nil {
 		return domain.RunSteerMessageRecord{}, err
 	}
-	s.appendSteerLifecycleEvent(ctx, run.RunID, run.ThreadID, record, "steer.received", "Steering message received.")
+	s.appendSteerLifecycleEvent(ctx, run.RunID, run.ThreadID, record, domain.EventSteerReceived, "Steering message received.")
 	return record, nil
 }
 
@@ -706,12 +706,8 @@ func (s *Service) ListRunSteerMessages(ctx context.Context, runID string) ([]dom
 		}
 	}
 	if hasPending {
-		if run, err := s.store.GetRun(ctx, runID); err == nil && isTerminalRunStatus(run.Status) {
-			s.sweepMissedSteerMessages(ctx, domain.AppendRunEventInput{
-				RunID:     runID,
-				ThreadID:  run.ThreadID,
-				EventKind: "run." + string(run.Status),
-			})
+		if run, err := s.store.GetRun(ctx, runID); err == nil && run.Status.Finished() {
+			s.sweepMissedSteerMessages(ctx, runID, run.Status)
 			return s.store.ListRunSteerMessages(ctx, runID)
 		}
 	}
@@ -734,7 +730,7 @@ func (s *Service) AckRunSteerMessage(ctx context.Context, req AckRunSteerRequest
 		return domain.RunSteerMessageRecord{}, err
 	}
 	if changed {
-		s.appendSteerLifecycleEvent(ctx, req.RunID, record.ThreadID, record, "steer.applied", "Steering message applied to the running agent.")
+		s.appendSteerLifecycleEvent(ctx, req.RunID, record.ThreadID, record, domain.EventSteerApplied, "Steering message applied to the running agent.")
 	}
 	return record, nil
 }
@@ -757,7 +753,7 @@ func (s *Service) ReopenRunSteerBarrier(ctx context.Context, runID string) error
 	if err != nil {
 		return err
 	}
-	if isTerminalRunStatus(run.Status) {
+	if run.Status.Finished() {
 		return store.ErrConflict
 	}
 	return s.store.OpenRunSteerBarrier(ctx, runID)
@@ -768,21 +764,21 @@ func (s *Service) ReopenRunSteerBarrier(ctx context.Context, runID string) error
 // so finding one is an invariant violation worth shouting about; failed and
 // canceled runs legitimately strand steers (the transcript still carries
 // them into the next turn). Never fails terminal processing.
-func (s *Service) sweepMissedSteerMessages(ctx context.Context, input domain.AppendRunEventInput) {
-	missed, err := s.store.MarkPendingRunSteerMessagesMissed(ctx, input.RunID, domain.Now())
+func (s *Service) sweepMissedSteerMessages(ctx context.Context, runID string, endedAs domain.RunStatus) {
+	missed, err := s.store.MarkPendingRunSteerMessagesMissed(ctx, runID, domain.Now())
 	if err != nil {
-		slog.Error("steer terminal sweep failed", "run_id", input.RunID, "error", err)
+		slog.Error("steer terminal sweep failed", "run_id", runID, "error", err)
 		return
 	}
 	for _, record := range missed {
-		if input.EventKind == "run.completed" {
+		if endedAs == domain.RunStatusSucceeded {
 			slog.Error(
 				"steer barrier invariant violated: pending steer at successful completion",
-				"run_id", input.RunID,
+				"run_id", runID,
 				"steer_id", record.SteerID,
 			)
 		}
-		s.appendSteerLifecycleEvent(ctx, input.RunID, record.ThreadID, record, "steer.missed", "Run ended before this steering message was read.")
+		s.appendSteerLifecycleEvent(ctx, runID, record.ThreadID, record, domain.EventSteerMissed, "Run ended before this steering message was read.")
 	}
 }
 
@@ -825,7 +821,7 @@ func (s *Service) RequeueRun(ctx context.Context, req RequeueRunRequest) (domain
 	if err != nil {
 		return domain.RunRecord{}, err
 	}
-	if isTerminalRunStatus(run.Status) {
+	if run.Status.Finished() {
 		return domain.RunRecord{}, store.ErrConflict
 	}
 	messages, err := s.conversation(ctx, run)
@@ -864,7 +860,7 @@ func (s *Service) RequeueRun(ctx context.Context, req RequeueRunRequest) (domain
 	event, err := s.store.AppendRunEvent(ctx, domain.AppendRunEventInput{
 		RunID:     run.RunID,
 		ThreadID:  run.ThreadID,
-		EventKind: "run.requeued",
+		EventKind: domain.EventRunRequeued,
 		EventType: "run",
 		Level:     "info",
 		Message:   "Run requeued.",
@@ -1074,7 +1070,7 @@ func (s *Service) runHasRecentWorkerProgress(ctx context.Context, runID string, 
 	}
 	for index := len(events) - 1; index >= 0; index-- {
 		event := events[index]
-		if !isWorkerProgressRunEvent(event.EventKind) {
+		if !domain.IsSignOfLife(event.EventKind) {
 			continue
 		}
 		if event.TS.IsZero() {
@@ -1089,20 +1085,6 @@ func (s *Service) runHasRecentWorkerProgress(ctx context.Context, runID string, 
 		}
 	}
 	return false
-}
-
-func isWorkerProgressRunEvent(eventKind string) bool {
-	switch strings.TrimSpace(eventKind) {
-	// steer.received/steer.missed are control-plane-originated (user actions
-	// and terminal sweeps): counting them as progress would let a user keep a
-	// dead worker's run alive by steering it. steer.applied is genuine worker
-	// activity and deliberately counts.
-	case "", "run.accepted", "run.requeued", "run.completed", "run.failed", "run.canceled",
-		"steer.received", "steer.missed":
-		return false
-	default:
-		return true
-	}
 }
 
 func (s *Service) staleRunLeaseOwnerHeartbeat(
@@ -1177,7 +1159,7 @@ func (s *Service) failTooLargeRun(ctx context.Context, run domain.RunRecord) (do
 		EventID:   failedDispatchRunEventID(run.RunID),
 		RunID:     run.RunID,
 		ThreadID:  run.ThreadID,
-		EventKind: "run.failed",
+		EventKind: domain.EventRunFailed,
 		EventType: "run",
 		Level:     "error",
 		Message:   "Run failed before worker dispatch.",
@@ -1274,7 +1256,7 @@ func (s *Service) IngestRunEvent(ctx context.Context, input domain.AppendRunEven
 // retained, so duplicate delivery replays the stored failure and cannot mutate
 // terminal state. Explicit internal/hidden runs retain their existing contract.
 func (s *Service) normalizeEmptyVisibleRunCompletion(ctx context.Context, input domain.AppendRunEventInput) (domain.AppendRunEventInput, error) {
-	if input.EventKind != "run.completed" || completedRunResponseText(input) != "" {
+	if input.EventKind != domain.EventRunCompleted || completedRunResponseText(input) != "" {
 		return input, nil
 	}
 	run, err := s.store.GetRun(ctx, input.RunID)
@@ -1291,7 +1273,7 @@ func (s *Service) normalizeEmptyVisibleRunCompletion(ctx context.Context, input 
 	delete(payload, "response_text")
 	payload["error"] = emptyFinalResponseFailureMessage
 	payload["error_type"] = "AgentEmptyResponseError"
-	input.EventKind = "run.failed"
+	input.EventKind = domain.EventRunFailed
 	input.EventType = "run"
 	input.Level = "error"
 	input.Message = emptyFinalResponseFailureMessage
@@ -1336,7 +1318,7 @@ func (s *Service) ensureRunEventSourcePredecessor(ctx context.Context, input dom
 		}
 		return err
 	}
-	if isTerminalRunStatus(run.Status) {
+	if run.Status.Finished() {
 		return nil
 	}
 	return ErrRunEventPredecessorPending
@@ -1385,18 +1367,18 @@ func (s *Service) resolveIngestConflict(ctx context.Context, input domain.Append
 
 func (s *Service) applyRunEventSideEffects(ctx context.Context, input domain.AppendRunEventInput) error {
 	switch input.EventKind {
-	case "run.started":
+	case domain.EventRunStarted:
 		if _, err := s.store.UpdateRunStatus(ctx, input.RunID, domain.RunStatusRunning, "", ""); err != nil {
 			return err
 		}
-	case "run.heartbeat":
+	case domain.EventRunHeartbeat:
 		if !s.shouldWriteHeartbeatStatus(input.RunID) {
 			return nil
 		}
 		if _, err := s.store.UpdateRunStatus(ctx, input.RunID, domain.RunStatusRunning, "", ""); err != nil {
 			return err
 		}
-	case "run.token_usage":
+	case domain.EventRunTokenUsage:
 		run, err := s.store.GetRun(ctx, input.RunID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
@@ -1407,7 +1389,7 @@ func (s *Service) applyRunEventSideEffects(ctx context.Context, input domain.App
 		if err := s.recordRunTokenUsageDelta(ctx, run, input, false); err != nil {
 			return err
 		}
-	case "run.completed":
+	case domain.EventRunCompleted:
 		responseText := completedRunResponseText(input)
 		completedRun, err := s.store.CompleteRun(ctx, domain.CompleteRunInput{
 			RunID:        input.RunID,
@@ -1430,8 +1412,7 @@ func (s *Service) applyRunEventSideEffects(ctx context.Context, input domain.App
 				return err
 			}
 		}
-		s.sweepMissedSteerMessages(ctx, input)
-	case "run.failed":
+	case domain.EventRunFailed:
 		errorText := stringFromPayload(input.Payload, "error")
 		if errorText == "" {
 			errorText = input.Message
@@ -1439,8 +1420,7 @@ func (s *Service) applyRunEventSideEffects(ctx context.Context, input domain.App
 		if _, err := s.store.UpdateRunStatus(ctx, input.RunID, domain.RunStatusFailed, "", errorText); err != nil {
 			return err
 		}
-		s.sweepMissedSteerMessages(ctx, input)
-	case "run.canceled":
+	case domain.EventRunCanceled:
 		reason := stringFromPayload(input.Payload, "reason")
 		if reason == "" {
 			reason = input.Message
@@ -1448,11 +1428,13 @@ func (s *Service) applyRunEventSideEffects(ctx context.Context, input domain.App
 		if _, err := s.store.UpdateRunStatus(ctx, input.RunID, domain.RunStatusCanceled, "", reason); err != nil {
 			return err
 		}
-		s.sweepMissedSteerMessages(ctx, input)
-	case "artifact.created":
+	case domain.EventArtifactCreated:
 		if _, err := s.store.CreateArtifact(ctx, artifactInputFromEvent(input)); err != nil {
 			return err
 		}
+	}
+	if status, ended := domain.StatusAfter(input.EventKind); ended {
+		s.sweepMissedSteerMessages(ctx, input.RunID, status)
 	}
 	return nil
 }
@@ -1557,7 +1539,7 @@ func (s *Service) ensureTerminalRunTokenUsageFinalized(ctx context.Context, run 
 }
 
 func (s *Service) reconcileStoredTerminalEvent(ctx context.Context, run domain.RunRecord) (domain.RunRecord, error) {
-	if isTerminalRunStatus(run.Status) {
+	if run.Status.Finished() {
 		return run, nil
 	}
 	events, err := s.store.ListRunEvents(ctx, run.RunID, 1000)
@@ -1565,7 +1547,7 @@ func (s *Service) reconcileStoredTerminalEvent(ctx context.Context, run domain.R
 		return domain.RunRecord{}, err
 	}
 	for _, event := range events {
-		if !isTerminalRunEventKind(event.EventKind) {
+		if _, ended := domain.StatusAfter(event.EventKind); !ended {
 			continue
 		}
 		if err := s.applyRunEventSideEffects(ctx, appendInputFromEventRecord(event)); err != nil {
@@ -2192,18 +2174,6 @@ func cloneMap(value domain.JSONMap) domain.JSONMap {
 		out[key] = item
 	}
 	return out
-}
-
-func isTerminalRunStatus(status domain.RunStatus) bool {
-	return status == domain.RunStatusSucceeded ||
-		status == domain.RunStatusFailed ||
-		status == domain.RunStatusCanceled
-}
-
-func isTerminalRunEventKind(eventKind string) bool {
-	return eventKind == "run.completed" ||
-		eventKind == "run.failed" ||
-		eventKind == "run.canceled"
 }
 
 func stringFromPayload(payload domain.JSONMap, key string) string {

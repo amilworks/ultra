@@ -52,9 +52,9 @@ func (s *MemoryStore) AdminUserEventStats(ctx context.Context, since24h, since7d
 			stats := users[userID]
 			stats.UserID = userID
 			switch event.EventKind {
-			case "tool_call.started":
+			case domain.EventToolCallStarted:
 				windows.count(&stats.ToolCalls, event.TS)
-			case "artifact.created":
+			case domain.EventArtifactCreated:
 				windows.count(&stats.Artifacts, event.TS)
 			default:
 				continue
@@ -220,7 +220,7 @@ func (s *MemoryStore) AdminToolUsage(ctx context.Context, since time.Time) ([]do
 		called := map[string]bool{}
 		for _, event := range events {
 			name, _ := event.Payload["tool_name"].(string)
-			if name != "" && event.EventKind == "tool_call.started" && !event.TS.Before(since) {
+			if name != "" && event.EventKind == domain.EventToolCallStarted && !event.TS.Before(since) {
 				called[name] = true
 			}
 		}

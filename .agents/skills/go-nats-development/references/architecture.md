@@ -165,8 +165,8 @@ data); delta TTL 0 = disabled.
 
 - IDs: `domain.NewID("prefix")` → `prefix_<32 hex>`. Time: `domain.Now()` = UTC.
 - Run statuses: `queued/running/waiting_for_input/waiting_for_task/succeeded/failed/canceled`;
-  terminal check `isTerminalRunStatus`. The "live" set is ALSO hard-coded in the
-  append SQL (postgres.go ~1925) — keep them in sync.
+  terminal check `RunStatus.Finished()`. The terminal set is ALSO written out in SQL
+  (`appendRunEventIfRunActiveSQL` and others in postgres.go, queries.sql) — keep them in sync.
 - Errors: wrap with `fmt.Errorf("context: %w", err)`; classify with
   `errors.Is/As` against sentinels (`store.ErrNotFound`, `store.ErrConflict`,
   `runcontrol.ErrRunEventPredecessorPending`, `runcontrol.ErrRunEventFanoutUnavailable`).

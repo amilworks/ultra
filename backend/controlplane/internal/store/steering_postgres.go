@@ -93,7 +93,7 @@ func (s *PostgresStore) CreateRunSteerMessage(
 		if !errors.Is(err, ErrNotFound) {
 			return err
 		}
-		if isTerminalRunStatus(domain.RunStatus(status)) {
+		if domain.RunStatus(status).Finished() {
 			return ErrSteeringClosed
 		}
 		var barrierClosed bool

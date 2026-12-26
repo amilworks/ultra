@@ -15,6 +15,7 @@ mod document;
 mod folder;
 mod host;
 mod info;
+mod plate;
 mod readers;
 mod reference;
 mod render;

@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, anyhow, ensure};
 use lens_core::{SourceInfo, num};
 use lens_data::{
     Dataset, Document,
@@ -14,7 +14,10 @@ use lens_data::{
 };
 use serde_json::Value;
 
-use crate::folder::Folder;
+use crate::{
+    folder::Folder,
+    plate::{self, Well},
+};
 
 /// The largest metadata file.
 const FILE_BYTES: u64 = 1 << 20;
@@ -25,10 +28,22 @@ const DOCUMENT_BYTES: usize = 4 << 20;
 const COARSEST_BYTES: u64 = 512 << 20;
 /// How many pictures of a store are opened to learn their name.
 const NAMED_IMAGES: usize = 100;
+/// How many wells are looked at for one that can be opened.
+const TRIED_WELLS: usize = 100;
 
-/// Opens a picture of a store. "" is the store itself, or the first of several pictures in it.
-pub(crate) fn open(folder: &Folder, image: &str) -> Result<Dataset> {
-    let dataset = Dataset::open(&describe(folder, image)?)?;
+/// A picture of a store.
+#[derive(Debug)]
+pub(crate) struct Picture {
+    pub(crate) dataset: Dataset,
+    /// The paths of the wells that hold a picture, if the store is a plate.
+    pub(crate) wells: Vec<String>,
+}
+
+/// Opens a picture of a store. "" is the store itself, or the first of several pictures in it. Of a
+/// plate it is the first one of a well in the middle.
+pub(crate) fn open(folder: &Folder, image: &str) -> Result<Picture> {
+    let (document, wells) = describe(folder, image)?;
+    let dataset = Dataset::open(&document)?;
     // The name of a type ends with its bits. Only `bool` has none.
     let bits = dataset.data_type().trim_start_matches(|c: char| !c.is_ascii_digit());
     let sample_bytes = bits.parse().map_or(1, |bits: u64| bits / 8);
@@ -39,12 +54,18 @@ pub(crate) fn open(folder: &Folder, image: &str) -> Result<Dataset> {
         "even its smallest level has more than {} MiB for one channel and time point",
         COARSEST_BYTES >> 20
     );
-    Ok(dataset)
+    Ok(Picture { dataset, wells })
 }
 
-fn describe(folder: &Folder, image: &str) -> Result<Document> {
+fn describe(folder: &Folder, image: &str) -> Result<(Document, Vec<String>)> {
     let root = Group::read(folder, "")?;
     let is_picture = root.as_ref().is_some_and(|root| !root.levels().is_empty());
+    let plate = root.as_ref().map(|root| &root.ome["plate"]).filter(|plate| plate.is_object());
+    if let Some(plate) = plate.filter(|_| !is_picture) {
+        let wells = plate::wells(folder, plate);
+        let document = describe_plate(folder, &wells, image)?;
+        return Ok((document, wells.into_iter().map(|well| well.path).collect()));
+    }
     let images = if is_picture { Vec::new() } else { images(folder)? };
     let picture = match images.first() {
         _ if !image.is_empty() => Group::read(folder, &inside(image)?)?,
@@ -56,7 +77,53 @@ fn describe(folder: &Folder, image: &str) -> Result<Document> {
         "" => "there is no OME-Zarr picture in it".to_owned(),
         _ => format!("there is no OME-Zarr picture at {image:?} in it"),
     })?;
+    Ok((collect(folder, picture, images)?, Vec::new()))
+}
 
+/// Describes the field of a plate with this path, or else the first one of a well.
+fn describe_plate(folder: &Folder, wells: &[Well], image: &str) -> Result<Document> {
+    if !image.is_empty() {
+        let image = inside(image)?;
+        let well = wells.iter().find(|well| is_below(&image, &well.path));
+        let well = well.with_context(|| format!("there is no picture at {image:?} in it"))?;
+        return describe_well(folder, &well.path, &image);
+    }
+    let mut failure = None;
+    for well in plate::from_middle(wells).into_iter().take(TRIED_WELLS) {
+        match describe_well(folder, &well.path, "") {
+            Ok(document) => return Ok(document),
+            Err(error) => failure = failure.or(Some(error)),
+        }
+    }
+    Err(failure.unwrap_or_else(|| anyhow!("it is a plate without a picture")))
+}
+
+/// Describes a picture of a well: the field with this path or what lies inside of one, such as its
+/// labels, or else the first field.
+fn describe_well(folder: &Folder, well: &str, image: &str) -> Result<Document> {
+    let group = Group::read(folder, well)?;
+    let group = group.with_context(|| format!("there is no metadata of the well {well}"))?;
+    let listed = group.ome["well"]["images"].as_array().into_iter().flatten();
+    let paths = listed.filter_map(|field| inside(field["path"].as_str()?.trim()).ok());
+    let paths = paths.filter(|path| !path.is_empty()).map(|path| join(well, &path));
+    let fields: Vec<_> = paths.filter(|path| folder.has_folder(path)).collect();
+    let is_asked = fields.iter().any(|field| is_below(image, field));
+    let path = if is_asked { Some(image) } else { fields.first().map(String::as_str) };
+    let path = path.with_context(|| format!("there is no picture in the well {well}"))?;
+    let picture = Group::read(folder, path)?.filter(|picture| !picture.levels().is_empty());
+    let picture =
+        picture.with_context(|| format!("there is no OME-Zarr picture at {path:?} in it"))?;
+    let images = fields.into_iter().map(|path| ImageRef { path, name: None }).collect();
+    collect(folder, picture, images)
+}
+
+/// Whether a path is that of a folder, or of something in it.
+fn is_below(path: &str, folder: &str) -> bool {
+    path.strip_prefix(folder).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Reads what the arrays of a picture say about themselves.
+fn collect(folder: &Folder, picture: Group, images: Vec<ImageRef>) -> Result<Document> {
     let mut notes = Vec::new();
     let mut levels = picture.levels();
     if levels.len() > SourceInfo::MAX_LEVELS {
@@ -185,7 +252,7 @@ fn read(folder: &Folder, path: &str) -> Result<Option<String>> {
 
 /// Brings a path from a file into the spelling that the reader looks it up by, without empty
 /// parts and ".". It must not leave the store.
-fn inside(path: &str) -> Result<String> {
+pub(crate) fn inside(path: &str) -> Result<String> {
     let leaves = path.starts_with('/') || path.split('/').any(|part| part == "..");
     ensure!(!leaves, "the path {path:?} leads out of it");
     let parts: Vec<_> = path.split('/').filter(|part| !matches!(*part, "" | ".")).collect();

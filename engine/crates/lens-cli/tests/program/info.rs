@@ -8,6 +8,39 @@ use crate::{Folder, lens, read, run, set};
 
 /// Writes a store of the older format, Zarr v2, with two pictures.
 fn save_two_pictures(folder: &Folder) -> String {
+    folder.write("store/.zgroup", json!({ "zarr_format": 2 }).to_string());
+    folder.write("store/.zattrs", json!({ "bioformats2raw.layout": 3 }).to_string());
+    save_picture(folder, "store/0", "first", 100);
+    save_picture(folder, "store/1", "second\u{1b}[2J", 900);
+    folder.path("store")
+}
+
+/// Writes a plate of 2 rows and 3 columns in the older format. A1 is on its list, but was never
+/// written, and A2 has no field. The others have two each.
+fn save_plate(folder: &Folder) -> String {
+    let named =
+        |names: &[&str]| names.iter().map(|name| json!({ "name": name })).collect::<Value>();
+    let wells = ["B/3", "B/1", "A/1", "A/3", "A/2", "B/2"].map(|path| json!({ "path": path }));
+    let plate =
+        json!({ "rows": named(&["A", "B"]), "columns": named(&["1", "2", "3"]), "wells": wells });
+    let group = json!({ "zarr_format": 2 }).to_string();
+    folder.write("plate/.zgroup", &group);
+    folder.write("plate/.zattrs", json!({ "plate": plate }).to_string());
+    for well in ["A/2", "A/3", "B/1", "B/2", "B/3"] {
+        let fields: &[&str] = if well == "A/2" { &[] } else { &["0", "1"] };
+        let images: Vec<_> = fields.iter().map(|path| json!({ "path": path })).collect();
+        folder.write(&format!("plate/{well}/.zgroup"), &group);
+        let attributes = json!({ "well": { "images": images } });
+        folder.write(&format!("plate/{well}/.zattrs"), attributes.to_string());
+        for field in fields {
+            save_picture(folder, &format!("plate/{well}/{field}"), &format!("{well} {field}"), 100);
+        }
+    }
+    folder.path("plate")
+}
+
+/// Writes a picture whose first channel has this number everywhere.
+fn save_picture(folder: &Folder, place: &str, name: &str, code: u16) {
     let axes = [("t", "time", "second"), ("c", "channel", ""), ("y", "space", "micrometer")];
     let axes = axes.into_iter().chain([("x", "space", "micrometer")]);
     let axes: Vec<_> = axes
@@ -20,32 +53,25 @@ fn save_two_pictures(folder: &Folder) -> String {
             "compressor": null, "filters": null, "fill_value": 0, "order": "C",
         })
     };
-    let group = json!({ "zarr_format": 2 }).to_string();
-    folder.write("store/.zgroup", &group);
-    folder.write("store/.zattrs", json!({ "bioformats2raw.layout": 3 }).to_string());
-    for (number, name) in ["first", "second\u{1b}[2J"].into_iter().enumerate() {
-        let file = |path: &str| format!("store/{number}/{path}");
-        let attributes = json!({
-            "multiscales": [{
-                "name": name, "version": "0.4", "axes": axes,
-                "datasets": [level("0", [2.5, 1.0, 0.5, 0.25]), level("1", [2.5, 1.0, 1.0, 0.5])],
-            }],
-            "omero": { "channels": [
-                { "label": "DAPI", "color": "0000FF", "window": { "start": 100, "end": 900 } },
-                { "label": "say \"a\"" },
-            ] },
-            "written by Python": "NUMBER",
-        });
-        folder.write(&file(".zgroup"), &group);
-        folder.write(&file(".zattrs"), attributes.to_string().replace("\"NUMBER\"", "-Infinity"));
-        folder.write(&file("0/.zarray"), array([3, 2, 60, 40]).to_string());
-        folder.write(&file("1/.zarray"), array([3, 2, 30, 20]).to_string());
-        for chunk in ["0/0.0.0.0", "0/0.0.0.1", "0/0.0.1.0", "0/0.0.1.1", "1/0.0.0.0"] {
-            let code = u16::try_from(number * 800 + 100).unwrap();
-            folder.write(&file(chunk), code.to_le_bytes().repeat(32 * 32));
-        }
+    let file = |path: &str| format!("{place}/{path}");
+    let attributes = json!({
+        "multiscales": [{
+            "name": name, "version": "0.4", "axes": axes,
+            "datasets": [level("0", [2.5, 1.0, 0.5, 0.25]), level("1", [2.5, 1.0, 1.0, 0.5])],
+        }],
+        "omero": { "channels": [
+            { "label": "DAPI", "color": "0000FF", "window": { "start": 100, "end": 900 } },
+            { "label": "say \"a\"" },
+        ] },
+        "written by Python": "NUMBER",
+    });
+    folder.write(&file(".zgroup"), json!({ "zarr_format": 2 }).to_string());
+    folder.write(&file(".zattrs"), attributes.to_string().replace("\"NUMBER\"", "-Infinity"));
+    folder.write(&file("0/.zarray"), array([3, 2, 60, 40]).to_string());
+    folder.write(&file("1/.zarray"), array([3, 2, 30, 20]).to_string());
+    for chunk in ["0/0.0.0.0", "0/0.0.0.1", "0/0.0.1.0", "0/0.0.1.1", "1/0.0.0.0"] {
+        folder.write(&file(chunk), code.to_le_bytes().repeat(32 * 32));
     }
-    folder.path("store")
 }
 
 #[test]
@@ -85,6 +111,37 @@ fn one_of_several_pictures_is_named_by_its_path() {
         let output = run(&["info", &store, "--image", path]);
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(output.status.code() == Some(1) && error.contains(says), "{error}");
+    }
+}
+
+#[test]
+fn a_plate_opens_in_the_middle_of_its_wells() {
+    let folder = Folder::new("plate");
+    let store = save_plate(&folder);
+    let (text, _) = lens(&["info", &store]);
+    assert!(text.starts_with("name      B/2 0\n"), "{text}");
+    let expected = "\
+wells     A  3
+          B  1 2 3
+pictures  B/2/0
+          B/2/1
+";
+    assert!(text.ends_with(expected), "{text}");
+}
+
+#[test]
+fn a_well_and_its_fields_are_named_by_their_path() {
+    let folder = Folder::new("wells");
+    let store = save_plate(&folder);
+    for (path, name) in [("A/3", "A/3 0"), ("B/3/1", "B/3 1"), ("B/1/7", "B/1 0")] {
+        let (text, _) = lens(&["info", &store, "--image", path]);
+        assert!(text.starts_with(&format!("name      {name}\n")), "{path}: {text}");
+    }
+    // The first was never written, the second has no field, and the last is no well.
+    for path in ["A/1", "A/2", "C/1", "OME"] {
+        let output = run(&["info", &store, "--image", path]);
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.code() == Some(1) && error.contains("no picture"), "{path}: {error}");
     }
 }
 

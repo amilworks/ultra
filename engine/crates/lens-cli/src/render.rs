@@ -57,7 +57,7 @@ pub(crate) fn render(options: &Render) -> Result<()> {
     let place = options.folder.display();
     let (folder, dataset) = Folder::open(&options.folder)
         .and_then(|folder| {
-            let dataset = document::open(&folder, "")?;
+            let dataset = document::open(&folder, "")?.dataset;
             Ok((folder, dataset))
         })
         .with_context(|| format!("cannot open {place}"))?;

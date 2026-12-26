@@ -57,6 +57,14 @@ impl Folder {
         matches!(self.find(path), Ok(Some((_, entry))) if entry.is_dir())
     }
 
+    /// Whether there is a folder with this path that has others in it.
+    pub(crate) fn has_folders(&self, path: &str) -> bool {
+        let Ok(Some((place, entry))) = self.find(path) else { return false };
+        let entries = entry.is_dir().then(|| fs::read_dir(place)).and_then(Result::ok);
+        let mut kinds = entries.into_iter().flatten().flatten().map(|entry| entry.file_type());
+        kinds.any(|kind| kind.is_ok_and(|kind| kind.is_dir()))
+    }
+
     /// Whether a folder has folders in it whose names are numbers. "" is the store itself.
     pub(crate) fn has_numbered_folders(&self, path: &str) -> Result<bool> {
         let place = match path {

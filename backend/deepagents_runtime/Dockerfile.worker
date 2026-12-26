@@ -2,7 +2,7 @@
 #
 # Deep Agents durable NATS worker (executes chat/agent runs). Build context =
 # backend/deepagents_runtime.  docker build -f Dockerfile.worker -t ultra-worker:local .
-# Core deps only (no torch/rarespot, no native imaging engine) — the worker calls
+# The agent extra only (no torch/rarespot, no native imaging engine) — the worker calls
 # the model endpoint + control plane over HTTP and consumes NATS jobs.
 FROM python:3.11-slim AS runtime
 ENV PYTHONUNBUFFERED=1

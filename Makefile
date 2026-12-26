@@ -224,13 +224,13 @@ deepagents-worker-lock: ## Regenerate the hash-locked production Deep Agents wor
 	trap 'rm -rf -- "$$worker_lock_tmp_dir"' EXIT; \
 	cd backend/deepagents_runtime; \
 	uv lock --check; \
-	uv export --quiet --frozen --no-dev --no-hashes --no-header \
+	uv export --quiet --frozen --no-dev --extra agent --no-hashes --no-header \
 		--no-emit-project --no-annotate \
 		--output-file "$$worker_lock_tmp_dir/canonical-export.txt"; \
 	awk 'BEGIN { numpy_count = 0 } /^numpy==/ { numpy_count++; next } { print } END { if (numpy_count != 1) { print "expected exactly one canonical numpy pin" > "/dev/stderr"; exit 1 } }' \
 		"$$worker_lock_tmp_dir/canonical-export.txt" \
 		> "$$worker_lock_tmp_dir/canonical-constraints.txt"; \
-	uv pip compile pyproject.toml requirements.worker-build.txt \
+	uv pip compile pyproject.toml requirements.worker-build.txt --extra agent \
 		--constraint "$$worker_lock_tmp_dir/canonical-constraints.txt" \
 		--constraint requirements.worker-constraints.txt \
 		--python-version 3.11 \

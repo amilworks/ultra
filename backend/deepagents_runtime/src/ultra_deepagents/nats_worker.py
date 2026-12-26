@@ -25,6 +25,7 @@ from ultra_deepagents.code_execution.cleanup import (
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context_tools import clear_steer_file_authorizations
 from ultra_deepagents.control_plane import Conflict, ControlPlaneError, Unavailable, is_temporary
+from ultra_deepagents.run.errors import CheckpointReconciliationPendingError
 from ultra_deepagents.run_contract import FINISHED_STATUSES, RunStatus
 from ultra_deepagents.run_control import (
     CONTROL_PLANE_RUN_NOT_FOUND_STATUS,
@@ -39,7 +40,7 @@ from ultra_deepagents.run_control import (
     renew_control_plane_run_lease,
 )
 from ultra_deepagents.run_events import EventPublishError, RunEvents, event_message, reads_notes
-from ultra_deepagents.runner import CheckpointReconciliationPendingError, run_job
+from ultra_deepagents.runner import run_job
 from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.worker.heartbeat import Heartbeat
 from ultra_deepagents.worker.lease import LeaseKeepalive, renewal_interval

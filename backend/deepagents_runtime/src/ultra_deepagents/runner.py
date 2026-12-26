@@ -64,6 +64,14 @@ from ultra_deepagents.reasoning_stream import (
     ReasoningEventStreamer,
     ReasoningQualityGuard,
 )
+from ultra_deepagents.run.errors import (
+    AgentEmptyResponseError,
+    AgentProgressStalledError,
+    AgentStreamIdleTimeoutError,
+    CheckpointReconciliationPendingError,
+    ModelProtocolLeakError,
+    ModelStreamDisconnectedError,
+)
 from ultra_deepagents.run.events import (
     PublishEvent,
     RunEvent,
@@ -85,6 +93,7 @@ from ultra_deepagents.run.messages import (
     text_of,
 )
 from ultra_deepagents.run.papers import load_arxiv_papers, load_uploads
+from ultra_deepagents.run.protocol_guard import DEEPSEEK_DSML_MARKERS, ProtocolLeakGuard
 from ultra_deepagents.run_contract import EventKind
 from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.steering import (
@@ -234,178 +243,6 @@ class AgentAttemptResult:
     usage: dict[str, int] = field(default_factory=_empty_token_usage)
     model: str = ""
     delegation: dict[str, int] = field(default_factory=dict)
-
-
-class CheckpointReconciliationPendingError(RuntimeError):
-    """A restored run must wait for terminal/checkpoint authority to converge."""
-
-
-class AgentStreamIdleTimeoutError(TimeoutError):
-    def __init__(self, timeout_seconds: float, *, idle_scope: str = "stream") -> None:
-        super().__init__(
-            f"Deep Agents stream produced no events for {timeout_seconds:g}s "
-            "while waiting for the model."
-        )
-        self.timeout_seconds = timeout_seconds
-        self.idle_scope = idle_scope
-        self.partial_result: AgentAttemptResult | None = None
-        self.reasoning_chars = 0
-        self.active_tool_call = False
-
-
-class ModelStreamDisconnectedError(AgentStreamIdleTimeoutError):
-    """The provider connection dropped mid-stream (httpx ReadError et al.).
-
-    Subclasses the idle-timeout error so the identical bounded recovery lane
-    applies (budget ``model_stream_idle_max_recoveries``): a disconnect is the
-    loud variant of a dead-open stream, and failing the whole run for one
-    transient TCP reset wastes every completed tool result. Observed live
-    2026-08-16: one mid-generation ``httpx.ReadError`` -> ``APIConnectionError``
-    failed an otherwise healthy run while a concurrent run on the same
-    endpoint finished normally.
-    """
-
-    def __init__(self) -> None:
-        super().__init__(0.0, idle_scope="model_disconnect")
-
-
-class ModelProtocolLeakError(RuntimeError):
-    """Provider control syntax escaped its parser as assistant-visible text."""
-
-    def __init__(self, *, protocol: str, signal: str) -> None:
-        super().__init__(
-            "Deep Agents model output contained malformed internal tool protocol text."
-        )
-        self.protocol = protocol
-        self.signal = signal
-        self.partial_result: AgentAttemptResult | None = None
-        self.reasoning_chars = 0
-        self.active_tool_call = False
-
-
-_DEEPSEEK_DSML_MARKERS = ("<｜DSML｜", "</｜DSML｜", "<|DSML|", "</|DSML|")
-
-# Under collapse the model also emits the SAME tool markup with the DSML
-# prefix dropped — observed in production as floods of bare
-# "<invoke name=…>" / "</invoke>" / "</tool_calls>" lines in the visible
-# answer. A single quoted tag is legitimate prose (a user may ask about tool
-# syntax), so bare markup only trips on sustained density inside a sliding
-# window, mirroring the reasoning-quality guard's philosophy: require a local
-# pathology, never an isolated stylistic occurrence.
-_BARE_TOOL_MARKUP_RE = re.compile(
-    r"</?(?:invoke|tool_calls|tool)(?:\s+[a-z_]+=\"[^\"]*\")*\s*>",
-    flags=re.IGNORECASE,
-)
-_BARE_MARKUP_WINDOW_CHARS = 2048
-_BARE_MARKUP_MIN_TAGS = 6
-_BARE_MARKUP_MIN_DENSITY = 0.25
-
-
-class _VisibleModelProtocolGuard:
-    """Quarantine split control-token prefixes before message publication.
-
-    vLLM's DeepSeek tool parser normally converts DSML into structured tool
-    calls. If the model emits an invalid opening/closing sequence, vLLM passes
-    the protocol through as ordinary content. Chunks can split inside a marker,
-    so keep only the longest possible marker prefix and release all other text.
-    Bare (prefix-dropped) tool markup is detected by window density instead.
-    """
-
-    def __init__(self) -> None:
-        self._pending = ""
-        self._window = ""
-
-    def _check_bare_markup(self, released: str) -> None:
-        if not released:
-            return
-        self._window = (self._window + released)[-_BARE_MARKUP_WINDOW_CHARS:]
-        matches = _BARE_TOOL_MARKUP_RE.findall(self._window)
-        if len(matches) < _BARE_MARKUP_MIN_TAGS:
-            return
-        markup_chars = sum(len(m) for m in matches)
-        if markup_chars / max(1, len(self._window)) >= _BARE_MARKUP_MIN_DENSITY:
-            raise ModelProtocolLeakError(
-                protocol="bare_tool_markup",
-                signal="tool_markup_flood",
-            )
-
-    def feed(self, text: str) -> str:
-        candidate = self._pending + text
-        if any(marker in candidate for marker in _DEEPSEEK_DSML_MARKERS):
-            raise ModelProtocolLeakError(
-                protocol="deepseek_dsml",
-                signal="deepseek_dsml_control_token",
-            )
-        keep = 0
-        for marker in _DEEPSEEK_DSML_MARKERS:
-            max_prefix = min(len(candidate), len(marker) - 1)
-            for prefix_length in range(max_prefix, 0, -1):
-                if candidate.endswith(marker[:prefix_length]):
-                    keep = max(keep, prefix_length)
-                    break
-        if keep:
-            safe = candidate[:-keep]
-            self._pending = candidate[-keep:]
-            self._check_bare_markup(safe)
-            return safe
-        self._pending = ""
-        self._check_bare_markup(candidate)
-        return candidate
-
-    def finish(self) -> str:
-        pending = self._pending
-        self._pending = ""
-        return pending
-
-    @staticmethod
-    def validate(text: str) -> None:
-        if any(marker in text for marker in _DEEPSEEK_DSML_MARKERS):
-            raise ModelProtocolLeakError(
-                protocol="deepseek_dsml",
-                signal="deepseek_dsml_control_token",
-            )
-        # Whole-text density check for the prefix-dropped variant: applied to
-        # complete (non-streamed) visible text with the same thresholds, using
-        # the worst window rather than the full-document average so a long
-        # valid answer cannot dilute a trailing markup flood.
-        text_tail_start = 0
-        while text_tail_start < len(text):
-            window = text[text_tail_start : text_tail_start + _BARE_MARKUP_WINDOW_CHARS]
-            matches = _BARE_TOOL_MARKUP_RE.findall(window)
-            if len(matches) >= _BARE_MARKUP_MIN_TAGS:
-                markup_chars = sum(len(m) for m in matches)
-                if markup_chars / max(1, len(window)) >= _BARE_MARKUP_MIN_DENSITY:
-                    raise ModelProtocolLeakError(
-                        protocol="bare_tool_markup",
-                        signal="tool_markup_flood",
-                    )
-            text_tail_start += _BARE_MARKUP_WINDOW_CHARS // 2
-
-
-class AgentProgressStalledError(RuntimeError):
-    """Within-turn livelock: consecutive sandbox executes repeated already-seen
-    commands with unchanged output (see progress_guard). Carries the partial
-    attempt result so the recovery arm keeps everything produced so far — the
-    guard ends the TURN, never the run."""
-
-    def __init__(self, verdict: ProgressStallVerdict) -> None:
-        super().__init__(
-            f"Deep Agents turn stalled: {verdict.stall_count} consecutive sandbox "
-            "executions repeated earlier commands with unchanged output."
-        )
-        self.verdict = verdict
-        self.partial_result: AgentAttemptResult | None = None
-        self.reasoning_chars = 0
-        self.active_tool_call = False
-
-
-class AgentEmptyResponseError(RuntimeError):
-    """A visible run exhausted bounded recovery without producing an answer."""
-
-    def __init__(self) -> None:
-        super().__init__(
-            "Deep Agents completed without a user-visible response after bounded recovery."
-        )
 
 
 async def run_job(
@@ -1352,7 +1189,7 @@ async def _stream_agent_attempt(
     # trustworthy reasoning.  ``raise_error=True`` on this callback aborts the
     # provider turn and enters the bounded recovery path below.
     reasoning_quality_guard = ReasoningQualityGuard()
-    visible_protocol_guard = _VisibleModelProtocolGuard()
+    visible_protocol_guard = ProtocolLeakGuard()
     trace_input_callback: TraceLensInputCallback | None = None
     if trace_lens_inputs_enabled and not notes_content_boundary:
         try:
@@ -2950,7 +2787,7 @@ def _effective_job_messages(
         if (
             isinstance(message, dict)
             and is_assistant_message(message)
-            and any(marker in text_of(message.get("content")) for marker in _DEEPSEEK_DSML_MARKERS)
+            and any(marker in text_of(message.get("content")) for marker in DEEPSEEK_DSML_MARKERS)
         ):
             # Old workers could persist malformed DeepSeek control syntax as a
             # successful assistant response. Never feed that syntax back into

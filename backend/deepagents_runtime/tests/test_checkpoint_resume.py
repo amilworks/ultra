@@ -484,7 +484,8 @@ def test_run_job_completed_checkpoint_waits_without_publishing_or_recomputing(tm
     import asyncio
 
     from ultra_deepagents.config import RuntimeSettings
-    from ultra_deepagents.runner import CheckpointReconciliationPendingError, run_job
+    from ultra_deepagents.run.errors import CheckpointReconciliationPendingError
+    from ultra_deepagents.runner import run_job
     from ultra_deepagents.schemas import RunJobEnvelope
 
     agent = FakeAgent()

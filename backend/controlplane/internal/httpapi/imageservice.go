@@ -323,6 +323,10 @@ func catalogImageSelectorLimits(record resourceRecord) (timeCount, channelCount,
 	if !ok {
 		return 0, 0, 0, false
 	}
+	// The plain Go reader sees only page 0 of a TIFF; its 1/1/1 is a default, not a measurement.
+	if header["reader"] == "go-image" && isTIFFUpload(record.OriginalName, record.ContentType) {
+		return 0, 0, 0, false
+	}
 	// A fallback descriptor carries warnings because the Go header reader could not
 	// recover scientific axes. Do not turn its synthetic 1/1/1 values into authority.
 	switch warnings := header["warnings"].(type) {

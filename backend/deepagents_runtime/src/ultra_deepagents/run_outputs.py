@@ -17,7 +17,7 @@ from typing import Any, NamedTuple
 from PIL import Image
 
 from ultra_deepagents.context import AgentRunContext
-from ultra_deepagents.run.events import normalize_artifact_created
+from ultra_deepagents.run.events import artifact_created
 from ultra_deepagents.run_folders import RunFolder, copy_open_file, errors_about
 
 logger = logging.getLogger(__name__)
@@ -261,8 +261,7 @@ def _artifact_event(
     }
     if kind == "figure" and contents.figure_quality is not None:
         payload["metadata"] = {"figure_quality": contents.figure_quality}
-    return normalize_artifact_created(
-        context,
+    return artifact_created(
         artifact_id=f"artifact_{safe_run_id}_{path_digest}",
         path=name,
         title=_title_from_path(relative_path),

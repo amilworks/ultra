@@ -5,10 +5,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from ultra_deepagents.context import AgentRunContext
-from ultra_deepagents.notes.access import note_access_from_selection_context
 from ultra_deepagents.notes.tools import NOTE_TOOL_NAMES
-from ultra_deepagents.run.events import normalize_subagent_message_delta, normalize_tool_call
+from ultra_deepagents.run import events
 from ultra_deepagents.run.messages import text_of
 from ultra_deepagents.run.notes_events import notes_payload, redacted_notes_payload
 from ultra_deepagents.run.payloads import (
@@ -39,10 +37,16 @@ _FAILED_DELEGATION_RE = re.compile(
 
 
 def tool_event_of(
-    context: AgentRunContext,
     event: dict[str, Any],
     tool_names_by_call_id: dict[str, str],
+    *,
+    image_digest: str = "",
+    redacted: bool = False,
 ) -> dict[str, Any] | None:
+    """The event for the start or the end of a tool call, else None.
+
+    ``image_digest`` is the image in which the sandbox runs the commands of this run.
+    """
     if event["method"] != "tools":
         return None
     data = event["params"]["data"]
@@ -56,22 +60,30 @@ def tool_event_of(
     tool_name = tool_names_by_call_id.get(tool_call_id)
     if not tool_name:
         return None
-    tool_input = data.get("input")
-    output = data.get("output")
     if tool_name in NOTE_TOOL_NAMES:
-        return _tool_call_event(
-            context,
-            tool_name=tool_name,
-            status=status,
-            payload=notes_payload(
-                tool_name,
-                status,
-                tool_call_id=tool_call_id,
-                tool_input=tool_input,
-                tool_output=output,
-            ),
+        payload = notes_payload(
+            tool_name,
+            status,
+            tool_call_id=tool_call_id,
+            tool_input=data.get("input"),
+            tool_output=data.get("output"),
         )
-    payload: dict[str, Any] = {"tool_call_id": tool_call_id}
+        payload = redacted_notes_payload(tool_name, status, payload)
+    elif redacted:
+        # A model can copy untrusted Note text into the arguments or result of
+        # any other tool. Keep only lifecycle identity even if a future change
+        # accidentally expands the deliberately narrow Notes agent surface.
+        payload = {"redacted": True, "tool_call_id": tool_call_id[:256]}
+    else:
+        payload = _call_payload(tool_name, status, data)
+        if tool_name == "execute" and image_digest:
+            payload["runtime_image_digest"] = image_digest
+    return events.tool_call(tool_name, status, payload)
+
+
+def _call_payload(tool_name: str, status: str, data: dict[str, Any]) -> dict[str, Any]:
+    payload: dict[str, Any] = {"tool_call_id": data["tool_call_id"]}
+    tool_input, output = data.get("input"), data.get("output")
     if tool_input is not None:
         payload.update(compact_mapping(tool_input))
         payload["input"] = compact_value(tool_input)
@@ -80,44 +92,11 @@ def tool_event_of(
         payload["output_size_chars"] = len(str(output))
         if tool_name == "execute":
             payload["exit_code"] = _exit_code_of(output)
+        if tool_name == "task":
+            payload.update(_failed_delegation(payload["output_preview"]))
     if status == "failed":
         payload["error"] = shortened(data["message"])
-    return _tool_call_event(
-        context,
-        tool_name=tool_name,
-        status=status,
-        payload=without_empty(payload),
-    )
-
-
-def _tool_call_event(
-    context: AgentRunContext,
-    *,
-    tool_name: str,
-    status: str,
-    payload: dict[str, Any] | None,
-) -> dict[str, Any]:
-    normalized_payload = dict(payload or {})
-    if tool_name in NOTE_TOOL_NAMES:
-        normalized_payload = redacted_notes_payload(
-            tool_name,
-            status,
-            normalized_payload,
-        )
-    elif note_access_from_selection_context(context.selection_context).enabled:
-        # A model can copy untrusted Note text into the arguments or result of
-        # any other tool. Keep only lifecycle identity even if a future change
-        # accidentally expands the deliberately narrow Notes agent surface.
-        tool_call_id = str(normalized_payload.get("tool_call_id") or "").strip()
-        normalized_payload = {"redacted": True}
-        if tool_call_id:
-            normalized_payload["tool_call_id"] = tool_call_id[:256]
-    return normalize_tool_call(
-        context,
-        tool_name=tool_name,
-        status=status,
-        payload=normalized_payload,
-    )
+    return without_empty(payload)
 
 
 def _exit_code_of(value: Any) -> int | None:
@@ -139,83 +118,18 @@ def _exit_code_of(value: Any) -> int | None:
     return int(match.group(1)) if match else None
 
 
-def with_runtime_image(
-    tool_event: dict[str, Any],
-    image_digest: str,
-) -> dict[str, Any]:
-    """Bind execute lifecycle evidence to the immutable launched image ID."""
-
-    payload = tool_event.get("payload")
-    if not isinstance(payload, dict) or payload.get("tool_name") != "execute":
-        return tool_event
-    normalized = str(image_digest or "").strip().lower()
-    if re.fullmatch(r"sha256:[0-9a-f]{64}", normalized) is None:
-        return tool_event
-    annotated = dict(tool_event)
-    annotated["payload"] = {**payload, "runtime_image_digest": normalized}
-    return annotated
-
-
-def with_tool_scope(
-    tool_event: dict[str, Any],
-    stream_event: dict[str, Any],
-    subagent_names: dict[str, str],
-) -> dict[str, Any]:
-    subagent_name = subagent_of(stream_event, subagent_names)
-    if not subagent_name:
-        return tool_event
-    payload = dict(tool_event.get("payload") or {})
-    payload.setdefault("namespace", namespace_of(stream_event))
-    payload.setdefault("subagent_name", subagent_name)
-    scoped = dict(tool_event)
-    scoped["payload"] = payload
-    scoped["agent_role"] = subagent_name
-    tool_name = str(payload.get("tool_name") or "").strip()
-    if tool_name:
-        scoped["node_name"] = f"{subagent_name}:tool:{tool_name}"
-    return scoped
-
-
-def with_usage_scope(
-    usage_event: dict[str, Any],
-    stream_event: dict[str, Any],
-    subagent_names: dict[str, str],
-) -> dict[str, Any]:
-    subagent_name = subagent_of(stream_event, subagent_names)
-    if not subagent_name:
-        return usage_event
-    payload = dict(usage_event.get("payload") or {})
-    payload.setdefault("namespace", namespace_of(stream_event))
-    payload.setdefault("subagent_name", subagent_name)
-    scoped = dict(usage_event)
-    scoped["payload"] = payload
-    scoped["agent_role"] = subagent_name
-    scoped["node_name"] = f"{subagent_name}:model"
-    return scoped
-
-
-def with_failed_delegation(tool_event: dict[str, Any]) -> dict[str, Any]:
-    payload = tool_event["payload"]
-    if payload["tool_name"] != "task" or payload["status"] != "completed":
-        return tool_event
-    reply = " ".join(payload.get("output_preview", "").split())
+def _failed_delegation(reply: str) -> dict[str, Any]:
+    """The task tool completes also when it could not start the subagent: its reply says so."""
+    reply = " ".join(reply.split())
     if not _FAILED_DELEGATION_RE.search(reply):
-        return tool_event
-    return {
-        **tool_event,
-        "payload": {
-            **payload,
-            "delegation_failure": True,
-            "delegation_failure_reason": reply[:500],
-        },
-    }
+        return {}
+    return {"delegation_failure": True, "delegation_failure_reason": reply[:500]}
 
 
 def subagent_text_event(
-    context: AgentRunContext,
-    event: dict[str, Any],
-    subagent_names: dict[str, str],
+    event: dict[str, Any], subagent_names: dict[str, str], *, redacted: bool = False
 ) -> dict[str, Any] | None:
+    """The event for what a subagent writes, else None."""
     subagent_name = subagent_of(event, subagent_names)
     if not subagent_name:
         return None
@@ -223,14 +137,33 @@ def subagent_text_event(
     if not text or is_context_summary(event):
         return None
     _, metadata = event["params"]["data"]
-    return normalize_subagent_message_delta(
-        context,
-        name=subagent_name,
-        text=text,
+    return events.subagent_message_delta(
+        subagent_name,
+        text,
         task_id=metadata.get("run_id"),
         payload={"namespace": namespace_of(event)},
-        redacted=note_access_from_selection_context(context.selection_context).enabled,
+        redacted=redacted,
     )
+
+
+def with_subagent(
+    event: dict[str, Any],
+    stream_event: dict[str, Any],
+    subagent_names: dict[str, str],
+    *,
+    node_name: str,
+) -> dict[str, Any]:
+    """The event with the subagent that it comes from; as it is when it is the coordinator's."""
+    subagent_name = subagent_of(stream_event, subagent_names)
+    if not subagent_name:
+        return event
+    scope = {"namespace": namespace_of(stream_event), "subagent_name": subagent_name}
+    return {
+        **event,
+        "node_name": f"{subagent_name}:{node_name}",
+        "agent_role": subagent_name,
+        "payload": {**scope, **event["payload"]},
+    }
 
 
 def tool_name_of(tool_event: dict[str, Any]) -> str:

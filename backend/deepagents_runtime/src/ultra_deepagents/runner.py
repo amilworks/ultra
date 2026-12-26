@@ -45,6 +45,7 @@ from ultra_deepagents.reasoning_stream import (
     ReasoningEventStreamer,
     ReasoningQualityGuard,
 )
+from ultra_deepagents.run import events
 from ultra_deepagents.run.answer import (
     BOOKKEEPING_TOOLS,
     answer_of_state,
@@ -68,15 +69,7 @@ from ultra_deepagents.run.errors import (
     ModelProtocolLeakError,
     ModelStreamDisconnectedError,
 )
-from ultra_deepagents.run.events import (
-    PublishEvent,
-    RunEvent,
-    RunEventSequencer,
-    normalize_message_delta,
-    normalize_run_completed,
-    normalize_run_failed,
-    normalize_token_usage,
-)
+from ultra_deepagents.run.events import PublishEvent, RunEmitter, RunEventSequencer
 from ultra_deepagents.run.papers import load_arxiv_papers, load_uploads
 from ultra_deepagents.run.prompts import (
     completion_prompt,
@@ -107,14 +100,10 @@ from ultra_deepagents.run.tool_events import (
     tool_name_of,
     track_active_call,
     track_delegation,
-    with_failed_delegation,
-    with_runtime_image,
-    with_tool_scope,
-    with_usage_scope,
+    with_subagent,
 )
 from ultra_deepagents.run.turn import TurnResult
 from ultra_deepagents.run.usage import TokenUsage, usage_event_id
-from ultra_deepagents.run_contract import EventKind
 from ultra_deepagents.run_outputs import collect_output_artifacts
 from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.steering import (
@@ -200,6 +189,7 @@ async def run_job(
     # fall back to a local one when run_job is driven directly (e.g. tests).
     if sequencer is None:
         sequencer = RunEventSequencer(context.run_id, start=sequence_floor)
+    emit = RunEmitter(context, sequencer, publish_event)
     # Mirror the user's self-described profile into app-owned durable memory.
     # Best-effort: never fail a run because profile seeding could not write.
     try:
@@ -243,43 +233,8 @@ async def run_job(
         if run_prelude_published:
             return
         if quarantined_history_message_count > 0:
-            await publish_event(
-                sequencer.stamp(
-                    RunEvent(
-                        run_id=context.run_id,
-                        thread_id=context.thread_id,
-                        event_kind=EventKind.TRACE_HISTORY_QUARANTINED,
-                        event_type="trace",
-                        node_name="model_input",
-                        agent_role="coordinator",
-                        level="warning",
-                        message="",
-                        payload={
-                            "reason": "model_protocol",
-                            "message_count": quarantined_history_message_count,
-                        },
-                    ).to_dict()
-                )
-            )
-
-        await publish_event(
-            sequencer.stamp(
-                RunEvent(
-                    run_id=context.run_id,
-                    thread_id=context.thread_id,
-                    event_kind=EventKind.RUN_STARTED,
-                    event_type="run",
-                    node_name="coordinator",
-                    agent_role="coordinator",
-                    level="info",
-                    message="Deep Agents run started.",
-                    payload={
-                        "workspace_root": context.workspace_root,
-                        "artifact_root": context.artifact_root,
-                    },
-                ).to_dict()
-            )
-        )
+            await emit.send(events.history_quarantined(quarantined_history_message_count))
+        await emit.send(events.run_started(context))
         run_prelude_published = True
 
     try:
@@ -324,9 +279,7 @@ async def run_job(
             # (no control-plane requeue) would otherwise inherit the crashed
             # attempt's closed finalization barrier for the whole retry.
             await steering_inbox.reopen_barrier()
-        prompt_trace = PromptTrace(
-            context=context, sequencer=sequencer, publish_event=publish_event
-        )
+        prompt_trace = PromptTrace(emit)
         agent = agent_factory(
             settings,
             workspace_dir=workspace_dir,
@@ -396,21 +349,7 @@ async def run_job(
         )
 
         if resume_from_checkpoint:
-            await publish_event(
-                sequencer.stamp(
-                    RunEvent(
-                        run_id=context.run_id,
-                        thread_id=context.thread_id,
-                        event_kind=EventKind.RUN_RESUMED,
-                        event_type="run",
-                        node_name="coordinator",
-                        agent_role="coordinator",
-                        level="info",
-                        message="Resuming run from durable checkpoint.",
-                        payload={"resumed_from_checkpoint": True},
-                    ).to_dict()
-                )
-            )
+            await emit.send(events.run_resumed())
         artifact_events: list[dict[str, Any]] = []
         attempt_result = TurnResult()
         completion_continuations_used = 0
@@ -541,21 +480,7 @@ async def run_job(
                     )
                 else:
                     stall_payload["timeout_seconds"] = exc.timeout_seconds
-                await publish_event(
-                    sequencer.stamp(
-                        RunEvent(
-                            run_id=context.run_id,
-                            thread_id=context.thread_id,
-                            event_kind=EventKind.TRACE_MODEL_STALLED,
-                            event_type="trace",
-                            node_name="model",
-                            agent_role="coordinator",
-                            level="warning",
-                            message="",
-                            payload=stall_payload,
-                        ).to_dict()
-                    )
-                )
+                await emit.send(events.model_stalled(stall_payload))
                 if recoveries_exhausted:
                     raise
                 if protocol_leaked:
@@ -614,26 +539,15 @@ async def run_job(
                     # the retry (and the rest of this run) to thinking-off.
                     arm_thinking_fallback()
                 recovery_payload: dict[str, Any] = {
-                    "text": recovery_prompt,
                     "reason": recovery_reason,
                     "recovery_index": recovery_index,
                     "thinking_fallback_armed": thinking_fallback_armed(),
                 }
                 if isinstance(exc, AgentStreamIdleTimeoutError):
                     recovery_payload["timeout_seconds"] = exc.timeout_seconds
-                await publish_event(
-                    sequencer.stamp(
-                        RunEvent(
-                            run_id=context.run_id,
-                            thread_id=context.thread_id,
-                            event_kind=EventKind.TRACE_MESSAGE_DELTA,
-                            event_type="trace",
-                            node_name=recovery_node_name,
-                            agent_role=recovery_node_name,
-                            level="warning",
-                            message=recovery_prompt,
-                            payload=recovery_payload,
-                        ).to_dict()
+                await emit.send(
+                    events.notice(
+                        recovery_node_name, recovery_prompt, level="warning", **recovery_payload
                     )
                 )
                 if current_response_text.strip() and not protocol_leaked:
@@ -666,30 +580,20 @@ async def run_job(
                         artifact_events=artifact_events,
                     )
                 )
-                await publish_event(
-                    sequencer.stamp(
-                        RunEvent(
-                            run_id=context.run_id,
-                            thread_id=context.thread_id,
-                            event_kind=EventKind.TRACE_MESSAGE_DELTA,
-                            event_type="trace",
-                            node_name="progress_stall_recovery",
-                            agent_role="progress_stall_recovery",
-                            level="warning",
-                            message=stall_notice,
-                            payload={
-                                "text": stall_notice,
-                                "reason": "progress_stall",
-                                "recovery_index": progress_stall_recoveries_used + 1,
-                                "recoveries_exhausted": exhausted,
-                                "stall_count": exc.verdict.stall_count,
-                                "scope": exc.verdict.scope,
-                                "repeated_commands": [
-                                    {"command": command, "repeats": repeats}
-                                    for command, repeats in exc.verdict.repeated_commands
-                                ],
-                            },
-                        ).to_dict()
+                await emit.send(
+                    events.notice(
+                        "progress_stall_recovery",
+                        stall_notice,
+                        level="warning",
+                        reason="progress_stall",
+                        recovery_index=progress_stall_recoveries_used + 1,
+                        recoveries_exhausted=exhausted,
+                        stall_count=exc.verdict.stall_count,
+                        scope=exc.verdict.scope,
+                        repeated_commands=[
+                            {"command": command, "repeats": repeats}
+                            for command, repeats in exc.verdict.repeated_commands
+                        ],
                     )
                 )
                 if exhausted:
@@ -805,23 +709,13 @@ async def run_job(
                 missing_kinds=missing_kinds,
                 artifact_events=artifact_events,
             )
-            await publish_event(
-                sequencer.stamp(
-                    RunEvent(
-                        run_id=context.run_id,
-                        thread_id=context.thread_id,
-                        event_kind=EventKind.TRACE_MESSAGE_DELTA,
-                        event_type="trace",
-                        node_name="completion_guard",
-                        agent_role="completion_guard",
-                        level="info",
-                        message=continuation_prompt,
-                        payload={
-                            "text": continuation_prompt,
-                            "missing_artifact_kinds": missing_kinds,
-                            "continuation_index": completion_continuations_used + 1,
-                        },
-                    ).to_dict()
+            await emit.send(
+                events.notice(
+                    "completion_guard",
+                    continuation_prompt,
+                    level="info",
+                    missing_artifact_kinds=missing_kinds,
+                    continuation_index=completion_continuations_used + 1,
                 )
             )
             if current_response_text.strip():
@@ -847,7 +741,7 @@ async def run_job(
         response_text = stitch_answers(continuation_answer_parts, response_text)
         response_text = link_artifact_paths(response_text, artifact_events)
         for artifact_event in artifact_events:
-            await publish_event(sequencer.stamp(artifact_event))
+            await emit.send(artifact_event)
         if needs_answer(job) and not response_text.strip():
             raise AgentEmptyResponseError()
     except CheckpointReconciliationPendingError:
@@ -862,15 +756,7 @@ async def run_job(
         raise
     except Exception as exc:
         _cancel_title_task(title_task)
-        await publish_event(
-            sequencer.stamp(
-                normalize_run_failed(
-                    context,
-                    exc,
-                    redact_details=notes_content_boundary,
-                )
-            )
-        )
+        await emit.send(events.run_failed(exc, redacted=notes_content_boundary))
         raise
 
     title_result = await resolve_conversation_title_task(
@@ -886,15 +772,12 @@ async def run_job(
         artifact_events=[] if notes_content_boundary else artifact_events,
         model_factory=title_model_factory or build_chat_model,
     )
-    await publish_event(
-        sequencer.stamp(
-            normalize_run_completed(
-                context,
-                response_text,
-                conversation_title=title_result.title,
-                title_generation=title_result.to_payload(),
-                usage=run_usage.payload() if run_usage else None,
-            )
+    await emit.send(
+        events.run_completed(
+            response_text,
+            conversation_title=title_result.title,
+            title_generation=title_result.to_payload(),
+            usage=run_usage,
         )
     )
     return response_text
@@ -958,23 +841,13 @@ async def _steer_barrier_continuation(
     notice = "Applying steering update(s) received at completion: " + " | ".join(
         line.strip()[:120] for line in notice_lines if str(line).strip()
     )
-    await publish_event(
-        sequencer.stamp(
-            RunEvent(
-                run_id=context.run_id,
-                thread_id=context.thread_id,
-                event_kind=EventKind.TRACE_MESSAGE_DELTA,
-                event_type="trace",
-                node_name="steering_barrier",
-                agent_role="steering_barrier",
-                level="info",
-                message=notice,
-                payload={
-                    "text": notice,
-                    "steer_ids": [str(steer.get("steer_id") or "") for steer in fresh],
-                    "barrier_round": rounds_used + 1,
-                },
-            ).to_dict()
+    await RunEmitter(context, sequencer, publish_event).send(
+        events.notice(
+            "steering_barrier",
+            notice,
+            level="info",
+            steer_ids=[str(steer.get("steer_id") or "") for steer in fresh],
+            barrier_round=rounds_used + 1,
         )
     )
     current_response_text = choose_answer(
@@ -1032,15 +905,11 @@ async def _stream_agent_attempt(
     tool_names_by_call_id: dict[str, str] = {}
     config = run_config or {"recursion_limit": max(1, int(langgraph_recursion_limit))}
     notes_content_boundary = note_access_from_selection_context(context.selection_context).enabled
+    emit = RunEmitter(context, sequencer, publish_event)
     # Thinking deltas never reach the graph event stream (the content-block
     # translation drops them), so a callback handler taps the raw model chunks
     # and publishes coalesced trace.reasoning.delta events.
-    reasoning_streamer = ReasoningEventStreamer(
-        context=context,
-        sequencer=sequencer,
-        publish_event=publish_event,
-        redact_content=notes_content_boundary,
-    )
+    reasoning_streamer = ReasoningEventStreamer(emit, redacted=notes_content_boundary)
     # Run before the best-effort trace streamer so the chunk that crosses a
     # conservative malformed-generation threshold is never published as
     # trustworthy reasoning.  ``raise_error=True`` on this callback aborts the
@@ -1079,11 +948,7 @@ async def _stream_agent_attempt(
     delegation_evidence: dict[str, int] = {}
     trace_surface_attached = False
     stream_iter = stream.__aiter__()
-    execute_progress_streamer = CommandProgress(
-        context=context,
-        sequencer=sequencer,
-        publish_event=publish_event,
-    )
+    execute_progress_streamer = CommandProgress(emit, redacted=notes_content_boundary)
     execute_progress_token = set_execute_progress_sink(execute_progress_streamer.emit_sync)
     loop = asyncio.get_running_loop()
     last_stream_activity_at = loop.time()
@@ -1163,15 +1028,11 @@ async def _stream_agent_attempt(
                         # the release evidence for the instantiated primary endpoint.
                         provider_name = primary_provider_id
                     call_id = usage_event_id(context.run_id, event)
-                    usage_event = with_usage_scope(
-                        normalize_token_usage(
-                            context,
-                            usage,
-                            provider=provider_name,
-                            usage_event_id=call_id,
-                        ),
+                    usage_event = with_subagent(
+                        events.token_usage(usage, provider=provider_name, usage_event_id=call_id),
                         event,
                         subagent_names,
+                        node_name="model",
                     )
                     if trace_input_callback is not None:
                         logical_input = trace_input_callback.take_exact_match(
@@ -1194,20 +1055,21 @@ async def _stream_agent_attempt(
                             trace_surface_attached = trace_surface_attached or (
                                 attached and bool(trace_surface)
                             )
-                    usage_event = sequencer.stamp(usage_event)
-                    await publish_event(usage_event)
+                    await emit.send(usage_event)
                     attempt_usage += usage
                     if not namespace_of(event):
                         explicit_model_output_activity_at = last_stream_activity_at
                     continue
-                tool_event = tool_event_of(context, event, tool_names_by_call_id)
+                tool_event = tool_event_of(
+                    event,
+                    tool_names_by_call_id,
+                    image_digest=execute_runtime_image_digest,
+                    redacted=notes_content_boundary,
+                )
                 if tool_event is not None:
-                    tool_event = with_runtime_image(
-                        tool_event,
-                        execute_runtime_image_digest,
+                    tool_event = with_subagent(
+                        tool_event, event, subagent_names, node_name=tool_event["node_name"]
                     )
-                    tool_event = with_tool_scope(tool_event, event, subagent_names)
-                    tool_event = with_failed_delegation(tool_event)
                     track_delegation(delegation_evidence, tool_event)
                     track_active_call(active_tool_calls, tool_event)
                     model_output_boundary_at = last_stream_activity_at
@@ -1228,7 +1090,7 @@ async def _stream_agent_attempt(
                         and not any_active(active_tool_calls)
                         else 0.0
                     )
-                    await publish_event(sequencer.stamp(tool_event))
+                    await emit.send(tool_event)
                     execute_progress_streamer.bind_tool_event(tool_event)
                     saw_tool_event = True
                     # A bookkeeping call (marking todos done after writing the report)
@@ -1254,14 +1116,16 @@ async def _stream_agent_attempt(
                             if observation.verdict is not None:
                                 raise AgentProgressStalledError(observation.verdict)
                     continue
-                subagent_event = subagent_text_event(context, event, subagent_names)
+                subagent_event = subagent_text_event(
+                    event, subagent_names, redacted=notes_content_boundary
+                )
                 if subagent_event is not None:
                     model_output_boundary_at = last_stream_activity_at
                     # A completed subagent message is also a coordinator handoff
                     # boundary. Active task tools still suppress the short deadline;
                     # otherwise the coordinator must resume within the bounded gap.
                     explicit_model_output_activity_at = last_stream_activity_at
-                    await publish_event(sequencer.stamp(subagent_event))
+                    await emit.send(subagent_event)
                     continue
                 if namespace_of(event):
                     continue
@@ -1288,13 +1152,13 @@ async def _stream_agent_attempt(
                     has_streamed_text = True
                 response_parts.append(text)
                 post_tool_response_parts.append(text)
-                await publish_event(sequencer.stamp(normalize_message_delta(context, text)))
+                await emit.send(events.message_delta(text))
 
         trailing_text = visible_protocol_guard.finish()
         if trailing_text and (has_streamed_text or trailing_text.strip()):
             response_parts.append(trailing_text)
             post_tool_response_parts.append(trailing_text)
-            await publish_event(sequencer.stamp(normalize_message_delta(context, trailing_text)))
+            await emit.send(events.message_delta(trailing_text))
         final_text = answer_of_state(final_state)
         visible_protocol_guard.validate(final_text)
     except APIConnectionError as exc:
@@ -1319,21 +1183,17 @@ async def _stream_agent_attempt(
 
     result = attempt_result(final_text)
     if not result.final_text.strip() and not result.streamed_text.strip():
-        await publish_event(
-            sequencer.stamp(
-                _empty_model_terminal_trace(
-                    context,
-                    finish_reason=attempt_finish_reason,
-                    reasoning_chars=reasoning_streamer.observed_chars,
-                    saw_tool_event=saw_tool_event,
-                )
+        await emit.send(
+            _empty_model_terminal_trace(
+                finish_reason=attempt_finish_reason,
+                reasoning_chars=reasoning_streamer.observed_chars,
+                saw_tool_event=saw_tool_event,
             )
         )
     return result
 
 
 def _empty_model_terminal_trace(
-    context: AgentRunContext,
     *,
     finish_reason: str,
     reasoning_chars: int,
@@ -1354,17 +1214,7 @@ def _empty_model_terminal_trace(
     }
     if finish_reason:
         payload["finish_reason"] = finish_reason
-    return RunEvent(
-        run_id=context.run_id,
-        thread_id=context.thread_id,
-        event_kind=EventKind.TRACE_MODEL_TERMINAL,
-        event_type="trace",
-        node_name="model",
-        agent_role="coordinator",
-        level="warning",
-        message="",
-        payload=payload,
-    ).to_dict()
+    return events.model_terminal(payload)
 
 
 def _model_output_idle_anchor(

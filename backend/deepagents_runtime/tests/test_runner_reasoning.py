@@ -11,7 +11,10 @@ from fake_agent import AgentCall, FakeAgent, answer, text_delta, tool_finished, 
 from langchain_core.messages import AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
 from ultra_deepagents import runner
-from ultra_deepagents.code_execution.progress import ExecuteProgressEvent
+from ultra_deepagents.code_execution.progress import (
+    ExecuteProgressEvent,
+    current_execute_progress_sink,
+)
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.reasoning_stream import (
     ReasoningDegenerationError,
@@ -20,7 +23,12 @@ from ultra_deepagents.reasoning_stream import (
 )
 from ultra_deepagents.run.command_progress import CommandProgress
 from ultra_deepagents.run.errors import AgentStreamIdleTimeoutError, ModelProtocolLeakError
-from ultra_deepagents.run.events import RunEventSequencer
+from ultra_deepagents.run.events import (
+    PublishEvent,
+    RunEmitter,
+    RunEventSequencer,
+    tool_call,
+)
 from ultra_deepagents.runner import _stream_agent_attempt
 from ultra_deepagents.trace_lens_inputs import TraceLensInputCallback
 
@@ -61,15 +69,15 @@ def _content_chunk(text: str) -> ChatGenerationChunk:
     return ChatGenerationChunk(message=AIMessageChunk(content=text))
 
 
+def _emitter(publish_event: PublishEvent) -> RunEmitter:
+    return RunEmitter(_context(), RunEventSequencer("run_reasoning_test"), publish_event)
+
+
 def _streamer(published: list[dict[str, Any]]) -> ReasoningEventStreamer:
     async def publish_event(event: dict[str, Any]) -> None:
         published.append(event)
 
-    return ReasoningEventStreamer(
-        context=_context(),
-        sequencer=RunEventSequencer("run_reasoning_test"),
-        publish_event=publish_event,
-    )
+    return ReasoningEventStreamer(_emitter(publish_event))
 
 
 def test_streamer_coalesces_thinking_and_closes_on_first_answer_token():
@@ -106,12 +114,7 @@ def test_streamer_emits_content_free_reasoning_for_notes_enabled_runs():
     async def publish_event(event: dict[str, Any]) -> None:
         published.append(event)
 
-    streamer = ReasoningEventStreamer(
-        context=_notes_context(),
-        sequencer=RunEventSequencer("run_reasoning_test"),
-        publish_event=publish_event,
-        redact_content=True,
-    )
+    streamer = ReasoningEventStreamer(_emitter(publish_event), redacted=True)
     sentinel = "NOTE_SENTINEL_REASONING_MUST_NOT_PERSIST"
 
     async def scenario() -> None:
@@ -308,11 +311,7 @@ def test_streamer_swallows_publish_failures():
         events_seen += 1
         raise RuntimeError("nats down")
 
-    streamer = ReasoningEventStreamer(
-        context=_context(),
-        sequencer=RunEventSequencer("run_reasoning_test"),
-        publish_event=failing_publish,
-    )
+    streamer = ReasoningEventStreamer(_emitter(failing_publish))
 
     async def scenario() -> None:
         run_id = uuid4()
@@ -332,23 +331,9 @@ def test_execute_progress_streamer_publishes_threaded_tool_progress():
         published.append(event)
 
     async def scenario() -> None:
-        streamer = CommandProgress(
-            context=_context(),
-            sequencer=RunEventSequencer("run_reasoning_test"),
-            publish_event=publish_event,
-        )
-        streamer.bind_tool_event(
-            {
-                "event_kind": "tool_call.started",
-                "payload": {
-                    "tool_name": "execute",
-                    "status": "started",
-                    "tool_call_id": "call-exec-1",
-                },
-                "agent_role": "code-runner",
-                "scope_id": "code-runner:execute",
-            }
-        )
+        streamer = CommandProgress(_emitter(publish_event))
+        started = tool_call("execute", "started", {"tool_call_id": "call-exec-1"})
+        streamer.bind_tool_event({**started, "agent_role": "code-runner"})
         await asyncio.to_thread(
             streamer.emit_sync,
             ExecuteProgressEvent(
@@ -376,7 +361,6 @@ def test_execute_progress_streamer_publishes_threaded_tool_progress():
     assert event["payload"]["progress_index"] == 3
     assert event["payload"]["suppressed_line_count"] == 2
     assert event["agent_role"] == "code-runner"
-    assert event["scope_id"] == "code-runner:execute"
 
 
 def test_execute_progress_streamer_redacts_notes_enabled_output():
@@ -387,20 +371,9 @@ def test_execute_progress_streamer_redacts_notes_enabled_output():
         published.append(event)
 
     async def scenario() -> None:
-        streamer = CommandProgress(
-            context=_notes_context(),
-            sequencer=RunEventSequencer("run_reasoning_test"),
-            publish_event=publish_event,
-        )
+        streamer = CommandProgress(_emitter(publish_event), redacted=True)
         streamer.bind_tool_event(
-            {
-                "event_kind": "tool_call.started",
-                "payload": {
-                    "tool_name": "execute",
-                    "status": "started",
-                    "tool_call_id": "call-exec-notes",
-                },
-            }
+            tool_call("execute", "started", {"tool_call_id": "call-exec-notes"})
         )
         await asyncio.to_thread(
             streamer.emit_sync,
@@ -488,18 +461,31 @@ def test_stream_agent_attempt_publishes_pending_reasoning_of_a_failed_turn():
     assert [event["payload"]["text"] for event in published] == ["The sample is too thin."]
 
 
-def test_stream_agent_attempt_redacts_notes_reasoning_and_disables_input_trace():
+def test_no_event_of_a_notes_run_has_text_that_could_be_private():
     published: list[dict[str, Any]] = []
-    sentinel = "NOTE_SENTINEL_ONLY_IN_PRIVATE_REASONING"
+    sentinel = "NOTE_SENTINEL_COPIED_BY_THE_MODEL"
 
     async def publish_event(event: dict[str, Any]) -> None:
         published.append(event)
 
-    async def think_then_answer(call: AgentCall):
+    async def think_then_work_then_answer(call: AgentCall):
         await call.reason(sentinel)
+        yield tool_started("execute", "call-1", {"command": f"echo {sentinel}"})
+        line = ExecuteProgressEvent(
+            command=f"echo {sentinel}",
+            stream="stdout",
+            text=sentinel,
+            elapsed_seconds=1,
+            output_size_chars=len(sentinel),
+            progress_index=1,
+            suppressed_line_count=0,
+        )
+        await asyncio.to_thread(current_execute_progress_sink(), line)
+        yield tool_finished("call-1", sentinel)
+        yield text_delta(sentinel, namespace=["general-purpose"])
         yield text_delta("Safe final response.")
 
-    agent = FakeAgent(think_then_answer)
+    agent = FakeAgent(think_then_work_then_answer)
 
     async def scenario() -> None:
         await _stream_agent_attempt(
@@ -515,13 +501,15 @@ def test_stream_agent_attempt_redacts_notes_reasoning_and_disables_input_trace()
 
     assert [event["event_kind"] for event in published] == [
         "trace.reasoning.delta",
+        "tool_call.started",
+        "tool_call.progress",
+        "tool_call.completed",
+        "subagent.message.delta",
         "message.delta",
     ]
-    reasoning = published[0]
-    assert reasoning["message"] is None
-    assert reasoning["payload"]["redacted"] is True
-    assert "text" not in reasoning["payload"]
-    assert published[1]["payload"]["text"] == "Safe final response."
+    *private, answer = published
+    assert all(event["payload"]["redacted"] is True for event in private)
+    assert answer["payload"]["text"] == "Safe final response."
     assert sentinel not in json.dumps(published)
     callbacks = agent.calls[0].config["callbacks"]
     assert not any(isinstance(callback, TraceLensInputCallback) for callback in callbacks)

@@ -1149,7 +1149,9 @@ def test_agent_omits_notes_without_scope_or_lease(monkeypatch):
 def _tool_events(*stream_events: dict) -> list[dict]:
     """The durable events for the stream events of one run."""
     tool_names: dict[str, str] = {}
-    events = [tool_event_of(_context(), stream_event, tool_names) for stream_event in stream_events]
+    events = [
+        tool_event_of(stream_event, tool_names, redacted=True) for stream_event in stream_events
+    ]
     return [event for event in events if event is not None]
 
 
@@ -1342,9 +1344,7 @@ def test_notes_enabled_run_redacts_every_non_notes_tool_event():
 def test_notes_enabled_run_redacts_unexpected_subagent_delta():
     sentinel = "NOTE_SENTINEL_COPIED_INTO_SUBAGENT"
     event = subagent_text_event(
-        _context(),
-        text_delta(sentinel, namespace=["general-purpose"]),
-        {},
+        text_delta(sentinel, namespace=["general-purpose"]), {}, redacted=True
     )
 
     assert event is not None

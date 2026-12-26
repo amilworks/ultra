@@ -22,7 +22,7 @@ from uuid import UUID
 
 from langchain_core.callbacks import AsyncCallbackHandler
 
-from ultra_deepagents.run.events import normalize_reasoning_delta, publish_trace_event
+from ultra_deepagents.run.events import RunEmitter, reasoning_delta
 
 # Coalesce per-token thinking into at most a few trace events per second so
 # the UI shows live progress without per-token event-ingest pressure.
@@ -289,19 +289,10 @@ class ReasoningEventStreamer(AsyncCallbackHandler):
     never fail or stall a run.
     """
 
-    def __init__(
-        self,
-        *,
-        context: Any,
-        sequencer: Any,
-        publish_event: Any,
-        redact_content: bool = False,
-    ) -> None:
+    def __init__(self, emit: RunEmitter, *, redacted: bool = False) -> None:
         super().__init__()
-        self._context = context
-        self._sequencer = sequencer
-        self._publish_event = publish_event
-        self._redact_content = bool(redact_content)
+        self._emit = emit
+        self._redacted = redacted
         self._eligible_runs: set[Any] = set()
         # Callback handlers are shared by every coordinator model call in an
         # attempt.  Keep buffers per callback run id so overlapping callbacks
@@ -386,7 +377,7 @@ class ReasoningEventStreamer(AsyncCallbackHandler):
                 self._activity_event.set()
             if state.chars == 0:
                 state.deadline = now + REASONING_FLUSH_MAX_SECONDS
-            if not self._redact_content:
+            if not self._redacted:
                 state.parts.append(reasoning)
             state.chars += len(reasoning)
             self._observed_chars += len(reasoning)
@@ -421,21 +412,18 @@ class ReasoningEventStreamer(AsyncCallbackHandler):
         if state is None:
             return
         closing = status != "running" and state.round_open
-        if not state.parts and not (self._redact_content and state.chars) and not closing:
+        if not state.parts and not (self._redacted and state.chars) and not closing:
             return
-        text = "" if self._redact_content else "".join(state.parts)
+        text = "" if self._redacted else "".join(state.parts)
         reasoning_chars = state.chars
         state.parts = []
         state.chars = 0
         state.round_open = status == "running"
-        await publish_trace_event(
-            normalize_reasoning_delta(
-                self._context,
+        await self._emit.offer(
+            reasoning_delta(
                 text,
                 status=status,
-                redacted=self._redact_content,
+                redacted=self._redacted,
                 reasoning_chars=reasoning_chars,
-            ),
-            sequencer=self._sequencer,
-            publish_event=self._publish_event,
+            )
         )

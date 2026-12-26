@@ -9,10 +9,8 @@ from typing import Any
 from langchain_core.callbacks import AsyncCallbackHandler
 from langchain_core.messages import BaseMessage
 
-from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.reasoning_stream import is_coordinator_model_call
-from ultra_deepagents.run.events import RunEvent, publish_trace_event
-from ultra_deepagents.run_contract import EventKind
+from ultra_deepagents.run.events import RunEmitter, model_prompt
 
 
 class PromptTrace(AsyncCallbackHandler):
@@ -24,11 +22,9 @@ class PromptTrace(AsyncCallbackHandler):
     tools, helpers and version of Ultra: equal values mean equal instructions.
     """
 
-    def __init__(self, *, context: AgentRunContext, sequencer: Any, publish_event: Any) -> None:
+    def __init__(self, emit: RunEmitter) -> None:
         super().__init__()
-        self._context = context
-        self._sequencer = sequencer
-        self._publish_event = publish_event
+        self._emit = emit
         self._instructions = ""
         self._section_names: list[str] = []
         self._published = False
@@ -52,25 +48,15 @@ class PromptTrace(AsyncCallbackHandler):
         if not prompt:  # the summary of a long history, which comes before the first answer
             return
         self._published = True
-        await publish_trace_event(
-            RunEvent(
-                run_id=self._context.run_id,
-                thread_id=self._context.thread_id,
-                event_kind=EventKind.TRACE_MODEL_PROMPT,
-                event_type="trace",
-                node_name="model_input",
-                agent_role="coordinator",
-                level="info",
-                message="",
-                payload={
+        await self._emit.offer(
+            model_prompt(
+                {
                     "sha256": _sha256(prompt),
                     "characters": len(prompt),
                     "instructions_sha256": _sha256(self._instructions),
                     "sections": self._section_names,
-                },
-            ).to_dict(),
-            sequencer=self._sequencer,
-            publish_event=self._publish_event,
+                }
+            )
         )
 
 

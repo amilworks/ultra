@@ -8,12 +8,8 @@ import logging
 from typing import Any
 
 from ultra_deepagents.code_execution.progress import ExecuteProgressEvent
-from ultra_deepagents.notes.access import note_access_from_selection_context
-from ultra_deepagents.run.events import (
-    PublishEvent,
-    RunEventSequencer,
-    normalize_tool_call_progress,
-)
+from ultra_deepagents.run import events
+from ultra_deepagents.run.events import RunEmitter
 from ultra_deepagents.run.payloads import shortened
 
 logger = logging.getLogger(__name__)
@@ -28,18 +24,13 @@ class CommandProgress:
     event loop that owns the run sequencer.
     """
 
-    def __init__(
-        self, *, context: Any, sequencer: RunEventSequencer, publish_event: PublishEvent
-    ) -> None:
-        self._context = context
-        self._sequencer = sequencer
-        self._publish_event = publish_event
+    def __init__(self, emit: RunEmitter, *, redacted: bool = False) -> None:
+        self._emit = emit
         self._loop = asyncio.get_running_loop()
-        self._redact_content = note_access_from_selection_context(
-            getattr(context, "selection_context", None)
-        ).enabled
+        self._redacted = redacted
         self._closed = False
-        self._active_execute_payload: dict[str, Any] | None = None
+        # The start of the command that runs now: the sandbox does not know its call.
+        self._started: dict[str, Any] | None = None
 
     def emit_sync(self, progress: ExecuteProgressEvent) -> None:
         if self._closed:
@@ -48,66 +39,27 @@ class CommandProgress:
         try:
             future.result(timeout=2)
         except Exception:
-            logger.warning(
-                "Execute progress publish failed; continuing run without progress event.",
-                extra={"run_id": getattr(self._context, "run_id", "")},
-                exc_info=True,
-            )
+            logger.warning("Execute progress publish is late; the command goes on.", exc_info=True)
 
     async def aclose(self) -> None:
         self._closed = True
 
     def bind_tool_event(self, tool_event: dict[str, Any]) -> None:
-        payload = tool_event.get("payload")
-        if not isinstance(payload, dict):
-            return
-        tool_name = str(payload.get("tool_name") or "").strip()
-        if tool_name != "execute":
-            return
-        status = str(payload.get("status") or "").strip().lower()
-        if status == "started":
-            self._active_execute_payload = {
-                "tool_call_id": payload.get("tool_call_id"),
-                "task_id": tool_event.get("task_id"),
-                "scope_id": tool_event.get("scope_id"),
-                "agent_role": tool_event.get("agent_role"),
-            }
-        elif status in {"completed", "failed", "error"}:
-            self._active_execute_payload = None
+        payload = tool_event["payload"]
+        if payload["tool_name"] == "execute":
+            self._started = tool_event if payload["status"] == "started" else None
 
     async def _publish(self, progress: ExecuteProgressEvent) -> None:
-        active_payload = self._active_execute_payload
-        if not active_payload:
+        if self._started is None:
             return
         payload = (
-            {
-                "redacted": True,
-                "progress_kind": "output",
-                "progress_index": int(progress.progress_index),
-            }
-            if self._redact_content
+            {"redacted": True, "progress_kind": "output", "progress_index": progress.progress_index}
+            if self._redacted
             else _progress_payload(progress)
         )
-        if active_payload.get("tool_call_id"):
-            payload["tool_call_id"] = active_payload["tool_call_id"]
-        event = normalize_tool_call_progress(self._context, payload)
-        if active_payload.get("task_id"):
-            event["task_id"] = active_payload["task_id"]
-        if active_payload.get("scope_id"):
-            event["scope_id"] = active_payload["scope_id"]
-        if active_payload.get("agent_role"):
-            event["agent_role"] = active_payload["agent_role"]
-        stamped = self._sequencer.stamp(event)
-        allocated_sequence = stamped.get("sequence")
-        try:
-            await self._publish_event(stamped)
-        except Exception:
-            if (
-                isinstance(allocated_sequence, int)
-                and self._sequencer.sequence == allocated_sequence
-            ):
-                self._sequencer.sequence = allocated_sequence - 1
-            raise
+        payload["tool_call_id"] = self._started["payload"]["tool_call_id"]
+        event = events.command_progress(payload)
+        await self._emit.offer({**event, "agent_role": self._started["agent_role"]})
 
 
 def _progress_payload(progress: ExecuteProgressEvent) -> dict[str, Any]:

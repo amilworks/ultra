@@ -18,6 +18,8 @@ from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 
 ALLOWED = ("github.com",)
+# The default cap asks for 4 GiB of free disk.
+SMALL = GitStagingConfig(max_bytes=1_000_000)
 
 
 # --------------------------------------------------------------------------- #
@@ -114,7 +116,7 @@ def test_clone_repo_to_dir_clones_local_repo_and_records_commit(tmp_path: Path):
     info = clone_repo_to_dir(
         f"file://{(tmp_path / 'src').resolve()}",
         dest,
-        config=GitStagingConfig(),
+        config=SMALL,
         allowed_protocols="https:file",
     )
     assert info["resolved_commit"] == head
@@ -129,7 +131,7 @@ def test_clone_repo_to_dir_default_protocol_blocks_file_url(tmp_path: Path):
         clone_repo_to_dir(
             f"file://{(tmp_path / 'src').resolve()}",
             tmp_path / "ws" / "repo",
-            config=GitStagingConfig(),
+            config=SMALL,
         )
     assert excinfo.value.code == "git_clone_failed"
     assert not (tmp_path / "ws" / "repo").exists()
@@ -211,7 +213,7 @@ def test_clone_repo_to_dir_checks_out_pinned_commit(tmp_path: Path):
         f"file://{(tmp_path / 'src').resolve()}",
         dest,
         commit=head,
-        config=GitStagingConfig(),
+        config=SMALL,
         allowed_protocols="https:file",
     )
     assert info["resolved_commit"] == head

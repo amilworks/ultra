@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import itertools
 import random
-import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -70,11 +69,10 @@ def test_stability_label_thresholds():
     assert stability_label(0.49) == "unstable"
 
 
-def test_run_detection_stability_end_to_end_with_injected_detector():
+def test_run_detection_stability_end_to_end_with_injected_detector(tmp_path):
     from PIL import Image
 
-    tmp = Path(tempfile.mkdtemp())
-    source = tmp / "tiles"
+    source = tmp_path / "tiles"
     source.mkdir()
     Image.new("RGB", (64, 64), (120, 120, 120)).save(source / "t0.jpg")
     tile_manifest = {"t0": {"prepared_index": 0, "x0": 0, "y0": 0, "width": 64, "height": 64,
@@ -90,7 +88,7 @@ def test_run_detection_stability_end_to_end_with_injected_detector():
         return labels
 
     run_detection_stability(
-        predictions=predictions, source_dir=source, output_dir=tmp,
+        predictions=predictions, source_dir=source, output_dir=tmp_path,
         tile_manifest=tile_manifest, detect_fn=fake_detect, match_iou=0.5, iou_threshold=0.45,
     )
     box = predictions[0]["boxes"][0]

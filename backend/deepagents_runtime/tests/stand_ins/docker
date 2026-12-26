@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stands in for docker in the tests, see conftest.py: a machine without a daemon.
+echo "docker is a stand-in in the tests" >&2
+exit 1

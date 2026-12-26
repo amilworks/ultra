@@ -39,22 +39,18 @@ from longhorizon_nats import (
     NatsServerContainer,
     chaos_settings,
     consumer_state,
-    docker_available,
     publish_job,
     start_worker,
     stop_worker,
 )
 from ultra_deepagents.schemas import RunJobEnvelope
 
-pytestmark = [
-    pytest.mark.tier2_chaos,
-    pytest.mark.skipif(not docker_available(), reason="tier-2 chaos needs a docker daemon"),
-]
+pytestmark = pytest.mark.tier2_chaos
 
 
 @pytest.fixture(scope="session")
-def nats_server():
-    server = NatsServerContainer()
+def nats_server(docker):
+    server = NatsServerContainer(docker)
     server.start()
     try:
         asyncio.run(server.wait_ready())

@@ -61,7 +61,8 @@ one ring: jobs flow through a REAL dockerized NATS JetStream into the REAL
 `NATSDeepAgentsWorker` consume loop (durable pull consumer, ack/NAK/extension,
 duplicate guards, worker terminal events), with the Tier-1 scripted model and
 sandbox at the edges and a thin `ChaosControlPlane` answering the worker's own
-injection seams. Needs a docker daemon; marked `tier2_chaos` and self-skipping.
+injection seams. Marked `tier2_chaos`: these are the only tests that get the real
+`docker` (from the fixture of that name), and they are skipped without a daemon.
 
 | Scenario | Claim under test |
 |---|---|

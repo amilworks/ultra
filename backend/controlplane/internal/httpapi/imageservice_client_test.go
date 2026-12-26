@@ -114,6 +114,40 @@ func TestAFileThatCannotBeReadIsNamedInTheLogOnly(t *testing.T) {
 	}
 }
 
+// departedBrowser takes the start of an answer, but none of its content.
+type departedBrowser struct {
+	header   http.Header
+	statuses []int
+}
+
+func (browser *departedBrowser) Header() http.Header { return browser.header }
+func (browser *departedBrowser) WriteHeader(status int) {
+	browser.statuses = append(browser.statuses, status)
+}
+func (browser *departedBrowser) Write([]byte) (int, error) {
+	return 0, errors.New("the browser has gone")
+}
+
+func TestAPictureIsNotRefusedWhenTheBrowserHasGone(t *testing.T) {
+	control := newImagingTest(t, "", "")
+	volume := uploadNamedFileForProxyTest(t, control.router, "volume.nii", testNifti1Uint16Bytes(t, 2, 2, 1, []uint16{1, 2, 3, 4}))
+	photo := uploadNamedFileForProxyTest(t, control.router, "photo.png", testPNGBytes(t, 4, 3))
+	logged := captureLog(t)
+	for _, target := range []string{volume + "/slice?axis=z&z=0", volume + "/preview", photo + "/preview?negative=true"} {
+		target = "/v2/uploads/" + target
+		if answer := getAsOwner(t, control.router, target, nil); answer.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d, body = %s", target, answer.Code, answer.Body)
+		}
+		request := httptest.NewRequest(http.MethodGet, target, nil)
+		setProxyOwnerHeaders(request)
+		browser := &departedBrowser{header: http.Header{}}
+		control.router.ServeHTTP(browser, request)
+		if text := logged.take(); len(browser.statuses) > 0 || text != "" {
+			t.Errorf("%s: statuses = %v, log = %s", target, browser.statuses, text)
+		}
+	}
+}
+
 func TestAStoppedServiceIsDescribedInTheLogOnly(t *testing.T) {
 	logged := captureLog(t)
 	stopped := httptest.NewServer(http.NotFoundHandler())

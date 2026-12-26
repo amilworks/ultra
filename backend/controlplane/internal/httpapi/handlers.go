@@ -6534,9 +6534,15 @@ func serveUploadAsPNG(w http.ResponseWriter, path string, transform uploadPrevie
 		return err
 	}
 	defer release()
+	sendPNG(w, browserPreviewImage(uprightPhoto(img, path), transform))
+	return nil
+}
+
+// sendPNG answers with a picture. That only fails when the browser has gone away, which says nothing about the picture.
+func sendPNG(w http.ResponseWriter, picture image.Image) {
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "private, max-age=3600")
-	return png.Encode(w, browserPreviewImage(uprightPhoto(img, path), transform))
+	_ = png.Encode(w, picture)
 }
 
 func decodeUploadPreviewImage(path string, transform uploadPreviewTransform, request ...*http.Request) (image.Image, func(), error) {
@@ -6565,12 +6571,15 @@ func decodeOpenImage(file *os.File, page int) (image.Image, func(), error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("image could not be decoded: %w", err)
 	}
+	if config.Width < 1 || config.Height < 1 {
+		return nil, nil, errors.New("image has no pixels")
+	}
 	pixels, counted := checkedNonNegativeProduct(int64(config.Width), int64(config.Height))
 	size, sized := checkedNonNegativeProduct(pixels, decodedBytesPerPixel)
 	if !counted || !sized {
 		return nil, nil, errImageTooLarge
 	}
-	release, err := previewInFlightBudget.admit(max(1, size))
+	release, err := previewInFlightBudget.admit(size)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -7029,9 +7038,8 @@ func (deps ServerDeps) serveNiftiSliceAsPNG(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		return err
 	}
-	w.Header().Set("Content-Type", "image/png")
-	w.Header().Set("Cache-Control", "private, max-age=3600")
-	return png.Encode(w, plane.Draw(window, transform.Gamma, transform.Negative))
+	sendPNG(w, plane.Draw(window, transform.Gamma, transform.Negative))
+	return nil
 }
 
 // niftiWindow gives the physical values that become black and white. Where the request does not say, they come from the

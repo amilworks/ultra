@@ -80,5 +80,5 @@ def test_the_score_counts_the_boxes_the_detector_reports(monkeypatch):
         ],
     )
 
-    assert [round(value, 3) for value in found[0].tolist()] == [84.0, 80.0, 124.0, 120.0, 0.665, 0.0]
+    assert found[0].tolist() == pytest.approx([84, 80, 124, 120, 0.665, 0], abs=5e-4)
     assert len(found) == 1

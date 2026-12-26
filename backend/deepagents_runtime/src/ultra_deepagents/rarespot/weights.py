@@ -52,9 +52,12 @@ class ServingVersion:
 class WeightsIdentity:
     """What a report says about the weights besides their SHA-256."""
 
-    source: str = NAMED
+    source: str
     version_id: str = ""
     problem: str = ""
+
+
+NAMED_FILE = WeightsIdentity(NAMED)
 
 
 def choose_weights(requested: str | None, given: ServingVersion) -> tuple[Path, WeightsIdentity]:

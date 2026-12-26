@@ -7,7 +7,7 @@ from pathlib import Path
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.rarespot.recipe import RECIPE
 from ultra_deepagents.rarespot.tiling import tile_stride
-from ultra_deepagents.rarespot.weights import WeightsIdentity
+from ultra_deepagents.rarespot.weights import NAMED_FILE, WeightsIdentity
 
 
 @dataclass(frozen=True)
@@ -18,7 +18,7 @@ class RareSpotConfig:
     allowed_input_roots: tuple[Path, ...]
     upload_roots: tuple[Path, ...] = ()
     upload_database_url: str = ""
-    weights: WeightsIdentity = WeightsIdentity()
+    weights: WeightsIdentity = NAMED_FILE
     tile_size: int = RECIPE.tile_size
     tile_overlap: float = RECIPE.tile_overlap
     conf: float = RECIPE.conf
@@ -75,7 +75,7 @@ class RareSpotConfig:
         yolov5_path: str | Path,
         artifact_root: str | Path,
         allowed_input_roots: tuple[str | Path, ...] = (),
-        weights: WeightsIdentity = WeightsIdentity(),
+        weights: WeightsIdentity = NAMED_FILE,
         tile_size: int = RECIPE.tile_size,
         tile_overlap: float = RECIPE.tile_overlap,
         conf: float = RECIPE.conf,

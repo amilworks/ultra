@@ -374,7 +374,9 @@ def test_the_detector_notes_a_finished_run_on_the_trial_version_only(
     note = json.loads(detector.receipt.read_text(encoding="utf-8"))
     assert note["version_id"] == VERSION
     assert note["metrics"]["image_count"] == 1
-    assert note["metrics"]["counts_by_class"] == {"prairie_dog": note["metrics"]["total_detections"]}
+    assert note["metrics"]["counts_by_class"] == {
+        "prairie_dog": note["metrics"]["total_detections"]
+    }
 
     detector.receipt.unlink()
     trained.write_bytes(b"changed")

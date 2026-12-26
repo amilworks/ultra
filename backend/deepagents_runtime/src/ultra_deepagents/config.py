@@ -516,9 +516,7 @@ class RuntimeSettings:
             rarespot_conf_threshold=float(
                 os.getenv("PRAIRIE_FIXED_CONF_THRESHOLD", str(RECIPE.conf))
             ),
-            rarespot_iou_threshold=float(
-                os.getenv("PRAIRIE_FIXED_IOU_THRESHOLD", str(RECIPE.iou))
-            ),
+            rarespot_iou_threshold=float(os.getenv("PRAIRIE_FIXED_IOU_THRESHOLD", str(RECIPE.iou))),
             rarespot_imgsz=int(os.getenv("PRAIRIE_FIXED_IMGSZ", str(RECIPE.tile_size))),
             git_staging_enabled=_env_bool("ULTRA_DEEPAGENTS_ENABLE_GIT_STAGING", True),
             git_staging_allowed_hosts=_env_host_tuple(

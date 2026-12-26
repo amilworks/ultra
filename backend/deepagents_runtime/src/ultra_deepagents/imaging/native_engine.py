@@ -79,6 +79,13 @@ def _validate_native_axis(value: Any, field: str, count: int) -> int:
     return index
 
 
+def _check_native_plane(meta: dict[str, Any], z: int | None, t: int | None) -> None:
+    if z is not None:
+        _validate_native_axis(z, "z", _native_axis_count(meta, "z"))
+    if t is not None:
+        _validate_native_axis(t, "time", _native_axis_count(meta, "time"))
+
+
 def _native_level_plane_bytes(meta: dict[str, Any], level: int, channels: int = 1) -> int:
     width = max(0, _meta_int(meta, "image_num_x"))
     height = max(0, _meta_int(meta, "image_num_y"))
@@ -230,7 +237,12 @@ class LibBioImageEngine(_Hdf5EngineMixin):
 
     def _read(self, path: str, pipeline: str):
         with decoding(path):
-            return self._bim.read(path, pipeline, self._cache)
+            pixels = self._bim.read(path, pipeline, self._cache)
+        # Tiles beyond the edge come back like this, and so do whole planes when a read fails
+        # without an error. No route may take it for a picture.
+        if 0 in pixels.shape:
+            raise EmptyRegionError(f"engine returned an empty region (shape {pixels.shape})")
+        return pixels
 
     def _bounded_default_channels(self, path: str, channels: Sequence[int] | None):
         """Cap omitted scientific selections before constructing a pixel-read pipeline.
@@ -442,8 +454,6 @@ class LibBioImageEngine(_Hdf5EngineMixin):
 
         def _plane(out_depth: str):
             arr = self._read(path, pipelines.slice_plane(out_depth=out_depth, channels=channels))
-            if 0 in getattr(arr, "shape", ()):
-                raise original  # native plane ALSO empty: nothing more we can do
             crop = np.ascontiguousarray(arr[..., y1:y2, x1:x2])
             if 0 in crop.shape:
                 raise original  # meta overstated the geometry: keep the honest 422
@@ -498,7 +508,8 @@ class LibBioImageEngine(_Hdf5EngineMixin):
             raise ImageRequestError("unsupported mask slice for this source decoder")
         meta = self.meta(path)
         channels = self._bounded_default_channels(path, channels)
-        paged = z is not None and t is None and viewerinfo.paged_depth(meta)
+        _check_native_plane(meta, z, t)
+        paged = z is not None and viewerinfo.paged_depth(meta)
         # A transient z-scrub frame (full_resolution=False) only needs to fill the
         # viewport. Two complementary bounds keep it fast: read a bounded pyramid
         # level when one exists, AND cap the long edge. The level alone is a no-op on
@@ -517,8 +528,7 @@ class LibBioImageEngine(_Hdf5EngineMixin):
             scrub_max_dim = SCRUB_MAX_DIMENSION
         out_depth = pipelines.DEPTH_SCALAR_F32 if colors else self._display_out_depth(path)
         # A paged z-stack (plain multi-page TIFF, etc.) addresses planes by page,
-        # not by -slice z:N (which would return the first plane every time). When a
-        # bare z is requested and the file is page-based, read that page directly.
+        # not by -slice z:N (which would return the first plane every time).
         if paged:
             pipeline = pipelines.page_plane(
                 z,
@@ -565,11 +575,21 @@ class LibBioImageEngine(_Hdf5EngineMixin):
                 colors=colors,
             )
         channels = self._bounded_default_channels(path, channels)
+        meta = self.meta(path)
+        _check_native_plane(meta, z, t)
+        paged = z is not None and viewerinfo.paged_depth(meta)
         if level is None:
-            try:
-                level = _thumbnail_level_for_meta(self.meta(path), max_size)
-            except Exception:  # noqa: BLE001 - metadata failure falls back to direct thumbnail behavior
-                level = None
+            level = _thumbnail_level_for_meta(meta, max_size)
+
+        def pipeline(level: int | None, out_depth: str) -> str:
+            if paged:
+                return pipelines.page_plane(
+                    z, level=level, channels=channels, out_depth=out_depth, max_dim=max_size
+                )
+            return pipelines.thumbnail(
+                max_size, z=z, level=level, channels=channels, out_depth=out_depth
+            )
+
         # A thumbnail of a valid image always has content, so an empty (0,0,0) region is
         # a transient engine hiccup (observed on large pyramids under concurrent mixed
         # load), never a real out-of-range edge tile. Retry the read a bounded number of
@@ -582,26 +602,9 @@ class LibBioImageEngine(_Hdf5EngineMixin):
             try:
                 if colors:
                     return self._render_fused(
-                        path,
-                        pipelines.thumbnail(
-                            max_size,
-                            z=z,
-                            level=lv,
-                            channels=channels,
-                            out_depth=pipelines.DEPTH_SCALAR_F32,
-                        ),
-                        colors,
+                        path, pipeline(lv, pipelines.DEPTH_SCALAR_F32), colors
                     )
-                return self._render(
-                    path,
-                    pipelines.thumbnail(
-                        max_size,
-                        z=z,
-                        level=lv,
-                        channels=channels,
-                        out_depth=self._display_out_depth(path),
-                    ),
-                )
+                return self._render(path, pipeline(lv, self._display_out_depth(path)))
             except EmptyRegionError:
                 if not attempts:
                     raise
@@ -1231,12 +1234,6 @@ class LibBioImageEngine(_Hdf5EngineMixin):
         # -depth 32,D,F) and additively composite them with their LUT colors,
         # each channel windowed on its own robust percentile range.
         arr = self._read(path, pipeline)
-        # Same empty-region guard as _encode_png: no cryptic fusion/Pillow error, and
-        # tile()'s level-0 base fallback engages for fused reads too.
-        if 0 in getattr(arr, "shape", ()):
-            raise EmptyRegionError(
-                f"engine returned an empty region (shape {getattr(arr, 'shape', None)})"
-            )
         rgb = fusion.composite_channels(arr, colors, np=self._np)
         buf = io.BytesIO()
         self._Image.fromarray(rgb).save(buf, format="PNG")
@@ -1245,13 +1242,6 @@ class LibBioImageEngine(_Hdf5EngineMixin):
     def _encode_png(self, arr) -> bytes:
         np = self._np
         a = arr
-        # An out-of-range/edge tile or empty region comes back with a zero-size
-        # axis; surface a clear error instead of a cryptic Pillow type error.
-        # (Found via real-engine validation: a level-0 tile past the grid edge.)
-        if 0 in getattr(a, "shape", ()):
-            raise EmptyRegionError(
-                f"engine returned an empty region (shape {getattr(a, 'shape', None)})"
-            )
         if a.ndim == 3:  # (C, H, W) -> (H, W, C)
             a = np.transpose(a, (1, 2, 0))
             if a.shape[2] == 1:

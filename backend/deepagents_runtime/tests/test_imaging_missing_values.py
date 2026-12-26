@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import io
-import sys
-import types
+import re
 
 import pytest
 
@@ -14,6 +13,7 @@ tifffile = pytest.importorskip("tifffile")
 pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
+from imaging_stand_ins import native_library  # noqa: E402
 from PIL import Image  # noqa: E402
 from ultra_deepagents.imaging.bioio_engine import BioioEngine  # noqa: E402
 from ultra_deepagents.imaging.native_engine import LibBioImageEngine  # noqa: E402
@@ -29,32 +29,24 @@ VOLUME[MISSING] = np.nan
 VOLUME[1, 20, 30], VOLUME[1, 20, 31] = np.inf, -np.inf
 
 
-def _native_library(monkeypatch):
-    """A stand-in that answers every read with the plane that the request names."""
+META = {
+    "image_num_x": WIDTH,
+    "image_num_y": HEIGHT,
+    "image_num_z": DEPTH,
+    "image_pixel_depth": 32,
+    "image_pixel_format": "floating point",
+}
 
-    def read(_path, pipeline, _cache):
-        plane = pipeline.partition("z:")[2][:1] or "1"
-        return VOLUME[int(plane)][np.newaxis]
 
-    binding = types.ModuleType("libbioimage.libbioimage")
-    binding.Cache = lambda size: None
-    binding.meta = lambda _path, _cache: {
-        "image_num_x": WIDTH,
-        "image_num_y": HEIGHT,
-        "image_num_z": DEPTH,
-        "image_pixel_depth": 32,
-        "image_pixel_format": "floating point",
-    }
-    binding.read = read
-    package = types.ModuleType("libbioimage")
-    package.libbioimage = binding
-    monkeypatch.setitem(sys.modules, "libbioimage", package)
-    monkeypatch.setitem(sys.modules, "libbioimage.libbioimage", binding)
+def _read_plane(_path, pipeline):
+    """The plane that the request names, or the middle one."""
+    plane = re.search(r"z:(\d+)", pipeline)
+    return VOLUME[int(plane[1]) if plane else 1][np.newaxis]
 
 
 @pytest.fixture
 def ask(tmp_path, monkeypatch):
-    _native_library(monkeypatch)
+    native_library(monkeypatch, meta=lambda _path: META, read=_read_plane)
     tifffile.imwrite(tmp_path / "volume.ome.tif", VOLUME, ome=True, metadata={"axes": "ZYX"})
     tifffile.imwrite(
         tmp_path / "nothing.tif", np.full((3, 8, 8), np.nan, "float32"), photometric="minisblack"

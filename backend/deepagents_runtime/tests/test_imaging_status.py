@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import errno
-import sys
-import types
 
 import pytest
 
@@ -15,6 +13,7 @@ zarr = pytest.importorskip("zarr")
 pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
+from imaging_stand_ins import native_library  # noqa: E402
 from ultra_deepagents.imaging import (  # noqa: E402
     atlas,
     bioio_engine,
@@ -316,12 +315,7 @@ def test_what_the_native_decoder_raises_is_a_damaged_file(monkeypatch, route):
     def fail(*_args):
         raise RuntimeError("imgcnv: decoder failed")
 
-    binding = types.ModuleType("libbioimage.libbioimage")
-    binding.Cache, binding.meta, binding.read = lambda size: None, fail, fail
-    package = types.ModuleType("libbioimage")
-    package.libbioimage = binding
-    monkeypatch.setitem(sys.modules, "libbioimage", package)
-    monkeypatch.setitem(sys.modules, "libbioimage.libbioimage", binding)
+    native_library(monkeypatch, meta=fail, read=fail)
     app = create_app(InlineRunner(engine=engine.LibBioImageEngine()))
     with TestClient(app, raise_server_exceptions=False) as client:
         response = client.get(route, params={"path": "/scan.czi"})

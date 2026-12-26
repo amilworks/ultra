@@ -21,7 +21,11 @@ import operator
 import os
 from typing import Any
 
-from ultra_deepagents.imaging.errors import ImageRequestError, SourceTooLargeError
+from ultra_deepagents.imaging.errors import (
+    ImageRequestError,
+    SourceDecodeError,
+    SourceTooLargeError,
+)
 from ultra_deepagents.imaging.pixels import value_range
 
 __all__ = [
@@ -73,7 +77,7 @@ def plan_scalar_preview(
     """
     source = [int(width), int(height), int(depth)]
     if any(value <= 0 for value in source):
-        raise ValueError("scalar preview source geometry must be positive")
+        raise SourceDecodeError("the image has no pixels")
     physical = []
     for value in spacing:
         try:

@@ -29,7 +29,7 @@ func TestNATSBusKnowsWhetherTrainingJobsWait(t *testing.T) {
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	stream := "ULTRA_TEST_TRAINING_QUEUE_" + suffix
 	subject := "ultra.test." + suffix + ".training"
-	bus, err := NewNATSBus(ctx, NATSConfig{
+	bus, err := newTestBus(ctx, NATSConfig{
 		URL:                   url,
 		Stream:                stream,
 		JobsSubject:           "ultra.test." + suffix + ".jobs",

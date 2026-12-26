@@ -50,6 +50,9 @@ func TestPromisesHoldWhateverHappensAtOnce(t *testing.T) {
 				all.Go(func() {
 					dice := rand.New(rand.NewPCG(seed, asker))
 					for range 60 {
+						if way := dice.IntN(20); way < 3 {
+							trial.cache.Drop(func(key int) bool { return key%3 == way })
+						}
 						trial.ask(dice)
 						trial.checkAccounts()
 					}

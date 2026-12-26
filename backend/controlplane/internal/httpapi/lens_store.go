@@ -72,6 +72,8 @@ type lensSource struct {
 	path       string
 	// hasCopies means that the engine may show copies in place of files that it does not read.
 	hasCopies bool
+	// isForList means that nothing but its small picture is wanted.
+	isForList bool
 	// content is the one of the store that the request asks for a part of. A request for the document has none.
 	content string
 	// opened is the upload if somebody has looked into it, until open hands it out.
@@ -172,6 +174,21 @@ func lensVersion(digest string, info fs.FileInfo, isUnpacked bool) string {
 		generation.MtimeNS, generation.CtimeNS = 0, 0
 	}
 	return generationCacheKey(digest, generation)
+}
+
+// shownVersion changes with the upload and with the copy that may be shown in its place. Neither of them is
+// opened for that.
+func (source *lensSource) shownVersion() (string, error) {
+	info, err := source.uploads.Stat(source.path)
+	if err != nil {
+		return "", err
+	}
+	version := lensVersion(source.digest, info, false)
+	written, err := regularFileInfo(derivedPyramidManifestPath(source.uploadRoot, source.record.FileID))
+	if err == nil {
+		version = lensVersion(version, written, false)
+	}
+	return version, nil
 }
 
 // lensContent names what the addresses below a store stand for: the bytes with this digest, as

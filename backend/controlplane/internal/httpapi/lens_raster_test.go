@@ -115,6 +115,18 @@ func TestLensRefusesADamagedPhotoBeforeItIsShown(t *testing.T) {
 	}
 }
 
+// lensTestClaim is a small PNG whose header has another size, and other numbers for its kind.
+func lensTestClaim(t *testing.T, width, height int, bits, kind, passes byte) []byte {
+	t.Helper()
+	// Signature, length, "IHDR", width, height, 5 bytes, sum.
+	file := testPNGBytes(t, 4, 4)
+	binary.BigEndian.PutUint32(file[16:], uint32(width))
+	binary.BigEndian.PutUint32(file[20:], uint32(height))
+	file[24], file[25], file[28] = bits, kind, passes
+	binary.BigEndian.PutUint32(file[29:], crc32.ChecksumIEEE(file[12:29]))
+	return file
+}
+
 func TestLensRefusesAPhotoThatIsTooLarge(t *testing.T) {
 	const tooLarge = `415 {"error":"lens_unsupported","reason":"no_coarse_level"}`
 	const tooLong = `415 {"error":"lens_unsupported","reason":"format"}`
@@ -131,15 +143,7 @@ func TestLensRefusesAPhotoThatIsTooLarge(t *testing.T) {
 		}
 	}
 	ofPNG := func(bits, kind, passes byte) claim {
-		return func(width, height int) []byte {
-			// Signature, length, "IHDR", width, height, 5 bytes, sum.
-			file := testPNGBytes(t, 4, 4)
-			binary.BigEndian.PutUint32(file[16:], uint32(width))
-			binary.BigEndian.PutUint32(file[20:], uint32(height))
-			file[24], file[25], file[28] = bits, kind, passes
-			binary.BigEndian.PutUint32(file[29:], crc32.ChecksumIEEE(file[12:29]))
-			return file
-		}
+		return func(width, height int) []byte { return lensTestClaim(t, width, height, bits, kind, passes) }
 	}
 	ofJPEG := func(kind, brightness byte) claim {
 		return func(width, height int) []byte {

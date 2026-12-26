@@ -7,7 +7,9 @@ written in Rust, runs in the browser as WebAssembly and draws with the GPU throu
 It is built on three ideas.
 
 1. **The server sends numbers, the browser makes pictures.** The server never renders,
-   windows or colours anything. It serves chunks of data and a description of them.
+   windows or colours anything. It serves chunks of data and a description of them. There is
+   one exception: the small pictures in the list of files (`httpapi/lens_thumbnail.go`). They
+   are there to find a file again, not to read it, and nobody has to download a volume for them.
 2. **The picture has a definition.** [`docs/picture.md`](docs/picture.md) says what every
    pixel shows. One renderer implements it plainly, another one fast, and they are
    compared. While something moves or loads, the screen may show a preview. When it rests,
@@ -56,7 +58,7 @@ Each crate may use only crates above it. `cargo xtask check-layers` enforces thi
 | `lens-gpu` | Draws a [`Frame`](crates/lens-plan/src/frame.rs) with wgpu and WGSL | the frame, not the view |
 | `lens-engine` | Planner and GPU renderer tied together. What a host uses | both |
 | `lens-testkit` | Phantoms, stores in memory, picture comparison. Never shipped | `lens-cpu`, what a store looks like |
-| `lens-cli` | The program `lens`: says what an OME-Zarr folder holds, and draws it as a PNG without a browser. For tests, benchmarks, thumbnails | `lens-engine`, `lens-cpu`, folders |
+| `lens-cli` | The program `lens`: says what an OME-Zarr folder holds, and draws it as a PNG without a browser. For tests and benchmarks | `lens-engine`, `lens-cpu`, folders |
 | `lens-web-render`, `lens-web-data` | The two WebAssembly modules: types in, types out, no logic. The first also knows how to compile programs [in the background](docs/adr/0014-programs-in-the-background.md) | the browser |
 | `xtask` | Developer and CI commands | the toolchain |
 

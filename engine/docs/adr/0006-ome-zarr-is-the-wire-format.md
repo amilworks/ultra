@@ -29,7 +29,8 @@ previous viewer. Each format that is presented replaces a rendering path of that
   one for what is not there yet.
 - Responses never change, so browsers keep them for a week and do not ask again.
 - The server reads files, checks access and sends numbers. It has no windows, colours or
-  projections. The old routes can go when their last caller has moved.
+  projections. The small pictures in the list of files are the exception; they are drawn in the
+  simplest contrast. The old routes can go when their last caller has moved.
 - Samples that the server presents are packed with gzip on the way. That makes scans about half as
   large, and masks far smaller than that.
 

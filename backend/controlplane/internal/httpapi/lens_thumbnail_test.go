@@ -7,23 +7,33 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"image"
 	"image/color"
+	"image/draw"
+	"image/gif"
+	"image/jpeg"
 	"image/png"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/bytecache"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/samples"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/tiff"
+	encoder "golang.org/x/image/tiff"
+	"golang.org/x/sync/semaphore"
 )
 
 // What somebody sees who looks at the list of files.
@@ -406,7 +416,7 @@ func TestTheAddressOfASmallPictureChangesWithTheSettings(t *testing.T) {
 		{"too many channels", engine, "scan.nii", refused.write(t, 1), "?v=1"},
 		{"not all of the file", engine, "scan.nii", short.write(t, 1), "?v=1"},
 		{"the engine is off", previous, "scan.nii", patient.write(t, 1), "?v=1"},
-		{"another picture", engine, "photo.png", testPNGBytes(t, 4, 4), ""},
+		{"another picture", engine, "photo.png", testPNGBytes(t, 4, 4), "?v=1"},
 	} {
 		id := test.server.upload(test.name, test.content)
 		listed, want := test.server.listed(id), "/v2/resources/"+id+"/thumbnail"+test.want
@@ -415,6 +425,50 @@ func TestTheAddressOfASmallPictureChangesWithTheSettings(t *testing.T) {
 		}
 		test.server.thumbnail(id)
 	}
+}
+
+// Such a scan opens in the new viewer also for whoever prefers the previous one, so in the list it must not lie as
+// the previous one would show it.
+func TestTheAddressOfASmallPictureSaysIfOnlyTheNewViewerOpensTheScan(t *testing.T) {
+	server := newLensTestServer(t, withFreeSurfer)
+	check := func(what, id string, isInPrevious bool) {
+		t.Helper()
+		want := "/v2/resources/" + id + "/thumbnail?v=1&side=neurological"
+		if !isInPrevious {
+			want += "&viewer=lens"
+		}
+		if got := server.listed(id).ThumbnailURL; got != want {
+			t.Errorf("%s: %s, want %s", what, got, want)
+		}
+		// The page asks the server for that before it opens a file.
+		if _, descriptor := server.viewer(id); (descriptor["decodable"] != false) != isInPrevious {
+			t.Errorf("%s: the previous viewer has %v", what, descriptor)
+		}
+	}
+	scan := lensTestMgh{size: [4]int32{1, 1, 1, 1}, samples: []byte{1}}.write(t)
+	check("a file of FreeSurfer", server.upload("scan.mgh", scan), false)
+	check("a packed file of FreeSurfer", server.upload("scan.mgz", lensTestGzip(t, scan)), false)
+	isInPrevious := map[samples.Number]bool{
+		samples.Uint8: true, samples.Int16: true, samples.Uint16: true, samples.Float32: true,
+	}
+	for datatype, number := range lensNiftiTypes {
+		file := lensTestNifti{
+			dims: []int64{1, 1, 1}, datatype: datatype, samples: make([]byte, number.Bytes()),
+			sform: 1, srow: lensTestRight(1, 1, 1),
+		}
+		for version := 1; version <= 2; version++ {
+			what, scan := fmt.Sprintf("%v, version %d", number, version), file.write(t, version)
+			check(what, server.upload("scan.nii", scan), isInPrevious[number])
+			check(what+", packed", server.upload("scan.nii.gz", lensTestGzip(t, scan)), isInPrevious[number])
+		}
+	}
+	// This volume is larger than the previous viewer allows. The disk has only the beginning of the file.
+	large := lensTestNifti{dims: []int64{2048, 1024, 1025}, datatype: 2, sform: 1, srow: lensTestRight(1, 1, 1)}
+	id := server.upload("large.nii", large.write(t, 1))
+	if err := os.Truncate(server.stored(id), 352+2048*1024*1025); err != nil {
+		t.Fatal(err)
+	}
+	check("more than 2 GiB", id, false)
 }
 
 // The new viewer refuses these files. The previous one shows the first volume of them as it is stored.
@@ -617,6 +671,20 @@ func TestWhereThereIsNoValueASmallPictureIsBlack(t *testing.T) {
 	}
 }
 
+// Nobody says what the channels of a volume are, so they are no colours.
+func TestAVolumeWithSeveralChannelsShowsTheFirst(t *testing.T) {
+	server := newLensTestServer(t)
+	for count := range int64(4) {
+		file := lensTestRow(t, 2, uint8(10), 30, 110, 7, 7, 7, 7, 7, 0, 7, 0, 7)
+		file.dims = []int64{3, 1, 1, 1, count + 1}
+		file.samples = file.samples[:3*(count+1)]
+		const want = "3x1: #000000 #333333 #ffffff"
+		if got := lensTestColors(server.thumbnail(server.upload("scan.nii", file.write(t, 1)))); got != want {
+			t.Errorf("%d channels: %s, want %s", count+1, got, want)
+		}
+	}
+}
+
 // Without that, a white page would be black, and a slice with nothing in it might be white.
 func TestASliceWithOneValueIsAsBrightAsItsNumber(t *testing.T) {
 	server := newLensTestServer(t)
@@ -692,11 +760,53 @@ func TestAnEmptySliceIsLeftForOneWithSomethingInIt(t *testing.T) {
 	}
 
 	// All of them together are no more than may be read.
-	for size, want := range map[int64][]int64{4 << 10: {5, 7, 2}, 8 << 10: {5, 7}, 16 << 10: {5}} {
-		slice := [5]int64{1, 1, 10, size, 16 << 10} // of 64, 128 and 256 MiB
+	for _, test := range []struct {
+		channels, rows int64
+		want           []int64
+	}{
+		{1, 4 << 10, []int64{5, 7, 2}}, {1, 8 << 10, []int64{5, 7}}, {1, 20 << 10, []int64{5}}, {1, 20<<10 + 1, nil},
+		// Three of them are shown.
+		{2, 4 << 10, []int64{5, 7}}, {3, 4 << 10, []int64{5}}, {3, 8 << 10, nil}, {9, 4 << 10, []int64{5}},
+	} {
+		slice := [5]int64{1, test.channels, 10, test.rows, 16 << 10} // 64 MiB for 4,096 rows
 		picture := &lensPicture{grids: []lensGrid{{shape: slice}}, number: samples.Uint8}
-		if _, places, err := picture.thumbnailLevel(2); !slices.Equal(places, want) || err != nil {
-			t.Errorf("%d rows: %v %v, want %v", size, places, err, want)
+		_, places, err := picture.thumbnailLevel(2)
+		if !slices.Equal(places, test.want) || (err == nil) != (test.want != nil) {
+			t.Errorf("%d channels of %d rows: %v %v, want %v", test.channels, test.rows, places, err, test.want)
+		}
+	}
+}
+
+func TestToDrawTakesNoMoreMemoryThanIsCounted(t *testing.T) {
+	inUse := func() int64 {
+		var now runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&now)
+		return int64(now.HeapAlloc)
+	}
+	// The largest slices of which no sample is left out.
+	shape := [5]int64{1, lensThumbnailChannels, 9, 2*thumbnailMaxDimension - 1, 2*thumbnailMaxDimension - 1}
+	for _, number := range []samples.Number{samples.Uint16, samples.Float64} {
+		for what, empty := range map[string]int64{"something in the middle": -1, "nothing there": shape[2] / 2} {
+			_ = inUse() // What earlier tests have left may need two rounds.
+			before, most := inUse(), int64(0)
+			picture := &lensPicture{
+				number: number, order: binary.LittleEndian, together: 1, spacing: [3]float64{1, 1, 1},
+				grids: []lensGrid{{shape: shape, chunk: shape}},
+			}
+			picture.read = func(_ context.Context, _ int, first, _ [5]int64, into []byte) error {
+				most = max(most, inUse()-before)
+				if first[2] != empty {
+					into[0] = 1
+				}
+				return nil
+			}
+			if _, err := picture.thumbnail(t.Context(), 2, lensAsStored); err != nil {
+				t.Fatal(err)
+			}
+			if most == 0 || most > lensThumbnailWork {
+				t.Errorf("%v, %s: %d MiB, and %d are counted", number, what, most>>20, lensThumbnailWork>>20)
+			}
 		}
 	}
 }
@@ -829,7 +939,8 @@ func TestAFreeSurferFileHasASmallPictureIfTheViewerOpensIt(t *testing.T) {
 func TestAScanWithoutItsSliceHasNoSmallPicture(t *testing.T) {
 	server := newLensTestServer(t)
 	whole := lensTestCounted([3]int64{4, 4, 4}, lensTestRight(1, 1, 1)).write(t, 1)
-	wide := lensTestNifti{dims: []int64{1 << 14, 1<<14 + 1, 1}, datatype: 2}.write(t, 1)
+	const row, rows = 1 << 14, lensThumbnailBytes>>14 + 1
+	wide := lensTestNifti{dims: []int64{row, rows, 1}, datatype: 2}.write(t, 1)
 	for what, content := range map[string][]byte{
 		"it ends before the slice does": whole[:len(whole)-17],
 		"it ends within its header":     whole[:200],
@@ -842,7 +953,7 @@ func TestAScanWithoutItsSliceHasNoSmallPicture(t *testing.T) {
 		}
 	}
 	id := server.upload("scan.nii", wide)
-	if err := os.Truncate(server.stored(id), 352+(1<<14+1)<<14); err != nil {
+	if err := os.Truncate(server.stored(id), 352+row*rows); err != nil {
 		t.Fatal(err)
 	}
 	server.accept(id)
@@ -888,6 +999,53 @@ func TestASmallPictureIsDrawnOnceForAll(t *testing.T) {
 	}
 }
 
+// To go through a file with many pages takes a while, and only a few files are gone through at a time.
+func TestAFileIsGoneThroughWhenItsSmallPictureIsDrawn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := newLensTestServer(t, withLensTestFormats(lensFormatTIFF))
+		kept := server.upload("cells.tif", lensTestTIFF(newLensTestPage(4, 4)))
+		next := server.upload("more cells.tif", lensTestTIFF(newLensTestPage(5, 4)))
+		server.thumbnail(kept)
+		for server.engine.thumbnails.TryAcquire(1) || server.engine.layouts.slots.TryAcquire(1) {
+		}
+		const patience = time.Second
+		for _, test := range []struct {
+			what, id string
+			code     int
+			after    time.Duration
+		}{
+			{"one that is kept", kept, http.StatusOK, 0},
+			{"one whose turn has not come", next, http.StatusServiceUnavailable, patience},
+		} {
+			start := time.Now()
+			ctx, leave := context.WithTimeout(t.Context(), patience)
+			request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v2/resources/"+test.id+"/thumbnail", nil)
+			answer := server.send(request, lensTestUser, lensTestOrg)
+			leave()
+			if after := time.Since(start); answer.Code != test.code || after != test.after {
+				t.Errorf("%s = %d after %v, want %d after %v", test.what, answer.Code, after, test.code, test.after)
+			}
+		}
+	})
+}
+
+// A list may have many series of thousands of pages.
+func TestAListForgetsNoFileThatPeopleLookAt(t *testing.T) {
+	server := newLensTestServer(t, withLensTestFormats(lensFormatTIFF, lensFormatConverted))
+	layouts := &server.engine.layouts
+	layouts.put("a file that is open", &tiff.File{Pictures: []*tiff.Picture{{
+		Size: [5]int64{1, 1, lensLayoutPlanes, 1, 1}, Levels: make([]tiff.Level, 1),
+	}}})
+	page := lensTestTIFF(newLensTestPage(4, 4))
+	server.thumbnail(server.upload("cells.tif", page))
+	copied := server.upload("cells.nd2", []byte("what a microscope wrote"))
+	server.copied(copied, "bioio", "uint8", derivativeViewerInfoForTest(1, 1, 1, 4, 4, 512), page)
+	server.thumbnail(copied)
+	if layouts.get("a file that is open") == nil {
+		t.Error("the file that is open has to be read again")
+	}
+}
+
 func TestSmallPicturesTakeHalfOfTheProcessorsAtMost(t *testing.T) {
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(0))
 	for processors, want := range map[int]int{1: 1, 2: 1, 3: 1, 4: 2, 7: 3, 8: 4, 64: lensThumbnailsAtOnce} {
@@ -903,8 +1061,12 @@ func TestSmallPicturesTakeHalfOfTheProcessorsAtMost(t *testing.T) {
 }
 
 func TestSmallPicturesLeaveRoomForThoseWhoLookAtAFile(t *testing.T) {
-	server := newLensTestServer(t)
-	id := server.upload("scan.nii", lensTestMarked(lensTestRight(1, 1, 1)).write(t, 1))
+	server := newLensTestServer(t, withLensTestFormats(lensFormatNIfTI, lensFormatTIFF))
+	files := map[string]string{
+		"a scan":  server.upload("scan.nii", lensTestMarked(lensTestRight(1, 1, 1)).write(t, 1)),
+		"a photo": server.upload("photo.png", testPNGBytes(t, 4, 4)),
+		"a TIFF":  server.upload("cells.tif", lensTestTIFF(newLensTestPage(4, 4))),
+	}
 
 	// So many are drawn at a time, and the next one has to wait.
 	slots := int64(0)
@@ -914,31 +1076,806 @@ func TestSmallPicturesLeaveRoomForThoseWhoLookAtAFile(t *testing.T) {
 	if most := int64(lensThumbnailsAtOnce); slots < 1 || slots > most || slots*lensThumbnailWork > lensMemoryBytes/2 {
 		t.Errorf("%d are drawn at a time", slots)
 	}
-	log := lensTestLog(func() {
-		ctx, leave := context.WithTimeout(t.Context(), 20*time.Millisecond)
-		defer leave()
-		request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v2/resources/"+id+"/thumbnail", nil)
-		if answer := server.send(request, lensTestUser, lensTestOrg); answer.Code != http.StatusServiceUnavailable {
-			t.Errorf("for somebody who has left = %d %s", answer.Code, answer.Body)
+	for what, id := range files {
+		log := lensTestLog(func() {
+			ctx, leave := context.WithTimeout(t.Context(), 20*time.Millisecond)
+			defer leave()
+			request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v2/resources/"+id+"/thumbnail", nil)
+			if answer := server.send(request, lensTestUser, lensTestOrg); answer.Code != http.StatusServiceUnavailable {
+				t.Errorf("%s for somebody who has left = %d %s", what, answer.Code, answer.Body)
+			}
+		})
+		if strings.Contains(log, "thumbnail") {
+			t.Errorf("%s: the log has somebody who left: %s", what, log)
 		}
-	})
-	if strings.Contains(log, "thumbnail") {
-		t.Errorf("the log has somebody who left: %s", log)
 	}
 	server.engine.thumbnails.Release(slots)
 
 	// They ask to come back if others have taken the memory.
 	const others = lensMemoryBytes - lensThumbnailWork + 1
-	if !server.engine.memory.tryAcquire(others) {
-		t.Fatal("no room for the others")
+	for what, id := range files {
+		if !server.engine.memory.tryAcquire(others) {
+			t.Fatal("no room for the others")
+		}
+		answer := server.askThumbnail(id, "")
+		if answer.Code != http.StatusServiceUnavailable || answer.Header().Get("Retry-After") != "1" {
+			t.Errorf("%s without memory = %d %v", what, answer.Code, answer.Header())
+		}
+		server.engine.memory.release(others)
+		server.thumbnail(id)
+		if used := server.engine.memory.used; used != 0 {
+			t.Errorf("%s: %d bytes are still counted", what, used)
+		}
 	}
-	answer := server.askThumbnail(id, "")
-	if answer.Code != http.StatusServiceUnavailable || answer.Header().Get("Retry-After") != "1" {
-		t.Errorf("without memory = %d %v", answer.Code, answer.Header())
+}
+
+// A list asks for all of its small pictures at once, and whoever comes first gets the memory first.
+func TestWhoeverOpensAPhotoWaitsForOneLargePhotoOfAListAtMost(t *testing.T) {
+	const width, rows = 16384, lensThumbnailRasterBytes/2/16384 + 1 // Two of them need too much.
+	synctest.Test(t, func(t *testing.T) {
+		server := newLensTestServer(t)
+		engine := server.engine
+		engine.thumbnails = semaphore.NewWeighted(lensThumbnailsAtOnce)
+		if !engine.rasterWork.TryAcquire(lensRasterWorkBytes) {
+			t.Fatal("somebody decodes already")
+		}
+		ctx, leave := context.WithCancel(t.Context())
+		var list sync.WaitGroup
+		var drawn atomic.Int64
+		for i := range lensThumbnailsAtOnce {
+			id := server.upload("poster.png", lensTestPoster(t, width, rows+i))
+			request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v2/resources/"+id+"/thumbnail", nil)
+			list.Go(func() {
+				if server.send(request, lensTestUser, lensTestOrg).Code == http.StatusOK {
+					drawn.Add(1)
+				}
+			})
+		}
+		synctest.Wait()
+		var isOpen atomic.Bool
+		list.Go(func() {
+			isOpen.Store(engine.rasterWork.Acquire(ctx, lensRasterWorkBytes) == nil)
+		})
+		synctest.Wait()
+		engine.rasterWork.Release(lensRasterWorkBytes)
+		synctest.Wait()
+		if !isOpen.Load() || drawn.Load() != 1 {
+			t.Errorf("it is open = %v after %d photos of the list, want 1", isOpen.Load(), drawn.Load())
+		}
+		leave()
+		list.Wait()
+	})
+}
+
+// lensTestColors has the size of a picture and the colours of all its pixels, row by row.
+func lensTestColors(picture image.Image) string {
+	size := picture.Bounds().Size()
+	colors := []string{fmt.Sprintf("%dx%d:", size.X, size.Y)}
+	for y := range size.Y {
+		for x := range size.X {
+			shown := color.NRGBAModel.Convert(picture.At(x, y)).(color.NRGBA)
+			colors = append(colors, fmt.Sprintf("#%02x%02x%02x", shown.R, shown.G, shown.B))
+		}
 	}
-	server.engine.memory.release(others)
+	return strings.Join(colors, " ")
+}
+
+// lensTestEncoded writes a picture as the kind of file that its name stands for.
+func lensTestEncoded(t *testing.T, name string, picture image.Image) []byte {
+	t.Helper()
+	var file bytes.Buffer
+	var err error
+	switch filepath.Ext(name) {
+	case ".png":
+		err = png.Encode(&file, picture)
+	case ".jpg":
+		err = jpeg.Encode(&file, picture, &jpeg.Options{Quality: 100})
+	case ".gif":
+		err = gif.Encode(&file, picture, nil)
+	case ".tif":
+		err = encoder.Encode(&file, picture, nil)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return file.Bytes()
+}
+
+// lensTestPixels paints a row of pixels.
+func lensTestPixels(picture draw.Image, colors ...color.Color) image.Image {
+	for x, color := range colors {
+		picture.Set(x, 0, color)
+	}
+	return picture
+}
+
+// lensTestLight is a channel of a file, with what OME-XML says of it.
+type lensTestLight struct {
+	attributes string
+	samples    []byte
+}
+
+// lensTestLights is an OME-TIFF with a row of samples for each channel.
+func lensTestLights(channels ...lensTestLight) []byte {
+	width := len(channels[0].samples)
+	text := fmt.Sprintf(`<OME><Image><Pixels DimensionOrder="XYCZT" Type="uint8" SizeX="%d" SizeY="1" SizeZ="1"`+
+		` SizeC="%d" SizeT="1">`, width, len(channels))
+	pages := make([]lensTestPage, len(channels))
+	for i, channel := range channels {
+		text += "<Channel " + channel.attributes + "/>"
+		pages[i] = lensTestPage{width: width, height: 1, samples: channel.samples}
+	}
+	pages[0].texts = map[int]string{270: text + "<TiffData/></Pixels></Image></OME>"}
+	return lensTestTIFF(pages...)
+}
+
+// The colours that OME-XML gives to channels, as numbers.
+const (
+	lensTestRed   = `Color="-16776961"`
+	lensTestGreen = `Color="16711935"`
+	lensTestBlue  = `Color="65535"`
+	lensTestWhite = `Color="-1"`
+
+	lensTestCyan    = `Color="16777215"`
+	lensTestMagenta = `Color="-16711681"`
+)
+
+// lensTestComposite is a TIFF as ImageJ writes it, with three channels and a window for each. ImageJ leaves
+// the colours out if they are red, green and blue.
+func lensTestComposite(windows [6]float64, channels ...[]byte) []byte {
+	parts := binary.LittleEndian.AppendUint32([]byte("JIJIgnar"), 1) // One part has the ranges.
+	pages := make([]lensTestPage, len(channels))
+	for i, samples := range channels {
+		pages[i] = lensTestPage{width: len(samples), height: 1, samples: samples}
+	}
+	for _, limit := range windows {
+		parts = binary.LittleEndian.AppendUint64(parts, math.Float64bits(limit))
+	}
+	const says = "ImageJ=1.54f\nimages=3\nchannels=3\nmode=composite\n"
+	pages[0].texts = map[int]string{270: says, 50839: string(parts)}
+	pages[0].longs = map[int][]uint32{50838: {12, 48}}
+	return lensTestTIFF(pages...)
+}
+
+func TestTheContrastOfASmallPicture(t *testing.T) {
+	server := newLensTestServer(t, withLensTestFormats(lensFormatTIFF))
+	windowed := lensTestPage{width: 5, height: 1, samples: []byte{20, 40, 60, 100, 120}}
+	windowed.texts = map[int]string{270: "ImageJ=1.54f\nmin=40.0\nmax=100.0\n"}
+	wide, deep := image.Rect(0, 0, 3, 1), image.Rect(0, 0, 2, 1)
+	for what, test := range map[string]struct {
+		name    string
+		content []byte
+		want    string
+	}{
+		"a window in the file": {"cells.tif", lensTestTIFF(windowed), "5x1: #000000 #000000 #555555 #ffffff #ffffff"},
+		"colours of 8 bits": {"photo.png", lensTestEncoded(t, ".png", lensTestPixels(image.NewNRGBA(deep),
+			color.NRGBA{10, 20, 30, 255}, color.NRGBA{200, 100, 50, 255})), "2x1: #0a141e #c86432"},
+		// With a contrast for each of them, what is grey would not be grey.
+		"colours of 16 bits": {"photo.png", lensTestEncoded(t, ".png", lensTestPixels(image.NewNRGBA64(wide),
+			color.NRGBA64{2000, 1000, 500, 65535}, color.NRGBA64{4000, 0, 1000, 65535},
+			color.NRGBA64{800, 800, 800, 65535})), "3x1: #804020 #ff0040 #333333"},
+		"a dim photo without colours": {"photo.png", lensTestEncoded(t, ".png", lensTestPixels(image.NewGray(wide),
+			color.Gray{20}, color.Gray{40}, color.Gray{120})), "3x1: #000000 #333333 #ffffff"},
+		"several channels": {"cells.tif", lensTestLights(
+			lensTestLight{lensTestRed, []byte{10, 20, 30}}, lensTestLight{lensTestGreen, []byte{200, 150, 100}},
+		), "3x1: #00ff00 #808000 #ff0000"},
+		"light of two channels adds up": {"cells.tif", lensTestLights(
+			lensTestLight{lensTestCyan, []byte{0, 6, 10}}, lensTestLight{lensTestMagenta, []byte{0, 6, 10}},
+		), "3x1: #000000 #9999ff #ffffff"},
+		"a window and colours": {"cells.tif", lensTestComposite([6]float64{0, 100, 0, 200, 50, 150},
+			[]byte{20, 100}, []byte{40, 100}, []byte{50, 100}), "2x1: #333300 #ff8080"},
+		"a photo whose channels have names": {"photo.tif", lensTestLights(
+			lensTestLight{`Name="Red"`, []byte{250, 30}}, lensTestLight{`Name="Green"`, []byte{245, 25}},
+			lensTestLight{`Name="Blue"`, []byte{235, 20}},
+		), "2x1: #faf5eb #1e1914"},
+		"a photo whose channels have colours": {"photo.tif", lensTestLights(
+			lensTestLight{lensTestRed, []byte{250, 30}}, lensTestLight{lensTestGreen, []byte{245, 25}},
+			lensTestLight{lensTestBlue, []byte{235, 20}},
+		), "2x1: #faf5eb #1e1914"},
+	} {
+		if got := lensTestColors(server.thumbnail(server.upload(test.name, test.content))); got != test.want {
+			t.Errorf("%s: %s, want %s", what, got, test.want)
+		}
+	}
+	// Colours may be below 0, and none of them is black alone for that.
+	picture := &lensPicture{number: samples.Int16, facts: lensFacts{Semantics: lensColour}}
+	lights := []*lensLight{{low: -100, high: 20}, {low: 0, high: 300}, {low: 50, high: 60}}
+	picture.setWindows(lights)
+	for channel, light := range lights {
+		if light.low != -100 || light.high != 300 {
+			t.Errorf("channel %d is shown from %v to %v, want -100 to 300", channel, light.low, light.high)
+		}
+	}
+}
+
+// lensTestHeld says in a PNG or JPEG how the camera was held.
+func lensTestHeld(photo []byte, orientation byte) []byte {
+	// Exif data are a TIFF with a single entry: the tag 274, which is one short number.
+	exif := append([]byte("MM\x00\x2a\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00"), orientation)
+	exif = append(exif, make([]byte, 6)...)
+	u16, u32 := binary.BigEndian.AppendUint16, binary.BigEndian.AppendUint32
+	if bytes.HasPrefix(photo, []byte("\xff\xd8")) {
+		segment := append([]byte("Exif\x00\x00"), exif...)
+		return slices.Concat(photo[:2], u16([]byte{0xff, 0xe1}, uint16(2+len(segment))), segment, photo[2:])
+	}
+	const header = 33 // The signature and the first chunk, behind which the others may lie.
+	chunk := append([]byte("eXIf"), exif...)
+	chunk = u32(append(u32(nil, uint32(len(exif))), chunk...), crc32.ChecksumIEEE(chunk))
+	return slices.Concat(photo[:header], chunk, photo[header:])
+}
+
+func TestAPhotoIsTurnedInItsSmallPicture(t *testing.T) {
+	// Of 3 by 2 squares the first one is bright. A JPEG keeps such squares as they are.
+	const side = 8
+	photo := image.NewNRGBA(image.Rect(0, 0, 3*side, 2*side))
+	draw.Draw(photo, photo.Bounds(), image.Black, image.Point{}, draw.Src)
+	draw.Draw(photo, image.Rect(0, 0, side, side), image.White, image.Point{}, draw.Src)
+	for what, server := range map[string]*lensTestServer{
+		"on": newLensTestServer(t), "off": newLensTestServer(t, withoutLensEngine),
+	} {
+		for _, name := range []string{"photo.png", "photo.jpg"} {
+			for orientation, want := range map[byte]string{
+				1: "(3,2) [(0,0)]", 3: "(3,2) [(2,1)]", 6: "(2,3) [(1,0)]", 8: "(2,3) [(0,2)]",
+			} {
+				held := lensTestHeld(lensTestEncoded(t, filepath.Ext(name), photo), orientation)
+				picture := server.thumbnail(server.upload(name, held))
+				squares := image.NewGray(image.Rectangle{Max: picture.Bounds().Size().Div(side)})
+				for at := range squares.Pix {
+					x, y := at%squares.Stride, at/squares.Stride
+					squares.Set(x, y, picture.At(side*x+side/2, side*y+side/2))
+				}
+				if got := lensTestSeen(squares); got != want {
+					t.Errorf("the engine is %s, %s held as %d: %s, want %s", what, name, orientation, got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestTIFFFilesHaveASmallPictureWithoutTheImageService(t *testing.T) {
+	row := func(samples ...byte) lensTestPage {
+		return lensTestPage{width: len(samples), height: 1, samples: samples}
+	}
+	negative, half := row(0, 51, 255), row(0, 0xbc, 0, 0, 0, 0x3c) // The second one has -1, 0 and 1.
+	negative.isNegative = true
+	half.width, half.isHalf = 3, true
+	drawing := image.NewPaletted(image.Rect(0, 0, 3, 1), color.Palette{
+		color.NRGBA{200, 30, 30, 255}, color.NRGBA{30, 30, 200, 255}, color.NRGBA{250, 240, 230, 255},
+	})
+	copy(drawing.Pix, []byte{2, 0, 1})
+	three := image.Rect(0, 0, 3, 1)
+	deep := lensTestPixels(image.NewGray16(three), color.Gray16{1000}, color.Gray16{1200}, color.Gray16{2000})
+	scan := lensTestPixels(image.NewNRGBA(three),
+		color.NRGBA{1, 2, 3, 255}, color.NRGBA{90, 80, 70, 255}, color.NRGBA{255, 0, 255, 255})
+	server := newLensTestServer(t, withLensTestFormats(lensFormatTIFF))
+	others := map[string]*lensTestServer{
+		"the engine is off": newLensTestServer(t, withLensTestFormats(lensFormatTIFF), withoutLensEngine),
+		"it opens no TIFF":  newLensTestServer(t),
+	}
+	for what, test := range map[string]struct {
+		content []byte
+		want    string
+	}{
+		"8 bits":      {lensTestTIFF(row(10, 30, 110)), "3x1: #000000 #333333 #ffffff"},
+		"16 bits":     {lensTestEncoded(t, ".tif", deep), "3x1: #000000 #333333 #ffffff"},
+		"floats":      {lensTestTIFF(half), "3x1: #000000 #808080 #ffffff"},
+		"0 is white":  {lensTestTIFF(negative), "3x1: #ffffff #cccccc #000000"},
+		"a palette":   {lensTestEncoded(t, ".tif", drawing), "3x1: #faf0e6 #c81e1e #1e1ec8"},
+		"in colours":  {lensTestEncoded(t, ".tif", scan), "3x1: #010203 #5a5046 #ff00ff"},
+		"two of them": {lensTestTIFF(row(0, 1, 5), row(5, 1, 0, 0)), "3x1: #000000 #333333 #ffffff"},
+		// The slice in the middle, in the only colour that the file has.
+		"a stack": {testOmeTIFFStackBytes(t, 2, 2, 3, 1, []string{"GFP"}, []uint16{
+			9, 0, 0, 0, 10, 20, 60, 10, 0, 0, 0, 9,
+		}), "2x2: #000000 #003333 #00ffff #000000"},
+		"one of three colours is white": {lensTestLights(lensTestLight{lensTestBlue, []byte{0, 5, 0}},
+			lensTestLight{lensTestWhite, []byte{7, 7, 1}}, lensTestLight{lensTestRed, []byte{0, 0, 9}},
+		), "3x1: #000000 #0000ff #ff0000"},
+		"three of four colours": {lensTestLights(lensTestLight{lensTestRed, []byte{9, 0, 0, 0}},
+			lensTestLight{lensTestGreen, []byte{0, 9, 0, 0}}, lensTestLight{lensTestBlue, []byte{0, 0, 9, 0}},
+			lensTestLight{lensTestCyan, []byte{0, 0, 0, 9}},
+		), "4x1: #ff0000 #00ff00 #0000ff #000000"},
+	} {
+		id := server.upload("cells.tif", test.content)
+		listed, want := server.listed(id), "/v2/resources/"+id+"/thumbnail?v=1"
+		if listed.ThumbnailInteraction != "static" || listed.ThumbnailURL != want {
+			t.Errorf("%s: %q %q, want %q", what, listed.ThumbnailInteraction, listed.ThumbnailURL, want)
+		}
+		if got := lensTestColors(server.thumbnail(id)); got != test.want {
+			t.Errorf("%s: %s, want %s", what, got, test.want)
+		}
+		for when, server := range others {
+			id := server.upload("cells.tif", test.content)
+			listed, answer := server.listed(id), server.askThumbnail(id, "")
+			if listed.HasThumbnail || answer.Code != http.StatusServiceUnavailable {
+				t.Errorf("%s, %s: %v, and the route has %d", what, when, listed.HasThumbnail, answer.Code)
+			}
+		}
+	}
+	// If one of the channels has something in the middle, the slice in the middle is not empty.
+	for channel, want := range []string{
+		"2x2: #000000 #000000 #000000 #00ffff", "2x2: #00ffff #000000 #000000 #000000",
+	} {
+		planes := slices.Repeat([]uint16{9, 9, 9, 0}, 6) // two channels in each of three slices
+		copy(planes[8:], make([]uint16, 8))
+		copy(planes[8+4*channel:], [][]uint16{{0, 0, 0, 9}, {9, 0, 0, 0}}[channel])
+		id := server.upload("cells.tif", testOmeTIFFStackBytes(t, 2, 2, 3, 2, []string{"a", "b"}, planes))
+		if got := lensTestColors(server.thumbnail(id)); got != want {
+			t.Errorf("something in channel %d: %s, want %s", channel, got, want)
+		}
+	}
+	// Without a colour the PNG has none either, and is smaller.
+	picture := server.thumbnail(server.upload("cells.tif", lensTestTIFF(newLensTestPage(600, 2))))
+	if _, isGray := picture.(*image.Gray); !isGray {
+		t.Errorf("a file without colours has a small picture of the type %T", picture)
+	}
+	// Where the slices have a single row the viewer shows them from the side, 2.5 times as thick as a pixel is
+	// wide.
+	thin := testOmeTIFFStackBytes(t, 2, 1, 4, 1, []string{"GFP"}, slices.Repeat([]uint16{0, 9}, 4))
+	want := "2x10:" + strings.Repeat(" #000000 #00ffff", 10)
+	if got := lensTestColors(server.thumbnail(server.upload("cells.tif", thin))); got != want {
+		t.Errorf("a stack of rows: %s, want %s", got, want)
+	}
+}
+
+func TestChannelsWithoutColoursHaveThoseOfTheViewer(t *testing.T) {
+	text, err := os.ReadFile("../../../../engine/crates/lens-core/src/color/mod.rs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, colors, _ := strings.Cut(string(text), "pub const CHANNEL_COLORS: [Rgb; 8] = [")
+	var first []string
+	for line := range strings.Lines(colors) {
+		var red, green, blue uint8
+		count, _ := fmt.Sscanf(strings.TrimSpace(line), "Rgb([0x%x, 0x%x, 0x%x]),", &red, &green, &blue)
+		if count == 3 {
+			first = append(first, fmt.Sprintf("#%02x%02x%02x", red, green, blue))
+		}
+	}
+	if len(first) != 8 || !slices.Equal(first[:lensThumbnailChannels], lensFirstColors[:]) {
+		t.Errorf("the channels have the colours %q, and in the viewer %q", lensFirstColors, first)
+	}
+
+	// Each pixel is bright in one channel.
+	light := func(attributes string, channel int) lensTestLight {
+		samples := make([]byte, 4)
+		samples[channel] = 255
+		return lensTestLight{attributes, samples}
+	}
+	const grey = `Color="-2139062017"`
+	deep := testOmeTIFFStackBytes(t, 4, 1, 1, 3, make([]string, 3), []uint16{9, 0, 0, 0, 0, 9, 0, 0, 0, 0, 9, 0})
+	deep = bytes.ReplaceAll(deep, []byte(`Color="16777215"`), bytes.Repeat([]byte(" "), len(`Color="16777215"`)))
+	server := newLensTestServer(t, withLensTestFormats(lensFormatTIFF))
+	for what, test := range map[string]struct {
+		content []byte
+		want    string
+	}{
+		"three with names": {
+			lensTestLights(light(`Name="a"`, 0), light(`Name="b"`, 1), light(`Name="c"`, 2)),
+			"4x1: #1e90ff #00ff66 #ff3b3b #000000",
+		},
+		"four": {
+			lensTestLights(light("", 0), light("", 1), light("", 2), light("", 3)),
+			"4x1: #1e90ff #00ff66 #ff3b3b #000000",
+		},
+		"one has a colour in the file": {
+			lensTestLights(light("", 0), light(lensTestRed, 1), light("", 2)), "4x1: #1e90ff #ff0000 #00ff66 #000000",
+		},
+		"two": {lensTestLights(light("", 0), light("", 1)), "4x1: #1e90ff #00ff66 #000000 #000000"},
+		// Many programs write a photo like that.
+		"three of 8 bits": {
+			lensTestLights(light("", 0), light("", 1), light("", 2)), "4x1: #ff0000 #00ff00 #0000ff #000000",
+		},
+		"three of 16 bits": {deep, "4x1: #1e90ff #00ff66 #ff3b3b #000000"},
+		// Two would hide each other.
+		"nothing but grey": {lensTestLights(light(grey, 0), light(grey, 1)), "4x1: #ffffff #000000 #000000 #000000"},
+	} {
+		if got := lensTestColors(server.thumbnail(server.upload("cells.tif", test.content))); got != test.want {
+			t.Errorf("%s: %s, want %s", what, got, test.want)
+		}
+	}
+}
+
+func TestThreeChannelsAreAColourPictureIfTheyAreOneInTheViewer(t *testing.T) {
+	isOne := func(planes int64, names string, colors ...string) bool {
+		channels := make([]lensChannel, 0, lensThumbnailChannels+1)
+		for name := range strings.SplitSeq(names, "|") {
+			channels = append(channels, lensChannel{Name: name})
+		}
+		for i, color := range colors {
+			channels[i].Color = color
+		}
+		picture := &lensPicture{number: samples.Uint8, facts: lensFacts{Channels: channels}}
+		picture.grids = []lensGrid{{shape: [5]int64{1, int64(len(channels)), planes, 1, 1}}}
+		return picture.isColorPicture()
+	}
+	// The names are those of the engine's own test: first those of colour pictures, then all others.
+	text, err := os.ReadFile("../../../../engine/crates/lens-core/src/names.rs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, lists, _ := strings.Cut(string(text), "fn a_colour_picture_has_no_names_or_numbers_or_those_of_its_colours()")
+	for _, want := range []bool{true, false} {
+		var list string
+		_, lists, _ = strings.Cut(lists, "for names in [")
+		list, lists, _ = strings.Cut(lists, "] {")
+		found := regexp.MustCompile(`"(.*?)"`).FindAllStringSubmatch(list, -1)
+		if len(found) < 10 {
+			t.Errorf("the engine tests only %q", found)
+		}
+		for _, names := range found {
+			if got := isOne(1, names[1]); got != want {
+				t.Errorf("channels with the names %q are a colour picture: %t, want %t", names[1], got, want)
+			}
+		}
+	}
+	for _, test := range []struct {
+		planes int64
+		colors []string
+		want   bool
+	}{
+		{1, lensPureColors[:], true}, {1, []string{"", "#00ff00", ""}, true},
+		{1, []string{"", "#00fe00", ""}, false}, {1, []string{"", "#ff0000", ""}, false},
+		// Those of a stack are stains if they have colours.
+		{2, nil, true}, {2, lensPureColors[:], false},
+	} {
+		if got := isOne(test.planes, "||", test.colors...); got != test.want {
+			t.Errorf("%d planes in %q are a colour picture: %t, want %t", test.planes, test.colors, got, test.want)
+		}
+	}
+}
+
+func TestASmallPictureIsMadeOfTheCoarsestLevelThatIsLargeEnough(t *testing.T) {
+	server := newLensTestServer(t, withLensTestFormats(lensFormatTIFF))
+	for _, test := range []struct {
+		sides []int // the longer side of each level
+		want  uint8
+	}{
+		{[]int{2048, 1024, 512, 256}, 30}, {[]int{2048, 1024, 511}, 20}, {[]int{300, 150}, 10},
+	} {
+		wide, high := make([]lensTestPage, len(test.sides)), make([]lensTestPage, len(test.sides))
+		for i, side := range test.sides {
+			// Every level has a brightness of its own.
+			samples := bytes.Repeat([]byte{byte(10 * (i + 1))}, side*(side/2))
+			wide[i] = lensTestPage{width: side, height: side / 2, samples: samples, isReduced: i > 0}
+			high[i] = lensTestPage{width: side / 2, height: side, samples: samples, isReduced: i > 0}
+		}
+		side := min(test.sides[0], thumbnailMaxDimension)
+		for size, pages := range map[image.Point][]lensTestPage{{side, side / 2}: wide, {side / 2, side}: high} {
+			picture := server.thumbnail(server.upload("slide.tif", lensTestTIFF(pages...)))
+			if got := lensTestGrey(picture, 1, 1); picture.Bounds().Size() != size || got != test.want {
+				t.Errorf("%v: a pixel of %v is %d, want one of %v with %d",
+					test.sides, picture.Bounds().Size(), got, size, test.want)
+			}
+		}
+	}
+}
+
+func TestTheImageServiceStillDrawsWhereItCan(t *testing.T) {
+	var asked atomic.Int64
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/thumbnail" {
+			asked.Add(1)
+		}
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(testPNGBytes(t, 9, 9))
+	}))
+	defer service.Close()
+	server := newLensTestServer(t, withLensTestFormats(lensFormatTIFF, lensFormatPNG, lensFormatConverted),
+		func(deps *ServerDeps) { deps.ImageServiceURL = service.URL })
+	page := lensTestTIFF(newLensTestPage(8, 8))
+	const width, rows = 16384, lensPartsBytes/2/16384 + 1 // More than half of what is kept.
+	poster, copied := lensTestPoster(t, width, rows), lensTestTIFF(
+		lensTestPage{width: width, height: rows, samples: []byte("its copy")},
+		lensTestPage{width: width / 64, height: rows / 64, isReduced: true},
+	)
+	for what, test := range map[string]struct {
+		name              string
+		content, copied   []byte
+		width, rows       int
+		isDrawn           bool // before there is a copy
+		interaction, then string
+		isAsked           bool
+	}{
+		"a stack": {"cells.tif", page, page, 8, 8, true, "z_scrub", "", true},
+		"a file that nobody reads": {"cells.nd2", []byte("what a microscope wrote"), page, 8, 8,
+			false, "z_scrub", "", true},
+		"a photo":  {"photo.png", testPNGBytes(t, 8, 8), page, 8, 8, true, "static", "?v=1", false},
+		"a poster": {"poster.png", poster, copied, width, rows, true, "static", "", true},
+	} {
+		id := server.upload(test.name, test.content)
+		address := "/v2/resources/" + id + "/thumbnail"
+		if listed := server.listed(id); listed.HasThumbnail != test.isDrawn ||
+			test.isDrawn && (listed.ThumbnailInteraction != "static" || listed.ThumbnailURL != address+"?v=1") {
+			t.Errorf("%s without a copy: %q %q", what, listed.ThumbnailInteraction, listed.ThumbnailURL)
+		}
+		before := asked.Load()
+		if test.isDrawn {
+			server.thumbnail(id)
+		}
+		if asked.Load() != before {
+			t.Errorf("%s without a copy: the image service was asked", what)
+		}
+		info := derivativeViewerInfoForTest(1, 1, 1, test.rows, test.width, 512)
+		server.copied(id, "bioio", "uint8", info, test.copied)
+		listed := server.listed(id)
+		if listed.ThumbnailInteraction != test.interaction || listed.ThumbnailURL != address+test.then {
+			t.Errorf("%s: %q %q, want %q with %q", what, listed.ThumbnailInteraction, listed.ThumbnailURL,
+				test.interaction, test.then)
+		}
+		if size := server.thumbnail(id).Bounds().Size(); (size == image.Pt(9, 9)) != test.isAsked {
+			t.Errorf("%s: %v pixels", what, size)
+		}
+		if isAsked := asked.Load() > before; isAsked != test.isAsked {
+			t.Errorf("%s: the image service was asked = %v", what, isAsked)
+		}
+	}
+
+	// Without the service a poster is drawn from its own samples, although there is a copy of it.
+	server = newLensTestServer(t, withLensTestFormats(lensFormatPNG, lensFormatConverted))
+	id := server.upload("poster.png", poster)
+	server.copied(id, "bioio", "uint8", derivativeViewerInfoForTest(1, 1, 1, rows, width, 512), copied)
+	if got := lensTestGrey(server.thumbnail(id), 1, 1); got != 7 {
+		t.Errorf("a pixel of a poster with a copy is %d, want 7", got)
+	}
+}
+
+// Fifty photos in a list would push out what is kept for those who look at pictures.
+func TestAPhotoForASmallPictureIsNotKept(t *testing.T) {
+	server := newLensTestServer(t, withLensTestFormats(lensFormatPNG, lensFormatTIFF))
+	const width = 16384
+	id := server.upload("poster.png", lensTestPoster(t, width, lensMaxRasterBytes/width)) // the largest one
+	for _, step := range []struct {
+		what    string
+		do      func()
+		decoded uint32
+	}{
+		{"a small picture", func() { server.thumbnail(id) }, 1},
+		{"the same again", func() { server.thumbnail(id) }, 0},
+		{"the photo itself", func() { server.document(id) }, 1},
+		{"a small picture of a photo that is open", func() { server.thumbnail(id) }, 0},
+	} {
+		if decoded := lensTestCollected(step.do); decoded != step.decoded {
+			t.Errorf("%s: decoded %d times, want %d", step.what, decoded, step.decoded)
+		}
+	}
+	if used := server.engine.memory.used; used != 0 || !server.engine.rasterWork.TryAcquire(lensRasterWorkBytes) {
+		t.Errorf("some memory did not come back, and %d bytes are still counted", used)
+	}
+	server.engine.rasterWork.Release(lensRasterWorkBytes)
+	// Nor is one that has the name of a TIFF.
+	id = server.upload("photo.tif", lensTestPoster(t, 6000, 3000))
 	server.thumbnail(id)
-	if used := server.engine.memory.used; used != 0 {
-		t.Errorf("%d bytes are still counted", used)
+	if decoded := lensTestCollected(func() { server.document(id) }); decoded != 1 {
+		t.Errorf("a photo with another name was decoded %d times when somebody opened it", decoded)
+	}
+}
+
+func TestTheStripsForASmallPictureAreNotKept(t *testing.T) {
+	server := newLensTestServer(t, withLensTestFormats(lensFormatTIFF))
+	server.engine.parts = bytecache.New[lensPartKey](5 << 20)
+	page := newLensTestPage(1024, 1024)
+	page.isPacked = true
+	id := server.upload("cells.tif", lensTestTIFF(page))
+	info, err := os.Stat(server.stored(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	strip := lensPartKey{version: lensVersion(server.digest(id), info, false)}
+	look := func() (isUnpacked bool) {
+		if _, err := server.engine.kept(t.Context(), strip, 0, func(context.Context) ([]byte, error) {
+			isUnpacked = true
+			return make([]byte, 1<<20), nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return isUnpacked
+	}
+	look()
+	if server.thumbnail(id); look() {
+		t.Error("whoever looks at a file has to wait for it again after its small picture was drawn")
+	}
+	for i := range 6 {
+		page.samples[i]++ // so that it is another file
+		server.thumbnail(server.upload("cells.tif", lensTestTIFF(page)))
+	}
+	if look() {
+		t.Error("what somebody looks at was pushed out by a list")
+	}
+}
+
+func TestAFileThatCannotBeDrawnHasAnAnswer(t *testing.T) {
+	server := newLensTestServer(t, withLensTestFormats(lensFormatTIFF, lensFormatPNG))
+	expect := func(name, id string) {
+		t.Helper()
+		// Nothing but the header is read for a list, and of a TIFF not even that.
+		if listed := server.listed(id); listed.ThumbnailInteraction != "static" {
+			t.Errorf("%s is listed as %q", name, listed.ThumbnailInteraction)
+		}
+		const want = `{"error":"thumbnail is unavailable for this resource"}`
+		answer := server.askThumbnail(id, "")
+		got := strings.TrimSpace(answer.Body.String())
+		if answer.Code != http.StatusUnsupportedMediaType || got != want {
+			t.Errorf("%s: %d with %d bytes, want 415 %s", name, answer.Code, len(got), want)
+		}
+	}
+	photo, figure := testJPEGBytes(t, 60, 45), testPNGBytes(t, 60, 45)
+	for name, content := range map[string][]byte{
+		"damaged.tif": []byte("II*\x00\xff\xff\xff\xff and no more"),
+		"cut.jpg":     photo[:len(photo)-2],
+		"cut.png":     figure[:len(figure)-30],
+	} {
+		expect(name, server.upload(name, content))
+	}
+
+	// All of its samples are there, but they are too many, and it has no coarser level.
+	page := lensTestPage{width: 1 << 14, height: lensThumbnailBytes>>14 + 1}
+	slide := lensTestTIFF(page)
+	id := server.upload("slide.tif", slide)
+	if err := os.Truncate(server.stored(id), int64(len(slide)+page.width*page.height)); err != nil {
+		t.Fatal(err)
+	}
+	server.accept(id)
+	expect("a large slide", id)
+
+	large := lensTestGreyPNG(t, 6000, 3000, 7)
+	id = server.upload("large.png", large[:len(large)-1000])
+	for i := range uint32(2) {
+		if decoded := lensTestCollected(func() { expect("a large photo", id) }); decoded != 1-i {
+			t.Errorf("request %d for a damaged photo decoded it %d times", i+1, decoded)
+		}
+	}
+}
+
+func TestEveryPhotoThatTheViewerOpensHasASmallPicture(t *testing.T) {
+	glass := image.NewNRGBA(image.Rect(0, 0, 3, 1))
+	lensTestPixels(glass, color.NRGBA{255, 0, 0, 255}, color.NRGBA{255, 0, 0, 0}, color.NRGBA{0, 0, 0, 51})
+	white := lensTestPixels(image.NewGray(image.Rect(0, 0, 8, 8)))
+	draw.Draw(white.(draw.Image), white.Bounds(), image.White, image.Point{}, draw.Src)
+	plain := lensTestEncoded(t, ".jpg", white)
+	for when, server := range map[string]*lensTestServer{
+		"on": newLensTestServer(t), "off": newLensTestServer(t, withoutLensEngine),
+	} {
+		for what, test := range map[string]struct {
+			name    string
+			content []byte
+			want    string // how it begins
+		}{
+			// Browsers show it on a page, which is white.
+			"one with holes":          {"logo.png", lensTestEncoded(t, ".png", glass), "3x1: #ff0000 #ffffff #cccccc"},
+			"one of 36 million":       {"photo.png", lensTestPoster(t, 6000, 6000), "512x512: #070707 #070707"},
+			"one with a film behind":  {"photo.jpg", append(slices.Clone(plain), make([]byte, 500)...), "8x8: #ffffff"},
+			"one with another ending": {"photo.png", plain, "8x8: #ffffff"},
+		} {
+			got := lensTestColors(server.thumbnail(server.upload(test.name, test.content)))
+			if !strings.HasPrefix(got, test.want) {
+				t.Errorf("the engine is %s, %s: %.60s, want %s", when, what, got, test.want)
+			}
+		}
+	}
+}
+
+func TestOtherPhotosAreDrawnAsBefore(t *testing.T) {
+	server := newLensTestServer(t, withLensTestFormats(lensFormatPNG, lensFormatJPEG))
+	printed, err := os.ReadFile("../raster/testdata/cmyk.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string][]byte{
+		"drawing.gif": lensTestEncoded(t, ".gif", image.NewGray(image.Rect(0, 0, 9, 9))), "printed.jpg": printed,
+	} {
+		id := server.upload(name, content)
+		listed := server.listed(id)
+		if listed.ThumbnailInteraction != "static" || listed.ThumbnailURL != "/v2/resources/"+id+"/thumbnail" {
+			t.Errorf("%s: %q %q", name, listed.ThumbnailInteraction, listed.ThumbnailURL)
+		}
+		server.thumbnail(id)
+	}
+}
+
+func TestASmallPictureGoesByTheContentOfTheFile(t *testing.T) {
+	const want = "2x1: #0a141e #c86432"
+	photo := lensTestPixels(image.NewNRGBA(image.Rect(0, 0, 2, 1)),
+		color.NRGBA{10, 20, 30, 255}, color.NRGBA{200, 100, 50, 255})
+	server := newLensTestServer(t, withLensTestFormats(lensFormatTIFF, lensFormatPNG))
+	previous := newLensTestServer(t, withoutLensEngine)
+	for name, kind := range map[string]string{"a TIFF.png": ".tif", "a TIFF.jpg": ".tif", "a PNG.tif": ".png"} {
+		content := lensTestEncoded(t, kind, photo)
+		id := server.upload(name, content)
+		if listed := server.listed(id); listed.ThumbnailURL != "/v2/resources/"+id+"/thumbnail?v=1" {
+			t.Errorf("%s: %q %q", name, listed.ThumbnailInteraction, listed.ThumbnailURL)
+		}
+		if got := lensTestColors(server.thumbnail(id)); got != want {
+			t.Errorf("%s: %s, want %s", name, got, want)
+		}
+		if id := previous.upload(name, content); previous.listed(id).HasThumbnail {
+			t.Errorf("%s has a small picture without the engine", name)
+		}
+	}
+}
+
+func TestACopyIsDrawnWithoutTheImageService(t *testing.T) {
+	formats := withLensTestFormats(lensFormatConverted, lensFormatPNG)
+	server := newLensTestServer(t, formats)
+	others := map[string]*lensTestServer{
+		"the engine is off":  newLensTestServer(t, formats, withoutLensEngine),
+		"it shows no copies": newLensTestServer(t, withLensTestFormats(lensFormatPNG)),
+	}
+	const width, rows = 16384, lensMaxRasterBytes/16384 + 1 // The photo itself is too large.
+	page := lensTestPage{width: 3, height: 1, samples: []byte{10, 30, 110}}
+	level := lensTestPage{width: 512, height: 640, samples: bytes.Repeat([]byte{51}, 512*640), isReduced: true}
+	for name, test := range map[string]struct {
+		content, copied []byte
+		width, rows     int
+		want            string
+	}{
+		"cells.nd2": {[]byte("what a microscope wrote"), lensTestTIFF(page), 3, 1, "3x1: #000000 #333333 #ffffff"},
+		"poster.png": {append(lensTestClaim(t, width, rows, 8, 0, 0), make([]byte, 1<<20)...),
+			lensTestTIFF(lensTestPage{width: width, height: rows, samples: []byte("its copy")}, level),
+			width, rows, "410x512: #333333"},
+	} {
+		info := derivativeViewerInfoForTest(1, 1, 1, test.rows, test.width, 512)
+		upload := func(server *lensTestServer) (id string) {
+			id = server.upload(name, test.content)
+			if server.listed(id).HasThumbnail {
+				t.Errorf("%s has a small picture without a copy", name)
+			}
+			server.copied(id, "bioio", "uint8", info, test.copied)
+			return id
+		}
+		id := upload(server)
+		if listed := server.listed(id); listed.ThumbnailURL != "/v2/resources/"+id+"/thumbnail?v=1" {
+			t.Errorf("%s: %q %q", name, listed.ThumbnailInteraction, listed.ThumbnailURL)
+		}
+		if got := lensTestColors(server.thumbnail(id)); !strings.HasPrefix(got, test.want) {
+			t.Errorf("%s: %.60s, want %s", name, got, test.want)
+		}
+		for when, server := range others {
+			id := upload(server)
+			if server.listed(id).HasThumbnail {
+				t.Errorf("%s, %s: it has a small picture", name, when)
+			}
+			// All of the file would have to be read to compare it with its copy.
+			info, err := os.Stat(server.stored(id))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, isRead := derivativeDigestCache.get(lensVersion(server.stored(id), info, false)); isRead {
+				t.Errorf("%s, %s: a list reads the file to no avail", name, when)
+			}
+		}
+	}
+
+	// Another copy gives another picture.
+	id := server.upload("cells.nd2", []byte("what a microscope wrote"))
+	for _, test := range []struct {
+		samples []byte
+		want    string
+	}{{[]byte{0, 1, 5}, "3x1: #000000 #333333 #ffffff"}, {[]byte{5, 1, 0}, "3x1: #ffffff #333333 #000000"}} {
+		page.samples = test.samples
+		server.copied(id, "bioio", "uint8", derivativeViewerInfoForTest(1, 1, 1, 1, 3, 512), lensTestTIFF(page))
+		if got := lensTestColors(server.thumbnail(id)); got != test.want {
+			t.Errorf("%v in the copy: %s, want %s", test.samples, got, test.want)
+		}
+	}
+}
+
+func TestWhereAFileHasNoSampleItsSmallPictureIsBlack(t *testing.T) {
+	server := newLensTestServer(t, withLensTestFormats(lensFormatTIFF))
+	gaps := lensTestPage{width: 4, height: 1, samples: []byte{200, 10, 30, 110}}
+	gaps.texts = map[int]string{42113: "200"}
+	// The second channel has no page for the slice in the middle. 0 is white, but not where there is nothing.
+	first := lensTestPage{width: 3, height: 2, samples: []byte{0, 51, 255, 255, 51, 0}, isNegative: true}
+	second := first
+	first.texts = map[int]string{270: `<OME><Image><Pixels DimensionOrder="XYCZT" Type="uint8" SizeX="3" SizeY="2"` +
+		` SizeZ="2" SizeC="2" SizeT="1"><Channel ` + lensTestRed + `/><Channel ` + lensTestBlue + `/>` +
+		`<TiffData IFD="0" FirstZ="1" PlaneCount="1"/><TiffData IFD="1" FirstC="1" PlaneCount="1"/>` +
+		`</Pixels></Image></OME>`}
+	for want, pages := range map[string][]lensTestPage{
+		"4x1: #000000 #000000 #333333 #ffffff":                 {gaps},
+		"3x2: #ff0000 #cc0000 #000000 #000000 #cc0000 #ff0000": {first, second},
+	} {
+		if got := lensTestColors(server.thumbnail(server.upload("cells.tif", lensTestTIFF(pages...)))); got != want {
+			t.Errorf("%s, want %s", got, want)
+		}
 	}
 }

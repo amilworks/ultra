@@ -676,7 +676,8 @@ previous viewer opens without a message, except that a damaged file is called so
 several pictures, or a plate of them, only the first one decides that.
 
 "Use the previous viewer" is remembered in this browser. For files that both can show, a
-line above the picture then offers "Use the new viewer". A threshold that was saved in one of them
+line above the picture then offers "Use the new viewer". In Resources, the small picture of a scan
+lies as in the viewer in which it would open. A threshold that was saved in one of them
 is there in the other one. The previous viewer knows masks only of the first picture in a TIFF with
 depth, and shows a saved one only at its own time point.
 

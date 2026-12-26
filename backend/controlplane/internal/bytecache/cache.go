@@ -94,6 +94,17 @@ func (cache *Cache[K]) Get(ctx context.Context, key K, size int64, make func(con
 	}
 }
 
+// Drop forgets the finished blocks that nobody needs any more, before they push out others.
+func (cache *Cache[K]) Drop(isUseless func(key K) bool) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	for key, element := range cache.kept {
+		if isUseless(key) {
+			cache.forget(element)
+		}
+	}
+}
+
 // find returns a finished block, or work to wait for. New work has to be done by whoever asked.
 func (cache *Cache[K]) find(ctx context.Context, key K, size int64) (block []byte, found *work, isNew bool, err error) {
 	cache.mu.Lock()
@@ -127,11 +138,15 @@ func (cache *Cache[K]) makeRoom(size int64) bool {
 		return false
 	}
 	for cache.keptBytes > left {
-		oldest := cache.order.Remove(cache.order.Back()).(finished[K])
-		delete(cache.kept, oldest.key)
-		cache.keptBytes -= int64(cap(oldest.block))
+		cache.forget(cache.order.Back())
 	}
 	return true
+}
+
+func (cache *Cache[K]) forget(element *list.Element) {
+	block := cache.order.Remove(element).(finished[K])
+	delete(cache.kept, block.key)
+	cache.keptBytes -= int64(cap(block.block))
 }
 
 // run makes a block. Whatever happens there, nobody waits for ever.

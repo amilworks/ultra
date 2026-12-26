@@ -41,9 +41,11 @@ func newLensLayouts() lensLayouts {
 
 // find returns what is known about a file, or reads it. To go through thousands of planes takes a
 // while, and every chunk needs what is found there. So one does it for all who ask at the same
-// time, and ends it even if nobody waits any more: the next request needs it again.
+// time, and ends it even if nobody waits any more: the next request needs it again. A small picture
+// needs it once. It is not kept for a list, because one with long series would push out what belongs to
+// the files that people look at.
 func (layouts *lensLayouts) find(
-	ctx context.Context, version string, read func(context.Context) (*tiff.File, error),
+	ctx context.Context, version string, isForList bool, read func(context.Context) (*tiff.File, error),
 ) (*tiff.File, error) {
 	if content := layouts.get(version); content != nil {
 		return content, nil
@@ -59,7 +61,7 @@ func (layouts *lensLayouts) find(
 		}
 		defer layouts.slots.Release(1)
 		content, err := read(ctx)
-		if err == nil {
+		if err == nil && !isForList {
 			layouts.put(version, content)
 		}
 		return content, err

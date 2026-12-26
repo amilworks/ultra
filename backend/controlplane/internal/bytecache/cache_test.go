@@ -89,6 +89,18 @@ func TestTheBlockUsedLongestAgoGoesFirst(t *testing.T) {
 	expectKept(t, cache, "d", "e")
 }
 
+func TestWhatIsDroppedLeavesItsRoomToOthers(t *testing.T) {
+	cache := New[string](30)
+	for _, key := range []string{"a", "useless", "useless too"} {
+		get(t, cache, key, 10, blockOf(10))
+	}
+	cache.Drop(func(key string) bool { return strings.HasPrefix(key, "useless") })
+	expectKept(t, cache, "a")
+	get(t, cache, "b", 10, blockOf(10))
+	get(t, cache, "useless", 10, blockOf(10))
+	expectKept(t, cache, "a", "b", "useless")
+}
+
 func TestWhoAsksMeanwhileWaitsForTheSameBlock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cache := New[string](100)

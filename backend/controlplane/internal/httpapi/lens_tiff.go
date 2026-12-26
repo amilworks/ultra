@@ -36,18 +36,27 @@ func (engine *lensEngine) openTIFF(ctx context.Context, source *lensSource) (*le
 		return nil, err
 	}
 	version := lensVersion(source.digest, info, false)
-	content, err := engine.layouts.find(ctx, version, func(ctx context.Context) (*tiff.File, error) {
-		return tiff.Open(ctx, file, info.Size())
-	})
+	read := func(ctx context.Context) (*tiff.File, error) { return tiff.Open(ctx, file, info.Size()) }
+	content, err := engine.layouts.find(ctx, version, source.isForList, read)
+	strips, end := version, file.Close
+	if source.isForList {
+		// They are of no use once the small picture is drawn, and those of a long list would push out everything
+		// that is kept for the people who look at pictures. One of them may be looking at this file.
+		strips += ":list"
+		end = func() error {
+			engine.parts.Drop(func(key lensPartKey) bool { return key.version == strips })
+			return file.Close()
+		}
+	}
 	var pictures []*lensPicture
 	if err == nil {
-		pictures, err = engine.tiffPictures(file, version, content)
+		pictures, err = engine.tiffPictures(file, strips, content)
 	}
 	if err != nil {
 		_ = file.Close()
 		return nil, lensTIFFError(err)
 	}
-	return &lensFile{digest: source.digest, version: version, pictures: pictures, close: file.Close}, nil
+	return &lensFile{digest: source.digest, version: version, pictures: pictures, close: end}, nil
 }
 
 // describeTIFF finds out what a file says about its pictures, even if nobody here can unpack them. There
@@ -59,7 +68,7 @@ func (engine *lensEngine) describeTIFF(ctx context.Context, source *lensSource) 
 	}
 	defer file.Close()
 	version := lensVersion(source.digest, info, false) + ":described"
-	return engine.layouts.find(ctx, version, func(ctx context.Context) (*tiff.File, error) {
+	return engine.layouts.find(ctx, version, source.isForList, func(ctx context.Context) (*tiff.File, error) {
 		content, err := tiff.Describe(ctx, file, info.Size())
 		if errors.Is(err, tiff.ErrDamaged) || errors.Is(err, tiff.ErrUnsupported) {
 			return &tiff.File{}, nil // This is kept as well, because every part of a copy asks for it.

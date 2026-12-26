@@ -2887,7 +2887,8 @@ func TestResourceThumbnailLargeRasterFallsThroughOnlyToReadyDerivative(t *testin
 	if err != nil {
 		t.Fatalf("create large raster: %v", err)
 	}
-	if _, err := source.Write(testPNGBytes(t, 2, 2)); err != nil {
+	// The control plane decodes no picture with so many pixels.
+	if _, err := source.Write(lensTestClaim(t, 16384, 20481, 8, 0, 0)); err != nil {
 		_ = source.Close()
 		t.Fatalf("write large raster header: %v", err)
 	}

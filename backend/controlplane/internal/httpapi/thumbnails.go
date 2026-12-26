@@ -13,6 +13,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/raster"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 	"github.com/go-chi/chi/v5"
 	"github.com/klauspost/compress/gzip"
@@ -25,8 +26,8 @@ import (
 const lensThumbnailVersion = 1
 
 // lensThumbnailWork is the memory that it takes to draw one: a few MiB of samples at a time, a slice of up to
-// 1,024 by 1,024 values, and the picture.
-const lensThumbnailWork = 24 << 20
+// 1,024 by 1,024 values for each of three channels, and the picture.
+const lensThumbnailWork = 32 << 20
 
 // resourceThumbnail is what a list says of a small picture.
 type resourceThumbnail struct {
@@ -51,11 +52,14 @@ func (deps ServerDeps) resourceThumbnailCapability(
 	if !stagedLocally || strings.TrimSpace(path) == "" {
 		return resourceThumbnail{}
 	}
+	static := resourceThumbnail{isThere: true, interaction: "static"}
+	drawn := static
+	drawn.query = fmt.Sprintf("?v=%d", lensThumbnailVersion)
 	if resourceIsCifti(record, path) {
 		if _, err := ciftiThumbnailPreflight(path); err != nil {
 			return resourceThumbnail{}
 		}
-		return resourceThumbnail{isThere: true, interaction: "static"}
+		return static
 	}
 	if scanFormat(record) != "" {
 		scan, err := deps.openScan(record, path)
@@ -63,22 +67,26 @@ func (deps ServerDeps) resourceThumbnailCapability(
 			return resourceThumbnail{}
 		}
 		defer scan.file.Close()
-		thumbnail := resourceThumbnail{
-			isThere: true, interaction: "static", query: fmt.Sprintf("?v=%d", lensThumbnailVersion),
-		}
 		if scan.isInLens && (scan.volume.facts.Space.isPatient() || scan.across != 2) {
 			// The page puts the side there that somebody has chosen. Without a patient the side changes nothing,
 			// but the previous viewer shows another slice, and that needs another address.
-			thumbnail.query += "&side=" + string(lensNeurological)
+			drawn.query += "&side=" + string(lensNeurological)
+			if !opensInPrevious(path) {
+				drawn.query += "&viewer=lens" // It opens there, whichever viewer somebody prefers.
+			}
 		}
-		return thumbnail
+		return drawn
 	}
 	if goNativeThumbnailable(record) {
-		if err := boundedRasterThumbnailPreflight(path); err == nil {
-			return resourceThumbnail{isThere: true, interaction: "static"}
+		if photo, err := deps.openPhoto(root, record, path); err == nil {
+			_ = photo.file.Close()
+			return drawn
 		}
-		if _, committed := committedThumbnailDerivative(root, record, path); deps.imageServiceConfigured() && committed {
-			return resourceThumbnail{isThere: true, interaction: "static"}
+		switch {
+		case boundedRasterThumbnailPreflight(path) == nil, deps.servedCopy(root, record, path) != "":
+			return static
+		case deps.opensForPhoto(root, record, path):
+			return drawn
 		}
 		return resourceThumbnail{}
 	}
@@ -94,12 +102,37 @@ func (deps ServerDeps) resourceThumbnailCapability(
 		}
 		return resourceThumbnail{}
 	}
-	if isScientificThumbnailCandidate(record) && deps.imageServiceConfigured() {
-		if _, committed := committedThumbnailDerivative(root, record, path); committed {
-			return resourceThumbnail{isThere: true, interaction: "z_scrub"}
-		}
+	if !isScientificThumbnailCandidate(record) {
+		return resourceThumbnail{}
+	}
+	if deps.servedCopy(root, record, path) != "" {
+		return resourceThumbnail{isThere: true, interaction: "z_scrub"}
+	}
+	format := lensFormatOf(record, path)
+	if format == "" && deps.opensCopy(root, record, path) ||
+		format != "" && deps.LensEngineEnabled && deps.opensLensFormat(format) {
+		return drawn // That goes by the name. If the file cannot be drawn after all, the page shows an icon.
 	}
 	return resourceThumbnail{}
+}
+
+// servedCopy is the copy of a file from which the image service draws its small picture, or nothing if it does
+// not. To find a copy, both files may have to be read, so the settings come first, here and in opensCopy.
+func (deps ServerDeps) servedCopy(root string, record resourceRecord, path string) string {
+	if !deps.imageServiceConfigured() {
+		return ""
+	}
+	copied, _ := committedThumbnailDerivative(root, record, path)
+	return copied
+}
+
+// opensCopy reports whether there is a copy of a file that the new viewer opens.
+func (deps ServerDeps) opensCopy(root string, record resourceRecord, path string) bool {
+	if !deps.LensEngineEnabled || !deps.opensLensFormat(lensFormatConverted) {
+		return false
+	}
+	hasCopy, err := lensHasCopy(root, record, path)
+	return err == nil && hasCopy
 }
 
 // handleServeResourceThumbnail authenticates and resolves the resource before
@@ -145,16 +178,24 @@ func (deps ServerDeps) handleServeResourceThumbnail(w http.ResponseWriter, r *ht
 		return
 	}
 	if goNativeThumbnailable(record) {
-		body, err := renderBoundedRasterThumbnailPNG(path, thumbnailInFlightBudget)
+		body, err := deps.photoThumbnail(r.Context(), root, record, path)
+		if err == nil || errors.Is(err, errLensBusy) || r.Context().Err() != nil {
+			writeDrawnThumbnail(w, r, record.FileID, "photo", body, err)
+			return
+		}
+		body, err = renderBoundedRasterThumbnailPNG(path, thumbnailInFlightBudget)
 		if err == nil {
 			writeRenderedThumbnailPNG(w, record.FileID, "native_raster", body)
 			return
 		}
-		if deps.imageServiceConfigured() {
-			if derivative, committed := committedThumbnailDerivative(root, record, path); committed {
-				deps.proxyBoundedThumbnailPNG(w, r, record.FileID, "derived_raster", "/thumbnail", url.Values{"path": {derivative}, "max_size": {"512"}})
-				return
-			}
+		if copied := deps.servedCopy(root, record, path); copied != "" {
+			deps.proxyBoundedThumbnailPNG(w, r, record.FileID, "derived_raster", "/thumbnail", url.Values{"path": {copied}, "max_size": {"512"}})
+			return
+		}
+		if deps.opensForPhoto(root, record, path) {
+			body, err := deps.fileThumbnail(r.Context(), record, path)
+			writeDrawnThumbnail(w, r, record.FileID, "file", body, err)
+			return
 		}
 		status := http.StatusUnsupportedMediaType
 		if errors.Is(err, errThumbnailAdmission) {
@@ -185,16 +226,18 @@ func (deps ServerDeps) handleServeResourceThumbnail(w http.ResponseWriter, r *ht
 		writeResourceThumbnailError(w, record.FileID, "unsupported", http.StatusUnsupportedMediaType, errors.New("resource format does not support thumbnails"))
 		return
 	}
-	if !deps.imageServiceConfigured() {
+	copied := deps.servedCopy(root, record, path)
+	switch {
+	case copied != "":
+		deps.proxyBoundedThumbnailPNG(w, r, record.FileID, "derived_scientific", "/thumbnail", url.Values{"path": {copied}, "max_size": {"512"}})
+	case deps.lensSupport(record, path).Supported:
+		body, err := deps.fileThumbnail(r.Context(), record, path)
+		writeDrawnThumbnail(w, r, record.FileID, "file", body, err)
+	case !deps.imageServiceConfigured():
 		writeResourceThumbnailError(w, record.FileID, "derived_scientific", http.StatusServiceUnavailable, errors.New("scientific thumbnail service is not configured"))
-		return
-	}
-	servePath, committed := committedThumbnailDerivative(root, record, path)
-	if !committed {
+	default:
 		writeResourceThumbnailError(w, record.FileID, "derived_scientific", http.StatusUnsupportedMediaType, errors.New("scientific thumbnail derivative is not ready"))
-		return
 	}
-	deps.proxyBoundedThumbnailPNG(w, r, record.FileID, "derived_scientific", "/thumbnail", url.Values{"path": {servePath}, "max_size": {"512"}})
 }
 
 // writeDrawnThumbnail sends a small picture that the control plane has drawn itself, or says why there is none.
@@ -256,11 +299,17 @@ func (deps ServerDeps) scanThumbnail(
 			if err != nil {
 				return nil, err
 			}
-			picture := scan.volume.asPicture(samples)
-			picture.facts.Channels = []lensChannel{scan.volume.channel}
-			return picture.thumbnailPNG(ctx, scan.across, side)
+			return scan.firstChannel(samples).thumbnailPNG(ctx, scan.across, side)
 		})
 	})
+}
+
+// firstChannel is all that is shown of a volume.
+func (scan *lensScan) firstChannel(samples io.ReaderAt) *lensPicture {
+	picture := scan.volume.asPicture(samples)
+	picture.grids[0].shape[1] = 1
+	picture.facts.Channels = []lensChannel{scan.volume.channel}
+	return picture
 }
 
 // openScan finds out what the small picture of a volume shows. The error says that it cannot have one.
@@ -333,7 +382,7 @@ func (scan *lensScan) reach() error {
 	if scan.volume.middleEnd(scan.across) > scan.most {
 		return errors.New("the slice in the middle lies behind what is read of the file")
 	}
-	_, _, err := scan.volume.asPicture(nil).thumbnailLevel(scan.across)
+	_, _, err := scan.firstChannel(nil).thumbnailLevel(scan.across)
 	return err
 }
 
@@ -349,6 +398,13 @@ func (scan *lensScan) samples(ctx context.Context) (io.ReaderAt, error) {
 	return &lensForward{ctx: ctx, stream: unpacked, most: scan.most}, nil
 }
 
+// opensInPrevious reports whether the previous viewer shows a volume. It does not know FreeSurfer, nor every type
+// of number that a NIfTI file can have.
+func opensInPrevious(path string) bool {
+	geometry, err := readNiftiHeaderGeometry(path)
+	return err == nil && guardNiftiVolumeBytes(geometry.volumeBytes()) == nil
+}
+
 // opensInLens reports whether the new viewer shows a volume.
 func (deps ServerDeps) opensInLens(record resourceRecord, path string, picture *lensPicture) bool {
 	return deps.lensSupport(record, path).Supported && picture.check() == nil
@@ -361,6 +417,111 @@ func (volume lensVolume) middleEnd(across int) int64 {
 	}
 	planes := volume.shape[2]
 	return volume.start + (planes/2+1)*(volume.volumeBytes/planes)
+}
+
+// lensPhoto is an open PNG or JPEG of which the header has been read.
+type lensPhoto struct {
+	file    *os.File
+	version string
+	content *raster.Picture
+}
+
+// openPhoto finds out whether the control plane draws a PNG or JPEG itself. The error says that it does not.
+// A very large one is left to the image service, which has a pyramid of it.
+func (deps ServerDeps) openPhoto(root string, record resourceRecord, path string) (*lensPhoto, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	photo := &lensPhoto{file: file}
+	if err := photo.readHeader(record); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	if isLensPoster(photo.content) && deps.servedCopy(root, record, path) != "" {
+		_ = file.Close()
+		return nil, errors.New("the image service draws it")
+	}
+	return photo, nil
+}
+
+func (photo *lensPhoto) readHeader(record resourceRecord) error {
+	info, err := photo.file.Stat()
+	if err != nil {
+		return err
+	}
+	photo.version = lensVersion(record.SHA256, info, false)
+	photo.content, err = readLensRasterHeader(photo.file, info.Size())
+	return err
+}
+
+// photoThumbnail draws a PNG or JPEG. It decodes the photo for this alone and keeps nothing of it: fifty
+// photos in a list would push out everything that is kept for the people who look at pictures.
+func (deps ServerDeps) photoThumbnail(
+	ctx context.Context, root string, record resourceRecord, path string,
+) ([]byte, error) {
+	photo, err := deps.openPhoto(root, record, path)
+	if err != nil {
+		return nil, err
+	}
+	defer photo.file.Close()
+	keep := func(draw func(context.Context) ([]byte, error)) ([]byte, error) {
+		return deps.lens.drawThumbnail(ctx, photo.version, "photo", func(ctx context.Context) ([]byte, error) {
+			share := min(photo.content.Work(), lensThumbnailRasterBytes)
+			if share > lensSmallRasterBytes { // Those that need less do not stand in front of a photo.
+				if err := deps.lens.thumbnailRasterWork.Acquire(ctx, share); err != nil {
+					return nil, err
+				}
+				defer deps.lens.thumbnailRasterWork.Release(share)
+			}
+			return draw(ctx)
+		})
+	}
+	draw := func(ctx context.Context, all []byte) ([]byte, error) {
+		picture := lensRasterPicture(photo.content)
+		picture.setSamples(all)
+		return picture.thumbnailPNG(ctx, 2, lensAsStored)
+	}
+	return deps.lens.withRaster(photo.version, photo.content, lensThumbnailWork, keep, draw)
+}
+
+// opensForPhoto reports whether the new viewer opens something else in place of a photo that is not drawn
+// itself: a TIFF with the name of one, or its copy.
+func (deps ServerDeps) opensForPhoto(root string, record resourceRecord, path string) bool {
+	support := deps.lensSupport(record, path)
+	return support.Format == lensFormatTIFF || support.Supported && deps.opensCopy(root, record, path)
+}
+
+// fileThumbnail draws the first picture of a file that the new viewer opens.
+func (deps ServerDeps) fileThumbnail(ctx context.Context, record resourceRecord, path string) ([]byte, error) {
+	source, err := deps.lensSourceOf(record, path)
+	if err != nil {
+		return nil, err
+	}
+	defer source.close()
+	if source.format == lensFormatPNG || source.format == lensFormatJPEG {
+		var refusal lensRefusal
+		if body, err := deps.photoThumbnail(ctx, source.uploadRoot, record, path); !errors.As(err, &refusal) {
+			return body, err
+		}
+	}
+	version, err := source.shownVersion()
+	if err != nil {
+		return nil, err
+	}
+	source.isForList = true
+	return deps.lens.drawThumbnail(ctx, version, "first", func(ctx context.Context) ([]byte, error) {
+		// The pages of a long series take a while to go through, so that has to wait for its turn as well.
+		file, err := deps.lens.openFile(ctx, source)
+		if err != nil {
+			return nil, err
+		}
+		defer file.close()
+		picture := file.pictures[0]
+		return deps.lens.withProcessor(ctx, lensThumbnailWork, func(ctx context.Context) ([]byte, error) {
+			return picture.thumbnailPNG(ctx, picture.firstAxis(), lensAsStored)
+		})
+	})
 }
 
 // drawThumbnail draws once for all who ask, and keeps the PNG. A list has many small pictures, and only a few of

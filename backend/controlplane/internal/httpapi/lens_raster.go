@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"io"
 	"runtime"
 	"strings"
 	"sync"
@@ -22,6 +23,9 @@ const (
 	lensRasterWorkBytes      = 448 << 20
 	lensSmallRasterWorkBytes = 64 << 20
 	lensSmallRasterBytes     = 16 << 20
+	// lensThumbnailRasterBytes is how much of lensRasterWorkBytes photos may take together for small pictures.
+	// One that needs more goes alone, so that whoever opens a photo waits for one large photo of a list at most.
+	lensThumbnailRasterBytes = lensRasterWorkBytes / 2
 )
 
 // openRaster opens a PNG or JPEG. These formats can only be decoded as a whole, which happens
@@ -33,13 +37,9 @@ func (engine *lensEngine) openRaster(ctx context.Context, source *lensSource) (*
 		return nil, err
 	}
 	defer file.Close()
-	content, err := raster.Open(file, info.Size())
+	content, err := readLensRasterHeader(file, info.Size())
 	if err != nil {
-		return nil, lensRasterError(err)
-	}
-	bytes := content.Bytes()
-	if bytes > lensMaxRasterBytes || content.Work() > lensRasterWorkBytes {
-		return nil, lensUnsupported(lensReasonNoCoarseLevel)
+		return nil, err
 	}
 	picture := lensRasterPicture(content)
 	if err := picture.check(); err != nil {
@@ -58,28 +58,29 @@ func (engine *lensEngine) openRaster(ctx context.Context, source *lensSource) (*
 		}
 	}
 	version := lensVersion(source.digest, info, false)
-	if refusal, ok := engine.refusals.get(version); ok {
-		return nil, refusal
-	}
-	all, err := engine.decodeRaster(ctx, lensPartKey{version: version, path: lensDecoded}, content)
+	all, err := engine.decodeRaster(ctx, version, content)
 	if err != nil {
-		err = lensRasterError(err)
-		var refusal lensRefusal
-		if errors.As(err, &refusal) {
-			engine.refusals.put(version, refusal)
-		}
 		return nil, err
 	}
-	picture.facts.Notes = strings.Fields(string(all[bytes:]))
-	picture.read = func(_ context.Context, _ int, first, size [5]int64, into []byte) error {
-		shape := picture.grids[0].shape
-		lensCopyBox(into, size, [5]int64{}, all, shape, first, size, picture.number.Bytes())
-		return nil
-	}
+	picture.facts.Notes = strings.Fields(string(all[content.Bytes():]))
+	picture.setSamples(all)
 	return &lensFile{
 		digest: source.digest, version: version,
 		pictures: []*lensPicture{picture}, close: func() error { return nil },
 	}, nil
+}
+
+// readLensRasterHeader finds out what is in a PNG or JPEG. The error is a lensRefusal if it cannot be decoded
+// here, or not within the memory that there is for one.
+func readLensRasterHeader(file io.ReaderAt, size int64) (*raster.Picture, error) {
+	content, err := raster.Open(file, size)
+	if err != nil {
+		return nil, lensRasterError(err)
+	}
+	if content.Bytes() > lensMaxRasterBytes || content.Work() > lensRasterWorkBytes {
+		return nil, lensUnsupported(lensReasonNoCoarseLevel)
+	}
+	return content, nil
 }
 
 // isLensPoster reports whether a picture is better shown through its copy, which has tiles. Of two that take
@@ -116,13 +117,33 @@ func (refusals *lensRefusals) put(version string, refusal lensRefusal) {
 	refusals.kept[version] = refusal
 }
 
-// decodeRaster decodes a picture as soon as there are memory and a processor for it, or finds it decoded.
-// While it is decoded, its memory counts as the one of a decoder.
+// decodeRaster decodes a picture, or finds it decoded.
 func (engine *lensEngine) decodeRaster(
-	ctx context.Context, key lensPartKey, content *raster.Picture,
+	ctx context.Context, version string, content *raster.Picture,
 ) ([]byte, error) {
-	share, work, taken := engine.rasterWork, content.Work(), int64(0)
-	if work <= lensSmallRasterBytes {
+	keep := func(decode func(context.Context) ([]byte, error)) ([]byte, error) {
+		return engine.kept(ctx, lensPartKey{version: version, path: lensDecoded}, 0, decode)
+	}
+	return engine.withRaster(version, content, 0, keep, func(_ context.Context, all []byte) ([]byte, error) {
+		// The notes are known only now, and nobody decodes the picture again for them. So they are
+		// kept behind the samples.
+		return append(all, strings.Join(content.Notes, " ")...), nil
+	})
+}
+
+// withRaster decodes a picture as soon as there are memory and a processor for it, and does work with its
+// samples that takes so many bytes more. While it is decoded, its memory counts as the one of a decoder. keep
+// has it done if that is necessary, and keeps what comes out.
+func (engine *lensEngine) withRaster(
+	version string, content *raster.Picture, bytes int64,
+	keep func(func(context.Context) ([]byte, error)) ([]byte, error),
+	work func(ctx context.Context, all []byte) ([]byte, error),
+) ([]byte, error) {
+	if refusal, ok := engine.refusals.get(version); ok {
+		return nil, refusal
+	}
+	share, needed, taken := engine.rasterWork, content.Work(), int64(0)
+	if needed <= lensSmallRasterBytes {
 		share = engine.smallRasterWork
 	}
 	defer func() {
@@ -134,16 +155,22 @@ func (engine *lensEngine) decodeRaster(
 		}
 		share.Release(taken)
 	}()
-	return engine.kept(ctx, key, 0, func(ctx context.Context) ([]byte, error) {
-		if err := share.Acquire(ctx, work); err != nil {
+	return keep(func(ctx context.Context) ([]byte, error) {
+		if err := share.Acquire(ctx, needed); err != nil {
 			return nil, err
 		}
-		taken = work
-		return engine.withProcessor(ctx, 0, func(ctx context.Context) ([]byte, error) {
+		taken = needed
+		return engine.withProcessor(ctx, bytes, func(ctx context.Context) ([]byte, error) {
 			all, err := content.Decode(ctx)
-			// The notes are known only now, and nobody decodes the picture again for them. So they are
-			// kept behind the samples.
-			return append(all, strings.Join(content.Notes, " ")...), err
+			if err == nil {
+				return work(ctx, all)
+			}
+			err = lensRasterError(err)
+			var refusal lensRefusal
+			if errors.As(err, &refusal) {
+				engine.refusals.put(version, refusal)
+			}
+			return nil, err
 		})
 	})
 }
@@ -161,6 +188,15 @@ func lensRasterPicture(content *raster.Picture) *lensPicture {
 	shape := [5]int64{1, content.Channels, 1, content.Height, content.Width}
 	picture.grids = []lensGrid{{shape, picture.finestChunk(shape, lensBlock{width: 1, height: 1})}}
 	return picture
+}
+
+// setSamples gives a picture all of its samples, decoded.
+func (picture *lensPicture) setSamples(all []byte) {
+	picture.read = func(_ context.Context, _ int, first, size [5]int64, into []byte) error {
+		shape := picture.grids[0].shape
+		lensCopyBox(into, size, [5]int64{}, all, shape, first, size, picture.number.Bytes())
+		return nil
+	}
 }
 
 // lensRasterError says what an error of the decoder means to the user.

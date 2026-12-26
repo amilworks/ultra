@@ -92,6 +92,15 @@ describe("the small picture of a scan", () => {
     );
   });
 
+  it("has the chosen side for everybody if only this viewer opens the scan", async () => {
+    const { withSide } = await load();
+    for (const usesPrevious of [false, true]) {
+      expect(withSide(`${address}&viewer=lens`, { convention: "radiological", usesPrevious })).toBe(
+        "/v2/resources/scan/thumbnail?v=1&side=radiological&viewer=lens",
+      );
+    }
+  });
+
   it("gets no side if the server names none", async () => {
     const { withSide } = await load();
     for (const other of ["", "/v2/resources/a/thumbnail", "/v2/resources/a/thumbnail?v=1", "/inside=a"]) {

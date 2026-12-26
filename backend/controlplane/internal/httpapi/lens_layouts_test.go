@@ -66,7 +66,7 @@ func TestLensGoesThroughAFileOnceForAllWhoAsk(t *testing.T) {
 		gone, leave := context.WithCancel(t.Context())
 		results := make(chan error)
 		ask := func(ctx context.Context) {
-			content, err := layouts.find(ctx, "a", read)
+			content, err := layouts.find(ctx, "a", false, read)
 			if err == nil && content == nil {
 				err = errors.New("nothing was found")
 			}
@@ -92,7 +92,7 @@ func TestLensGoesThroughAFileOnceForAllWhoAsk(t *testing.T) {
 		if left != 1 || reads.Load() != 1 {
 			t.Errorf("%d were told that they left, and the file was read %d times", left, reads.Load())
 		}
-		if _, err := layouts.find(t.Context(), "a", read); err != nil || reads.Load() != 1 {
+		if _, err := layouts.find(t.Context(), "a", false, read); err != nil || reads.Load() != 1 {
 			t.Errorf("afterwards the file is read again, or the error is %v", err)
 		}
 	})
@@ -106,7 +106,7 @@ func TestLensGoesThroughFewFilesAtOnce(t *testing.T) {
 		var files sync.WaitGroup
 		for i := range 3 * lensLayoutsAtOnce {
 			files.Go(func() {
-				_, err := layouts.find(t.Context(), fmt.Sprint(i), func(context.Context) (*tiff.File, error) {
+				_, err := layouts.find(t.Context(), fmt.Sprint(i), false, func(context.Context) (*tiff.File, error) {
 					begun.Add(1)
 					<-goOn
 					return &tiff.File{}, nil
@@ -133,7 +133,7 @@ func TestLensForgetsWhatWentWrong(t *testing.T) {
 	layouts := newLensLayouts()
 	broken := errors.New("broken")
 	for _, want := range []error{broken, nil} {
-		_, err := layouts.find(t.Context(), "a", func(context.Context) (*tiff.File, error) {
+		_, err := layouts.find(t.Context(), "a", false, func(context.Context) (*tiff.File, error) {
 			return &tiff.File{}, want
 		})
 		if !errors.Is(err, want) {

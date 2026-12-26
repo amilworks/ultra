@@ -4448,6 +4448,13 @@ paths:
           schema:
             type: string
             enum: [neurological, radiological, as-stored]
+        - name: viewer
+          in: query
+          required: false
+          description: Says that no other viewer opens the scan. The server does not read it.
+          schema:
+            type: string
+            enum: [lens]
       responses:
         "200":
           description: Rendered PNG thumbnail

@@ -34,6 +34,8 @@ type lensTestPage struct {
 	isReduced bool
 	// texts are the tags that have a text, such as 270 for a description.
 	texts map[int]string
+	// longs are the tags that have several numbers of 32 bits.
+	longs map[int][]uint32
 }
 
 func newLensTestPage(width, height int) lensTestPage {
@@ -65,7 +67,7 @@ func lensTestTIFF(pages ...lensTestPage) []byte {
 		if page.isPacked {
 			strip = lensTestZlib(strip)
 		}
-		behind := len(file) + 2 + (11+len(page.texts))*12 + 4
+		behind := len(file) + 2 + (11+len(page.texts)+len(page.longs))*12 + 4
 		fields := []field{
 			{254, long, 1, number(page.isReduced, 1, 0)},
 			{256, long, 1, page.width},
@@ -89,6 +91,12 @@ func lensTestTIFF(pages ...lensTestPage) []byte {
 				content = append(content, value...)
 			}
 			fields = append(fields, field{tag, text, len(value), at})
+		}
+		for tag, numbers := range page.longs {
+			fields = append(fields, field{tag, long, len(numbers), behind + len(content)})
+			for _, number := range numbers {
+				content = u32(content, number)
+			}
 		}
 		if len(content)%2 == 1 {
 			content = append(content, 0)

@@ -56,26 +56,27 @@ type lensEngine struct {
 	// smallRasterWork those of the decoders that need little.
 	rasterWork, smallRasterWork *semaphore.Weighted
 	refusals                    lensRefusals
-	// thumbnails counts the small pictures that are being drawn, and packedReach is how far a packed
-	// file is read for one, unpacked.
-	thumbnails  *semaphore.Weighted
-	packedReach int64
+	// thumbnails counts the small pictures that are being drawn, and thumbnailRasterWork the bytes that
+	// decoders use for them. packedReach is how far a packed file is read for one, unpacked.
+	thumbnails, thumbnailRasterWork *semaphore.Weighted
+	packedReach                     int64
 }
 
 func newLensEngine() *lensEngine {
 	return &lensEngine{
-		unpacker:        newLensUnpacker(),
-		memory:          newByteAdmissionBudget(lensMemoryBytes),
-		patience:        lensPatience,
-		sendPatience:    lensSendPatience,
-		processors:      semaphore.NewWeighted(int64(min(runtime.GOMAXPROCS(0), lensMaxProcessors))),
-		finishing:       semaphore.NewWeighted(lensFinishedAtOnce),
-		parts:           bytecache.New[lensPartKey](lensPartsBytes),
-		layouts:         newLensLayouts(),
-		rasterWork:      semaphore.NewWeighted(lensRasterWorkBytes),
-		smallRasterWork: semaphore.NewWeighted(lensSmallRasterWorkBytes),
-		thumbnails:      semaphore.NewWeighted(int64(max(min(runtime.GOMAXPROCS(0)/2, lensThumbnailsAtOnce), 1))),
-		packedReach:     lensThumbnailBytes,
+		unpacker:            newLensUnpacker(),
+		memory:              newByteAdmissionBudget(lensMemoryBytes),
+		patience:            lensPatience,
+		sendPatience:        lensSendPatience,
+		processors:          semaphore.NewWeighted(int64(min(runtime.GOMAXPROCS(0), lensMaxProcessors))),
+		finishing:           semaphore.NewWeighted(lensFinishedAtOnce),
+		parts:               bytecache.New[lensPartKey](lensPartsBytes),
+		layouts:             newLensLayouts(),
+		rasterWork:          semaphore.NewWeighted(lensRasterWorkBytes),
+		smallRasterWork:     semaphore.NewWeighted(lensSmallRasterWorkBytes),
+		thumbnails:          semaphore.NewWeighted(int64(max(min(runtime.GOMAXPROCS(0)/2, lensThumbnailsAtOnce), 1))),
+		thumbnailRasterWork: semaphore.NewWeighted(lensThumbnailRasterBytes),
+		packedReach:         lensThumbnailBytes,
 	}
 }
 

@@ -39,6 +39,8 @@ export const setPreferences = (change: Partial<Preferences>): void => {
 };
 
 /** The address of the small picture of a scan. If it names the side on the left, that becomes the side that the
- * reader has chosen. The previous viewer draws scans as they are stored. */
-export const withSide = (address: string, { convention, usesPrevious }: Preferences): string =>
-  address.replace(/([?&]side=)[a-z-]+/, `$1${usesPrevious ? "as-stored" : convention}`);
+ * reader has chosen. The previous viewer draws scans as they are stored, but does not open all of them. */
+export const withSide = (address: string, { convention, usesPrevious }: Preferences): string => {
+  const side = usesPrevious && !address.includes("&viewer=lens") ? "as-stored" : convention;
+  return address.replace(/([?&]side=)[a-z-]+/, `$1${side}`);
+};

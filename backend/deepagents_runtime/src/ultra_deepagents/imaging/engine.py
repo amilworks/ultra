@@ -33,8 +33,11 @@ import operator
 import os
 import tempfile
 from collections.abc import Sequence
+from functools import cache
+from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
+from ultra_deepagents.derivatives.files import write_atomic
 from ultra_deepagents.imaging import fusion, hdf5, pipelines, viewerinfo
 from ultra_deepagents.imaging.constants import (
     MAX_COMPOSITE_CHANNELS,
@@ -252,6 +255,18 @@ def _require_native_volume_source(meta: dict[str, Any]) -> None:
 # ULTRA_IMGSVC_VIEWERINFO_CACHE_DIR — point it at a dir both the image service and
 # convert worker mount (the convert scratch); set it to a barrel path to also
 # survive a node reboot. Best-effort: any error falls through to a recompute.
+
+
+@cache
+def _code_version() -> str:
+    """Changes with every release that changes this package. A sidecar is valid only for the
+    code that wrote it."""
+    digest = hashlib.sha256()
+    for source in sorted(Path(__file__).parent.rglob("*.py")):
+        digest.update(source.read_bytes())
+    return digest.hexdigest()
+
+
 def _viewerinfo_cache_dir() -> str:
     d = os.environ.get("ULTRA_IMGSVC_VIEWERINFO_CACHE_DIR", "").strip()
     return d or os.path.join(tempfile.gettempdir(), "ultra-viewerinfo-cache")
@@ -272,9 +287,9 @@ def read_viewerinfo_sidecar(path: str) -> dict[str, Any] | None:
     if not cp:
         return None
     try:
-        with open(cp, "rb") as fh:
-            return json.load(fh)
-    except (OSError, ValueError):
+        record = json.loads(Path(cp).read_bytes())
+        return record["info"] if record["code"] == _code_version() else None
+    except (OSError, ValueError, KeyError, TypeError):
         return None
 
 
@@ -282,12 +297,10 @@ def write_viewerinfo_sidecar(path: str, info: dict[str, Any]) -> None:
     cp = _viewerinfo_cache_path(path)
     if not cp:
         return
+    record = json.dumps({"code": _code_version(), "info": info}).encode()
     try:
         os.makedirs(os.path.dirname(cp), exist_ok=True)
-        tmp = f"{cp}.tmp.{os.getpid()}"
-        with open(tmp, "w") as fh:
-            json.dump(info, fh)
-        os.replace(tmp, cp)  # atomic publish
+        write_atomic(Path(cp), record)
     except OSError:
         pass  # best-effort cache; never block serving
 

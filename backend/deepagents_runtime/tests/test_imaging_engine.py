@@ -15,6 +15,7 @@ import types
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import pytest
+from ultra_deepagents.imaging import engine as engine_module
 from ultra_deepagents.imaging.convert import ConvertResult
 from ultra_deepagents.imaging.engine import (
     EngineUnavailable,
@@ -31,6 +32,51 @@ _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 def stub():
     pytest.importorskip("PIL")
     return StubEngine()
+
+
+@pytest.fixture
+def scan(tmp_path, monkeypatch):
+    """A native engine with a cache folder for viewer info, one source, and its decodes."""
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("ULTRA_IMGSVC_VIEWERINFO_CACHE_DIR", str(cache))
+    source = tmp_path / "scan.czi"
+    source.write_bytes(b"pixels")
+    engine = object.__new__(LibBioImageEngine)
+    decodes = []
+
+    def meta(path):
+        decodes.append(path)
+        return {"image_num_x": 512, "image_num_y": 256, "format": "CZI"}
+
+    engine.meta = meta
+    engine._channel_signal_scores = lambda *_args: None
+    return types.SimpleNamespace(
+        open=lambda: engine.viewer_info(str(source)), decodes=decodes, cache=cache
+    )
+
+
+def test_viewer_info_is_decoded_once_per_release(scan, monkeypatch):
+    info = scan.open()
+    assert info["axis_sizes"]["X"] == 512
+    assert scan.open() == info
+    assert len(scan.decodes) == 1
+
+    monkeypatch.setattr(engine_module, "_code_version", lambda: "the next release")
+    assert scan.open() == info
+    assert scan.open() == info
+    assert len(scan.decodes) == 2
+    assert len(list(scan.cache.iterdir())) == 1  # replaced, not one more file per release
+
+
+@pytest.mark.parametrize("content", [b"", b"{", b"null", b'{"axis_sizes": {"X": 1}}'])
+def test_an_unusable_viewer_info_sidecar_is_written_again(scan, content):
+    info = scan.open()
+    [sidecar] = scan.cache.iterdir()
+    sidecar.write_bytes(content)
+
+    assert scan.open() == info
+    assert scan.open() == info
+    assert len(scan.decodes) == 2
 
 
 def test_stub_tile_is_png(stub):

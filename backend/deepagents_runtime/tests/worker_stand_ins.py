@@ -71,6 +71,8 @@ class NATS:
         self.consumer: ConsumerConfig | None = None
         self.consumer_updates = 0
         self.connections: list[Connection] = []
+        # nats-py ends a request that brought no job with this one or with its own subclass.
+        self.no_job: type[Exception] = asyncio.TimeoutError
         self.published: list[Any] = []
         self._subscribers: dict[str, Callable[[Any], Awaitable[None]]] = {}
 
@@ -144,7 +146,7 @@ class Connection:
             if self._server.jobs:
                 return [self._server.jobs.pop(0)]
             if time.monotonic() > deadline:
-                raise asyncio.TimeoutError
+                raise self._server.no_job
             await asyncio.sleep(0.005)
 
     async def flush(self, timeout: float) -> None:

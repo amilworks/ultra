@@ -56,9 +56,6 @@ class RunAuthorityUnavailableError(RuntimeError):
     """Durable run authority could not be established safely."""
 
 
-WorkerHeartbeatFunc = Callable[..., Awaitable[None]]
-
-
 class RunLock:
     def __init__(self, handle: Any) -> None:
         self._handle = handle
@@ -156,35 +153,6 @@ def try_acquire_run_lock(settings: RuntimeSettings, run_id: str) -> RunLock | No
             return None
         raise
     return RunLock(handle)
-
-
-async def post_control_plane_worker_heartbeat(
-    settings: RuntimeSettings,
-    *,
-    status: str,
-    current_run_id: str | None = None,
-    metadata: dict[str, Any] | None = None,
-) -> None:
-    heartbeat = Heartbeat(
-        settings,
-        worker_id=settings.worker_id,
-        worker_kind=settings.worker_kind,
-        metadata=lambda: metadata or {},
-    )
-    await asyncio.to_thread(heartbeat.send, status, current_run_id)
-
-
-async def fetch_job_messages(
-    subscription: Any,
-    *,
-    batch: int = 1,
-    timeout: float = 1.0,
-) -> list[Any]:
-    try:
-        return await subscription.fetch(batch=batch, timeout=timeout)
-    except TimeoutError:
-        # An idle consumer is the normal case. nats-py raises this class or its own subclass of it.
-        return []
 
 
 @dataclass

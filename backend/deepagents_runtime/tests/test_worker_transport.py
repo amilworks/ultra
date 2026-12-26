@@ -9,7 +9,6 @@ from typing import Any
 
 import httpx
 import nats
-import nats.errors
 import pytest
 import ultra_deepagents.nats_worker as nats_worker_module
 from fake_agent import (
@@ -34,7 +33,6 @@ from ultra_deepagents.model import thinking_fallback_armed
 from ultra_deepagents.nats_worker import (
     NATSDeepAgentsWorker,
     build_job_consumer_config,
-    fetch_job_messages,
     job_ack_extension_interval,
     try_acquire_run_lock,
 )
@@ -2904,43 +2902,6 @@ def test_run_job_publishes_failed_terminal_event_on_agent_error(tmp_path: Path):
 
     assert [event["event_kind"] for event in events] == ["run.started", "run.failed"]
     assert events[-1]["payload"]["error"] == "sandbox unavailable"
-
-
-class TimeoutSubscription:
-    async def fetch(self, *_args, **_kwargs):
-        raise nats.errors.TimeoutError
-
-
-class BareAsyncioTimeoutSubscription:
-    """What JetStream's own _fetch_n raises when an idle pull finds nothing:
-    a BARE asyncio.TimeoutError, not the nats.errors flavour."""
-
-    async def fetch(self, *_args, **_kwargs):
-        raise asyncio.TimeoutError
-
-
-class ConnectionClosedSubscription:
-    async def fetch(self, *_args, **_kwargs):
-        raise nats.errors.ConnectionClosedError
-
-
-def test_fetch_job_messages_treats_nats_timeout_as_empty_poll():
-    assert asyncio.run(fetch_job_messages(TimeoutSubscription())) == []
-
-
-def test_fetch_job_messages_treats_bare_asyncio_timeout_as_empty_poll():
-    """An idle JetStream fetch raises a bare asyncio.TimeoutError, which is NOT a
-    nats.errors.TimeoutError, but is an OSError, like a lost connection."""
-
-    assert asyncio.run(fetch_job_messages(BareAsyncioTimeoutSubscription())) == []
-
-
-def test_fetch_job_messages_still_propagates_real_connection_failures():
-    """The pump must NOT go silent-busy-loop on a dead link: a closed connection is a
-    genuine transport failure and has to reach the supervisor so it reconnects."""
-
-    with pytest.raises(nats.errors.ConnectionClosedError):
-        asyncio.run(fetch_job_messages(ConnectionClosedSubscription()))
 
 
 def test_job_consumer_config_uses_long_running_ack_settings():

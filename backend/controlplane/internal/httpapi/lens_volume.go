@@ -34,7 +34,8 @@ type lensVolume struct {
 }
 
 // readLensVolume reads the header of a file. What says something behind the samples is not read by
-// that, because it is only there when all of the file is.
+// that, because it is only there when all of the file is. The error may come with a volume: the engine does not
+// show such a file, but the previous viewer shows the first volume of it.
 func readLensVolume(format string, source io.Reader) (lensVolume, error) {
 	if format == lensFormatFreeSurfer {
 		return readMghVolume(source)
@@ -74,43 +75,53 @@ func lensVolumeChunk(z, y, x, sampleBytes int64) [5]int64 {
 	}
 }
 
+// lensShortRow is how many bytes a row or a plane may have to be read whole, however little of it is wanted.
+// From memory that takes about as long as to ask for each of them alone, and from a disk a tenth of the time.
+const lensShortRow = 16 << 10
+
 // read fills a buffer with a box of samples.
 func (volume lensVolume) read(file io.ReaderAt, first, size [5]int64, into []byte) error {
 	bytes := volume.number.Bytes()
 	row := volume.shape[4] * bytes
 	plane := volume.shape[3] * row
 	width := size[4] * bytes
-	var rows []byte
+	// So many rows of so many planes are read at once, with what lies between the parts of them that are wanted.
+	rows, planes := int64(1), int64(1)
+	switch {
+	case plane <= lensShortRow:
+		rows, planes = size[3], min(lensBandBytes/plane, size[2])
+	case width == row:
+		rows = size[3]
+	case row <= lensShortRow || 4*width >= row:
+		rows = min(max(lensBandBytes/row, 1), size[3])
+	}
+	hasGaps := width < row || planes > 1 && size[3] < volume.shape[3]
+	var some []byte
 	for t := range size[0] {
 		for c := range size[1] {
-			for z := range size[2] {
-				at := volume.start + (first[0]+t+volume.shape[0]*(first[1]+c))*volume.volumeBytes +
-					(first[2]+z)*plane + first[3]*row + first[4]*bytes
-				part := into[:size[3]*width]
-				into = into[len(part):]
-				if width == row {
-					if err := lensReadFull(file, at, part); err != nil {
-						return err
-					}
-					continue
-				}
-				if 4*width < row {
-					// So little of each row is wanted that it is read alone.
-					for y := range size[3] {
-						if err := lensReadFull(file, at+y*row, part[y*width:][:width]); err != nil {
+			at := volume.start + (first[0]+t+volume.shape[0]*(first[1]+c))*volume.volumeBytes +
+				first[2]*plane + first[3]*row + first[4]*bytes
+			for z := int64(0); z < size[2]; z += planes {
+				for y := int64(0); y < size[3]; y += rows {
+					depth, height := min(planes, size[2]-z), min(rows, size[3]-y)
+					length := (depth-1)*plane + (height-1)*row + width
+					if !hasGaps {
+						if err := lensReadFull(file, at+z*plane+y*row, into[:length]); err != nil {
 							return err
 						}
+						into = into[length:]
+						continue
 					}
-					continue
-				}
-				if rows == nil {
-					rows = make([]byte, (size[3]-1)*row+width)
-				}
-				if err := lensReadFull(file, at, rows); err != nil {
-					return err
-				}
-				for y := range size[3] {
-					copy(part[y*width:][:width], rows[y*row:])
+					if some == nil {
+						some = make([]byte, length) // What comes later is not longer.
+					}
+					if err := lensReadFull(file, at+z*plane+y*row, some[:length]); err != nil {
+						return err
+					}
+					for i := range depth * height {
+						copy(into[:width], some[i/height*plane+i%height*row:])
+						into = into[width:]
+					}
 				}
 			}
 		}
@@ -207,7 +218,8 @@ func openPreparing(source *lensSource, job *lensUnpackJob) (*lensFile, error) {
 	}, nil
 }
 
-func (volume lensVolume) picture(file io.ReaderAt) (*lensPicture, error) {
+// asPicture describes a volume as a picture. The engine may be unable to show it, see check.
+func (volume lensVolume) asPicture(file io.ReaderAt) *lensPicture {
 	picture := &lensPicture{
 		number:   volume.number,
 		order:    volume.order,
@@ -228,6 +240,11 @@ func (volume lensVolume) picture(file io.ReaderAt) (*lensPicture, error) {
 			picture.units[column] = space.Unit
 		}
 	}
+	return picture
+}
+
+func (volume lensVolume) picture(file io.ReaderAt) (*lensPicture, error) {
+	picture := volume.asPicture(file)
 	if err := picture.check(); err != nil {
 		return nil, err
 	}

@@ -265,24 +265,36 @@ func TestLensPutsTheRowsOfAVeryWidePictureTogether(t *testing.T) {
 // TestLensReadsAnyBoxOfAFile compares boxes of all kinds with the samples one by one: whole
 // rows, most of a row, and a small part of it.
 func TestLensReadsAnyBoxOfAFile(t *testing.T) {
-	file := lensTestNifti{datatype: 4, dims: []int64{40, 9, 7, 3, 2}}
-	shape := [5]int64{2, 3, 7, 9, 40}
-	shape[0], shape[1] = 3, 2
-	file.samples = lensTestSamples(2 * 40 * 9 * 7 * 3 * 2)
-	raw := file.write(t, 2)
-	volume, err := readNiftiVolume(bytes.NewReader(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, box := range [][2][5]int64{
-		{{0, 0, 0, 0, 0}, shape},
-		{{1, 1, 2, 3, 0}, {2, 1, 4, 5, 40}},
-		{{0, 1, 6, 8, 1}, {1, 1, 1, 1, 39}},
-		{{2, 0, 1, 1, 5}, {1, 2, 3, 8, 20}},
-		{{0, 0, 0, 0, 33}, {3, 2, 7, 9, 7}},
-		{{2, 1, 6, 8, 39}, {1, 1, 1, 1, 1}},
+	// With two bytes a sample, the first has short planes, the second short rows, and the third neither.
+	const short, most = lensShortRow / 2, lensBandBytes / lensShortRow
+	planes, rows, long := [5]int64{3, 2, 7, 9, 40}, [5]int64{2, 2, 3, 9, short}, [5]int64{2, 1, 3, 5, short + 1}
+	// Of these there are more than are read at once.
+	manyPlanes, manyRows := [5]int64{1, 1, most + 3, 4, short / 4}, [5]int64{1, 1, 2, most + 3, short}
+	for _, test := range []struct{ shape, first, size [5]int64 }{
+		{planes, [5]int64{}, planes},
+		{planes, [5]int64{1, 1, 2, 3, 0}, [5]int64{2, 1, 4, 5, 40}},
+		{planes, [5]int64{0, 1, 6, 8, 1}, [5]int64{1, 1, 1, 1, 39}},
+		{planes, [5]int64{2, 0, 1, 1, 5}, [5]int64{1, 2, 3, 8, 20}},
+		{planes, [5]int64{0, 0, 0, 0, 33}, [5]int64{3, 2, 7, 9, 7}},
+		{planes, [5]int64{2, 1, 6, 8, 39}, [5]int64{1, 1, 1, 1, 1}},
+		{rows, [5]int64{}, rows},
+		{rows, [5]int64{1, 0, 1, 2, 0}, [5]int64{1, 2, 2, 6, short}},
+		{rows, [5]int64{0, 1, 0, 3, 77}, [5]int64{2, 1, 3, 5, 1}},
+		{long, [5]int64{1, 0, 0, 1, 700}, [5]int64{1, 1, 3, 4, 3}},
+		{long, [5]int64{0, 0, 1, 0, 100}, [5]int64{2, 1, 2, 5, short / 2}},
+		{manyPlanes, [5]int64{0, 0, 1, 1, 9}, [5]int64{1, 1, most + 2, 2, 2}},
+		{manyPlanes, [5]int64{0, 0, 2, 0, 0}, [5]int64{1, 1, most + 1, 4, short / 4}},
+		{manyRows, [5]int64{0, 0, 0, 0, 1000}, [5]int64{1, 1, 2, most + 3, 1}},
+		{manyRows, [5]int64{0, 0, 1, 1, 100}, [5]int64{1, 1, 1, most + 2, short / 2}},
 	} {
-		first, size := box[0], box[1]
+		shape, first, size := test.shape, test.first, test.size
+		file := lensTestNifti{datatype: 4, dims: []int64{shape[4], shape[3], shape[2], shape[0], shape[1]}}
+		file.samples = lensTestSamples(int(2 * lensBoxSize(shape)))
+		raw := file.write(t, 2)
+		volume, err := readNiftiVolume(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
 		got := make([]byte, 2*lensBoxSize(size))
 		if err := volume.read(bytes.NewReader(raw), first, size, got); err != nil {
 			t.Fatal(err)
@@ -300,7 +312,7 @@ func TestLensReadsAnyBoxOfAFile(t *testing.T) {
 							from = from*shape[3] + first[3] + y
 							from = from*shape[4] + first[4] + x
 							if !bytes.Equal(got[at:at+2], file.samples[2*from:2*from+2]) {
-								t.Fatalf("box %v of %v: sample %d is wrong", size, first, at/2)
+								t.Fatalf("box %v of %v in %v: sample %d is wrong", size, first, shape, at/2)
 							}
 							at += 2
 						}
@@ -308,9 +320,10 @@ func TestLensReadsAnyBoxOfAFile(t *testing.T) {
 				}
 			}
 		}
-	}
-	if err := volume.read(bytes.NewReader(raw[:len(raw)-1]), [5]int64{}, shape, make([]byte, 2*lensBoxSize(shape))); err == nil {
-		t.Error("a file that lost its end is read without an error")
+		cut := bytes.NewReader(raw[:len(raw)-1])
+		if err := volume.read(cut, [5]int64{}, shape, make([]byte, len(file.samples))); err == nil {
+			t.Error("a file that lost its end is read without an error")
+		}
 	}
 }
 

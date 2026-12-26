@@ -4436,6 +4436,18 @@ paths:
       operationId: getResourceThumbnail
       parameters:
         - $ref: "#/components/parameters/FileID"
+        - name: v
+          in: query
+          required: false
+          description: Changes when the picture is drawn in another way. The server does not read it.
+          schema: { type: string }
+        - name: side
+          in: query
+          required: false
+          description: Which side of a patient is on the left. Only for scans that open in the Lens viewer.
+          schema:
+            type: string
+            enum: [neurological, radiological, as-stored]
       responses:
         "200":
           description: Rendered PNG thumbnail
@@ -4444,6 +4456,11 @@ paths:
               schema:
                 type: string
                 format: binary
+        "400":
+          description: The side is not one of the three
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
         "404":
           description: Resource is not visible to the current principal
           content:

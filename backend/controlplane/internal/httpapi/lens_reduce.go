@@ -20,7 +20,7 @@ type lensBand struct{ place, made, first, covered [5]int64 }
 // memory that takes. What they cover has about lensBandBytes, or more if one sample alone covers
 // more, as in the smallest level of a picture that is much longer than wide.
 func (picture *lensPicture) bandSize(level lensLevel) (columns, rows, bytes int64) {
-	base, block := picture.grids[0].shape, int64(1)
+	base, block := picture.grids[level.stored].shape, int64(1)
 	for axis, factor := range level.factor {
 		block *= min(factor, base[4-axis])
 	}
@@ -38,7 +38,7 @@ func (picture *lensPicture) bandSize(level lensLevel) (columns, rows, bytes int6
 // bands cuts a box of a computed level into parts that can be made on their own.
 func (picture *lensPicture) bands(level lensLevel, first, size [5]int64) []lensBand {
 	columns, rows, _ := picture.bandSize(level)
-	base := picture.grids[0].shape
+	base := picture.grids[level.stored].shape
 	var bands []lensBand
 	for plane := range size[0] * size[1] * size[2] {
 		for y := int64(0); y < size[3]; y += rows {
@@ -114,7 +114,7 @@ func (picture *lensPicture) reduceBand(
 ) error {
 	bytes := picture.number.Bytes()
 	covered := make([]byte, lensBoxSize(band.covered)*bytes)
-	if err := picture.readBox(ctx, 0, band.first, band.covered, covered); err != nil {
+	if err := picture.readBox(ctx, level.stored, band.first, band.covered, covered); err != nil {
 		return err
 	}
 	made := make([]byte, lensBoxSize(band.made)*bytes)

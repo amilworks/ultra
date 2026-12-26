@@ -13440,10 +13440,7 @@ func (deps ServerDeps) resourceRecordFromCatalog(root string, resource domain.Re
 		}
 	}
 	record := resourceRecordFromCatalogState(resource, stagedLocally)
-	record.HasThumbnail, record.ThumbnailInteraction = deps.resourceThumbnailCapability(root, record, path, stagedLocally)
-	if record.HasThumbnail {
-		record.ThumbnailURL = "/v2/resources/" + url.PathEscape(resource.ResourceID) + "/thumbnail"
-	}
+	record.setThumbnail(deps.resourceThumbnailCapability(root, record, path, stagedLocally))
 	return record
 }
 
@@ -13500,51 +13497,6 @@ func resourceRecordFromCatalogState(resource domain.ResourceRecord, stagedLocall
 		ShareSummary: resource.ShareSummary,
 	}
 	return record
-}
-
-func (deps ServerDeps) resourceThumbnailCapability(root string, record resourceRecord, path string, stagedLocally bool) (bool, string) {
-	if !stagedLocally || strings.TrimSpace(path) == "" {
-		return false, ""
-	}
-	if resourceIsCifti(record, path) {
-		if _, err := ciftiThumbnailPreflight(path); err != nil {
-			return false, ""
-		}
-		return true, "static"
-	}
-	if isNiftiUpload(record.OriginalName, record.ContentType) {
-		if _, err := niftiThumbnailPreflight(path); err != nil {
-			return false, ""
-		}
-		return true, "static"
-	}
-	if goNativeThumbnailable(record) {
-		if err := boundedRasterThumbnailPreflight(path); err == nil {
-			return true, "static"
-		}
-		if _, committed := committedThumbnailDerivative(root, record, path); deps.imageServiceConfigured() && committed {
-			return true, "static"
-		}
-		return false, ""
-	}
-	if format := specialFormatForResource(record, path); format != nil && format.Serve == "ngff" {
-		if strings.TrimSpace(deps.NgffServiceURL) != "" {
-			return true, "z_scrub"
-		}
-		return false, ""
-	}
-	if isVideoUpload(record.OriginalName, record.ContentType) {
-		if deps.imageServiceConfigured() {
-			return true, "video_hover"
-		}
-		return false, ""
-	}
-	if isScientificThumbnailCandidate(record) && deps.imageServiceConfigured() {
-		if _, committed := committedThumbnailDerivative(root, record, path); committed {
-			return true, "z_scrub"
-		}
-	}
-	return false, ""
 }
 
 func (deps ServerDeps) uploadedFileRecordFromCatalog(root string, resource domain.ResourceRecord) uploadedFileRecord {
@@ -13674,10 +13626,7 @@ func uploadResourceFromPathWithDeps(deps ServerDeps, root string, path string) (
 		StagedLocally: true,
 		Principal:     metadata.Principal,
 	}
-	record.HasThumbnail, record.ThumbnailInteraction = deps.resourceThumbnailCapability(root, record, resolved, true)
-	if record.HasThumbnail {
-		record.ThumbnailURL = "/v2/resources/" + url.PathEscape(fileID) + "/thumbnail"
-	}
+	record.setThumbnail(deps.resourceThumbnailCapability(root, record, resolved, true))
 	return record, nil
 }
 

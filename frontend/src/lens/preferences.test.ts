@@ -72,3 +72,30 @@ it("tells everybody at once, also in a browser that remembers nothing", async ()
   expect(told).toHaveBeenCalledTimes(1);
   expect(preferences.get().convention).toBe("as-stored");
 });
+
+describe("the small picture of a scan", () => {
+  const address = "/v2/resources/scan/thumbnail?v=1&side=neurological";
+
+  it("has the side on the left that the reader has chosen", async () => {
+    const { withSide } = await load();
+    for (const convention of ["neurological", "radiological", "as-stored"] as const) {
+      expect(withSide(address, { convention, usesPrevious: false })).toBe(
+        `/v2/resources/scan/thumbnail?v=1&side=${convention}`,
+      );
+    }
+  });
+
+  it("lies as it is stored for whoever uses the previous viewer", async () => {
+    const { withSide } = await load();
+    expect(withSide(address, { convention: "radiological", usesPrevious: true })).toBe(
+      "/v2/resources/scan/thumbnail?v=1&side=as-stored",
+    );
+  });
+
+  it("gets no side if the server names none", async () => {
+    const { withSide } = await load();
+    for (const other of ["", "/v2/resources/a/thumbnail", "/v2/resources/a/thumbnail?v=1", "/inside=a"]) {
+      expect(withSide(other, { convention: "radiological", usesPrevious: false })).toBe(other);
+    }
+  });
+});

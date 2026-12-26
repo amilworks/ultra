@@ -293,6 +293,35 @@ func TestAFactorIsNoLargerThanThePictureAndNoSmallerThanOne(t *testing.T) {
 	}
 }
 
+// Small pictures of slices that are small already are made with this factor along every axis.
+func TestAFactorOfOneGivesTheSamplesThemselves(t *testing.T) {
+	expectItself[uint8](t, 0, math.MaxUint8)
+	expectItself[int8](t, math.MinInt8, math.MaxInt8)
+	expectItself[uint16](t, 0, math.MaxUint16)
+	expectItself[int16](t, math.MinInt16, math.MaxInt16)
+	expectItself[uint32](t, 0, math.MaxUint32)
+	expectItself[int32](t, math.MinInt32, math.MaxInt32)
+	expectItself[uint64](t, 0, 1<<63) // Averages of 64 bits have the 53 bits of a float64.
+	expectItself[int64](t, math.MinInt64, 1<<62)
+	expectItself[float32](t, -3.3e38, 0.1)
+	expectItself[float64](t, -3.3e38, 0.1)
+}
+
+func expectItself[T sample](t *testing.T, ends ...T) {
+	t.Helper()
+	base := make([]T, 38) // So many that some are taken eight bytes at a time, and some are left over.
+	for i := range base {
+		base[i] = T(3 * i)
+	}
+	copy(base[8:], ends)
+	for _, rule := range []Rule{Average, MostFrequent} {
+		got := reduced(t, rule, nil, [3]int64{19, 2, 1}, [3]int64{1, 1, 1}, base)
+		if !reflect.DeepEqual(got, base) {
+			t.Errorf("%v, rule %d: got %v, want %v", numberOf[T](), rule, got, base)
+		}
+	}
+}
+
 func TestAMissingOrderOfBytesIsNotGuessed(t *testing.T) {
 	defer func() {
 		if recover() == nil {

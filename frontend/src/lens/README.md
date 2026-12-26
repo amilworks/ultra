@@ -594,8 +594,7 @@ Notes about a file, such as an assumed position of coarser levels, are in Metada
    the one in the middle of those takes its place as soon as they are known.
 2. **Left and right:** Neurological, the patient's left on the left of the screen. The
    choice belongs to the reader and not to the file: it is remembered in this browser and
-   holds for every patient. The small pictures in Resources come from the server, which does
-   not know the choice. They always lie as at first.
+   holds for every patient. The small pictures in Resources follow it.
 3. **Channels:** those the file marks as visible, else the first three. Light that went through
    the sample, such as a bright field, is white and hides the others, so it is left out where
    there is anything else. Of several channels, one without a colour has that of its name, such as

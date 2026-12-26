@@ -40,6 +40,7 @@ var (
 type lensNiftiHeader struct {
 	order      binary.ByteOrder
 	bytes      int64
+	isPair     bool // The samples are in a file of their own, which the upload does not have.
 	dims       [8]int64
 	pixdim     [8]float64
 	datatype   int
@@ -76,8 +77,7 @@ func readLensNiftiHeader(source io.Reader) (lensNiftiHeader, error) {
 	switch ending := fmt.Sprintf("%d\x00", version); magic {
 	case "n+" + ending:
 	case "ni" + ending:
-		// The samples are in a file of their own, which the upload does not have.
-		return lensNiftiHeader{}, lensUnsupported(lensReasonFormat)
+		header.isPair = true
 	default:
 		return lensNiftiHeader{}, lensUnreadable(lensReasonHeader)
 	}
@@ -168,7 +168,7 @@ func (header lensNiftiHeader) size(dimension int64) int64 {
 	return header.dims[dimension]
 }
 
-// readNiftiVolume reads a header, and what it says about the samples.
+// readNiftiVolume reads a header, and what it says about the samples. See readLensVolume for the error.
 func readNiftiVolume(source io.Reader) (lensVolume, error) {
 	header, err := readLensNiftiHeader(source)
 	if err != nil {
@@ -176,10 +176,6 @@ func readNiftiVolume(source io.Reader) (lensVolume, error) {
 	}
 	if header.dims[0] < 1 || header.dims[0] > 7 || header.dims[1] < 1 {
 		return lensVolume{}, lensUnreadable(lensReasonHeader)
-	}
-	// Intents 3000 to 3099 are matrices of CIFTI, not pictures.
-	if header.size(6) > 1 || header.size(7) > 1 || (header.intent >= 3000 && header.intent < 3100) {
-		return lensVolume{}, lensUnsupported(lensReasonFormat)
 	}
 	number, ok := lensNiftiTypes[header.datatype]
 	if !ok {
@@ -200,6 +196,11 @@ func readNiftiVolume(source io.Reader) (lensVolume, error) {
 		volume.facts.Notes = []string{"space:" + method}
 	}
 	err = volume.measure()
+	// Intents 3000 to 3099 are matrices of CIFTI, not pictures.
+	isMatrix := header.intent >= 3000 && header.intent < 3100
+	if header.isPair || header.size(6) > 1 || header.size(7) > 1 || isMatrix {
+		err = lensUnsupported(lensReasonFormat)
+	}
 	return volume, err
 }
 

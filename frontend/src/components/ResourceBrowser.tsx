@@ -66,6 +66,8 @@ import {
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tip } from "@/components/ui/tooltip";
 import { useBreakpoint } from "@/hooks/use-breakpoint";
+import { preferences, withSide } from "@/lens/preferences";
+import { useWhole } from "@/lens/store";
 import { ApiError } from "@/lib/api";
 import { focusCameFromKeyboard } from "@/lib/focusSource";
 import { cn } from "@/lib/utils";
@@ -802,6 +804,7 @@ export function ResourceBrowser({
   onPushCollectionToBisque,
 }: ResourceBrowserProps) {
   const isPhone = usePhoneForm();
+  const lensPreferences = useWhole(preferences);
   // Below 1080 the sidebar can leave under 400 for the bar, too little for four actions in words.
   const compactActions = useBreakpoint(1080);
   const screenRef = useRef<HTMLElement | null>(null);
@@ -2681,7 +2684,8 @@ export function ResourceBrowser({
   };
 
   const renderPreview = (resource: ResourceRecord, displayName: string): ReactNode => {
-    const thumbnailUrl = resource.has_thumbnail === true ? thumbnailUrlFor(resource) : "";
+    const thumbnailUrl =
+      resource.has_thumbnail === true ? withSide(thumbnailUrlFor(resource), lensPreferences) : "";
     const failureKey = thumbnailFailureKey(resource, thumbnailUrl);
     if (shouldRequestThumbnail(resource, thumbnailUrl, failedThumbnailKeys)) {
       const onError = (): void => markThumbnailFailed(failureKey);

@@ -35,6 +35,9 @@ const (
 	lensPatience = 2 * time.Second
 	// lensSendPatience is how long the other side may take for a small piece of an answer.
 	lensSendPatience = 30 * time.Second
+	// lensThumbnailsAtOnce is how many small pictures are drawn at a time, if that leaves half of the
+	// processors to those who look at a file.
+	lensThumbnailsAtOnce = 4
 )
 
 // lensEngine holds what the Lens routes share between requests.
@@ -53,6 +56,10 @@ type lensEngine struct {
 	// smallRasterWork those of the decoders that need little.
 	rasterWork, smallRasterWork *semaphore.Weighted
 	refusals                    lensRefusals
+	// thumbnails counts the small pictures that are being drawn, and packedReach is how far a packed
+	// file is read for one, unpacked.
+	thumbnails  *semaphore.Weighted
+	packedReach int64
 }
 
 func newLensEngine() *lensEngine {
@@ -67,6 +74,8 @@ func newLensEngine() *lensEngine {
 		layouts:         newLensLayouts(),
 		rasterWork:      semaphore.NewWeighted(lensRasterWorkBytes),
 		smallRasterWork: semaphore.NewWeighted(lensSmallRasterWorkBytes),
+		thumbnails:      semaphore.NewWeighted(int64(max(min(runtime.GOMAXPROCS(0)/2, lensThumbnailsAtOnce), 1))),
+		packedReach:     lensThumbnailBytes,
 	}
 }
 
@@ -156,8 +165,8 @@ func lensRecovered(ctx context.Context, work func() error) (err error) {
 }
 
 // lensPartKey names something that was decoded or computed from a version of a file: a chunk of a
-// coarser level by its path, a strip or tile of a TIFF by its place, or all of a PNG or JPEG. The
-// list of an uploaded store has the path that it has there.
+// coarser level by its path, a strip or tile of a TIFF by its place, all of a PNG or JPEG, or a small
+// picture. The list of an uploaded store has the path that it has there.
 type lensPartKey struct {
 	version string
 	path    string

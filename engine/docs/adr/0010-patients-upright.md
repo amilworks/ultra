@@ -23,6 +23,7 @@ letters.
 - Pictures agree with other neuroimaging tools at first sight.
 - They differ from the previous viewer, which draws a file as it is stored: one stored as RAS
   stands upside down there, LAS is turned by 180°, and LPS, the order of DICOM, is mirrored.
-- The control plane turns the thumbnail of a NIfTI file in the same way if this engine opens it
-  (`lens_upright.go`). What a reader has chosen in the interface does not reach that.
+- The control plane lays the small picture of a NIfTI or FreeSurfer file out in the same way if this
+  engine opens it (`lens_screen.go`), with the side on the left that the reader has chosen in the
+  interface.
 - Volumes are never mirrored, whatever the convention.

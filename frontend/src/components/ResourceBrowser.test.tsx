@@ -3,6 +3,7 @@ import type { ComponentProps, ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 import { PhoneBarActionProvider } from "@/components/layout/ScreenHeader";
+import { setPreferences } from "@/lens/preferences";
 import { ApiError } from "@/lib/api";
 
 import { ResourceBrowser } from "./ResourceBrowser";
@@ -786,6 +787,34 @@ describe("ResourceBrowser", () => {
 
     fireEvent.mouseEnter(screen.getByAltText("brain.nii.gz"));
     expect(loadZCount).not.toHaveBeenCalled();
+  });
+
+  it("turns the small pictures of scans when the reader chooses another side", () => {
+    const side = (name: string): string | null => screen.getByAltText(name).getAttribute("src");
+    const scan: ResourceRecord = {
+      ...fileResource,
+      file_id: "file_scan",
+      original_name: "brain.nii.gz",
+      has_thumbnail: true,
+      thumbnail_url: "/v2/resources/file_scan/thumbnail?v=1&side=neurological",
+      thumbnail_interaction: "static",
+    };
+    const photo = { ...imageResource, thumbnail_url: "/v2/resources/file_image/thumbnail?v=1" };
+    render(
+      <ResourceBrowser
+        {...baseProps}
+        resources={[scan, photo]}
+        totalCount={2}
+        thumbnailUrlFor={(resource) => resource.thumbnail_url ?? ""}
+      />
+    );
+    expect(side(scan.original_name)).toBe("/v2/resources/file_scan/thumbnail?v=1&side=neurological");
+
+    act(() => setPreferences({ convention: "radiological" }));
+    expect(side(scan.original_name)).toBe("/v2/resources/file_scan/thumbnail?v=1&side=radiological");
+    expect(side(photo.original_name)).toBe("/v2/resources/file_image/thumbnail?v=1");
+
+    act(() => setPreferences({ convention: "neurological" }));
   });
 
   it("retains z-scrub loading for supported scientific image thumbnails", async () => {

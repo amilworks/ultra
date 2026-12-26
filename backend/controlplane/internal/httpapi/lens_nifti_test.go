@@ -676,20 +676,35 @@ func (reads *lensTestReads) ReadAt(into []byte, _ int64) (int, error) {
 
 // To read a little more is faster than to ask the disk for every row.
 func TestLensReadsAVolumeInFewPieces(t *testing.T) {
-	const width, height = 64, 8
-	volume := lensVolume{number: samples.Uint8, shape: [5]int64{1, 1, 1, height, width}, volumeBytes: height * width}
-	for part, want := range map[int64]lensTestReads{
-		width:       {1, height * width},
-		width / 4:   {1, (height-1)*width + width/4},
-		width/4 - 1: {height, height * (width/4 - 1)},
+	const short, long, most = lensShortRow, 2 * lensShortRow, lensBandBytes / lensShortRow
+	for _, test := range []struct {
+		shape, size [3]int64 // z y x
+		want        lensTestReads
+	}{
+		{[3]int64{2, 9, short}, [3]int64{2, 8, short}, lensTestReads{2, 2 * 8 * short}},
+		// Of long rows a quarter has to be wanted.
+		{[3]int64{1, 8, long}, [3]int64{1, 8, long / 4}, lensTestReads{1, 7*long + long/4}},
+		{[3]int64{1, 8, long}, [3]int64{1, 8, long/4 - 1}, lensTestReads{8, 8 * (long/4 - 1)}},
+		// A slice across the rows has one sample of each.
+		{[3]int64{2, 8, short}, [3]int64{2, 8, 1}, lensTestReads{2, 2 * (7*short + 1)}},
+		{[3]int64{1, 8, short + 1}, [3]int64{1, 8, 1}, lensTestReads{8, 8}},
+		// Planes can be as short.
+		{[3]int64{8, 2, short / 2}, [3]int64{8, 2, 1}, lensTestReads{1, 7*short + short/2 + 1}},
+		{[3]int64{8, 2, short / 2}, [3]int64{8, 1, short / 2}, lensTestReads{1, 7*short + short/2}},
+		{[3]int64{8, 2, short / 2}, [3]int64{8, 2, short / 2}, lensTestReads{1, 8 * short}},
+		// No more than lensBandBytes is read at once.
+		{[3]int64{1, 2*most + 1, short}, [3]int64{1, 2*most + 1, 1}, lensTestReads{3, 2*((most-1)*short+1) + 1}},
+		{[3]int64{1, most + 1, long}, [3]int64{1, most + 1, long / 2}, lensTestReads{3, (most-2)*long + 3*long/2}},
+		{[3]int64{2*most + 1, 1, short}, [3]int64{2*most + 1, 1, 1}, lensTestReads{3, 2*((most-1)*short+1) + 1}},
 	} {
 		var reads lensTestReads
-		size := [5]int64{1, 1, 1, height, part}
-		if err := volume.read(&reads, [5]int64{}, size, make([]byte, height*part)); err != nil {
+		shape, size := test.shape, [5]int64{1, 1, test.size[0], test.size[1], test.size[2]}
+		volume := lensVolume{number: samples.Uint8, shape: [5]int64{1, 1, shape[0], shape[1], shape[2]}}
+		if err := volume.read(&reads, [5]int64{}, size, make([]byte, lensBoxSize(size))); err != nil {
 			t.Fatal(err)
 		}
-		if reads != want {
-			t.Errorf("%d samples of each row: %+v, want %+v", part, reads, want)
+		if reads != test.want {
+			t.Errorf("%v of %v: %+v, want %+v", test.size, test.shape, reads, test.want)
 		}
 	}
 }

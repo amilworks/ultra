@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"slices"
-	"strings"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/tiff"
 )
@@ -149,7 +148,6 @@ func lensTIFFPicture(inFile *tiff.Picture) (*lensPicture, error) {
 // setFacts takes over what a file says about a picture beside its samples. Nothing is left of what was
 // there before.
 func (picture *lensPicture) setFacts(inFile *tiff.Picture) {
-	picture.channels = nil
 	picture.facts = lensFacts{
 		Name: lensForeignName(inFile.Name), NoData: inFile.NoData, Notes: slices.Clone(inFile.Notes),
 	}
@@ -173,33 +171,22 @@ func (picture *lensPicture) setChannels(inFile *tiff.Picture) {
 	if inFile.Scale != nil {
 		scale = *inFile.Scale
 	}
-	facts := make([]lensChannel, inFile.Size[1])
-	isKnown := inFile.Scale != nil
-	for i := range facts {
+	channels := make([]lensChannel, inFile.Size[1])
+	for i := range channels {
+		channel := &channels[i]
+		channel.Inverted = inFile.IsNegative
 		if inFile.Scale != nil {
-			facts[i] = lensChannel{Slope: &scale.Slope, Intercept: &scale.Intercept, Unit: scale.Unit}
+			channel.Slope, channel.Intercept, channel.Unit = &scale.Slope, &scale.Intercept, scale.Unit
 		}
 		if i >= len(inFile.Channels) {
 			continue
 		}
-		dark := scale.Slope*inFile.Channels[i].Range[0] + scale.Intercept
-		if bright := scale.Slope*inFile.Channels[i].Range[1] + scale.Intercept; dark < bright {
-			facts[i].Window = &[2]float64{dark, bright}
-			isKnown = true
+		said := inFile.Channels[i]
+		channel.Name, channel.Color = lensForeignName(said.Name), said.Color
+		dark := scale.Slope*said.Range[0] + scale.Intercept
+		if bright := scale.Slope*said.Range[1] + scale.Intercept; dark < bright {
+			channel.Window = &[2]float64{dark, bright}
 		}
 	}
-	if isKnown {
-		picture.facts.Channels = facts
-	}
-	named := inFile.Channels
-	if inFile.IsNegative && len(named) == 0 {
-		named = make([]tiff.Channel, inFile.Size[1])
-	}
-	for _, channel := range named {
-		picture.channels = append(picture.channels, lensNamedChannel{
-			Label:    lensForeignName(channel.Name),
-			Color:    strings.TrimPrefix(channel.Color, "#"),
-			Inverted: inFile.IsNegative,
-		})
-	}
+	picture.facts.Channels = lensKnownChannels(channels)
 }

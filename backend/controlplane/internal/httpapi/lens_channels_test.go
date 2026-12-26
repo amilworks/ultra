@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/samples"
@@ -19,10 +18,8 @@ func TestLensMarksAScanInWhichZeroIsWhite(t *testing.T) {
 		page.isNegative = isNegative
 		id := server.upload("gel.tif", lensTestTIFF(page))
 		document := server.document(id)
-		group := document.Metadata["zarr.json"]
-		if got := strings.Contains(group, `"inverted":true`); got != isNegative {
-			t.Errorf("marked = %v, want %v: %s", got, isNegative, group)
-		}
+		want := map[bool]string{false: "null", true: `[{"inverted": true}]`}[isNegative]
+		checkLensJSON(t, "channels", lensTestJSON(t, document.Ultra.Channels), want)
 		if _, got := server.finest(id, document, 1); !bytes.Equal(got, page.samples) {
 			t.Error("the samples are not those of the file")
 		}
@@ -79,13 +76,8 @@ func TestLensTakesOverWhatATIFFSays(t *testing.T) {
 	if want := (lensTime{Step: 0.25, Unit: "second"}); picture.facts.Time == nil || *picture.facts.Time != want {
 		t.Errorf("time = %v", picture.facts.Time)
 	}
-	want := []lensNamedChannel{
-		{Label: "DAPI.tif", Color: "0000ff"}, {Label: "GFP"}, {}, {},
-	}
-	if !slices.Equal(picture.channels, want) {
-		t.Errorf("channels = %+v, want %+v", picture.channels, want)
-	}
-	checkLensJSON(t, "windows", lensTestJSON(t, picture.facts.Channels), `[{}, {"window": [10, 200]}, {}, {}]`)
+	checkLensJSON(t, "channels", lensTestJSON(t, picture.facts.Channels),
+		`[{"name": "DAPI.tif", "color": "#0000ff"}, {"name": "GFP", "window": [10, 200]}, {}, {}]`)
 	// All requests share what was read from the file.
 	_ = append(picture.facts.Notes, "file:converted")
 	if kept := part.Notes[:2][1]; kept != "" {
@@ -97,9 +89,9 @@ func TestLensTakesOverWhatATIFFSays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if picture.facts.Semantics != lensColour || picture.grids[0].chunk[1] != 3 || picture.channels != nil {
+	if picture.facts.Semantics != lensColour || picture.grids[0].chunk[1] != 3 || picture.facts.Channels != nil {
 		t.Errorf("a photo has the meaning %q, chunks of %v and the channels %v",
-			picture.facts.Semantics, picture.grids[0].chunk, picture.channels)
+			picture.facts.Semantics, picture.grids[0].chunk, picture.facts.Channels)
 	}
 }
 

@@ -205,7 +205,7 @@ impl Place {
 
 /// What a writer means by the color of a channel. Grey stands for a picture in grey, not for one
 /// of half the brightness, and black for a color that nobody chose.
-fn full_color(color: Rgb) -> Option<Rgb> {
+pub(crate) fn full_color(color: Rgb) -> Option<Rgb> {
     match color.0 {
         [0, 0, 0] => None,
         [red, green, blue] if red == green && green == blue => Some(Rgb([255; 3])),

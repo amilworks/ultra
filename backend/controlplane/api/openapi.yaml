@@ -7643,15 +7643,18 @@ components:
         channels:
           type: array
           description: >-
-            One entry for each channel, in the order they are stored. The server puts name and color
-            into the metadata, as omero.channels, and does not send them here yet. It leaves active
-            out: only an OME-Zarr store says which channels are on at first, in its own metadata.
+            One entry for each channel, in the order they are stored. The server says of a channel
+            what the file says of it, and leaves active out: only an OME-Zarr store says which
+            channels are on at first, in its own metadata.
           items:
             type: object
             additionalProperties: false
             properties:
               name: { type: string }
               color: { type: string, example: "#ffffff" }
+              inverted:
+                type: boolean
+                description: It is true for a scan in which 0 is white. The samples stay as they are.
               active: { type: boolean }
               window:
                 type: array
@@ -7676,17 +7679,6 @@ components:
           type: number
           format: double
           description: A stored code, not a physical value.
-        initial:
-          type: object
-          description: Where the viewer starts. The server does not send it yet.
-          additionalProperties: false
-          properties:
-            time: { type: integer }
-            index:
-              type: array
-              minItems: 3
-              maxItems: 3
-              items: { type: integer }
         images:
           type: array
           description: The pictures of a store that holds several.

@@ -83,11 +83,25 @@ type lensSpace struct {
 	Frame        string      `json:"frame"`
 }
 
+// lensChannel is what a file says of a channel. None says which channels should be on at first, so that
+// is left to the reader.
 type lensChannel struct {
+	Name  string `json:"name,omitempty"`
+	Color string `json:"color,omitempty"`
+	// Inverted is for scans in which 0 is white. Their samples stay as they are.
+	Inverted  bool        `json:"inverted,omitempty"`
 	Window    *[2]float64 `json:"window,omitempty"`
 	Slope     *float64    `json:"slope,omitempty"`
 	Intercept *float64    `json:"intercept,omitempty"`
 	Unit      string      `json:"unit,omitempty"`
+}
+
+// lensKnownChannels is the list if the file says anything of one of them, or else nil.
+func lensKnownChannels(channels []lensChannel) []lensChannel {
+	if slices.ContainsFunc(channels, func(channel lensChannel) bool { return channel != lensChannel{} }) {
+		return channels
+	}
+	return nil
 }
 
 type lensTime struct {

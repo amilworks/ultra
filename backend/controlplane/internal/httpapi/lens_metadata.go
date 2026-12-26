@@ -3,7 +3,6 @@ package httpapi
 import (
 	"encoding/binary"
 	"encoding/json"
-	"slices"
 	"strings"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/coarse"
@@ -76,14 +75,11 @@ func (picture *lensPicture) metadata(rule coarse.Rule) (map[string]string, error
 		}
 		multiscale["type"] = lensRules[rule]
 	}
-	ome := object{"version": "0.5", "multiscales": []object{multiscale}}
-	if slices.ContainsFunc(picture.channels, func(channel lensNamedChannel) bool {
-		return channel != (lensNamedChannel{})
-	}) {
-		ome["omero"] = object{"channels": picture.channels}
-	}
+	// What the file says of its channels is in the document. OME-Zarr has "omero" for it, but asks there for a
+	// window and a colour of each channel, which nobody knows of most files.
 	group, err := json.Marshal(object{
-		"zarr_format": 3, "node_type": "group", "attributes": object{"ome": ome},
+		"zarr_format": 3, "node_type": "group",
+		"attributes": object{"ome": object{"version": "0.5", "multiscales": []object{multiscale}}},
 	})
 	files[lensGroupFile] = string(group)
 	return files, err

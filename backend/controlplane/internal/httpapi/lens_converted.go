@@ -94,7 +94,7 @@ func (picture *lensPicture) matches(original derivativeSemantics) bool {
 // What the engine shows as depth may still be channels in the copy, because the program that writes it
 // goes by the words in the file. Then the picture has another size than the copy.
 func (picture *lensPicture) originalIn(content *tiff.File) (original *tiff.Picture, isOther bool) {
-	isNegative := len(picture.channels) > 0 && picture.channels[0].Inverted
+	isNegative := len(picture.facts.Channels) > 0 && picture.facts.Channels[0].Inverted
 	shape := picture.grids[0].shape
 	alike := 0
 	for _, inFile := range content.Pictures {
@@ -150,13 +150,14 @@ func (picture *lensPicture) setWrittenFacts(written derivativeSemantics) {
 	if !isWhole {
 		picture.facts.Notes = append(picture.facts.Notes, tiff.NoteDistances)
 	}
-	if len(picture.channels) != len(written.Channels) {
-		picture.channels = make([]lensNamedChannel, len(written.Channels))
+	channels := picture.facts.Channels
+	if len(channels) != len(written.Channels) {
+		channels = make([]lensChannel, len(written.Channels))
 	}
 	for i, channel := range written.Channels {
-		picture.channels[i].Label = lensForeignName(channel.Name)
-		picture.channels[i].Color = ""
+		channels[i].Name, channels[i].Color = lensForeignName(channel.Name), ""
 	}
+	picture.facts.Channels = lensKnownChannels(channels)
 	picture.facts.Name = ""
 }
 

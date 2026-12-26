@@ -52,7 +52,7 @@ below is `400`.
     },
     "channels": [
       {
-        "name": "CT", "color": "#ffffff",
+        "name": "CT", "color": "#ffffff", "inverted": false,
         // Only if the file itself says which channels are on at first.
         "active": true,
         "window": [-160, 240],
@@ -61,7 +61,6 @@ below is `400`.
     ],
     "time": { "step": 0.8, "unit": "second" },
     "no_data": -9999,
-    "initial": { "time": 0, "index": [45, 54, 45] },
     "images": [{ "path": "0", "name": "Overview" }],
     "notes": ["space:sform"]
   }
@@ -76,11 +75,11 @@ below is `400`.
 | `index_to_world` | Three rows of four numbers, row by row. Carries the index `(x, y, z, 1)` of a **sample centre** of level 0 to world coordinates |
 | `frame` | `patient`: +x right, +y front, +z head (RAS+). `image`: +x right, +y down, +z away |
 | `unit` | A unit name as OME-Zarr spells it. Left out when the file gives none; never guessed |
-| `channels` | One entry per channel in storage order, or left out. The server sends `window`, `slope`, `intercept` and `unit`. For now it puts the names and colours into `omero.channels` in the metadata |
+| `channels` | One entry per channel in storage order, or left out. The server sends `name`, `color`, `inverted`, `window`, `slope`, `intercept` and `unit`, each only if the file says so |
+| `inverted` | `true` for a scan in which 0 is white. The samples stay as they are |
 | `window` | In physical units, `[dark, bright]` |
 | `slope`, `intercept` | `physical = slope · code + intercept` |
 | `no_data` | A stored code, not a physical value. The server sends the one that GDAL writes into a TIFF |
-| `initial` | Where the viewer starts. The server does not send it yet |
 | `images` | The pictures in a file that holds several. `GET …/lens?image={path}` opens another one |
 | `notes` | Facts the interface discloses, as stable codes. The list is in section 4 |
 
@@ -234,10 +233,11 @@ Chunks are not compressed: they have the codec `bytes` and nothing else. The thr
 a colour picture share a chunk. A chunk at the end of an axis may reach beyond it; the server
 fills it up with zero bytes, and the reader ignores them.
 
-OME-Zarr asks for a `window` for each channel in `omero`. The server leaves it out: nobody
-knows a good one without reading all samples, and the browser finds one in the first level that
-it loads. If the file has one, it is in `ultra.channels`. Nor does the server say which channels are
-`active` at first: no such file says it, and the reader has a rule for that.
+What a file says of its channels is in `ultra.channels`. The server writes no `omero`: OME-Zarr asks
+there for a `window` and a `color` of each channel, and nobody knows a good window without reading
+all samples. The browser finds one in a part of them, by the rule in `picture.md`, "Automatic
+window". Nor does the server say which channels are `active` at first: no such file says it, and the
+reader has a rule for that.
 
 ### Chunks of level 0
 
@@ -377,7 +377,7 @@ is `415` with `disabled`.
   such as places of the stage, the pages follow each other as `z`, with the note `metadata:ignored`.
 - A plane that a TIFF names but does not hold is 0.
 - In some scans 0 is white. Their samples stay as they are, and their channels are marked with
-  `"inverted": true` in `omero`.
+  `"inverted": true`.
 - A straight line in the calibration of ImageJ becomes `slope`, `intercept` and `unit`. ImageJ
   uses one for 16-bit samples with a sign too, which it stores without the sign. The line that GDAL,
   a library for maps, writes into a file becomes the same, if the picture has one page beside its

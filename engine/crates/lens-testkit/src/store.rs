@@ -67,7 +67,6 @@ impl Phantom {
                 },
                 "channels": channels.collect::<Vec<_>>(),
                 "no_data": info.no_data,
-                "initial": { "time": info.initial_time, "index": info.initial_index },
             },
         });
         document.to_string()

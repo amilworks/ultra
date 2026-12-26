@@ -300,7 +300,6 @@ fn facts_of_the_server_win() {
             "slope": 0.5, "intercept": -1024, "unit": "HU",
         }],
         "no_data": -32768,
-        "initial": {"index": [3, 900, 7]},
         "notes": ["space:sform"],
     });
     let dataset = Dataset::open(&document(attributes, &[("0", array)], facts)).unwrap();
@@ -314,7 +313,6 @@ fn facts_of_the_server_win() {
     assert_eq!(channel.color, Some(Rgb([255, 136, 0])));
     assert_eq!(channel.scale.physical(2048.0), Some(0.0));
     assert_eq!(channel.window, Some(Window::new(-160.0, 240.0)));
-    assert_eq!(info.initial_index, UVec3::new(3, 19, 7), "limited to the grid");
     assert_eq!((info.voxel, info.exact, info.no_data), (VoxelType::I16, true, Some(-32768.0)));
 }
 
@@ -397,10 +395,42 @@ fn with_facts(shape: &[u64], dtype: &str, channels: Value, facts: Value) -> Sour
 }
 
 #[test]
+fn a_store_may_say_where_to_start() {
+    let first = |time: u32, z: u32| {
+        let attributes = json!({
+            "multiscales": [{"axes": ["t", "z", "y", "x"], "datasets": [{"path": "0"}]}],
+            "omero": {"rdefs": {"defaultT": time, "defaultZ": z}},
+        });
+        let array = array_v2(&[5, 30, 20, 10], &[1, 1, 20, 10], "|u1");
+        let dataset = Dataset::open(&document(attributes, &[("0", array)], json!({}))).unwrap();
+        (dataset.info().initial_time, dataset.info().initial_index)
+    };
+    assert_eq!(first(2, 11), (2, UVec3::new(5, 10, 11)));
+    assert_eq!(first(9, 900), (4, UVec3::new(5, 10, 29)), "limited to the grid");
+}
+
+#[test]
 fn a_scan_in_which_0_is_white_is_marked() {
     let info = with_channels(&[1, 1, 4, 4], "|u1", json!([{"inverted": true}]));
     assert!(info.channels[0].invert);
     assert!(!with_channels(&[1, 1, 4, 4], "|u1", json!([{}])).channels[0].invert);
+    let of_the_server = json!({"channels": [{"inverted": true}]});
+    assert!(with_facts(&[1, 1, 4, 4], "|u1", json!([{}]), of_the_server).channels[0].invert);
+}
+
+/// Most files say nothing by black, and mean a picture in grey by grey, whoever reads them.
+#[test]
+fn a_colour_of_the_server_means_the_same_as_one_of_a_store() {
+    let colors = ["#808080", "#000000", "#0000ff"];
+    let of_a_store: Value = colors.iter().map(|color| json!({"color": color})).collect();
+    let of_the_server = json!({"channels": of_a_store});
+    for info in [
+        with_channels(&[3, 1, 4, 4], "<u2", of_a_store),
+        with_facts(&[3, 1, 4, 4], "<u2", json!([]), of_the_server),
+    ] {
+        let colors: Vec<_> = info.channels.iter().map(|channel| channel.color).collect();
+        assert_eq!(colors, [Some(Rgb([255; 3])), None, Some(Rgb([0, 0, 255]))]);
+    }
 }
 
 #[test]

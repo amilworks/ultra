@@ -16,7 +16,7 @@ use crate::{
     container::Cut,
     document::{ChannelFacts, Document, Facts, ImageRef},
     json,
-    ngff::{AxisMeta, ChannelMeta, Image, LevelMeta, OmeroWindow},
+    ngff::{AxisMeta, ChannelMeta, Image, LevelMeta, OmeroWindow, full_color},
     samples::can_have,
     zarr::{ArrayError, ArrayMeta, DataType, Division},
 };
@@ -148,8 +148,7 @@ impl Dataset {
             notes.push("space:none".to_owned());
         }
         let size = geometries.first().map_or(UVec3::ONE, |level| level.size);
-        let first = facts.initial.unwrap_or_default();
-        let middle = UVec3::new(size.x / 2, size.y / 2, image.first_z.unwrap_or(size.z / 2));
+        let first = UVec3::new(size.x / 2, size.y / 2, image.first_z.unwrap_or(size.z / 2));
 
         let mut info = SourceInfo {
             voxel,
@@ -178,8 +177,8 @@ impl Dataset {
                 .no_data
                 .map(|code| base.meta.data_type.no_data(code))
                 .filter(|&code| can_have(base.meta.data_type, code)),
-            initial_time: first.time.or(image.first_time).unwrap_or(0).min(times.max(1) - 1),
-            initial_index: first.index.map_or(middle, UVec3::from).min(size - 1),
+            initial_time: image.first_time.unwrap_or(0).min(times.max(1) - 1),
+            initial_index: first.min(size - 1),
         };
         let mut arrays: Vec<LevelArray> = levels.into_iter().map(|(array, _)| array).collect();
         drop_useless_levels(&mut info, &mut arrays);
@@ -718,10 +717,10 @@ fn channel_infos(
             };
             ChannelInfo {
                 name: fact.name.or(file.name),
-                color: fact.color.or(file.color),
+                color: fact.color.and_then(full_color).or(file.color),
                 window,
                 active: fact.active.or(file.active),
-                invert: file.invert,
+                invert: fact.inverted.unwrap_or(file.invert),
                 scale,
                 unit: fact.unit,
             }

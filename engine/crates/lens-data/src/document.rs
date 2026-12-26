@@ -47,8 +47,6 @@ pub struct Facts {
     pub time: Option<TimeFacts>,
     /// A stored code that means "no data".
     pub no_data: Option<f64>,
-    /// What to show first.
-    pub initial: Option<Initial>,
     /// The pictures of a store that holds several.
     pub images: Vec<ImageRef>,
     /// Facts the interface discloses.
@@ -76,6 +74,8 @@ pub struct ChannelFacts {
     pub name: Option<String>,
     /// Its colour.
     pub color: Option<Rgb>,
+    /// Whether 0 is white, as in some scans.
+    pub inverted: Option<bool>,
     /// Whether it is shown at first.
     pub active: Option<bool>,
     /// The first display window, in physical units.
@@ -96,16 +96,6 @@ pub struct TimeFacts {
     /// Its unit.
     #[serde(default)]
     pub unit: Option<String>,
-}
-
-/// What to show first.
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Initial {
-    /// Time point.
-    pub time: Option<u32>,
-    /// Slices across x, y and z.
-    pub index: Option<[u32; 3]>,
 }
 
 /// One of several pictures in a store.

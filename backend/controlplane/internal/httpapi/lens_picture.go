@@ -49,10 +49,9 @@ type lensPicture struct {
 	// and for memory. If there is both, what it returns gives them back. It may be nil.
 	helper func(bytes int64) (release func())
 
-	spacing  [3]float64
-	units    [3]string
-	channels []lensNamedChannel
-	facts    lensFacts
+	spacing [3]float64
+	units   [3]string
+	facts   lensFacts
 }
 
 // lensGrid is a level in the file, and how it is cut into chunks.
@@ -60,15 +59,6 @@ type lensGrid struct{ shape, chunk [5]int64 }
 
 // lensBlock is a strip or a tile.
 type lensBlock struct{ width, height, bytes int64 }
-
-// lensNamedChannel is what a file says of a channel. None says which channels should be on at first, so
-// that is left to the reader.
-type lensNamedChannel struct {
-	Label string `json:"label,omitempty"`
-	Color string `json:"color,omitempty"`
-	// Inverted is for scans in which 0 is white. Their samples stay as they are.
-	Inverted bool `json:"inverted,omitempty"`
-}
 
 // setSpacing says how far samples lie apart, which is nil if nobody knows. Along an axis for which the
 // file gives no distance they are taken to be as close as along the finest other one. The reader does

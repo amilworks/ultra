@@ -85,14 +85,11 @@ func TestLensShowsTheCopyOfAFileFromAMicroscope(t *testing.T) {
 	if want := [5]float64{1, 1, 1.7, 0.22, 0.11}; level.scale != want {
 		t.Errorf("scale = %v, want %v", level.scale, want)
 	}
-	if group := document.Metadata["zarr.json"]; !strings.Contains(group, `"label":"DAPI"`) ||
-		!strings.Contains(group, `"label":"FITC"`) || !strings.Contains(group, `"unit":"micrometer"`) {
+	if group := document.Metadata["zarr.json"]; !strings.Contains(group, `"unit":"micrometer"`) {
 		t.Errorf("metadata = %s", group)
 	}
 	// The colours in the copy are those of the program that writes copies.
-	if group := document.Metadata["zarr.json"]; strings.Contains(group, `"color"`) {
-		t.Errorf("the channels have colours: %s", group)
-	}
+	checkLensJSON(t, "channels", lensTestJSON(t, document.Ultra.Channels), `[{"name": "DAPI"}, {"name": "FITC"}]`)
 	if document.Ultra.Name != "cells.nd2" {
 		t.Errorf("name = %q", document.Ultra.Name)
 	}
@@ -208,10 +205,8 @@ func TestLensSaysOfACopyWhatIsKnownOfTheFile(t *testing.T) {
 			if got := slices.Contains(document.Ultra.Notes, "space:ignored"); got != test.isLeftOut {
 				t.Errorf("notes = %q", document.Ultra.Notes)
 			}
-			if strings.Contains(group, "omebody") || !strings.Contains(group, `"label":"DAPI.tif"`) ||
-				!strings.Contains(group, `"label":"GFP.tif"`) {
-				t.Errorf("the names are wrong or have folders: %s", group)
-			}
+			checkLensJSON(t, "names without folders", lensTestJSON(t, document.Ultra.Channels),
+				`[{"name": "DAPI.tif"}, {"name": "GFP.tif"}]`)
 		})
 	}
 }
@@ -373,15 +368,16 @@ func TestLensSaysOfACopyWhatTheTIFFSays(t *testing.T) {
 		"name": "scan.tif", "no_data": 255, "notes": ["file:converted"],
 		"channels": [{"window": [-984, -664], "slope": 2, "intercept": -1024, "unit": "HU"}]
 	}`)
-	if group := document.Metadata["zarr.json"]; strings.Contains(group, "omero") || strings.Contains(group, "0.3528") {
+	if group := document.Metadata["zarr.json"]; strings.Contains(group, "0.3528") {
 		t.Errorf("the platform and the copy say more than the file: %s", group)
 	}
 	// Nobody can tell which of two pictures the copy holds, so there is what the platform wrote down.
 	other := lensTestPage{width: width, height: height, samples: []byte("another"), isPacked: true, isReduced: true}
-	if group := server.document(open(copied, other)).Metadata["zarr.json"]; !strings.Contains(group, "Channel 1") ||
-		strings.Contains(group, "0.3528") {
+	document = server.document(open(copied, other))
+	if group := document.Metadata["zarr.json"]; strings.Contains(group, "0.3528") {
 		t.Errorf("one of two pictures in the file: %s", group)
 	}
+	checkLensJSON(t, "channels of one of two", lensTestJSON(t, document.Ultra.Channels), `[{"name": "Channel 1"}]`)
 
 	const refused = `415 {"error":"lens_unsupported","reason":"no_coarse_level"}`
 	// Perhaps the numbers were turned round when 0 became black, and perhaps not.
@@ -390,8 +386,8 @@ func TestLensSaysOfACopyWhatTheTIFFSays(t *testing.T) {
 		t.Errorf("a copy that is black where the file is white: %s", got)
 	}
 	copied.isNegative = true
-	if group := server.document(open(copied)).Metadata["zarr.json"]; !strings.Contains(group, `"inverted":true`) {
-		t.Errorf("a copy that is white where the file is: %s", group)
+	if document := server.document(open(copied)); !document.Ultra.Channels[0].Inverted {
+		t.Errorf("a copy that is white where the file is: %s", lensTestJSON(t, document.Ultra))
 	}
 	// The platform and the engine do not agree on what is in this file.
 	scan.width++
@@ -475,10 +471,8 @@ func TestLensMarksACopyInWhichZeroIsWhite(t *testing.T) {
 	server := newLensTestServer(t, withLensTestFormats(lensFormatConverted))
 	id := server.upload("scan.nd2", []byte("what a microscope wrote"))
 	server.copied(id, "bioio", "uint8", info, tiff)
-	const want = `"omero":{"channels":[{"label":"X-ray","inverted":true}]}`
-	if group := server.document(id).Metadata["zarr.json"]; !strings.Contains(group, want) {
-		t.Errorf("the picture is described as %s, want %s", group, want)
-	}
+	checkLensJSON(t, "channels", lensTestJSON(t, server.document(id).Ultra.Channels),
+		`[{"name": "X-ray", "inverted": true}]`)
 }
 
 // TestLensShowsTheCopyOfAFileItCannotRead is about files of a format that the engine reads, of
@@ -598,7 +592,7 @@ func TestLensSaysOnlyTheNamesOfTheChannelsOfACopy(t *testing.T) {
 		names []any
 		want  string
 	}{
-		"names":              {[]any{"DAPI", "FITC", "Cy3"}, `{"channels": [{"label": "DAPI"}, {"label": "FITC"}, {"label": "Cy3"}, {}, {}]}`},
+		"names":              {[]any{"DAPI", "FITC", "Cy3"}, `[{"name": "DAPI"}, {"name": "FITC"}, {"name": "Cy3"}, {}, {}]`},
 		"channels, no names": {nil, "null"},
 	} {
 		for len(test.names) < 5 {
@@ -607,10 +601,6 @@ func TestLensSaysOnlyTheNamesOfTheChannelsOfACopy(t *testing.T) {
 		info["channel_names"] = test.names
 		id := server.upload("cells.nd2", []byte("what a microscope wrote"))
 		server.copied(id, "bioio", "uint16", info, tiff)
-		var group struct {
-			Attributes struct{ OME struct{ Omero any } }
-		}
-		server.parse(server.document(id), "zarr.json", &group)
-		checkLensJSON(t, name, lensTestJSON(t, group.Attributes.OME.Omero), test.want)
+		checkLensJSON(t, name, lensTestJSON(t, server.document(id).Ultra.Channels), test.want)
 	}
 }

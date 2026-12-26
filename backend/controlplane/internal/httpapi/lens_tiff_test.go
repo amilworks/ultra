@@ -135,13 +135,10 @@ func TestLensShowsATIFF(t *testing.T) {
 		t.Errorf("scale = %v, want %v", level.scale, want)
 	}
 	group := document.Metadata["zarr.json"]
-	for _, want := range []string{
-		`{"name":"z","type":"space","unit":"micrometer"}`, `"label":"DAPI"`, `"label":"GFP"`,
-	} {
-		if !strings.Contains(group, want) {
-			t.Errorf("the metadata lacks %s: %s", want, group)
-		}
+	if want := `{"name":"z","type":"space","unit":"micrometer"}`; !strings.Contains(group, want) {
+		t.Errorf("the metadata lacks %s: %s", want, group)
 	}
+	checkLensJSON(t, "channels", lensTestJSON(t, document.Ultra.Channels), `[{"name": "DAPI", "color": "#00ffff"}, {"name": "GFP", "color": "#00ffff"}]`)
 }
 
 func TestLensOpensThePicturesOfATIFF(t *testing.T) {

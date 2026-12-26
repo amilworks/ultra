@@ -17,7 +17,7 @@ from uuid import UUID
 from langchain_core.callbacks import AsyncCallbackHandler
 
 from ultra_deepagents.run.messages import role_of
-from ultra_deepagents.run.stream_events import is_coordinator_call
+from ultra_deepagents.run.stream_events import is_coordinator_call, made_by_a_tool
 
 TRACE_LENS_METADATA_SCHEMA_VERSION = 2
 TRACE_LENS_INPUT_PHASE = "logical_model_invocation_start"
@@ -270,8 +270,10 @@ class TraceLensInputCallback(AsyncCallbackHandler):
         **kwargs: Any,
     ) -> None:
         del serialized, run_id, parent_run_id, tags
-        step = _model_step(_mapping(metadata))
-        if self._saturated or not step:
+        metadata = metadata or {}
+        step = _model_step(metadata)
+        # What a tool asks a model is no input of an agent.
+        if self._saturated or not step or made_by_a_tool(metadata):
             return
         try:
             record = build_logical_model_input(messages, metadata, kwargs)

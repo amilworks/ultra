@@ -6,6 +6,7 @@ that a tool shows to the agent names them.
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import threading
 from collections.abc import Sequence
@@ -67,7 +68,10 @@ def _invoke_with_deadline(call: Any, *, timeout: float, slots: threading.Bounded
         finally:
             slots.release()
 
-    worker = threading.Thread(target=_run, name="vlm-invoke", daemon=True)
+    # As with asyncio.to_thread, the thread sees the context of its creator. LangChain keeps the
+    # run there that the call belongs to, and that counts its tokens.
+    context = contextvars.copy_context()
+    worker = threading.Thread(target=context.run, args=(_run,), name="vlm-invoke", daemon=True)
     try:
         worker.start()
     except BaseException:
@@ -99,6 +103,8 @@ class VisionClient:
 
     def __init__(self, settings: RuntimeSettings) -> None:
         self._model = build_vision_chat_model(settings)
+        # LangChain streams the answers when a run listens. The tools only want whole ones.
+        self._model.disable_streaming = True
         self._max_tokens = settings.qwen_vlm_max_tokens
         self._largest_budget = settings.qwen_vlm_max_input_tokens - 4000
         # An analysis of a hundred images fans out into many calls. No more of them are sent at a

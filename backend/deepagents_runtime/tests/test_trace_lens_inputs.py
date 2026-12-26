@@ -34,6 +34,7 @@ def _invoke(
     callback: TraceLensInputCallback,
     checkpoint_ns: str,
     *,
+    node: str = "model",
     run_id: UUID = CALLBACK_RUN_ID,
     messages: object | None = None,
     invocation_params: object | None = None,
@@ -50,10 +51,7 @@ def _invoke(
             {},
             messages if messages is not None else [[HumanMessage(content="SECRET_PROMPT")]],
             run_id=run_id,
-            metadata={
-                "langgraph_node": "model",
-                "langgraph_checkpoint_ns": checkpoint_ns,
-            },
+            metadata={"langgraph_node": node, "langgraph_checkpoint_ns": checkpoint_ns},
             **kwargs,
         )
     )
@@ -214,6 +212,19 @@ def test_callback_matches_concurrent_calls_in_reverse_completion_order() -> None
     assert first is not None
     assert second["logical_call_id"] == "run:model:second"
     assert first["logical_call_id"] == "run:model:first"
+
+
+def test_what_tools_ask_a_model_leaves_no_record() -> None:
+    callback = TraceLensInputCallback()
+    _invoke(callback, "model:one")
+    for index in range(TRACE_LENS_MAX_PENDING_CALLS + 1):
+        _invoke(callback, f"tools:{index}", node="tools", run_id=uuid4())
+
+    assert (
+        callback.take_exact_match({"langgraph_checkpoint_ns": "tools:0"}, logical_call_id="x")
+        is None
+    )
+    assert callback.take_exact_match({"langgraph_checkpoint_ns": "model:one"}, logical_call_id="x")
 
 
 def test_callback_fails_closed_on_mismatch_ambiguity_and_saturation() -> None:

@@ -20,16 +20,20 @@ def namespace_of(event: dict[str, Any]) -> list[str]:
     return namespace
 
 
-def is_coordinator_call(metadata: Mapping[str, Any] | None) -> bool:
-    """Whether the coordinator made this model call, and no subagent or tool.
+def made_by_a_tool(metadata: Mapping[str, Any]) -> bool:
+    """Whether a tool made this model call, by what LangGraph tells about its step."""
+    return metadata.get("langgraph_node") == "tools"
 
-    A callback only knows what LangGraph tells about the step. A subagent's step is part of a
-    step of the coordinator, and has the names of both, with ``|`` between them.
+
+def is_coordinator_call(metadata: Mapping[str, Any] | None) -> bool:
+    """Whether the coordinator itself made this model call.
+
+    The step of a subagent is part of a step of the coordinator, and has the names of both, with
+    ``|`` between them.
     """
     metadata = metadata or {}
-    return metadata.get("langgraph_node") != "tools" and "|" not in metadata.get(
-        "langgraph_checkpoint_ns", ""
-    )
+    nested = "|" in metadata.get("langgraph_checkpoint_ns", "")
+    return not nested and not made_by_a_tool(metadata)
 
 
 def note_subagent_name(lifecycle: dict[str, Any], subagent_names: dict[str, str]) -> None:
@@ -55,9 +59,15 @@ def new_text(event: dict[str, Any]) -> str:
 
 
 def is_context_summary(event: dict[str, Any]) -> bool:
-    """True for the model call that shortens a long context: its text is for the model alone."""
+    """True for the model call that shortens a long context."""
     _, metadata = event["params"]["data"]
     return bool(metadata.get("lc_source") == "summarization")
+
+
+def is_internal(event: dict[str, Any]) -> bool:
+    """True for a model call whose text only the model or a tool reads, and not the user."""
+    _, metadata = event["params"]["data"]
+    return is_context_summary(event) or made_by_a_tool(metadata)
 
 
 def finished_model_call(event: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]] | None:
@@ -67,8 +77,11 @@ def finished_model_call(event: dict[str, Any]) -> tuple[dict[str, Any], dict[str
     is LangGraph's (``ls_model_name``, ``langgraph_checkpoint_ns``, ...).
     """
     chunk, metadata = event["params"]["data"]
-    if isinstance(chunk, dict) and chunk["event"] == "message-finish":
-        return chunk, metadata
+    if isinstance(chunk, dict):
+        return (chunk, metadata) if chunk["event"] == "message-finish" else None
+    # A tool that does not stream the answer to its question gets it whole.
+    if isinstance(chunk, AIMessage) and made_by_a_tool(metadata):
+        return {"usage": chunk.usage_metadata}, metadata
     return None
 
 

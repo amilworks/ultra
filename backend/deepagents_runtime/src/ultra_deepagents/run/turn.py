@@ -33,7 +33,7 @@ from ultra_deepagents.run.stream_events import (
     finish_reason_of,
     finish_reason_of_state,
     finished_model_call,
-    is_context_summary,
+    is_internal,
     namespace_of,
     new_text,
     note_subagent_name,
@@ -173,7 +173,7 @@ class _Turn:
             await self.run.emit.send(subagent_event)
         elif not namespace_of(event) and (text := new_text(event)):
             self.watch.expect_output()
-            if not is_context_summary(event):
+            if not is_internal(event):
                 await self._write(self.protocol_guard.feed(text))
 
     async def _write(self, text: str) -> None:
@@ -186,7 +186,7 @@ class _Turn:
     async def _take_finished_call(
         self, event: dict[str, Any], finish: dict[str, Any], metadata: dict[str, Any]
     ) -> None:
-        """Every model call, also one of a subagent, reports what it took."""
+        """Every model call, also one of a subagent or a tool, reports what it took."""
         self.finish_reason = finish_reason_of(finish.get("metadata") or {}) or self.finish_reason
         settings = self.run.settings
         model = str(metadata.get("ls_model_name") or "")

@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-import json
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fake_agent import TitleModel
+from fake_agent import FakeAgent, Published, TitleModel, run_of
+from langchain_core.messages import AIMessage
+from ultra_deepagents.run.finish import complete
+from ultra_deepagents.run.recovery import RunState
+from ultra_deepagents.run.usage import TokenUsage
 from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.title_generation import (
     ConversationTitle,
@@ -18,27 +20,12 @@ from ultra_deepagents.title_generation import (
 RARESPOT = "Run RareSpot on this prairie dog image and discuss burrow detections."
 
 
-class AskedModel(TitleModel):
-    """Gives its titles in order, and keeps what it was asked."""
-
-    def __init__(self, *titles: str | Exception) -> None:
-        self.titles = list(titles)
-        self.asked: list[str] = []
-
-    async def ainvoke(self, messages: Any) -> SimpleNamespace:
-        self.asked.append("\n".join(message["content"] for message in messages))
-        title = self.titles.pop(0)
-        if isinstance(title, Exception):
-            raise title
-        return SimpleNamespace(content=json.dumps({"title": title}))
-
-
 class SilentModel(TitleModel):
     """Never answers."""
 
     canceled = False
 
-    async def ainvoke(self, _messages: Any) -> SimpleNamespace:
+    async def ainvoke(self, _messages: Any) -> AIMessage:
         try:
             await asyncio.sleep(3600)
         except asyncio.CancelledError:
@@ -82,7 +69,7 @@ def _title(
 
 
 def test_the_model_is_asked_while_the_run_has_no_answer_yet():
-    model = AskedModel("RareSpot Prairie Dog Analysis")
+    model = TitleModel("RareSpot Prairie Dog Analysis")
 
     result = _title(model, RARESPOT, answer="Detected prairie dogs and burrows.")
 
@@ -93,7 +80,7 @@ def test_the_model_is_asked_while_the_run_has_no_answer_yet():
 
 
 def test_a_title_without_a_subject_is_asked_for_again_with_the_answer():
-    model = AskedModel("Image Content Analysis", "CT Head Scan Analysis")
+    model = TitleModel("Image Content Analysis", "CT Head Scan Analysis")
     overlay = {"kind": "figure", "title": "Overlay", "path": "a.png", "tool_name": "collector"}
 
     result = _title(
@@ -110,8 +97,41 @@ def test_a_title_without_a_subject_is_asked_for_again_with_the_answer():
     assert "Artifacts/tools: figure Overlay a.png collector" in model.asked[1]
 
 
+def test_a_run_counts_what_its_title_took():
+    model = TitleModel(
+        "Image Content Analysis",
+        "CT Head Scan Analysis",
+        usage={"input_tokens": 71, "output_tokens": 9, "total_tokens": 80},
+    )
+
+    async def scenario() -> Published:
+        events = Published()
+        run = run_of(FakeAgent(), events)
+        title = ConversationTitle(
+            "run", run.settings, goal="Describe this.", messages=[], model_factory=lambda _: model
+        )
+        title.start()
+        state = RunState([], from_checkpoint=False, usage=TokenUsage(1000, 50, 1050))
+        await complete(run, state, "This is a head CT.", title)
+        return events
+
+    title_usage, completed = asyncio.run(scenario())
+
+    assert title_usage["event_kind"] == "run.token_usage"
+    assert title_usage["payload"] == {
+        "usage_event_id": "run:title",
+        "input_tokens": 142,
+        "output_tokens": 18,
+        "total_tokens": 160,
+        "model": "deepseek_v4",
+        "provider": "openai-compatible",
+    }
+    assert completed["payload"]["conversation_title"] == "CT Head Scan Analysis"
+    assert completed["payload"]["usage"]["total_tokens"] == 1050 + 160
+
+
 def test_the_first_title_stays_when_the_second_is_no_better():
-    model = AskedModel("Image Content Analysis", "Image Data Overview")
+    model = TitleModel("Image Content Analysis", "Image Data Overview")
 
     result = _title(model, "Describe this image.", answer="It is an image.")
 
@@ -124,7 +144,7 @@ def test_a_run_whose_title_model_fails_gets_a_title_of_its_words(caplog):
         "save the weights, and plot training curves."
     )
 
-    result = _title(AskedModel(RuntimeError("SECRET at /private/path")), goal)
+    result = _title(TitleModel(RuntimeError("SECRET at /private/path")), goal)
 
     assert result.title == "UNet Segmentation Training"
     assert result.to_payload() == {
@@ -139,7 +159,7 @@ def test_a_run_whose_title_model_fails_gets_a_title_of_its_words(caplog):
 
 def test_a_title_of_words_also_knows_the_answer():
     result = _title(
-        AskedModel(RuntimeError("away")),
+        TitleModel(RuntimeError("away")),
         "Process the uploaded microscopy data as discussed.",
         answer="Trained a compact UNet segmentation model on the masks and saved weights.",
     )
@@ -179,7 +199,7 @@ def test_a_run_that_ends_early_stops_the_call_of_the_title_model():
     [(True, "assistant", "thread_already_titled"), (False, "user", "disabled")],
 )
 def test_the_model_is_not_asked_when_nobody_needs_its_title(enabled, role, reason):
-    model = AskedModel()
+    model = TitleModel()
 
     result = _title(
         model,

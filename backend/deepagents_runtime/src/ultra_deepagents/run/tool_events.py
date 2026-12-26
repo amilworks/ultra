@@ -16,7 +16,7 @@ from ultra_deepagents.run.payloads import (
     without_empty,
 )
 from ultra_deepagents.run.stream_events import (
-    is_context_summary,
+    is_internal,
     namespace_of,
     new_text,
     subagent_of,
@@ -133,7 +133,7 @@ def subagent_text_event(
     if not subagent_name:
         return None
     text = new_text(event)
-    if not text or is_context_summary(event):
+    if not text or is_internal(event):
         return None
     _, metadata = event["params"]["data"]
     return events.subagent_message_delta(

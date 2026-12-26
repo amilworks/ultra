@@ -4,7 +4,6 @@ import asyncio
 import json
 import threading
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -210,20 +209,6 @@ def test_run_job_envelope_ignores_fields_it_does_not_know():
     older = {**payload, "evaluation_profile": "materials_cleanroom_v1"}
 
     assert RunJobEnvelope.from_dict(older) == RunJobEnvelope.from_dict(payload)
-
-
-class FakeConversationTitleResponse:
-    content = '{"title": "RareSpot Prairie Dog Analysis"}'
-
-
-class FakeConversationTitleModel(TitleModel):
-    async def ainvoke(self, messages):
-        joined = "\n".join(str(message.get("content", "")) for message in messages)
-        assert "Run RareSpot on this prairie dog image" in joined
-        # The title call runs concurrently with the run, so its prompt contains
-        # only the request — never the assistant result.
-        assert "RareSpot completed with burrow overlays." not in joined
-        return FakeConversationTitleResponse()
 
 
 async def _run_fake_job(tmp_path: Path, *, user_profile=None, **settings):
@@ -766,6 +751,8 @@ def test_run_job_passes_configured_langgraph_recursion_limit(tmp_path: Path):
 
 
 def test_run_job_includes_generated_conversation_title_in_completed_event(tmp_path: Path):
+    title_model = TitleModel("RareSpot Prairie Dog Analysis")
+
     async def scenario():
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
@@ -798,7 +785,7 @@ def test_run_job_includes_generated_conversation_title_in_completed_event(tmp_pa
             agent_factory=lambda *_args, **_kwargs: FakeAgent(
                 [answer("RareSpot completed with burrow overlays.")]
             ),
-            title_model_factory=lambda _settings: FakeConversationTitleModel(),
+            title_model_factory=lambda _settings: title_model,
         )
         return published
 
@@ -810,18 +797,16 @@ def test_run_job_includes_generated_conversation_title_in_completed_event(tmp_pa
         "strategy": "llm",
         "model": "deepseek_v4",
     }
+    # The title call runs concurrently with the run, so its prompt contains
+    # only the request — never the assistant result.
+    [asked] = title_model.asked
+    assert "Run RareSpot on this prairie dog image" in asked
+    assert "RareSpot completed with burrow overlays." not in asked
 
 
 def test_notes_run_title_generation_never_receives_note_derived_answer(tmp_path: Path):
     sentinel = "NOTE_ONLY_SENTINEL_MUST_STAY_OUT_OF_TITLE"
-    title_prompts: list[str] = []
-
-    class CapturingTitleModel(TitleModel):
-        model_name = "deepseek_v4"
-
-        async def ainvoke(self, messages):
-            title_prompts.append("\n".join(str(message.get("content", "")) for message in messages))
-            return SimpleNamespace(content='{"title": "Data Analysis"}')
+    title_model = TitleModel("Data Analysis")
 
     async def scenario():
         settings = RuntimeSettings(
@@ -854,20 +839,19 @@ def test_notes_run_title_generation_never_receives_note_derived_answer(tmp_path:
             settings,
             publish_event=publish,
             agent_factory=lambda *_args, **_kwargs: FakeAgent([text_delta(sentinel)]),
-            title_model_factory=lambda _settings: CapturingTitleModel(),
+            title_model_factory=lambda _settings: title_model,
         )
         return response, published
 
     response, events = asyncio.run(scenario())
 
     assert response == sentinel
-    assert title_prompts
-    assert all(sentinel not in prompt for prompt in title_prompts)
+    [asked] = title_model.asked
+    assert sentinel not in asked
     completed = events[-1]
     assert completed["event_kind"] == "run.completed"
     assert completed["payload"]["response_text"] == sentinel
     assert sentinel not in completed["payload"]["conversation_title"]
-    assert len(title_prompts) == 1
 
 
 def test_notes_run_ignores_checkpoint_and_steering_while_general_run_retains_them(

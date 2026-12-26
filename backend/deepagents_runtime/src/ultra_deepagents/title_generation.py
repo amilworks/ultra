@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ultra_deepagents.run.messages import message_text, role_of
+from ultra_deepagents.run.usage import TokenUsage
 from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.words import whole_words
 
@@ -138,6 +139,8 @@ class ConversationTitle:
         self._is_new = all(role_of(message) != "assistant" for message in messages)
         self._model_factory = model_factory
         self._call: asyncio.Task[tuple[str, str]] | None = None
+        # What the model took for its titles so far.
+        self.usage = TokenUsage()
 
     def start(self) -> None:
         # The control plane ignores a title for a conversation that has one.
@@ -202,7 +205,9 @@ class ConversationTitle:
         ]
         # A limit of 0 means none.
         async with asyncio.timeout(self._settings.title_generation_timeout_seconds or None):
-            return message_text(await model.ainvoke(messages))
+            answer = await model.ainvoke(messages)
+        self.usage += TokenUsage.read(answer.usage_metadata, model=self._settings.openai_model)
+        return message_text(answer)
 
     def _prompt(self, answer: str, outputs: Sequence[dict[str, Any]]) -> str:
         sections = [

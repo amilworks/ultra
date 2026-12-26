@@ -266,13 +266,27 @@ def answer(text: str) -> Event:
 
 
 class TitleModel:
-    """A chat model as the title uses it. This one has no title, so the run takes its keywords."""
+    """A chat model as the title uses it: gives its titles in order, and keeps what it was asked.
+
+    When it has none, the run takes its keywords.
+    """
+
+    def __init__(self, *titles: str | Exception, usage: dict[str, int] | None = None) -> None:
+        self.asked: list[str] = []
+        self._titles = list(titles)
+        self._usage = usage
 
     def bind(self, **_settings: Any) -> TitleModel:
         return self
 
-    async def ainvoke(self, _messages: Any) -> SimpleNamespace:
-        return SimpleNamespace(content="")
+    async def ainvoke(self, messages: list[dict[str, str]]) -> AIMessage:
+        self.asked.append("\n".join(message["content"] for message in messages))
+        if not self._titles:
+            return AIMessage("")
+        title = self._titles.pop(0)
+        if isinstance(title, Exception):
+            raise title
+        return AIMessage(json.dumps({"title": title}), usage_metadata=self._usage)
 
 
 class ScriptedModel(BaseChatModel):

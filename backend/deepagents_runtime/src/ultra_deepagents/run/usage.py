@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from ultra_deepagents.run.stream_events import is_context_summary
+from ultra_deepagents.run.stream_events import is_context_summary, made_by_a_tool
 
 
 @dataclass(frozen=True)
@@ -59,12 +59,14 @@ def usage_event_id(run_id: str, event: dict[str, Any]) -> str:
 
     The step is the same when a run is delivered again or goes on from its checkpoint, so the
     control plane and the browser count the call once. A step that has to shorten its context
-    first makes two calls.
+    first makes two calls. A tool can make many, which have names of their own.
     """
-    _, metadata = event["params"]["data"]
+    message, metadata = event["params"]["data"]
     step = metadata["langgraph_checkpoint_ns"]
     if is_context_summary(event):
         step = f"{step}:summary"
+    elif made_by_a_tool(metadata):
+        step = f"{step}:{metadata.get('run_id') or message.id}"
     return f"{run_id}:model:{_stable_id_component(step)}"
 
 

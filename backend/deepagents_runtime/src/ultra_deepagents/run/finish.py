@@ -25,14 +25,23 @@ async def deliver_answer(run: Run, state: RunState, last_turn: TurnResult) -> st
 
 
 async def complete(run: Run, state: RunState, answer: str, title: ConversationTitle) -> None:
-    """Send the last event of the run."""
+    """Find the title of the conversation, and send the last event of the run."""
     # The title stays when the Notes are gone, so it must not come from what they say.
     found = await (title.result("", []) if run.reads_notes else title.result(answer, state.outputs))
+    if title.usage:
+        # No step of the graph asked for it, so no event of a turn has counted it.
+        await run.emit.send(
+            events.token_usage(
+                title.usage,
+                usage_event_id=f"{run.context.run_id}:title",
+                provider=run.settings.model_provider_id,
+            )
+        )
     await run.emit.send(
         events.run_completed(
             answer,
             conversation_title=found.title,
             title_generation=found.to_payload(),
-            usage=state.usage,
+            usage=state.usage + title.usage,
         )
     )

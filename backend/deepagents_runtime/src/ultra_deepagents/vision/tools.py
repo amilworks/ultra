@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Callable, Iterable, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from langchain_core.runnables.config import ContextThreadPoolExecutor
 from langchain_core.tools import BaseTool, StructuredTool
 
 from ultra_deepagents.context import AgentRunContext
@@ -211,7 +211,8 @@ class VisionTools:
 
         most = self._settings.qwen_vlm_max_images_per_call
         batches = [pictures[first : first + most] for first in range(0, len(pictures), most)]
-        with ThreadPoolExecutor(max_workers=self._settings.qwen_vlm_max_concurrency) as pool:
+        most_at_once = self._settings.qwen_vlm_max_concurrency
+        with ContextThreadPoolExecutor(max_workers=most_at_once) as pool:
             answers = list(pool.map(screen, batches))
         if len(failures) == len(batches):
             raise failures[0]

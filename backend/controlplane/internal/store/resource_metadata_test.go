@@ -177,6 +177,55 @@ func TestMemoryViewerCalibrationCASRejectsMissingOrReplacedSourceSHA(t *testing.
 	}
 }
 
+// Nobody has seen what was saved for the old content, so nobody can be asked for its revision.
+func TestMemoryCalibrationsMakeRoomForThoseOfANewContent(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	revision := 0
+	for name, test := range map[string]struct {
+		saved, patch domain.JSONMap
+		change       func(*domain.MergeResourceMetadataInput)
+	}{
+		"ultra_viewer_calibration_v1": {
+			saved: viewerCalibrationPatch("old-sha", 4, 100),
+			patch: viewerCalibrationPatch("new-sha", 1, 200),
+			change: func(input *domain.MergeResourceMetadataInput) {
+				input.SelectionExpectedRevisions = map[string]int{"c0:t0": 0}
+			},
+		},
+		"ultra_scene3d_calibration_v1": {
+			saved: scene3dCalibrationPatch("old-sha", 4, 0.5),
+			patch: scene3dCalibrationPatch("new-sha", 1, 0.25),
+			change: func(input *domain.MergeResourceMetadataInput) {
+				input.Scene3dExpectedRevision = &revision
+			},
+		},
+	} {
+		memory := NewMemoryStore()
+		if _, err := memory.UpsertResource(ctx, domain.UpsertResourceInput{
+			ResourceID: "file", OriginalName: "file", SHA256: "new-sha",
+			OwnerUserID: "user-1", OwnerOrgID: "org-1", Status: "active", Metadata: test.saved,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		input := domain.MergeResourceMetadataInput{
+			ResourceID: "file", UserID: "user-1", OrgID: "org-1",
+			Patch: test.patch, ExpectedSourceSHA256: "new-sha",
+		}
+		test.change(&input)
+		resource, err := memory.MergeResourceMetadataForUser(ctx, input)
+		if err != nil {
+			t.Errorf("%s: %v, want what is saved for the new content", name, err)
+			continue
+		}
+		calibration, _ := resourceMetadataMap(resource.Metadata[name])
+		if calibration["source_sha256"] != "new-sha" {
+			t.Errorf("%s = %#v, want the new one", name, calibration)
+		}
+	}
+}
+
 func scene3dCalibrationPatch(sha string, revision int, scale float64) domain.JSONMap {
 	return domain.JSONMap{
 		"ultra_scene3d_calibration_v1": domain.JSONMap{

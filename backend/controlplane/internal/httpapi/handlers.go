@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"archive/zip"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -30,7 +29,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode"
 
@@ -10696,112 +10694,6 @@ func maybeDecompressNiftiSidecar(
 			ctx, root, resourceID, sourceSHA256, srcPath, dst,
 		)
 	}()
-}
-
-func buildDecompressedNiftiSidecar(ctx context.Context, srcPath, dst string) (err error) {
-	directoryPath := filepath.Clean(filepath.Dir(dst))
-	rootPath := filepath.Dir(directoryPath)
-	if filepath.Base(directoryPath) != resources.DerivedDir || !filepath.IsAbs(rootPath) {
-		return errors.New("NIfTI sidecar destination is outside the managed derived namespace")
-	}
-	uploadRoot, err := os.OpenRoot(rootPath)
-	if err != nil {
-		return err
-	}
-	defer uploadRoot.Close()
-	if err := uploadRoot.MkdirAll(resources.DerivedDir, 0o755); err != nil {
-		return err
-	}
-	directory, err := uploadRoot.OpenRoot(resources.DerivedDir)
-	if err != nil {
-		return err
-	}
-	defer directory.Close()
-	destinationName := filepath.Base(dst)
-	temporaryName := destinationName + ".tmp"
-	if info, statErr := directory.Lstat(destinationName); statErr == nil {
-		if !info.Mode().IsRegular() {
-			return errors.New("NIfTI sidecar destination is not a regular file")
-		}
-		if info.Size() > 0 {
-			return nil
-		}
-		if err := directory.Remove(destinationName); err != nil {
-			return err
-		}
-	} else if !errors.Is(statErr, os.ErrNotExist) {
-		return statErr
-	}
-	sourceRelative, ok := resources.RelativePath(rootPath, srcPath)
-	if !ok {
-		return errors.New("NIfTI source is outside the managed upload root")
-	}
-	if err := resources.ValidateSourcePath(uploadRoot, sourceRelative, false); err != nil {
-		return err
-	}
-	in, err := uploadRoot.Open(sourceRelative)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = in.Close() }()
-	// Abort a hung/slow decompress when ctx expires by closing the source, which
-	// surfaces as a read error in the io.Copy below (the tmp file is then cleaned up).
-	stop := make(chan struct{})
-	defer close(stop)
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = in.Close()
-		case <-stop:
-		}
-	}()
-	zr, err := gzip.NewReader(in)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = zr.Close() }()
-	if info, statErr := directory.Lstat(temporaryName); statErr == nil {
-		if !info.Mode().IsRegular() {
-			return errors.New("NIfTI sidecar temporary path is not a regular file")
-		}
-		if err := directory.Remove(temporaryName); err != nil {
-			return err
-		}
-	} else if !errors.Is(statErr, os.ErrNotExist) {
-		return statErr
-	}
-	out, err := directory.OpenFile(
-		temporaryName,
-		os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW,
-		0o600,
-	)
-	if err != nil {
-		return err
-	}
-	committed := false
-	defer func() {
-		_ = out.Close()
-		if !committed {
-			_ = directory.Remove(temporaryName)
-		}
-	}()
-	if _, err := io.Copy(out, zr); err != nil { // streaming copy, O(1) memory
-		return err
-	}
-	if err := out.Sync(); err != nil {
-		return err
-	}
-	if err := out.Close(); err != nil {
-		return err
-	}
-	if err := directory.Rename(temporaryName, destinationName); err != nil { // atomic publish
-		return err
-	}
-	if err := resources.SyncDirectory(directory); err != nil {
-		return err
-	}
-	committed = true
-	return nil
 }
 
 func parseUploadScalarChannelIndex(r *http.Request) int {

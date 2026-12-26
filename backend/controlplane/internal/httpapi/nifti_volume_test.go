@@ -49,17 +49,24 @@ func niftiVoxels(t *testing.T, path string, time int, identity niftiDecompressed
 	return imagingtest.Uint16s(voxels)
 }
 
+// unpackNow does what the server does in the background after somebody opened a packed time series.
+func unpackNow(identity niftiDecompressedSidecarIdentity, source, sidecar string) error {
+	return buildAndPublishDecompressedNiftiSidecar(
+		context.Background(), identity.root, identity.resourceID, identity.sourceSHA256, source, sidecar,
+	)
+}
+
 func TestNiftiDecompressSidecarServesRandomAccess(t *testing.T) {
 	dir := t.TempDir()
 	gz := filepath.Join(dir, "series.nii.gz")
-	identity := niftiDecompressedSidecarIdentity{
-		root: dir, resourceID: "file_series", sourceSHA256: strings.Repeat("a", 64),
-	}
 	values := make([]uint16, 2*2*2*4) // 4 timepoints
 	for i := range values {
 		values[i] = uint16(i + 1)
 	}
 	imagingtest.WriteUint16Nifti(t, gz, 4, 2, 2, 2, 4, 1, values, true)
+	identity := niftiDecompressedSidecarIdentity{
+		root: dir, resourceID: "file_series", sourceSHA256: testFileSHA256(t, gz),
+	}
 
 	// No sidecar yet: streaming path still serves correctly.
 	if readyDecompressedNiftiSidecar(identity) != "" {
@@ -70,7 +77,7 @@ func TestNiftiDecompressSidecarServesRandomAccess(t *testing.T) {
 	if !ok {
 		t.Fatal("valid sidecar identity was rejected")
 	}
-	if err := buildDecompressedNiftiSidecar(context.Background(), gz, dst); err != nil {
+	if err := unpackNow(identity, gz, dst); err != nil {
 		t.Fatalf("build sidecar: %v", err)
 	}
 	ready := readyDecompressedNiftiSidecar(identity)
@@ -98,10 +105,11 @@ func TestNiftiDecompressSidecarServesRandomAccess(t *testing.T) {
 func TestNiftiDecompressSidecarRejectsSymlinkPublicationPaths(t *testing.T) {
 	dir := t.TempDir()
 	gz := filepath.Join(dir, "series.nii.gz")
+	values := []uint16{1, 2, 3, 4, 5, 6, 7, 8}
+	imagingtest.WriteUint16Nifti(t, gz, 3, 2, 2, 2, 1, 1, values, true)
 	identity := niftiDecompressedSidecarIdentity{
-		root: dir, resourceID: "file_series_symlink", sourceSHA256: strings.Repeat("d", 64),
+		root: dir, resourceID: "file_series_symlink", sourceSHA256: testFileSHA256(t, gz),
 	}
-	imagingtest.WriteUint16Nifti(t, gz, 3, 2, 2, 2, 1, 1, []uint16{1, 2, 3, 4, 5, 6, 7, 8}, true)
 	dst, ok := niftiDecompressedSidecarPath(identity)
 	if !ok {
 		t.Fatal("valid sidecar identity was rejected")
@@ -119,7 +127,7 @@ func TestNiftiDecompressSidecarRejectsSymlinkPublicationPaths(t *testing.T) {
 	if ready := readyDecompressedNiftiSidecar(identity); ready != "" {
 		t.Fatalf("symlink sidecar was treated as ready: %q", ready)
 	}
-	if err := buildDecompressedNiftiSidecar(context.Background(), gz, dst); err == nil {
+	if err := unpackNow(identity, gz, dst); err == nil {
 		t.Fatal("expected symlink sidecar destination to be rejected")
 	}
 	if got, err := os.ReadFile(external); err != nil || string(got) != "do not replace" {
@@ -129,14 +137,25 @@ func TestNiftiDecompressSidecarRejectsSymlinkPublicationPaths(t *testing.T) {
 	if err := os.Remove(dst); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(external, dst+".tmp"); err != nil {
+	stage, err := niftiSidecarStageName(identity.resourceID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := buildDecompressedNiftiSidecar(context.Background(), gz, dst); err == nil {
-		t.Fatal("expected symlink sidecar temporary path to be rejected")
+	if err := os.Symlink(external, filepath.Join(filepath.Dir(dst), stage)); err != nil {
+		t.Fatal(err)
+	}
+	// A link in the place of the unfinished copy is removed, not followed.
+	if err := unpackNow(identity, gz, dst); err != nil {
+		t.Fatalf("build sidecar beside a leftover link: %v", err)
 	}
 	if got, err := os.ReadFile(external); err != nil || string(got) != "do not replace" {
 		t.Fatalf("external temporary destination changed: %q, err=%v", got, err)
+	}
+	if ready := readyDecompressedNiftiSidecar(identity); ready != dst {
+		t.Fatalf("sidecar not ready: %q", ready)
+	}
+	if got := niftiVoxels(t, gz, 0, identity); !slices.Equal(got, values) {
+		t.Fatalf("via sidecar = %v, want %v", got, values)
 	}
 }
 
@@ -144,10 +163,10 @@ func TestNiftiDecompressSidecarRejectsSymlinkedDerivedAncestor(t *testing.T) {
 	root := t.TempDir()
 	external := t.TempDir()
 	gz := filepath.Join(root, "series.nii.gz")
-	identity := niftiDecompressedSidecarIdentity{
-		root: root, resourceID: "file_series_ancestor", sourceSHA256: strings.Repeat("e", 64),
-	}
 	imagingtest.WriteUint16Nifti(t, gz, 3, 2, 2, 2, 1, 1, []uint16{1, 2, 3, 4, 5, 6, 7, 8}, true)
+	identity := niftiDecompressedSidecarIdentity{
+		root: root, resourceID: "file_series_ancestor", sourceSHA256: testFileSHA256(t, gz),
+	}
 	if err := os.Symlink(external, filepath.Join(root, resources.DerivedDir)); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
@@ -158,7 +177,7 @@ func TestNiftiDecompressSidecarRejectsSymlinkedDerivedAncestor(t *testing.T) {
 	if ready := readyDecompressedNiftiSidecar(identity); ready != "" {
 		t.Fatalf("symlinked derived ancestor was treated as ready: %q", ready)
 	}
-	if err := buildDecompressedNiftiSidecar(context.Background(), gz, dst); err == nil {
+	if err := unpackNow(identity, gz, dst); err == nil {
 		t.Fatal("expected symlinked derived ancestor to be rejected")
 	}
 	entries, err := os.ReadDir(external)
@@ -429,7 +448,7 @@ func TestNiftiDecompressedSidecarDoesNotAliasNestedResource(t *testing.T) {
 	imagingtest.WriteUint16Nifti(t, gz, 3, 2, 2, 2, 1, 1, ownedValues, true)
 	imagingtest.WriteUint16Nifti(t, legacyCollision, 3, 2, 2, 2, 1, 1, otherValues, false)
 	identity := niftiDecompressedSidecarIdentity{
-		root: root, resourceID: "file_nested_gzip", sourceSHA256: strings.Repeat("c", 64),
+		root: root, resourceID: "file_nested_gzip", sourceSHA256: testFileSHA256(t, gz),
 	}
 	dst, ok := niftiDecompressedSidecarPath(identity)
 	if !ok {
@@ -441,7 +460,7 @@ func TestNiftiDecompressedSidecarDoesNotAliasNestedResource(t *testing.T) {
 	if got := niftiVoxels(t, gz, 0, identity); !slices.Equal(got, ownedValues) {
 		t.Fatalf("gzip source rendered through unrelated resource: got %v want %v", got, ownedValues)
 	}
-	if err := buildDecompressedNiftiSidecar(context.Background(), gz, dst); err != nil {
+	if err := unpackNow(identity, gz, dst); err != nil {
 		t.Fatal(err)
 	}
 	if got := niftiVoxels(t, gz, 0, identity); !slices.Equal(got, ownedValues) {

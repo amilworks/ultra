@@ -60,20 +60,15 @@ class FakeStream:
 
     def __init__(self, events: AsyncIterator[Event]) -> None:
         self._events = events
-        self.aborted = False
 
     def __aiter__(self) -> AsyncIterator[Event]:
         return self._events
-
-    async def abort(self) -> None:
-        self.aborted = True
-        await self._events.aclose()
 
     async def __aenter__(self) -> FakeStream:
         return self
 
     async def __aexit__(self, *_exc_info: object) -> None:
-        await self.abort()
+        await self._events.aclose()
 
 
 class FakeAgent:

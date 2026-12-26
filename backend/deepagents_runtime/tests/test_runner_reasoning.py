@@ -10,6 +10,7 @@ import pytest
 from fake_agent import AgentCall, FakeAgent, answer, text_delta, tool_finished, tool_started
 from langchain_core.messages import AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
+from ultra_deepagents import runner
 from ultra_deepagents.code_execution.progress import ExecuteProgressEvent
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.reasoning_stream import (
@@ -465,6 +466,31 @@ def test_stream_agent_attempt_publishes_reasoning_before_answer():
     assert [event["sequence"] for event in published] == [1, 2]
 
 
+def test_stream_agent_attempt_publishes_pending_reasoning_of_a_failed_turn():
+    published: list[dict[str, Any]] = []
+
+    async def publish_event(event: dict[str, Any]) -> None:
+        published.append(event)
+
+    async def failing_turn(call: AgentCall):
+        await call.reason("The sample is too thin.", finished=False)
+        raise RuntimeError("graph failed")
+        yield  # pragma: no cover
+
+    with pytest.raises(RuntimeError, match="graph failed"):
+        asyncio.run(
+            _stream_agent_attempt(
+                FakeAgent(failing_turn),
+                messages=[{"role": "user", "content": "Measure the sample."}],
+                context=_context(),
+                sequencer=RunEventSequencer("run_reasoning_test"),
+                publish_event=publish_event,
+            )
+        )
+
+    assert [event["payload"]["text"] for event in published] == ["The sample is too thin."]
+
+
 def test_stream_agent_attempt_redacts_notes_reasoning_and_disables_input_trace():
     published: list[dict[str, Any]] = []
     sentinel = "NOTE_SENTINEL_ONLY_IN_PRIVATE_REASONING"
@@ -561,10 +587,13 @@ def test_stream_agent_attempt_rejects_protocol_found_only_in_final_state():
     assert not any(event.get("event_kind") == "message.delta" for event in published)
 
 
-def test_idle_watchdog_fires_during_an_active_tool_call():
+def test_idle_watchdog_fires_during_an_active_tool_call(monkeypatch):
     """Regression for the 1h43m hang: a tool that STARTS but never finishes (the live
     33-started/32-completed signature) must still trip the idle watchdog. The old
-    `and not active_tool_calls` gate disarmed the watchdog for exactly this case."""
+    `and not active_tool_calls` gate disarmed the watchdog for exactly this case.
+    The recovery works in the same workspace, so a sandbox command must not go on."""
+    killed_sandboxes: list[str] = []
+    monkeypatch.setattr(runner, "kill_sandbox_containers_for_run", killed_sandboxes.append)
     published: list[dict[str, Any]] = []
 
     async def publish_event(event: dict[str, Any]) -> None:
@@ -593,6 +622,7 @@ def test_idle_watchdog_fires_during_an_active_tool_call():
     # The tool genuinely STARTED (active_tool_calls was populated), proving the watchdog
     # fired DURING an active tool call — not merely on an already-empty stream.
     assert any(e.get("event_kind") == "tool_call.started" for e in published)
+    assert killed_sandboxes == ["run_reasoning_test"]
 
 
 def test_model_output_idle_watchdog_recovers_reasoning_only_dead_open_stream():

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import inspect
 import json
 import logging
 import mimetypes
@@ -31,7 +30,10 @@ from ultra_deepagents.checkpointing import (
     checkpoint_run_state,
     run_graph_config,
 )
-from ultra_deepagents.code_execution.cleanup import cleanup_expired_code_workspaces
+from ultra_deepagents.code_execution.cleanup import (
+    cleanup_expired_code_workspaces,
+    kill_sandbox_containers_for_run,
+)
 from ultra_deepagents.code_execution.docker import resolve_docker_image_id
 from ultra_deepagents.code_execution.progress import (
     ExecuteProgressEvent,
@@ -252,9 +254,9 @@ def _empty_token_usage() -> dict[str, int]:
 
 @dataclass(frozen=True)
 class AgentAttemptResult:
-    final_response_text: str
-    streamed_response_text: str
-    post_tool_streamed_response_text: str
+    final_response_text: str = ""
+    streamed_response_text: str = ""
+    post_tool_streamed_response_text: str = ""
     usage: dict[str, int] = field(default_factory=_empty_token_usage)
     model: str = ""
     delegation: dict[str, int] = field(default_factory=dict)
@@ -412,17 +414,15 @@ class AgentProgressStalledError(RuntimeError):
     attempt result so the recovery arm keeps everything produced so far — the
     guard ends the TURN, never the run."""
 
-    def __init__(
-        self,
-        verdict: ProgressStallVerdict,
-        partial_result: AgentAttemptResult,
-    ) -> None:
+    def __init__(self, verdict: ProgressStallVerdict) -> None:
         super().__init__(
             f"Deep Agents turn stalled: {verdict.stall_count} consecutive sandbox "
             "executions repeated earlier commands with unchanged output."
         )
         self.verdict = verdict
-        self.partial_result = partial_result
+        self.partial_result: AgentAttemptResult | None = None
+        self.reasoning_chars = 0
+        self.active_tool_call = False
 
 
 class AgentEmptyResponseError(RuntimeError):
@@ -864,11 +864,7 @@ async def run_job(
                 )
             )
         artifact_events: list[dict[str, Any]] = []
-        attempt_result = AgentAttemptResult(
-            final_response_text="",
-            streamed_response_text="",
-            post_tool_streamed_response_text="",
-        )
+        attempt_result = AgentAttemptResult()
         completion_continuations_used = 0
         model_stream_recoveries_used = 0
         model_protocol_recoveries_used = 0
@@ -927,11 +923,7 @@ async def run_job(
                 ReasoningDegenerationError,
                 ModelProtocolLeakError,
             ) as exc:
-                attempt_result = exc.partial_result or AgentAttemptResult(
-                    final_response_text="",
-                    streamed_response_text="",
-                    post_tool_streamed_response_text="",
-                )
+                attempt_result = exc.partial_result or AgentAttemptResult()
                 # A canceled model turn has already consumed its checkpoint
                 # resume opportunity.  The recovery prompt below must be sent
                 # as fresh input; leaving this true would pass payload=None and
@@ -1118,7 +1110,7 @@ async def run_job(
                 # everything produced so far and either re-prompt (capped) or fall
                 # through to finalize honestly with the partial results — never fail
                 # the run for stalling.
-                attempt_result = exc.partial_result
+                attempt_result = exc.partial_result or AgentAttemptResult()
                 resume_from_checkpoint = False
                 artifact_events = await asyncio.to_thread(
                     _collect_output_artifacts,
@@ -1592,298 +1584,252 @@ async def _stream_agent_attempt(
     model_output_boundary_at = last_stream_activity_at
     explicit_model_output_activity_at = 0.0
     active_tool_calls: dict[str, int] = {}
-    while True:
-        try:
-            # Raw reasoning chunks reach only the callback above, not LangGraph's
-            # v3 event iterator. Await the next graph event and callback activity
-            # together so live reasoning resets liveness, while a provider socket
-            # that stays open after reasoning stops receives the shorter model-
-            # output gap bound. Active tools retain the hard all-stream ceiling.
-            event = await _next_agent_stream_event(
-                stream_iter,
-                reasoning_streamer=reasoning_streamer,
-                last_stream_activity_at=last_stream_activity_at,
-                model_output_boundary_at=model_output_boundary_at,
-                explicit_model_output_activity_at=explicit_model_output_activity_at,
-                active_tool_calls=active_tool_calls,
-                stream_idle_timeout_seconds=model_stream_idle_timeout_seconds,
-                model_output_idle_timeout_seconds=model_output_idle_timeout_seconds,
-            )
-        except StopAsyncIteration:
-            break
-        except (
-            AgentStreamIdleTimeoutError,
-            ReasoningDegenerationError,
-            APIConnectionError,
-        ) as caught:
-            if isinstance(caught, APIConnectionError):
-                # Normalize a mid-stream transport drop into the idle-recovery
-                # shape so the bounded recovery lane below applies unchanged.
-                exc: AgentStreamIdleTimeoutError | ReasoningDegenerationError = (
-                    ModelStreamDisconnectedError()
-                )
-                exc.__cause__ = caught
-            else:
-                exc = caught
-            exc.partial_result = AgentAttemptResult(
-                final_response_text=_response_text_from_final_state(final_state),
-                streamed_response_text="".join(response_parts),
-                post_tool_streamed_response_text=(
-                    "".join(post_tool_response_parts) if saw_tool_event else "".join(response_parts)
-                ),
-                usage=dict(attempt_usage),
-                model=attempt_model,
-                delegation=dict(delegation_evidence),
-            )
-            exc.reasoning_chars = max(
-                int(getattr(exc, "reasoning_chars", 0)),
-                reasoning_streamer.observed_chars,
-            )
-            exc.active_tool_call = _has_active_tool_calls(active_tool_calls)
-            # Flush pending coalesced reasoning deltas so nothing streamed
-            # before the stall is lost to the recovery arm.
-            await reasoning_streamer.aclose()
-            await _close_execute_progress_context(
-                execute_progress_streamer,
-                execute_progress_token,
-            )
-            if trace_input_callback is not None:
-                trace_input_callback.clear()
-            raise exc
-        last_stream_activity_at = loop.time()
-        _bind_dynamic_task_namespace(
-            event,
-            pending_task_subagent_names,
-            dynamic_namespace_subagent_names,
-        )
-        finished_call = _finished_model_call(event)
-        if finished_call is not None:
-            finish, metadata = finished_call
-            finish_reason = _finish_reason_from_mapping(finish.get("metadata") or {})
-            if finish_reason:
-                attempt_finish_reason = finish_reason
-            # Every model call (coordinator + subagents) reports its own usage;
-            # sum them for the attempt-level total.
-            usage = _normalize_usage_counts(finish.get("usage"))
-            if usage is None:
-                continue
-            model_name = str(metadata.get("ls_model_name") or "")
-            provider_name = str(metadata.get("ls_provider") or "")
-            if primary_provider_id and (not model_name or model_name == primary_model_id):
-                # LangChain's ls_provider identifies its generic transport (or
-                # is absent for v3/vLLM). The worker-owned provider identity is
-                # the release evidence for the instantiated primary endpoint.
-                provider_name = primary_provider_id
-            usage_event_id = _usage_event_id(context, metadata)
-            usage_event = _annotate_usage_event_scope(
-                normalize_token_usage(
-                    context,
-                    usage,
-                    model=model_name,
-                    provider=provider_name,
-                    usage_event_id=usage_event_id,
-                ),
-                event,
-                dynamic_namespace_subagent_names,
-            )
-            if trace_input_callback is not None:
-                logical_input = trace_input_callback.take_exact_match(
-                    metadata,
-                    logical_call_id=usage_event_id,
-                )
-                if logical_input is not None:
-                    try:
-                        attached = attach_trace_lens_metadata(
-                            usage_event,
-                            logical_model_input=logical_input,
-                            agent_configuration=(
-                                trace_surface
-                                if trace_surface and not trace_surface_attached
-                                else None
-                            ),
-                        )
-                    except Exception:
-                        attached = False
-                    trace_surface_attached = trace_surface_attached or (
-                        attached and bool(trace_surface)
-                    )
-            usage_event = sequencer.stamp(usage_event)
-            await publish_event(usage_event)
-            attempt_usage["input_tokens"] += usage["input_tokens"]
-            attempt_usage["output_tokens"] += usage["output_tokens"]
-            attempt_usage["total_tokens"] += usage["total_tokens"]
-            if not attempt_model:
-                attempt_model = model_name
-            if not _event_namespace(event):
-                explicit_model_output_activity_at = last_stream_activity_at
-            continue
-        tool_event = _tool_event_from_stream_event(context, event, tool_names_by_call_id)
-        if tool_event is not None:
-            tool_event = _annotate_execute_runtime_image(
-                tool_event,
-                execute_runtime_image_digest,
-            )
-            _track_task_subagent_start(tool_event, pending_task_subagent_names)
-            tool_event = _annotate_tool_event_scope(
-                tool_event,
-                event,
-                dynamic_namespace_subagent_names,
-            )
-            tool_event = _annotate_task_delegation_failure(tool_event)
-            _track_delegation_evidence(delegation_evidence, tool_event)
-            _track_active_tool_call(active_tool_calls, tool_event)
-            model_output_boundary_at = last_stream_activity_at
-            tool_payload = tool_event.get("payload")
-            tool_status = (
-                str(tool_payload.get("status") or "").strip().lower()
-                if isinstance(tool_payload, dict)
-                else ""
-            )
-            # A tool may legitimately run longer than the short model-output
-            # deadline. Once the final active tool terminates, however, the
-            # coordinator owes another model event; arm the short deadline at
-            # that boundary so a provider that goes dead-open immediately
-            # after tool completion cannot fall back to the one-hour ceiling.
-            explicit_model_output_activity_at = (
-                last_stream_activity_at
-                if tool_status in {"completed", "failed", "error", "canceled"}
-                and not _has_active_tool_calls(active_tool_calls)
-                else 0.0
-            )
-            await publish_event(sequencer.stamp(tool_event))
-            execute_progress_streamer.bind_tool_event(tool_event)
-            saw_tool_event = True
-            # A bookkeeping call (marking todos done after writing the report)
-            # must not wipe answer text the model already streamed.
-            if _tool_event_name(tool_event) not in _BOOKKEEPING_TOOL_NAMES:
-                post_tool_response_parts = []
-            if progress_detector is not None:
-                observation = progress_detector.observe(tool_event)
-                if observation is not None:
-                    if attempt_ledger is not None and (
-                        observation.stagnant_repeat or observation.error_preview
-                    ):
-                        attempt_ledger.record(
-                            scope=observation.scope,
-                            command_preview=observation.command_preview,
-                            kind=("stagnant_repeat" if observation.stagnant_repeat else "error"),
-                            detail=observation.error_preview,
-                        )
-                    if observation.verdict is not None:
-                        # Busy livelock: end the turn with everything produced so
-                        # far. Flush pending reasoning deltas first so the trace
-                        # stays ordered ahead of the recovery-arm warning event.
-                        await reasoning_streamer.aclose()
-                        await _close_execute_progress_context(
-                            execute_progress_streamer,
-                            execute_progress_token,
-                        )
-                        if trace_input_callback is not None:
-                            trace_input_callback.clear()
-                        raise AgentProgressStalledError(
-                            observation.verdict,
-                            AgentAttemptResult(
-                                final_response_text=_response_text_from_final_state(final_state),
-                                streamed_response_text="".join(response_parts),
-                                post_tool_streamed_response_text="",
-                                usage=attempt_usage,
-                                model=attempt_model,
-                                delegation=delegation_evidence,
-                            ),
-                        )
-            continue
-        subagent_event = _subagent_message_event_from_stream_event(
-            context,
-            event,
-            dynamic_namespace_subagent_names,
-        )
-        if subagent_event is not None:
-            model_output_boundary_at = last_stream_activity_at
-            # A completed subagent message is also a coordinator handoff
-            # boundary. Active task tools still suppress the short deadline;
-            # otherwise the coordinator must resume within the bounded gap.
-            explicit_model_output_activity_at = last_stream_activity_at
-            await publish_event(sequencer.stamp(subagent_event))
-            continue
-        if _event_namespace(event):
-            continue
-        values_state = _deepagents_values_state(event)
-        if values_state is not None:
-            final_state = values_state
-            explicit_model_output_activity_at = last_stream_activity_at
-            finish_reason = _finish_reason_from_final_state(values_state)
-            if finish_reason:
-                attempt_finish_reason = finish_reason
-            continue
-        text = _stream_text_delta(event)
-        if not text:
-            continue
-        explicit_model_output_activity_at = last_stream_activity_at
-        try:
-            text = visible_protocol_guard.feed(text)
-        except ModelProtocolLeakError as exc:
-            exc.partial_result = AgentAttemptResult(
-                final_response_text="",
-                streamed_response_text="".join(response_parts),
-                post_tool_streamed_response_text=(
-                    "".join(post_tool_response_parts) if saw_tool_event else "".join(response_parts)
-                ),
-                usage=dict(attempt_usage),
-                model=attempt_model,
-                delegation=dict(delegation_evidence),
-            )
-            exc.reasoning_chars = reasoning_streamer.observed_chars
-            exc.active_tool_call = _has_active_tool_calls(active_tool_calls)
-            await _close_agent_event_stream(stream)
-            await reasoning_streamer.aclose()
-            await _close_execute_progress_context(
-                execute_progress_streamer,
-                execute_progress_token,
-            )
-            if trace_input_callback is not None:
-                trace_input_callback.clear()
-            raise
-        if not text:
-            continue
-        if not has_streamed_text and not text.strip():
-            continue
-        if text.strip():
-            has_streamed_text = True
-        response_parts.append(text)
-        post_tool_response_parts.append(text)
-        await publish_event(sequencer.stamp(normalize_message_delta(context, text)))
 
-    trailing_text = visible_protocol_guard.finish()
-    if trailing_text and (has_streamed_text or trailing_text.strip()):
-        response_parts.append(trailing_text)
-        post_tool_response_parts.append(trailing_text)
-        await publish_event(sequencer.stamp(normalize_message_delta(context, trailing_text)))
-    await _close_execute_progress_context(
-        execute_progress_streamer,
-        execute_progress_token,
-    )
-    await reasoning_streamer.aclose()
-    if trace_input_callback is not None:
-        trace_input_callback.clear()
-    final_response_text = _response_text_from_final_state(final_state)
-    streamed_response_text = "".join(response_parts)
-    try:
-        visible_protocol_guard.validate(final_response_text)
-    except ModelProtocolLeakError as exc:
-        exc.partial_result = AgentAttemptResult(
-            final_response_text="",
+    def attempt_result(final_response_text: str) -> AgentAttemptResult:
+        streamed_response_text = "".join(response_parts)
+        return AgentAttemptResult(
+            final_response_text=final_response_text,
             streamed_response_text=streamed_response_text,
             post_tool_streamed_response_text=(
                 "".join(post_tool_response_parts) if saw_tool_event else streamed_response_text
             ),
-            usage=dict(attempt_usage),
+            usage=attempt_usage,
             model=attempt_model,
-            delegation=dict(delegation_evidence),
+            delegation=delegation_evidence,
         )
-        exc.reasoning_chars = reasoning_streamer.observed_chars
-        exc.active_tool_call = _has_active_tool_calls(active_tool_calls)
+
+    async def prepare_recovery(
+        error: AgentProgressStalledError
+        | AgentStreamIdleTimeoutError
+        | ModelProtocolLeakError
+        | ReasoningDegenerationError,
+    ) -> None:
+        """Hand over what the turn produced, and the workspace, to the next turn."""
+        # Leaked protocol text can be the final answer of the state: leave it out.
+        leaked = isinstance(error, ModelProtocolLeakError)
+        error.partial_result = attempt_result(
+            "" if leaked else _response_text_from_final_state(final_state)
+        )
+        error.reasoning_chars = max(error.reasoning_chars, reasoning_streamer.observed_chars)
+        error.active_tool_call = _has_active_tool_calls(active_tool_calls)
+        if error.active_tool_call:
+            # A sandbox command blocks a thread, which the end of the graph does not stop.
+            await asyncio.to_thread(kill_sandbox_containers_for_run, context.run_id)
+
+    try:
+        async with stream:  # leaving it stops the graph with its subagents and tools
+            while True:
+                try:
+                    # Raw reasoning chunks reach only the callback above, not LangGraph's
+                    # v3 event iterator. Await the next graph event and callback activity
+                    # together so live reasoning resets liveness, while a provider socket
+                    # that stays open after reasoning stops receives the shorter model-
+                    # output gap bound. Active tools retain the hard all-stream ceiling.
+                    event = await _next_agent_stream_event(
+                        stream_iter,
+                        reasoning_streamer=reasoning_streamer,
+                        last_stream_activity_at=last_stream_activity_at,
+                        model_output_boundary_at=model_output_boundary_at,
+                        explicit_model_output_activity_at=explicit_model_output_activity_at,
+                        active_tool_calls=active_tool_calls,
+                        stream_idle_timeout_seconds=model_stream_idle_timeout_seconds,
+                        model_output_idle_timeout_seconds=model_output_idle_timeout_seconds,
+                    )
+                except StopAsyncIteration:
+                    break
+                last_stream_activity_at = loop.time()
+                _bind_dynamic_task_namespace(
+                    event,
+                    pending_task_subagent_names,
+                    dynamic_namespace_subagent_names,
+                )
+                finished_call = _finished_model_call(event)
+                if finished_call is not None:
+                    finish, metadata = finished_call
+                    finish_reason = _finish_reason_from_mapping(finish.get("metadata") or {})
+                    if finish_reason:
+                        attempt_finish_reason = finish_reason
+                    # Every model call (coordinator + subagents) reports its own usage;
+                    # sum them for the attempt-level total.
+                    usage = _normalize_usage_counts(finish.get("usage"))
+                    if usage is None:
+                        continue
+                    model_name = str(metadata.get("ls_model_name") or "")
+                    provider_name = str(metadata.get("ls_provider") or "")
+                    if primary_provider_id and (not model_name or model_name == primary_model_id):
+                        # LangChain's ls_provider identifies its generic transport (or
+                        # is absent for v3/vLLM). The worker-owned provider identity is
+                        # the release evidence for the instantiated primary endpoint.
+                        provider_name = primary_provider_id
+                    usage_event_id = _usage_event_id(context, metadata)
+                    usage_event = _annotate_usage_event_scope(
+                        normalize_token_usage(
+                            context,
+                            usage,
+                            model=model_name,
+                            provider=provider_name,
+                            usage_event_id=usage_event_id,
+                        ),
+                        event,
+                        dynamic_namespace_subagent_names,
+                    )
+                    if trace_input_callback is not None:
+                        logical_input = trace_input_callback.take_exact_match(
+                            metadata,
+                            logical_call_id=usage_event_id,
+                        )
+                        if logical_input is not None:
+                            try:
+                                attached = attach_trace_lens_metadata(
+                                    usage_event,
+                                    logical_model_input=logical_input,
+                                    agent_configuration=(
+                                        trace_surface
+                                        if trace_surface and not trace_surface_attached
+                                        else None
+                                    ),
+                                )
+                            except Exception:
+                                attached = False
+                            trace_surface_attached = trace_surface_attached or (
+                                attached and bool(trace_surface)
+                            )
+                    usage_event = sequencer.stamp(usage_event)
+                    await publish_event(usage_event)
+                    attempt_usage["input_tokens"] += usage["input_tokens"]
+                    attempt_usage["output_tokens"] += usage["output_tokens"]
+                    attempt_usage["total_tokens"] += usage["total_tokens"]
+                    if not attempt_model:
+                        attempt_model = model_name
+                    if not _event_namespace(event):
+                        explicit_model_output_activity_at = last_stream_activity_at
+                    continue
+                tool_event = _tool_event_from_stream_event(context, event, tool_names_by_call_id)
+                if tool_event is not None:
+                    tool_event = _annotate_execute_runtime_image(
+                        tool_event,
+                        execute_runtime_image_digest,
+                    )
+                    _track_task_subagent_start(tool_event, pending_task_subagent_names)
+                    tool_event = _annotate_tool_event_scope(
+                        tool_event,
+                        event,
+                        dynamic_namespace_subagent_names,
+                    )
+                    tool_event = _annotate_task_delegation_failure(tool_event)
+                    _track_delegation_evidence(delegation_evidence, tool_event)
+                    _track_active_tool_call(active_tool_calls, tool_event)
+                    model_output_boundary_at = last_stream_activity_at
+                    tool_payload = tool_event.get("payload")
+                    tool_status = (
+                        str(tool_payload.get("status") or "").strip().lower()
+                        if isinstance(tool_payload, dict)
+                        else ""
+                    )
+                    # A tool may legitimately run longer than the short model-output
+                    # deadline. Once the final active tool terminates, however, the
+                    # coordinator owes another model event; arm the short deadline at
+                    # that boundary so a provider that goes dead-open immediately
+                    # after tool completion cannot fall back to the one-hour ceiling.
+                    explicit_model_output_activity_at = (
+                        last_stream_activity_at
+                        if tool_status in {"completed", "failed", "error", "canceled"}
+                        and not _has_active_tool_calls(active_tool_calls)
+                        else 0.0
+                    )
+                    await publish_event(sequencer.stamp(tool_event))
+                    execute_progress_streamer.bind_tool_event(tool_event)
+                    saw_tool_event = True
+                    # A bookkeeping call (marking todos done after writing the report)
+                    # must not wipe answer text the model already streamed.
+                    if _tool_event_name(tool_event) not in _BOOKKEEPING_TOOL_NAMES:
+                        post_tool_response_parts = []
+                    if progress_detector is not None:
+                        observation = progress_detector.observe(tool_event)
+                        if observation is not None:
+                            if attempt_ledger is not None and (
+                                observation.stagnant_repeat or observation.error_preview
+                            ):
+                                attempt_ledger.record(
+                                    scope=observation.scope,
+                                    command_preview=observation.command_preview,
+                                    kind=(
+                                        "stagnant_repeat"
+                                        if observation.stagnant_repeat
+                                        else "error"
+                                    ),
+                                    detail=observation.error_preview,
+                                )
+                            if observation.verdict is not None:
+                                raise AgentProgressStalledError(observation.verdict)
+                    continue
+                subagent_event = _subagent_message_event_from_stream_event(
+                    context,
+                    event,
+                    dynamic_namespace_subagent_names,
+                )
+                if subagent_event is not None:
+                    model_output_boundary_at = last_stream_activity_at
+                    # A completed subagent message is also a coordinator handoff
+                    # boundary. Active task tools still suppress the short deadline;
+                    # otherwise the coordinator must resume within the bounded gap.
+                    explicit_model_output_activity_at = last_stream_activity_at
+                    await publish_event(sequencer.stamp(subagent_event))
+                    continue
+                if _event_namespace(event):
+                    continue
+                values_state = _deepagents_values_state(event)
+                if values_state is not None:
+                    final_state = values_state
+                    explicit_model_output_activity_at = last_stream_activity_at
+                    finish_reason = _finish_reason_from_final_state(values_state)
+                    if finish_reason:
+                        attempt_finish_reason = finish_reason
+                    continue
+                text = _stream_text_delta(event)
+                if not text:
+                    continue
+                explicit_model_output_activity_at = last_stream_activity_at
+                text = visible_protocol_guard.feed(text)
+                if not text:
+                    continue
+                if not has_streamed_text and not text.strip():
+                    continue
+                if text.strip():
+                    has_streamed_text = True
+                response_parts.append(text)
+                post_tool_response_parts.append(text)
+                await publish_event(sequencer.stamp(normalize_message_delta(context, text)))
+
+        trailing_text = visible_protocol_guard.finish()
+        if trailing_text and (has_streamed_text or trailing_text.strip()):
+            response_parts.append(trailing_text)
+            post_tool_response_parts.append(trailing_text)
+            await publish_event(sequencer.stamp(normalize_message_delta(context, trailing_text)))
+        final_response_text = _response_text_from_final_state(final_state)
+        visible_protocol_guard.validate(final_response_text)
+    except APIConnectionError as exc:
+        # A dropped connection takes the recovery of one that went silent.
+        disconnected = ModelStreamDisconnectedError()
+        await prepare_recovery(disconnected)
+        raise disconnected from exc
+    except (
+        AgentProgressStalledError,
+        AgentStreamIdleTimeoutError,
+        ModelProtocolLeakError,
+        ReasoningDegenerationError,
+    ) as exc:
+        await prepare_recovery(exc)
         raise
-    if not final_response_text.strip() and not streamed_response_text.strip():
+    finally:
+        # The pending reasoning text goes out before any later event of the run.
+        await reasoning_streamer.aclose()
+        await _close_execute_progress_context(execute_progress_streamer, execute_progress_token)
+        if trace_input_callback is not None:
+            trace_input_callback.clear()
+
+    result = attempt_result(final_response_text)
+    if not result.final_response_text.strip() and not result.streamed_response_text.strip():
         await publish_event(
             sequencer.stamp(
                 _empty_model_terminal_trace(
@@ -1894,16 +1840,7 @@ async def _stream_agent_attempt(
                 )
             )
         )
-    return AgentAttemptResult(
-        final_response_text=final_response_text,
-        streamed_response_text=streamed_response_text,
-        post_tool_streamed_response_text=(
-            "".join(post_tool_response_parts) if saw_tool_event else "".join(response_parts)
-        ),
-        usage=attempt_usage,
-        model=attempt_model,
-        delegation=delegation_evidence,
-    )
+    return result
 
 
 def _empty_model_terminal_trace(
@@ -2069,20 +2006,6 @@ async def _cancel_agent_stream_wait_task(task: asyncio.Task[Any] | None) -> None
     try:
         await task
     except (asyncio.CancelledError, StopAsyncIteration):
-        pass
-
-
-async def _close_agent_event_stream(stream: Any) -> None:
-    close = getattr(stream, "aclose", None)
-    if close is None:
-        return
-    try:
-        result = close()
-        if inspect.isawaitable(result):
-            await result
-    except RuntimeError:
-        # The provider/graph may already be closing the iterator as the guard
-        # aborts its current turn. The run-level recovery path owns the outcome.
         pass
 
 

@@ -30,7 +30,8 @@ One stream, default `ULTRA_RUNS`. Subjects: `ultra.runs.jobs`, `ultra.runs.event
 Replicas/Retention/Discard left at server defaults (R1, LimitsPolicy,
 DiscardOld). Rationale (comment nats.go:146-151): **Postgres is the
 archive; the stream is transport** — retention only needs to exceed control-plane
-downtime.
+downtime. The server sets `MaxBytes` aside when the stream is created, so its
+`max_file_store` must be larger.
 
 Go is the ensure-on-boot owner: `ensureNATSStream` (nats.go:200-246) does AddStream;
 on name-already-in-use/subject-overlap → StreamInfo → merge → UpdateStream. Merge

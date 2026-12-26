@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"regexp"
 	"sort"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -568,6 +571,25 @@ func TestNATSBusPublishesJobAndRunEvent(t *testing.T) {
 	}
 	if err := bus.PublishRunEvent(ctx, domain.RunEventRecord{RunID: "run-1", EventKind: "run.accepted", Payload: domain.JSONMap{"ok": true}}); err != nil {
 		t.Fatalf("PublishRunEvent: %v", err)
+	}
+}
+
+func TestNATSServerFileFitsTheDefaultStream(t *testing.T) {
+	t.Parallel()
+	text, err := os.ReadFile("../../../../deploy/nats/nats-server.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	match := regexp.MustCompile(`(?m)^\s*max_file_store: (\d+)GB$`).FindSubmatch(text)
+	if match == nil {
+		t.Fatal("max_file_store is not set in GB")
+	}
+	gigabytes, err := strconv.ParseInt(string(match[1]), 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gigabytes<<30 <= defaultStreamMaxBytes {
+		t.Fatalf("max_file_store is %d GB, and the stream sets aside %d bytes", gigabytes, defaultStreamMaxBytes)
 	}
 }
 

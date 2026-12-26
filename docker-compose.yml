@@ -62,15 +62,15 @@ services:
 
   nats:
     image: nats:2.10-alpine
-    # -sd persists JetStream to a named volume so durable run/job state survives
-    # `docker compose down` (without a store dir + volume it is lost on restart).
-    # --auth mirrors production, where NATS requires a token. Clients MUST use the
-    # userinfo form `nats://<token>@host` (NO colon) — the `nats://:<token>@host`
-    # form sends the token as an empty-user PASSWORD and token auth rejects it.
-    command:
-      ["-js", "-sd", "/data", "-m", "8222", "--auth", "${ULTRA_NATS_TOKEN:-local-dev-nats-token}"]
+    # The settings of the production server: token sign-in, message size, disk limit.
+    # Its store is a named volume, so queued jobs survive `docker compose down`.
+    command: ["-c", "/etc/nats/nats-server.conf"]
+    environment:
+      # The double quotes are part of the value, see deploy/env/nats.env.example.
+      ULTRA_NATS_TOKEN: '"${ULTRA_NATS_TOKEN:-local-dev-nats-token}"'
     volumes:
       - ultra-nats:/data
+      - ./deploy/nats/nats-server.conf:/etc/nats/nats-server.conf:ro
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8222/healthz"]
       interval: 5s

@@ -202,3 +202,17 @@ def test_bootstrap_creates_the_layout_and_keeps_what_exists(tmp_path: Path) -> N
     nats_config.write_text("changed by the operator\n")
     subprocess.run(command, check=True, capture_output=True)
     assert nats_config.read_text() == "changed by the operator\n"
+
+
+def test_nats_runs_with_the_same_settings_everywhere(tmp_path: Path) -> None:
+    unit = docker_arguments("ultra-nats.service", example_settings("nats.env"), tmp_path)
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]["nats"]
+    launcher = (ROOT / "scripts/restart_control_stack.sh").read_text()
+
+    mounted = "/etc/nats/nats-server.conf"
+    assert unit[-2:] == compose["command"] == ["-c", mounted]
+    assert f"/etc/ultra/nats-server.conf:{mounted}:ro" in option_values(unit, "-v")
+    assert f"./deploy/nats/nats-server.conf:{mounted}:ro" in compose["volumes"]
+    assert f'"$ROOT/deploy/nats/nats-server.conf:{mounted}:ro"' in launcher
+    # NATS reads the token as a setting: without the quotation marks, 1234 is a number.
+    assert re.fullmatch(r'"\$\{.+\}"', compose["environment"]["ULTRA_NATS_TOKEN"])

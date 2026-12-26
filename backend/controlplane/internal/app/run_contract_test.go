@@ -81,11 +81,22 @@ func TestRunContract(t *testing.T) {
 			"run_event_partitions": float64(cfg.NATSEventPartitions),
 			"run_cancel":           cfg.NATSCancelSubject,
 			"image_jobs":           cfg.NATSImageJobsSubject,
+			"image_worker":         cfg.NATSImageWorkerDurable,
 			"training_jobs":        cfg.NATSTrainingJobsSubject,
 			"training_worker":      cfg.NATSTrainingWorkerDurable,
 		}
 		if !reflect.DeepEqual(got, contract.Queue) {
 			t.Errorf("defaults = %v, the list says %v", got, contract.Queue)
+		}
+
+		shownToAdmins := map[any]any{}
+		for _, target := range natsBusConfig(cfg).ConsumerTargets {
+			shownToAdmins[target.Name] = target.Subject
+		}
+		for name, worker := range contract.Queue {
+			if kind, isWorker := strings.CutSuffix(name, "_worker"); isWorker && shownToAdmins[worker] != contract.Queue[kind+"_jobs"] {
+				t.Errorf("the admin's list of queues has %v, want also %s", shownToAdmins, worker)
+			}
 		}
 	})
 

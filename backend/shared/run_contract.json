@@ -55,6 +55,7 @@
     "run_event_partitions": 64,
     "run_cancel": "ultra.runs.cancel",
     "image_jobs": "ultra.data_agent.jobs",
+    "image_worker": "ultra-image-convert-worker",
     "training_jobs": "ultra.training.jobs",
     "training_worker": "ultra-training-worker"
   },

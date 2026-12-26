@@ -62,6 +62,7 @@ def test_queue_names(monkeypatch):
         "run_event_partitions": settings.nats_event_partitions,
         "run_cancel": settings.nats_cancel_subject,
         "image_jobs": image_worker.DEFAULT_SUBJECT,
+        "image_worker": image_worker.DEFAULT_DURABLE,
         "training_jobs": training.jobs_subject,
         "training_worker": training.durable,
     }

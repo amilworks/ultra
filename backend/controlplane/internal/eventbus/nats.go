@@ -312,16 +312,7 @@ func (b *NATSBus) QueueDiagnostics(ctx context.Context) (QueueDiagnostics, error
 }
 
 func (b *NATSBus) queueConsumerTargets() []QueueConsumerTarget {
-	if len(b.cfg.ConsumerTargets) > 0 {
-		return b.expandRunEventQueueConsumerTargets(b.cfg.ConsumerTargets)
-	}
-	return b.expandRunEventQueueConsumerTargets([]QueueConsumerTarget{
-		{Name: "ultra-deepagents-worker", Role: "deepagents", Subject: b.cfg.JobsSubject},
-		{Name: firstNonEmptyString(b.cfg.EventConsumer, "ultra-control-event-ingest"), Role: "event_ingest", Subject: b.cfg.EventsSubject},
-	})
-}
-
-func (b *NATSBus) expandRunEventQueueConsumerTargets(targets []QueueConsumerTarget) []QueueConsumerTarget {
+	targets := b.cfg.ConsumerTargets
 	eventConsumer := firstNonEmptyString(b.cfg.EventConsumer, "ultra-control-event-ingest")
 	eventSubject := runEventBaseSubject(b.cfg.EventsSubject)
 	expanded := make([]QueueConsumerTarget, 0, len(targets)+runEventPartitionCount(b.cfg))

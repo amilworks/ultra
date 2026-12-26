@@ -345,6 +345,7 @@ func natsBusConfig(cfg config.Config) eventbus.NATSConfig {
 		IngestErrorClassifier: classifyRunEventIngestError,
 		ConsumerTargets: []eventbus.QueueConsumerTarget{
 			{Name: cfg.NATSWorkerDurable, Role: "deepagents", Subject: cfg.NATSJobsSubject},
+			{Name: cfg.NATSImageWorkerDurable, Role: "image", Subject: cfg.NATSImageJobsSubject},
 			{Name: cfg.NATSTrainingWorkerDurable, Role: "training", Subject: cfg.NATSTrainingJobsSubject},
 			{Name: cfg.NATSEventConsumer, Role: "event_ingest", Subject: cfg.NATSEventsSubject},
 		},

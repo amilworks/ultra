@@ -204,6 +204,14 @@ def test_bootstrap_creates_the_layout_and_keeps_what_exists(tmp_path: Path) -> N
     assert nats_config.read_text() == "changed by the operator\n"
 
 
+def test_servers_sign_in_with_workos() -> None:
+    assert example_settings("ultra-backend.env")["ULTRA_CONTROL_AUTH_PROVIDER"] == "workos"
+    for path in (ROOT / "deploy").rglob("*"):
+        if path.is_file():
+            text = path.read_text("utf-8", errors="replace")
+            assert not re.search(r"DEV_ADMIN|DEV_AUTH|dev[ -]auth", text), path
+
+
 def test_nats_runs_with_the_same_settings_everywhere(tmp_path: Path) -> None:
     unit = docker_arguments("ultra-nats.service", example_settings("nats.env"), tmp_path)
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]["nats"]

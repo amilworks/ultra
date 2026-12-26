@@ -24,13 +24,15 @@ NOT_SETTINGS = {
     "ULTRA_RUNS",  # a stream in NATS
     "YOLOV5_CONFIG_DIR",  # given to YOLOv5, not read
 }
+# Read, but not for anybody to set: docker-compose.yml has it for the local stack.
+NOT_OFFERED = {"ULTRA_CONTROL_ALLOW_DEV_AUTH_IN_PRODUCTION"}
 READ_BY_OTHERS = {"CUDA_VISIBLE_DEVICES"}
 
 
 def test_every_setting_that_a_program_reads_is_in_an_example():
     settings = {
         name
-        for name in constants_in_programs() - NOT_SETTINGS
+        for name in constants_in_programs() - NOT_SETTINGS - NOT_OFFERED
         if re.fullmatch(rf"{SETTING}|ENVIRONMENT|TZ", name)
         # The control plane's tests have settings of their own, see its README.
         and not name.startswith("ULTRA_CONTROL_TEST_")
@@ -90,5 +92,5 @@ def words(paths: Iterable[Path]) -> set[str]:
     return {
         word
         for path in paths
-        for word in re.findall(r"\b[A-Z][A-Z0-9_]*\b", path.read_text(encoding="utf-8"))
+        for word in re.findall(r"\b[A-Z][A-Z0-9_]*\b", path.read_text("utf-8", errors="replace"))
     }

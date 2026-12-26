@@ -3,8 +3,8 @@
 These give the agent the autonomy loop scientists need: DISCOVER their own
 prior data (``search_resources``), then PULL it into the sandbox to analyze
 (``stage_resource_for_analysis``) — e.g. "find the CT scans with 'norm' in the
-name and plot the middle slice of each", or "run MegaSeg on the images I
-uploaded last week". Both tools are run-anchored: the control plane resolves the
+name and plot the middle slice of each", or "count the prairie dogs in the
+images I uploaded last week". Both tools are run-anchored: the control plane resolves the
 run OWNER server-side from the worker token and scopes every query to that owner's
 READABLE catalog — the owner's own resources plus any shared with them (the same
 set they see in their Resources page), never another user's private resources.
@@ -59,7 +59,7 @@ class ResourceTools:
         runtime: ToolRuntime[AgentRunContext],
         resource_ids: list[str] | str,
     ) -> dict[str, Any]:
-        """Copy one or more resources from YOUR library into /workspace/staged_resources/ so execute() code can read and analyze them. Pass resource_id values from search_resources (a single id, a comma-separated list, or a JSON array). Returns each staged file's sandbox_path (a /workspace path) to read in code. Use this to act on data you found with search_resources — plot it, run MegaSeg/RareSpot inference, compute PCA features, train a model, etc. Resources you cannot access come back under "missing"; resources with no locally stored file come back under "unavailable"."""
+        """Copy one or more resources from YOUR library into /workspace/staged_resources/ so execute() code can read and analyze them. Pass resource_id values from search_resources (a single id, a comma-separated list, or a JSON array). Returns each staged file's sandbox_path (a /workspace path) to read in code. Use this to act on data you found with search_resources — plot it, run RareSpot detection, compute PCA features, train a model, etc. Resources you cannot access come back under "missing"; resources with no locally stored file come back under "unavailable"."""
         ids = string_list(resource_ids, separator=",")
         if not ids:
             raise ToolFailure("no_resource_ids")

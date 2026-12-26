@@ -338,7 +338,7 @@
   },
   {
     "name": "stage_resource_for_analysis",
-    "description": "Copy one or more resources from YOUR library into /workspace/staged_resources/ so execute() code can read and analyze them. Pass resource_id values from search_resources (a single id, a comma-separated list, or a JSON array). Returns each staged file's sandbox_path (a /workspace path) to read in code. Use this to act on data you found with search_resources — plot it, run MegaSeg/RareSpot inference, compute PCA features, train a model, etc. Resources you cannot access come back under \"missing\"; resources with no locally stored file come back under \"unavailable\".",
+    "description": "Copy one or more resources from YOUR library into /workspace/staged_resources/ so execute() code can read and analyze them. Pass resource_id values from search_resources (a single id, a comma-separated list, or a JSON array). Returns each staged file's sandbox_path (a /workspace path) to read in code. Use this to act on data you found with search_resources — plot it, run RareSpot detection, compute PCA features, train a model, etc. Resources you cannot access come back under \"missing\"; resources with no locally stored file come back under \"unavailable\".",
     "parameters": {
       "properties": {
         "resource_ids": {

@@ -27,7 +27,7 @@ func steerFileIDsJSON(fileIDs []string) []byte {
 	return encoded
 }
 
-func scanRunSteerMessage(row pgx.Row) (domain.RunSteerMessageRecord, error) {
+func scanRunSteerMessage(row scanner) (domain.RunSteerMessageRecord, error) {
 	var record domain.RunSteerMessageRecord
 	var appliedAt *time.Time
 	var fileIDs []byte
@@ -44,10 +44,7 @@ func scanRunSteerMessage(row pgx.Row) (domain.RunSteerMessageRecord, error) {
 		&appliedAt,
 		&record.UpdatedAt,
 	); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return domain.RunSteerMessageRecord{}, ErrNotFound
-		}
-		return domain.RunSteerMessageRecord{}, err
+		return domain.RunSteerMessageRecord{}, mapPgError(err)
 	}
 	if len(fileIDs) > 0 {
 		var decoded []string
@@ -70,101 +67,101 @@ func (s *PostgresStore) CreateRunSteerMessage(
 	ctx context.Context,
 	input domain.CreateRunSteerMessageInput,
 ) (domain.RunSteerMessageRecord, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return domain.RunSteerMessageRecord{}, err
-	}
-	defer tx.Rollback(ctx)
-
-	var status string
-	if err := tx.QueryRow(ctx,
-		`SELECT status FROM control_runs WHERE run_id = $1 FOR UPDATE`,
-		input.RunID,
-	).Scan(&status); err != nil {
-		return domain.RunSteerMessageRecord{}, mapPgError(err)
-	}
-	// Idempotency lookup is scoped to THIS run: steer_id is client-supplied,
-	// and an unscoped match would return (and 200-acknowledge) another run's —
-	// potentially another user's — steer record. A cross-run collision falls
-	// through to the INSERT below, whose global primary key rejects it with a
-	// conflict instead of a disclosure.
-	existing, err := scanRunSteerMessage(tx.QueryRow(ctx,
-		`SELECT `+runSteerMessageColumns+` FROM control_run_steer_messages WHERE steer_id = $1 AND run_id = $2`,
-		input.SteerID,
-		input.RunID,
-	))
-	if err == nil {
-		return existing, tx.Commit(ctx)
-	}
-	if !errors.Is(err, ErrNotFound) {
-		return domain.RunSteerMessageRecord{}, err
-	}
-	if isTerminalRunStatus(domain.RunStatus(status)) {
-		return domain.RunSteerMessageRecord{}, ErrSteeringClosed
-	}
-	var barrierClosed bool
-	if err := tx.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM control_run_steer_barriers WHERE run_id = $1)`,
-		input.RunID,
-	).Scan(&barrierClosed); err != nil {
-		return domain.RunSteerMessageRecord{}, mapPgError(err)
-	}
-	if barrierClosed {
-		return domain.RunSteerMessageRecord{}, ErrSteeringClosed
-	}
-	var steerCount int
-	if err := tx.QueryRow(ctx,
-		`SELECT COUNT(*) FROM control_run_steer_messages WHERE run_id = $1`,
-		input.RunID,
-	).Scan(&steerCount); err != nil {
-		return domain.RunSteerMessageRecord{}, mapPgError(err)
-	}
-	if steerCount >= maxSteerMessagesPerRun {
-		return domain.RunSteerMessageRecord{}, ErrSteeringClosed
-	}
-	now := input.CreatedAt
-	if now.IsZero() {
-		now = domain.Now()
-	}
-	record, err := scanRunSteerMessage(tx.QueryRow(ctx, `
+	var record domain.RunSteerMessageRecord
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		var status string
+		if err := tx.QueryRow(ctx,
+			`SELECT status FROM control_runs WHERE run_id = $1 FOR UPDATE`,
+			input.RunID,
+		).Scan(&status); err != nil {
+			return err
+		}
+		// Idempotency lookup is scoped to THIS run: steer_id is client-supplied,
+		// and an unscoped match would return (and 200-acknowledge) another run's —
+		// potentially another user's — steer record. A cross-run collision falls
+		// through to the INSERT below, whose global primary key rejects it with a
+		// conflict instead of a disclosure.
+		existing, err := scanRunSteerMessage(tx.QueryRow(ctx,
+			`SELECT `+runSteerMessageColumns+` FROM control_run_steer_messages WHERE steer_id = $1 AND run_id = $2`,
+			input.SteerID,
+			input.RunID,
+		))
+		if err == nil {
+			record = existing
+			return nil
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		if isTerminalRunStatus(domain.RunStatus(status)) {
+			return ErrSteeringClosed
+		}
+		var barrierClosed bool
+		if err := tx.QueryRow(ctx,
+			`SELECT EXISTS (SELECT 1 FROM control_run_steer_barriers WHERE run_id = $1)`,
+			input.RunID,
+		).Scan(&barrierClosed); err != nil {
+			return err
+		}
+		if barrierClosed {
+			return ErrSteeringClosed
+		}
+		var steerCount int
+		if err := tx.QueryRow(ctx,
+			`SELECT COUNT(*) FROM control_run_steer_messages WHERE run_id = $1`,
+			input.RunID,
+		).Scan(&steerCount); err != nil {
+			return err
+		}
+		if steerCount >= maxSteerMessagesPerRun {
+			return ErrSteeringClosed
+		}
+		now := input.CreatedAt
+		if now.IsZero() {
+			now = domain.Now()
+		}
+		record, err = scanRunSteerMessage(tx.QueryRow(ctx, `
 INSERT INTO control_run_steer_messages
   (steer_id, run_id, thread_id, user_id, message_id, content, file_ids, status, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
 RETURNING `+runSteerMessageColumns,
-		input.SteerID,
-		input.RunID,
-		input.ThreadID,
-		input.UserID,
-		input.MessageID,
-		input.Content,
-		steerFileIDsJSON(input.FileIDs),
-		domain.RunSteerStatusPending,
-		now,
-	))
-	if err != nil {
-		return domain.RunSteerMessageRecord{}, mapPgError(err)
-	}
-	// The transcript metadata carries the same file ids: requeue reseeds jobs
-	// from the transcript, and the fresh attempt must re-learn which uploads
-	// this steer authorized.
-	transcriptMetadata := domain.JSONMap{"kind": "steering", "steer_id": input.SteerID}
-	if len(input.FileIDs) > 0 {
-		transcriptMetadata["file_ids"] = append([]string(nil), input.FileIDs...)
-	}
-	if _, err := tx.Exec(ctx, `
+			input.SteerID,
+			input.RunID,
+			input.ThreadID,
+			input.UserID,
+			input.MessageID,
+			input.Content,
+			steerFileIDsJSON(input.FileIDs),
+			domain.RunSteerStatusPending,
+			now,
+		))
+		if err != nil {
+			return err
+		}
+		// The transcript metadata carries the same file ids: requeue reseeds jobs
+		// from the transcript, and the fresh attempt must re-learn which uploads
+		// this steer authorized.
+		transcriptMetadata := domain.JSONMap{"kind": "steering", "steer_id": input.SteerID}
+		if len(input.FileIDs) > 0 {
+			transcriptMetadata["file_ids"] = append([]string(nil), input.FileIDs...)
+		}
+		_, err = tx.Exec(ctx, `
 INSERT INTO control_thread_messages (message_id, thread_id, role, content, created_at, metadata, run_id)
 VALUES ($1, $2, 'user', $3, $4, $5, $6)
 ON CONFLICT (message_id) DO NOTHING`,
-		input.MessageID,
-		input.ThreadID,
-		input.Content,
-		now,
-		jsonBytes(transcriptMetadata),
-		input.RunID,
-	); err != nil {
-		return domain.RunSteerMessageRecord{}, mapPgError(err)
+			input.MessageID,
+			input.ThreadID,
+			input.Content,
+			now,
+			jsonBytes(transcriptMetadata),
+			input.RunID,
+		)
+		return err
+	})
+	if err != nil {
+		return domain.RunSteerMessageRecord{}, err
 	}
-	return record, tx.Commit(ctx)
+	return record, nil
 }
 
 func (s *PostgresStore) ListRunSteerMessages(
@@ -242,52 +239,38 @@ func (s *PostgresStore) CloseRunSteerBarrier(
 	runID string,
 	closedAt time.Time,
 ) ([]domain.RunSteerMessageRecord, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback(ctx)
-
-	var status string
-	if err := tx.QueryRow(ctx,
-		`SELECT status FROM control_runs WHERE run_id = $1 FOR UPDATE`, runID,
-	).Scan(&status); err != nil {
-		return nil, mapPgError(err)
-	}
-	if closedAt.IsZero() {
-		closedAt = domain.Now()
-	}
-	if _, err := tx.Exec(ctx, `
+	var pending []domain.RunSteerMessageRecord
+	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
+		var status string
+		if err := tx.QueryRow(ctx,
+			`SELECT status FROM control_runs WHERE run_id = $1 FOR UPDATE`, runID,
+		).Scan(&status); err != nil {
+			return err
+		}
+		if closedAt.IsZero() {
+			closedAt = domain.Now()
+		}
+		if _, err := tx.Exec(ctx, `
 INSERT INTO control_run_steer_barriers (run_id, closed_at)
 VALUES ($1, $2)
 ON CONFLICT (run_id) DO NOTHING`,
-		runID, closedAt,
-	); err != nil {
-		return nil, mapPgError(err)
-	}
-	rows, err := tx.Query(ctx,
-		`SELECT `+runSteerMessageColumns+`
+			runID, closedAt,
+		); err != nil {
+			return err
+		}
+		pending, err = queryRecords(ctx, tx, scanRunSteerMessage,
+			`SELECT `+runSteerMessageColumns+`
 FROM control_run_steer_messages
 WHERE run_id = $1 AND status = $2
 ORDER BY created_at, steer_id`,
-		runID, domain.RunSteerStatusPending,
-	)
+			runID, domain.RunSteerStatusPending,
+		)
+		return err
+	})
 	if err != nil {
-		return nil, mapPgError(err)
-	}
-	defer rows.Close()
-	var pending []domain.RunSteerMessageRecord
-	for rows.Next() {
-		record, err := scanRunSteerMessage(rows)
-		if err != nil {
-			return nil, err
-		}
-		pending = append(pending, record)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return pending, tx.Commit(ctx)
+	return pending, nil
 }
 
 func (s *PostgresStore) OpenRunSteerBarrier(ctx context.Context, runID string) error {

@@ -25,8 +25,8 @@ func TestStoreContract(t *testing.T) {
 		t.Run(kind.name, func(t *testing.T) {
 			store := kind.open(t)
 			for _, cases := range [][]contractCase{
-				accountContract, threadContract, runContract, eventContract, fileContract, filterContract, folderContract, shareContract,
-				uploadContract,
+				accountContract, threadContract, runContract, eventContract, noteContract, fileContract, filterContract, folderContract,
+				shareContract, uploadContract,
 			} {
 				for _, test := range cases {
 					t.Run(test.name, func(t *testing.T) { test.run(contract{T: t, store: store}) })
@@ -61,8 +61,12 @@ type contractStore interface {
 	ClearRunLease(context.Context, string) (domain.RunLeaseRecord, bool, error)
 	ClearUploadSessionIdempotencyKey(context.Context, string) error
 	CloseRunSteerBarrier(context.Context, string, time.Time) ([]domain.RunSteerMessageRecord, error)
+	CommitNoteAppendProposalForUser(context.Context, domain.CommitNoteAppendProposalInput) (domain.NoteAppendOperationRecord, error)
 	CompleteRun(context.Context, domain.CompleteRunInput) (domain.RunRecord, error)
 	CreateArtifact(context.Context, domain.CreateArtifactInput) (domain.ArtifactRecord, error)
+	CreateNote(context.Context, domain.NoteRecord) (domain.NoteRecord, error)
+	CreateNoteAppendProposal(context.Context, domain.CreateNoteAppendProposalInput) (domain.NoteAppendProposalRecord, error)
+	CreateNoteReadGrant(context.Context, domain.NoteReadGrantRecord) error
 	CreateOrganization(context.Context, domain.CreateOrganizationInput) (domain.Organization, error)
 	CreateResourceCollection(context.Context, domain.CreateResourceCollectionInput) (domain.ResourceCollectionRecord, error)
 	CreateResourceCollectionShareGrant(context.Context, domain.CreateResourceCollectionShareGrantInput) (domain.CreateResourceCollectionShareGrantResult, error)
@@ -78,6 +82,7 @@ type contractStore interface {
 	FindRunByIdempotencyKey(context.Context, string, string, string) (domain.RunRecord, bool, error)
 	GetActiveBisqueCredentialForUser(context.Context, string, string) (domain.BisqueCredentialRecord, bool, error)
 	GetArtifactForUser(context.Context, string, string) (domain.ArtifactRecord, error)
+	GetNoteForUser(context.Context, string, string) (domain.NoteRecord, error)
 	GetOrganization(context.Context, string) (domain.Organization, bool, error)
 	GetResourceCollectionForUser(context.Context, string, string, string) (domain.ResourceCollectionRecord, error)
 	GetResourceForUser(context.Context, string, string, string) (domain.ResourceRecord, error)

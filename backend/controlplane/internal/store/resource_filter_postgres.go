@@ -204,7 +204,7 @@ ORDER BY `+list.order, planEachTime, args)
 	}
 	page.Resources, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.ResourceRecord, error) {
 		var summary domain.ResourceShareSummary
-		resource, err := scanResource(row, &summary.ShareStatus, &summary.ActiveGrantCount, &summary.SharedWithMe)
+		resource, err := scanResourceAnd(row, &summary.ShareStatus, &summary.ActiveGrantCount, &summary.SharedWithMe)
 		summary.SharedByMe = summary.ShareStatus == "shared_by_me"
 		summary.Public = summary.ShareStatus == "public"
 		resource.ShareSummary = summary
@@ -216,8 +216,13 @@ ORDER BY `+list.order, planEachTime, args)
 	return page, nil
 }
 
-// scanResource reads resourceColumns, and into others what the query returns after them.
-func scanResource(row scanner, others ...any) (domain.ResourceRecord, error) {
+// scanResource reads resourceColumns.
+func scanResource(row scanner) (domain.ResourceRecord, error) {
+	return scanResourceAnd(row)
+}
+
+// scanResourceAnd reads resourceColumns, and into others what the query returns after them.
+func scanResourceAnd(row scanner, others ...any) (domain.ResourceRecord, error) {
 	var resource domain.ResourceRecord
 	var createdAt, updatedAt, deletedAt, retentionExpiresAt pgtype.Timestamptz
 	var metadata []byte

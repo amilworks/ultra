@@ -21,7 +21,8 @@ type PostgresStore struct {
 	queries *sqlc.Queries
 }
 
-// inTx runs change in a transaction: everything that it writes is kept, or nothing.
+// inTx runs change in a transaction: everything that it writes is kept, or nothing. The errors of PostgreSQL are
+// translated here, so change returns them as they are.
 func (s *PostgresStore) inTx(ctx context.Context, change func(tx pgx.Tx) error) error {
 	return mapPgError(pgx.BeginFunc(ctx, s.pool, change))
 }
@@ -429,39 +430,30 @@ func (s *PostgresStore) RecordRunTokenUsage(ctx context.Context, input domain.Re
 		now = domain.Now()
 	}
 	day := tokenUsageBucketDay(input.Day, now)
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return domain.RunTokenUsageRecord{}, false, err
-	}
-	defer tx.Rollback(ctx)
-
-	record, inserted, err := insertRunTokenUsageTx(ctx, tx, domain.RecordRunTokenUsageInput{
-		RunID:        runID,
-		UsageEventID: usageEventID,
-		UserID:       userID,
-		Model:        strings.TrimSpace(input.Model),
-		Day:          day,
-		InputTokens:  input.InputTokens,
-		OutputTokens: input.OutputTokens,
-		TotalTokens:  totalTokens,
-		OccurredAt:   now,
+	var record domain.RunTokenUsageRecord
+	inserted := false
+	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
+		record, inserted, err = insertRunTokenUsageTx(ctx, tx, domain.RecordRunTokenUsageInput{
+			RunID:        runID,
+			UsageEventID: usageEventID,
+			UserID:       userID,
+			Model:        strings.TrimSpace(input.Model),
+			Day:          day,
+			InputTokens:  input.InputTokens,
+			OutputTokens: input.OutputTokens,
+			TotalTokens:  totalTokens,
+			OccurredAt:   now,
+		})
+		if err != nil || !inserted {
+			return err
+		}
+		_, err = incrementUserTokenUsageTx(ctx, tx, userID, day, input.InputTokens, input.OutputTokens, totalTokens, 0, now)
+		return err
 	})
 	if err != nil {
 		return domain.RunTokenUsageRecord{}, false, err
 	}
-	if !inserted {
-		if err := tx.Commit(ctx); err != nil {
-			return domain.RunTokenUsageRecord{}, false, err
-		}
-		return record, false, nil
-	}
-	if _, err := incrementUserTokenUsageTx(ctx, tx, userID, day, input.InputTokens, input.OutputTokens, totalTokens, 0, now); err != nil {
-		return domain.RunTokenUsageRecord{}, false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return domain.RunTokenUsageRecord{}, false, err
-	}
-	return record, true, nil
+	return record, inserted, nil
 }
 
 func (s *PostgresStore) FinalizeRunTokenUsage(ctx context.Context, input domain.FinalizeRunTokenUsageInput) (domain.RunTokenUsageSummary, bool, error) {
@@ -474,14 +466,10 @@ func (s *PostgresStore) FinalizeRunTokenUsage(ctx context.Context, input domain.
 		completedAt = domain.Now()
 	}
 	day := completedAt.UTC().Truncate(24 * time.Hour)
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return domain.RunTokenUsageSummary{}, false, err
-	}
-	defer tx.Rollback(ctx)
-
 	summary := domain.RunTokenUsageSummary{RunID: runID, Day: day}
-	err = tx.QueryRow(ctx, `
+	first := false
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `
 SELECT user_id,
        COALESCE(MAX(NULLIF(model, '')), '') AS model,
        COALESCE(SUM(input_tokens), 0) AS input_tokens,
@@ -492,43 +480,39 @@ WHERE run_id = $1
 GROUP BY user_id
 ORDER BY user_id
 LIMIT 1`, runID).Scan(
-		&summary.UserID,
-		&summary.Model,
-		&summary.InputTokens,
-		&summary.OutputTokens,
-		&summary.TotalTokens,
-	)
-	if err != nil {
+			&summary.UserID,
+			&summary.Model,
+			&summary.InputTokens,
+			&summary.OutputTokens,
+			&summary.TotalTokens,
+		)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return summary, false, nil
+			return nil
 		}
-		return domain.RunTokenUsageSummary{}, false, err
-	}
-	if summary.UserID == "" || (summary.TotalTokens <= 0 && summary.InputTokens <= 0 && summary.OutputTokens <= 0) {
-		return summary, false, nil
-	}
-	tag, err := tx.Exec(ctx, `
+		if err != nil {
+			return err
+		}
+		if summary.UserID == "" || (summary.TotalTokens <= 0 && summary.InputTokens <= 0 && summary.OutputTokens <= 0) {
+			return nil
+		}
+		tag, err := tx.Exec(ctx, `
 INSERT INTO control_run_token_usage_finalized (run_id, user_id, day, finalized_at)
 VALUES ($1, $2, $3, $4)
 ON CONFLICT (run_id) DO NOTHING`, runID, summary.UserID, day, timestamptz(completedAt))
+		if err != nil {
+			return err
+		}
+		summary.Finalized = true
+		first = tag.RowsAffected() == 1
+		if first {
+			_, err = incrementUserTokenUsageTx(ctx, tx, summary.UserID, day, 0, 0, 0, 1, completedAt)
+		}
+		return err
+	})
 	if err != nil {
 		return domain.RunTokenUsageSummary{}, false, err
 	}
-	if tag.RowsAffected() == 0 {
-		summary.Finalized = true
-		if err := tx.Commit(ctx); err != nil {
-			return domain.RunTokenUsageSummary{}, false, err
-		}
-		return summary, false, nil
-	}
-	if _, err := incrementUserTokenUsageTx(ctx, tx, summary.UserID, day, 0, 0, 0, 1, completedAt); err != nil {
-		return domain.RunTokenUsageSummary{}, false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return domain.RunTokenUsageSummary{}, false, err
-	}
-	summary.Finalized = true
-	return summary, true, nil
+	return summary, first, nil
 }
 
 func insertRunTokenUsageTx(ctx context.Context, tx pgx.Tx, input domain.RecordRunTokenUsageInput) (domain.RunTokenUsageRecord, bool, error) {
@@ -934,36 +918,32 @@ WHERE worker_id = $1`, strings.TrimSpace(workerID)))
 }
 
 func (s *PostgresStore) CreateThread(ctx context.Context, input domain.CreateThreadInput) (domain.ThreadRecord, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return domain.ThreadRecord{}, err
-	}
-	defer tx.Rollback(ctx)
-
-	q := s.queries.WithTx(tx)
-	now := domain.Now()
-	row, err := q.CreateThread(ctx, sqlc.CreateThreadParams{
-		ThreadID:     domain.NewID("thread"),
-		UserID:       input.UserID,
-		Title:        nullableText(input.Title),
-		Status:       string(domain.ThreadStatusActive),
-		CreatedAt:    timestamptz(now),
-		UpdatedAt:    timestamptz(now),
-		LatestRunID:  pgtype.Text{},
-		CheckpointID: pgtype.Text{},
-		Summary:      pgtype.Text{},
-		Metadata:     jsonBytes(input.Metadata),
+	var thread domain.ThreadRecord
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		q := s.queries.WithTx(tx)
+		now := domain.Now()
+		row, err := q.CreateThread(ctx, sqlc.CreateThreadParams{
+			ThreadID:     domain.NewID("thread"),
+			UserID:       input.UserID,
+			Title:        nullableText(input.Title),
+			Status:       string(domain.ThreadStatusActive),
+			CreatedAt:    timestamptz(now),
+			UpdatedAt:    timestamptz(now),
+			LatestRunID:  pgtype.Text{},
+			CheckpointID: pgtype.Text{},
+			Summary:      pgtype.Text{},
+			Metadata:     jsonBytes(input.Metadata),
+		})
+		if err != nil {
+			return err
+		}
+		thread = threadFromRow(row)
+		return insertThreadMessages(ctx, q, newThreadMessages(row.ThreadID, "", input.InitialMessages, now))
 	})
 	if err != nil {
 		return domain.ThreadRecord{}, err
 	}
-	if err := insertThreadMessages(ctx, q, newThreadMessages(row.ThreadID, "", input.InitialMessages, now)); err != nil {
-		return domain.ThreadRecord{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return domain.ThreadRecord{}, err
-	}
-	return threadFromRow(row), nil
+	return thread, nil
 }
 
 func (s *PostgresStore) GetThread(ctx context.Context, threadID string) (domain.ThreadRecord, error) {
@@ -1028,13 +1008,13 @@ SET title = COALESCE(NULLIF($3, ''), title),
 // Deleting the thread row now does most of the work:
 //
 //	control_threads
-//	  └─ control_thread_messages   (schema.sql:83)
-//	  └─ control_runs              (schema.sql:93)
-//	       └─ run event sequences  (schema.sql:205)
-//	       └─ control_run_events   (schema.sql:210)
-//	       └─ run leases           (schema.sql:248)
-//	       └─ control_artifacts    (schema.sql:414)
-//	       └─ worker checkpoints   (deepagents_checkpoint_threads)
+//	  └─ control_thread_messages
+//	  └─ control_runs
+//	       └─ run event sequences
+//	       └─ control_run_events
+//	       └─ run leases
+//	       └─ control_artifacts
+//	       └─ worker checkpoints (deepagents_checkpoint_threads)
 //
 // Two things the cascades cannot reach, and why they are handled explicitly:
 //
@@ -1063,94 +1043,57 @@ func (s *PostgresStore) HardDeleteThreadForUser(ctx context.Context, threadID st
 		return nil, ErrNotFound
 	}
 
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return nil, mapPgError(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	// Ownership is asserted here, before anything is removed, so a mismatched
-	// user can never cause a partial delete.
-	var owned string
-	if err := tx.QueryRow(ctx,
-		`SELECT thread_id FROM control_threads WHERE thread_id = $1 AND user_id = $2 FOR UPDATE`,
-		threadID, userID,
-	).Scan(&owned); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrNotFound
+	var storageURIs []string
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		// Ownership is asserted here, before anything is removed, so a mismatched
+		// user can never cause a partial delete.
+		var owned string
+		if err := tx.QueryRow(ctx,
+			`SELECT thread_id FROM control_threads WHERE thread_id = $1 AND user_id = $2 FOR UPDATE`,
+			threadID, userID,
+		).Scan(&owned); err != nil {
+			return err
 		}
-		return nil, mapPgError(err)
-	}
 
-	// Collect before deleting: after the cascade these rows are gone.
-	runRows, err := tx.Query(ctx, `SELECT run_id FROM control_runs WHERE thread_id = $1`, threadID)
-	if err != nil {
-		return nil, mapPgError(err)
-	}
-	runIDs := make([]string, 0, 8)
-	for runRows.Next() {
-		var id string
-		if err := runRows.Scan(&id); err != nil {
-			runRows.Close()
-			return nil, mapPgError(err)
+		// Collect before deleting: after the cascade these rows are gone.
+		runRows, _ := tx.Query(ctx, `SELECT run_id FROM control_runs WHERE thread_id = $1`, threadID)
+		runIDs, err := pgx.CollectRows(runRows, pgx.RowTo[string])
+		if err != nil {
+			return err
 		}
-		runIDs = append(runIDs, id)
-	}
-	runRows.Close()
-	if err := runRows.Err(); err != nil {
-		return nil, mapPgError(err)
-	}
+		blobRows, _ := tx.Query(ctx, `
+SELECT btrim(storage_uri) FROM control_artifacts
+WHERE (thread_id = $1 OR run_id = ANY($2)) AND btrim(storage_uri) <> ''`, threadID, runIDs)
+		storageURIs, err = pgx.CollectRows(blobRows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
 
-	blobRows, err := tx.Query(ctx,
-		`SELECT COALESCE(storage_uri, '') FROM control_artifacts WHERE thread_id = $1 OR run_id = ANY($2::text[])`,
-		threadID, runIDs,
-	)
-	if err != nil {
-		return nil, mapPgError(err)
-	}
-	storageURIs := make([]string, 0, 8)
-	for blobRows.Next() {
-		var uri string
-		if err := blobRows.Scan(&uri); err != nil {
-			blobRows.Close()
-			return nil, mapPgError(err)
-		}
-		if uri = strings.TrimSpace(uri); uri != "" {
-			storageURIs = append(storageURIs, uri)
-		}
-	}
-	blobRows.Close()
-	if err := blobRows.Err(); err != nil {
-		return nil, mapPgError(err)
-	}
-
-	// Tables with NO foreign key at all. Nothing in the catalog points at these,
-	// so they cannot be discovered below — they must be listed. They key on
-	// run_id and would simply be orphaned, invisibly.
-	if len(runIDs) > 0 {
+		// Tables with NO foreign key at all. Nothing in the catalog points at these,
+		// so they cannot be discovered below — they must be listed. They key on
+		// run_id and would simply be orphaned, invisibly.
 		for _, table := range []string{"control_run_token_usage", "control_run_token_usage_finalized"} {
 			// Fixed identifiers from a literal slice, never user input.
 			if _, err := tx.Exec(ctx, `DELETE FROM `+table+` WHERE run_id = ANY($1::text[])`, runIDs); err != nil {
-				return nil, mapPgError(err)
+				return err
 			}
 		}
-	}
 
-	// Tables that DO reference us but without ON DELETE CASCADE. These are worse
-	// than orphans: a NO ACTION foreign key makes Postgres raise on the parent
-	// delete, so the transaction aborts and the user's delete fails outright.
-	//
-	// Discovered from the catalog rather than hardcoded, because the set is not
-	// knowable from the checked-in schema and differs per deployment. schema.sql
-	// declares none of them; the local compose database has two
-	// (control_run_specs, control_calphad_validation_events) while the real
-	// application database has nine, including several control_ultra_admission_*
-	// tables that reference threads by thread_id rather than runs by run_id. A
-	// hardcoded list was wrong the moment it was written and would rot again.
-	//
-	// Identifiers come from pg_class/pg_attribute — the catalog, never user
-	// input — and are quoted with quote_ident before interpolation.
-	refRows, err := tx.Query(ctx, `
+		// Tables that DO reference us but without ON DELETE CASCADE. These are worse
+		// than orphans: a NO ACTION foreign key makes Postgres raise on the parent
+		// delete, so the transaction aborts and the user's delete fails outright.
+		//
+		// Discovered from the catalog rather than hardcoded, because the set is not
+		// knowable from the checked-in schema and differs per deployment. schema.sql
+		// declares none of them; the local compose database has two
+		// (control_run_specs, control_calphad_validation_events) while the real
+		// application database has nine, including several control_ultra_admission_*
+		// tables that reference threads by thread_id rather than runs by run_id. A
+		// hardcoded list was wrong the moment it was written and would rot again.
+		//
+		// Identifiers come from pg_class/pg_attribute — the catalog, never user
+		// input — and are quoted with quote_ident before interpolation.
+		refRows, _ := tx.Query(ctx, `
 SELECT quote_ident(src.relname), quote_ident(a.attname), tgt.relname
 FROM pg_constraint c
 JOIN pg_class src ON src.oid = c.conrelid
@@ -1165,99 +1108,78 @@ WHERE c.contype = 'f'
   -- tables are append-only ledgers whose triggers raise on DELETE, so a sweep
   -- that touched them would abort the whole transaction.
   AND c.confdeltype IN ('a', 'r')`)
-	if err != nil {
-		return nil, mapPgError(err)
-	}
-	type dependent struct{ table, column, parent string }
-	dependents := make([]dependent, 0, 8)
-	for refRows.Next() {
-		var d dependent
-		if err := refRows.Scan(&d.table, &d.column, &d.parent); err != nil {
-			refRows.Close()
-			return nil, mapPgError(err)
-		}
-		dependents = append(dependents, d)
-	}
-	refRows.Close()
-	if err := refRows.Err(); err != nil {
-		return nil, mapPgError(err)
-	}
-
-	for _, d := range dependents {
-		var err error
-		if d.parent == "control_threads" {
-			_, err = tx.Exec(ctx, `DELETE FROM `+d.table+` WHERE `+d.column+` = $1`, threadID)
-		} else {
-			if len(runIDs) == 0 {
-				continue
-			}
-			_, err = tx.Exec(ctx, `DELETE FROM `+d.table+` WHERE `+d.column+` = ANY($1::text[])`, runIDs)
-		}
+		type dependent struct{ Table, Column, Parent string }
+		dependents, err := pgx.CollectRows(refRows, pgx.RowToStructByPos[dependent])
 		if err != nil {
-			return nil, mapPgError(err)
+			return err
 		}
-	}
+		for _, d := range dependents {
+			parentIDs := runIDs
+			if d.Parent == "control_threads" {
+				parentIDs = []string{threadID}
+			}
+			if _, err := tx.Exec(ctx, `DELETE FROM `+d.Table+` WHERE `+d.Column+` = ANY($1::text[])`, parentIDs); err != nil {
+				return err
+			}
+		}
 
-	// The parent row last: everything above depends on it still existing.
-	tag, err := tx.Exec(ctx, `DELETE FROM control_threads WHERE thread_id = $1 AND user_id = $2`, threadID, userID)
+		// The parent row last: everything above depends on it still existing.
+		tag, err := tx.Exec(ctx, `DELETE FROM control_threads WHERE thread_id = $1 AND user_id = $2`, threadID, userID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, mapPgError(err)
-	}
-	if tag.RowsAffected() == 0 {
-		return nil, ErrNotFound
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return nil, mapPgError(err)
+		return nil, err
 	}
 	return storageURIs, nil
 }
 
 func (s *PostgresStore) ApplyGeneratedThreadTitle(ctx context.Context, input domain.ApplyGeneratedThreadTitleInput) (domain.ThreadRecord, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return domain.ThreadRecord{}, err
-	}
-	defer tx.Rollback(ctx)
-
-	row, err := lockedControlThread(ctx, tx, input.ThreadID)
-	if err != nil {
-		return domain.ThreadRecord{}, mapPgError(err)
-	}
-	thread := threadFromRow(row)
-	title := normalizedThreadTitle(input.Title)
-	if title == "" || !generatedThreadTitleEligible(thread) {
-		if err := tx.Commit(ctx); err != nil {
-			return domain.ThreadRecord{}, err
+	var thread domain.ThreadRecord
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		row, err := lockedControlThread(ctx, tx, input.ThreadID)
+		if err != nil {
+			return err
 		}
-		return thread, nil
-	}
-	now := domain.Now()
-	metadata := generatedThreadTitleMetadata(thread.Metadata, input, thread.Title, now)
-	updated, err := tx.Query(ctx, `
+		thread = threadFromRow(row)
+		title := normalizedThreadTitle(input.Title)
+		if title == "" || !generatedThreadTitleEligible(thread) {
+			return nil
+		}
+		now := domain.Now()
+		metadata := generatedThreadTitleMetadata(thread.Metadata, input, thread.Title, now)
+		updated, err := tx.Query(ctx, `
 UPDATE control_threads
 SET title = $2,
     metadata = $3,
     updated_at = $4
 WHERE thread_id = $1
 RETURNING thread_id, user_id, title, status, created_at, updated_at, latest_run_id, checkpoint_id, summary, metadata`,
-		input.ThreadID,
-		title,
-		jsonBytes(metadata),
-		now,
-	)
+			input.ThreadID,
+			title,
+			jsonBytes(metadata),
+			now,
+		)
+		if err != nil {
+			return err
+		}
+		defer updated.Close()
+		updatedThread, err := pgx.CollectOneRow(updated, pgx.RowToStructByName[sqlc.ControlThread])
+		if err != nil {
+			return err
+		}
+		thread = threadFromRow(updatedThread)
+		return nil
+	})
 	if err != nil {
-		return domain.ThreadRecord{}, mapPgError(err)
-	}
-	defer updated.Close()
-	updatedThread, err := pgx.CollectOneRow(updated, pgx.RowToStructByName[sqlc.ControlThread])
-	if err != nil {
-		return domain.ThreadRecord{}, mapPgError(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return domain.ThreadRecord{}, err
 	}
-	return threadFromRow(updatedThread), nil
+	return thread, nil
 }
 
 func lockedControlThread(ctx context.Context, tx pgx.Tx, threadID string) (sqlc.ControlThread, error) {
@@ -1417,25 +1339,21 @@ func insertThreadMessages(ctx context.Context, q *sqlc.Queries, messages []domai
 }
 
 func (s *PostgresStore) CreateRun(ctx context.Context, input domain.CreateRunInput) (domain.RunRecord, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return domain.RunRecord{}, err
-	}
-	defer tx.Rollback(ctx)
-
-	// Serialize run creation within a thread so a follow-on run cannot race a
-	// Note-enabled predecessor and miss its privacy lineage. This is a narrow
-	// row lock; unrelated threads continue creating runs concurrently.
-	var lockedThreadID string
-	if err := tx.QueryRow(ctx, `
+	var run domain.RunRecord
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		// Serialize run creation within a thread so a follow-on run cannot race a
+		// Note-enabled predecessor and miss its privacy lineage. This is a narrow
+		// row lock; unrelated threads continue creating runs concurrently.
+		var lockedThreadID string
+		if err := tx.QueryRow(ctx, `
 SELECT thread_id
 FROM control_threads
 WHERE thread_id = $1
 FOR UPDATE`, input.ThreadID).Scan(&lockedThreadID); err != nil {
-		return domain.RunRecord{}, mapPgError(err)
-	}
-	var inheritedNotePrivacy bool
-	if err := tx.QueryRow(ctx, `
+			return err
+		}
+		var inheritedNotePrivacy bool
+		if err := tx.QueryRow(ctx, `
 SELECT EXISTS (
   SELECT 1
   FROM control_runs
@@ -1445,51 +1363,52 @@ SELECT EXISTS (
       OR COALESCE(metadata->'selection_context', '{}'::jsonb) ? $3
     )
 )`, input.ThreadID, domain.NotePrivacyLineageMetadataKey, domain.NoteAccessSelectionKey).Scan(&inheritedNotePrivacy); err != nil {
-		return domain.RunRecord{}, err
-	}
-	metadata := serverAuthoredNotePrivacyMetadata(input.Metadata, inheritedNotePrivacy)
+			return err
+		}
+		metadata := serverAuthoredNotePrivacyMetadata(input.Metadata, inheritedNotePrivacy)
 
-	q := s.queries.WithTx(tx)
-	now := domain.Now()
-	workflowKind := input.WorkflowKind
-	if workflowKind == "" {
-		workflowKind = "deep_agents"
-	}
-	mode := input.Mode
-	if mode == "" {
-		mode = "durable"
-	}
-	row, err := q.CreateRun(ctx, sqlc.CreateRunParams{
-		RunID:        domain.NewID("run"),
-		ThreadID:     input.ThreadID,
-		UserID:       input.UserID,
-		Goal:         input.Goal,
-		Status:       string(domain.RunStatusQueued),
-		WorkflowKind: workflowKind,
-		Mode:         nullableText(mode),
-		CreatedAt:    timestamptz(now),
-		UpdatedAt:    timestamptz(now),
-		Metadata:     jsonBytes(metadata),
-	})
-	if err != nil {
-		return domain.RunRecord{}, mapPgError(err)
-	}
-	if !input.Internal {
+		q := s.queries.WithTx(tx)
+		now := domain.Now()
+		workflowKind := input.WorkflowKind
+		if workflowKind == "" {
+			workflowKind = "deep_agents"
+		}
+		mode := input.Mode
+		if mode == "" {
+			mode = "durable"
+		}
+		row, err := q.CreateRun(ctx, sqlc.CreateRunParams{
+			RunID:        domain.NewID("run"),
+			ThreadID:     input.ThreadID,
+			UserID:       input.UserID,
+			Goal:         input.Goal,
+			Status:       string(domain.RunStatusQueued),
+			WorkflowKind: workflowKind,
+			Mode:         nullableText(mode),
+			CreatedAt:    timestamptz(now),
+			UpdatedAt:    timestamptz(now),
+			Metadata:     jsonBytes(metadata),
+		})
+		if err != nil {
+			return err
+		}
+		run = runFromRow(row)
+		if input.Internal {
+			return nil
+		}
 		if err := q.SetThreadLatestRun(ctx, sqlc.SetThreadLatestRunParams{
 			ThreadID:    input.ThreadID,
 			LatestRunID: nullableText(row.RunID),
 			UpdatedAt:   timestamptz(now),
 		}); err != nil {
-			return domain.RunRecord{}, mapPgError(err)
+			return err
 		}
-		if err := insertThreadMessages(ctx, q, newThreadMessages(input.ThreadID, row.RunID, input.Messages, now)); err != nil {
-			return domain.RunRecord{}, err
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
+		return insertThreadMessages(ctx, q, newThreadMessages(input.ThreadID, row.RunID, input.Messages, now))
+	})
+	if err != nil {
 		return domain.RunRecord{}, err
 	}
-	return runFromRow(row), nil
+	return run, nil
 }
 
 func (s *PostgresStore) FindRunByIdempotencyKey(ctx context.Context, threadID string, userID string, idempotencyKey string) (domain.RunRecord, bool, error) {
@@ -1711,51 +1630,36 @@ func (s *PostgresStore) UpdateRunStatus(ctx context.Context, runID string, statu
 }
 
 func (s *PostgresStore) CompleteRun(ctx context.Context, input domain.CompleteRunInput) (domain.RunRecord, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return domain.RunRecord{}, err
-	}
-	defer tx.Rollback(ctx)
-
-	row, err := lockedControlRun(ctx, tx, input.RunID)
-	if err != nil {
-		return domain.RunRecord{}, mapPgError(err)
-	}
-	run := runFromRow(row)
 	responseText := strings.TrimSpace(input.ResponseText)
-	if run.Status == domain.RunStatusSucceeded {
-		if strings.TrimSpace(run.ResponseText) == "" && responseText != "" {
-			updated, err := repairSucceededRunResponseTextTx(ctx, tx, run.RunID, responseText, domain.Now())
-			if err != nil {
-				return domain.RunRecord{}, mapPgError(err)
-			}
-			run = runFromRow(updated)
+	var run domain.RunRecord
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		row, err := lockedControlRun(ctx, tx, input.RunID)
+		if err != nil {
+			return err
+		}
+		run = runFromRow(row)
+		succeeded := run.Status == domain.RunStatusSucceeded
+		if isTerminalRunStatus(run.Status) && !succeeded {
+			return nil
 		}
 		if err := appendCompletedAssistantMessageTx(ctx, tx, run, responseText); err != nil {
-			return domain.RunRecord{}, err
+			return err
 		}
-		if err := tx.Commit(ctx); err != nil {
-			return domain.RunRecord{}, err
+		if !succeeded {
+			row, err = completeControlRunTx(ctx, tx, run.RunID, responseText, domain.Now())
+		} else if strings.TrimSpace(run.ResponseText) == "" && responseText != "" {
+			row, err = repairSucceededRunResponseTextTx(ctx, tx, run.RunID, responseText, domain.Now())
 		}
-		return run, nil
-	}
-	if isTerminalRunStatus(run.Status) {
-		if err := tx.Commit(ctx); err != nil {
-			return domain.RunRecord{}, err
+		if err != nil {
+			return err
 		}
-		return run, nil
-	}
-	if err := appendCompletedAssistantMessageTx(ctx, tx, run, responseText); err != nil {
-		return domain.RunRecord{}, err
-	}
-	updated, err := completeControlRunTx(ctx, tx, run.RunID, responseText, domain.Now())
+		run = runFromRow(row)
+		return nil
+	})
 	if err != nil {
-		return domain.RunRecord{}, mapPgError(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return domain.RunRecord{}, err
 	}
-	return runFromRow(updated), nil
+	return run, nil
 }
 
 func lockedControlRun(ctx context.Context, tx pgx.Tx, runID string) (sqlc.ControlRun, error) {
@@ -1852,127 +1756,108 @@ RETURNING run_id, thread_id, user_id, goal, status, workflow_kind, mode, current
 }
 
 func (s *PostgresStore) AcquireRunLease(ctx context.Context, input domain.AcquireRunLeaseInput) (domain.RunLeaseRecord, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return domain.RunLeaseRecord{}, err
-	}
-	defer tx.Rollback(ctx)
-
-	var status string
-	if err := tx.QueryRow(ctx, `SELECT status FROM control_runs WHERE run_id = $1 FOR UPDATE`, input.RunID).Scan(&status); err != nil {
-		return domain.RunLeaseRecord{}, mapPgError(err)
-	}
-	if isTerminalRunStatus(domain.RunStatus(status)) {
-		return domain.RunLeaseRecord{}, ErrConflict
-	}
-	now := leaseNow(input.Now)
-	ttl := positiveLeaseTTL(input.TTL)
-	existing, err := scanRunLease(tx.QueryRow(ctx, `
+	var lease domain.RunLeaseRecord
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		var status string
+		if err := tx.QueryRow(ctx, `SELECT status FROM control_runs WHERE run_id = $1 FOR UPDATE`, input.RunID).Scan(&status); err != nil {
+			return err
+		}
+		if isTerminalRunStatus(domain.RunStatus(status)) {
+			return ErrConflict
+		}
+		now := leaseNow(input.Now)
+		existing, err := scanRunLease(tx.QueryRow(ctx, `
 SELECT run_id, worker_id, lease_token, lease_expires_at, created_at, updated_at
 FROM control_run_leases
 WHERE run_id = $1
 FOR UPDATE`, input.RunID))
-	if err == nil && existing.LeaseExpiresAt.After(now) {
-		return domain.RunLeaseRecord{}, ErrConflict
-	}
-	if err != nil && !errors.Is(err, ErrNotFound) {
-		return domain.RunLeaseRecord{}, err
-	}
-	lease := domain.RunLeaseRecord{
-		RunID:          input.RunID,
-		WorkerID:       strings.TrimSpace(input.WorkerID),
-		LeaseToken:     domain.NewID("lease"),
-		LeaseExpiresAt: now.Add(ttl),
-		CreatedAt:      now,
-		UpdatedAt:      now,
-	}
-	row := tx.QueryRow(ctx, `
+		if err == nil && existing.LeaseExpiresAt.After(now) {
+			return ErrConflict
+		}
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		lease, err = scanRunLease(tx.QueryRow(ctx, `
 INSERT INTO control_run_leases (run_id, worker_id, lease_token, lease_expires_at, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6)
+VALUES ($1, $2, $3, $4, $5, $5)
 ON CONFLICT (run_id) DO UPDATE
 SET worker_id = EXCLUDED.worker_id,
     lease_token = EXCLUDED.lease_token,
     lease_expires_at = EXCLUDED.lease_expires_at,
     updated_at = EXCLUDED.updated_at
 RETURNING run_id, worker_id, lease_token, lease_expires_at, created_at, updated_at`,
-		lease.RunID,
-		lease.WorkerID,
-		lease.LeaseToken,
-		lease.LeaseExpiresAt,
-		lease.CreatedAt,
-		lease.UpdatedAt,
-	)
-	lease, err = scanRunLease(row)
-	if err != nil {
-		return domain.RunLeaseRecord{}, err
-	}
-	if _, err := tx.Exec(ctx, `
+			input.RunID,
+			strings.TrimSpace(input.WorkerID),
+			domain.NewID("lease"),
+			now.Add(positiveLeaseTTL(input.TTL)),
+			now,
+		))
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
 UPDATE control_runs
 SET status = 'running',
     updated_at = $2,
     started_at = COALESCE(started_at, $2)
 WHERE run_id = $1
-  AND status NOT IN ('succeeded', 'failed', 'canceled')`, input.RunID, now); err != nil {
-		return domain.RunLeaseRecord{}, mapPgError(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
+  AND status NOT IN ('succeeded', 'failed', 'canceled')`, input.RunID, now)
+		return err
+	})
+	if err != nil {
 		return domain.RunLeaseRecord{}, err
 	}
 	return lease, nil
 }
 
 func (s *PostgresStore) RenewRunLease(ctx context.Context, input domain.RenewRunLeaseInput) (domain.RunLeaseRecord, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return domain.RunLeaseRecord{}, err
-	}
-	defer tx.Rollback(ctx)
-
-	var status string
-	if err := tx.QueryRow(ctx, `SELECT status FROM control_runs WHERE run_id = $1 FOR UPDATE`, input.RunID).Scan(&status); err != nil {
-		return domain.RunLeaseRecord{}, mapPgError(err)
-	}
-	if isTerminalRunStatus(domain.RunStatus(status)) {
-		return domain.RunLeaseRecord{}, ErrConflict
-	}
-	now := leaseNow(input.Now)
-	existing, err := scanRunLease(tx.QueryRow(ctx, `
+	var lease domain.RunLeaseRecord
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		var status string
+		if err := tx.QueryRow(ctx, `SELECT status FROM control_runs WHERE run_id = $1 FOR UPDATE`, input.RunID).Scan(&status); err != nil {
+			return err
+		}
+		if isTerminalRunStatus(domain.RunStatus(status)) {
+			return ErrConflict
+		}
+		now := leaseNow(input.Now)
+		existing, err := scanRunLease(tx.QueryRow(ctx, `
 SELECT run_id, worker_id, lease_token, lease_expires_at, created_at, updated_at
 FROM control_run_leases
 WHERE run_id = $1
 FOR UPDATE`, input.RunID))
-	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return domain.RunLeaseRecord{}, ErrConflict
+			return ErrConflict
 		}
-		return domain.RunLeaseRecord{}, err
-	}
-	// Token match alone authorizes renewal — even of an EXPIRED lease. A
-	// worker that survived a control-plane outage must be able to revive its
-	// lease and keep its (expensive, GPU-hours) computation. If recovery
-	// already requeued the run, ClearRunLease removed this row, the lookup
-	// above misses, and the worker gets the authoritative conflict instead.
-	if existing.LeaseToken != strings.TrimSpace(input.LeaseToken) {
-		return domain.RunLeaseRecord{}, ErrConflict
-	}
-	lease, err := scanRunLease(tx.QueryRow(ctx, `
+		if err != nil {
+			return err
+		}
+		// Token match alone authorizes renewal — even of an EXPIRED lease. A
+		// worker that survived a control-plane outage must be able to revive its
+		// lease and keep its (expensive, GPU-hours) computation. If recovery
+		// already requeued the run, ClearRunLease removed this row, the lookup
+		// above misses, and the worker gets the authoritative conflict instead.
+		if existing.LeaseToken != strings.TrimSpace(input.LeaseToken) {
+			return ErrConflict
+		}
+		lease, err = scanRunLease(tx.QueryRow(ctx, `
 UPDATE control_run_leases
 SET lease_expires_at = $3,
     updated_at = $4
 WHERE run_id = $1 AND lease_token = $2
 RETURNING run_id, worker_id, lease_token, lease_expires_at, created_at, updated_at`,
-		input.RunID,
-		strings.TrimSpace(input.LeaseToken),
-		now.Add(positiveLeaseTTL(input.TTL)),
-		now,
-	))
+			input.RunID,
+			strings.TrimSpace(input.LeaseToken),
+			now.Add(positiveLeaseTTL(input.TTL)),
+			now,
+		))
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE control_runs SET updated_at = $2 WHERE run_id = $1`, input.RunID, now)
+		return err
+	})
 	if err != nil {
-		return domain.RunLeaseRecord{}, err
-	}
-	if _, err := tx.Exec(ctx, `UPDATE control_runs SET updated_at = $2 WHERE run_id = $1`, input.RunID, now); err != nil {
-		return domain.RunLeaseRecord{}, mapPgError(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return domain.RunLeaseRecord{}, err
 	}
 	return lease, nil
@@ -3377,16 +3262,12 @@ func (s *PostgresStore) BlockResourceRetentionClaim(ctx context.Context, resourc
 // PurgeClaimedResource permanently deletes only the exact claim held by the
 // caller. Filesystem cleanup must finish before this method is called.
 func (s *PostgresStore) PurgeClaimedResource(ctx context.Context, resourceID string, claimedAt time.Time) (bool, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	if err := lockResourceLifecycleTx(ctx, tx, resourceID); err != nil {
-		return false, mapPgError(err)
-	}
-	var purged bool
-	err = tx.QueryRow(ctx, `
+	purged := false
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		if err := lockResourceLifecycleTx(ctx, tx, resourceID); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `
 WITH deleted AS (
   DELETE FROM control_resources
   WHERE resource_id = $1 AND status = 'purging' AND updated_at = $2
@@ -3398,10 +3279,8 @@ WITH deleted AS (
   RETURNING resource_id
 )
 SELECT EXISTS (SELECT 1 FROM tombstoned)`, resourceID, claimedAt.UTC()).Scan(&purged)
+	})
 	if err != nil {
-		return false, mapPgError(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
 	return purged, nil
@@ -3459,51 +3338,47 @@ func (s *PostgresStore) UpsertUploadSessionFile(ctx context.Context, input domai
 	if status == "" {
 		status = "active"
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return domain.UploadSessionFileRecord{}, mapPgError(err)
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	var previousStatus string
-	var previousSize int64
-	err = tx.QueryRow(ctx, `
+	var file domain.UploadSessionFileRecord
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		var previousStatus string
+		var previousSize int64
+		err := tx.QueryRow(ctx, `
 SELECT status, size_bytes
 FROM control_upload_session_files
 WHERE session_id = $1 AND file_token = $2
 FOR UPDATE`,
-		strings.TrimSpace(input.SessionID),
-		strings.TrimSpace(input.FileToken),
-	).Scan(&previousStatus, &previousSize)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return domain.UploadSessionFileRecord{}, mapPgError(err)
-	}
-	row, err := s.queries.WithTx(tx).UpsertUploadSessionFile(ctx, sqlc.UpsertUploadSessionFileParams{
-		SessionID:      strings.TrimSpace(input.SessionID),
-		FileToken:      strings.TrimSpace(input.FileToken),
-		ResourceID:     nullableText(input.ResourceID),
-		OriginalName:   strings.TrimSpace(input.OriginalName),
-		RelativePath:   nullableText(input.RelativePath),
-		ContentType:    nullableText(input.ContentType),
-		SizeBytes:      input.SizeBytes,
-		DeclaredSha256: nullableText(input.DeclaredSHA256),
-		ComputedSha256: nullableText(input.ComputedSHA256),
-		Status:         status,
-		Error:          nullableText(input.Error),
-		CreatedAt:      timestamptz(createdAt),
-		UpdatedAt:      timestamptz(updatedAt),
-		CompletedAt:    nullableTimestamptz(input.CompletedAt),
-		Metadata:       jsonBytes(input.Metadata),
+			strings.TrimSpace(input.SessionID),
+			strings.TrimSpace(input.FileToken),
+		).Scan(&previousStatus, &previousSize)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		row, err := s.queries.WithTx(tx).UpsertUploadSessionFile(ctx, sqlc.UpsertUploadSessionFileParams{
+			SessionID:      strings.TrimSpace(input.SessionID),
+			FileToken:      strings.TrimSpace(input.FileToken),
+			ResourceID:     nullableText(input.ResourceID),
+			OriginalName:   strings.TrimSpace(input.OriginalName),
+			RelativePath:   nullableText(input.RelativePath),
+			ContentType:    nullableText(input.ContentType),
+			SizeBytes:      input.SizeBytes,
+			DeclaredSha256: nullableText(input.DeclaredSHA256),
+			ComputedSha256: nullableText(input.ComputedSHA256),
+			Status:         status,
+			Error:          nullableText(input.Error),
+			CreatedAt:      timestamptz(createdAt),
+			UpdatedAt:      timestamptz(updatedAt),
+			CompletedAt:    nullableTimestamptz(input.CompletedAt),
+			Metadata:       jsonBytes(input.Metadata),
+		})
+		if err != nil {
+			return err
+		}
+		file = uploadSessionFileFromRow(row)
+		change := uploadFileProgress(file.Status, file.SizeBytes).minus(uploadFileProgress(previousStatus, previousSize))
+		return addUploadProgressTx(ctx, tx, file.SessionID, change, updatedAt)
 	})
 	if err != nil {
-		return domain.UploadSessionFileRecord{}, mapPgError(err)
-	}
-	file := uploadSessionFileFromRow(row)
-	change := uploadFileProgress(file.Status, file.SizeBytes).minus(uploadFileProgress(previousStatus, previousSize))
-	if err := addUploadProgressTx(ctx, tx, file.SessionID, change, updatedAt); err != nil {
-		return domain.UploadSessionFileRecord{}, mapPgError(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return domain.UploadSessionFileRecord{}, mapPgError(err)
+		return domain.UploadSessionFileRecord{}, err
 	}
 	return file, nil
 }
@@ -3535,59 +3410,54 @@ func (s *PostgresStore) CreateUploadSessionFiles(ctx context.Context, inputs []d
 	if len(inputs) == 0 {
 		return []domain.UploadSessionFileRecord{}, nil
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return nil, mapPgError(err)
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	batch := &pgx.Batch{}
-	for _, input := range inputs {
-		createdAt := input.CreatedAt
-		if createdAt.IsZero() {
-			createdAt = domain.Now()
-		}
-		updatedAt := input.UpdatedAt
-		if updatedAt.IsZero() {
-			updatedAt = createdAt
-		}
-		status := strings.TrimSpace(input.Status)
-		if status == "" {
-			status = "active"
-		}
-		batch.Queue(
-			postgresUpsertUploadSessionFileSQL,
-			strings.TrimSpace(input.SessionID),
-			strings.TrimSpace(input.FileToken),
-			nullableText(input.ResourceID),
-			strings.TrimSpace(input.OriginalName),
-			nullableText(input.RelativePath),
-			nullableText(input.ContentType),
-			input.SizeBytes,
-			nullableText(input.DeclaredSHA256),
-			nullableText(input.ComputedSHA256),
-			status,
-			nullableText(input.Error),
-			timestamptz(createdAt),
-			timestamptz(updatedAt),
-			nullableTimestamptz(input.CompletedAt),
-			jsonBytes(input.Metadata),
-		)
-	}
-	results := tx.SendBatch(ctx, batch)
 	files := make([]domain.UploadSessionFileRecord, 0, len(inputs))
-	for range inputs {
-		file, err := scanUploadSessionFileRow(results.QueryRow())
-		if err != nil {
-			_ = results.Close()
-			return nil, mapPgError(err)
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		batch := &pgx.Batch{}
+		for _, input := range inputs {
+			createdAt := input.CreatedAt
+			if createdAt.IsZero() {
+				createdAt = domain.Now()
+			}
+			updatedAt := input.UpdatedAt
+			if updatedAt.IsZero() {
+				updatedAt = createdAt
+			}
+			status := strings.TrimSpace(input.Status)
+			if status == "" {
+				status = "active"
+			}
+			batch.Queue(
+				postgresUpsertUploadSessionFileSQL,
+				strings.TrimSpace(input.SessionID),
+				strings.TrimSpace(input.FileToken),
+				nullableText(input.ResourceID),
+				strings.TrimSpace(input.OriginalName),
+				nullableText(input.RelativePath),
+				nullableText(input.ContentType),
+				input.SizeBytes,
+				nullableText(input.DeclaredSHA256),
+				nullableText(input.ComputedSHA256),
+				status,
+				nullableText(input.Error),
+				timestamptz(createdAt),
+				timestamptz(updatedAt),
+				nullableTimestamptz(input.CompletedAt),
+				jsonBytes(input.Metadata),
+			)
 		}
-		files = append(files, file)
-	}
-	if err := results.Close(); err != nil {
-		return nil, mapPgError(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, mapPgError(err)
+		results := tx.SendBatch(ctx, batch)
+		for range inputs {
+			file, err := scanUploadSessionFileRow(results.QueryRow())
+			if err != nil {
+				_ = results.Close()
+				return err
+			}
+			files = append(files, file)
+		}
+		return results.Close()
+	})
+	if err != nil {
+		return nil, err
 	}
 	return files, nil
 }
@@ -3624,52 +3494,48 @@ func (s *PostgresStore) UpsertUploadChunk(ctx context.Context, input domain.Upse
 	if counterUpdatedAt.IsZero() {
 		counterUpdatedAt = domain.Now()
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return domain.UploadChunkRecord{}, mapPgError(err)
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	var previousStatus string
-	var previousSize int64
-	err = tx.QueryRow(ctx, `
+	var chunk domain.UploadChunkRecord
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		var previousStatus string
+		var previousSize int64
+		err := tx.QueryRow(ctx, `
 SELECT status, size_bytes
 FROM control_upload_chunks
 WHERE session_id = $1 AND file_token = $2 AND chunk_index = $3
 FOR UPDATE`,
-		strings.TrimSpace(input.SessionID),
-		strings.TrimSpace(input.FileToken),
-		int32(input.ChunkIndex),
-	).Scan(&previousStatus, &previousSize)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return domain.UploadChunkRecord{}, mapPgError(err)
-	}
-	row, err := s.queries.WithTx(tx).UpsertUploadChunk(ctx, sqlc.UpsertUploadChunkParams{
-		SessionID:  strings.TrimSpace(input.SessionID),
-		FileToken:  strings.TrimSpace(input.FileToken),
-		ChunkIndex: int32(input.ChunkIndex),
-		ByteOffset: input.Offset,
-		SizeBytes:  input.SizeBytes,
-		Sha256:     strings.TrimSpace(input.SHA256),
-		Status:     status,
-		StorageUri: nullableText(input.StorageURI),
-		ReceivedAt: nullableTimestamptz(input.ReceivedAt),
-		VerifiedAt: nullableTimestamptz(input.VerifiedAt),
-		Error:      nullableText(input.Error),
-		Metadata:   jsonBytes(input.Metadata),
+			strings.TrimSpace(input.SessionID),
+			strings.TrimSpace(input.FileToken),
+			int32(input.ChunkIndex),
+		).Scan(&previousStatus, &previousSize)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		row, err := s.queries.WithTx(tx).UpsertUploadChunk(ctx, sqlc.UpsertUploadChunkParams{
+			SessionID:  strings.TrimSpace(input.SessionID),
+			FileToken:  strings.TrimSpace(input.FileToken),
+			ChunkIndex: int32(input.ChunkIndex),
+			ByteOffset: input.Offset,
+			SizeBytes:  input.SizeBytes,
+			Sha256:     strings.TrimSpace(input.SHA256),
+			Status:     status,
+			StorageUri: nullableText(input.StorageURI),
+			ReceivedAt: nullableTimestamptz(input.ReceivedAt),
+			VerifiedAt: nullableTimestamptz(input.VerifiedAt),
+			Error:      nullableText(input.Error),
+			Metadata:   jsonBytes(input.Metadata),
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errVerifiedChunk
+		}
+		if err != nil {
+			return err
+		}
+		chunk = uploadChunkFromRow(row)
+		change := uploadChunkProgress(chunk.Status, chunk.SizeBytes).minus(uploadChunkProgress(previousStatus, previousSize))
+		return addUploadProgressTx(ctx, tx, chunk.SessionID, change, counterUpdatedAt)
 	})
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return domain.UploadChunkRecord{}, errVerifiedChunk
-		}
-		return domain.UploadChunkRecord{}, mapPgError(err)
-	}
-	chunk := uploadChunkFromRow(row)
-	change := uploadChunkProgress(chunk.Status, chunk.SizeBytes).minus(uploadChunkProgress(previousStatus, previousSize))
-	if err := addUploadProgressTx(ctx, tx, chunk.SessionID, change, counterUpdatedAt); err != nil {
-		return domain.UploadChunkRecord{}, mapPgError(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return domain.UploadChunkRecord{}, mapPgError(err)
+		return domain.UploadChunkRecord{}, err
 	}
 	return chunk, nil
 }
@@ -3789,16 +3655,12 @@ func (s *PostgresStore) ListUploadSessionEvents(ctx context.Context, sessionID s
 }
 
 func (s *PostgresStore) UpsertResource(ctx context.Context, input domain.UpsertResourceInput) (domain.ResourceRecord, error) {
-	tx, err := s.pool.Begin(ctx)
+	var resource domain.ResourceRecord
+	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
+		resource, err = s.upsertResourceTx(ctx, tx, input)
+		return err
+	})
 	if err != nil {
-		return domain.ResourceRecord{}, err
-	}
-	defer tx.Rollback(ctx)
-	resource, err := s.upsertResourceTx(ctx, tx, input)
-	if err != nil {
-		return domain.ResourceRecord{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return domain.ResourceRecord{}, err
 	}
 	return resource, nil
@@ -3882,15 +3744,12 @@ func (s *PostgresStore) upsertResourceTx(ctx context.Context, tx pgx.Tx, input d
 }
 
 func (s *PostgresStore) MergeResourceMetadataForUser(ctx context.Context, input domain.MergeResourceMetadataInput) (domain.ResourceRecord, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return domain.ResourceRecord{}, err
-	}
-	defer tx.Rollback(ctx)
 	resourceID := strings.TrimSpace(input.ResourceID)
 	userID := strings.TrimSpace(input.UserID)
 	orgID := strings.TrimSpace(input.OrgID)
-	selected, err := scanControlResourceRow(tx.QueryRow(ctx, `
+	var resource domain.ResourceRecord
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		selected, err := scanControlResourceRow(tx.QueryRow(ctx, `
 SELECT resource_id, owner_user_id, owner_org_id, owner_role, original_name, content_type, size_bytes, sha256,
        storage_uri, storage_path, source_type, resource_kind, source_uri, project_id, status, created_at,
        updated_at, deleted_at, retention_expires_at, metadata
@@ -3899,22 +3758,22 @@ WHERE resource_id = $1
   AND owner_user_id = $2
   AND (COALESCE(owner_org_id, '') = '' OR owner_org_id = $3)
 FOR UPDATE`, resourceID, userID, orgID))
-	if err != nil {
-		return domain.ResourceRecord{}, mapPgError(err)
-	}
-	resource := resourceFromRow(selected)
-	if err := validateViewerCalibrationPrecondition(resource, input); err != nil {
-		return domain.ResourceRecord{}, err
-	}
-	if err := validateScene3dCalibrationPrecondition(resource, input); err != nil {
-		return domain.ResourceRecord{}, err
-	}
-	updatedAt := input.UpdatedAt
-	if updatedAt.IsZero() {
-		updatedAt = domain.Now()
-	}
-	metadata := mergeResourceMetadata(resource.Metadata, input.Patch)
-	updated, err := scanControlResourceRow(tx.QueryRow(ctx, `
+		if err != nil {
+			return err
+		}
+		resource = resourceFromRow(selected)
+		if err := validateViewerCalibrationPrecondition(resource, input); err != nil {
+			return err
+		}
+		if err := validateScene3dCalibrationPrecondition(resource, input); err != nil {
+			return err
+		}
+		updatedAt := input.UpdatedAt
+		if updatedAt.IsZero() {
+			updatedAt = domain.Now()
+		}
+		metadata := mergeResourceMetadata(resource.Metadata, input.Patch)
+		updated, err := scanControlResourceRow(tx.QueryRow(ctx, `
 UPDATE control_resources
 SET metadata = $2,
     updated_at = $3
@@ -3922,25 +3781,19 @@ WHERE resource_id = $1
 RETURNING resource_id, owner_user_id, owner_org_id, owner_role, original_name, content_type, size_bytes, sha256,
           storage_uri, storage_path, source_type, resource_kind, source_uri, project_id, status, created_at,
           updated_at, deleted_at, retention_expires_at, metadata`, resourceID, jsonBytes(metadata), timestamptz(updatedAt)))
+		if err != nil {
+			return err
+		}
+		resource = resourceFromRow(updated)
+		return upsertResourceSearchDocumentTx(ctx, tx, resource)
+	})
 	if err != nil {
-		return domain.ResourceRecord{}, mapPgError(err)
-	}
-	resource = resourceFromRow(updated)
-	if err := upsertResourceSearchDocumentTx(ctx, tx, resource); err != nil {
-		return domain.ResourceRecord{}, mapPgError(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return domain.ResourceRecord{}, err
 	}
 	return resource, nil
 }
 
 func (s *PostgresStore) RenameResourceForUser(ctx context.Context, input domain.RenameResourceInput) (domain.ResourceRecord, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return domain.ResourceRecord{}, err
-	}
-	defer tx.Rollback(ctx)
 	resourceID := strings.TrimSpace(input.ResourceID)
 	userID := strings.TrimSpace(input.UserID)
 	orgID := strings.TrimSpace(input.OrgID)
@@ -3952,7 +3805,9 @@ func (s *PostgresStore) RenameResourceForUser(ctx context.Context, input domain.
 	if updatedAt.IsZero() {
 		updatedAt = domain.Now()
 	}
-	updated, err := scanControlResourceRow(tx.QueryRow(ctx, `
+	var resource domain.ResourceRecord
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		updated, err := scanControlResourceRow(tx.QueryRow(ctx, `
 UPDATE control_resources
 SET original_name = $4,
     updated_at = $5
@@ -3963,14 +3818,13 @@ WHERE resource_id = $1
 RETURNING resource_id, owner_user_id, owner_org_id, owner_role, original_name, content_type, size_bytes, sha256,
           storage_uri, storage_path, source_type, resource_kind, source_uri, project_id, status, created_at,
           updated_at, deleted_at, retention_expires_at, metadata`, resourceID, userID, orgID, name, timestamptz(updatedAt)))
+		if err != nil {
+			return err
+		}
+		resource = resourceFromRow(updated)
+		return upsertResourceSearchDocumentTx(ctx, tx, resource)
+	})
 	if err != nil {
-		return domain.ResourceRecord{}, mapPgError(err)
-	}
-	resource := resourceFromRow(updated)
-	if err := upsertResourceSearchDocumentTx(ctx, tx, resource); err != nil {
-		return domain.ResourceRecord{}, mapPgError(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return domain.ResourceRecord{}, err
 	}
 	return resource, nil
@@ -4062,69 +3916,61 @@ func (s *PostgresStore) BulkTagResourcesForUser(ctx context.Context, input domai
 		actorOrgID = ownerOrgID
 	}
 
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return domain.BulkTagResourcesResult{}, err
-	}
-	defer tx.Rollback(ctx)
-
-	resources := make([]domain.ResourceRecord, 0, len(resourceIDs))
-	events := make([]domain.ResourceEventRecord, 0, len(resourceIDs))
-	for _, resourceID := range resourceIDs {
-		resource, err := scanResource(tx.QueryRow(ctx, `
+	result := domain.BulkTagResourcesResult{UpdatedCount: len(resourceIDs)}
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		for _, resourceID := range resourceIDs {
+			resource, err := scanResource(tx.QueryRow(ctx, `
 SELECT `+resourceColumns+`
 FROM control_resources r
 WHERE r.resource_id = @resource_id AND r.status = 'active' AND `+resourceOwnedSQL+`
 FOR UPDATE`, pgx.StrictNamedArgs{"resource_id": resourceID, "user_id": ownerUserID, "org_id": ownerOrgID}))
-		if err != nil {
-			return domain.BulkTagResourcesResult{}, err
-		}
-		resource.Tags = mergeResourceTags(resource.Tags, tags)
-		resource.Metadata = resourceMetadataWithTags(resource.Metadata, resource.Tags)
-		updatedResource, err := scanResource(tx.QueryRow(ctx, `
+			if err != nil {
+				return err
+			}
+			resource.Tags = mergeResourceTags(resource.Tags, tags)
+			resource.Metadata = resourceMetadataWithTags(resource.Metadata, resource.Tags)
+			updatedResource, err := scanResource(tx.QueryRow(ctx, `
 UPDATE control_resources r
 SET metadata = $2, updated_at = $3
 WHERE r.resource_id = $1
 RETURNING `+resourceColumns, resourceID, jsonBytes(resource.Metadata), timestamptz(ts)))
-		if err != nil {
-			return domain.BulkTagResourcesResult{}, err
-		}
-		if err := upsertResourceSearchDocumentTx(ctx, tx, updatedResource); err != nil {
-			return domain.BulkTagResourcesResult{}, mapPgError(err)
-		}
-		eventMetadata := domain.JSONMap{
-			"tags_added": append([]string(nil), tags...),
-			"tags":       append([]string(nil), resource.Tags...),
-		}
-		if len(input.Metadata) > 0 {
-			eventMetadata["request"] = cloneResourceMetadataValue(input.Metadata)
-		}
-		eventID := domain.NewID("resource_event")
-		event, err := scanResourceEventRow(tx.QueryRow(ctx, `
+			if err != nil {
+				return err
+			}
+			if err := upsertResourceSearchDocumentTx(ctx, tx, updatedResource); err != nil {
+				return err
+			}
+			eventMetadata := domain.JSONMap{
+				"tags_added": append([]string(nil), tags...),
+				"tags":       append([]string(nil), resource.Tags...),
+			}
+			if len(input.Metadata) > 0 {
+				eventMetadata["request"] = cloneResourceMetadataValue(input.Metadata)
+			}
+			eventID := domain.NewID("resource_event")
+			event, err := scanResourceEventRow(tx.QueryRow(ctx, `
 INSERT INTO control_resource_events (event_id, resource_id, actor_user_id, actor_org_id, event_type, ts, metadata)
 VALUES ($1, $2, NULLIF($3, ''), NULLIF($4, ''), 'resource.tagged', $5, $6)
 RETURNING event_id, resource_id, COALESCE(actor_user_id, ''), COALESCE(actor_org_id, ''), event_type, ts, metadata`,
-			eventID,
-			resourceID,
-			actorUserID,
-			actorOrgID,
-			ts.UTC(),
-			jsonBytes(eventMetadata),
-		))
-		if err != nil {
-			return domain.BulkTagResourcesResult{}, mapPgError(err)
+				eventID,
+				resourceID,
+				actorUserID,
+				actorOrgID,
+				ts.UTC(),
+				jsonBytes(eventMetadata),
+			))
+			if err != nil {
+				return err
+			}
+			result.Resources = append(result.Resources, updatedResource)
+			result.Events = append(result.Events, event)
 		}
-		resources = append(resources, updatedResource)
-		events = append(events, event)
-	}
-	if err := tx.Commit(ctx); err != nil {
+		return nil
+	})
+	if err != nil {
 		return domain.BulkTagResourcesResult{}, err
 	}
-	return domain.BulkTagResourcesResult{
-		UpdatedCount: len(resources),
-		Resources:    resources,
-		Events:       events,
-	}, nil
+	return result, nil
 }
 
 func (s *PostgresStore) ListResources(ctx context.Context, limit int, offset int) ([]domain.ResourceRecord, error) {
@@ -4763,49 +4609,46 @@ func (s *PostgresStore) SoftDeleteResourceForUserWithEvent(
 		ts = domain.Now()
 	}
 	ts = ts.UTC()
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return domain.ResourceLifecycleMutationResult{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	resourceID := strings.TrimSpace(input.ResourceID)
-	if err := lockResourceLifecycleTx(ctx, tx, resourceID); err != nil {
-		return domain.ResourceLifecycleMutationResult{}, err
-	}
-	queries := s.queries.WithTx(tx)
-	row, err := queries.SoftDeleteResourceForUser(ctx, sqlc.SoftDeleteResourceForUserParams{
-		ResourceID:         resourceID,
-		OwnerUserID:        strings.TrimSpace(input.OwnerUserID),
-		OwnerOrgID:         nullableText(input.OwnerOrgID),
-		DeletedAt:          timestamptz(ts),
-		RetentionExpiresAt: timestamptz(ts.Add(defaultResourceRetention)),
+	var result domain.ResourceLifecycleMutationResult
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		resourceID := strings.TrimSpace(input.ResourceID)
+		if err := lockResourceLifecycleTx(ctx, tx, resourceID); err != nil {
+			return err
+		}
+		queries := s.queries.WithTx(tx)
+		row, err := queries.SoftDeleteResourceForUser(ctx, sqlc.SoftDeleteResourceForUserParams{
+			ResourceID:         resourceID,
+			OwnerUserID:        strings.TrimSpace(input.OwnerUserID),
+			OwnerOrgID:         nullableText(input.OwnerOrgID),
+			DeletedAt:          timestamptz(ts),
+			RetentionExpiresAt: timestamptz(ts.Add(defaultResourceRetention)),
+		})
+		if err != nil {
+			return err
+		}
+		eventID := strings.TrimSpace(input.EventID)
+		if eventID == "" {
+			eventID = domain.NewID("resource_event")
+		}
+		eventRow, err := queries.CreateResourceEvent(ctx, sqlc.CreateResourceEventParams{
+			EventID:     eventID,
+			ResourceID:  resourceID,
+			ActorUserID: nullableText(input.ActorUserID),
+			ActorOrgID:  nullableText(input.ActorOrgID),
+			EventType:   "resource.deleted",
+			Ts:          timestamptz(ts),
+			Metadata:    jsonBytes(input.Metadata),
+		})
+		if err != nil {
+			return err
+		}
+		result.Resource, result.Event = resourceFromRow(row), resourceEventFromRow(eventRow)
+		return nil
 	})
 	if err != nil {
-		return domain.ResourceLifecycleMutationResult{}, mapPgError(err)
-	}
-	eventID := strings.TrimSpace(input.EventID)
-	if eventID == "" {
-		eventID = domain.NewID("resource_event")
-	}
-	eventRow, err := queries.CreateResourceEvent(ctx, sqlc.CreateResourceEventParams{
-		EventID:     eventID,
-		ResourceID:  resourceID,
-		ActorUserID: nullableText(input.ActorUserID),
-		ActorOrgID:  nullableText(input.ActorOrgID),
-		EventType:   "resource.deleted",
-		Ts:          timestamptz(ts),
-		Metadata:    jsonBytes(input.Metadata),
-	})
-	if err != nil {
-		return domain.ResourceLifecycleMutationResult{}, mapPgError(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return domain.ResourceLifecycleMutationResult{}, err
 	}
-	return domain.ResourceLifecycleMutationResult{
-		Resource: resourceFromRow(row),
-		Event:    resourceEventFromRow(eventRow),
-	}, nil
+	return result, nil
 }
 
 func (s *PostgresStore) RestoreResourceForUserWithEvent(
@@ -4817,54 +4660,51 @@ func (s *PostgresStore) RestoreResourceForUserWithEvent(
 		ts = domain.Now()
 	}
 	ts = ts.UTC()
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return domain.ResourceLifecycleMutationResult{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	resourceID := strings.TrimSpace(input.ResourceID)
-	if err := lockResourceScopesTx(ctx, tx, strings.TrimSpace(input.OwnerUserID), input.Limits); err != nil {
-		return domain.ResourceLifecycleMutationResult{}, err
-	}
-	if err := lockResourceLifecycleTx(ctx, tx, resourceID); err != nil {
-		return domain.ResourceLifecycleMutationResult{}, err
-	}
-	if err := s.checkRoomToRestoreTx(ctx, tx, input); err != nil {
-		return domain.ResourceLifecycleMutationResult{}, err
-	}
-	queries := s.queries.WithTx(tx)
-	row, err := queries.RestoreResourceForUser(ctx, sqlc.RestoreResourceForUserParams{
-		ResourceID:  resourceID,
-		OwnerUserID: strings.TrimSpace(input.OwnerUserID),
-		OwnerOrgID:  nullableText(input.OwnerOrgID),
-		UpdatedAt:   timestamptz(ts),
+	var result domain.ResourceLifecycleMutationResult
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		resourceID := strings.TrimSpace(input.ResourceID)
+		if err := lockResourceScopesTx(ctx, tx, strings.TrimSpace(input.OwnerUserID), input.Limits); err != nil {
+			return err
+		}
+		if err := lockResourceLifecycleTx(ctx, tx, resourceID); err != nil {
+			return err
+		}
+		if err := s.checkRoomToRestoreTx(ctx, tx, input); err != nil {
+			return err
+		}
+		queries := s.queries.WithTx(tx)
+		row, err := queries.RestoreResourceForUser(ctx, sqlc.RestoreResourceForUserParams{
+			ResourceID:  resourceID,
+			OwnerUserID: strings.TrimSpace(input.OwnerUserID),
+			OwnerOrgID:  nullableText(input.OwnerOrgID),
+			UpdatedAt:   timestamptz(ts),
+		})
+		if err != nil {
+			return err
+		}
+		eventID := strings.TrimSpace(input.EventID)
+		if eventID == "" {
+			eventID = domain.NewID("resource_event")
+		}
+		eventRow, err := queries.CreateResourceEvent(ctx, sqlc.CreateResourceEventParams{
+			EventID:     eventID,
+			ResourceID:  resourceID,
+			ActorUserID: nullableText(input.ActorUserID),
+			ActorOrgID:  nullableText(input.ActorOrgID),
+			EventType:   "resource.restored",
+			Ts:          timestamptz(ts),
+			Metadata:    jsonBytes(input.Metadata),
+		})
+		if err != nil {
+			return err
+		}
+		result.Resource, result.Event = resourceFromRow(row), resourceEventFromRow(eventRow)
+		return nil
 	})
 	if err != nil {
-		return domain.ResourceLifecycleMutationResult{}, mapPgError(err)
-	}
-	eventID := strings.TrimSpace(input.EventID)
-	if eventID == "" {
-		eventID = domain.NewID("resource_event")
-	}
-	eventRow, err := queries.CreateResourceEvent(ctx, sqlc.CreateResourceEventParams{
-		EventID:     eventID,
-		ResourceID:  resourceID,
-		ActorUserID: nullableText(input.ActorUserID),
-		ActorOrgID:  nullableText(input.ActorOrgID),
-		EventType:   "resource.restored",
-		Ts:          timestamptz(ts),
-		Metadata:    jsonBytes(input.Metadata),
-	})
-	if err != nil {
-		return domain.ResourceLifecycleMutationResult{}, mapPgError(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return domain.ResourceLifecycleMutationResult{}, err
 	}
-	return domain.ResourceLifecycleMutationResult{
-		Resource: resourceFromRow(row),
-		Event:    resourceEventFromRow(eventRow),
-	}, nil
+	return result, nil
 }
 
 func (s *PostgresStore) ResourceStorageStats(ctx context.Context) (domain.ResourceStorageStats, error) {

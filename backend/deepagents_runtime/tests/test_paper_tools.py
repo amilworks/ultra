@@ -4,6 +4,7 @@ import errno
 import hashlib
 import io
 import json
+import re
 import time
 from dataclasses import replace
 from functools import partial
@@ -868,6 +869,13 @@ def _protected_pdf() -> bytes:
     return document.tobytes(encryption=fitz.PDF_ENCRYPT_AES_256, user_pw="user", owner_pw="owner")
 
 
+def _pdf_with_three_pages() -> bytes:
+    document = fitz.open()
+    for _ in range(3):
+        document.new_page().insert_text((48, 72), "Methods")
+    return document.tobytes()
+
+
 @pytest.mark.parametrize(
     ("path", "code", "message"),
     [
@@ -880,6 +888,8 @@ def _protected_pdf() -> bytes:
         ("/workspace/damaged.pdf", "unreadable_pdf", "The file is damaged or not a PDF."),
         ("/workspace/empty.pdf", "unreadable_pdf", "The file is damaged or not a PDF."),
         ("/workspace/protected.pdf", "unreadable_pdf", "The PDF is protected with a password."),
+        ("/workspace/circular.pdf", "unreadable_pdf", "The file is damaged or not a PDF."),
+        ("/workspace/miscounted.pdf", "unreadable_pdf", "The file is damaged or not a PDF."),
     ],
 )
 def test_the_model_reads_why_a_file_is_not_ingested(
@@ -893,6 +903,10 @@ def test_the_model_reads_why_a_file_is_not_ingested(
     (workspace / "damaged.pdf").write_bytes(b"not a PDF")
     (workspace / "empty.pdf").write_bytes(b"")
     (workspace / "protected.pdf").write_bytes(_protected_pdf())
+    # These two open. The damage shows at one of the pages.
+    pdf = _pdf_with_three_pages()
+    (workspace / "circular.pdf").write_bytes(re.sub(rb"/Kids\[.*?\]", b"/Kids[2 0 R]", pdf))
+    (workspace / "miscounted.pdf").write_bytes(pdf.replace(b"/Count 3", b"/Count 9"))
 
     failure = _call("ingest_pdf_resource", _context(tmp_path), path_or_uri=path)
 
@@ -900,6 +914,40 @@ def test_the_model_reads_why_a_file_is_not_ingested(
     assert message in failure["message"]
     assert str(tmp_path) not in failure["message"]
     assert not (tmp_path / "papers").exists()
+
+
+def test_a_pdf_that_cannot_be_read_does_not_keep_the_others_from_the_model(tmp_path: Path) -> None:
+    uploads = tmp_path / "uploads"
+    _write_fixture_pdf(uploads / "file-1__attention.pdf")
+    (uploads / "file-2__damaged.pdf").write_bytes(b"not a PDF")
+    (uploads / "file-3__protected.pdf").write_bytes(_protected_pdf())
+    selected = ("file-1", "file-2", "file-3")
+    context = replace(_context(tmp_path), selected_file_ids=selected)
+
+    some = _call("ingest_pdf_resource", context)
+    none = _call("ingest_pdf_resource", context, file_ids=["file-2", "file-3"])
+
+    assert (some["ok"], some["error"]) == (True, "")
+    assert (none["ok"], none["error"]) == (False, "no_pdf_ingested")
+    assert [paper["paper_id"] for paper in some["ingested"]] == ["attention"]
+    assert none["ingested"] == []
+    assert (
+        some["failed"]
+        == none["failed"]
+        == [
+            {
+                "path": f"/workspace/staged_uploads/{file}",
+                "ok": False,
+                "error": "unreadable_pdf",
+                "message": message,
+                "retryable": False,
+            }
+            for file, message in (
+                ("file-2/damaged.pdf", "The file is damaged or not a PDF."),
+                ("file-3/protected.pdf", "The PDF is protected with a password."),
+            )
+        ]
+    )
 
 
 def test_only_the_file_that_was_found_is_ingested(

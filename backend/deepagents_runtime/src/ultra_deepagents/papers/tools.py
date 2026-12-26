@@ -607,17 +607,28 @@ class PaperTools:
         pdfs = [file for file in files if file.suffix.lower() == ".pdf"]
         if not pdfs:
             raise PaperError("no_selected_pdf_uploads", _why_no_pdf(staged))
-        ingested = [
-            ingest_pdf_file(
-                context,
-                pdf,
-                paper_id=paper_id_from_pdf_path(pdf),
-                cache_root=self._cache_root,
-                title=pdf.name,
-            )
-            for pdf in pdfs
-        ]
-        return {"ok": True, "ingested": ingested, "staged": staged, "error": ""}
+        ingested: list[dict[str, Any]] = []
+        failed: list[dict[str, Any]] = []
+        for pdf in pdfs:
+            try:
+                paper = ingest_pdf_file(
+                    context,
+                    pdf,
+                    paper_id=paper_id_from_pdf_path(pdf),
+                    cache_root=self._cache_root,
+                    title=pdf.name,
+                )
+            except ToolFailure as failure:
+                failed.append({"path": str(pdf), **failure.as_dict()})
+            else:
+                ingested.append(paper)
+        return {
+            "ok": bool(ingested),
+            "ingested": ingested,
+            "failed": failed,
+            "staged": staged,
+            "error": "" if ingested else "no_pdf_ingested",
+        }
 
     @tool_result
     def paper_manifest(self, runtime: ToolRuntime[AgentRunContext]) -> dict[str, Any]:
@@ -752,14 +763,16 @@ def _fitz() -> Any:
 
 @contextmanager
 def _open_pdf(pdf: bytes) -> Iterator[Any]:
+    fitz = _fitz()
     try:
-        document = _fitz().open(stream=pdf, filetype="pdf")
-    except _fitz().FileDataError:
+        with fitz.open(stream=pdf, filetype="pdf") as document:
+            if document.needs_pass:
+                raise PaperError("unreadable_pdf", "The PDF is protected with a password.")
+            yield document
+    except PaperError:
+        raise
+    except (RuntimeError, ValueError, fitz.mupdf.FzErrorBase):  # also from one of its pages
         raise PaperError("unreadable_pdf", "The file is damaged or not a PDF.") from None
-    with document:
-        if document.needs_pass:
-            raise PaperError("unreadable_pdf", "The PDF is protected with a password.")
-        yield document
 
 
 def _paper_text_extractor_binding() -> tuple[str, str]:
@@ -999,20 +1012,11 @@ def _verified_cached_page_text(
             "the cached page text no longer matches its recorded SHA-256",
         )
 
-    try:
-        reextracted, actual_page_count = _extract_pdf_page_from_bytes(
-            source_pdf_bytes,
-            source_pdf_sha256=declared_pdf_sha256,
-            page=page,
-        )
-    except PaperError:
-        raise
-    except Exception as exc:
-        _text_fail(
-            "paper_text_replay_failed",
-            "$.page",
-            f"the exact cached PDF page could not be replayed safely ({type(exc).__name__})",
-        )
+    reextracted, actual_page_count = _extract_pdf_page_from_bytes(
+        source_pdf_bytes,
+        source_pdf_sha256=declared_pdf_sha256,
+        page=page,
+    )
     declared_page_count = manifest.get("page_count")
     if (
         isinstance(declared_page_count, bool)

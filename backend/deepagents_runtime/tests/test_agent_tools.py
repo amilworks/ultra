@@ -106,6 +106,7 @@ _ARGUMENTS: dict[str, dict[str, Any]] = {
     "bisque_upload_files": {"file_ids": "file_1"},
     "bisque_upload_workspace_files": {"paths": "/workspace/figure.png"},
     "bisque_create_dataset": {"name": "set", "resource_uris": "00-r"},
+    "search_past_research": {},
 }
 
 

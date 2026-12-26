@@ -135,9 +135,9 @@ class ControlPlane:
     ) -> Any:
         """Send one request and return its JSON answer, or None when the answer is empty.
 
-        The caller quotes the ids in ``path``. ``files`` is sent as a multipart form, as
-        ``(field, (name, open file, media type))``. ``timeout`` is in seconds and bounds each wait
-        for the server, not the whole exchange.
+        ``path`` is sent as it is, so the caller quotes what may hold special characters. ``files``
+        is sent as a multipart form, as ``(field, (name, open file, media type))``. ``timeout`` is in
+        seconds and bounds each wait for the server, not the whole exchange.
         """
         with self._answer(method, path, timeout, headers, json=body, files=files) as answer:
             if not answer.read():

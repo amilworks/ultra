@@ -274,6 +274,11 @@ type ResourceBrowserProps = {
     sliceUrlFor: (fileId: string, z: number) => string;
     loadZCount: (fileId: string) => Promise<number>;
   };
+  /** The frames that belong to the address of a thumbnail. */
+  thumbnailFrames?: {
+    urlFor: (thumbnailUrl: string, frame: number) => string;
+    count: (thumbnailUrl: string) => Promise<number>;
+  };
 };
 
 const kindFilters: Array<{ value: ResourceKindFilter; label: string }> = [
@@ -797,6 +802,7 @@ export function ResourceBrowser({
   onClearActiveCollection,
   thumbnailUrlFor,
   zScrubThumbnail,
+  thumbnailFrames,
   downloadUrlFor,
   collectionDownloadUrlFor,
   quickPeekFetch,
@@ -884,34 +890,46 @@ export function ResourceBrowser({
   );
   const [failedThumbnailKeys, setFailedThumbnailKeys] = useState<Record<string, true>>({});
   const thumbnailRetryAttemptsRef = useRef<Map<string, number>>(new Map());
-  const thumbnailRetryTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
-  const markThumbnailFailed = useCallback((failureKey: string) => {
+  /** How to stop each retry that is on its way. */
+  const thumbnailRetriesRef = useRef<Map<string, () => void>>(new Map());
+  const markThumbnailFailed = useCallback(function fail(failureKey: string, thumbnailUrl: string) {
     setFailedThumbnailKeys((previous) => ({ ...previous, [failureKey]: true }));
+    const retries = thumbnailRetriesRef.current;
     const attempts = thumbnailRetryAttemptsRef.current.get(failureKey) ?? 0;
-    if (attempts >= THUMBNAIL_FAILURE_RETRY_LIMIT || thumbnailRetryTimersRef.current.has(failureKey)) {
+    if (attempts >= THUMBNAIL_FAILURE_RETRY_LIMIT || retries.has(failureKey)) {
       return;
     }
     thumbnailRetryAttemptsRef.current.set(failureKey, attempts + 1);
     const timer = setTimeout(() => {
-      thumbnailRetryTimersRef.current.delete(failureKey);
-      setFailedThumbnailKeys((previous) => {
-        if (!previous[failureKey]) {
-          return previous;
-        }
-        const next = { ...previous };
-        delete next[failureKey];
-        return next;
+      // Out of sight. What stands in its place stays until the picture has come.
+      const picture = new Image();
+      picture.onload = () => {
+        retries.delete(failureKey);
+        setFailedThumbnailKeys((previous) => {
+          const next = { ...previous };
+          delete next[failureKey];
+          return next;
+        });
+      };
+      picture.onerror = () => {
+        retries.delete(failureKey);
+        fail(failureKey, thumbnailUrl);
+      };
+      retries.set(failureKey, () => {
+        picture.onload = null;
+        picture.onerror = null;
       });
+      picture.src = thumbnailUrl;
     }, THUMBNAIL_FAILURE_RETRY_DELAY_MS);
-    thumbnailRetryTimersRef.current.set(failureKey, timer);
+    retries.set(failureKey, () => clearTimeout(timer));
   }, []);
   useEffect(() => {
-    const timers = thumbnailRetryTimersRef.current;
+    const retries = thumbnailRetriesRef.current;
     return () => {
-      for (const timer of timers.values()) {
-        clearTimeout(timer);
+      for (const stop of retries.values()) {
+        stop();
       }
-      timers.clear();
+      retries.clear();
     };
   }, []);
   const [selectedResourceIds, setSelectedResourceIds] = useState<Record<string, true>>({});
@@ -2688,7 +2706,7 @@ export function ResourceBrowser({
       resource.has_thumbnail === true ? withSide(thumbnailUrlFor(resource), lensPreferences) : "";
     const failureKey = thumbnailFailureKey(resource, thumbnailUrl);
     if (shouldRequestThumbnail(resource, thumbnailUrl, failedThumbnailKeys)) {
-      const onError = (): void => markThumbnailFailed(failureKey);
+      const onError = (): void => markThumbnailFailed(failureKey, thumbnailUrl);
       if (
         resource.thumbnail_interaction === "video_hover" &&
         isVideoResource(resource) &&
@@ -2701,6 +2719,18 @@ export function ResourceBrowser({
             videoUrl={downloadUrlFor(resource)}
             alt={displayName}
             className="size-full"
+            onError={onError}
+          />
+        );
+      }
+      if (thumbnailFrames && resource.thumbnail_interaction === "frames") {
+        return (
+          <ZScrubThumbnail
+            fileId={resource.file_id}
+            alt={displayName}
+            staticThumbnailUrl={thumbnailUrl}
+            sliceUrlFor={(frame) => thumbnailFrames.urlFor(thumbnailUrl, frame)}
+            loadZCount={() => thumbnailFrames.count(thumbnailUrl)}
             onError={onError}
           />
         );

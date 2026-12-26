@@ -29,6 +29,16 @@ export function keepFocusNear(button: Element): void {
   screenAround(button)?.focus({ preventScroll: true });
 }
 
+/** The ref of something that leaves by itself, as a wait does that is over. If it had the focus, the keys go on
+ * from the same part of the screen. */
+export function passFocusOn(element: Element | null): () => void {
+  return () => {
+    if (element?.contains(document.activeElement)) {
+      keepFocusNear(element);
+    }
+  };
+}
+
 type AutoFocusHandlers = {
   onOpenAutoFocus?: (event: Event) => void;
   onCloseAutoFocus?: (event: Event) => void;

@@ -332,6 +332,8 @@ func New(cfg config.Config) (*App, error) {
 		DatabaseDiagnostics: databaseDiagnostics,
 		LensEngineEnabled:   cfg.LensEngineEnabled,
 		LensEngineFormats:   cfg.LensEngineFormats,
+
+		LensEngineReplacesCopies: cfg.LensEngineReplacesCopies,
 	})
 	return &App{
 		Handler:            handler,

@@ -84,6 +84,8 @@ type lensSupport struct {
 	Format string `json:"format,omitempty"`
 	// HasSound means that somebody may want to hear the file, which Lens does not play.
 	HasSound bool `json:"has_sound,omitempty"`
+	// Only means that the rest of the answer is not enough for the previous viewer.
+	Only bool `json:"only,omitempty"`
 }
 
 // lensSupport says whether the engine opens a file. If the disk cannot be read at the moment, the
@@ -288,7 +290,7 @@ func (deps ServerDeps) writeViewerError(
 // service is asked, and nothing is converted in vain.
 func (deps ServerDeps) writeFreeSurferViewer(w http.ResponseWriter, record resourceRecord, path string) {
 	if !deps.lensSupport(record, path).Supported {
-		deps.writeUnsupportedFormatViewer(w, record, path)
+		deps.writeUnsupportedFormatViewer(w, record, path, "")
 		return
 	}
 	// This is read if the engine refuses the file.

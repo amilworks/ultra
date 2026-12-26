@@ -563,6 +563,25 @@ describe("normalizeUploadViewerInfo Lens support", () => {
       expect(lensOf(lens)).toBeUndefined();
     }
   });
+
+  it("knows whether the answer is enough only for the engine", () => {
+    expect(lensOf({ supported: true, format: "czi", only: true })).toEqual({
+      supported: true,
+      format: "czi",
+      only: true,
+    });
+    expect(lensOf({ supported: true, only: "true" })?.only).toBeUndefined();
+  });
+
+  it("knows who can expect a copy, but only if the previous viewer has nothing to show", () => {
+    const file = { file_id: "file-czi", original_name: "cells.czi" };
+    const preparing = (rest: object) => normalizeUploadViewerInfo({ ...file, ...rest }).preparing;
+    const undecodable = { kind: "unsupported", decodable: false };
+    expect(preparing({ ...undecodable, preparing: "previous" })).toBe("previous");
+    expect(preparing({ ...undecodable, preparing: "lens" })).toBe("lens");
+    expect(preparing({ ...undecodable, preparing: true })).toBeUndefined();
+    expect(preparing({ kind: "image", preparing: "previous" })).toBeUndefined();
+  });
 });
 
 describe("normalizeUploadViewerInfo HDF5 file", () => {

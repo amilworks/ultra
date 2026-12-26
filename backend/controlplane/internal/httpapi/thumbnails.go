@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"image/png"
 	"io"
 	"math"
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/raster"
@@ -21,9 +23,15 @@ import (
 
 // The way from an upload to its small picture in the list of files.
 
+// lensFramesHeader has the number of frames of a file, see lensFrames. Whoever has the small picture learns
+// from it whether there are others.
+const lensFramesHeader = "X-Ultra-Frames"
+
+var errLensFrame = errors.New("the file has no such frame")
+
 // lensThumbnailVersion has to grow whenever the same file gets another small picture. Browsers keep one for an
 // hour, and it is part of the address.
-const lensThumbnailVersion = 1
+const lensThumbnailVersion = 2
 
 // lensThumbnailWork is the memory that it takes to draw one: a few MiB of samples at a time, a slice of up to
 // 1,024 by 1,024 values for each of three channels, and the picture.
@@ -32,7 +40,7 @@ const lensThumbnailWork = 32 << 20
 // resourceThumbnail is what a list says of a small picture.
 type resourceThumbnail struct {
 	isThere     bool
-	interaction string // "static", "z_scrub" or "video_hover"
+	interaction string // "static", "frames", "z_scrub" or "video_hover"
 	// query is that of its address, with the question mark. It is empty if lens_thumbnail.go does not draw it.
 	query string
 }
@@ -111,7 +119,9 @@ func (deps ServerDeps) resourceThumbnailCapability(
 	format := lensFormatOf(record, path)
 	if format != "" && deps.LensEngineEnabled && deps.opensLensFormat(format) ||
 		(format == "" || isLensMicroscope(format)) && deps.opensCopy(root, record, path) {
-		return drawn // That goes by the name. If the file cannot be drawn after all, the page shows an icon.
+		// That goes by the name. If the file cannot be drawn after all, the page shows an icon.
+		drawn.interaction = "frames"
+		return drawn
 	}
 	return resourceThumbnail{}
 }
@@ -128,7 +138,7 @@ func (deps ServerDeps) servedCopy(root string, record resourceRecord, path strin
 
 // opensCopy reports whether there is a copy of a file that the new viewer opens.
 func (deps ServerDeps) opensCopy(root string, record resourceRecord, path string) bool {
-	if !deps.LensEngineEnabled || !deps.opensLensFormat(lensFormatConverted) {
+	if !deps.showsLensCopies() {
 		return false
 	}
 	hasCopy, err := lensHasCopy(root, record, path)
@@ -193,7 +203,7 @@ func (deps ServerDeps) handleServeResourceThumbnail(w http.ResponseWriter, r *ht
 			return
 		}
 		if deps.opensForPhoto(root, record, path) {
-			body, err := deps.fileThumbnail(r.Context(), record, path)
+			body, _, err := deps.fileThumbnail(r.Context(), record, path, lensFirstFrame)
 			writeDrawnThumbnail(w, r, record.FileID, "file", body, err)
 			return
 		}
@@ -230,14 +240,44 @@ func (deps ServerDeps) handleServeResourceThumbnail(w http.ResponseWriter, r *ht
 	switch {
 	case copied != "":
 		deps.proxyBoundedThumbnailPNG(w, r, record.FileID, "derived_scientific", "/thumbnail", url.Values{"path": {copied}, "max_size": {"512"}})
-	case deps.lensSupport(record, path).Supported:
-		body, err := deps.fileThumbnail(r.Context(), record, path)
-		writeDrawnThumbnail(w, r, record.FileID, "file", body, err)
+	case deps.drawsFile(record, path):
+		deps.serveFrame(w, r, record, path)
 	case !deps.imageServiceConfigured():
 		writeResourceThumbnailError(w, record.FileID, "derived_scientific", http.StatusServiceUnavailable, errors.New("scientific thumbnail service is not configured"))
 	default:
 		writeResourceThumbnailError(w, record.FileID, "derived_scientific", http.StatusUnsupportedMediaType, errors.New("scientific thumbnail derivative is not ready"))
 	}
+}
+
+// drawsFile reports whether the new viewer opens files like this one. What is in it turns out when it is drawn.
+func (deps ServerDeps) drawsFile(record resourceRecord, path string) bool {
+	source, err := deps.lensSourceOf(record, path)
+	if err != nil {
+		return false
+	}
+	source.close()
+	return true
+}
+
+// serveFrame answers with the small picture of a file, or with the frame of it that ?frame= asks for.
+func (deps ServerDeps) serveFrame(w http.ResponseWriter, r *http.Request, record resourceRecord, path string) {
+	frame := int64(lensFirstFrame)
+	if text := r.URL.Query().Get("frame"); text != "" {
+		var err error
+		if frame, err = strconv.ParseInt(text, 10, 64); err != nil || frame < 0 {
+			writeError(w, http.StatusBadRequest, errors.New("frame must be a whole number from 0 on"))
+			return
+		}
+	}
+	body, count, err := deps.fileThumbnail(r.Context(), record, path, frame)
+	if errors.Is(err, errLensFrame) {
+		writeError(w, http.StatusUnprocessableEntity, err)
+		return
+	}
+	if err == nil {
+		w.Header().Set(lensFramesHeader, strconv.FormatInt(count, 10))
+	}
+	writeDrawnThumbnail(w, r, record.FileID, "file", body, err)
 }
 
 // writeDrawnThumbnail sends a small picture that the control plane has drawn itself, or says why there is none.
@@ -492,39 +532,77 @@ func (deps ServerDeps) opensForPhoto(root string, record resourceRecord, path st
 	return support.Format == lensFormatTIFF || support.Supported && deps.opensCopy(root, record, path)
 }
 
-// fileThumbnail draws the first picture of a file that the new viewer opens.
-func (deps ServerDeps) fileThumbnail(ctx context.Context, record resourceRecord, path string) ([]byte, error) {
+// lensFirstFrame stands for the small picture itself: the slice that is there before somebody asks for another.
+const lensFirstFrame = -1
+
+// fileThumbnail draws the first picture of a file that the new viewer opens, or a frame of it, and says how many
+// frames there are.
+func (deps ServerDeps) fileThumbnail(
+	ctx context.Context, record resourceRecord, path string, frame int64,
+) (body []byte, count int64, err error) {
 	source, err := deps.lensSourceOf(record, path)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer source.close()
 	if source.format == lensFormatPNG || source.format == lensFormatJPEG {
 		var refusal lensRefusal
 		if body, err := deps.photoThumbnail(ctx, source.uploadRoot, record, path); !errors.As(err, &refusal) {
-			return body, err
+			return body, 1, err
 		}
 	}
 	version, err := source.shownVersion()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	source.isForList = true
-	return deps.lens.drawThumbnail(ctx, version, "first", func(ctx context.Context) ([]byte, error) {
-		// The pages of a long series take a while to go through, so that has to wait for its turn as well.
-		file, err := deps.lens.openFile(ctx, source)
-		if err != nil {
-			return nil, err
-		}
-		defer file.close()
-		picture, err := file.picture(ctx, 0)
-		if err != nil {
-			return nil, err
-		}
-		return deps.lens.withProcessor(ctx, lensThumbnailWork, func(ctx context.Context) ([]byte, error) {
-			return picture.thumbnailPNG(ctx, picture.firstAxis(), lensAsStored)
+	draw := func(name string, isForList bool, draw func(context.Context, *lensPicture) ([]byte, error)) ([]byte, error) {
+		return deps.lens.drawThumbnail(ctx, version, name, func(ctx context.Context) ([]byte, error) {
+			source.isForList = isForList
+			// The pages of a long series take a while to go through, so that has to wait for its turn as well.
+			file, err := deps.lens.openFile(ctx, source)
+			if err != nil {
+				return nil, err
+			}
+			defer file.close()
+			picture, err := file.picture(ctx, 0)
+			if err != nil {
+				return nil, err
+			}
+			return deps.lens.withProcessor(ctx, lensThumbnailWork, func(ctx context.Context) ([]byte, error) {
+				return draw(ctx, picture)
+			})
 		})
+	}
+	first, err := draw("first", true, func(ctx context.Context, picture *lensPicture) ([]byte, error) {
+		shown, frames, err := picture.thumbnail(ctx, picture.firstAxis(), lensAsStored)
+		if err != nil {
+			return nil, err
+		}
+		body, err := encodeThumbnail(shown)
+		if err != nil {
+			return nil, err
+		}
+		return frames.keepBehind(body)
 	})
+	if err != nil {
+		return nil, 0, err
+	}
+	body, frames, err := lensFramesBehind(first)
+	if err != nil || frame == lensFirstFrame {
+		return body, frames.Count, err
+	}
+	if frame >= frames.Count {
+		return nil, 0, errLensFrame
+	}
+	// Whoever moves through the frames looks at the file, and wants the next one soon.
+	body, err = draw(fmt.Sprintf("frame/%d", frame), false, func(ctx context.Context, picture *lensPicture) ([]byte, error) {
+		shown, err := picture.frame(ctx, frame, frames)
+		if err != nil {
+			return nil, err
+		}
+		return encodeThumbnail(shown)
+	})
+	return body, frames.Count, err
 }
 
 // drawThumbnail draws once for all who ask, and keeps the PNG. A list has many small pictures, and only a few of
@@ -543,10 +621,14 @@ func (engine *lensEngine) drawThumbnail(
 }
 
 func (picture *lensPicture) thumbnailPNG(ctx context.Context, across int, side lensConvention) ([]byte, error) {
-	shown, err := picture.thumbnail(ctx, across, side)
+	shown, _, err := picture.thumbnail(ctx, across, side)
 	if err != nil {
 		return nil, err
 	}
+	return encodeThumbnail(shown)
+}
+
+func encodeThumbnail(shown image.Image) ([]byte, error) {
 	var encoded bytes.Buffer
 	if err := png.Encode(&encoded, shown); err != nil {
 		return nil, err

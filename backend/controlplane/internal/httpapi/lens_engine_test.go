@@ -238,21 +238,80 @@ func TestLensPicturesOfAFileGetHelp(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer uploads.Close()
-	source := &lensSource{format: lensFormatTIFF, digest: "a digest", uploads: uploads, path: filepath.ToSlash(path)}
-	file, err := server.engine.openFile(t.Context(), source)
-	if err != nil {
-		t.Fatal(err)
+	for _, isForList := range []bool{false, true} {
+		source := &lensSource{
+			format: lensFormatTIFF, digest: "a digest", uploads: uploads, path: filepath.ToSlash(path), isForList: isForList,
+		}
+		file, err := server.engine.openFile(t.Context(), source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.close()
+		picture, err := file.picture(t.Context(), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release := picture.helper(1)
+		if release == nil {
+			t.Fatal("nobody helps, although all processors are free")
+		}
+		release()
+		part := int64(max(min(runtime.GOMAXPROCS(0)/2, lensThumbnailsAtOnce), 1))
+		if !server.engine.thumbnails.TryAcquire(part) {
+			t.Fatal("the part of the lists is taken")
+		}
+		release = picture.helper(1)
+		if (release == nil) != isForList {
+			t.Errorf("while lists use all of their part, somebody helps: %t, and it is for a list: %t", release != nil, isForList)
+		}
+		if release != nil {
+			release()
+		}
+		server.engine.thumbnails.Release(part)
 	}
-	defer file.close()
-	picture, err := file.picture(t.Context(), 0)
-	if err != nil {
-		t.Fatal(err)
+}
+
+// A page of a list draws many small pictures at once. If those that help were not counted, it would have all
+// processors as soon as nobody uses them for a moment.
+func TestLensListsGetHelpOnlyFromTheirPart(t *testing.T) {
+	engine := newLensEngine()
+	processors := min(runtime.GOMAXPROCS(0), lensMaxProcessors)
+	part := max(min(runtime.GOMAXPROCS(0)/2, lensThumbnailsAtOnce), 1)
+	var given []func()
+	for {
+		release := engine.helperForList(1)
+		if release == nil {
+			break
+		}
+		given = append(given, release)
 	}
-	release := picture.helper(1)
-	if release == nil {
-		t.Fatal("nobody helps, although all processors are free")
+	if len(given) != part {
+		t.Errorf("%d help, and not %d of %d", len(given), part, processors)
 	}
-	release()
+	if processors > part {
+		release := engine.helper(1)
+		if release == nil {
+			t.Fatal("nobody is left for whoever looks at a file")
+		}
+		release()
+	}
+	for _, release := range given {
+		release()
+	}
+	// Whatever is missing for one of them, nothing of the rest is lost.
+	if !engine.memory.tryAcquire(lensMemoryBytes) {
+		t.Fatal("not all memory came back")
+	}
+	if engine.helperForList(1) != nil {
+		t.Error("somebody helps without memory")
+	}
+	engine.memory.release(lensMemoryBytes)
+	if !engine.thumbnails.TryAcquire(int64(part)) || !engine.processors.TryAcquire(int64(processors)) {
+		t.Error("not all processors came back")
+	}
+	if engine.helperForList(1) != nil {
+		t.Error("somebody helps, although all are at work")
+	}
 }
 
 // In a goroutine of its own a panic would end the whole process, and with it the work of everybody.

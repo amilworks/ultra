@@ -64,6 +64,9 @@ func (engine *lensEngine) openFile(ctx context.Context, source *lensSource) (*le
 		facts.Notes = append(facts.Notes, "file:damaged")
 	}
 	file.helper = engine.helper
+	if source.isForList {
+		file.helper = engine.helperForList
+	}
 	return file, nil
 }
 

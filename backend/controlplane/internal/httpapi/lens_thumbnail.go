@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"image"
 	"image/color"
@@ -15,8 +16,8 @@ import (
 )
 
 // A small picture is there to find a file again, not to read it. So this is the only place where the server
-// makes a picture of numbers: a slice in the middle, at the first time, in the simplest contrast, from its
-// darkest to its brightest sample. The interface shows a file like that as well until it has found a better one.
+// makes a picture of numbers: a slice in the middle, at the first time, in a simple contrast, from its darkest to
+// its brightest sample without the few that lie farthest out. The interface has more ways to find a better one.
 
 const (
 	// lensThumbnailBytes is the most that is read of a file for a small picture, unpacked. The largest photo that
@@ -24,6 +25,9 @@ const (
 	lensThumbnailBytes = lensMaxRasterBytes
 	// lensThumbnailChannels are shown at once, as in the interface.
 	lensThumbnailChannels = 3
+	// lensContrastSamples is about how many samples say what is black and what is brightest. One in lensContrastRest
+	// may lie beyond each of the two.
+	lensContrastSamples, lensContrastRest = 1 << 16, 2000
 )
 
 var (
@@ -69,17 +73,19 @@ type lensLight struct {
 // read, such as those further in front in a packed file.
 func (picture *lensPicture) thumbnail(
 	ctx context.Context, across int, convention lensConvention,
-) (first image.Image, err error) {
+) (first image.Image, frames lensFrames, err error) {
 	level, places, err := picture.thumbnailLevel(across)
 	if err != nil {
-		return nil, err
+		return nil, frames, err
 	}
 	screen := picture.facts.Space.onScreen(across, convention)
-	for i, at := range places {
-		lights, isEmpty, err := picture.look(ctx, level, across, at)
+	for i, place := range places {
+		at := [5]int64{}
+		at[4-across] = place
+		lights, isEmpty, err := picture.look(ctx, level, at)
 		switch {
 		case i == 0 && err != nil:
-			return nil, err
+			return nil, frames, err
 		case i > 0 && (err != nil || isEmpty):
 			continue
 		}
@@ -87,11 +93,66 @@ func (picture *lensPicture) thumbnail(
 		picture.setWindows(lights)
 		drawn := picture.inProportion(drawLights(lights, level.shape, screen), screen)
 		if !isEmpty {
-			return drawn, nil
+			return drawn, picture.framesLike(lights, across), nil
 		}
-		first = drawn
+		first, frames = drawn, picture.framesLike(lights, across)
 	}
-	return first, ctx.Err()
+	return first, frames, ctx.Err()
+}
+
+// lensFrames is what lists let people move through: the slices of a file or, if there is only one, its time
+// points. All of them are as bright as the small picture that is there first, so that nothing flickers.
+type lensFrames struct {
+	Count int64
+	// Windows are what is black and what is brightest in the channels that are shown.
+	Windows [lensThumbnailChannels][2]float64
+}
+
+func (picture *lensPicture) framesLike(lights []*lensLight, across int) lensFrames {
+	frames, shape := lensFrames{Count: 1}, picture.grids[0].shape
+	if across == 2 {
+		frames.Count = shape[2]
+		if shape[2] == 1 {
+			frames.Count = shape[0]
+		}
+	}
+	for i, light := range lights {
+		frames.Windows[i] = [2]float64{light.low, light.high}
+	}
+	return frames
+}
+
+// keepBehind puts the frames behind the small picture, so that both are kept as one.
+func (frames lensFrames) keepBehind(body []byte) ([]byte, error) {
+	return binary.Append(slices.Grow(body, binary.Size(frames)), binary.LittleEndian, frames)
+}
+
+// lensFramesBehind takes apart what keepBehind has made.
+func lensFramesBehind(kept []byte) (body []byte, frames lensFrames, err error) {
+	at := len(kept) - binary.Size(frames)
+	_, err = binary.Decode(kept[at:], binary.LittleEndian, &frames)
+	return kept[:at:at], frames, err
+}
+
+// frame draws one of the frames, as large as the small picture that is there first.
+func (picture *lensPicture) frame(ctx context.Context, number int64, frames lensFrames) (image.Image, error) {
+	level, _, err := picture.thumbnailLevel(2)
+	if err != nil {
+		return nil, err
+	}
+	at := [5]int64{0: number}
+	if depth := picture.grids[0].shape[2]; depth > 1 {
+		at = [5]int64{2: number * level.shape[2] / depth} // A level of the file may have fewer slices.
+	}
+	lights, _, err := picture.look(ctx, level, at)
+	if err != nil {
+		return nil, err
+	}
+	for i, light := range lights {
+		light.low, light.high = frames.Windows[i][0], frames.Windows[i][1]
+	}
+	screen := picture.facts.Space.onScreen(2, lensAsStored)
+	return picture.inProportion(drawLights(lights, level.shape, screen), screen), nil
 }
 
 // thumbnailLevel is made for a small picture alone, of the coarsest level in the file that is large enough.
@@ -129,13 +190,14 @@ func (picture *lensPicture) thumbnailLevel(across int) (level lensLevel, places 
 	return level, places, nil
 }
 
-// look reads a slice. It is empty if none of the channels that are shown has two different values.
+// look reads the slice that begins at a sample. It is empty if none of the channels that are shown has two
+// different values.
 func (picture *lensPicture) look(
-	ctx context.Context, level lensLevel, across int, at int64,
+	ctx context.Context, level lensLevel, at [5]int64,
 ) (lights []*lensLight, isEmpty bool, err error) {
 	lights, isEmpty = picture.lights(), true
 	for _, light := range lights {
-		if err := picture.fill(ctx, light, level, across, at); err != nil {
+		if err := picture.fill(ctx, light, level, at); err != nil {
 			return nil, false, err
 		}
 		isEmpty = isEmpty && light.low >= light.high
@@ -191,15 +253,12 @@ func (picture *lensPicture) isColorPicture() bool {
 	return areRedGreenAndBlue(names)
 }
 
-// fill reads a slice of a channel, at the first time.
-func (picture *lensPicture) fill(
-	ctx context.Context, light *lensLight, level lensLevel, across int, at int64,
-) error {
-	first, size := [5]int64{1: int64(light.channel)}, level.shape
-	first[4-across] = at
-	size[0], size[1], size[4-across] = 1, 1, 1
+// fill reads the slice of a channel that begins at a sample.
+func (picture *lensPicture) fill(ctx context.Context, light *lensLight, level lensLevel, at [5]int64) error {
+	size := level.chunk // This is a slice of all channels at all time points.
+	at[1], size[0], size[1] = int64(light.channel), 1, 1
 	raw := make([]byte, lensBoxSize(size)*picture.number.Bytes())
-	err := picture.reduce(ctx, level, first, size, raw)
+	err := picture.reduce(ctx, level, at, size, raw)
 	isAbsent := errors.Is(err, errLensAbsent)
 	if err != nil && !isAbsent {
 		return err
@@ -256,7 +315,30 @@ func (picture *lensPicture) setWindows(lights []*lensLight) {
 			// A photo looks as it is. Where nothing differs, the interface takes all that the type can hold as
 			// well. Here that begins with 0, so that a slice without anything in it is black in every type.
 			light.low, light.high = facts.valueOf(0), facts.valueOf(lensLargest(picture.number))
+		default:
+			light.leaveOutFew()
 		}
+	}
+}
+
+// leaveOutFew keeps single samples from deciding what is brightest. Beside a broken pixel everything else would be
+// dark, and a whole channel could be missing from the picture.
+func (light *lensLight) leaveOutFew() {
+	step := len(light.values)/lensContrastSamples | 1 // An odd one does not come by the same columns in every row.
+	taken := make([]float64, 0, len(light.values)/step+1)
+	for i := 0; i < len(light.values); i += step {
+		if !math.IsNaN(light.values[i]) {
+			taken = append(taken, light.values[i])
+		}
+	}
+	if len(taken) < lensContrastRest {
+		return
+	}
+	slices.Sort(taken)
+	rest := len(taken) / lensContrastRest
+	// If nearly all are the same, the few others are what there is to see.
+	if low, high := taken[rest], taken[len(taken)-1-rest]; low < high {
+		light.low, light.high = low, high
 	}
 }
 

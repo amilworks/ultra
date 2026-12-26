@@ -840,6 +840,35 @@ describe("ResourceBrowser", () => {
     await waitFor(() => expect(loadZCount).toHaveBeenCalledWith("file_image"));
   });
 
+  it("moves through the frames that belong to the address of a thumbnail", async () => {
+    const count = vi.fn(async () => 12);
+    const loadZCount = vi.fn(async () => 30);
+    render(
+      <ResourceBrowser
+        {...baseProps}
+        resources={[
+          { ...imageResource, original_name: "cells.czi", thumbnail_interaction: "frames" },
+        ]}
+        totalCount={1}
+        thumbnailFrames={{ urlFor: (url, frame) => `${url}?frame=${frame}`, count }}
+        zScrubThumbnail={{ loadZCount, sliceUrlFor: (fileId, z) => `/slice/${fileId}/${z}` }}
+      />
+    );
+
+    const picture = screen.getByAltText("cells.czi");
+    const address = picture.getAttribute("src");
+    expect(picture).toHaveAttribute("loading", "lazy");
+    fireEvent.mouseEnter(picture);
+    await waitFor(() => expect(picture).toHaveAttribute("data-zscrub", "true"));
+    fireEvent.wheel(picture, { deltaY: 100, deltaMode: 0 });
+
+    expect(picture).toHaveAttribute("src", `${address}?frame=2`);
+    expect(picture).toHaveAttribute("loading", "eager");
+    expect(count).toHaveBeenCalledWith(address);
+    // The previous viewer has nothing to do with it.
+    expect(loadZCount).not.toHaveBeenCalled();
+  });
+
   it("never z-scrubs a future document thumbnail marked static by the backend", () => {
     const loadZCount = vi.fn(async () => 30);
     const documentResource: ResourceRecord = {
@@ -909,21 +938,62 @@ describe("ResourceBrowser", () => {
     expect(screen.getByAltText(first.original_name)).toHaveAttribute("src", "/thumb/v2");
   });
 
-  it("clears transient static thumbnail failures on a bounded retry", () => {
-    vi.useFakeTimers();
-    const resource: ResourceRecord = {
-      ...imageResource,
-      thumbnail_interaction: "static",
+  describe("a thumbnail that could not be loaded", () => {
+    type Asked = { src: string; onload: (() => void) | null; onerror: (() => void) | null };
+    const setUp = () => {
+      vi.useFakeTimers();
+      const asked: Asked[] = [];
+      vi.stubGlobal(
+        "Image",
+        class {
+          src = "";
+          onload = null;
+          onerror = null;
+          constructor() {
+            asked.push(this);
+          }
+        }
+      );
+      const resource: ResourceRecord = { ...imageResource, thumbnail_interaction: "static" };
+      const view = render(<ResourceBrowser {...baseProps} resources={[resource]} totalCount={1} />);
+      const picture = () => screen.queryByAltText(resource.original_name);
+      const address = picture()!.getAttribute("src");
+      fireEvent.error(picture()!);
+      expect(picture()).not.toBeInTheDocument();
+      const wait = () => act(() => void vi.advanceTimersByTime(1_000));
+      return { asked, picture, address, wait, view };
     };
-    render(<ResourceBrowser {...baseProps} resources={[resource]} totalCount={1} />);
 
-    fireEvent.error(screen.getByAltText(resource.original_name));
-    expect(screen.queryByAltText(resource.original_name)).not.toBeInTheDocument();
-
-    act(() => {
-      vi.advanceTimersByTime(1_000);
+    it("is asked for again out of sight, and shown once it has come", () => {
+      const { asked, picture, address, wait } = setUp();
+      wait();
+      expect(asked.map(({ src }) => src)).toEqual([address]);
+      // Nothing may flicker meanwhile.
+      expect(picture()).not.toBeInTheDocument();
+      act(() => asked[0].onload!());
+      expect(picture()).toHaveAttribute("src", address);
     });
-    expect(screen.getByAltText(resource.original_name)).toBeInTheDocument();
+
+    it("is given up after two retries", () => {
+      const { asked, picture, wait } = setUp();
+      for (const retries of [1, 2, 2]) {
+        wait();
+        expect(asked).toHaveLength(retries);
+        act(() => asked[retries - 1].onerror?.());
+      }
+      expect(picture()).not.toBeInTheDocument();
+    });
+
+    it("is not asked for any more when the list has gone", () => {
+      const { asked, wait, view } = setUp();
+      wait();
+      view.unmount();
+      expect(asked[0].onerror).toBeNull();
+      const other = setUp();
+      other.view.unmount();
+      other.wait();
+      expect(other.asked).toEqual([]);
+    });
   });
 
   it("opens resources from a plain card click while preserving explicit selection controls", () => {

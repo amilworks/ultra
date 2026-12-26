@@ -46,8 +46,10 @@ The control plane reads NIfTI, FreeSurfer, TIFF, PNG and JPEG itself, in pure Go
   again and again. `docs/wire.md` has all the limits.
 - **A converted copy is used where one exists** and the server does not read the file itself,
   refuses it, or would have to decode a photo of more than 192 MiB. The platform makes them of
-  vendor formats, of every TIFF and of large images. The copy holds the original numbers. We
-  compared all 2,097,152 samples of a Leica file and found no difference.
+  vendor formats, of every TIFF and of large images, unless
+  [a setting](0022-without-converted-copies.md) says that only files which need one get one. The copy
+  holds the original numbers. We compared all 2,097,152 samples of a Leica file and found no
+  difference.
 
 ## Consequences
 

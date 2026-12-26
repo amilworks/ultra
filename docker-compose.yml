@@ -230,6 +230,8 @@ services:
       # quarter of what would be free on the disk without them if this is empty.
       ULTRA_CONTROL_NIFTI_DECOMPRESS_CACHE: ${ULTRA_CONTROL_NIFTI_DECOMPRESS_CACHE:-true}
       ULTRA_CONTROL_NIFTI_DECOMPRESS_CACHE_MAX_BYTES: ${ULTRA_CONTROL_NIFTI_DECOMPRESS_CACHE_MAX_BYTES:-}
+      # No converted copy of a file that the engine opens itself, until the previous viewer needs it.
+      ULTRA_CONTROL_LENS_ENGINE_REPLACES_COPIES: ${ULTRA_CONTROL_LENS_ENGINE_REPLACES_COPIES:-false}
       ULTRA_CONTROL_AUTH_PROVIDER: ${ULTRA_AUTH_PROVIDER:-dev}
       ULTRA_CONTROL_DEV_ADMIN_ENABLED: ${ULTRA_DEV_ADMIN_ENABLED:-true}
       # Independent emergency stops for model-side Notes retrieval and append

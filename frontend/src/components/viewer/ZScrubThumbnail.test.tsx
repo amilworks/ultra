@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { ZScrubThumbnail } from "./ZScrubThumbnail";
@@ -199,14 +199,96 @@ describe("ZScrubThumbnail", () => {
 
     const callsAfterFailure = dynamicSliceUrl.mock.calls.length;
     fireEvent.wheel(img, { deltaY: 100, deltaMode: 0 });
-    fireEvent.mouseLeave(img);
-    fireEvent.mouseEnter(img);
-    fireEvent.wheel(img, { deltaY: 100, deltaMode: 0 });
     expect(dynamicSliceUrl).toHaveBeenCalledTimes(callsAfterFailure);
     expect(img).toHaveAttribute("src", "/thumb/f4");
 
     fireEvent.error(img);
     expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it("tries again when the pointer comes back, until three slices in a row have failed", async () => {
+    render(
+      <ZScrubThumbnail
+        fileId="f6"
+        alt="busy stack"
+        staticThumbnailUrl="/thumb/f6"
+        sliceUrlFor={sliceUrlFor}
+        loadZCount={vi.fn().mockResolvedValue(8)}
+        prefetch={vi.fn()}
+      />,
+    );
+    const img = screen.getByAltText("busy stack");
+    const comeBackAndTurn = () => {
+      fireEvent.mouseLeave(img);
+      fireEvent.mouseEnter(img);
+      fireEvent.wheel(img, { deltaY: 100, deltaMode: 0 });
+    };
+    fireEvent.mouseEnter(img);
+    await waitFor(() => expect(img).toHaveAttribute("data-zscrub", "true"));
+    for (const fails of [true, true, false, true, true, true]) {
+      comeBackAndTurn();
+      expect(img).toHaveAttribute("src", "/slice?z=2");
+      if (fails) {
+        fireEvent.error(img);
+        expect(img).toHaveAttribute("src", "/thumb/f6");
+      } else {
+        fireEvent.load(img);
+      }
+    }
+    comeBackAndTurn();
+    expect(img).toHaveAttribute("src", "/thumb/f6");
+    expect(img).toHaveAttribute("data-zscrub", "false");
+  });
+
+  it("asks again how many slices there are when the pointer comes back", async () => {
+    const loadZCount = vi.fn().mockRejectedValueOnce(new Error("busy")).mockResolvedValue(8);
+    render(
+      <ZScrubThumbnail
+        fileId="f7"
+        alt="late stack"
+        staticThumbnailUrl="/thumb/f7"
+        sliceUrlFor={sliceUrlFor}
+        loadZCount={loadZCount}
+        prefetch={vi.fn()}
+      />,
+    );
+    const img = screen.getByAltText("late stack");
+    await act(async () => void fireEvent.mouseEnter(img));
+    fireEvent.mouseMove(img, { clientY: 10 });
+    expect(loadZCount).toHaveBeenCalledTimes(1);
+    expect(img).toHaveAttribute("data-zscrub", "false");
+    fireEvent.mouseLeave(img);
+    await act(async () => void fireEvent.mouseEnter(img));
+    expect(loadZCount).toHaveBeenCalledTimes(2);
+    expect(img).toHaveAttribute("data-zscrub", "true");
+  });
+
+  it("keeps the slice that the wheel has chosen when the list is drawn again", async () => {
+    const loadZCount = vi.fn().mockResolvedValue(100);
+    // Like the list, which makes new functions each time.
+    const inList = () => (
+      <ZScrubThumbnail
+        fileId="f8"
+        alt="deep stack"
+        staticThumbnailUrl="/thumb/f8"
+        sliceUrlFor={(z) => sliceUrlFor(z)}
+        loadZCount={(id) => loadZCount(id)}
+        prefetch={() => undefined}
+      />
+    );
+    const { rerender } = render(inList());
+    const img = screen.getByAltText("deep stack");
+    vi.spyOn(img, "getBoundingClientRect").mockReturnValue({
+      top: 0, left: 0, right: 100, bottom: 100, width: 100, height: 100, x: 0, y: 0, toJSON: () => ({}),
+    } as DOMRect);
+    fireEvent.mouseEnter(img, { clientY: 10 });
+    await waitFor(() => expect(img).toHaveAttribute("data-z", "10"));
+    fireEvent.wheel(img, { deltaY: 100, deltaMode: 0 });
+    const chosen = img.getAttribute("data-z");
+    expect(chosen).not.toBe("10");
+    rerender(inList());
+    await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 50))));
+    expect(img).toHaveAttribute("data-z", chosen);
   });
 
   it("reenables dynamic slices only when the static thumbnail identity changes", async () => {

@@ -21,6 +21,7 @@ import type {
   UploadViewerInfo,
 } from "@/types";
 
+import { pollDelayMs } from "../shared";
 import { ViewerFrame } from "../ViewerFrame";
 import {
   ViewerPanel,
@@ -340,10 +341,6 @@ const layerTotals = (manifest: Scene3dManifest | null): Record<Scene3dSpecies, n
   }
   return totals;
 };
-
-// 1s, 2s, 4s, 8s, then a steady 15s. A derive over a 3.4 GB splat file runs for minutes,
-// so the tail is deliberately slow rather than a hot poll against the edge node.
-const pollDelayMs = (attempt: number): number => Math.min(1000 * 2 ** attempt, 15000);
 
 /**
  * The scene3d Lens shell: manifest fetch and derive-state handling, the layer panel,

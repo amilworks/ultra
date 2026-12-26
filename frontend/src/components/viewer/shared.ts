@@ -27,6 +27,10 @@ export const clampViewerIndex = (value: number, size: number, fallback = 0): num
   return Math.min(size - 1, Math.max(0, Math.round(value)));
 };
 
+/** How long to wait before looking again whether the server has prepared a file: 1s, 2s, 4s, 8s, then a
+ * steady 15s. That can take minutes, so the tail is deliberately slow. */
+export const pollDelayMs = (attempt: number): number => Math.min(1000 * 2 ** attempt, 15000);
+
 export const getPlaneDescriptor = (
   viewerInfo: UploadViewerInfo,
   axis: "z" | "y" | "x"

@@ -136,6 +136,23 @@ func (engine *lensEngine) helper(bytes int64) (release func()) {
 	}
 }
 
+// helperForList is helper for the small pictures of lists. Those that help count as well there, so that all of
+// them together get only a part of the processors.
+func (engine *lensEngine) helperForList(bytes int64) (release func()) {
+	if !engine.thumbnails.TryAcquire(1) {
+		return nil
+	}
+	giveBack := engine.helper(bytes)
+	if giveBack == nil {
+		engine.thumbnails.Release(1)
+		return nil
+	}
+	return func() {
+		giveBack()
+		engine.thumbnails.Release(1)
+	}
+}
+
 // computeChunk makes a chunk of a computed level, or finds it. That takes long to compute and little to
 // keep. Who finds it kept, or waits while somebody else computes it, needs neither a processor nor memory.
 // While it is computed, its size counts there and not among what is kept.

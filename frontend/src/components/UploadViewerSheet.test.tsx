@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { ApiError, type ApiClient } from "@/lib/api";
@@ -540,7 +540,7 @@ describe("UploadViewerWorkspace with Lens", () => {
     }) as unknown as UploadViewerInfo;
   const workspace = (
     files: UploadedFileRecord[],
-    getUploadViewer: (id: string) => Promise<UploadViewerInfo>
+    getUploadViewer: ApiClient["getUploadViewer"]
   ) => {
     const onFileChange = vi.fn();
     const url = (fileId: string) => `/files/${fileId}`;
@@ -568,6 +568,7 @@ describe("UploadViewerWorkspace with Lens", () => {
   const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 
   afterEach(() => {
+    cleanup(); // Whatever is on the page would follow the preference.
     setPreferences({ usesPrevious: false });
     lensError = null;
     shellError = null;
@@ -820,6 +821,7 @@ describe("UploadViewerWorkspace with Lens", () => {
       press("Step through frames");
       expect(await lens()).toHaveTextContent("file_film");
       expect(preferences.get().usesPrevious).toBe(true);
+      expect(screen.queryByText(/The previous viewer can’t show/)).toBeNull();
     });
 
     it.each([
@@ -909,6 +911,38 @@ describe("UploadViewerWorkspace with Lens", () => {
       expect(await data()).toHaveTextContent("/Table");
     });
 
+    it("says that its data is missing if the server could not read it, and asks again beside the pictures", async () => {
+      const lens = { supported: true, format: "hdf5" };
+      const whole = infoAbout(grains, { kind: "hdf5", hdf5: {} as UploadViewerInfo["hdf5"], lens });
+      let answer: (info: UploadViewerInfo) => void = () => undefined;
+      const ask = vi.fn<ApiClient["getUploadViewer"]>();
+      ask.mockResolvedValueOnce(infoAbout(grains, { lens }));
+      ask.mockRejectedValueOnce(new ApiError("away", 502, {}));
+      ask.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+      workspace([grains], ask);
+      const pictures = await screen.findByRole("region", { name: "Image viewer" });
+      for (const more of [1, 2]) {
+        expect(await data()).toHaveTextContent("The data couldn’t be loaded");
+        screen.getByRole("button", { name: "Try again" }).focus();
+        await act(async () => press("Try again"));
+        expect(ask).toHaveBeenCalledTimes(1 + more);
+        expect(ask).toHaveBeenLastCalledWith("file_h5", { copy: "optional" });
+        expect(document.body).not.toHaveFocus();
+      }
+      expect(await data()).toHaveTextContent("Loading the data");
+      await act(async () => answer(whole));
+      expect(await screen.findByText("Without maps")).toBeInTheDocument();
+      expect(pictures).toBeInTheDocument();
+    });
+
+    it("has no page for data that nobody can read", async () => {
+      workspace([grains], async () =>
+        infoAbout(grains, { kind: "unsupported", decodable: false, lens: pictures })
+      );
+      expect(await lens()).toHaveTextContent("file_h5");
+      expect(screen.queryByRole("group", { name: "Data" })).not.toBeInTheDocument();
+    });
+
     it("goes on showing its pictures when its data cannot be shown", async () => {
       vi.spyOn(console, "error").mockImplementation(() => {});
       dataError = new Error("undefined is not a function");
@@ -918,6 +952,358 @@ describe("UploadViewerWorkspace with Lens", () => {
       dataError = null;
       press("Try again");
       expect(await data()).toHaveTextContent("Without maps");
+    });
+  });
+
+  describe("and a file without a copy for the previous viewer", () => {
+    const optional = { copy: "optional" };
+    const forLens = infoAbout(scan, { lens: { supported: true, only: true } });
+    const forBoth = infoAbout(scan, {
+      display_defaults: { enhancement: "f" } as UploadViewerInfo["display_defaults"],
+    });
+    const isPreparing: Partial<UploadViewerInfo> = {
+      kind: "unsupported",
+      decodable: false,
+      preparing: "previous",
+    };
+    const answers = (...infos: (UploadViewerInfo | Error)[]) => {
+      const ask = vi.fn<ApiClient["getUploadViewer"]>();
+      for (const info of infos) {
+        if (info instanceof Error) ask.mockRejectedValueOnce(info);
+        else ask.mockResolvedValueOnce(info);
+      }
+      workspace([scan], ask);
+      return ask;
+    };
+    const panel = () => screen.queryByRole("region", { name: "File preparation" });
+    const pass = (seconds: number) =>
+      act(async () => void (await vi.advanceTimersByTimeAsync(seconds * 1000)));
+
+    afterEach(() => void vi.useRealTimers());
+
+    it("says to the server who needs one", async () => {
+      const ask = answers(forLens);
+      expect(await lens()).toHaveTextContent("file_scan");
+      expect(ask.mock.calls).toEqual([["file_scan", optional]]);
+    });
+
+    it("says so before anything is on the page if somebody prefers the previous viewer", async () => {
+      setPreferences({ usesPrevious: true });
+      const ask = answers(forBoth);
+      expect(await previousViewer()).toHaveAttribute("data-enhancement", "f");
+      expect(ask.mock.calls).toEqual([["file_scan", undefined]]);
+    });
+
+    it("asks again when somebody changes to the previous viewer, with the way back at hand", async () => {
+      const ask = answers(forLens);
+      let answer: (info: UploadViewerInfo) => void = () => undefined;
+      ask.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+      await lens();
+      press("Use the previous viewer");
+      expect(screen.queryByRole("region", { name: "Image viewer" })).not.toBeInTheDocument();
+      expect(document.querySelector(".viewer-panes[aria-busy='true']")).toBeInTheDocument();
+      expect(wayBack()).toHaveFocus();
+      expect(ask.mock.calls).toEqual([["file_scan", optional], ["file_scan", undefined]]);
+
+      await act(async () => answer(forBoth));
+      // What it shows at first comes from the answer that was meant for it.
+      expect(await previousViewer()).toHaveAttribute("data-enhancement", "f");
+      expect(wayBack()).toHaveFocus();
+      press("Use the new viewer");
+      expect(await lens()).toHaveTextContent("file_scan");
+      expect(ask).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(["Refuse", "Give up"])("asks again if Lens cannot show it: %s", async (reason) => {
+      const ask = answers(forLens, forBoth);
+      await lens();
+      press(reason);
+      expect(await previousViewer()).toHaveAttribute("data-enhancement", "f");
+      expect(ask.mock.calls).toEqual([["file_scan", optional], ["file_scan", undefined]]);
+    });
+
+    it.each([
+      ["is away", new ApiError("away", 502, {})],
+      ["cannot be reached", new TypeError("Failed to fetch")],
+    ])("keeps the way back if the server %s when it is asked for the previous viewer", async (_what, error) => {
+      const ask = answers(forLens, error, error, forBoth);
+      await lens();
+      press("Use the previous viewer");
+      expect(await screen.findByRole("alert")).toHaveTextContent("This file couldn’t be opened");
+      press("Use the new viewer");
+      expect(await lens()).toHaveTextContent("file_scan");
+      expect(ask).toHaveBeenCalledTimes(2);
+      // What went wrong before does not count.
+      press("Use the previous viewer");
+      expect(await screen.findByRole("alert")).toBeInTheDocument();
+      expect(ask).toHaveBeenCalledTimes(3);
+      press("Try again");
+      expect(await previousViewer()).toHaveAttribute("data-enhancement", "f");
+      expect(wayBack()).toBeInTheDocument();
+    });
+
+    it("lets somebody who prefers the previous viewer try the new one if the server is away", async () => {
+      setPreferences({ usesPrevious: true });
+      const ask = answers(new ApiError("away", 504, {}), forLens);
+      expect(await screen.findByRole("alert")).toBeInTheDocument();
+      press("Use the new viewer");
+      expect(await lens()).toHaveTextContent("file_scan");
+      expect(ask.mock.calls).toEqual([["file_scan", undefined], ["file_scan", optional]]);
+    });
+
+    it("does not let them try it if the file has gone", async () => {
+      setPreferences({ usesPrevious: true });
+      answers(new ApiError("gone", 404, { error: "file not found" }));
+      expect(await screen.findByRole("alert")).toBeInTheDocument();
+      expect(wayBack()).not.toBeInTheDocument();
+    });
+
+    it("offers neither a try nor a way back once Lens has refused the file", async () => {
+      const ask = answers(forLens, new ApiError("away", 502, {}), forBoth);
+      await lens();
+      press("Refuse");
+      expect(await screen.findByRole("alert")).toBeInTheDocument();
+      expect(wayBack()).not.toBeInTheDocument();
+      press("Try again");
+      expect(await previousViewer()).toBeInTheDocument();
+      expect(ask).toHaveBeenCalledTimes(3);
+    });
+
+    it.each<[string, Partial<UploadViewerInfo>]>([
+      ["there is no copy", { kind: "unsupported", decodable: false }],
+      ["only Lens could show the copy", { kind: "unsupported", decodable: false, preparing: "lens" }],
+    ])("says why Lens is still there: %s", async (_why, more) => {
+      const ask = answers(forLens, infoAbout(scan, more));
+      await lens();
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
+      press("Use the previous viewer");
+      expect(wayBack()).toHaveFocus();
+      expect(await lens()).toHaveTextContent("file_scan");
+      expect(screen.getByRole("status")).toHaveTextContent("The previous viewer can’t show this file.");
+      expect(screen.getByRole("region", { name: "Scientific viewer workspace" })).toHaveFocus();
+      expect(preferences.get().usesPrevious).toBe(true);
+      expect(ask).toHaveBeenCalledTimes(2);
+    });
+
+    it("offers no previous viewer where it would have nothing to show", async () => {
+      answers(infoAbout(scan, { kind: "unsupported", decodable: false, lens: { supported: true, only: true } }));
+      await lens();
+      expect(screen.queryByRole("button", { name: "Use the previous viewer" })).not.toBeInTheDocument();
+    });
+
+    it("waits for the copy that the previous viewer needs, with the way back at hand", async () => {
+      vi.useFakeTimers();
+      const ask = answers(forLens, infoAbout(scan, isPreparing), infoAbout(scan, isPreparing), forBoth);
+      await pass(0);
+      press("Use the previous viewer");
+      await pass(0);
+      expect(panel()).toHaveTextContent("Preparing this file");
+      expect(wayBack()).toHaveFocus();
+      // Nobody has to wait for it.
+      press("Use the new viewer");
+      expect(screen.getByRole("region", { name: "Image viewer" })).toHaveTextContent("file_scan");
+      await pass(60);
+      expect(ask).toHaveBeenCalledTimes(2);
+      press("Use the previous viewer");
+      expect(panel()).toBeInTheDocument();
+      await pass(1);
+      expect(panel()).toBeInTheDocument();
+      await pass(2);
+      vi.useRealTimers();
+      expect(await previousViewer()).toHaveAttribute("data-enhancement", "f");
+      expect(ask).toHaveBeenLastCalledWith("file_scan", { copy: "awaited" });
+      expect(ask).toHaveBeenCalledTimes(4);
+    });
+
+    it("does not wait for a copy that only Lens could show, if Lens shows the file itself", async () => {
+      setPreferences({ usesPrevious: true });
+      const ask = answers(infoAbout(scan, { ...isPreparing, preparing: "lens" }));
+      expect(await lens()).toHaveTextContent("file_scan");
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("button", { name: "Use the previous viewer" })).not.toBeInTheDocument();
+    });
+
+    it("waits until the copy is ready, and opens it", async () => {
+      vi.useFakeTimers();
+      const waiting = infoAbout(scan, { ...isPreparing, lens: { supported: false } });
+      const ready = { ...forBoth, lens: { supported: false } };
+      const ask = answers(waiting, waiting, new ApiError("away", 502, {}), new TypeError("offline"), ready);
+      await pass(0);
+      expect(panel()).toHaveTextContent("Preparing this file");
+      expect(within(panel()!).getByRole("link", { name: "Download original" })).toHaveAttribute(
+        "href",
+        "/files/file_scan"
+      );
+      // The pauses grow, and a server that is away for a moment ends nothing.
+      for (const [number, pause] of [1, 2, 4].entries()) {
+        await pass(pause - 0.01);
+        expect(ask).toHaveBeenCalledTimes(number + 1);
+        await pass(0.01);
+        expect(ask).toHaveBeenCalledTimes(number + 2);
+        expect(ask).toHaveBeenLastCalledWith("file_scan", { copy: "awaited" });
+        expect(panel()).toBeInTheDocument();
+      }
+      await pass(8);
+      vi.useRealTimers();
+      expect(await previousViewer()).toHaveAttribute("data-enhancement", "f");
+      expect(panel()).not.toBeInTheDocument();
+      expect(ask).toHaveBeenCalledTimes(5);
+    });
+
+    it("says so if the copy cannot be made, or if the file has gone", async () => {
+      vi.useFakeTimers();
+      const waiting = infoAbout(scan, { ...isPreparing, lens: { supported: false } });
+      const message = "TIF files can't be previewed by the image engine yet.";
+      const failed = infoAbout(scan, { kind: "unsupported", decodable: false, message, lens: { supported: false } });
+      const ask = answers(waiting, failed);
+      await pass(0);
+      await pass(1);
+      expect(screen.getByRole("region", { name: "File download" })).toHaveTextContent(message);
+      await pass(60);
+      expect(ask).toHaveBeenCalledTimes(2);
+
+      cleanup();
+      const asks = answers(waiting, new ApiError("gone", 404, { error: "file not found" }));
+      await pass(0);
+      await pass(1);
+      expect(screen.getByRole("alert")).toHaveTextContent("This file couldn’t be opened");
+      await pass(60);
+      expect(asks).toHaveBeenCalledTimes(2);
+    });
+
+    it("goes on waiting if the server is busy", async () => {
+      vi.useFakeTimers();
+      const waiting = infoAbout(scan, { ...isPreparing, lens: { supported: false } });
+      const ready = { ...forBoth, lens: { supported: false } };
+      answers(waiting, new ApiError("slow", 408, {}), new ApiError("busy", 429, {}), ready);
+      await pass(0);
+      await pass(1);
+      await pass(2);
+      expect(panel()).toBeInTheDocument();
+      await pass(4);
+      vi.useRealTimers();
+      expect(await previousViewer()).toBeInTheDocument();
+    });
+
+    it("says after ten minutes that it takes long, and lets somebody start again", async () => {
+      vi.useFakeTimers();
+      const waiting = infoAbout(scan, { ...isPreparing, lens: { supported: false } });
+      const ask = vi.fn<ApiClient["getUploadViewer"]>(async () => waiting);
+      workspace([scan], ask);
+      await pass(0);
+      const again = () => screen.queryByRole("button", { name: "Start again" });
+      const wishes = () => ask.mock.calls.map(([, options]) => options?.copy);
+      const wait = async (seconds: number) => {
+        for (let past = 0; past < seconds; past += 5) await pass(5);
+      };
+      await wait(9 * 60);
+      expect(again()).not.toBeInTheDocument();
+      await wait(90);
+      expect(panel()).toHaveTextContent("This is taking longer than usual.");
+      // It may still come.
+      const before = ask.mock.calls.length;
+      await wait(15);
+      expect(ask).toHaveBeenCalledTimes(before + 1);
+      expect(wishes().filter((wish) => wish !== "awaited")).toEqual(["optional"]);
+
+      // Whoever makes the copy may have given up. The server is asked for it once more, also if that
+      // takes two attempts, and then only looked for.
+      again()!.focus();
+      press("Start again");
+      expect(document.body).not.toHaveFocus();
+      expect(again()).not.toBeInTheDocument();
+      ask.mockClear();
+      ask.mockRejectedValueOnce(new ApiError("away", 502, {}));
+      await pass(1);
+      await pass(2);
+      await pass(4);
+      expect(wishes()).toEqual([undefined, undefined, "awaited"]);
+      expect(panel()).toHaveTextContent("Large files take a few minutes.");
+    });
+
+    it("gives the focus to the page if it was in what leaves", async () => {
+      vi.useFakeTimers();
+      const waiting = infoAbout(scan, { ...isPreparing, lens: { supported: false } });
+      answers(waiting, new ApiError("gone", 404, {}), forBoth);
+      const page = () => screen.getByRole("region", { name: "Scientific viewer workspace" });
+      await pass(0);
+      screen.getByRole("link", { name: "Download original" }).focus();
+      await pass(1);
+      expect(screen.getByRole("alert")).toBeInTheDocument();
+      expect(page()).toHaveFocus();
+      screen.getByRole("button", { name: "Try again" }).focus();
+      press("Try again");
+      expect(page()).toHaveFocus();
+    });
+
+    it.each(["Refuse", "Give up"])("does not wait for a copy that only Lens could show if it cannot: %s", async (reason) => {
+      vi.useFakeTimers();
+      const message = "OIB files can't be previewed by the image engine yet.";
+      const ask = answers(infoAbout(scan, { ...isPreparing, preparing: "lens", message }));
+      await pass(0);
+      press(reason);
+      // Without a GPU there is nobody for it. A copy may be all that Lens can show of a file.
+      if (reason === "Refuse") {
+        expect(panel()).toBeInTheDocument();
+        return;
+      }
+      expect(screen.getByRole("region", { name: "File download" })).toHaveTextContent(message);
+      await pass(60);
+      expect(ask).toHaveBeenCalledTimes(1);
+    });
+
+    it.each<[string, UploadViewerInfo["lens"]]>([
+      ["the previous viewer", { supported: false }],
+      ["Lens", { supported: true, format: "converted" }],
+    ])("goes on saying that a file is damaged when %s shows its copy", async (_who, lens) => {
+      vi.useFakeTimers();
+      answers(forLens, infoAbout(scan, isPreparing), { ...forBoth, lens });
+      const words = "This file is damaged and may not be shown correctly.";
+      await pass(0);
+      press("Refuse as damaged");
+      await pass(0);
+      expect(panel()).toBeInTheDocument();
+      expect(screen.getByText(words)).toBeInTheDocument();
+      await pass(1);
+      vi.useRealTimers();
+      await (lens?.supported
+        ? screen.findByRole("region", { name: "Image viewer" })
+        : previousViewer());
+      expect(panel()).not.toBeInTheDocument();
+      expect(screen.getByText(words)).toBeInTheDocument();
+    });
+
+    it("does not ask while Lens shows the file, but once it has refused it, and then lets it try again", async () => {
+      vi.useFakeTimers();
+      const waiting = infoAbout(scan, { ...isPreparing, preparing: "lens" });
+      const ask = answers(waiting, infoAbout(scan, { kind: "unsupported", decodable: false }));
+      await pass(60);
+      expect(screen.getByRole("region", { name: "Image viewer" })).toHaveTextContent("file_scan");
+      expect(ask).toHaveBeenCalledTimes(1);
+      press("Refuse");
+      expect(panel()).toBeInTheDocument();
+      await pass(1);
+      expect(ask).toHaveBeenLastCalledWith("file_scan", { copy: "awaited" });
+      // The server offers it again, because it can show the copy.
+      expect(screen.getByRole("region", { name: "Image viewer" })).toHaveTextContent("file_scan");
+    });
+
+    it("does not ask while nobody sees it", async () => {
+      vi.useFakeTimers();
+      const ask = vi.fn(async () => infoAbout(scan, { ...isPreparing, lens: { supported: false } }));
+      const url = (fileId: string) => `/files/${fileId}`;
+      const client = { getUploadViewer: ask, resourceDownloadUrl: url } as unknown as ApiClient;
+      const page = (active: boolean) => (
+        <UploadViewerWorkspace uploadedFiles={[scan]} bisqueLinksByFileId={{}} apiClient={client} active={active} />
+      );
+      const { rerender } = render(page(true));
+      await pass(0);
+      rerender(page(false));
+      await pass(60);
+      expect(ask).toHaveBeenCalledTimes(1);
+      rerender(page(true));
+      await pass(1);
+      expect(ask).toHaveBeenCalledTimes(2);
     });
   });
 

@@ -416,24 +416,29 @@ func (deps ServerDeps) compatibleDerivedPyramid(
 // consulting libbioimage for the proprietary source. The strict Go manifest is
 // the source/scene semantic authority; the derivative viewer-info contributes
 // only delivery fields after its pixel semantics and capabilities are verified.
+// An error means that there is a derivative, but the image service could not be
+// asked about it, which may be over in a moment.
 func (deps ServerDeps) preferredBioioDerivedViewerInfo(
 	ctx context.Context,
 	root string,
 	record resourceRecord,
 	sourcePath string,
-) (map[string]any, bool) {
+) (core map[string]any, admitted bool, err error) {
 	manifest, derivedPath, admitted := readDerivativeManifest(root, record, sourcePath)
 	if !admitted || manifest.Producer.Reader != "bioio" || !manifest.Capabilities.Thumbnail {
-		return nil, false
+		return nil, false, nil
 	}
 	derivedInfo, err := deps.cachedImageServiceViewerInfoVia(ctx, derivedPath, deps.pyramidInfoCache)
+	if err != nil && !imageServiceUndecodable(err) {
+		return nil, false, err
+	}
 	if err != nil || !derivativeArtifactSemanticsMatch(derivedInfo, manifest.Semantics) {
-		return nil, false
+		return nil, false, nil
 	}
 	if manifest.Capabilities != derivativeCapabilitiesForViewer(derivedInfo, manifest.Semantics) {
-		return nil, false
+		return nil, false, nil
 	}
-	return preferredReaderViewerInfo(manifest, derivedInfo), true
+	return preferredReaderViewerInfo(manifest, derivedInfo), true, nil
 }
 
 func preferredReaderViewerInfo(manifest derivativeManifest, delivery map[string]any) map[string]any {
@@ -621,7 +626,7 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 		core, err := ngff.cachedImageServiceViewerInfo(r.Context(), path)
 		if err != nil {
 			if imageServiceUndecodable(err) {
-				deps.writeUnsupportedFormatViewer(w, record, path)
+				deps.writeUnsupportedFormatViewer(w, record, path, "")
 				return
 			}
 			deps.writeViewerError(w, record, path, http.StatusBadGateway, fmt.Errorf("ngff viewer-info: %w", err))
@@ -635,14 +640,32 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 		deps.writeViewerError(w, record, path, http.StatusServiceUnavailable, errNgffServiceNotConfigured)
 		return
 	}
+	wish := r.URL.Query().Get("copy")
+	if wish == lensCopyOptional {
+		if format, shape, ok := deps.lensAlone(r.Context(), record, path); ok {
+			deps.writeLensOnlyViewer(r.Context(), w, root, record, format, shape)
+			return
+		}
+	}
+	// prepare asks for a copy that this viewer will show, and returns what "preparing" says of it.
+	prepare := func(trigger, viewer string) (preparing string) {
+		if deps.prepareCopy(r.Context(), root, record, path, trigger, wish == lensCopyAwaited) {
+			return viewer
+		}
+		return ""
+	}
 	if prefersBioioReader(record.OriginalName) {
-		if preferred, admitted := deps.preferredBioioDerivedViewerInfo(r.Context(), root, record, path); admitted {
+		preferred, admitted, err := deps.preferredBioioDerivedViewerInfo(r.Context(), root, record, path)
+		if admitted {
 			injectControlPlaneViewerFields(preferred, record)
 			deps.writeViewerDescriptor(w, record, path, preferred)
 			return
 		}
-		deps.enqueuePyramidDerivation(r.Context(), root, record, path, "prefer-bioio")
-		deps.writeUnsupportedFormatViewer(w, record, path)
+		preparing := prepare("prefer-bioio", copyForPrevious)
+		if err != nil {
+			preparing = copyForPrevious // Whoever waits for the copy goes on until the service is back.
+		}
+		deps.writeUnsupportedFormatViewer(w, record, path, preparing)
 		return
 	}
 	core, err := deps.cachedImageServiceViewerInfo(r.Context(), path)
@@ -665,8 +688,15 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 			// (bypassing the extension allowlist — the engine already recognized but
 			// couldn't decode this image, e.g. a series-suffixed ".lif_15" name), and
 			// meanwhile show a calm "preview unavailable" card.
-			deps.enqueuePyramidDerivation(r.Context(), root, record, path, "transcode")
-			deps.writeUnsupportedFormatViewer(w, record, path)
+			// Without the axes of the source this viewer cannot use it either, but the Lens engine can.
+			preparing := ""
+			if !deps.lensNeedsNoCopy(r.Context(), root, record, path) {
+				preparing = prepare("transcode", copyForLens)
+			}
+			if !deps.showsLensCopies() {
+				preparing = ""
+			}
+			deps.writeUnsupportedFormatViewer(w, record, path, preparing)
 			return
 		}
 		// Transport error / sidecar outage: graceful fallback to the legacy native viewer.
@@ -693,8 +723,8 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 			// No derived pyramid and the source is not directly tile-servable: kick off
 			// derivation so a later open gets the bounded DeepZoom path; the direct/slice
 			// path still works meanwhile.
-			if derivedPath == "" {
-				deps.ensurePyramidDerivation(r.Context(), root, record, path, "view")
+			if derivedPath == "" && shouldDerivePyramid(record) {
+				prepare("view", copyForPrevious)
 			}
 		}
 	}
@@ -707,13 +737,23 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 // receives structured fields — kind:"unsupported", decodable:false, the format, and a
 // download URL — and can render a calm "preview unavailable, download instead" card
 // rather than a broken 1x1 canvas stuck on "Loading…". axis_sizes is kept (zeroed) so
-// existing viewer-info parsers that read it unconditionally don't choke.
-func (deps ServerDeps) writeUnsupportedFormatViewer(w http.ResponseWriter, record resourceRecord, path string) {
+// existing viewer-info parsers that read it unconditionally don't choke. If preparing
+// is not empty, a converted copy can be expected, and it says who will show that.
+func (deps ServerDeps) writeUnsupportedFormatViewer(w http.ResponseWriter, record resourceRecord, path, preparing string) {
+	descriptor := undecodableViewer(record, unsupportedFormatMessage(record))
+	if preparing != "" {
+		descriptor["preparing"] = preparing
+		descriptor["message"] = "A copy of this file is being made that can be shown here. Try again in a few minutes."
+	}
+	deps.writeViewerDescriptor(w, record, path, descriptor)
+}
+
+func unsupportedFormatMessage(record resourceRecord) string {
 	label := strings.ToUpper(strings.TrimPrefix(filepath.Ext(record.OriginalName), "."))
 	if label == "" {
 		label = "this format"
 	}
-	deps.writeUndecodableViewer(w, record, path, fmt.Sprintf("%s files can't be previewed by the image engine yet. Download the original to open it in a desktop tool.", label))
+	return fmt.Sprintf("%s files can't be previewed by the image engine yet. Download the original to open it in a desktop tool.", label)
 }
 
 // writeVideoViewer answers for a video. The page plays it, so no service is asked, and nothing is converted. It
@@ -723,9 +763,13 @@ func (deps ServerDeps) writeVideoViewer(w http.ResponseWriter, record resourceRe
 }
 
 func (deps ServerDeps) writeUndecodableViewer(w http.ResponseWriter, record resourceRecord, path, message string) {
+	deps.writeViewerDescriptor(w, record, path, undecodableViewer(record, message))
+}
+
+func undecodableViewer(record resourceRecord, message string) map[string]any {
 	fileIDSegment := url.PathEscape(record.FileID)
 	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(record.OriginalName)), ".")
-	deps.writeViewerDescriptor(w, record, path, map[string]any{
+	return map[string]any{
 		"kind":             "unsupported",
 		"decodable":        false,
 		"file_id":          record.FileID,
@@ -743,7 +787,7 @@ func (deps ServerDeps) writeUndecodableViewer(w http.ResponseWriter, record reso
 			"download": "/v2/resources/" + fileIDSegment + "/download",
 		},
 		"message": message,
-	})
+	}
 }
 
 // handleServeUploadSliceService backs /slice with a real libbioimage plane read
@@ -1988,6 +2032,7 @@ func resourceIsCifti(record resourceRecord, path string) bool {
 
 func isScientificThumbnailCandidate(record resourceRecord) bool {
 	return isTIFFUpload(record.OriginalName, record.ContentType) ||
+		lensHDF5Name.MatchString(record.OriginalName) ||
 		hasPyramidMicroscopyExtension(record.OriginalName) ||
 		strings.EqualFold(strings.TrimSpace(record.ResourceKind), "image") ||
 		strings.HasPrefix(strings.ToLower(strings.TrimSpace(record.ContentType)), "image/")
@@ -3202,11 +3247,17 @@ const derivationThrottleMaxEntries = 8192
 type derivationThrottle struct {
 	mu     sync.Mutex
 	window time.Duration
-	last   map[string]time.Time
+	last   map[string]derivationAttempt
+}
+
+type derivationAttempt struct {
+	at time.Time
+	// failed means that its job could not be published.
+	failed bool
 }
 
 func newDerivationThrottle(window time.Duration) *derivationThrottle {
-	return &derivationThrottle{window: window, last: make(map[string]time.Time)}
+	return &derivationThrottle{window: window, last: make(map[string]derivationAttempt)}
 }
 
 // reserve reports whether a derivation may be enqueued for fileID at now, recording
@@ -3214,18 +3265,33 @@ func newDerivationThrottle(window time.Duration) *derivationThrottle {
 func (t *derivationThrottle) reserve(fileID string, now time.Time) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if at, ok := t.last[fileID]; ok && now.Sub(at) < t.window {
+	if last, ok := t.last[fileID]; ok && now.Sub(last.at) < t.window {
 		return false
 	}
 	if len(t.last) >= derivationThrottleMaxEntries {
-		for key, at := range t.last { // opportunistic prune of expired entries
-			if now.Sub(at) >= t.window {
+		for key, last := range t.last { // opportunistic prune of expired entries
+			if now.Sub(last.at) >= t.window {
 				delete(t.last, key)
 			}
 		}
 	}
-	t.last[fileID] = now
+	t.last[fileID] = derivationAttempt{at: now}
 	return true
+}
+
+// fail records that the job of the last attempt could not be published, so that nobody waits for it.
+func (t *derivationThrottle) fail(fileID string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	last := t.last[fileID]
+	last.failed = true
+	t.last[fileID] = last
+}
+
+func (t *derivationThrottle) hasFailed(fileID string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.last[fileID].failed
 }
 
 var pyramidDerivationThrottle = newDerivationThrottle(derivationThrottleWindow)
@@ -3237,6 +3303,9 @@ var pyramidDerivationThrottle = newDerivationThrottle(derivationThrottleWindow)
 func (deps ServerDeps) maybeEnqueuePyramidDerivation(ctx context.Context, root string, record resourceRecord, path, eventType string) {
 	if !isPyramidTriggerEvent(eventType) {
 		return
+	}
+	if _, _, ok := deps.lensAlone(ctx, record, path); ok {
+		return // Nobody needs it until somebody wants to see the file in the previous viewer.
 	}
 	deps.ensurePyramidDerivation(ctx, root, record, path, "upload")
 }
@@ -3261,26 +3330,14 @@ func (deps ServerDeps) ensurePyramidDerivation(ctx context.Context, root string,
 // undecodable-source viewer path uses it to request a bioio transcode->pyramid for a
 // format libbioimage can't read (which shouldDerivePyramid's extension allowlist may
 // not list — e.g. a series-suffixed ".lif_15"), since the engine has already proven it
-// recognized-but-couldn't-decode the image.
-func (deps ServerDeps) enqueuePyramidDerivation(ctx context.Context, root string, record resourceRecord, path, trigger string) {
-	if deps.DataAgentJobs == nil || !deps.imageServiceConfigured() {
-		return
-	}
-	if !lowercaseSHA256Pattern.MatchString(strings.ToLower(strings.TrimSpace(record.SHA256))) || record.SizeBytes < 0 {
-		slog.WarnContext(ctx, "pyramid derivation skipped: resource has no immutable source identity",
-			"resource_id", record.FileID, "trigger", trigger)
-		return
-	}
-	if recentPyramidFailure(root, record, time.Now()) {
-		// A recent derivation PERMANENTLY failed (a source this engine build can't
-		// convert). Back off instead of re-minting a doomed convert on every viewer
-		// open — that repeated heavy imgcnv work is exactly what starved the engine
-		// in the 707k-redelivery incident. The source still serves via direct/slice;
-		// an explicit re-derive (handleDeriveUploadPyramid) clears the marker to retry.
-		return
+// recognized-but-couldn't-decode the image. It reports whether a pyramid can be expected.
+func (deps ServerDeps) enqueuePyramidDerivation(ctx context.Context, root string, record resourceRecord, path, trigger string) (isComing bool) {
+	if !deps.canDerivePyramid(ctx, root, record, trigger) {
+		return false
 	}
 	if !pyramidDerivationThrottle.reserve(record.FileID, time.Now()) {
-		return // enqueued recently; assume a convert is already in flight
+		// enqueued recently; assume a convert is already in flight
+		return !pyramidDerivationThrottle.hasFailed(record.FileID)
 	}
 	dst := filepath.Join(root, "derived", derivedPyramidName(record.FileID))
 	if err := deps.DataAgentJobs.PublishDataAgentJob(ctx, eventbus.DataAgentJob{
@@ -3305,7 +3362,28 @@ func (deps ServerDeps) enqueuePyramidDerivation(ctx context.Context, root string
 	}); err != nil {
 		// Visible, not silent: the image stays viewable via the direct/slice fallback
 		// meanwhile, and a continued view re-attempts after the throttle window.
+		pyramidDerivationThrottle.fail(record.FileID)
 		slog.WarnContext(ctx, "pyramid derivation enqueue failed; will retry on next view",
 			"resource_id", record.FileID, "trigger", trigger, "error", err)
+		return false
 	}
+	return true
+}
+
+// canDerivePyramid reports whether a derivation of a resource can be enqueued, or may be in flight.
+func (deps ServerDeps) canDerivePyramid(ctx context.Context, root string, record resourceRecord, trigger string) bool {
+	if deps.DataAgentJobs == nil || !deps.imageServiceConfigured() {
+		return false
+	}
+	if !lowercaseSHA256Pattern.MatchString(strings.ToLower(strings.TrimSpace(record.SHA256))) || record.SizeBytes < 0 {
+		slog.WarnContext(ctx, "pyramid derivation skipped: resource has no immutable source identity",
+			"resource_id", record.FileID, "trigger", trigger)
+		return false
+	}
+	// A recent derivation PERMANENTLY failed (a source this engine build can't
+	// convert). Back off instead of re-minting a doomed convert on every viewer
+	// open — that repeated heavy imgcnv work is exactly what starved the engine
+	// in the 707k-redelivery incident. The source still serves via direct/slice;
+	// an explicit re-derive (handleDeriveUploadPyramid) clears the marker to retry.
+	return !recentPyramidFailure(root, record, time.Now())
 }

@@ -88,7 +88,10 @@ func TestLoadRunRecoveryCanBeConfigured(t *testing.T) {
 }
 
 func TestLoadLensEngineIsOffAndOpensAllFormatsByDefault(t *testing.T) {
-	for _, name := range []string{"ULTRA_CONTROL_LENS_ENGINE_ENABLED", "ULTRA_CONTROL_LENS_ENGINE_FORMATS"} {
+	for _, name := range []string{
+		"ULTRA_CONTROL_LENS_ENGINE_ENABLED", "ULTRA_CONTROL_LENS_ENGINE_FORMATS",
+		"ULTRA_CONTROL_LENS_ENGINE_REPLACES_COPIES",
+	} {
 		t.Setenv(name, "") // puts the value of the shell back after the test
 		if err := os.Unsetenv(name); err != nil {
 			t.Fatal(err)
@@ -98,6 +101,9 @@ func TestLoadLensEngineIsOffAndOpensAllFormatsByDefault(t *testing.T) {
 	if cfg.LensEngineEnabled {
 		t.Fatalf("LensEngineEnabled = true, want false until an operator switches it on")
 	}
+	if cfg.LensEngineReplacesCopies {
+		t.Fatalf("LensEngineReplacesCopies = true, want false so that the way back stays short")
+	}
 	want := []string{"ome-zarr", "nifti", "freesurfer", "tiff", "png", "jpeg", "czi", "lsm", "nd2", "lif", "ims", "hdf5", "video", "converted"}
 	if !slices.Equal(cfg.LensEngineFormats, want) {
 		t.Fatalf("LensEngineFormats = %q, want %q", cfg.LensEngineFormats, want)
@@ -106,6 +112,10 @@ func TestLoadLensEngineIsOffAndOpensAllFormatsByDefault(t *testing.T) {
 
 func TestLoadLensEngineCanBeConfigured(t *testing.T) {
 	t.Setenv("ULTRA_CONTROL_LENS_ENGINE_ENABLED", "true")
+	t.Setenv("ULTRA_CONTROL_LENS_ENGINE_REPLACES_COPIES", "true")
+	if cfg := Load(); !cfg.LensEngineReplacesCopies {
+		t.Fatalf("LensEngineReplacesCopies = false, want true")
+	}
 	for _, testCase := range []struct {
 		value string
 		want  []string

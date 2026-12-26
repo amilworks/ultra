@@ -85,6 +85,9 @@ type ServerDeps struct {
 	// LensEngineFormats names the formats the Lens engine opens. Taking one out sends
 	// its files back to the previous viewer.
 	LensEngineFormats []string
+	// LensEngineReplacesCopies means that no converted copy is made of a file that the Lens
+	// engine opens itself, until somebody wants to see it in the previous viewer.
+	LensEngineReplacesCopies bool
 	// adminSnapshots collapses concurrent admin snapshot computations into
 	// one; set by NewRouter.
 	adminSnapshots *singleflight.Group

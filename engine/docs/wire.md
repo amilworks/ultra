@@ -1,9 +1,9 @@
 # What the server sends
 
-The server sends the numbers in a file and says what they mean. It renders nothing.
-Every file reaches the browser in one form: **OME-Zarr over HTTP**, plus a small `ultra`
-block for facts OME-Zarr has no place for. A file that is not OME-Zarr is presented as
-one.
+The server sends the numbers in a file and says what they mean. It renders nothing but the small
+pictures in lists (section 7). Every file reaches the browser in one form: **OME-Zarr over HTTP**,
+plus a small `ultra` block for facts OME-Zarr has no place for. A file that is not OME-Zarr is
+presented as one.
 
 This has three consequences:
 
@@ -283,10 +283,11 @@ browser keeps a part only with one. It is the same for all objects, since an add
 for other content.
 
 The server has no headers for other origins. If the interface comes from another one than the API,
-whatever stands in front of the server has to add those that browsers ask for, with `X-Ultra-Lens`
-and `Retry-After` in `Access-Control-Expose-Headers`: without the first, empty tissue looks like an
-error. It should add `Timing-Allow-Origin` as well. Without that the browser does not say which
-answers it had kept, all of them count as sent, and the line looks faster than it is.
+whatever stands in front of the server has to add those that browsers ask for, with `X-Ultra-Lens`,
+`Retry-After` and `X-Ultra-Frames` in `Access-Control-Expose-Headers`: without the first, empty
+tissue looks like an error, and without the last, small pictures of stacks stand still. It should
+add `Timing-Allow-Origin` as well. Without that the browser does not say which answers it had kept,
+all of them count as sent, and the line looks faster than it is.
 
 A TIFF may announce planes that it does not contain, for example because they are in another
 file. In a chunk that has other planes their samples are 0.
@@ -825,12 +826,36 @@ that viewer's "unsupported" description plus this field, instead of an error. Th
 is shown if the engine refuses the file as well. It says what is wrong with the file, or only that
 the server could not open it if a service failed.
 
-Two settings of the control plane decide:
+The rest of the answer is for the previous viewer, which shows many files through a converted copy.
+Who needs this copy says `?copy=`:
+
+| Parameter | Meaning |
+|---|---|
+| none | The file is to be shown in the previous viewer, or nobody knows yet where. A copy is made if that viewer needs one and there is none |
+| `copy=optional` | The engine will do. If it needs no copy, and the settings below say that then none is made, `lens` has `"only": true`. The rest of the answer then says how large the picture is and not more, so the previous viewer has to ask again without the parameter. With `"decodable": false` it could not show the file |
+| `copy=awaited` | The same question again, to learn whether the copy is ready. It is not asked for another time |
+
+As long as the previous viewer has nothing to show, but a copy can be expected, the answer has
+`"decodable": false` and `preparing`. With `"previous"` that viewer will show the copy. With
+`"lens"` only the engine can, because the image service cannot decode the file, and nobody can tell
+the previous viewer whether the copy has everything that is in it. The interface asks again after 1,
+2, 4 and 8 seconds, and from then on every 15 seconds, unless the engine shows the file itself and
+nobody has chosen the previous viewer. Whoever makes the copies can give up without a word. So after
+about ten minutes the interface says that this takes long, and lets people ask for the copy once
+more. Without `preparing` there is nothing to wait for: a copy was tried and could not be made, or
+there is one that this viewer cannot use.
+
+Only the image service knows whether it can decode a file of Imaris, and it is asked when somebody
+wants to see one in the previous viewer. So `copy=optional` says that this viewer can show the
+file, and the answer without the parameter can still say that it cannot.
+
+Three settings of the control plane decide:
 
 | Setting | Meaning | Default |
 |---|---|---|
 | `ULTRA_CONTROL_LENS_ENGINE_ENABLED` | The engine as a whole | `false` |
 | `ULTRA_CONTROL_LENS_ENGINE_FORMATS` | Formats it opens, separated by commas | `ome-zarr,nifti,freesurfer,tiff,png,jpeg,czi,lsm,nd2,lif,ims,hdf5,video,converted` |
+| `ULTRA_CONTROL_LENS_ENGINE_REPLACES_COPIES` | No copy is made of a file that the engine opens itself, until somebody wants to see it in the previous viewer | `false` |
 
 Taking a format out of the list is the way back if something is wrong with it. Pages that show such
 a file at that time learn it with the next chunk that they ask for (`superseded`), and the document
@@ -898,3 +923,27 @@ the field that the last time point of the patch is from.
 
 What is saved belongs to the content of a file. Once a file has another digest, its old entries are no
 longer sent, and the next one that is saved takes their place.
+
+## 7. Small pictures in lists
+
+`GET /v2/resources/{id}/thumbnail` answers with a PNG of at most 512 × 512 pixels. The address in the
+list has parameters that change whenever the picture does, and has to be used as it is. The server
+draws a file that the engine opens itself, unless the image service or the NGFF service does:
+
+- It shows the first picture of the file, and the slice in the middle across the axis with which the
+  engine begins, at the first time point. If there is nothing to see in it, the server tries those
+  at 3/4 and 1/4. If there is nothing in these either, it shows the one in the middle.
+- It shows the first three channels that have a colour.
+- If the file says what is black and what is brightest, that holds. Otherwise it follows from this
+  slice alone, and one in 2,000 samples may lie beyond each of the two. The engine looks at the whole
+  file, and in more ways.
+
+A resource whose `thumbnail_interaction` is `frames` has more of them. `frame=0` is the first slice
+or, if there is only one, the first time point. Every answer says in the header `X-Ultra-Frames` how
+many there are: as many as the file has, also if the picture is made from a level with fewer slices.
+There is one alone if the engine begins across x or y. All frames are as bright as the picture
+without the parameter. A number that is too large is `422`.
+
+A list says `has_thumbnail` without looking into any file, since it can have hundreds of them. So it
+says it of a damaged file as well, and of an HDF5 file with nothing but tables. Whoever asks for that
+small picture gets `415`.

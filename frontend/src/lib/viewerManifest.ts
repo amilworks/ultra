@@ -1025,7 +1025,7 @@ const normalizeViewerCapabilities = (value: unknown, fallback: string[]): string
 
 /** Whether the Lens engine can show the file. A server without the engine says nothing about it. */
 const normalizeLensSupport = (raw: unknown): UploadViewerInfo["lens"] => {
-  const { supported, format, reason, has_sound } = toRecord(raw);
+  const { supported, format, reason, has_sound, only } = toRecord(raw);
   if (typeof supported !== "boolean") {
     return undefined;
   }
@@ -1034,6 +1034,7 @@ const normalizeLensSupport = (raw: unknown): UploadViewerInfo["lens"] => {
     format: typeof format === "string" ? format : undefined,
     reason: typeof reason === "string" ? reason : undefined,
     has_sound: has_sound === true || undefined,
+    only: only === true || undefined,
   };
 };
 
@@ -1689,6 +1690,10 @@ export const normalizeUploadViewerInfo = (raw: unknown): UploadViewerInfo => {
   return {
     kind: undecodable ? "unsupported" : "image",
     decodable: undecodable ? false : undefined,
+    preparing:
+      undecodable && (source.preparing === "previous" || source.preparing === "lens")
+        ? source.preparing
+        : undefined,
     message: typeof source.message === "string" ? source.message : undefined,
     lens: normalizeLensSupport(source.lens),
     file_id: String(source.file_id ?? ""),

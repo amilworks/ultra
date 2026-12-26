@@ -1426,6 +1426,15 @@ paths:
       operationId: getUploadViewer
       parameters:
         - $ref: "#/components/parameters/FileID"
+        - name: copy
+          in: query
+          required: false
+          description: >-
+            The previous viewer shows many files through a converted copy. Without this parameter one is
+            made if it is needed and there is none. With optional, whoever asks can show the file with the
+            Lens engine. Then none may be made, see "only" in LensSupport. With awaited, they have asked
+            before, and none is asked for again.
+          schema: { type: string, enum: [optional, awaited] }
       responses:
         "200":
           description: Upload viewer metadata
@@ -1435,6 +1444,12 @@ paths:
                 type: object
                 properties:
                   lens: { $ref: "#/components/schemas/LensSupport" }
+                  preparing:
+                    type: string
+                    enum: [previous, lens]
+                    description: >-
+                      Only with decodable false. A converted copy of the file can be expected. With previous
+                      the previous viewer will show it, with lens only the Lens engine can.
                   scalar_mask_capability:
                     type: object
                     description: >-
@@ -4455,9 +4470,20 @@ paths:
           schema:
             type: string
             enum: [lens]
+        - name: frame
+          in: query
+          required: false
+          description: >-
+            For a resource whose thumbnail_interaction is "frames": the number of a slice or, if there is only
+            one, of a time point. The first is 0. Every other resource ignores it.
+          schema: { type: integer, format: int64, minimum: 0 }
       responses:
         "200":
           description: Rendered PNG thumbnail
+          headers:
+            X-Ultra-Frames:
+              description: How many frames there are. Only resources with the interaction "frames" have it.
+              schema: { type: integer, format: int64 }
           content:
             image/png:
               schema:
@@ -4479,7 +4505,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
         "422":
-          description: The owned catalog resource has no valid storage object
+          description: The owned catalog resource has no valid storage object, or no such frame
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
@@ -4489,7 +4515,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
         "503":
-          description: NGFF thumbnail delivery is unavailable
+          description: The thumbnail cannot be drawn at the moment
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
@@ -7678,6 +7704,12 @@ components:
         has_sound:
           type: boolean
           description: Is true for a video that has a sound track, too. The engine does not play it.
+        only:
+          type: boolean
+          description: >-
+            Only after copy=optional. The rest of the answer says no more than how large the picture is,
+            because the file needs no converted copy. Whoever wants to show it in the previous viewer has to
+            ask again without that parameter. With decodable false that viewer could not show it.
     LensRefusal:
       type: object
       additionalProperties: false
@@ -8081,7 +8113,7 @@ components:
         thumbnail_interaction:
           type: string
           nullable: true
-          enum: [static, z_scrub, video_hover]
+          enum: [static, frames, z_scrub, video_hover]
         preview_url: { type: string, nullable: true }
         cache_ready: { type: boolean, nullable: true }
         staged_locally: { type: boolean, nullable: true }

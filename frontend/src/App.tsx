@@ -15890,6 +15890,10 @@ export function App() {
                 thumbnailUrlFor={(resource: ResourceRecord) =>
                   apiClient.resourceThumbnailUrl(resource)
                 }
+                thumbnailFrames={{
+                  urlFor: (url: string, frame: number) => apiClient.thumbnailFrameUrl(url, frame),
+                  count: (url: string) => apiClient.thumbnailFrames(url),
+                }}
                 zScrubThumbnail={{
                   // Gallery scrub is a transient thumbnail (never measured), so request
                   // bounded-resolution frames: the backend serves a small pyramid level

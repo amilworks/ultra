@@ -36,8 +36,9 @@ The control plane reads the four formats itself, in pure Go:
   copy exists, both ways are equally fast.
 - All pictures of a file can be chosen.
 - There is a small picture of a file in the lists as soon as it is uploaded, too.
-- The platform still converts these files, because the previous viewer needs the copies. Disk space
-  and processor time are saved only when it does not any more.
+- The platform still converts these files, because the previous viewer needs the copies.
+  [Decision 22](0022-without-converted-copies.md) has the setting that saves this disk space and
+  processor time.
 - We maintain about 3,000 lines that read hostile input. The rules are those for the other formats:
   no C libraries, every size is checked against the length of the file and a limit, and there are
   tests with broken files.

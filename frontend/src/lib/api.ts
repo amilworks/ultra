@@ -5467,6 +5467,22 @@ export class ApiClient {
     }
   }
 
+  /** The address of a frame of a thumbnail: of a slice or, if there is only one, of a time point. */
+  thumbnailFrameUrl(thumbnailUrl: string, frame: number): string {
+    const url = new URL(thumbnailUrl);
+    url.searchParams.set("frame", String(frame));
+    return url.toString();
+  }
+
+  /** How many frames a thumbnail has. That came with the picture, so the browser need not ask again. */
+  async thumbnailFrames(thumbnailUrl: string): Promise<number> {
+    const response = await fetch(thumbnailUrl, { headers: this.headers(), credentials: "include" });
+    if (!response.ok) {
+      return parseError(response);
+    }
+    return Number(response.headers.get("X-Ultra-Frames")) || 1;
+  }
+
   resourceDownloadUrl(fileId: string): string {
     const safeFileId = encodeURIComponent(fileId);
     return buildUrl(this.baseUrl, `/v2/resources/${safeFileId}/download`);
@@ -6003,13 +6019,19 @@ export class ApiClient {
     return { url, headers: this.headers() };
   }
 
-  async getUploadViewer(fileId: string): Promise<UploadViewerInfo> {
+  /** Says which viewer opens a file, and what the previous one needs to know of it. That one shows many
+   * files through a converted copy, which the server makes if there is none. With `copy: "optional"` it
+   * may leave that out if Lens can show the file. With `"awaited"` it only says whether the copy is ready. */
+  async getUploadViewer(
+    fileId: string,
+    { copy }: { copy?: "optional" | "awaited" } = {},
+  ): Promise<UploadViewerInfo> {
     const safeFileId = encodeURIComponent(fileId);
     // Every answer needs it. It is on its way while the server works.
     const manifest = loadViewerManifestModule();
     manifest.catch(() => undefined);
     const response = await this.fetchWithTimeout(
-      buildUrl(this.baseUrl, `/v2/uploads/${safeFileId}/viewer`),
+      buildUrl(this.baseUrl, `/v2/uploads/${safeFileId}/viewer`, copy ? { copy } : undefined),
       { method: "GET", headers: this.headers(), credentials: "include" },
       // Cold viewer metadata for a large microscopy source (e.g. a 600MB OME-TIFF)
       // is a one-time libbioimage decode over remote NFS that can take ~10-30s; the

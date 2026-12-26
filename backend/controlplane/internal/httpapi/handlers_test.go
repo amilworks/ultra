@@ -3639,7 +3639,7 @@ func TestResourceThumbnailMetadataIsConservative(t *testing.T) {
 	}
 	pngResource := write("file_png", "image.png", testPNGBytes(t, 12, 8))
 	pngRecord := (ServerDeps{}).resourceRecordFromCatalog(root, pngResource)
-	if !pngRecord.HasThumbnail || pngRecord.ThumbnailURL != "/v2/resources/file_png/thumbnail?v=1" {
+	if !pngRecord.HasThumbnail || pngRecord.ThumbnailURL != "/v2/resources/file_png/thumbnail?v=2" {
 		t.Fatalf("PNG thumbnail metadata = has:%v url:%q", pngRecord.HasThumbnail, pngRecord.ThumbnailURL)
 	}
 	if pngRecord.ThumbnailInteraction != "static" {
@@ -3749,7 +3749,7 @@ func TestLegacyUploadResourceThumbnailMetadataIsConservative(t *testing.T) {
 	if err != nil {
 		t.Fatalf("legacy PNG metadata: %v", err)
 	}
-	if !pngRecord.HasThumbnail || pngRecord.ThumbnailURL != "/v2/resources/file_png/thumbnail?v=1" {
+	if !pngRecord.HasThumbnail || pngRecord.ThumbnailURL != "/v2/resources/file_png/thumbnail?v=2" {
 		t.Fatalf("legacy PNG thumbnail metadata = %+v", pngRecord)
 	}
 	pdfPath := filepath.Join(root, "file_pdf__report.pdf")

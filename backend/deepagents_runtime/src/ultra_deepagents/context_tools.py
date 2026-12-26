@@ -78,16 +78,20 @@ def artifact_manifest_text(context: AgentRunContext) -> str:
     return json.dumps(build_prior_artifact_manifest(context), indent=2, sort_keys=True)
 
 
+def selected_upload_ids(context: AgentRunContext) -> list[str]:
+    """The uploads a run may read: those of the request, then those of its steering messages."""
+    return _unique_upload_file_ids(
+        (*context.selected_file_ids, *sorted(steer_authorized_file_ids(context.run_id)))
+    )
+
+
 def stage_uploaded_files(
     context: AgentRunContext,
     *,
     upload_roots: Iterable[str | Path] = (),
     file_ids: Iterable[str] | str | None = None,
 ) -> dict[str, Any]:
-    steer_authorized = steer_authorized_file_ids(context.run_id)
-    selected = _unique_upload_file_ids(
-        tuple(context.selected_file_ids) + tuple(sorted(steer_authorized))
-    )
+    selected = selected_upload_ids(context)
     requested = _unique_upload_file_ids(file_ids if file_ids is not None else selected)
     selected_set = set(selected)
     rejected = [file_id for file_id in requested if file_id not in selected_set]

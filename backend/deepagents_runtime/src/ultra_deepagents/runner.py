@@ -44,6 +44,7 @@ from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.context_tools import (
     authorize_steer_files,
+    selected_upload_ids,
     stage_uploaded_files,
     uploaded_file_name,
 )
@@ -498,45 +499,32 @@ def _preload_uploaded_pdf_papers_for_context(
     upload_roots: tuple[str | Path, ...],
     cache_root: str | Path,
 ) -> AgentRunContext:
+    """Copy the uploads into the workspace and index the PDFs among them, each on its own:
+    a file that fails takes no other with it."""
     if not context.selected_file_ids:
         return context
-
-    def failed(file_id: str, reason: str) -> str:
-        return f"{uploaded_file_name(context, file_id)} ({reason})"
-
-    try:
-        staged = stage_uploaded_files(context, upload_roots=upload_roots)
-    except Exception as exc:
-        reason = _log_unread(context, "uploads", exc)
-        lost = tuple(failed(file_id, reason) for file_id in context.selected_file_ids)
-        return replace(context, uploads_not_read=lost)
-
     papers: list[dict[str, Any]] = []
     not_read: list[str] = []
-    for file_id in staged["missing_file_ids"]:
-        logger.warning(
-            "An uploaded file of a run is missing from the upload store.",
-            extra={"run_id": context.run_id, "file_id": file_id},
-        )
-        not_read.append(failed(file_id, "missing"))
-    for file_info in staged["staged_files"]:
-        path = Path(file_info["staged_path"])
-        if path.suffix.lower() != ".pdf":
-            continue
-        source = f"upload:{file_info['file_id']}"
+    for file_id in selected_upload_ids(context):
+        source = f"upload:{file_id}"
         try:
-            result = ingest_pdf_file(
-                context,
-                path,
-                paper_id=paper_id_from_pdf_path(path),
-                cache_root=cache_root,
-                title=path.name,
-                source_url=source,
-            )
+            staged = stage_uploaded_files(context, upload_roots=upload_roots, file_ids=[file_id])
+            if staged["missing_file_ids"]:
+                raise LookupError("missing")
+            path = Path(staged["staged_files"][0]["staged_path"])
+            if path.suffix.lower() == ".pdf":
+                result = ingest_pdf_file(
+                    context,
+                    path,
+                    paper_id=paper_id_from_pdf_path(path),
+                    cache_root=cache_root,
+                    title=path.name,
+                    source_url=source,
+                )
+                papers.append(_ingested_paper(source, result))
         except Exception as exc:
-            not_read.append(failed(file_info["file_id"], _log_unread(context, source, exc)))
-        else:
-            papers.append(_ingested_paper(source, result))
+            reason = _log_unread(context, source, exc)
+            not_read.append(f"{uploaded_file_name(context, file_id)} ({reason})")
     return replace(_with_ingested_papers(context, papers), uploads_not_read=tuple(not_read))
 
 

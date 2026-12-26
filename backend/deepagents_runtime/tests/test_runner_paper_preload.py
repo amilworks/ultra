@@ -7,6 +7,7 @@ from pathlib import Path
 import httpx
 import pytest
 from fake_agent import FakeAgent, agent_arguments, text_delta
+from ultra_deepagents import context_tools
 from ultra_deepagents.agent import RunSurface, build_run_context_brief
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
@@ -259,7 +260,7 @@ def test_uploads_that_cannot_be_read_are_logged_and_told_to_the_model(
     context = _preload_uploaded_pdf_papers_for_context(
         _with_uploads(
             _context(tmp_path),
-            {"file-1": "report.pdf", "file-2": "cells.tif", "file-3": "masks.tif"},
+            {"file-3": "masks.tif", "file-1": "report.pdf", "file-2": "cells.tif"},
         ),
         upload_roots=(uploads,),
         cache_root=tmp_path / "papers",
@@ -270,30 +271,44 @@ def test_uploads_that_cannot_be_read_are_logged_and_told_to_the_model(
         "report.pdf (The file is damaged or not a PDF.) | tell the user"
     ) in build_run_context_brief(context, RunSurface.of(()))
     missing, unreadable = caplog.records
-    assert (missing.run_id, missing.file_id) == ("run-1", "file-3")
+    assert (missing.run_id, missing.source) == ("run-1", "upload:file-3")
     assert (unreadable.run_id, unreadable.source) == ("run-1", "upload:file-1")
 
 
-def test_uploads_that_cannot_be_copied_are_logged_and_told_to_the_model(
+def test_an_upload_that_cannot_be_copied_is_told_to_the_model_and_the_others_stay(
     monkeypatch, caplog, tmp_path: Path
 ) -> None:
-    def fail(*_args, **_kwargs):
-        raise OSError(28, "No space left on device", str(tmp_path))
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    (uploads / "file-1__counts.csv").write_text("cell,count")
+    (uploads / "file-2__scan.tif").write_bytes(b"II")
+    (uploads / "file-3__notes.md").write_text("Day 1")
+    copy = context_tools._stage_source_into
 
-    monkeypatch.setattr("ultra_deepagents.runner.stage_uploaded_files", fail)
+    def copy_on_a_full_disk(source: Path, target: Path) -> bool:
+        if source.suffix == ".tif":
+            raise OSError(28, "No space left on device", str(target))
+        return copy(source, target)
+
+    monkeypatch.setattr(context_tools, "_stage_source_into", copy_on_a_full_disk)
 
     context = _preload_uploaded_pdf_papers_for_context(
-        _with_uploads(_context(tmp_path), {"file-1": "report.pdf", "file-2": "cells.tif"}),
-        upload_roots=(),
+        _with_uploads(
+            _context(tmp_path),
+            {"file-1": "counts.csv", "file-2": "scan.tif", "file-3": "notes.md"},
+        ),
+        upload_roots=(uploads,),
         cache_root=tmp_path / "papers",
     )
 
     assert (
-        "- uploaded files that could not be read: report.pdf (No space left on device), "
-        "cells.tif (No space left on device) | tell the user"
+        "- uploaded files that could not be read: scan.tif (No space left on device) | "
     ) in build_run_context_brief(context, RunSurface.of(()))
+    staged = Path(context.workspace_root) / "staged_uploads"
+    assert (staged / "file-1" / "counts.csv").read_text() == "cell,count"
+    assert (staged / "file-3" / "notes.md").read_text() == "Day 1"
     [warning] = caplog.records
-    assert warning.run_id == "run-1"
+    assert (warning.run_id, warning.source) == ("run-1", "upload:file-2")
 
 
 def test_preload_uploaded_pdf_papers_ingests_file_ids_and_surfaces_runtime_context(
@@ -366,7 +381,7 @@ def test_preload_uploaded_pdf_papers_ingests_file_ids_and_surfaces_runtime_conte
     )
 
     assert calls == [
-        ("stage", ("file-1",), (tmp_path / "uploads",), None),
+        ("stage", ("file-1",), (tmp_path / "uploads",), ["file-1"]),
         (
             "ingest",
             "run-1",

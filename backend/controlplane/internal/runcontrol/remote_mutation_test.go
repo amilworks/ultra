@@ -32,9 +32,6 @@ func TestCreateRunIgnoresRemoteMutationIntentMetadataSpoof(t *testing.T) {
 		Metadata: domain.JSONMap{
 			domain.RemoteMutationIntentsMetadataKey: []any{string(domain.RemoteMutationIntentBisqueUpload)},
 		},
-		JobMetadata: domain.JSONMap{
-			domain.RemoteMutationIntentsMetadataKey: []string{string(domain.RemoteMutationIntentBisqueCreateDataset)},
-		},
 	})
 	if err != nil {
 		t.Fatalf("CreateRun: %v", err)

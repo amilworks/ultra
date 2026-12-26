@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"log/slog"
+	"maps"
 	"regexp"
 	"strings"
 	"sync"
@@ -153,13 +154,17 @@ type CreateRunRequest struct {
 	Budgets               domain.JSONMap
 	Benchmark             domain.JSONMap
 	ResourceDescriptors   []domain.JSONMap
+	// BisqueAccountBinding names the BisQue account the owner had linked and is
+	// stored with the run. BisqueSessionID opens that account for the worker; it
+	// goes into the first job only and is never stored.
+	BisqueAccountBinding domain.JSONMap
+	BisqueSessionID      string
 	// ModelNotesProposalsEnabled is a server-resolved rollout capability. It is
-	// stamped into reserved metadata only for a valid Notes-scoped run; callers
-	// cannot mint the metadata key through Metadata or JobMetadata.
+	// stamped into reserved metadata only for a valid Notes-scoped run.
 	ModelNotesProposalsEnabled bool
 	IdempotencyKey             string
-	Metadata                   domain.JSONMap
-	JobMetadata                domain.JSONMap
+	// Metadata is free-form: what it says under a reserved key is ignored.
+	Metadata domain.JSONMap
 }
 
 type CancelRunRequest struct {
@@ -369,7 +374,11 @@ func (s *Service) CreateRun(ctx context.Context, req CreateRunRequest) (domain.R
 	if err != nil {
 		return domain.RunRecord{}, err
 	}
-	job := jobForRun(run, req, resourceDescriptors)
+	additions := domain.JSONMap{}
+	if req.BisqueSessionID != "" {
+		additions["bisque_session_id"] = req.BisqueSessionID
+	}
+	job := jobForRun(run, req.Messages, "", additions)
 	if err := s.publishRunJob(ctx, job); err != nil {
 		return s.markRunDispatchFailed(ctx, run, err)
 	}
@@ -378,27 +387,33 @@ func (s *Service) CreateRun(ctx context.Context, req CreateRunRequest) (domain.R
 	return run, nil
 }
 
-func jobForRun(run domain.RunRecord, req CreateRunRequest, resourceDescriptors []domain.JSONMap) eventbus.Job {
+// jobForRun builds the job message of a run from the stored run, the first time as
+// well as for every repetition. additions belong to this one message; they never
+// replace what the run stores.
+func jobForRun(run domain.RunRecord, messages []domain.ThreadMessage, dispatchID string, additions domain.JSONMap) eventbus.Job {
+	metadata := cloneMap(additions)
+	maps.Copy(metadata, run.Metadata)
 	return eventbus.Job{
 		RunID:                 run.RunID,
+		DispatchID:            dispatchID,
 		ThreadID:              run.ThreadID,
 		UserID:                run.UserID,
 		Goal:                  run.Goal,
 		WorkflowKind:          run.WorkflowKind,
-		RemoteMutationIntents: append([]domain.RemoteMutationIntent(nil), req.RemoteMutationIntents...),
-		Messages:              copyMessages(req.Messages),
-		FileIDs:               copyStrings(req.FileIDs),
-		ResourceURIs:          copyStrings(req.ResourceURIs),
-		DatasetURIs:           copyStrings(req.DatasetURIs),
-		SelectedToolNames:     copyStrings(req.SelectedToolNames),
-		KnowledgeContext:      cloneMap(req.KnowledgeContext),
-		WorkflowHint:          cloneMap(req.WorkflowHint),
-		SelectionContext:      cloneMap(req.SelectionContext),
-		ReasoningMode:         req.ReasoningMode,
-		Budgets:               cloneMap(req.Budgets),
-		Benchmark:             cloneMap(req.Benchmark),
-		ResourceDescriptors:   copyJSONMaps(resourceDescriptors),
-		Metadata:              mergeJobMetadata(run.Metadata, req.JobMetadata),
+		RemoteMutationIntents: storedRemoteMutationIntents(run),
+		Messages:              copyMessages(messages),
+		FileIDs:               metadataStringSlice(run.Metadata["file_ids"]),
+		ResourceURIs:          metadataStringSlice(run.Metadata["resource_uris"]),
+		DatasetURIs:           metadataStringSlice(run.Metadata["dataset_uris"]),
+		SelectedToolNames:     metadataStringSlice(run.Metadata["selected_tool_names"]),
+		KnowledgeContext:      metadataJSONMap(run.Metadata["knowledge_context"]),
+		WorkflowHint:          metadataJSONMap(run.Metadata["workflow_hint"]),
+		SelectionContext:      metadataJSONMap(run.Metadata["selection_context"]),
+		ReasoningMode:         strings.TrimSpace(anyString(run.Metadata["reasoning_mode"])),
+		Budgets:               metadataJSONMap(run.Metadata["budgets"]),
+		Benchmark:             metadataJSONMap(run.Metadata["benchmark"]),
+		ResourceDescriptors:   metadataResourceDescriptors(run.Metadata),
+		Metadata:              metadata,
 	}
 }
 
@@ -424,31 +439,6 @@ func (s *Service) recoverConflictingIdempotentRun(ctx context.Context, req Creat
 		return s.recoverQueuedRunDispatch(ctx, reconciled)
 	}
 	return reconciled, nil
-}
-
-func jobForStoredRun(run domain.RunRecord, messages []domain.ThreadMessage, metadata domain.JSONMap, dispatchID string) eventbus.Job {
-	return eventbus.Job{
-		RunID:                 run.RunID,
-		DispatchID:            dispatchID,
-		ThreadID:              run.ThreadID,
-		UserID:                run.UserID,
-		Goal:                  run.Goal,
-		WorkflowKind:          run.WorkflowKind,
-		RemoteMutationIntents: storedRemoteMutationIntents(run),
-		Messages:              copyMessages(messages),
-		FileIDs:               metadataStringSlice(metadata["file_ids"]),
-		ResourceURIs:          metadataStringSlice(metadata["resource_uris"]),
-		DatasetURIs:           metadataStringSlice(metadata["dataset_uris"]),
-		SelectedToolNames:     metadataStringSlice(metadata["selected_tool_names"]),
-		KnowledgeContext:      metadataJSONMap(metadata["knowledge_context"]),
-		WorkflowHint:          metadataJSONMap(metadata["workflow_hint"]),
-		SelectionContext:      metadataJSONMap(metadata["selection_context"]),
-		ReasoningMode:         strings.TrimSpace(anyString(metadata["reasoning_mode"])),
-		Budgets:               metadataJSONMap(metadata["budgets"]),
-		Benchmark:             metadataJSONMap(metadata["benchmark"]),
-		ResourceDescriptors:   metadataResourceDescriptors(metadata),
-		Metadata:              metadata,
-	}
 }
 
 func (s *Service) recoverQueuedRunDispatch(ctx context.Context, run domain.RunRecord) (domain.RunRecord, error) {
@@ -482,31 +472,13 @@ func (s *Service) recoverQueuedRunDispatch(ctx context.Context, run domain.RunRe
 	if err != nil {
 		return domain.RunRecord{}, err
 	}
-	job := jobForStoredRun(
-		run,
-		messagesForRunRequeue(messages, run),
-		cloneMap(run.Metadata),
-		"",
-	)
+	job := jobForRun(run, messagesForRunRequeue(messages, run), "", nil)
 	if err := s.publishRunJob(ctx, job); err != nil {
 		return s.markRunDispatchFailed(ctx, run, err)
 	}
 	run = s.markRunJobDispatched(ctx, run)
 	_ = s.bus.PublishRunEvent(ctx, acceptedEvent)
 	return run, nil
-}
-
-func mergeJobMetadata(metadata domain.JSONMap, jobMetadata domain.JSONMap) domain.JSONMap {
-	merged := cloneMap(metadata)
-	for key, value := range jobMetadata {
-		if key == "runtime_facts" || key == domain.RemoteMutationIntentsMetadataKey ||
-			key == domain.BisqueAccountBindingMetadataKey ||
-			key == domain.ModelNotesProposalsEnabledMetadataKey {
-			continue
-		}
-		merged[key] = value
-	}
-	return merged
 }
 
 // appendControlEvent stores an event of the control plane itself. The id names
@@ -870,23 +842,10 @@ func (s *Service) RequeueRun(ctx context.Context, req RequeueRunRequest) (domain
 	if reason == "" {
 		reason = "operator requeue"
 	}
-	metadata := cloneMap(run.Metadata)
-	metadata["requeue_reason"] = reason
-	metadata["requeue_dispatch_id"] = dispatchID
-	for key, value := range req.Metadata {
-		if key == domain.RemoteMutationIntentsMetadataKey ||
-			key == domain.BisqueAccountBindingMetadataKey ||
-			key == domain.ModelNotesProposalsEnabledMetadataKey {
-			continue
-		}
-		metadata[key] = value
-	}
-	job := jobForStoredRun(
-		run,
-		messagesForRunRequeue(messages, run),
-		metadata,
-		dispatchID,
-	)
+	additions := withoutReservedMetadata(req.Metadata)
+	additions["requeue_reason"] = reason
+	additions["requeue_dispatch_id"] = dispatchID
+	job := jobForRun(run, messagesForRunRequeue(messages, run), dispatchID, additions)
 	// A fresh attempt accepts steers again: the previous attempt may have
 	// closed the finalization barrier moments before it died.
 	if err := s.store.OpenRunSteerBarrier(ctx, run.RunID); err != nil {
@@ -900,9 +859,7 @@ func (s *Service) RequeueRun(ctx context.Context, req RequeueRunRequest) (domain
 		return run, fmt.Errorf("clear requeued run lease: %w", err)
 	}
 	run = s.markRunJobDispatched(ctx, run)
-	payload := cloneMap(req.Metadata)
-	delete(payload, domain.RemoteMutationIntentsMetadataKey)
-	delete(payload, domain.BisqueAccountBindingMetadataKey)
+	payload := withoutReservedMetadata(req.Metadata)
 	payload["reason"] = reason
 	payload["dispatch_id"] = dispatchID
 	if leaseEvicted {
@@ -1951,16 +1908,52 @@ func resourceDescriptorKey(descriptor domain.JSONMap) string {
 	return ""
 }
 
-func buildRunMetadata(req CreateRunRequest) domain.JSONMap {
-	metadata := domain.JSONMap{}
-	for key, value := range req.Metadata {
-		metadata[key] = value
+// reservedMetadataKeys are the keys in the metadata of a run and of its jobs that only
+// the control plane writes, so that free-form metadata cannot set them. An idempotency
+// key is not one of them: a caller may send it there.
+var reservedMetadataKeys = []string{
+	// The inputs of a run. A request has a field for each.
+	domain.RemoteMutationIntentsMetadataKey,
+	domain.BisqueAccountBindingMetadataKey,
+	domain.ModelNotesProposalsEnabledMetadataKey,
+	"file_ids",
+	"resource_uris",
+	"dataset_uris",
+	"selected_tool_names",
+	"knowledge_context",
+	"workflow_hint",
+	"selection_context",
+	"reasoning_mode",
+	"budgets",
+	"benchmark",
+	"resource_descriptors",
+	// What the server notes itself.
+	domain.NotePrivacyLineageMetadataKey,
+	"bisque_session_id",
+	"internal",
+	"job_dispatched_at",
+	"requeue_dispatch_id",
+	"requeue_reason",
+	"runtime_facts",
+	"visible_in_thread",
+}
+
+func withoutReservedMetadata(metadata domain.JSONMap) domain.JSONMap {
+	allowed := cloneMap(metadata)
+	for _, key := range reservedMetadataKeys {
+		delete(allowed, key)
 	}
-	delete(metadata, domain.RemoteMutationIntentsMetadataKey)
-	delete(metadata, domain.ModelNotesProposalsEnabledMetadataKey)
+	return allowed
+}
+
+func buildRunMetadata(req CreateRunRequest) domain.JSONMap {
+	metadata := withoutReservedMetadata(req.Metadata)
 	if len(req.RemoteMutationIntents) > 0 {
 		metadata[domain.RemoteMutationIntentsMetadataKey] =
 			domain.RemoteMutationIntentStrings(req.RemoteMutationIntents)
+	}
+	if len(req.BisqueAccountBinding) > 0 {
+		metadata[domain.BisqueAccountBindingMetadataKey] = cloneMap(req.BisqueAccountBinding)
 	}
 	if len(req.FileIDs) > 0 {
 		metadata["file_ids"] = copyStrings(req.FileIDs)
@@ -2072,13 +2065,8 @@ func runtimeFactsTimezone(metadata domain.JSONMap, fallback string) (string, *ti
 	candidates := []string{
 		strings.TrimSpace(anyString(metadata["user_timezone"])),
 		strings.TrimSpace(anyString(metadata["timezone"])),
+		strings.TrimSpace(fallback),
 	}
-	if nested, ok := metadata["runtime_facts"].(domain.JSONMap); ok {
-		candidates = append(candidates, strings.TrimSpace(anyString(nested["user_timezone"])))
-	} else if nested, ok := metadata["runtime_facts"].(map[string]any); ok {
-		candidates = append(candidates, strings.TrimSpace(anyString(nested["user_timezone"])))
-	}
-	candidates = append(candidates, strings.TrimSpace(fallback), "UTC")
 	for _, candidate := range candidates {
 		if candidate == "" {
 			continue

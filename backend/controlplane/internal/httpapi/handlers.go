@@ -3255,26 +3255,8 @@ func (deps ServerDeps) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	req.ResourceDescriptors = withAuthorizedSelectedResourceDescriptors(
 		req.ResourceDescriptors, selectedResources,
 	)
-	runMetadata := domain.JSONMap(req.Metadata)
-	if runMetadata == nil {
-		runMetadata = domain.JSONMap{}
-	}
-	// Selected-resource capabilities are derived from the catalog above.
-	// Free-form request metadata cannot mint alternate file bindings.
-	delete(runMetadata, "file_ids")
-	delete(runMetadata, "resource_descriptors")
-	delete(runMetadata, domain.RemoteMutationIntentsMetadataKey)
-	delete(runMetadata, domain.BisqueAccountBindingMetadataKey)
-	delete(runMetadata, domain.NotePrivacyLineageMetadataKey)
-	delete(runMetadata, domain.ModelNotesProposalsEnabledMetadataKey)
-	// Selection context is a reserved, independently authorized run input. It
-	// cannot be minted through free-form metadata.
-	delete(runMetadata, "selection_context")
-	jobMetadata := domain.JSONMap{}
-	if sessionID, binding, bound := deps.bisqueRunBindingFromRequest(r, principal); bound {
-		runMetadata[domain.BisqueAccountBindingMetadataKey] = binding
-		jobMetadata["bisque_session_id"] = sessionID
-	} else if len(remoteMutationIntents) > 0 {
+	bisqueSessionID, bisqueAccountBinding, bound := deps.bisqueRunBindingFromRequest(r, principal)
+	if !bound {
 		// No durable BisQue account is linked, so a remote mutation cannot be
 		// authorized for this run. Start the run WITHOUT the mutation capability
 		// instead of failing the whole chat turn at creation — a mutating BisQue
@@ -3299,10 +3281,11 @@ func (deps ServerDeps) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 		Budgets:                    domain.JSONMap(req.Budgets),
 		Benchmark:                  domain.JSONMap(req.Benchmark),
 		ResourceDescriptors:        req.ResourceDescriptors,
+		BisqueAccountBinding:       bisqueAccountBinding,
+		BisqueSessionID:            bisqueSessionID,
 		ModelNotesProposalsEnabled: noteAccessPresent && deps.noteModelFeatures.proposalsAvailable(),
 		IdempotencyKey:             idempotencyKey,
-		Metadata:                   metadataWithPrincipal(runMetadata, principal),
-		JobMetadata:                jobMetadata,
+		Metadata:                   metadataWithPrincipal(domain.JSONMap(req.Metadata), principal),
 	})
 	if err != nil {
 		writeStoreError(w, err)

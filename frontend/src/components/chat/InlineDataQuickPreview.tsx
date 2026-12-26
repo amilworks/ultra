@@ -16,6 +16,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { buildBisqueThumbnailUrl } from "@/lib/bisquePreview";
+import { uploadPictures } from "@/lib/uploadPictures";
 import { cn } from "@/lib/utils";
 import type {
   Hdf5DatasetSummary,
@@ -56,23 +57,6 @@ type Hdf5PreviewTileState = {
 };
 
 const HDF5_EXTENSIONS = [".h5", ".hdf5", ".hdf"];
-const IMAGE_EXTENSIONS = [
-  ".png",
-  ".jpg",
-  ".jpeg",
-  ".bmp",
-  ".gif",
-  ".webp",
-  ".tif",
-  ".tiff",
-  ".ome.tif",
-  ".ome.tiff",
-  ".nii",
-  ".nii.gz",
-  ".nrrd",
-  ".mha",
-  ".mhd",
-];
 
 const looksLikeHdf5 = (file: UploadedFileRecord): boolean => {
   const loweredName = String(file.original_name ?? "").trim().toLowerCase();
@@ -80,15 +64,6 @@ const looksLikeHdf5 = (file: UploadedFileRecord): boolean => {
     return true;
   }
   return String(file.content_type ?? "").trim().toLowerCase().includes("hdf5");
-};
-
-const looksLikeImage = (file: UploadedFileRecord): boolean => {
-  const contentType = String(file.content_type ?? "").trim().toLowerCase();
-  if (contentType.startsWith("image/")) {
-    return true;
-  }
-  const loweredName = String(file.original_name ?? "").trim().toLowerCase();
-  return IMAGE_EXTENSIONS.some((suffix) => loweredName.endsWith(suffix));
 };
 
 const formatShape = (shape: number[] | null | undefined): string => {
@@ -353,7 +328,6 @@ function PreviewTile({
 }) {
   const { file, bisqueLink } = item;
   const isHdf5 = looksLikeHdf5(file);
-  const localPreviewUrl = looksLikeImage(file) ? apiClient.uploadPreviewUrl(file.file_id) : null;
   const bisquePreviewUrl = buildBisqueThumbnailUrl(bisqueLink?.imageServiceUrl);
   if (isHdf5) {
     return (
@@ -370,7 +344,7 @@ function PreviewTile({
     <PreviewFigure
       name={file.original_name}
       caption={bisqueLink?.resourceUri ? "In BisQue" : null}
-      sources={[localPreviewUrl, bisquePreviewUrl, bisqueLink?.imageServiceUrl]}
+      sources={[...uploadPictures(file, apiClient), bisquePreviewUrl, bisqueLink?.imageServiceUrl]}
       actions={
         <PreviewActions fileId={file.file_id} bisqueLink={bisqueLink} onOpenInViewer={onOpenInViewer} />
       }

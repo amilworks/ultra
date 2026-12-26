@@ -19,6 +19,23 @@ describe("composer attachments", () => {
     expect(onRemove).toHaveBeenCalledTimes(1);
   });
 
+  it("shows the first picture that the browser can show, and its icon if there is none", () => {
+    const { container, rerender } = render(<ComposerAttachment name="cells.tif" pictures={["/a", "/b"]} />);
+    const picture = () => container.querySelector("img");
+    expect(picture()).toHaveAttribute("src", "/a");
+    expect(container.querySelector("svg")).toBeNull();
+    fireEvent.error(picture()!);
+    expect(picture()).toHaveAttribute("src", "/b");
+    fireEvent.error(picture()!);
+    expect(picture()).toBeNull();
+    expect(container.querySelector("svg")).toBeInTheDocument();
+    // Another file in the same place has its own.
+    rerender(<ComposerAttachment name="other.tif" pictures={["/c"]} />);
+    expect(picture()).toHaveAttribute("src", "/c");
+    rerender(<ComposerAttachment name="table.csv" />);
+    expect(picture()).toBeNull();
+  });
+
   it("shows how much of the files has been sent, and offers no cross meanwhile", () => {
     render(
       <ComposerAttachmentGroup label="Files for this message" uploadPercent={30}>

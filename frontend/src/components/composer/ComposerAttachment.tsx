@@ -4,32 +4,35 @@ import { File, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { MiddleTruncate } from "@/components/ui/middle-truncate";
 import { Progress } from "@/components/ui/progress";
+import { useFirstPicture } from "@/hooks/use-first-picture";
 
 /** One file, dataset or note that goes with this message, and a cross to take it off. */
 export function ComposerAttachment({
   name,
   detail,
   icon = <File aria-hidden="true" />,
-  image,
+  pictures = [],
   removeLabel = `Remove ${name}`,
   onRemove,
 }: {
   name: string;
   detail?: string;
   icon?: ReactNode;
-  image?: { src: string; onError?: () => void };
+  /** Addresses of a picture that takes the place of the icon, best first. */
+  pictures?: readonly string[];
   removeLabel?: string;
   /** Left out while the file is on its way up. */
   onRemove?: () => void;
 }) {
+  const { src, onError } = useFirstPicture(pictures);
   return (
     <div className="flex h-(--control-in) max-w-full min-w-0 items-center gap-2 rounded-(--corner-in) bg-(--fill-1) pl-2 text-caption text-ink-secondary not-has-[button]:pr-2 [&>svg]:size-4 [&>svg]:shrink-0">
-      {image ? (
+      {src ? (
         <img
-          src={image.src}
+          src={src}
           alt=""
           loading="lazy"
-          onError={image.onError}
+          onError={onError}
           className="-ml-1 size-5 shrink-0 rounded-mark object-cover"
         />
       ) : (

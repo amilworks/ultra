@@ -411,6 +411,7 @@ import {
   isTextWithItsOwnShortcuts,
 } from "./lib/shortcutScope";
 import { dismissAllToasts, dismissToast, showActionToast, showErrorToast, showSuccessToast, showUndoToast } from "./lib/toast";
+import { uploadPictures } from "./lib/uploadPictures";
 import { useThemePreference } from "./lib/useThemePreference";
 import { forgetFiles } from "./lens/session/memory";
 import {
@@ -819,7 +820,6 @@ type ConversationState = {
   selectedNotes: SelectedNoteChip[];
   /** Tri-state: null follows typed intent, true/false is an explicit UI choice. */
   noteSearchScopeOverride: boolean | null;
-  failedUploadPreviewIds: Record<string, true>;
   bisqueLinksByFileId: Record<string, BisqueViewerLink>;
   composerWorkflowPreset: ComposerWorkflowPresetState | null;
   selectionImportPending: boolean;
@@ -864,7 +864,6 @@ const EMPTY_RUN_DOCUMENTS: RunDocumentArtifact[] = [];
 const EMPTY_FILES: File[] = [];
 const EMPTY_UPLOADED_FILES: UploadedFileRecord[] = [];
 const EMPTY_STRING_ARRAY: string[] = [];
-const EMPTY_FAILED_UPLOAD_PREVIEW_IDS: Record<string, true> = {};
 const EMPTY_BISQUE_LINKS_BY_FILE_ID: Record<string, BisqueViewerLink> = {};
 
 const mergeRunImageArtifacts = (
@@ -1203,11 +1202,6 @@ const BISQUE_IMPORT_PROBLEM = {
   next: "Nothing was added to this chat.",
 } as const;
 
-const isScientificUpload = (name: string): boolean => {
-  const lowered = name.toLowerCase();
-  return scientificFileExtensions.some((suffix) => lowered.endsWith(suffix));
-};
-
 const supportsBrowserPreview = (
   name: string,
   contentType?: string | null
@@ -1389,7 +1383,6 @@ const createConversationState = (): ConversationState => {
     activeSelectionContext: null,
     selectedNotes: [],
     noteSearchScopeOverride: null,
-    failedUploadPreviewIds: {},
     bisqueLinksByFileId: {},
     composerWorkflowPreset: null,
     selectionImportPending: false,
@@ -1697,19 +1690,6 @@ const toBisqueLinks = (value: unknown): Record<string, BisqueViewerLink> => {
   return output;
 };
 
-const toFailedPreviewIds = (value: unknown): Record<string, true> => {
-  if (!value || typeof value !== "object") {
-    return {};
-  }
-  const output: Record<string, true> = {};
-  Object.entries(value as Record<string, unknown>).forEach(([fileId, flag]) => {
-    if (flag) {
-      output[fileId] = true;
-    }
-  });
-  return output;
-};
-
 const toUiMessages = (value: unknown, fallbackTime: number): UiMessage[] => {
   if (!Array.isArray(value)) {
     return [];
@@ -1847,7 +1827,6 @@ const conversationFromRecord = (record: ConversationRecord): ConversationState =
       hydrated && typeof state.noteSearchScopeOverride === "boolean"
         ? state.noteSearchScopeOverride
         : null,
-    failedUploadPreviewIds: hydrated ? toFailedPreviewIds(state.failedUploadPreviewIds) : {},
     bisqueLinksByFileId: hydrated ? toBisqueLinks(state.bisqueLinksByFileId) : {},
     composerWorkflowPreset: hydrated
       ? coerceComposerWorkflowPresetState(state.composerWorkflowPreset)
@@ -1990,7 +1969,6 @@ const conversationToRecord = (conversation: ConversationState): ConversationReco
       activeSelectionContext: conversation.activeSelectionContext,
       selectedNotes: conversation.selectedNotes,
       noteSearchScopeOverride: conversation.noteSearchScopeOverride,
-      failedUploadPreviewIds: conversation.failedUploadPreviewIds,
       bisqueLinksByFileId: conversation.bisqueLinksByFileId,
       composerWorkflowPreset: conversation.composerWorkflowPreset,
       selectionImportPending: false,
@@ -8601,16 +8579,12 @@ export function App() {
             return existing?.file_id ?? null;
           })
           .filter((fileId): fileId is string => Boolean(fileId));
-        const retainedFailedPreviews: Record<string, true> = {};
         const mergedBisqueLinks: Record<string, BisqueViewerLink> = {
           ...current.bisqueLinksByFileId,
           ...importedBisqueLinks,
         };
         const retainedBisqueLinks: Record<string, BisqueViewerLink> = {};
         importedUploadedFiles.forEach((file) => {
-          if (current.failedUploadPreviewIds[file.file_id]) {
-            retainedFailedPreviews[file.file_id] = true;
-          }
           if (mergedBisqueLinks[file.file_id]) {
             retainedBisqueLinks[file.file_id] = mergedBisqueLinks[file.file_id];
           }
@@ -8649,7 +8623,6 @@ export function App() {
                   ).filter((name) => name.length > 0),
                 } satisfies SelectionContext)
               : current.activeSelectionContext,
-          failedUploadPreviewIds: retainedFailedPreviews,
           bisqueLinksByFileId: retainedBisqueLinks,
           selectionImportPending: false,
           chatError: null,
@@ -9130,8 +9103,6 @@ export function App() {
       .map((fileId) => byId.get(fileId))
       .filter((file): file is UploadedFileRecord => Boolean(file));
   }, [activeAvailableUploadedFiles, activeSelectionContextFileIds, activeStagedUploadFileIds]);
-  const activeFailedUploadPreviewIds =
-    activeConversation?.failedUploadPreviewIds ?? EMPTY_FAILED_UPLOAD_PREVIEW_IDS;
   const activeBisqueLinksByFileId =
     activeConversation?.bisqueLinksByFileId ?? EMPTY_BISQUE_LINKS_BY_FILE_ID;
   const activeSending = Boolean(
@@ -9455,7 +9426,6 @@ export function App() {
           ? `${group.indices.length} files · ${formatBytes(group.totalBytes)}`
           : formatBytes(group.totalBytes),
         canPreviewInBrowser,
-        isScientific: group.isBundle || (firstFile ? isScientificUpload(firstFile.name) : false),
         isBundle: group.isBundle,
         objectUrl: canPreviewInBrowser && firstFile ? URL.createObjectURL(firstFile) : null,
         indices: group.indices,
@@ -9475,21 +9445,13 @@ export function App() {
 
   const uploadedPreviewFiles = useMemo(
     () =>
-      activeUploadedFiles.map((file) => {
-        const hasFailedPreview = Boolean(activeFailedUploadPreviewIds[file.file_id]);
-        const canPreview =
-          !hasFailedPreview &&
-          (isScientificUpload(file.original_name) ||
-            supportsBrowserPreview(file.original_name, file.content_type));
-        return {
-          id: file.file_id,
-          name: file.original_name,
-          sizeLabel: formatBytes(file.size_bytes),
-          isScientific: isScientificUpload(file.original_name),
-          previewUrl: canPreview ? apiClient.uploadPreviewUrl(file.file_id) : null,
-        };
-      }),
-    [activeFailedUploadPreviewIds, activeUploadedFiles, apiClient]
+      activeUploadedFiles.map((file) => ({
+        id: file.file_id,
+        name: file.original_name,
+        sizeLabel: formatBytes(file.size_bytes),
+        pictures: uploadPictures(file, apiClient),
+      })),
+    [activeUploadedFiles, apiClient]
   );
   const hasComposerAttachedFiles =
     activePendingFiles.length > 0 ||
@@ -11384,10 +11346,8 @@ export function App() {
         ) {
           return conversation;
         }
-        const nextFailed = { ...conversation.failedUploadPreviewIds };
         const nextBisqueLinks = { ...conversation.bisqueLinksByFileId };
         deletedFileIds.forEach((fileId) => {
-          delete nextFailed[fileId];
           delete nextBisqueLinks[fileId];
         });
         const currentFocusedFileIds =
@@ -11408,7 +11368,6 @@ export function App() {
                     focused_file_ids: nextFocusedFileIds,
                   }
                 : null,
-          failedUploadPreviewIds: nextFailed,
           bisqueLinksByFileId: nextBisqueLinks,
           updatedAt: Date.now(),
         };
@@ -11652,12 +11611,8 @@ export function App() {
     const response = { uploaded: uploadedRecords };
     const merged = uniqueByFileId([...existingUploadedFiles, ...response.uploaded]);
     updateConversation(conversationId, (conversation) => {
-      const retainedFailures: Record<string, true> = {};
       const retainedBisqueLinks: Record<string, BisqueViewerLink> = {};
       merged.forEach((file) => {
-        if (conversation.failedUploadPreviewIds[file.file_id]) {
-          retainedFailures[file.file_id] = true;
-        }
         const bisqueLink = conversation.bisqueLinksByFileId[file.file_id];
         if (bisqueLink) {
           retainedBisqueLinks[file.file_id] = bisqueLink;
@@ -11673,7 +11628,6 @@ export function App() {
           ...response.uploaded.map((file) => file.file_id),
         ]),
         pendingFiles: [],
-        failedUploadPreviewIds: retainedFailures,
         bisqueLinksByFileId: retainedBisqueLinks,
         updatedAt: Date.now(),
       };
@@ -11704,20 +11658,6 @@ export function App() {
       // no-op in non-secure contexts
     }
   }, []);
-
-  const handlePreviewError = (fileId: string): void => {
-    updateActiveConversation((conversation) =>
-      conversation.failedUploadPreviewIds[fileId]
-        ? conversation
-        : {
-            ...conversation,
-            failedUploadPreviewIds: {
-              ...conversation.failedUploadPreviewIds,
-              [fileId]: true,
-            },
-        }
-    );
-  };
 
   const hydrateRunArtifacts = useCallback(async (
     conversationId: string,
@@ -13812,16 +13752,12 @@ export function App() {
         }
 
         updateConversation(conversation.id, (current) => {
-          const retainedFailedPreviews: Record<string, true> = {};
           const mergedBisqueLinks: Record<string, BisqueViewerLink> = {
             ...current.bisqueLinksByFileId,
             ...importedBisqueLinks,
           };
           const retainedBisqueLinks: Record<string, BisqueViewerLink> = {};
           importedUploadedFiles.forEach((file) => {
-            if (current.failedUploadPreviewIds[file.file_id]) {
-              retainedFailedPreviews[file.file_id] = true;
-            }
             if (mergedBisqueLinks[file.file_id]) {
               retainedBisqueLinks[file.file_id] = mergedBisqueLinks[file.file_id];
             }
@@ -13836,7 +13772,6 @@ export function App() {
               ),
               ...importedUploadFileIdsForTurn,
             ]),
-            failedUploadPreviewIds: retainedFailedPreviews,
             bisqueLinksByFileId: retainedBisqueLinks,
             chatError: importErrorMessage,
           };
@@ -16213,7 +16148,7 @@ export function App() {
                               key={file.key}
                               name={file.name}
                               detail={file.sizeLabel}
-                              image={file.objectUrl ? { src: file.objectUrl } : undefined}
+                              pictures={file.objectUrl ? [file.objectUrl] : undefined}
                               onRemove={activeUploadPercent === undefined ? () => {
                                 const removeIndices = new Set(file.indices);
                                 updateActiveConversation((conversation) => ({
@@ -16245,10 +16180,7 @@ export function App() {
                               key={file.id}
                               name={file.name}
                               detail={file.sizeLabel}
-                              image={file.previewUrl ? {
-                                src: file.previewUrl,
-                                onError: () => handlePreviewError(file.id),
-                              } : undefined}
+                              pictures={file.pictures}
                               removeLabel={`Exclude ${file.name}`}
                               onRemove={() => updateActiveConversation((conversation) => {
                                 const currentSelection = conversation.activeSelectionContext;

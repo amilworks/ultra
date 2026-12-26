@@ -2158,7 +2158,6 @@ export class ApiClient {
         uploadedFiles: hasExistingState ? existingState.uploadedFiles ?? [] : [],
         stagedUploadFileIds: hasExistingState ? existingState.stagedUploadFileIds ?? [] : [],
         activeSelectionContext: hasExistingState ? existingState.activeSelectionContext ?? null : null,
-        failedUploadPreviewIds: hasExistingState ? existingState.failedUploadPreviewIds ?? {} : {},
         bisqueLinksByFileId: hasExistingState ? existingState.bisqueLinksByFileId ?? {} : {},
         composerWorkflowPreset: hasExistingState ? existingState.composerWorkflowPreset ?? null : null,
         selectionImportPending: false,

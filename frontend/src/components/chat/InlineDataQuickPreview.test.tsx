@@ -27,12 +27,16 @@ const summary = {
   dtype: "float32",
 };
 
-const show = (api: Partial<Record<keyof ApiClient, unknown>>): void => {
+const show = (
+  api: Partial<Record<keyof ApiClient, unknown>>,
+  shown = file,
+  imageServiceUrl?: string
+): void => {
   render(
     <InlineDataQuickPreview
       fileIds={["f1"]}
-      uploadedFiles={[file]}
-      bisqueLinksByFileId={{}}
+      uploadedFiles={[shown]}
+      bisqueLinksByFileId={imageServiceUrl ? { f1: { clientViewUrl: "", imageServiceUrl } } : {}}
       apiClient={api as unknown as ApiClient}
       onOpenInViewer={vi.fn()}
     />
@@ -43,6 +47,18 @@ describe("InlineDataQuickPreview", () => {
   it("says what a file holds when it has no dataset to open on", async () => {
     show({ getUploadViewer: vi.fn().mockResolvedValue(viewer(null)) });
     expect(await screen.findByText("Holds entry, calibration")).toBeInTheDocument();
+  });
+
+  it("shows a small picture of a file that browsers cannot show, and else that of BisQue", () => {
+    const api = {
+      resourceThumbnailUrl: (fileId: string) => `/small/${fileId}`,
+      uploadPreviewUrl: (fileId: string) => `/preview/${fileId}`,
+    };
+    const cells = { ...file, original_name: "cells.czi", content_type: null };
+    show(api, cells, "https://bisque.test/image_service/cells");
+    expect(screen.getByAltText("cells.czi")).toHaveAttribute("src", "/small/f1");
+    fireEvent.error(screen.getByAltText("cells.czi"));
+    expect(screen.getByAltText("cells.czi").getAttribute("src")).toContain("https://bisque.test/");
   });
 
   it("offers a preview that failed again, and keeps the keyboard beside it", async () => {

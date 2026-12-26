@@ -151,18 +151,34 @@ export function ViewerPanelRow({
 
 export function ViewerPanelSwitch({
   label,
+  hint,
   checked,
   onCheckedChange,
   ...props
 }: Omit<ComponentProps<"div">, "children"> & {
   label: string;
+  /** One quiet line under it: what the picture means now, or for what it does nothing. */
+  hint?: ReactNode;
   checked: boolean;
   onCheckedChange: (checked: boolean) => void;
 }) {
+  const hintId = useId();
   return (
-    <ViewerPanelRow as="label" label={label} {...props}>
-      <Switch aria-label={label} checked={checked} onCheckedChange={onCheckedChange} />
-    </ViewerPanelRow>
+    <div className="min-w-0">
+      <ViewerPanelRow as="label" label={label} {...props}>
+        <Switch
+          aria-label={label}
+          aria-describedby={hint ? hintId : undefined}
+          checked={checked}
+          onCheckedChange={onCheckedChange}
+        />
+      </ViewerPanelRow>
+      {hint ? (
+        <p id={hintId} className="text-caption text-muted-foreground">
+          {hint}
+        </p>
+      ) : null}
+    </div>
   );
 }
 

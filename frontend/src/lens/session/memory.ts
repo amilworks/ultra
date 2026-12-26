@@ -1,6 +1,7 @@
 /** What a workspace remembers about its files. The workspace makes it without loading the
  * viewer, so nothing here may need the engine. */
 import type { SourceInfo } from "../engine/protocol";
+import type { Tone } from "../model/tone";
 import type { Kept } from "./session";
 
 /** Whether the numbers of a picture are measurements, names of things, or the parts of one
@@ -11,6 +12,16 @@ export type Meaning = SourceInfo["semantics"];
 export interface Remembered extends Kept {
   /** Names the version of its data. */
   version: string;
+  /** Names its file, and the picture, whatever its numbers mean. */
+  key: string;
+  picture: string;
+}
+
+/** One contrast for several files. */
+export interface CommonContrast {
+  /** The tone of each kind of channel. */
+  tones: Map<string, Tone>;
+  hasMarks: boolean;
 }
 
 export interface Memory {
@@ -20,12 +31,15 @@ export interface Memory {
   meanings: Map<string, Meaning>;
   /** The picture that was chosen in a store that holds several. */
   pictures: Map<string, string>;
+  /** For each file that has its contrast in common with others: that one. */
+  commons: Map<string, CommonContrast>;
 }
 
 export const createMemory = (): Memory => ({
   kept: new Map(),
   meanings: new Map(),
   pictures: new Map(),
+  commons: new Map(),
 });
 
 let present = createMemory();

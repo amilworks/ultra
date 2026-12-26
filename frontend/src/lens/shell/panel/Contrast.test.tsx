@@ -1,7 +1,7 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { DisplayWindow } from "../../engine/protocol";
-import { chooseActive, setSlice, setWindow, toggleChannel } from "../../model/state";
+import { chooseActive, chooseView, setSlice, setWindow, toggleChannel } from "../../model/state";
 import {
   CELLS,
   COLOR_STACK,
@@ -247,7 +247,7 @@ describe("the line", () => {
 describe("the named windows", () => {
   it("are marked while they are in use", async () => {
     const { state } = await openSeen(SCAN, [0, 1000], { low: 20, high: 700 });
-    expect(namesOf("radio", "Contrast")).toEqual(["Auto", "Full"]);
+    expect(namesOf("radio", "Contrast")).toEqual(["Auto", "Full", "In view"]);
     expect(marked("Window")).toEqual(["Auto"]);
     click("radio", "Full");
     expect(state().channels[0].window).toEqual({ low: 0, high: 1000 });
@@ -267,7 +267,7 @@ describe("the named windows", () => {
 
   it("have the one of the file if it has one, and those of CT for a CT", async () => {
     const { unmount } = openPanel(CELLS);
-    expect(namesOf("radio", "Contrast")).toEqual(["Auto", "Full", "As in the file"]);
+    expect(namesOf("radio", "Contrast")).toEqual(["Auto", "Full", "In view", "As in the file"]);
     expect(marked("Window")).toEqual(["As in the file"]);
     unmount();
     await openSeen(SCAN, [-1000, 1500]);
@@ -278,7 +278,7 @@ describe("the named windows", () => {
 
   it("have all that 8 bits hold where dark colours were made brighter", async () => {
     const { state } = await openSeen(COLOR_STACK, [0, 30], { low: 0, high: 25 });
-    expect(namesOf("radio", "Contrast")).toEqual(["Auto", "Full", "As in the file"]);
+    expect(namesOf("radio", "Contrast")).toEqual(["Auto", "Full", "In view", "As in the file"]);
     expect(marked("Window")).toEqual(["Auto"]);
     click("radio", "As in the file");
     expect(marked("Window")).toEqual(["As in the file"]);
@@ -339,6 +339,168 @@ describe("the named windows", () => {
     expect(state().channels[0].window).toEqual({ low: 7, high: 77 });
     expect(marked("Window")).toEqual(["Auto"]);
     expect(auto).toHaveFocus();
+  });
+});
+
+describe("In view", () => {
+  const inView = () => screen.queryByRole("radio", { name: "In view" });
+  const isOff = () => inView()?.getAttribute("aria-disabled") === "true";
+
+  it("is marked until something else is in view, and can be pressed again there", async () => {
+    const { engine, see, state, apply } = await openSeen(SCAN, [0, 1000], { low: 20, high: 700 });
+    click("radio", "In view");
+    expect(marked("Window")).toEqual(["In view"]);
+    const [{ answer, sight }] = engine.contrastsInSight;
+    expect(sight.from[2]).toBe(20);
+    await act(async () => {
+      const window = { low: 100, high: 300 };
+      answer({ window, range: window, isFinal: true, middle: null, outside: null });
+    });
+    expect(state().channels[0].window).toEqual({ low: 100, high: 300 });
+    expect(marked("Window")).toEqual(["In view"]);
+    apply(setSlice(2, 21));
+    see(0, 1000);
+    expect(state().channels[0].window).toEqual({ low: 100, high: 300 });
+    expect(marked("Window")).toEqual([]);
+    click("radio", "In view");
+    expect(engine.contrastsInSight.map((one) => one.sight.from[2])).toEqual([20, 21]);
+  });
+
+  it("is marked in each channel that has it, until something else is in view", async () => {
+    const { engine, see, apply } = openPanel(CELLS);
+    const marks = () =>
+      [0, 1].map((channel) => {
+        apply(chooseActive(channel));
+        return marked("Window");
+      });
+    see(0, 1000);
+    for (const channel of [0, 1]) {
+      apply(chooseActive(channel));
+      click("radio", "In view");
+      await act(async () => {
+        const window = { low: 100, high: 300 + channel };
+        const { answer } = engine.contrastsInSight[channel];
+        answer({ window, range: window, isFinal: true, middle: null, outside: null });
+      });
+    }
+    expect(marks()).toEqual([["In view"], ["In view"]]);
+    apply(setSlice(2, 21));
+    see(0, 1000);
+    expect(marks()).toEqual([[], []]);
+  });
+
+  it("does nothing where all that is in view has one value, or nothing has arrived", () => {
+    const { engine, see } = openPanel(CELLS);
+    expect(isOff()).toBe(true);
+    see(7, 7);
+    expect(isOff()).toBe(true);
+    click("radio", "In view");
+    expect(engine.contrastsInSight).toEqual([]);
+    see(7, 9);
+    expect(isOff()).toBe(false);
+  });
+
+  it("is there for a volume, too, but not for CT", () => {
+    const { see } = openPanel(SCAN, { view: "volume" });
+    expect(inView()).toBeNull();
+    see(0, 900);
+    expect(isOff()).toBe(false);
+    see(-1024, 900);
+    expect(inView()).toBeNull();
+  });
+});
+
+describe("Same for all files", () => {
+  const switches = () => namesOf("switch", "Contrast");
+  const hint = () => {
+    const one = screen.getByRole("switch", { name: /^Same for all/ });
+    const id = one.getAttribute("aria-describedby");
+    return id && document.getElementById(id)?.textContent;
+  };
+
+  it("is there if there are others, and is called by what there are several of", () => {
+    const images = ["0", "1"].map((path) => ({ path, name: null }));
+    expect([openPanel(SCAN), switches()][1]).toEqual([]);
+    cleanup();
+    openPanel(SCAN, {}, { hasOthers: true });
+    expect(switches()).toEqual(["Same for all files"]);
+    cleanup();
+    openPanel({ ...SCAN, images });
+    expect(switches()).toEqual(["Same for all pictures"]);
+    cleanup();
+    openPanel({ ...SCAN, images }, {}, { hasOthers: true });
+    expect(switches()).toEqual(["Same for all files"]);
+  });
+
+  it("stays for as long as it is on, and keeps the focus", () => {
+    const { controller } = openPanel(SCAN, {}, { hasOthers: true });
+    const setCommon = vi.spyOn(controller, "setCommon").mockImplementation((isOn) => {
+      controller.common.set({ isOn, alone: [] });
+    });
+    const one = screen.getByRole("switch", { name: "Same for all files" });
+    act(() => one.focus());
+    fireEvent.click(one);
+    expect(setCommon.mock.calls).toEqual([[true]]);
+    expect(one).toBeChecked();
+    expect(one).toHaveFocus();
+    cleanup();
+    const alone = openPanel(SCAN);
+    expect(switches()).toEqual([]);
+    act(() => alone.controller.common.set({ isOn: true, alone: [] }));
+    expect(switches()).toEqual(["Same for all files"]);
+  });
+
+  it("says where it does nothing, for the channel that is set", () => {
+    const { controller, apply } = openPanel(CELLS, {}, { hasOthers: true });
+    expect(hint()).toBeNull();
+    act(() => controller.common.set({ isOn: true, alone: [1] }));
+    expect(hint()).toBeNull();
+    apply(chooseActive(1));
+    expect(hint()).toBe("No other file so far has this channel");
+    cleanup();
+    const picture = openPanel(COLOR_STACK, {}, { hasOthers: true });
+    act(() => picture.controller.common.set({ isOn: true, alone: [0, 1, 2] }));
+    expect(hint()).toBe("No other file so far is like this one");
+    cleanup();
+    const images = ["0", "1"].map((path) => ({ path, name: null }));
+    const store = openPanel({ ...SCAN, images });
+    act(() => store.controller.common.set({ isOn: true, alone: [0] }));
+    expect(hint()).toBe("No other picture so far has this channel");
+  });
+});
+
+describe("values outside", () => {
+  const MARKS = "Blue is too low, pink is too high";
+
+  it("are marked in slices, and the panel says what the colors mean, open or closed", () => {
+    const { state, apply } = openPanel(CELLS);
+    expect(screen.queryByRole("switch", { name: "Mark values outside" })).toBeNull();
+    click("button", "More contrast");
+    const one = screen.getByRole("switch", { name: "Mark values outside" });
+    expect(screen.queryByText("pink is too high")).toBeNull();
+    fireEvent.click(one);
+    expect(state().hasMarks).toBe(true);
+    expect(one).toHaveAccessibleDescription(MARKS);
+    click("button", /^More contrast/);
+    expect(screen.getByText("pink is too high")).toBeInTheDocument();
+    apply(chooseView("volume"));
+    expect(screen.queryByText("pink is too high")).toBeNull();
+    click("button", /^More contrast/);
+    expect(screen.queryByRole("switch", { name: "Mark values outside" })).toBeNull();
+  });
+
+  it("are not marked where the window has no width, because nearly all are outside", () => {
+    const { apply } = openPanel(CELLS, { hasMarks: true });
+    expect(screen.getByText("pink is too high")).toBeInTheDocument();
+    apply(setWindow(0, { low: 50, high: 50 }));
+    expect(screen.queryByText("pink is too high")).toBeNull();
+  });
+
+  it("are marked in color pictures, too, which have nothing else there", () => {
+    const { state } = openPanel(COLOR_STACK);
+    click("switch", "Mark values outside");
+    expect(state().hasMarks).toBe(true);
+    expect(screen.queryByRole("button", { name: /^More contrast/ })).toBeNull();
   });
 });
 
@@ -419,7 +581,9 @@ describe("the colours of labels", () => {
     unmount();
     const { session: numbers } = sessionFor({ ...ORGANS, semantics: "intensity" });
     const panelOf = (session: LensSession) => (
-      <LensProvider value={{ session, picture: "", controller, portal: null, say: () => {} }}>
+      <LensProvider
+        value={{ session, picture: "", hasOthers: false, controller, portal: null, say: () => {} }}
+      >
         <Panel isWaiting={false} />
       </LensProvider>
     );

@@ -100,7 +100,8 @@ export const paintVolume = (sight, tile, stage, { pixels, width }) => {
       return ways.map((places) => seenOf(valuesOn(places), places, mode));
     };
     const colours = colourLine(
-      sight,
+      // A pixel stands for many samples here, so nothing is marked.
+      { ...sight, marked: [] },
       codesOf,
       ways.map((places, i) => (places.length > 0 ? [i, i, 0] : null)),
     );

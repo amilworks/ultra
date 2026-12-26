@@ -103,6 +103,17 @@ export const isMissing = (report: Report | null, channel: number): boolean => {
   return hasNothing && own.some(({ failed }) => failed > 0);
 };
 
+/** Whether everything in sight of a channel has one value, or of all channels (`null`). A volume
+ * beside slices does not count. */
+export const isEvenIn = (report: Report | null, channel: number | null): boolean => {
+  const all = report?.viewports ?? [];
+  const slices = all.filter(({ plane }) => plane !== null);
+  return (slices.length > 0 ? slices : all)
+    .flatMap(({ channels }) => channels)
+    .filter((part) => channel === null || part.channel === channel)
+    .every(({ range }) => range === null || range[0] === range[1]);
+};
+
 /** Whether the file has nothing for any part in sight: no sample has a value, or it lacks the
  * parts. It may lack only some of their samples, and then there is more than the one value that
  * stands in for them. */

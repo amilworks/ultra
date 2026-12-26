@@ -103,6 +103,56 @@ export const LOOKS = [
     },
   },
   {
+    name: "what a window cuts off is marked in the slices, if somebody wants that",
+    isOnce: true,
+    async run(visitor) {
+      const { page } = visitor;
+      let sight = await open(visitor, this.name, CELLS);
+      await type(visitor, "Darkest", "10,000");
+      await type(visitor, "Brightest", 30000);
+      await page.getByRole("button", { name: "More contrast" }).click();
+      const marks = page.getByRole("switch", { name: "Mark values outside" });
+      await marks.click();
+      sight = { ...sight, windows: sight.windows.with(0, [10_000, 30_000]), marked: [0] };
+      await expectSight(visitor, `${this.name}, in 2D`, sight);
+      await chooseView(visitor, "Slices");
+      await expectSight(visitor, `${this.name}, in Slices`, { ...sight, view: "slices" });
+      // A pixel of a volume stands for many samples.
+      await chooseView(visitor, "Volume");
+      assert.equal(await marks.count(), 0);
+      await expectSight(visitor, `${this.name}, in Volume`, { ...sight, view: "volume" });
+      await chooseView(visitor, "2D");
+      await marks.click();
+      await expectSight(visitor, `${this.name}, off`, { ...sight, marked: [] });
+    },
+  },
+  {
+    name: "a window for what is on screen stays, and is marked until something else is there",
+    isOnce: true,
+    async run(visitor) {
+      const { page } = visitor;
+      let sight = await open(visitor, this.name, CELLS);
+      const inView = page.getByRole("radio", { name: "In view" });
+      await inView.click();
+      await page.getByRole("radio", { name: "In view", checked: true }).waitFor();
+      const find = async () => {
+        sight = { ...sight, windows: sight.windows.with(0, await windowOn(visitor)) };
+        return sight;
+      };
+      await expectSight(visitor, this.name, sight, find);
+      const [low, high] = sight.windows[0];
+      const codes = CELLS.windows[0];
+      assert.ok(low >= 0 && low < high && high <= codes[1], `the window is ${low} to ${high}`);
+      await type(visitor, "Slice", 2);
+      await page.getByRole("radio", { name: "In view", checked: false }).waitFor();
+      assert.deepEqual(await windowOn(visitor), [low, high]);
+      await expectSight(visitor, `${this.name}, another slice`, {
+        ...sight,
+        point: sight.point.with(2, 1),
+      });
+    },
+  },
+  {
     name: "dark colours in a stack share a contrast that fits, and can be seen as they are stored",
     isOnce: true,
     async run(visitor) {

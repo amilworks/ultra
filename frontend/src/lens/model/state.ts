@@ -25,6 +25,8 @@ export interface ChannelLook {
   window: DisplayWindow | null;
   /** Whether the window only stands in for the one that is being looked for. */
   isProvisional: boolean;
+  /** Whether somebody has chosen it. */
+  isChosen: boolean;
   gamma: number;
   invert: boolean;
   color: ChannelView["color"];
@@ -85,6 +87,8 @@ export interface LensState {
   thickness: number;
   projection: Projection;
   hasCrosshair: boolean;
+  /** Whether slices mark the values of the active channel that are outside of its window. */
+  hasMarks: boolean;
   volume: VolumeLook;
   isMeasuring: boolean;
   line: MeasuredLine | null;
@@ -217,15 +221,19 @@ export const setLook =
 
 /** Gives a channel a window. The colours of a picture share one. */
 const giveWindow =
-  (channel: number, window: DisplayWindow, isProvisional: boolean): Edit =>
+  (channel: number, look: Pick<ChannelLook, "window" | "isProvisional" | "isChosen">): Edit =>
   (state, file) => {
     const changed = file.isRgb ? state.channels.keys() : [channel];
-    return all(...[...changed].map((one) => setLook(one, { window, isProvisional })))(state, file);
+    return all(...[...changed].map((one) => setLook(one, look)))(state, file);
   };
 
 /** Sets a window by hand. It stays, whatever is found out later. */
 export const setWindow = (channel: number, window: DisplayWindow): Edit =>
-  giveWindow(channel, window, false);
+  giveWindow(channel, { window, isProvisional: false, isChosen: true });
+
+/** Gives a channel a window that nobody has chosen, and that may change again. */
+export const followWindow = (channel: number, window: DisplayWindow): Edit =>
+  giveWindow(channel, { window, isProvisional: false, isChosen: false });
 
 /** Whether a channel waits for a window from its samples. */
 export const awaitsWindow = ({ channels }: LensState, channel: number): boolean => {
@@ -237,13 +245,15 @@ export const awaitsWindow = ({ channels }: LensState, channel: number): boolean 
 export const findWindow =
   (channel: number, window: DisplayWindow, isProvisional = false): Edit =>
   (state, file) =>
-    awaitsWindow(state, channel) ? giveWindow(channel, window, isProvisional)(state, file) : state;
+    awaitsWindow(state, channel)
+      ? giveWindow(channel, { window, isProvisional, isChosen: false })(state, file)
+      : state;
 
 // --- How it is drawn ---
 
 type Drawing = Pick<
   LensState,
-  "mixing" | "isSmooth" | "thickness" | "projection" | "hasCrosshair"
+  "mixing" | "isSmooth" | "thickness" | "projection" | "hasCrosshair" | "hasMarks"
 >;
 
 export const setDrawing =

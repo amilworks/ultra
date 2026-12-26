@@ -291,6 +291,13 @@ const isVideoUpload = (file: UploadedFileRecord | null | undefined): boolean => 
   return /\.(mp4|mov|avi|mkv|webm|m4v|mpg|mpeg|wmv|flv|ogv)$/.test(originalName);
 };
 
+/** Whether a file may be a picture, as far as its name and its type say so. */
+const mayBePicture = (file: UploadedFileRecord): boolean =>
+  !isPdfUpload(file) &&
+  !isUnsupportedOfficeDocument(file) &&
+  !isVideoUpload(file) &&
+  classifyTextResource(file) === null;
+
 function OpenInTab({ href }: { href: string }) {
   return (
     <Button asChild variant="ghost">
@@ -589,6 +596,13 @@ export function UploadViewerWorkspace({
   // decodable:false — e.g. a Leica .lif), so the previous viewer has no picture to wait for.
   const canUsePrevious = selectedViewerInfo?.decodable !== false;
   const usesLens = canUseLens && !(usesPreviousViewer && canUsePrevious);
+  // As far as anybody knows. Most files have not been open yet.
+  const shownByLens = uploadedFiles.filter(
+    (file) =>
+      mayBePicture(file) &&
+      !refusedByLens.has(file.file_id) &&
+      viewerInfoById[file.file_id]?.lens?.supported !== false
+  );
   const returnToLensRef = useRef<HTMLButtonElement>(null);
   const leaveLens = (): void => {
     flushSync(() => setPreferences({ usesPrevious: true }));
@@ -775,6 +789,7 @@ export function UploadViewerWorkspace({
       return (
         <LensViewer
           fileId={usesLens ? selectedFileId : null}
+          row={shownByLens.map(({ file_id }) => file_id)}
           name={selectedFile.original_name}
           isFolder={isFolder}
           context={fileContext}

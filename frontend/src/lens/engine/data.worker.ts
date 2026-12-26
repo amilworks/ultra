@@ -348,6 +348,12 @@ const handle = (command: DataCommand) => {
     case "contrast":
       file.reader.contrast(job, command.channel, command.isGlance);
       break;
+    case "contrastInSight": {
+      const { time, level, from, to } = command.sight;
+      const ends = Uint32Array.from([...from, ...to]);
+      file.reader.contrastInSight(job, command.channel, time, level, ends);
+      break;
+    }
     case "cancel":
       file.reader.cancel(job);
       break;

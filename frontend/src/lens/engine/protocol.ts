@@ -561,6 +561,8 @@ export type DataCommand =
   | { kind: "measure"; id: number; channel: number; bins: number; range: DisplayWindow | null }
   /** A glance looks at a few places only, for the first picture. */
   | { kind: "contrast"; id: number; channel: number; isGlance: boolean }
+  /** The answer is that of `contrast`. */
+  | { kind: "contrastInSight"; id: number; channel: number; sight: InSight }
   | { kind: "cancel"; id: number };
 
 export type DataEvent =

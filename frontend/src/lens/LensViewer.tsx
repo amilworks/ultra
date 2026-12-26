@@ -29,6 +29,8 @@ import "./lens.css";
 export interface LensViewerProps {
   /** `null` for as long as nothing is known about the next file. */
   fileId: string | null;
+  /** The files that are open together and may be pictures, this one included. */
+  row: string[];
   name: string;
   /** A store is a folder and not one file, whatever its name. */
   isFolder: boolean;
@@ -56,7 +58,7 @@ const tabOf = (state: LensState | null): LensView | "metadata" | "" => {
 };
 
 export function LensViewer(props: LensViewerProps) {
-  const { fileId, name, isFolder, context, apiClient, memory } = props;
+  const { fileId, row, name, isFolder, context, apiClient, memory } = props;
   const { onOpened, onRefused, onNoGpu, onUsePrevious } = props;
   const [controller] = useState(() => new LensController(memory));
   const [speech] = useState(createSpeech);
@@ -116,10 +118,12 @@ export function LensViewer(props: LensViewerProps) {
     controller.attach(host.current);
     return () => controller.detach();
   }, [controller]);
-  useLayoutEffect(() => {
+  const openFile = useEffectEvent(() => {
     if (fileId === null) controller.close();
-    else controller.open({ key: fileId, ...apiClient.lensDocument(fileId) });
-  }, [controller, apiClient, fileId]);
+    else controller.open({ key: fileId, row, ...apiClient.lensDocument(fileId) });
+  });
+  // Another row alone opens nothing.
+  useLayoutEffect(() => openFile(), [controller, apiClient, fileId]);
 
   useEffect(() => {
     if (!shell || !session) return;
@@ -167,7 +171,9 @@ export function LensViewer(props: LensViewerProps) {
     if (shell && session) focusStage(shell, session);
   };
   return (
-    <LensProvider value={last && { ...last, controller, portal: shell, say }}>
+    <LensProvider
+      value={last && { ...last, controller, hasOthers: row.length > 1, portal: shell, say }}
+    >
       <section
         ref={setShell}
         aria-label="Image viewer"

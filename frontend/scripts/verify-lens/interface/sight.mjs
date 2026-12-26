@@ -70,6 +70,8 @@ export const firstSight = (file) => ({
   gammas: file.channels.map(() => 1),
   /** Channels with their dark and bright turned round. */
   negatives: [],
+  /** Channels whose values outside of their window are marked. */
+  marked: [],
   isBrightest: false,
   isSmooth: file.isSmooth,
   /** Whether lines show in Slices where the others are. */

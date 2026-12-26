@@ -15,7 +15,7 @@ Element.prototype.scrollIntoView = () => {};
 export const openPanel = (
   like: FileLike,
   change?: Partial<LensState>,
-  options?: { picture?: string },
+  options?: { picture?: string; hasOthers?: boolean },
 ) => {
   const all = sessionFor(like, change);
   const { session, engine } = all;

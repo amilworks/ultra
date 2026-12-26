@@ -55,6 +55,7 @@ const engine = (): StandInEngine => StandInEngine.all[StandInEngine.all.length -
 const mount = (given: Partial<Props> = {}, around = (viewer: ReactNode) => viewer) => {
   const props: Props = {
     fileId: "scan",
+    row: ["scan"],
     name: "scan.nii",
     isFolder: false,
     context: "Volume · 512 × 512 × 40 vox",
@@ -135,6 +136,15 @@ afterEach(() => {
 });
 
 describe("a file", () => {
+  it("is not opened again because there are others beside it now", async () => {
+    const { change } = await mountOpen(CELLS);
+    expect(screen.queryByRole("switch", { name: "Same for all files" })).toBeNull();
+    change({ row: ["scan", "other"] });
+    await settled();
+    expect(server.requests).toHaveLength(1);
+    expect(screen.getByRole("switch", { name: "Same for all files" })).toBeInTheDocument();
+  });
+
   it("opens, and the workspace learns how many samples it has", async () => {
     const { props } = await mountOpen();
     expect(props.onOpened).toHaveBeenCalledExactlyOnceWith("scan", [512, 512, 40]);

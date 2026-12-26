@@ -1,6 +1,6 @@
 /** Windows: which values are shown darkest and brightest. Everything here is in the values of
  * the file. */
-import type { ChannelReport, DisplayWindow, Vec2 } from "../engine/protocol";
+import type { ChannelReport, Contrast, DisplayWindow, Vec2 } from "../engine/protocol";
 import type { ChannelLook, LensState, Threshold } from "./state";
 import { roundStep, toStep } from "./numbers";
 import { EDGE, isWhole, type LensFile } from "./source";
@@ -14,9 +14,17 @@ export interface ChannelFindings {
   /** Whether that look has found no difference. Then `auto` is what was seen so far, and grows with
    * it. As long as that has no difference either, it is the whole range of the type. */
   isFlat: boolean;
+  /** Where that look has found something, and what is at the outer faces of the data. `null` until
+   * it is over. */
+  places: Pick<Contrast, "middle" | "outside"> | null;
 }
 
-export const NOTHING_FOUND: ChannelFindings = { auto: null, seen: null, isFlat: false };
+export const NOTHING_FOUND: ChannelFindings = {
+  auto: null,
+  seen: null,
+  isFlat: false,
+  places: null,
+};
 
 const ofLevel = (level: number, width: number): DisplayWindow => ({
   low: level - width / 2,
@@ -107,20 +115,32 @@ const windowInFile = (file: LensFile, channel: number): DisplayWindow | null => 
   return named ?? (info.voxel === "u8" ? wholeRange(file, channel) : null);
 };
 
+/** Whether what is on screen can give a window. The windows of CT say the same for every scan, so
+ * CT has those instead. Before anything of a scan was seen, nobody knows whether it is CT. */
+const offersInView = (file: LensFile, found: ChannelFindings): boolean =>
+  !file.isPatient || (found.seen !== null && !offersCtWindows(file, found));
+
 /** The windows on offer. */
 export const namedWindows = (
   file: LensFile,
   channel: number,
   found: ChannelFindings,
+  /** What the samples on screen have given, if somebody has asked. */
+  inView: DisplayWindow | null,
 ): NamedWindow[] => {
   const inFile = windowInFile(file, channel);
   return [
     { name: "Auto", window: found.auto },
     { name: "Full", window: found.seen },
+    ...(offersInView(file, found) ? [{ name: "In view", window: inView }] : []),
     ...(inFile ? [{ name: "As in the file", window: inFile }] : []),
     ...(offersCtWindows(file, found) ? CT_WINDOWS : []),
   ];
 };
+
+/** Such a window is a threshold: what is below it is dark, and what is above it bright. */
+export const hasNoWidth = (window: DisplayWindow | null): boolean =>
+  window !== null && window.low === window.high;
 
 /** Whether two windows show the same. */
 export const isSameWindow = (a: DisplayWindow | null, b: DisplayWindow | null): boolean => {

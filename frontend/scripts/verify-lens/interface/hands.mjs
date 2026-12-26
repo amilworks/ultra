@@ -12,10 +12,10 @@ export const open = async (visitor, title, ...files) => {
 };
 
 /** Does so with a file that does not say how bright it is. All its channels have the window that is
- * found and stands in the panel. */
-export const openUnknown = async (visitor, title, file) => {
+ * found and stands in the panel. `other` is what is seen otherwise than of most files. */
+export const openUnknown = async (visitor, title, file, other = {}) => {
   await goTo(visitor, file);
-  let sight = firstSight(file);
+  let sight = { ...firstSight(file), ...other };
   const find = async () => {
     const window = await windowOn(visitor);
     sight = { ...sight, windows: file.channels.map(() => window) };

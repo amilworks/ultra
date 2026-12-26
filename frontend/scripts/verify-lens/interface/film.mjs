@@ -5,7 +5,7 @@ import { renderer } from "../browsers.mjs";
 import { compare, difference } from "../pictures.mjs";
 import { fromPng } from "../png.mjs";
 import { heldBack, until } from "./app.mjs";
-import { CELLS, PHOTO, YEAST } from "./files.mjs";
+import { CELLS, MITOSIS, PHOTO, YEAST } from "./files.mjs";
 import { chooseFile, open } from "./hands.mjs";
 import { correct, expectSight, stageOn } from "./screen.mjs";
 import { firstSight, pointOf } from "./sight.mjs";
@@ -169,8 +169,7 @@ const isDrawn = (actual, expected) => {
 };
 
 /** Fails if a film shows `YEAST` in another way than it stays, or never. */
-const expectOneSight = async (visitor, title, frames, tolerance) => {
-  const sight = firstSight(YEAST);
+const expectOneSight = async (visitor, title, frames, tolerance, sight = firstSight(YEAST)) => {
   const stage = await stageOn(visitor);
   const box = sliceBox(sight, stage);
   let seen = 0;
@@ -208,6 +207,26 @@ export const FILM = [
         await expectOneSight(visitor, this.name, await film(visitor, next, 4), HURRIED);
         await chooseFile(visitor, PHOTO);
         await expectSight(visitor, this.name, firstSight(PHOTO));
+      }
+    },
+  },
+  {
+    name: "with one contrast for all files, the next one is seen in it from its first picture on",
+    isOnce: true,
+    async run(visitor) {
+      const { page } = visitor;
+      await open(visitor, this.name, MITOSIS, YEAST);
+      await page.getByRole("switch", { name: "Same for all files" }).click();
+      const sight = { ...firstSight(YEAST), windows: MITOSIS.windows };
+      for (let round = 1; round <= 4; round += 1) {
+        const next = async () => {
+          await chooseFile(visitor, YEAST);
+          await expectSight(visitor, this.name, sight);
+        };
+        const frames = await film(visitor, next, 4);
+        await expectOneSight(visitor, this.name, frames, HURRIED, sight);
+        await chooseFile(visitor, MITOSIS);
+        await expectSight(visitor, this.name, firstSight(MITOSIS));
       }
     },
   },

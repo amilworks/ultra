@@ -16,12 +16,18 @@ const between = (at, edge, isSmooth) => {
   return [low, high, at - first];
 };
 
+/** What stands for a value below the window of a marked channel, and above it. */
+const MARKS = ["#55bbff", "#ff4488"].map(partsOf);
+/** So far outside, as a part of the window, it is only rounding. */
+const ROUNDING = 1e-5;
+
 /** The colours along a line: those of the channels, each as bright as its window says. They are
- * added, or the brightest wins. `codesOf` has what a channel holds along the line, and `columns`
- * between which two of them a pixel is, or `null` beside the picture. Where no channel has a value
- * there is no colour either, but `NaN`. */
+ * added, or the brightest wins. A mark takes the place of all of them. `codesOf` has what a channel
+ * holds along the line, and `columns` between which two of them a pixel is, or `null` beside the
+ * picture. Where no channel has a value there is no colour either, but `NaN`. */
 export const colourLine = (sight, codesOf, columns) => {
   const colours = new Float64Array(3 * columns.length).fill(NaN);
+  const marks = columns.map(() => null);
   for (const channel of channelsIn(sight)) {
     const codes = codesOf(channel);
     const [low, high] = sight.windows[channel];
@@ -32,8 +38,12 @@ export const colourLine = (sight, codesOf, columns) => {
       const [one, other, part] = column;
       const code = codes[one] + (codes[other] - codes[one]) * part;
       if (Number.isNaN(code)) return;
-      const linear = Math.min(Math.max((code - low) / (high - low), 0), 1);
-      const light = linear ** (1 / sight.gammas[channel]);
+      const linear = (code - low) / (high - low);
+      if (sight.marked.includes(channel)) {
+        if (linear > 1 + ROUNDING) marks[x] = MARKS[1];
+        else if (linear < -ROUNDING) marks[x] ??= MARKS[0];
+      }
+      const light = Math.min(Math.max(linear, 0), 1) ** (1 / sight.gammas[channel]);
       parts.forEach((most, i) => {
         const value = most * (isNegative ? 1 - light : light);
         const present = colours[3 * x + i] || 0;
@@ -41,6 +51,7 @@ export const colourLine = (sight, codesOf, columns) => {
       });
     });
   }
+  marks.forEach((mark, x) => mark?.forEach((value, i) => (colours[3 * x + i] = value)));
   return colours;
 };
 

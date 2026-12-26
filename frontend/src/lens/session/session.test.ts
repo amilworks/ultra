@@ -42,7 +42,8 @@ const withoutStage = (like: FileLike, cameras: KeptCamera[] = []) => {
   const file = fileLike(like);
   const engine = new RecordingEngine();
   const state = firstState(file);
-  const session = new LensSession(file, engine, { state, cameras, convention: "neurological" });
+  const convention = "neurological";
+  const session = new LensSession(file, engine, { state, cameras, isNew: true, convention });
   return { session, engine };
 };
 

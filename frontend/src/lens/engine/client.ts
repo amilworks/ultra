@@ -22,6 +22,7 @@ import type {
   GpuDescription,
   GraphicsInterface,
   Histogram,
+  InSight,
   LensDocument,
   Opened,
   RenderCommand,
@@ -256,6 +257,22 @@ export class LensEngine {
     return this.ask(
       (id) => ({ kind: "contrast", id, channel, isGlance }),
       [channel],
+      signal,
+      this.turnOf(channel),
+    );
+  }
+
+  /** A window for what is on screen, by the rules of `contrast`. `null` if there is no difference
+   * in it. */
+  contrastInSight(
+    channel: number,
+    sight: InSight,
+    signal?: AbortSignal,
+  ): Promise<Contrast | null> {
+    const { time, level, from, to } = sight;
+    return this.ask(
+      (id) => ({ kind: "contrastInSight", id, channel, sight }),
+      [channel, time, level, ...from, ...to],
       signal,
       this.turnOf(channel),
     );

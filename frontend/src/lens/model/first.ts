@@ -29,6 +29,7 @@ export const firstState = (file: LensFile): LensState => {
     ({ window, gamma = 1, invert = false, color }): ChannelLook => ({
       window: file.isRgb ? ofColors : window,
       isProvisional: false,
+      isChosen: false,
       gamma,
       invert,
       color,
@@ -50,6 +51,7 @@ export const firstState = (file: LensFile): LensState => {
     thickness: 0,
     projection: "maximum",
     hasCrosshair: true,
+    hasMarks: false,
     volume: {
       mode,
       density,

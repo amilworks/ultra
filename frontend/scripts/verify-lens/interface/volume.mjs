@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 
 import { expectSoon } from "./app.mjs";
-import { CELLS, DARK } from "./files.mjs";
+import { CELLS, DARK, TISSUE } from "./files.mjs";
 import { chooseView, dragFrom, open, openUnknown, pointAway } from "./hands.mjs";
 import { expectSight, linesIn } from "./screen.mjs";
 import { SEEN_FROM, turned } from "./sight.mjs";
@@ -133,6 +133,17 @@ export const VOLUME = [
       await page.getByRole("radio", { name: "Tilted" }).click();
       sight = { ...sight, turn: SEEN_FROM.Tilted };
       await expectSight(visitor, `${this.name}, averages from the side`, sight);
+    },
+  },
+  {
+    name: "tissue in a white block is an average at first, which shows what is within",
+    isOnce: true,
+    async run(visitor) {
+      const seen = await openUnknown(visitor, this.name, TISSUE);
+      await chooseView(visitor, "Volume");
+      const projection = visitor.page.getByRole("combobox", { name: "Projection" });
+      await projection.getByText("Average").waitFor();
+      await expectSight(visitor, this.name, { ...seen, view: "volume", mode: "mean" });
     },
   },
 ];

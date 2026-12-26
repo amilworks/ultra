@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CELLS,
+  COLOR_STACK,
   DEEP_PHOTO,
   fileLike,
   ORGANS,
@@ -12,6 +13,7 @@ import {
 import { firstState } from "./first";
 import {
   all,
+  chooseActive,
   chooseView,
   setCut,
   setDrawing,
@@ -105,6 +107,28 @@ describe("the engine is asked for the channels in the picture", () => {
     const window = { low: 0, high: 4095 };
     const { channels } = viewOf(DEEP_PHOTO, setWindow(0, window));
     expect(channels?.map((color) => color.window)).toEqual([window, window, window]);
+  });
+});
+
+describe("values outside of the window are marked", () => {
+  const marksIn = (view: ReturnType<typeof viewOf>) => view.channels.map(({ marks }) => marks);
+
+  it("if somebody wants it, in the channel whose contrast is set", () => {
+    const [isOn] = [setDrawing({ hasMarks: true })];
+    expect(marksIn(viewOf(CELLS))).toEqual([undefined, undefined, undefined]);
+    expect(marksIn(viewOf(CELLS, isOn))).toEqual([true, undefined, undefined]);
+    expect(marksIn(viewOf(CELLS, isOn, chooseActive(1)))).toEqual([undefined, true, undefined]);
+  });
+
+  it("in all three colours of a picture, because they have one window", () => {
+    const marks = marksIn(viewOf(COLOR_STACK, setDrawing({ hasMarks: true })));
+    expect(marks).toEqual([true, true, true]);
+  });
+
+  it("but not where the window has no width: there nearly everything is outside", () => {
+    const threshold = setWindow(0, { low: 50, high: 50 });
+    const marks = marksIn(viewOf(CELLS, setDrawing({ hasMarks: true }), threshold));
+    expect(marks).toEqual([undefined, undefined, undefined]);
   });
 });
 

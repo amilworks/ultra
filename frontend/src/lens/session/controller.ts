@@ -5,14 +5,15 @@ import { LensDocumentError, loadDocument } from "../engine/document";
 import { pause } from "../engine/http";
 import type { LensDocument } from "../engine/protocol";
 import { firstState } from "../model/first";
-import { describeFile, isSameGrid } from "../model/source";
-import { continueFrom, isSameKind } from "../model/state";
+import { describeFile, isSameGrid, type LensFile } from "../model/source";
+import { continueFrom, isSameKind, type LensState } from "../model/state";
+import { kindsOf, toneOf, withTones } from "../model/tone";
 import { refusedPicture } from "../model/words";
 import { preferences } from "../preferences";
 import { createStore, type Store } from "../store";
-import type { Meaning, Memory } from "./memory";
+import type { CommonContrast, Meaning, Memory } from "./memory";
 import { Seat } from "./park";
-import { LensSession } from "./session";
+import { LensSession, type Kept } from "./session";
 import { followSurface, type SurfaceWatch } from "./surface";
 
 /** So many pictures are remembered. */
@@ -23,6 +24,8 @@ const FOLLOW_MS = 1000;
 export interface FileRequest {
   /** Names the file. What was set is kept under this name. */
   key: string;
+  /** The names of all files that are open together with it, and its own. */
+  row: string[];
   /** Where its description is. */
   url: string;
   /** For every request, such as an API key. */
@@ -64,12 +67,25 @@ interface Facts {
   };
 }
 
+/** Whether all files that are open together have one contrast. */
+export interface Common {
+  isOn: boolean;
+  /** The channels of the open file of which no other has had the like, once there was another. */
+  alone: number[];
+}
+
 /** The open file, and what is needed to remember it. */
 interface Shown {
   session: LensSession;
-  /** Names the picture, and the picture with this meaning of its numbers. For each meaning it
-   * has settings of its own. */
-  names: { picture: string; kept: string };
+  /** Names the file. */
+  key: string;
+  /** The contrast that it has in common with others. */
+  common: CommonContrast | null;
+  /** How it looked before it had that one, or would look without. */
+  own: Pick<LensState, "channels" | "hasMarks"> | null;
+  /** `kept` names the picture with this meaning of its numbers. For each meaning it has settings of
+   * its own. `picture` names it whatever they mean. */
+  names: { kept: string; picture: string };
   version: string;
 }
 
@@ -100,8 +116,16 @@ const addressOf = (url: string, choices: { image?: string; semantics?: Meaning }
   return `${url}${url.includes("?") ? "&" : "?"}${new URLSearchParams(chosen).toString()}`;
 };
 
+/** The channels of a picture of which none of the others has the like, once there is another. */
+const aloneIn = (file: LensFile, others: LensFile[]): number[] => {
+  if (others.length === 0) return [];
+  const known = new Set(others.flatMap(kindsOf));
+  return kindsOf(file).flatMap((kind, channel) => (known.has(kind) ? [] : [channel]));
+};
+
 export class LensController {
   readonly status: Store<Status> = createStore<Status>({ kind: "opening" });
+  readonly common: Store<Common> = createStore<Common>({ isOn: false, alone: [] });
   /** The element of the page that the engine fills. */
   private stage: HTMLElement | null = null;
   private seat: Seat | null = null;
@@ -201,6 +225,23 @@ export class LensController {
     void this.load(meaning);
   }
 
+  /** Gives all files that are open together the contrast of this one from now on, or gives the
+   * others their own back. What is on screen stays as it is. */
+  setCommon(isOn: boolean): void {
+    if (!this.shown || !this.request) return;
+    const { commons } = this.memory;
+    for (const [file, one] of commons) {
+      if (one === this.shown.common) commons.delete(file);
+    }
+    const common: CommonContrast | null = isOn ? { tones: new Map(), hasMarks: false } : null;
+    if (common) {
+      for (const file of this.request.row) commons.set(file, common);
+    }
+    this.shown.common = common;
+    this.shown.own = common && this.shown.session.state.get();
+    this.tellCommon(this.shown);
+  }
+
   private readonly events: EngineEvents = {
     onReport: (report) => {
       this.isStartedAgain = false;
@@ -233,17 +274,39 @@ export class LensController {
     this.opening?.abort();
     this.opening = null;
     if (this.shown) {
-      const { session, names, version } = this.shown;
+      const { key, names, version } = this.shown;
       const { kept } = this.memory;
       kept.delete(names.kept);
-      kept.set(names.kept, { ...session.keep(), version });
+      kept.set(names.kept, { ...this.keep(this.shown), version, key, picture: names.picture });
       // The one that was left longest ago is forgotten.
       if (kept.size > MOST_KEPT) kept.delete([...kept.keys()][0]);
-      session.close();
+      this.shown.session.close();
       this.shown = null;
     }
     this.seat?.engine.close();
     this.status.set({ kind: "opening" });
+  }
+
+  /** What is needed to go on with a file later. If it has the contrast of all files, they get it as
+   * it is now, and what is kept is its own. */
+  private keep({ session, common, own }: Shown): Kept {
+    const kept = session.keep();
+    if (!common || !own) return kept;
+    const { file, state } = kept;
+    for (const [channel, kind] of kindsOf(file).entries()) {
+      if (session.windows.isSettled(channel)) {
+        // A file with several channels says nothing about the colour of a single one.
+        const before = common.tones.get(kind);
+        const tone = toneOf(file, state.channels[channel]);
+        common.tones.set(kind, { ...before, ...tone });
+      }
+    }
+    common.hasMarks = state.hasMarks;
+    const channels = state.channels.map((look, n) => ({
+      ...look,
+      ...toneOf(file, own.channels[n]),
+    }));
+    return { ...kept, state: { ...state, channels, hasMarks: own.hasMarks } };
   }
 
   /** Opens the present file. The server is told what its numbers are, if somebody has said so,
@@ -314,7 +377,7 @@ export class LensController {
 
   private async show(
     document: LensDocument,
-    { key }: FileRequest,
+    { key, row }: FileRequest,
     signal: AbortSignal,
   ): Promise<void> {
     const engine = this.seat?.engine;
@@ -325,21 +388,26 @@ export class LensController {
     signal.throwIfAborted();
 
     const { images, info } = file.opened;
-    const name = nameOf(key, facts);
-    const names = { picture: name, kept: `${name} ${info.semantics}` };
+    const picture = nameOf(key, facts);
+    const names = { kept: `${picture} ${info.semantics}`, picture };
     // What was set for this file holds. But the place is the one that was looked at last in a
     // file with its samples at the same places.
     const kept = this.memory.kept.get(names.kept);
     const own = kept && isSameKind(kept.file, file) ? kept : undefined;
     const near = [...this.memory.kept.values()].reverse().find((one) => isSameGrid(one.file, file));
     const first = own?.state ?? firstState(file);
+    const placed = near ? continueFrom(near)(first, file) : first;
+    const common = file.hasContrast ? this.commonOf(row) : null;
     const session = new LensSession(file, engine, {
-      state: near ? continueFrom(near)(first, file) : first,
+      state: common ? withTones(common)(placed, file) : placed,
       cameras: near?.cameras ?? [],
       findings: own?.version === version ? own.findings : undefined,
+      isNew: !own,
       convention: preferences.get().convention,
     });
-    this.shown = { session, names, version };
+    const shown = { session, key, common, own: common && first, names, version };
+    this.shown = shown;
+    this.tellCommon(shown);
     const { refused } = this;
     this.refused = null;
     if (refused) {
@@ -349,6 +417,28 @@ export class LensController {
     this.status.set({ kind: "open", session, picture: images.length > 1 ? image : "" });
     // Whoever has heard that has made room for the panel of the file, or taken it back.
     this.watch?.measure();
+  }
+
+  /** The contrast that all files of a row have. A file that is opened beside one of them has it as
+   * well. */
+  private commonOf(row: string[]): CommonContrast | null {
+    const { commons } = this.memory;
+    const common = row.map((file) => commons.get(file)).find((one) => one);
+    if (!common) return null;
+    for (const file of row) commons.set(file, common);
+    return common;
+  }
+
+  /** Says whether the open file has its contrast in common with others, and for which channels none
+   * of these has one like it. Those that were open before it was switched on count as well. */
+  private tellCommon({ session, common, names }: Shown): void {
+    const { kept, commons } = this.memory;
+    const others = [...kept.values()].filter(
+      ({ file, key, picture }) =>
+        file.hasContrast && picture !== names.picture && commons.get(key) === common,
+    );
+    const alone = aloneIn(session.file, others.map(({ file }) => file));
+    this.common.set({ isOn: common !== null, alone });
   }
 
   private fail(error: unknown): void {

@@ -4,6 +4,7 @@ import type { ChannelReport, Contrast, DisplayWindow, Vec2 } from "../engine/pro
 import {
   chooseActive,
   chooseView,
+  setCut,
   setLook,
   setSlice,
   setWindow,
@@ -29,6 +30,7 @@ const ONE: FileLike = { ...DIM, channels: [{ name: "A" }] };
 const WHOLE: DisplayWindow = { low: 0, high: 65_535 };
 
 const windowOf = (session: LensSession, channel = 0) => session.state.get().channels[channel];
+const searched = (session: LensSession) => session.windows.searches.get().map(({ name }) => name);
 const settled = () => vi.advanceTimersByTimeAsync(0);
 const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 
@@ -640,11 +642,11 @@ describe("Auto", () => {
     const { session, engine } = sessionFor({ ...ONE, channels: [{ window: { low: 1, high: 2 } }] });
     void session.windows.setAuto(0);
     void session.windows.setAuto(0);
-    expect(session.windows.searches.get()).toEqual([0]);
+    expect(searched(session)).toEqual(["Auto"]);
     expect(engine.contrasts).toHaveLength(1);
     engine.contrasts[0].answer(found(20, 30));
     await settled();
-    expect(session.windows.searches.get()).toEqual([]);
+    expect(searched(session)).toEqual([]);
     expect(windowOf(session).window).toEqual({ low: 20, high: 30 });
   });
 
@@ -652,9 +654,9 @@ describe("Auto", () => {
     const { session, engine } = sessionFor({ ...ONE, channels: [{ window: { low: 1, high: 2 } }] });
     void session.windows.setAuto(0);
     session.apply(setLook(0, { gamma: 2 }));
-    expect(session.windows.searches.get()).toEqual([0]);
+    expect(searched(session)).toEqual(["Auto"]);
     session.apply(setWindow(0, { low: 5, high: 6 }));
-    expect(session.windows.searches.get()).toEqual([]);
+    expect(searched(session)).toEqual([]);
     engine.contrasts[0].answer(found(20, 30));
     await settled();
     expect(windowOf(session)).toMatchObject({ window: { low: 5, high: 6 }, gamma: 2 });
@@ -665,11 +667,11 @@ describe("Auto", () => {
     void session.windows.setAuto(0);
     session.apply(setWindow(0, { low: 5, high: 6 }));
     void session.windows.setAuto(0);
-    expect(session.windows.searches.get()).toEqual([0]);
+    expect(searched(session)).toEqual(["Auto"]);
     expect(engine.contrasts).toHaveLength(1);
     engine.contrasts[0].answer(found(20, 30));
     await settled();
-    expect(session.windows.searches.get()).toEqual([]);
+    expect(searched(session)).toEqual([]);
     expect(windowOf(session).window).toEqual({ low: 20, high: 30 });
   });
 
@@ -678,10 +680,10 @@ describe("Auto", () => {
     loaded(session);
     void session.windows.setAuto(0);
     expect(engine.contrasts).toHaveLength(1);
-    expect(session.windows.searches.get()).toEqual([0]);
+    expect(searched(session)).toEqual(["Auto"]);
     engine.contrasts[0].answer(found(20, 30));
     await settled();
-    expect(session.windows.searches.get()).toEqual([]);
+    expect(searched(session)).toEqual([]);
     expect(windowOf(session).window).toEqual({ low: 20, high: 30 });
   });
 
@@ -696,7 +698,7 @@ describe("Auto", () => {
     expect(windowOf(session)).toMatchObject(forNow(40, 50));
     await wait(1000);
     expect(asked(engine, false)).toEqual([0]);
-    expect(session.windows.searches.get()).toEqual([0]);
+    expect(searched(session)).toEqual(["Auto"]);
     engine.contrasts[0].answer(found(20, 30));
     await settled();
     expect(windowOf(session)).toMatchObject(final(20, 30));
@@ -743,9 +745,165 @@ describe("Auto", () => {
     engine.contrasts[0].fail(new Error("offline"));
     await settled();
     expect(windowOf(session).window).toEqual({ low: 1, high: 2 });
-    expect(session.windows.searches.get()).toEqual([]);
+    expect(searched(session)).toEqual([]);
     void session.windows.setAuto(0);
     expect(engine.contrasts).toHaveLength(2);
+  });
+});
+
+describe("In view", () => {
+  const SET: FileLike = { ...ONE, channels: [{ window: { low: 1, high: 2 } }] };
+  const WHOLE_SLICE = { time: 0, level: 0, from: [0, 0, 20], to: [512, 512, 21] };
+  const answered = async (engine: RecordingEngine, ...answers: Contrast[]) => {
+    for (const [n, { answer }] of engine.contrastsInSight.entries()) {
+      answer(answers[n] ?? answers[0]);
+    }
+    await settled();
+  };
+
+  it("sets the window that the samples on screen give", async () => {
+    const { session, engine } = sessionFor(SET);
+    loaded(session);
+    void session.windows.setInView(0);
+    expect(searched(session)).toEqual(["In view"]);
+    expect(engine.contrastsInSight).toMatchObject([{ channel: 0, sight: WHOLE_SLICE }]);
+    await answered(engine, found(20, 30));
+    expect(searched(session)).toEqual([]);
+    expect(windowOf(session)).toMatchObject(final(20, 30));
+    const window = { low: 20, high: 30 };
+    expect(session.windows.inView.get()).toMatchObject([{ channel: 0, window }]);
+  });
+
+  it("looks at nothing before anything is on screen", () => {
+    const { session, engine } = sessionFor(SET);
+    void session.windows.setInView(0);
+    expect(searched(session)).toEqual([]);
+    expect(engine.contrastsInSight).toEqual([]);
+  });
+
+  it("does not follow another slice, but can be asked for again there", async () => {
+    const { session, engine } = sessionFor(SET);
+    loaded(session);
+    void session.windows.setInView(0);
+    await answered(engine, found(20, 30));
+    loaded(session);
+    expect(session.windows.inView.get()).toHaveLength(1);
+    session.apply(setSlice(2, 21));
+    loaded(session);
+    expect(session.windows.inView.get()).toEqual([]);
+    expect(windowOf(session)).toMatchObject(final(20, 30));
+    void session.windows.setInView(0);
+    expect(engine.contrastsInSight.map(({ sight }) => sight.from[2])).toEqual([20, 21]);
+  });
+
+  it("is what was asked for, also if another slice comes before the answer", async () => {
+    const { session, engine } = sessionFor(SET);
+    loaded(session);
+    void session.windows.setInView(0);
+    session.apply(setSlice(2, 21));
+    loaded(session);
+    await answered(engine, found(20, 30));
+    expect(windowOf(session)).toMatchObject(final(20, 30));
+    expect(session.windows.inView.get()).toEqual([]);
+  });
+
+  it("stays the same while finer samples of the same place arrive", async () => {
+    const { session, engine } = sessionFor(SET);
+    loaded(session);
+    void session.windows.setInView(0);
+    await answered(engine, found(20, 30));
+    const whole = reportOn(session);
+    const [viewport] = whole.viewports;
+    const detail = { ...viewport.detail, level: 1 };
+    session.onReport({ ...whole, viewports: [{ ...viewport, detail }] });
+    expect(session.windows.inView.get()).toHaveLength(1);
+  });
+
+  it("holds what is seen in all three slices, and in all three colours", async () => {
+    const slices = sessionFor(SET, { view: "slices" });
+    loaded(slices.session);
+    void slices.session.windows.setInView(0);
+    // The volume beside them holds everything, and does not count.
+    const asked = slices.engine.contrastsInSight;
+    expect(asked.map(({ sight }) => sight.from)).toEqual([
+      [0, 0, 20],
+      [0, 256, 0],
+      [256, 0, 0],
+    ]);
+    [found(20, 30), found(5, 25), NONE].forEach((one, n) => asked[n].answer(one));
+    await settled();
+    expect(windowOf(slices.session).window).toEqual({ low: 5, high: 30 });
+
+    const channels = Array(3).fill({ window: { low: 0, high: 9 } });
+    const picture = sessionFor({ ...COLOR_STACK, channels });
+    loaded(picture.session);
+    void picture.session.windows.setInView(0);
+    expect(picture.engine.contrastsInSight.map(({ channel }) => channel)).toEqual([0, 1, 2]);
+    await answered(picture.engine, found(0, 30), found(0, 50), found(0, 40));
+    expect([0, 1, 2].map((color) => windowOf(picture.session, color).window?.high)).toEqual([
+      50, 50, 50,
+    ]);
+  });
+
+  it("is what the cutaway has left of a volume, however that is turned", async () => {
+    const { session, engine } = sessionFor(SET, { view: "volume" });
+    session.apply(setCut(2, [5, 9]));
+    loaded(session);
+    void session.windows.setInView(0);
+    const [{ sight }] = engine.contrastsInSight;
+    expect([sight.from, sight.to]).toEqual([[0, 0, 5], [512, 512, 10]]);
+    await answered(engine, found(20, 30));
+    loaded(session);
+    expect(session.windows.inView.get()).toHaveLength(1);
+    session.apply(setCut(2, [5, 8]));
+    loaded(session);
+    expect(session.windows.inView.get()).toEqual([]);
+  });
+
+  it("changes nothing if there is no difference, or if the look fails", async () => {
+    const { session, engine } = sessionFor(SET);
+    loaded(session);
+    void session.windows.setInView(0);
+    await answered(engine, NONE);
+    void session.windows.setInView(0);
+    engine.contrastsInSight[1].fail(new Error("too large"));
+    await settled();
+    expect(windowOf(session)).toMatchObject(final(1, 2));
+    expect([searched(session), session.windows.inView.get()]).toEqual([[], []]);
+  });
+
+  it("gives way to what somebody has chosen in the meantime, and so does Auto to it", async () => {
+    const { session, engine } = sessionFor(SET);
+    loaded(session);
+    void session.windows.setInView(0);
+    session.apply(setWindow(0, { low: 5, high: 6 }));
+    expect(searched(session)).toEqual([]);
+    await answered(engine, found(20, 30));
+    expect(windowOf(session)).toMatchObject(final(5, 6));
+
+    void session.windows.setAuto(0);
+    void session.windows.setInView(0);
+    expect(searched(session)).toEqual(["In view"]);
+    engine.contrastsInSight[1].answer(found(40, 50));
+    engine.contrasts[0].answer(found(60, 70));
+    await settled();
+    expect(windowOf(session)).toMatchObject(final(40, 50));
+    expect(session.windows.inView.get()).toMatchObject([{ window: { low: 40, high: 50 } }]);
+  });
+
+  it("comes also if the window of a new file is found, or gets better, before that", async () => {
+    const { session, engine } = sessionFor(ONE);
+    loaded(session);
+    void session.windows.setInView(0);
+    await wait(50);
+    engine.contrasts[0].answer(glimpse(40, 50));
+    await settled();
+    engine.contrasts[1].answer(found(60, 70));
+    await settled();
+    expect(windowOf(session)).toMatchObject(final(60, 70));
+    expect(searched(session)).toEqual(["In view"]);
+    await answered(engine, found(20, 30));
+    expect(windowOf(session)).toMatchObject(final(20, 30));
   });
 });
 

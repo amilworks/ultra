@@ -15,8 +15,10 @@ import { chooseActive } from "../../model/state";
 import { useStore } from "../../store";
 import { useLens } from "../context";
 import { ColorSelect } from "./ColorSelect";
+import { Marks } from "./Marks";
 import { MoreContrast } from "./MoreContrast";
 import { NamedWindows } from "./NamedWindows";
+import { SameForAll } from "./SameForAll";
 import { Swatch } from "./Swatch";
 import { WindowFields } from "./WindowFields";
 import { WindowLine } from "./WindowLine";
@@ -36,7 +38,10 @@ export function Contrast() {
       <WindowLine channel={channel} />
       <WindowFields channel={channel} />
       <NamedWindows channel={channel} />
-      {isRgb ? null : (
+      <SameForAll channel={channel} />
+      {isRgb ? (
+        <Marks />
+      ) : (
         <MoreContrast channel={channel} isOpen={isMoreOpen} onOpenChange={setMoreOpen} />
       )}
     </ViewerPanelGroup>

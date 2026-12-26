@@ -99,24 +99,31 @@ describe("it is surely CT", () => {
 });
 
 describe("the windows on offer", () => {
-  const found = { auto: from(10, 90), seen: from(0, 100), isFlat: false };
+  const found = { ...NOTHING_FOUND, auto: from(10, 90), seen: from(0, 100) };
   const names = (file: ReturnType<typeof fileLike>, findings = found) =>
-    namedWindows(file, 0, findings).map(({ name }) => name);
+    namedWindows(file, 0, findings, null).map(({ name }) => name);
 
-  it("are Auto and Full, and the one in the file", () => {
-    expect(namedWindows(fileLike(CELLS), 0, found)).toEqual([
+  it("are those of the whole channel, the one for what is in view and the one in the file", () => {
+    expect(namedWindows(fileLike(CELLS), 0, found, from(30, 40))).toEqual([
       { name: "Auto", window: from(10, 90) },
       { name: "Full", window: from(0, 100) },
+      { name: "In view", window: from(30, 40) },
       { name: "As in the file", window: from(100, 2000) },
     ]);
-    expect(names(scan)).toEqual(["Auto", "Full"]);
-    expect(namedWindows(scan, 0, NOTHING_FOUND).map(({ window }) => window)).toEqual([null, null]);
+    expect(names(scan)).toEqual(["Auto", "Full", "In view"]);
+  });
+
+  it("have none for what is in view of a CT, which has its own", () => {
+    expect(names(scan, { ...found, seen: from(-1024, 900) })).not.toContain("In view");
+    // Before anything was seen, it might be CT.
+    const windows = namedWindows(scan, 0, NOTHING_FOUND, null).map(({ window }) => window);
+    expect(windows).toEqual([null, null]);
   });
 
   it("have the one that holds the colours of a picture, if the file has it for all three", () => {
     const inFile = (...windows: (DisplayWindow | null)[]) => {
       const channels = windows.map((window) => ({ window }));
-      const offers = namedWindows(fileLike({ ...DEEP_PHOTO, channels }), 0, found);
+      const offers = namedWindows(fileLike({ ...DEEP_PHOTO, channels }), 0, found, null);
       return offers.find(({ name }) => name === "As in the file")?.window;
     };
     expect(inFile(from(5, 500), from(9, 900), from(7, 700))).toEqual(from(5, 900));
@@ -124,8 +131,10 @@ describe("the windows on offer", () => {
   });
 
   it("have the whole range for colours of 8 bits, which other programs show like that", () => {
-    const inFile = (like: FileLike) =>
-      namedWindows(fileLike(like), 0, found).find(({ name }) => name === "As in the file")?.window;
+    const inFile = (like: FileLike) => {
+      const offers = namedWindows(fileLike(like), 0, found, null);
+      return offers.find(({ name }) => name === "As in the file")?.window;
+    };
     const channels = [5, 9, 7].map((low) => ({ window: from(low, 100) }));
     expect(inFile(COLOR_STACK)).toEqual(from(0, 255));
     expect(inFile({ ...PHOTO, times: 2 })).toEqual(from(0, 255));
@@ -297,6 +306,7 @@ const look = (window: DisplayWindow | null, gamma = 1, invert = false): ChannelL
   gamma,
   invert,
   isProvisional: false,
+  isChosen: false,
   color: { map: "gray" },
 });
 

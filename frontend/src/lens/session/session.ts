@@ -13,6 +13,7 @@ import type {
   CapturedPixels,
   Failure,
   Gesture,
+  InSight,
   PlaneReport,
   Report,
   Stage,
@@ -21,12 +22,14 @@ import type {
   View,
 } from "../engine/protocol";
 import type { ChannelFindings } from "../model/contrast";
+import { inSight } from "../model/inSight";
 import {
   axisOf,
   layTiles,
   middleOf,
   tileAt,
   toStage,
+  VOLUME,
   type Surface,
   type Tile,
 } from "../model/layout";
@@ -36,6 +39,7 @@ import type { Edit, LensState, Spot } from "../model/state";
 import { slicesIn, toView, type Convention } from "../model/view";
 import { isEnd } from "../model/words";
 import { createStore, isAlike, type Store } from "../store";
+import { Beginning } from "./beginning";
 import { Notices } from "./notices";
 import { patiently } from "./patience";
 import { Readings, type Place, type Reader } from "./readings";
@@ -43,7 +47,15 @@ import { Windows } from "./windows";
 
 export type SessionEngine = Pick<
   LensEngine,
-  "setView" | "setStage" | "gesture" | "retry" | "probe" | "measure" | "contrast" | "capture"
+  | "setView"
+  | "setStage"
+  | "gesture"
+  | "retry"
+  | "probe"
+  | "measure"
+  | "contrast"
+  | "contrastInSight"
+  | "capture"
 >;
 
 export interface KeptCamera {
@@ -83,6 +95,7 @@ export class LensSession {
   readonly readings: Readings;
   readonly notices: Notices;
 
+  private readonly beginning: Beginning | null;
   private readonly cameras = new Map<Camera["kind"], KeptCamera>();
   private convention: Convention;
   private surface: Surface | null = null;
@@ -103,25 +116,33 @@ export class LensSession {
   constructor(
     readonly file: LensFile,
     private readonly engine: SessionEngine,
-    { state, cameras, findings, convention }: {
+    { state, cameras, findings, isNew, convention }: {
       state: LensState;
       cameras: KeptCamera[];
       findings?: ChannelFindings[];
+      /** Whether it has not been open before. */
+      isNew: boolean;
       convention: Convention;
     },
   ) {
     this.convention = convention;
     this.state = createStore(state);
     this.notices = new Notices(file);
-    const source: Pick<SessionEngine, "probe" | "measure" | "contrast"> = {
+    const source: Pick<SessionEngine, "probe" | "measure" | "contrast" | "contrastInSight"> = {
       probe: (time, index, channels, signal) =>
         this.hear((until) => engine.probe(time, index, channels, until), signal),
       measure: (channel, question, signal) =>
         this.hear((until) => engine.measure(channel, question, until), signal),
       contrast: (channel, question, signal) =>
         this.hear((until) => engine.contrast(channel, question, until), signal),
+      contrastInSight: (channel, sight, signal) =>
+        this.hear((until) => engine.contrastInSight(channel, sight, until), signal),
     };
-    this.windows = new Windows(file, source, this.state, (edit) => this.apply(edit), findings);
+    const apply = (edit: Edit) => this.apply(edit);
+    const sights = () => this.sights();
+    this.windows = new Windows(file, source, this.state, apply, sights, findings);
+    this.beginning = isNew ? new Beginning(this) : null;
+    this.windows.findings.subscribe(() => this.beginning?.update());
     this.readings = new Readings(source);
     for (const { camera, fitted } of cameras) {
       this.cameras.set(camera.kind, { camera, fitted });
@@ -153,6 +174,7 @@ export class LensSession {
     this.state.set(state);
     this.arrange();
     this.windows.onEdit();
+    this.beginning?.update();
     this.refreshNotices();
     this.readAtPlace();
     this.schedule();
@@ -229,9 +251,13 @@ export class LensSession {
   /** Where the slice of a tile lies. The same tile has another place in another view, so this
    * is not known before the engine has reported about the tiles as they are now. */
   planeOf(tile: Tile): PlaneReport | null {
-    const report = this.report.get();
-    const isCurrent = isAlike(idsOf(report?.viewports), idsOf(this.tiles.get()));
-    return isCurrent && !this.isClosed ? (viewportOf(report, tile.id)?.plane ?? null) : null;
+    return this.isCurrent() ? (viewportOf(this.report.get(), tile.id)?.plane ?? null) : null;
+  }
+
+  /** Whether the report is about the pictures that are on the stage now. */
+  private isCurrent(): boolean {
+    const [reported, present] = [this.report.get()?.viewports, this.tiles.get()].map(idsOf);
+    return !this.isClosed && isAlike(reported, present);
   }
 
   /** The place in the data under a pixel of the stage. `null` where there is no slice, and as
@@ -261,6 +287,14 @@ export class LensSession {
     if (!plane || (view === "2d" && !isPointSet)) return null;
     const pixel = pixelOf(plane.frame, point);
     return isOnTile(tile, pixel) ? pixel : null;
+  }
+
+  /** What is on screen of every slice, or of the volume, if that is not only beside them. */
+  sights(): InSight[] {
+    if (!this.isCurrent()) return [];
+    const { view, volume } = this.state.get();
+    const tiles = this.tiles.get().filter(({ id }) => id !== VOLUME || view === "volume");
+    return tiles.flatMap((tile) => inSight(this.file, volume, this.report.get(), tile) ?? []);
   }
 
   /** What reads the place that is under a pixel of the stage now, wherever the pointer goes
@@ -306,6 +340,7 @@ export class LensSession {
     const before = this.report.get();
     this.report.set(report);
     this.windows.onReport(report);
+    this.beginning?.update();
     this.refreshNotices();
     // What could not be read may be there now.
     this.readAtPlace(Boolean(before?.problem) && !report.problem);

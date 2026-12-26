@@ -90,7 +90,7 @@ export const describeFile = (opened: Opened): LensFile => {
 };
 
 /** Some files have names that consist of spaces. */
-const nameInFile = ({ name }: SourceChannel): string | undefined => name?.trim();
+export const nameInFile = ({ name }: SourceChannel): string | undefined => name?.trim();
 
 /** Whether there is anything to set. A photo has nothing. */
 export const hasPanel = ({ isLabels, hasContrast, hasDepth, opened }: LensFile): boolean =>

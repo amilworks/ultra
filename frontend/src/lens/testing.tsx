@@ -9,6 +9,7 @@ import type {
   DisplayWindow,
   Gesture,
   Histogram,
+  InSight,
   Report,
   SampleValue,
   Stage,
@@ -68,6 +69,7 @@ export class RecordingEngine implements SessionEngine {
     range: DisplayWindow | null;
   })[] = [];
   readonly contrasts: (Question<Contrast> & { channel: number; isGlance: boolean })[] = [];
+  readonly contrastsInSight: (Question<Contrast> & { channel: number; sight: InSight })[] = [];
 
   setStage(stage: Stage): void {
     this.told.push({ stage });
@@ -98,6 +100,9 @@ export class RecordingEngine implements SessionEngine {
   ) {
     return ask(this.contrasts, signal, { channel, isGlance });
   }
+  contrastInSight(channel: number, sight: InSight, signal?: AbortSignal) {
+    return ask(this.contrastsInSight, signal, { channel, sight });
+  }
   capture() {
     return Promise.resolve({
       width: 1,
@@ -120,6 +125,7 @@ export const sessionFor = (
   like: FileLike,
   change: Partial<LensState> = {},
   findings?: ChannelFindings[],
+  { isNew = true }: { isNew?: boolean } = {},
 ): { session: LensSession; engine: RecordingEngine; file: LensFile } => {
   const file = fileLike(like);
   const engine = new RecordingEngine();
@@ -127,6 +133,7 @@ export const sessionFor = (
     state: { ...firstState(file), ...change },
     cameras: [],
     findings,
+    isNew,
     convention: "neurological",
   });
   sessions.push(session);
@@ -225,14 +232,14 @@ export const reportOn = (session: LensSession, change: Partial<Report> = {}): Re
 export const renderInLens = (
   part: ReactNode,
   session: LensSession,
-  { picture = "" }: { picture?: string } = {},
+  { picture = "", hasOthers = false }: { picture?: string; hasOthers?: boolean } = {},
 ): RenderResult & { said: string[]; controller: LensController } => {
   const said: string[] = [];
   const controller = new LensController(createMemory());
   const say = (text: string) => said.push(text);
   const result = render(part, {
     wrapper: ({ children }: { children: ReactNode }) => (
-      <LensProvider value={{ session, picture, controller, portal: document.body, say }}>
+      <LensProvider value={{ session, picture, hasOthers, controller, portal: document.body, say }}>
         {children}
       </LensProvider>
     ),

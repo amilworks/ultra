@@ -5,6 +5,7 @@ import type {
   Contrast,
   DisplayWindow,
   Histogram,
+  InSight,
   Report,
 } from "../engine/protocol";
 import {
@@ -19,7 +20,14 @@ import {
   type ChannelFindings,
 } from "../model/contrast";
 import type { LensFile } from "../model/source";
-import { awaitsWindow, findWindow, setWindow, type Edit, type LensState } from "../model/state";
+import {
+  awaitsWindow,
+  findWindow,
+  followWindow,
+  setWindow,
+  type Edit,
+  type LensState,
+} from "../model/state";
 import { createStore, isAlike, type Store } from "../store";
 import { patiently } from "./patience";
 
@@ -32,9 +40,16 @@ export interface ContrastLine {
 }
 
 export interface WindowSource {
+  /** Judges a channel by samples from the whole file. */
   contrast(
     channel: number,
     question: { isGlance: boolean },
+    signal: AbortSignal,
+  ): Promise<Contrast | null>;
+  /** The same by samples from what is on screen. */
+  contrastInSight(
+    channel: number,
+    sight: InSight,
     signal: AbortSignal,
   ): Promise<Contrast | null>;
   measure(
@@ -69,6 +84,11 @@ const forAllColors = (source: WindowSource, colors: number[]): WindowSource => (
       await Promise.all(colors.map((color) => source.contrast(color, question, signal))),
       oneOfBoth,
     ),
+  contrastInSight: async (_, sight, signal) =>
+    combined(
+      await Promise.all(colors.map((color) => source.contrastInSight(color, sight, signal))),
+      oneOfBoth,
+    ),
   measure: async (_, question, signal) =>
     combined(
       await Promise.all(colors.map((color) => source.measure(color, question, signal))),
@@ -94,13 +114,35 @@ const hasArrived = (parts: ChannelReport[]): boolean =>
   parts.every(({ pending }) => pending === 0) &&
   parts.some(({ range, failed }) => range !== null || failed === 0);
 
+/** A window that somebody has asked for by its name, and that has to be found first. */
+export interface Search {
+  channel: number;
+  name: "Auto" | "In view";
+  /** What the channel had when that was. */
+  before: DisplayWindow | null;
+}
+
+/** The window that what is on screen has given. */
+export interface InView {
+  channel: number;
+  sights: InSight[];
+  window: DisplayWindow;
+}
+
+/** Whether the same samples are on screen, no matter from which level they are drawn. */
+const areSame = (some: InSight[], others: InSight[]): boolean => {
+  const samples = (sights: InSight[]) => sights.map((sight) => ({ ...sight, level: 0 }));
+  return isAlike(samples(some), samples(others));
+};
+
 export class Windows {
   readonly findings: Store<ChannelFindings[]>;
   readonly line: Store<ContrastLine | null> = createStore<ContrastLine | null>(null);
-  /** The channels whose window is being looked for because somebody has asked for it. */
-  readonly searches: Store<number[]> = createStore<number[]>([]);
-  /** What they had when that was. */
-  private readonly before = new Map<number, DisplayWindow | null>();
+  /** One for a channel at most. */
+  readonly searches: Store<Search[]> = createStore<Search[]>([]);
+  /** One for a channel at most, and none once something else is on screen, because then the name
+   * stands for that. */
+  readonly inView: Store<InView[]> = createStore<InView[]>([]);
 
   private readonly source: WindowSource;
   /** What a glance at a channel has shown. There is one for each, before its first picture. */
@@ -127,6 +169,8 @@ export class Windows {
     source: WindowSource,
     private readonly state: Store<LensState>,
     private readonly apply: (edit: Edit) => void,
+    /** What is on screen now. */
+    private readonly sights: () => InSight[],
     findings: ChannelFindings[] = file.opened.info.channels.map(() => NOTHING_FOUND),
   ) {
     const { isRgb } = file;
@@ -138,6 +182,9 @@ export class Windows {
   onReport(report: Report): void {
     const { hasContrast, isRgb } = this.file;
     if (!hasContrast) return;
+    const inView = this.inView.get();
+    const left = inView.filter(({ sights }) => areSame(sights, this.sights()));
+    if (left.length < inView.length) this.inView.set(left);
     const seen = report.viewports.flatMap(({ channels }) => channels);
     // The colours of a picture share a window. What is seen of any of them counts for the first.
     const parts = isRgb ? seen.map((part) => ({ ...part, channel: 0 })) : seen;
@@ -171,32 +218,67 @@ export class Windows {
   async setAuto(channel: number): Promise<void> {
     const known = this.findings.get()[channel]?.auto;
     if (known) {
+      this.giveUp(channel);
       this.apply(setWindow(channel, known));
       return;
     }
-    if (this.searches.get().includes(channel)) return;
-    this.before.set(channel, this.windowOf(channel));
-    this.searches.set([...this.searches.get(), channel]);
-    const found = await this.look(channel).then(
-      (auto) => auto ?? this.settleForSight(channel),
-      () => null,
-    );
-    if (!this.searches.get().includes(channel)) return;
-    this.giveUpAuto(channel);
+    await this.find(channel, "Auto", async () => {
+      return (await this.look(channel)) ?? this.settleForSight(channel);
+    });
+  }
+
+  /** Sets the window that what is on screen gives. It does not follow another slice. */
+  async setInView(channel: number): Promise<void> {
+    const sights = this.sights();
+    if (sights.length === 0) return;
+    const { signal } = this.end;
+    const look = (sight: InSight) =>
+      patiently(() => this.source.contrastInSight(channel, sight, signal), signal);
+    await this.find(channel, "In view", async () => {
+      const window = combined(await Promise.all(sights.map(look)), oneOfBoth)?.window;
+      if (window && areSame(sights, this.sights())) {
+        const others = this.inView.get().filter((one) => one.channel !== channel);
+        this.inView.set([...others, { channel, sights, window }]);
+      }
+      return window ?? null;
+    });
+  }
+
+  /** Sets a window once it is found, unless somebody has chosen another one by then. */
+  private async find(
+    channel: number,
+    name: Search["name"],
+    look: () => Promise<DisplayWindow | null>,
+  ): Promise<void> {
+    if (this.searches.get().some((one) => one.channel === channel && one.name === name)) return;
+    const search: Search = { channel, name, before: this.windowOf(channel) };
+    this.giveUp(channel);
+    this.searches.set([...this.searches.get(), search]);
+    const found = await look().catch(() => null);
+    if (!this.searches.get().includes(search)) return;
+    this.giveUp(channel);
     if (found) this.apply(setWindow(channel, found));
   }
 
   /** Who has chosen another window does not want the one any more that is being looked for. */
-  giveUpAuto(channel: number): void {
-    const searches = this.searches.get();
-    if (searches.includes(channel)) this.searches.set(searches.filter((one) => one !== channel));
+  giveUp(channel: number): void {
+    const left = this.searches.get().filter((one) => one.channel !== channel);
+    if (left.length < this.searches.get().length) this.searches.set(left);
   }
 
-  /** Learns what somebody has changed. */
+  /** Whether the window of a channel is good for other files as well: a look at the samples gave
+   * it, or somebody has set it. */
+  isSettled(channel: number): boolean {
+    // What is found out about the colours of a picture is noted for the first of them.
+    const { auto, isFlat } = this.findings.get()[this.file.isRgb ? 0 : channel];
+    return !this.isAwaited(channel) && !(isFlat && this.windowOf(channel) === auto);
+  }
+
+  /** Learns what somebody has changed. A window that was found meanwhile is nobody's choice. */
   onEdit(): void {
-    for (const channel of this.searches.get()) {
-      const isSame = this.windowOf(channel) === this.before.get(channel);
-      if (!isSame && !this.isAwaited(channel)) this.giveUpAuto(channel);
+    for (const { channel, before } of this.searches.get()) {
+      const { window, isChosen } = this.state.get().channels[channel];
+      if (window !== before && isChosen) this.giveUp(channel);
     }
     this.refreshLine();
   }
@@ -268,6 +350,7 @@ export class Windows {
     range: DisplayWindow | null,
     auto: DisplayWindow | null = null,
     isFlat = false,
+    places: ChannelFindings["places"] = null,
   ): void {
     const present = this.findings.get()[channel];
     if (!present) return;
@@ -277,6 +360,7 @@ export class Windows {
       auto: auto ?? present.auto,
       seen: widened(present.seen, widened(black, range)),
       isFlat: auto ? isFlat : present.isFlat,
+      places: places ?? present.places,
     };
     if (isAlike(next, present)) return;
     this.findings.set(this.findings.get().map((other, n) => (n === channel ? next : other)));
@@ -292,7 +376,7 @@ export class Windows {
   /** Whether a channel opens with the window for the brain, if this one was found. Who has asked
    * for Auto gets that. */
   private isForBrain(channel: number, found: DisplayWindow | null = null): boolean {
-    if (this.searches.get().includes(channel)) return false;
+    if (this.searches.get().some((one) => one.channel === channel)) return false;
     const seen = this.findings.get()[channel]?.seen;
     return seen != null && isSurelyCt(this.file, channel, [seen.low, seen.high], found);
   }
@@ -375,11 +459,11 @@ export class Windows {
     if (!isFlat || !inSight || isSameWindow(inSight, auto)) return;
     const isOurs = this.windowOf(channel) === auto;
     this.note(channel, null, inSight, true);
-    if (isOurs) this.apply(setWindow(channel, inSight));
+    if (isOurs) this.apply(followWindow(channel, inSight));
   }
 
   /** Looks at samples from the whole file. `null` if they have no difference. */
-  private look(channel: number): Promise<DisplayWindow | null> {
+  look(channel: number): Promise<DisplayWindow | null> {
     const present = this.looks.get(channel);
     if (present) return present;
     const { signal } = this.end;
@@ -389,8 +473,8 @@ export class Windows {
     const glance = this.glances.get(channel)?.then((some) => (some?.isFinal ? some : all()));
     const look = (glance ?? all())
       .then((contrast) => {
-        const auto = contrast?.window ?? null;
-        this.note(channel, contrast?.range ?? null, auto);
+        const { window: auto = null, range = null, middle = null, outside = null } = contrast ?? {};
+        this.note(channel, range, auto, false, { middle, outside });
         return auto;
       })
       .finally(() => this.looks.delete(channel));

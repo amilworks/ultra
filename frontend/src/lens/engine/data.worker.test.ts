@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { BlockCommand, DataCommand, DataEvent, Opened, ReaderEvent } from "./protocol";
+import type {
+  BlockCommand,
+  DataCommand,
+  DataEvent,
+  InSight,
+  Opened,
+  ReaderEvent,
+} from "./protocol";
 import { Channel, record } from "./standIns";
 
 /** Stands in for the reader: writes down what it is told and says what the test wants. */
@@ -34,6 +41,7 @@ const standIn = () => {
     probe = note("probe");
     measure = note("measure");
     contrast = note("contrast");
+    contrastInSight = note("contrastInSight");
     cancel = note("cancel");
     free = note("free");
   }
@@ -199,6 +207,8 @@ describe("the data worker", () => {
     say({ kind: "measure", id: 3, channel: 1, bins: 64, range: { low: -5, high: 7 } });
     say({ kind: "measure", id: 4, channel: 1, bins: 64, range: null });
     say({ kind: "contrast", id: 6, channel: 2, isGlance: true });
+    const sight = { time: 9, level: 1, from: [1, 2, 3], to: [4, 5, 6] } satisfies InSight;
+    say({ kind: "contrastInSight", id: 7, channel: 2, sight });
     say({ kind: "cancel", id: 6 });
     await settle();
     expect(calls).toEqual([
@@ -206,6 +216,7 @@ describe("the data worker", () => {
       ["measure", jobOf(3), 1, 64, -5, 7],
       ["measure", jobOf(4), 1, 64, undefined, undefined],
       ["contrast", jobOf(6), 2, true],
+      ["contrastInSight", jobOf(7), 2, 9, 1, Uint32Array.of(1, 2, 3, 4, 5, 6)],
       ["cancel", jobOf(6)],
     ]);
     const values = [{ code: "42", physical: 42 }];

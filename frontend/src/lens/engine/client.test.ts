@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { LensRefusedError } from "./client";
-import type { CapturedPixels, Opened, Report } from "./protocol";
+import type { CapturedPixels, InSight, Opened, Report } from "./protocol";
 import {
   build,
   camera,
@@ -421,6 +421,20 @@ describe("a question", () => {
       kind: "cancel",
       id: asked[1][1].id,
     });
+  });
+
+  it("about what is on screen of a channel goes where the others about it go", async () => {
+    const world = build();
+    await settle();
+    await show(world);
+    const sight = { time: 0, level: 1, from: [0, 0, 3], to: [40, 30, 4] } satisfies InSight;
+    const answer = world.engine.contrastInSight(1, sight);
+    const [{ id, ...asked }] = world.datas[1].all("contrastInSight");
+    expect(asked).toEqual({ kind: "contrastInSight", channel: 1, sight });
+    world.datas[1].say({ kind: "contrast", id, contrast: null });
+    await expect(answer).resolves.toBeNull();
+    const broken = world.engine.contrastInSight(1, { ...sight, from: [0, 0, -1] });
+    await expect(broken).rejects.toThrow("not whole numbers");
   });
 
   it("is asked again when a data worker stops, but not for ever", async () => {

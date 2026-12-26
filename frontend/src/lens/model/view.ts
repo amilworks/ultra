@@ -1,7 +1,7 @@
 /** What the engine is asked to show. */
 import type { Vec2, Vec3, View } from "../engine/protocol";
 import { AXES, type LensFile } from "./source";
-import { thresholdIn } from "./contrast";
+import { hasNoWidth, thresholdIn } from "./contrast";
 import type { LensState } from "./state";
 
 export type Convention = NonNullable<View["convention"]>;
@@ -16,15 +16,23 @@ export const slicesIn = ({ size, spacing }: LensFile, thickness: number): Vec3 =
 
 export const toView = (file: LensFile, state: LensState, convention: Convention): View => {
   const { size, isRgb, opened } = file;
-  const { channels, shown, volume } = state;
+  const { channels, shown, active, volume } = state;
+  const hasMarks = state.hasMarks && !hasNoWidth(channels[active].window);
+  /** One channel at a time: nobody could tell of two of them whose marks they are. */
+  const marksOf = (channel: number) =>
+    hasMarks && (isRgb || channel === active) ? { marks: true } : {};
   return {
     time: state.time,
     focus: state.point,
     channels: isRgb
-      ? opened.view.channels.map((color) => ({ ...color, window: channels[color.channel].window }))
+      ? opened.view.channels.map((color) => ({
+          ...color,
+          window: channels[color.channel].window,
+          ...marksOf(color.channel),
+        }))
       : shown.map((channel) => {
           const { window, gamma, invert, color } = channels[channel];
-          return { channel, window, gamma, invert, color };
+          return { channel, window, gamma, invert, color, ...marksOf(channel) };
         }),
     mixing: state.mixing,
     interpolation: state.isSmooth ? "linear" : "nearest",

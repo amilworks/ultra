@@ -1,13 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LensDataError, LensRefusedError } from "../engine/client";
-import type { View } from "../engine/protocol";
+import type { Vec2, View } from "../engine/protocol";
 import { NOTHING_FOUND } from "../model/contrast";
 import type { Surface } from "../model/layout";
-import { putPoint, setLook, setSlice, setTime, setVolume, setWindow } from "../model/state";
+import {
+  putPoint,
+  setDrawing,
+  setLook,
+  setSlice,
+  setTime,
+  setVolume,
+  setWindow,
+} from "../model/state";
 import { setPreferences } from "../preferences";
 import {
   CELLS,
   COLOR_STACK,
+  DEEP_PHOTO,
   openedLike,
   PHOTO,
   reportOn,
@@ -55,7 +64,7 @@ const mounted = (): LensController => {
 };
 const settled = () => vi.advanceTimersByTimeAsync(0);
 const engine = (): StandInEngine => StandInEngine.all[StandInEngine.all.length - 1];
-const requestFor = (key: string) => ({ key, url: `/files/${key}`, headers: {} });
+const requestFor = (key: string, row = [key]) => ({ key, row, url: `/files/${key}`, headers: {} });
 const addresses = () => server.requests.map(({ url }) => url);
 
 const sessionOf = ({ status }: LensController): LensSession => {
@@ -257,7 +266,8 @@ describe("what was set for a file", () => {
 
   it("knows what was found in the samples as long as they are the same", async () => {
     const controller = mounted();
-    const found = { auto: { low: 1, high: 2 }, seen: { low: 0, high: 9 }, isFlat: true };
+    const known = { auto: { low: 1, high: 2 }, seen: { low: 0, high: 9 }, isFlat: true };
+    const found = { ...NOTHING_FOUND, ...known };
     (await openFile(controller, "a", SCAN, { store: "1" })).windows.findings.set([found]);
     const same = await openFile(controller, "a", SCAN, { store: "1" });
     expect(same.windows.findings.get()).toEqual([found]);
@@ -334,6 +344,202 @@ describe("the place", () => {
     expect(other.state.get().time).toBe(3);
     expect(other.state.get().channels[0].window).toEqual({ low: 100, high: 2000 });
     expect(other.state.get().channels[0].color).toEqual({ solid: "#0000ff" });
+  });
+});
+
+describe("one contrast for all files", () => {
+  const WINDOW = { low: 5, high: 6 };
+  const OTHER = { low: 7, high: 9 };
+  const ROW = ["a", "b", "c"];
+  const openOf = async (
+    controller: LensController,
+    key: string,
+    like: FileLike = SCAN,
+    row = ROW,
+  ) => {
+    controller.open(requestFor(key, row));
+    return answer(controller, like);
+  };
+  const windowIn = (session: LensSession, channel = 0) =>
+    session.state.get().channels[channel].window;
+
+  it("is there with the first picture of the next one, and no other is looked for", async () => {
+    const controller = mounted();
+    (await openOf(controller, "a")).apply(setWindow(0, WINDOW));
+    controller.setCommon(true);
+    const next = await openOf(controller, "b");
+    const views = engine().told.flatMap(({ view }) => (view ? [view.channels[0].window] : []));
+    expect(views).toEqual([WINDOW]);
+    const contrast = vi.spyOn(engine(), "contrast");
+    next.onReport(reportOn(next));
+    expect(contrast).not.toHaveBeenCalled();
+  });
+
+  it("is changed in any of them, for all", async () => {
+    const controller = mounted();
+    (await openOf(controller, "a")).apply(setWindow(0, WINDOW));
+    controller.setCommon(true);
+    const second = await openOf(controller, "b");
+    second.apply(setLook(0, { window: OTHER, gamma: 2 }));
+    second.apply(setDrawing({ hasMarks: true }));
+    const { channels, hasMarks } = (await openOf(controller, "a")).state.get();
+    expect(channels[0]).toMatchObject({ window: OTHER, gamma: 2 });
+    expect(hasMarks).toBe(true);
+    controller.setCommon(false);
+    expect((await openOf(controller, "b")).state.get().hasMarks).toBe(false);
+  });
+
+  it("keeps the colours of a single channel while a file with several is open", async () => {
+    const controller = mounted();
+    const single: FileLike = { ...CELLS, channels: [{ name: "GFP" }] };
+    const first = await openOf(controller, "a", single);
+    controller.setCommon(true);
+    const look = { window: WINDOW, color: { map: "magma" } } as const;
+    first.apply(setLook(0, look));
+    await openOf(controller, "b", { ...single, channels: [{ name: "GFP" }, { name: "RFP" }] });
+    const next = await openOf(controller, "c", single);
+    expect(next.state.get().channels[0]).toMatchObject(look);
+  });
+
+  it("begins with what is in sight, and nothing in sight changes when it ends", async () => {
+    const controller = mounted();
+    const first = await openOf(controller, "a");
+    first.apply(setWindow(0, WINDOW));
+    const before = first.state.get();
+    controller.setCommon(true);
+    expect(first.state.get()).toBe(before);
+    const second = await openOf(controller, "b");
+    controller.setCommon(false);
+    expect(windowIn(second)).toEqual(WINDOW);
+    expect(controller.common.get()).toEqual({ isOn: false, alone: [] });
+  });
+
+  it("gives every other file its own back when it ends", async () => {
+    const controller = mounted();
+    (await openOf(controller, "b")).apply(setWindow(0, OTHER));
+    (await openOf(controller, "a")).apply(setWindow(0, WINDOW));
+    controller.setCommon(true);
+    expect(windowIn(await openOf(controller, "b"))).toEqual(WINDOW);
+    expect(windowIn(await openOf(controller, "c"))).toEqual(WINDOW);
+    await openOf(controller, "a");
+    controller.setCommon(false);
+    expect(windowIn(await openOf(controller, "b"))).toEqual(OTHER);
+    // This one has never had one of its own, so it is looked for now.
+    expect(windowIn(await openOf(controller, "c"))).toBeNull();
+    expect(windowIn(await openOf(controller, "a"))).toEqual(WINDOW);
+  });
+
+  it("is not that of a channel in which nothing was found, unless somebody set it", async () => {
+    const controller = mounted();
+    const session = await openOf(controller, "a");
+    controller.setCommon(true);
+    const whole = { low: 0, high: 9 };
+    session.windows.findings.set([{ ...NOTHING_FOUND, auto: whole, isFlat: true }]);
+    session.apply((state) => ({
+      ...state,
+      channels: [{ ...state.channels[0], window: whole, isProvisional: false }],
+    }));
+    const next = await openOf(controller, "b");
+    expect(windowIn(next)).toBeNull();
+    next.apply(setWindow(0, WINDOW));
+    expect(windowIn(await openOf(controller, "a"))).toEqual(WINDOW);
+  });
+
+  it("is not that of any colour of a picture in which nothing was found", async () => {
+    const controller = mounted();
+    const black = await openOf(controller, "a", DEEP_PHOTO);
+    controller.setCommon(true);
+    vi.spyOn(engine(), "contrast").mockResolvedValue(null as never);
+    const { viewports, ...report } = reportOn(black);
+    const channels = viewports[0].channels.map((color) => ({ ...color, range: [0, 0] as Vec2 }));
+    black.onReport({ ...report, viewports: [{ ...viewports[0], channels }] });
+    await settled();
+    expect(windowIn(black)).toEqual({ low: 0, high: 65_535 });
+    const next = await openOf(controller, "b", DEEP_PHOTO);
+    expect([0, 1, 2].map((color) => windowIn(next, color))).toEqual([null, null, null]);
+  });
+
+  it("says for which channels no other file has one like it, once there was another", async () => {
+    const controller = mounted();
+    await openOf(controller, "a");
+    controller.setCommon(true);
+    expect(controller.common.get()).toEqual({ isOn: true, alone: [] });
+    await openOf(controller, "c", { ...SCAN, semantics: "labels", channels: [{ name: "Cells" }] });
+    await openOf(controller, "a");
+    expect(controller.common.get()).toEqual({ isOn: true, alone: [] });
+    await openOf(controller, "b", CELLS);
+    expect(controller.common.get()).toEqual({ isOn: true, alone: [0, 1, 2, 3] });
+    await openOf(controller, "c", { ...CELLS, channels: [{ name: "GFP" }, { name: "RFP" }] });
+    expect(controller.common.get()).toEqual({ isOn: true, alone: [1] });
+    await openOf(controller, "b", CELLS);
+    expect(controller.common.get()).toEqual({ isOn: true, alone: [0, 2, 3] });
+  });
+
+  it("knows the other files that were open before it began, but none of another row", async () => {
+    const controller = mounted();
+    const [dapi, gfp] = ["DAPI", "GFP"].map((name) => ({ ...CELLS, channels: [{ name }] }));
+    await openOf(controller, "x", dapi, ["x"]);
+    await openOf(controller, "a", gfp);
+    await openOf(controller, "b", gfp);
+    await openOf(controller, "c", dapi);
+    controller.setCommon(true);
+    expect(controller.common.get()).toEqual({ isOn: true, alone: [0] });
+    await openOf(controller, "a", gfp);
+    expect(controller.common.get()).toEqual({ isOn: true, alone: [] });
+  });
+
+  it("is there again with the same files, and with one that is opened beside them", async () => {
+    const first = mounted();
+    (await openOf(first, "a")).apply(setWindow(0, WINDOW));
+    first.setCommon(true);
+    first.detach();
+    const second = mounted();
+    expect(windowIn(await openOf(second, "x", SCAN, ["x"]))).toBeNull();
+    expect(second.common.get().isOn).toBe(false);
+    expect(windowIn(await openOf(second, "x", SCAN, ["x", "b"]))).toEqual(WINDOW);
+    expect(windowIn(await openOf(second, "x", SCAN, ["x"]))).toEqual(WINDOW);
+    expect(second.common.get().isOn).toBe(true);
+  });
+
+  it("stays when another row gets its own, and when that ends", async () => {
+    const controller = mounted();
+    const others = ["x", "y"];
+    (await openOf(controller, "a")).apply(setWindow(0, WINDOW));
+    controller.setCommon(true);
+    (await openOf(controller, "x", SCAN, others)).apply(setWindow(0, OTHER));
+    controller.setCommon(true);
+    expect(windowIn(await openOf(controller, "b"))).toEqual(WINDOW);
+    expect(windowIn(await openOf(controller, "y", SCAN, others))).toEqual(OTHER);
+    controller.setCommon(false);
+    expect(windowIn(await openOf(controller, "c"))).toEqual(WINDOW);
+    expect(controller.common.get().isOn).toBe(true);
+  });
+
+  it("is a single one for a file that comes from one row into another", async () => {
+    const controller = mounted();
+    (await openOf(controller, "a")).apply(setWindow(0, WINDOW));
+    controller.setCommon(true);
+    (await openOf(controller, "x", SCAN, ["x", "y"])).apply(setWindow(0, OTHER));
+    controller.setCommon(true);
+    expect(windowIn(await openOf(controller, "x", SCAN, ["a", "x"]))).toEqual(WINDOW);
+    controller.setCommon(false);
+    expect(windowIn(await openOf(controller, "x", SCAN, ["x"]))).toEqual(WINDOW);
+    expect(controller.common.get().isOn).toBe(false);
+  });
+
+  it("is also one for the pictures of a store, and not for labels", async () => {
+    const controller = mounted();
+    const images = ["0", "1"].map((path) => ({ path, name: null }));
+    const pictures: FileLike = { ...SCAN, images };
+    (await openFile(controller, "a", pictures, { image: "0" })).apply(setWindow(0, WINDOW));
+    controller.setCommon(true);
+    controller.openPicture("1");
+    expect(windowIn(await answer(controller, pictures, { image: "1" }))).toEqual(WINDOW);
+    controller.setMeaning("labels");
+    await answer(controller, { ...pictures, semantics: "labels" }, { image: "1" });
+    expect(controller.common.get().isOn).toBe(false);
+    controller.openPicture("0");
+    expect(windowIn(await answer(controller, pictures, { image: "0" }))).toEqual(WINDOW);
   });
 });
 

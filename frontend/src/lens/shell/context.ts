@@ -9,6 +9,8 @@ export interface Lens {
   session: LensSession;
   /** The path of the picture that is open, in a store that holds several. */
   picture: string;
+  /** Whether other files are open together with this one. */
+  hasOthers: boolean;
   /** Opens files. */
   controller: LensController;
   /** Where menus, lists and dialogs open, so that full screen shows them, too. */

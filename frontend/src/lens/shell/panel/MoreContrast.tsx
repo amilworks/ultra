@@ -6,6 +6,7 @@ import { useStore } from "../../store";
 import { useLens } from "../context";
 import { ColorSelect } from "./ColorSelect";
 import { FactorSlider } from "./FactorSlider";
+import { Marks, useMarkColors } from "./Marks";
 
 export function MoreContrast({
   channel,
@@ -21,8 +22,14 @@ export function MoreContrast({
     gamma: channels[channel].gamma,
     invert: channels[channel].invert,
   }));
+  const summary = useMarkColors();
   return (
-    <ViewerPanelFold title="More contrast" open={isOpen} onOpenChange={onOpenChange}>
+    <ViewerPanelFold
+      title="More contrast"
+      summary={summary}
+      open={isOpen}
+      onOpenChange={onOpenChange}
+    >
       <div className="grid gap-2">
         <FactorSlider
           label="Gamma"
@@ -36,6 +43,7 @@ export function MoreContrast({
           checked={invert}
           onCheckedChange={(isOn) => session.apply(setLook(channel, { invert: isOn }))}
         />
+        <Marks />
         <ColorSelect />
       </div>
     </ViewerPanelFold>

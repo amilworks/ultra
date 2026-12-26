@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { compare } from "../pictures.mjs";
 import { fromPng } from "../png.mjs";
 import { expectSoon, goTo, heldBack } from "./app.mjs";
-import { CELLS, HEAD, PHOTO, PLAIN } from "./files.mjs";
+import { CELLS, HEAD, HOLLOW, PHOTO, PLAIN, UNSTAINED } from "./files.mjs";
 import {
   chooseFile,
   chooseView,
@@ -36,7 +36,7 @@ export const expectPrevious = async (visitor, ...more) => {
 const PANEL = [
   ["Position", "XY", "XZ", "YZ", "Slice", "/10", "Time", "0.0 s", "/4"],
   ["Channels", "Nuclei", "Actin", "Tubulin"],
-  ["Contrast", "Nuclei", "Darkest", "Brightest", "Auto", "Full", "As in the file"],
+  ["Contrast", "Nuclei", "Darkest", "Brightest", "Auto", "Full", "In view", "As in the file"],
   ["More contrast", "More", "Measure"],
 ];
 
@@ -96,6 +96,15 @@ export const OPENING = [
       const isWide = low < Math.min(...codes) || high > Math.max(...codes);
       assert.ok(inside > 0.95 && !isWide, `the window is ${low} to ${high}`);
       await expectSight(visitor, this.name, await pointAt(visitor, sight, 2, [7, 11, 5]));
+    },
+  },
+  {
+    name: "a file in which nothing would be seen at first opens where there is something in it",
+    isOnce: true,
+    async run(visitor) {
+      // The slices 0, 1, 2, 8 and 9 are not empty.
+      await openUnknown(visitor, `${this.name}, a slice`, HOLLOW, { point: [12, 9, 2] });
+      await openUnknown(visitor, `${this.name}, a channel`, UNSTAINED);
     },
   },
   {

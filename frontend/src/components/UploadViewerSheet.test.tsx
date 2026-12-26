@@ -40,11 +40,11 @@ vi.mock("./viewer/ImageViewerShell", () => ({
 let lensError: Error | null = null;
 
 vi.mock("../lens/LensViewer", () => ({
-  LensViewer: ({ fileId, isFolder, context, ...on }: LensViewerProps) => {
+  LensViewer: ({ fileId, row, isFolder, context, ...on }: LensViewerProps) => {
     const { onOpened, onRefused, onNoGpu, onUsePrevious } = on;
     if (lensError) throw lensError;
     return (
-      <section aria-label="Image viewer" aria-busy={fileId === null}>
+      <section aria-label="Image viewer" aria-busy={fileId === null} data-row={row.join(" ")}>
         {fileId}
         <p>{context}</p>
         <p>{isFolder ? "A folder" : "One file"}</p>
@@ -663,6 +663,26 @@ describe("UploadViewerWorkspace with Lens", () => {
     await screen.findByRole("alert");
     press("Use the new viewer");
     expect(await lens()).toHaveTextContent("file_cells");
+  });
+
+  it("hears which files are pictures, and leaves out those that it does not show", async () => {
+    const notes = { ...scan, file_id: "file_notes", original_name: "notes.txt", content_type: "text/plain" };
+    const grains = { ...scan, file_id: "file_grains", original_name: "grains.h5" };
+    workspace([scan, pdfUpload, notes, cells, grains], async (id) =>
+      infoAbout(
+        id === "file_cells" ? cells : id === "file_grains" ? grains : scan,
+        id === "file_grains" ? { kind: "hdf5", lens: { supported: false } } : {}
+      )
+    );
+    const row = async () => (await lens()).dataset.row;
+    expect(await row()).toBe("file_scan file_cells file_grains");
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "grains.h5" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Image viewer" })).toBeNull());
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "cells.tif" }));
+    expect(await row()).toBe("file_scan file_cells");
+    press("Refuse");
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "scan.tif" }));
+    expect(await row()).toBe("file_scan");
   });
 
   it("remembers who prefers the previous viewer, and offers the way back", async () => {

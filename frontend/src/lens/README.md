@@ -13,7 +13,8 @@ uses, and how the code is cut.
 1. **The picture comes first.** Nothing lies over the data that does not explain it.
 2. **Nothing changes that nobody touched.** Another slice, time point, channel, view or
    window size never changes the contrast, the place, the zoom or the angle. The one exception is
-   the contrast of a channel in which the first look has found nothing (section 7).
+   what a first look puts right: the contrast of a channel in which it has found nothing, and a
+   picture in which there is nothing to see (section 7).
 3. **Numbers are the file's numbers.** A value on screen is the stored sample, scaled as
    the file says. It has a unit only if the file names one.
 4. **What is missing is said once, in words, where it is missing.** What is complete is
@@ -172,7 +173,7 @@ For one channel at a time. If several are shown, a `Select` in the heading says 
 A channel that is switched on for the first time becomes the one; if the one is switched
 off, the first in the picture takes its place.
 
-- **The line.** The histogram of the samples in which the window was found, with the
+- **The line.** The histogram of the samples in which Auto was found, with the
   window as two handles on it. It changes only with the window, not with the slice or the
   time. The line shows the window and half its width on either side, as far as there are
   samples, so both handles can always be taken hold of; it takes its new scale when a handle
@@ -184,17 +185,46 @@ off, the first in the picture takes its place.
   before three digits separates thousands, and any other one decimals.
 - **Named windows,** of which the one in use is marked, and of two that are the same the one
   that was pressed, else the first: "Auto", which a first look at the samples gives; "Full",
-  from the smallest to the largest sample seen so far, those on screen included; "As in the
+  from the smallest to the largest sample seen so far, those on screen included, which is another
+  window once a larger one was seen; "In view", which the samples on screen give; "As in the
   file", the window that the file has, or for colours of 8 bits without one from 0 to 255, as
   other programs show them; and those of CT for patient data whose lowest sample is air,
   from −3100 to −900: Brain, Subdural, Stroke, Soft tissue, Posterior fossa, Bone, Lung. While
-  nothing of the channel can be loaded, there is neither an Auto nor a Full to press.
-- **More contrast,** closed at first: Gamma, Negative, and for a file with a single channel
-  its colours, Gray and the colour maps. For whole numbers one of them is Labels: a colour
-  for each number, never smoothed, never averaged. A file that says it holds labels starts
-  with it, and then this choice is all that is left of the group: it is the way back to
-  numbers, and leaves the group open. Colours repeat, so the number in the reading decides. A
-  single channel that has a colour of its own in the file starts with that one.
+  nothing of the channel can be loaded, there is neither an Auto nor a Full nor an "In view" to
+  press.
+- **In view** is found like Auto, but in what is on screen when it is pressed: in 2D in the part of
+  the slice that can be seen, in Slices in that of all three, in Volume in what the cutaway has
+  left. It does not follow another slice or another zoom (section 1). It is marked only while the
+  same samples are on screen, so that it can be pressed again anywhere else. If all of them have one
+  value, it cannot be pressed. CT does not have it, because its own windows say the same for every
+  scan.
+- **Same for all files,** a switch that is off at first, if several files that may be pictures are
+  open together. In a store with several pictures, and no other file beside it, it is called "Same
+  for all pictures". What this group sets then holds for all of them, so that what is brighter in
+  one looks brighter. When it is switched on, nothing on screen changes: the contrast in sight is
+  the one that the others get. From then on a change in any of them holds for all, and Auto, Full
+  and In view take the samples of the file in which they are pressed. Channels belong together if
+  they have the same name, or none and the same place among those without one, and the same unit, or
+  without one the same type, and if 0 is white in both or in neither. If no other file so far had
+  the like of the channel, a line says so: "No other file so far has this channel", or "No other
+  file so far is like this one" for a colour picture, which goes with colour pictures only. Files
+  that were open before it was switched on count as well, and where the switch speaks of pictures,
+  so does the line. The colours of a single channel go along. Those of several stay with each file,
+  because they tell its channels apart. When it is switched off, nothing on screen changes either,
+  and every other file has its own contrast back.
+- **More contrast,** closed at first: Gamma, Negative, "Mark values outside", and for a file with a
+  single channel its colours, Gray and the colour maps. For whole numbers one of them is Labels: a
+  colour for each number, never smoothed, never averaged. A file that says it holds labels starts
+  with it, and then this choice is all that is left of the group: it is the way back to numbers, and
+  leaves the group open. Colours repeat, so the number in the reading decides. A single channel that
+  has a colour of its own in the file starts with that one.
+- **Mark values outside** shows in 2D and Slices what the window cuts off. Samples below it are
+  light blue and samples above it pink, whatever colour the channel has, and a line under the switch
+  says so: "Blue is too low, pink is too high". While the group is closed, that line stands under
+  its name. The marks are about the channel of this group, or about all three colours of a picture,
+  for which the switch stands in this group itself. They are part of a saved picture. There is no
+  such switch in Volume, where a pixel stands for a whole line of samples, nor for a window without
+  width, outside of which nearly everything lies.
 
 ### More
 In every view, closed at first. While it is closed, a line under its name says what is not
@@ -452,7 +482,8 @@ Notes about a file, such as an assumed position of coarser levels, are in Metada
 
 1. **View:** 2D, the middle slice, the first time point, unless the file says otherwise.
    The slice is XY. For patients it lies across the direction with the thickest slices, or
-   is Axial if they are about equal.
+   is Axial if they are about equal. If there is nothing in this slice, but something in others,
+   the one in the middle of those takes its place as soon as they are known.
 2. **Left and right:** Neurological, the patient's left on the left of the screen. The
    choice belongs to the reader and not to the file: it is remembered in this browser and
    holds for every patient. The small pictures in Resources come from the server, which does
@@ -460,7 +491,9 @@ Notes about a file, such as an assumed position of coarser levels, are in Metada
 3. **Channels:** those the file marks as visible, else the first three. Light that went through
    the sample, such as a bright field, is white and hides the others, so it is left out where
    there is anything else. Of several channels, one without a colour has that of its name, such as
-   Red, or the next of eight that is not like the colour of another.
+   Red, or the next of eight that is not like the colour of another. If there is nothing in any
+   slice of the channels that are shown, the next one of the file joins them and is the one to be
+   set, and so on until there is something.
 4. **Contrast:** the window in the file. Else Brain, but only for what is surely CT:
    patient data, the lowest sample air, the highest from 300 to 32,000. In broken numbers, which
    functional MR has too, the automatic window has to begin in air as well.
@@ -487,12 +520,22 @@ Notes about a file, such as an assumed position of coarser levels, are in Metada
    window.
 5. **Smooth:** on for patients. Off otherwise: a sample becomes a square when it is larger
    than a pixel, and smaller ones are averaged. A volume is always smooth, except labels.
-6. **Volume:** Solid for patients and colour pictures, Maximum otherwise.
+6. **Volume:** Solid for patients and colour pictures, Maximum otherwise. But where half of the
+   samples at the outer faces of the data are in the brightest quarter of the window, as around
+   stained tissue on white, they would hide what is within. Such a volume starts with Average.
 
-What was set for a file is kept while the page is open, also when another file of the row
-is chosen in between. It is forgotten when somebody else signs in. Files and pictures of the
-same size and spacing share the view, the point, the time, the direction, the cutaway, the zoom
-and the angle, so that a segmentation can be judged against its picture.
+Another slice, another channel and Average only take the place of what nobody has chosen, in a file
+that is open for the first time. The slice and the channel come before somebody has chosen another
+slice, time, direction or channel, and before something has been in sight in 2D, or not at all.
+Average comes when the volume is first in sight, unless somebody has chosen a projection.
+
+What was set for a file is kept while the page is open, also when another file of the row is chosen
+in between. It is forgotten when somebody else signs in. Files and pictures of the same size and
+spacing share the view, the point, the time, the direction, the cutaway, the zoom and the angle, so
+that a segmentation can be judged against its picture. If all files have one contrast (section 3),
+the next one is seen in it from its first picture on. That is kept while the page is open, for the
+files that were open together when it was switched on and for every file that is opened beside one
+of them. Another row of files begins without it, and can have one of its own.
 
 ## 8. Which viewer opens a file
 
@@ -532,6 +575,7 @@ session/        One open file. No React
   controller.ts   Opens files one after the other and says how that goes
   session.ts      The state of the open file; sends it to the engine and takes its reports
   commands.ts     What a person can do. Keys, buttons, the menu and the pointer all come here
+  beginning.ts    Puts right how a file is first seen, where that shows nothing
   windows.ts      Finds the windows of the channels and the lines of their histograms
   readings.ts     Asks for the values under the pointer
   patience.ts     Asks again while the server has trouble
@@ -546,8 +590,10 @@ model/          What the screen knows. Pure functions, no React, no browser
   view.ts         LensState → the engine's View
   layout.ts       The size of the stage → tiles → the engine's Stage
   overlay.ts      Between samples and the screen; what is hit by the pointer
+  inSight.ts      Which samples of the file are on screen
   input.ts        Wheel and keys → what they mean
   contrast.ts     Windows, presets, fields, the line of the histogram, thresholds
+  tone.ts         What the group Contrast sets, and which channels of several files belong together
   lines.ts        How the lines of the panel lie on values: the sliders and the histogram
   colors.ts       The colours on offer for a channel, and the colour maps
   position.ts     Slices, time, thickness, directions, and what they are called
@@ -619,7 +665,5 @@ whichever viewer is open: if that breaks, the row of files, the title and the ap
 
 ## 11. Not yet
 
-- One contrast for all files of a row, so that what is brighter looks brighter.
 - A play button for time.
-- Marks for pixels that are darker or brighter than the window.
 - Videos through the slices or the time points, and masks by a threshold.

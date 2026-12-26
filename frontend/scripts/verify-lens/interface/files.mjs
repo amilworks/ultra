@@ -107,6 +107,23 @@ export const YEAST = fileOf({
   codeAt: ([x, y, z], _, time) => STEP * (30 + ((7 * x + 4 * y + 13 * z + 31 * time) % 200)),
 });
 
+/** The stain of the yeast beside another one, in other colours and shown darker. */
+export const MITOSIS = fileOf({
+  id: "lens_mitosis",
+  name: "mitosis.ome.tif",
+  size: [24, 18, 10],
+  steps: [0.5, 0.5, 2],
+  positionText: inMicrometres(1),
+  times: 4,
+  step: 1.5,
+  channels: [
+    { name: "Septin", color: "#ff0000", window: [0, 320 * STEP] },
+    { name: "Tubulin", color: "#00ffff", window: WINDOW },
+  ],
+  codeAt: ([x, y, z], channel, time) =>
+    STEP * (20 + ((5 * x + 11 * y + 3 * z + 23 * time + 97 * channel) % 220)),
+});
+
 /** A CT of a head: air around it, bone at one side, and soft tissue. Its samples run from the
  * right to the left, from the front to the back and from the feet to the head. */
 export const HEAD = fileOf({
@@ -202,6 +219,51 @@ export const HEIGHTS = fileOf({
   codeAt: ([x, y, z]) => (z < 9 && x + y < 12 ? NaN : (20 + ((3 * x + 5 * y + 11 * z) % 200)) / 4),
 });
 
+/** There is nothing in the slices in the middle, where a stack opens. */
+export const HOLLOW = fileOf({
+  id: "lens_hollow",
+  name: "hollow.tif",
+  size: [24, 18, 10],
+  steps: [1, 1, 1],
+  unit: null,
+  positionText: (position) => `${position.join(", ")} voxels`,
+  channels: [{}],
+  codeAt: ([x, y, z]) => (z > 2 && z < 8 ? 0 : STEP * (20 + ((3 * x + 5 * y + 11 * z) % 220))),
+});
+
+/** The stain has failed. There is something only in the other channel, which starts hidden because
+ * its name stands for transmitted light. */
+export const UNSTAINED = fileOf({
+  id: "lens_unstained",
+  name: "unstained.ome.tif",
+  size: [24, 18, 1],
+  steps: [0.5, 0.5, 1],
+  positionText: ([x, y]) => `${x.toFixed(1)}, ${y.toFixed(1)} µm`,
+  channels: [
+    { name: "BF", color: "#ffffff" },
+    { name: "GFP", color: "#00ff00" },
+  ],
+  codeAt: ([x, y], channel) => (channel === 0 ? STEP * (20 + ((3 * x + 5 * y) % 220)) : 0),
+});
+
+/** Stained tissue in a block of white. */
+export const TISSUE = fileOf({
+  id: "lens_tissue",
+  name: "tissue.tif",
+  size: [24, 18, 10],
+  steps: [1, 1, 1],
+  unit: null,
+  type: "uint8",
+  semantics: "rgb",
+  positionText: (position) => `${position.join(", ")} voxels`,
+  channels: [{}, {}, {}],
+  colors: ["#ff0000", "#00ff00", "#0000ff"],
+  codeAt: ([x, y, z], channel) => {
+    const isWithin = x > 4 && x < 19 && y > 3 && y < 14 && z > 1 && z < 8;
+    return isWithin ? 60 + ((3 * x + 5 * y + 11 * z + 37 * channel) % 120) : 240;
+  },
+});
+
 /** Everything about it is long: its name, the names of its channels, and its numbers. The name of
  * the other picture in it has no space. */
 export const SCREEN = fileOf({
@@ -227,7 +289,10 @@ export const SCREEN = fileOf({
   codeAt: ([x, y, z], channel, time) => STEP * (20 + ((3 * x + 5 * y + z + time + channel) % 220)),
 });
 
-export const FILES = [CELLS, YEAST, HEAD, PLAIN, PHOTO, DARK, HEIGHTS, SCREEN];
+export const FILES = [
+  ...[CELLS, YEAST, MITOSIS, HEAD, PLAIN, PHOTO, DARK, HEIGHTS],
+  ...[HOLLOW, UNSTAINED, TISSUE, SCREEN],
+];
 
 /** As the server lists them. */
 export const RECORDS = FILES.map(({ id, name }) => ({

@@ -274,11 +274,11 @@ func (service *BisqueService) uploadFile(ctx context.Context, target bisqueTarge
 		return BisqueUploadRecord{}, err
 	}
 	defer form.Close()
-	data, _, err := service.fetch(ctx, http.MethodPost, service.endpoint("/import/transfer"), form, form.contentType, credentials)
+	answer, err := service.fetch(ctx, http.MethodPost, service.endpoint("/import/transfer"), form, form.contentType, credentials)
 	if err != nil {
 		return BisqueUploadRecord{}, err
 	}
-	stored := service.withLinks(parseBisqueResources(data))
+	stored := service.withLinks(parseBisqueResources(answer))
 	if len(stored) == 0 {
 		return BisqueUploadRecord{}, bisqueFailed("upload response did not include a resource", errors.New("/import/transfer"))
 	}

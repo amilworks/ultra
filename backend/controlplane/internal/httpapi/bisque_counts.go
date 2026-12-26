@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"encoding/xml"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -139,18 +138,10 @@ func (info *bisqueImageAnnotationInfo) record(group, ownLabel string) {
 
 // --- view=count primitive ---
 
-// parseBisqueCountTag extracts the <tag name="count" value="N"> child that
+// bisqueCountTagValue extracts the <tag name="count" value="N"> child that
 // BisQue's view=count operator returns. The count lives in a CHILD tag, not on
 // the <resource> wrapper's attributes, which is why the old attribute-based
 // bisqueSearchCount never found it and always fell back to paging.
-func parseBisqueCountTag(data []byte) (int, bool) {
-	var root bisqueXMLResource
-	if err := xml.Unmarshal(data, &root); err != nil {
-		return 0, false
-	}
-	return bisqueCountTagValue(root)
-}
-
 func bisqueCountTagValue(res bisqueXMLResource) (int, bool) {
 	for _, tag := range res.Tags {
 		if strings.EqualFold(strings.TrimSpace(tag.Name), "count") {
@@ -184,11 +175,11 @@ func (service *BisqueService) countViaViewCount(ctx context.Context, resourceTyp
 	query.Del("limit")
 	query.Del("offset")
 	parsed.RawQuery = query.Encode()
-	data, _, err := service.fetch(ctx, http.MethodGet, parsed.String(), nil, "", credentials)
+	answer, err := service.fetch(ctx, http.MethodGet, parsed.String(), nil, "", credentials)
 	if err != nil {
 		return 0, false, err
 	}
-	count, ok := parseBisqueCountTag(data)
+	count, ok := bisqueCountTagValue(answer)
 	return count, ok, nil
 }
 
@@ -205,12 +196,11 @@ func (service *BisqueService) DatasetMembers(ctx context.Context, datasetRef str
 	base := "/data_service/dataset/" + url.PathEscape(uniq) + "/value"
 
 	// Authoritative accessible member count via the /value sub-collection.
-	total := 0
-	if data, _, err := service.fetch(ctx, http.MethodGet, service.endpoint(base+"?view=count"), nil, "", credentials); err == nil {
-		if n, ok := parseBisqueCountTag(data); ok {
-			total = n
-		}
+	counted, err := service.fetch(ctx, http.MethodGet, service.endpoint(base+"?view=count"), nil, "", credentials)
+	if err != nil {
+		return bisqueDatasetMembersResponse{}, err
 	}
+	total, _ := bisqueCountTagValue(counted)
 
 	if offset < 0 {
 		offset = 0
@@ -222,11 +212,11 @@ func (service *BisqueService) DatasetMembers(ctx context.Context, datasetRef str
 		limit = bisqueMaxMemberEnumeration
 	}
 	membersURL := service.endpoint(base + "?view=short&limit=" + strconv.Itoa(limit) + "&offset=" + strconv.Itoa(offset))
-	data, _, err := service.fetch(ctx, http.MethodGet, membersURL, nil, "", credentials)
+	answer, err := service.fetch(ctx, http.MethodGet, membersURL, nil, "", credentials)
 	if err != nil {
 		return bisqueDatasetMembersResponse{}, err
 	}
-	members, listed := parseBisqueSearchResponse(data)
+	members, listed := parseBisqueSearchResponse(answer)
 	if total == 0 {
 		total = listed
 	}
@@ -251,11 +241,11 @@ func (service *BisqueService) ImageAnnotationCount(ctx context.Context, imageRef
 	// The /gobject sub-collection at view=deep is the only response that returns
 	// the FULL nested gobject tree (the image's own view=deep truncates it).
 	deepURL := service.endpoint("/data_service/" + url.PathEscape(uniq) + "/gobject?view=deep")
-	data, _, err := service.fetch(ctx, http.MethodGet, deepURL, nil, "", credentials)
+	answer, err := service.fetch(ctx, http.MethodGet, deepURL, nil, "", credentials)
 	if err != nil {
 		return bisqueImageAnnotationInfo{}, err
 	}
-	return bisqueGobjectAnnotationStats(data), nil
+	return bisqueGobjectAnnotationStats(answer), nil
 }
 
 // bisqueGobjectAnnotationStats walks a /gobject?view=deep tree and counts the
@@ -264,12 +254,8 @@ func (service *BisqueService) ImageAnnotationCount(ctx context.Context, imageRef
 // <gobject> nodes are class containers, not marks, and are counted only in
 // Groups. A <gobject> that is itself a drawn shape (carries vertices and has no
 // child gobjects or shapes) is counted as a mark.
-func bisqueGobjectAnnotationStats(data []byte) bisqueImageAnnotationInfo {
+func bisqueGobjectAnnotationStats(root bisqueXMLResource) bisqueImageAnnotationInfo {
 	info := bisqueImageAnnotationInfo{LabelCounts: map[string]int{}}
-	var root bisqueXMLResource
-	if err := xml.Unmarshal(data, &root); err != nil {
-		return info
-	}
 	bisqueWalkAnnotations(root, "", &info)
 	return info
 }

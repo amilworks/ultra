@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"testing/synctest"
 
 	"github.com/getkin/kin-openapi/openapi3"
 
@@ -47,6 +46,13 @@ func TestAFailureOfBisqueIsAnsweredWithItsReason(t *testing.T) {
 			}
 		}
 	}
+	showing := func(content string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			_, _ = io.WriteString(w, content)
+		}
+	}
+	signIn := showing("<html><body>Sign in</body></html>")
 	for name, test := range map[string]struct {
 		bisque http.HandlerFunc // nothing when it is stopped
 		answer string
@@ -59,6 +65,15 @@ func TestAFailureOfBisqueIsAnsweredWithItsReason(t *testing.T) {
 			_, _ = io.WriteString(w, "<resource")
 		}, `{"error":"BisQue stopped answering"}`, "unexpected EOF"},
 		"refusing": {http.NotFound, `{"error":"BisQue upstream returned 404 Not Found","upstream_status":404}`, "404 Not Found"},
+		"without a sign-in": {func(w http.ResponseWriter, r *http.Request) {
+			if !strings.Contains(r.Header.Get("Accept"), "text/xml") {
+				signIn(w, r) // BisQue takes it for a browser
+				return
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+		}, `{"error":"BisQue upstream returned 401 Unauthorized","upstream_status":401}`, "401 Unauthorized"},
+		"showing a page":        {signIn, `{"error":"BisQue did not answer with XML"}`, "it is a web page"},
+		"showing a broken page": {showing("<html><br>Sign in</html>"), `{"error":"BisQue did not answer with XML"}`, "XML syntax error"},
 	} {
 		bisque := httptest.NewServer(test.bisque)
 		if test.bisque == nil {
@@ -67,24 +82,22 @@ func TestAFailureOfBisqueIsAnsweredWithItsReason(t *testing.T) {
 		check(t, name, bisqueAt(bisque), test.answer, test.logged)
 		bisque.Close()
 	}
-	synctest.Test(t, func(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
 		silent := bisqueInMemory(t, "HTTP/1.1", func(_ http.ResponseWriter, r *http.Request) {
 			_, _ = io.Copy(io.Discard, r.Body)
 			<-r.Context().Done()
+			panic(http.ErrAbortHandler) // without an answer
 		})
 		check(t, "silent", silent, `{"error":"BisQue timed out"}`, "i/o timeout")
 	})
 
-	signIn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		_, _ = io.WriteString(w, "<html>Sign in</html>")
-	}))
-	defer signIn.Close()
+	empty := httptest.NewServer(showing("<resource/>"))
+	defer empty.Close()
 	for route, asked := range map[string]string{"/v2/bisque/download": "metadata", "/v2/bisque/upload": "upload", "/v2/bisque/datasets": "dataset"} {
-		answer := asAda(routerFor(t, bisqueAt(signIn)), http.MethodPost, route, bodies[route])
+		answer := asAda(routerFor(t, bisqueAt(empty)), http.MethodPost, route, bodies[route])
 		want := `{"error":"BisQue ` + asked + ` response did not include a resource"}`
 		if answer.Code != http.StatusBadGateway || strings.TrimSpace(answer.Body.String()) != want {
-			t.Errorf("%s with a page for the answer = %d %s, want 502 %s", route, answer.Code, answer.Body, want)
+			t.Errorf("%s with an empty answer = %d %s, want 502 %s", route, answer.Code, answer.Body, want)
 		}
 	}
 

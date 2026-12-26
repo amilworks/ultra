@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
@@ -72,8 +71,7 @@ func TestBisqueGetsTimeForEachStep(t *testing.T) {
 	} {
 		for _, protocol := range []string{"HTTP/1.1", "HTTP/2.0"} {
 			t.Run(name+" "+protocol, func(t *testing.T) {
-				t.Parallel()
-				synctest.Test(t, func(t *testing.T) {
+				inBubble(t, func(t *testing.T) {
 					bisque := bisqueInMemory(t, protocol, func(w http.ResponseWriter, r *http.Request) {
 						if r.Proto != protocol {
 							t.Errorf("asked with %s", r.Proto)
@@ -112,7 +110,7 @@ func TestBisqueGetsTimeForEachStep(t *testing.T) {
 // http.Transport reads a body again when the connection was closed meanwhile, and the reader of an answer may be slow.
 func TestOnlyTheTimeThatBisqueTakesCounts(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
 		var asked context.Context
 		transport := bisqueTransport{roundTripperFunc(func(request *http.Request) (*http.Response, error) {
 			asked = request.Context()

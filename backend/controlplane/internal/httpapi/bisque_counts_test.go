@@ -3,6 +3,8 @@ package httpapi
 import (
 	"encoding/json"
 	"fmt"
+	"html"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -48,7 +50,7 @@ func TestV2BisqueSearchEmptyResultReportsZero(t *testing.T) {
 	t.Parallel()
 	server, router := newBisqueCountRouter(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/xml")
-		_, _ = w.Write([]byte(`<resource uri="` + r.URL.String() + `"/>`))
+		_, _ = w.Write([]byte(`<resource uri="` + html.EscapeString(r.URL.String()) + `"/>`))
 	})
 	defer server.Close()
 
@@ -129,6 +131,25 @@ func TestV2BisqueDatasetMembers(t *testing.T) {
 	first := members[0].(map[string]any)
 	if first["resource_uniq"] != "00-img1" || first["name"] != "b.jpg" {
 		t.Fatalf("first member = %#v, want 00-img1/b.jpg", first)
+	}
+}
+
+// The members on one page of the list are no answer to how many the dataset has.
+func TestV2BisqueDatasetMembersFailsWithoutTheirNumber(t *testing.T) {
+	t.Parallel()
+	server, router := newBisqueCountRouter(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("view") == "count" {
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = io.WriteString(w, `<resource><image uri="/data_service/00-img1" resource_uniq="00-img1" name="b.jpg"/></resource>`)
+	})
+	defer server.Close()
+
+	answer := asAda(router, http.MethodPost, "/v2/bisque/dataset-members", `{"dataset_uniq":"00-ds","limit":1}`)
+	want := `{"error":"BisQue upstream returned 503 Service Unavailable","upstream_status":503}`
+	if answer.Code != http.StatusBadGateway || strings.TrimSpace(answer.Body.String()) != want {
+		t.Errorf("members without their number = %d %s, want 502 %s", answer.Code, answer.Body, want)
 	}
 }
 

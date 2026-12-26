@@ -854,19 +854,19 @@ func (service *BisqueService) VerifyCredentials(ctx context.Context, credentials
 		return bisqueClientError("BisQue username and password are required")
 	}
 	verifyURL := service.endpoint("/auth_service/session")
-	data, _, err := service.fetchNoRedirect(ctx, http.MethodGet, verifyURL, nil, "", credentials)
+	session, err := service.fetchNoRedirect(ctx, http.MethodGet, verifyURL, nil, "", credentials)
 	if err != nil {
 		return err
 	}
-	if !bisqueSessionHasAuthenticatedUser(data) {
+	if !bisqueXMLHasTag(session, "user") {
 		return bisqueClientError("BisQue credentials could not be verified")
 	}
 	return nil
 }
 
-func (service *BisqueService) fetchNoRedirect(ctx context.Context, method string, rawURL string, body io.Reader, contentType string, credentials BisqueCredentials) ([]byte, string, error) {
+func (service *BisqueService) fetchNoRedirect(ctx context.Context, method string, rawURL string, body io.Reader, contentType string, credentials BisqueCredentials) (bisqueXMLResource, error) {
 	if service == nil {
-		return nil, "", bisqueClientError("BisQue integration is not configured")
+		return bisqueXMLResource{}, bisqueClientError("BisQue integration is not configured")
 	}
 	client := *service.client
 	client.CheckRedirect = func(*http.Request, []*http.Request) error {
@@ -905,11 +905,11 @@ func (service *BisqueService) Search(ctx context.Context, req bisqueSearchReques
 	if err != nil {
 		return bisqueSearchResponse{}, err
 	}
-	data, _, err := service.fetch(ctx, http.MethodGet, searchURL, nil, "", credentials)
+	answer, err := service.fetch(ctx, http.MethodGet, searchURL, nil, "", credentials)
 	if err != nil {
 		return bisqueSearchResponse{}, err
 	}
-	results, total := parseBisqueSearchResponse(data)
+	results, total := parseBisqueSearchResponse(answer)
 	if req.CountAll {
 		// Prefer BisQue's authoritative view=count total (one request); fall back
 		// to paging only if the server doesn't answer with a count tag. The old
@@ -974,11 +974,11 @@ func (service *BisqueService) filteredSearchResults(ctx context.Context, resourc
 		if err != nil {
 			return nil, 0, err
 		}
-		data, _, err := service.fetch(ctx, http.MethodGet, searchURL, nil, "", credentials)
+		answer, err := service.fetch(ctx, http.MethodGet, searchURL, nil, "", credentials)
 		if err != nil {
 			return nil, 0, err
 		}
-		resources, _ := parseBisqueSearchResponse(data)
+		resources := parseBisqueResources(answer)
 		for _, resource := range resources {
 			if !filters.matches(resource) {
 				continue
@@ -1008,11 +1008,11 @@ func (service *BisqueService) countAllSearchResults(ctx context.Context, resourc
 		if err != nil {
 			return 0, err
 		}
-		data, _, err := service.fetch(ctx, http.MethodGet, searchURL, nil, "", credentials)
+		answer, err := service.fetch(ctx, http.MethodGet, searchURL, nil, "", credentials)
 		if err != nil {
 			return 0, err
 		}
-		resources, _ := parseBisqueSearchResponse(data)
+		resources := parseBisqueResources(answer)
 		total += len(resources)
 		if len(resources) < pageLimit {
 			return total, nil
@@ -1358,11 +1358,11 @@ func (service *BisqueService) CreateDataset(ctx context.Context, name string, me
 	if err != nil {
 		return BisqueDatasetRecord{}, err
 	}
-	data, _, err := service.fetch(ctx, http.MethodPost, service.endpoint("/data_service/dataset"), bytes.NewReader(payload), "text/xml", credentials)
+	answer, err := service.fetch(ctx, http.MethodPost, service.endpoint("/data_service/dataset"), bytes.NewReader(payload), "text/xml", credentials)
 	if err != nil {
 		return BisqueDatasetRecord{}, err
 	}
-	resources := service.withLinks(parseBisqueResources(data))
+	resources := service.withLinks(parseBisqueResources(answer))
 	if len(resources) == 0 {
 		return BisqueDatasetRecord{}, bisqueFailed("dataset response did not include a resource", errors.New("/data_service/dataset"))
 	}
@@ -1381,11 +1381,11 @@ func (service *BisqueService) CreateDataset(ctx context.Context, name string, me
 }
 
 func (service *BisqueService) fetchResource(ctx context.Context, resourceURI string, credentials BisqueCredentials) (BisqueResource, error) {
-	data, _, err := service.fetch(ctx, http.MethodGet, resourceURI, nil, "", credentials)
+	answer, err := service.fetch(ctx, http.MethodGet, resourceURI, nil, "", credentials)
 	if err != nil {
 		return BisqueResource{}, err
 	}
-	resources := service.withLinks(parseBisqueResources(data))
+	resources := service.withLinks(parseBisqueResources(answer))
 	if len(resources) == 0 {
 		return BisqueResource{}, bisqueFailed("metadata response did not include a resource", errors.New(resourceURI))
 	}
@@ -1411,11 +1411,11 @@ func (service *BisqueService) GetModuleRun(ctx context.Context, mexRef string, c
 	if err != nil {
 		return BisqueResource{}, err
 	}
-	data, _, err := service.fetch(ctx, http.MethodGet, deepURL, nil, "", credentials)
+	answer, err := service.fetch(ctx, http.MethodGet, deepURL, nil, "", credentials)
 	if err != nil {
 		return BisqueResource{}, err
 	}
-	resources := service.withLinks(parseBisqueResources(data))
+	resources := service.withLinks(parseBisqueResources(answer))
 	mex := bisqueFirstMexResource(resources)
 	if mex == nil {
 		return BisqueResource{}, bisqueClientError("the requested BisQue resource is not a module run (mex)")
@@ -1447,21 +1447,30 @@ func bisqueFirstMexResource(resources []BisqueResource) *BisqueResource {
 	return nil
 }
 
-func (service *BisqueService) fetch(ctx context.Context, method string, rawURL string, body io.Reader, contentType string, credentials BisqueCredentials) ([]byte, string, error) {
+// fetch gives the answer of BisQue, which is XML for everything but the file of a resource.
+func (service *BisqueService) fetch(ctx context.Context, method string, rawURL string, body io.Reader, contentType string, credentials BisqueCredentials) (bisqueXMLResource, error) {
 	return service.fetchWithClient(ctx, service.client, method, rawURL, body, contentType, credentials)
 }
 
-func (service *BisqueService) fetchWithClient(ctx context.Context, client *http.Client, method string, rawURL string, body io.Reader, contentType string, credentials BisqueCredentials) ([]byte, string, error) {
-	answer, answerType, err := service.openWithClient(ctx, client, method, rawURL, body, contentType, credentials)
+func (service *BisqueService) fetchWithClient(ctx context.Context, client *http.Client, method string, rawURL string, body io.Reader, contentType string, credentials BisqueCredentials) (bisqueXMLResource, error) {
+	answer, _, err := service.openWithClient(ctx, client, method, rawURL, body, contentType, credentials)
 	if err != nil {
-		return nil, "", err
+		return bisqueXMLResource{}, err
 	}
 	defer answer.Close()
 	data, err := io.ReadAll(answer)
 	if err != nil {
-		return nil, "", err
+		return bisqueXMLResource{}, err
 	}
-	return data, answerType, nil
+	var root bisqueXMLResource
+	err = xml.Unmarshal(data, &root)
+	if err == nil && strings.EqualFold(root.XMLName.Local, "html") { // its syntax can be that of XML
+		err = errors.New("it is a web page")
+	}
+	if err != nil {
+		return bisqueXMLResource{}, bisqueFailed("did not answer with XML", fmt.Errorf("%s: %w", rawURL, err))
+	}
+	return root, nil
 }
 
 // openWithClient sends a request and gives the body of a successful answer, which the caller closes.
@@ -1474,6 +1483,8 @@ func (service *BisqueService) openWithClient(ctx context.Context, client *http.C
 	if err != nil {
 		return nil, "", err
 	}
+	// Whoever does not ask for XML is a browser to BisQue and gets its page for signing in, not a refusal.
+	request.Header.Set("Accept", "text/xml, */*")
 	if contentType != "" {
 		request.Header.Set("Content-Type", contentType)
 	}
@@ -1633,14 +1644,6 @@ type bisqueXMLTag struct {
 	Tags  []bisqueXMLTag `xml:"tag"`
 }
 
-func bisqueSessionHasAuthenticatedUser(data []byte) bool {
-	var root bisqueXMLResource
-	if err := xml.Unmarshal(data, &root); err != nil {
-		return false
-	}
-	return bisqueXMLHasTag(root, "user")
-}
-
 func bisqueXMLHasTag(resource bisqueXMLResource, name string) bool {
 	for _, tag := range resource.Tags {
 		if strings.EqualFold(strings.TrimSpace(tag.Name), name) {
@@ -1655,18 +1658,14 @@ func bisqueXMLHasTag(resource bisqueXMLResource, name string) bool {
 	return false
 }
 
-func parseBisqueResources(data []byte) []BisqueResource {
-	resources, _ := parseBisqueSearchResponse(data)
+func parseBisqueResources(root bisqueXMLResource) []BisqueResource {
+	resources := []BisqueResource{}
+	collectBisqueResources(root, &resources)
 	return resources
 }
 
-func parseBisqueSearchResponse(data []byte) ([]BisqueResource, int) {
-	resources := []BisqueResource{}
-	var root bisqueXMLResource
-	if err := xml.Unmarshal(data, &root); err != nil {
-		return resources, 0
-	}
-	collectBisqueResources(root, &resources)
+func parseBisqueSearchResponse(root bisqueXMLResource) ([]BisqueResource, int) {
+	resources := parseBisqueResources(root)
 	return resources, bisqueSearchCount(root, len(resources))
 }
 

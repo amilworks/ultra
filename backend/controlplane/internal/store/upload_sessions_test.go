@@ -1,0 +1,185 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
+)
+
+func TestMemoryStoreUploadSessionsByIDCoverEveryOwner(t *testing.T) {
+	t.Parallel()
+	checkUploadSessionsByID(t, NewMemoryStore())
+}
+
+func TestPostgresStoreUploadSessionsByIDCoverEveryOwner(t *testing.T) {
+	checkUploadSessionsByID(t, appendEventTestStore(t))
+}
+
+func checkUploadSessionsByID(t *testing.T, sessions interface {
+	CreateUploadSession(context.Context, domain.CreateUploadSessionInput) (domain.UploadSessionRecord, error)
+	UploadSessionsByID(context.Context, []string) (map[string]domain.UploadSessionRecord, error)
+}) {
+	t.Helper()
+	ctx := context.Background()
+	want := map[string]domain.CreateUploadSessionInput{}
+	asked := []string{domain.NewID("unknown_session")}
+	for _, status := range []string{"active", "canceled", "completed", "paused"} {
+		sessionID := domain.NewID("session")
+		want[sessionID] = domain.CreateUploadSessionInput{
+			SessionID: sessionID, OwnerUserID: "owner_of_" + sessionID, OwnerOrgID: "org_of_" + sessionID, Status: status,
+			Metadata: domain.JSONMap{"bundles": map[string]any{"a.zarr": map[string]any{"id": "bundle_of_" + sessionID}}},
+		}
+		if _, err := sessions.CreateUploadSession(ctx, want[sessionID]); err != nil {
+			t.Fatalf("CreateUploadSession %s: %v", status, err)
+		}
+		asked = append(asked, sessionID)
+	}
+	if _, err := sessions.CreateUploadSession(ctx, domain.CreateUploadSessionInput{
+		SessionID: domain.NewID("session"), OwnerUserID: "somebody", Status: "active",
+	}); err != nil {
+		t.Fatalf("CreateUploadSession that nobody asks for: %v", err)
+	}
+
+	got, err := sessions.UploadSessionsByID(ctx, asked)
+	if err != nil || len(got) != len(want) {
+		t.Fatalf("UploadSessionsByID = %+v err=%v, want %d sessions", got, err, len(want))
+	}
+	for sessionID, session := range got {
+		if created := want[sessionID]; session.SessionID != sessionID || session.OwnerUserID != created.OwnerUserID ||
+			session.OwnerOrgID != created.OwnerOrgID || session.Status != created.Status || session.Metadata["bundles"] == nil {
+			t.Errorf("session %s = %+v, want %+v", sessionID, session, created)
+		}
+	}
+}
+
+func TestMemoryStoreKeepsACompletedUploadFile(t *testing.T) {
+	t.Parallel()
+	checkCompletedUploadFileStays(t, NewMemoryStore())
+}
+
+func TestPostgresStoreKeepsACompletedUploadFile(t *testing.T) {
+	checkCompletedUploadFileStays(t, appendEventTestStore(t))
+}
+
+func checkCompletedUploadFileStays(t *testing.T, sessions interface {
+	CreateUploadSession(context.Context, domain.CreateUploadSessionInput) (domain.UploadSessionRecord, error)
+	UpsertUploadSessionFile(context.Context, domain.UpsertUploadSessionFileInput) (domain.UploadSessionFileRecord, error)
+	CreateUploadSessionFiles(context.Context, []domain.UpsertUploadSessionFileInput) ([]domain.UploadSessionFileRecord, error)
+	ListUploadSessionFiles(context.Context, string) ([]domain.UploadSessionFileRecord, error)
+	UploadSessionsByID(context.Context, []string) (map[string]domain.UploadSessionRecord, error)
+}) {
+	t.Helper()
+	ctx := context.Background()
+	sessionID := domain.NewID("session")
+	if _, err := sessions.CreateUploadSession(ctx, domain.CreateUploadSessionInput{SessionID: sessionID, OwnerUserID: "u", TotalBytes: 5}); err != nil {
+		t.Fatal(err)
+	}
+	file := domain.UpsertUploadSessionFileInput{SessionID: sessionID, FileToken: "scan", OriginalName: "scan.tif", SizeBytes: 5}
+	upsert := func(status string, resourceID string) error {
+		file.Status, file.ResourceID = status, resourceID
+		_, err := sessions.UpsertUploadSessionFile(ctx, file)
+		return err
+	}
+	for _, step := range []struct{ status, resourceID string }{{"pending", ""}, {"uploading", ""}, {"completed", "file_1"}, {"completed", "file_2"}} {
+		if err := upsert(step.status, step.resourceID); err != nil {
+			t.Fatalf("%s: %v", step.status, err)
+		}
+	}
+
+	if err := upsert("uploading", ""); !errors.Is(err, ErrConflict) {
+		t.Fatalf("taking back the completed file: %v, want ErrConflict", err)
+	}
+	if _, err := sessions.CreateUploadSessionFiles(ctx, []domain.UpsertUploadSessionFileInput{file}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("creating the completed file again: %v, want ErrConflict", err)
+	}
+	files, err := sessions.ListUploadSessionFiles(ctx, sessionID)
+	if err != nil || len(files) != 1 || files[0].Status != "completed" || files[0].ResourceID != "file_2" {
+		t.Fatalf("files = %+v err=%v, want the completed one", files, err)
+	}
+	stored, err := sessions.UploadSessionsByID(ctx, []string{sessionID})
+	if err != nil || stored[sessionID].BytesCommitted != 5 {
+		t.Fatalf("session = %+v err=%v, want 5 committed bytes", stored[sessionID], err)
+	}
+}
+
+func TestMemoryStoreSaysThatAllIsThereOnlyWithTheLastFile(t *testing.T) {
+	t.Parallel()
+	checkAllCompleteWithTheLastFile(t, NewMemoryStore())
+}
+
+func TestPostgresStoreSaysThatAllIsThereOnlyWithTheLastFile(t *testing.T) {
+	checkAllCompleteWithTheLastFile(t, appendEventTestStore(t))
+}
+
+// An empty file adds no bytes, so all of them can be there before it is.
+func checkAllCompleteWithTheLastFile(t *testing.T, sessions interface {
+	CreateUploadSession(context.Context, domain.CreateUploadSessionInput) (domain.UploadSessionRecord, error)
+	UpsertUploadSessionFile(context.Context, domain.UpsertUploadSessionFileInput) (domain.UploadSessionFileRecord, error)
+	GetUploadSessionTotals(context.Context, string) (domain.UploadSessionTotals, error)
+}) {
+	t.Helper()
+	ctx := context.Background()
+	sessionID := domain.NewID("session")
+	if _, err := sessions.CreateUploadSession(ctx, domain.CreateUploadSessionInput{SessionID: sessionID, OwnerUserID: "u", TotalBytes: 5}); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		token, status string
+		size          int64
+		allComplete   bool
+	}{
+		{token: "scan", status: "pending", size: 5},
+		{token: "empty", status: "pending"},
+		{token: "scan", status: "completed", size: 5},
+		{token: "empty", status: "completed", allComplete: true},
+	} {
+		if _, err := sessions.UpsertUploadSessionFile(ctx, domain.UpsertUploadSessionFileInput{
+			SessionID: sessionID, FileToken: step.token, OriginalName: step.token, SizeBytes: step.size, Status: step.status,
+		}); err != nil {
+			t.Fatalf("%s %s: %v", step.token, step.status, err)
+		}
+		if totals, err := sessions.GetUploadSessionTotals(ctx, sessionID); err != nil || totals.AllComplete != step.allComplete {
+			t.Fatalf("after %s is %s: %+v err=%v, want AllComplete %t", step.token, step.status, totals, err, step.allComplete)
+		}
+	}
+}
+
+func TestMemoryStoreFindsTheNewestResourceWithTheSameContent(t *testing.T) {
+	t.Parallel()
+	checkNewestResourceWithTheSameContent(t, NewMemoryStore())
+}
+
+func TestPostgresStoreFindsTheNewestResourceWithTheSameContent(t *testing.T) {
+	checkNewestResourceWithTheSameContent(t, appendEventTestStore(t))
+}
+
+func checkNewestResourceWithTheSameContent(t *testing.T, resources interface {
+	UpsertResource(context.Context, domain.UpsertResourceInput) (domain.ResourceRecord, error)
+	FindActiveResourceByShaForUser(context.Context, string, string, string, int64) (domain.ResourceRecord, error)
+}) {
+	t.Helper()
+	ctx := context.Background()
+	owner := domain.NewID("owner")
+	newest := domain.NewID("file")
+	// The memory store goes through its resources in a random order.
+	ages := []int{3, 1, 0, 2, 4}
+	for _, age := range slices.Concat(ages, ages) {
+		resourceID := newest
+		if age > 0 {
+			resourceID = domain.NewID("file")
+		}
+		if _, err := resources.UpsertResource(ctx, domain.UpsertResourceInput{
+			ResourceID: resourceID, OwnerUserID: owner, OriginalName: "scan.tif", SizeBytes: 5, SHA256: "content of " + owner, Status: "active",
+			CreatedAt: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC).Add(-time.Duration(age) * time.Hour),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if found, err := resources.FindActiveResourceByShaForUser(ctx, owner, "", "content of "+owner, 5); err != nil || found.ResourceID != newest {
+		t.Fatalf("found = %+v err=%v, want the newest resource %s", found, err, newest)
+	}
+}

@@ -32,6 +32,10 @@ var (
 	errRunEventPayloadUnsupported    = errors.New("run event payload contains an unsupported mutable reference")
 )
 
+// errUploadSessionFileCompleted refuses to take back a completed file. Its chunks are gone, so
+// it could never be completed again.
+var errUploadSessionFileCompleted = fmt.Errorf("%w: a completed upload file stays completed", ErrConflict)
+
 const defaultResourceRetention = 30 * 24 * time.Hour
 
 type uploadSessionStats struct {
@@ -2263,6 +2267,21 @@ func (s *MemoryStore) GetUploadSessionByIdempotencyKeyForUser(ctx context.Contex
 	return matched, nil
 }
 
+// UploadSessionsByID returns the given sessions, whoever owns them. A session that does not
+// exist is missing from the result.
+func (s *MemoryStore) UploadSessionsByID(ctx context.Context, sessionIDs []string) (map[string]domain.UploadSessionRecord, error) {
+	_ = ctx
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	sessions := make(map[string]domain.UploadSessionRecord, len(sessionIDs))
+	for _, sessionID := range sessionIDs {
+		if session, ok := s.uploadSessions[sessionID]; ok {
+			sessions[sessionID] = session
+		}
+	}
+	return sessions, nil
+}
+
 func (s *MemoryStore) UpdateUploadSession(ctx context.Context, input domain.UpdateUploadSessionInput) (domain.UploadSessionRecord, error) {
 	_ = ctx
 	s.mu.Lock()
@@ -2369,6 +2388,9 @@ func (s *MemoryStore) upsertUploadSessionFileLocked(input domain.UpsertUploadSes
 	fileKey := uploadFileKey(file.SessionID, file.FileToken)
 	stats := s.uploadSessionStats[file.SessionID]
 	if existing, ok := s.uploadFiles[fileKey]; ok {
+		if existing.Status == "completed" && file.Status != "completed" {
+			return domain.UploadSessionFileRecord{}, errUploadSessionFileCompleted
+		}
 		stats = removeUploadFileFromStats(stats, existing)
 	} else {
 		stats.FileCount++
@@ -2869,7 +2891,7 @@ func (s *MemoryStore) FindActiveResourceByShaForUser(ctx context.Context, userID
 		if strings.TrimSpace(resource.SHA256) != sha256 || resource.SizeBytes != sizeBytes {
 			continue
 		}
-		if matched.ResourceID == "" || resource.CreatedAt.Before(matched.CreatedAt) {
+		if matched.ResourceID == "" || resource.CreatedAt.After(matched.CreatedAt) {
 			matched = resource
 		}
 	}

@@ -3674,6 +3674,17 @@ func (deps ServerDeps) handleUploadFiles(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
+	// What does not fit in memory lies in temporary files. The server removes those of the
+	// request that it handed out, but the router passes a copy on, so this route has to do
+	// it. A form can also be there when parsing it returns an error.
+	defer func() {
+		if r.MultipartForm == nil {
+			return
+		}
+		if err := r.MultipartForm.RemoveAll(); err != nil {
+			slog.WarnContext(r.Context(), "temporary files of a direct upload were not removed", "error", err)
+		}
+	}()
 	if err := r.ParseMultipartForm(64 << 20); err != nil {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
@@ -3711,19 +3722,7 @@ func (deps ServerDeps) handleUploadFiles(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		if err := deps.catalogUploadedFile(r.Context(), root, record, "resource.uploaded"); err != nil {
-			var unknownOutcome *catalogWriteOutcomeUnknownError
-			if errors.As(err, &unknownOutcome) {
-				if intentErr := writeUploadCatalogReconciliationIntent(root, record); intentErr != nil {
-					err = errors.Join(err, fmt.Errorf("persist catalog reconciliation intent: %w", intentErr))
-				} else {
-					deps.requestUploadCatalogReconciliation(root)
-				}
-				slog.ErrorContext(r.Context(), "upload catalog outcome is ambiguous; retaining owned bytes for reconciliation",
-					"resource_id", record.FileID, "error", err)
-			} else if cleanupErr := rollbackUncatalogedUpload(r.Context(), root, record); cleanupErr != nil {
-				err = errors.Join(err, fmt.Errorf("uncataloged upload cleanup failed: %w", cleanupErr))
-			}
-			writeError(w, http.StatusInternalServerError, err)
+			writeError(w, http.StatusInternalServerError, deps.settleFailedCatalogWrite(r.Context(), root, record, err))
 			return
 		}
 		uploaded = append(uploaded, record)
@@ -4048,6 +4047,25 @@ func (deps ServerDeps) handleUploadSessionChunk(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusBadRequest, errors.New("chunk exceeds declared file size"))
 		return
 	}
+	// A repeated request can have completed the file while this body was coming in. Its
+	// chunks are gone then, and what was read above must not be written over its record.
+	// So look again, with completions held back until this chunk is recorded. Chunks of the
+	// same file do not hold each other back.
+	unlock := uploadCompletionLocks.RLock(session.SessionID + "\x00" + fileToken)
+	defer unlock()
+	if file, err = uploadSessionFileForToken(r.Context(), sessions, session.SessionID, fileToken); err != nil {
+		_ = os.Remove(tmp)
+		writeStoreError(w, err)
+		return
+	}
+	if file.Status == "completed" {
+		_ = os.Remove(tmp)
+		// The folder may have come back with this chunk. If it holds others, they are there
+		// for a reason, and this fails.
+		_ = os.Remove(chunkDir)
+		writeError(w, http.StatusConflict, errors.New("upload session file is already completed"))
+		return
+	}
 	createdTarget, err := installUploadChunkTemp(tmp, target, actualSHA, size)
 	if err != nil {
 		_ = os.Remove(tmp)
@@ -4133,7 +4151,7 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 	// A genuinely-completed file returns its committed resource (idempotent re-complete),
 	// checked BEFORE the write-block — otherwise completing an already-completed file in a
 	// completed session would 409 instead of returning the resource the client asked for.
-	if deps.respondUploadFileAlreadyCompleted(w, r, root, session, file, principal) {
+	if deps.respondUploadFileAlreadyCompleted(w, r, sessions, root, session, file, principal) {
 		return
 	}
 	if uploadSessionWriteBlocked(session.Status) {
@@ -4141,18 +4159,21 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 		return
 	}
 	// Serialize concurrent completions of the SAME (session, file). A client retry or
-	// double-submit would otherwise both pass the not-completed check above and each mint
-	// a distinct resourceID for one upload — duplicate catalog entry, leaked bytes on disk,
-	// and double-charged quota. The lock is held across the whole commit, so the loser
-	// observes the winner's committed state below and returns that resource (idempotent
-	// completion) instead of duplicating it. Per-file key: distinct files never contend.
+	// double-submit would otherwise both pass the not-completed check above and join the
+	// same chunks, and the first to finish would remove them under the other. The lock is
+	// held across the whole commit, so the loser observes the winner's committed state below
+	// and returns that resource (idempotent completion). Per-file key: distinct files never
+	// contend.
 	unlock := uploadCompletionLocks.Lock(session.SessionID + "\x00" + fileToken)
 	defer unlock()
-	if file, err = uploadSessionFileForToken(r.Context(), sessions, session.SessionID, fileToken); err != nil {
+	// From here on it no longer matters whether the client waits for the answer. A completion
+	// that stopped halfway would leave a stored file that neither the session nor the catalog
+	// knows.
+	r = r.WithContext(context.WithoutCancel(r.Context()))
+	if answered, err := deps.respondUploadEndedMeanwhile(w, r, sessions, root, session, file, principal); err != nil {
 		writeStoreError(w, err)
 		return
-	}
-	if deps.respondUploadFileAlreadyCompleted(w, r, root, session, file, principal) {
+	} else if answered {
 		return
 	}
 	chunks, err := sessions.ListUploadChunks(r.Context(), session.SessionID, file.FileToken)
@@ -4164,87 +4185,43 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if err := deps.enforceResourceQuota(r.Context(), principal, session.ProjectID, file.SizeBytes); err != nil {
-		writeResourceQuotaError(w, err)
+
+	resourceID, cataloged, err := deps.uploadResourceID(r.Context(), root, session.SessionID, file.FileToken, principal)
+	if err != nil {
+		writeStoreError(w, err)
 		return
 	}
-
-	resourceID := domain.NewID("file")
+	// What an earlier attempt has brought into the catalog is counted already.
+	if !cataloged {
+		if err := deps.enforceResourceQuota(r.Context(), principal, session.ProjectID, file.SizeBytes); err != nil {
+			writeResourceQuotaError(w, err)
+			return
+		}
+	}
 	originalName := safeOriginalFilename(file.OriginalName)
 	target := filepath.Join(root, resourceID+"__"+originalName)
 	if !pathIsUnderRoot(root, target) {
 		writeError(w, http.StatusInternalServerError, errUnsafeArtifactPath)
 		return
 	}
-	tmp := target + ".tmp-" + safePathToken(domain.NewID("commit"))
-	destination, err := os.Create(tmp)
+	// Somebody else can have ended the upload and taken the chunks away under this completion.
+	fail := func(status int, err error) {
+		if answered, _ := deps.respondUploadEndedMeanwhile(w, r, sessions, root, session, file, principal); !answered {
+			writeError(w, status, err)
+		}
+	}
+	joined, err := joinUploadChunks(root, session.SessionID, file, chunks)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
+		var wrongBytes uploadBytesError
+		if errors.As(err, &wrongBytes) {
+			fail(http.StatusBadRequest, err)
+		} else {
+			fail(http.StatusInternalServerError, err)
+		}
 		return
 	}
-	hasher := sha256.New()
-	var written int64
-	for _, chunk := range chunks {
-		chunkPath, err := uploadSessionChunkLocalPath(root, session.SessionID, chunk)
-		if err != nil {
-			_ = destination.Close()
-			_ = os.Remove(tmp)
-			writeError(w, http.StatusInternalServerError, err)
-			return
-		}
-		source, err := os.Open(chunkPath)
-		if err != nil {
-			_ = destination.Close()
-			_ = os.Remove(tmp)
-			writeError(w, http.StatusInternalServerError, err)
-			return
-		}
-		chunkHasher := sha256.New()
-		n, copyErr := copyWithPooledBuffer(io.MultiWriter(destination, hasher, chunkHasher), source)
-		closeErr := source.Close()
-		if copyErr != nil {
-			_ = destination.Close()
-			_ = os.Remove(tmp)
-			writeError(w, http.StatusInternalServerError, copyErr)
-			return
-		}
-		if closeErr != nil {
-			_ = destination.Close()
-			_ = os.Remove(tmp)
-			writeError(w, http.StatusInternalServerError, closeErr)
-			return
-		}
-		if n != chunk.SizeBytes {
-			_ = destination.Close()
-			_ = os.Remove(tmp)
-			writeError(w, http.StatusBadRequest, errors.New("chunk size changed before commit"))
-			return
-		}
-		if chunk.SHA256 != "" && !strings.EqualFold(chunk.SHA256, hex.EncodeToString(chunkHasher.Sum(nil))) {
-			_ = destination.Close()
-			_ = os.Remove(tmp)
-			writeError(w, http.StatusBadRequest, errors.New("chunk checksum mismatch before commit"))
-			return
-		}
-		written += n
-	}
-	closeErr := destination.Close()
-	if closeErr != nil {
-		_ = os.Remove(tmp)
-		writeError(w, http.StatusInternalServerError, closeErr)
-		return
-	}
-	computedSHA := hex.EncodeToString(hasher.Sum(nil))
-	if file.DeclaredSHA256 != "" && !strings.EqualFold(file.DeclaredSHA256, computedSHA) {
-		_ = os.Remove(tmp)
-		writeError(w, http.StatusBadRequest, errors.New("completed file checksum mismatch"))
-		return
-	}
-	if written != file.SizeBytes {
-		_ = os.Remove(tmp)
-		writeError(w, http.StatusBadRequest, errors.New("completed file size mismatch"))
-		return
-	}
+	// Nothing is left to remove once the file has been moved to its place.
+	defer os.Remove(joined.path)
 	// Bundle member (a file inside an OME-Zarr folder upload): move it into the bundle tree
 	// at {root}/bundles/{bundleID}/{relative_path} and DO NOT catalog/dedup it — the whole
 	// bundle is committed as one resource by finalize-bundle. The session file is marked
@@ -4255,34 +4232,30 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 		// snapshot so a late member can never mutate an already-cataloged tree.
 		bundleUnlock := uploadBundleLocks.Lock(session.SessionID + "\x00" + bundle.ID)
 		defer bundleUnlock()
+		// A cancel removes the members under this lock, and none may come in after it.
+		if answered, err := deps.respondUploadEndedMeanwhile(w, r, sessions, root, session, file, principal); err != nil {
+			writeStoreError(w, err)
+			return
+		} else if answered {
+			return
+		}
 		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-			_ = os.Remove(tmp)
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		if err := os.Rename(tmp, dest); err != nil {
-			_ = os.Remove(tmp)
-			writeError(w, http.StatusInternalServerError, err)
+		if err := os.Rename(joined.path, dest); err != nil {
+			fail(http.StatusInternalServerError, err)
 			return
 		}
-		session, completedFile, err := completeUploadSessionStoreState(r.Context(), sessions, session, file, bundle.ID, computedSHA)
+		session, completedFile, err := completeUploadSessionStoreState(r.Context(), sessions, session, file, bundle.ID, joined.sha256)
 		if err != nil {
 			writeStoreError(w, err)
 			return
 		}
+		deps.removeCompletedFileChunks(r.Context(), root, session, completedFile)
 		deps.recordUploadSessionFileCompleted(r.Context(), session, completedFile, principal)
 		writeJSON(w, http.StatusOK, uploadSessionFileCompleteResponse{
-			Session: session,
-			File:    completedFile,
-			Resource: uploadedFileRecord{
-				FileID:       bundle.ID,
-				OriginalName: bundle.Name,
-				ContentType:  "application/octet-stream",
-				SizeBytes:    file.SizeBytes,
-				SHA256:       computedSHA,
-				ProjectID:    session.ProjectID,
-				Principal:    principal.record(),
-			},
+			Session: session, File: completedFile, Resource: bundleMemberRecord(session, bundle, completedFile, principal),
 		})
 		return
 	}
@@ -4290,35 +4263,27 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 	// sessions. The per-(session,file) lock above does not cover this: two re-uploads of
 	// the same bytes use different session IDs, so without a content lock both could miss
 	// dedup and mint duplicate resources. Keyed on owner+sha+size, held through catalog.
-	contentUnlock := uploadContentLocks.Lock(principal.UserID + "\x00" + principal.OrgID + "\x00" + computedSHA + "\x00" + strconv.FormatInt(file.SizeBytes, 10))
+	contentUnlock := uploadContentLocks.Lock(principal.UserID + "\x00" + principal.OrgID + "\x00" + joined.sha256 + "\x00" + strconv.FormatInt(file.SizeBytes, 10))
 	defer contentUnlock()
-	if dedupe, ok := deps.Store.(resourceDedupeStore); ok {
-		existing, err := dedupe.FindActiveResourceByShaForUser(r.Context(), principal.UserID, principal.OrgID, computedSHA, file.SizeBytes)
-		if err == nil {
-			_ = os.Remove(tmp)
-			record := deps.uploadedFileRecordFromCatalog(root, existing)
-			session, completedFile, err := completeUploadSessionStoreState(r.Context(), sessions, session, file, record.FileID, computedSHA)
-			if err != nil {
-				writeStoreError(w, err)
-				return
-			}
-			deps.recordUploadSessionFileCompleted(r.Context(), session, completedFile, principal)
-			deps.recordResourceEvent(r.Context(), record.FileID, principal, "resource.upload_deduplicated", domain.JSONMap{
-				"upload_session_id": session.SessionID,
-				"file_token":        file.FileToken,
-			})
-			writeJSON(w, http.StatusOK, uploadSessionFileCompleteResponse{Session: session, File: completedFile, Resource: record})
-			return
-		}
-		if !errors.Is(err, store.ErrNotFound) {
-			_ = os.Remove(tmp)
+	existing, err := deps.knownUploadContent(r.Context(), root, principal, joined.sha256, file.SizeBytes)
+	if err == nil {
+		record := deps.uploadedFileRecordFromCatalog(root, existing)
+		session, completedFile, err := completeUploadSessionStoreState(r.Context(), sessions, session, file, record.FileID, joined.sha256)
+		if err != nil {
 			writeStoreError(w, err)
 			return
 		}
+		deps.removeCompletedFileChunks(r.Context(), root, session, completedFile)
+		deps.recordUploadSessionFileCompleted(r.Context(), session, completedFile, principal)
+		deps.recordResourceEvent(r.Context(), record.FileID, principal, "resource.upload_deduplicated", domain.JSONMap{
+			"upload_session_id": session.SessionID,
+			"file_token":        file.FileToken,
+		})
+		writeJSON(w, http.StatusOK, uploadSessionFileCompleteResponse{Session: session, File: completedFile, Resource: record})
+		return
 	}
-	if err := os.Rename(tmp, target); err != nil {
-		_ = os.Remove(tmp)
-		writeError(w, http.StatusInternalServerError, err)
+	if !errors.Is(err, store.ErrNotFound) {
+		writeStoreError(w, err)
 		return
 	}
 	metadata := uploadMetadataRecord{
@@ -4327,14 +4292,14 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 		SourceType: "upload",
 		ProjectID:  session.ProjectID,
 	}
+	// The owner is written down before the file is in its place. The first listing after a
+	// start takes in what lies there, and gives a file without an owner to the local user.
 	if err := writeUploadMetadataRecord(root, resourceID, metadata); err != nil {
-		_ = os.Remove(target)
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	info, err := os.Stat(target)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
+	if err := os.Rename(joined.path, target); err != nil {
+		fail(http.StatusInternalServerError, err)
 		return
 	}
 	record := uploadedFileRecord{
@@ -4342,23 +4307,24 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 		OriginalName: originalName,
 		ContentType:  contentTypeForUpload(originalName, file.ContentType),
 		SizeBytes:    file.SizeBytes,
-		SHA256:       computedSHA,
-		CreatedAt:    info.ModTime().UTC().Format(time.RFC3339Nano),
+		SHA256:       joined.sha256,
+		CreatedAt:    joined.modified.UTC().Format(time.RFC3339Nano),
 		SourceURI:    metadata.SourceURI,
 		ProjectID:    session.ProjectID,
 		PreviewURL:   "/v2/uploads/" + url.PathEscape(resourceID) + "/preview",
 		Principal:    principal.record(),
 	}
 	if err := deps.catalogUploadedFileAtPath(r.Context(), root, target, record, "resource.uploaded"); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
+		writeError(w, http.StatusInternalServerError, deps.settleFailedCatalogWrite(r.Context(), root, record, err))
 		return
 	}
 
-	session, completedFile, err := completeUploadSessionStoreState(r.Context(), sessions, session, file, resourceID, computedSHA)
+	session, completedFile, err := completeUploadSessionStoreState(r.Context(), sessions, session, file, resourceID, joined.sha256)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
+	deps.removeCompletedFileChunks(r.Context(), root, session, completedFile)
 	deps.recordUploadSessionFileCompleted(r.Context(), session, completedFile, principal)
 	writeJSON(w, http.StatusOK, uploadSessionFileCompleteResponse{Session: session, File: completedFile, Resource: record})
 }
@@ -4511,14 +4477,35 @@ type keyedMutex struct {
 }
 
 type keyedMutexEntry struct {
-	mu   sync.Mutex
+	mu   sync.RWMutex
 	refs int
 }
 
 // Lock blocks until the mutex for key is held and returns the unlock function. The
 // returned func must be called exactly once (typically via defer).
 func (k *keyedMutex) Lock(key string) func() {
+	e := k.acquire(key)
+	e.mu.Lock()
+	return func() {
+		e.mu.Unlock()
+		k.release(key, e)
+	}
+}
+
+// RLock is Lock for work that may run side by side for the same key, but not beside the
+// work under Lock.
+func (k *keyedMutex) RLock(key string) func() {
+	e := k.acquire(key)
+	e.mu.RLock()
+	return func() {
+		e.mu.RUnlock()
+		k.release(key, e)
+	}
+}
+
+func (k *keyedMutex) acquire(key string) *keyedMutexEntry {
 	k.mu.Lock()
+	defer k.mu.Unlock()
 	if k.m == nil {
 		k.m = make(map[string]*keyedMutexEntry)
 	}
@@ -4528,22 +4515,21 @@ func (k *keyedMutex) Lock(key string) func() {
 		k.m[key] = e
 	}
 	e.refs++
-	k.mu.Unlock()
+	return e
+}
 
-	e.mu.Lock()
-	return func() {
-		e.mu.Unlock()
-		k.mu.Lock()
-		e.refs--
-		if e.refs == 0 {
-			delete(k.m, key)
-		}
-		k.mu.Unlock()
+func (k *keyedMutex) release(key string, e *keyedMutexEntry) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	e.refs--
+	if e.refs == 0 {
+		delete(k.m, key)
 	}
 }
 
 // uploadCompletionLocks serializes /complete calls per (session, file) so a client
-// retry or double-submit can't mint two resources for one uploaded file.
+// retry or double-submit doesn't join and remove the same chunks twice. Recording a chunk
+// takes the shared side, so it never runs beside the completion of its file.
 var uploadCompletionLocks keyedMutex
 
 // uploadBundleLocks serialize member installation with the final closure/identity
@@ -4559,7 +4545,7 @@ var uploadContentLocks keyedMutex
 // completed upload file and reports whether it handled the response. Used both on
 // the lock-free fast path (a client polling a finished file) and again under the
 // completion lock (the loser of a completion race observes the committed state).
-func (deps ServerDeps) respondUploadFileAlreadyCompleted(w http.ResponseWriter, r *http.Request, root string, session domain.UploadSessionRecord, file domain.UploadSessionFileRecord, principal requestPrincipal) bool {
+func (deps ServerDeps) respondUploadFileAlreadyCompleted(w http.ResponseWriter, r *http.Request, sessions uploadSessionStore, root string, session domain.UploadSessionRecord, file domain.UploadSessionFileRecord, principal requestPrincipal) bool {
 	if file.Status != "completed" {
 		return false
 	}
@@ -4572,16 +4558,28 @@ func (deps ServerDeps) respondUploadFileAlreadyCompleted(w http.ResponseWriter, 
 		writeError(w, http.StatusConflict, errors.New("upload session file is already completed"))
 		return true
 	}
+	var record uploadedFileRecord
 	resource, err := catalog.GetResourceForUser(r.Context(), file.ResourceID, principal.UserID, principal.OrgID)
+	if err == nil {
+		record = deps.uploadedFileRecordFromCatalog(root, resource)
+	} else if bundle, inPlace := bundleMemberInPlace(root, session, file); inPlace && errors.Is(err, store.ErrNotFound) &&
+		deps.bundleAwaitsFinalization(r.Context(), root, session, bundle.ID) {
+		record = bundleMemberRecord(session, bundle, file, principal)
+	} else {
+		writeStoreError(w, err)
+		return true
+	}
+	// An earlier attempt can have recorded the file and failed before the rest was done.
+	ended, err := endCompleteUploadSession(r.Context(), sessions, session)
 	if err != nil {
 		writeStoreError(w, err)
 		return true
 	}
-	writeJSON(w, http.StatusOK, uploadSessionFileCompleteResponse{
-		Session:  session,
-		File:     file,
-		Resource: deps.uploadedFileRecordFromCatalog(root, resource),
-	})
+	if ended.Status != session.Status {
+		deps.recordUploadSessionCompleted(r.Context(), ended, principal)
+	}
+	deps.removeCompletedFileChunks(r.Context(), root, ended, file)
+	writeJSON(w, http.StatusOK, uploadSessionFileCompleteResponse{Session: ended, File: file, Resource: record})
 	return true
 }
 
@@ -4613,6 +4611,8 @@ func (deps ServerDeps) handleCancelUploadSession(w http.ResponseWriter, r *http.
 		writeStoreError(w, err)
 		return
 	}
+	// A second cancel is refused, so this one is finished even if its client leaves.
+	r = r.WithContext(context.WithoutCancel(r.Context()))
 	now := domain.Now()
 	session, err = sessions.UpdateUploadSession(r.Context(), domain.UpdateUploadSessionInput{
 		SessionID:      session.SessionID,
@@ -4631,7 +4631,9 @@ func (deps ServerDeps) handleCancelUploadSession(w http.ResponseWriter, r *http.
 		return
 	}
 	deps.recordUploadSessionEvent(r.Context(), session, deps.principalFromRequest(r, ""), "upload_session.canceled", nil)
-	_ = os.RemoveAll(uploadSessionStagingRoot(root, session.SessionID))
+	deps.setAsideCanceledBundles(r.Context(), root, session)
+	// A folder can have tens of thousands of files, and nobody has to wait until they are gone.
+	go removeUploadChunks(r.Context(), session.SessionID, uploadSessionStagingRoot(root, session.SessionID))
 	response, err := uploadSessionState(r.Context(), sessions, session)
 	if err != nil {
 		writeStoreError(w, err)
@@ -4719,26 +4721,44 @@ func uploadSessionTerminal(status string) bool {
 // terminalUploadSessionReplayable reports whether a terminal session's committed result
 // is still live, so an idempotency-key replay should return it (idempotent retry / dedup)
 // rather than start a fresh upload. True only for a fully-completed session whose every
-// committed file still resolves to an active resource; a canceled session, or one whose
-// resource was soft-deleted, is NOT replayable and must be superseded by a fresh upload.
+// committed file still resolves to an active resource, or lies in a bundle that only has to
+// be finalized, and has all of its bytes; a canceled session, or one whose resource was
+// soft-deleted or has a damaged file, is NOT replayable and must be superseded by a fresh
+// upload.
 func (deps ServerDeps) terminalUploadSessionReplayable(ctx context.Context, sessions uploadSessionStore, session domain.UploadSessionRecord) bool {
 	if session.Status != "completed" {
 		return false // canceled has no committed result to replay
 	}
-	catalog, ok := deps.Store.(resourceCatalogStore)
+	results, ok := deps.Store.(uploadResultStore)
 	if !ok {
+		return false
+	}
+	root, err := deps.resolvedUploadRoot()
+	if err != nil {
 		return false
 	}
 	files, err := sessions.ListUploadSessionFiles(ctx, session.SessionID)
 	if err != nil || len(files) == 0 {
 		return false
 	}
+	// The members of a bundle share its resource, which is looked up once for all of them.
+	live := map[string]bool{}
 	for _, file := range files {
 		if file.Status != "completed" || strings.TrimSpace(file.ResourceID) == "" {
 			return false
 		}
-		if _, err := catalog.GetResourceForUser(ctx, file.ResourceID, session.OwnerUserID, session.OwnerOrgID); err != nil {
-			return false // the committed resource is gone / soft-deleted -> supersede
+		if !live[file.ResourceID] {
+			if _, err := results.GetResourceForUser(ctx, file.ResourceID, session.OwnerUserID, session.OwnerOrgID); err != nil {
+				_, _, isMember := bundleMemberTarget(root, session, file)
+				if !isMember || !deps.bundleAwaitsFinalization(ctx, root, session, file.ResourceID) {
+					return false // the committed resource is gone / soft-deleted -> supersede
+				}
+			}
+			live[file.ResourceID] = true
+		}
+		// Whoever sends a damaged file once more gets it stored anew.
+		if inPlace, err := finishedUploadInPlace(ctx, results, root, session, file); err != nil || !inPlace {
+			return false
 		}
 	}
 	return true
@@ -4993,32 +5013,37 @@ func completeUploadSessionStoreState(ctx context.Context, sessions uploadSession
 	if err != nil {
 		return domain.UploadSessionRecord{}, domain.UploadSessionFileRecord{}, err
 	}
-	allComplete := updatedSession.TotalBytes > 0 && updatedSession.BytesCommitted >= updatedSession.TotalBytes
-	if updatedSession.TotalBytes == 0 {
-		_, _, _, allComplete, err = uploadSessionTotals(ctx, sessions, session.SessionID)
-		if err != nil {
-			return domain.UploadSessionRecord{}, domain.UploadSessionFileRecord{}, err
-		}
-	}
-	if !allComplete {
-		return updatedSession, completedFile, nil
-	}
-	updatedSession, err = sessions.UpdateUploadSession(ctx, domain.UpdateUploadSessionInput{
-		SessionID:      session.SessionID,
-		OwnerUserID:    session.OwnerUserID,
-		OwnerOrgID:     session.OwnerOrgID,
-		Status:         "completed",
-		BytesReceived:  updatedSession.BytesReceived,
-		BytesVerified:  updatedSession.BytesVerified,
-		BytesCommitted: updatedSession.BytesCommitted,
-		UpdatedAt:      now,
-		CompletedAt:    now,
-		Metadata:       updatedSession.Metadata,
-	})
+	updatedSession, err = endCompleteUploadSession(ctx, sessions, updatedSession)
 	if err != nil {
 		return domain.UploadSessionRecord{}, domain.UploadSessionFileRecord{}, err
 	}
 	return updatedSession, completedFile, nil
+}
+
+// endCompleteUploadSession marks a session as completed if all of its files are, and returns
+// it as it stands.
+func endCompleteUploadSession(ctx context.Context, sessions uploadSessionStore, session domain.UploadSessionRecord) (domain.UploadSessionRecord, error) {
+	if uploadSessionTerminal(session.Status) || session.BytesCommitted < session.TotalBytes {
+		return session, nil
+	}
+	// All bytes can be in while an empty file is still to come.
+	_, _, _, allComplete, err := uploadSessionTotals(ctx, sessions, session.SessionID)
+	if err != nil || !allComplete {
+		return session, err
+	}
+	now := domain.Now()
+	return sessions.UpdateUploadSession(ctx, domain.UpdateUploadSessionInput{
+		SessionID:      session.SessionID,
+		OwnerUserID:    session.OwnerUserID,
+		OwnerOrgID:     session.OwnerOrgID,
+		Status:         "completed",
+		BytesReceived:  session.BytesReceived,
+		BytesVerified:  session.BytesVerified,
+		BytesCommitted: session.BytesCommitted,
+		UpdatedAt:      now,
+		CompletedAt:    now,
+		Metadata:       session.Metadata,
+	})
 }
 
 func uploadSessionTotals(ctx context.Context, sessions uploadSessionStore, sessionID string) (int64, int64, int64, bool, error) {
@@ -11724,19 +11749,7 @@ func (deps ServerDeps) handlePromoteArtifactResource(w http.ResponseWriter, r *h
 		CacheReady:    true,
 	}
 	if err := deps.catalogResourceRecord(r.Context(), uploadRoot, resourceRecord, "resource.promoted"); err != nil {
-		var unknownOutcome *catalogWriteOutcomeUnknownError
-		if errors.As(err, &unknownOutcome) {
-			if intentErr := writeUploadCatalogReconciliationIntent(uploadRoot, record); intentErr != nil {
-				err = errors.Join(err, fmt.Errorf("persist catalog reconciliation intent: %w", intentErr))
-			} else {
-				deps.requestUploadCatalogReconciliation(uploadRoot)
-			}
-			slog.ErrorContext(r.Context(), "promotion catalog outcome is ambiguous; retaining owned bytes for reconciliation",
-				"resource_id", record.FileID, "error", err)
-		} else if cleanupErr := rollbackUncatalogedUpload(r.Context(), uploadRoot, record); cleanupErr != nil {
-			err = errors.Join(err, fmt.Errorf("uncataloged promotion cleanup failed: %w", cleanupErr))
-		}
-		writeError(w, http.StatusInternalServerError, err)
+		writeError(w, http.StatusInternalServerError, deps.settleFailedCatalogWrite(r.Context(), uploadRoot, record, err))
 		return
 	}
 	resource, err := catalog.GetResourceForUser(r.Context(), record.FileID, principal.UserID, principal.OrgID)
@@ -11997,7 +12010,7 @@ func safePathToken(value string) string {
 }
 
 func uploadSessionStagingRoot(root string, sessionID string) string {
-	return filepath.Join(root, ".upload_sessions", safePathToken(sessionID))
+	return filepath.Join(root, uploadSessionsDir, safePathToken(sessionID))
 }
 
 func uploadSessionFileStagingDir(root string, sessionID string, fileToken string) string {
@@ -12304,8 +12317,13 @@ func (deps ServerDeps) migrateUploadCatalog(ctx context.Context, root string) er
 	}
 	candidates := make([]uploadCatalogCandidate, 0, len(entries))
 	batchLookupIDs := map[uploadCatalogOwnerKey][]string{}
+	var unfinished []string
 	for _, entry := range entries {
 		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		if unfinishedUploadName.MatchString(entry.Name()) {
+			unfinished = append(unfinished, entry.Name())
 			continue
 		}
 		path := filepath.Clean(filepath.Join(root, entry.Name()))
@@ -12369,9 +12387,13 @@ func (deps ServerDeps) migrateUploadCatalog(ctx context.Context, root string) er
 			continue
 		}
 		if err := deps.catalogResourceRecordAtPathWithEventMetadata(ctx, root, candidate.path, record, "resource.migrated", nil); err != nil {
-			return err
+			if !errors.Is(err, store.ErrConflict) {
+				return err
+			}
+			slog.WarnContext(ctx, "skipped a file the catalog already knows differently", "resource_id", candidate.fileID, "error", err)
 		}
 	}
+	warnUploadNames(ctx, "upload catalog migration: left out unfinished uploads", unfinished)
 	return nil
 }
 
@@ -12741,10 +12763,14 @@ func (deps ServerDeps) recordUploadSessionFileCompleted(ctx context.Context, ses
 	}
 	deps.recordUploadSessionEvent(ctx, session, principal, "upload_session.file_completed", metadata)
 	if session.Status == "completed" {
-		deps.recordUploadSessionEvent(ctx, session, principal, "upload_session.completed", domain.JSONMap{
-			"completed_at": session.CompletedAt.UTC().Format(time.RFC3339Nano),
-		})
+		deps.recordUploadSessionCompleted(ctx, session, principal)
 	}
+}
+
+func (deps ServerDeps) recordUploadSessionCompleted(ctx context.Context, session domain.UploadSessionRecord, principal requestPrincipal) {
+	deps.recordUploadSessionEvent(ctx, session, principal, "upload_session.completed", domain.JSONMap{
+		"completed_at": session.CompletedAt.UTC().Format(time.RFC3339Nano),
+	})
 }
 
 func uploadSessionEventMetadata(session domain.UploadSessionRecord) domain.JSONMap {
@@ -12774,43 +12800,17 @@ func saveUploadedFile(root string, header *multipart.FileHeader, principal reque
 
 	fileID := domain.NewID("file")
 	originalName := safeOriginalFilename(header.Filename)
-	target := filepath.Join(root, fileID+"__"+originalName)
-	if !pathIsUnderRoot(root, target) {
-		return uploadedFileRecord{}, errUnsafeArtifactPath
-	}
-	destination, err := os.Create(target)
+	stored, err := storeUpload(root, fileID, originalName, source, uploadMetadataRecord{Principal: principal.record(), ProjectID: strings.TrimSpace(projectID)})
 	if err != nil {
-		return uploadedFileRecord{}, err
-	}
-	hasher := sha256.New()
-	size, copyErr := io.Copy(io.MultiWriter(destination, hasher), source)
-	closeErr := destination.Close()
-	if copyErr != nil {
-		_ = os.Remove(target)
-		return uploadedFileRecord{}, copyErr
-	}
-	if closeErr != nil {
-		_ = os.Remove(target)
-		return uploadedFileRecord{}, closeErr
-	}
-	info, err := os.Stat(target)
-	if err != nil {
-		return uploadedFileRecord{}, err
-	}
-	if info.Size() > 0 {
-		size = info.Size()
-	}
-	if err := writeUploadMetadataRecord(root, fileID, uploadMetadataRecord{Principal: principal.record(), ProjectID: strings.TrimSpace(projectID)}); err != nil {
-		_ = os.Remove(target)
 		return uploadedFileRecord{}, err
 	}
 	return uploadedFileRecord{
 		FileID:       fileID,
 		OriginalName: originalName,
 		ContentType:  contentTypeForUpload(originalName, header.Header.Get("Content-Type")),
-		SizeBytes:    size,
-		SHA256:       hex.EncodeToString(hasher.Sum(nil)),
-		CreatedAt:    info.ModTime().UTC().Format(time.RFC3339Nano),
+		SizeBytes:    stored.size,
+		SHA256:       stored.sha256,
+		CreatedAt:    stored.modified.UTC().Format(time.RFC3339Nano),
 		PreviewURL:   "/v2/uploads/" + url.PathEscape(fileID) + "/preview",
 		ProjectID:    strings.TrimSpace(projectID),
 		Principal:    principal.record(),
@@ -12830,40 +12830,14 @@ func copyFileIntoUploadRoot(root string, sourcePath string, originalName string,
 		originalName = filepath.Base(sourcePath)
 	}
 	originalName = safeOriginalFilename(originalName)
-	target := filepath.Join(root, fileID+"__"+originalName)
-	if !pathIsUnderRoot(root, target) {
-		return uploadedFileRecord{}, errUnsafeArtifactPath
-	}
-	destination, err := os.Create(target)
-	if err != nil {
-		return uploadedFileRecord{}, err
-	}
-	hasher := sha256.New()
-	size, copyErr := io.Copy(io.MultiWriter(destination, hasher), source)
-	closeErr := destination.Close()
-	if copyErr != nil {
-		_ = os.Remove(target)
-		return uploadedFileRecord{}, copyErr
-	}
-	if closeErr != nil {
-		_ = os.Remove(target)
-		return uploadedFileRecord{}, closeErr
-	}
-	info, err := os.Stat(target)
-	if err != nil {
-		return uploadedFileRecord{}, err
-	}
-	if info.Size() > 0 {
-		size = info.Size()
-	}
 	if metadata.Principal.UserID == "" {
 		metadata.Principal = principal.record()
 	}
 	if metadata.SourceType == "" {
 		metadata.SourceType = "upload"
 	}
-	if err := writeUploadMetadataRecord(root, fileID, metadata); err != nil {
-		_ = os.Remove(target)
+	stored, err := storeUpload(root, fileID, originalName, source, metadata)
+	if err != nil {
 		return uploadedFileRecord{}, err
 	}
 	if strings.TrimSpace(contentType) == "" {
@@ -12873,9 +12847,9 @@ func copyFileIntoUploadRoot(root string, sourcePath string, originalName string,
 		FileID:       fileID,
 		OriginalName: originalName,
 		ContentType:  contentTypeForUpload(originalName, contentType),
-		SizeBytes:    size,
-		SHA256:       hex.EncodeToString(hasher.Sum(nil)),
-		CreatedAt:    info.ModTime().UTC().Format(time.RFC3339Nano),
+		SizeBytes:    stored.size,
+		SHA256:       stored.sha256,
+		CreatedAt:    stored.modified.UTC().Format(time.RFC3339Nano),
 		SourceURI:    metadata.SourceURI,
 		ProjectID:    strings.TrimSpace(metadata.ProjectID),
 		PreviewURL:   "/v2/uploads/" + url.PathEscape(fileID) + "/preview",

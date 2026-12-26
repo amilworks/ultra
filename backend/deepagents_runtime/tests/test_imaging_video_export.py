@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from ultra_deepagents.derivatives.errors import (
+    DerivativeJobError,
     DeterministicDerivativeError,
     StaleDerivativeJobError,
     TransientDerivativeError,
@@ -143,18 +144,20 @@ FRAME = (
 def ffmpeg(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
     """Put a shell script in the place of ffmpeg; ``$output`` is the file it has to write.
 
-    Returns a function that replaces the script; without one there is no ffmpeg at all.
+    Returns a function that replaces the script; ``None`` means that there is no ffmpeg.
     """
     directory = tmp_path_factory.mktemp("bin")
     program = directory / "ffmpeg"
 
     def install(script: str | None) -> None:
         program.unlink(missing_ok=True)
-        if script is not None:
-            program.write_text(f"#!/bin/sh\nfor output; do :; done\n{script}\n", encoding="utf-8")
-            program.chmod(0o755)
+        if script is None:
+            monkeypatch.setenv("PATH", str(directory))
+            return
+        program.write_text(f"#!/bin/sh\nfor output; do :; done\n{script}\n", encoding="utf-8")
+        program.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{directory}:/bin:/usr/bin")
 
-    monkeypatch.setenv("PATH", f"{directory}:/bin:/usr/bin")
     monkeypatch.setenv("ULTRA_CONTROL_BASE_URL", "http://control-plane:8000")
     monkeypatch.setenv("ULTRA_CONTROL_WORKER_TOKEN", "worker-secret")
     monkeypatch.setattr(video_export, "_fetch_frame", lambda *_args, **_kwargs: FRAME)
@@ -262,6 +265,74 @@ def test_a_full_disk_is_reported_as_such_and_leaves_nothing_behind(
     assert raised.value.errno == errno.ENOSPC
     assert _derived(job) == {".progress.json"}
     assert run_video_export_job(job)["status"] == "ready"
+
+
+@pytest.mark.parametrize(
+    ("script", "error", "reason"),
+    [
+        pytest.param(
+            "head -c 200000 /dev/zero | tr '\\0' x >&2; echo 'disk is full' >&2; cat > /dev/null; exit 1",
+            TransientDerivativeError("video_encoding_failed"),
+            "disk is full",
+            id="says a lot",
+        ),
+        pytest.param(
+            "echo 'bad frame' >&2; exit 1",
+            TransientDerivativeError("video_encoding_failed"),
+            "bad frame",
+            id="does not read the frames",
+        ),
+        pytest.param(
+            "cat > /dev/null; echo 'nothing to write' >&2",
+            TransientDerivativeError("video_encoding_failed"),
+            "nothing to write",
+            id="writes no file",
+        ),
+        pytest.param(
+            "cat > /dev/null; echo 'nothing to write' >&2; : > \"$output\"",
+            TransientDerivativeError("video_encoding_failed"),
+            "nothing to write",
+            id="writes an empty file",
+        ),
+        pytest.param(
+            "echo \"Unknown encoder 'libx264'\" >&2; exit 8",
+            DeterministicDerivativeError("video_encoder_unavailable"),
+            "Unknown encoder 'libx264'",
+            id="lacks the encoder",
+        ),
+        pytest.param(
+            "echo \"Unrecognized option 'preset'.\" >&2; exit 8",
+            DeterministicDerivativeError("video_encoder_unavailable"),
+            "Unrecognized option 'preset'.",
+            id="lacks the options of the encoder",
+        ),
+        pytest.param(
+            None,
+            DeterministicDerivativeError("video_encoder_unavailable"),
+            "No such file or directory: 'ffmpeg'",
+            id="is not installed",
+        ),
+    ],
+)
+def test_the_log_says_why_ffmpeg_failed_and_the_job_only_that_it_did(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    ffmpeg,
+    script: str | None,
+    error: DerivativeJobError,
+    reason: str,
+) -> None:
+    job = _job(tmp_path)
+    ffmpeg(script)
+    more_than_a_pipe_holds = FRAME + bytes(100_000)
+    monkeypatch.setattr(video_export, "_fetch_frame", lambda *_a, **_k: more_than_a_pipe_holds)
+    with pytest.raises(type(error), match=f"^{error}$"):
+        run_video_export_job(job)
+    (message,) = caplog.messages
+    assert message.endswith(reason)
+    assert len(message) < 2200
+    assert _derived(job) == {".progress.json"}
 
 
 @pytest.mark.parametrize(

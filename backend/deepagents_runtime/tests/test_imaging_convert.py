@@ -88,30 +88,26 @@ def test_derive_pyramid_classifies_killed_process_as_resource_failure(monkeypatc
         convert.derive_pyramid("source.tif", tmp_path / "out.tif")
 
 
-def test_derive_pyramid_classifies_stable_imgcnv_input_diagnostic_and_bounds_details(
-    monkeypatch, tmp_path
-):
-    from types import SimpleNamespace
-
+def test_derive_pyramid_refuses_an_unsupported_input_and_logs_what_imgcnv_said(tmp_path, caplog):
     from ultra_deepagents.imaging import convert
 
-    monkeypatch.setattr(
-        convert.subprocess,
-        "run",
-        lambda *_args, **_kwargs: SimpleNamespace(
-            returncode=1,
-            stdout="Input format is not supported\n" + ("x" * 10_000),
-            stderr="details\n" + ("y" * 10_000),
-        ),
+    imgcnv = tmp_path / "imgcnv"
+    imgcnv.write_text(
+        "#!/bin/sh\n"
+        "echo Input format is not supported\n"
+        "head -c 10000 /dev/zero | tr '\\0' x >&2\n"
+        "printf '\\377 is not a TIFF' >&2\n"
+        "exit 1\n"
     )
+    imgcnv.chmod(0o755)
 
-    with pytest.raises(ConversionInputError) as excinfo:
-        convert.derive_pyramid("source.invalid", tmp_path / "out.tif")
+    with pytest.raises(ConversionInputError):
+        convert.derive_pyramid("source.invalid", tmp_path / "out.tif", imgcnv_bin=str(imgcnv))
 
-    assert excinfo.value.returncode == 1
-    assert len(excinfo.value.stdout) <= 4096
-    assert len(excinfo.value.stderr) <= 4096
-    assert "Input format is not supported" in excinfo.value.stdout
+    (message,) = caplog.messages
+    assert message.startswith("imgcnv failed (exit status 1): x")
+    assert message.endswith("\ufffd is not a TIFF")
+    assert len(message) < 2200
 
 
 def test_derive_pyramid_keeps_unknown_nonzero_diagnostic_retryable(monkeypatch, tmp_path):

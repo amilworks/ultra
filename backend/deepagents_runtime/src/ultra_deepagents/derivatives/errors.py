@@ -7,7 +7,13 @@ can reach a client, so it never carries a path or the message of a library.
 from __future__ import annotations
 
 import errno
+import logging
 import re
+
+logger = logging.getLogger(__name__)
+
+# How much of a failed program's output is worth keeping: the reason is at the end.
+PROGRAM_OUTPUT_LIMIT = 2048
 
 _TRANSIENT_IO_ERRNOS = frozenset(
     {
@@ -44,6 +50,15 @@ class DeterministicDerivativeError(DerivativeJobError):
 
 class TransientDerivativeError(DerivativeJobError):
     """A dependency or temporary runtime condition should be retried."""
+
+
+def log_program_failure(program: str, status: int | None, output: str) -> None:
+    """Say why a program that a job runs did not succeed.
+
+    Only the log may know, because the output can name files on this server.
+    """
+    reason = output.strip()[-PROGRAM_OUTPUT_LIMIT:]
+    logger.warning("%s failed (exit status %s): %s", program, status, reason)
 
 
 def is_transient_io_error(exc: BaseException) -> bool:

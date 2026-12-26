@@ -19,6 +19,8 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 
+from ultra_deepagents.derivatives.errors import log_program_failure
+
 __all__ = [
     "PyramidSpec",
     "ConvertResult",
@@ -37,7 +39,6 @@ DEFAULT_IMGCNV = "imgcnv"
 
 _COMPRESSIONS = frozenset({"none", "packbits", "lzw", "jpeg", "zip", "lzma", "jxr"})
 _LAYOUTS = frozenset({"subdirs", "topdirs"})
-_FAILURE_DETAIL_LIMIT = 4096
 _DETERMINISTIC_INPUT_DIAGNOSTICS = (
     "input format is not supported",
     "unsupported input format",
@@ -46,19 +47,6 @@ _DETERMINISTIC_INPUT_DIAGNOSTICS = (
 
 class ConversionError(RuntimeError):
     """Base class for converter failures with an explicit retry disposition."""
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        returncode: int | None = None,
-        stdout: str = "",
-        stderr: str = "",
-    ) -> None:
-        self.returncode = returncode
-        self.stdout = str(stdout or "")[:_FAILURE_DETAIL_LIMIT]
-        self.stderr = str(stderr or "")[:_FAILURE_DETAIL_LIMIT]
-        super().__init__(message)
 
 
 class ConversionInputError(ConversionError):
@@ -152,7 +140,9 @@ def derive_pyramid(
         os.makedirs(parent, exist_ok=True)
     cmd = convert_command(src, dst, spec=spec, imgcnv_bin=resolved)
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, errors="replace", timeout=timeout
+        )
     except FileNotFoundError as exc:
         raise ConversionDependencyError("imgcnv executable is unavailable") from exc
     except subprocess.TimeoutExpired as exc:
@@ -161,24 +151,12 @@ def derive_pyramid(
         raise ConversionProcessError("imgcnv could not be executed") from exc
     result = ConvertResult(str(src), str(dst), proc.returncode, proc.stdout, proc.stderr)
     if not result.ok:
+        output = f"{proc.stdout}\n{proc.stderr}"
+        log_program_failure("imgcnv", proc.returncode, output)
         message = f"imgcnv conversion failed (exit {proc.returncode})"
         if proc.returncode in (-9, 137):
-            raise ConversionResourceError(
-                message,
-                returncode=proc.returncode,
-                stdout=proc.stdout,
-                stderr=proc.stderr,
-            )
-        diagnostic = f"{proc.stdout}\n{proc.stderr}".lower()
-        error_type = (
-            ConversionInputError
-            if any(marker in diagnostic for marker in _DETERMINISTIC_INPUT_DIAGNOSTICS)
-            else ConversionProcessError
-        )
-        raise error_type(
-            message,
-            returncode=proc.returncode,
-            stdout=proc.stdout,
-            stderr=proc.stderr,
-        )
+            raise ConversionResourceError(message)
+        if any(marker in output.lower() for marker in _DETERMINISTIC_INPUT_DIAGNOSTICS):
+            raise ConversionInputError(message)
+        raise ConversionProcessError(message)
     return result

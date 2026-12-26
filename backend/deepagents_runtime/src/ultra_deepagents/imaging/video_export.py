@@ -14,6 +14,7 @@ import os
 import re
 import secrets
 import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -24,9 +25,12 @@ from pathlib import Path
 from typing import Any
 
 from ultra_deepagents.derivatives.errors import (
+    PROGRAM_OUTPUT_LIMIT,
     DeterministicDerivativeError,
     StaleDerivativeJobError,
     TransientDerivativeError,
+    is_transient_io_error,
+    log_program_failure,
 )
 from ultra_deepagents.derivatives.files import (
     FileIdentity,
@@ -48,6 +52,8 @@ MAX_MARKER_BYTES = 1 << 20
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _RESOURCE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+# What ffmpeg says when it was built without libx264, whose options it then does not know either.
+_ENCODER_MISSING_RE = re.compile(r"Unknown encoder|Unrecognized option")
 
 
 def _strict_int(value: Any, *, minimum: int = 0, field: str) -> int:
@@ -449,10 +455,14 @@ def _frame_reader(job: dict[str, Any]) -> Callable[[int], bytes]:
 
 
 class _Encoder:
-    """An ffmpeg that turns PNG frames into one MP4."""
+    """An ffmpeg that turns PNG frames into one MP4.
+
+    Its error output goes to a file without a name, so ffmpeg never waits for a reader.
+    """
 
     def __init__(self, output: Path, *, fps: int) -> None:
         self._output = output
+        self._errors = tempfile.TemporaryFile()
         command = [
             "ffmpeg",
             "-hide_banner",
@@ -504,10 +514,14 @@ class _Encoder:
                 command,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stderr=self._errors,
             )
         except OSError as exc:
-            raise TransientDerivativeError("video_encoder_unavailable") from exc
+            self._errors.close()
+            log_program_failure("ffmpeg", None, str(exc))
+            if is_transient_io_error(exc):
+                raise TransientDerivativeError("video_encoder_unavailable") from exc
+            raise DeterministicDerivativeError("video_encoder_unavailable") from exc
         assert self._process.stdin is not None
         self._frames = self._process.stdin
 
@@ -520,12 +534,13 @@ class _Encoder:
             self._frames.close()
         with suppress(subprocess.TimeoutExpired):
             self._process.wait(timeout=10)
+        self._errors.close()
 
     def write(self, frame: bytes) -> None:
         try:
             self._frames.write(frame)
         except OSError as exc:
-            raise TransientDerivativeError("video_encoding_failed") from exc
+            raise self._failure() from exc
 
     def finish(self) -> None:
         """Wait until the video is complete."""
@@ -533,9 +548,21 @@ class _Encoder:
             self._frames.close()
             complete = self._process.wait(timeout=300) == 0 and self._output.stat().st_size > 0
         except (OSError, subprocess.TimeoutExpired) as exc:
-            raise TransientDerivativeError("video_encoding_failed") from exc
+            raise self._failure() from exc
         if not complete:
-            raise TransientDerivativeError("video_encoding_failed")
+            raise self._failure()
+
+    def _failure(self) -> DeterministicDerivativeError | TransientDerivativeError:
+        """Log why ffmpeg failed, and tell whether it would fail the same way again."""
+        with suppress(subprocess.TimeoutExpired):
+            self._process.wait(timeout=5)  # it may still be writing what went wrong
+        size = self._errors.seek(0, os.SEEK_END)
+        self._errors.seek(max(0, size - PROGRAM_OUTPUT_LIMIT))
+        errors = self._errors.read(PROGRAM_OUTPUT_LIMIT).decode("utf-8", "replace")
+        log_program_failure("ffmpeg", self._process.poll(), errors)
+        if _ENCODER_MISSING_RE.search(errors):
+            return DeterministicDerivativeError("video_encoder_unavailable")
+        return TransientDerivativeError("video_encoding_failed")
 
 
 def _target(job: dict[str, Any]) -> DerivativeTarget:

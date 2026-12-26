@@ -225,7 +225,7 @@ For the production-like V2 stack, use the control stack launcher:
 make restart-control-stack
 ```
 
-That starts the Go control plane, local Postgres, NATS JetStream, the Deep Agents worker, and the React frontend. It is the path to use when validating durable users, long autonomous runs, refresh/reconnect behavior, and artifact hydration from past chats.
+That starts the Go control plane, local Postgres, NATS JetStream, the Deep Agents worker, and the React frontend. It is the path to use when validating durable users, long autonomous runs, refresh/reconnect behavior, and artifact hydration from past chats. It uses the same two ports as the Docker stack, so stop that one first (`make down`), or choose others in `.env`.
 
 Check the stack with:
 

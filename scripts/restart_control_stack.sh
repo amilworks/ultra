@@ -215,23 +215,21 @@ kill_pid_file() {
   rm -f "$pid_file"
 }
 
-kill_repo_python_module() {
-  local module="$1"
-  local label="$2"
+# Stop those of the given processes that run from this repository, and no others.
+kill_repo_processes() {
+  local label="$1"
+  shift
   if ! command -v lsof >/dev/null 2>&1; then
     return 0
   fi
-  local pids
-  pids="$(ps -axo pid=,command= | awk -v module="$module" 'index($0, "-m " module) > 0 { print $1 }' || true)"
-  if [ -z "$pids" ]; then
-    return 0
-  fi
-  local pid cwd matched_pids
+  local root pid cwd matched_pids
+  root="$(cd "$ROOT" && pwd -P)"
   matched_pids=""
-  for pid in $pids; do
-    cwd="$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)"
+  for pid in "$@"; do
+    # lsof fails for a process that has ended since it was listed.
+    cwd="$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)" || continue
     case "$cwd" in
-      "$ROOT"|"$ROOT"/*)
+      "$root"|"$root"/*)
         matched_pids="${matched_pids:+$matched_pids }$pid"
         ;;
     esac
@@ -249,23 +247,33 @@ kill_repo_python_module() {
   done
 }
 
-kill_port() {
+kill_repo_python_module() {
+  local module="$1"
+  local label="$2"
+  kill_repo_processes "$label" \
+    $(ps -axo pid=,command= | awk -v module="$module" 'index($0, "-m " module) > 0 { print $1 }' || true)
+}
+
+kill_repo_listener() {
   local port="$1"
   local label="$2"
-  if ! command -v lsof >/dev/null 2>&1; then
-    return 0
+  if command -v lsof >/dev/null 2>&1; then
+    kill_repo_processes "$label" $(lsof -nP -t -iTCP:"$port" -sTCP:LISTEN 2>/dev/null || true)
   fi
-  local pids
-  pids="$(lsof -ti tcp:"$port" 2>/dev/null || true)"
-  if [ -z "$pids" ]; then
-    return 0
-  fi
-  log "Clearing $label port $port"
-  kill $pids >/dev/null 2>&1 || true
-  sleep 1
-  pids="$(lsof -ti tcp:"$port" 2>/dev/null || true)"
-  if [ -n "$pids" ]; then
-    kill -9 $pids >/dev/null 2>&1 || true
+}
+
+# The stack of `make up` uses the same ports. Its server would answer in place of ours.
+require_free_port() {
+  local port="$1"
+  local setting="$2"
+  if python3 - "$port" >/dev/null 2>&1 <<'PY'; then
+import socket
+import sys
+
+socket.create_connection(("localhost", int(sys.argv[1])), timeout=1).close()
+PY
+    echo "Another program listens on port $port. Stop it (for the Docker stack: make down), or change $setting in .env." >&2
+    exit 1
   fi
 }
 
@@ -597,9 +605,9 @@ stop_services() {
   kill_pid_file "$CONTROL_PID_FILE" "Go control plane"
   stop_screen_sessions
   kill_repo_python_module "ultra_deepagents.nats_worker" "Deep Agents worker"
-  kill_port "$API_PORT" "Go control plane"
+  kill_repo_listener "$API_PORT" "Go control plane"
   if [ "$ULTRA_STACK_START_FRONTEND" = "1" ]; then
-    kill_port "$FRONTEND_PORT" "frontend"
+    kill_repo_listener "$FRONTEND_PORT" "frontend"
   fi
 }
 
@@ -618,6 +626,10 @@ start_services() {
   require_command go
   require_command pnpm
   require_command python3
+  require_free_port "$API_PORT" ULTRA_CONTROL_HTTP_ADDR
+  if [ "$ULTRA_STACK_START_FRONTEND" = "1" ]; then
+    require_free_port "$FRONTEND_PORT" FRONTEND_PORT
+  fi
   parity_notice
   ensure_nats
   ensure_postgres

@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import os
 import shutil
+import socket
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -10,60 +13,142 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def start_with_stand_ins(tmp_path: Path, settings: str) -> tuple[list[str], dict[str, str]]:
-    """Run the launcher in a copy of the repository's layout, with programs that do nothing.
+class Launcher:
+    """The launcher in a copy of the repository's layout, with programs that do nothing."""
 
-    Returns the addresses it asked, and the environment it wrote for each process."""
-    script = tmp_path / "ultra" / "scripts" / "restart_control_stack.sh"
-    script.parent.mkdir(parents=True)
-    shutil.copy(ROOT / "scripts" / "restart_control_stack.sh", script)
-    (tmp_path / "ultra" / ".env").write_text(settings, encoding="utf-8")
-    programs = tmp_path / "bin"
-    programs.mkdir()
-    requests = tmp_path / "requests"
-    for name, body in {
-        "curl": f'echo "$2" >>"{requests}"; echo "{{}}"',
-        **dict.fromkeys(("go", "pnpm", "screen"), "exit 0"),
-    }.items():
-        (programs / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
-        (programs / name).chmod(0o755)
+    def __init__(self, tmp_path: Path) -> None:
+        self.home = tmp_path
+        self.repository = tmp_path / "ultra"
+        self.script = self.repository / "scripts" / "restart_control_stack.sh"
+        self.script.parent.mkdir(parents=True)
+        shutil.copy(ROOT / "scripts" / "restart_control_stack.sh", self.script)
+        self.requests = tmp_path / "requests"
+        self.requests.touch()
+        self.programs = tmp_path / "bin"
+        self.programs.mkdir()
+        for name, body in {
+            "curl": f'echo "$2" >>"{self.requests}"; echo "{{}}"',
+            **dict.fromkeys(("go", "pnpm", "screen"), "exit 0"),
+        }.items():
+            (self.programs / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+            (self.programs / name).chmod(0o755)
 
-    subprocess.run(
-        ["bash", str(script), "start"],
-        env={
-            "HOME": str(tmp_path),
-            "PATH": f"{programs}{os.pathsep}{os.environ['PATH']}",
-            "ULTRA_STACK_START_NATS": "0",
-            "ULTRA_STACK_USE_POSTGRES": "0",
-        },
-        check=True,
-        capture_output=True,
-        timeout=30,
+    def run(self, command: str, settings: str) -> subprocess.CompletedProcess[str]:
+        (self.repository / ".env").write_text(settings, encoding="utf-8")
+        return subprocess.run(
+            ["bash", str(self.script), command],
+            env={
+                "HOME": str(self.home),
+                "PATH": f"{self.programs}{os.pathsep}{os.environ['PATH']}",
+                "ULTRA_STACK_START_NATS": "0",
+                "ULTRA_STACK_USE_POSTGRES": "0",
+            },
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    def environment(self, process: str) -> str:
+        """What the launcher wrote for one of its processes."""
+        state = self.repository / ".tmp" / "control-stack"
+        return (state / f"run-ultra-main-{process}.env").read_text(encoding="utf-8")
+
+
+@pytest.fixture
+def launcher(tmp_path):
+    return Launcher(tmp_path)
+
+
+def free_port() -> int:
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        return server.getsockname()[1]
+
+
+@pytest.fixture
+def listen():
+    """Start programs that listen on a port; the test sees whether they survive."""
+    started = []
+
+    def start(port: int, folder: Path) -> subprocess.Popen[bytes]:
+        folder.mkdir(parents=True, exist_ok=True)
+        command = [sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1"]
+        process = subprocess.Popen(command, cwd=folder, stderr=subprocess.DEVNULL)
+        started.append(process)
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                return process
+            except OSError:
+                time.sleep(0.05)
+        raise AssertionError(f"nothing listens on port {port}")
+
+    yield start
+    for process in started:
+        process.kill()
+        process.wait()
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "0.0.0.0", ""])
+def test_every_part_uses_the_control_planes_address(launcher, host):
+    api, web = free_port(), free_port()
+    example = (ROOT / ".env.example").read_text(encoding="utf-8")
+
+    result = launcher.run(
+        "start", f"{example}ULTRA_CONTROL_HTTP_ADDR={host}:{api}\nFRONTEND_PORT={web}\n"
     )
-    state = tmp_path / "ultra" / ".tmp" / "control-stack"
-    return requests.read_text(encoding="utf-8").splitlines(), {
-        name: (state / f"run-ultra-main-{name}.env").read_text(encoding="utf-8")
-        for name in ("control", "worker", "frontend")
-    }
+
+    assert result.returncode == 0, result.stderr
+    address = f"http://127.0.0.1:{api}"
+    assert f"export ULTRA_CONTROL_HTTP_ADDR={host}:{api}\n" in launcher.environment("control")
+    assert f"{address}/v1/health" in launcher.requests.read_text(encoding="utf-8").splitlines()
+    assert f"export ULTRA_CONTROL_BASE_URL={address}\n" in launcher.environment("worker")
+    assert f"export VITE_PROXY_API_TARGET={address}\n" in launcher.environment("frontend")
 
 
-@pytest.mark.parametrize(
-    ("settings", "listens_on", "reached_at"),
-    [
-        ((ROOT / ".env.example").read_text(encoding="utf-8"), "127.0.0.1:8000", "127.0.0.1:8000"),
-        ("ULTRA_CONTROL_HTTP_ADDR=0.0.0.0:9123", "0.0.0.0:9123", "127.0.0.1:9123"),
-        ("ULTRA_CONTROL_HTTP_ADDR=:9123", ":9123", "127.0.0.1:9123"),
-        ("", "127.0.0.1:8000", "127.0.0.1:8000"),
-    ],
-    ids=[".env.example", "every address", "port only", "no .env"],
-)
-def test_every_part_uses_the_control_planes_address(tmp_path, settings, listens_on, reached_at):
-    requests, environments = start_with_stand_ins(tmp_path, settings)
+@pytest.mark.parametrize("taken", ["ULTRA_CONTROL_HTTP_ADDR", "FRONTEND_PORT"])
+def test_a_port_of_another_program_stops_the_start_and_not_the_program(
+    launcher, listen, tmp_path, taken
+):
+    ports = {"ULTRA_CONTROL_HTTP_ADDR": free_port(), "FRONTEND_PORT": free_port()}
+    other = listen(ports[taken], tmp_path / "another program")
 
-    assert f"export ULTRA_CONTROL_HTTP_ADDR={listens_on}\n" in environments["control"]
-    assert f"http://{reached_at}/v1/health" in requests
-    assert f"export ULTRA_CONTROL_BASE_URL=http://{reached_at}\n" in environments["worker"]
-    assert f"export VITE_PROXY_API_TARGET=http://{reached_at}\n" in environments["frontend"]
+    result = launcher.run(
+        "restart",
+        f"ULTRA_CONTROL_HTTP_ADDR=127.0.0.1:{ports['ULTRA_CONTROL_HTTP_ADDR']}\n"
+        f"FRONTEND_PORT={ports['FRONTEND_PORT']}\n",
+    )
+
+    assert result.returncode == 1
+    assert f"Another program listens on port {ports[taken]}" in result.stderr
+    assert taken in result.stderr
+    assert other.poll() is None
+
+
+@pytest.mark.skipif(shutil.which("lsof") is None, reason="the launcher finds processes with lsof")
+def test_stop_ends_what_an_earlier_start_left_on_the_ports(launcher, listen):
+    api, web = free_port(), free_port()
+    control = listen(api, launcher.repository / "backend" / "controlplane")
+    frontend = listen(web, launcher.repository / "frontend")
+
+    result = launcher.run("stop", f"ULTRA_CONTROL_HTTP_ADDR=127.0.0.1:{api}\nFRONTEND_PORT={web}\n")
+
+    assert result.returncode == 0, result.stderr
+    assert control.wait(timeout=5) != 0
+    assert frontend.wait(timeout=5) != 0
+
+
+def test_stop_goes_on_when_a_process_ends_while_it_looks(launcher):
+    gone = 2**22 + 1  # above every process ID of Linux and macOS
+    (launcher.programs / "ps").write_text(
+        f"#!/bin/sh\necho '{gone} python -m ultra_deepagents.nats_worker'\n", encoding="utf-8"
+    )
+    (launcher.programs / "ps").chmod(0o755)
+
+    result = launcher.run(
+        "stop", f"ULTRA_CONTROL_HTTP_ADDR=127.0.0.1:{free_port()}\nFRONTEND_PORT={free_port()}\n"
+    )
+
+    assert result.returncode == 0, result.stdout
 
 
 def test_control_stack_launcher_runs_durable_go_nats_postgres_path():

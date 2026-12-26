@@ -29,6 +29,10 @@ class AgentRunContext:
     runtime_facts: dict[str, Any] = field(default_factory=dict)
     run_metadata: dict[str, Any] = field(default_factory=dict)
     resource_descriptors: tuple[dict[str, Any], ...] = field(default_factory=tuple)
+    # What the run has to do without: the run brief names these files and papers.
+    arxiv_papers_not_loaded: tuple[str, ...] = field(default_factory=tuple)
+    arxiv_papers_not_read: tuple[str, ...] = field(default_factory=tuple)
+    uploads_not_read: tuple[str, ...] = field(default_factory=tuple)
     budget: dict[str, Any] = field(default_factory=dict)
     auth_claims: dict[str, Any] = field(default_factory=dict)
     artifact_root: str = "/outputs"

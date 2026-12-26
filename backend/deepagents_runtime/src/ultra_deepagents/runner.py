@@ -42,7 +42,11 @@ from ultra_deepagents.code_execution.progress import (
 )
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
-from ultra_deepagents.context_tools import authorize_steer_files, stage_uploaded_files
+from ultra_deepagents.context_tools import (
+    authorize_steer_files,
+    stage_uploaded_files,
+    uploaded_file_name,
+)
 from ultra_deepagents.events import (
     RunEvent,
     normalize_artifact_created,
@@ -471,37 +475,21 @@ def _preload_arxiv_papers_for_context(
     cache_root: str | Path,
 ) -> AgentRunContext:
     references = _extract_arxiv_references(goal=goal, messages=messages)
-    if not references:
-        return context
-
-    ingested: list[dict[str, Any]] = []
-    warnings: list[dict[str, str]] = []
+    papers: list[dict[str, Any]] = []
+    not_read: list[str] = []
     for arxiv_id in references[:_MAX_PRELOADED_ARXIV_PAPERS]:
         source = f"arXiv:{arxiv_id}"
         try:
             result = ingest_arxiv_pdf(context, arxiv_id, cache_root=cache_root)
         except Exception as exc:
-            warnings.append({"source": source, "error": str(exc)})
-            continue
-        ingested.append(
-            {
-                "paper_id": str(result.get("paper_id") or ""),
-                "source": source,
-                "page_count": int(result.get("page_count") or 0),
-                "chunk_count": int(result.get("chunk_count") or 0),
-                "extraction_status": str(result.get("extraction_status") or "unknown"),
-            }
-        )
-
-    knowledge_context = dict(context.knowledge_context)
-    existing = [
-        item for item in knowledge_context.get("ingested_papers", []) if isinstance(item, dict)
-    ]
-    knowledge_context["ingested_papers"] = existing + ingested
-    knowledge_context["arxiv_papers_not_loaded"] = references[_MAX_PRELOADED_ARXIV_PAPERS:]
-    if warnings:
-        knowledge_context["paper_ingest_warnings"] = warnings
-    return replace(context, knowledge_context=knowledge_context)
+            not_read.append(f"{source} ({_log_unread(context, source, exc)})")
+        else:
+            papers.append(_ingested_paper(source, result))
+    return replace(
+        _with_ingested_papers(context, papers),
+        arxiv_papers_not_loaded=tuple(references[_MAX_PRELOADED_ARXIV_PAPERS:]),
+        arxiv_papers_not_read=tuple(not_read),
+    )
 
 
 def _preload_uploaded_pdf_papers_for_context(
@@ -513,63 +501,69 @@ def _preload_uploaded_pdf_papers_for_context(
     if not context.selected_file_ids:
         return context
 
-    ingested: list[dict[str, Any]] = []
-    warnings: list[dict[str, str]] = []
+    def failed(file_id: str, reason: str) -> str:
+        return f"{uploaded_file_name(context, file_id)} ({reason})"
+
     try:
         staged = stage_uploaded_files(context, upload_roots=upload_roots)
     except Exception as exc:
-        warnings.append({"source": "selected_uploads", "error": str(exc)})
-        staged = {"staged_files": [], "missing_file_ids": []}
+        reason = _log_unread(context, "uploads", exc)
+        lost = tuple(failed(file_id, reason) for file_id in context.selected_file_ids)
+        return replace(context, uploads_not_read=lost)
 
-    for missing_file_id in staged.get("missing_file_ids") or []:
-        warnings.append({"source": f"upload:{missing_file_id}", "error": "upload_file_missing"})
-
-    for file_info in staged.get("staged_files") or []:
-        if not isinstance(file_info, dict):
+    papers: list[dict[str, Any]] = []
+    not_read: list[str] = []
+    for file_id in staged["missing_file_ids"]:
+        logger.warning(
+            "An uploaded file of a run is missing from the upload store.",
+            extra={"run_id": context.run_id, "file_id": file_id},
+        )
+        not_read.append(failed(file_id, "missing"))
+    for file_info in staged["staged_files"]:
+        path = Path(file_info["staged_path"])
+        if path.suffix.lower() != ".pdf":
             continue
-        staged_path = Path(str(file_info.get("staged_path") or ""))
-        file_id = str(file_info.get("file_id") or "").strip()
-        if staged_path.suffix.lower() != ".pdf":
-            continue
+        source = f"upload:{file_info['file_id']}"
         try:
             result = ingest_pdf_file(
                 context,
-                staged_path,
-                paper_id=paper_id_from_pdf_path(staged_path),
+                path,
+                paper_id=paper_id_from_pdf_path(path),
                 cache_root=cache_root,
-                title=staged_path.name,
-                source_url=f"upload:{file_id}" if file_id else "",
+                title=path.name,
+                source_url=source,
             )
         except Exception as exc:
-            warnings.append(
-                {"source": f"upload:{file_id}" if file_id else str(staged_path), "error": str(exc)}
-            )
-            continue
-        ingested.append(
-            {
-                "paper_id": str(result.get("paper_id") or ""),
-                "source": f"upload:{file_id}" if file_id else str(staged_path),
-                "page_count": int(result.get("page_count") or 0),
-                "chunk_count": int(result.get("chunk_count") or 0),
-                "extraction_status": str(result.get("extraction_status") or "unknown"),
-            }
-        )
+            not_read.append(failed(file_info["file_id"], _log_unread(context, source, exc)))
+        else:
+            papers.append(_ingested_paper(source, result))
+    return replace(_with_ingested_papers(context, papers), uploads_not_read=tuple(not_read))
 
-    if not ingested and not warnings:
-        return context
-    knowledge_context = dict(context.knowledge_context)
-    existing = [
-        item for item in knowledge_context.get("ingested_papers", []) if isinstance(item, dict)
-    ]
-    knowledge_context["ingested_papers"] = _dedupe_ingested_papers(existing + ingested)
-    if warnings:
-        existing_warnings = [
-            item
-            for item in knowledge_context.get("paper_ingest_warnings", [])
-            if isinstance(item, dict)
-        ]
-        knowledge_context["paper_ingest_warnings"] = existing_warnings + warnings
-    return replace(context, knowledge_context=knowledge_context)
+
+def _log_unread(context: AgentRunContext, source: str, error: Exception) -> str:
+    """Log why the run goes on without a source. The reason that is returned is for the
+    model, so it has no host paths."""
+    logger.warning(
+        "A run goes on without a source that could not be read.",
+        extra={"run_id": context.run_id, "source": source},
+        exc_info=error,
+    )
+    reason = error.strerror if isinstance(error, OSError) else str(error).partition("\n")[0]
+    return reason or type(error).__name__
+
+
+def _ingested_paper(source: str, result: dict[str, Any]) -> dict[str, Any]:
+    keys = ("paper_id", "page_count", "chunk_count", "extraction_status")
+    return {"source": source} | {key: result[key] for key in keys}
+
+
+def _with_ingested_papers(
+    context: AgentRunContext, papers: list[dict[str, Any]]
+) -> AgentRunContext:
+    known = context.knowledge_context.get("ingested_papers") or []
+    known = [item for item in known if isinstance(item, dict)]
+    ingested = {"ingested_papers": _dedupe_ingested_papers(known + papers)}
+    return replace(context, knowledge_context=context.knowledge_context | ingested)
 
 
 def _dedupe_ingested_papers(papers: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -632,7 +626,11 @@ async def run_job(
                 retention_seconds=settings.workspace_retention_seconds,
             )
         except Exception:
-            pass
+            logger.warning(
+                "Expired workspaces could not be removed.",
+                extra={"run_id": job.run_id},
+                exc_info=True,
+            )
     workspace_dir.mkdir(parents=True, exist_ok=True)
     artifact_dir.mkdir(parents=True, exist_ok=True)
     context = job.to_context(
@@ -656,10 +654,17 @@ async def run_job(
         sequencer = RunEventSequencer(context.run_id, start=sequence_floor)
     # Mirror the user's self-described profile into app-owned durable memory.
     # Best-effort: never fail a run because profile seeding could not write.
-    _seed_user_profile_memory(
-        resolve_user_memory_root(settings, context.user_id, thread_id=context.thread_id),
-        user_profile,
-    )
+    try:
+        _seed_user_profile_memory(
+            resolve_user_memory_root(settings, context.user_id, thread_id=context.thread_id),
+            user_profile,
+        )
+    except OSError:
+        logger.warning(
+            "The user's profile could not be written to memory.",
+            extra={"run_id": context.run_id},
+            exc_info=True,
+        )
 
     # A restored completed graph must be classified before publishing any new
     # source-sequenced event. During terminal ingest lag the control plane's
@@ -833,6 +838,7 @@ async def run_job(
         # concurrently with the agent instead of extending the run; it is joined
         # right before run.completed is published.
         title_task = start_conversation_title_task(
+            run_id=context.run_id,
             settings=settings,
             goal=job.goal,
             messages=list(effective_messages),
@@ -1341,6 +1347,7 @@ async def run_job(
 
     title_result = await resolve_conversation_title_task(
         title_task,
+        run_id=context.run_id,
         settings=settings,
         goal=job.goal,
         messages=list(effective_messages),
@@ -2054,19 +2061,16 @@ _PROFILE_MEMORY_FIELDS = (
 def _seed_user_profile_memory(memory_root: Path, profile: dict[str, Any] | None) -> None:
     """Write the user's Settings profile into app-owned ``user_profile.md``.
 
-    Best-effort only. The agent-owned ``preferences.md`` file must not be
-    overwritten here because Deep Agents can persist learned preferences there.
+    The agent-owned ``preferences.md`` file must not be overwritten here because
+    Deep Agents can persist learned preferences there.
     """
     if not isinstance(profile, dict):
         return
     content = _format_profile_markdown(profile)
     if not content:
         return
-    try:
-        memory_root.mkdir(parents=True, exist_ok=True)
-        (memory_root / "user_profile.md").write_text(content, encoding="utf-8")
-    except OSError:
-        return
+    memory_root.mkdir(parents=True, exist_ok=True)
+    (memory_root / "user_profile.md").write_text(content, encoding="utf-8")
 
 
 def _format_profile_markdown(profile: dict[str, Any]) -> str:

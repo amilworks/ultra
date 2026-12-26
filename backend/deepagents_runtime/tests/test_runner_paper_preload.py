@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
+import httpx
 import pytest
+from fake_agent import agent_arguments
 from ultra_deepagents.agent import RunSurface, build_run_context_brief
+from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.runner import (
     _extract_arxiv_references,
@@ -74,7 +78,12 @@ def test_preload_loads_a_few_papers_and_names_the_others(monkeypatch, tmp_path: 
 
     def fake_ingest(_context, arxiv_id, *, cache_root):
         loaded.append(arxiv_id)
-        return {"paper_id": f"arxiv_{arxiv_id}", "page_count": 9, "extraction_status": "ok"}
+        return {
+            "paper_id": f"arxiv_{arxiv_id}",
+            "page_count": 9,
+            "chunk_count": 20,
+            "extraction_status": "ok",
+        }
 
     monkeypatch.setattr("ultra_deepagents.runner.ingest_arxiv_pdf", fake_ingest)
     goal = "Compare arXiv:2401.00001 and arXiv:2401.00002."
@@ -134,6 +143,107 @@ def test_preload_arxiv_papers_ingests_links_and_surfaces_runtime_context(
             "extraction_status": "ok",
         }
     ]
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (
+            RuntimeError("404 Not Found for arxiv.org\nSee the manual."),
+            "404 Not Found for arxiv.org",
+        ),
+        (PermissionError(13, "Permission denied", "/host/memory/papers"), "Permission denied"),
+        (httpx.ReadTimeout(""), "ReadTimeout"),
+    ],
+)
+def test_an_arxiv_paper_that_cannot_be_loaded_is_logged_and_told_to_the_model(
+    monkeypatch, caplog, tmp_path: Path, error: Exception, reason: str
+) -> None:
+    def fail(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr("ultra_deepagents.runner.ingest_arxiv_pdf", fail)
+
+    context = _preload_arxiv_papers_for_context(
+        _context(tmp_path),
+        goal="And what does its second table say?",
+        messages=[{"role": "user", "content": "Read arXiv:2401.00001."}],
+        cache_root=tmp_path / "papers",
+    )
+
+    assert (
+        f"- arXiv papers that could not be loaded: arXiv:2401.00001 ({reason}) | "
+        "try again with ingest_arxiv_paper, and tell the user if that fails too"
+    ) in build_run_context_brief(context, RunSurface.of(()))
+    settings = RuntimeSettings(openai_base_url="http://example.test/v1", openai_model="test-model")
+    tools = {tool.name for tool in agent_arguments(settings, context)["tools"]}
+    assert "ingest_arxiv_paper" in tools
+    [warning] = caplog.records
+    assert (warning.run_id, warning.source) == ("run-1", "arXiv:2401.00001")
+    assert warning.exc_info[1] is error
+
+
+def _with_uploads(context: AgentRunContext, names: dict[str, str]) -> AgentRunContext:
+    descriptors = [
+        {
+            "type": "selected_resource",
+            "binding_schema": "ultra.selected_resource.v1",
+            "authority": "control_resource_catalog",
+            "resource_id": file_id,
+            "file_id": file_id,
+            "original_name": name,
+        }
+        for file_id, name in names.items()
+    ]
+    return replace(context, selected_file_ids=tuple(names), resource_descriptors=tuple(descriptors))
+
+
+def test_uploads_that_cannot_be_read_are_logged_and_told_to_the_model(
+    caplog, tmp_path: Path
+) -> None:
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    (uploads / "file-1__report.pdf").write_bytes(b"%PDF-1.7 cut off")
+    (uploads / "file-2__cells.tif").write_bytes(b"II")
+
+    context = _preload_uploaded_pdf_papers_for_context(
+        _with_uploads(
+            _context(tmp_path),
+            {"file-1": "report.pdf", "file-2": "cells.tif", "file-3": "masks.tif"},
+        ),
+        upload_roots=(uploads,),
+        cache_root=tmp_path / "papers",
+    )
+
+    assert (
+        "- uploaded files that could not be read: masks.tif (missing), "
+        "report.pdf (The file is damaged or not a PDF.) | tell the user"
+    ) in build_run_context_brief(context, RunSurface.of(()))
+    missing, unreadable = caplog.records
+    assert (missing.run_id, missing.file_id) == ("run-1", "file-3")
+    assert (unreadable.run_id, unreadable.source) == ("run-1", "upload:file-1")
+
+
+def test_uploads_that_cannot_be_copied_are_logged_and_told_to_the_model(
+    monkeypatch, caplog, tmp_path: Path
+) -> None:
+    def fail(*_args, **_kwargs):
+        raise OSError(28, "No space left on device", str(tmp_path))
+
+    monkeypatch.setattr("ultra_deepagents.runner.stage_uploaded_files", fail)
+
+    context = _preload_uploaded_pdf_papers_for_context(
+        _with_uploads(_context(tmp_path), {"file-1": "report.pdf", "file-2": "cells.tif"}),
+        upload_roots=(),
+        cache_root=tmp_path / "papers",
+    )
+
+    assert (
+        "- uploaded files that could not be read: report.pdf (No space left on device), "
+        "cells.tif (No space left on device) | tell the user"
+    ) in build_run_context_brief(context, RunSurface.of(()))
+    [warning] = caplog.records
+    assert warning.run_id == "run-1"
 
 
 def test_preload_uploaded_pdf_papers_ingests_file_ids_and_surfaces_runtime_context(

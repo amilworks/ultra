@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from collections.abc import Sequence
 from pathlib import Path
@@ -35,6 +36,8 @@ from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, Field
 
 from ultra_deepagents.context import AgentRunContext
+
+logger = logging.getLogger(__name__)
 
 MAP_TASK_MAX_ITEMS = 64
 MAP_TASK_MAX_CONCURRENCY = 8
@@ -164,18 +167,20 @@ def build_map_task_tool(
                         if timeout > 0
                         else await invocation
                     )
-                except TimeoutError:
-                    return {
-                        "index": index,
-                        "status": "error",
-                        "error": f"item timed out after {timeout:g}s",
-                    }
                 except Exception as exc:  # noqa: BLE001 - one item must never fail the batch
-                    return {
-                        "index": index,
-                        "status": "error",
-                        "error": f"{type(exc).__name__}: {exc}",
-                    }
+                    logger.warning(
+                        "An item of a map_task batch failed.",
+                        extra={
+                            "run_id": runtime.context.run_id,
+                            "subagent": subagent_type,
+                            "item": index,
+                        },
+                        exc_info=True,
+                    )
+                    error = f"{type(exc).__name__}: {exc}"
+                    if isinstance(exc, TimeoutError) and timeout > 0:
+                        error = f"item timed out after {timeout:g}s"
+                    return {"index": index, "status": "error", "error": error}
                 text = _result_text(result)
                 if not text:
                     return {"index": index, "status": "error", "error": "no answer"}
@@ -195,8 +200,12 @@ def build_map_task_tool(
                     for entry in results:
                         handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
                 jsonl_note = f"/workspace/map_task/{name}"
-            except OSError:
-                jsonl_note = ""  # offload is best-effort; previews still return
+            except OSError:  # offload is best-effort; previews still return
+                logger.warning(
+                    "The full results of a map_task batch could not be written.",
+                    extra={"run_id": runtime.context.run_id},
+                    exc_info=True,
+                )
 
         ok_count = sum(1 for entry in results if entry["status"] == "ok")
         compact = [

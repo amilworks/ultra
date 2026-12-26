@@ -1751,6 +1751,10 @@ def _join_sections(sections: Mapping[str, str]) -> str:
     return "\n\n".join(section.strip() for section in sections.values()) + "\n"
 
 
+def _first_names(names: tuple[str, ...], limit: int) -> str:
+    return ", ".join(names[:limit]) + (", ..." if len(names) > limit else "")
+
+
 def build_run_context_brief(
     context: AgentRunContext, surface: RunSurface, *, max_artifacts: int = 8
 ) -> str:
@@ -1857,13 +1861,21 @@ def build_run_context_brief(
             lines.append(
                 f"  - ... {len(ingested_papers) - max_artifacts} more; call paper_manifest"
             )
-    not_loaded = context.knowledge_context.get("arxiv_papers_not_loaded")
-    if not_loaded:
-        named = ", ".join(not_loaded[:max_artifacts])
+    if context.arxiv_papers_not_loaded:
         lines.append(
-            f"- {len(not_loaded)} more arXiv papers were named but not loaded: {named}"
-            f"{', ...' if len(not_loaded) > max_artifacts else ''} | load the ones the answer "
-            "needs with ingest_arxiv_paper"
+            f"- {len(context.arxiv_papers_not_loaded)} more arXiv papers were named but not "
+            f"loaded: {_first_names(context.arxiv_papers_not_loaded, max_artifacts)} | load the "
+            "ones the answer needs with ingest_arxiv_paper"
+        )
+    if context.arxiv_papers_not_read:
+        lines.append(
+            f"- arXiv papers that could not be loaded: {', '.join(context.arxiv_papers_not_read)}"
+            " | try again with ingest_arxiv_paper, and tell the user if that fails too"
+        )
+    if context.uploads_not_read:
+        lines.append(
+            "- uploaded files that could not be read: "
+            f"{_first_names(context.uploads_not_read, max_artifacts)} | tell the user"
         )
     artifacts = [
         descriptor
@@ -2725,7 +2737,11 @@ def build_research_agent(
 def _should_register_paper_tools(context: AgentRunContext | None) -> bool:
     if context is None:
         return False
-    if _has_ingested_papers(context) or context.knowledge_context.get("arxiv_papers_not_loaded"):
+    if (
+        _has_ingested_papers(context)
+        or context.arxiv_papers_not_loaded
+        or context.arxiv_papers_not_read
+    ):
         return True
     goal = str(context.goal or "").lower()
     return "arxiv" in goal or ".pdf" in goal

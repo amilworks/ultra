@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 
+from fake_agent import TitleModel
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.title_generation import (
     _build_title_model,
@@ -17,7 +18,7 @@ class FakeTitleResponse:
     content = '{"title": "RareSpot Prairie Dog Analysis"}'
 
 
-class FakeTitleModel:
+class FakeTitleModel(TitleModel):
     model_name = "deepseek_v4"
 
     async def ainvoke(self, messages):
@@ -27,7 +28,7 @@ class FakeTitleModel:
         return FakeTitleResponse()
 
 
-class FailingTitleModel:
+class FailingTitleModel(TitleModel):
     model_name = "deepseek_v4"
 
     async def ainvoke(self, _messages):
@@ -47,6 +48,7 @@ def _settings(tmp_path):
 def test_generate_conversation_title_uses_title_model_context(tmp_path):
     async def scenario():
         return await generate_conversation_title(
+            run_id="run-1",
             settings=_settings(tmp_path),
             goal="Run RareSpot on this prairie dog image and summarize the ecology signals.",
             messages=[
@@ -75,9 +77,10 @@ def test_generate_conversation_title_uses_title_model_context(tmp_path):
     assert result.model == "deepseek_v4"
 
 
-def test_generate_conversation_title_falls_back_without_blocking_run_completion(tmp_path):
+def test_generate_conversation_title_falls_back_without_blocking_run_completion(tmp_path, caplog):
     async def scenario():
         return await generate_conversation_title(
+            run_id="run-1",
             settings=_settings(tmp_path),
             goal="Please train a compact UNet segmentation model on the uploaded microscopy masks, save the weights, and plot training curves.",
             messages=[
@@ -104,9 +107,12 @@ def test_generate_conversation_title_falls_back_without_blocking_run_completion(
     }
     assert "TITLE_SECRET_CANARY" not in str(payload)
     assert "/private/TITLE_PATH_CANARY" not in str(payload)
+    [warning] = caplog.records
+    assert warning.run_id == "run-1"
+    assert "TITLE_SECRET_CANARY" in warning.exc_text
 
 
-class SlowTitleModel:
+class SlowTitleModel(TitleModel):
     model_name = "deepseek_v4"
 
     async def ainvoke(self, _messages):
@@ -144,6 +150,7 @@ def test_is_initial_conversation_turn_detects_prior_assistant_messages():
 def test_start_conversation_title_task_skips_followup_turns(tmp_path):
     async def scenario():
         task = start_conversation_title_task(
+            run_id="run-1",
             settings=_settings(tmp_path),
             goal="Follow-up question",
             messages=[
@@ -156,6 +163,7 @@ def test_start_conversation_title_task_skips_followup_turns(tmp_path):
         assert task is None
         result = await resolve_conversation_title_task(
             task,
+            run_id="run-1",
             settings=_settings(tmp_path),
             goal="Compare these two uploaded arXiv papers on attention mechanisms and create a limitations table.",
             messages=[{"role": "user", "content": "Compare the papers."}],
@@ -174,6 +182,7 @@ def test_start_conversation_title_task_skips_followup_turns(tmp_path):
 def test_resolve_conversation_title_task_uses_early_llm_result(tmp_path):
     async def scenario():
         task = start_conversation_title_task(
+            run_id="run-1",
             settings=_settings(tmp_path),
             goal="Run RareSpot on this prairie dog image and discuss burrow detections.",
             messages=[
@@ -187,6 +196,7 @@ def test_resolve_conversation_title_task_uses_early_llm_result(tmp_path):
         assert task is not None
         return await resolve_conversation_title_task(
             task,
+            run_id="run-1",
             settings=_settings(tmp_path),
             goal="Run RareSpot on this prairie dog image and discuss burrow detections.",
             messages=[{"role": "user", "content": "Run RareSpot."}],
@@ -204,7 +214,7 @@ class EarlyFakeTitleResponse:
     content = '{"title": "RareSpot Prairie Dog Analysis"}'
 
 
-class EarlyFakeTitleModel:
+class EarlyFakeTitleModel(TitleModel):
     model_name = "deepseek_v4"
 
     async def ainvoke(self, messages):
@@ -219,7 +229,7 @@ class _Resp:
         self.content = content
 
 
-class SmartFakeModel:
+class SmartFakeModel(TitleModel):
     """Generic title when called request-only; specific title once the answer is
     in the prompt (the response-aware upgrade includes an 'Assistant result')."""
 
@@ -236,6 +246,7 @@ def test_resolve_upgrades_generic_request_only_title_with_response(tmp_path):
     async def scenario():
         factory = lambda _settings: SmartFakeModel()  # noqa: E731
         task = start_conversation_title_task(
+            run_id="run-1",
             settings=_settings(tmp_path),
             goal="Describe this image.",
             messages=[{"role": "user", "content": "Describe this image."}],
@@ -244,6 +255,7 @@ def test_resolve_upgrades_generic_request_only_title_with_response(tmp_path):
         assert task is not None
         return await resolve_conversation_title_task(
             task,
+            run_id="run-1",
             settings=_settings(tmp_path),
             goal="Describe this image.",
             messages=[{"role": "user", "content": "Describe this image."}],
@@ -262,7 +274,7 @@ def test_resolve_upgrades_generic_request_only_title_with_response(tmp_path):
 def test_resolve_keeps_specific_request_only_title_without_extra_call(tmp_path):
     calls = {"n": 0}
 
-    class CountingModel:
+    class CountingModel(TitleModel):
         model_name = "deepseek_v4"
 
         async def ainvoke(self, _messages):
@@ -272,6 +284,7 @@ def test_resolve_keeps_specific_request_only_title_without_extra_call(tmp_path):
     async def scenario():
         factory = lambda _settings: CountingModel()  # noqa: E731
         task = start_conversation_title_task(
+            run_id="run-1",
             settings=_settings(tmp_path),
             goal="Run RareSpot on this prairie dog image.",
             messages=[{"role": "user", "content": "Run RareSpot on this prairie dog image."}],
@@ -279,6 +292,7 @@ def test_resolve_keeps_specific_request_only_title_without_extra_call(tmp_path):
         )
         return await resolve_conversation_title_task(
             task,
+            run_id="run-1",
             settings=_settings(tmp_path),
             goal="Run RareSpot on this prairie dog image.",
             messages=[{"role": "user", "content": "Run RareSpot on this prairie dog image."}],
@@ -298,6 +312,7 @@ def test_resolve_keeps_specific_request_only_title_without_extra_call(tmp_path):
 def test_resolve_conversation_title_task_falls_back_when_unresolved(tmp_path):
     async def scenario():
         task = start_conversation_title_task(
+            run_id="run-1",
             settings=_settings(tmp_path),
             goal="Please train a compact UNet segmentation model and plot training curves.",
             messages=[{"role": "user", "content": "Train the UNet."}],
@@ -306,6 +321,7 @@ def test_resolve_conversation_title_task_falls_back_when_unresolved(tmp_path):
         assert task is not None
         result = await resolve_conversation_title_task(
             task,
+            run_id="run-1",
             settings=_settings(tmp_path),
             goal="Please train a compact UNet segmentation model and plot training curves.",
             messages=[{"role": "user", "content": "Train the UNet."}],
@@ -326,6 +342,7 @@ def test_resolve_conversation_title_task_falls_back_when_unresolved(tmp_path):
 def test_resolve_conversation_title_task_enriches_fallback_with_run_outcome(tmp_path):
     async def scenario():
         task = start_conversation_title_task(
+            run_id="run-1",
             settings=_settings(tmp_path),
             goal="Process the uploaded microscopy data as discussed.",
             messages=[{"role": "user", "content": "Process the uploaded microscopy data."}],
@@ -334,6 +351,7 @@ def test_resolve_conversation_title_task_enriches_fallback_with_run_outcome(tmp_
         assert task is not None
         return await resolve_conversation_title_task(
             task,
+            run_id="run-1",
             settings=_settings(tmp_path),
             goal="Process the uploaded microscopy data as discussed.",
             messages=[{"role": "user", "content": "Process the uploaded microscopy data."}],

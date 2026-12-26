@@ -739,6 +739,12 @@ def _selected_resource_binding(
     return {}
 
 
+def uploaded_file_name(context: AgentRunContext, file_id: str) -> str:
+    """The name of a selected upload as its staged copy has it."""
+    binding = _selected_resource_binding(context, file_id=file_id)
+    return str(binding.get("original_name") or file_id)
+
+
 def _catalog_resource_binding(resource: dict[str, Any], *, resource_id: str) -> dict[str, Any]:
     """Project a run-resolved catalog record into a bounded staging binding."""
     return _bounded_catalog_binding(

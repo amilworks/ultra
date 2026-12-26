@@ -169,7 +169,7 @@ def test_map_task_respects_concurrency_cap_with_real_parallelism(tmp_path) -> No
     assert elapsed < 60
 
 
-def test_map_task_isolates_failures_and_preserves_order(tmp_path) -> None:
+def test_map_task_isolates_failures_and_preserves_order(tmp_path, caplog) -> None:
     world = LongHorizonWorld(tmp=tmp_path, run_id="run-map-errors")
     seen_result = {"payload": ""}
 
@@ -201,6 +201,9 @@ def test_map_task_isolates_failures_and_preserves_order(tmp_path) -> None:
     assert [entry["index"] for entry in entries] == [1, 2, 3, 4, 5, 6]
     assert "scripted subagent failure" in entries[2]["error"]
     assert entries[4]["error"] == "no answer"
+    [warning] = [record for record in caplog.records if record.name.endswith(".map_task")]
+    assert (warning.run_id, warning.subagent, warning.item) == (world.run_id, "general-purpose", 3)
+    assert "scripted subagent failure" in warning.exc_text
     for index in (0, 1, 3, 5):
         assert entries[index]["preview"].startswith(f"finding for {ITEM_MARKER} {index + 1}")
 
@@ -286,3 +289,33 @@ def test_map_task_offloads_bulk_results_to_workspace_jsonl(tmp_path) -> None:
     for arguments, payload in zip(calls, started, strict=True):
         assert payload["input"] == arguments
         assert payload.keys() == {"tool_name", "status", "tool_call_id", "input", *arguments}
+
+
+def test_map_task_returns_previews_when_the_results_file_cannot_be_written(
+    tmp_path, caplog
+) -> None:
+    world = LongHorizonWorld(tmp=tmp_path, run_id="run-map-no-file")
+    workspace = tmp_path / "workspaces" / world.run_id
+    workspace.mkdir(parents=True)
+    (workspace / "map_task").write_text("a file where the folder should be")
+    seen_results: list[str] = []
+
+    def policy(request: TurnRequest) -> TurnDecision:
+        if _is_subagent_turn(request):
+            return _subagent_reply(request)
+        if request.last_saw("map_task result"):
+            seen_results.append(request.last_text)
+            return TurnDecision(text="Combined outcome: all samples nominal.")
+        return TurnDecision(
+            tool_name="map_task",
+            tool_args={"subagent_type": "general-purpose", "items": _items(3)},
+        )
+
+    world.run_sync(policy, goal=GOAL, config=CompressedConfig(context_window_tokens=60_000))
+
+    assert_terminal_success(world.log)
+    [seen_result] = seen_results
+    assert "previews below" in seen_result
+    assert len(_result(seen_result)["entries"]) == 3
+    [warning] = [record for record in caplog.records if record.name.endswith(".map_task")]
+    assert warning.run_id == world.run_id

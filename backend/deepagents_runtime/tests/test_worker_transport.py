@@ -15,6 +15,7 @@ import ultra_deepagents.nats_worker as nats_worker_module
 from fake_agent import (
     AgentCall,
     FakeAgent,
+    TitleModel,
     answer,
     graph_state,
     model_finished,
@@ -212,7 +213,7 @@ class FakeConversationTitleResponse:
     content = '{"title": "RareSpot Prairie Dog Analysis"}'
 
 
-class FakeConversationTitleModel:
+class FakeConversationTitleModel(TitleModel):
     async def ainvoke(self, messages):
         joined = "\n".join(str(message.get("content", "")) for message in messages)
         assert "Run RareSpot on this prairie dog image" in joined
@@ -222,12 +223,13 @@ class FakeConversationTitleModel:
         return FakeConversationTitleResponse()
 
 
-async def _run_fake_job(tmp_path: Path):
+async def _run_fake_job(tmp_path: Path, *, user_profile=None, **settings):
     settings = RuntimeSettings(
         openai_base_url="http://example.test/v1",
         openai_model="deepseek_v4",
         workspace_root=str(tmp_path / "workspaces"),
         artifact_root=str(tmp_path / "artifacts"),
+        **settings,
     )
     job = RunJobEnvelope(
         run_id="run-1",
@@ -247,6 +249,7 @@ async def _run_fake_job(tmp_path: Path):
         settings,
         publish_event=publish,
         agent_factory=lambda *_args, **_kwargs: agent,
+        user_profile=user_profile,
     )
     [call] = agent.calls
     assert call.context.run_id == "run-1"
@@ -567,6 +570,28 @@ def test_run_job_seeds_user_profile_into_per_user_memory(tmp_path: Path):
     assert "astrobiology" in text
 
 
+def test_a_run_goes_on_when_the_clean_up_and_the_profile_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    def no_access(**_kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr("ultra_deepagents.runner.cleanup_expired_code_workspaces", no_access)
+    (tmp_path / "memory").write_text("a file where the folder should be")
+
+    events = asyncio.run(
+        _run_fake_job(
+            tmp_path, memory_root=str(tmp_path / "memory"), user_profile={"display_name": "Ada"}
+        )
+    )
+
+    assert events[-1]["event_kind"] == "run.completed"
+    assert [(record.message, record.run_id) for record in caplog.records if record.exc_info] == [
+        ("Expired workspaces could not be removed.", "run-1"),
+        ("The user's profile could not be written to memory.", "run-1"),
+    ]
+
+
 def test_run_job_streams_deepagents_v3_raw_protocol_messages(tmp_path: Path):
     async def scenario():
         settings = RuntimeSettings(
@@ -878,7 +903,7 @@ def test_notes_run_title_generation_never_receives_note_derived_answer(tmp_path:
     sentinel = "NOTE_ONLY_SENTINEL_MUST_STAY_OUT_OF_TITLE"
     title_prompts: list[str] = []
 
-    class CapturingTitleModel:
+    class CapturingTitleModel(TitleModel):
         model_name = "deepseek_v4"
 
         async def ainvoke(self, messages):

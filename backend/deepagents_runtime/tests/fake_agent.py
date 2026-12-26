@@ -197,6 +197,13 @@ def answer(text: str) -> Event:
     return graph_state(HumanMessage("(the request)"), AIMessage(text))
 
 
+class TitleModel:
+    """A chat model as the title uses it: ``bind``, then ``ainvoke``, which the subclasses have."""
+
+    def bind(self, **_settings: Any) -> TitleModel:
+        return self
+
+
 class ScriptedModel(BaseChatModel):
     """Gives its answers in order, each as one streamed chunk, and keeps what it was asked."""
 

@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.model import build_chat_model
 
+logger = logging.getLogger(__name__)
 
 MAX_TITLE_CHARS = 52
 TITLE_PROMPT_SYSTEM = (
@@ -125,6 +128,7 @@ def is_initial_conversation_turn(messages: list[dict[str, Any]] | None) -> bool:
 
 def start_conversation_title_task(
     *,
+    run_id: str,
     settings: RuntimeSettings,
     goal: str,
     messages: list[dict[str, Any]],
@@ -145,6 +149,7 @@ def start_conversation_title_task(
     snapshot = [dict(message) if isinstance(message, dict) else message for message in messages or []]
     return asyncio.create_task(
         generate_conversation_title(
+            run_id=run_id,
             settings=settings,
             goal=goal,
             messages=snapshot,
@@ -158,6 +163,7 @@ def start_conversation_title_task(
 async def resolve_conversation_title_task(
     task: asyncio.Task | None,
     *,
+    run_id: str,
     settings: RuntimeSettings,
     goal: str,
     messages: list[dict[str, Any]],
@@ -213,6 +219,7 @@ async def resolve_conversation_title_task(
     # Clear prompts already produce specific titles and skip the extra call.
     if response_text.strip() and _is_generic_title(result.title):
         upgraded = await generate_conversation_title(
+            run_id=run_id,
             settings=settings,
             goal=goal,
             messages=messages,
@@ -232,6 +239,7 @@ async def resolve_conversation_title_task(
 
 async def generate_conversation_title(
     *,
+    run_id: str,
     settings: RuntimeSettings,
     goal: str,
     messages: list[dict[str, Any]],
@@ -261,6 +269,11 @@ async def generate_conversation_title(
             ),
         )
     except Exception:  # Title generation must never block run completion.
+        logger.warning(
+            "The title model failed; the thread gets a title made of its keywords.",
+            extra={"run_id": run_id},
+            exc_info=True,
+        )
         return ConversationTitleResult(
             title=fallback,
             strategy="fallback",
@@ -401,13 +414,9 @@ def _build_title_model(
     title, which is what used to eat the whole title timeout; vLLM-style chat
     templates accept ``chat_template_kwargs.enable_thinking`` to skip that
     phase (servers whose template lacks the variable ignore it; endpoints that
-    reject the body land in the existing fallback path). Factories used in
-    tests may return plain fakes without ``bind`` — use them as-is.
+    reject the body land in the existing fallback path).
     """
     model = model_factory(settings)
-    bind = getattr(model, "bind", None)
-    if bind is None:
-        return model
     bind_kwargs: dict[str, Any] = {}
     max_tokens = int(getattr(settings, "title_max_tokens", 0) or 0)
     if max_tokens > 0 and getattr(settings, "title_thinking_disabled", True):
@@ -416,12 +425,7 @@ def _build_title_model(
         bind_kwargs["max_tokens"] = max_tokens
     if getattr(settings, "title_thinking_disabled", True):
         bind_kwargs["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
-    if not bind_kwargs:
-        return model
-    try:
-        return bind(**bind_kwargs)
-    except Exception:
-        return model
+    return model.bind(**bind_kwargs) if bind_kwargs else model
 
 
 async def _call_title_model(
@@ -438,18 +442,10 @@ async def _call_title_model(
     timeout_seconds = getattr(settings, "title_generation_timeout_seconds", 8.0)
     if timeout_seconds and timeout_seconds > 0:
         async with asyncio.timeout(timeout_seconds):
-            response = await _invoke_model(model, messages)
+            response = await model.ainvoke(messages)
     else:
-        response = await _invoke_model(model, messages)
+        response = await model.ainvoke(messages)
     return _response_content(response)
-
-
-async def _invoke_model(model: Any, messages: list[dict[str, str]]) -> Any:
-    if hasattr(model, "ainvoke"):
-        return await model.ainvoke(messages)
-    if hasattr(model, "invoke"):
-        return await asyncio.to_thread(model.invoke, messages)
-    raise TypeError("title model does not support invoke")
 
 
 def _title_prompt(

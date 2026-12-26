@@ -131,7 +131,7 @@ WITH visible_resources AS (
       OR sd.search_vector @@ plainto_tsquery('simple', $7::text)
       OR lower(COALESCE(sd.search_text, '')) LIKE '%' || lower($7::text) || '%'
     )
-    AND ($15::bool = false OR r.resource_id = ANY($16::text[]))
+    AND ($14::bool = false OR r.resource_id = ANY($15::text[]))
     AND (
       cardinality($8::text[]) = 0
       OR COALESCE(r.metadata->'tag_keys', '[]'::jsonb) ?& $8::text[]
@@ -164,38 +164,10 @@ WITH visible_resources AS (
     AND ($10::timestamptz IS NULL OR r.created_at >= $10)
     AND ($11::timestamptz IS NULL OR r.created_at <= $11)
     AND (
-      $12::text = ''
-      OR $12::text = 'all'
-      OR ($12::text = 'caption_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'metadata_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'tags_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,batch_tag_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'qc_complete' AND lower(COALESCE(r.metadata #>> '{data_agent,quality_check_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'dedupe_checked' AND lower(COALESCE(r.metadata #>> '{data_agent,deduplicate_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'organization_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,organize_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'data_agent_ready' AND (
-        lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,batch_tag_resources,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,quality_check_resources,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,deduplicate_resources,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,organize_resources,status}', '')) IN ('succeeded', 'completed')
-      ))
-      OR ($12::text = 'needs_caption' AND lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) NOT IN ('succeeded', 'completed'))
-      OR ($12::text = 'needs_metadata' AND lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) NOT IN ('succeeded', 'completed'))
-      OR ($12::text = 'data_agent_failed' AND (
-        lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,batch_tag_resources,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,quality_check_resources,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,deduplicate_resources,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,organize_resources,status}', '')) IN ('failed', 'error')
-      ))
-    )
-    AND (
-      cardinality($14::text[]) = 0
+      cardinality($13::text[]) = 0
       OR NOT EXISTS (
         SELECT 1
-        FROM unnest($14::text[]) AS descriptor_filters(filter)
+        FROM unnest($13::text[]) AS descriptor_filters(filter)
         WHERE NOT (
           COALESCE(r.metadata->'tag_keys', '[]'::jsonb) ? lower(descriptor_filters.filter)
           OR lower(COALESCE(r.metadata->>'label', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
@@ -267,10 +239,10 @@ summarized_resources AS (
 SELECT count(*)::bigint
 FROM summarized_resources
 WHERE (
-    $13::text = ''
-    OR $13::text = 'all'
-    OR share_status = $13
-    OR ($13::text = 'shared' AND share_status IN ('shared_by_me', 'shared_with_me', 'public'))
+    $12::text = ''
+    OR $12::text = 'all'
+    OR share_status = $12
+    OR ($12::text = 'shared' AND share_status IN ('shared_by_me', 'shared_with_me', 'public'))
   )
 `
 
@@ -287,10 +259,9 @@ type CountResourcesForUserParams struct {
 	Column10    pgtype.Timestamptz `json:"column_10"`
 	Column11    pgtype.Timestamptz `json:"column_11"`
 	Column12    string             `json:"column_12"`
-	Column13    string             `json:"column_13"`
-	Column14    []string           `json:"column_14"`
-	Column15    bool               `json:"column_15"`
-	Column16    []string           `json:"column_16"`
+	Column13    []string           `json:"column_13"`
+	Column14    bool               `json:"column_14"`
+	Column15    []string           `json:"column_15"`
 }
 
 func (q *Queries) CountResourcesForUser(ctx context.Context, arg CountResourcesForUserParams) (int64, error) {
@@ -310,7 +281,6 @@ func (q *Queries) CountResourcesForUser(ctx context.Context, arg CountResourcesF
 		arg.Column13,
 		arg.Column14,
 		arg.Column15,
-		arg.Column16,
 	)
 	var column_1 int64
 	err := row.Scan(&column_1)
@@ -1474,7 +1444,7 @@ WITH visible_resources AS (
       OR sd.search_vector @@ plainto_tsquery('simple', $7::text)
       OR lower(COALESCE(sd.search_text, '')) LIKE '%' || lower($7::text) || '%'
     )
-    AND ($15::bool = false OR r.resource_id = ANY($16::text[]))
+    AND ($14::bool = false OR r.resource_id = ANY($15::text[]))
     AND (
       cardinality($8::text[]) = 0
       OR COALESCE(r.metadata->'tag_keys', '[]'::jsonb) ?& $8::text[]
@@ -1507,38 +1477,10 @@ WITH visible_resources AS (
     AND ($10::timestamptz IS NULL OR r.created_at >= $10)
     AND ($11::timestamptz IS NULL OR r.created_at <= $11)
     AND (
-      $12::text = ''
-      OR $12::text = 'all'
-      OR ($12::text = 'caption_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'metadata_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'tags_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,batch_tag_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'qc_complete' AND lower(COALESCE(r.metadata #>> '{data_agent,quality_check_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'dedupe_checked' AND lower(COALESCE(r.metadata #>> '{data_agent,deduplicate_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'organization_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,organize_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'data_agent_ready' AND (
-        lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,batch_tag_resources,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,quality_check_resources,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,deduplicate_resources,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,organize_resources,status}', '')) IN ('succeeded', 'completed')
-      ))
-      OR ($12::text = 'needs_caption' AND lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) NOT IN ('succeeded', 'completed'))
-      OR ($12::text = 'needs_metadata' AND lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) NOT IN ('succeeded', 'completed'))
-      OR ($12::text = 'data_agent_failed' AND (
-        lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,batch_tag_resources,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,quality_check_resources,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,deduplicate_resources,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,organize_resources,status}', '')) IN ('failed', 'error')
-      ))
-    )
-    AND (
-      cardinality($14::text[]) = 0
+      cardinality($13::text[]) = 0
       OR NOT EXISTS (
         SELECT 1
-        FROM unnest($14::text[]) AS descriptor_filters(filter)
+        FROM unnest($13::text[]) AS descriptor_filters(filter)
         WHERE NOT (
           COALESCE(r.metadata->'tag_keys', '[]'::jsonb) ? lower(descriptor_filters.filter)
           OR lower(COALESCE(r.metadata->>'label', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
@@ -1622,13 +1564,13 @@ SELECT resource_id, owner_user_id, owner_org_id, owner_role, original_name, cont
        share_status, active_grant_count, shared_by_me, shared_with_me
 FROM summarized_resources
 WHERE (
-    $13::text = ''
-    OR $13::text = 'all'
-    OR share_status = $13
-    OR ($13::text = 'shared' AND share_status IN ('shared_by_me', 'shared_with_me', 'public'))
+    $12::text = ''
+    OR $12::text = 'all'
+    OR share_status = $12
+    OR ($12::text = 'shared' AND share_status IN ('shared_by_me', 'shared_with_me', 'public'))
   )
 ORDER BY created_at DESC, resource_id ASC
-LIMIT $17 OFFSET $18
+LIMIT $16 OFFSET $17
 `
 
 type ListResourcesForUserParams struct {
@@ -1644,10 +1586,9 @@ type ListResourcesForUserParams struct {
 	Column10    pgtype.Timestamptz `json:"column_10"`
 	Column11    pgtype.Timestamptz `json:"column_11"`
 	Column12    string             `json:"column_12"`
-	Column13    string             `json:"column_13"`
-	Column14    []string           `json:"column_14"`
-	Column15    bool               `json:"column_15"`
-	Column16    []string           `json:"column_16"`
+	Column13    []string           `json:"column_13"`
+	Column14    bool               `json:"column_14"`
+	Column15    []string           `json:"column_15"`
 	Limit       int32              `json:"limit"`
 	Offset      int32              `json:"offset"`
 }
@@ -1696,7 +1637,6 @@ func (q *Queries) ListResourcesForUser(ctx context.Context, arg ListResourcesFor
 		arg.Column13,
 		arg.Column14,
 		arg.Column15,
-		arg.Column16,
 		arg.Limit,
 		arg.Offset,
 	)

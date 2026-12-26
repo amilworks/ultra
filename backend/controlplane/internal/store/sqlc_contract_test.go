@@ -404,7 +404,7 @@ func TestResourceSearchQueriesUseMetadataValuesNotSerializedJSONKeys(t *testing.
 		{name: "queries.sql", text: string(source)},
 		{name: "sqlc/queries.sql.go", text: string(generated)},
 	} {
-		if !strings.Contains(file.text, "r.resource_id = ANY($16::text[])") {
+		if !strings.Contains(file.text, "r.resource_id = ANY($15::text[])") {
 			t.Fatalf("%s missing indexed fact candidate filter", file.name)
 		}
 	}

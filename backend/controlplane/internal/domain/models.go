@@ -187,22 +187,21 @@ type ResourceShareSummary struct {
 }
 
 type ResourceListInput struct {
-	UserID           string
-	OrgID            string
-	Query            string
-	Kind             string
-	Source           string
-	ProjectID        string
-	Sharing          string
-	Tags             []string
-	Descriptors      []string
-	MetadataFilters  []ResourceMetadataFilter
-	CreatedAfter     time.Time
-	CreatedBefore    time.Time
-	ProcessingStatus string
-	Status           string
-	Limit            int
-	Offset           int
+	UserID          string
+	OrgID           string
+	Query           string
+	Kind            string
+	Source          string
+	ProjectID       string
+	Sharing         string
+	Tags            []string
+	Descriptors     []string
+	MetadataFilters []ResourceMetadataFilter
+	CreatedAfter    time.Time
+	CreatedBefore   time.Time
+	Status          string
+	Limit           int
+	Offset          int
 }
 
 type ResourceListPage struct {
@@ -527,22 +526,21 @@ type RemoveResourcesFromCollectionResult struct {
 }
 
 type ResourceCollectionResourceListInput struct {
-	CollectionID     string
-	UserID           string
-	OrgID            string
-	Query            string
-	Kind             string
-	Source           string
-	ProjectID        string
-	Sharing          string
-	Tags             []string
-	Descriptors      []string
-	MetadataFilters  []ResourceMetadataFilter
-	CreatedAfter     time.Time
-	CreatedBefore    time.Time
-	ProcessingStatus string
-	Limit            int
-	Offset           int
+	CollectionID    string
+	UserID          string
+	OrgID           string
+	Query           string
+	Kind            string
+	Source          string
+	ProjectID       string
+	Sharing         string
+	Tags            []string
+	Descriptors     []string
+	MetadataFilters []ResourceMetadataFilter
+	CreatedAfter    time.Time
+	CreatedBefore   time.Time
+	Limit           int
+	Offset          int
 }
 
 type UploadSessionRecord struct {

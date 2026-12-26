@@ -4212,11 +4212,10 @@ func (s *PostgresStore) ListResourcesForUser(ctx context.Context, input domain.R
 		Column9:     metadataFilterSpecs,
 		Column10:    nullableTimestamptz(input.CreatedAfter),
 		Column11:    nullableTimestamptz(input.CreatedBefore),
-		Column12:    strings.ToLower(strings.TrimSpace(input.ProcessingStatus)),
-		Column13:    strings.ToLower(strings.TrimSpace(input.Sharing)),
-		Column14:    descriptorFilters,
-		Column15:    factFilterEnabled,
-		Column16:    candidateIDs,
+		Column12:    strings.ToLower(strings.TrimSpace(input.Sharing)),
+		Column13:    descriptorFilters,
+		Column14:    factFilterEnabled,
+		Column15:    candidateIDs,
 		Limit:       limit,
 		Offset:      offset,
 	}
@@ -4240,7 +4239,6 @@ func (s *PostgresStore) ListResourcesForUser(ctx context.Context, input domain.R
 		Column13:    params.Column13,
 		Column14:    params.Column14,
 		Column15:    params.Column15,
-		Column16:    params.Column16,
 	})
 	if err != nil {
 		return domain.ResourceListPage{}, err
@@ -5148,7 +5146,6 @@ func (s *PostgresStore) ListResourcesForCollectionForUser(ctx context.Context, i
 	tagKeys := resourceTagKeys(input.Tags)
 	descriptorFilters := normalizeResourceDescriptors(input.Descriptors)
 	metadataFilterSpecs := resourceMetadataFilterSpecs(input.MetadataFilters)
-	processingStatus := strings.ToLower(strings.TrimSpace(input.ProcessingStatus))
 	if _, err := scanResourceCollectionRow(s.pool.QueryRow(ctx, `
 SELECT c.collection_id, c.owner_user_id, COALESCE(c.owner_org_id, ''), COALESCE(c.owner_role, ''),
        COALESCE(c.project_id, ''), COALESCE(c.parent_collection_id, ''), c.name,
@@ -5240,35 +5237,7 @@ WHERE m.collection_id = $1
 	)
   AND ($11::timestamptz IS NULL OR r.created_at >= $11)
   AND ($12::timestamptz IS NULL OR r.created_at <= $12)
-  AND (
-    $13::text = ''
-    OR $13::text = 'all'
-    OR ($13::text = 'caption_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) IN ('succeeded', 'completed'))
-    OR ($13::text = 'metadata_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) IN ('succeeded', 'completed'))
-    OR ($13::text = 'tags_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,batch_tag_resources,status}', '')) IN ('succeeded', 'completed'))
-    OR ($13::text = 'qc_complete' AND lower(COALESCE(r.metadata #>> '{data_agent,quality_check_resources,status}', '')) IN ('succeeded', 'completed'))
-    OR ($13::text = 'dedupe_checked' AND lower(COALESCE(r.metadata #>> '{data_agent,deduplicate_resources,status}', '')) IN ('succeeded', 'completed'))
-    OR ($13::text = 'organization_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,organize_resources,status}', '')) IN ('succeeded', 'completed'))
-    OR ($13::text = 'data_agent_ready' AND (
-      lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) IN ('succeeded', 'completed')
-      OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) IN ('succeeded', 'completed')
-      OR lower(COALESCE(r.metadata #>> '{data_agent,batch_tag_resources,status}', '')) IN ('succeeded', 'completed')
-      OR lower(COALESCE(r.metadata #>> '{data_agent,quality_check_resources,status}', '')) IN ('succeeded', 'completed')
-      OR lower(COALESCE(r.metadata #>> '{data_agent,deduplicate_resources,status}', '')) IN ('succeeded', 'completed')
-      OR lower(COALESCE(r.metadata #>> '{data_agent,organize_resources,status}', '')) IN ('succeeded', 'completed')
-    ))
-    OR ($13::text = 'needs_caption' AND lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) NOT IN ('succeeded', 'completed'))
-    OR ($13::text = 'needs_metadata' AND lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) NOT IN ('succeeded', 'completed'))
-    OR ($13::text = 'data_agent_failed' AND (
-      lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) IN ('failed', 'error')
-      OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) IN ('failed', 'error')
-      OR lower(COALESCE(r.metadata #>> '{data_agent,batch_tag_resources,status}', '')) IN ('failed', 'error')
-      OR lower(COALESCE(r.metadata #>> '{data_agent,quality_check_resources,status}', '')) IN ('failed', 'error')
-      OR lower(COALESCE(r.metadata #>> '{data_agent,deduplicate_resources,status}', '')) IN ('failed', 'error')
-      OR lower(COALESCE(r.metadata #>> '{data_agent,organize_resources,status}', '')) IN ('failed', 'error')
-    ))
-  )
-`+postgresResourceDescriptorFilterSQL("$14")+`
+`+postgresResourceDescriptorFilterSQL("$13")+`
   AND (
     $9::text = ''
     OR $9::text = 'all'
@@ -5303,7 +5272,7 @@ WHERE m.collection_id = $1
       WHERE g.resource_id = r.resource_id
         AND g.status = 'active'
     ))
-  )`, collectionID, ownerUserID, ownerOrgID, kind, source, projectID, query, tagKeys, sharing, metadataFilterSpecs, nullableTimestamptz(input.CreatedAfter), nullableTimestamptz(input.CreatedBefore), processingStatus, descriptorFilters).Scan(&total); err != nil {
+  )`, collectionID, ownerUserID, ownerOrgID, kind, source, projectID, query, tagKeys, sharing, metadataFilterSpecs, nullableTimestamptz(input.CreatedAfter), nullableTimestamptz(input.CreatedBefore), descriptorFilters).Scan(&total); err != nil {
 		return domain.ResourceListPage{}, mapPgError(err)
 	}
 	limit := limit32(input.Limit, 200)
@@ -5455,35 +5424,7 @@ WHERE m.collection_id = $1
 	)
   AND ($11::timestamptz IS NULL OR r.created_at >= $11)
   AND ($12::timestamptz IS NULL OR r.created_at <= $12)
-  AND (
-    $13::text = ''
-    OR $13::text = 'all'
-    OR ($13::text = 'caption_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) IN ('succeeded', 'completed'))
-    OR ($13::text = 'metadata_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) IN ('succeeded', 'completed'))
-    OR ($13::text = 'tags_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,batch_tag_resources,status}', '')) IN ('succeeded', 'completed'))
-    OR ($13::text = 'qc_complete' AND lower(COALESCE(r.metadata #>> '{data_agent,quality_check_resources,status}', '')) IN ('succeeded', 'completed'))
-    OR ($13::text = 'dedupe_checked' AND lower(COALESCE(r.metadata #>> '{data_agent,deduplicate_resources,status}', '')) IN ('succeeded', 'completed'))
-    OR ($13::text = 'organization_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,organize_resources,status}', '')) IN ('succeeded', 'completed'))
-    OR ($13::text = 'data_agent_ready' AND (
-      lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) IN ('succeeded', 'completed')
-      OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) IN ('succeeded', 'completed')
-      OR lower(COALESCE(r.metadata #>> '{data_agent,batch_tag_resources,status}', '')) IN ('succeeded', 'completed')
-      OR lower(COALESCE(r.metadata #>> '{data_agent,quality_check_resources,status}', '')) IN ('succeeded', 'completed')
-      OR lower(COALESCE(r.metadata #>> '{data_agent,deduplicate_resources,status}', '')) IN ('succeeded', 'completed')
-      OR lower(COALESCE(r.metadata #>> '{data_agent,organize_resources,status}', '')) IN ('succeeded', 'completed')
-    ))
-    OR ($13::text = 'needs_caption' AND lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) NOT IN ('succeeded', 'completed'))
-    OR ($13::text = 'needs_metadata' AND lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) NOT IN ('succeeded', 'completed'))
-    OR ($13::text = 'data_agent_failed' AND (
-      lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) IN ('failed', 'error')
-      OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) IN ('failed', 'error')
-      OR lower(COALESCE(r.metadata #>> '{data_agent,batch_tag_resources,status}', '')) IN ('failed', 'error')
-      OR lower(COALESCE(r.metadata #>> '{data_agent,quality_check_resources,status}', '')) IN ('failed', 'error')
-      OR lower(COALESCE(r.metadata #>> '{data_agent,deduplicate_resources,status}', '')) IN ('failed', 'error')
-      OR lower(COALESCE(r.metadata #>> '{data_agent,organize_resources,status}', '')) IN ('failed', 'error')
-    ))
-  )
-`+postgresResourceDescriptorFilterSQL("$14")+`
+`+postgresResourceDescriptorFilterSQL("$13")+`
   AND (
     $9::text = ''
     OR $9::text = 'all'
@@ -5520,7 +5461,7 @@ WHERE m.collection_id = $1
     ))
   )
 ORDER BY m.position ASC, m.added_at ASC, m.resource_id ASC
-LIMIT $15 OFFSET $16`, collectionID, ownerUserID, ownerOrgID, kind, source, projectID, query, tagKeys, sharing, metadataFilterSpecs, nullableTimestamptz(input.CreatedAfter), nullableTimestamptz(input.CreatedBefore), processingStatus, descriptorFilters, limit, offset)
+LIMIT $14 OFFSET $15`, collectionID, ownerUserID, ownerOrgID, kind, source, projectID, query, tagKeys, sharing, metadataFilterSpecs, nullableTimestamptz(input.CreatedAfter), nullableTimestamptz(input.CreatedBefore), descriptorFilters, limit, offset)
 	if err != nil {
 		return domain.ResourceListPage{}, mapPgError(err)
 	}

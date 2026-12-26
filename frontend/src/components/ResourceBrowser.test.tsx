@@ -234,28 +234,6 @@ const deletedFileResource: ResourceRecord = {
   original_name: "deleted-NPH_shunt_002_70yo.nii.gz",
 };
 
-const captionedResource: ResourceRecord = {
-  ...imageResource,
-  metadata: {
-    data_agent: {
-      caption_resources: {
-        status: "succeeded",
-        job_id: "data_agent_job_caption",
-        summary_kind: "caption_generation",
-        caption: "Prairie microscopy image with deterministic metadata caption.",
-        caption_source: "deterministic_metadata",
-        completed_at: "2026-06-02T22:18:00Z",
-      },
-      extract_metadata: {
-        status: "succeeded",
-        job_id: "data_agent_job_metadata",
-        summary_kind: "metadata_extraction",
-        completed_at: "2026-06-02T22:19:00Z",
-      },
-    },
-  },
-};
-
 const nphFolder: ResourceCollectionRecord = {
   collection_id: "collection_nph",
   owner_user_id: "user_qa",
@@ -2124,21 +2102,6 @@ describe("ResourceBrowser", () => {
     expect(screen.queryAllByRole("region")).toEqual([]);
     expect(screen.getByLabelText("Resource prairie-cell-image.png")).toBeInTheDocument();
     expect(screen.getByLabelText("Resource NPH_shunt_002_70yo.nii.gz")).toBeInTheDocument();
-  });
-
-  it("keeps metadata processing details out of the default resource browser", () => {
-    render(
-      <ResourceBrowser
-        {...baseProps}
-        resources={[captionedResource, fileResource]}
-      />
-    );
-
-    expect(tiles().map((tile) => tile.textContent)).toEqual([
-      "prairie-cell-image.pngImage · 152 KB · Jun 2",
-      "NIfTINPH_shunt_002_70yo.nii.gzNIfTI · 9.3 MB · Jun 2",
-    ]);
-    expect(document.querySelectorAll('[class*="agent"]')).toHaveLength(0);
   });
 
   it("routes browse, use-in-chat, and move-to-trash actions through the resource context menu", async () => {

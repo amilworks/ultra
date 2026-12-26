@@ -4593,11 +4593,6 @@ func (deps ServerDeps) handleListResources(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	processingStatus, err := parseResourceProcessingStatus(r)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
 	catalog, ok := deps.resourceCatalogStore()
 	if !ok {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource catalog is not configured"})
@@ -4609,22 +4604,21 @@ func (deps ServerDeps) handleListResources(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	page, err := catalog.ListResourcesForUser(r.Context(), domain.ResourceListInput{
-		UserID:           principal.UserID,
-		OrgID:            principal.OrgID,
-		Query:            strings.TrimSpace(r.URL.Query().Get("q")),
-		Kind:             strings.ToLower(strings.TrimSpace(r.URL.Query().Get("kind"))),
-		Source:           strings.ToLower(strings.TrimSpace(r.URL.Query().Get("source"))),
-		ProjectID:        strings.TrimSpace(r.URL.Query().Get("project_id")),
-		Sharing:          strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sharing"))),
-		Tags:             parseResourceTagFilters(r),
-		Descriptors:      parseResourceDescriptorFilters(r),
-		MetadataFilters:  metadataFilters,
-		CreatedAfter:     createdAfter,
-		CreatedBefore:    createdBefore,
-		ProcessingStatus: processingStatus,
-		Status:           status,
-		Offset:           parseOffset(r),
-		Limit:            clampLimit(parseLimit(r, 200), 1000),
+		UserID:          principal.UserID,
+		OrgID:           principal.OrgID,
+		Query:           strings.TrimSpace(r.URL.Query().Get("q")),
+		Kind:            strings.ToLower(strings.TrimSpace(r.URL.Query().Get("kind"))),
+		Source:          strings.ToLower(strings.TrimSpace(r.URL.Query().Get("source"))),
+		ProjectID:       strings.TrimSpace(r.URL.Query().Get("project_id")),
+		Sharing:         strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sharing"))),
+		Tags:            parseResourceTagFilters(r),
+		Descriptors:     parseResourceDescriptorFilters(r),
+		MetadataFilters: metadataFilters,
+		CreatedAfter:    createdAfter,
+		CreatedBefore:   createdBefore,
+		Status:          status,
+		Offset:          parseOffset(r),
+		Limit:           clampLimit(parseLimit(r, 200), 1000),
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
@@ -5165,29 +5159,23 @@ func (deps ServerDeps) handleListResourceCollectionResources(w http.ResponseWrit
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	processingStatus, err := parseResourceProcessingStatus(r)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
 	principal := deps.principalFromRequest(r, "")
 	page, err := collections.ListResourcesForCollectionForUser(r.Context(), domain.ResourceCollectionResourceListInput{
-		CollectionID:     chi.URLParam(r, "collection_id"),
-		UserID:           principal.UserID,
-		OrgID:            principal.OrgID,
-		Query:            strings.TrimSpace(r.URL.Query().Get("q")),
-		Kind:             strings.ToLower(strings.TrimSpace(r.URL.Query().Get("kind"))),
-		Source:           strings.ToLower(strings.TrimSpace(r.URL.Query().Get("source"))),
-		ProjectID:        strings.TrimSpace(r.URL.Query().Get("project_id")),
-		Sharing:          strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sharing"))),
-		Tags:             parseResourceTagFilters(r),
-		Descriptors:      parseResourceDescriptorFilters(r),
-		MetadataFilters:  metadataFilters,
-		CreatedAfter:     createdAfter,
-		CreatedBefore:    createdBefore,
-		ProcessingStatus: processingStatus,
-		Limit:            clampLimit(parseLimit(r, 200), 1000),
-		Offset:           parseOffset(r),
+		CollectionID:    chi.URLParam(r, "collection_id"),
+		UserID:          principal.UserID,
+		OrgID:           principal.OrgID,
+		Query:           strings.TrimSpace(r.URL.Query().Get("q")),
+		Kind:            strings.ToLower(strings.TrimSpace(r.URL.Query().Get("kind"))),
+		Source:          strings.ToLower(strings.TrimSpace(r.URL.Query().Get("source"))),
+		ProjectID:       strings.TrimSpace(r.URL.Query().Get("project_id")),
+		Sharing:         strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sharing"))),
+		Tags:            parseResourceTagFilters(r),
+		Descriptors:     parseResourceDescriptorFilters(r),
+		MetadataFilters: metadataFilters,
+		CreatedAfter:    createdAfter,
+		CreatedBefore:   createdBefore,
+		Limit:           clampLimit(parseLimit(r, 200), 1000),
+		Offset:          parseOffset(r),
 	})
 	if err != nil {
 		writeStoreError(w, err)
@@ -5297,22 +5285,6 @@ func parseResourceCreatedRange(r *http.Request) (time.Time, time.Time, error) {
 		return time.Time{}, time.Time{}, err
 	}
 	return createdAfter, createdBefore, nil
-}
-
-func parseResourceProcessingStatus(r *http.Request) (string, error) {
-	return validateResourceProcessingStatus(r.URL.Query().Get("processing_status"))
-}
-
-func validateResourceProcessingStatus(value string) (string, error) {
-	normalized := strings.ToLower(strings.TrimSpace(value))
-	switch normalized {
-	case "", "all":
-		return "", nil
-	case "caption_ready", "metadata_ready", "tags_ready", "qc_complete", "dedupe_checked", "organization_ready", "data_agent_ready", "needs_caption", "needs_metadata", "data_agent_failed":
-		return normalized, nil
-	default:
-		return "", errors.New("processing_status must be all, caption_ready, metadata_ready, tags_ready, qc_complete, dedupe_checked, organization_ready, data_agent_ready, needs_caption, needs_metadata, or data_agent_failed")
-	}
 }
 
 func parseResourceCreatedBound(value string, endOfDay bool) (time.Time, error) {

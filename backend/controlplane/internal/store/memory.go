@@ -2930,9 +2930,6 @@ func (s *MemoryStore) ListResourcesForCollectionForUser(ctx context.Context, inp
 		if !resourceMatchesCreatedRange(resource, input.CreatedAfter, input.CreatedBefore) {
 			continue
 		}
-		if !resourceMatchesProcessingStatus(resource, input.ProcessingStatus) {
-			continue
-		}
 		shareSummary := s.resourceShareSummaryLocked(resource, input.UserID, input.OrgID)
 		if !resourceMatchesSharingFilter(shareSummary, sharing) {
 			continue
@@ -2996,9 +2993,6 @@ func (s *MemoryStore) ListResourcesForUser(ctx context.Context, input domain.Res
 			continue
 		}
 		if !resourceMatchesCreatedRange(resource, input.CreatedAfter, input.CreatedBefore) {
-			continue
-		}
-		if !resourceMatchesProcessingStatus(resource, input.ProcessingStatus) {
 			continue
 		}
 		shareSummary := s.resourceShareSummaryLocked(resource, input.UserID, input.OrgID)

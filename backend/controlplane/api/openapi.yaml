@@ -723,13 +723,6 @@ paths:
           required: false
           description: Return resources created at or before this RFC3339 timestamp or YYYY-MM-DD date.
           schema: { type: string }
-        - name: processing_status
-          in: query
-          required: false
-          description: Filter resources by persisted Data Agent processing readiness.
-          schema:
-            type: string
-            enum: [all, caption_ready, metadata_ready, tags_ready, qc_complete, dedupe_checked, organization_ready, data_agent_ready, needs_caption, needs_metadata, data_agent_failed]
         - name: sharing
           in: query
           required: false
@@ -3359,12 +3352,6 @@ paths:
           in: query
           description: Return resources created at or before this RFC3339 timestamp or YYYY-MM-DD date.
           schema: { type: string }
-        - name: processing_status
-          in: query
-          description: Filter resources by persisted Data Agent processing readiness.
-          schema:
-            type: string
-            enum: [all, caption_ready, metadata_ready, tags_ready, qc_complete, dedupe_checked, organization_ready, data_agent_ready, needs_caption, needs_metadata, data_agent_failed]
         - name: sharing
           in: query
           schema:

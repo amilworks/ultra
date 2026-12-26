@@ -4435,7 +4435,6 @@ export class ApiClient {
     kind?: "image" | "video" | "table" | "file";
     source?: "upload" | "bisque_import";
     sharing?: string;
-    processingStatus?: string;
     status?: string;
     tags?: string[];
     descriptors?: string[];
@@ -4462,10 +4461,6 @@ export class ApiClient {
     const sharing = String(options?.sharing ?? "").trim();
     if (sharing && sharing !== "all") {
       params.sharing = sharing;
-    }
-    const processingStatus = String(options?.processingStatus ?? "").trim();
-    if (processingStatus && processingStatus !== "all") {
-      params.processing_status = processingStatus;
     }
     const status = String(options?.status ?? "").trim();
     if (status && status !== "active") {
@@ -4886,7 +4881,6 @@ export class ApiClient {
       source?: "upload" | "bisque_import";
     projectId?: string;
     sharing?: string;
-      processingStatus?: string;
       status?: string;
       tags?: string[];
       descriptors?: string[];
@@ -4918,10 +4912,6 @@ export class ApiClient {
     const sharing = String(options?.sharing ?? "").trim();
     if (sharing && sharing !== "all") {
       params.sharing = sharing;
-    }
-    const processingStatus = String(options?.processingStatus ?? "").trim();
-    if (processingStatus && processingStatus !== "all") {
-      params.processing_status = processingStatus;
     }
     const status = String(options?.status ?? "").trim();
     if (status && status !== "active") {

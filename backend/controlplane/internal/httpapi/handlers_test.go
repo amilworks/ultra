@@ -3948,75 +3948,37 @@ func TestV2ResourcesFilterScientificDescriptors(t *testing.T) {
 	}
 }
 
-func TestV2ResourcesFilterProcessingStatus(t *testing.T) {
+// A tab that was open during an update may send a filter that is gone.
+func TestV2ResourcesIgnoreAFilterTheyDoNotKnow(t *testing.T) {
 	t.Parallel()
 
-	uploadRoot := t.TempDir()
 	mem := store.NewMemoryStore()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
 		Runs:       runcontrol.NewService(mem, eventbus.NewMemoryBus()),
 		Store:      mem,
-		UploadRoot: uploadRoot,
+		UploadRoot: t.TempDir(),
 	})
-	createdAt := time.Date(2026, 6, 9, 14, 30, 0, 0, time.UTC)
-	for _, resource := range []domain.UpsertResourceInput{
-		{
-			ResourceID:   "file_http_caption_ready",
-			OwnerUserID:  "processing-filter-user",
-			OwnerOrgID:   "processing-filter-org",
-			OriginalName: "caption-ready.nii.gz",
-			SizeBytes:    256,
-			SHA256:       "sha-processing-caption",
-			SourceType:   "upload",
-			ResourceKind: "file",
-			Status:       "active",
-			CreatedAt:    createdAt,
-			UpdatedAt:    createdAt,
-			Metadata: domain.JSONMap{
-				"data_agent": domain.JSONMap{
-					"caption_resources": domain.JSONMap{"status": "succeeded"},
-				},
-			},
-		},
-		{
-			ResourceID:   "file_http_metadata_ready",
-			OwnerUserID:  "processing-filter-user",
-			OwnerOrgID:   "processing-filter-org",
-			OriginalName: "metadata-ready.nii.gz",
-			SizeBytes:    256,
-			SHA256:       "sha-processing-metadata",
-			SourceType:   "upload",
-			ResourceKind: "file",
-			Status:       "active",
-			CreatedAt:    createdAt.Add(time.Second),
-			UpdatedAt:    createdAt.Add(time.Second),
-			Metadata: domain.JSONMap{
-				"data_agent": domain.JSONMap{
-					"extract_metadata": domain.JSONMap{"status": "succeeded"},
-				},
-			},
-		},
-	} {
-		if _, err := mem.UpsertResource(context.Background(), resource); err != nil {
-			t.Fatalf("UpsertResource(%s): %v", resource.ResourceID, err)
-		}
+	if _, err := mem.UpsertResource(t.Context(), domain.UpsertResourceInput{
+		ResourceID:   "file_plain",
+		OwnerUserID:  "unknown-filter-user",
+		OriginalName: "plain.tif",
+		SourceType:   "upload",
+		ResourceKind: "image",
+	}); err != nil {
+		t.Fatalf("UpsertResource: %v", err)
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/v2/resources?processing_status=caption_ready&limit=20", nil)
-	req.Header.Set("X-Ultra-User-Id", "processing-filter-user")
-	req.Header.Set("X-Ultra-Org-Id", "processing-filter-org")
+	req := httptest.NewRequest(http.MethodGet, "/v2/resources?processing_status=caption_ready", nil)
+	req.Header.Set("X-Ultra-User-Id", "unknown-filter-user")
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("processing filter status = %d body=%s", rec.Code, rec.Body.String())
-	}
 	var response resourcesResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
-		t.Fatalf("decode processing filter response: %v", err)
+		t.Fatalf("decode response: %v", err)
 	}
-	if response.Count != 1 || len(response.Resources) != 1 || response.Resources[0].FileID != "file_http_caption_ready" {
-		t.Fatalf("processing filter response = %+v, want only caption-ready resource", response)
+	if rec.Code != http.StatusOK || response.Count != 1 {
+		t.Fatalf("status = %d, response = %+v, want the file", rec.Code, response)
 	}
 }
 
